@@ -13,6 +13,7 @@
 // echoing at each other (S4.1). This module is for OUR writes only.
 
 import { internal } from "../_generated/api";
+import { linkedTaskMoved, movesCriticalPath } from "./priorityLinks";
 
 export const SYNCED_EXTERNAL_FIELDS = ["title", "description", "status", "priority", "assignee", "labels", "parent_id"] as const;
 
@@ -47,4 +48,6 @@ export async function schedulePushTask(ctx: any, task: any, updates: Record<stri
 export async function patchTask(ctx: any, task: any, updates: Record<string, any>): Promise<void> {
   await ctx.db.patch(task._id, updates);
   await schedulePushTask(ctx, task, updates);
+  // A write that moves the task's critical path settles the priorities linking it (lib/priorityLinks).
+  if (movesCriticalPath(task, updates)) await linkedTaskMoved(ctx, task, updates);
 }

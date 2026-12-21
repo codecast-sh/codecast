@@ -1,5 +1,5 @@
 import { describe, test, expect } from "bun:test";
-import { resolveDeviceIdentity, resolveDeviceLabel, resolveRemoteDevice, resolveStableHostname } from "./device.js";
+import { isRemoteDevice, resolveDeviceIdentity, resolveDeviceLabel, resolveRemoteDevice, resolveStableHostname, setRemoteMarkerForTests, pinnedRemoteMarker } from "./device.js";
 
 /**
  * Regression for the "Xiaomi-12-Lite" device-label bug: macOS overwrites the
@@ -29,9 +29,9 @@ describe("resolveStableHostname", () => {
       resolveStableHostname({
         platform: "darwin",
         osHostname: () => "Xiaomi-12-Lite",
-        scutil: scutilOf({ HostName: "ashots-mac", LocalHostName: "MacBook-Pro-7" }),
+        scutil: scutilOf({ HostName: "devs-mac", LocalHostName: "MacBook-Pro-7" }),
       }),
-    ).toBe("ashots-mac");
+    ).toBe("devs-mac");
   });
 
   test("macOS falls back to os.hostname() when scutil yields nothing", () => {
@@ -254,4 +254,24 @@ test("a daemon launched as a remote device leaves the marker, so a later start w
   expect(run(launch, { CODECAST_REMOTE_DEVICE: "1" })).toBe("true");
   expect(marker()).toBe(true);
   expect(run(read, {})).toBe("true");
+});
+
+// The cli test preload (bunfig.toml, src/test-helpers/remoteMarker.ts) pins the
+// marker's verdict, so a cloud host's own ~/.codecast/remote-device never makes
+// every test in the run take the remote-device path.
+test("the test preload starts the run as a laptop, and clearing an override returns to its pin rather than the host's disk", () => {
+  expect(pinnedRemoteMarker()).toBe(false);
+  expect(process.env.CODECAST_REMOTE_DEVICE).toBeUndefined();
+  const prev = process.env.CODECAST_REMOTE_DEVICE;
+  delete process.env.CODECAST_REMOTE_DEVICE;
+  try {
+    expect(isRemoteDevice()).toBe(false);
+    setRemoteMarkerForTests(true);
+    expect(isRemoteDevice()).toBe(true);
+    setRemoteMarkerForTests(null);
+    expect(isRemoteDevice()).toBe(false);
+  } finally {
+    setRemoteMarkerForTests(null);
+    if (prev === undefined) delete process.env.CODECAST_REMOTE_DEVICE; else process.env.CODECAST_REMOTE_DEVICE = prev;
+  }
 });

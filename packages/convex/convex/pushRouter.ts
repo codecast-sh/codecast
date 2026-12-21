@@ -33,8 +33,10 @@ import {
   type PresenceRow,
 } from "./presencePolicy";
 import { canAccessConversation, viewingAccessStamp, workspaceGrantsAccess, workspaceKey } from "./lib/access";
+import { recordView } from "./lib/sessionViews";
 import type { Id } from "./_generated/dataModel";
 import { PUSH_TYPE_LABELS } from "./lib/pushPrivacy";
+import { serverStamp } from "./lib/expoPushMessage";
 import { DECISION_PUSH_TYPE, liveDecisionPush, settleDecisionWaiting } from "./lib/decisionRing";
 
 // Client heartbeats every ~30s while visible; background browser tabs get
@@ -111,8 +113,9 @@ export async function readPresence(
 // Aggregate body for a multi-row flush, grouped by notification type.
 export function summarizePushBatch(
   rows: Array<{ type?: string; title: string; body: string; data?: any }>,
+  forceAggregate = false,
 ): { title: string; body: string; data: any } {
-  if (rows.length === 1) {
+  if (rows.length === 1 && !forceAggregate) {
     const r = rows[0];
     return { title: r.title, body: r.body, data: r.data ?? {} };
   }
@@ -258,6 +261,11 @@ export type MissedPush = RoutedPushContent & {
   seq: number;
   epoch: string;
   created_at: number;
+  /** The deployment's own stamp (lib/expoPushMessage serverStamp), the one a
+   *  live push carries as data.server: the ring stores the data before that
+   *  stamp goes on, so a replayed copy gets it from here. Null on a
+   *  deployment that does not know its address. */
+  server?: string | null;
 };
 
 // The cut, pure so both epoch cases are testable without a db. A matching epoch
@@ -317,7 +325,9 @@ export async function readMissedSince(
     if (await workspaceGrantsAccess(ctx, userId, row.workspace)) mine.push(row);
   }
   mine.sort((a, b) => a.seq - b.seq);
+  const server = serverStamp();
   const entries = selectMissedSince(mine as MissedPush[], args).map((row) => ({
+    server,
     key: row.key,
     seq: row.seq,
     epoch: row.epoch,
@@ -485,21 +495,6 @@ export async function performPushFlush(ctx: any, userId: any): Promise<void> {
   }
   if (sendable.length === 0) return;
 
-  const { title, body, data } = summarizePushBatch(sendable);
-  // A single row keeps its subtitle ("#team"); a batch has no one "where".
-  const subtitle = sendable.length === 1 ? sendable[0].subtitle : undefined;
-  // Chat banners ride their own Android channel and, when addressed to the
-  // person (a mention, a DM line, @here), the time-sensitive interruption
-  // level — a message TO you should raise a Focus-respecting banner, not sit
-  // in the summary tray.
-  const CHAT_TYPES = new Set(["chat_mention", "chat_reply", "chat_here", "chat_dm", "chat_added", "chat_post"]);
-  // Addressed to this person by construction — a direct mention, or a session
-  // of theirs that stopped and is waiting on them. Those ride the
-  // time-sensitive interruption level so they break through a Focus mode; an
-  // agent that has stopped is the one thing the human cannot afford to miss.
-  const ADDRESSED = new Set(["chat_mention", "chat_dm", "chat_here", "session_idle", "permission_request", DECISION_PUSH_TYPE]);
-  const isChat = sendable.some((r: any) => CHAT_TYPES.has(r.type));
-  const addressed = sendable.some((r: any) => ADDRESSED.has(r.type));
   // The icon badge is the bell's own number, so the phone and the app agree.
   const unread = await ctx.db
     .query("notifications")
@@ -507,13 +502,89 @@ export async function performPushFlush(ctx: any, userId: any): Promise<void> {
       q.eq("recipient_user_id", userId).eq("read", false))
     .take(100);
   for (const row of sendable) await ctx.db.delete(row._id);
-  const channelId = isChat ? "chat" : undefined;
-  const interruptionLevel = addressed ? "time-sensitive" : undefined;
+  for (const batch of planPushBatches(sendable)) {
+    await sendPushBatch(ctx, user!, batch, Math.min(unread.length, 99));
+  }
+}
+
+// Chat banners ride their own Android channel and, when addressed to the
+// person (a mention, a DM line, @here), the time-sensitive interruption
+// level — a message TO you should raise a Focus-respecting banner, not sit
+// in the summary tray.
+const CHAT_TYPES = new Set(["chat_mention", "chat_reply", "chat_here", "chat_dm", "chat_added", "chat_post"]);
+// Addressed to this person by construction — a direct mention, or a session
+// of theirs that stopped and is waiting on them. Those ride the
+// time-sensitive interruption level so they break through a Focus mode; an
+// agent that has stopped is the one thing the human cannot afford to miss.
+const ADDRESSED = new Set(["chat_mention", "chat_dm", "chat_here", "session_idle", "permission_request", DECISION_PUSH_TYPE]);
+
+// Pushes that ask the person something. The newest three go out on their own;
+// older overflow folds into the aggregate so a burst cannot buzz without bound.
+export const INDIVIDUAL_PUSH_TYPES: ReadonlySet<string> = new Set([
+  "permission_request",
+  DECISION_PUSH_TYPE,
+  "decision_passed",
+  "decision_escalated",
+  "decision_assigned",
+]);
+
+const DECISION_EVENT_PUSH_TYPES: ReadonlySet<string> = new Set([
+  "decision_passed",
+  "decision_escalated",
+  "decision_assigned",
+]);
+
+export type PlannedPushBatch<T> = { rows: T[]; aggregate: boolean };
+
+/**
+ * What one flush sends, in order: the newest three unique questions on their
+ * own pushes, oldest first, then older questions and everything else folded
+ * into one. Two questions of one type about the same thing (one session asking
+ * for permission twice inside the window) are one push, the newer.
+ */
+export function planPushBatches<T extends { type?: string; created_at?: number; data?: any }>(rows: T[]): PlannedPushBatch<T>[] {
+  const questions = new Map<string, T>();
+  const rest: T[] = [];
+  rows.forEach((row, i) => {
+    if (!row.type || !INDIVIDUAL_PUSH_TYPES.has(row.type)) { rest.push(row); return; }
+    const decisionEvent = DECISION_EVENT_PUSH_TYPES.has(row.type);
+    // A handoff's conversation and entity both name the session; the decision id
+    // distinguishes its cards. Waiting cards stay grouped by their session.
+    const about = decisionEvent
+      ? row.data?.decision_id ?? row.data?.link ?? row.data?.conversationId ?? row.data?.entity_id
+      : row.data?.conversationId ?? row.data?.entity_id;
+    const key = about
+      ? `${row.type}:${about}:${decisionEvent ? "" : row.data?.entity_id ?? ""}`
+      : `row:${i}`;
+    const held = questions.get(key);
+    if (!held || (row.created_at ?? 0) >= (held.created_at ?? 0)) questions.set(key, row);
+  });
+  const ordered = [...questions.values()].sort((a, b) => (a.created_at ?? 0) - (b.created_at ?? 0));
+  const batches: PlannedPushBatch<T>[] = ordered.slice(-3).map((row) => ({ rows: [row], aggregate: false }));
+  const overflow = ordered.slice(0, -3);
+  if (overflow.length > 0) {
+    // Overflow is an aggregate even when exactly one question falls off the cap.
+    batches.push({ rows: [...overflow, ...rest], aggregate: true });
+  } else if (rest.length > 0) {
+    batches.push({ rows: rest, aggregate: rest.length > 1 });
+  }
+  return batches;
+}
+
+// One push to the phone for one batch of outbox rows: recorded in the ring,
+// then handed to Expo.
+async function sendPushBatch(ctx: any, user: any, batch: PlannedPushBatch<any>, badge: number): Promise<void> {
+  const rows = batch.rows;
+  const { title, body, data } = summarizePushBatch(rows, batch.aggregate);
+  // A single row keeps its subtitle ("#team"); an aggregate has no one "where".
+  const subtitle = !batch.aggregate && rows.length === 1 ? rows[0].subtitle : undefined;
+  const channelId = rows.some((r: any) => CHAT_TYPES.has(r.type)) ? "chat" : undefined;
+  const interruptionLevel = rows.some((r: any) => ADDRESSED.has(r.type) || r.data?.timeSensitive === true) ? "time-sensitive" : undefined;
   // Stamp and retain BEFORE the send: the ring is what a phone that misses this
   // push reads back, and the same {seq, epoch, key} rides the payload so a live
   // arrival and its replayed copy are recognisably one notification.
-  const stamp = await recordRoutedPush(ctx, user!, {
-    type: sendable.length === 1 ? sendable[0].type : "aggregate",
+  const stamp = await recordRoutedPush(ctx, user, {
+    type: batch.aggregate ? "aggregate" : rows[0].type,
     title,
     subtitle,
     body,
@@ -522,7 +593,7 @@ export async function performPushFlush(ctx: any, userId: any): Promise<void> {
     interruption_level: interruptionLevel,
   });
   await ctx.scheduler.runAfter(0, internal.notifications.sendPushNotification, {
-    push_token: user!.push_token!,
+    push_token: user.push_token!,
     title,
     subtitle,
     body,
@@ -534,8 +605,8 @@ export async function performPushFlush(ctx: any, userId: any): Promise<void> {
     },
     channel_id: channelId,
     interruption_level: interruptionLevel,
-    badge: Math.min(unread.length, 99),
-    user_id: userId,
+    badge,
+    user_id: user._id,
   });
 }
 
@@ -557,17 +628,33 @@ export const flush = internalMutation({
 // when the id changes (the row is hot, see ct-44788), and a changed id is
 // checked against conversation access first: a client cannot claim to sit in
 // a session it cannot open.
+//
+// A report that names its window (client_id, surface) also feeds that
+// window's own line in the person's session view log (lib/sessionViews.ts),
+// where only a focused window counts as viewing. The log is the person's
+// alone; nothing of it reaches user_presence or the roster.
 export const reportPresence = mutation({
   args: {
     focused: v.boolean(),
     idle_ms: v.number(),
     viewing_conversation_id: v.optional(v.id("conversations")),
+    client_id: v.optional(v.string()),
+    surface: v.optional(v.string()),
+    visible: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) return;
     const now = Date.now();
     const lastInputAt = now - Math.max(0, Math.min(args.idle_ms, 7 * 24 * 3600_000));
+    if (args.client_id && args.surface) {
+      await recordView(ctx, userId, { surface: args.surface, clientId: args.client_id }, {
+        viewing: args.viewing_conversation_id ?? null,
+        focused: args.focused,
+        hidden: args.visible === false,
+        lastInputAt,
+      }, now);
+    }
     const existing = await ctx.db
       .query("user_presence")
       .withIndex("by_user", (q: any) => q.eq("user_id", userId))

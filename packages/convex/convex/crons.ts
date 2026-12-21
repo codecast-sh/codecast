@@ -7,16 +7,34 @@ crons.interval("recover pending sync delivery", { minutes: 1 }, (internal as any
 
 // Read Expo push receipts, where a revoked APNs key shows (pushReceipts.ts).
 crons.interval("check push receipts", { minutes: 30 }, (internal as any).pushReceipts.sweep, {});
+// Relay tickets live only as long as Expo keeps their receipts (pushReceipts.ts).
+crons.interval("prune push relay tickets", { hours: 1 }, (internal as any).pushReceipts.pruneRelayTickets, {});
 // Outside agents over MCP: expired codes, unapproved clients, lapsed grants (mcpAuth.sweep).
+// Receipts of new-mail events from Whisk past their week (whiskEvents.ts).
+crons.interval("prune whisk mail receipts", { hours: 6 }, (internal as any).whiskEvents.pruneReceipts, {});
+// Receipts of new-text envelopes from the person's Macs past their week (imsgEvents.ts).
+crons.interval("prune imsg event receipts", { hours: 6 }, (internal as any).imsgEvents.pruneReceipts, {});
 crons.interval("mcp grant sweep", { hours: 1 }, (internal as any).mcpAuth.sweep, {});
 // Sign-in requests filled from a person's Chrome: laptops back online, signed-out sites due again (signinAutofill.ts).
 crons.interval("sign-in autofill", { minutes: 10 }, (internal as any).signinAutofill.sweep, {});
 // Meeting bots from connected calendars: read each a week ahead, schedule
 // the bots people switched on (meetingCalendar.ts).
 crons.interval("meeting bot calendars", { minutes: 10 }, (internal as any).meetingCalendar.syncAll, {});
+// Meeting bots whose Recall webhooks were missed: read them back from Recall
+// and end the calls they left open (meetingBotsSweep.ts).
+crons.interval("meeting bot recovery", { minutes: 10 }, (internal as any).meetingBotsSweep.sweep, {});
+
+// Rows that coalesce a burst of Kaneo deliveries, past their few-second window (kaneoWebhooks.ts).
+crons.interval("prune kaneo delivery rows", { minutes: 5 }, (internal as any).kaneoWebhooks.pruneDeliveries, {});
 
 // The session lifecycle trail keeps 60 days (conversationEvents.ts).
 crons.interval("prune conversation events", { hours: 6 }, (internal as any).conversationEvents.prune, {});
+crons.interval("prune shared mcp call log", { hours: 6 }, (internal as any).mcpGateway.prune, {});
+// The session view log (sessionViews.ts): close the rows of clients that went
+// quiet, and keep 120 days.
+crons.interval("close quiet session views", { minutes: 5 }, (internal as any).sessionViews.closeStale, {});
+crons.interval("prune session views", { hours: 6 }, (internal as any).sessionViews.prune, {});
+crons.interval("prune session recaps", { hours: 6 }, (internal as any).sessionRecaps.prune, {});
 // Weekly card (weeklyCards.ts): once a person's local Monday begins, last
 // week's card is built and a quiet bell row says it is ready. Reads only the
 // people who turned it on.
@@ -28,11 +46,17 @@ crons.interval("weekly card sweep", { hours: 1 }, (internal as any).weeklyCards.
 // problems with no score or a newer finding, under a $2 daily cap
 // (problemScores.ts). The 15-minute tick collects a batch soon after it ends.
 crons.interval("score agent-review problems", { minutes: 15 }, internal.problemScores.tick, {});
+// Codecast's approval status on every open pull request of an opted-in repository, worked out again so a dropped
+// webhook never strands one (changeApprovals.sweep); unchanged statuses are not posted again.
+crons.interval("approval status sweep", { minutes: 30 }, (internal as any).changeApprovals.sweep, {});
 // Group the findings that came in while grouping could not compare them (the budget refused, or the embedding failed):
 // they wait held instead of opening a problem each (findingRegroup.ts).
 crons.interval("group findings grouping refused", { minutes: 10 }, internal.findingRegroup.groupAwaiting, {});
 // A problem under a live flow's bar that got no new finding in the bar's days closes; a new one reopens it (sd-1700).
 crons.interval("close quiet problems under a live flow bar", { hours: 6 }, internal.liveFlowQuiet.sweepAll, {});
+// A card every queue hides while its run still waits on it, or one still pending on a done or dropped task, tells the
+// session that can act on it, once per card and reason (hiddenCards.ts).
+crons.interval("tell sessions their card is hidden or its task closed", { minutes: 15 }, (internal as any).hiddenCards.tellHiddenCards, {});
 
 crons.interval("summarize long assistant conversations", { minutes: 10 }, internal.assistant.longHistory.compress, {});
 
@@ -104,6 +128,14 @@ crons.interval(
   {}
 );
 
+// Codecast's CI pool: wake a host when CI work waits, stop idle hosts after CI_POOL_IDLE_MINUTES, default 5 (ciPool.ts; off until CI_POOL_ENABLED).
+crons.interval(
+  "ci pool power",
+  { seconds: 60 },
+  internal.ciPool.tick,
+  {}
+);
+
 crons.interval(
   "reconcile cloud wake requests",
   { seconds: 60 },
@@ -146,6 +178,14 @@ crons.interval(
   internal.permissions.expireOfflinePermissions
 );
 
+// A team machine's admin daemon down for an hour tells its admin. Its own
+// entry, like the two above, so a failure in one alert never stops the other.
+crons.interval(
+  "check team machine admin daemons",
+  { minutes: 5 },
+  internal.daemonLogs.checkTeamHostAdminDaemons
+);
+
 crons.interval(
   "check daemon loop freeze",
   { minutes: 5 },
@@ -177,6 +217,12 @@ crons.interval(
   "prune stale remote browser frames",
   { hours: 6 },
   internal.browserStream.pruneStaleFrames
+);
+
+crons.interval(
+  "prune reply streams",
+  { hours: 1 },
+  internal.replyStreams.prune
 );
 
 crons.interval(
@@ -463,6 +509,9 @@ crons.interval("deploy waiting fixes as the line's role", { minutes: 10 }, (inte
 // Deploy targets (deploys.md DP11, DP13): read each json live reader (a release's latest.json), and send the targets that go out by themselves when CI on main is green.
 crons.interval("read deploy targets' live readers", { minutes: 5 }, (internal as any).deployTargets.pollLiveReaders, {});
 crons.interval("deploy targets that go out on green CI", { minutes: 10 }, (internal as any).deployTargets.autoDeployTargets, {});
+crons.interval("codecast's deploy queue: send what waits once nothing is going out", { minutes: 2 }, (internal as any).deployDispatch.sweep, {});
+crons.interval("deploy sends no daemon picked up: move them to a standby machine or cut them on GitHub", { minutes: 2 }, (internal as any).deploySenders.sweepUnclaimedSends, {});
+crons.interval("production pauses: lift what a green commit ended, remind who lifts the rest", { minutes: 5 }, (internal as any).deployRollback.sweep, {});
 
 // Promotions a source's hourly cap held back (ingest.promoteDue): filed as the
 // window has room, so a burst of new groups reaches the line late, never not at all.
@@ -540,6 +589,23 @@ crons.cron(
   "prune moments",
   "35 2 * * *",
   internal.moments.prune,
+  {}
+);
+
+// Each person's priorities pass runs once a day, for every pair with new work
+// (priorityPassSweep.ts; its DAILY_PASS_UTC names this time for the list's "Next pass").
+crons.cron("priorities daily pass", "50 10 * * *", (internal as any).priorityPassSweep.sweep, {});
+
+// A session's own moves reach its priority's status only here: every open
+// priority settles against its work path (priorityWorkSweep.ts).
+crons.interval("priorities work sweep", { minutes: 15 }, (internal as any).priorityWorkSweep.sweep, {});
+
+crons.interval(
+  // Pin trail rows older than 30 days (prioritiesSchema.ts): the priorities
+  // pass reads only what came after its last run.
+  "prune old thread state events",
+  { hours: 24 },
+  (internal as any).threadStateEvents.prune,
   {}
 );
 
@@ -656,5 +722,8 @@ crons.interval("resume stalled data deletions", { minutes: 15 }, internal.regula
 
 // Dashboards with a refresh schedule read their queries while nobody has them open, so KPI alerts can fire (dataQueries.ts).
 crons.interval("refresh scheduled dashboards", { minutes: 10 }, internal.dataQueries.runSchedules, {});
+
+// Replays texts the Linq webhook missed (channels/linqInbound.reconcile); the cursor holds on any error.
+crons.interval("reconcile linq line", { minutes: 10 }, internal.channels.linqInbound.reconcile, {});
 
 export default crons;

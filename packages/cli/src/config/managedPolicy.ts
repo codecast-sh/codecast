@@ -241,6 +241,9 @@ export function stripManagedPolicy<T extends Config>(config: T): T {
   return out as T;
 }
 
+const same = <T extends Config>(c: T): T => c;
+export const serverOverlay = { apply: same, strip: same, only: (): Config | null => null, help: () => "" };
+
 /** Config keys a policy key decides, for `cast config`. excluded_paths is absent: the person may add their own. */
 const LOCKED_CONFIG_KEYS: Record<string, ManagedPolicyKey> = {
   convex_url: "convex_url",

@@ -627,9 +627,12 @@ export function recordingAudience(roomKey?: string | null): string {
  *  audience; on a public link only when somebody shares the video on it
  *  (shareIncludesVideo: off on every link until turned on); and a single
  *  picture from it by link only from whoever may share the video, or the
- *  person whose screen the picture shows (mayShareFrame). */
+ *  person whose screen the picture shows (mayShareFrame). While it records, an
+ *  agent the call feeds live is also shown a shared screen as pictures, which
+ *  stay in that agent's session for whoever can read it (convex callShareFeed),
+ *  the way the call's words fed to it already do. */
 export function recordingKeptWords(roomKey?: string | null): string {
-  return `The video stays with the call, where ${recordingAudience(roomKey)} can watch it, and anyone with the call's public link if someone shares the video on it. Whoever recorded it, or the person whose screen a picture shows, can also share single pictures from it by link.`;
+  return `The video stays with the call, where ${recordingAudience(roomKey)} can watch it, and anyone with the call's public link if someone shares the video on it. Whoever recorded it, or the person whose screen a picture shows, can also share single pictures from it by link. Agents taking part in the call see pictures of a shared screen, kept in their sessions.`;
 }
 
 /** Why a picture from a recording was not put on a public link: who may (the

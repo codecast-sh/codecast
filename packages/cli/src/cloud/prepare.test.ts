@@ -263,21 +263,21 @@ describe("shared checkout helpers (ct-49428)", () => {
     expect(parseAcquireOutput(ROOT_WORKSPACE_NAME, `bun install v1\n${out}\n`)).toEqual({ name: ROOT_WORKSPACE_NAME, path: "/home/ubuntu/work/r", branch: "codecast/cloud-abc123", ports: { web: 3221 }, created: false });
   });
 
-  test("fetchRootOccupant applies the shared rule to cloud.hostSessions and honours excludeId", async () => {
+  test("fetchRootOccupant applies the shared rule to cloud.hostSessionsPage and honours excludeId", async () => {
     const rows = [
       { conversation_id: "conv_iso", short_id: "iso0001", title: "isolated", status: "active", cloud_workspace: "isolated", project_path: "/home/ubuntu/work/r/.codecast/worktrees/x" },
       { conversation_id: "conv_sh", short_id: "sh00001", title: "shared one", status: "active", cloud_workspace: "shared", cloud_checkout_path: "/home/ubuntu/work/r", project_path: "/home/ubuntu/work/r" },
     ];
     const queries: unknown[] = [];
-    const client = { query: async (_fn: unknown, args: unknown) => { queries.push(args); return rows; } };
-    const api = { cloud: { hostSessions: "hostSessions" } };
+    const client = { query: async (_fn: unknown, args: unknown) => { queries.push(args); return { rows, cursor: null, done: true }; } };
+    const api = {};
     expect(await fetchRootOccupant(client, api, "tok", "box", "/home/ubuntu/work/r")).toEqual({ conversation_id: "conv_sh", short_id: "sh00001", title: "shared one" });
-    expect(queries).toEqual([{ api_token: "tok", device_id: "box" }]);
+    expect(queries).toEqual([{ api_token: "tok", device_id: "box", cursor: null }]);
     expect(await fetchRootOccupant(client, api, "tok", "box", "/home/ubuntu/work/r", "conv_sh")).toBeNull();
     expect(await fetchRootOccupant(client, api, "tok", "box", "/home/ubuntu/work/other")).toBeNull();
     // hostSessions returns session_error as a boolean: a failed pending claim frees the root through it.
     const failed = [{ ...rows[1], cloud_placement: "pending", session_error: true }];
-    const failedClient = { query: async () => failed };
+    const failedClient = { query: async () => ({ rows: failed, cursor: null, done: true }) };
     expect(await fetchRootOccupant(failedClient, api, "tok", "box", "/home/ubuntu/work/r")).toBeNull();
   });
 

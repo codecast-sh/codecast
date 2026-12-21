@@ -12,7 +12,7 @@ import { convexTest } from "convex-test";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
 import { classifyWorkStates } from "./conversations";
-import { deriveConversationVerdict } from "./notifications";
+import { deriveConversationVerdict } from "./lib/conversationVerdict";
 
 const NOW = 1_800_000_000_000;
 const HOUR = 60 * 60 * 1000;
@@ -51,8 +51,9 @@ describe("cast sessions and the inbox agree on a verified wake", () => {
     ["a task blocker quiet 4 days", { armed_trigger_kind: "none", parked_wake_kind: "blocker", updated_at: NOW - 96 * HOUR }, "dormant"],
     ["held by a wait", { armed_trigger_kind: "none", parked_wake_kind: "wait" }, "dormant"],
     ["a wait past its 72h", { armed_trigger_kind: "none", parked_wake_kind: "wait", updated_at: NOW - 73 * HOUR }, "needs_input"],
-    // A run needs its spawner's machine; with no daemon nothing delivers its wake.
-    ["held only by a run, with no daemon", { armed_trigger_kind: "none", parked_wake_kind: "run" }, "needs_input"],
+    // A run's end resumes its spawner though its pane is gone (ct-112910).
+    ["held only by a run, with no daemon", { armed_trigger_kind: "none", parked_wake_kind: "run" }, "dormant"],
+    ["a run past its 72h", { armed_trigger_kind: "none", parked_wake_kind: "run", updated_at: NOW - 73 * HOUR }, "needs_input"],
     ["a blocked pin", { thread_state_status: "blocked" }, "needs_input"],
     // A turn opened after the pin (a session message): the pin is not its answer.
     ["a pin older than the latest turn", { thread_state_at: NOW - 6 * HOUR, last_turn_at: NOW - 5 * HOUR }, "needs_input"],
@@ -63,6 +64,25 @@ describe("cast sessions and the inbox agree on a verified wake", () => {
     const conv = lead(extra);
     expect(inboxState(conv)).toBe(want);
     expect(await cliState(conv)).toBe(want);
+  });
+
+  // The push and Lock Screen verdict reads the trigger from the row, as the
+  // inbox does: scanning the owner's every armed trigger to judge one row read
+  // past Convex's 100 MB limit (liveActivity:currentState, Dec 18).
+  test.each([
+    ["a standing trigger home", {}, "dormant"],
+    ["a once trigger home after a done pin", { armed_trigger_kind: "once", thread_state_status: "done", last_message_preview: null, last_turn_origin: "machine" }, null],
+    ["no trigger", { armed_trigger_kind: "none" }, "needs_input"],
+  ])("the push verdict files %s from the row alone", async (_name, extra, want) => {
+    const conv = lead(extra);
+    const fake = makeFakeDb({ conversations: [conv], managed_sessions: [], agent_tasks: [], messages: [] });
+    const db = { ...fake, query: (table: string) => {
+      if (table === "agent_tasks") throw new Error("read agent_tasks");
+      return fake.query(table);
+    } };
+    const push = (await deriveConversationVerdict({ db }, conv, null, NOW)).state;
+    expect(push).toBe(inboxState(conv) as any);
+    if (want) expect(push).toBe(want as any);
   });
 
   // A daemon-declared dormant that names no wake the system can verify holds
@@ -103,8 +123,8 @@ describe("cast sessions and the inbox agree on a verified wake", () => {
 });
 
 // `cast feed`, `cast search` and `cast context` count a producing subagent
-// child as the inbox and the push do: a settled parent is parked on it.
-describe("a producing subagent child parks its settled parent on every surface", () => {
+// child as the inbox and the push do: a settled parent is working through it.
+describe("a producing subagent child keeps its settled parent working on every surface", () => {
   test("pinned dormant, daemon dormant, quiet 3h, child produced 10s ago", async () => {
     const t = convexTest(schema, allModules);
     const now = Date.now();
@@ -126,7 +146,7 @@ describe("a producing subagent child parks its settled parent on every surface",
       const inbox = await classifyWorkStates(ctx, user, [row], new Map([[String(parent), kids]]), now);
       return { cli: cli.work_state, inbox: inbox.get(String(parent)) };
     });
-    expect(out).toEqual({ cli: "dormant", inbox: "dormant" });
+    expect(out).toEqual({ cli: "working", inbox: "working" });
   });
 });
 
@@ -141,7 +161,14 @@ describe("a fresh pin speaks over a decayed idle on every surface", () => {
     ["pinned dormant on a blocker", { thread_state_status: "dormant", parked_wake_kind: "blocker" }, "dormant"],
     ["a pin older than the last turn", { thread_state_status: "done", turnAfterPin: HOUR }, "needs_input"],
     // Strict, as the daemon compares: a turn seconds after the pin is one it never answered.
-    ["a cast send 3s after a done pin", { thread_state_status: "done", turnAfterPin: 3_000, last_turn_origin: "machine" }, "needs_input"],
+    ["a person's message 3s after a done pin", { thread_state_status: "done", turnAfterPin: 3_000, last_turn_origin: "person" }, "needs_input"],
+    // A turn a machine opened (a cast send, a worker's report) keeps the pin
+    // unless that turn's settle verdict asks the person (ct-112385).
+    ["a cast send 3s after a done pin", { thread_state_status: "done", turnAfterPin: 3_000, last_turn_origin: "machine" }, "done"],
+    ["a cast send after a done pin, answered asking", { thread_state_status: "done", turnAfterPin: 3_000, last_turn_origin: "machine", asks: true }, "needs_input"],
+    ["the daemon reported idle after a worker's report under a done pin", { thread_state_status: "done", turnAfterPin: HOUR, last_turn_origin: "machine", daemon: "idle" }, "done"],
+    ["the daemon reported idle after a worker's report under a dormant pin on a blocker", { thread_state_status: "dormant", parked_wake_kind: "blocker", turnAfterPin: HOUR, last_turn_origin: "machine", daemon: "idle" }, "dormant"],
+    ["the daemon reported idle after a worker's report, answered asking", { thread_state_status: "dormant", parked_wake_kind: "blocker", turnAfterPin: HOUR, last_turn_origin: "machine", daemon: "idle", asks: true }, "needs_input"],
     ["a person's yes 8s after a dormant pin", { thread_state_status: "dormant", parked_wake_kind: "blocker", turnAfterPin: 8_000, last_turn_origin: "person" }, "needs_input"],
     ["no turn stamp", { thread_state_status: "done", last_turn_at: undefined }, "needs_input"],
     // An idle the daemon reported itself always wins over a fresh pin.
@@ -151,9 +178,11 @@ describe("a fresh pin speaks over a decayed idle on every surface", () => {
     const t = convexTest(schema, allModules);
     const now = Date.now();
     const pinnedAt = now - 3 * HOUR;
-    const { turnAfterPin, daemon = "working", ...rest } = extra as Record<string, any>;
+    const { turnAfterPin, daemon = "working", asks, ...rest } = extra as Record<string, any>;
     const fields: Record<string, unknown> = { thread_state_at: pinnedAt, last_turn_at: pinnedAt - 60_000, ...rest };
     if (turnAfterPin !== undefined) fields.last_turn_at = pinnedAt + turnAfterPin;
+    // The settle classifier read that turn's final words as an ask.
+    if (asks) Object.assign(fields, { settle_verdict: "needs_input", settle_verdict_at: pinnedAt + 1 });
     const out = await t.run(async (ctx: any) => {
       const user = await ctx.db.insert("users", { name: "Me" } as any);
       const id = await ctx.db.insert("conversations", {
@@ -222,5 +251,36 @@ describe("a legacy pin agrees on every surface", () => {
       return { cli, server, push, replica };
     });
     expect(out).toEqual({ cli: want, server: want, push: want, replica: want });
+  });
+});
+
+// The jx7csbw shape (ct-112915): the agent pinned done, a background
+// command's <task-notification> opened a machine turn 84ms later, and the
+// turn ended with no new pin, so the daemon reported idle. Its clocks were in
+// sync and the carry already filed it done; why it showed Needs You is
+// unconfirmed. The clock-order case is hardening: the pin's time is the
+// server's clock and the turn's the machine's, so a machine clock a few
+// hundred ms behind must not undo the carry. A person's turn or an asking
+// verdict still files Needs You.
+describe("a done pin over a background task's notification, either clock order", () => {
+  const PIN = NOW - 2 * HOUR;
+  const base = (extra: Record<string, unknown>) => ({
+    _id: "conversations_notified", user_id: OWNER, status: "active", agent_type: "claude_code",
+    updated_at: PIN + 15_000, message_count: 175, last_message_role: "assistant",
+    thread_state_status: "done", thread_state_at: PIN, last_turn_origin: "machine", ...extra,
+  });
+  const idle = (conv: { _id: string; updated_at: number }) => ({
+    _id: "managed_notified", user_id: OWNER, conversation_id: conv._id, agent_status: "idle",
+    agent_status_updated_at: conv.updated_at, last_heartbeat: NOW - 5_000,
+  });
+  test.each([
+    ["the notification reads 84ms after the pin", { last_turn_at: PIN + 84 }, "done"],
+    ["the machine clock is behind: the notification reads 300ms before the pin", { last_turn_at: PIN - 300 }, "done"],
+    ["a person's turn after the pin", { last_turn_at: PIN + 84, last_turn_origin: "person" }, "needs_input"],
+    ["the turn's settle verdict asks", { last_turn_at: PIN + 84, settle_verdict: "needs_input", settle_verdict_at: PIN + 15_000 }, "needs_input"],
+  ])("%s", async (_name, extra, want) => {
+    const conv = base(extra);
+    expect(inboxState(conv, idle(conv))).toBe(want);
+    expect(await cliState(conv, idle(conv))).toBe(want);
   });
 });

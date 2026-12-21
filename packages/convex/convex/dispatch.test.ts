@@ -1139,6 +1139,18 @@ describe("thread read side effects: both arg shapes", () => {
     }]);
   });
 
+  test("a decision key reads and archives; only its id half is id-checked", async () => {
+    const { ctx, calls } = makeCtx();
+    const DECISION_KEY = `decision:${"d".repeat(32)}`;
+    await run(ctx, "markThreadRead", ["decision", DECISION_KEY]);
+    await run(ctx, "dismissThread", ["decision", DECISION_KEY]);
+    await run(ctx, "dismissThread", ["decision", "decision:stub"]);
+    expect(calls).toEqual([
+      { name: "threads:markRead", args: { kind: "decision", root_key: DECISION_KEY } },
+      { name: "threads:dismiss", args: { kind: "decision", root_key: DECISION_KEY } },
+    ]);
+  });
+
   test("stub ids and unknown kinds are dropped, not forwarded", async () => {
     const { ctx, calls } = makeCtx();
     await run(ctx, "markThreadRead", ["local-stub-id"]); // legacy shape, stub
@@ -1147,40 +1159,38 @@ describe("thread read side effects: both arg shapes", () => {
     expect(calls).toEqual([]);
   });
 
-  test("markAllThreadsRead with no args sweeps everything", async () => {
-    const { ctx, calls } = makeCtx();
-    await run(ctx, "markAllThreadsRead", []);
-    expect(calls).toEqual([{ name: "threads:markAllRead", args: {} }]);
-  });
-
-  test("markAllThreadsRead forwards a valid team and kind, drops invalid ones", async () => {
-    const { ctx, calls } = makeCtx();
-    await run(ctx, "markAllThreadsRead", [TEAM, "comment"]);
-    await run(ctx, "markAllThreadsRead", ["team-stub", "channel"]);
-    expect(calls).toEqual([
-      { name: "threads:markAllRead", args: { team_id: TEAM, kind: "comment" } },
-      { name: "threads:markAllRead", args: {} },
-    ]);
-  });
-
-  test("a legacy one-argument call is chat's sweep; \"all\" is the explicit unscoped one", async () => {
-    const { ctx, calls } = makeCtx();
-    await run(ctx, "markAllThreadsRead", [TEAM]); // old bundle: chat only
-    await run(ctx, "markAllThreadsRead", [TEAM, "all"]);
-    await run(ctx, "markAllThreadsRead", [null, "page"]);
-    expect(calls).toEqual([
-      { name: "threads:markAllRead", args: { team_id: TEAM, kind: "chat" } },
-      { name: "threads:markAllRead", args: { team_id: TEAM } },
-      { name: "threads:markAllRead", args: { kind: "page" } },
-    ]);
-  });
-
   test("markThreadRead forwards the page kind", async () => {
     const { ctx, calls } = makeCtx();
     const ART = "a".repeat(32);
     await run(ctx, "markThreadRead", ["page", ART]);
     await run(ctx, "markThreadRead", ["page", "pagestub-1"]); // stub dropped
     expect(calls).toEqual([{ name: "threads:markRead", args: { kind: "page", root_key: ART } }]);
+  });
+
+  test("markEveryThreadRead sweeps every workspace, narrowed to a known kind; an unknown kind sweeps nothing", async () => {
+    const { ctx, calls } = makeCtx();
+    await run(ctx, "markEveryThreadRead", ["all"]);
+    await run(ctx, "markEveryThreadRead", ["code"]);
+    await run(ctx, "markEveryThreadRead", ["channel"]);
+    expect(calls).toEqual([
+      { name: "threads:markAllRead", args: { every_workspace: true } },
+      { name: "threads:markAllRead", args: { every_workspace: true, kind: "code" } },
+    ]);
+  });
+
+  test("a code thread's read mark and Done reach the server; a key that is not a code key is dropped", async () => {
+    const { ctx, calls } = makeCtx();
+    const LINE = "codecast-sh/codecast@abc123#file:src/a.ts:42";
+    const GENERAL = "codecast-sh/codecast@#global";
+    await run(ctx, "markThreadRead", ["code", LINE]);
+    await run(ctx, "dismissThread", ["code", GENERAL]);
+    await run(ctx, "markThreadRead", ["code", "x".repeat(32)]); // an id, not a code key
+    await run(ctx, "dismissThread", ["code", "codecast@abc#global"]); // no owner/repo
+    await run(ctx, "markThreadRead", ["code", "codecast-sh/codecast#global"]); // no ref
+    expect(calls).toEqual([
+      { name: "threads:markRead", args: { kind: "code", root_key: LINE } },
+      { name: "threads:dismiss", args: { kind: "code", root_key: GENERAL } },
+    ]);
   });
 
   test("addPageComment forwards slug or artifact id with the client_id; stubs are dropped", async () => {

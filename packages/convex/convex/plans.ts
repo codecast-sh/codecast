@@ -1,5 +1,8 @@
+import { normalizeRemoteAddress } from "@codecast/shared/contracts/remoteUrl";
 import { v } from "convex/values";
 import { claimShareToken } from "./lib/shareToken";
+import { linkFromPlan } from "./lib/priorityLinks";
+import { adoptSpinePlanOnBind, priorityOfOwnSession } from "./lib/prioritySessionRow";
 import { charterPatch, planCharterArgs } from "./lib/orgCharter";
 import { resolveActor } from "./lib/actor";
 import { mutation, query } from "./functions";
@@ -34,14 +37,15 @@ import { notFound } from "./lib/auth";
 import { docSourceForPlanSource } from "@codecast/shared/docs";
 import { renderFencedPlanRecord, renderFencedPlanTasks } from "@codecast/shared/tasks";
 import { inlineForeignText } from "@codecast/shared/contracts";
-import { listLiveManagedSessions, liveConversationIdSet } from "./lib/liveSessions";
+import { listRunningManagedSessions, liveConversationIdSet } from "./lib/liveSessions";
 import { graphOutside, sortGraphRefs, stampGraphStatus } from "./lib/taskGraph";
-import { patchDepMirror } from "./tasks";
+import { patchDepMirror } from "./lib/taskEdges";
+import { fromCallWorkspace, resolveFromCall } from "./callReads";
 import { isTeamMember, teamVisibleConvTeam } from "./privacy";
 import { linkConversationToEntityBestEffort } from "./conversationLinks";
 import { cliDocWriter, docLiveState, docRevision, writeDocBody } from "./lib/docBody";
 import { mergePlanEntries, recalcProgress } from "./lib/planProgress";
-import { filePlanUnderProject } from "./lib/planFiling";
+import { filePlanUnderProject, sessionDefaultProject } from "./lib/planFiling";
 import { messagingPolicyValidator } from "./lib/messagingPolicyValidator";
 export { canAccessPlan };
 
@@ -74,6 +78,12 @@ export const create = mutation({
     join_policy: v.optional(v.string()),
     join_k: v.optional(v.number()),
     messaging_policy: v.optional(messagingPolicyValidator),
+    // `cast plan create --from-call cl-42`: the call this plan came out of.
+    from_call: v.optional(v.string()),
+    // `cast plan create --team <name>|personal`: an explicit workspace wins
+    // over the session's team and the directory rule, as for tasks.
+    workspace: v.optional(v.union(v.literal("personal"), v.literal("team"))),
+    team_id: v.optional(v.id("teams")),
   },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token);
@@ -84,21 +94,29 @@ export const create = mutation({
     // nothing and the directory mapping decides.
     let created_from_conversation_id: Id<"conversations"> | undefined;
     let convTeamId: Id<"teams"> | undefined;
+    let originConv: any = null;
     if (args.conversation_id) {
       // Unresolvable session ref = create the plan without the link, never
       // reject the create (see resolveSessionConversation).
       const conv = await resolveSessionConversation(ctx, auth.userId, args.conversation_id);
+      originConv = conv;
       if (conv) {
         created_from_conversation_id = conv._id;
         convTeamId = teamVisibleConvTeam(conv);
       }
     }
 
-    const db = await createDataContext(ctx, {
-      userId: auth.userId,
-      project_path: args.project_path,
-      ...(convTeamId ? { workspace: "team" as const, team_id: convTeamId } : {}),
-    });
+    // A plan pulled from one person's own huddle is theirs (fromCallWorkspace).
+    const callWorkspace = await fromCallWorkspace(ctx, auth.userId, args.from_call);
+    const db = await createDataContext(ctx, callWorkspace
+      ? { userId: auth.userId, workspace: callWorkspace }
+      : args.workspace
+      ? { userId: auth.userId, workspace: args.workspace, team_id: args.team_id }
+      : {
+          userId: auth.userId,
+          project_path: args.project_path,
+          ...(convTeamId ? { workspace: "team" as const, team_id: convTeamId } : {}),
+        });
     let project_id: Id<"projects"> | undefined;
     if (args.project_id) {
       const pid = ctx.db.normalizeId("projects", args.project_id);
@@ -107,7 +125,10 @@ export const create = mutation({
       requireSameWorkspace(project, db.workspace, "project");
       project_id = pid;
     }
+    // A plan from a session files under the session's project when it names none.
+    if (!project_id) project_id = await sessionDefaultProject(ctx, auth.userId, originConv, db.workspace);
 
+    const from_call = (await resolveFromCall(ctx, auth.userId, args.from_call)) ?? undefined;
     const short_id = await nextShortId(ctx.db, "pl");
 
     const id = await db.insert("plans", {
@@ -128,6 +149,7 @@ export const create = mutation({
       entries: [],
       session_ids: [],
       created_from_conversation_id,
+      from_call,
       model_stylesheet: args.model_stylesheet,
       fidelity: args.fidelity as any,
       join_policy: args.join_policy as any,
@@ -591,11 +613,16 @@ export const bindSession = mutation({
     if (!conv) {
       notFound("Conversation not found");
     }
-    requireWorkspaceMatch(
-      workspaceForConversation(conv),
-      workspaceForResource(plan),
-      "conversation",
-    );
+    // A priority's own session is private to its owner even when its priority is a team's: it may bind a plan of its
+    // priority's workspace, its spine (adoptSpinePlanOnBind below).
+    const spineFor = await priorityOfOwnSession(ctx, conv);
+    if (!spineFor || spineFor.workspace !== plan.workspace) {
+      requireWorkspaceMatch(
+        workspaceForConversation(conv),
+        workspaceForResource(plan),
+        "conversation",
+      );
+    }
 
     const sessionIds = plan.session_ids || [];
     if (!sessionIds.some(id => id === conv._id)) {
@@ -628,6 +655,10 @@ export const bindSession = mutation({
     // the pointer only while the old plan still points back at this
     // conversation, so once the old plan moved on, nothing could ever flip it.
     await ctx.db.patch(conv._id, { plan_ids: planIds, active_plan_id: plan._id });
+    // A plan a priority links maps a session mapped nowhere yet to that priority (lib/priorityLinks).
+    await linkFromPlan(ctx, conv, plan);
+    // A priority's own session binding a plan makes it that priority's spine.
+    await adoptSpinePlanOnBind(ctx, conv, plan);
     // The binding may file the session under the lead that owns the plan (S35).
     await ctx.scheduler.runAfter(0, internal.sessionOwnership.reconcileHold, { conversation_id: conv._id });
 
@@ -1344,7 +1375,7 @@ export const webGet = query({
     if (!(await canAccessPlan(ctx, userId, plan))) return null;
 
     // Find live agent sessions for tasks
-    const liveSessions = (await listLiveManagedSessions(ctx, userId)).filter(
+    const liveSessions = (await listRunningManagedSessions(ctx, userId)).filter(
       (s) => s.conversation_id
     );
     const activeTaskMap = new Map<string, { _id: string; session_id: string; title?: string; agent_status?: string; agent_type?: string }>();
@@ -1410,7 +1441,7 @@ export const webGet = query({
             agent_type: conv.agent_type,
             outcome_type: (conv as any).outcome_type,
             git_branch: (conv as any).git_branch,
-            git_remote_url: conv.git_remote_url,
+            git_remote_url: normalizeRemoteAddress(conv.git_remote_url),
             active_task_id: (conv as any).active_task_id?.toString() || null,
           });
         }
@@ -1592,7 +1623,7 @@ export const webGetByIds = query({
 });
 
 async function enrichPlansWithLiveness(ctx: any, userId: any, plans: any[]) {
-  const liveSessions = (await listLiveManagedSessions(ctx, userId)).filter(
+  const liveSessions = (await listRunningManagedSessions(ctx, userId)).filter(
     (s) => s.conversation_id,
   );
   const activeTaskIds = new Set<string>();
@@ -1766,7 +1797,7 @@ export const webPlanContext = query({
       goal: plan.goal,
       status: plan.status,
       tasks,
-      progress: { total: tasks.length, done, in_progress: inProgress },
+      progress: { total: tasks.filter(t => t.status !== "dropped").length, done, in_progress: inProgress },
       recent_log: mergePlanEntries(plan).filter(e => e.type === "progress").slice(-3),
     };
   },

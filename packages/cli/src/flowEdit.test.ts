@@ -20,6 +20,18 @@ const edit = (root: string, req: FlowEditRequest, flow = "change") => { const pl
 const flowFile = (root: string) => fs.readFileSync(path.join(root, ".codecast/flows/change.cast"), "utf8");
 
 describe("cast flow edit change", () => {
+  test("on codecast's own flow a station goes before the side-by-side checks, never among them", () => {
+    const own = path.resolve(import.meta.dir, "../../../.codecast/flows");
+    const files = () => Object.fromEntries(["change.cast", "change/checks_fix.md", "change/local_ci.sh"].map((f) => [`.codecast/flows/${f}`, fs.readFileSync(path.join(own, f), "utf8")]));
+    expect(() => edit(repo(files()), { op: "add", station: "lint", before: "direct_review", run: "bun run lint" })).toThrow(`use the station before the fan-out (before="direct_checks")`);
+    const root = repo(files());
+    edit(root, { op: "add", station: "lint", before: "direct_checks", run: "bun run lint", fix: "checks_fix" });
+    const g = parseWorkflowFile(path.join(root, ".codecast/flows/change.cast"));
+    const on = (id: string) => g.edges.filter((e) => e.from === id && !/failure/.test(e.condition ?? "")).map((e) => e.to);
+    // Every round, the first and each after a fix, passes Lint on its way to the three checks.
+    expect([on("start").includes("lint"), on("checks_fix"), on("lint")]).toEqual([true, ["lint"], ["direct_checks"]]);
+  });
+
   test("add creates the project's flow over the library's, one line, and prints the edit object", () => {
     const root = repo();
     const plan = edit(root, { op: "add", station: "lint", after: "pr", run: "bun run lint" });
@@ -63,7 +75,7 @@ describe("cast flow edit change", () => {
 
   test("skip and when read as what they do; skipping a station the project added takes it out", () => {
     const root = repo();
-    edit(root, { op: "prompt", station: "decide", text: "Ask about X." });
+    edit(root, { op: "prompt", station: "decide__present", text: "Ask about X." });
     expect(edit(root, { op: "skip", station: "decide" }).words).toEqual(["Decide skipped"]);
     expect(flowFile(root)).toContain(`decide [skip=true]`);
     expect(flowFile(root)).not.toContain("prompt=");
@@ -100,10 +112,10 @@ describe("cast flow edit change", () => {
   test("comments and the rest of a hand-written file stay; a repo flow that extends a file gets the line", () => {
     const root = repo({
       "line/change.cast": `digraph change {\n  graph [kind="line"]\n  start [shape=Mdiamond]\n  check [shape=parallelogram, script="true"]\n  exit [shape=Msquare]\n  fix [prompt="Fix it."]\n  start -> check -> exit\n  check -> fix [condition="outcome = failure"]\n  fix -> check\n}\n`,
-      ".codecast/flows/change.cast": `// Union's flow\ndigraph change { graph [extends="../../line/change.cast"] }\n`,
+      ".codecast/flows/change.cast": `// Acme's flow\ndigraph change { graph [extends="../../line/change.cast"] }\n`,
     });
     const plan = edit(root, { op: "add", station: "lint", after: "check", run: "bun lint" });
-    expect(flowFile(root)).toBe(`// Union's flow\ndigraph change { graph [extends="../../line/change.cast"]\n  lint [after="check", label="Lint", shape=parallelogram, script="bun lint"]\n}\n`);
+    expect(flowFile(root)).toBe(`// Acme's flow\ndigraph change { graph [extends="../../line/change.cast"]\n  lint [after="check", label="Lint", shape=parallelogram, script="bun lint"]\n}\n`);
     expect(plan.edit.base).toBe("../../line/change.cast");
     const g = parseWorkflowFile(path.join(root, ".codecast/flows/change.cast"));
     expect(g.edges.filter((e) => e.from === "lint")).toEqual([
@@ -115,7 +127,8 @@ describe("cast flow edit change", () => {
   test("a wrong edit is refused with what to write instead, and nothing is written", () => {
     const root = repo();
     const bad = (req: FlowEditRequest) => () => planFlowEdit(root, "change", req);
-    expect(bad({ op: "add", station: "lint", after: "chek", run: "x" })).toThrow('change has no station "chek"; its stations: pr, checks, ci, review, joined, verdicts, merge, landed, deploy, moved, wait_main, ci_card, ci_conflict, brief, fix_conflict, retest, onto_main, decide');
+    // The direct path's stations (a repository that lands straight on main) are named apart from the pull request path's.
+    expect(bad({ op: "add", station: "lint", after: "chek", run: "x" })).toThrow('change has no station "chek"; its stations: pr, checks, ci, review, joined, verdicts, merge, landed, deploy, moved, wait_main, ci_card, ci_conflict, brief, fix_conflict, retest, onto_main, decide; on the path straight to main: direct_check, direct_review, direct_fix, land, direct_revise, direct_deploy, direct_conflict, direct_ci_red');
     expect(bad({ op: "add", station: "lint", after: "pr" })).toThrow('say what lint does with one of --run "<command>", --agent "<prompt|@file>" or --person "<question>"');
     expect(bad({ op: "add", station: "review", after: "pr", run: "x" })).toThrow("change already has a station review");
     expect(bad({ op: "run", station: "review", cmd: "x" })).toThrow('Review is an agent, not a command: change what it reads with cast flow edit change prompt review "<text>"');

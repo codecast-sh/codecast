@@ -3,30 +3,25 @@
 }
 
 :80 {
-	# HTTP actions (port 3211): only specific paths that are Convex HTTP actions
-	handle /.well-known/* {
-		reverse_proxy {$CONVEX_SITE_UPSTREAM}
-	}
-	handle /api/auth/* {
-		reverse_proxy {$CONVEX_SITE_UPSTREAM}
-	}
-	handle /api/github-app/* {
-		reverse_proxy {$CONVEX_SITE_UPSTREAM}
-	}
-	handle /api/webhooks/* {
-		reverse_proxy {$CONVEX_SITE_UPSTREAM}
-	}
-	handle /cli/* {
-		reverse_proxy {$CONVEX_SITE_UPSTREAM}
-	}
-	# Reading a public repository with no account (convex/repoPublicHttp.ts).
-	handle /api/public/* {
-		reverse_proxy {$CONVEX_SITE_UPSTREAM}
+	# HTTP actions: only specific paths that are Convex HTTP actions. They go to
+	# the backend port (3210) with the /http prefix added here, the way
+	# infra/convex-host/Caddyfile routes production, and never to the site port
+	# (3211). That port is the backend's dev proxy: it adds the same prefix and
+	# forwards to 3210 through a service capped at 4 requests at a time, so
+	# under load every CLI command, webhook and sign-in queues behind it.
+	# /api/public/* reads a public repository with no account
+	# (convex/repoPublicHttp.ts).
+	@http_actions path /.well-known/* /api/auth/* /api/github-app/* /api/webhooks/* /api/public/* /cli/*
+	handle @http_actions {
+		rewrite * /http{uri}
+		reverse_proxy {$CONVEX_BACKEND_UPSTREAM}
 	}
 
 	# Storage (port 3210, same upstream as backend): immutable image bytes gated only
 	# by an unguessable UUID URL. Override the backend's `private` Cache-Control so
-	# shared caches/CDNs can store one copy keyed by the URL.
+	# shared caches/CDNs can store one copy keyed by the URL. Optional: remove this
+	# block to keep the backend's `private` header (a private instance with no CDN
+	# in front loses nothing by it).
 	handle /api/storage/* {
 		reverse_proxy {$CONVEX_BACKEND_UPSTREAM} {
 			# A bare `header_down <field> <value>` SETS (replaces) the upstream's

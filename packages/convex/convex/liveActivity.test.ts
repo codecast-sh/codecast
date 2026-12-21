@@ -1,13 +1,10 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import {
   buildLiveActivityPayload,
   performLiveActivityRefresh,
   resolveLiveActivityPush,
   liveActivitySessionOf,
-  requestRefresh,
 } from "./liveActivity";
-import { coalesceLiveActivityRefresh, scheduleLiveActivityRefresh } from "./lib/liveActivityRefresh";
-import { getFunctionName } from "convex/server";
 import {
   LIVE_ACTIVITY_ATTRIBUTES_TYPE,
   LIVE_ACTIVITY_PUSH_INTERVAL_MS,
@@ -15,175 +12,9 @@ import {
   LIVE_ACTIVITY_SWEEP_INTERVAL_MS,
   deriveLiveActivityState,
 } from "@codecast/shared/contracts";
+import { NOW, freezeTime, pushes, restoreClockAndRelayEnvAfterEach, sweeps, world } from "./liveActivity.testkit";
 
-// ── In-memory Convex-ish ctx ─────────────────────────────────────────────────
-// Same pattern as notifications.needsInput.test.ts, plus the one range shape
-// the live-session read uses (`by_user_heartbeat`: eq + gt).
-
-type Rec = Record<string, any>;
-
-function createCtx(seed: Record<string, Rec[]>) {
-  const tables: Record<string, Rec[]> = {};
-  const counters: Record<string, number> = {};
-  for (const [table, rows] of Object.entries(seed)) tables[table] = rows.map((r) => ({ ...r }));
-  const allRows = () => Object.values(tables).flat();
-
-  const db = {
-    async get(id: string) {
-      return allRows().find((r) => r._id === id) ?? null;
-    },
-    async insert(table: string, doc: Rec) {
-      counters[table] = (counters[table] ?? 0) + 1;
-      const _id = `${table}_${counters[table]}`;
-      (tables[table] ??= []).push({ _id, _creationTime: Date.now(), ...doc });
-      return _id;
-    },
-    async patch(id: string, patch: Rec) {
-      const row = allRows().find((r) => r._id === id);
-      if (!row) throw new Error(`patch: no row ${id}`);
-      for (const [k, val] of Object.entries(patch)) {
-        if (val === undefined) delete row[k];
-        else row[k] = val;
-      }
-    },
-    async delete(id: string) {
-      for (const rows of Object.values(tables)) {
-        const i = rows.findIndex((r) => r._id === id);
-        if (i !== -1) return void rows.splice(i, 1);
-      }
-      throw new Error(`delete: no row ${id}`);
-    },
-    query(table: string) {
-      const preds: Array<(r: Rec) => boolean> = [];
-      const q: any = {
-        eq(field: string, val: any) {
-          preds.push((r) => String(r[field]) === String(val));
-          return q;
-        },
-        gt(field: string, val: any) {
-          preds.push((r) => (r[field] ?? -Infinity) > val);
-          return q;
-        },
-      };
-      let desc = false;
-      const filterQ = {
-        field: (name: string) => ({ __field: name }),
-        eq: (a: any, b: any) => ({ __eq: [a, b] }),
-      };
-      const operand = (r: Rec, x: any) => (x && typeof x === "object" && "__field" in x ? r[x.__field] : x);
-      const run = () => {
-        const rows = (tables[table] ?? []).filter((r) => preds.every((p) => p(r)));
-        if (desc) rows.sort((a, b) => (b.timestamp ?? 0) - (a.timestamp ?? 0));
-        return rows;
-      };
-      const chain: any = {
-        withIndex(_name: string, builder?: (qq: any) => unknown) {
-          if (builder) builder(q);
-          return chain;
-        },
-        filter(builder: (fq: any) => any) {
-          const expr = builder(filterQ);
-          preds.push((r) => String(operand(r, expr.__eq[0])) === String(operand(r, expr.__eq[1])));
-          return chain;
-        },
-        order(dir: string) {
-          desc = dir === "desc";
-          return chain;
-        },
-        async collect() {
-          return run();
-        },
-        async first() {
-          return run()[0] ?? null;
-        },
-        async take(n: number) {
-          return run().slice(0, n);
-        },
-      };
-      return chain;
-    },
-  };
-
-  const scheduled: Array<{ delay: number; fn: unknown; args: Rec }> = [];
-  const scheduler = {
-    async runAfter(delay: number, fn: unknown, args: Rec) {
-      scheduled.push({ delay, fn, args });
-    },
-  };
-  return { ctx: { db, scheduler }, tables, scheduled };
-}
-
-const NOW = 1_754_000_000_000;
-const realNow = Date.now;
-afterEach(() => {
-  Date.now = realNow;
-});
-function freezeTime(at: number) {
-  Date.now = () => at;
-}
-
-// The pushes the refresh handed to the scheduler (internal.liveActivity.push
-// carries an `event`); the sweeps it armed carry a `due`.
-const pushes = (w: ReturnType<typeof createCtx>) => w.scheduled.filter((s) => s.args.event);
-const sweeps = (w: ReturnType<typeof createCtx>) => w.scheduled.filter((s) => s.args.due !== undefined);
-
-function world(over: {
-  row?: Rec | null;
-  sessions?: Rec[];
-  conversations?: Rec[];
-  messages?: Rec[];
-  user?: Rec;
-  presence?: Rec[];
-  devices?: Rec[];
-} = {}) {
-  return createCtx({
-    user_presence: over.presence ?? [],
-    devices: over.devices ?? [],
-    users: [{ _id: "u1", notifications_enabled: true, push_token: "tok", ...(over.user ?? {}) }],
-    live_activities:
-      over.row === null
-        ? []
-        : [
-            {
-              _id: "la1",
-              user_id: "u1",
-              environment: "sandbox",
-              push_to_start_token: "start-token",
-              updated_at: NOW - 100_000,
-              ...(over.row ?? {}),
-            },
-          ],
-    managed_sessions: over.sessions ?? [
-      {
-        _id: "ms1",
-        user_id: "u1",
-        session_id: "s1",
-        conversation_id: "conv1",
-        last_heartbeat: NOW - 5_000,
-        agent_status: "working",
-        agent_status_updated_at: NOW - 30_000,
-      },
-    ],
-    conversations: over.conversations ?? [
-      {
-        _id: "conv1",
-        _creationTime: NOW - 600_000,
-        user_id: "u1",
-        title: "Fix the parser",
-        agent_type: "claude",
-        project_path: "/Users/me/src/codecast",
-        status: "active",
-        message_count: 5,
-        updated_at: NOW - 5_000,
-        last_message_role: "assistant",
-      },
-    ],
-    messages: over.messages ?? [
-      { _id: "m1", conversation_id: "conv1", role: "assistant", content: "Working on it", timestamp: NOW - 5_000 },
-    ],
-    agent_tasks: [],
-  });
-}
+restoreClockAndRelayEnvAfterEach();
 
 describe("resolveLiveActivityPush", () => {
   const base = {
@@ -258,6 +89,19 @@ describe("resolveLiveActivityPush", () => {
       resolveLiveActivityPush({ ...base, activityBound: true, lastStateKey: "S0", lastStatusKey: "conv1:waiting|0", lastPushAt: NOW - 1 }),
     ).toEqual({ action: "update", urgent: true });
   });
+  test("a relay coalesces urgent updates but never holds an end", () => {
+    const bound = {
+      ...base,
+      activityBound: true,
+      coalesceUrgent: true,
+      lastStateKey: "S0",
+      lastStatusKey: "conv1:waiting|0",
+      lastPushAt: NOW - 1,
+    };
+    expect(resolveLiveActivityPush(bound)).toEqual({ action: "wait", at: NOW - 1 + LIVE_ACTIVITY_PUSH_INTERVAL_MS });
+    expect(resolveLiveActivityPush({ ...bound, now: NOW + LIVE_ACTIVITY_PUSH_INTERVAL_MS })).toEqual({ action: "update", urgent: true });
+    expect(resolveLiveActivityPush({ ...bound, quiet: true })).toEqual({ action: "end" });
+  });
   test("quiet ends a bound activity and waits on an unbound start", () => {
     expect(resolveLiveActivityPush({ ...base, quiet: true, activityBound: true })).toEqual({ action: "end" });
     expect(resolveLiveActivityPush({ ...base, quiet: true, startSentAt: NOW - 1_000 })).toEqual({
@@ -294,6 +138,10 @@ describe("buildLiveActivityPayload", () => {
     const p: any = buildLiveActivityPayload({ event: "end", content_state: state, urgent: true, now: NOW });
     expect(p.aps["dismissal-date"]).toBeGreaterThan(Math.floor(NOW / 1000));
   });
+  test("an end because the strip was turned off leaves at once", () => {
+    const p: any = buildLiveActivityPayload({ event: "end", content_state: state, urgent: true, now: NOW, dismiss_now: true });
+    expect(p.aps["dismissal-date"]).toBe(Math.floor(NOW / 1000));
+  });
 });
 
 describe("liveActivitySessionOf", () => {
@@ -320,6 +168,9 @@ describe("liveActivitySessionOf", () => {
       NOW,
     );
     expect(row).toMatchObject({ title: "Migrating the sync layer", detail: "parser.ts", project: "codecast", agent: "codex", status: "working" });
+  });
+  test("a blank title falls back to the project", () => {
+    expect(liveActivitySessionOf({ ...conv, title: "   " }, verdict("working"), NOW)?.title).toBe("codecast");
   });
   test("a waiting row leads with the question", () => {
     const row = liveActivitySessionOf(
@@ -414,9 +265,11 @@ describe("performLiveActivityRefresh", () => {
     const w = world();
     await performLiveActivityRefresh(w.ctx, "u1" as any);
     const key = w.tables.live_activities[0].last_state_key;
+    // The sweep the first refresh armed is the one that fires next.
+    const sweep = sweeps(w)[0].args.due;
     w.scheduled.length = 0;
     await w.ctx.db.patch("la1", { activity_id: "act1", activity_token: "act-token", start_sent_at: undefined });
-    expect(await performLiveActivityRefresh(w.ctx, "u1" as any)).toEqual({ action: "none" });
+    expect(await performLiveActivityRefresh(w.ctx, "u1" as any, sweep)).toEqual({ action: "none" });
     expect(pushes(w)).toHaveLength(0);
     expect(sweeps(w)).toHaveLength(1);
     expect(w.tables.live_activities[0].last_state_key).toBe(key);
@@ -477,6 +330,41 @@ describe("performLiveActivityRefresh", () => {
       user: { notification_preferences: { live_activity: false } },
     });
     expect(await performLiveActivityRefresh(w.ctx, "u1" as any)).toEqual({ action: "end" });
+    // Turned off, not gone quiet: the strip leaves at once, no linger.
+    expect(pushes(w)[0].args.dismiss_now).toBe(true);
+  });
+
+  test("the Push Notifications switch off ends a running activity at once, Lock Screen switch untouched", async () => {
+    freezeTime(NOW);
+    const w = world({
+      row: { activity_id: "act1", activity_token: "act-token", last_state_key: "S0" },
+      user: { notifications_enabled: false, notification_preferences: { mention: true } },
+    });
+    expect(await performLiveActivityRefresh(w.ctx, "u1" as any)).toEqual({ action: "end" });
+    const [push] = pushes(w);
+    expect(push.args).toMatchObject({ event: "end", token: "act-token", dismiss_now: true });
+  });
+
+  test("Push Notifications off: a live session never starts the strip", async () => {
+    freezeTime(NOW);
+    const w = world({ user: { notifications_enabled: false } });
+    expect(await performLiveActivityRefresh(w.ctx, "u1" as any)).toEqual({ action: "none" });
+    expect(pushes(w)).toHaveLength(0);
+  });
+
+  test("Push Notifications never set: no strip, like every other push", async () => {
+    freezeTime(NOW);
+    const w = world({ user: { notifications_enabled: undefined } });
+    expect(await performLiveActivityRefresh(w.ctx, "u1" as any)).toEqual({ action: "none" });
+    expect(pushes(w)).toHaveLength(0);
+  });
+
+  test("a strip that went quiet on its own still lingers", async () => {
+    freezeTime(NOW);
+    const w = world({ row: { activity_id: "act1", activity_token: "act-token", last_state_key: "S0" } });
+    await w.ctx.db.patch("conv1", { inbox_killed_at: NOW });
+    expect(await performLiveActivityRefresh(w.ctx, "u1" as any)).toEqual({ action: "end" });
+    expect(pushes(w)[0].args.dismiss_now).toBeUndefined();
   });
 
   test("subagents, hidden rows and fleet workers never reach the strip", async () => {
@@ -485,77 +373,76 @@ describe("performLiveActivityRefresh", () => {
     await w.ctx.db.patch("conv1", { is_subagent: true });
     expect(await performLiveActivityRefresh(w.ctx, "u1" as any)).toEqual({ action: "end" });
   });
-});
-
-describe("scheduleLiveActivityRefresh", () => {
-  test("status writers read the shared phone row but never write it", async () => {
+  test("a relayed start is stripped to project and status by default", async () => {
+    process.env.PUSH_RELAY_URL = "https://convex.codecast.sh";
+    process.env.PUSH_RELAY_TOKEN = "relay-token";
     freezeTime(NOW);
-    const w = world();
-    const ctx = { scheduler: w.ctx.scheduler, db: { ...w.ctx.db, patch: () => { throw new Error("phone row written inside status transaction"); } } };
-    await scheduleLiveActivityRefresh(ctx, "u1" as any, { urgent: true });
-    expect(w.scheduled).toHaveLength(1);
-    expect(w.scheduled[0]).toMatchObject({ delay: 0, args: { user_id: "u1", urgent: true } });
-    expect(getFunctionName(w.scheduled[0].fn as any)).toBe("liveActivity:requestRefresh");
+    const w = world({ row: { environment: "production" } });
+    expect(await performLiveActivityRefresh(w.ctx, "u1" as any)).toEqual({ action: "start" });
+    const [push] = pushes(w);
+    expect(push.args.content_state.headline).toBe("codecast");
+    expect(push.args.content_state.sessions[0]).toMatchObject({ title: "codecast", project: "codecast", status: "working" });
+    expect(push.args.alert.title).toBe("codecast");
+    expect(JSON.stringify(push.args)).not.toContain("Fix the parser");
   });
 
-  test("a status write schedules nothing when no refresh could follow", async () => {
+  test("PUSH_RELAY_LIVE_ACTIVITY_FULL_CONTENT=1 keeps the session words on a relayed start", async () => {
+    process.env.PUSH_RELAY_URL = "https://convex.codecast.sh";
+    process.env.PUSH_RELAY_TOKEN = "relay-token";
+    process.env.PUSH_RELAY_LIVE_ACTIVITY_FULL_CONTENT = "1";
     freezeTime(NOW);
-    for (const row of [null, { push_to_start_token: undefined }, { refresh_due_at: NOW - 1 }]) {
-      const w = world({ row });
-      await scheduleLiveActivityRefresh(w.ctx, "u1" as any, { urgent: true });
-      expect(w.scheduled).toHaveLength(0);
-    }
+    const w = world({ row: { environment: "production" } });
+    expect(await performLiveActivityRefresh(w.ctx, "u1" as any)).toEqual({ action: "start" });
+    const [push] = pushes(w);
+    expect(push.args.content_state.headline).toBe("Fix the parser");
+    expect(push.args.content_state.sessions[0].title).toBe("Fix the parser");
+    expect(push.args.alert.title).toBe("Fix the parser");
   });
 
-  test("a burst of status writes coalesces into one request, one refresh and one push", async () => {
+  test("PUSH_RELAY_FULL_CONTENT=1 alone still strips a relayed Live Activity", async () => {
+    process.env.PUSH_RELAY_URL = "https://convex.codecast.sh";
+    process.env.PUSH_RELAY_TOKEN = "relay-token";
+    process.env.PUSH_RELAY_FULL_CONTENT = "1";
     freezeTime(NOW);
-    const w = world();
-    // One heartbeat batch moving many of the user's sessions at once.
-    for (let i = 0; i < 5; i++) await scheduleLiveActivityRefresh(w.ctx, "u1" as any, { urgent: true });
-    expect(w.scheduled).toHaveLength(1);
-    // Then separate transactions, each before and after the refresh is armed.
-    await (requestRefresh as any)._handler(w.ctx, w.scheduled.splice(0)[0].args);
-    for (let i = 0; i < 20; i++) {
-      freezeTime(NOW + 1 + i);
-      await scheduleLiveActivityRefresh({ db: { ...w.ctx.db }, scheduler: w.ctx.scheduler }, "u1" as any, { urgent: true });
-    }
-    expect(sweeps(w)).toHaveLength(1);
-    expect(w.scheduled).toHaveLength(1);
-    expect(await performLiveActivityRefresh(w.ctx, "u1" as any, sweeps(w)[0].args.due)).toEqual({ action: "start" });
+    const w = world({ row: { environment: "production" } });
+    expect(await performLiveActivityRefresh(w.ctx, "u1" as any)).toEqual({ action: "start" });
+    const [push] = pushes(w);
+    expect(push.args.alert.title).toBe("codecast");
+    expect(JSON.stringify(push.args)).not.toContain("Fix the parser");
+  });
+
+  test("a relayed burst sends the latest state when the coalescing window opens", async () => {
+    process.env.PUSH_RELAY_URL = "https://convex.codecast.sh";
+    process.env.PUSH_RELAY_TOKEN = "relay-token";
+    process.env.PUSH_RELAY_LIVE_ACTIVITY_FULL_CONTENT = "1";
+    freezeTime(NOW);
+    const w = world({ row: { environment: "production", activity_id: "act1", activity_token: "act-token", last_state_key: "S0", last_status_key: "conv1:working|0", last_push_at: NOW - 1_000 } });
+    await w.ctx.db.patch("ms1", { agent_status: "idle", agent_status_updated_at: NOW - 60_000 });
+    expect(await performLiveActivityRefresh(w.ctx, "u1" as any)).toEqual({ action: "wait" });
+    expect(pushes(w)).toHaveLength(0);
+
+    freezeTime(NOW + 1_000);
+    await w.ctx.db.patch("conv1", { title: "Latest relay title" });
+    expect(await performLiveActivityRefresh(w.ctx, "u1" as any)).toEqual({ action: "wait" });
+    expect(pushes(w)).toHaveLength(0);
+
+    freezeTime(NOW + LIVE_ACTIVITY_PUSH_INTERVAL_MS);
+    expect(await performLiveActivityRefresh(w.ctx, "u1" as any)).toEqual({ action: "update" });
     expect(pushes(w)).toHaveLength(1);
-  });
-});
-
-describe("coalesceLiveActivityRefresh", () => {
-  test("an overdue pending refresh keeps its place when another status arrives", async () => {
-    freezeTime(NOW);
-    const w = world({ row: { refresh_due_at: NOW - 1 } });
-    expect(await coalesceLiveActivityRefresh(w.ctx, "u1" as any, { urgent: true })).toBe(false);
-    expect(w.tables.live_activities[0].refresh_due_at).toBe(NOW - 1);
-    expect(w.scheduled).toHaveLength(0);
+    expect(pushes(w)[0].args.content_state.headline).toBe("Latest relay title");
+    expect(pushes(w)[0].args.content_state.status).toBe("waiting");
   });
 
-  test("no row, or a row with nothing to address, schedules nothing", async () => {
+  test("an end bypasses a pending relayed update", async () => {
+    process.env.PUSH_RELAY_URL = "https://convex.codecast.sh";
+    process.env.PUSH_RELAY_TOKEN = "relay-token";
     freezeTime(NOW);
-    const none = world({ row: null });
-    expect(await coalesceLiveActivityRefresh(none.ctx, "u1" as any, { urgent: true })).toBe(false);
-    const bare = world({ row: { push_to_start_token: undefined } });
-    expect(await coalesceLiveActivityRefresh(bare.ctx, "u1" as any, { urgent: true })).toBe(false);
-    expect(bare.scheduled).toHaveLength(0);
-  });
-  test("urgent fires now and stamps the row; a routine ask yields to it", async () => {
-    freezeTime(NOW);
-    const w = world();
-    expect(await coalesceLiveActivityRefresh(w.ctx, "u1" as any, { urgent: true })).toBe(true);
-    expect(w.scheduled[0]).toMatchObject({ delay: 0, args: { user_id: "u1", due: NOW } });
-    expect(w.tables.live_activities[0].refresh_due_at).toBe(NOW);
-    expect(await coalesceLiveActivityRefresh(w.ctx, "u1" as any, {})).toBe(false);
-    expect(w.scheduled).toHaveLength(1);
-  });
-  test("an urgent ask supersedes a routine one already pending", async () => {
-    freezeTime(NOW);
-    const w = world({ row: { activity_id: "act1", activity_token: "t", refresh_due_at: NOW + 40_000 } });
-    expect(await coalesceLiveActivityRefresh(w.ctx, "u1" as any, { urgent: true })).toBe(true);
-    expect(w.tables.live_activities[0].refresh_due_at).toBe(NOW);
+    const w = world({ row: { environment: "production", activity_id: "act1", activity_token: "act-token", last_state_key: "S0", last_status_key: "conv1:working|0", last_push_at: NOW - 1_000 } });
+    await w.ctx.db.patch("ms1", { agent_status: "idle", agent_status_updated_at: NOW - 60_000 });
+    expect(await performLiveActivityRefresh(w.ctx, "u1" as any)).toEqual({ action: "wait" });
+    await w.ctx.db.patch("conv1", { inbox_killed_at: NOW });
+    expect(await performLiveActivityRefresh(w.ctx, "u1" as any)).toEqual({ action: "end" });
+    expect(pushes(w)).toHaveLength(1);
+    expect(pushes(w)[0].args.event).toBe("end");
   });
 });

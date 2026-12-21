@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { PRIORITIES_CONTEXT } from "@codecast/shared/contracts/priorities";
 import fs from "fs";
 import os from "os";
 import path from "path";
@@ -7,7 +8,9 @@ import {
   prepareLaunchStableContext,
   runStableContextServed,
   refreshStableCache,
+  warmStableCaches,
   whereForNewSession,
+  prioritiesContextOf,
   STABLE_CONTEXT_BUDGET,
   ensureStableHookForLaunch,
   installStableHookCodex,
@@ -20,7 +23,9 @@ import {
   removeStableHookOpencode,
   STABLE_FEED_HOOK,
 } from "./stableContext";
+import { codecastDirFollowsHome } from "./test-helpers/codecastDir.js";
 
+codecastDirFollowsHome();
 const originalFetch = globalThis.fetch;
 const originalHome = process.env.HOME;
 let scratchHome: string | undefined;
@@ -73,13 +78,13 @@ describe("stable-context recording", () => {
     const asked: Record<string, any> = {};
     const where = {
       workspace: { kind: "team", id: "t1", name: "Acme" },
-      session: { short_id: "jx1", title: "Sitemap fix", person: "Ashot", lead: null },
+      session: { short_id: "jx1", title: "Sitemap fix", person: "Dev", lead: null },
       work: { task: null, plan: null, project: null },
       seat: { how: "none", handles: [] },
       card: null,
       chain: [],
-      roles: [{ handle: "growth", name: "Growth lead", reports_to: "Ashot", scope: ["Growth"], whole_workspace: false, seat: false }],
-      people: [{ name: "Ashot", role: "admin", is_me: true }],
+      roles: [{ handle: "growth", name: "Growth lead", reports_to: "Dev", scope: ["Growth"], whole_workspace: false, seat: false }],
+      people: [{ name: "Dev", role: "admin", is_me: true }],
     };
     globalThis.fetch = (async (input, init) => {
       const url = String(input);
@@ -89,10 +94,12 @@ describe("stable-context recording", () => {
 
     const built = await buildStableContext({ auth_token: "secret", convex_url: "https://example.cloud" }, { mode: "team", global: false, cwd: "/repo", session: "conversations123" });
 
-    expect(asked["https://example.site/cli/org/where"]).toEqual({ api_token: "secret", session: "conversations123" });
+    // The folder rides along: a session not synced yet reads its folder's org, never the active team's.
+    expect(asked["https://example.site/cli/org/where"]).toEqual({ api_token: "secret", session: "conversations123", cwd: "/repo" });
     // The org leads; the pool's one <flows> line (flows.md FL7) may sit between it and the feed.
     expect(built!.text).toMatch(/^<org-context workspace="Acme">[\s\S]*<\/org-context>\n\n(<flows>[^\n]*<\/flows>\n\n)?<stable-context mode="team">/);
-    expect(built!.text).toContain("@growth Growth lead · reports to Ashot · looks after Growth");
+    expect(built!.text).toContain("@growth Growth lead · reports to Dev · looks after Growth");
+    expect(built!.data).toMatchObject({ org: true, bytes: Buffer.byteLength(built!.text) });
   });
 
   test("leaves the org out when the workspace has none", async () => {
@@ -100,6 +107,7 @@ describe("stable-context recording", () => {
       new Response(String(input).endsWith("/cli/org/where") ? "null" : JSON.stringify({ conversations: [] }), { status: 200 })) as typeof fetch;
     const built = await buildStableContext({ auth_token: "secret", convex_url: "https://example.cloud" }, { mode: "solo", global: false, cwd: "/repo" });
     expect(built!.text.endsWith("</stable-context>")).toBe(true);
+    expect(built!.data.org).toBe(false);
   });
 
   test("fits the hook budget by dropping the oldest feed cards, never the mods' instructions", async () => {
@@ -107,7 +115,7 @@ describe("stable-context recording", () => {
       id: `conversation${i}`, title: `Card ${i}`, updated_at: Date.now() - i * 60_000, message_count: 40,
       preview: Array.from({ length: 4 }, (_, j) => ({ line: j + 1, role: j % 2 ? "assistant" : "user", content: "x".repeat(300) })),
     }));
-    const mods = [{ name: "union", title: "Union", agents: "Name Union rows by id. ".repeat(40), fences: [], objects: [{ prefix: "contact", title: "Contact", fields: [], external: true }] }];
+    const mods = [{ name: "acme", title: "Acme", agents: "Name Acme rows by id. ".repeat(40), fences: [], objects: [{ prefix: "contact", title: "Contact", fields: [], external: true }] }];
     globalThis.fetch = (async (input) => {
       const url = String(input);
       if (url.endsWith("/cli/mods/guide")) return new Response(JSON.stringify({ mods }), { status: 200 });
@@ -144,13 +152,13 @@ describe("stable-context at session start", () => {
   const config = { auth_token: "secret", convex_url: "https://example.cloud" };
   const where = {
     workspace: { kind: "team" as const, id: "t1", name: "Acme" },
-    session: { short_id: "jx7aaaa", title: "Old session", person: "Ashot", lead: { short_id: "jx7bbbb", title: "Lead" } },
+    session: { short_id: "jx7aaaa", title: "Old session", person: "Dev", lead: { short_id: "jx7bbbb", title: "Lead" } },
     work: { task: { short_id: "ct-1", title: "Task" }, plan: null, project: null },
     seat: { how: "owner" as const, handles: ["growth"] },
     card: null,
-    chain: ["Ashot"],
-    roles: [{ handle: "growth", name: "Growth lead", reports_to: "Ashot", scope: ["Growth"], whole_workspace: false, seat: true }],
-    people: [{ name: "Ashot", role: "admin", is_me: true }],
+    chain: ["Dev"],
+    roles: [{ handle: "growth", name: "Growth lead", reports_to: "Dev", scope: ["Growth"], whole_workspace: false, seat: true }],
+    people: [{ name: "Dev", role: "admin", is_me: true }],
   };
   const conversations = [{ id: "conversation1", title: "Prior work", updated_at: Date.now(), message_count: 3, preview: [] }];
   const serve = (fail: string[] = []) => (async (input: unknown) => {
@@ -171,7 +179,7 @@ describe("stable-context at session start", () => {
     globalThis.fetch = (async () => { throw new Error("no network at session start"); }) as unknown as typeof fetch;
     const built = await buildStableContext(config, { mode: "team", global: false, cwd: "/repo", session: "jx7cccccccccccccccc", cacheDir, start: { budgetMs: 1500, source: "startup" } });
     expect(built!.stale).toBe(true);
-    expect(built!.text).toContain("This session: jx7cccc, Ashot's session");
+    expect(built!.text).toContain("This session: jx7cccc, Dev's session");
     expect(built!.text).toContain("Working on: no task or plan is bound to this session yet.");
     expect(built!.text).not.toContain("Spawned by");
     expect(built!.text).toContain("Prior work");
@@ -193,6 +201,75 @@ describe("stable-context at session start", () => {
     expect(built!.text).toContain("<org-context");
     expect(built!.text).not.toContain("<stable-context");
     expect(built!.stale).toBe(true);
+  });
+
+  test("the warmer refreshes only folders that exist and were used lately, and drops removed ones", async () => {
+    const cacheDir = scratch();
+    const live = fs.mkdtempSync(path.join(cacheDir, "live-"));
+    const idle = fs.mkdtempSync(path.join(cacheDir, "idle-"));
+    const removed = path.join(cacheDir, "removed");
+    fs.mkdirSync(removed);
+    globalThis.fetch = serve();
+    for (const cwd of [live, idle, removed]) await refreshStableCache(config, { mode: "team", global: false, cwd, cacheDir });
+    fs.rmSync(removed, { recursive: true });
+    const files = () => fs.readdirSync(cacheDir).filter((n) => /^[0-9a-f]{32}\.json$/.test(n));
+    const cwdOf = (n: string) => JSON.parse(fs.readFileSync(path.join(cacheDir, n), "utf8")).opts.cwd as string;
+    const now = Date.now() + 11 * 60_000;
+    const idleFile = path.join(cacheDir, files().find((n) => cwdOf(n) === idle)!);
+    const sevenHoursAgo = new Date(now - 7 * 60 * 60_000);
+    fs.utimesSync(idleFile, sevenHoursAgo, sevenHoursAgo);
+    const asked: string[] = [];
+    const inner = serve();
+    globalThis.fetch = (async (input: unknown, init?: RequestInit) => { asked.push(String(input)); return inner(input as string, init); }) as typeof fetch;
+    expect(await warmStableCaches(config, cacheDir, now)).toBe(1);
+    expect(files().map(cwdOf).sort()).toEqual([idle, live].sort());
+    expect(asked.some((u) => u.endsWith("/cli/org/where"))).toBe(true);
+  });
+
+  test("a workspace with priorities on says how to act on the person's own, with or without roles", async () => {
+    const roleless = { ...where, roles: [], seat: { how: "none" as const, handles: [] }, priorities: true };
+    for (const [w, org, priorities] of [[roleless, false, true], [{ ...where, priorities: true }, true, true], [where, true, false]] as const) {
+      globalThis.fetch = (async (input: unknown, init?: RequestInit) =>
+        String(input).endsWith("/cli/org/where") ? new Response(JSON.stringify(w), { status: 200 }) : serve()(input as any, init)) as typeof fetch;
+      const built = await buildStableContext(config, { mode: "team", global: false, cwd: "/repo", cacheDir: scratch() });
+      expect(built!.text.includes("<org-context")).toBe(org);
+      expect(built!.text.includes(PRIORITIES_CONTEXT)).toBe(priorities);
+    }
+  });
+
+  test("the server's <priorities> text, built for the session's owner, wins over the compiled one; without it the compiled text stays", async () => {
+    const own = "<priorities>\n- pri-7: Ship the beta\n</priorities>";
+    for (const [w, want, not] of [[{ ...where, priorities: true, priorities_context: own }, own, PRIORITIES_CONTEXT], [{ ...where, priorities: true }, PRIORITIES_CONTEXT, own]] as const) {
+      globalThis.fetch = (async (input: unknown, init?: RequestInit) =>
+        String(input).endsWith("/cli/org/where") ? new Response(JSON.stringify(w), { status: 200 }) : serve()(input as any, init)) as typeof fetch;
+      const built = await buildStableContext(config, { mode: "team", global: false, cwd: "/repo", cacheDir: scratch() });
+      expect(built!.text).toContain(want);
+      expect(built!.text).not.toContain(not);
+    }
+  });
+
+  test("a new session reuses a cached <priorities> text only when it was built for the caller", () => {
+    const own = "<priorities>\n- pri-7: Ship the beta\n</priorities>";
+    expect(prioritiesContextOf(whereForNewSession({ ...where, priorities: true, priorities_context: own }, "jx7cccccccccccccccc", true))).toBe(own);
+    expect(prioritiesContextOf(whereForNewSession({ ...where, priorities: true, priorities_context: own, priorities_context_for_other: true }, "jx7cccccccccccccccc", true))).toBe(PRIORITIES_CONTEXT);
+  });
+
+  test("the folder's cached <priorities> text speaks only for the caller's own terminal start; a launch or resume without its own read gets today's text", async () => {
+    const own = "<priorities>\n- pri-7: Ship the beta\n</priorities>";
+    const cacheDir = scratch();
+    globalThis.fetch = (async (input: unknown, init?: RequestInit) =>
+      String(input).endsWith("/cli/org/where") ? new Response(JSON.stringify({ ...where, priorities: true, priorities_context: own }), { status: 200 }) : serve()(input as any, init)) as typeof fetch;
+    await refreshStableCache(config, { mode: "team", global: false, cwd: "/repo", cacheDir });
+    // The session's own read fails: only the cache can answer.
+    globalThis.fetch = serve(["/cli/org/where", "/cli/feed"]);
+    const start = (s: { source: string; launched?: boolean }) =>
+      buildStableContext(config, { mode: "team", global: false, cwd: "/repo", session: "jx7ffffffffffffffff", cacheDir, start: { budgetMs: 200, ...s } });
+    expect((await start({ source: "startup" }))!.text).toContain(own);
+    for (const s of [{ source: "startup", launched: true }, { source: "resume" }, { source: "resume", launched: true }]) {
+      const text = (await start(s))!.text;
+      expect(text).not.toContain("pri-7");
+      expect(text).toContain(PRIORITIES_CONTEXT);
+    }
   });
 
   test("a failed read keeps the cached copy", async () => {

@@ -1,0 +1,173 @@
+/**
+ * `cast check --elsewhere` (ct-112974): when this machine's admission refuses a
+ * project's typecheck (no room for its learned size, or still queued for memory
+ * when the queue's wait ran out), the projects it refused are checked on
+ * another machine that has the room, through `cast run`, and that machine's
+ * verdict is the answer. The change flow's Check asks this way, so a run on a
+ * short machine carries on instead of stopping at "Not checked here".
+ *
+ * The machines are the hosts `cast run` picks among on its own (`cast run
+ * hosts`): running ones with room first, least loaded first, then stopped ones,
+ * which a run wakes. Each is tried in turn until one gives a verdict (0 clean,
+ * 1 type errors). A machine that answers anything else (it could not hold the
+ * program either, its queue stayed full, the run failed) is noted and the next
+ * one tried. With no verdict anywhere the answer is the machine's (exit 2), and
+ * its words name every machine tried and why each gave none.
+ */
+
+import type { HostInfoWire } from "./run/hostRunner.js";
+import type { HostRoom } from "./run/cli.js";
+import type { FailureKind } from "./checkOutcome.js";
+import { BUILTIN_JOBS } from "./run/client.js";
+import { EXIT_BUSY } from "./infraExit.js";
+
+/** The refusals that are this machine's admission saying no, which another machine may not say. */
+export const REFUSED_HERE: ReadonlySet<FailureKind> = new Set<FailureKind>(["no-room", "busy"]);
+
+/**
+ * What `cast run`'s built-in `cast check` job asks of a host. The host's runner admits the job by it once it has runs
+ * active, so a host with less free is passed over even when this machine learned a smaller program.
+ */
+export const JOB_NEED_GB = BUILTIN_JOBS.find((j) => j.name === "cast check")?.memoryGb ?? 8;
+
+/**
+ * The time one `cast check --elsewhere` may spend across every host. flow-check.sh asks again while no machine has
+ * room, and stops an ask still running at its own deadline inside the Check segment's 3600 s Verify, so the stop
+ * names the machines tried rather than the runner killing Verify with a 124 that reads as a failed check.
+ */
+export const ELSEWHERE_BUDGET_S = 1200;
+/** A host given less than this would only start a first pass it cannot finish. */
+const MIN_HOST_WAIT_S = 120;
+/** The most one host's run may take before the next is tried. */
+const HOST_WAIT_S = 1500;
+
+export type Tried = { machine: string; why: string };
+
+export type ElsewhereResult =
+  | { exit: 0 | 1; machine: string; tried: Tried[] }
+  | { exit: 2; tried: Tried[] };
+
+export interface ElsewhereDeps {
+  /** Every host cast would pick on its own, with its room (runHostRoom). */
+  hosts: () => Promise<HostRoom[]>;
+  /** `cast check <projects>` on that host through `cast run`, waiting at most `maxWaitS`; its exit code. */
+  run: (host: string, projects: string[], maxWaitS: number) => Promise<number>;
+  note: (line: string) => void;
+  /** Seconds since the search began (a clock tests can move). */
+  elapsedS?: () => number;
+}
+
+const gb = (n: number) => `${n.toFixed(1)} GB`;
+
+/** Why a host that answered has no room for `needGb`, or null when it has: pickHost's own test (run/transport.ts), in words. */
+export function noRoomWhy(info: HostInfoWire, needGb: number): string | null {
+  if (info.memAvailGb - needGb < 1) return `${gb(info.memAvailGb)} free, needs ${gb(needGb + 1)}`;
+  if (info.active >= info.slots) return `all ${info.slots} run slot${info.slots === 1 ? "" : "s"} busy`;
+  if (info.diskFreeGb !== undefined && info.diskFreeGb < 5) return `${gb(info.diskFreeGb)} disk free`;
+  return null;
+}
+
+/** What a host's `cast check` exit says when it is not a verdict. */
+function exitWhy(code: number): string {
+  switch (code) {
+    case 2: return "could not hold the typecheck either (exit 2)";
+    case 75: return "its queue stayed full (exit 75)";
+    case 124: return "the check outlived the wait (exit 124)";
+    case 70: return "the run failed there (exit 70)";
+    case 130: return "cancelled (exit 130)";
+    default: return `exited ${code}`;
+  }
+}
+
+export async function checkElsewhere(projects: string[], needGb: number, deps: ElsewhereDeps, budgetS = ELSEWHERE_BUDGET_S): Promise<ElsewhereResult> {
+  const began = Date.now();
+  const elapsedS = deps.elapsedS ?? (() => (Date.now() - began) / 1000);
+  const tried: Tried[] = [];
+  const hosts = await deps.hosts();
+  const roomy: Array<{ id: string; info: HostInfoWire }> = [];
+  const stopped: string[] = [];
+  for (const h of hosts) {
+    if (h.stopped) stopped.push(h.id);
+    else if (!h.info) tried.push({ machine: h.id, why: `did not answer (${h.error ?? "no answer"})` });
+    else {
+      const why = noRoomWhy(h.info, needGb);
+      if (why) tried.push({ machine: h.id, why });
+      else roomy.push({ id: h.id, info: h.info });
+    }
+  }
+  // Least load per core first, then the most memory free: the order pickHost takes.
+  roomy.sort((a, b) => a.info.load1 / a.info.cpus - b.info.load1 / b.info.cpus || b.info.memAvailGb - a.info.memAvailGb);
+  const order = [...roomy.map((r) => ({ id: r.id, how: `${gb(r.info.memAvailGb)} free` })), ...stopped.map((id) => ({ id, how: "stopped, waking it" }))];
+  for (const { id, how } of order) {
+    // Every host shares one budget: one left with too little time is named as not tried rather than started.
+    const left = Math.floor(budgetS - elapsedS());
+    if (left < MIN_HOST_WAIT_S) { tried.push({ machine: id, why: `not tried: the ${Math.round(budgetS / 60)} min for checking elsewhere ran out` }); continue; }
+    deps.note(`checking ${projects.join(" ")} on ${id} (${how}), since this machine has no room for it`);
+    const code = await deps.run(id, projects, Math.min(HOST_WAIT_S, left));
+    if (code === 0 || code === 1) return { exit: code, machine: id, tried };
+    tried.push({ machine: id, why: exitWhy(code) });
+  }
+  return { exit: 2, tried };
+}
+
+/** The one line a stop shows when no machine had room: every machine tried, and why each gave no verdict. */
+export function nowhereWords(projects: string[], tried: Tried[], here: string): string {
+  const names = projects.join(" ");
+  const others = tried.length
+    ? tried.map((t) => `${t.machine} (${t.why})`).join(", ")
+    : "no other machine is registered to take it (`cast run hosts` lists none)";
+  return `no machine could check ${names}: this one (${here}); ${others}. Free memory on one of them, or add a host with room (\`cast run hosts\`), then run the check again`;
+}
+
+/**
+ * `cast run`'s arguments for `cast check <projects>` on one host. The id goes inline: after a bare `--host`, cast run
+ * takes the next word as a host only when it is a registered one, and would otherwise run it as the command. A host's
+ * own queue may hold the run a while; a pass that outlives the wait sends the check to the next host.
+ */
+export const remoteCheckArgv = (host: string, projects: string[], maxWaitS = HOST_WAIT_S): string[] =>
+  ["run", `--host=${host}`, "--queue-wait", String(Math.min(300, maxWaitS)), "--max-wait", String(maxWaitS), "--", "cast", "check", ...projects];
+
+/** The real machines and runs: the hosts `cast run` picks among, and `cast run --host <id> -- cast check <projects>` from `root`, its output streamed here. */
+export const realDeps = (root: string, note: (line: string) => void): ElsewhereDeps => ({
+  hosts: async () => (await import("./run/cli.js")).runHostRoom(),
+  run: async (host, projects, maxWaitS) => {
+    const { spawn } = await import("./proc.js");
+    const { selfExecArgv } = await import("./selfExec.js");
+    const [command, ...args] = selfExecArgv(...remoteCheckArgv(host, projects, maxWaitS));
+    return new Promise<number>((resolve) => {
+      const child = spawn(command!, args, { cwd: root, stdio: ["ignore", "inherit", "inherit"] });
+      child.on("error", () => resolve(70));
+      child.on("close", (code) => resolve(code ?? 70));
+    });
+  },
+  note,
+});
+
+/**
+ * The projects this machine refused, checked elsewhere. On a verdict their outcomes become that machine's
+ * (so `summarize` reads them as checked) and the result is null. With none anywhere, the words naming every
+ * machine tried, and the exit: 2 when this machine had no room for a program (asking it again would not help),
+ * 75 when its queue only stayed full, so flow-check.sh asks once more and the program may fit here then.
+ * A run with real type errors already has its verdict and goes nowhere.
+ */
+export async function checkRefusedElsewhere(
+  root: string,
+  outcomes: import("./checkOutcome.js").ProjectOutcome[],
+  deps: ElsewhereDeps,
+  needOf: (project: string) => number | null,
+): Promise<{ words: string; exit: number } | null> {
+  if (outcomes.some((x) => "errors" in x && x.errors > 0)) return null;
+  const refused = outcomes.filter((x): x is Extract<typeof x, { failure: unknown }> => "failure" in x && REFUSED_HERE.has(x.failure.kind));
+  if (!refused.length) return null;
+  const projects = refused.map((x) => x.project);
+  const learned = projects.map(needOf).filter((n): n is number => n !== null);
+  const needGb = Math.max(JOB_NEED_GB, ...learned.map((n) => n / 2 ** 30));
+  const result = await checkElsewhere(projects, needGb, deps);
+  if (result.exit === 2) {
+    const noRoom = refused.some((x) => x.failure.kind === "no-room");
+    return { words: nowhereWords(projects, result.tried, noRoom ? "no room for the typecheck" : "its typecheck queue stayed full"), exit: noRoom ? 2 : EXIT_BUSY };
+  }
+  deps.note(`${result.machine} checked ${projects.join(" ")}: ${result.exit === 0 ? "clean" : "type errors (above)"}`);
+  for (const x of refused) outcomes[outcomes.indexOf(x)] = { project: x.project, errors: result.exit };
+  return null;
+}

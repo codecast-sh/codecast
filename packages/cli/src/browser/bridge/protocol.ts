@@ -335,7 +335,7 @@ export function targetIdOfTab(tabId: number): string {
 /**
  * CDP's WebAuthn domain installs virtual authenticators and mints credentials
  * on them. In the person's signed-in Chrome that is a passkey an agent holds,
- * which is exactly what Vault's Touch ID check exists to rule out, so no door
+ * which is exactly what Vault's passkey check exists to rule out, so no door
  * into a browser forwards it: not the bridge, not `raw`, not the extension.
  */
 export function isWebAuthnMethod(method: string): boolean {

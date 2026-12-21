@@ -299,6 +299,8 @@ describe("recording words", () => {
     expect(recordingKeptWords("channel:c1")).toContain("everyone in the channel and any teammate who sat in it while it recorded can watch it");
     expect(recordingKeptWords()).toContain("public link if someone shares the video");
     expect(recordingKeptWords()).toContain("share single pictures from it by link");
+    // A screen shown to the call's agents lands in their sessions: the room is told.
+    expect(recordingKeptWords()).toContain("Agents taking part in the call see pictures of a shared screen, kept in their sessions.");
   });
   test("a failure reads as one sentence whichever side wrote it", () => {
     expect(recordingFailureWords(null)).toBe("The recording failed.");

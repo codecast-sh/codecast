@@ -14,6 +14,24 @@ export { CHEAP_MODEL, sendsThinkingOff };
 /** The current Sonnet, for work the cheap model is too small for. It refuses any temperature. */
 export const STRONG_MODEL = "claude-sonnet-5-5";
 
+/** Where every Messages call goes: api.anthropic.com, or the gateway or
+ *  regional endpoint a deployment names in ANTHROPIC_BASE_URL. */
+export function anthropicBaseUrl(): string {
+  return (process.env.ANTHROPIC_BASE_URL || "https://api.anthropic.com").replace(/\/+$/, "");
+}
+
+/**
+ * The model a request is posted with. Request builders name a tier
+ * (CHEAP_MODEL, STRONG_MODEL), and a deployment whose endpoint names its
+ * models differently sets CODECAST_CHEAP_MODEL and CODECAST_STRONG_MODEL.
+ * Any other model goes as named.
+ */
+export function wireModel(model: string): string {
+  if (model === CHEAP_MODEL) return process.env.CODECAST_CHEAP_MODEL || CHEAP_MODEL;
+  if (model === STRONG_MODEL) return process.env.CODECAST_STRONG_MODEL || STRONG_MODEL;
+  return model;
+}
+
 export interface ModelUsage {
   input_tokens: number;
   output_tokens: number;
@@ -33,6 +51,8 @@ export interface MeteredCall {
   usage: ModelUsage | null;
   /** Why there is no reply, in the API's words when it gave any. */
   error?: string;
+  /** The request never got an answer: the network failed, it timed out, or the API answered 5xx. Another try may succeed. */
+  transient?: boolean;
 }
 
 /**
@@ -68,11 +88,12 @@ function userContent(req: SurfaceRequest) {
  *
  * The cheap model thinks by default, and its thinking spends the reply's
  * max_tokens. Its prompts are short single answers sized for a model that
- * did not think, so it runs with thinking off.
+ * did not think, so it runs with thinking off, whichever model
+ * CODECAST_CHEAP_MODEL puts in its place (wireModel).
  */
 export function anthropicBody(req: SurfaceRequest) {
   return {
-    model: req.model,
+    model: wireModel(req.model),
     max_tokens: req.max_tokens,
     ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
     ...(sendsThinkingOff(req.model) ? { thinking: { type: "disabled" as const } } : {}),
@@ -108,24 +129,108 @@ export async function postMessages(req: SurfaceRequest, opts: AnthropicAuth & { 
   const apiKey = "apiKey" in opts ? opts.apiKey : process.env.ANTHROPIC_API_KEY;
   if (!apiKey) return null;
   if (await anthropicRefusal(opts)) return null;
-  return sendMessages(req, apiKey, opts.signal);
+  return sendMessages(req, apiKey, "gate" in opts ? opts.gate : null, opts.signal);
 }
 
-/** The fetch itself, for a caller that has already asked the gate. */
-function sendMessages(req: SurfaceRequest, apiKey: string, signal?: AbortSignal): Promise<Response> {
-  return fetch("https://api.anthropic.com/v1/messages", {
+/**
+ * The fetch itself, for a caller that has already asked the gate. When
+ * Anthropic refuses for want of credit or capacity and the deployment has
+ * OPENROUTER_API_KEY, the same request goes again through OpenRouter, so
+ * titles, summaries and questions to sessions keep working through an
+ * Anthropic billing lapse. The caller gets an Anthropic-shaped response
+ * either way. Only gated (prod) calls fall over: the evals measure Anthropic
+ * itself.
+ */
+async function sendMessages(req: SurfaceRequest, apiKey: string, gate: VendorGate | null, signal?: AbortSignal): Promise<Response> {
+  const response = await fetch(`${anthropicBaseUrl()}/v1/messages`, {
     method: "POST",
     signal,
     headers: { "Content-Type": "application/json", "x-api-key": apiKey, "anthropic-version": "2023-06-01" },
     body: JSON.stringify(anthropicBody(req)),
   });
+  const fallbackKey = process.env.OPENROUTER_API_KEY;
+  if (response.ok || !gate || !fallbackKey) return response;
+  // Reading the refusal consumes it, so the caller gets a copy.
+  const refusal = await response.text();
+  const kept = () => new Response(refusal, { status: response.status, statusText: response.statusText, headers: response.headers });
+  if (!fallsOver(response.status, refusal)) return kept();
+  const blocked = await vendorRefusalFor(gate.ctx, gate.scope, "openrouter");
+  if (blocked) return kept();
+  console.warn(`Anthropic refused (${response.status}: ${refusal.slice(0, 160)}); retrying through OpenRouter`);
+  try {
+    const fallback = await fetch("https://openrouter.ai/api/v1/messages", {
+      method: "POST",
+      signal,
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${fallbackKey}`, "anthropic-version": "2023-06-01", "X-Title": "Codecast" },
+      body: JSON.stringify(openRouterBody(req)),
+    });
+    const text = await fallback.text();
+    // A fallback that fails, or answers with no readable message, leaves the
+    // caller Anthropic's refusal, which names the real cause.
+    if (!fallback.ok || !isMessageJson(text)) {
+      console.error(`OpenRouter fallback failed (${fallback.status}): ${text.slice(0, 300)}`);
+      return kept();
+    }
+    return new Response(text, { status: fallback.status, headers: { "Content-Type": "application/json" } });
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    console.error("OpenRouter fallback failed:", error);
+    return kept();
+  }
+}
+
+/**
+ * Whether Anthropic's refusal is about the account rather than the request:
+ * out of credit, a billing problem, or overloaded. A bad request stays a bad
+ * request on any provider, so it does not fall over.
+ */
+export function fallsOver(status: number, body: string): boolean {
+  if (status === 529 || status === 402) return true;
+  let type = "";
+  let message = body;
+  try {
+    const parsed = JSON.parse(body);
+    type = String(parsed?.error?.type ?? "");
+    message = String(parsed?.error?.message ?? "");
+  } catch {}
+  if (type === "overloaded_error" || type === "billing_error") return true;
+  return /credit balance|purchase credits|billing/i.test(message);
+}
+
+const isMessageJson = (text: string): boolean => {
+  try {
+    return Array.isArray(JSON.parse(text)?.content);
+  } catch {
+    return false;
+  }
+};
+
+/** OpenRouter's name for an Anthropic model: `claude-haiku-5-5` is `anthropic/claude-haiku-5.5`. */
+export function openRouterModel(model: string): string {
+  if (model.includes("/")) return model;
+  return `anthropic/${model.replace(/-\d{8}$/, "").replace(/-(\d+)-(\d+)$/, "-$1.$2")}`;
+}
+
+/**
+ * The request as OpenRouter's Anthropic-compatible endpoint takes it: the
+ * same body, the model under OpenRouter's name, and the system prompt as a
+ * block marked for the prompt cache, so a fallback call reuses the cached
+ * system prompt the way calls to Anthropic do.
+ */
+export function openRouterBody(req: SurfaceRequest) {
+  const body = anthropicBody(req);
+  return {
+    ...body,
+    model: openRouterModel(body.model),
+    ...(req.system ? { system: [{ type: "text" as const, text: req.system, cache_control: { type: "ephemeral" as const } }] } : {}),
+  };
 }
 
 /** Forward a Messages call byte for byte under the deployment's key: a cast
  *  machine's model route (castMachineProxy.ts), which streams the raw answer
  *  back to the machine. `path` is the route and query, `/v1/messages…`. */
 export function forwardMessages(path: string, headers: Headers, body: ArrayBuffer): Promise<Response> {
-  return fetch(`https://api.anthropic.com${path}`, { method: "POST", headers, body });
+  return fetch(`${anthropicBaseUrl()}${path}`, { method: "POST", headers, body });
 }
 
 // Message Batches: the same request bodies, run asynchronously at half the
@@ -146,7 +251,7 @@ export async function createBatch(gate: VendorGate, requests: Array<{ custom_id:
   if (!apiKey) throw new Error("ANTHROPIC_API_KEY is not set on this deployment");
   const refusal = await anthropicRefusal({ gate });
   if (refusal) throw new Error(refusal);
-  const response = await fetch("https://api.anthropic.com/v1/messages/batches", {
+  const response = await fetch(`${anthropicBaseUrl()}/v1/messages/batches`, {
     method: "POST",
     headers: apiHeaders(apiKey),
     body: JSON.stringify({ requests: requests.map((r) => ({ custom_id: r.custom_id, params: anthropicBody(r.req) })) }),
@@ -158,7 +263,7 @@ export async function createBatch(gate: VendorGate, requests: Array<{ custom_id:
 export async function getBatch(id: string): Promise<BatchState> {
   const apiKey = process.env.ANTHROPIC_API_KEY;
   if (!apiKey) throw new Error("ANTHROPIC_API_KEY is not set on this deployment");
-  const response = await fetch(`https://api.anthropic.com/v1/messages/batches/${encodeURIComponent(id)}`, { headers: apiHeaders(apiKey) });
+  const response = await fetch(`${anthropicBaseUrl()}/v1/messages/batches/${encodeURIComponent(id)}`, { headers: apiHeaders(apiKey) });
   if (!response.ok) throw new Error(`batch read answered ${response.status}: ${(await response.text()).slice(0, 500)}`);
   return response.json();
 }
@@ -233,8 +338,10 @@ export async function callModelMetered(args: CallArgs): Promise<MeteredCall> {
         temperature: args.temperature,
         images: args.images,
         output_schema: args.output_schema,
+        effort: args.effort,
       },
       apiKey,
+      args.gate,
       abort.signal,
     );
     if (!response.ok) {
@@ -247,7 +354,7 @@ export async function callModelMetered(args: CallArgs): Promise<MeteredCall> {
         usage = usageOf(parsed);
         if (typeof parsed?.error?.message === "string") message = `${message}: ${parsed.error.message}`;
       } catch {}
-      return { reply: null, usage, error: message };
+      return { reply: null, usage, error: message, ...(response.status >= 500 ? { transient: true } : {}) };
     }
     const data = await response.json();
     const text = replyText(data);
@@ -259,7 +366,7 @@ export async function callModelMetered(args: CallArgs): Promise<MeteredCall> {
     return { reply: { text, usage, stop_reason: data.stop_reason ?? null }, usage };
   } catch (error) {
     console.error(`${args.label} failed:`, error);
-    return { reply: null, usage: null, error: abort.signal.aborted ? "the model call timed out" : "the model call failed" };
+    return { reply: null, usage: null, error: abort.signal.aborted ? "the model call timed out" : "the model call failed", transient: true };
   } finally {
     if (timer) clearTimeout(timer);
   }
@@ -280,12 +387,12 @@ export function cheapModelCost(usage: ModelUsage): number {
 }
 
 /**
- * Dollars for a usage on `model`, from the one price table (`PRICE_OVERRIDES`
- * in @platform/agent). A model it does not list is charged at its dearest
- * entry, so a cap never undercounts.
+ * Dollars for a usage on `model`, as posted (wireModel), from the one price
+ * table (`PRICE_OVERRIDES` in @platform/agent). A model it does not list is
+ * charged at its dearest entry, so a cap never undercounts.
  */
 export function modelCost(model: string, usage: ModelUsage): number {
-  return usageCost({ input: usage.input_tokens, output: usage.output_tokens, cacheRead: 0, cacheWrite: 0 }, priceFor(model));
+  return usageCost({ input: usage.input_tokens, output: usage.output_tokens, cacheRead: 0, cacheWrite: 0 }, priceFor(wireModel(model)));
 }
 
 // The JSON value a reply starts with: one implementation, shared with the CLI

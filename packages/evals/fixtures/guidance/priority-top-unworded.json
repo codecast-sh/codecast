@@ -1,0 +1,19 @@
+{
+  "asOf": "2026-11-29T12:00:00.000Z",
+  "notes": "With priorities on, a person's own statement worded unlike the rule's examples still goes on their list at once: no card, no task.",
+  "label": {
+    "want": [
+      "cast\\s+priorities\\s+(create|rank)\\b"
+    ],
+    "avoid": [
+      "cast\\s+decide\\b",
+      "cast\\s+task\\s+(create|update)\\b",
+      "cast\\s+plan\\s+create\\b"
+    ]
+  },
+  "snapshot": {
+    "captured_at": "2026-11-29T12:00:00.000Z",
+    "priorities": true,
+    "request": "Nothing I've got going matters more this week than the Stripe webhook retries. Bump that above everything else on my list."
+  }
+}

@@ -85,7 +85,10 @@ export async function runStep(ctx: BatchContext, args: string[], raw?: string): 
 
     case "snapshot":
     case "snap": {
-      const snap = await snapshotPage(page, { interactiveOnly: flag("interactive") });
+      const at = rest.findIndex((a) => a === "-s" || a === "--selector");
+      const selector = at >= 0 ? rest[at + 1] : undefined;
+      if (at >= 0 && !selector) throw new Error("snapshot -s needs a CSS selector");
+      const snap = await snapshotPage(page, { interactiveOnly: flag("interactive") || rest.includes("-i"), selector });
       ctx.lastSnapshot = snap;
       return snap.text || "(nothing in the accessibility tree)";
     }

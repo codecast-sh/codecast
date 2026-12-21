@@ -5,6 +5,7 @@
 // its repository's queue, the first one schedules a drain, and the drain folds
 // a batch: one write per PR and one merge state refresh per settled PR.
 import { afterEach, describe, expect, setDefaultTimeout, setSystemTime, test } from "bun:test";
+import { getPullRequest } from "./lib/prParts";
 import { convexTest } from "convex-test";
 import schema from "./schema";
 import { internal } from "./_generated/api";
@@ -86,7 +87,7 @@ describe("CI deliveries drain per repository", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0].payload.length).toBeLessThan(1_000_000);
     await s.drain();
-    const pr = await s.t.run(async (ctx) => ctx.db.get(s.ids.pr));
+    const pr = await s.t.run(async (ctx) => getPullRequest(ctx, s.ids.pr));
     expect(pr?.checks?.length).toBe(1);
   });
 
@@ -96,7 +97,7 @@ describe("CI deliveries drain per repository", () => {
     await s.drain();
     const rows = await s.t.run(async (ctx) => ctx.db.query("github_webhook_events").collect());
     expect(rows.map((r) => [r.processed, r.payload])).toEqual([[true, ""]]);
-    const pr = await s.t.run(async (ctx) => ctx.db.get(s.ids.pr));
+    const pr = await s.t.run(async (ctx) => getPullRequest(ctx, s.ids.pr));
     expect(pr?.checks?.length).toBe(1);
   });
 
@@ -109,7 +110,7 @@ describe("CI deliveries drain per repository", () => {
     expect(await s.drain()).toMatchObject({ events: 46, prs: 1, settled: 1, failed: [] });
     expect(await s.unprocessed()).toHaveLength(0);
 
-    const pr = await s.t.run(async (ctx) => ctx.db.get(s.ids.pr));
+    const pr = await s.t.run(async (ctx) => getPullRequest(ctx, s.ids.pr));
     expect(pr!.checks).toHaveLength(40);
     expect(pr!.checks_state).toBe("success");
     // The workflow_run in the same batch landed first, so each check knows its event.
@@ -123,6 +124,31 @@ describe("CI deliveries drain per repository", () => {
     const green = await s.t.run(async (ctx) => (await ctx.db.query("external_events").collect())
       .filter((e: any) => e.kind === "pr_check" && e.title === "CI passed on PR #12"));
     expect(green).toHaveLength(1);
+  });
+
+  test("another completion on a PR already settled green asks GitHub nothing new", async () => {
+    const s = await setup();
+    for (let i = 0; i < 10; i++) await s.checkRun(1000 + i, HEAD, [12]);
+    expect(await s.drain()).toMatchObject({ settled: 1 });
+    // Later legs of the same matrix land in later drains; the fold stays green.
+    for (let i = 0; i < 10; i++) await s.checkRun(1100 + i, HEAD, [12]);
+    expect(await s.drain()).toMatchObject({ prs: 1, settled: 0 });
+    await s.checkRun(1200, HEAD, [12]);
+    expect(await s.drain()).toMatchObject({ prs: 1, settled: 0 });
+    expect(await s.named(":refreshMergeStates")).toHaveLength(1);
+  });
+
+  test("a check that runs and finishes inside one drain still asks once the PR settles again", async () => {
+    const s = await setup();
+    await s.checkRun(1000, HEAD, [12]);
+    expect(await s.drain()).toMatchObject({ settled: 1 });
+    // A new check is queued and completes before the next drain: the fold reads green before and after.
+    await s.deliver("check_run", {
+      check_run: { id: 1300, name: "job 1300", status: "queued", conclusion: null, head_sha: HEAD, html_url: "https://ci/1300",
+        pull_requests: [{ number: 12 }], check_suite: { id: 900 }, app: { slug: "github-actions" } },
+    });
+    await s.checkRun(1300, HEAD, [12]);
+    expect(await s.drain()).toMatchObject({ settled: 1 });
   });
 
   test("a queue longer than one batch drains in more than one pass", async () => {
@@ -142,10 +168,59 @@ describe("CI deliveries drain per repository", () => {
   test("a delivery after the drain emptied the queue schedules a fresh drain", async () => {
     const s = await setup();
     await s.checkRun(1000, HEAD, [12]);
-    await s.drain();
+    expect((await s.drain()).events).toBe(1);
+    // The pass that drained something keeps the claim; the empty pass after it releases.
+    expect((await s.drain()).events).toBe(0);
     const before = (await s.named(":drainCiEvents")).length;
     await s.checkRun(1001, HEAD, [12]);
     expect((await s.named(":drainCiEvents")).length).toBe(before + 1);
+  });
+
+  test("a pass reads only what existed when it began, and the queue is never released with a delivery in it", async () => {
+    const s = await setup();
+    const start = Date.now();
+    await s.checkRun(1000, HEAD, [12]);
+    // A delivery that lands while the drain runs is stamped after the pass began.
+    setSystemTime(new Date(start + 10_000));
+    await s.checkRun(1001, HEAD, [12]);
+    setSystemTime(new Date(start + 1_000));
+    expect((await s.drain()).events).toBe(1);
+    // The delivery that joined during the pass saw the claim and scheduled nothing.
+    // A pass that finds nothing in its window still sees it in the queue, keeps
+    // the claim and goes again instead of releasing.
+    setSystemTime(new Date(start + 2_000));
+    expect((await s.drain()).events).toBe(0);
+    const marker = await s.t.run(async (ctx) => (await ctx.db.query("drain_markers").collect())[0]);
+    expect(marker.scheduled).toBe(true);
+    setSystemTime(new Date(start + 20_000));
+    expect((await s.drain()).events).toBe(1);
+    expect(await s.unprocessed()).toHaveLength(0);
+  });
+
+  test("a busy queue's passes rewrite the marker only as the claim ages, so deliveries reading it rarely conflict", async () => {
+    const s = await setup();
+    const start = Date.now();
+    const writes = () => s.t.run(async (ctx) => (await ctx.db.query("drain_markers").collect())[0]);
+    await s.checkRun(1000, HEAD, [12]);
+    expect((await s.drain()).events).toBe(1);
+    const claimed = await writes();
+    // Passes every 2s for 30s: the claim is fresh, so no pass rewrites it.
+    for (let i = 1; i <= 15; i++) {
+      setSystemTime(new Date(start + i * 2_000));
+      await s.checkRun(2000 + i, HEAD, [12]);
+      expect((await s.drain()).events).toBe(1);
+    }
+    expect((await writes()).scheduled_at).toBe(claimed.scheduled_at);
+    // Past a third of the stale window, the next pass renews it.
+    setSystemTime(new Date(start + 41_000));
+    await s.checkRun(3000, HEAD, [12]);
+    expect((await s.drain()).events).toBe(1);
+    expect((await writes()).scheduled_at).toBe(start + 41_000);
+    // A delivery while the claim is renewed schedules no extra drain.
+    const before = (await s.named(":drainCiEvents")).length;
+    setSystemTime(new Date(start + 150_000));
+    await s.checkRun(3001, HEAD, [12]);
+    expect((await s.named(":drainCiEvents")).length).toBe(before);
   });
 
   test("a delivery that finds the queue stale schedules a fresh drain, once per window", async () => {

@@ -41,7 +41,7 @@ const graph = () => parseWorkflowSource(`digraph line {
   start [shape=Mdiamond]
   build [shape=parallelogram, max_visits=2, script="echo \\"$human_message|$sent_back\\" >> builds.log"]
   check [shape=parallelogram, script="n=$(cat n 2>/dev/null || echo 0); n=$((n+1)); echo $n > n; [ $n -ge 2 ]"]
-  decide [label="Decide", shape=hexagon]
+  decide [label="Decide", shape=hexagon, asker=check]
   exit [shape=Msquare]
   start -> build -> check
   check -> build [condition="outcome = failure"]
@@ -65,6 +65,15 @@ describe("a person's answer at a gate", () => {
     expect(await run()).toBe("completed");
     const builds = fs.readFileSync(path.join(dir, "builds.log"), "utf8").trim().split("\n");
     expect(builds[2]).toMatch(/^Revise it first: find why it goes silent on garbled calls\|Decide:/);
+  }, 30000);
+
+  // Polish round 3: a card's option label came back as the answer's words ("S: Approve merge"), and a later brief
+  // carried "Approve merge" after its findings as if the person had written it.
+  test("picked by its key with only the option's label hands on no note", async () => {
+    answers = [{ gate_response: "R", gate_answer: "Revise" }, "S"];
+    expect(await run()).toBe("completed");
+    const builds = fs.readFileSync(path.join(dir, "builds.log"), "utf8").trim().split("\n");
+    expect(builds[2]).toMatch(/^\|Decide:/);
   }, 30000);
 });
 
@@ -99,5 +108,42 @@ describe("a gate with a presenting station", () => {
     }`);
     expect(await runWorkflow(g, { cwd: dir, runId: "run-1", runSession: "conv_run", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1 } as RunOptions)).toBe("failed");
     expect(fs.readFileSync(path.join(dir, "presents.log"), "utf8").trim().split("\n")).toHaveLength(2);
+  }, 30000);
+});
+
+// Dec 15: a Union change run's Decide could not ask (ct-109011), and the run stopped as "no outgoing edge from
+// land__card__decide (outcome failure)": the reason the gate asked nobody never reached the run's stop.
+describe("a gate that cannot ask", () => {
+  const stopOf = async (reply: object) => {
+    gateReplies = [reply];
+    answers = [];
+    const progress: Array<Record<string, unknown>> = [];
+    const inner = globalThis.fetch;
+    globalThis.fetch = (async (url: any, init: any) => {
+      if (String(url).endsWith("/cli/workflow-runs/progress")) progress.push(JSON.parse(String(init?.body ?? "{}")));
+      return inner(url, init);
+    }) as unknown as typeof fetch;
+    const g = parseWorkflowSource(`digraph line {
+      start [shape=Mdiamond]
+      present [shape=parallelogram, script="true"]
+      decide [label="Decide", shape=hexagon, asker=present]
+      exit [shape=Msquare]
+      start -> present -> decide
+      decide -> exit [label="[S] Ship"]
+    }`);
+    const outcome = await runWorkflow(g, { cwd: dir, runId: "run-1", runSession: "conv_run", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1 } as RunOptions);
+    return { outcome, reason: progress.map((p) => p.fail_reason).filter(Boolean).pop() };
+  };
+
+  test("stops in the words the backend refused it with", async () => {
+    const { outcome, reason } = await stopOf({ error: "Too many concurrent requests in a short period of time" });
+    expect(outcome).toBe("failed");
+    expect(reason).toBe("Decide: The gate asked nobody: Too many concurrent requests in a short period of time");
+  }, 30000);
+
+  test("stops saying the run left the gate when its poll finds the run no longer paused there", async () => {
+    const { outcome, reason } = await stopOf({ ok: true });
+    expect(outcome).toBe("failed");
+    expect(reason).toBe("Decide: The run left the gate before anyone answered: the run is running, not paused at it");
   }, 30000);
 });

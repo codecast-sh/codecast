@@ -365,6 +365,17 @@ describe("fetchSessionForResume", () => {
       expect(listed(projects(dstHome))).toEqual([]);
     });
 
+    test("the bundle's url is asked of the conversation's server: the download names its conversation", async () => {
+      writeTranscript(srcHome, path.join(srcHome, "src", "family"), ID);
+      const asked: Array<[string, string | undefined]> = [];
+      const f = relaying(path.join(srcHome, "src", "family"), {
+        getImageUrl: async (sid: string, conversationId?: string) => { asked.push([sid, conversationId]); return `${server.url}${sid}`; },
+      });
+      const r = await fetchSessionForResume(opts(f.svc, "conv_named", { localCwd: async () => dstHome }));
+      expect(r).toMatchObject({ ok: true });
+      expect(asked).toEqual([["r1", "conv_named"]]);
+    });
+
     test("a long download keeps reporting, and a cancel aborts it, holds off automatic refetches, and a restart lifts it", async () => {
       writeTranscript(srcHome, path.join(srcHome, "src", "family"), ID);
       let receiving = 0;

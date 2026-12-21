@@ -1,5 +1,5 @@
 import { describe, test, expect, afterEach } from "bun:test";
-import { cliFetch, cliFetchRead, cliSearchRequest } from "./cliHttp.js";
+import { cliFetch, cliFetchRead, cliSearchRequest, isLoadShed, isWriteConflict } from "./cliHttp.js";
 
 const realFetch = globalThis.fetch;
 afterEach(() => {
@@ -117,6 +117,32 @@ describe("cliFetch", () => {
   });
 });
 
+describe("isLoadShed", () => {
+  test("Convex's load refusals, from its client and as a CLI route relays them, and nothing the server decided", () => {
+    expect(isLoadShed(new Error('{"code":"TooManyConcurrentRequests","message":"Too many concurrent requests. Your backend is limited to 64 concurrent mutations."}'))).toBe(true);
+    expect(isLoadShed(new Error('{"code":"ExpiredInQueue","message":"Too many concurrent requests in a short period of time."}'))).toBe(true);
+    // lib/cliErrorStatus.ts answers a throw as a 500 with its message alone: the code does not reach the CLI.
+    expect(isLoadShed(new Error("Too many concurrent requests in a short period of time. Spread out your requests out over time or throttle them to avoid errors."))).toBe(true);
+    expect(isLoadShed("Too many concurrent requests. Your backend is limited to 64 concurrent mutations.")).toBe(true);
+    // Convex's runtime failing before the function ran, as /cli/repo-lease relayed it (ct-111214, Dec 15).
+    expect(isLoadShed(new Error("Selected isolate was not clean"))).toBe(true);
+    expect(isLoadShed(new Error("Run r1 cannot lease o/r: neither its workspace nor any of your teams works on it."))).toBe(false);
+    expect(isLoadShed(new Error("Too many requests"))).toBe(false);
+    expect(isLoadShed(new Error("Unauthorized"))).toBe(false);
+  });
+});
+
+describe("isWriteConflict", () => {
+  test("both ways Convex says a write lost its race, as a CLI route relays them, and nothing else", () => {
+    expect(isWriteConflict(new Error('Documents read from or written to the "repo_leases" table changed while this mutation was being run and on every subsequent retry. Another call to this mutation changed the document with ID "jh8jvvhp0vny5ww7zcmxex3avd8m5jh6". See https://docs.convex.dev/error#1'))).toBe(true);
+    // The wording that ended `cast repo lease` with its place lost (Dec 15).
+    expect(isWriteConflict(new Error("Data read or written in this mutation changed while it was being run. Consider reducing the amount of data read by using indexed queries with selective index range expressions (https://docs.convex.dev/database/indexes/)."))).toBe(true);
+    expect(isWriteConflict('{"code":"OptimisticConcurrencyControlFailure"}')).toBe(true);
+    expect(isWriteConflict(new Error("Run r1 cannot lease o/r: neither its workspace nor any of your teams works on it."))).toBe(false);
+    expect(isWriteConflict(new Error("The file changed while it was being uploaded"))).toBe(false);
+  });
+});
+
 describe("cliSearchRequest", () => {
   // Mock keyed off the request body (not call counts) so cliFetchRead's
   // internal 5xx retry doesn't skew the assertions.
@@ -217,5 +243,26 @@ describe("nonJsonError", () => {
     expect(nonJsonError("/cli/x", 504, "", { read: true })).not.toContain("read it back");
     expect(nonJsonError("/cli/x", 500, "<html><body>boom</body></html>")).toBe("API error (500): boom. Retry in a minute.");
     expect(nonJsonError("/cli/x", 404, "<html>")).toContain("no /cli/x route");
+  });
+});
+
+describe("a gateway's empty answer", () => {
+  test("cast search and cast read say the backend is not answering, never 'Unexpected end of JSON input'", async () => {
+    globalThis.fetch = (async () => new Response("", { status: 502 })) as unknown as typeof fetch;
+    const search = await cliSearchRequest("https://x", { query: "q" }).catch((e: Error) => e.message);
+    expect(search).toContain("not answering (HTTP 502");
+    expect(search).toContain("nothing was read");
+
+    const read = await (await cliFetchRead("https://x/cli/read", { method: "POST" }, { retries: 0 })).json().catch((e: Error) => e.message);
+    expect(read).toContain("not answering (HTTP 502");
+  }, 30_000);
+
+  test("a failed answer that is JSON still parses, and a write says nothing was saved", async () => {
+    globalThis.fetch = (async () => new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401 })) as unknown as typeof fetch;
+    expect(await (await cliFetch("https://x/cli/spawn", { method: "POST" })).json()).toEqual({ error: "Unauthorized" });
+
+    globalThis.fetch = (async () => new Response("<html>bad gateway</html>", { status: 503 })) as unknown as typeof fetch;
+    const write = await (await cliFetch("https://x/cli/spawn", { method: "POST" })).json().catch((e: Error) => e.message);
+    expect(write).toContain("nothing was saved");
   });
 });

@@ -16,11 +16,10 @@
 // lifecycle and queue the message, so the tests drive the real pass.
 
 import fs from "node:fs";
-import path from "node:path";
 import { MID_TURN_AGENT_STATUSES, authorizesTeardown, type LivenessVerdict } from "@codecast/shared/contracts";
 import type { PendingMessageOutcome } from "./tmuxDeliveryJournal.js";
 import { REVIVE_BUDGET, REVIVE_BUDGET_WINDOW_MS, retiredByPerson, reviveRefusal, turnEndedRefusal, type ReviveLifecycle } from "./midWorkRevive.js";
-import { writeFileAtomic } from "./fsAtomic.js";
+import { AtomicFileWriter } from "./fsAtomic.js";
 
 /** Resumes of one turn before codecast gives up on it. Codex app-server recovery shares it. */
 export const MAX_TURN_RESUME_ATTEMPTS = 3;
@@ -79,7 +78,9 @@ const RELEASE_MARK_TTL_MS = 3 * 24 * 60 * 60 * 1000;
 
 /**
  * The ledger, one JSON file. Only the daemon writes it, and every write is
- * atomic. Beside the claims it keeps when each session's claim was
+ * atomic and off the event loop: a status that opens or ends a turn changes
+ * the ledger in memory at once and asks for a write (flush() says when it
+ * landed). Beside the claims it keeps when each session's claim was
  * last released: a status no newer than that (a status file a kill left at
  * "working", a spool replayed late) never reopens it.
  */
@@ -91,15 +92,26 @@ export class TurnClaimLedger {
   /** Sessions whose last status was a compaction that began with no turn open, in memory only. */
   private readonly compactingOutsideTurn = new Set<string>();
   private seq = 0;
+  private readonly writer: AtomicFileWriter;
+  /** The newest write asked for: it settles once every change so far is on disk. */
+  private written: Promise<void> = Promise.resolve();
 
   /**
    * `withdraw` cancels a claim's queued continue whenever the claim ends or a
    * newer attempt supersedes it. The server puts a stalled one (failed,
    * undeliverable) back once the session is up, where it would arrive as a
    * restart notice in a session with nothing to continue. Cancelling one
-   * already delivered changes nothing.
+   * already delivered changes nothing. `onWriteError` hears a write that
+   * failed (a full disk); the change stays in memory and goes out with the
+   * next write.
    */
-  constructor(private readonly file: string, private readonly clock: () => number = Date.now, private readonly withdraw: (continueId: string) => void = () => {}) {
+  constructor(
+    file: string,
+    private readonly clock: () => number = Date.now,
+    private readonly withdraw: (continueId: string) => void = () => {},
+    private readonly onWriteError: (err: unknown) => void = () => {},
+  ) {
+    this.writer = new AtomicFileWriter(file, () => JSON.stringify({ claims: Object.fromEntries(this.claims), released: Object.fromEntries(this.released) }));
     try {
       const saved = JSON.parse(fs.readFileSync(file, "utf8")) as { claims?: Record<string, TurnClaim>; released?: Record<string, number> };
       for (const [id, c] of Object.entries(saved?.claims ?? {})) {
@@ -257,7 +269,8 @@ export class TurnClaimLedger {
     if (c.continueId) this.withdraw(c.continueId);
     const next: TurnClaim = { ...c, attempts: c.attempts + 1, lastAttemptAt: at, heardAt: undefined, continueId: undefined, continuedAt: undefined };
     this.claims.set(sessionId, next);
-    // The one write the cap rests on, so it reaches the disk before the continue is queued.
+    // The one write the cap rests on: synced, and the recovery pass waits for
+    // it (flush) before it queues the continue.
     this.save({ sync: true });
     return next;
   }
@@ -270,16 +283,22 @@ export class TurnClaimLedger {
     this.save();
   }
 
+  /** Settles once every change so far is on disk; rejects when the newest write failed. */
+  flush(): Promise<void> {
+    return this.written;
+  }
+
   /**
-   * Atomic always. Synced only when asked: opens and releases run on the
-   * daemon's loop twice a turn per session, and a claim lost to a power cut
-   * costs one resume, while a lost attempt count could loop.
+   * Atomic always, and never on the daemon's loop. Synced only when asked:
+   * opens and releases come twice a turn per session, and a claim lost to a
+   * power cut costs one resume, while a lost attempt count could loop.
    */
   private save(opts: { sync?: boolean } = {}): void {
     const now = this.clock();
     for (const [id, at] of this.released) if (now - at > RELEASE_MARK_TTL_MS) this.released.delete(id);
-    fs.mkdirSync(path.dirname(this.file), { recursive: true });
-    writeFileAtomic(this.file, JSON.stringify({ claims: Object.fromEntries(this.claims), released: Object.fromEntries(this.released) }), opts);
+    const write = this.writer.write(opts);
+    write.catch((err) => this.onWriteError(err));
+    this.written = write;
   }
 }
 
@@ -472,6 +491,8 @@ export class TurnClaimRecovery {
         }
         if (this.deps.admit && !this.deps.admit(current)) continue;
         const attempt = ledger.beginAttempt(claim.sessionId, now)!;
+        // A count that never reached the disk could not stop a resume loop: no continue without it.
+        await ledger.flush();
         let queued: string | null;
         try {
           queued = await this.deps.resume(attempt);

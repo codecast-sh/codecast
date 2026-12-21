@@ -6,13 +6,17 @@ digraph autopilot {
     script="cast plan orchestrate $plan_id --max 3"]
   monitor [label="Wait for agents", shape=parallelogram, timeout=300,
     script="sleep 120 && cast plan status $plan_id"]
-  review [label="Review wave results", shape=hexagon]
+  // The gate is asked through a presenting session (asker=): it posts the wave's decision as its own.
+  present [label="Present the wave", backend=session, agent=claude,
+    prompt="A wave of plan $plan_id's tasks has run. Read what each did (cast plan status $plan_id, and each task's context). Put the wave to the person who runs this plan under the presenting brief that follows, and post it with cast decide as your own: an answer opening with Approve goes on to the next wave, one opening with Send back dispatches this wave again. Then pin your report with cast state --status done."]
+  review [label="Review wave results", shape=hexagon, asker=present]
   check [label="More tasks?", shape=diamond]
   exit [shape=Msquare]
 
   start -> dispatch
   dispatch -> monitor
-  monitor -> review
+  monitor -> present
+  present -> review
   review -> check [label="[A] Approve wave"]
   review -> dispatch [label="[R] Send back"]
   check -> dispatch [condition="context.ready_tasks > 0"]

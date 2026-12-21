@@ -20,13 +20,17 @@
 //     parser.ts resolveFlowSource).
 //   - `runs_from = "repo"` pins a flow to its checkout's file; unset is the
 //     resolution from before the library, byte for byte (cli daemonGraph.ts).
+//   - A teammate's own copy of a flow their team keeps in the library (unset:
+//     neither in the library nor pinned to its checkout) stands in for the
+//     team's flow when its daemon runs it: such a run records the team's
+//     versions (teamLibraryFlowFor, workflow_runs.createFromCli, sd-6638).
 import { ConvexError, v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { internalMutation, mutation, query } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { verifyApiToken } from "./apiTokens";
 import { flowGraphAttr, flowSegmentSlugs, publishableFlowSource } from "@codecast/shared/contracts/flowPool";
-import { workspaceGrantsAccess } from "./lib/access";
+import { parseWorkspaceKey, workspaceGrantsAccess } from "./lib/access";
 import { recordGraphVersion, type SegmentPins } from "./workflows";
 import { LIBRARY_LINE, graphOfVersion, holdsGraph, libraryVersionOf, newestOfLine, nextSeq, placeLine, versionToPin } from "./lib/runGraph";
 import { extendsFile, isExtendsPath } from "./lib/flowRoute";
@@ -128,6 +132,22 @@ async function publishedSegment(ctx: any, row: Doc<"workflows">, slug: string): 
   return named.find((w) => w.runs_from === "library") ?? named.find((w) => publishableFlowSource(w.source)) ?? null;
 }
 
+/**
+ * The team's library flow a teammate's own copy stands in for (sd-6638): the flow the run's team keeps in the library
+ * under the copy's slug, so a run from the copy reads what the team's own hosts read, never whatever file that machine
+ * pushed last. Null when the copy is in the library itself or pinned to its checkout (`cast flow pin <flow> --repo`),
+ * when it is not the caller's own, when the workspace is not a team the caller belongs to, and when the team keeps no
+ * such flow in its library.
+ */
+export async function teamLibraryFlowFor(ctx: any, userId: Id<"users">, rowId: Id<"workflows"> | undefined, workspace: string | undefined): Promise<Doc<"workflows"> | null> {
+  const row: Doc<"workflows"> | null = rowId ? await ctx.db.get(rowId) : null;
+  if (!row || row.runs_from || String(row.user_id) !== String(userId)) return null;
+  const ws = workspace ?? row.workspace;
+  if (parseWorkspaceKey(ws)?.type !== "team" || !(await workspaceGrantsAccess(ctx, userId, ws))) return null;
+  const named: Doc<"workflows">[] = await ctx.db.query("workflows").withIndex("by_workspace_slug", (q: any) => q.eq("workspace", ws).eq("slug", row.slug)).collect();
+  return named.filter((w) => w._id !== row._id && w.runs_from === "library").sort((a, b) => b.updated_at - a.updated_at)[0] ?? null;
+}
+
 /** Whether the row stands at a version pushed from a file. */
 async function standsOnFile(ctx: any, row: Doc<"workflows">): Promise<boolean> {
   const at: Doc<"workflow_versions"> | null = row.version_id ? await ctx.db.get(row.version_id) : null;
@@ -222,29 +242,95 @@ const MAX_RUN_VERSIONS = 24;
 
 type FlowVersions = Array<{ workflow_id: Id<"workflows">; version_id: Id<"workflow_versions"> }>;
 
+/** Every station a version's graph names: the version's node list, its graph's nodes, and the ids its source declares. */
+function stationsOfGraph(ver: Doc<"workflow_versions"> | null, graph: { nodes?: Array<{ id: string }>; source?: string } | null | undefined, into = new Set<string>()): Set<string> {
+  for (const n of ver?.nodes ?? []) into.add(n.id);
+  for (const n of graph?.nodes ?? []) into.add(n.id);
+  for (const m of (graph?.source ?? "").matchAll(/^\s*([A-Za-z_]\w*)\s*\[/gm)) into.add(m[1]!);
+  return into;
+}
+
 /** Every station a run on these versions can stand at. A version lists only some of its nodes, and a variant's holds
  *  only what it changes, so the ids also come from each version's own graph source, the flow's and its bases'. */
 async function stationsOf(ctx: any, flowVersions: FlowVersions): Promise<Set<string>> {
   const stations = new Set<string>();
   for (const fv of flowVersions) {
     const ver: Doc<"workflow_versions"> | null = await ctx.db.get(fv.version_id);
-    for (const n of ver?.nodes ?? []) stations.add(n.id);
-    for (const n of ver?.snapshot?.nodes ?? []) stations.add(n.id);
-    for (const m of (ver?.snapshot?.source ?? "").matchAll(/^\s*([A-Za-z_]\w*)\s*\[/gm)) stations.add(m[1]!);
+    stationsOfGraph(ver, ver?.snapshot, stations);
   }
   return stations;
 }
 
 /**
- * One run onto its flow's current library versions before it resumes at `at` (`cast workflow resume --current-flow`):
- * a fix saved since the run started reaches it. Refused for a flow outside the library, or one whose current graph
- * has no `at`. `check` refuses the same way and moves nothing.
+ * The version a run of a flow outside the library moves onto. Such a run keeps the version it started on, and when
+ * that came from no checkout's file a restarted runner rebuilds the same graph from it (cli daemonGraph.ts), so nothing
+ * else takes the run past a station its flow has since changed: the Mac mini's onefix runs kept Land's pull-request
+ * stations after Land dropped them (2026-12-15).
+ *
+ * A pin pushed from a checkout's file moves onto that checkout's newest push (its line, docs/architecture/line-versions.md
+ * LV1), whichever version the row stands at: the row takes a push from every checkout that runs the slug, so it rarely
+ * stands at the run's own (Union's `change` row took 13 pushes in 40 minutes on 2026-12-15 and ct-110023's resume was
+ * refused). When the pin is its line's newest, that is the pin itself. Any other pin (no file, the library) moves onto
+ * the version the row stands at (lib/runGraph.ts versionToPin), and only when that version is of the pin's own line.
+ */
+async function rowVersionFor(ctx: any, run: Doc<"workflow_runs">): Promise<{ ver: Doc<"workflow_versions">; stations: Set<string> } | { why: string }> {
+  if (run.flow_versions?.length) return { why: "the run reads library versions, and its flow no longer runs from the library" };
+  const pin: Doc<"workflow_versions"> | null = run.graph_version_id ? await ctx.db.get(run.graph_version_id) : null;
+  if (pin?.line && pin.line !== LIBRARY_LINE && run.workflow_id) {
+    const ver = await newestOfLine(ctx, run.workflow_id, pin.line);
+    const graph = await graphOfVersion(ctx, ver);
+    if (!ver || !graph) return { why: `the newest push from ${pin.line} keeps no graph` };
+    return { ver, stations: stationsOfGraph(ver, graph) };
+  }
+  const ver = await versionToPin(ctx, run.workflow_id);
+  const graph = await graphOfVersion(ctx, ver);
+  if (!ver || !graph) return { why: "the version its row stands at keeps no graph" };
+  if ((pin?.line ?? null) !== (ver.line ?? null)) return { why: `its row stands at a push from ${ver.line ?? "no file"}, another place than the run's version came from` };
+  return { ver, stations: stationsOfGraph(ver, graph) };
+}
+
+/**
+ * One run onto its flow's current version before it resumes at `at` (`cast workflow resume --current-flow`): a fix
+ * saved since the run started reaches it. A library flow's run moves onto the library's current versions, any other
+ * onto its own checkout's newest push, or for a pin from no file the version its row stands at (rowVersionFor); a run
+ * already on that version stays as it is. Refused when there is none to move onto, or its graph has no `at`. `check`
+ * refuses the same way and moves nothing.
  */
 export async function repinRunForResume(ctx: any, run: Doc<"workflow_runs">, at: string, opts: { check?: boolean } = {}): Promise<void> {
   const { flow_versions } = await runFlowVersions(ctx, run.workflow_id);
-  if (!flow_versions?.length) throw new ConvexError("The run's flow does not run from the library, so it has no current version to move onto");
+  if (!flow_versions?.length) {
+    const row = await rowVersionFor(ctx, run);
+    if ("why" in row) throw new ConvexError(`The run has no current version to move onto: ${row.why}`);
+    if (!row.stations.has(at)) throw new ConvexError(`The flow's current version has no station ${at}`);
+    if (!opts.check && String(run.graph_version_id) !== String(row.ver._id)) await ctx.db.patch(run._id, { graph_version_id: row.ver._id });
+    return;
+  }
   if (!(await stationsOf(ctx, flow_versions)).has(at)) throw new ConvexError(`The flow's current version has no station ${at}`);
   if (!opts.check) await ctx.db.patch(run._id, { flow_versions });
+}
+
+/**
+ * repinLiveRuns for a flow outside the library: the named live run onto its own checkout's newest push, or for a pin
+ * from no file the version its row stands at (rowVersionFor), marked for its machine to restart the runner as a library
+ * run is. A run already on that version moves nothing. One run at a time, since each run's version is its own.
+ */
+async function repinRowRun(ctx: any, args: { workflow_id: Id<"workflows">; run_id?: Id<"workflow_runs">; dry?: boolean }) {
+  if (!args.run_id) throw new ConvexError("That flow does not run from the library: name one of its runs (run_id) to move it onto its flow's current version");
+  const run: Doc<"workflow_runs"> | null = await ctx.db.get(args.run_id);
+  if (!run || String(run.workflow_id) !== String(args.workflow_id) || !["pending", "running", "paused"].includes(run.status)) throw new ConvexError("That run is not a live run of this flow");
+  const row = await rowVersionFor(ctx, run);
+  if ("why" in row) return { versions: [], moved: [], kept: [{ run: String(run._id), why: row.why }] };
+  const versions = [String(row.ver._id)];
+  if (String(run.graph_version_id) === versions[0]) return { versions, moved: [], kept: [] };
+  if (run.current_node_id && !row.stations.has(run.current_node_id)) return { versions, moved: [], kept: [{ run: String(run._id), why: `the current graph has no ${run.current_node_id}` }] };
+  if (!args.dry) await ctx.db.patch(run._id, { graph_version_id: row.ver._id, restart_runner_at: Date.now() });
+  return { versions, moved: [await movedLabel(ctx, run)], kept: [] };
+}
+
+/** How a moved run reads in repinLiveRuns' answer: its task at its station. */
+async function movedLabel(ctx: any, run: Doc<"workflow_runs">): Promise<string> {
+  const task: Doc<"tasks"> | null = run.task_id ? await ctx.db.get(run.task_id) : null;
+  return `${task?.short_id ?? String(run._id)}@${run.current_node_id ?? "start"}`;
 }
 
 /**
@@ -257,13 +343,15 @@ export async function repinRunForResume(ctx: any, run: Doc<"workflow_runs">, at:
  * holds the graph it loaded at start, so each moved run is marked for its
  * machine to restart the runner once it waits at a gate (restart_runner_at):
  * a re-pin alone left Union's 95 runs at a card on their old Eval
- * (2026-10-27). `dry` reports.
+ * (2026-10-27). A flow outside the library moves one named run onto its
+ * checkout's newest push (repinRowRun). `dry` reports.
  */
 export const repinLiveRuns = internalMutation({
   args: { workflow_id: v.id("workflows"), started_before: v.optional(v.number()), run_id: v.optional(v.id("workflow_runs")), dry: v.optional(v.boolean()) },
   handler: async (ctx, args) => {
     const flow: Doc<"workflows"> | null = await ctx.db.get(args.workflow_id);
     const { flow_versions } = await runFlowVersions(ctx, args.workflow_id);
+    if (flow && !flow_versions?.length) return await repinRowRun(ctx, args);
     if (!flow?.workspace || !flow_versions?.length) throw new ConvexError("That flow does not run from the library");
     const stations = await stationsOf(ctx, flow_versions);
     const key = (fv: ReadonlyArray<{ version_id: Id<"workflow_versions"> }> | undefined) => (fv ?? []).map((x) => String(x.version_id)).join(",");
@@ -278,8 +366,7 @@ export const repinLiveRuns = internalMutation({
         if (key(run.flow_versions) === key(flow_versions)) continue;
         if (run.current_node_id && !stations.has(run.current_node_id)) { kept.push({ run: String(run._id), why: `the current graph has no ${run.current_node_id}` }); continue; }
         if (!args.dry) await ctx.db.patch(run._id, { flow_versions, restart_runner_at: Date.now() });
-        const task: Doc<"tasks"> | null = run.task_id ? await ctx.db.get(run.task_id) : null;
-        moved.push(`${task?.short_id ?? String(run._id)}@${run.current_node_id ?? "start"}`);
+        moved.push(await movedLabel(ctx, run));
       }
     }
     return { versions: flow_versions.map((x) => String(x.version_id)), moved, kept };

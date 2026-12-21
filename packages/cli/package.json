@@ -1,6 +1,6 @@
 {
   "name": "@codecast/cli",
-  "version": "1.1.273",
+  "version": "1.1.541",
   "description": "Sync coding agent conversations to a shared Convex database",
   "license": "MIT",
   "type": "module",
@@ -10,7 +10,7 @@
   },
   "scripts": {
     "dev": "bun run src/main.ts",
-    "build": "bun scripts/stamp-daemon-build-id.ts && bun scripts/build-with-native.ts src/main.ts src/daemon.ts --outdir dist --target=node --splitting",
+    "build": "bun scripts/build-with-native.ts src/main.ts src/daemon.ts --outdir dist --target=node --splitting",
     "build:binary": "bash scripts/guard-no-src-shadow.sh && bun scripts/build-with-native.ts src/main.ts --compile --outfile codecast",
     "typecheck": "tsc --noEmit -p tsconfig.typecheck.json",
     "test": "bun test ./src/",
@@ -25,11 +25,14 @@
     "@platform/auth": "file:../../platform/packages/auth",
     "@platform/cli-kit": "file:../../platform/packages/cli-kit",
     "@platform/evals": "file:../../platform/packages/evals",
+    "@platform/imsg": "file:../../platform/packages/imsg",
     "@platform/snippets": "file:../../platform/packages/snippets",
     "@types/ws": "^8.18.1",
     "chokidar": "^4.0.3",
     "commander": "^12.1.0",
     "convex": "1.31.2",
+    "jpeg-js": "0.4.4",
+    "node-forge": "^1.4.5",
     "open": "^11.0.0",
     "tldts": "^7.4.10",
     "ws": "8.21.3"

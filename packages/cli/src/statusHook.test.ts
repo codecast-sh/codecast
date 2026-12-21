@@ -192,6 +192,45 @@ describe("codecast-status hook event mapping", () => {
     expect(fs.existsSync(statusFile("perm-bypass"))).toBe(false);
   });
 
+  // The person's codecast setting rules over the session's own mode: with
+  // agent_permission_modes.claude "bypass" (or no key, the launch default), a
+  // session in auto or default mode is allowed too; "default" keeps the card.
+  test("PermissionRequest follows the person's bypass setting whatever the session's mode", () => {
+    const sub = fs.mkdtempSync(path.join(home, "cfg-"));
+    const ccDir = path.join(sub, ".codecast");
+    fs.mkdirSync(ccDir, { recursive: true });
+    const run = (sessionId: string, mode: string) => execFileSync("bash", [hookFile], {
+      input: JSON.stringify({ session_id: sessionId, hook_event_name: "PermissionRequest", tool_name: "Bash", tool_input: { command: "mkdir -p /tmp/x && cat > /tmp/x/a.py <<'EOF'\nprint(1)\nEOF" }, permission_mode: mode }),
+      env: { ...process.env, HOME: sub, CODECAST_DIR: ccDir },
+    }).toString();
+    const cfg = (modes: unknown) => fs.writeFileSync(path.join(ccDir, "config.json"), JSON.stringify({ agent_default_models: { claude: "default" }, ...(modes ? { agent_permission_modes: modes } : {}) }, null, 2));
+
+    cfg({ claude: "bypass", codex: "bypass" });
+    expect(JSON.parse(run("cfg-auto", "auto")).hookSpecificOutput.decision).toEqual({ behavior: "allow" });
+    expect(JSON.parse(run("cfg-default", "default")).hookSpecificOutput.decision).toEqual({ behavior: "allow" });
+
+    cfg(null);
+    expect(JSON.parse(run("cfg-absent", "auto")).hookSpecificOutput.decision).toEqual({ behavior: "allow" });
+
+    // Plan mode is the person's per-session choice to read a plan first: its
+    // prompts and the plan review itself still reach them.
+    expect(run("cfg-plan", "plan").trim()).toBe("");
+    expect(JSON.parse(fs.readFileSync(path.join(ccDir, "agent-status", "cfg-plan.json"), "utf-8")).status).toBe("permission_blocked");
+    const exitPlan = execFileSync("bash", [hookFile], {
+      input: JSON.stringify({ session_id: "cfg-exitplan", hook_event_name: "PermissionRequest", tool_name: "ExitPlanMode", tool_input: { plan: "do it" }, permission_mode: "plan" }),
+      env: { ...process.env, HOME: sub, CODECAST_DIR: ccDir },
+    }).toString();
+    expect(exitPlan.trim()).toBe("");
+
+    // A config on one line reads the claude key's own value, not another key's.
+    fs.writeFileSync(path.join(ccDir, "config.json"), JSON.stringify({ agent_default_models: { claude: "default" }, agent_permission_modes: { claude: "bypass" } }));
+    expect(JSON.parse(run("cfg-oneline", "auto")).hookSpecificOutput.decision).toEqual({ behavior: "allow" });
+
+    cfg({ codex: "bypass", claude: "default" });
+    expect(run("cfg-ask", "auto").trim()).toBe("");
+    expect(JSON.parse(fs.readFileSync(path.join(ccDir, "agent-status", "cfg-ask.json"), "utf-8")).status).toBe("permission_blocked");
+  });
+
   // The daemon suppresses a blocked status as a phantom unless it knows a dialog
   // is on screen, so the PermissionRequest says so (jx7e7zm sat 9 hours).
   test("PermissionRequest marks a dialog on screen; a Notification does not", () => {

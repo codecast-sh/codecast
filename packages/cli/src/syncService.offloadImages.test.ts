@@ -17,7 +17,7 @@ function pngBase64(size: number): string {
 describe("SyncService.offloadImages", () => {
   it("replaces uploadable images with their storageId, preserving order", async () => {
     const sync = makeService();
-    (sync as any).uploadImage = async (data: string) => `sid-${data}`;
+    (sync as any).uploadImage = async (data: string) => ({ storageId: `sid-${data}`, mediaType: "image/png" });
 
     const messages = [
       { images: [{ mediaType: "image/png", data: "A" }, { mediaType: "image/png", data: "B" }] },
@@ -37,7 +37,7 @@ describe("SyncService.offloadImages", () => {
   it("leaves already-offloaded images untouched (idempotent)", async () => {
     const sync = makeService();
     let calls = 0;
-    (sync as any).uploadImage = async () => { calls++; return "sid"; };
+    (sync as any).uploadImage = async () => { calls++; return { storageId: "sid", mediaType: "image/png" }; };
 
     const messages = [{ images: [{ mediaType: "image/png", storageId: "existing" }] }];
     await sync.offloadImages(messages);
@@ -74,7 +74,7 @@ describe("SyncService.offloadImages", () => {
     const uploads: Array<{ data: string; mediaType: string }> = [];
     (sync as any).uploadImage = async (data: string, mediaType: string) => {
       uploads.push({ data, mediaType });
-      return "sid-local";
+      return { storageId: "sid-local", mediaType };
     };
 
     try {
@@ -99,7 +99,7 @@ describe("SyncService.offloadImages", () => {
     let uploads = 0;
     (sync as any).uploadImage = async () => {
       uploads++;
-      return "should-not-upload";
+      return { storageId: "should-not-upload", mediaType: "image/png" };
     };
 
     try {
@@ -121,7 +121,7 @@ describe("SyncService.offloadImages", () => {
       maxActive = Math.max(maxActive, active);
       await new Promise((r) => setTimeout(r, 20));
       active--;
-      return `sid-${data}`;
+      return { storageId: `sid-${data}`, mediaType: "image/png" };
     };
 
     // 12 images across messages; serial would peak at maxActive=1.

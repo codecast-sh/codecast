@@ -9,10 +9,11 @@ import { acquireLock, releaseLock } from "../capabilities/lock.js";
 import { defaultConfigDir } from "../config/configDir.js";
 import { readAuthConfig } from "../config/readAuthConfig.js";
 import { deviceId } from "../remote/device.js";
-import { commandGroup } from "../commandGroups.js";
+import { commandGroup } from "../commandGroupLookup.js";
 import { dataFolderFromManifest } from "@codecast/shared/contracts/dataSync";
 import { convexDataSyncApi } from "./convexApi.js";
 import { declarationsFor, paneProjectPaths } from "./declarations.js";
+import { diskScope } from "../servers/scope.js";
 import { syncOnce, type DataSyncApi, type SyncReport } from "./engine.js";
 
 export const dataSyncStateDir = (): string => path.join(defaultConfigDir(), "data-sync");
@@ -35,7 +36,8 @@ export async function runDataSync(o: { dirs: string[]; api?: DataSyncApi; home?:
   if (!acquireLock(stateDir, () => {}, lock).acquired) return null;
   try {
     const api = o.api ?? liveApi();
-    const declared = declarationsFor(o.dirs);
+    // A repo under a folder another server's rule owns declares nothing to this server (servers/scope.ts).
+    const declared = declarationsFor(diskScope(defaultConfigDir()).folders(o.dirs, (d) => d));
     if (declared.length) await api.declareFolders(declared);
     return await syncOnce({ home: o.home ?? (process.env.HOME || ""), stateDir, api, log: o.log });
   } finally {

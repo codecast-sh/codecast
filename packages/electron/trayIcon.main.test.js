@@ -5,7 +5,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 const { trayIconState } = require("./trayIcon");
 
-function loadTray() {
+function loadTray({ platform = process.platform } = {}) {
   const source = fs.readFileSync(path.join(__dirname, "main.js"), "utf8");
   const traySource = source.slice(source.indexOf('const { trayIconState }'), source.indexOf("function buildAppMenu()"));
   const badgeSource = source.slice(source.indexOf('shellIpc.handle("set-badge-count"'), source.indexOf("// OS-wide seconds since last user input"));
@@ -15,8 +15,10 @@ function loadTray() {
   const trays = [];
   const context = vm.createContext({
     require, path, __dirname,
+    process: { platform },
     tray: null,
     loadAgentDock: () => ({ enabled: false, minimized: false }),
+    loadAgentBox: () => ({ enabled: false, x: null, y: null }),
     app: { getVersion: () => "test", setBadgeCount: n => badges.push(n) },
     shellIpc: { handle: (name, handler) => handlers.set(name, handler) },
     Menu: { buildFromTemplate: items => items },
@@ -26,7 +28,7 @@ function loadTray() {
       isDestroyed() { return this.destroyed; }
       setImage(image) { this.image = image; images.push(image); }
       setToolTip(text) { this.tooltip = text; }
-      setContextMenu() {}
+      setContextMenu(menu) { this.menu = menu; }
     },
   });
   vm.runInContext(traySource + "\n" + badgeSource, context);
@@ -60,4 +62,18 @@ test("a badge report before tray creation survives until the tray exists", () =>
   rig.create();
   assert.equal(path.basename(rig.trays[0].image.file), trayIconState(2).file);
   assert.equal(rig.trays[0].tooltip, "Codecast · 2 sessions need input");
+});
+
+test("the tray offers a session from a screenshot only where the system has a region picker", () => {
+  const labels = platform => {
+    const rig = loadTray({ platform });
+    rig.create();
+    return rig.trays[0].menu.map(item => item.label).filter(Boolean);
+  };
+  assert.ok(labels("darwin").includes("New Session from Screenshot"));
+  assert.ok(!labels("win32").includes("New Session from Screenshot"));
+  // The agent box looks through the macOS window list; elsewhere it is not offered.
+  assert.ok(labels("darwin").includes("Agent Box"));
+  assert.ok(!labels("win32").includes("Agent Box"));
+  assert.ok(labels("win32").includes("New Quick Session"));
 });

@@ -43,6 +43,7 @@ import { cleanupShimScript, writeShimScript } from "./test-helpers/fakeClaudeShi
 import { spawnHarness, waitFor, type Harness } from "./test-helpers/messagingHarness.js";
 import type { SyncService } from "./syncService.js";
 import { hasTmux, tmuxRun } from "./tmux.js";
+import { hibernationPolicyFor } from "./hibernation.js";
 
 const MAX_LIVE = 4;
 const EXTRA = 3;
@@ -66,7 +67,7 @@ function recordingSyncService(writes: StatusWrite[]): SyncService {
       _presumed?: boolean,
       hibernatedAt?: number | null,
     ) => { writes.push({ conversationId, status, hibernatedAt }); return true; },
-    getConversationLifecycle: async () => ({ status: "active", source: "lifecycle", hideStateKnown: true, inboxPinnedAt: null, hasPendingMessages: false }),
+    getConversationLifecycle: async () => ({ status: "active", source: "lifecycle", hideStateKnown: true, inboxPinnedAt: null, hasPendingMessages: false, loopState: null }),
   } as unknown as SyncService;
 }
 
@@ -166,5 +167,29 @@ describe.skipIf(!hasTmux())("hibernation with real panes", () => {
     const write = writes.filter((w) => w.conversationId === convOf(woken.sessionId)).at(-1);
     expect(write?.status).toBe("connected");
     expect(write?.hibernatedAt).toBeNull();
+  }, TIMEOUT);
+
+  // ct-107595: with no knob on, a laptop on battery parks the panes whose
+  // transcripts have been silent for days, through the real gates and the real
+  // teardown, and a parked one wakes through the same chokepoint.
+  test("on battery with no knob on, the silent panes park and wake like any park", async () => {
+    // The panes the cap left running; the one woken above has no pane to park.
+    const live = harnesses.filter((h) => paneAlive(h.tmuxSession));
+    expect(live.length).toBe(MAX_LIVE);
+    const io = {
+      ...passIo(),
+      policy: () => hibernationPolicyFor({}, { pressure: "normal", onBattery: true, at: Date.now() }, Date.now()),
+      transcriptIdleMs: async () => 5 * 24 * 3600_000,
+    };
+    expect(await runHibernationPass(io)).toBe(MAX_LIVE);
+    await flushHibernationStamps();
+    for (const h of live) {
+      await waitFor(() => !paneAlive(h.tmuxSession), { timeoutMs: 15_000, label: `pane gone for ${h.tmuxSession}` });
+      expect(sessionParkStateForTests(h.sessionId)).toMatchObject({ parked: true, status: "hibernated", beating: true, paneTracked: false });
+    }
+    const woken = live[0];
+    clearHibernationPark(woken.sessionId, convOf(woken.sessionId));
+    await flushHibernationStamps();
+    expect(sessionParkStateForTests(woken.sessionId)).toMatchObject({ parked: false, status: "connected" });
   }, TIMEOUT);
 });

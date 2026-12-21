@@ -8,6 +8,7 @@ import { filePlanUnderProject } from "./planFiling";
 import { findConversationByAnyRefWhere } from "../conversationSessionLookup";
 import { performReparentSession } from "../sessionOwnership";
 import { resolveScopeRef, rolesInBoundary } from "../orgRoles";
+import { stashedAtOf, stashRideLeadIdOf } from "@codecast/shared/contracts";
 import { sessionDestination, type OrgFileChange, type OrgFileSessionChange } from "@codecast/shared/contracts/orgProposal";
 import type { OrgScan } from "../org";
 import type { ApplyOpts, ApplyResult, Boundary } from "../orgInit";
@@ -49,7 +50,7 @@ export async function applyFileSession(ctx: Ctx, userId: Id<"users">, boundary: 
     const role = (await rolesInBoundary(ctx, boundary)).find((r) => r.handle === to.handle);
     if (!role) throw new Error(`No live role @${to.handle} in this workspace`);
     if (String(conv.org_role_id ?? "") === String(role._id)) return { status: "applied", note: `${named} already reports to @${role.handle}` };
-    await performReparentSession(ctx as any, userId, { session_id: String(conv._id), target: { kind: "role", role_id: role._id } as any });
+    await performReparentSession(ctx as any, userId, { session_id: String(conv._id), target: { kind: "role", role_id: role._id } as any, via: "org_change" });
     return { status: "applied", note: `${named} now reports to @${role.handle}` };
   }
   rememberOrgRecord(ctx, conv);
@@ -90,9 +91,11 @@ export async function filesOnlyOwnSessions(ctx: Ctx, userId: Id<"users">, rows: 
 // out of the inbox. Newest first, with the facts a filing needs; `cast read`
 // says the rest.
 export async function looseSessionsOf(_ctx: Ctx, scan: OrgScan, userId: Id<"users">) {
+  // Stashed counts its lead's stash a teammate rides (shared stashedAtOf).
+  const stashed = (raw: any) => !!stashedAtOf(raw, scan.sessions.get(stashRideLeadIdOf(raw) ?? "")?.raw);
   const rows = (scan.byParent.get(`user:${String(userId)}`) ?? [])
     .map((s: any) => ({ s, raw: scan.sessions.get(String(s._id))?.raw }))
-    .filter(({ s, raw }) => raw && !s.is_anchor && !raw.standing_role_id && !raw.org_role_id && !raw.active_task_id && !raw.workflow_run_id && !raw.agent_task_id && !raw.inbox_stashed_at)
+    .filter(({ s, raw }) => raw && !s.is_anchor && !raw.standing_role_id && !raw.org_role_id && !raw.active_task_id && !raw.workflow_run_id && !raw.agent_task_id && !stashed(raw))
     .sort((a, b) => b.s.updated_at - a.s.updated_at);
   return {
     count: rows.length,

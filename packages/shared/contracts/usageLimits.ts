@@ -200,12 +200,16 @@ export function switchUsagePercent(usage: CcUsage | undefined | null, now: numbe
   if (!usage) return null;
   const windows = limitWindows(usage);
   if (!windows.length) return null;
-  for (const w of windows) {
-    if (isWindowRolled(w, now) && (w.resets_at == null || usage.fetched_at <= w.resets_at)) {
-      return null;
-    }
-  }
+  if (windows.some((w) => isWindowUnmeasured(w, usage.fetched_at, now))) return null;
   return worstUsagePercent(usage, now);
+}
+
+/** A window that rolled after the snapshot was taken: its new period has not
+ *  been read, so it has no percent (livePercent's 0 is a display convenience,
+ *  not a reading). The one test switchUsagePercent and every per-window
+ *  reader (`cast usage` rows) share. */
+export function isWindowUnmeasured(w: { resets_at?: number } | undefined | null, fetchedAt: number, now: number): boolean {
+  return isWindowRolled(w, now) && fetchedAt <= (w?.resets_at ?? Infinity);
 }
 
 /** One account's standing: the SINGLE source both the usage bars and the
@@ -280,15 +284,22 @@ export function fallbackProfiles<
     reserved_for?: string | null;
   },
 >(profiles: readonly P[], activeEmail: string | undefined, now: number, models?: readonly string[]): P[] {
-  // A dead saved login is still a target when a minted setup-token is live:
-  // the switch lands sessions on the token and never touches the login. An
-  // account whose organization refuses subscription access takes neither.
-  const reachable = (p: P) =>
-    !p.access_refused_at && (!p.login_expired_at || (!!p.setup_token && p.setup_token.expires_at > now));
   return rankByHeadroom(
-    profiles.filter((p) => p.email && p.email !== activeEmail && !p.reserved_for && reachable(p) && !isUsageExhausted(p.usage, now, models)),
+    profiles.filter((p) => p.email && p.email !== activeEmail && canCarrySessions(p, now) && !isUsageExhausted(p.usage, now, models)),
     now,
   );
+}
+
+/** Whether the machine may put sessions on a profile at all, spent or not:
+ *  it is not kept for one job, and it can sign in. A dead saved login still
+ *  can when a minted setup-token is live, since sessions land on the token and
+ *  never touch the login; an account whose organization refuses subscription
+ *  access takes neither. */
+export function canCarrySessions(
+  p: { login_expired_at?: number | null; access_refused_at?: number | null; setup_token?: { expires_at: number } | null; reserved_for?: string | null },
+  now: number,
+): boolean {
+  return !p.reserved_for && !p.access_refused_at && (!p.login_expired_at || (!!p.setup_token && p.setup_token.expires_at > now));
 }
 
 // ---------------------------------------------------------------------------
@@ -414,18 +425,21 @@ export function nextPressuredReset(usage: CcUsage | undefined | null, now: numbe
 export type LimitRecoveryFacts = {
   now: number;
   next_reset?: number;
-  fallbacks: Array<{ name: string; worst: number | null }>;
+  fallbacks: Array<{ name: string; worst: number | null; /** "unknown": no usable reading, so no percent. Absent for callers that cannot tell. */ reading?: "known" | "unknown" }>;
   recovery: { auto_switch: boolean; auto_continue: boolean; mode?: RecoveryMode } | null;
 };
 
 /** One sentence on what a limit hit means for sessions on a machine, from the
  * recovery flags and the fallback set. Kept factual: the reader decides
  * whether to checkpoint. One body for `cast usage` and the role page's
- * Settings tab, so the terminal and the page never describe it differently. */
+ * Settings tab, so the wording is shared. The two can still differ in what
+ * they know: `cast usage` has the daemon's poll status and passes `reading`
+ * (an unknown fallback says "no usage reading"), the page has none and shows
+ * the snapshot's percent. */
 export function describeLimitRecovery(r: LimitRecoveryFacts): string {
   const resetNote = r.next_reset ? ` (next reset in ${formatCountdown(r.next_reset - r.now)})` : "";
   const best = r.fallbacks[0];
-  const bestNote = best ? `best: ${best.name}${best.worst != null ? ` at ${Math.round(best.worst)}%` : ""}` : "";
+  const bestNote = best ? `best: ${best.name}${best.worst != null ? ` at ${Math.round(best.worst)}%` : best.reading === "unknown" ? " (no usage reading)" : ""}` : "";
   const hop = best ? `${r.fallbacks.length} saved account(s) with headroom (${bestNote})` : "no other saved account with headroom";
   if (!r.recovery) {
     return `On a limit: ${hop}; recovery flags unknown (server unreachable)${resetNote}.`;
@@ -638,4 +652,91 @@ export function pendingProposal(
     if (!newest || decision.at > newest.at) newest = decision;
   }
   return newest;
+}
+
+// Which Claude account a launch runs on when the account it would land on is
+// spent. Pure: the CLI's ccAccounts.launchAccountPrefix gathers the machine's profiles,
+// usage snapshots and routes, and applies the answer.
+//
+// On 2026-11-19 five unattended line hands each started on an account at its
+// weekly limit while the machine had another with room, and each stopped on
+// its first turn. Nothing between the account a launch was handed (a pin the
+// machine kept, the fleet store, the launch profile, the keychain) and the
+// process asked whether that account could serve a turn. This is that question.
+//
+// A pin a person chose (`--account`) is theirs: the launch keeps it and says it
+// is spent. Every other launch moves to the account auto-switch would pick
+// (fallbackProfiles: reachable, not kept for a job, not spent, most headroom).
+// When every account is spent it runs on the one that frees up first, so the
+// session parks on the limit banner and the machine's recovery mode resumes it
+// at that reset.
+
+export interface LaunchOption {
+  name: string;
+  email?: string;
+  usage?: CcUsage | null;
+  login_expired_at?: number | null;
+  access_refused_at?: number | null;
+  setup_token?: { expires_at: number } | null;
+  reserved_for?: string | null;
+}
+
+export interface LaunchChoiceInput {
+  /** The profile the launch lands on as asked: the pin, else the fleet
+   *  store's, the launch profile's or the keychain's. Undefined when no saved
+   *  profile covers it, so nothing is known about its windows. */
+  natural: LaunchOption | undefined;
+  /** A person named the account (`--account`), rather than the machine. */
+  personPin: boolean;
+  /** Other profiles this launch could run on now (a route exists for each).
+   *  Read only when the natural account is spent. */
+  others: () => LaunchOption[];
+  now: number;
+  models?: readonly string[];
+}
+
+export type LaunchChoice =
+  | { kind: "keep"; note?: string }
+  | { kind: "move"; to: string; note: string }
+  | { kind: "wait"; to: string; resets_at?: number; note: string };
+
+/** When an account can serve a turn again: its longest pegged window's reset,
+ *  or its spend block's end, whichever is later. Undefined when unknown. */
+export function usableAgainAt(usage: CcUsage | null | undefined, now: number): number | undefined {
+  const pegged = peggedWindow(usage, now)?.resets_at;
+  const blocked = (usage?.blocked_until ?? 0) > now ? usage!.blocked_until! : undefined;
+  if (pegged === undefined) return blocked;
+  return blocked === undefined ? pegged : Math.max(pegged, blocked);
+}
+
+function until(at: number | undefined): string {
+  return at ? `until ${new Date(at).toISOString()}` : "with no known reset";
+}
+
+export function chooseLaunchAccount(input: LaunchChoiceInput): LaunchChoice {
+  const { natural, now, models } = input;
+  if (!natural || !isUsageExhausted(natural.usage, now, models)) return { kind: "keep" };
+  const spentUntil = usableAgainAt(natural.usage, now);
+  if (input.personPin) {
+    return { kind: "keep", note: `cc_account "${natural.name}" was asked for by name and is at its limit ${until(spentUntil)}; launching on it anyway` };
+  }
+  const others = input.others();
+  const [best] = fallbackProfiles(others, natural.email, now, models);
+  if (best) {
+    return { kind: "move", to: best.name, note: `"${natural.name}" is at its limit ${until(spentUntil)}; launching on "${best.name}", which has room` };
+  }
+  // Every account is spent: the one that frees up first, among those the
+  // machine may use (canCarrySessions, as for a move). An unknown reset sorts
+  // last, so a known one always wins over a guess.
+  const ranked = [natural, ...others.filter((o) => o.name !== natural.name)]
+    .filter((o) => canCarrySessions(o, now))
+    .map((o) => ({ o, at: usableAgainAt(o.usage, now) }))
+    .sort((a, b) => (a.at ?? Infinity) - (b.at ?? Infinity));
+  const first = ranked[0] ?? { o: natural, at: spentUntil };
+  return {
+    kind: "wait",
+    to: first.o.name,
+    ...(first.at !== undefined ? { resets_at: first.at } : {}),
+    note: `every saved account is at its limit; launching on "${first.o.name}", the first to reset (${until(first.at)}), so the session parks there and resumes at that reset`,
+  };
 }

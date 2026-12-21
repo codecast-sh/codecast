@@ -64,16 +64,23 @@ export const CLAUDE_MODEL_OPTIONS: ModelOption[] = [
 // settings.json write).
 export const CLAUDE_EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
 
+// Every model here ran a `codex exec -m <id>` turn on a ChatGPT account
+// (Codex 0.177.3, 2026-12-11), and OpenAI's /v1/models lists each one, so the
+// Agents API lane offers the same set. Codex now refuses gpt-5.5, gpt-5.4,
+// gpt-5.4-mini and gpt-5.3-codex-spark on a ChatGPT account.
 export const CODEX_MODEL_OPTIONS: ModelOption[] = [
   { key: "default", label: "Default", hint: "Your config.toml model" },
-  { key: "gpt-6-astra", label: "GPT-6 Astra", hint: "Most capable for complex, demanding work", cliAlias: "gpt-6-astra" },
-  { key: "gpt-5.6-sol", label: "GPT-5.6 Sol", hint: "Reliable agentic workhorse for everyday tasks", cliAlias: "gpt-5.6-sol" },
-  { key: "gpt-5.6-terra", label: "GPT-5.6 Terra", hint: "Balanced agentic coding for everyday work", cliAlias: "gpt-5.6-terra" },
-  { key: "gpt-5.6-luna", label: "GPT-5.6 Luna", hint: "Fast and affordable agentic coding", cliAlias: "gpt-5.6-luna" },
-  { key: "gpt-5.5", label: "GPT-5.5", hint: "Proven previous-generation coding and general work", cliAlias: "gpt-5.5" },
-  { key: "gpt-5.4", label: "GPT-5.4", hint: "Strong model for everyday coding", cliAlias: "gpt-5.4" },
-  { key: "gpt-5.4-mini", label: "GPT-5.4 Mini", hint: "Small, fast, cost-efficient", cliAlias: "gpt-5.4-mini" },
-  { key: "gpt-5.3-codex-spark", label: "Codex Spark", hint: "Ultra-fast coding model", cliAlias: "gpt-5.3-codex-spark" },
+  { key: "gpt-6.3-astra", label: "GPT-6.3 Astra", hint: "Most capable for complex, demanding work", cliAlias: "gpt-6.3-astra" },
+  { key: "gpt-6.2-sol", label: "GPT-6.2 Sol", hint: "Fast, go-to model for coding and everyday work", cliAlias: "gpt-6.2-sol" },
+  { key: "gpt-6.2-astra", label: "GPT-6.2 Astra", hint: "Previous generation for complex work", cliAlias: "gpt-6.2-astra" },
+  { key: "gpt-6.1-terra", label: "GPT-6.1 Terra", hint: "Efficient, strong at visual understanding and computer use", cliAlias: "gpt-6.1-terra" },
+  { key: "gpt-6.1-sol", label: "GPT-6.1 Sol", hint: "Previous generation for coding and everyday work", cliAlias: "gpt-6.1-sol" },
+  { key: "gpt-6-astra", label: "GPT-6 Astra", hint: "Older model for complex work", cliAlias: "gpt-6-astra" },
+  { key: "gpt-6-sol", label: "GPT-6 Sol", hint: "Legacy model for coding and everyday work", cliAlias: "gpt-6-sol" },
+  { key: "gpt-6-luna", label: "GPT-6 Luna", hint: "Fast and affordable for easier tasks", cliAlias: "gpt-6-luna" },
+  { key: "gpt-5.6-sol", label: "GPT-5.6 Sol", hint: "Legacy agentic workhorse", cliAlias: "gpt-5.6-sol" },
+  { key: "gpt-5.6-terra", label: "GPT-5.6 Terra", hint: "Legacy balanced agentic coding", cliAlias: "gpt-5.6-terra" },
+  { key: "gpt-5.6-luna", label: "GPT-5.6 Luna", hint: "Legacy fast model for simpler tasks", cliAlias: "gpt-5.6-luna" },
 ];
 
 export const CODEX_EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max", "ultra"] as const;
@@ -203,7 +210,116 @@ export interface DeviceModelInventory {
    *  when it changes. */
   hash: string;
   collected_at: number;
-  clients: { opencode?: string[]; pi?: string[] };
+  /** opencode and pi list `provider/model` ids; antigravity lists the base
+   *  ids of `agy models` (gemini-3.8-flash, claude-opus-4-6-thinking). */
+  clients: { opencode?: string[]; pi?: string[]; antigravity?: string[] };
+}
+
+/** Claude Code aliases whose backing model a provider profile can replace. */
+export const CLAUDE_PROVIDER_MODEL_ALIASES = ["default", "opus", "sonnet", "haiku"] as const;
+export type ClaudeProviderModelAlias = (typeof CLAUDE_PROVIDER_MODEL_ALIASES)[number];
+
+/** One launchable model behind a machine-local Claude provider profile. */
+export interface ClaudeProviderModel {
+  /** The exact model id used for selection, never an alias resolved by the UI. */
+  id: string;
+  /** Optional label from settings. Readers fall back to `id` when absent. */
+  name?: string;
+  /** Every alias that resolves to this id. Empty for an extra picker option. */
+  aliases: ClaudeProviderModelAlias[];
+}
+
+/** Public metadata about a Claude config dir with a provider endpoint configured.
+ *  Credentials, the endpoint, and the dir's path never enter this shape. */
+export interface ClaudeProviderProfile {
+  /** Config dir basename without its leading dot, for example `claude-go`. */
+  id: string;
+  models: ClaudeProviderModel[];
+}
+
+/** Separate from DeviceModelInventory so an older heartbeat route can ignore the
+ *  whole optional field without rejecting the legacy model inventory. */
+export interface DeviceClaudeProfileInventory {
+  /** Change detector for `profiles`: the daemon's over what it sent, the
+   *  server's over what it stored. */
+  hash: string;
+  collected_at: number;
+  profiles: ClaudeProviderProfile[];
+  /** The reporting daemon can start a session under one of these profiles.
+   *  Absent from a daemon that only reports them, which would ignore the
+   *  profile on a launch and run the default account. */
+  can_launch?: boolean;
+  /** The daemon reads a session's profile from the server at every launch and
+   *  honors the one a resume carries, so a session can gain, change or lose a
+   *  profile after it started (and move between machines under one). Absent
+   *  from an older daemon, which keeps trusting what it heard at its first launch. */
+  live_profile?: boolean;
+}
+
+export const MAX_CLAUDE_PROVIDER_PROFILES = 16;
+export const MAX_CLAUDE_PROVIDER_MODELS_PER_PROFILE = 64;
+
+const CLAUDE_PROVIDER_PROFILE_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+// Neither admits "@", which credentials in a URL or user@host need.
+const CLAUDE_PROVIDER_MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,119}$/;
+const CLAUDE_PROVIDER_MODEL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 ._+:()/-]{0,79}$/;
+/** A URL or an empty path segment ("//" covers "://"), or an ARN with its
+ *  account id and region: the charsets above would let these leave the machine. */
+const CLAUDE_PROVIDER_UNSAFE_VALUE_RE = /\/\/|^arn:/i;
+
+export function isClaudeProviderProfileId(id: string): boolean {
+  return CLAUDE_PROVIDER_PROFILE_ID_RE.test(id);
+}
+
+/** Bare and provider-format model ids, with the same conservative charset and
+ *  length discipline as dynamic model keys. */
+export function isClaudeProviderModelId(id: string): boolean {
+  return CLAUDE_PROVIDER_MODEL_ID_RE.test(id) && !CLAUDE_PROVIDER_UNSAFE_VALUE_RE.test(id) && !id.split("/").some((s) => /^\.+$/.test(s));
+}
+
+export function isClaudeProviderModelName(name: string): boolean {
+  return CLAUDE_PROVIDER_MODEL_NAME_RE.test(name) && !CLAUDE_PROVIDER_UNSAFE_VALUE_RE.test(name);
+}
+
+/** A bare model id from a client's own catalog listing (`agy models`). Same
+ *  charset discipline as the path shape: a subset of the daemon's SAFE_ARG_RE. */
+const BARE_MODEL_KEY_RE = /^[a-z0-9][a-z0-9._-]{0,79}$/;
+
+/** Which key shape a dynamic client's inventory uses. */
+export type DynamicKeyShape = "path" | "bare";
+
+/** Whether `key` is a well-formed dynamic model key of the given shape. */
+export function isDynamicKeyOfShape(key: string, shape: DynamicKeyShape): boolean {
+  return shape === "bare" ? BARE_MODEL_KEY_RE.test(key) : isDynamicModelKey(key);
+}
+
+const AGY_EFFORT_SUFFIX_RE = /-(low|medium|high|xhigh|max)$/;
+
+/**
+ * `agy models` ids as the picker's base models. agy lists one row per model
+ * and effort (gemini-3.8-flash-high, -medium, -low) and takes them apart at
+ * launch (`--model gemini-3.8-flash --effort high`), so a row whose suffix is
+ * an effort level becomes its base id. A row standing alone
+ * (claude-sonnet-4-6, gpt-oss-120b-medium) keeps its whole id, because agy
+ * refuses --effort on it. Order is the listing's, best first.
+ */
+export function agyBaseModelIds(ids: string[]): string[] {
+  const bases = ids.map((id) => id.replace(AGY_EFFORT_SUFFIX_RE, ""));
+  const count = new Map<string, number>();
+  for (const b of bases) count.set(b, (count.get(b) ?? 0) + 1);
+  const out: string[] = [];
+  ids.forEach((id, i) => {
+    const pick = count.get(bases[i])! > 1 ? bases[i] : id;
+    if (!out.includes(pick)) out.push(pick);
+  });
+  return out;
+}
+
+/** Whether agy takes `--effort` with this model: its Gemini models do, the
+ *  Claude and GPT-OSS rows refuse it ("--effort is not supported for model
+ *  claude-sonnet-4-6", agy 1.5.14). No model means agy's own Gemini default. */
+export function agyModelTakesEffort(model: string | undefined): boolean {
+  return !model || model.startsWith("gemini-");
 }
 
 // Conservative shape for a dynamic model key: `provider/model` (aggregators nest,
@@ -241,7 +357,8 @@ export function prettifyModelId(id: string): string {
     }
   }
   return merged
-    .map((w) => MODEL_WORD_CASING[w.toLowerCase()] ?? (/^[a-z]/.test(w) ? w[0].toUpperCase() + w.slice(1) : w))
+    // A parameter count ("120b") reads as "120B".
+    .map((w) => MODEL_WORD_CASING[w.toLowerCase()] ?? (/^\d+b$/.test(w) ? w.toUpperCase() : /^[a-z]/.test(w) ? w[0].toUpperCase() + w.slice(1) : w))
     .join(" ");
 }
 
@@ -251,7 +368,7 @@ export function dynamicModelOption(key: string): ModelOption {
   return {
     key,
     label: prettifyModelId(segments[segments.length - 1]),
-    hint: `via ${segments.slice(0, -1).join("/")}`,
+    ...(segments.length > 1 ? { hint: `via ${segments.slice(0, -1).join("/")}` } : {}),
     cliAlias: key,
   };
 }
@@ -287,7 +404,15 @@ function compareVersionDesc(a: number[], b: number[]): number {
 }
 
 /** The curated head of a dynamic picker: best available id per featured family. */
-export function featuredModelOptions(inventory: string[]): ModelOption[] {
+export function featuredModelOptions(inventory: string[], shape: DynamicKeyShape = "path", curated: ModelOption[] = []): ModelOption[] {
+  // A bare catalog (`agy models`) is the account's whole menu, a handful of
+  // ids: every one is featured, in the listing's order, under the curated
+  // label where the client has one.
+  if (shape === "bare") {
+    return inventory
+      .filter((id) => isDynamicKeyOfShape(id, "bare"))
+      .map((id) => curated.find((m) => m.key === id) ?? dynamicModelOption(id));
+  }
   const clean = inventory.filter((id) => isDynamicModelKey(id) && !/[@:]|-fast$|-latest$/.test(id));
   const out: ModelOption[] = [];
   for (const family of FEATURED_MODEL_FAMILIES) {

@@ -821,6 +821,10 @@ export function TaskListContent({ projectId, scope }: { projectId?: string; scop
     for (const t of tasksList) t.labels?.forEach((l: string) => set.add(l));
     return [...set].sort();
   }, [tasksList]);
+  const labelFilterOptions = useMemo(
+    () => [{ key: "", label: "Any" }, ...allLabels.map((l) => ({ key: l, label: l }))],
+    [allLabels],
+  );
 
   // Source filtering applied before other filters (tasksForSource).
   const sourceFilteredTasks = useMemo(() => tasksForSource(tasksList, sourceFilter), [tasksList, sourceFilter]);
@@ -868,8 +872,8 @@ export function TaskListContent({ projectId, scope }: { projectId?: string; scop
     // labels widens the view (either one matches), the same way Linear treats
     // repeated values of one field.
     if (labelFilter) {
-      const wanted = labelFilter.split(",").filter(Boolean);
-      list = list.filter((t) => t.labels?.some((l) => wanted.includes(l)));
+      const wanted = new Set(labelFilter.split(",").filter(Boolean));
+      list = list.filter((t) => t.labels?.some((l) => wanted.has(l)));
     }
     if (assigneeFilter === "_unassigned") list = list.filter((t) => !t.assignee);
     else if (assigneeFilter === "_chain") list = list.filter((t) => !!t.assignee && !!myChain?.has(t.assignee));
@@ -1313,7 +1317,7 @@ export function TaskListContent({ projectId, scope }: { projectId?: string; scop
               },
               {
                 key: "label", label: "Label", icon: <Tag className="w-3 h-3" />, value: labelFilter, multi: true,
-                options: [{ key: "", label: "Any" }, ...allLabels.map((l) => ({ key: l, label: l }))],
+                options: labelFilterOptions,
                 onChange: (v: string) => setParam({ label: v }),
               },
               {

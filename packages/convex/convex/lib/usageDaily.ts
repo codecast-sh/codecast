@@ -4,6 +4,7 @@ import { overrideFor, usageCost } from "@platform/agent/meter";
 import { dayStartUtc, resolveCounterTeam } from "./userSend";
 import { teamHasFeature } from "./teamFeatureGuard";
 import { accountOfSession } from "./sessionAccount";
+import { spendsForPrioritySession } from "./prioritySessionRow";
 import { isUnattendedConversation, type Attendance } from "@codecast/shared/contracts";
 
 // Per-day token and spend counters behind the "Tokens" and "Spend" chart
@@ -17,7 +18,8 @@ import { isUnattendedConversation, type Attendance } from "@codecast/shared/cont
 // contend on it (the send counters left the insert for the same reason).
 // The insert adds to a row only its own session writes (usage_pending), and
 // one fold per session, at most every FOLD_DELAY_MS, moves that into the
-// person's day rows (user_usage_daily). Charts lag by at most that delay.
+// person's day rows (user_usage_daily). Charts lag by at most that delay, and
+// so does the priority-session spend cap, which reads priority_spend_hours.
 export const FOLD_DELAY_MS = 5 * 60_000;
 
 const HOUR = 3600000;
@@ -120,6 +122,7 @@ export async function foldUsage(ctx: { db: any }, conversationId: Id<"conversati
   if (conversation) {
     const teamId = await resolveCounterTeam(ctx, conversation);
     const unattended = isUnattendedConversation(conversation);
+    const prioritySpend = await spendsForPrioritySession(ctx, conversation);
     for (const p of pending) {
       const sameDay = await ctx.db
         .query("user_usage_daily")
@@ -130,7 +133,8 @@ export async function foldUsage(ctx: { db: any }, conversationId: Id<"conversati
       const existing = sameDay.find((r: any) => !!r.unattended === unattended);
       const token_hours = addHours(existing?.token_hours ?? zeros24(), p.token_hours);
       const spend_hours = addHours(existing?.spend_hours ?? zeros24(), p.spend_hours);
-      const row = { token_hours, spend_hours, updated_at: Date.now() };
+      const priority = prioritySpend ? { priority_spend_hours: addHours(existing?.priority_spend_hours ?? zeros24(), p.spend_hours) } : {};
+      const row = { token_hours, spend_hours, ...priority, updated_at: Date.now() };
       if (existing) await ctx.db.patch(existing._id, row);
       else await ctx.db.insert("user_usage_daily", { user_id: conversation.user_id, team_id: teamId, day_start: p.day_start, ...(unattended ? { unattended: true } : {}), ...row });
       if (p.account) await addAccountDay(ctx, p.account, conversation.user_id, p.day_start, p.token_hours.reduce((a: number, b: number) => a + b, 0));

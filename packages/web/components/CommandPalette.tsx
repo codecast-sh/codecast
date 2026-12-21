@@ -11,13 +11,19 @@ import { withInboxView } from "../lib/inboxViewHistory";
 import { useCreateKinds, type CreateEnv, type CreateKind } from "../hooks/useCreateKinds";
 import { docTypeIcon } from "../lib/docTypeStyle";
 import { DocTypeMark } from "./docs/DocTypeMark";
-import { useTeamFeature, useCallsAvailable, useWorkspaceFeature, workspaceHasFeatureNow } from "../lib/teamFeatures";
+import { useAnyWorkspaceFeature, useTeamFeature, useCallsAvailable, useWorkspaceFeature, workspaceHasFeatureNow } from "../lib/teamFeatures";
+import { meetingLinkIn } from "@codecast/shared/contracts/meetingLinks";
+import { DEFAULT_TASK_LEAD } from "@codecast/shared/tasks";
+import { openTaskCompose } from "../lib/taskCompose";
+import { meetingBotReviewHref } from "../lib/meetingBots";
 import type { TeamFeatureKey } from "@codecast/shared/contracts";
 import { pagePath, palettePages, queryNamesPage } from "../lib/navPages";
-import { useState, useCallback, useDeferredValue, useMemo, useRef, memo, Suspense } from "react";
+import { useState, useCallback, useMemo, useRef, memo, startTransition, Suspense } from "react";
 import { useWatchEffect } from "../hooks/useWatchEffect";
+import { useMountEffect } from "../hooks/useMountEffect";
 import { useIdentityPrefs } from "../hooks/useIdentityPrefs";
-import { useShortcuts, isMac, type ShortcutAction } from "../shortcuts";
+import { useT } from "../hooks/useI18n";
+import { useShortcuts, isMac, formatAcceleratorParts, type ShortcutAction } from "../shortcuts";
 import { useTheme } from "./ThemeProvider";
 import { KeyCap, MenuKeyCaps } from "./KeyboardShortcutsHelp";
 import { useRouter, usePathname } from "next/navigation";
@@ -38,19 +44,24 @@ import { deviceDisplayName, deviceWakesOnUse, rosterDeviceOf, type Device } from
 import { useBulkMoveSessions, useMoveTargets } from "../hooks/useBulkMoveSessions";
 import { useInboxSelection } from "../lib/inboxSelection";
 import { useVaultStore } from "../store/vaultStore";
-import { filesHref } from "../lib/vault/vaultHref";
-import { useInboxStore, isConvexId, InboxSession, TaskItem, DocItem, BucketItem, BucketAssignmentItem, placeInboxRows, filterInboxScopeFromState, convBucketMap, sortLabels, computeChipCounts, projectOfFromState, getProjectName, RecentVisit, selectSessionRailOpen, sessionRowFromSummary } from "../store/inboxStore";
+import { PaletteSecrets } from "./secrets/PaletteSecrets";
+import { filesHref, isFilesPath } from "../lib/vault/vaultHref";
+import { openFiles } from "../lib/filesPane";
+import { rankPaletteFiles } from "../lib/paletteFiles";
+import { EDITOR_PALETTE_COMMANDS, editorCommandsLead, editorPaletteKey, editorPaletteLabel, runEditorPaletteCommand } from "../lib/editorPaletteCommands";
+import { useInboxStore, isConvexId, InboxSession, TaskItem, DocItem, BucketItem, BucketAssignmentItem, placeInboxRows, lastPlacedInbox, filterInboxScopeFromState, convBucketMap, sortLabels, computeChipCounts, projectOfFromState, getProjectName, selectSessionRailOpen, sessionRowFromSummary } from "../store/inboxStore";
+import type { RecentVisit } from "../store/recentVisitsList";
 import { projectChipLabel } from "../store/workProjects";
 import { resolveRecentVisits, visitTimeAgo, visitObjectLabel, type ResolvedVisit } from "../lib/recentVisits";
 import { activeWorkspaceKey, inWorkspace, workspaceKeyOfRow } from "../lib/workspaceScope";
-import { kindOfQuery, matchGoals, matchMentionGroups, matchProjects, matchRoles, matchRoutines, searchIndexOf, type MentionRecord } from "../lib/universalSearch";
+import { kindOfQuery, matchGoals, matchMentionGroups, matchProjects, matchRoles, matchRoutines, searchIndexOf, warmMentionGroups, type MentionRecord } from "../lib/universalSearch";
 import { useRemoteSearch } from "../hooks/useRemoteSearch";
 import { RecentVisitGlyph } from "./RecentVisitRow";
 import { useOpenRecentVisit } from "../hooks/useOpenRecentVisit";
 import { isNonTabRoute } from "../src/compat/tabRouting";
-import { score, matchScore } from "../hooks/useMentionQuery";
+import { matchScore } from "../hooks/useMentionQuery";
 import { collapseSameTitle } from "../lib/mentionRanking";
-import { sessionSearchHaystack, mergeSearchRows, rankSessions, sessionStanding, type SessionStanding } from "../lib/instantSessionSearch";
+import { sessionSearchHaystack, mergeSearchRows, narrowSessionScan, rankSessions, sessionStanding, type SessionScan, type SessionStanding } from "../lib/instantSessionSearch";
 import { agentAccent } from "../lib/agentColors";
 import { startHandoff, HANDOFF_EXPLAINER } from "../lib/handoffWeb";
 import { channelDisplayName, dmCounterpart, lineAuthorFor, memberName, type LineAuthorFields } from "../lib/chatViews";
@@ -70,7 +81,7 @@ import { useSessionQuerySuggestions } from "../hooks/useSessionQuerySuggestions"
 import { SessionQuerySuggestionRow } from "./SessionQuerySuggestList";
 import { applySessionQueryCompletion, parseSessionQuery, sessionQuerySearches } from "@codecast/shared/search";
 import { useCollectionRows } from "../hooks/useCollectionRows";
-import { triggerSig, useSyncTriggers } from "../hooks/useSyncTriggers";
+import { triggerSig } from "../hooks/useSyncTriggers";
 import { POP_OUT_PEOPLE_TITLE, isElectron, isPeopleWindow } from "../lib/desktop";
 import { stageIsSplit } from "../hooks/useStageShortcuts";
 import {
@@ -87,12 +98,14 @@ import { startHostedConversation } from "../lib/startHostedConversation";
 import { openForwardToChat } from "../lib/forwardToChat";
 import { settleComposerAttachments } from "../lib/draftImages";
 import { previewQuery, withFavorites } from "../lib/paletteQuery";
+import { paletteSessionPool } from "../lib/paletteRecents";
 import { selectChatRail, type ChatAttachment } from "../store/chatSlice";
 import { chatFrecency } from "../store/chatFrecency";
 import { ComposerAttachButton } from "./chat/ComposerAttachButton";
 import "./chat/chat.css";
 import "./CommandPalette.css";
 import { PalettePickHeader } from "./PalettePickPreview";
+import { PaletteQueryInput, type PaletteQueryInputHandle } from "./PaletteQueryInput";
 import { groupClass, itemClass, paletteClass, paletteInputClass } from "./paletteStyles";
 import { DecisionPalette } from "./decisions/DecisionPalette";
 import { NavIcon, PaletteSearchBar, PaletteSessionRow, PaletteSearchResultRow, PaletteTaskRow } from "./PaletteRows";
@@ -104,7 +117,7 @@ import { formatDateSmart } from "@codecast/shared/time";
 // composer module (and the HMR cycle that comes with an eager import).
 const PaletteMessageInput = lazyNamed(() => import("./MessageInput"), "MessageInput");
 import { forkSessionAsAgent, switchSessionAgent } from "../lib/sessionAgentActions";
-import { PALETTE_KIND, PALETTE_ORG, paletteActions, paletteObjectPath, paletteDigitIndex, paletteActionForKey, paletteItemScore, palettePageValue, paletteValue, type PaletteTargetType, type PalettePerson } from "../lib/paletteActions";
+import { PALETTE_KIND, PALETTE_ORG, paletteActions, paletteObjectPath, paletteDigitIndex, paletteActionForKey, paletteItemScore, paletteNameIs, paletteNamedValue, palettePageValue, paletteValue, type PaletteTargetType, type PalettePerson } from "../lib/paletteActions";
 import { useOpenDm } from "../hooks/useOpenDm";
 import { useLiveRoomOfMember } from "../hooks/useLiveRooms";
 import { useMemberHuddle } from "./presence/useMemberHuddle";
@@ -174,6 +187,7 @@ import {
   PanelLeft,
   PanelRight,
   Keyboard,
+  CircleHelp,
   Rows3,
   Focus,
   Repeat,
@@ -183,6 +197,7 @@ import {
   ChevronRight,
   PictureInPicture2,
   Users,
+  PenLine,
   Sparkles,
   LayoutDashboard,
   Plus,
@@ -196,6 +211,9 @@ import {
   Redo2,
   History,
   Flag,
+  FileCode,
+  CalendarPlus,
+  List,
 } from "lucide-react";
 import { HeadOfPeopleFace } from "./anchor/AnchorIdentity";
 import { objectHref } from "../lib/entityLinks";
@@ -211,18 +229,21 @@ import { applyRelationPick, relationItems, reportRelationPick, type RelationTask
 import { taskVisual } from "./TaskStatusBadge";
 import { WAIT_STATE_STYLE } from "./tasks/TaskBlockedMark";
 import { RelationQueryHint, relationQueryError } from "./tasks/TaskRelations";
-import { pickWhoRows, type PalettePickKind, type PalettePickTarget } from "../lib/palettePick";
+import { pickWhoRows, type PalettePickExtra, type PalettePickKind, type PalettePickTarget } from "../lib/palettePick";
 
 import { Button } from "./ui/button";
 
 const api = _api as any;
-import { SESSION_SNOOZE_CHOICES, sessionSnoozeUntil, type SessionSnoozeKey } from "@codecast/shared/contracts";
+import { SNOOZE_CHOICES, snoozeAtLabel, snoozeUntil, type SnoozeKey } from "@codecast/shared/contracts";
+import { SnoozeDateForm } from "./SnoozeDateForm";
 import { hoverFocus } from "../shortcuts/focusSource";
 import { SwitchReview, type SwitchLedger } from "./consequential/ConsequentialSwitch";
 import { killReviewOf } from "./consequential/killReview";
 import type { TaskRow } from "./triggerTasks";
 import { permanentDeleteLedger, regulatedTeam, SESSION_REACHES } from "./consequential/deletionLedgers";
 import { teamMembersOf } from "../lib/activeTeam";
+import { DictationPaletteItem } from "./dictation/DictationPaletteItem";
+import { dictatingIn } from "../lib/dictation/useDictation";
 
 /** A relation pick's leading glyph, as every other palette mode has one: the
  *  task's status, or the hourglass of a wait parsed from the query. */
@@ -240,7 +261,7 @@ const TARGETLESS_MODES = new Set<ActionMode>(["view", "layout_save", "layout_upd
 // The layout modes all pick from (or name) a saved workbench.
 const isLayoutMode = (m: ActionMode) => m.startsWith("layout_");
 
-const DEFAULT_AGENT_RUN_MESSAGE = "lets do this task";
+const DEFAULT_AGENT_RUN_MESSAGE = DEFAULT_TASK_LEAD;
 
 // Draft key for the palette confirm-step composer. One pick at a time, so a
 // single slot is enough — and going back to the list keeps the note.
@@ -303,7 +324,10 @@ const GLOBAL_COMMANDS: ReadonlyArray<{
   { action: "pane.close", label: "Close pane", icon: StageCloseGlyph, keywords: "split pane close stage", hidden: () => !stageIsSplit() },
   { action: "pane.expand", label: "Pane takes the whole stage", icon: StageExpandGlyph, keywords: "split pane expand maximize full stage", hidden: () => !stageIsSplit() },
   { action: "pane.next", label: "Focus next pane", icon: StageNextGlyph, keywords: "split pane focus cycle", hidden: () => !stageIsSplit() },
-  { action: "inbox.toggleFlatView", label: "Cycle inbox view", icon: Rows3, keywords: "grouped time label flat layout" },
+  { action: "inbox.sortRecent", label: "Sort sessions by recent activity", icon: History, keywords: "sort order recency recent latest updated newest last active inbox list view" },
+  { action: "inbox.sortCreated", label: "Sort sessions by date created", icon: CalendarPlus, keywords: "sort order created started newest oldest chronological time inbox list view" },
+  { action: "inbox.groupStatus", label: "Group sessions by status", icon: List, keywords: "group sort order status needs you working done sections inbox list view" },
+  { action: "inbox.toggleFlatView", label: "Cycle inbox view", icon: Rows3, keywords: "sort group order grouped time label flat layout" },
   { action: "inbox.toggleTriageBar", label: () => (isTriageBarCompact(useInboxStore.getState().clientState.ui) ? "Show triage bar" : "Hide triage bar"), icon: PanelBottom, keywords: "triage bar defer stash kill verbs footer show hide" },
   { action: "ui.undo", label: "Undo", icon: Undo2, keywords: "restore revert last action" },
   { action: "ui.redo", label: "Redo", icon: Redo2, keywords: "repeat undone action" },
@@ -317,6 +341,7 @@ const GLOBAL_COMMANDS: ReadonlyArray<{
   { action: "pane.prev", label: "Focus previous pane", icon: StageNextGlyph, keywords: "split pane focus cycle", hidden: () => !stageIsSplit() },
   { action: "sidebar.toggleComments", label: "Toggle comments rail", icon: MessageSquare, keywords: "discussion thread comments" },
   { action: "ui.toggleShortcutsHelp", label: "Keyboard shortcuts help", icon: Keyboard, keywords: "keys bindings hotkeys cheatsheet" },
+  { action: "ui.iconLegend", label: "Icon legend", icon: CircleHelp, keywords: "icons marks glyphs symbols what does this mean legend key help" },
   { action: "ui.openTours", label: "Tours: learn a feature on the real page", icon: Compass, keywords: "tour guide walkthrough onboarding learn how does this work help org inbox" },
   { action: "ui.guideOrg", label: "Org guide: roles, the chart, decisions, on an example", icon: Network, keywords: "org guide tour roles head of people hire chart decisions organization agents learn turn on", names: ["org guide"] },
   { action: "ui.guideFlows", label: "Flows guide: a change from check to ship, on an example", icon: Waypoints, keywords: "flows guide tour flow check review decide ship live flows problems line learn turn on", names: ["flows guide"] },
@@ -351,7 +376,7 @@ function palettePerson(row: TeammateWhereabouts, following: boolean, session?: {
 const PALETTE_SESSION_VERB: Record<string, string> = {
   session_restore: "Restored",
   session_stash: "Stashed",
-  session_stash_hide: "Stashed and hid",
+  session_dim: "Dimmed",
   session_unsnooze: "Woke",
   session_defer: "Deferred",
 };
@@ -390,7 +415,7 @@ export function TeammateItem({
     : title ? cleanTitle(title) : fetched === null ? "a session that no longer opens" : "a session";
   return (
     <CommandPrimitive.Item
-      value={`__teammate__ ${row.name}|||${row.id}`}
+      value={`${paletteNamedValue("__teammate__", row.name)}|||${row.id}`}
       data-palette-type="person" data-palette-id={row.id} data-palette-title={row.name}
       onSelect={() => onOpen(palettePerson(row, following, fetched))}
       className={className}
@@ -417,7 +442,7 @@ function PersonHuddleItem({ person, className, onDone }: { person: PalettePerson
   const member = useInboxStore((s) => teamMembersOf(s).find((m: any) => String(m?._id) === person._id) ?? person.member);
   const room = useLiveRoomOfMember(person._id);
   const huddle = useMemberHuddle(member, viewerId, room, person.name);
-  if (!callsOn || !person.online) return null;
+  if (!callsOn || !person.online || huddle.hidden) return null;
   return (
     <CommandPrimitive.Item
       data-palette-action="person_huddle"
@@ -512,12 +537,12 @@ export function ActionSubmenu({
   const bucketAssignments = useInboxStore((s) => s.bucketAssignments);
   // Exclude-mode chips don't read as "the active view" here — the palette's
   // view rows mark only include filters; picking any row sets include mode.
-  const activeBucketFilter = useInboxStore((s) => (s.chipFilterExclude ? null : s.activeBucketFilter));
-  const activeProjectFilter = useInboxStore((s) => (s.chipFilterExclude ? null : s.activeProjectFilter));
+  const activeBucketFilter = useInboxStore((s) => (s.bucketFilterExclude ? null : s.activeBucketFilter));
+  const activeProjectFilter = useInboxStore((s) => (s.projectFilterExclude ? null : s.activeProjectFilter));
   // Exclude-mode chips don't mark their own row active (masked above), but
   // they DO hide sessions — "All sessions" must not claim the inbox is
   // unfiltered while one is on.
-  const chipFilterExclude = useInboxStore((s) => s.chipFilterExclude);
+  const chipFilterExclude = useInboxStore((s) => s.bucketFilterExclude || s.projectFilterExclude);
   const pinDoc = useInboxStore((s) => s.pinDoc);
   const archiveDoc = useInboxStore((s) => s.archiveDoc);
   const router = useRouter();
@@ -525,6 +550,8 @@ export function ActionSubmenu({
   // Saved layouts, in the same rail order the ⌥N chords index into.
   const savedViews = useInboxStore((s) => s.savedViews);
   const activeTeamId = useInboxStore((s) => s.clientState.ui?.active_team_id);
+  const layoutOrder = useInboxStore((s) => s.clientState.ui?.layout_order);
+  const hiddenLayouts = useInboxStore((s) => s.clientState.ui?.hidden_layouts);
   const activeWorkbenchId = useInboxStore((s) => s.activeWorkbenchId);
 
   const target = targets[0];
@@ -607,8 +634,8 @@ export function ActionSubmenu({
   }, [mode]);
 
   const layouts = useMemo(
-    () => sortedWorkbenches({ savedViews: savedViews ?? {}, clientState: { ui: { active_team_id: activeTeamId } } }),
-    [savedViews, activeTeamId],
+    () => sortedWorkbenches({ savedViews: savedViews ?? {}, clientState: { ui: { active_team_id: activeTeamId, layout_order: layoutOrder, hidden_layouts: hiddenLayouts } } }),
+    [savedViews, activeTeamId, layoutOrder, hiddenLayouts],
   );
   // Update / rename / delete only ever act on your OWN layouts; a teammate's
   // shared one is read-only here exactly as it is in the rail.
@@ -616,7 +643,7 @@ export function ActionSubmenu({
 
   const items = useMemo(() => {
     const q = search.toLowerCase();
-    if (mode === "snooze") return SESSION_SNOOZE_CHOICES.filter((item) => item.label.includes(q)).map((item) => ({ ...item, icon: Clock }));
+    if (mode === "snooze") return [...SNOOZE_CHOICES.map((item) => ({ ...item, icon: Clock })), { key: "d", label: "Pick date…", icon: CalendarDays }].filter((item) => item.label.toLowerCase().includes(q));
     // A character is picked by typing what sets the face apart (or a name to give them), so
     // the whole set is one keystroke away without a grid to arrow around.
     if (mode === "character") {
@@ -864,6 +891,17 @@ export function ActionSubmenu({
 
   useWatchEffect(() => { setHighlightIndex(0); }, [search]);
 
+  // Snooze's Pick date… swaps the list for the day-and-time form.
+  const [snoozePicking, setSnoozePicking] = useState(false);
+  const [snoozeOpenedAt] = useState(() => Date.now());
+  const snoozeTargets = (until: number, said: string) => {
+    undoAsOne(`Snoozed ${counted(targets.length, "session")}`, () => {
+      for (const target of targets) useInboxStore.getState().snoozeSession(target._id, until);
+    });
+    toast.success(`Snoozed ${said}`);
+    onClose();
+  };
+
   const selectItem = useCallback((index: number) => {
     const item = items[index] as any;
     if (!item) return;
@@ -883,12 +921,8 @@ export function ActionSubmenu({
       return;
     }
     if (mode === "snooze") {
-      const until = sessionSnoozeUntil(item.key as SessionSnoozeKey);
-      undoAsOne(`Snoozed ${counted(targets.length, "session")}`, () => {
-        for (const target of targets) useInboxStore.getState().snoozeSession(target._id, until);
-      });
-      toast.success(`Snoozed for ${item.label}`);
-      onClose();
+      if (item.key === "d") { setSnoozePicking(true); return; }
+      snoozeTargets(snoozeUntil(item.key as SnoozeKey), `for ${item.label}`);
       return;
     }
 
@@ -972,8 +1006,12 @@ export function ActionSubmenu({
       return;
     }
 
-    // Agent-run and hand-off pick an agent, then advance to the message step
-    // (not a fire).
+    // One task's run opens the new-session composer on the task (lib/taskCompose); several tasks' runs and a
+    // hand-off advance to the message step.
+    if (mode === "agent_run" && targets.length === 1 && (targets[0] as TaskItem)?.short_id) {
+      openTaskCompose(targets[0] as TaskItem, { agentType: item.key.replace("agent:", "") });
+      return onClose();
+    }
     if (mode === "agent_run" || mode === "agent_handoff") {
       setSelectedAgentKey(item.key);
       setAgentStep("message");
@@ -1371,7 +1409,8 @@ export function ActionSubmenu({
           onConfirm={() => { setDeleteReview(false); deleteSessions(); }}
         />
       )}
-      <div className="flex items-center gap-2 px-4 py-2 border-b border-sol-border/30">
+      {/* Pick date…'s form takes the search row's place, so no preset key or Enter fires behind it. */}
+      <div className={`${snoozePicking ? "hidden" : "flex"} items-center gap-2 px-4 py-2 border-b border-sol-border/30`}>
         {enteredViaRoot && (
           <button
             onClick={onBack}
@@ -1396,7 +1435,8 @@ export function ActionSubmenu({
       {(mode === "blocker" || mode === "related") && (
         <RelationQueryHint mode={mode} search={search} matched={items.length > 0} targets={targets as TaskItem[]} />
       )}
-      <div ref={listRef} className="max-h-[320px] overflow-y-auto py-1">
+      {snoozePicking && <div className="px-2 py-1"><div className="px-2 pt-1 text-meta text-sol-text-dim">Snooze {counted(targets.length, "session")} until</div><SnoozeDateForm now={snoozeOpenedAt} onPick={(until) => snoozeTargets(until, `until ${snoozeAtLabel(until, snoozeOpenedAt)}`)} onCancel={onClose} /></div>}
+      <div ref={listRef} hidden={snoozePicking} className="max-h-[320px] overflow-y-auto py-1">
         {items.length === 0 && !((mode === "blocker" || mode === "related") && relationQueryError(search, mode, false)) && (
           <div className="px-4 py-6 text-center text-sm text-sol-text-dim">No results</div>
         )}
@@ -1481,7 +1521,7 @@ export function ActionSubmenu({
           );
         })}
       </div>
-      <div className="flex items-center gap-3 px-4 py-2 border-t border-sol-border/30 text-meta text-sol-text-dim">
+      <div className={`${snoozePicking ? "hidden" : "flex"} items-center gap-3 px-4 py-2 border-t border-sol-border/30 text-meta text-sol-text-dim`}>
         <span className="flex items-center gap-1">
           <KeyCap size="xs">&uarr;</KeyCap>
           <KeyCap size="xs">&darr;</KeyCap>
@@ -1552,13 +1592,62 @@ const MARKDOWN_RE = /\.(md|markdown)$/i;
 // keyed per show (app/palette). Its only prop (`standalone`) is stable, so memo
 // severs any parent cascade — combined with snapshotting session data at mount
 // (above), the palette re-renders only on its OWN state, not on session churn.
+// The key hints under the list. Its own memoized component: the hints change
+// with a few flags, not with every typed key.
+const PaletteFooter = memo(function PaletteFooter({ picking, drilled, askHint, searchHint }: { picking: boolean; drilled: boolean; askHint: boolean; searchHint: boolean }) {
+  // Key hints only where there is room and, usually, a keyboard: at phone
+  // width they broke mid-word ("navigat e").
+  return (
+    <div className="px-3 py-2 border-t border-sol-border/60 hidden sm:flex items-center justify-between text-meta text-sol-text-dim bg-sol-bg-alt/40 whitespace-nowrap">
+      <div className="flex items-center gap-3">
+        <span className="flex items-center gap-1">
+          <KeyCap size="xs">&#8593;</KeyCap>
+          <KeyCap size="xs">&#8595;</KeyCap>
+          navigate
+        </span>
+        <span className="flex items-center gap-1">
+          <KeyCap size="xs">&#9166;</KeyCap>
+          open
+        </span>
+        {/* The palette's speed keys work in every mode, so every mode says them. */}
+        {!picking && <span className="flex items-center gap-1"><KeyCap size="xs">→</KeyCap> actions</span>}
+        <span className="flex items-center gap-1"><KeyCap size="xs">{isMac ? "⌘" : "Ctrl"}</KeyCap><KeyCap size="xs">1–9</KeyCap> pick</span>
+        {drilled && <span className="flex items-center gap-1"><KeyCap size="xs">←</KeyCap> back</span>}
+        {askHint && (
+          <span className="flex items-center gap-1">
+            <KeyCap size="xs">{isMac ? "⌘" : "Ctrl"}</KeyCap>
+            <KeyCap size="xs">&#9166;</KeyCap>
+            ask the assistant
+          </span>
+        )}
+        {searchHint && (
+          <span className="flex items-center gap-1">
+            <KeyCap size="xs">{isMac ? "⌘" : "Ctrl"}</KeyCap>
+            <KeyCap size="xs">&#9166;</KeyCap>
+            full search
+          </span>
+        )}
+      </div>
+      <span className="flex items-center gap-1">
+        <MenuKeyCaps action="palette.toggle" />
+        toggle
+      </span>
+    </div>
+  );
+});
+
 function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
-  const [query, setQuery] = useState("");
-  // The result groups rank against a deferred copy: the box shows each key at
-  // once, and ranking the whole cache (sessions, tasks, docs, chat) re-runs
-  // in a background render that the next key interrupts instead of waiting on.
-  const rankQuery = useDeferredValue(query);
+  // The box (PaletteQueryInput) shows each key at once and hands the text
+  // over in a transition, so ranking the whole cache (sessions, tasks, docs,
+  // chat) and drawing the results is one background render per key, which the
+  // next key interrupts instead of waiting on. A change the palette makes
+  // itself goes to both.
+  const [query, setQueryState] = useState("");
+  const queryBox = useRef<PaletteQueryInputHandle>(null);
+  const setQuery = useCallback((value: string) => { setQueryState(value); queryBox.current?.set(value); }, []);
+  const rankQuery = query;
   const [actionSearch, setActionSearch] = useState("");
+  const t = useT();
   const [actionMode, setActionMode] = useState<ActionMode | null>(null);
   // Whether the submenu was reached by drilling down from the root palette
   // (vs deep-linked open, e.g. Ctrl+Shift+M straight into label mode).
@@ -1597,7 +1686,9 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
   const pinDoc = useInboxStore((s) => s.pinDoc);
   // Kill from the palette says what schedules died with the session, same as
   // the sidebar kill button (the webList subscription inside is deduped).
-  const { killManyWithNotice } = useTriggerKillNotice();
+  // The trigger roster is fed app-wide (the inbox panel's useTriggerKillNotice);
+  // only the standalone palette window, which has no panel, feeds its own.
+  const { killManyWithNotice } = useTriggerKillNotice({ feed: standalone });
   // A kill that would cut a turn off or cancel what the session waits on asks
   // first, the same review the card menu shows (killReviewOf).
   const [killReview, setKillReview] = useState<{ ids: string[]; ledger: SwitchLedger } | null>(null);
@@ -1630,16 +1721,31 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
   // status), populated by DashboardLayout's useSyncMention* hooks, with the
   // store's own task, doc and plan collections over it (searchIndexOf): the
   // index samples each team first, so the person's own to-dos and notes come
-  // from the store. Captured at open (already pre-synced) so a closed palette
-  // ignores entity-sync churn and an open one doesn't re-render on it.
+  // from the store. Captured once per open, when something first asks for
+  // it (a typed key, or a pick that browses), so the empty palette opens
+  // without merging every task and doc, and an open one ignores entity-sync
+  // churn. PaletteHost warms it in idle time.
+  const wantsEntities = !!rankQuery.trim() || picking;
+  // Readied in the idle moment after the open paints, so the first key finds
+  // the index merged and its scopes listed.
+  useMountEffect(() => {
+    if (typeof requestIdleCallback !== "function") return;
+    const handle = requestIdleCallback(() => {
+      const st = useInboxStore.getState();
+      warmMentionGroups(searchIndexOf(st), st.clientState.ui?.active_team_id ?? undefined);
+    }, { timeout: 1000 });
+    return () => cancelIdleCallback(handle);
+  });
   const mentionIndex = useMemo(
-    () => (open ? searchIndexOf(useInboxStore.getState()) : EMPTY_MENTION_INDEX),
-    [open],
+    () => (open && wantsEntities ? searchIndexOf(useInboxStore.getState()) : EMPTY_MENTION_INDEX),
+    [open, wantsEntities],
   );
   // Workspace scoping uses the active-team pointer alone: an unset pointer IS
   // the personal workspace, so falling back to the user's default team here
   // would make personal rows unreachable from the palette.
   const activeTeamId = useInboxStore((s) => s.clientState.ui?.active_team_id);
+  const layoutOrder = useInboxStore((s) => s.clientState.ui?.layout_order);
+  const hiddenLayouts = useInboxStore((s) => s.clientState.ui?.hidden_layouts);
   const savedViewRows = useInboxStore((s) => s.savedViews);
   // Opt-in team features: an off feature has no palette entry, no channel
   // rows and no "search chat" — the same "no UI at all" rule the sidebar uses.
@@ -1651,38 +1757,23 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
   // Flows among them where the workspace has it, as the Modern rail does.
   const modernStyle = useIsModernStyle();
   const flowsOn = useWorkspaceFeature("line");
-  const featuresOn: Partial<Record<TeamFeatureKey, boolean>> = { chat: chatOn, calls: callsOn, org: orgOn, changes: changesOn, line: modernStyle && flowsOn };
+  const prioritiesOn = useAnyWorkspaceFeature("priorities");
+  const featuresOn: Partial<Record<TeamFeatureKey, boolean>> = { chat: chatOn, calls: callsOn, org: orgOn, changes: changesOn, line: modernStyle && flowsOn, priorities: prioritiesOn };
   const featureOn = (f: TeamFeatureKey | undefined) => !f || featuresOn[f];
 
   // Merge locally-loaded inbox sessions (own, instant) with the server list (own +
   // team-visible). Shows local sessions immediately, re-merges once when the server
   // result lands, then FREEZES — so heartbeat churn can't re-run this whole-cache
   // sort while the palette is open, and the query above flips to "skip".
-  const [recentSessions, setRecentSessions] = useState<any[]>([]);
+  // The first render already holds the local pool, so the open paints its
+  // recents in one commit; the server rows re-merge when they land.
+  const [recentSessions, setRecentSessions] = useState<any[]>(() => (open ? paletteSessionPool(useInboxStore.getState() as any, undefined) : []));
   useWatchEffect(() => {
     if (!open) { recentFrozenRef.current = false; setRecentSessions([]); return; }
     if (recentFrozenRef.current) return;
-    const byId = new Map<string, any>();
-    for (const c of (recentConversations ?? [])) byId.set(c._id, c);
-    // Scope the local cache like the inbox panel (and the chip counts above):
-    // the store caches sessions across scopes, so an unfiltered merge would
-    // resurface rows from a previously viewed scope as recents.
     // Workers stay in: the ranking sinks them below the sessions they serve
     // rather than hiding a session someone may be reaching for by name.
-    const state = useInboxStore.getState();
-    for (const s of Object.values(filterInboxScopeFromState(state))) {
-      byId.set(s._id, { ...byId.get(s._id), ...(s as any) });
-    }
-    // The session index (hooks/useSyncSessionIndex) holds every session the
-    // viewer owns, past the month the sessions cache keeps, so one from
-    // August answers here too. A row held above stays the live one and only
-    // learns what it began as; the index's own rows fill in the rest.
-    const meId = state.currentUser?._id;
-    for (const row of Object.values(state.sessionIndex as Record<string, any>)) {
-      const held = byId.get(row._id);
-      byId.set(row._id, held ? { ...held, first_prompt: held.first_prompt ?? row.first_prompt } : { ...row, user_id: meId });
-    }
-    setRecentSessions(Array.from(byId.values()).sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0)));
+    setRecentSessions(paletteSessionPool(useInboxStore.getState() as any, recentConversations));
     // Server query has landed (undefined = still loading) → freeze.
     if (recentConversations !== undefined) recentFrozenRef.current = true;
   }, [open, recentConversations]);
@@ -1701,27 +1792,27 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
     () => (open && vaultReady ? useVaultStore.getState().files : EMPTY_VAULT_FILES),
     [open, vaultReady],
   );
-  const vaultNoteMatches = useMemo(() => {
-    const q = rankQuery.trim().toLowerCase();
-    if (!q) return [];
-    const ranked: Array<{ path: string; base: string; rank: number; mtime: number }> = [];
-    for (const [path, entry] of Object.entries(vaultFiles)) {
-      if (entry.dir || !MARKDOWN_RE.test(path)) continue;
-      const base = (path.split("/").pop() || path).replace(MARKDOWN_RE, "");
-      const rank = Math.min(score(base, q), score(path, q));
-      if (rank === Infinity) continue;
-      ranked.push({ path, base, rank, mtime: entry.mtime || 0 });
-    }
-    ranked.sort((a, b) => a.rank - b.rank || b.mtime - a.mtime);
-    return ranked.slice(0, ENTITY_RENDER_CAP);
-  }, [vaultFiles, rankQuery]);
+  // A local vault's code files are results too, opening in the code editor;
+  // a read-only mirror from another machine lists its notes only.
+  const vaultLocal = useMemo(() => open && !useVaultStore.getState().isRemote, [open]);
+  const { notes: vaultNoteMatches, code: vaultCodeMatches } = useMemo(
+    () => rankPaletteFiles(vaultFiles, rankQuery, { includeCode: vaultLocal, cap: ENTITY_RENDER_CAP }),
+    [vaultFiles, rankQuery, vaultLocal],
+  );
+  // The editor's commands, offered while the Files workspace has the stage.
+  const filesFocused = useMemo(() => {
+    if (!open) return false;
+    const st = useInboxStore.getState();
+    const tab = st.tabs.find((t) => t.id === st.activeTabId);
+    return !!tab && isFilesPath(tab.path);
+  }, [open]);
 
   // Triggers (schedules) search — same list the /triggers page subscribes to,
   // gated on an actual query so an idle palette costs nothing. Convex dedupes
   // the subscription when the page is already open.
   // Store-fed (hooks/useSyncTriggers): the palette searches the cached
-  // roster; the feeder mounts only while a search is live.
-  useSyncTriggers(open && rankQuery.trim().length >= 2);
+  // roster, which the app-wide feeder keeps current (see useTriggerKillNotice
+  // above).
   const identityPrefs = useIdentityPrefs();
   const favorites = useMemo(() => (allFavorites ?? []) as any[], [allFavorites]);
   const triggerList = useCollectionRows<any>("agentTasks", { sig: triggerSig });
@@ -1780,27 +1871,47 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
   // Where each recent stands (who acts next, set aside, a worker, whose),
   // read once per frozen pool: the inbox's own placement when it holds the
   // row, else the row's per-row placement, else its triage stamps.
+  // Read on demand: a ranking stops early and asks for few of them.
   const standingOf = useMemo(() => {
     const state = useInboxStore.getState() as any;
     const meId = state.currentUser?._id ? String(state.currentUser._id) : null;
-    const placements = recentPool.length ? placeInboxRows(state).placements : null;
+    let placements: Map<string, any> | null = null;
     const byId = new Map<string, SessionStanding>();
-    for (const c of recentPool) {
+    return (c: any) => {
       const id = String(c._id);
-      byId.set(id, sessionStanding(c, meId, placements?.get(id) ?? state.sessions[id] ?? null));
-    }
-    return (c: any) => byId.get(String(c._id)) ?? sessionStanding(c, meId, null);
+      let standing = byId.get(id);
+      if (!standing) {
+        // The inbox panel's own placement, as last computed: a few seconds
+        // stale only nudges a ranking, and a fresh one costs a full pass.
+        const view = { focusedId: state.currentSessionId ?? null };
+        placements ??= (lastPlacedInbox(state, view) ?? placeInboxRows(state, view)).placements;
+        byId.set(id, (standing = sessionStanding(c, meId, placements.get(id) ?? state.sessions[id] ?? null)));
+      }
+      return standing;
+    };
   }, [recentPool]);
+  // Favorites the pool lacks join it in recency order, once per pool, so a
+  // ranking can still read the pool newest first.
+  const searchPool = useMemo(() => {
+    if (!favorites?.length) return recentPool;
+    const pool = withFavorites(recentPool, favorites, pick?.exclude);
+    return pool === recentPool ? pool : [...pool].sort((a: any, b: any) => (b.updated_at || 0) - (a.updated_at || 0));
+  }, [recentPool, favorites, pick]);
+  const lastScan = useRef<(SessionScan<any> & { pool: readonly any[] }) | null>(null);
   const recentMatches = useMemo(() => {
     const q = rankQuery.trim().toLowerCase();
     // A typed query ranks favorites with everything else, by how well the
     // words name them: a favorite is not a reason to outrank a title that
     // starts with what was typed. The Favorites group is the empty palette's.
-    const pool = q && favorites?.length ? withFavorites(recentPool, favorites, pick?.exclude) : recentPool;
     // One ranking for every session search (lib/instantSessionSearch): how
     // directly the words name it, then where it stands and how recent it is.
-    return rankSessions(pool, q, standingOf, q ? RECENT_RENDER_CAP : RECENT_IDLE_CAP);
-  }, [recentPool, rankQuery, standingOf, favorites, pick]);
+    // A query that extends the last one ranks only the last one's matches.
+    const pool = q ? searchPool : recentPool;
+    const out = { q: "", matched: [] as any[], complete: false };
+    const top = rankSessions(narrowSessionScan(pool, q, lastScan.current), q, standingOf, q ? RECENT_RENDER_CAP : RECENT_IDLE_CAP, Date.now(), { newestFirst: true, out });
+    lastScan.current = { ...out, pool };
+    return top;
+  }, [recentPool, searchPool, rankQuery, standingOf]);
   // The machine most recents run on goes unsaid; a row names its machine only
   // when it runs somewhere else (a cloud host, the other laptop).
   const machineRoster = useInboxStore((s) => (open ? s.machineRoster : EMPTY_ROSTER)) as Device[];
@@ -1854,19 +1965,19 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
   // Scope and naming are the shared rules (selectChatRail, channelDisplayName),
   // never restated here: the store caches rooms across workspaces, and an
   // inlined predicate is how another team's rooms leak into this one's palette.
-  const chatChannelRows = useMemo(() => {
-    // Channel pick mode (e.g. "send this link to…") browses with an empty
-    // query and also offers teammates with no DM room yet — the caller opens
-    // the DM on pick.
-    const pickingChannels = picking && pickAllows("channel");
-    if (!open || !chatOn || (!pickingChannels && rankQuery.trim().length < 1))
-      return [] as Array<{ id: string; label: string; kind?: string; isPrivate?: boolean; image?: string }>;
+  type ChatRow = { id: string; label: string; kind?: string; isPrivate?: boolean; image?: string; t: number };
+  const pickingChannels = picking && pickAllows("channel");
+  const wantsChat = open && chatOn && (pickingChannels || !!rankQuery.trim());
+  // The rooms (and, picking a channel, the teammates without a DM yet) are
+  // listed once per open, when first asked for: ranking rooms by how often
+  // they are used reads every cached chat message, too much to redo per key.
+  const chatCandidates = useMemo(() => {
+    if (!wantsChat) return [] as ChatRow[];
     const state = useInboxStore.getState() as any;
     const viewerId = state.currentUser?._id ? String(state.currentUser._id) : "";
     const members = teamMembersOf(state);
     const teamScope = activeTeamId ? String(activeTeamId) : undefined;
-    const q = rankQuery.trim().toLowerCase();
-    const rows: Array<{ id: string; label: string; kind?: string; isPrivate?: boolean; image?: string; s: number; t: number }> = [];
+    const rows: ChatRow[] = [];
     const dmPartners = new Set<string>();
     // The rail's rooms in the rail's scope, ranked by who you actually talk
     // to: recent and frequent rooms first, never by row churn (updated_at).
@@ -1878,24 +1989,28 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
       if (c.kind === "dm" && others.length === 1) dmPartners.add(others[0]);
       const label = channelDisplayName(c, members);
       if (!label) continue;
-      const counterpart = dmCounterpart(c, members);
-      const s = matchScore(label, q);
-      if (s === Infinity) continue;
-      rows.push({ id: c.id, label, kind: c.kind, isPrivate: c.isPrivate, image: memberAvatarUrl(counterpart), s, t: frecency.get(c.id) ?? 0 });
+      rows.push({ id: c.id, label, kind: c.kind, isPrivate: c.isPrivate, image: memberAvatarUrl(dmCounterpart(c, members)), t: frecency.get(c.id) ?? 0 });
     }
     if (pickingChannels) {
       for (const m of members) {
         const mid = m?._id ? String(m._id) : "";
         if (!mid || mid === viewerId || dmPartners.has(mid) || !isPerson(m)) continue;
         const label = memberName(m);
-        if (!label) continue;
-        const s = matchScore(label, q);
-        if (s === Infinity) continue;
-        rows.push({ id: mid, label, kind: "person", image: memberAvatarUrl(m), s, t: 0 });
+        if (label) rows.push({ id: mid, label, kind: "person", image: memberAvatarUrl(m), t: 0 });
       }
     }
-    return rows.sort((a, b) => a.s - b.s || b.t - a.t).slice(0, pickingChannels ? 12 : 5);
-  }, [open, rankQuery, activeTeamId, chatOn, picking, pick]);
+    return rows;
+  }, [wantsChat, activeTeamId, pickingChannels]);
+  const chatChannelRows = useMemo(() => {
+    // A room is written `#core` and a person `@ada`; the name is the same without it.
+    const q = rankQuery.trim().toLowerCase().replace(/^[#@]/, "");
+    const ranked: Array<ChatRow & { s: number }> = [];
+    for (const row of chatCandidates) {
+      const s = matchScore(row.label, q);
+      if (s !== Infinity) ranked.push({ ...row, s });
+    }
+    return ranked.sort((a, b) => a.s - b.s || b.t - a.t).slice(0, pickingChannels ? 12 : 5);
+  }, [chatCandidates, rankQuery, pickingChannels]);
 
   // Person and role pick (e.g. "add to the call"): the one people and roles
   // list every assignee picker shares, less the caller's exclusions. A role
@@ -1927,10 +2042,14 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
     return teammateWhereabouts(teamMembersOf(state), viewerId, rankQuery, state.sessions, state.followLeaderId ?? null).slice(0, 6);
   }, [open, rankQuery, picking]);
 
-  const chatAuthorName = useCallback((hit: LineAuthorFields) => {
+  // Who wrote each chat hit, from lookups built once per set of hits rather
+  // than for every hit row on every render (they walk every cached session).
+  const chatAuthorName = useMemo(() => {
+    if (!chatHits?.length) return (_hit: LineAuthorFields) => "";
     const members = teamMembersOf(useInboxStore.getState());
-    return lineAuthorFor(hit, { members: new Map(members.map((m) => [String(m._id), m])), ...chatAuthorLookupsNow() }).name;
-  }, []);
+    const lookups = { members: new Map(members.map((m) => [String(m._id), m])), ...chatAuthorLookupsNow() };
+    return (hit: LineAuthorFields) => lineAuthorFor(hit, lookups).name;
+  }, [chatHits]);
 
   const projectRows = useWorkspaceCollection<any>("projects");
   const projectMatches = rankQuery.trim() ? matchProjects(projectRows, rankQuery, 8) : projectRows.slice(0, 8);
@@ -1940,20 +2059,25 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
   const goalRows = useWorkspaceCollection<any>("initiatives");
   const goalMatches = picking ? [] : matchGoals(goalRows, rankQuery, 6);
   const roleMatches = picking ? [] : matchRoles(orgRoles, rankQuery, 6);
+  // The six most recently used directories: the pool is newest first, so
+  // they are the first six it names.
   const projects = useMemo(() => {
-    const dirMap = new Map<string, number>();
+    const dirs = new Set<string>();
     for (const c of recentSessions) {
       const dir = c.git_root || c.project_path;
-      if (dir) {
-        const existing = dirMap.get(dir) || 0;
-        if (c.updated_at > existing) dirMap.set(dir, c.updated_at);
-      }
+      if (dir) dirs.add(dir);
+      if (dirs.size === 6) break;
     }
-    return Array.from(dirMap.entries())
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 6)
-      .map(([path]) => path);
+    return [...dirs];
   }, [recentSessions]);
+
+  // The empty palette's tail (create, pages, mods, files, every command) sits
+  // below the fold: the first paint leaves it out and it mounts in a
+  // transition right after. A typed query draws it at once, since its rows
+  // may be the matches.
+  const [tailMounted, setTailMounted] = useState(false);
+  useMountEffect(() => { startTransition(() => setTailMounted(true)); });
+  const showTail = tailMounted || !!query.trim();
 
   // Reset state when palette opens
   useWatchEffect(() => {
@@ -1974,7 +2098,8 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
   useWatchEffect(() => {
     if (standalone) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && open) {
+      // Esc in a box that is recording cancels the recording, not the palette.
+      if (e.key === "Escape" && open && !dictatingIn(e.target)) {
         e.preventDefault();
         closePalette();
       }
@@ -1988,7 +2113,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
   useWatchEffect(() => {
     if (!standalone) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && !dictatingIn(e.target)) {
         e.preventDefault();
         setActionMode(null);
         if (isElectron()) {
@@ -2048,8 +2173,8 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
 
   // Hand the current query off to the full /search page — the palette shows a
   // capped preview; the page has filters, pagination, and message context.
-  const openFullSearch = useCallback(() => {
-    const q = query.trim();
+  const openFullSearch = useCallback((typed?: string) => {
+    const q = (typed ?? query).trim();
     navigate(q ? `/search?q=${encodeURIComponent(q)}` : "/search");
   }, [query, navigate]);
 
@@ -2061,10 +2186,16 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
     !picking && !drilled ? query : "",
   );
 
+  // A vault file (a note or code) opens the way every file opens in the app
+  // (lib/filesPane openFiles): in the Files pane on stage, else beside. The
+  // standalone window has no stage and drives the main window instead.
   const openVaultNote = useCallback((path: string) => {
     useVaultStore.getState().noteOpened(path);
-    navigate(filesHref({ path }));
-  }, [navigate]);
+    const href = filesHref({ path });
+    if (standalone) return navigate(href);
+    openFiles(href);
+    closePalette();
+  }, [navigate, standalone, closePalette]);
 
   // One compose entry for both hosts: the standalone Electron palette window
   // flips itself into the compose popup; in-app opens the compose overlay.
@@ -2167,6 +2298,20 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
     },
     [pick, finishPick, navigate],
   );
+
+  // One onSelect per recent row for the whole open, so a row that stays on
+  // the list as the query changes keeps its memoized render; it runs the
+  // latest chooseSession, which changes with every key.
+  const chooseSessionNow = useRef(chooseSession);
+  chooseSessionNow.current = chooseSession;
+  const selectRecent = useMemo(() => {
+    const byRow = new WeakMap<object, () => void>();
+    return (conv: any) => {
+      let select = byRow.get(conv);
+      if (!select) byRow.set(conv, (select = () => chooseSessionNow.current(conv)));
+      return select;
+    };
+  }, []);
 
   // Sessions go through navigateToSession (it injects rows the store lacks);
   // the palette's own navigate closes the overlay with the move, and a chip
@@ -2301,13 +2446,13 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
       // The palette's row can predate a toggle; the store says what the star shows now.
       if (actionKey === "session_parent") { navigate(`/conversation/${session.parent_conversation_id}`); return; }
       if (actionKey === "session_branch") { void copyToClipboard(session.git_branch || "").then(() => toast.success("Branch copied")); closePalette(); return; }
-      if (actionKey === "session_files") { navigate(filesHref({ localPath: session.project_path || session.git_root })); return; }
+      if (actionKey === "session_files") { navigate(filesHref({ localPath: session.project_path || session.git_root, device: session.owner_device_id })); return; }
       const each: Record<string, (id: string) => void> = {
         session_restore: (id) => state.restoreSession(id),
         // The teardown rides the hide transition server side (dispatch.applyPatches);
         // the notice hook names any schedules the kill cancels.
         session_stash: (id) => state.stashSession(id),
-        session_stash_hide: (id) => state.stashSession(id, { hidden: true }),
+        session_dim: (id) => state.dimSession(id),
         session_unsnooze: (id) => state.wakeSnoozedSession(id),
         session_defer: (id) => state.deferSession(id),
       };
@@ -2399,10 +2544,10 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
   const showFavorites = favorites && favorites.length > 0;
   const showBookmarks = bookmarks && bookmarks.length > 0;
   const showWorkspaces = projects.length > 0;
-  // Rail order (yours first, then teammates'), the same order ⌥1-⌥9 index into.
+  // Rail order (as the person dragged it), the same order ⌥1–⌥9 index into.
   const layouts = useMemo(
-    () => sortedWorkbenches({ savedViews: savedViewRows ?? {}, clientState: { ui: { active_team_id: activeTeamId } } }),
-    [savedViewRows, activeTeamId],
+    () => sortedWorkbenches({ savedViews: savedViewRows ?? {}, clientState: { ui: { active_team_id: activeTeamId, layout_order: layoutOrder, hidden_layouts: hiddenLayouts } } }),
+    [savedViewRows, activeTeamId, layoutOrder, hiddenLayouts],
   );
   const myLayouts = useMemo(() => layouts.filter((v) => v.is_mine !== false), [layouts]);
   // The layout you switched to last, if it is yours: one row updates it in
@@ -2467,7 +2612,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
     if (standalone) return paletteContent;
 
     return (
-      <div role="dialog" aria-modal="true" aria-label="Command menu" className="fixed inset-0 z-[9999]">
+      <div role="dialog" aria-modal="true" aria-label={t("Command menu")} className="fixed inset-0 z-[9999]">
         <div className="absolute inset-0 bg-black/60 backdrop-blur-[2px]" onClick={closePalette} />
         <div className="absolute inset-0 flex items-start justify-center pt-[min(20vh,160px)]">
           {paletteContent}
@@ -2621,6 +2766,70 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
   // named alike: from an exact name or three letters of one.
   const pageLeads = !picking && !!commandQuery &&
     queryNamesPage(palettePages(featureOn, true, modernStyle), commandQuery, 3);
+  // The same for a way to make something ("send a bot", "new task", "meeting
+  // bot"): the Create group leads when the query names one of its rows.
+  const createLeads = !picking && !!commandQuery && !pageLeads &&
+    queryNamesPage(createKinds.map((k) => ({ page: { aliases: [k.noun] }, label: k.label })), commandQuery, 4);
+  // While Files has the stage, a query that starts an editor command's name
+  // puts the Editor group first, above everything else (editorCommandsLead).
+  const editorLeads = !picking && filesFocused && !!commandQuery && editorCommandsLead(commandQuery);
+  const editorGroup = (
+    <CommandPrimitive.Group heading="Editor" className={groupClass}>
+      {EDITOR_PALETTE_COMMANDS.map((c) => (
+        <CommandPrimitive.Item
+          key={`editor-${editorPaletteKey(c)}`}
+          value={`editor ${editorPaletteLabel(c)} ${c.keywords}`}
+          onSelect={() => {
+            closePalette();
+            runEditorPaletteCommand(c);
+          }}
+          className={itemClass}
+        >
+          <c.icon className="w-4 h-4 flex-shrink-0 text-sol-text-dim" />
+          <span className="truncate flex-1">{editorPaletteLabel(c)}</span>
+          {c.shortcut && <MenuKeyCaps action={c.shortcut} />}
+          {c.editorKey && (
+            <span className="ml-auto flex items-center gap-[2px]">
+              {formatAcceleratorParts(c.editorKey).map((part, i) => (
+                <KeyCap key={i} size="xs">{part}</KeyCap>
+              ))}
+            </span>
+          )}
+        </CommandPrimitive.Item>
+      ))}
+    </CommandPrimitive.Group>
+  );
+  // One extra row of a pick (lib/palettePick): a lead one above the people,
+  // the rest under them.
+  const pickExtraRow = (x: PalettePickExtra) => (
+    <CommandPrimitive.Item
+      key={`pick-${x.key}`}
+      value={`__pick__ ${x.label}|||${x.key}`}
+      onSelect={() => finishPick({ kind: "extra", key: x.key })}
+      className={`${itemClass} ${x.primary ? "text-sol-text data-[selected=true]:bg-sol-violet/15" : ""}`}
+    >
+      {x.icon === "scribe" ? (
+        // An agent's face tile, the size a role's face takes in this list.
+        <span className="flex h-4 w-4 flex-shrink-0 items-center justify-center rounded-full bg-sol-violet/15">
+          <PenLine className="h-2.5 w-2.5 text-sol-violet" />
+        </span>
+      ) : x.icon === "doc" ? (
+        <FileText className="w-4 h-4 flex-shrink-0 text-sol-text-dim" />
+      ) : x.icon === "slack" ? (
+        <Hash className="w-4 h-4 flex-shrink-0 text-sol-text-dim" />
+      ) : (
+        <Sparkles className="w-4 h-4 flex-shrink-0 text-sol-violet" />
+      )}
+      <div className="flex-1 min-w-0">
+        <div className="truncate">{x.label}</div>
+        {x.description && <div className="truncate text-meta text-sol-text-dim mt-0.5">{x.description}</div>}
+      </div>
+      {x.tag && <span className="text-meta text-sol-text-dim font-mono flex-shrink-0">{x.tag}</span>}
+    </CommandPrimitive.Item>
+  );
+  // A pasted Zoom, Meet, Teams, Webex or GoTo link: one row that sends a bot
+  // to that meeting, where meeting bots are on (the create row's own gate).
+  const meetingLink = !picking && !standalone && createKinds.some((k) => k.id === "meeting-bot") ? meetingLinkIn(query) : null;
   const renderCommand = (cmd: (typeof GLOBAL_COMMANDS)[number]) => {
     const Icon = cmd.icon;
     const label = commandLabel(cmd);
@@ -2676,7 +2885,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
     </CommandPrimitive.Item>
   );
   const createGroup = (
-        <CommandPrimitive.Group heading="Create" className={groupClass}>
+        <CommandPrimitive.Group heading={t("Create")} className={groupClass}>
           {/* The docked composer has no dock to open in the standalone window. */}
           {createKinds.filter((k) => !(standalone && k.variant)).map(createItem)}
         </CommandPrimitive.Group>
@@ -2684,19 +2893,20 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
 
   // The app's pages, to go to.
   const pagesGroup = (
-        <CommandPrimitive.Group heading="Pages" className={groupClass}>
+        <CommandPrimitive.Group heading={t("Pages")} className={groupClass}>
           {palettePages(featureOn, !!query.trim(), modernStyle).map(({ page, label }) => {
+            const shown = t(label);
             return (
             <CommandPrimitive.Item
               key={typeof page.path === "string" ? page.path + label : label}
-              value={palettePageValue({ page, label })}
+              value={`${palettePageValue({ page, label })}${shown !== label ? ` ${shown}` : ""}`}
               onSelect={() => navigate(typeof page.path === "function" ? page.path() : page.path)}
               className={itemClass}
             >
               <span className="text-sol-text-dim flex-shrink-0">
                 {page.navIcon ? <RailIcon name={page.navIcon} /> : <NavIcon type={page.icon} />}
               </span>
-              <span className="truncate flex-1">{label}</span>
+              <span className="truncate flex-1">{shown}</span>
               {/* An Ops page says whether anything is wrong, with the count its tab and the sidebar show. */}
               {pagePath(page).startsWith("/ops") ? <OpsPageCount path={pagePath(page)} /> : null}
               {page.action ? <MenuKeyCaps action={page.action} /> : null}
@@ -2712,7 +2922,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
         {/* Async conversation search results */}
         {sessionSearchOn && pickAllows("session") && (
           <CommandPrimitive.Group
-            heading={searchData || titleData ? `Search results (${searchRows.length})` : searchError ? "Search results" : undefined}
+            heading={searchData || titleData ? t("Search results ({count})", { count: searchRows.length }) : searchError ? t("Search results") : undefined}
             className={groupClass}
           >
             {!searchData && !searchError && searchRows.length === 0 && (
@@ -2721,7 +2931,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
                 disabled
                 className="px-4 py-3 text-center text-xs text-sol-text-dim animate-pulse cursor-default"
               >
-                Searching more…
+                {t("Searching more…")}
               </CommandPrimitive.Item>
             )}
             {searchError && (
@@ -2777,6 +2987,128 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
       </>
   );
 
+  const chatGroup = (
+    <>
+      {(!picking || pickAllows("channel")) && chatChannelRows.length > 0 && (
+        <CommandPrimitive.Group heading="Chat" className={groupClass}>
+          {chatChannelRows.map((c) => (
+            <CommandPrimitive.Item
+              key={`chatc-${c.id}`}
+              value={`${paletteNamedValue("__chat__", c.label)}|||${c.id}`}
+              onSelect={() => {
+                if (pick) {
+                  finishPick(
+                    c.kind === "person"
+                      ? { kind: "person", id: c.id, label: c.label }
+                      : { kind: "channel", id: c.id, label: c.label },
+                  );
+                  return;
+                }
+                navigate(`/chat/${c.id}`);
+              }}
+              className={itemClass}
+            >
+              {c.kind === "dm" || c.kind === "person" ? (
+                <AvatarImg
+                  src={c.image}
+                  alt=""
+                  className="w-4 h-4 rounded-full flex-shrink-0"
+                  fallback={<User className="w-4 h-4 flex-shrink-0 text-sol-text-dim" />}
+                />
+              ) : c.isPrivate ? (
+                <Lock className="w-4 h-4 flex-shrink-0 text-sol-text-dim" />
+              ) : (
+                <Hash className="w-4 h-4 flex-shrink-0 text-sol-text-dim" />
+              )}
+              <span className="truncate flex-1">{c.label}</span>
+              <span className="text-meta text-sol-text-dim flex-shrink-0">
+                {c.kind === "dm" ? "direct message" : c.kind === "person" ? "new direct message" : "channel"}
+              </span>
+            </CommandPrimitive.Item>
+          ))}
+        </CommandPrimitive.Group>
+      )}
+    </>
+  );
+  const taskGroup = (
+    <>
+      {taskMatches.length > 0 && (
+        <CommandPrimitive.Group heading="Tasks" className={groupClass}>
+          {taskMatches.map((t: any) => (
+            <PaletteTaskRow key={`task-${t._id}`} task={t} status={TASK_STATUS_META[t.status]} valuePrefix={entityValuePrefix("task")} onSelect={() => chooseEntity("task", t, `/tasks/${t._id}`)} />
+          ))}
+        </CommandPrimitive.Group>
+      )}
+    </>
+  );
+  const docGroup = (
+    <>
+      {docMatches.length > 0 && (
+        <CommandPrimitive.Group heading="Documents" className={groupClass}>
+          {docMatches.map((d: any) => (
+            <CommandPrimitive.Item
+              key={`doc-${d._id}`}
+              data-palette-type="doc" data-palette-id={d._id} data-palette-title={d.title} data-palette-short-id={d.short_id}
+              value={`${paletteNamedValue(entityValuePrefix("doc"), d.title, d.doc_type || "")}|||${d._id}`}
+              onSelect={() => chooseEntity("doc", d, `/docs/${d._id}`)}
+              className={itemClass}
+            >
+              {docTypeIcon(d.doc_type) ? <DocTypeMark type={d.doc_type} size={16} /> : <FileText className="w-4 h-4 flex-shrink-0 text-sol-text-dim" />}
+              <span className="truncate flex-1">{d.title || "Untitled"}</span>
+              {d.source_file && (
+                <span className="text-meta text-sol-text-dim/70 font-mono truncate max-w-[140px] flex-shrink-0">{d.source_file.split("/").pop()}</span>
+              )}
+              <span className="text-meta text-sol-text-dim flex-shrink-0 capitalize">{d.doc_type || "note"}</span>
+              <span className="text-meta text-sol-text-dim tabular-nums flex-shrink-0">{formatDateSmart(d.updated_at, Date.now())}</span>
+            </CommandPrimitive.Item>
+          ))}
+        </CommandPrimitive.Group>
+      )}
+    </>
+  );
+  const planGroup = (
+    <>
+      {planMatches.length > 0 && (
+        <CommandPrimitive.Group heading="Plans" className={groupClass}>
+          {planMatches.map((p: any) => {
+            const st = PLAN_STATUS_META[p.status];
+            return (
+              <CommandPrimitive.Item
+                key={`plan-${p._id}`}
+              data-palette-type="plan" data-palette-id={p._id} data-palette-title={p.title} data-palette-short-id={p.short_id}
+                value={`${paletteNamedValue("__entity__", p.title, p.short_id)}|||${p._id}`}
+                onSelect={() => chooseEntity("plan", p, `/plans/${p.short_id || p._id}`)}
+                className={itemClass}
+              >
+                <MapIcon className="w-4 h-4 flex-shrink-0 text-sol-yellow" />
+                <span className="truncate flex-1">{p.title || "Untitled"}</span>
+                {st && <span className={`text-meta flex-shrink-0 ${st.color}`}>{st.label}</span>}
+                <ShortId id={p.short_id} className="text-meta text-sol-text-dim tabular-nums" />
+                <span className="text-meta text-sol-text-dim tabular-nums flex-shrink-0">{formatDateSmart(p.updated_at, Date.now())}</span>
+              </CommandPrimitive.Item>
+            );
+          })}
+        </CommandPrimitive.Group>
+      )}
+    </>
+  );
+  // cmdk orders the rows inside a group by score but keeps the groups in the
+  // order they mount, so a group holding an object the query names exactly
+  // (`#core`, a doc's title) mounts above the sessions.
+  const nameLeads = {
+    chat: chatChannelRows.some((c) => paletteNameIs(c.label, rankQuery)),
+    task: taskMatches.some((t: any) => paletteNameIs(t.title, rankQuery)),
+    doc: docMatches.some((d: any) => paletteNameIs(d.title, rankQuery)),
+    plan: planMatches.some((p: any) => paletteNameIs(p.title, rankQuery)),
+  };
+  const objectGroups = (leading: boolean) => (
+    <>
+      {nameLeads.chat === leading && chatGroup}
+      {nameLeads.task === leading && taskGroup}
+      {nameLeads.doc === leading && docGroup}
+      {nameLeads.plan === leading && planGroup}
+    </>
+  );
 
   // Root mode: navigation + context actions
   const paletteContent = (
@@ -2791,17 +3123,18 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
       filter={paletteItemScore}
       loop
     >
-      {drilled && <div className="flex items-center gap-2 px-4 pt-3 text-xs text-sol-text-dim"><button aria-label="Back to search" className="flex items-center gap-1 hover:text-sol-text" onClick={() => { setQuery(drilled.query); setDrilled(null); }}><KeyCap size="xs">←</KeyCap> Search</button><span aria-hidden>›</span><span className="truncate">{contextLabel}</span></div>}
+      {drilled && <div className="flex items-center gap-2 px-4 pt-3 text-xs text-sol-text-dim"><button aria-label={t("Back to search")} className="flex items-center gap-1 hover:text-sol-text" onClick={() => { setQuery(drilled.query); setDrilled(null); }}><KeyCap size="xs">←</KeyCap> {t("Search")}</button><span aria-hidden>›</span><span className="truncate">{contextLabel}</span></div>}
       {pick && (
         <div className="px-4 pt-3 pb-0">
           <PalettePickHeader pick={pick} />
         </div>
       )}
       <PaletteSearchBar trailing={<KeyCap>Esc</KeyCap>}>
-        <CommandPrimitive.Input
-          value={query}
-          onValueChange={setQuery}
-          placeholder={pick ? (pick.kinds.includes("person") ? "Search people, roles, sessions..." : "Search sessions, docs...") : hasTargets ? "Action or jump to..." : "Jump to..."}
+        <PaletteQueryInput
+          ref={queryBox}
+          initial={query}
+          onQuery={setQueryState}
+          placeholder={pick ? (pick.kinds.includes("person") ? t("Search people, roles, sessions...") : t("Search sessions, docs...")) : hasTargets ? t("Action or jump to...") : t("Jump to...")}
           className={paletteInputClass}
           autoFocus
           onKeyDown={(e) => {
@@ -2815,7 +3148,9 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
               const index = paletteDigitIndex(e.nativeEvent, rows.length);
               if (index >= 0) { e.preventDefault(); rows[index].click(); return; }
             }
-            if ((e.key === "Backspace" || e.key === "ArrowLeft") && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !query && drilled) { e.preventDefault(); setQuery(drilled.query); setDrilled(null); return; }
+            // The box's own text: the palette's copy can trail it by a render.
+            const typed = e.currentTarget.value;
+            if ((e.key === "Backspace" || e.key === "ArrowLeft") && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !typed && drilled) { e.preventDefault(); setQuery(drilled.query); setDrilled(null); return; }
             if ((e.key === "ArrowRight" || e.key === "Tab") && !e.shiftKey && !picking) {
               const selected = visibleRows().find(row => row.getAttribute("aria-selected") === "true");
               const type = selected?.dataset.paletteType as PaletteTargetType | undefined;
@@ -2827,14 +3162,14 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
                 // A role has no collection of its own: its row is the stub below, by its short id.
                 const collection = ({ session: store.sessions, task: store.tasks, doc: store.docs, plan: store.plans, project: store.projects, trigger: store.agentTasks, initiative: store.initiatives } as Partial<Record<PaletteTargetType, Record<string, any>>>)[type];
                 const row = collection?.[id] || (type === "session" ? recentSessions.find(row => row._id === id) : undefined) || { _id: id, title: selected?.dataset.paletteTitle, short_id: selected?.dataset.paletteShortId };
-                setDrilled({ type, row, query }); setQuery(""); return;
+                setDrilled({ type, row, query: typed }); setQuery(""); return;
               }
               if (selected?.dataset.paletteAction) { e.preventDefault(); selected.click(); return; }
             }
             if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
               e.preventDefault();
-              if (askable) navigateToSession({ _id: startHostedConversation(query.trim()) });
-              else openFullSearch();
+              if (askable) navigateToSession({ _id: startHostedConversation(typed.trim()) });
+              else openFullSearch(typed);
             }
           }}
         />
@@ -2857,22 +3192,46 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
             data-value, which holds the heading, while it tracks the group by
             its useId), so groups paint in this order whatever their items score. */}
 
+        {editorLeads && editorGroup}
+
         {!standalone && !picking && namedCommands.length > 0 && (
-          <CommandPrimitive.Group heading="Commands" className={groupClass}>
+          <CommandPrimitive.Group heading={t("Commands")} className={groupClass}>
             {namedCommands.map(renderCommand)}
+          </CommandPrimitive.Group>
+        )}
+
+        {meetingLink && (
+          <CommandPrimitive.Group heading={t("Meeting")} className={groupClass}>
+            <CommandPrimitive.Item
+              data-palette-action="meeting_bot"
+              value="__compose__ send a bot to this meeting"
+              onSelect={() => { closePalette(); navigate(meetingBotReviewHref(meetingLink.url)); }}
+              className={itemClass}
+            >
+              <Bot className="w-4 h-4 flex-shrink-0 text-sol-violet" />
+              <span className="truncate flex-1">{t("Send a bot to this {name} meeting", { name: meetingLink.name })}</span>
+            </CommandPrimitive.Item>
           </CommandPrimitive.Group>
         )}
 
         {pageLeads && pagesGroup}
 
+        {createLeads && createGroup}
+
         {askLeads && askHostedRow && (
           <CommandPrimitive.Group className={groupClass}>{askHostedRow}</CommandPrimitive.Group>
+        )}
+
+        {pick && (pick.extras ?? []).some((x) => x.lead) && (
+          <CommandPrimitive.Group className={groupClass}>
+            {(pick.extras ?? []).filter((x) => x.lead).map(pickExtraRow)}
+          </CommandPrimitive.Group>
         )}
 
         {(["person", "role"] as const).map((kind) => {
           const rows = whoRows.filter((r) => r.kind === kind);
           return rows.length > 0 && (
-            <CommandPrimitive.Group key={kind} heading={kind === "person" ? "People" : "Roles"} className={groupClass}>
+            <CommandPrimitive.Group key={kind} heading={kind === "person" ? t("People") : t("Roles")} className={groupClass}>
               {rows.map((r) => (
                 <CommandPrimitive.Item
                   key={`pickwho-${r.kind}-${r.id}`}
@@ -2889,28 +3248,9 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
           );
         })}
 
-        {pick && (pick.extras ?? []).some((x) => !x.needsQuery || query.trim()) && (
+        {pick && (pick.extras ?? []).some((x) => !x.lead && (!x.needsQuery || query.trim())) && (
           <CommandPrimitive.Group heading={whoRows.length ? "Agents" : undefined} className={groupClass}>
-            {(pick.extras ?? []).filter((x) => !x.needsQuery || query.trim()).map((x) => (
-              <CommandPrimitive.Item
-                key={`pick-${x.key}`}
-                value={`__pick__ ${x.label}|||${x.key}`}
-                onSelect={() => finishPick({ kind: "extra", key: x.key })}
-                className={`${itemClass} ${x.primary ? "text-sol-text data-[selected=true]:bg-sol-violet/15" : ""}`}
-              >
-                {x.icon === "doc" ? (
-                  <FileText className="w-4 h-4 flex-shrink-0 text-sol-text-dim" />
-                ) : x.icon === "slack" ? (
-                  <Hash className="w-4 h-4 flex-shrink-0 text-sol-text-dim" />
-                ) : (
-                  <Sparkles className="w-4 h-4 flex-shrink-0 text-sol-violet" />
-                )}
-                <div className="flex-1 min-w-0">
-                  <div className="truncate">{x.label}</div>
-                  {x.description && <div className="truncate text-meta text-sol-text-dim mt-0.5">{x.description}</div>}
-                </div>
-              </CommandPrimitive.Item>
-            ))}
+            {(pick.extras ?? []).filter((x) => !x.lead && (!x.needsQuery || query.trim())).map(pickExtraRow)}
           </CommandPrimitive.Group>
         )}
 
@@ -2979,7 +3319,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
             target-bound, so it's always offered (main app only: the standalone
             Electron palette window has no session panel to filter). */}
         {!standalone && !picking && (
-          <CommandPrimitive.Group heading="View" className={groupClass}>
+          <CommandPrimitive.Group heading={t("View")} className={groupClass}>
             <CommandPrimitive.Item
               key="view-switch"
               value="switch view filter label project sessions"
@@ -2999,7 +3339,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
             Switch rows carry the ⌥N keycap, and the list is in rail order so the
             hint matches the chord. */}
         {!standalone && !picking && (
-          <CommandPrimitive.Group heading="Layouts" className={groupClass}>
+          <CommandPrimitive.Group heading={t("Layouts")} className={groupClass}>
             {layouts.map((v, i) => (
               <CommandPrimitive.Item
                 key={`wb-${v._id}`}
@@ -3071,7 +3411,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
         )}
 
         {teammateRows.length > 0 && (
-          <CommandPrimitive.Group heading="Teammates" className={groupClass}>
+          <CommandPrimitive.Group heading={t("Teammates")} className={groupClass}>
             {teammateRows.map((row) => (
               <TeammateItem
                 key={`mate-${row.id}`}
@@ -3088,11 +3428,11 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
             fleet's: there are few of them, each one is a way into the Org
             screen, and a fuzzy match on dozens of sessions must not bury them. */}
         {goalMatches.length > 0 && (
-          <CommandPrimitive.Group heading="Goals" className={groupClass}>
+          <CommandPrimitive.Group heading={t("Goals")} className={groupClass}>
             {goalMatches.map((g: any) => (
               <CommandPrimitive.Item
                 key={`goal-${g._id}`}
-                value={`${PALETTE_ORG} ${g.title} ${g.short_id}|||${g._id}`}
+                value={`${paletteNamedValue(PALETTE_ORG, g.title, g.short_id)}|||${g._id}`}
                 data-palette-type="initiative" data-palette-id={g._id} data-palette-title={g.title} data-palette-short-id={g.short_id}
                 onSelect={() => navigate(objectHref("initiative", g.short_id))}
                 className={itemClass}
@@ -3106,11 +3446,11 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
         )}
 
         {roleMatches.length > 0 && (
-          <CommandPrimitive.Group heading="Roles" className={groupClass}>
+          <CommandPrimitive.Group heading={t("Roles")} className={groupClass}>
             {roleMatches.map((r) => (
               <CommandPrimitive.Item
                 key={`role-${r._id}`}
-                value={`${PALETTE_ORG} ${r.name} @${r.handle} ${r.short_id}|||${r._id}`}
+                value={`${paletteNamedValue(PALETTE_ORG, [r.name, r.handle && `@${r.handle}`], r.short_id)}|||${r._id}`}
                 data-palette-type="role" data-palette-id={r._id} data-palette-title={r.name} data-palette-short-id={r.short_id}
                 onSelect={() => navigate(objectHref("role", r.short_id))}
                 className={itemClass}
@@ -3123,10 +3463,12 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
           </CommandPrimitive.Group>
         )}
 
+        {!picking && <PaletteSecrets query={rankQuery} groupClass={groupClass} itemClass={itemClass} onOpen={navigate} onClose={closePalette} />}
+
         {!picking && projectMatches.length > 0 && (
-          <CommandPrimitive.Group heading="Projects" className={groupClass}>
+          <CommandPrimitive.Group heading={t("Projects")} className={groupClass}>
             {projectMatches.map(project => (
-              <CommandPrimitive.Item key={`project-${project._id}`} value={`${PALETTE_ORG} ${project.title}|||${project._id}`} data-palette-type="project" data-palette-id={project._id} data-palette-title={project.title} onSelect={() => navigate(paletteObjectPath("project", project))} className={itemClass}>
+              <CommandPrimitive.Item key={`project-${project._id}`} value={`${paletteNamedValue(PALETTE_ORG, project.title)}|||${project._id}`} data-palette-type="project" data-palette-id={project._id} data-palette-title={project.title} onSelect={() => navigate(paletteObjectPath("project", project))} className={itemClass}>
                 <Folder className="w-4 h-4 shrink-0 text-sol-blue" /><span className="truncate flex-1">{project.title}</span>
               </CommandPrimitive.Item>
             ))}
@@ -3182,111 +3524,22 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
           </CommandPrimitive.Group>
         )}
 
+        {objectGroups(true)}
+
         {recentMatches.length > 0 && pickAllows("session") && (
-          <CommandPrimitive.Group heading={query.trim() ? "Sessions" : "Recent Sessions"} className={groupClass}>
+          <CommandPrimitive.Group heading={query.trim() ? t("Sessions") : t("Recent Sessions")} className={groupClass}>
             {recentMatches.map((conv: any) => (
-              <PaletteSessionRow key={`recent-${conv._id}`} conv={conv} bucket={labelForConv(conv._id)} standing={standingOf(conv)} device={deviceOfRecent(conv)} onSelect={() => chooseSession(conv)} />
+              <PaletteSessionRow key={`recent-${conv._id}`} conv={conv} bucket={labelForConv(conv._id)} standing={standingOf(conv)} device={deviceOfRecent(conv)} onSelect={selectRecent(conv)} />
             ))}
           </CommandPrimitive.Group>
         )}
 
         {serverSearchGroups}
 
-        {(!picking || pickAllows("channel")) && chatChannelRows.length > 0 && (
-          <CommandPrimitive.Group heading="Chat" className={groupClass}>
-            {chatChannelRows.map((c) => (
-              <CommandPrimitive.Item
-                key={`chatc-${c.id}`}
-                value={`__chat__ ${c.label}|||${c.id}`}
-                onSelect={() => {
-                  if (pick) {
-                    finishPick(
-                      c.kind === "person"
-                        ? { kind: "person", id: c.id, label: c.label }
-                        : { kind: "channel", id: c.id, label: c.label },
-                    );
-                    return;
-                  }
-                  navigate(`/chat/${c.id}`);
-                }}
-                className={itemClass}
-              >
-                {c.kind === "dm" || c.kind === "person" ? (
-                  <AvatarImg
-                    src={c.image}
-                    alt=""
-                    className="w-4 h-4 rounded-full flex-shrink-0"
-                    fallback={<User className="w-4 h-4 flex-shrink-0 text-sol-text-dim" />}
-                  />
-                ) : c.isPrivate ? (
-                  <Lock className="w-4 h-4 flex-shrink-0 text-sol-text-dim" />
-                ) : (
-                  <Hash className="w-4 h-4 flex-shrink-0 text-sol-text-dim" />
-                )}
-                <span className="truncate flex-1">{c.label}</span>
-                <span className="text-meta text-sol-text-dim flex-shrink-0">
-                  {c.kind === "dm" ? "direct message" : c.kind === "person" ? "new direct message" : "channel"}
-                </span>
-              </CommandPrimitive.Item>
-            ))}
-          </CommandPrimitive.Group>
-        )}
-
-        {taskMatches.length > 0 && (
-          <CommandPrimitive.Group heading="Tasks" className={groupClass}>
-            {taskMatches.map((t: any) => (
-              <PaletteTaskRow key={`task-${t._id}`} task={t} status={TASK_STATUS_META[t.status]} valuePrefix={entityValuePrefix("task")} onSelect={() => chooseEntity("task", t, `/tasks/${t._id}`)} />
-            ))}
-          </CommandPrimitive.Group>
-        )}
-
-        {docMatches.length > 0 && (
-          <CommandPrimitive.Group heading="Documents" className={groupClass}>
-            {docMatches.map((d: any) => (
-              <CommandPrimitive.Item
-                key={`doc-${d._id}`}
-                data-palette-type="doc" data-palette-id={d._id} data-palette-title={d.title} data-palette-short-id={d.short_id}
-                value={`${entityValuePrefix("doc")} ${d.title} ${d.doc_type || ""}|||${d._id}`}
-                onSelect={() => chooseEntity("doc", d, `/docs/${d._id}`)}
-                className={itemClass}
-              >
-                {docTypeIcon(d.doc_type) ? <DocTypeMark type={d.doc_type} size={16} /> : <FileText className="w-4 h-4 flex-shrink-0 text-sol-text-dim" />}
-                <span className="truncate flex-1">{d.title || "Untitled"}</span>
-                {d.source_file && (
-                  <span className="text-meta text-sol-text-dim/70 font-mono truncate max-w-[140px] flex-shrink-0">{d.source_file.split("/").pop()}</span>
-                )}
-                <span className="text-meta text-sol-text-dim flex-shrink-0 capitalize">{d.doc_type || "note"}</span>
-                <span className="text-meta text-sol-text-dim tabular-nums flex-shrink-0">{formatDateSmart(d.updated_at, Date.now())}</span>
-              </CommandPrimitive.Item>
-            ))}
-          </CommandPrimitive.Group>
-        )}
-
-        {planMatches.length > 0 && (
-          <CommandPrimitive.Group heading="Plans" className={groupClass}>
-            {planMatches.map((p: any) => {
-              const st = PLAN_STATUS_META[p.status];
-              return (
-                <CommandPrimitive.Item
-                  key={`plan-${p._id}`}
-                data-palette-type="plan" data-palette-id={p._id} data-palette-title={p.title} data-palette-short-id={p.short_id}
-                  value={`__entity__ ${p.title} ${p.short_id}|||${p._id}`}
-                  onSelect={() => chooseEntity("plan", p, `/plans/${p.short_id || p._id}`)}
-                  className={itemClass}
-                >
-                  <MapIcon className="w-4 h-4 flex-shrink-0 text-sol-yellow" />
-                  <span className="truncate flex-1">{p.title || "Untitled"}</span>
-                  {st && <span className={`text-meta flex-shrink-0 ${st.color}`}>{st.label}</span>}
-                  <ShortId id={p.short_id} className="text-meta text-sol-text-dim tabular-nums" />
-                  <span className="text-meta text-sol-text-dim tabular-nums flex-shrink-0">{formatDateSmart(p.updated_at, Date.now())}</span>
-                </CommandPrimitive.Item>
-              );
-            })}
-          </CommandPrimitive.Group>
-        )}
+        {objectGroups(false)}
 
         {!picking && decisionRef && (
-          <CommandPrimitive.Group heading={decisionRef.kind === "stack" ? "Decision stack" : decisionRef.kind === "proposal" ? "Staffing proposal" : "Decision"} className={groupClass}>
+          <CommandPrimitive.Group heading={decisionRef.kind === "stack" ? t("Decision stack") : decisionRef.kind === "proposal" ? t("Staffing proposal") : t("Decision")} className={groupClass}>
             <CommandPrimitive.Item
               value={`__entity__ ${decisionRef.id}|||${decisionRef.id}`}
               data-palette-type={decisionRef.kind === "stack" ? "decision_stack" : decisionRef.kind === "proposal" ? "org_proposal" : "decision"}
@@ -3305,12 +3558,12 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
         {!picking && query.trim() && <OpsPaletteGroup query={query} navigate={navigate} />}
 
         {!picking && triggerMatches.length > 0 && (
-          <CommandPrimitive.Group heading="Triggers" className={groupClass}>
+          <CommandPrimitive.Group heading={t("Triggers")} className={groupClass}>
             {triggerMatches.map((t: any) => (
               <CommandPrimitive.Item
                 key={`trigger-${t._id}`}
                 data-palette-type="trigger" data-palette-id={t._id} data-palette-title={t.title} data-palette-short-id={t.short_id}
-                value={`${entityValuePrefix("routine")} ${t.title} ${t.short_id || ""}|||${t._id}`}
+                value={`${paletteNamedValue(entityValuePrefix("routine"), t.title, t.short_id || "")}|||${t._id}`}
                 onSelect={() => navigate(`/triggers/${t._id}`)}
                 className={itemClass}
               >
@@ -3334,7 +3587,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
         )}
 
         {!picking && vaultNoteMatches.length > 0 && (
-          <CommandPrimitive.Group heading="Notes" className={groupClass}>
+          <CommandPrimitive.Group heading={t("Notes")} className={groupClass}>
             {vaultNoteMatches.map((n) => (
               <CommandPrimitive.Item
                 key={`vnote-${n.path}`}
@@ -3356,13 +3609,36 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
         )}
 
 
-        {!picking && createGroup}
+        {!picking && vaultCodeMatches.length > 0 && (
+          <CommandPrimitive.Group heading="Code" className={groupClass}>
+            {vaultCodeMatches.map((n) => (
+              <CommandPrimitive.Item
+                key={`vcode-${n.path}`}
+                value={`__entity__ ${n.base} ${n.path}|||vault-code`}
+                onSelect={() => openVaultNote(n.path)}
+                className={itemClass}
+              >
+                <FileCode className="w-4 h-4 flex-shrink-0 text-sol-violet" />
+                <span className="truncate flex-1 font-mono">{n.base}</span>
+                {n.path.includes("/") && (
+                  <span className="text-meta text-sol-text-dim/70 font-mono truncate max-w-[220px] flex-shrink-0">
+                    {n.path.slice(0, n.path.lastIndexOf("/"))}
+                  </span>
+                )}
+              </CommandPrimitive.Item>
+            ))}
+          </CommandPrimitive.Group>
+        )}
 
-        {!picking && !pageLeads && pagesGroup}
+        {!picking && filesFocused && !editorLeads && editorGroup}
 
-        {!picking && <ModPaletteGroup groupClass={groupClass} itemClass={itemClass} navigate={navigate} close={closePalette} query={query} />}
+        {!picking && showTail && !createLeads && createGroup}
 
-        {!picking && vaultReady && (
+        {!picking && showTail && !pageLeads && pagesGroup}
+
+        {!picking && showTail && <ModPaletteGroup groupClass={groupClass} itemClass={itemClass} navigate={navigate} close={closePalette} query={query} />}
+
+        {!picking && showTail && vaultReady && (
           <CommandPrimitive.Group heading="Files" className={groupClass}>
             <CommandPrimitive.Item
               key="vault-random"
@@ -3425,7 +3701,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
           </CommandPrimitive.Group>
         )}
 
-        {!standalone && !picking && (
+        {!standalone && !picking && showTail && (
           <CommandPrimitive.Group heading={namedCommands.length > 0 ? "More commands" : "Commands"} className={groupClass}>
             {otherCommands.map(renderCommand)}
             {!isPeopleWindow() && (
@@ -3487,6 +3763,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
               <LayoutDashboard className="w-4 h-4 flex-shrink-0 text-sol-text-dim" />
               <span className="truncate flex-1">Switch to {visualStyle === "minimal" ? "Mono" : "Minimal"} style</span>
             </CommandPrimitive.Item>
+            <DictationPaletteItem key="cmd-dictation" className={itemClass} onDone={closePalette} />
           </CommandPrimitive.Group>
         )}
 
@@ -3535,7 +3812,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
           <CommandPrimitive.Group className={groupClass}>
             <CommandPrimitive.Item
               value="__search__page"
-              onSelect={openFullSearch}
+              onSelect={() => openFullSearch()}
               className={itemClass}
             >
               <Search className="w-4 h-4 flex-shrink-0 text-sol-text-dim" />
@@ -3632,43 +3909,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
         {filterCompletion?.kind === "operator" && !searchAwaiting && filterGroup}
       </CommandPaletteList>
 
-      {/* Key hints only where there is room and, usually, a keyboard: at
-          phone width they broke mid-word ("navigat e"). */}
-      <div className="px-3 py-2 border-t border-sol-border/60 hidden sm:flex items-center justify-between text-meta text-sol-text-dim bg-sol-bg-alt/40 whitespace-nowrap">
-        <div className="flex items-center gap-3">
-          <span className="flex items-center gap-1">
-            <KeyCap size="xs">&#8593;</KeyCap>
-            <KeyCap size="xs">&#8595;</KeyCap>
-            navigate
-          </span>
-          <span className="flex items-center gap-1">
-            <KeyCap size="xs">&#9166;</KeyCap>
-            open
-          </span>
-          {/* The palette's speed keys work in every mode, so every mode says them. */}
-          {!picking && <span className="flex items-center gap-1"><KeyCap size="xs">→</KeyCap> actions</span>}
-          <span className="flex items-center gap-1"><KeyCap size="xs">{isMac ? "⌘" : "Ctrl"}</KeyCap><KeyCap size="xs">1–9</KeyCap> pick</span>
-          {drilled && <span className="flex items-center gap-1"><KeyCap size="xs">←</KeyCap> back</span>}
-          {askable && !askLeads && (
-            <span className="flex items-center gap-1">
-              <KeyCap size="xs">{isMac ? "⌘" : "Ctrl"}</KeyCap>
-              <KeyCap size="xs">&#9166;</KeyCap>
-              ask the assistant
-            </span>
-          )}
-          {!askable && query.trim().length >= 2 && (
-            <span className="flex items-center gap-1">
-              <KeyCap size="xs">{isMac ? "⌘" : "Ctrl"}</KeyCap>
-              <KeyCap size="xs">&#9166;</KeyCap>
-              full search
-            </span>
-          )}
-        </div>
-        <span className="flex items-center gap-1">
-          <MenuKeyCaps action="palette.toggle" />
-          toggle
-        </span>
-      </div>
+      <PaletteFooter picking={picking} drilled={!!drilled} askHint={askable && !askLeads} searchHint={!askable && query.trim().length >= 2} />
     </CommandPrimitive>
   );
 

@@ -55,6 +55,10 @@ export function messagingOnly(config: { messaging_only?: boolean } | null | unde
   return config?.messaging_only === true;
 }
 
+/** Why `cast start` (and the installer, which runs it) starts nothing here. */
+export const MESSAGING_ONLY_NO_DAEMON_MESSAGE =
+  "This machine is messaging-only, so the full daemon does not run here: cast relay delivers its messages. To run the daemon, set cast config messaging_only false.";
+
 export function isTaskContextFastPath(argv: string[]): boolean {
   return isSessionStartVerb(argv, "_task-context");
 }
@@ -146,6 +150,16 @@ export function runFastPath(argv: string[]): boolean {
     import("./sessionTrailer.js")
       .then(({ runSessionTrailerHook }) => runSessionTrailerHook())
       .catch(() => process.exit(0));
+    return true;
+  }
+  if (argv[2] === "_history-priorities") {
+    // Claude Code PreToolUse hook on an agent's `git log` / `git blame` of a
+    // file (sessionTrailerHook.ts, historyPriorities.ts). Stdout is the hook's
+    // JSON answer or nothing; any failure is silence, and the command runs as typed.
+    Promise.all([import("./historyPriorities.js"), import("./config/readAuthConfig.js")])
+      .then(([hook, cfg]) => hook.runHistoryPrioritiesHook(argv[3], cfg.readAuthConfig(cfg.defaultConfigDir()) ?? {}))
+      .catch(() => {})
+      .finally(() => process.exit(0));
     return true;
   }
   if (isCredentialHelperFastPath(argv)) {

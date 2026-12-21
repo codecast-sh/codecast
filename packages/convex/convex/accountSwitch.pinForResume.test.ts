@@ -47,7 +47,9 @@ describe("accountSwitch.pinForResume", () => {
   test("the runner's resume still corrects the stored pin", async () => {
     const db = world();
     const r = await call(db, ANA);
-    expect(r).toEqual({ cc_account: null });
+    // A pin this answer rewrote is the machine's choice: the daemon may move
+    // the launch off it when its account is spent (ct-111027).
+    expect(r).toEqual({ cc_account: null, cc_account_auto: true });
     expect(db._patched.length).toBe(1);
     expect(db._tables.conversations[0].cc_account).toBeUndefined();
   });

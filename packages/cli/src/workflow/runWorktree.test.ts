@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { execFileSync } from "node:child_process";
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { listWatchers, statePath, watchDir, writeWatchState } from "../check.js";
 import { parseWorkflowSource } from "./parser.js";
-import { lineRunDir, runWorkflow } from "./runner.js";
-import { releaseEndedRunTree, restoreRunWorktree, stopRunBrowser, usesRunTree } from "./runWorktree.js";
+import { lineRunDir, runWorkflow, type WorkflowRunOutcome } from "./runner.js";
+import { releaseEndedRunTree, restoreRunTree, restoreRunWorktree, stopRunBrowser, usesRunTree } from "./runWorktree.js";
 
 // Real git: what matters is git's own refusal to check out a branch whose
 // removed worktree it still lists, and that the branch's commits come back.
@@ -23,13 +24,13 @@ beforeEach(() => {
   git(repoRoot, "init", "-q", "-b", "main");
   git(repoRoot, "config", "user.email", "t@t.t");
   git(repoRoot, "config", "user.name", "t");
-  fs.mkdirSync(path.join(repoRoot, "outreach"));
-  fs.writeFileSync(path.join(repoRoot, "outreach", "app.ts"), "export const v = 1;\n");
+  fs.mkdirSync(path.join(repoRoot, "server"));
+  fs.writeFileSync(path.join(repoRoot, "server", "app.ts"), "export const v = 1;\n");
   git(repoRoot, "add", ".");
   git(repoRoot, "commit", "-qm", "init");
   // The run built its change on its branch in its own worktree, then waited at its card.
   git(repoRoot, "worktree", "add", "-q", "-b", BRANCH, tree());
-  fs.writeFileSync(path.join(tree(), "outreach", "app.ts"), "export const v = 2;\n");
+  fs.writeFileSync(path.join(tree(), "server", "app.ts"), "export const v = 2;\n");
   git(tree(), "commit", "-qam", "the built change");
 });
 
@@ -44,10 +45,10 @@ describe("a resumed run's worktree", () => {
   test("removed by hand while the run waited, it comes back on the run's branch with the built change", async () => {
     const built = git(repoRoot, "rev-parse", BRANCH);
     fs.rmSync(tree(), { recursive: true, force: true });
-    expect(await restoreRunWorktree(path.join(repoRoot, "outreach"), NAME, BRANCH)).toBe("restored");
+    expect(await restoreRunWorktree(path.join(repoRoot, "server"), NAME, BRANCH)).toBe("restored");
     expect(git(tree(), "rev-parse", "HEAD")).toBe(built);
     expect(git(tree(), "rev-parse", "--abbrev-ref", "HEAD")).toBe(BRANCH);
-    expect(fs.readFileSync(path.join(tree(), "outreach", "app.ts"), "utf8")).toBe("export const v = 2;\n");
+    expect(fs.readFileSync(path.join(tree(), "server", "app.ts"), "utf8")).toBe("export const v = 2;\n");
     expect(await restoreRunWorktree(repoRoot, NAME, BRANCH)).toBe("present");
   });
 
@@ -63,17 +64,41 @@ describe("a resumed run's worktree", () => {
     expect(git(tree(), "rev-parse", "--abbrev-ref", "HEAD")).toBe(BRANCH);
   });
 
+  // Union ct-104207: killed `git worktree add`s left folders with no .git link under .codecast/worktrees, and git run
+  // in one reset the line host's main checkout. Such a folder is no worktree to put a run back in.
+  test("a folder left without its .git link is refused, never taken for the run's worktree", async () => {
+    git(repoRoot, "worktree", "remove", "--force", tree());
+    fs.mkdirSync(path.join(tree(), "server"), { recursive: true });
+    await expect(restoreRunWorktree(repoRoot, NAME, BRANCH)).rejects.toThrow("half-made worktree");
+  });
+
   test("with neither the branch nor an archive of it, there is nothing to put back", async () => {
     git(repoRoot, "worktree", "remove", "--force", tree());
     git(repoRoot, "branch", "-D", BRANCH);
     expect(await restoreRunWorktree(repoRoot, NAME, BRANCH)).toBe("no_branch");
   });
 
+  // Union ct-111141: its tree was released when a newer run of the change took its branch; resumed three minutes later,
+  // its Push station failed "Workspace not found". The branch is the newer run's now, and the old run says so.
+  test("with its branch checked out by a newer run's worktree, it is not put back and the run is told why", async () => {
+    git(repoRoot, "worktree", "remove", "--force", tree());
+    const newer = path.join(repoRoot, ".codecast", "worktrees", "change-ct-2");
+    git(repoRoot, "worktree", "add", "-q", newer, BRANCH);
+    expect(await restoreRunWorktree(repoRoot, NAME, BRANCH)).toBe("taken");
+    expect(fs.existsSync(tree())).toBe(false);
+    const why = await restoreRunTree(repoRoot, { worktree: NAME, branch: BRANCH });
+    expect(why).toContain(`its branch ${BRANCH} is checked out in change-ct-2`);
+    expect(why).toContain("that run carries the change");
+    git(repoRoot, "worktree", "remove", "--force", newer);
+    expect(await restoreRunTree(repoRoot, { worktree: NAME, branch: BRANCH })).toBeNull();
+    expect(fs.existsSync(tree())).toBe(true);
+  });
+
   test("a run resumed past its card finds the checkout at its next station", async () => {
     const graph = parseWorkflowSource(`digraph line {
       start [shape=Mdiamond]
       build [label="Build", backend=session, agent=claude, prompt="build it", isolated=true]
-      decide [label="Decide", shape=hexagon]
+      decide [label="Decide", shape=hexagon, asker=build]
       ship [shape=parallelogram, script="mkdir -p $run_dir && git -C \\"$(git rev-parse --show-toplevel)/.codecast/worktrees/$worktree\\" log -1 --format=%s > $run_dir/shipped.txt"]
       exit [shape=Msquare]
       start -> build -> decide
@@ -160,8 +185,8 @@ describe("a resumed run's worktree", () => {
   });
 
   // Nov 20 and Nov 23: every line run built its tree at Start, and the 300+ runs waiting at Queue for 4 build places
-  // filled the Union line hosts' disks. A run now starts with its branch alone (lineTrialBranch.ts freshRunBranch).
-  // Shaped like Union's onefix: Problem and Harm are scripts, Triage a session in the checkout, Queue a long wait, and
+  // filled the Acme line hosts' disks. A run now starts with its branch alone (lineTrialBranch.ts freshRunBranch).
+  // Shaped like Acme's onefix: Problem and Harm are scripts, Triage a session in the checkout, Queue a long wait, and
   // Build the one isolated station. A probe records, without naming $worktree, whether the run's tree exists.
   const RUN = "line-ct-9";
   const probe = (at: string) => `mkdir -p $run_dir && { test -d "$(git rev-parse --show-toplevel)/.codecast/worktrees/${RUN}" && echo tree || echo none; } > $run_dir/${at}.txt`;
@@ -305,20 +330,20 @@ describe("a run's end", () => {
     fs.mkdirSync(runDir, { recursive: true });
     const tip = git(repoRoot, "rev-parse", BRANCH);
     fs.writeFileSync(path.join(runDir, "change.json"), JSON.stringify({ worktree: NAME, branch: BRANCH, tip }));
-    fs.writeFileSync(path.join(tree(), "outreach", "app.ts"), "export const v = 3;\n");
+    fs.writeFileSync(path.join(tree(), "server", "app.ts"), "export const v = 3;\n");
     await quiet(() => releaseEndedRunTree(repoRoot, { worktree: NAME, branch: BRANCH, run_dir: runDir }));
     expect(git(repoRoot, "rev-parse", BRANCH)).toBe(tip);
-    expect(git(tree(), "status", "--porcelain")).toBe("M outreach/app.ts");
+    expect(git(tree(), "status", "--porcelain")).toBe("M server/app.ts");
   }, 60_000);
 
   test("keeps a tree that is off its run's branch while it holds work main lacks, and commits nothing", async () => {
     withOrigin();
     git(tree(), "switch", "-q", "-c", "feature/elsewhere");
-    fs.writeFileSync(path.join(tree(), "outreach", "app.ts"), "export const v = 3;\n");
+    fs.writeFileSync(path.join(tree(), "server", "app.ts"), "export const v = 3;\n");
     const tips = git(repoRoot, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/");
     await quiet(() => releaseEndedRunTree(repoRoot, { worktree: NAME }));
-    expect(fs.readFileSync(path.join(tree(), "outreach", "app.ts"), "utf8")).toBe("export const v = 3;\n");
-    expect(git(tree(), "status", "--porcelain")).toBe("M outreach/app.ts");
+    expect(fs.readFileSync(path.join(tree(), "server", "app.ts"), "utf8")).toBe("export const v = 3;\n");
+    expect(git(tree(), "status", "--porcelain")).toBe("M server/app.ts");
     expect(git(repoRoot, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/")).toBe(tips);
   }, 60_000);
 });
@@ -332,14 +357,15 @@ describe("a run that ends without landing", () => {
   const graphOf = (body: string) => parseWorkflowSource(`digraph codecast_fix {
     start [shape=Mdiamond]
     build [label="Build", backend=session, agent=claude, prompt="build it", isolated=true]
-    leave [shape=parallelogram, script="cd \\"$(git rev-parse --show-toplevel)/.codecast/worktrees/$worktree\\" && printf 'export const v = 3;\\n' > outreach/app.ts && printf 'half a note\\n' > NOTES.md"]
+    leave [shape=parallelogram, script="cd \\"$(git rev-parse --show-toplevel)/.codecast/worktrees/$worktree\\" && printf 'export const v = 3;\\n' > server/app.ts && printf 'half a note\\n' > NOTES.md"]
     exit [shape=Msquare]
     ${body}
   }`);
   const done = (node_id: string, completed_at: number) => ({ node_id, status: "completed", completed_at });
-  async function drive(graph: ReturnType<typeof parseWorkflowSource>, opts: Record<string, unknown>) {
+  // `answer` is what the server says to each request; by default every report is taken.
+  async function drive(graph: ReturnType<typeof parseWorkflowSource>, opts: Record<string, unknown>, answer: (route: string, body: any) => unknown = () => ({ ok: true })) {
     const fetched = globalThis.fetch;
-    globalThis.fetch = (async () => new Response(JSON.stringify({ ok: true }), { status: 200 })) as unknown as typeof fetch;
+    globalThis.fetch = (async (url: any, init: any) => new Response(JSON.stringify(answer(String(url).replace(/^https?:\/\/[^/]+/, ""), JSON.parse(init?.body || "{}"))), { status: 200 })) as unknown as typeof fetch;
     const log = console.log;
     console.log = () => {};
     try {
@@ -360,7 +386,7 @@ describe("a run that ends without landing", () => {
     git(repoRoot, "commit", "-qm", "manifest");
     const { acquireWorkspace } = await import("../workspace/lifecycle.js");
     await acquireWorkspace(repoRoot, FIX, { ...OPTS, skipPool: true });
-    fs.writeFileSync(path.join(fixTree(), "outreach", "app.ts"), "export const v = 2;\n");
+    fs.writeFileSync(path.join(fixTree(), "server", "app.ts"), "export const v = 2;\n");
     git(fixTree(), "commit", "-qam", "the built change");
   });
 
@@ -380,7 +406,7 @@ describe("a run that ends without landing", () => {
     expect(git(repoRoot, "worktree", "list")).not.toContain(FIX);
     const branch = `codecast/${FIX}`;
     expect(git(repoRoot, "log", "-1", "--format=%s", branch)).toBe("Left uncommitted when the run on ct-7 ended (run run-7)");
-    expect(git(repoRoot, "show", `${branch}:outreach/app.ts`)).toBe("export const v = 3;");
+    expect(git(repoRoot, "show", `${branch}:server/app.ts`)).toBe("export const v = 3;");
     expect(git(repoRoot, "show", `${branch}:NOTES.md`)).toBe("half a note");
     expect(git(repoRoot, "rev-parse", "main")).toBe(main);
     // Its port slot is free: another workspace takes the host's one port.
@@ -393,14 +419,57 @@ describe("a run that ends without landing", () => {
     expect(back.workspace.path).toBe(fixTree());
     expect(git(fixTree(), "rev-parse", "--abbrev-ref", "HEAD")).toBe(branch);
     expect(git(fixTree(), "status", "--porcelain")).toBe("");
-    expect(fs.readFileSync(path.join(fixTree(), "outreach", "app.ts"), "utf8")).toBe("export const v = 3;\n");
+    expect(fs.readFileSync(path.join(fixTree(), "server", "app.ts"), "utf8")).toBe("export const v = 3;\n");
     expect(fs.readFileSync(path.join(fixTree(), "NOTES.md"), "utf8")).toBe("half a note\n");
   }, 90_000);
 
+  // ct-101923: forty kept trees of unlanded change runs held every port slot of a laptop.
+  test("a change run that ends unmerged keeps its tree for its work but holds no port", async () => {
+    const { acquireWorkspace, releaseWorkspace } = await import("../workspace/lifecycle.js");
+    const { readState } = await import("../workspace/contract.js");
+    const runDir = lineRunDir(repoRoot, FIX);
+    fs.mkdirSync(runDir, { recursive: true });
+    const tip = git(repoRoot, "rev-parse", `codecast/${FIX}`);
+    fs.writeFileSync(path.join(runDir, "change.json"), JSON.stringify({ worktree: FIX, branch: `codecast/${FIX}`, tip }));
+    const log = console.log;
+    console.log = () => {};
+    try { await releaseEndedRunTree(repoRoot, { worktree: FIX, run_dir: runDir }); } finally { console.log = log; }
+    expect(fs.existsSync(fixTree())).toBe(true);
+    expect(readState(repoRoot, FIX)).toMatchObject({ noPorts: true, ports: {} });
+    const other = await acquireWorkspace(repoRoot, "another-run", { ...OPTS, skipPool: true });
+    expect(other.workspace.ports.web).toBe(47391);
+    await releaseWorkspace(repoRoot, "another-run");
+  }, 60_000);
+
+  // The backfill: trees kept before their runs' ends freed their ports.
+  test("an exhausted acquire's sweep frees the ports of an ended run's kept tree, never a live or a young one's", async () => {
+    const { releaseEndedRunTreePorts } = await import("./runWorktree.js");
+    const { readState } = await import("../workspace/contract.js");
+    fs.mkdirSync(lineRunDir(repoRoot, FIX), { recursive: true });
+    const later = Date.now() + 10 * 60_000;
+    expect(await releaseEndedRunTreePorts(repoRoot, async () => null, later)).toEqual([]);
+    expect(await releaseEndedRunTreePorts(repoRoot, async () => new Set(), Date.now())).toEqual([]);
+    fs.mkdirSync(path.join(lineRunDir(repoRoot, FIX), "runs"), { recursive: true });
+    fs.writeFileSync(path.join(lineRunDir(repoRoot, FIX), "runs", "run-live.json"), JSON.stringify({ context: { worktree: FIX } }));
+    expect(await releaseEndedRunTreePorts(repoRoot, async () => new Set(["run-live"]), later)).toEqual([]);
+    expect(readState(repoRoot, FIX)?.ports.web).toBe(47391);
+    expect(await releaseEndedRunTreePorts(repoRoot, async () => new Set(), later)).toEqual([FIX]);
+    expect(readState(repoRoot, FIX)).toMatchObject({ noPorts: true, ports: {} });
+    expect(fs.existsSync(fixTree())).toBe(true);
+  }, 60_000);
+
+  test("a change run's tree put back mid-run takes no port", async () => {
+    const { readState } = await import("../workspace/contract.js");
+    fs.rmSync(fixTree(), { recursive: true, force: true });
+    expect(await restoreRunWorktree(repoRoot, FIX, `codecast/${FIX}`, { noPorts: true })).toBe("restored");
+    expect(readState(repoRoot, FIX)).toMatchObject({ noPorts: true, ports: {}, state: "ready" });
+    expect(git(fixTree(), "log", "-1", "--format=%s")).toBe("the built change");
+  }, 60_000);
+
   test("parked at its gate when its runner went away, its tree is released and the resume with the answer restores the same content", async () => {
     const graph = graphOf(`
-      decide [label="Decide", shape=hexagon]
-      ship [shape=parallelogram, script="mkdir -p $run_dir && cd \\"$(git rev-parse --show-toplevel)/.codecast/worktrees/$worktree\\" && cat outreach/app.ts NOTES.md > $run_dir/shipped.txt && git status --porcelain -uall > $run_dir/status.txt"]
+      decide [label="Decide", shape=hexagon, asker=leave]
+      ship [shape=parallelogram, script="mkdir -p $run_dir && cd \\"$(git rev-parse --show-toplevel)/.codecast/worktrees/$worktree\\" && cat server/app.ts NOTES.md > $run_dir/shipped.txt && git status --porcelain -uall > $run_dir/status.txt"]
       start -> build -> leave -> decide
       decide -> ship [label="[S] Ship"]
       ship -> exit`);
@@ -424,4 +493,48 @@ describe("a run that ends without landing", () => {
     expect(fs.readFileSync(path.join(runDir, "shipped.txt"), "utf8")).toBe("export const v = 3;\nhalf a note\n");
     expect(fs.readFileSync(path.join(runDir, "status.txt"), "utf8")).toBe("");
   }, 90_000);
+  // ct-115006: on Dec 20 a failed run's tree held 4 watchers (about 17 GB) and a run in review 6 more, each living out
+  // its 45-minute idle exit, while other runs stopped at "Not checked here" for want of the typecheck budget.
+  describe("stops the typecheck watchers rooted in its tree, on every way it ends", () => {
+    const watchers: ChildProcess[] = [];
+    afterEach(() => { for (const w of watchers.splice(0)) try { process.kill(-w.pid!, "SIGKILL"); } catch {} });
+    // Named as a real watcher is (check.ts watcherIdentity), working where its tsconfig sits, as runWatcher's tsc does.
+    async function watcherIn(root: string, project: string): Promise<ChildProcess> {
+      fs.mkdirSync(path.join(root, "server"), { recursive: true });
+      const w = spawn("perl", ["-e", `$0 = "codecast check-watch ${root} ${project} server/tsconfig.json"; sleep 120`], { cwd: path.join(root, "server"), detached: true, stdio: "ignore" });
+      watchers.push(w);
+      writeWatchState(watchDir(root, project), { pid: w.pid!, project, tsconfig: "server/tsconfig.json", root, startedAt: Date.now(), inProgress: false });
+      return w;
+    }
+    const exited = (w: ChildProcess) => new Promise<boolean>((resolve) => {
+      if (w.exitCode !== null || w.signalCode !== null) return resolve(true);
+      const t = setTimeout(() => resolve(false), 5_000);
+      w.once("exit", () => { clearTimeout(t); resolve(true); });
+    });
+    // A sibling whose name starts with the run's tree's: only a watcher inside the run's tree is the run's.
+    const sibling = () => path.join(repoRoot, ".codecast", "worktrees", `${FIX}0`);
+    const resume = { resume: { status: "running", current_node_id: "leave", node_statuses: [done("start", 1), done("build", 2)] } };
+    const cases: Array<[string, string, WorkflowRunOutcome, (route: string, body: any) => unknown]> = [
+      ["it completes (merged, or finished at Exit)", "start -> build -> leave -> exit", "completed", () => ({ ok: true })],
+      ["a station fails", `fail [shape=parallelogram, script="exit 3"]
+        start -> build -> leave -> fail
+        fail -> exit [condition="outcome = success"]`, "failed", () => ({ ok: true })],
+      ["a person cancels it on the server", "start -> build -> leave -> exit", "failed", (route, body) =>
+        route === "/cli/workflow-runs/progress" && body.node_id === "leave" && body.node_status !== "running" ? { ended: { status: "failed", reason: "Cancelled by user" } } : { ok: true }],
+    ];
+    for (const [how, body, outcome, answer] of cases) {
+      test(`when ${how}`, async () => {
+        const own = [await watcherIn(fixTree(), "cli"), await watcherIn(path.join(fixTree(), "packages", "web"), "web")];
+        const other = await watcherIn(sibling(), "cli");
+        const error = console.error;
+        console.error = () => {};
+        try { expect(await drive(graphOf(body), resume, answer)).toBe(outcome); } finally { console.error = error; }
+        for (const w of own) expect(await exited(w)).toBe(true);
+        expect(fs.existsSync(statePath(watchDir(fixTree(), "cli")))).toBe(false);
+        expect(fs.existsSync(statePath(watchDir(path.join(fixTree(), "packages", "web"), "web")))).toBe(false);
+        expect(other.exitCode === null && other.signalCode === null).toBe(true);
+        expect(listWatchers().map((w) => w.root)).toEqual([sibling()]);
+      }, 90_000);
+    }
+  });
 });

@@ -191,10 +191,10 @@ export function artifactComment(args: {
 /** A person's first passkey was added (passkeys.ts): it confirms Vault actions from now on, so one they did not add is an alarm. */
 export function passkeyAdded(args: { email: string; passkeyName: string; addedAt: number; settingsUrl: string }): RenderedEmail {
   return renderEmail({
-    subject: "Touch ID was added to your Codecast account",
+    subject: "A passkey was added to your Codecast account",
     preheader: "If this was you, no action is needed.",
     eyebrow: "security",
-    heading: "Touch ID added",
+    heading: "Passkey added",
     blocks: [
       { kind: "text", value: "A passkey was added to your Codecast account. It confirms revealing an Ask first secret, approving its use and switching Ask first off. An account's first passkey starts a day after it was added." },
       {

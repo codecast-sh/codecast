@@ -37,6 +37,8 @@ export type ClaimResult = {
   plan_id?: string;
   assigned_role?: { handle: string; name: string };
   released_owners?: Array<{ short_id: string; title: string | null; live: boolean }>;
+  /** Set when the claim started the task but the workspace rule kept the session off it. */
+  unbound?: "workspace";
   /** Candidates refused at claim time, with the reason. */
   skipped: Array<{ short_id: string; reason: string }>;
   /** More claimable rows exist past the candidates tried: narrow the filters. */
@@ -169,6 +171,7 @@ export const claimNextReady = internalMutation({
           plan_id: started.plan_id,
           assigned_role: started.assigned_role,
           released_owners: started.released_owners,
+          unbound: started.unbound,
           skipped,
         };
       } catch (err) {

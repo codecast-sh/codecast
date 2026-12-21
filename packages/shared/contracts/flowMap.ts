@@ -5,6 +5,7 @@
 // day. Pure.
 
 import { runEnd, type AnsweredGate, type LineRunStations } from "./lineRunEnd";
+import { readyWithGoal } from "./goalsBrief";
 import type { FlowFunnel } from "./lineFunnel";
 import type { FlowBacklog, SourceCoverage } from "./lineVolume";
 
@@ -37,8 +38,46 @@ export type FlowMapLane = {
 };
 
 /** A station and the live runs standing at it: waiting on a person (paused at a card, named by a pending blocking
- *  decision, or its task holding a wait), else running, of those stalled when unchanged for STALLED_MS. */
-export type FlowMapStep = { id: string; label: string; running: number; stalled: number; waiting: number };
+ *  decision, or its task holding a wait), else running, of those stalled when unchanged for STALLED_MS. `runs` names
+ *  each one counted, with where it stands (a server from before it sends none). */
+export type FlowMapStep = { id: string; label: string; running: number; stalled: number; waiting: number; runs?: FlowMapStepRun[] };
+
+/** One live run a step counts: moving (running, not stalled), stalled, or waiting on a person. */
+export type FlowMapStand = "moving" | "stalled" | "waiting";
+export type FlowMapStepRun = { id: string; stand: FlowMapStand };
+
+/** What a run list narrows to: "running" counts moving and stalled together, as FlowMapStep.running does. */
+export type FlowMapRunFilter = { lane?: string | null; at?: string | null; stand?: FlowMapStand | "running" | "live" | null };
+
+/** The lane keys a filter's `lane` names: one flow of the family by slug, "live" for every one of them, "off" for the
+ *  runs outside them; none names all. */
+function stepsOfLane(map: Pick<FlowMap, "lanes" | "off">, lane: string | null | undefined): FlowMapStep[] {
+  if (lane === "off") return map.off.steps;
+  if (lane === "live") return map.lanes.flatMap((l) => l.steps);
+  if (lane) return map.lanes.find((l) => l.key === lane)?.steps ?? [];
+  return [...map.lanes.flatMap((l) => l.steps), ...map.off.steps];
+}
+
+const standIn = (stand: FlowMapStand, want: FlowMapRunFilter["stand"]) => !want || want === "live" || (want === "running" ? stand !== "waiting" : stand === want);
+
+/** The live runs a flow map counts under a filter, by id: every count a Flows page shows of its runs and the run list it
+ *  opens read this one walk. Null when the map names no runs (a server from before `runs`). */
+export function flowMapRuns(map: Pick<FlowMap, "lanes" | "off"> | null | undefined, f: FlowMapRunFilter = {}): Array<FlowMapStepRun & { lane: string; at: string }> | null {
+  if (!map) return null;
+  const all = [...map.lanes.flatMap((l) => l.steps), ...map.off.steps];
+  if (all.some((s) => (s.running || s.waiting) && !s.runs)) return null;
+  const laneOf = new Map<FlowMapStep, string>([...map.lanes.flatMap((l) => l.steps.map((s) => [s, l.key] as const)), ...map.off.steps.map((s) => [s, "off"] as const)]);
+  return stepsOfLane(map, f.lane)
+    .filter((s) => !f.at || s.id === f.at)
+    .flatMap((s) => (s.runs ?? []).filter((r) => standIn(r.stand, f.stand)).map((r) => ({ ...r, lane: laneOf.get(s) ?? "", at: s.id })));
+}
+
+/** How many live runs a flow map counts under a filter, from its per-step counts: equal to flowMapRuns' length. */
+export function flowMapCount(map: Pick<FlowMap, "lanes" | "off"> | null | undefined, f: FlowMapRunFilter = {}): number {
+  if (!map) return 0;
+  const n = (s: FlowMapStep) => (!f.stand || f.stand === "live" ? s.running + s.waiting : f.stand === "running" ? s.running : f.stand === "waiting" ? s.waiting : f.stand === "stalled" ? s.stalled : s.running - s.stalled);
+  return stepsOfLane(map, f.lane).filter((s) => !f.at || s.id === f.at).reduce((t, s) => t + n(s), 0);
+}
 
 /** One source of a team's problems: a finding source, or an event source's kind that files none. */
 export type FlowMapSource = {
@@ -183,7 +222,7 @@ export const emptyOutcomes = (): FlowMapOutcomes => ({ queued: 0, notReady: 0, r
 
 // ── a problem's outcome ─────────────────────────────────────────────────────
 
-export type OutcomeTask = { status: string; readiness?: string | null; workflow_run_id?: string | null; waiting_since?: number | null; cause?: { merged_into?: unknown } | null };
+export type OutcomeTask = { status: string; readiness?: string | null; goal_ref?: string | null; workflow_run_id?: string | null; waiting_since?: number | null; cause?: { merged_into?: unknown } | null };
 export type OutcomeRun = ({ status: string } & LineRunStations & AnsweredGate) | null | undefined;
 
 /** The end a run reached (lineRunEnd.runEnd), as an outcome. */
@@ -206,7 +245,7 @@ export function problemOutcome(task: OutcomeTask, run: OutcomeRun): FlowMapOutco
   if (end) return end;
   if (task.status === "in_review") return "waiting";
   if (task.status === "in_progress") return "running";
-  if (!task.workflow_run_id) return task.readiness === "ready" ? "queued" : "notReady";
+  if (!task.workflow_run_id) return readyWithGoal(task) ? "queued" : "notReady";
   return "failed";
 }
 

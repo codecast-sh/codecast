@@ -1,18 +1,28 @@
 import { foreignTaskSource } from "@codecast/shared/tasks";
+import { nodeIcon, presenterReturnBody } from "./runnerText";
 import { CONTINUE_BANNER_KINDS, FOREIGN_TEXT_CAPS, capForeignText, escapeForeignControlChars, inlineForeignText, fromConvexAgentType, toConvexAgentType, resolveAgentLaunch, type AgentDefinitionSpec } from "@codecast/shared/contracts";
 import { splitReviewNote } from "./reviewNote";
 import { definitionLaunchFlags } from "../agentLaunch.js";
 import { CHEAP_MODEL } from "@codecast/shared/contracts/modelOptions";
 import { NO_CAUSE_HISTORY } from "@codecast/shared/contracts/causeHistory";
+import { matchGateChoice, ownWordsOf } from "@codecast/shared/contracts/gateReply";
 import { gateDoc } from "@codecast/shared/contracts/changeCard";
+import { PERSONAL_FLOW_SLUG } from "@codecast/shared/contracts/flowPool";
+import { worktreeMovedRestart, worktreeMovedRestartWords } from "@codecast/shared/contracts/runRestart";
+import { runSenderName } from "@codecast/shared/contracts/runSender";
 import { ParkedClock, taskWaiting } from "./parkedClock.js";
+import { fileMachineStop } from "./machineOwner.js";
 import { HandWatch, handTimeouts, steadyTail } from "./handWatch.js";
 import { diskFullFailReason, requeueAfterDiskFull } from "../diskFull.js";
 import { countingSemaphore } from "../semaphore.js";
 import { WorkflowEdge, WorkflowGraph, WorkflowNode, WorkflowRunState, NodeOutcome } from "./types";
 import { evalCondition } from "./condition";
+import { holdForVerdict, type VerdictAsk } from "./verdictAsk";
+import { sessionEndWords } from "@codecast/shared/contracts/sessionEnd";
+import { factsFor, holdsItsFacts, pinDirectCommands, runGraph, StartFactsError } from "./startFacts";
 import { keepEnds } from "./keepEnds";
-import { executeCommand, expandScriptVars, recordNodeOutput, type StationWatch } from "./commandStation";
+import { checkoutGone, executeCommand, expandScriptVars, recordNodeOutput, reportedOutcome, type StationWatch } from "./commandStation";
+import { NO_SLOT, withStationSlot } from "./stationSlot";
 import { planReadiness } from "../planReadiness.js";
 import { readGateCard } from "../cardFile.js";
 import { agentResultPreview, resultPreview } from "./chainWorkflow.js";
@@ -21,22 +31,28 @@ import { spawnSync } from "../proc.js";
 import { argvOnLaunchAccount } from "../ccAccounts.js";
 import { deviceId } from "../remote/device.js";
 import { LineProfileError, lineProfileVars, loadLineProfile } from "../lineProfile.js";
-import { deadEndReason, profileFailure, quotedTitle, taskStopCard } from "./runFailure.js";
-import { claimRun, clearVisits, fanoutOf, readCheckpoint, resumePoint, runnerStamp, withOptionWords, writeCheckpoint, type ResumePoint, type ResumeRow } from "./runResume.js";
-import { buildNodePrompt, expandAgentPrompt, expandPromptVars, presentsDecision, resolveModel, stationBrief } from "./nodePrompt";
+import { deadEndReason, handedBack, invalidGraphFailure, profileFailure, resumeRefused, roundsOut, taskStopCard } from "./runFailure.js";
+import { automaticResumeRefusal, claimRun, clearVisits, fanoutOf, readCheckpoint, refuseResumedStation, resumePoint, runnerStamp, withOptionWords, writeCheckpoint, type ResumePoint, type ResumeRow } from "./runResume.js";
+import { buildNodePrompt, expandAgentPrompt, expandPromptVars, presentsDecision, resolveModel, stationBrief, stationSubagents } from "./nodePrompt";
+import { writeSubagentFiles } from "./subagents";
 import * as fs from "fs";
 import * as path from "path";
-import * as readline from "readline";
+import { extractKey, promptUser, waitForEnter } from "./localGate";
+import { noteSinceAnswer, reaskSince, withoutReask } from "./reaskSince";
 import { c } from "../colors.js";
 import { cliFetch } from "../cliHttp.js";
+import { couldNotStart, spawnPastShed, takeUnstarted, unstartedGraph, unstartedReason } from "./stationStart.js";
+import { serverErrorLine } from "../serverError.js";
 import { claudeProjectDirName } from "../projectPathResolver.js";
 import { RUN_CONVERSATION_ENV } from "../sessionIdentity.js";
-import { behindWords, frozenChangeContext } from "./flowChangeFile.js";
+import { behindWords, frozenChangeContext, heldWords, readFrozenChange } from "./flowChangeFile.js";
+import { carriedFailureNote } from "./unpushedCommits.js";
 import { webBaseUrl } from "../config/readLocalConfig.js";
-import { checkoutChangeOf, failureExcerpt, findingRoots, gateAnswerMessage, runEndMessage, runWorktreePath, sentBackWords, subjectOf, writerBrief, writersNamed, type Subject, type Writer } from "./subjectStation.js";
-import { notLiveYet, startSubjectParker, subjectOtherWork, subjectRow, subjectSettled, type SubjectParker } from "./subjectPark.js";
+import { checkoutChangeOf, completeBanner, failureExcerpt, findingRoots, gateAnswerMessage, lastSaid, runEndMessage, runWorktreePath, sentBackWords, subjectOf, writerBrief, writersNamed, type Subject, type Writer } from "./subjectStation.js";
+import { briefLeft, keepBrief, recordBriefTree } from "./subjectBrief.js";
+import { notLiveYet, startSubjectParker, subjectOtherWork, subjectRow, subjectSettled, subjectTakenOver, SubjectTurn, type SubjectParker } from "./subjectPark.js";
 import { lineRunsRoot } from "./runDirs.js";
-import { releaseEndedRunTree, restoreRunTree, stopRunBrowser, usesRunTree } from "./runWorktree.js";
+import { freeRunPreview, releaseEndedRunTree, restoreRunTree, stopRunBrowser, usesRunTree } from "./runWorktree.js";
 
 function resolveNextNode(
   graph: WorkflowGraph,
@@ -380,12 +396,11 @@ export async function waitForStationPlace(node: WorkflowNode, cap: number, optio
   }
 }
 
-// One POST to a /cli route with the run's token; null on any failure so the
-// runner degrades instead of throwing mid-graph. Through cliFetch, so a write
-// that lost a race on every server retry (nothing applied) is sent again with
-// backoff, whatever the route: at fifty runs a station's spawn lost to other
-// stations' writes and failed its node on the first 500 (2026-10-23).
-async function cliCall(options: RunOptions, route: string, body: Record<string, any>): Promise<any | null> {
+// One POST to a /cli route with the run's token; null on any failure so the runner degrades instead of throwing
+// mid-graph, and `failed` hears why in the server's own sentence. Through cliFetch, so a write that lost a race on every
+// server retry (nothing applied) is sent again with backoff, whatever the route: at fifty runs a station's spawn lost
+// to other stations' writes and failed its node on the first 500 (2026-10-23).
+async function cliCall(options: RunOptions, route: string, body: Record<string, any>, failed?: (why: string) => void): Promise<any | null> {
   if (!options.convexSiteUrl || !options.apiToken) return null;
   try {
     const resp = await cliFetch(`${options.convexSiteUrl}${route}`, {
@@ -393,12 +408,13 @@ async function cliCall(options: RunOptions, route: string, body: Record<string, 
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ api_token: options.apiToken, ...body }),
     });
-    const data = await resp.json() as any;
-    if (!resp.ok || data?.error) return null;
-    return data;
-  } catch {
-    return null;
+    const data = await resp.json().catch(() => null) as any;
+    if (resp.ok && !data?.error) return data;
+    failed?.(serverErrorLine(String(data?.error ?? data?.code ?? `HTTP ${resp.status}`)));
+  } catch (err) {
+    failed?.(err instanceof Error ? err.message : String(err));
   }
+  return null;
 }
 
 // How long a settled hand with an empty session may still be waiting on its
@@ -433,19 +449,26 @@ async function executeSessionNode(
 // which names what a stage found, goes to the session the change came from as a
 // message in its own thread; the run waits for that session to work on it and
 // settle, then freezes its change again, so the stages after read it as it is
-// now. A run whose change came from no session has nobody to send it to, and
-// stops here with what the stage found.
-async function executeSubjectNode(node: WorkflowNode, graph: WorkflowGraph, context: Record<string, string>, cwd: string, options: RunOptions): Promise<NodeOutcome> {
+// now. A run whose change came from no session gives the brief to a hand of its own in
+// the run's worktree, then freezes again the same way; with no worktree it stops here.
+async function executeSubjectNode(node: WorkflowNode, graph: WorkflowGraph, context: Record<string, string>, cwd: string, options: RunOptions, checkpoint?: () => void): Promise<NodeOutcome> {
   const subject = subjectOf(context);
   const found = context["stop_reason"] ? ` ${context["stop_stage"] || "The stage"} said: ${context["stop_reason"]}` : "";
   // A checkout's change: the finding goes to the writers of the files it names; one that names none goes on to the subject.
   const checkout = checkoutChangeOf(context["run_dir"]);
   const named = checkout ? writersNamed(checkout, `${context["stop_reason"] ?? ""}\n${expandAgentPrompt(node.prompt ?? "", graph, context)}`, await findingRoots(cwd, context["worktree"])) : null;
   if (named?.writers.length) return briefWriters(node, graph, context, cwd, options, named.writers, named.unclaimed);
-  if (!subject) {
-    context["last_error"] = `This run's change came from no session, so nobody can work on what the run found.${found}`;
+  const tree = !subject && !checkout ? await runWorktreePath(cwd, context["worktree"]) : null;
+  if (!subject && !tree) {
+    context["last_error"] = `This run's change came from no session${checkout ? "" : " and its worktree is gone"}, so nobody can work on what the run found.${found}`;
     context["station_dead"] = node.id;
     return "failure";
+  }
+  if (!subject) {
+    await recordBriefTree(cwd, context);
+    const sentAt = Date.now();
+    const outcome = await executeSessionNode(node, graph, context, tree!, options);
+    return outcome === "success" ? refreezeAfterFix(node, graph, context, cwd, options, sentAt, "the change") : outcome;
   }
   const row = await subjectRow((route, body) => cliCall(options, route, body), subject);
   if (!row) {
@@ -455,50 +478,75 @@ async function executeSubjectNode(node: WorkflowNode, graph: WorkflowGraph, cont
   }
   // A subject someone stopped (or the run retired after an earlier land) still holds the change: the brief restarts it.
   if (row.is_killed) console.log(`  ${c.yellow}${subject.shortId} was stopped; the brief restarts it to work on this${c.reset}`);
-  const brief = expandAgentPrompt(node.prompt ?? "", graph, context).trim();
-  // Quiet: a subject stashed out of sight while the run went on stays there; it surfaces itself if it pins blocked.
-  if (!options.runSession) console.log(`${c.dim}  this run has no session of its own, so the brief to ${subject.shortId} cannot go quietly: it brings it back to the inbox${c.reset}`);
+  // Failures that fall only in the checkout's unpushed commits the change carries are said to be someone else's.
+  const expanded = expandAgentPrompt(node.prompt ?? "", graph, context).trim();
+  const carried = carriedFailureNote(readFrozenChange(context["run_dir"]) ?? { paths: [] }, `${context["stop_reason"] ?? ""}\n${expanded}`, await findingRoots(cwd, context["worktree"]));
+  const brief = withHeld(carried ? `${expanded}\n\n${carried}` : expanded, context);
+  // A runner resumed mid-wait waits on the brief its checkpoint kept, never sending it twice (subjectBrief.ts).
+  const left = options.resumed?.node_id === node.id ? briefLeft(context, node.id) : null;
+  if (left) console.log(`${c.dim}  the brief went to ${subject.shortId} before this runner stopped: waiting on its answer, not sending it again${c.reset}`);
+  // Quiet: a subject a person put out of sight stays there; it surfaces itself if it pins blocked.
+  else if (!options.runSession) console.log(`${c.dim}  this run has no session of its own, so the brief to ${subject.shortId} cannot go quietly: it brings it back to the inbox${c.reset}`);
+  if (!left) await recordBriefTree(cwd, context);
   // Taken before the send: only a pin the session sets after this can be its answer (waitOnStation).
-  const sentAt = Date.now();
-  const sent = await sendToSubject(options, subject, brief, subjectSendKey(options, context, node.id), true);
+  const sentAt = left?.sentAt ?? Date.now();
+  const sent = left ?? await sendToSubject(options, context, subject, brief, subjectSendKey(options, context, node.id), true);
   if (!sent) {
     context["last_error"] = `Could not send ${node.label} to session ${subject.shortId}.${found}`;
     context["station_dead"] = node.id;
     return "failure";
   }
+  const kept = keepBrief(context, node.id, left ?? { visit: context[`${node.id}.visits`] ?? "", sentAt, count: row.message_count ?? 0, at: sentAt, delivery: true }, checkpoint);
   const waiting = (on: Record<string, any> | null) => options.runId ? reportProgress(options, { current_node_id: node.id, node_id: node.id, node_status: "running", waiting_on_session: on }) : Promise.resolve();
-  await waiting({ node_id: node.id, conversation_id: subject.conversationId, since: Date.now(), note: (context["stop_reason"] || brief).slice(0, 600) });
-  // It answers only with a turn after the brief reached it: a detached run's caller can still be mid-turn when a fast
-  // check fails, and that turn's end is no answer. Where the delivery cannot be read, the send is when it arrived.
-  const outcome = await waitOnStation(node, graph, context, cwd, options, undefined, { ...subject, sentAtCount: row.message_count ?? 0, sentAt, awaitDelivery: true, unreadDeliveryAt: sentAt - CLOCK_SKEW_MS });
-  await waiting(null);
-  if (outcome !== "success") return outcome;
+  const on = { node_id: node.id, conversation_id: subject.conversationId, since: Date.now(), note: (context["stop_reason"] || brief).slice(0, 600) };
+  await waiting(on);
+  // It answers only with a turn after the brief reached it (a detached run's caller can still be mid-turn when a fast check fails); where the delivery cannot be read, the send is when it arrived.
+  const answer = async (count: number, at: number, delivery: boolean) => waitOnStation(node, graph, context, cwd, options, undefined, {
+    ...subject, sentAtCount: count, sentAt: at, awaitDelivery: delivery, unreadDeliveryAt: at - CLOCK_SKEW_MS, turn: await new SubjectTurn({ cwd, branch: readFrozenChange(context["run_dir"])?.branch ?? context["branch"] ?? null, shortId: subject.shortId, conversationId: subject.conversationId, call: (route, body) => cliCall(options, route, body), say: (note) => waiting({ ...on, note }), taskWaitReadMs: options.taskWaitReadMs }).begin(),
+    onPerson: (pin) => waiting(pin === null ? on : { ...on, since: Date.now(), note: pin.slice(0, 600), blocked: true }),
+    onTaskWait: (what) => waiting({ ...on, since: Date.now(), note: `Waiting on ${what}; goes on once that clears or ${subject.shortId} next ends a turn` }),
+  }).then((o) => (o === "success" ? refreezeAfterFix(node, graph, context, cwd, options, sentAt, `session ${subject.shortId}'s change`) : o));
+  // Each wait is kept as it starts, so a resume waits on the same turn.
+  const awaiting = (count: number, at: number, delivery: boolean) => (kept.keep({ count, at, delivery }), answer(count, at, delivery));
+  // A turn that changed nothing and disputed nothing is not checked again where the station holds unchanged (subjectHold.ts).
+  const outcome = await (await import("./subjectHold.js")).holdUnchanged({ hold: !!node.hold_unchanged, nodeId: node.id, context, subject, sentAt, taskId: options.taskId, call: (route, body) => cliCall(options, route, body), say: (note) => waiting({ ...on, since: Date.now(), note }), told: !!kept.now.told, tell: (body) => cliCall(options, "/cli/messages/send", { to: subject.conversationId, ...(options.runSession ? { from: options.runSession } : {}), body, wake: true }).then((r) => (kept.keep({ told: true }), r)), count: async () => (await subjectRow((route, body) => cliCall(options, route, body), subject))?.message_count ?? 0, first: await awaiting(kept.now.count, kept.now.at, kept.now.delivery), again: (count) => awaiting(count, Date.now(), false) });
+  kept.drop();
+  return waiting(null).then(() => outcome);
+}
+
+async function refreezeAfterFix(node: WorkflowNode, graph: WorkflowGraph, context: Record<string, string>, cwd: string, options: RunOptions, sentAt: number, whose: string): Promise<NodeOutcome> {
   try {
-    const { refreezeSessionChange } = await import("./flowChange.js");
-    const { change, moved } = await refreezeSessionChange(cwd, context["run_dir"], await runWorktreePath(cwd, context["worktree"]));
-    Object.assign(context, frozenChangeContext(context["run_dir"]));
+    const { refreezeSessionChange, resumeAfterFix } = await import("./flowChange.js");
+    const { change, moved, held } = await refreezeSessionChange(cwd, context["run_dir"], await runWorktreePath(cwd, context["worktree"]), { since: sentAt, resume: resumeAfterFix(graph, node.id, options.taskId) });
+    Object.assign(context, frozenChangeContext(context["run_dir"], context["project_path"]));
+    const heldNote = noteHeld(context, held);
     // Nothing is left to check or land: the run ends done here (runNodeLoop).
     if (change.landed) context["change_landed"] = change.landed;
+    else delete context["change_landed"];
     const said = (change.landed ? `the session's change is already on upstream at ${change.landed.slice(0, 10)}: nothing is left to land`
       : moved ? `froze the session's change again at ${change.tip.slice(0, 10)} (${change.paths.length} file${change.paths.length === 1 ? "" : "s"})`
-      : "the session's change is as it was: the stage runs again on the same change") + (behindWords(change) ? `; ${behindWords(change)}` : "");
+      : "the session's change is as it was") + (behindWords(change) ? `; ${behindWords(change)}` : "") + (heldNote ? `; ${heldNote}` : "");
     console.log(`  ${c.green}✓${c.reset} ${said}`);
     recordNodeOutput(context, node.id, said);
+    // Whether the turn changed the change, for a route that skips a stage the same change would only fail again.
+    context[`${node.id}.moved`] = String(moved);
   } catch (err) {
-    context["last_error"] = `Could not freeze session ${subject.shortId}'s change again: ${err instanceof Error ? err.message : String(err)}`;
+    context["last_error"] = `Could not freeze ${whose} again: ${refreezeWords(err, graph, options)}`;
     context["station_dead"] = node.id;
     return "failure";
   }
   return "success";
 }
 
-/** The last thing a station said in words: a segment's exit steps only say which exit they took. */
-function lastSaid(state: WorkflowRunState): string | undefined {
-  for (const id of [...state.completed].reverse()) {
-    const out = state.context[`${id}.output`]?.trim();
-    if (out && !out.startsWith("{")) return out;
-  }
-  return undefined;
+/** Why a refreeze failed; a worktree something moved names the one restart that fits (shared/contracts/runRestart.ts). */
+function refreezeWords(err: unknown, graph: WorkflowGraph, options: RunOptions): string {
+  const said = err instanceof Error ? err.message : String(err);
+  if (!(err instanceof Error && "frozenTip" in err && "branch" in err) || !options.taskId) return said;
+  // The flow by the slug the run was started with (its row's), else as a push names it (filePush.ts). The personal Ship
+  // runs as `change` in the workspace it ships (subjectStation.ts runEndMessage).
+  const slug = options.flowSlug || graph.name.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+  const flow = slug === PERSONAL_FLOW_SLUG ? "change" : slug;
+  return `${said}. ${worktreeMovedRestartWords(worktreeMovedRestart(flow, options.taskId, String(err.branch)))}`;
 }
 
 // A checkout's change names who wrote each file (flows.md FL4), so a station the subject would do goes to the writers
@@ -506,14 +554,18 @@ function lastSaid(state: WorkflowRunState): string | undefined {
 // failing ones. Files the finding names that no session wrote go to the run's subject (the session that ran the pass)
 // in the same way; with no subject, the station says nobody heard about them. Every writer's row is read before any
 // brief goes, and a send that fails partway tells the writers already briefed that the run stopped. The run waits on
-// them all at once, each wait on a copy of the run's context: the first to block or die stops the others, and only
-// its words reach the run (a block before a death, a death before success). Once all have answered it freezes the
+// them all at once, each wait on a copy of the run's context: the first to die (or, killed, to leave a blocked pin)
+// stops the others, and only its words reach the run, an ask before a death. One live and blocked waits for a person
+// and stops nobody (waitOnStation). Once all have answered it freezes the
 // checkout's change again. The writers are other people's sessions in a shared checkout: nothing here parks or
 // retires them.
 async function briefWriters(node: WorkflowNode, graph: WorkflowGraph, context: Record<string, string>, cwd: string, options: RunOptions, named: Writer[], unclaimed: string[]): Promise<NodeOutcome> {
   const call = (route: string, body: Record<string, unknown>) => cliCall(options, route, body);
   const found = context["stop_reason"] ? ` ${context["stop_stage"] || "The stage"} said: ${context["stop_reason"]}` : "";
-  const brief = expandAgentPrompt(node.prompt ?? "", graph, context).trim();
+  // As a session's brief says it (executeSubjectNode): failures that fall only in the checkout's unpushed commits.
+  const expanded = expandAgentPrompt(node.prompt ?? "", graph, context).trim();
+  const carried = carriedFailureNote(readFrozenChange(context["run_dir"]) ?? { paths: [] }, `${context["stop_reason"] ?? ""}\n${expanded}`, await findingRoots(cwd, context["worktree"]));
+  const brief = withHeld(carried ? `${expanded}\n\n${carried}` : expanded, context);
   const subject = subjectOf(context);
   // The files nobody's edit names are the subject's to fix or hand on; it may also be a writer.
   let writers: Writer[] = named;
@@ -527,7 +579,7 @@ async function briefWriters(node: WorkflowNode, graph: WorkflowGraph, context: R
   const names = writers.map((w) => `${w.shortId} (${[...w.files, ...(w.unclaimed ?? [])].join(", ")})`).join(", ");
   const dead = (why: string): NodeOutcome => { context["last_error"] = `${why}${found}`; context["station_dead"] = node.id; return "failure"; };
   // A writer briefed for a run that will not wait on it hears so, quietly, keyed so a retry is not a second message.
-  const callOff = (ws: Writer[], why: string) => Promise.all(ws.map((w) => sendToSubject(options, w,
+  const callOff = (ws: Writer[], why: string) => Promise.all(ws.map((w) => sendToSubject(options, context, w,
     `The ${graph.label || graph.name} run${options.taskId ? ` on ${options.taskId}` : ""} stopped at ${node.label} (${why}) and no longer waits on the brief it sent you. Nothing more is waiting on this session for it.`,
     subjectSendKey(options, context, `${node.id}:${w.shortId}:off`), true)));
   const rows = [];
@@ -536,10 +588,11 @@ async function briefWriters(node: WorkflowNode, graph: WorkflowGraph, context: R
     if (!row) return dead(`${w.shortId}, who wrote ${w.files.join(", ") || "none of the named files"}, cannot be read, so nobody can work on what the run found.`);
     rows.push(row);
   }
+  await recordBriefTree(cwd, context);
   const waits: Array<Writer & { sentAtCount: number; sentAt: number; awaitDelivery: true }> = [];
   for (const [i, w] of writers.entries()) {
     const sentAt = Date.now();
-    if (!(await sendToSubject(options, w, writerBrief(brief, w), subjectSendKey(options, context, `${node.id}:${w.shortId}`), true))) {
+    if (!(await sendToSubject(options, context, w, writerBrief(brief, w), subjectSendKey(options, context, `${node.id}:${w.shortId}`), true))) {
       await callOff(waits, `the brief to ${w.shortId} could not be sent`);
       return dead(`Could not send ${node.label} to session ${w.shortId}.`);
     }
@@ -551,11 +604,14 @@ async function briefWriters(node: WorkflowNode, graph: WorkflowGraph, context: R
     context["last_error"] = unheard;
   }
   const waiting = (on: Record<string, any> | null) => options.runId ? reportProgress(options, { current_node_id: node.id, node_id: node.id, node_status: "running", waiting_on_session: on }) : Promise.resolve();
-  await waiting({ node_id: node.id, conversation_id: writers[0].conversationId, since: Date.now(), note: `${names}: ${context["stop_reason"] || brief}`.slice(0, 600) });
+  const on = { node_id: node.id, conversation_id: writers[0].conversationId, since: Date.now(), note: `${names}: ${context["stop_reason"] || brief}`.slice(0, 600) };
+  await waiting(on);
   const abort = { stopped: false };
   const results = await Promise.all(waits.map(async (w) => {
     const own = { ...context };
-    const outcome = await waitOnStation(node, graph, own, cwd, options, undefined, { ...w, abort });
+    const onPerson = (pin: string | null) => waiting(pin === null ? on : { node_id: node.id, conversation_id: w.conversationId, since: Date.now(), note: `${w.shortId}: ${pin}`.slice(0, 600), blocked: true });
+    // A cancel read during one writer's wait ends the others' too.
+    const outcome = await waitOnStation(node, graph, own, cwd, options, undefined, { ...w, abort, onPerson, turn: new SubjectTurn({ cwd, branch: null, shortId: w.shortId, say: () => {} }) }).catch((err) => { abort.stopped = true; throw err; });
     const stopped = own["wait_aborted"] === "1";
     if (outcome !== "success" && !stopped) abort.stopped = true;
     return { w, own, outcome, stopped };
@@ -565,7 +621,7 @@ async function briefWriters(node: WorkflowNode, graph: WorkflowGraph, context: R
   const winner = answered.find((r) => r.outcome !== "success" && r.own["station_blocked"]) ?? answered.find((r) => r.outcome !== "success");
   if (winner) {
     for (const [k, v] of Object.entries(winner.own)) if (context[k] !== v) context[k] = v;
-    // A writer's ask reaches a person who must know which session to answer, and about which files.
+    // A killed writer's ask reaches a person who must know which session to answer, and about which files.
     if (context["station_blocked"]) {
       const asks = `${winner.w.shortId} (writer of ${[...winner.w.files, ...(winner.w.unclaimed ?? [])].join(", ")}) asks: `;
       context["blocked_note"] = `${asks}${context["blocked_note"] ?? ""}`;
@@ -575,24 +631,41 @@ async function briefWriters(node: WorkflowNode, graph: WorkflowGraph, context: R
     return winner.outcome;
   }
   try {
-    const { refreezeSessionChange, inboxRosterVia } = await import("./flowChange.js");
+    const { refreezeSessionChange, inboxRosterVia, resumeAfterFix } = await import("./flowChange.js");
     // Files a writer's shell made after its brief (a lockfile, codegen output) are its fix too.
     const since = Math.min(...waits.map((w) => w.sentAt));
-    const { change, moved } = await refreezeSessionChange(cwd, context["run_dir"], await runWorktreePath(cwd, context["worktree"]), { roster: inboxRosterVia(call), since });
-    Object.assign(context, frozenChangeContext(context["run_dir"]));
+    const { change, moved, held } = await refreezeSessionChange(cwd, context["run_dir"], await runWorktreePath(cwd, context["worktree"]), { roster: inboxRosterVia(call), since, resume: resumeAfterFix(graph, node.id, options.taskId) });
+    Object.assign(context, frozenChangeContext(context["run_dir"], context["project_path"]));
+    const heldNote = noteHeld(context, held);
     // Nothing is left to check or land: the run ends done here (runNodeLoop).
     if (change.landed) context["change_landed"] = change.landed;
+    else delete context["change_landed"];
     const said = `briefed ${names}; ${change.landed ? `the checkout's change is already on upstream at ${change.landed.slice(0, 10)}: nothing is left to land`
       : moved ? `froze the checkout's change again at ${change.tip.slice(0, 10)} (${change.paths.length} file${change.paths.length === 1 ? "" : "s"})`
-      : "the checkout's change is as it was: the stage runs again on the same change"}${unheard ? `. ${unheard}` : ""}`;
+      : "the checkout's change is as it was"}${heldNote ? `; ${heldNote}` : ""}${unheard ? `. ${unheard}` : ""}`;
     console.log(`  ${c.green}✓${c.reset} ${said}`);
     recordNodeOutput(context, node.id, said);
+    context[`${node.id}.moved`] = String(moved);
     context[`${node.id}.briefed`] = writers.map((w) => w.shortId).join(" ");
   } catch (err) {
-    return dead(`Could not freeze the checkout's change again: ${err instanceof Error ? err.message : String(err)}`);
+    // The stage's words stay out of a refreeze's own failure: it is about the worktree, and a restart it names ends it.
+    context["last_error"] = `Could not freeze the checkout's change again: ${refreezeWords(err, graph, options)}`;
+    context["station_dead"] = node.id;
+    return "failure";
   }
   return "success";
 }
+
+/** Keep what a refreeze held out of the change in the run's context (`carry_held`), for the next brief; returns its words. */
+function noteHeld(context: Record<string, string>, held: Array<{ path: string; why: string }>): string {
+  const words = heldWords(context["run_dir"], held);
+  if (words) context["carry_held"] = words;
+  else delete context["carry_held"];
+  return words;
+}
+
+/** A brief, with what the last refreeze held out of the change, so the session knows where those files went and why. */
+const withHeld = (brief: string, context: Record<string, string>) => (context["carry_held"] ? `${brief}\n\n${context["carry_held"]}` : brief);
 
 /** What a send of the run to its subject is, as the start of its client_id: the run, and what is sent (a station, an answer, the end). */
 function subjectSendKey(options: RunOptions, context: Record<string, string>, what: string): string {
@@ -600,16 +673,18 @@ function subjectSendKey(options: RunOptions, context: Record<string, string>, wh
 }
 
 /**
- * Send to the run's subject. Quiet (sendSessionMessage `quiet`): a subject stashed out of sight stays there. A
+ * Send to the run's subject. Quiet (sendSessionMessage `quiet`): a subject a person put out of sight stays there. A
  * backend older than this CLI refuses the arg it does not know, so a refused send goes again plain. Each send gets a
  * client_id of its own (the key and a nonce), shared only by that plain retry: if the first did land (the answer was
  * lost, not the send) the server keeps that one. Nothing a run can count names a send once: visits restart after a
  * person's answer and on a new attempt, and a resume repeats the visit it stopped in, so a second Revise brief keyed
  * on them was dropped as a duplicate and its station waited out its timeout.
  */
-async function sendToSubject(options: RunOptions, subject: Subject, body: string, key: string, quiet: boolean): Promise<any> {
+async function sendToSubject(options: RunOptions, context: Record<string, string>, subject: Subject, body: string, key: string, quiet: boolean): Promise<any> {
   const clientId = `${key}:${crypto.randomUUID().slice(0, 8)}`;
-  const send = (q: boolean) => cliCall(options, "/cli/messages/send", { to: subject.conversationId, ...(options.runSession ? { from: options.runSession } : {}), body, wake: true, client_id: clientId, ...(q ? { quiet: true } : {}) });
+  // From the run's own session; a run with none names itself as the server's word that it went live does (runSender.ts).
+  const from = options.runSession ? { from: options.runSession } : context["flow_label"] ? { name: runSenderName(context["flow_label"], options.taskId) } : {};
+  const send = (q: boolean) => cliCall(options, "/cli/messages/send", { to: subject.conversationId, ...from, body, wake: true, client_id: clientId, ...(q ? { quiet: true } : {}) });
   return (quiet ? await send(true) : null) ?? await send(false);
 }
 
@@ -625,7 +700,7 @@ async function tellSubject(options: RunOptions, context: Record<string, string>,
     console.log(`${c.dim}  ${subject.shortId} is parked or stopped: not woken to hear this${c.reset}`);
     return;
   }
-  await sendToSubject(options, subject, body, subjectSendKey(options, context, opts.key), !!opts.quiet);
+  await sendToSubject(options, context, subject, body, subjectSendKey(options, context, opts.key), !!opts.quiet);
 }
 
 /**
@@ -641,16 +716,16 @@ async function retireSubject(options: RunOptions, context: Record<string, string
   // A checkout's subject is the session that ran it, whose own work is no part of the change: it stays.
   if (checkoutChangeOf(context["run_dir"])) return null;
   const keep = (why: string) => { console.log(`${c.dim}  ${subject.shortId} stays: ${why}${c.reset}`); return null; };
-  // A person who brought it back from the run's stash took it over (subjectPark.ts): it is theirs to end.
-  if (context["subject_kept"] === "1") return keep("a person brought it back to the inbox");
-  const { landedCommit } = await import("./awaitDeploy.js");
-  const landed = await landedCommit(cwd, branch, base, (context["change_files"] || "").split(" ").filter(Boolean)).catch(() => null);
+  // A person who wrote to it while the run went on took it over (subjectPark.ts): it is theirs to end.
+  if (context["subject_kept"] === "1") return keep("a person wrote to it while the run went on");
+  const landed = await (await import("./awaitDeploy.js")).landedChange(cwd, context);
   if (!landed) return keep(`its change is not on ${base}`);
   // Merged is not live: a flow that ends at its merge leaves the deploy to come, and the session's end message is
   // where that reach shows. A flow that ends at Deploy already waited for live.
   const notLive = await notLiveYet(cwd, landed, (route, body) => cliCall(options, route, body));
   if (notLive) return keep(notLive);
   const row = await subjectRow((route, body) => cliCall(options, route, body), subject);
+  if (subjectTakenOver(row, context)) return keep("a person wrote to it while the run went on");
   if (!subjectSettled(row)) return keep(row ? "it has not settled" : "it cannot be read");
   const other = await subjectOtherWork(cwd, subject, landed.sha, `origin/${base}`);
   if (other) return keep(other);
@@ -674,14 +749,11 @@ async function waitOnStation(
   // Its brief can queue behind a turn of its own, so it answers only with a turn after the brief reached it
   // (`awaitDelivery`); where that cannot be read, the subject's brief counts as arriving at `unreadDeliveryAt`, and a
   // checkout's writer's as never read (below). A writer's wait ends early once `abort` says another writer's has
-  // stopped the station.
-  subject?: Subject & { sentAtCount: number; sentAt: number; awaitDelivery?: boolean; unreadDeliveryAt?: number; abort?: { stopped: boolean } },
+  // stopped the station. `onPerson` reports a blocked pin the station waits under (its text), and null once the
+  // session is back at work. `turn` reads the subject's turn from its agent and its pushes (subjectTurn.ts).
+  subject?: Subject & { sentAtCount: number; sentAt: number; awaitDelivery?: boolean; unreadDeliveryAt?: number; abort?: { stopped: boolean }; onPerson?: (pin: string | null) => Promise<unknown>; onTaskWait?: (what: string) => Promise<unknown>; turn: SubjectTurn },
 ): Promise<NodeOutcome> {
-  if (!options.convexSiteUrl || !options.apiToken) {
-    console.log(`  ${c.red}✗ session nodes need an authenticated CLI (cast auth)${c.reset}`);
-    context["last_error"] = "not authenticated";
-    return "failure";
-  }
+  if (!options.convexSiteUrl || !options.apiToken) return couldNotStart(node, context, "session nodes need an authenticated CLI (cast auth)");
   const agent = toConvexAgentType(fromConvexAgentType(String(node.agent || "claude").toLowerCase()));
   const model = resolveModel(node, graph);
   let worktreeName: string | undefined;
@@ -689,8 +761,10 @@ async function waitOnStation(
     // Deterministic: a second visit re-attaches to the same worktree and
     // branch, so the last round's work is what gets fixed, not redone.
     worktreeName = runSlug(graph, context, node.id);
+    // A run started on a named branch (`--branch`, a frozen change) made this same tree on that branch: keep it. A
+    // branch another tree holds is not this station's, so it gets its own.
+    if (context["worktree"] !== worktreeName || !context["branch"]) context["branch"] = `codecast/${worktreeName}`;
     context["worktree"] = worktreeName;
-    context["branch"] = `codecast/${worktreeName}`;
     // A line run starts with its branch alone (lineTrialBranch.ts freshRunBranch), so its tree is made here, on
     // that branch. The daemon's own create would take a warm slot cut from the checkout's HEAD instead.
     if (!options.dryRun) await restoreRunTree(cwd, context);
@@ -708,7 +782,7 @@ async function waitOnStation(
   if (options.resumed) delete options.resumed.hands[node.id];
   const leftRow = left ? ((await cliCall(options, "/cli/inbox", { session_ids: [left], show_all: true, limit: 5 }))?.sessions || []).find((r: any) => r.id === left) : null;
   let reattach = !!leftRow && !leftRow.is_killed;
-  if (reattach && !leftRow.is_live && leftRow.work_state !== "done" && !(await revivedInTime(left!, options))) {
+  if (reattach && !leftRow.is_live && !handFinished(leftRow) && !(await revivedInTime(left!, options))) {
     console.log(`${c.yellow}  ${context[`${node.id}.session_id`] || left!.slice(0, 7)} died with the last runner and was not revived; starting ${node.id} again${c.reset}`);
     await cliCall(options, "/cli/sessions/kill", { session: left });
     reattach = false;
@@ -730,7 +804,7 @@ async function waitOnStation(
     const sent = await cliCall(options, "/cli/messages/send", {
       to: presenter,
       ...(options.runSession ? { from: options.runSession } : {}),
-      body: `The run is back at this station, with you. Your brief as it stands now:\n\n${buildNodePrompt(node, graph, context)}`,
+      body: presenterReturnBody(context, buildNodePrompt(node, graph, context)),
       wake: true,
     });
     const since = typeof before?.at === "number" ? before.at : null;
@@ -758,6 +832,8 @@ async function waitOnStation(
     hand = spawned;
     context[`${node.id}.session_id`] = hand.shortId;
     context[`${node.id}.conversation_id`] = hand.conversationId;
+    // When this hand started, kept with it so a runner that takes over the wait reads its work since then (verdictAsk.ts).
+    context[`${node.id}.hand_at`] = String(Date.now());
     onSpawned?.();
     console.log(`  ${c.green}spawned${c.reset} ${c.cyan}${hand.shortId}${c.reset}`);
   }
@@ -796,6 +872,7 @@ async function waitOnStation(
     await cliCall(options, "/cli/work/update", { short_id: options.taskId, status: "in_progress" });
   }
   let askedForHandoffAt = 0;
+  const verdictAsk: { ask: VerdictAsk } = { ask: null };
   let seenMessages = -1;
   // Reads in a row that found the subject past its brief and not at work (below).
   let subjectQuiet = 0;
@@ -804,6 +881,13 @@ async function waitOnStation(
   let briefAt: number | null | undefined = subject?.awaitDelivery ? undefined : subject?.sentAt;
   // The transcript length at which the hand's park flag was last re-stamped (/cli/accounts/restamp-park).
   let restampedAt = -1;
+  // The blocked pin a subject's station waits under for a person (below): when it was pinned, the transcript length
+  // it was last read at, and whether the run's row says so now.
+  // A dormant pin while its task waits holds the same way, its note what the task waits on (`onTaskWait`).
+  let person: { at: unknown; count: number; shown: boolean; task?: boolean } | null = null;
+  const endIfCancelled = async () => {
+    if (await stationWatch(options).ended?.()) throw new RunEndedOnServer(options.endedOnServer!);
+  };
   // The node's clock leaves out time the hand spends parked on its task's wait or a usage limit (parkedClock.ts), and
   // the wait ends when the hand shows no work for a while, not when it has worked long (handWatch.ts).
   const clock = new ParkedClock(startMs);
@@ -833,7 +917,7 @@ async function waitOnStation(
       }
       continue;
     }
-    const state: string = row.work_state || "idle";
+    const state: string = subject ? subject.turn.state(row) : row.work_state || "idle";
     if (row.is_live) wasLive = true;
     // A transcript that moved or a working status is work, and so is a wait the hand declared: its background work
     // still running (waiting), its own dormant pin (heldDormant, below), or a daemon gone dark under it. Those are held
@@ -845,6 +929,22 @@ async function waitOnStation(
     if (moved && lastCount >= 0) heldDormant = false;
     if (moved || heldDormant || state === "working" || HAND_AT_WORK.has(row.agent_status ?? "")) watch.active();
     lastCount = row.message_count ?? 0;
+    // A subject waiting for a person whose transcript has not moved has pinned nothing new: one read of its row and
+    // one of the run's status a poll, its clock stopped. Back at work, the run's row says it is fixing again. One killed
+    // meanwhile, or held on its task's wait once that clears (subjectTurn.ts taskWaitCleared), is read in full below.
+    if (person && !row.is_killed) {
+      const atWork = state === "working" || AGENT_AT_WORK.has(row.agent_status ?? "");
+      if (atWork && person.shown) {
+        person.shown = false;
+        await subject?.onPerson?.(null);
+      }
+      if (!atWork && (row.message_count ?? 0) === person.count && !(person.task && await subject!.turn.taskWaitCleared(options.taskId))) {
+        clock.park();
+        watch.active();
+        await endIfCancelled();
+        continue;
+      }
+    }
     // A hand whose start failed (its machine refused it, or a cloud host's
     // preparation failed) reads idle, never live and never killed: nothing
     // would settle it before its quiet window ends, 30 minutes on. Once
@@ -870,7 +970,7 @@ async function waitOnStation(
     // timeout): a dark row is no quiet hand; a hand that declared done before
     // the silence keeps that answer.
     const dark = wasLive && !row.is_live && !row.is_killed && row.agent_status !== "hibernated";
-    if (dark && state !== "done") {
+    if (dark && !handFinished(row)) {
       if (lastState !== "dark") console.log(`${c.dim}  ${shortId}: its daemon has gone quiet, waiting for it to report again${c.reset}`);
       lastState = "dark";
       watch.active();
@@ -930,7 +1030,7 @@ async function waitOnStation(
         }
         briefAt = at ?? subject.unreadDeliveryAt ?? null;
       }
-      if (state === "working" || grew || AGENT_AT_WORK.has(row.agent_status ?? "") || (row.message_count ?? 0) < subject.sentAtCount + 2) {
+      if (await subject.turn.atWork(row, grew, subject.sentAtCount, briefAt)) {
         subjectQuiet = 0;
         continue;
       }
@@ -981,7 +1081,17 @@ async function waitOnStation(
     // timeout), never its quiet window, for it to pin again. It still settles on done, on being killed, and on a real ask:
     // an open question, or an error it does not come back from by itself.
     // The run's subject is the exception: it pins dormant naming this run as its wake ("the run re-checks when this
-    // turn ends", ct-85419 waited 15 minutes at Fix check), so its dormant pin after the brief is its answer.
+    // turn ends", ct-85419 waited 15 minutes at Fix check), so its dormant pin after the brief is its answer, unless
+    // its task waits (another change to land first, a PR, a time): its change is not ready, so the run holds as for a
+    // person until its next turn ends or the wait clears, never on the pin read between the two (ct-110065, ct-115163); the same pin holds once (holdsOn).
+    // Only that subject (`onTaskWait`): a writer does not hold the run's task, so the blocker's wake never reaches it.
+    const taskWait = subject?.onTaskWait && pinned?.status === "dormant" && !row.is_killed && subject.turn.holdsOn(pinned?.at, row.message_count ?? 0) ? await taskWaiting((route, body) => cliCall(options, route, body), options.taskId) : null;
+    if (taskWait) {
+      console.log(`  ${c.yellow}waiting on its task${c.reset}: ${taskWait}; the run goes on once that clears or ${shortId} next ends a turn`);
+      await subject!.onTaskWait!(taskWait);
+      person = { at: pinned?.at, count: row.message_count ?? 0, shown: true, task: true };
+      continue;
+    }
     if (!subject && pinned?.status === "dormant" && state !== "done" && !row.is_killed && !row.awaiting_input && !row.blocked_on) {
       if (!heldDormant) console.log(`${c.dim}  ${shortId}: pinned dormant, waiting for its wake${c.reset}`);
       heldDormant = true;
@@ -989,6 +1099,13 @@ async function waitOnStation(
       askedOnce = false;
       const waiting = await taskWaiting((route, body) => cliCall(options, route, body), options.taskId);
       if (waiting && clock.park()) console.log(`${c.dim}  ${shortId}: its task waits (${waiting}); the node's clock stops until it clears${c.reset}`);
+      continue;
+    }
+    // A reviewer that left no verdict is asked once to finish before it settles (verdictAsk.ts).
+    if (node.reviewer && !subject && await holdForVerdict((route, body) => cliCall(options, route, body), verdictAsk, {
+      row, pinned, taskId: options.taskId, since: (Number(context[`${node.id}.hand_at`]) || startMs) - CLOCK_SKEW_MS, to: conversationId, from: options.runSession, shortId, runId: options.runId, graceMs: options.verdictAskGraceMs,
+    })) {
+      askedOnce = false;
       continue;
     }
     // The pin is display text, capped; its json block is stored whole as
@@ -1020,14 +1137,34 @@ async function waitOnStation(
       context["station_dead"] = node.id;
       return "failure";
     }
+    // A session the work was handed back to (the subject, a checkout's writer) that pinned blocked asks a person, for
+    // the run or for anything else it holds (its own card, a CI outage). The run waits for that person, with no
+    // clock running, and the session's next turn that ends otherwise answers the station as any turn would. Read as
+    // the station's stop, such a pin ended 8 of 164 Land runs and each took a person's Ship again (ct-101065).
+    // Only a cancel ends the wait. A killed session has no next turn to wait for: its pin stops the run (below), so a
+    // person sees the ask instead of a run waiting on nothing.
+    if (pinnedStatus === "blocked" && subject && !row.is_killed) {
+      if (!person || person.at !== pinned?.at || !person.shown) {
+        console.log(`  ${c.yellow}waiting for a person${c.reset}: ${pinnedText.split("\n")[0] || "(no detail)"}; the run goes on when ${shortId} next ends a turn`);
+        await subject.onPerson?.(pinnedText);
+      }
+      person = { at: pinned?.at, count: row.message_count ?? 0, shown: true };
+      clock.park();
+      watch.active();
+      askedOnce = false;
+      await endIfCancelled();
+      continue;
+    }
     if (pinnedStatus === "blocked") {
       console.log(`  ${c.yellow}blocked${c.reset}: ${pinnedText.split("\n")[0] || "(no detail)"}`);
       context["last_error"] = pinnedText.slice(0, 2000);
       // What it pinned is the question its ask gate puts to a person: kept whole.
       context["blocked_note"] = pinnedText;
-      // A station that pinned blocked waits on a person: the run stops here,
-      // whatever its json says: the loop checks this before any edge.
+      // A hand of the run's own that pinned blocked waits on a person: the run
+      // stops here, whatever its json says: the loop checks this before any edge.
       context["station_blocked"] = node.id;
+      // A subject or writer gets here only killed (a live one waits above): the run ends with no wait open.
+      if (subject) context["station_blocked_killed"] = node.id;
       return "failure";
     }
     if (answersByHandoff) {
@@ -1121,9 +1258,15 @@ async function revivedInTime(conversationId: string, options: RunOptions): Promi
     await new Promise(r => setTimeout(r, pollInterval));
     const row = ((await cliCall(options, "/cli/inbox", { session_ids: [conversationId], show_all: true, limit: 5 }))?.sessions || []).find((r: any) => r.id === conversationId);
     if (row?.is_killed) return false;
-    if (row?.is_live || row?.work_state === "done") return true;
+    if (row?.is_live || handFinished(row)) return true;
   }
   return false;
+}
+
+/** A hand that finished: it reads done, or it pinned done and files dormant only because something it holds (a
+ *  routine run, a blocked task) keeps it parked (classifyWorkState's doneRest). */
+function handFinished(row: any): boolean {
+  return row?.work_state === "done" || (row?.work_state === "dormant" && row?.thread_state_status === "done");
 }
 
 /** How long a presenter sent back its brief has to come back for it before a fresh hand presents instead. */
@@ -1169,6 +1312,7 @@ async function spawnHand(
   worktreeName: string | undefined,
 ): Promise<{ conversationId: string; shortId: string } | null> {
   const prompt = stationBrief(node, graph, context);
+  const subagents = writeSubagentFiles(context["run_dir"], stationSubagents(node, graph, context));
   console.log(`${c.dim}  session: ${agent}${model ? `, model ${model}` : ""}${worktreeName ? `, worktree ${worktreeName}` : ""}${c.reset}`);
 
   let gitRoot = cwd;
@@ -1177,7 +1321,7 @@ async function spawnHand(
     if (r.status === 0 && r.stdout.trim()) gitRoot = r.stdout.trim();
   } catch {}
 
-  const spawned = await cliCall(options, "/cli/spawn", {
+  const { spawned, refused } = await spawnPastShed((refuse) => cliCall(options, "/cli/spawn", {
     prompt,
     project_path: cwd,
     git_root: gitRoot,
@@ -1189,28 +1333,42 @@ async function spawnHand(
     // With a definition the server folds its client in unless the node names one.
     ...(node.definition && !node.agent ? {} : { agent_type: agent }),
     ...(node.definition ? { definition: node.definition } : {}),
+    ...(subagents.length && agent === "claude" ? { subagents } : {}),
     ...(model ? { model } : {}),
-    // Every hand runs on the machine running the run: the branch, its worktree
-    // and the proof directory live here. An isolated hand placed elsewhere left
-    // verify checking nothing; a shared hand placed by its path alone landed on
-    // another host with the same checkout path and could not read the run's
-    // branch (review on union-line-3 for a run on union-line-1, 2026-10-23).
-    device: deviceId(),
+    // Every hand runs on the machine running the run: the branch, its worktree and the proof
+    // directory live here. An isolated hand placed elsewhere left verify checking nothing; a shared
+    // hand placed by its path alone landed on another host with the same checkout path and could not
+    // read the run's branch (review on union-line-3 for a run on union-line-1, 2026-10-23). It starts
+    // at once, never in the work queue (workflow_station): a queued hand reads quiet and HandWatch kills it.
+    device: deviceId(), workflow_station: true,
     ...(worktreeName ? { isolated: true, worktree_name: worktreeName } : {}),
-    // The review station is the task's reviewer, not the running role's hand
-    // (the-line.md L3): no spawner, so the server files it under no role, and
-    // review_for_task so it counts against the role's caps and its approve is
-    // the outside verdict the independence rule accepts.
+    // The review station is the task's reviewer, not the running role's hand (the-line.md L3): no spawner, so the
+    // server files it under no role, and review_for_task so it counts against the role's caps and its approve is the
+    // outside verdict the independence rule accepts.
     ...(node.reviewer && context["task_id"]
       ? { review_for_task: context["task_id"] }
       : options.spawnerSession ? { spawner_session: options.spawnerSession } : {}),
-  });
+  }, refuse), node.id);
   if (!spawned?.conversation_id) {
-    console.log(`  ${c.red}✗ spawn failed${c.reset}`);
-    context["last_error"] = "spawn failed";
+    couldNotStart(node, context, refused ? `spawn failed: ${refused}` : "spawn failed");
     return null;
   }
+  if (worktreeName) (await import("../isolatedStart.js")).recordIsolatedStart(spawned.conversation_id, worktreeName);
   return { conversationId: spawned.conversation_id, shortId: spawned.short_id || spawned.conversation_id.slice(0, 7) };
+}
+
+/**
+ * What a finished station's node shows: a station script's own words (the dissolve station's JSON, a check's failure)
+ * with what the runner noticed about it; an agent's conclusion, so the run reads it without loading the transcript,
+ * or, for one that says `output="json"`, the JSON it pinned (a station result the run view reads: an outcome, a note,
+ * a step left for the person).
+ */
+function stationPreview(node: WorkflowNode, context: Record<string, string>): string | undefined {
+  const said = context[`${node.id}.output`] ?? "";
+  if (node.type === "command" || node.type === "call") return [resultPreview(said), context[`${node.id}.notes`]].filter(Boolean).join("\n") || undefined;
+  if (node.type !== "agent" && node.type !== "prompt") return undefined;
+  const pinned = node.output === "json" ? context[`${node.id}.json`] : undefined;
+  return pinned ? resultPreview(pinned) : agentResultPreview(said);
 }
 
 /** The fanin node a fanout's branches converge on, or null. */
@@ -1232,7 +1390,10 @@ function findFanin(node: WorkflowNode, graph: WorkflowGraph): WorkflowNode | nul
 // `$<fanin>.output`. A failed branch fails the fanout. With a fanin the run
 // still goes on to it, which carries the failure (runNodeLoop) so its edges
 // route on it, along with when the fanout started and what each failed branch
-// said, for the one brief that answers them all.
+// said, for the one brief that answers them all. A branch whose edge has a
+// condition runs only when it holds as the fanout starts (the change flow's
+// review, when the round's head already has one); one passed over keeps what
+// it last said.
 async function executeFanout(
   node: WorkflowNode,
   graph: WorkflowGraph,
@@ -1241,7 +1402,7 @@ async function executeFanout(
   options: RunOptions,
   checkpoint: () => void,
 ): Promise<NodeOutcome> {
-  const branches = graph.edges.filter(e => e.from === node.id).map(e => graph.nodes.get(e.to)).filter((n): n is WorkflowNode => !!n);
+  const branches = graph.edges.filter(e => e.from === node.id && (!e.condition || evalCondition(e.condition, state.context))).map(e => graph.nodes.get(e.to)).filter((n): n is WorkflowNode => !!n);
   if (branches.length === 0) {
     console.log(`  ${c.yellow}fanout has no branches${c.reset}`);
     return "success";
@@ -1269,7 +1430,7 @@ async function executeFanout(
     const ctx = { ...state.context };
     let outcome: NodeOutcome;
     if (options.dryRun) outcome = "success";
-    else if (branch.type === "command") outcome = await executeCommand(branch, ctx, cwd, stationWatch(options), stationEnv(options));
+    else if (branch.type === "command") outcome = await withStationSlot(branch, ctx, () => executeCommand(branch, ctx, cwd, { ...stationWatch(options), branch: branch.label || branch.id }, stationEnv(options)), { what: slotHolder(branch, options), watch: stationWatch(options) });
     else if (branch.type === "call") outcome = await executeCallNode(branch, graph, ctx, cwd, options);
     // A hand is checkpointed when it starts, so a resumed fanout waits on it rather than starting a second (runResume.ts).
     else if ((branch.type === "agent" || branch.type === "prompt") && branch.backend === "session") outcome = await executeSessionNode(branch, graph, ctx, cwd, options, () => {
@@ -1285,8 +1446,10 @@ async function executeFanout(
       if (k.startsWith(`${branch.id}.`)) state.context[k] = v;
     }
     // The branch's own report ends its node, which stops its hand (workflow_runs.stopStationHands).
+    // Its words are what its node shows, as a station's outside a fan-out; a branch that waited out its slot failed.
     if (options.runId) {
-      await reportProgress(options, { current_node_id: node.id, node_id: branch.id, node_status: outcome === "failure" ? "failed" : "completed", outcome, session_id: ctx[`${branch.id}.session_id`] });
+      const result_preview = stationPreview(branch, ctx);
+      await reportProgress(options, { current_node_id: node.id, node_id: branch.id, node_status: outcome === "failure" || outcome === NO_SLOT ? "failed" : "completed", outcome, session_id: ctx[`${branch.id}.session_id`], ...(result_preview ? { result_preview } : {}) });
     }
     state.visitCounts[branch.id] = (state.visitCounts[branch.id] || 0) + 1;
     state.completed.push(branch.id);
@@ -1370,27 +1533,52 @@ export function parseGateEdgeLabel(label: string): { key: string; label: string;
 
 export { gateDoc };
 
-// The gate's question and document (the-line.md L4): the node's prompt
-// (first line the question, the rest the context) and its doc attribute,
-// both expanded with the same $vars a node prompt reads.
+// The gate's question (the-line.md L4): the node's prompt, expanded with the
+// same $vars a node prompt reads. The card itself is the presenting station's
+// (`asker=`): a gate composes none, so it carries no document of its own.
 // A card attribute names the change card (LE11) the gate decides on; a card
 // that is missing or fails its contract leaves the gate asking without it.
 export function gatePayload(node: WorkflowNode, graph: WorkflowGraph, context: Record<string, string>) {
   const card = node.card ? readGateCard(expandPromptVars(node.card, graph, context).trim()) : null;
   return {
-    prompt: node.prompt ? expandPromptVars(node.prompt, graph, context) : node.label,
-    ...(node.doc ? { doc_md: gateDoc(expandPromptVars(node.doc, graph, context)) } : {}),
+    prompt: inRepo(node.prompt ? expandPromptVars(node.prompt, graph, context) : node.label, graph, context),
     ...(node.category ? { category: node.category } : {}),
     ...(graph.stack ? { stack: expandPromptVars(graph.stack, graph, context) } : {}),
     ...(card && "card" in card ? { card: card.card } : {}),
     ...(card && "proposal" in card ? { proposal: card.proposal } : {}),
     ...(card && "judge_fix" in card ? { judge_fix: card.judge_fix } : {}),
     // The presenting station the gate names, and its session when it ran: such a gate asks only the card it posted.
+    // By full conversation id when it has one: a shared short id sent ct-86756's gate to another session, back to Build.
     ...(node.asker ? { asker: node.asker } : {}),
-    ...(node.asker && context[`${node.asker}.session_id`] ? { asker_session_id: context[`${node.asker}.session_id`] } : {}),
-    // The session the change came from (flows.md FL4): a run nobody's session started asks from it, not its own log.
-    ...(context["change_conversation"] ? { subject_conversation_id: context["change_conversation"] } : {}),
+    ...(node.asker && (context[`${node.asker}.conversation_id`] || context[`${node.asker}.session_id`]) ? { asker_session_id: context[`${node.asker}.conversation_id`] || context[`${node.asker}.session_id`] } : {}),
+    ...reaskSince(context), // what stopped the run since a gate was last answered, for a card asked again (ct-109650)
   };
+}
+
+/**
+ * A card a run that merges a change asks names the repository it merges into, first: its session may sit in another
+ * repository, and a person reads the card cold (a card about another repository's change read as this one's). A
+ * question that already names the repository stands. Every gate's question goes through here (gatePayload, so a
+ * segment's gate too, the change flow's CI-edit card among them).
+ */
+function inRepo(question: string, graph: Pick<WorkflowGraph, "nodes">, context: Record<string, string>): string {
+  const repo = context["repo_name"];
+  // A run lands a change when its graph has a station that lands one (the change flow's Merge, the line's and the
+  // personal Ship's Ship, a land segment's Land), not an exit named so; a review, intent or check run takes a branch
+  // too, and lands nothing.
+  if (!repo || !landingIds(graph).length || !context["branch"] || new RegExp(`(^|[^\\w-])${repo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}([^\\w-]|$)`, "i").test(question.split("\n")[0])) return question;
+  return `In ${repo}: ${question}`;
+}
+
+const LANDING_STATIONS = new Set(["merge", "ship", "land"]);
+const landingIds = (graph: Pick<WorkflowGraph, "nodes">) =>
+  [...graph.nodes.values()].filter((n) => n.type !== "exit" && LANDING_STATIONS.has(n.id.split("__").pop() ?? "")).map((n) => n.id);
+
+/** The repository a checkout is of, as its origin names it (owner/name's name), else its directory's name. */
+function repoNameOf(cwd: string): string {
+  const r = spawnSync("git", ["-C", cwd, "remote", "get-url", "origin"], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] });
+  const origin = r.status === 0 ? r.stdout.trim() : "";
+  return origin.replace(/\.git$/, "").replace(/\/+$/, "").split(/[/:]/).pop() || path.basename(cwd);
 }
 
 // LE1.4 one live run per cause: a run the server could not register must not
@@ -1422,16 +1610,18 @@ async function executeRemoteHumanGate(
     .filter(e => e.label)
     .map((e) => ({ ...parseGateEdgeLabel(e.label!), target: e.to }));
   const payload = gatePayload(node, graph, context);
-  // A run its spawner started asks from the spawner, so only a run with none names its subject.
-  if (options.spawnerSession) delete payload.subject_conversation_id;
   // A resumed run never asks again what its gate already asked: an answer
   // that came while nothing drove the run is taken as given, and a gate
   // still open is waited on, not posted twice (runResume.ts).
   const resumed = options.resumed?.gate?.node_id === node.id ? options.resumed.gate : null;
   if (options.resumed) options.resumed.gate = null;
+  // Why nobody's answer can come, kept for the run's stop: without it a gate that could not ask ended the run as a
+  // dead end ("no outgoing edge from land__card__decide (outcome failure)", ct-109011 on Dec 15) with its cause lost.
+  delete context[gateErrorKey(node.id)];
+  const failed = (why: string) => { context[gateErrorKey(node.id)] = why; };
   const ask = (asked: typeof choices) => resumed?.response ? Promise.resolve(resumed.response)
-    : resumed?.open ? pollGate(options)
-    : reportGate(options, node.id, payload, asked);
+    : resumed?.open ? pollGate(options, failed)
+    : reportGate(options, node.id, payload, asked, failed);
 
   console.log(`\n${c.bold}${c.magenta}  Human gate: ${node.label} (${resumed?.response ? "answered while the run was down" : "waiting for web response"})${c.reset}`);
 
@@ -1452,24 +1642,21 @@ async function executeRemoteHumanGate(
 
   for (;;) {
     // The human's message is context for the next hand.
-    context["human.message"] = response;
+    context["human.message"] = ownWordsOf(response);
 
-    // Match: exact key, OR message starts with "key:" / "key " / "[key]" prefix
+    // The key alone, or the key opening the reply (matchGateChoice). It reads the reply as sent, so a person's own
+    // words behind the server's lead never match; past the match, every reader gets the words as written (ownWordsOf).
     const trimmed = response.trim();
-    const match = choices.find(ch => {
-      const k = ch.key.toUpperCase();
-      const r = trimmed.toUpperCase();
-      return r === k
-        || r.startsWith(k + ":")
-        || r.startsWith(k + " ")
-        || r.startsWith(`[${k}]`);
-    });
+    const match = matchGateChoice(trimmed, choices);
+    const said = ownWordsOf(trimmed);
 
     if (match) {
       // Strip the key prefix from the message so the agent gets clean instructions
       const stripped = trimmed.replace(new RegExp(`^\\[?${match.key}\\]?[:\\s]*`, "i"), "").trim();
-      // A bare key ("A") is the choice, not a note: nothing to hand on.
-      if (stripped) context["human.message"] = stripped;
+      // A bare key ("A") is the choice, not a note: nothing to hand on, and neither is the option's own label the card
+      // hands back with its key ("S: Approve merge"), which a later brief read as the person's words.
+      const plain = (t: string) => t.replace(/^\[.\]\s*/, "").replace(/[.!\s]+$/, "").toLowerCase();
+      if (stripped && plain(stripped) !== plain(match.label)) context["human.message"] = stripped;
       else delete context["human.message"];
       context["human.gate.selected"] = match.key;
       context["human.gate.label"] = match.label;
@@ -1491,36 +1678,15 @@ async function executeRemoteHumanGate(
     const answerer = node.asker || node.answerer;
     const asker = answerer ? graph.nodes.get(answerer) : undefined;
     if (asker) {
-      context["human.gate.question"] = trimmed;
+      context["human.gate.question"] = said;
       context["human.gate.target"] = asker.id;
       console.log(`  ${c.yellow}? question back to ${asker.label}${c.reset}`);
       return "success";
     }
     console.log(`  ${c.yellow}? a question, not a choice: asking again${c.reset}`);
-    const doc = [`**You asked:** ${trimmed}`, payload.doc_md].filter(Boolean).join("\n\n");
-    response = await reportGate(options, node.id, { ...payload, doc_md: doc }, choices);
+    response = await reportGate(options, node.id, { ...payload, doc_md: `**You asked:** ${said}` }, choices, failed);
     if (!response) return "failure";
   }
-}
-
-// Extract key from label like "[A] Approve" → "A"
-function extractKey(label: string): string {
-  const m = label.match(/^\[(.)\]/);
-  return m ? m[1] : label[0];
-}
-
-async function promptUser(question: string): Promise<string> {
-  return new Promise(resolve => {
-    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-    rl.question(question, answer => {
-      rl.close();
-      resolve(answer);
-    });
-  });
-}
-
-async function waitForEnter(label: string): Promise<void> {
-  await promptUser(`  ${label} — press Enter to continue`);
 }
 
 // ─── Prompt building ──────────────────────────────────────
@@ -1530,12 +1696,16 @@ export { answersGate, buildNodePrompt, expandAgentPrompt, expandPromptVars, PRES
 // ─── Main runner ──────────────────────────────────────────
 
 export interface RunOptions {
+  /** The flow's slug as the run's row has it, which a restart the run names runs it by (refreezeWords). */
+  flowSlug?: string;
   autoApprove?: boolean;
   dryRun?: boolean;
   goalOverride?: string;
   agentTimeout?: number;
   cwd?: string;
   runId?: string;
+  /** The attempt of the run this runner drives (runResume.ts runAttempt), named in its claim on the run. */
+  attempt?: number;
   convexSiteUrl?: string;
   apiToken?: string;
   taskId?: string;
@@ -1556,10 +1726,15 @@ export interface RunOptions {
   presenterGraceMs?: number;
   /** How long a hand asked for its missing handoff has before a finished reading counts (HANDOFF_ASK_GRACE_MS; tests shorten it). */
   handoffAskGraceMs?: number;
+  /** How long a reviewer that left no verdict has to take the ask to finish (VERDICT_ASK_GRACE_MS; tests shorten it). */
+  verdictAskGraceMs?: number;
+  /** How often a subject station held on its task's wait reads the task again (subjectTurn.ts TASK_WAIT_READ_MS; tests shorten it). */ taskWaitReadMs?: number;
   /** Continue this run row from where it stands instead of from start (runResume.ts). */
   resume?: ResumeRow;
-  /** Set by runWorkflow on a resume: the gate and the hand the node it resumes at left open, each taken once. */
-  resumed?: Pick<ResumePoint, "node_id" | "gate" | "hands" | "finished">;
+  /** The resume is the daemon's own, after its runner died: a station it must not run again fails (automaticResumeRefusal). */
+  automaticResume?: boolean;
+  /** Set by runWorkflow on a resume: the gate and the hand the node it resumes at left open, and why it fails instead of running, each taken once. */
+  resumed?: Pick<ResumePoint, "node_id" | "gate" | "hands" | "finished"> & { refused?: string };
   /**
    * How this run continues in a fresh runner (the daemon's runner passes one
    * that hands off and exits; runResume.ts handOffRun). Given, a gate answered
@@ -1594,6 +1769,8 @@ function stopIfEnded(options: RunOptions): void {
 function stationEnv(options: RunOptions): Record<string, string> {
   return options.runSession ? { [RUN_CONVERSATION_ENV]: options.runSession } : {};
 }
+
+const slotHolder = (node: WorkflowNode, options: RunOptions): string => `${node.label} of ${options.taskId ?? options.runId ?? "a local run"}`;
 
 /**
  * What a command station watches while its script runs: whether a person stopped the run. A cancel from the web
@@ -1646,9 +1823,11 @@ async function pinnedElsewhere(options: RunOptions): Promise<boolean> {
  * of those sites (ct-49593). `task_source` names where the prose came from, in the fence an agent reads it in
  * (nodePrompt agentFacingContext): "task ct-N · imported from github acme/api#412".
  */
-export function taskProseVars(task: any): { task_title: string; task_source: string; task_description: string } {
+export function taskProseVars(task: any): { task_title: string; task_name: string; task_source: string; task_description: string } {
   return {
     task_title: inlineForeignText(task.title),
+    // The task's generated short name ("Advisor matching"), empty until the naming pass reaches it.
+    task_name: inlineForeignText(task.short_title || ""),
     task_source: foreignTaskSource(task),
     task_description: capForeignText(escapeForeignControlChars(task.description || ""), FOREIGN_TEXT_CAPS.descriptionChars),
   };
@@ -1768,35 +1947,16 @@ function detectDefaultBranch(cwd: string): string {
   return "main";
 }
 
-// A person decides what happens next (the-line.md L4): a review reject or
-// retries exhausted queues a blocking decision from the session that started
-// the run. Without one (a daemon run with no spawner) the comment says so.
-async function queueTaskDecision(options: RunOptions, question: string, note: string, nodeId: string): Promise<boolean> {
-  if (!options.taskId || !options.spawnerSession) return false;
-  const result = await cliCall(options, "/cli/decide", {
-    session_id: options.spawnerSession,
-    task: options.taskId,
-    // A failure gate is the run's decision too (the-line.md L4).
-    ...(options.runId ? { workflow_run_id: options.runId, gate_node_id: nodeId } : {}),
-    question,
-    options: [
-      { label: "Reopen for another implement round", description: "Run the line on this task again. If the reason below is outside the change, fix that first or the run stops the same way." },
-      { label: "Drop the task", description: "Close the task and land nothing." },
-      { label: "I will take it myself", description: "The task stays parked in review for you to finish by hand." },
-    ],
-    context_md: note.slice(0, 4000),
-    blocking: true,
-  });
-  return !!result;
-}
-
 // A station's name, fixed at spawn: the node and what it works on, so the row
 // reads on its own ("Prove · ct-42") instead of a title drawn from the
 // unattended preamble every station's prompt opens with. A station that
 // presents a decision is the session a person talks the fix over with, and its
-// title shows wherever they meet it (the decision's chat, its page's bar): it
-// is named by the problem, in the problem's own words.
+// title shows wherever they meet it (the inbox's decision card, the decision's
+// chat, its page's bar): it carries the problem's short name, the way a person
+// would say it, and the problem itself only until the task has one.
 export function stationTitle(node: Pick<WorkflowNode, "id" | "label">, context: Record<string, string>, presents = false): string {
+  const name = context["task_name"]?.trim();
+  if (presents && name) return name;
   const problem = context["task_title"]?.replace(/\s+/g, " ").trim();
   if (presents && problem) return problem.length > 100 ? `${problem.slice(0, 99).trimEnd()}…` : problem;
   const subject = context["task_id"] || context["plan_id"] || context["goal"];
@@ -1808,7 +1968,7 @@ export function stationTitle(node: Pick<WorkflowNode, "id" | "label">, context: 
 // blocked or needs_context already parked the task in review: keep it there.
 // Retries exhausted parks it in review as blocked. Anything else (a killed
 // hand, a hand that ended without a handoff) returns it to open. Either way
-// a blocker comment says what happened, and a parked task gets a decision.
+// a blocker comment says what happened; no card is posted for it.
 async function returnTaskOnFailure(options: RunOptions, graph: WorkflowGraph, state: WorkflowRunState): Promise<void> {
   // A dry run validates the graph; it never moves or comments on the real task.
   if (!options.taskId || options.dryRun) return;
@@ -1818,8 +1978,7 @@ async function returnTaskOnFailure(options: RunOptions, graph: WorkflowGraph, st
   if (closed && (closed.status === "done" || closed.status === "dropped")) return;
   // A station's visit limit, or a way back to the session that ran out (subjectStation.sentBackWords).
   const exhausted = /max_visits|sent the change back \d+ times/.test(state.failReason || "");
-  const handoff = state.context["handoff"];
-  const parkedByHand = handoff === "blocked" || handoff === "needs_context";
+  const parkedByHand = !!handedBack(state);
   // The card names the station's session, which a nested worker no longer
   // puts in the inbox on its own, so the blocker leads straight there.
   const card = taskStopCard(graph, state, options.taskId);
@@ -1833,7 +1992,14 @@ async function returnTaskOnFailure(options: RunOptions, graph: WorkflowGraph, st
   if (stoppedAt?.machine) {
     await cliCall(options, "/cli/work/update", { short_id: options.taskId, status: "in_review" });
     const why = (state.failReason ?? "").replace(/^Stopped:\s*/, "");
-    await runComment(options, "note", `${why}${output}`, { toOwner: !subjectOf(state.context) });
+    // A flow that names who answers for its machinery hands the stop to that role as a task the problem waits on.
+    const owned = graph.machine_owner
+      ? await fileMachineStop((route, body) => cliCall(options, route, body), {
+        owner: graph.machine_owner, flow: graph.name, flowLabel: graph.label, stopId: stoppedAt.id, stopLabel: stoppedAt.label || stoppedAt.id,
+        why, taskId: options.taskId, projectPath: state.context["project_path"], ...(options.runId ? { runUrl: runPageUrl(options.runId) } : {}),
+      })
+      : null;
+    await runComment(options, "note", `${why}${owned ? `\n\nFiled for ${graph.machine_owner} as ${owned}; this problem waits on it.` : graph.machine_owner ? `\n\nThe task for ${graph.machine_owner} could not be found or filed, so nothing waits on it yet.` : ""}${output}`, { toOwner: !subjectOf(state.context) });
     return;
   }
   // A run that stopped on purpose (a stop exit), or any failure on a graph
@@ -1852,10 +2018,8 @@ async function returnTaskOnFailure(options: RunOptions, graph: WorkflowGraph, st
       ? { short_id: options.taskId, status: "in_review", execution_status: "blocked" }
       : { short_id: options.taskId, status: "open" });
   }
-  if (parkedByHand || exhausted) {
-    const queued = await queueTaskDecision(options, card.question, card.body || card.summary, state.currentNodeId);
-    if (!queued) text += "\n\nNo decision queued: the run has no owning session.";
-  }
+  // A run parked by hand or out of rounds asks nobody a canned question: the blocker says what happened, and the
+  // session that owns the work settles it (presenter.md, "Whether to ask at all").
   await runComment(options, "blocker", text);
 }
 
@@ -1968,7 +2132,7 @@ async function reportRunner(options: RunOptions, nodeId: string, payload: Record
   if (await reportProgress(options, { current_node_id: nodeId, ...payload })) return;
   await reportProgress(options, { current_node_id: nodeId, node_id: nodeId, node_status: "running", ...payload });
 }
-const PROGRESS_ENRICHMENTS = ["visits", "waiting_on_session"];
+const PROGRESS_ENRICHMENTS = ["visits", "waiting_on_session", "free_visit"];
 
 // A gate with a presenting station (`asker=`) decides on the card that station
 // posted and asks no question of its own. With no card of it standing, nobody
@@ -1993,8 +2157,9 @@ async function presentAgain(node: WorkflowNode, graph: WorkflowGraph, context: R
 async function reportGate(
   options: RunOptions,
   nodeId: string,
-  payload: ReturnType<typeof gatePayload>,
-  choices: Array<{ key: string; label: string; description?: string; target: string }>
+  payload: ReturnType<typeof gatePayload> & { doc_md?: string },
+  choices: Array<{ key: string; label: string; description?: string; target: string }>,
+  failed: (why: string) => void = () => {},
 ): Promise<string | null> {
   if (!options.runId || !options.convexSiteUrl || !options.apiToken) return null;
   try {
@@ -2010,18 +2175,24 @@ async function reportGate(
       }),
     });
     const asked = await resp.json().catch(() => null) as { error?: string; present_again?: boolean } | null;
+    if (asked?.error && payload.reask_since && /reask_since/.test(asked.error)) return reportGate(options, nodeId, withoutReask(payload), choices, failed); // a backend from before it
     if (asked?.present_again) return PRESENT_AGAIN;
     // Nobody was asked: stop here so the failure path says why, rather than
     // wait on an answer that cannot come.
     if (asked?.error) {
       console.log(`  ${c.red}gate not asked${c.reset}: ${asked.error}`);
+      failed(`The gate asked nobody: ${asked.error}`);
       return null;
     }
-  } catch {
+  } catch (err) {
+    failed(`The gate could not be posted: ${err instanceof Error ? err.message : String(err)}`);
     return null;
   }
-  return pollGate(options);
+  return pollGate(options, failed);
 }
+
+/** Where a gate that could not ask keeps why, for the run's stop. */
+export const gateErrorKey = (nodeId: string) => `${nodeId}.gate_error`;
 
 /**
  * A gate was answered: when the graph's files or the runner's code changed
@@ -2064,7 +2235,7 @@ export function gatePollIntervalMs(waitedMs: number, override?: number): number 
 // A gate waits on a person for as long as they take: hours, or days. It ends
 // only with an answer or when the run leaves "paused" (withdrawn, cancelled);
 // a clock ending the wait would read as an answer nobody gave.
-async function pollGate(options: RunOptions): Promise<string | null> {
+async function pollGate(options: RunOptions, failed: (why: string) => void = () => {}): Promise<string | null> {
   if (!options.runId || !options.convexSiteUrl || !options.apiToken) return null;
   const startedAt = Date.now();
   for (;;) {
@@ -2082,7 +2253,10 @@ async function pollGate(options: RunOptions): Promise<string | null> {
       // Only the run's own status ends the wait. A refused or errored poll (an
       // overloaded backend answers {error} with no status) is a poll that
       // failed, not a gate taken back: four trial gates died that way at once.
-      if (resp.ok && typeof data.status === "string" && data.status !== "paused") return null;
+      if (resp.ok && typeof data.status === "string" && data.status !== "paused") {
+        failed(`The run left the gate before anyone answered: the run is ${data.status}, not paused at it`);
+        return null;
+      }
     } catch {}
   }
 }
@@ -2097,6 +2271,20 @@ export type WorkflowRunOutcome = "completed" | "failed" | "invalid";
 
 export async function runWorkflow(graph: WorkflowGraph, options: RunOptions = {}): Promise<WorkflowRunOutcome> {
   const cwd = options.cwd || process.cwd();
+  // What the repository's default branch says before anything runs (its ship mode), read only for a flow whose start
+  // routes on it: a start it decides runs, and shows, only its own path. A resumed run keeps the start it took and the
+  // facts it saved, and never reads them again: a main that says otherwise now cannot move it or pick its commands.
+  let facts: Record<string, string> = {};
+  try {
+    if (!options.resume) facts = factsFor(graph, cwd);
+    graph = runGraph(graph, facts, options.resume ? { resumeAt: options.resume.current_node_id } : {});
+  } catch (err) {
+    if (!(err instanceof StartFactsError)) throw err;
+    console.error(`${c.red}✗ ${err.message}${c.reset}`);
+    const start = [...graph.nodes.values()].find((n) => n.type === "start");
+    if (options.runId && !options.dryRun && start) await reportProgress(options, profileFailure(start.id, err.message));
+    return "invalid";
+  }
 
   if (options.goalOverride) {
     graph.goal = options.goalOverride;
@@ -2108,6 +2296,8 @@ export async function runWorkflow(graph: WorkflowGraph, options: RunOptions = {}
   if (errors.length > 0) {
     console.error(`${c.red}Workflow validation errors:${c.reset}`);
     errors.forEach(e => console.error(`  ${c.red}✗ ${e}${c.reset}`));
+    const start = [...graph.nodes.values()].find((n) => n.type === "start");
+    if (options.runId && !options.dryRun) await reportProgress(options, invalidGraphFailure(start?.id ?? "start", errors));
     return "invalid";
   }
 
@@ -2115,7 +2305,12 @@ export async function runWorkflow(graph: WorkflowGraph, options: RunOptions = {}
 
   const initialContext: Record<string, string> = {};
   initialContext["project_path"] = cwd;
+  Object.assign(initialContext, facts);
   initialContext["default_branch"] = detectDefaultBranch(cwd);
+  // What the run's messages are signed with when it has no session of its own (sendToSubject).
+  initialContext["flow_label"] = graph.label || graph.name;
+  // The repository the run merges into, which its cards name (gatePayload).
+  initialContext["repo_name"] = repoNameOf(cwd);
   // Where a reviewer's diff starts ($diff_base...$branch): the default branch as the remote has it (a local one can
   // lag), unless the run's change says where it was cut.
   initialContext["diff_base"] = defaultDiffBase(cwd, initialContext["default_branch"]);
@@ -2147,14 +2342,15 @@ export async function runWorkflow(graph: WorkflowGraph, options: RunOptions = {}
     return "invalid";
   }
   Object.assign(initialContext, profile);
+  pinDirectCommands(initialContext);
   // A run with no cause keeps its files under its own id, so a resume finds them.
   initialContext["run_dir"] = lineRunDir(cwd, !initialContext["task_id"] && options.runId ? `${slugPart(graph.name)}-${slugPart(options.runId)}` : runSlug(graph, initialContext, "run"));
   // A change frozen for this run (flows.md FL4) waits on its own branch and worktree: every station starts on it.
-  Object.assign(initialContext, frozenChangeContext(initialContext["run_dir"]));
+  Object.assign(initialContext, frozenChangeContext(initialContext["run_dir"], cwd));
 
   if (options.continueFresh) options.loadedStamp = runnerStamp(graph);
   // One runner per run: a resume never drives a run a live runner holds.
-  const claim = options.runId && !options.dryRun ? claimRun(options.runId) : null;
+  const claim = options.runId && !options.dryRun ? claimRun(options.runId, options.attempt) : null;
   if (claim && "heldBy" in claim) {
     console.error(`${c.yellow}Run ${options.runId} is already driven by pid ${claim.heldBy} on this machine${c.reset}`);
     return "invalid";
@@ -2176,8 +2372,9 @@ export async function runWorkflow(graph: WorkflowGraph, options: RunOptions = {}
     return "failed";
   } finally {
     await parker?.stop();
-    // A run that ended mid-station (on the server, or by a throw) leaves no browser behind either.
-    if (!options.dryRun) await stopRunBrowser(cwd, ran.state?.context ?? initialContext);
+    // A run that ended mid-station (on the server, or by a throw) leaves no browser behind either,
+    // and a preview the run brought up and no Ship freed goes with it.
+    if (!options.dryRun) { await stopRunBrowser(cwd, ran.state?.context ?? initialContext); if (ran.state) await freeRunPreview(cwd, ran.state.context); }
     claim?.release();
     // Whatever ended the run (it completed, failed, or was cancelled on the server), its
     // worktree goes once main holds all of it; its branch stays (runWorktree.ts).
@@ -2204,7 +2401,10 @@ async function driveRun(
     ? resumePoint(graph, options.resume, readCheckpoint(initialContext["run_dir"], options.runId))
     : null;
   if (options.resume && !resumeAt) {
-    console.error(`${c.red}✗ cannot resume: the run stands at ${options.resume.current_node_id ?? "no node"}, which this graph does not have${c.reset}`);
+    const why = `the run stands at ${options.resume.current_node_id ?? "no node"}, which this graph does not have`;
+    console.error(`${c.red}✗ cannot resume: ${why}${c.reset}`);
+    const refused = resumeRefused(options.resume, deviceId(), why);
+    if (options.runId && !options.dryRun && refused) await reportProgress(options, refused);
     return "invalid";
   }
 
@@ -2232,6 +2432,15 @@ async function driveRun(
     // What the run learned before stays; what every run reads fresh (the
     // task, the profile, the run's ids) is read again.
     state.context = { ...resumeAt.context, ...initialContext };
+    // The working tree's profile came in above: a direct run checks and lands with the commands its facts saved.
+    pinDirectCommands(state.context);
+    if (!holdsItsFacts(graph, state.context)) {
+      const why = "this run went its way on facts its checkpoint held, and this machine has no checkpoint of it";
+      console.error(`${c.red}✗ cannot resume: ${why}${c.reset}`);
+      const refused = resumeRefused({ ...options.resume!, current_node_id: resumeAt.node_id }, deviceId(), why);
+      if (options.runId && !options.dryRun && refused) await reportProgress(options, refused);
+      return "invalid";
+    }
     state.visitCounts = resumeAt.visit_counts;
     for (const [id, n] of Object.entries(state.visitCounts)) state.context[`${id}.visits`] = String(n);
     state.completed = resumeAt.completed;
@@ -2247,7 +2456,7 @@ async function driveRun(
     // A run waiting days at its card can lose its checkout; its branch puts it back, if what it runs first uses it.
     const first = [graph.nodes.get(resumeAt.node_id), ...refreshedOnResume(graph, state.completed)];
     if (!options.dryRun && first.some((n) => n && usesRunTree(n, graph))) await restoreRunTree(cwd, state.context);
-    options.resumed = { node_id: resumeAt.node_id, gate: resumeAt.gate, hands: resumeAt.hands, finished: resumeAt.finished };
+    options.resumed = { node_id: resumeAt.node_id, gate: resumeAt.gate, hands: resumeAt.hands, finished: resumeAt.finished, refused: (options.automaticResume && automaticResumeRefusal(options.flowSlug, resumeAt.node_id)) || undefined };
     console.log(`${c.dim}Resuming at ${graph.nodes.get(resumeAt.node_id)?.label ?? resumeAt.node_id} (state from the ${resumeAt.from})${c.reset}`);
     // The line's own text is read as it is now (line-versions.md LV4).
     for (const node of refreshedOnResume(graph, state.completed)) await executeCommand(node, state.context, cwd, {}, stationEnv(options));
@@ -2282,7 +2491,7 @@ async function driveRun(
 
   // An exit with `stop` ends the run on purpose, in the graph's own words for why.
   if (current.type === "exit" && current.stop && !state.failed) {
-    const why = expandPromptVars(current.stop, graph, state.context).trim().replace(/\s+/g, " ");
+    const why = sessionEndWords(expandPromptVars(current.stop, graph, state.context)).trim().replace(/\s+/g, " ");
     state.failed = true;
     state.failReason = `Stopped: ${(why || current.label).slice(0, 1000)}`;
     state.context["stopped_at"] = current.id;
@@ -2318,17 +2527,18 @@ async function driveRun(
   }
 
   if (current.type === "exit" && !state.failed) {
-    console.log(`\n${c.bold}${c.green}━━━ Workflow complete ━━━${c.reset}`);
+    console.log(`\n${c.bold}${c.green}━━━ ${completeBanner(lastSaid(graph, state.completed, state.context))} ━━━${c.reset}`);
     console.log(`${c.dim}Nodes: ${state.completed.join(" → ")}${c.reset}`);
-    // A reject verdict ends the run but not the task: it sits at open as
-    // blocked until a person decides (the-line.md L4).
+    // A reject verdict ends the run but not the task: it stays open with the reviewer's note as a blocker, and no
+    // card is posted (the-line.md L4): the session that owns the work settles what comes next.
     if (options.taskId && state.context["review_verdict"] === "reject") {
-      const note = state.context["review_note"] ? `Reviewer note:\n${state.context["review_note"]}` : "The reviewer rejected the branch.";
-      const queued = await queueTaskDecision(options, `${quotedTitle(state.context, options.taskId)}: review rejected. What next?`, note, current.id);
-      await runComment(options, "blocker", `Review rejected; task left open as blocked.${queued ? " Decision queued to the run's owner." : " No decision queued: the run has no owning session."}`);
+      const note = state.context["review_note"] ? `\n\nReviewer note:\n${state.context["review_note"]}` : "";
+      await runComment(options, "blocker", `Review rejected; task left open.${note}`);
     }
     await parker?.stop();
-    const retired = await retireSubject(options, state.context, cwd);
+    const kept = subjectKept(graph, state.completed, current);
+    if (kept) console.log(`${c.dim}  the session the change came from stays: the run ended at ${current.label}${kept === current ? "" : `, past ${kept.label}`}, which leaves something for a person${c.reset}`);
+    const retired = kept ? null : await retireSubject(options, state.context, cwd);
     if (options.runId) {
       await reportProgress(options, {
         current_node_id: current.id,
@@ -2341,7 +2551,7 @@ async function driveRun(
 
     // A retired subject is not told, nor one already stopped: the send would revive it just to read that the run is
     // over. A failed run's end message (below) revives it on purpose, so the failure reaches someone.
-    if (!retired) await tellSubject(options, state.context, runEndMessage(graph, { taskId: options.taskId, endLabel: current.label, failed: false, lastOutput: lastSaid(state) }), { key: "end", unless: (row) => !!row?.is_killed });
+    if (!retired) await tellSubject(options, state.context, runEndMessage(graph, { taskId: options.taskId, endLabel: current.label, failed: false, lastOutput: lastSaid(graph, state.completed, state.context) }), { key: "end", unless: (row) => !!row?.is_killed });
 
     // Log completion to bound plan
     if (options.planId && options.apiToken && options.convexSiteUrl && !options.dryRun) {
@@ -2379,10 +2589,11 @@ async function driveRun(
     const requeued = diskFull && options.taskId ? await requeueAfterDiskFull((route, body) => cliCall(options, route, body), options.taskId) : null;
     if (requeued) console.log(requeued.text);
     if (!requeued?.queued) await returnTaskOnFailure(options, graph, state); // a refused requeue (a trial's) fails as usual
-    // A run that got past a ship step's success landed its change, whatever stopped it after.
-    const landed = state.completed.some((id) => /(^|__)(shipped|landed)$/.test(id));
+    // Landed is git's to say (changeLanded), never a station's name: onefix's `shipped` is its card's Ship answer (ct-97798).
+    const landed = !options.dryRun && await (await import("./awaitDeploy.js")).changeLanded(cwd, landingIds(graph), state.context);
+    const rounds = /^max_visits=/.test(state.failReason ?? "") ? roundsOut(graph, state) : null; // out of rounds: name what sent the last one back
     await parker?.stop();
-    await tellSubject(options, state.context, runEndMessage(graph, { taskId: options.taskId, endLabel: current.label, failed: true, failReason: state.failReason, landed }), { key: "end" });
+    await tellSubject(options, state.context, runEndMessage(graph, { taskId: options.taskId, endLabel: current.label, failed: true, failReason: rounds ? `it ${rounds.ran}` : state.failReason, detail: rounds?.detail, landed, whole: !!current.whole_stop }), { key: "end" });
     return "failed";
   }
   return "completed";
@@ -2450,14 +2661,15 @@ async function runNodeLoop(
       break;
     }
 
-    // A run that waited days at a card runs the commands the profile names now.
-    const profile = currentLineVars(cwd);
-    if (profile instanceof LineProfileError) {
+    // A run that waited days at a card runs the commands the profile names now, and nothing once its checkout is gone.
+    const profile = currentLineVars(cwd), gone = options.dryRun ? null : checkoutGone(cwd);
+    if (gone || profile instanceof LineProfileError) {
       state.failed = true;
-      state.failReason = profileFailure(current.id, profile.message).fail_reason;
+      state.failReason = gone ? `${gone}, so the run stopped at ${current.label}` : profileFailure(current.id, (profile as LineProfileError).message).fail_reason;
       break;
     }
     Object.assign(state.context, profile);
+    pinDirectCommands(state.context);
 
     // ── Stage 2: Print node header ────────────────────────────────────────────
     const icon = nodeIcon(current);
@@ -2467,9 +2679,9 @@ async function runNodeLoop(
     // waits outside it for a place, and the station's clock starts once the place is the run's.
     const stationCap = Number(state.context[`line.caps.stations.${current.id}`] || 0);
     if (stationCap > 0 && options.runId && !options.dryRun) await waitForStationPlace(current, stationCap, options);
-    // A runner alive through days at a hold loses its checkout as a parked one does (ct-68695 at the Eval wallet).
-    // Only a station that uses the tree puts it back, once it holds its place: a run waiting at Queue holds none.
-    if (!options.dryRun && usesRunTree(current, graph)) await restoreRunTree(cwd, state.context);
+    // A runner alive through days at a hold loses its checkout as a parked one does (ct-68695); only a station that uses the tree puts it back, once it holds its place (a run at Queue holds none), and a branch a newer run took stops the run.
+    const taken = !options.dryRun && usesRunTree(current, graph) ? await restoreRunTree(cwd, state.context) : null;
+    if (taken) { state.failed = true; state.failReason = `Stopped: ${taken}`; break; }
 
     // ── Stage 3: Execute node ─────────────────────────────────────────────────
     if (options.runId) {
@@ -2477,7 +2689,8 @@ async function runNodeLoop(
         current_node_id: current.id,
         node_id: current.id,
         node_status: "running",
-        visits,
+        // A free entry says so: one asked again in place (a wait that ran out) keeps its clock on the server (stationStay).
+        visits, ...(free ? { free_visit: true } : {}),
       });
     }
     stopIfEnded(options);
@@ -2500,7 +2713,8 @@ async function runNodeLoop(
     } else if (current.type === "start") {
       outcome = "success";
     } else if (current.type === "command") {
-      outcome = await executeCommand(current, state.context, cwd, stationWatch(options), stationEnv(options));
+      outcome = options.resumed?.refused && options.resumed.node_id === current.id ? refuseResumedStation(current, state.context, options.resumed)
+        : await withStationSlot(current, state.context, () => executeCommand(current, state.context, cwd, stationWatch(options), stationEnv(options)), { what: slotHolder(current, options), watch: stationWatch(options) });
     } else if (current.type === "call") {
       outcome = await executeCallNode(current, graph, state.context, cwd, options);
     } else if (current.type === "human" && options.runId) {
@@ -2515,7 +2729,7 @@ async function runNodeLoop(
     } else if ((current.type === "agent" || current.type === "prompt") && current.backend === "subject") {
       // The station is the subject's own: nothing parks it while it works on the brief.
       await parker?.pause();
-      outcome = await executeSubjectNode(current, graph, state.context, cwd, options);
+      outcome = await executeSubjectNode(current, graph, state.context, cwd, options, () => checkpoint());
       parker?.resume();
     } else if ((current.type === "agent" || current.type === "prompt") && current.backend === "session") {
       outcome = await executeSessionNode(current, graph, state.context, cwd, options, () => checkpoint());
@@ -2543,17 +2757,11 @@ async function runNodeLoop(
         current_node_id: current.id,
         node_id: current.id,
         // A gate's outcome is the key it was answered with ("s" for Ship):
-        // only "failure" is a failed node.
-        node_status: outcome === "failure" ? "failed" : "completed",
-        outcome,
+        // only "failure" is a failed node, and a no_slot with nowhere to go.
+        node_status: outcome === "failure" || (outcome === NO_SLOT && !current.no_slot) ? "failed" : "completed",
+        outcome: reportedOutcome(current.id, state.context, outcome),
         session_id: state.context[`${current.id}.session_id`],
-        // A station script's own words (the dissolve station's JSON, a
-        // check's failure) are what its node shows; an agent's is what it
-        // concluded, so the run reads it without loading the transcript.
-        result_preview: current.type === "command" || current.type === "call"
-          ? [resultPreview(state.context[`${current.id}.output`] ?? ""), state.context[`${current.id}.notes`]].filter(Boolean).join("\n") || undefined
-          : current.type === "agent" || current.type === "prompt" ? agentResultPreview(state.context[`${current.id}.output`] ?? "")
-          : undefined,
+        result_preview: stationPreview(current, state.context),
         // A call node's cost, as the server charged it (learning-loop.md LL10).
         cost_usd: current.type === "call" ? Number(state.context[`${current.id}.cost_usd`] ?? 0) : undefined,
       });
@@ -2601,6 +2809,7 @@ async function runNodeLoop(
     state.context[`${current.id}.outcome`] = outcome;
     nodeOutcomes[current.id] = outcome;
     state.completed.push(current.id);
+    noteSinceAnswer(current, graph, state.context, outcome);
 
     // A hand killed for outliving its node is a stall, not a routable outcome
     // (the-line.md L4): the run ends here and the bound task returns to open.
@@ -2652,16 +2861,18 @@ async function runNodeLoop(
     // failure, and would carry a red branch on as if it passed (a loop's "again != true" went on, a "verdict = pass"
     // shipped with CI red). With no such edge it takes its retry_target, or its fanout's, or the run stops (below).
     const faninFailed = current.type === "parallel_fanin" && outcome === "failure";
+    const unstarted = takeUnstarted(state.context, current.id) && outcome === "failure";
     delete state.context["station_dead"];
-    // A subject's change found already on upstream when frozen again has nothing left to check or land: the run goes
-    // to its exit and ends done, rather than back through stages that would read an empty change.
-    const landedExit = current.backend === "subject" && outcome === "success" && state.context["change_landed"]
-      ? [...graph.nodes.values()].find((n) => n.type === "exit" && !n.stop && !n.segment_exit) ?? null : null;
+    const landedExit = outcome === "success" ? landedExitOf(graph, current, state.context) : null;
     if (landedExit) console.log(`  ${c.green}✓${c.reset} the change is already on upstream at ${state.context["change_landed"].slice(0, 10)}: the run ends done`);
-    const next = landedExit ? landedExit : stationBlocked
+    // A station that waited out its machine slot goes where its no_slot= says, or stops the run (stationSlot.ts).
+    const noSlot = outcome === NO_SLOT;
+    const next = noSlot ? (current.no_slot ? graph.nodes.get(current.no_slot) ?? null : null) : landedExit ? landedExit : stationBlocked
       ? resolveNextNode({ ...graph, edges: graph.edges.filter((e) => e.from !== current.id || /\bhandoff\b/.test(e.condition ?? "")) }, current, state.context)
       : stationDead || faninFailed
         ? resolveNextNode({ ...graph, edges: graph.edges.filter((e) => e.from !== current.id || /\boutcome\b/.test(e.condition ?? "")) }, current, state.context)
+      : unstarted
+        ? resolveNextNode(unstartedGraph(graph, current.id), current, state.context)
       : unanswered
         ? resolveNextNode({ ...graph, edges: graph.edges.filter((e) => e.from !== current.id || (!e.label && !!e.condition)) }, current, state.context)
       : current.type === "parallel_fanout"
@@ -2672,16 +2883,17 @@ async function runNodeLoop(
         ? findFanin(current, graph)
         : resolveHumanGateTarget(current, graph, state.context)
           || resolveNextNode(graph, current, state.context);
-    if (stationBlocked && next) delete state.context["station_blocked"];
+    if (stationBlocked && next) { delete state.context["station_blocked"]; delete state.context["station_blocked_killed"]; }
     // A gate's answer reaches the session the change came from, unless where it routes says it anyway: a station the
     // session does (a Revise note) or a stop (the run's end message). A question back to the reviewer is no answer.
     if (current.type === "human" && outcome !== "failure" && next && next.backend !== "subject" && next.segment_exit !== "stop" && !state.context["human.gate.question"] && state.context["human.gate.label"]) {
-      await tellSubject(options, state.context, gateAnswerMessage(current.segment_label ?? current.label, state.context["human.gate.label"], state.context["human.message"]), { key: `${current.id}.answer`, quiet: true, unless: (row) => row?.agent_status === "hibernated" });
+      await tellSubject(options, state.context, gateAnswerMessage(current.segment_label ?? current.label, state.context["human.gate.label"], state.context["human.message"], { taskId: options.taskId, branch: state.context["branch"] }), { key: `${current.id}.answer`, quiet: true, unless: (row) => row?.agent_status === "hibernated" });
     }
     if (stationBlocked && !next) {
       console.log(`\n${c.yellow}  '${current.label}' is waiting on a person; the run stops here${c.reset}`);
       state.failed = true;
-      state.failReason = `${current.id} is waiting on a person`;
+      // A killed session waits on nobody any more: its reason says so in the past tense (web runReport reads both).
+      state.failReason = state.context["station_blocked_killed"] === current.id ? `${current.id} stopped: its session was killed while it waited on a person` : `${current.id} is waiting on a person`;
       break;
     }
 
@@ -2713,8 +2925,16 @@ async function runNodeLoop(
       state.failed = true;
       // A dead station says why it left no answer; a routable outcome no edge
       // takes names the fields its edges route on.
-      const saysWhy = stationDead || faninFailed || (current.type === "parallel_fanout" && outcome === "failure");
-      state.failReason = saysWhy && state.context["last_error"] ? state.context["last_error"] : deadEndReason(graph, current.id, outcome, state.context);
+      const saysWhy = stationDead || unstarted || faninFailed || (current.type === "parallel_fanout" && outcome === "failure");
+      // A segment's stop exit the flow does not route on (Land's Not merged on the direct path) ends the run in its
+      // own words: they carry why its station failed, which a dead end's words dropped (ct-111061).
+      const stopWords = current.segment_exit === "stop" ? state.context["stop_reason"] : undefined;
+      const said = unstarted && state.context["last_error"] ? unstartedReason(current, state.context["last_error"]) : state.context["last_error"];
+      const gateError = current.type === "human" && outcome === "failure" ? state.context[gateErrorKey(current.id)] : undefined;
+      state.failReason = noSlot ? state.context[`${current.id}.output`] : saysWhy && said ? said : stopWords || (gateError ? `${current.label || current.id}: ${gateError}` : deadEndReason(graph, current.id, outcome, state.context));
+      // The station's own error stopped the run, whatever handoff the task reads (runFailure handedBack).
+      if (saysWhy && state.context["last_error"]) state.context["stopped_on_error"] = current.id;
+      else delete state.context["stopped_on_error"];
       break;
     }
 
@@ -2724,8 +2944,14 @@ async function runNodeLoop(
     // tell that round from its first and checked its own work again (ct-58757).
     // A station that parks (a hold in front of another) is told what sent the run there even on its first visit, so it
     // can pass it on: ct-61678's Revise note was lost at a hold the run had not passed before (Oct 30).
-    if (state.completed.includes(next.id) || next.parks) state.context["sent_back"] = `${current.label}: ${state.context[`${current.id}.output`] ?? ""}`.trim();
-    else delete state.context["sent_back"];
+    // `sent_back_from` names that station by id, for a script or route that reads which one it was.
+    if (state.completed.includes(next.id) || next.parks) {
+      state.context["sent_back"] = `${current.label}: ${state.context[`${current.id}.output`] ?? ""}`.trim();
+      state.context["sent_back_from"] = current.id;
+    } else {
+      delete state.context["sent_back"];
+      delete state.context["sent_back_from"];
+    }
 
     checkpoint(next.id);
     console.log();
@@ -2733,6 +2959,24 @@ async function runNodeLoop(
   }
 
   return current;
+}
+
+/** The station or end of a finished run that keeps its subject (`keep_subject`): the end itself first, else one it passed. */
+export function subjectKept(graph: WorkflowGraph, completed: ReadonlyArray<string>, end: WorkflowNode): WorkflowNode | null {
+  if (end.keep_subject) return end;
+  return completed.map((id) => graph.nodes.get(id)).find((n) => n?.keep_subject) ?? null;
+}
+
+/**
+ * A subject's change found already on upstream when frozen again has nothing left to check or land: the run goes to
+ * its exit and ends done, rather than back through stages that would read an empty change. A station whose own edges
+ * read `change_landed` routes that case itself (the personal flow deploys what landed), so it has none. Null when the
+ * run goes on by the station's edges.
+ */
+export function landedExitOf(graph: WorkflowGraph, current: WorkflowNode, context: Record<string, string>): WorkflowNode | null {
+  if (current.backend !== "subject" || !context["change_landed"]) return null;
+  if (graph.edges.some((e) => e.from === current.id && /\bchange_landed\b/.test(e.condition ?? ""))) return null;
+  return [...graph.nodes.values()].find((n) => n.type === "exit" && !n.stop && !n.segment_exit) ?? null;
 }
 
 // Human gate edges use the selected key to find the right target
@@ -2749,17 +2993,4 @@ function resolveHumanGateTarget(
     return graph.nodes.get(target)!;
   }
   return null;
-}
-
-function nodeIcon(node: WorkflowNode): string {
-  switch (node.type) {
-    case "start": return "◆";
-    case "exit": return "■";
-    case "human": return "◇";
-    case "command": return "▶";
-    case "agent": return "◉";
-    case "prompt": return "○";
-    case "call": return "◇";
-    default: return "·";
-  }
 }

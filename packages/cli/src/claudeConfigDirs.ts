@@ -21,6 +21,7 @@
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { defaultConfigDir } from "./config/configDir.js";
 
 const CACHE_MS = 60_000;
 let cache: { key: string; at: number; dirs: string[] } | null = null;
@@ -33,38 +34,56 @@ export function defaultClaudeConfigDir(home: string = homeDir()): string {
   return path.join(home, ".claude");
 }
 
+/** The hidden dirs under `home` that may be config dirs: each needs a .claude.json to count. */
+function configDirCandidates(home: string, entries: fs.Dirent[]): string[] {
+  return entries
+    .filter((e) => e.name.startsWith(".") && e.name !== ".claude" && (e.isDirectory() || e.isSymbolicLink()))
+    .map((e) => path.join(home, e.name));
+}
+
+/** The extra config dirs: the marked candidates plus CLAUDE_CONFIG_DIR, sorted, the default excluded. */
+function selectConfigDirs(home: string, marked: string[], envConfigDir?: string): string[] {
+  const found = new Set(marked);
+  if (envConfigDir) found.add(path.resolve(envConfigDir.replace(/^~(?=$|\/)/, home)));
+  found.delete(defaultClaudeConfigDir(home));
+  return [...found].sort();
+}
+
 /** Extra config dirs found under `home`, sorted, the default dir excluded. */
 export function discoverClaudeConfigDirs(home: string, envConfigDir?: string): string[] {
-  const def = defaultClaudeConfigDir(home);
-  const found = new Set<string>();
   let entries: fs.Dirent[] = [];
-  try {
-    entries = fs.readdirSync(home, { withFileTypes: true });
-  } catch {}
-  for (const e of entries) {
-    if (!e.name.startsWith(".") || e.name === ".claude") continue;
-    if (!e.isDirectory() && !e.isSymbolicLink()) continue;
-    const dir = path.join(home, e.name);
-    try {
-      if (fs.statSync(path.join(dir, ".claude.json")).isFile()) found.add(dir);
-    } catch {}
+  try { entries = fs.readdirSync(home, { withFileTypes: true }); } catch {}
+  const marked = configDirCandidates(home, entries).filter((dir) => {
+    try { return fs.statSync(path.join(dir, ".claude.json")).isFile(); } catch { return false; }
+  });
+  return selectConfigDirs(home, marked, envConfigDir);
+}
+
+async function discoverClaudeConfigDirsAsync(home: string, envConfigDir?: string): Promise<string[]> {
+  let entries: fs.Dirent[] = [];
+  try { entries = await fs.promises.readdir(home, { withFileTypes: true }); } catch {}
+  const marked: string[] = [];
+  for (const dir of configDirCandidates(home, entries)) {
+    try { if ((await fs.promises.stat(path.join(dir, ".claude.json"))).isFile()) marked.push(dir); } catch {}
   }
-  if (envConfigDir) {
-    const dir = path.resolve(envConfigDir.replace(/^~(?=$|\/)/, home));
-    if (dir !== def) found.add(dir);
-  }
-  found.delete(def);
-  return [...found].sort();
+  return selectConfigDirs(home, marked, envConfigDir);
+}
+
+function cacheKey(home: string): string {
+  return `${home}\0${process.env.CLAUDE_CONFIG_DIR || ""}`;
+}
+
+function cachedDirs(key: string): string[] | null {
+  return cache && cache.key === key && Date.now() - cache.at < CACHE_MS ? cache.dirs : null;
 }
 
 /** ~/.claude first, then every other config dir Claude Code has run in. */
 export function claudeConfigDirs(home: string = homeDir()): string[] {
-  const env = process.env.CLAUDE_CONFIG_DIR || "";
-  const key = `${home}\0${env}`;
-  const now = Date.now();
-  if (cache && cache.key === key && now - cache.at < CACHE_MS) return cache.dirs;
-  const dirs = [defaultClaudeConfigDir(home), ...discoverClaudeConfigDirs(home, env || undefined)];
-  cache = { key, at: now, dirs };
+  const key = cacheKey(home);
+  const hit = cachedDirs(key);
+  if (hit) return hit;
+  const dirs = [defaultClaudeConfigDir(home), ...discoverClaudeConfigDirs(home, process.env.CLAUDE_CONFIG_DIR || undefined)];
+  cache = { key, at: Date.now(), dirs };
   return dirs;
 }
 
@@ -73,7 +92,105 @@ export function claudeProjectsDirs(home: string = homeDir()): string[] {
   return claudeConfigDirs(home).map((d) => path.join(d, "projects"));
 }
 
+/** claudeConfigDirs through fs.promises, sharing its cache, for callers that
+ *  must not block the event loop (the daemon's background refreshes). `fresh`
+ *  reads the disk again, for a caller about to act on a dir. */
+export async function claudeConfigDirsAsync(home: string = homeDir(), opts: { fresh?: boolean } = {}): Promise<string[]> {
+  const key = cacheKey(home);
+  let dirs = opts.fresh ? null : cachedDirs(key);
+  if (!dirs) {
+    dirs = [defaultClaudeConfigDir(home), ...await discoverClaudeConfigDirsAsync(home, process.env.CLAUDE_CONFIG_DIR || undefined)];
+    cache = { key, at: Date.now(), dirs };
+  }
+  return dirs;
+}
+
+/** claudeProjectsDirs through claudeConfigDirsAsync. */
+export async function claudeProjectsDirsAsync(home: string = homeDir()): Promise<string[]> {
+  return (await claudeConfigDirsAsync(home)).map((d) => path.join(d, "projects"));
+}
+
 /** Tests only: forget the cached answer. */
 export function resetClaudeConfigDirsCache(): void {
   cache = null;
+}
+
+// Provider profile config dirs never leave the machine. Daemon log lines and
+// error texts are uploaded, and a transcript path or an fs error would name one,
+// so every such text passes through here. Profile discovery registers the dirs.
+// The set is kept on disk too: the harness ledger outlives a daemon restart and
+// a renamed or deleted profile dir, and still names the path.
+const profileDirs = new Map<string, string>();
+const DIRS_FILE = "claude-profile-dirs.json";
+let persisted: { file: string; dirs: Record<string, string> } | null = null;
+
+function persistedDirs(): { file: string; dirs: Record<string, string> } {
+  const file = path.join(defaultConfigDir(), DIRS_FILE);
+  if (persisted?.file !== file) {
+    let dirs: Record<string, string> = {};
+    try {
+      const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+      if (parsed && typeof parsed === "object") dirs = parsed;
+    } catch {}
+    persisted = { file, dirs };
+  }
+  return persisted;
+}
+
+export function rememberClaudeProfileDir(dir: string, id: string): void {
+  const forms = [dir];
+  // A path the OS hands back (a process cwd, an fs error) is the resolved one.
+  try { forms.push(fs.realpathSync(dir)); } catch {}
+  // The harness ledger names a file home-relative, so that form leaves too.
+  const home = homeDir();
+  if (home && dir.startsWith(home + path.sep)) forms.push("~" + dir.slice(home.length));
+  let fresh = false;
+  for (const form of forms) {
+    if (profileDirs.get(form) !== id) { profileDirs.set(form, id); fresh = true; }
+  }
+  if (fresh) schedulePersist();
+}
+
+// Written off the calling thread (discovery runs on the daemon's): the file is
+// read again and merged, so another process's dirs are kept.
+let persisting: Promise<void> = Promise.resolve();
+
+function schedulePersist(): void {
+  const file = path.join(defaultConfigDir(), DIRS_FILE);
+  persisting = persisting.then(async () => {
+    try {
+      let dirs: Record<string, string> = {};
+      try {
+        const parsed = JSON.parse(await fs.promises.readFile(file, "utf8"));
+        if (parsed && typeof parsed === "object") dirs = parsed;
+      } catch {}
+      const merged = { ...dirs, ...Object.fromEntries(profileDirs) };
+      if (Object.keys(merged).length === Object.keys(dirs).length && Object.entries(merged).every(([k, v]) => dirs[k] === v)) return;
+      await fs.promises.mkdir(path.dirname(file), { recursive: true });
+      const tmp = `${file}.${process.pid}.tmp`;
+      await fs.promises.writeFile(tmp, JSON.stringify(merged), { mode: 0o600 });
+      await fs.promises.rename(tmp, file);
+    } catch {}
+  });
+}
+
+/** Tests only: resolves once the dirs learned so far are on disk. */
+export function claudeProfileDirsPersisted(): Promise<void> {
+  return persisting;
+}
+
+/** Tests only: forget the dirs this process learned, as a new process would. */
+export function resetClaudeProfileDirsForTests(): void {
+  profileDirs.clear();
+  persisted = null;
+}
+
+/** `text` with each known profile dir replaced by the profile's id. */
+export function redactClaudeProfileDirs(text: string): string {
+  const known = new Map([...Object.entries(persistedDirs().dirs), ...profileDirs]);
+  // Longest first, so a dir that extends another is not cut at the shorter one.
+  for (const [dir, id] of [...known].sort(([a], [b]) => b.length - a.length)) {
+    text = text.split(dir).join(`<claude-profile:${id}>`);
+  }
+  return text;
 }

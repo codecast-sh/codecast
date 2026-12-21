@@ -257,7 +257,7 @@ cast migrate start --to <host> --label rollout   # Move sessions between machine
 ### Tasks and plans
 
 ```bash
-cast task create "Fix auth bug" -p high
+cast task create "Fix auth bug"
 cast task start <id>              # Claim it (add --spawn to hand it to a fresh agent)
 cast task done <id> -m "Fixed by adding guard"
 cast plan create "Auth Overhaul" -g "Replace old auth middleware"
@@ -427,7 +427,8 @@ To switch back to a released build, run `setup` and `restart --wait` using the i
 ### Type check
 
 ```bash
-cast check          # every program in .codecast/check.toml, through one shared tsc watcher each
+cast check          # the programs in .codecast/check.toml this checkout's changes reach, through one shared tsc watcher each
+cast check --all    # every program
 cast check web      # one program
 ```
 

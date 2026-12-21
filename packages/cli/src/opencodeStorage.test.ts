@@ -23,7 +23,7 @@ import {
 } from "./opencodeStorage.js";
 import { classifyOpencodeTranscriptTail } from "./daemon.js";
 import { parseOpencodeSessionFile } from "./parser.js";
-import { clearPosition } from "./positionTracker.js";
+import { clearPosition, getPosition } from "./positionTracker.js";
 import type { TranscriptDirEvent } from "./transcriptDirWatcher.js";
 import { isolateCodecastDir } from "./test-helpers/codecastDir.js";
 
@@ -291,6 +291,47 @@ describe("OpencodeStorageWatcher — live detection + working->complete flip", (
     await saw;
 
     watcher.stop();
+    clearPosition(dbPath);
+    fs.rmSync(dbPath, { force: true });
+  });
+
+  test("a watcher stopped while its query runs emits nothing and keeps no position", async () => {
+    const dbPath = tmpDbPath();
+    const w = new Database(dbPath);
+    createSchema(w);
+    w.query("INSERT INTO session (id, directory, title, time_created, time_updated) VALUES (?,?,?,?,?)")
+      .run("ses_08f9926d3ffelzGS3Q3CteaeUk", "/tmp/a", "t", 1000, 1000);
+    w.close();
+
+    let release!: () => void;
+    const blocked = new Promise<void>((r) => { release = r; });
+    let started = false;
+    const queryDelta = async () => {
+      started = true;
+      await blocked;
+      return { globalMax: 1000, sessionIds: ["ses_08f9926d3ffelzGS3Q3CteaeUk"] };
+    };
+
+    const emitted: string[] = [];
+    const watcher = new OpencodeStorageWatcher(dbPath, 50, { queryDelta });
+    watcher.on("session", (e) => emitted.push(e.sessionId));
+    watcher.start();
+    await new Promise((r) => setTimeout(r, 80));
+    expect(started).toBe(true);
+    watcher.stop(); // the profile this store belongs to was removed while the query ran
+    release();
+    await new Promise((r) => setTimeout(r, 80));
+    expect(emitted).toEqual([]);
+    expect(getPosition(dbPath)).toBe(0);
+
+    // A watcher started again after a stop works as before.
+    const again = new OpencodeStorageWatcher(dbPath, 50, { queryDelta: async () => ({ globalMax: 1000, sessionIds: ["ses_08f9926d3ffelzGS3Q3CteaeUk"] }) });
+    const saw = waitForSession(again, (e) => e.sessionId === "ses_08f9926d3ffelzGS3Q3CteaeUk");
+    again.start();
+    again.stop();
+    again.start();
+    await saw;
+    again.stop();
     clearPosition(dbPath);
     fs.rmSync(dbPath, { force: true });
   });

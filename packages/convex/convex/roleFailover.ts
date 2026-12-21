@@ -146,9 +146,16 @@ export type FailoverOutcome = { role_id: Id<"org_roles">; handle: string; reason
  *  when the host serves, nothing waits, or the role moved recently. */
 export async function performRoleFailover(ctx: any, role: any, now: number, minCliVersion: string | null): Promise<FailoverOutcome | null> {
   if (role.status !== "active") return null;
-  const last: RoleFailover | undefined = role.failover;
-  if (last?.to && now - last.at < ROLE_FAILOVER_COOLDOWN_MS) return null;
+  let last: RoleFailover | undefined = role.failover;
   const conv = await standingConversationOf(ctx, role);
+  // A move's line says where the standing session sits. Once the session sits
+  // anywhere else (moved by hand, back from a cloud host, by any path) the
+  // line is false and its Move back points at the wrong place, so it goes.
+  if (last?.to && conv && conv.owner_device_id !== last.to.device_id) {
+    await ctx.db.patch(role._id, { failover: undefined });
+    last = undefined;
+  }
+  if (last?.to && now - last.at < ROLE_FAILOVER_COOLDOWN_MS) return null;
   if (!conv?.owner_device_id || conv.register_only || conv.status !== "active") return null;
   const roster: Probe[] = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", conv.user_id)).collect();
   const device = roster.find((d) => d.device_id === conv.owner_device_id) ?? null;

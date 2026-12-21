@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { makeFakeDb } from "./testDb";
 import { dispatch } from "./dispatch";
-import { ensurePersonalShares, listPool, performSetAccountDevices, performSetAccountShares, poolForDevice, poolUsageOverlay, storePoolCopies, poolProfileName, SEALER_STALE_MS } from "./accountPool";
+import { listPool, PoolReads, performSetAccountDevices, performSetAccountShares, poolForDevice, poolMetersForDevice, poolUsageOverlay, storePoolCopies, poolProfileName, SEALER_STALE_MS } from "./accountPool";
+import { ensurePersonalShares } from "./lib/personalShares";
 import { fallbackProfiles } from "./ccAccountsShared";
 import { rollUpUsage } from "./messages";
 import { fold } from "./usageDays";
@@ -176,6 +177,29 @@ describe("sharing an account into the team's pool", () => {
     await expect((storePoolCopies as any)._handler(as(db, JASON), { device_id: "jason-laptop", share_id: shareId, token_stored_at: NOW, copies: [] })).rejects.toThrow("Not this machine");
   });
 
+  test("a copy of an account its holder reports dead is never a switch target, whatever its old meter says", async () => {
+    const db = fixture();
+    await share(db);
+    const shareId = db._tables.account_shares[0]._id;
+    const holder = db._tables.devices.find((d: any) => d.device_id === "ashot-laptop");
+    const owned = holder.cc_accounts.profiles.find((p: any) => p.name === "claude4");
+    // The holder's last reading is days old and roomy; its login is refused
+    // and the heartbeat no longer reports a setup-token behind it.
+    owned.usage = { ...usage(19), fetched_at: NOW - 3 * DAY };
+    owned.login_expired_at = NOW - 3 * DAY;
+    delete owned.setup_token;
+    const copy = { name: "pool-claude4", email: "claude4@x.com", pool_share_id: shareId, setup_token: { stored_at: NOW, expires_at: NOW + 300 * DAY } };
+    const spent = { name: "jason", email: "jason@x.com", usage: usage(97) };
+    const overlaid = await poolUsageOverlay({ db }, JASON as any, [spent, copy]);
+    expect(overlaid[1].access_refused_at).toBe(NOW - 3 * DAY);
+    expect(fallbackProfiles(overlaid, "other@x.com", NOW).map((p) => p.name)).toEqual(["jason"]);
+    // A holder whose saved login lapsed but still keeps the token vouches for it.
+    owned.setup_token = { stored_at: NOW - DAY, expires_at: NOW + 300 * DAY };
+    const alive = await poolUsageOverlay({ db }, JASON as any, [spent, copy]);
+    expect(alive[1].access_refused_at).toBeUndefined();
+    expect(fallbackProfiles(alive, "other@x.com", NOW).map((p) => p.name)).toEqual(["pool-claude4", "jason"]);
+  });
+
   test("a pool copy carries the holder's meter, so auto-switch ranks own and pool accounts as one list", async () => {
     const db = fixture();
     await share(db);
@@ -220,6 +244,47 @@ describe("sharing an account into the team's pool", () => {
     owned.usage = usage(44);
     await share(db, []);
     expect(await poolUsageOverlay({ db }, JASON as any, jasonProfiles)).toHaveLength(1);
+  });
+
+  test("cast usage reads a machine's pool copies through the overlay: the holder's meter, and no copy it may not draw", async () => {
+    const db = fixture();
+    await share(db);
+    const shareId = db._tables.account_shares[0]._id;
+    const jason = db._tables.devices.find((d: any) => d.device_id === "jason-laptop");
+    jason.cc_accounts.profiles.push(
+      { name: "pool-claude4", email: "claude4@x.com", pool_share_id: shareId },
+      { name: "pool-gone", email: "gone@x.com", pool_share_id: "account_shares_gone" },
+    );
+    const meters = (db: Db) => (poolMetersForDevice as any)._handler(as(db, JASON), { device_id: "jason-laptop" });
+    const rows = await meters(db);
+    expect(rows.map((r: any) => [r.name, r.usage?.session?.percent])).toEqual([["pool-claude4", 12]]);
+    await share(db, []);
+    expect(await meters(db)).toEqual([]);
+    expect(await (poolMetersForDevice as any)._handler(as(db, JASON), { device_id: "someone-elses" })).toEqual([]);
+  });
+
+  test("overlaying several machines in one query reads each holder's devices and each team once", async () => {
+    const db = fixture();
+    await share(db);
+    const shareId = db._tables.account_shares[0]._id;
+    const machine = [
+      { name: "pool-claude4", email: "claude4@x.com", pool_share_id: shareId },
+      { name: "pool-claude4-local", email: "claude4@x.com" },
+    ];
+    const reads: Record<string, number> = {};
+    const counting = Object.create(db);
+    counting.query = (table: string) => {
+      reads[table] = (reads[table] ?? 0) + 1;
+      return db.query(table);
+    };
+    const shared = new PoolReads({ db: counting });
+    const outs = [];
+    for (let i = 0; i < 3; i++) outs.push(await poolUsageOverlay({ db: counting }, JASON as any, machine, [], shared));
+    for (const out of outs) expect(out.map((p) => p.usage?.session?.percent)).toEqual([12, 12]);
+    // Unshared reads give the same answer.
+    expect((await poolUsageOverlay({ db }, JASON as any, machine, [])).map((p) => p.usage?.session?.percent)).toEqual([12, 12]);
+    // One devices read for the holder, Ashot, across all three machines.
+    expect(reads.devices).toBe(1);
   });
 
   test("tokens are stamped with the account the machine ran on, and every member sees who spent each pool account", async () => {
@@ -323,6 +388,21 @@ describe("the personal pool: every account on every one of the owner's machines"
     expect(await (listPool as any)._handler(as(db, JASON), {})).toHaveLength(0);
   });
 
+  test("a machine whose own login of the account is dead draws the pool's copy; one whose login still works does not", async () => {
+    const db = fixture();
+    const host = db._tables.devices.find((d: any) => d.device_id === "ashot-host");
+    const own = (extra: object) => ({ cc_accounts: { profiles: [{ name: "claude4", email: "claude4@x.com", ...extra }] } });
+    await beat(db);
+    Object.assign(host, own({ token: { stored_at: NOW - 400 * DAY, expires_at: NOW - 30 * DAY } }));
+    expect(await targetsOf(db)).toEqual(["ashot-host", "line-host"]);
+    Object.assign(host, own({ login_expired_at: NOW - DAY }));
+    expect(await targetsOf(db)).toEqual(["ashot-host", "line-host"]);
+    Object.assign(host, own({ token: { stored_at: NOW - DAY, expires_at: NOW + 300 * DAY } }));
+    expect(await targetsOf(db)).toEqual(["line-host"]);
+    Object.assign(host, own({}));
+    expect(await targetsOf(db)).toEqual(["line-host"]);
+  });
+
   test("a heartbeat with the same accounts writes nothing until the hour turns, then restores a lost row", async () => {
     const db = fixture();
     const accounts = laptop(db).cc_accounts;
@@ -336,6 +416,21 @@ describe("the personal pool: every account on every one of the owner's machines"
     // An account that has a row gets no second one.
     await beat(db, "ashot-laptop", undefined, undefined, at + 2 * HOUR);
     expect(db._tables.account_shares).toHaveLength(1);
+  });
+
+  test("a machine reserved for CI gets nothing sealed to it, and is told to drop the copies it holds", async () => {
+    const db = fixture();
+    await beat(db);
+    const shareId = db._tables.account_shares[0]._id;
+    await store(db, shareId, ["ashot-host", "line-host"]);
+    expect((await poolFor(db, ASHOT, "ashot-host")).copies).toHaveLength(1);
+    db._tables.devices.find((d: any) => d.device_id === "ashot-host").reserved_for = "ci: codecast-sh/codecast pool";
+    expect(await targetsOf(db)).toEqual(["line-host"]);
+    expect((await poolFor(db, ASHOT, "ashot-host")).copies).toEqual([]);
+    // Any other reservation keeps the account: only "ci:" opts a machine out.
+    db._tables.devices.find((d: any) => d.device_id === "ashot-host").reserved_for = "evals";
+    expect(await targetsOf(db)).toEqual(["ashot-host", "line-host"]);
+    expect((await poolFor(db, ASHOT, "ashot-host")).copies).toHaveLength(1);
   });
 
   test("a host's pool copies never become rows of their own", async () => {

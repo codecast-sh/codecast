@@ -1,0 +1,186 @@
+/**
+ * Codecast's own change flow: its Check runs line.toml's check, `cast ws
+ * check`, which runs workspace.toml's [verify] command. With none, Check
+ * passed having typechecked nothing (ct-112182). These read the repository's
+ * real files, so the flow's Check stays a typecheck, and its exits route as
+ * LP4 says: 1 is the change's, 2 is the machine's. On an exit that says no
+ * machine had room yet (75, 124, or a 2 naming every machine tried) the
+ * command waits and asks `cast check` again (ct-113748) until its deadline
+ * inside Verify's hour, and 70 gets one more ask; either way it ends as 2, so
+ * a session is never sent to fix a Check that found no error and a full
+ * machine waits rather than ending the run.
+ */
+
+import { afterAll, describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { readVerifyCommand } from "./verify.js";
+import { evalCondition } from "../workflow/condition.js";
+
+const REPO = path.resolve(import.meta.dir, "../../../..");
+
+const fakeDir = fs.mkdtempSync(path.join(os.tmpdir(), "flow-check-"));
+afterAll(() => fs.rmSync(fakeDir, { recursive: true, force: true }));
+// A `cast` that logs each call's arguments and exits with the next code from the list. Its help names --elsewhere only
+// when FAKE_CAST_ELSEWHERE is set, as a cast from before ct-112974 does not, and a help call is not an ask. An ask
+// writes a line to stdout and FAKE_CAST_STDERR (when set) to stderr, then the n-th ask's own stdout and stderr when
+// the case gives them (`said`). An ask run with NODE_OPTIONS logs them after its arguments. The ask's number is
+// arithmetic, since macOS's wc pads its count with spaces and the n-th files were never found there.
+fs.writeFileSync(
+  path.join(fakeDir, "cast"),
+  '#!/usr/bin/env bash\nif [ "$2" = "--help" ]; then [ -n "$FAKE_CAST_ELSEWHERE" ] && echo "  --elsewhere  check on a host with room"; exit 0; fi\necho "$*${NODE_OPTIONS:+ NODE_OPTIONS=$NODE_OPTIONS}" >> "$FAKE_CAST_LOG"\necho "asked: $*"\nn=$(($(wc -l < "$FAKE_CAST_LOG")))\n[ -n "$FAKE_CAST_SLEEP" ] && [ "$n" -ge "${FAKE_CAST_SLEEP_FROM:-1}" ] && sleep "$FAKE_CAST_SLEEP"\n[ -n "$FAKE_CAST_STDERR" ] && echo "$FAKE_CAST_STDERR" >&2\n[ -f "$FAKE_CAST_EXITS.out$n" ] && cat "$FAKE_CAST_EXITS.out$n"\n[ -f "$FAKE_CAST_EXITS.err$n" ] && cat "$FAKE_CAST_EXITS.err$n" >&2\nexit "$(sed -n "${n}p" "$FAKE_CAST_EXITS")"\n',
+  { mode: 0o755 },
+);
+
+let run = 0;
+/** Runs the [verify] command the way `cast ws check` does (bash -c, in the worktree), with `cast check` exiting `exits` in turn. */
+function verify(exits: number[], opts: { elsewhere?: boolean; stderr?: string; env?: Record<string, string>; said?: Array<{ out?: string; err?: string }> } = {}) {
+  const log = path.join(fakeDir, `log-${++run}`);
+  const exitsFile = path.join(fakeDir, `exits-${run}`);
+  fs.writeFileSync(exitsFile, exits.join("\n") + "\n");
+  (opts.said ?? []).forEach((said, i) => {
+    if (said.out) fs.writeFileSync(`${exitsFile}.out${i + 1}`, said.out + "\n");
+    if (said.err) fs.writeFileSync(`${exitsFile}.err${i + 1}`, said.err + "\n");
+  });
+  const r = spawnSync("bash", ["-c", readVerifyCommand(REPO)!], {
+    cwd: REPO,
+    encoding: "utf-8",
+    env: { ...process.env, PATH: `${fakeDir}:${process.env.PATH}`, FAKE_CAST_LOG: log, FAKE_CAST_EXITS: exitsFile, FAKE_CAST_ELSEWHERE: opts.elsewhere ? "1" : "", FAKE_CAST_STDERR: opts.stderr ?? "", FLOW_CHECK_PAUSE_S: "0", NODE_OPTIONS: "", ...opts.env },
+  });
+  const asks = fs.existsSync(log) ? fs.readFileSync(log, "utf-8").trim().split("\n") : [];
+  return { exit: r.status, asks, stderr: r.stderr, stdout: r.stdout };
+}
+
+describe("codecast's change-flow Check", () => {
+  test("line.toml's check runs the [verify] command, and that command typechecks what the change reaches", () => {
+    expect(fs.readFileSync(path.join(REPO, ".codecast/line.toml"), "utf-8")).toMatch(/^check = "cast ws check"$/m);
+    // A bare cast check: the programs the change reaches since its fork from origin/main.
+    expect(verify([0]).asks).toEqual(["check"]);
+  });
+
+  test("its exits route as LP4 says: a type error fails the change, a machine that could not check stops as Not checked here", () => {
+    const checkCast = fs.readFileSync(path.join(import.meta.dir, "../workflow/templates/check.cast"), "utf-8");
+    const edge = (to: string) => new RegExp(`verify -> ${to} \\[condition="([^"]+)"\\]`).exec(checkCast)![1]!;
+    const route = (exit: number) => ["passed", "failed", "unjudged"].filter((to) => evalCondition(edge(to), { outcome: exit === 0 ? "success" : "failure", "verify.exit_code": String(exit), "line.commands.check": "cast ws check" }));
+    expect(route(0)).toEqual(["passed"]);
+    expect(route(1)).toEqual(["failed"]);
+    expect(route(2)).toEqual(["unjudged"]);
+  });
+
+  test("a verdict passes through on the first ask", () => {
+    for (const code of [0, 1, 2]) {
+      const r = verify([code]);
+      expect({ code, exit: r.exit, asks: r.asks.length }).toEqual({ code, exit: code, asks: 1 });
+    }
+  });
+
+  const tried = "cast: hint: no machine could check web: this one (its typecheck queue stayed full); i-a (all 2 run slots busy). Free memory on one of them";
+
+  test("no room yet is no verdict: it waits and asks again until one answers", () => {
+    for (const verdict of [0, 1]) {
+      const r = verify([75, 124, 75, 124, verdict], { elsewhere: true });
+      expect([r.exit, r.asks.length]).toEqual([verdict, 5]);
+    }
+    expect(verify([75, 0]).stderr).toContain("cast check exited 75 with no verdict (no room yet); asking again");
+  }, 15_000);
+
+  // ct-112332: each ask named all six projects, so cast check stopped this tree's idle watchers that had passed to make
+  // room for the rest, and rebuilt them on the next ask. Every project passed at some point and the hour still ran out.
+  test("a project that passed stays passed: the next ask names only the projects still without a verdict", () => {
+    const ok = (...ps: string[]) => ps.map((p) => `✓ ${p}: 0 errors (pass 0s old, watcher started by this call)`).join("\n");
+    const left = (...ps: string[]) => `cast: unjudged: ${ps.join(" ")}`;
+    const r = verify([75, 75, 0], { elsewhere: true, said: [{ out: ok("cli", "web", "convex"), err: left("mobile", "sim", "evals") }, { out: ok("mobile", "sim"), err: left("evals") }, { out: ok("evals") }] });
+    expect([r.exit, r.asks]).toEqual([0, ["check --elsewhere", "check --elsewhere mobile sim evals", "check --elsewhere evals"]]);
+    expect(r.stderr).toContain("flow-check: kept the passes of cli web convex; asking for mobile sim evals");
+    // The loop itself: the ask has no verdict for projects that passed on an earlier ask (cast check stopped their
+    // watchers to make room). They keep their passes, so Check passes without rebuilding them.
+    const thrash = verify([75, 75, 75], { said: [{ out: ok("cli", "web", "convex"), err: left("mobile", "sim", "evals") }, { out: ok("mobile", "sim", "evals"), err: left("cli", "web", "convex") }] });
+    expect([thrash.exit, thrash.asks.length]).toEqual([0, 2]);
+    expect(thrash.stderr).toContain("every project the last ask had no verdict for passed on an earlier ask (cli web convex mobile sim evals)");
+  }, 15_000);
+
+  test("every project without a verdict is asked again, never only the ones the hint names", () => {
+    const ok = (...ps: string[]) => ps.map((p) => `✓ ${p}: 0 errors`).join("\n");
+    // A mixed run: mobile's wait ran out (124, the worst kind, so the hint names it alone) and evals found its queue
+    // full. evals is asked again, and Check passes only once it has its own pass.
+    const mixed = verify([124, 75, 0], { said: [{ out: ok("cli"), err: "cast: hint: wait, then run `cast check mobile` again\ncast: unjudged: mobile evals" }, { out: ok("mobile"), err: "cast: unjudged: evals" }, { out: ok("evals") }] });
+    expect([mixed.exit, mixed.asks]).toEqual([0, ["check", "check mobile evals", "check evals"]]);
+    // A hint with no unjudged line (a cast from before the line) is never taken as the list: the next ask is the first again.
+    const old = verify([124, 0], { said: [{ out: ok("cli"), err: "cast: hint: wait, then run `cast check mobile` again" }] });
+    expect(old.asks).toEqual(["check", "check"]);
+    // A type error on a later ask is the change's, and a project with errors never counts as passed.
+    expect(verify([75, 1], { said: [{ out: ok("cli"), err: "cast: unjudged: web" }, { out: "✗ web: 2 errors" }] }).exit).toBe(1);
+    expect(verify([75, 0], { said: [{ out: `${ok("cli")}\n✗ web: 3 errors`, err: "cast: unjudged: web sim" }] }).asks[1]).toBe("check web sim");
+  }, 15_000);
+
+  test("the projects never come from cast check's note on what it is checking", () => {
+    // The note's other form names a reason, not projects: asking for its words would be refused as unknown projects.
+    const note = "  checking every project: bunfig.toml changes what every program sees";
+    expect(verify([75, 0], { said: [{ out: "✓ cli: 0 errors", err: `${note}\ncast: unjudged: web` }] }).asks).toEqual(["check", "check web"]);
+    expect(verify([75, 0], { said: [{ out: "✓ cli: 0 errors", err: note }] }).asks).toEqual(["check", "check"]);
+  }, 15_000);
+
+  test("70 (a watcher died, bun or tsc missing) gets one more ask, not a wait: waiting installs no tool", () => {
+    expect([verify([70, 0]).exit, verify([70, 0]).asks.length]).toEqual([0, 2]);
+    const again = verify([70, 70, 0]);
+    expect([again.exit, again.asks.length]).toEqual([2, 2]);
+    expect(again.stderr).toContain("flow-check: cast check exited 70 again with no verdict; exiting 2 (Not checked here)");
+    // A 70 after a wait for room still gets its one more ask.
+    expect(verify([75, 70, 75, 0]).asks.length).toBe(4);
+  }, 15_000);
+
+  test("a watcher that ran out of heap is asked once more as its hint says: a raised cap, from the files alone", () => {
+    // cast check's words when web's watcher died at its 8 GB cap (checkHeap.ts heapDeath), as two Ship runs stopped on Dec 20.
+    const heap = "✗ web: the web typecheck watcher went away: tsc ran out of memory on web at its 8 GB heap cap (FATAL ERROR: heap out of memory). Asking again starts a new watcher from the last finished pass; if it hits the cap again, raise it for this project: NODE_OPTIONS=--max-old-space-size=12288 cast check --fresh web (this machine has 31.3 GB)\ncast: unjudged: web";
+    const r = verify([70, 75, 0], { said: [{ out: "✓ cli: 0 errors", err: heap }, { err: "cast: unjudged: web" }] });
+    // --fresh for the one ask after the death only; the raised cap stays for the asks after it.
+    expect([r.exit, r.asks]).toEqual([0, ["check", "check --fresh web NODE_OPTIONS=--max-old-space-size=12288", "check web NODE_OPTIONS=--max-old-space-size=12288"]]);
+    expect(r.stderr).toContain("a watcher ran out of heap; asking once more with --max-old-space-size=12288 --fresh");
+    // Still one more ask only: a second 70 stops as Not checked here.
+    const again = verify([70, 70, 0], { said: [{ err: heap }] });
+    expect([again.exit, again.asks.length]).toEqual([2, 2]);
+    // A 70 that is not a full heap is asked again as it was.
+    expect(verify([70, 0], { said: [{ err: "✗ web: the web typecheck watcher went away: it logged no reason\ncast: unjudged: web" }] }).asks).toEqual(["check", "check web"]);
+  }, 15_000);
+
+  test("a 2 naming every machine tried waits for room too; a 2 that is not about room passes through unasked", () => {
+    const full = verify([2, 2, 0], { elsewhere: true, stderr: tried });
+    expect([full.exit, full.asks.length]).toEqual([0, 3]);
+    const unresolved = verify([2, 0], { elsewhere: true, stderr: "cast: hint: no project named webb" });
+    expect([unresolved.exit, unresolved.asks.length]).toEqual([2, 1]);
+  });
+
+  test("any other exit passes through unasked", () => {
+    const r = verify([3, 0]);
+    expect([r.exit, r.asks.length]).toEqual([3, 1]);
+  });
+
+  test("a cast that can check elsewhere is asked to (ct-112974); one from before it never sees the flag", () => {
+    expect(verify([0], { elsewhere: true }).asks).toEqual(["check --elsewhere"]);
+    expect(verify([75, 0], { elsewhere: true }).asks).toEqual(["check --elsewhere", "check --elsewhere"]);
+    expect(verify([0]).asks).toEqual(["check"]);
+  });
+
+  test("past its deadline it stops as Not checked here, and the last line names the machines tried", () => {
+    // 5 s left is less than one 60 s pause: the first answer with no room is the last.
+    const r = verify([75, 0], { elsewhere: true, stderr: tried, env: { FLOW_CHECK_WAIT_S: "5", FLOW_CHECK_PAUSE_S: "60" } });
+    expect([r.exit, r.asks.length]).toEqual([2, 1]);
+    const last = r.stderr.trim().split("\n").pop();
+    expect(last).toBe("flow-check: no machine had room in 0 min of waiting (1 asks, last exit 75); exiting 2 (Not checked here): no machine could check web: this one (its typecheck queue stayed full); i-a (all 2 run slots busy). Free memory on one of them");
+    // Output and exit codes still pass through as they stream.
+    expect(r.stdout).toContain("asked: check --elsewhere");
+    expect(verify([1], { elsewhere: true, stderr: "x" }).exit).toBe(1);
+  });
+
+  test("an ask still running at the deadline is stopped there, and the stop names the machines the ask before it tried", () => {
+    // The first ask answers 75 naming the machines; the second would take 30 s, and the deadline is 3 s away.
+    const began = Date.now();
+    const r = verify([75, 0], { elsewhere: true, stderr: tried, env: { FLOW_CHECK_WAIT_S: "3", FAKE_CAST_SLEEP_FROM: "2", FAKE_CAST_SLEEP: "30" } });
+    expect(Date.now() - began).toBeLessThan(15_000);
+    expect([r.exit, r.asks.length]).toEqual([2, 2]);
+    const last = r.stderr.trim().split("\n").pop();
+    expect(last).toBe("flow-check: cast check had not answered when Verify's hour ran short (2 asks in 0 min); exiting 2 (Not checked here): no machine could check web: this one (its typecheck queue stayed full); i-a (all 2 run slots busy). Free memory on one of them");
+  });
+});

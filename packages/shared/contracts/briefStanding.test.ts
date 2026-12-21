@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { projectsWithLines, parseStandingSection, standingLineAgeDays, standingLineFor, standingLineStale } from "./briefStanding";
+import { projectsWithLines, parseStandingSection, standingLineAgeDays, standingLineFor, standingLineStale, standingDropRefusal } from "./briefStanding";
 
 // Where it stands (scopes-and-feed.md F5.2): one section in the brief, one
 // line per project, the date the role wrote it at the end of the line.
@@ -65,5 +65,25 @@ describe("age", () => {
     expect(standingLineStale(line, at + 6 * DAY)).toBe(false);
     expect(standingLineStale(line, at + 8 * DAY)).toBe(true);
     expect(standingLineAgeDays(line, at + 8 * DAY + 3600_000)).toBe(8);
+  });
+});
+
+describe("standingDropRefusal", () => {
+  const had = "State\n\n## Where it stands\n- Growth: two pages shipped. (2026-11-10)\n- Ops: quiet. (2026-11-11)";
+  test("refuses only when the heading goes", () => {
+    expect(standingDropRefusal(had, "State\n\nno section")).toContain("these 2 lines");
+    expect(standingDropRefusal(had, "State\n\nno section")).toContain("- Ops: quiet.");
+    expect(standingDropRefusal(had, "State\n\n## Where it stands\n")).toBeNull();
+    expect(standingDropRefusal(had, "State\n\n## Where it stands\n- Ops: quiet. (2026-11-11)")).toBeNull();
+    expect(standingDropRefusal("State only", "State again")).toBeNull();
+    expect(standingDropRefusal(null, "State")).toBeNull();
+  });
+  test("clips long lines and caps the list", () => {
+    const many = `## Where it stands\n${Array.from({ length: 7 }, (_, i) => `- P${i}: ${"x".repeat(120)} (2026-11-10)`).join("\n")}`;
+    const msg = standingDropRefusal(many, "gone")!;
+    expect(msg).toContain("these 7 lines");
+    expect(msg).toContain("(and 2 more)");
+    expect(msg).not.toContain("- P5:");
+    expect(msg.split("\n").find((l) => l.includes("- P0:"))!.length).toBeLessThanOrEqual(84);
   });
 });

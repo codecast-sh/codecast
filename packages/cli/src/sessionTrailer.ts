@@ -404,21 +404,51 @@ function repoSetting(cwd: string): string | null {
   }
 }
 
+/** The session link lookup on this machine: the daemon's map, the link cache, and /cli/session-links signed in as `config`. */
+export async function sessionLinkIO(config: { auth_token?: string; convex_url?: string } | null): Promise<SessionLinkIO> {
+  const { readLocalConversationMap, readSessionLinkCache, writeSessionLinkCache } = await import("./localConversationMap.js");
+  return {
+    local: readLocalConversationMap,
+    cached: () => readSessionLinkCache(),
+    save: (sessionId, link) => writeSessionLinkCache(sessionId, link),
+    fetch: async (sessionId) => {
+      if (!config?.auth_token || !config.convex_url) return null;
+      try {
+        const response = await fetch(`${config.convex_url.replace(".cloud", ".site")}/cli/session-links`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ session_id: sessionId, api_token: config.auth_token }),
+          signal: AbortSignal.timeout(3000),
+        });
+        return response.ok ? ((await response.json()) as Record<string, unknown>) : null;
+      } catch {
+        return null;
+      }
+    },
+    now: Date.now,
+  };
+}
+
 /** `cast _session-trailer`: the hook's stdin in, its JSON answer out. */
 export async function runSessionTrailerHook(): Promise<void> {
-  const [{ readAuthConfig, defaultConfigDir }, { readLocalConversationMap, readSessionLinkCache, writeSessionLinkCache }] = await Promise.all([
-    import("./config/readAuthConfig.js"),
-    import("./localConversationMap.js"),
+  const chunks: Buffer[] = [];
+  for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
+  const input = Buffer.concat(chunks).toString("utf-8");
+  // A SendMessage to a subagent promoted to its own session (subagentPromotion.ts).
+  const [{ defaultConfigDir }, { readPromotedAgents, sendMessageGuardOutput }] = await Promise.all([
+    import("./config/configDir.js"),
+    import("./subagentPromotion.js"),
   ]);
+  const denied = sendMessageGuardOutput(input, (parent) => readPromotedAgents(defaultConfigDir())[parent]);
+  if (denied) return void process.stdout.write(`${denied}\n`);
+  const { readAuthConfig } = await import("./config/readAuthConfig.js");
   let config: ReturnType<typeof readAuthConfig> = null;
   try {
     config = readAuthConfig(defaultConfigDir());
   } catch {
     // An unreadable config only costs the server lookup.
   }
-  const chunks: Buffer[] = [];
-  for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
-  const out = await sessionTrailerHookOutput(Buffer.concat(chunks).toString("utf-8"), {
+  const out = await sessionTrailerHookOutput(input, {
     env: process.env,
     configEnabled: () => {
       const v = (config as Record<string, unknown> | null)?.session_trailer;
@@ -426,26 +456,7 @@ export async function runSessionTrailerHook(): Promise<void> {
     },
     repoSetting,
     gitTakesTrailer,
-    ...sessionLinkLookup({
-      local: readLocalConversationMap,
-      cached: () => readSessionLinkCache(),
-      save: (sessionId, link) => writeSessionLinkCache(sessionId, link),
-      fetch: async (sessionId) => {
-        if (!config?.auth_token || !config.convex_url) return null;
-        try {
-          const response = await fetch(`${config.convex_url.replace(".cloud", ".site")}/cli/session-links`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ session_id: sessionId, api_token: config.auth_token }),
-            signal: AbortSignal.timeout(3000),
-          });
-          return response.ok ? ((await response.json()) as Record<string, unknown>) : null;
-        } catch {
-          return null;
-        }
-      },
-      now: Date.now,
-    }),
+    ...sessionLinkLookup(await sessionLinkIO(config)),
     webUrl: config?.web_url || CODECAST_BASE_URL,
     log: (line) => process.stderr.write(`${line}\n`),
   });

@@ -102,7 +102,7 @@ describe('classifyCeremonyError', () => {
   test('anything else says why', () => {
     expect(classifyCeremonyError({ error: 'NoCredentials' })).toBe('No Codecast passkey on this phone');
     expect(classifyCeremonyError({ error: 'RequestFailed', message: 'Something broke' })).toBe('Something broke');
-    expect(classifyCeremonyError(undefined)).toBe('Touch ID did not finish');
+    expect(classifyCeremonyError(undefined)).toBe('Passkey did not finish');
   });
 });
 
@@ -114,7 +114,7 @@ function fake(over: Partial<NativePasskeyDeps> = {}, opts: { passkeys?: boolean 
   const deps: NativePasskeyDeps = {
     begin: async (action, target) => {
       calls.push(['begin', action, target]);
-      return enrolled ? { challenge_id: 'p1', options: AUTHENTICATION, grant: 'grant-1' as any } : { error: 'Set up Touch ID first', needs_passkey: true };
+      return enrolled ? { challenge_id: 'p1', options: AUTHENTICATION, grant: 'grant-1' as any } : { error: 'Add a passkey first', needs_passkey: true };
     },
     enroll: async (grant) => {
       calls.push(['enroll', grant]);

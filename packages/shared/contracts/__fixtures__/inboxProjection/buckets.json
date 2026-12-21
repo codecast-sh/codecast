@@ -333,6 +333,14 @@
       "updated_at": "E-34m",
       "message_count": 5,
       "is_idle": true,
+      "anchor_id": "anchors_1"
+    },
+    {
+      "_id": "anchor_pinned",
+      "status": "active",
+      "updated_at": "E-33m",
+      "message_count": 5,
+      "is_idle": true,
       "anchor_id": "anchors_1",
       "inbox_pinned_at": "E-1h"
     },
@@ -468,6 +476,75 @@
       "inbox_stashed_at": "E-1h"
     },
     {
+      "_id": "hibernated_blocked_trigger",
+      "status": "active",
+      "updated_at": "E-2h",
+      "message_count": 5,
+      "agent_status": "hibernated",
+      "is_idle": true,
+      "thread_state_status": "blocked",
+      "armed_trigger_kind": "standing",
+      "last_turn_allows_park": true
+    },
+    {
+      "_id": "hibernated_blocked_done",
+      "status": "active",
+      "updated_at": "E-2h",
+      "message_count": 5,
+      "agent_status": "hibernated",
+      "is_idle": true,
+      "thread_state_status": "blocked",
+      "settle_verdict": "done",
+      "settle_verdict_at": "E-1h"
+    },
+    {
+      "_id": "hibernated_blocked_anchor",
+      "status": "active",
+      "updated_at": "E-2h",
+      "message_count": 5,
+      "agent_status": "hibernated",
+      "is_idle": true,
+      "thread_state_status": "blocked",
+      "anchor_id": "an-1"
+    },
+    {
+      "_id": "waiting_blocked",
+      "status": "active",
+      "updated_at": "E-6m",
+      "message_count": 5,
+      "agent_status": "waiting",
+      "is_idle": true,
+      "thread_state_status": "blocked"
+    },
+    {
+      "_id": "machine_wait_once_trigger",
+      "status": "active",
+      "updated_at": "E-2h",
+      "message_count": 5,
+      "agent_status": "idle",
+      "is_idle": true,
+      "thread_state_status": "dormant",
+      "thread_state_at": "E-4h",
+      "last_turn_at": "E-3h",
+      "armed_trigger_kind": "once",
+      "last_turn_allows_park": true,
+      "settle_verdict": "machine_wait",
+      "settle_verdict_at": "E-1h"
+    },
+    {
+      "_id": "machine_wait_bare",
+      "status": "active",
+      "updated_at": "E-2h",
+      "message_count": 5,
+      "agent_status": "idle",
+      "is_idle": true,
+      "thread_state_status": "dormant",
+      "thread_state_at": "E-4h",
+      "last_turn_at": "E-3h",
+      "settle_verdict": "machine_wait",
+      "settle_verdict_at": "E-1h"
+    },
+    {
       "_id": "pinned_dormant_trigger",
       "status": "completed",
       "updated_at": "E-3h",
@@ -520,6 +597,19 @@
       "parked_wake_kind": "run"
     },
     {
+      "_id": "settled_machine_wait_on_worker",
+      "status": "active",
+      "updated_at": "E-10m",
+      "message_count": 5,
+      "agent_status": "idle",
+      "is_idle": true,
+      "last_heartbeat": "E-5s",
+      "last_turn_origin": "machine",
+      "settle_verdict": "machine_wait",
+      "settle_verdict_at": "E-10m",
+      "parked_wake_kind": "worker"
+    },
+    {
       "_id": "dormant_claim_wait_stale",
       "status": "active",
       "updated_at": "E-73h",
@@ -536,6 +626,40 @@
       "is_idle": true,
       "thread_state_status": "dormant",
       "parked_wake_kind": "blocker"
+    },
+    {
+      "_id": "pinned_dormant_priority_asleep_4d",
+      "status": "active",
+      "updated_at": "E-96h",
+      "message_count": 5,
+      "is_idle": true,
+      "persistent": true,
+      "thread_state_status": "dormant",
+      "parked_wake_kind": "priority"
+    },
+    {
+      "_id": "pinned_done_priority_aside_verdict_asks",
+      "status": "active",
+      "updated_at": "E-2m",
+      "message_count": 5,
+      "is_idle": true,
+      "persistent": true,
+      "thread_state_status": "done",
+      "thread_state_at": "E-10m",
+      "last_turn_at": "E-3m",
+      "last_turn_origin": "machine",
+      "settle_verdict": "needs_input",
+      "settle_verdict_at": "E-2m",
+      "parked_wake_kind": "priority"
+    },
+    {
+      "_id": "pinned_dormant_spawn_trigger_3h",
+      "status": "active",
+      "updated_at": "E-3h",
+      "message_count": 5,
+      "is_idle": true,
+      "thread_state_status": "dormant",
+      "parked_wake_kind": "spawn"
     },
     {
       "_id": "dormant_claim_expired",
@@ -562,6 +686,44 @@
       "inbox_snoozed_until": "E-1m",
       "agent_status": "done",
       "is_idle": true
+    },
+    {
+      "_id": "faf_running",
+      "status": "active",
+      "updated_at": "E-4m",
+      "message_count": 5,
+      "agent_status": "working",
+      "is_idle": false,
+      "fire_and_forget": true,
+      "inbox_closed_at": "E-30m",
+      "inbox_stashed_at": "E-30m",
+      "inbox_stash_hidden": true
+    },
+    {
+      "_id": "faf_retired",
+      "status": "active",
+      "updated_at": "E-5m",
+      "message_count": 9,
+      "agent_status": "stopped",
+      "is_idle": true,
+      "thread_state_status": "done",
+      "fire_and_forget": true,
+      "inbox_closed_at": "E-40m",
+      "inbox_stashed_at": "E-40m",
+      "inbox_stash_hidden": true,
+      "inbox_dismissed_at": "E-5m",
+      "inbox_killed_at": "E-5m"
+    },
+    {
+      "_id": "faf_blocked",
+      "status": "active",
+      "updated_at": "E-6m",
+      "message_count": 7,
+      "is_idle": true,
+      "thread_state_status": "blocked",
+      "thread_state_at": "E-6m",
+      "fire_and_forget": true,
+      "inbox_closed_at": "E-50m"
     }
   ],
   "expected": {
@@ -569,11 +731,11 @@
     "tally": {
       "shown": {
         "questions": 1,
-        "pinned": 3,
+        "pinned": 4,
         "new": 2,
-        "needs_input": 26,
+        "needs_input": 32,
         "done": 6,
-        "dormant": 8,
+        "dormant": 12,
         "working": 4,
         "idle": 0,
         "snoozed": 1,
@@ -587,7 +749,7 @@
         "new": 0,
         "needs_input": 1,
         "done": 0,
-        "dormant": 1,
+        "dormant": 2,
         "working": 0,
         "idle": 0,
         "snoozed": 0,
@@ -596,7 +758,7 @@
         "hidden": 0
       }
     },
-    "set_digest": "fc90905cd08cdc5e",
+    "set_digest": "ef93a3e5069fe4d1",
     "placements": {
       "anchorblockedz130000000000000000": [
         "needs_input",
@@ -605,6 +767,11 @@
       ],
       "anchordeadz100000000000000000000": [
         "needs_input",
+        "needs_input",
+        false
+      ],
+      "anchorpinnedz1200000000000000000": [
+        "pinned",
         "needs_input",
         false
       ],
@@ -693,12 +860,37 @@
         "needs_input",
         true
       ],
+      "fafblockedz100000000000000000000": [
+        "needs_input",
+        "needs_input",
+        false
+      ],
+      "fafrunningz100000000000000000000": [
+        "hidden",
+        "working",
+        false
+      ],
       "forkchildz9000000000000000000000": [
         "needs_input",
         "needs_input",
         false
       ],
       "hibernatedaskz130000000000000000": [
+        "needs_input",
+        "needs_input",
+        false
+      ],
+      "hibernatedblockedanchorz23000000": [
+        "needs_input",
+        "needs_input",
+        false
+      ],
+      "hibernatedblockeddonez2100000000": [
+        "needs_input",
+        "needs_input",
+        false
+      ],
+      "hibernatedblockedtriggerz2400000": [
         "needs_input",
         "needs_input",
         false
@@ -726,6 +918,16 @@
       "loopoverduez11000000000000000000": [
         "needs_input",
         "needs_input",
+        false
+      ],
+      "machinewaitbarez1500000000000000": [
+        "needs_input",
+        "needs_input",
+        false
+      ],
+      "machinewaitoncetriggerz220000000": [
+        "dormant",
+        "dormant",
         false
       ],
       "midgracez80000000000000000000000": [
@@ -763,6 +965,11 @@
         "done",
         false
       ],
+      "pinneddonepriorityasideverdictas": [
+        "dormant",
+        "dormant",
+        false
+      ],
       "pinneddormantbarez17000000000000": [
         "needs_input",
         "needs_input",
@@ -772,6 +979,16 @@
         "dormant",
         "dormant",
         true
+      ],
+      "pinneddormantpriorityasleep4dz29": [
+        "dormant",
+        "dormant",
+        true
+      ],
+      "pinneddormantspawntrigger3hz2700": [
+        "dormant",
+        "dormant",
+        false
       ],
       "pinneddormantstalez1800000000000": [
         "needs_input",
@@ -816,6 +1033,11 @@
       "rowdonenodaemonz1500000000000000": [
         "done",
         "done",
+        false
+      ],
+      "settledmachinewaitonworkerz26000": [
+        "dormant",
+        "dormant",
         false
       ],
       "settledonecurrentz17000000000000": [
@@ -873,6 +1095,11 @@
         "dormant",
         false
       ],
+      "waitingblockedz14000000000000000": [
+        "needs_input",
+        "needs_input",
+        false
+      ],
       "waitingz700000000000000000000000": [
         "dormant",
         "dormant",
@@ -887,6 +1114,7 @@
     "sort_at": {
       "anchorblockedz130000000000000000": -2100000,
       "anchordeadz100000000000000000000": -2160000,
+      "anchorpinnedz1200000000000000000": -1980000,
       "anchorquietz11000000000000000000": -2040000,
       "apierrorz80000000000000000000000": -1200000,
       "askchildliftz1200000000000000000": -1680000,
@@ -904,13 +1132,20 @@
       "dormantclaimexpiredz190000000000": -10800000,
       "dormantclaimrunz1500000000000000": -10800000,
       "dormantclaimwaitstalez2100000000": -262800000,
+      "fafblockedz100000000000000000000": -360000,
+      "fafrunningz100000000000000000000": -240000,
       "forkchildz9000000000000000000000": -2460000,
       "hibernatedaskz130000000000000000": -7200000,
+      "hibernatedblockedanchorz23000000": -7200000,
+      "hibernatedblockeddonez2100000000": -7200000,
+      "hibernatedblockedtriggerz2400000": -7200000,
       "hibernatedstashedz17000000000000": -7200000,
       "hibernatedz100000000000000000000": -7200000,
       "killedpinnedz1200000000000000000": -1980000,
       "loopfreshz9000000000000000000000": -660000,
       "loopoverduez11000000000000000000": -720000,
+      "machinewaitbarez1500000000000000": -7200000,
+      "machinewaitoncetriggerz220000000": -7200000,
       "midgracez80000000000000000000000": -30000,
       "needsinputz100000000000000000000": -120000,
       "oncehomedonez1200000000000000000": -540000,
@@ -918,8 +1153,11 @@
       "ownpromptz9000000000000000000000": -1080000,
       "permissionz100000000000000000000": -1140000,
       "pinneddoneoveridlez1800000000000": -10800000,
+      "pinneddonepriorityasideverdictas": -120000,
       "pinneddormantbarez17000000000000": -10800000,
       "pinneddormantblocker4dz220000000": -345600000,
+      "pinneddormantpriorityasleep4dz29": -345600000,
+      "pinneddormantspawntrigger3hz2700": -10800000,
       "pinneddormantstalez1800000000000": -10800000,
       "pinneddormanttriggerz20000000000": -10800000,
       "pinnedneedsz11000000000000000000": -1740000,
@@ -929,6 +1167,7 @@
       "queuedz6000000000000000000000000": -1440000,
       "quietunansweredz1500000000000000": -1560000,
       "rowdonenodaemonz1500000000000000": -240000,
+      "settledmachinewaitonworkerz26000": -600000,
       "settledonecurrentz17000000000000": -900000,
       "settledonestalez1500000000000000": -960000,
       "snoozeduez9000000000000000000000": -3456000000,
@@ -940,6 +1179,7 @@
       "unresponsivez1200000000000000000": -1380000,
       "userdormantstalez160000000000000": -840000,
       "userdormantz11000000000000000000": -780000,
+      "waitingblockedz14000000000000000": -360000,
       "waitingz700000000000000000000000": -360000,
       "workingz700000000000000000000000": -60000
     },
@@ -954,17 +1194,28 @@
       ],
       "dormant": [
         "pinneddormantblocker4dz220000000",
+        "pinneddormantpriorityasleep4dz29",
         "dormantclaimrunz1500000000000000",
+        "pinneddormantspawntrigger3hz2700",
         "pinneddormanttriggerz20000000000",
+        "machinewaitoncetriggerz220000000",
         "userdormantz11000000000000000000",
         "loopfreshz9000000000000000000000",
+        "settledmachinewaitonworkerz26000",
         "oncehomedonez1200000000000000000",
         "standinghomez1200000000000000000",
         "waitingz700000000000000000000000",
-        "declareddormantz1500000000000000"
+        "declareddormantz1500000000000000",
+        "pinneddonepriorityasideverdictas"
+      ],
+      "hidden": [
+        "fafrunningz100000000000000000000",
+        "anchorquietz11000000000000000000"
       ],
       "needs_input": [
         "needsinputz100000000000000000000",
+        "fafblockedz100000000000000000000",
+        "waitingblockedz14000000000000000",
         "standinghomehumanlastz2100000000",
         "boundarybarez1200000000000000000",
         "oncehomeneedsz130000000000000000",
@@ -984,7 +1235,11 @@
         "completedcontentz160000000000000",
         "forkchildz9000000000000000000000",
         "hibernatedaskz130000000000000000",
+        "hibernatedblockedanchorz23000000",
+        "hibernatedblockeddonez2100000000",
+        "hibernatedblockedtriggerz2400000",
         "hibernatedz100000000000000000000",
+        "machinewaitbarez1500000000000000",
         "dormantclaimexpiredz190000000000",
         "pinneddormantbarez17000000000000",
         "pinneddormantstalez1800000000000",
@@ -999,6 +1254,7 @@
       "pinned": [
         "pinnedneedsz11000000000000000000",
         "pinnedworkingz130000000000000000",
+        "anchorpinnedz1200000000000000000",
         "killedpinnedz1200000000000000000"
       ],
       "stashed": [

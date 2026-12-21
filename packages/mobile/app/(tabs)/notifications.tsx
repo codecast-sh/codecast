@@ -27,6 +27,7 @@ import {
   timeAgo,
   typeColors,
 } from '@codecast/web/lib/notificationTypes';
+import { serverImageSource } from '@/lib/serverSources';
 
 type Notification = {
   _id: Id<"notifications">;
@@ -35,7 +36,7 @@ type Notification = {
   read: boolean;
   created_at: number;
   conversation_id?: Id<"conversations">;
-  entity_type?: "task" | "doc" | "plan" | "conversation" | "artifact" | "chat_channel" | "device" | "machine" | "passkey" | "weekly_card" | "metric_watch" | "deploy";
+  entity_type?: "task" | "doc" | "plan" | "conversation" | "artifact" | "chat_channel" | "device" | "machine" | "passkey" | "weekly_card" | "metric_watch" | "priority" | "deploy";
   entity_id?: string;
   chat_message_id?: string;
   link?: string;
@@ -81,6 +82,7 @@ function notificationIcon(type: string): { name: React.ComponentProps<typeof Fon
     case "team_invite": return { name: "users", color: Theme.greenBright };
     case "session_idle": return { name: "check", color: Theme.green };
     case "sessions_need_input": return { name: "bell", color: Theme.green };
+    case "session_activity": return { name: "commenting", color: Theme.blue };
     case "permission_request": return { name: "shield", color: Theme.orange };
     case "session_error": return { name: "exclamation-triangle", color: Theme.red };
     case "team_session_start": return { name: "play-circle", color: Theme.blue };
@@ -100,12 +102,16 @@ function notificationIcon(type: string): { name: React.ComponentProps<typeof Fon
     case "chat_post": return { name: "hashtag", color: Theme.cyan };
     case "daemon_overloaded": return { name: "hourglass-half", color: Theme.orange };
     case "machine_overloaded": return { name: "tachometer", color: Theme.red };
+    case "daemon_down": return { name: "power-off", color: Theme.red };
     case "card_waiting": return { name: "question-circle", color: Theme.orange };
     case "change_shipped": return { name: "rocket", color: Theme.green };
     case "cause_reopened": return { name: "undo", color: Theme.red };
     case "deploy_dropped_work": return { name: "unlink", color: Theme.orange };
+    case "auto_deploy_failed": return { name: "exclamation-triangle", color: Theme.red };
+    case "production_paused": return { name: "pause", color: Theme.orange };
     case "decision_answered_for_you": return { name: "question-circle", color: Theme.yellow };
-    case "decision_passed": return { name: "share", color: Theme.yellow };
+    case "decision_passed":
+    case "priority_passed": return { name: "share", color: Theme.yellow };
     case "decision_escalated": return { name: "level-up", color: Theme.orange };
     case "decision_assigned": return { name: "inbox", color: Theme.yellow };
     case "decision_waiting": return { name: "question-circle", color: Theme.orange };
@@ -114,6 +120,7 @@ function notificationIcon(type: string): { name: React.ComponentProps<typeof Fon
     case "weekly_card": return { name: "bar-chart", color: Theme.accent };
     case "metric_alert": return { name: "line-chart", color: Theme.red };
     case "role_moved": return { name: "exchange", color: Theme.orange };
+    case "agent_notice": return { name: "exclamation-triangle", color: Theme.orange };
     default: return { name: "bell", color: Theme.textMuted };
   }
 }
@@ -161,7 +168,7 @@ function NotificationItem({ notification, onPress, onMarkRead }: {
         {actorSession ? (
           <AgentLogoSvg agentType={actorSession.agent_type} size={38} />
         ) : avatarUrl ? (
-          <Image source={{ uri: avatarUrl }} style={styles.avatar} />
+          <Image source={serverImageSource(avatarUrl)} style={styles.avatar} />
         ) : isSessionNotif ? (
           <MobileIdentityFace row={identityRow} size={38} fallback={<AgentLogoSvg agentType={agentType} size={38} />} />
         ) : (

@@ -23,8 +23,8 @@ import {
   type TaskWait,
   type WaitLabelOptions,
 } from "@codecast/shared/tasks";
-import { inlineForeignText } from "@codecast/shared/contracts";
 import { rowPinPredatesTurn } from "@codecast/shared/contracts/inboxPlacement";
+import { taskName } from "./taskName";
 
 type Ctx = MutationCtx;
 type Task = Doc<"tasks">;
@@ -269,10 +269,6 @@ export async function tellSettersClosed(ctx: Ctx, task: Task, status: string, cl
   const now = Date.now();
   await writeWaits(ctx, row, row.waits!.map((w) => (owed.includes(w) ? { ...w, setter_told_at: now } : w)), bySystem, now);
 }
-
-/** The task as a wake names it. Its title is foreign text in another
- *  session's prompt, so it stays one escaped line. */
-export const taskName = (task: Task) => `${task.short_id}${task.title ? ` ("${inlineForeignText(task.title).replace(/"/g, "'").slice(0, 80)}")` : ""}`;
 
 /** Waits on `task` that can no longer be met (`what` names why): each
  *  session that set some of them, whose work waited on them, is told once. */

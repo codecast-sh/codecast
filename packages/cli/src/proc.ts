@@ -123,6 +123,33 @@ function gateSync<T extends (...args: never[]) => unknown>(fn: T, refused: (erro
 }
 
 export const spawn: typeof cp.spawn = wrap(cp.spawn);
+
+/**
+ * When `child` is done: its exit, then its output read until `close` or `drainMs` on, after which its pipes are
+ * destroyed. `close` alone waits for every process holding the child's stdout or stderr, and one the child left behind
+ * (a setup step's `(sleep 900 &)`) holds them long after the child is gone: `cast ws acquire` waited on such a step
+ * forever (ct-112040). Resolves the exit code (null when a signal ended it); rejects with a spawn error.
+ */
+export function childDone(child: cp.ChildProcess, drainMs = 2_000): Promise<number | null> {
+  return new Promise((resolve, reject) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let settled = false;
+    const settle = (then: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      then();
+    };
+    const done = (code: number | null) => settle(() => {
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      resolve(code);
+    });
+    child.once("error", (e) => settle(() => reject(e)));
+    child.once("close", (code) => done(code));
+    child.once("exit", (code) => { timer = setTimeout(() => done(code), drainMs); });
+  });
+}
 export const spawnSync: typeof cp.spawnSync = gateSync(wrapSync("spawnSync", cp.spawnSync), error =>
   ({ pid: 0, output: [null, "", ""], stdout: "", stderr: "", status: null, signal: null, error }));
 export const exec: typeof cp.exec = wrap(cp.exec);

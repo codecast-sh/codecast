@@ -1,0 +1,140 @@
+// The change flow's Local CI station (.codecast/flows/change/local_ci.sh) checks the tree Land pushes: the change
+// rebased onto the newest main. Run as committed, a branch cut before main fixed a red whole-tree guard failed on
+// main's old red, and its session argued past a failure that was not its own (ct-111729). These run the station's real
+// script, expanded as the runner expands it, in a throwaway repository whose `scripts/ci/local.ts` stands in for a
+// ratchet that is red while guard.txt says so, with a `cast` on PATH that makes and removes scratch workspaces.
+import { afterEach, describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { expandScriptVars } from "./commandStation";
+
+const SCRIPT = fs.readFileSync(path.join(import.meta.dir, "../../../../.codecast/flows/change/local_ci.sh"), "utf-8");
+
+const tmp: string[] = [];
+afterEach(() => { for (const d of tmp.splice(0)) fs.rmSync(d, { recursive: true, force: true }); });
+const mkdtemp = () => { const d = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "local-ci-station-"))); tmp.push(d); return d; };
+
+const GIT_ENV = { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
+const git = (cwd: string, ...args: string[]) => {
+  const r = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf-8", env: { ...process.env, ...GIT_ENV } });
+  if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
+  return r.stdout.trim();
+};
+const commit = (repo: string, files: Record<string, string>, msg: string) => {
+  for (const [rel, text] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true });
+    fs.writeFileSync(path.join(repo, rel), text);
+  }
+  git(repo, "add", "-A");
+  git(repo, "commit", "-q", "-m", msg);
+  return git(repo, "rev-parse", "HEAD");
+};
+
+// Red while guard.txt says red, as the max-lines ratchet is while main holds an oversized file; it names the tree it
+// ran in so a test can tell the scratch workspace from the change's own.
+const FAKE_LOCAL = `import { readFileSync, writeFileSync } from "node:fs";
+const args = process.argv.slice(2);
+const json = args[args.indexOf("--json") + 1];
+const green = !readFileSync("guard.txt", "utf8").startsWith("red");
+console.log("ran in " + process.cwd() + " guard " + (green ? "green" : "red"));
+writeFileSync(json, JSON.stringify({ green, failing: green ? [] : [{ file: "guard.txt" }] }));
+process.exit(green ? 0 : 1);
+`;
+
+// The three verbs the station calls. A workspace lives at <change>/.codecast/worktrees/<name>, as cast ws puts it.
+const fakeCast = (bin: string, change: string) => {
+  fs.mkdirSync(bin, { recursive: true });
+  fs.writeFileSync(path.join(bin, "cast"), `#!/usr/bin/env bash
+set -u
+[ "$1" = ws ] || exit 9
+verb=$2; name=$3; dir="${change}/.codecast/worktrees/$name"
+case "$verb" in
+  path) [ "$name" = change ] && { echo "${change}"; exit 0; }; [ -d "$dir" ] && echo "$dir" ;;
+  acquire) shift 3; branch="codecast/$name"
+    while [ $# -gt 0 ]; do [ "$1" = --branch ] && branch=$2; shift; done
+    git -C "${change}" worktree add -q -b "$branch" "$dir" HEAD ;;
+  destroy) [ -d "$dir" ] || exit 1; git -C "${change}" worktree remove --force "$dir" ;;
+  *) exit 9 ;;
+esac
+`, { mode: 0o755 });
+};
+
+/** A repo whose main goes red at `broke` and is fixed later; the change branch forks while main is red. */
+function setup(changeFiles: Record<string, string>) {
+  const root = mkdtemp();
+  const repo = path.join(root, "change");
+  fs.mkdirSync(repo);
+  git(repo, "init", "-q", "-b", "main");
+  fs.writeFileSync(path.join(repo, ".gitignore"), ".codecast/\n");
+  commit(repo, { "scripts/ci/local.ts": FAKE_LOCAL, "guard.txt": "green\n" }, "base");
+  const broke = commit(repo, { "guard.txt": "red\n" }, "main goes red");
+  git(repo, "checkout", "-q", "-b", "codecast/change", broke);
+  const head = commit(repo, changeFiles, "the change");
+  git(repo, "checkout", "-q", "main");
+  const fixed = commit(repo, { "guard.txt": "green\n" }, "main fixed");
+  git(repo, "update-ref", "refs/remotes/origin/main", fixed);
+  git(repo, "checkout", "-q", "codecast/change");
+  const bin = path.join(root, "bin");
+  fakeCast(bin, repo);
+  const runDir = path.join(root, "run");
+  fs.mkdirSync(runDir);
+  return { repo, bin, runDir, head };
+}
+
+function runStation(s: { bin: string; runDir: string; repo: string }) {
+  const script = expandScriptVars(SCRIPT, { worktree: "change", run_dir: s.runDir, diff_base: "origin/main", default_branch: "main" });
+  const env: Record<string, string | undefined> = { ...process.env, ...GIT_ENV, PATH: `${s.bin}:${process.env.PATH}` };
+  delete env.CAST_STATION_OUTCOME;
+  const r = spawnSync("bash", ["-c", script], { cwd: s.repo, encoding: "utf-8", env, timeout: 60_000 });
+  return { code: r.status, out: `${r.stdout}${r.stderr}` };
+}
+
+const scratchGone = (repo: string) => {
+  expect(fs.existsSync(path.join(repo, ".codecast/worktrees/localci-change"))).toBe(false);
+  expect(git(repo, "branch", "--list", "codecast/localci-*")).toBe("");
+  expect(git(repo, "worktree", "list")).not.toContain("localci-");
+};
+
+describe("Local CI station: the change on top of the newest main", () => {
+  test("a branch forked while main was red passes once main has the fix, and its own checkout is untouched", () => {
+    const s = setup({ "feature.txt": "new\n" });
+    const r = runStation(s);
+    expect(r.out).toContain("rebased onto origin/main");
+    expect(r.out).toContain("/.codecast/worktrees/localci-change guard green");
+    expect(r.code).toBe(0);
+    scratchGone(s.repo);
+    expect(git(s.repo, "rev-parse", "HEAD")).toBe(s.head);
+    expect(git(s.repo, "status", "--porcelain")).toBe("");
+  }, 60_000);
+
+  test("a change that does not rebase cleanly runs as committed and keeps its own red", () => {
+    const s = setup({ "guard.txt": "red, and this change's own line\n" });
+    const r = runStation(s);
+    expect(r.out).toContain("does not rebase cleanly onto origin/main");
+    expect(r.out).toContain(`ran in ${s.repo} guard red`);
+    expect(r.code).toBe(1);
+    scratchGone(s.repo);
+    expect(git(s.repo, "rev-parse", "HEAD")).toBe(s.head);
+  }, 60_000);
+
+  test("a change already on the newest main runs in its own checkout, with no scratch workspace", () => {
+    const s = setup({ "feature.txt": "new\n" });
+    git(s.repo, "rebase", "-q", "origin/main");
+    const r = runStation(s);
+    expect(r.out).not.toContain("Local CI ran on this change");
+    expect(r.out).toContain(`ran in ${s.repo} guard green`);
+    expect(r.code).toBe(0);
+    scratchGone(s.repo);
+  }, 60_000);
+
+  test("a scratch workspace a killed run left behind is cleared before the next run makes its own", () => {
+    const s = setup({ "feature.txt": "new\n" });
+    git(s.repo, "worktree", "add", "-q", "-b", "codecast/localci-change", path.join(s.repo, ".codecast/worktrees/localci-change"), "HEAD");
+    const r = runStation(s);
+    expect(r.out).toContain("rebased onto origin/main");
+    expect(r.code).toBe(0);
+    scratchGone(s.repo);
+  }, 60_000);
+});

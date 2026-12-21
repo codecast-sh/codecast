@@ -6,7 +6,7 @@
 // run (stop, resume, rebase and land), and the other runs on the same task.
 //
 // Store-fed like the web page: useWorkflowRun feeds and reads the run,
-// useWorkflow its graph, useSyncDecisionDetail its card, useSyncRuns the
+// useWorkflow its graph, useSyncDecisionDetail its card, useTaskRuns the
 // task's other runs. Every verb is a store action, so the run repaints on the press.
 import { useMemo, useState } from 'react';
 import { ScrollView, StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
@@ -17,23 +17,42 @@ import { costParts, costUsd, isLineRun } from '@codecast/shared/contracts/change
 import { publicUrl } from '@codecast/shared/entities';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
-import { useRunWorkflow, useWorkflowRun, useWorkflowRuns } from '@codecast/web/hooks/useSyncWorkflows';
-import { useSyncRuns } from '@codecast/web/hooks/useSyncRuns';
+import { useRunWorkflow, useWorkflowRun } from '@codecast/web/hooks/useSyncWorkflows';
+import { useTaskRuns } from '@codecast/web/hooks/useSyncRuns';
 import { useDecisionDetail, useSyncDecisionDetail } from '@codecast/web/hooks/useSyncDecisionDetail';
+import { useJourneyViewer } from '@codecast/web/hooks/useJourneyViewer';
 import { answererNameOf } from '@codecast/web/lib/decisionLinks';
 import { formatRunDuration, runNodeCounts, runNodeRows, wfFmtTokens } from '@codecast/web/lib/workflowRun';
 import {
-  LANDING_STATIONS, behindBase, cardName, choiceWords, runOutcome, runPath, shortDay,
+  LANDING_STATIONS, behindBase, cardName, choiceWords, gateRouted, runOutcome, runPath, shortDay,
   type OutcomeTone, type ReportPhase, type ReportRun, type ReportStep, type ReportTask, type StepState,
 } from '@codecast/web/lib/line/runReport';
+import { landingOf } from '@codecast/web/lib/line/personalReport';
+import { resumeOf } from '@codecast/web/lib/ship/resumeAt';
+import type { TargetState } from '@codecast/web/lib/ship/journey';
+import { changeAction, changeHeadline, changeJourney, changeLinks, changePr, changeReachRef, mergeHolder, mergeIsOff, newerMergedRun, shipsChange, type ChangeAction, type ChangeLink } from '@codecast/web/lib/ship/changePage';
+import { roleRowsOf } from '@codecast/web/lib/roleRows';
+import { usePullRequestMerge } from '@codecast/web/hooks/useSyncTimeline';
+import { onPrHead } from '@codecast/shared/contracts/deployTargets';
+import { useShipAgain } from '@codecast/web/hooks/useShipAgain';
+import { judgedFileWords } from '@codecast/web/lib/ship/judgedEdits';
+import { approvalOf, shipConfirms } from '@codecast/web/lib/ship/approval';
+import { landedSha } from '@codecast/web/lib/ship/runRecord';
+import { reachTargets } from '@codecast/web/lib/ship/sessionShip';
+import { useDeployReachRead } from '@codecast/web/hooks/useDeployReach';
+import { useRunFlow } from '@codecast/web/hooks/useFlowObject';
+import type { JourneyTone } from '@codecast/web/lib/ship/journeyWords';
+import { ResumeAtAction } from '@/components/session/ResumeAtAction';
+import { LeasePlaceText } from '@/components/flow/LeasePlaceText';
 import { compactAge } from '@codecast/web/lib/threadState';
 import { Text as RNText, TextInput } from '@/components/Themed';
+import { optionIsShip } from '@codecast/shared/contracts/shipAnswer';
 import { Spacing, themedStyles, useTheme, type Palette } from '@/constants/Theme';
 import { codeFont } from '@/constants/fonts';
 import { copyToClipboard } from '@/lib/clipboard';
 import { appAlert } from '@/lib/popups';
 import { mobileRouteForUrl } from '@/lib/linkRoutes';
-import { openAppRoute } from '@/lib/links';
+import { openAppRoute, openLink } from '@/lib/links';
 import { ActionButton, FactChip, FactRow, Facts, LinkRow, MoreToggle, ObjectHeader, ObjectMissing, SectionLabel, objectStyles } from '@/components/objects/ObjectParts';
 
 type IconName = React.ComponentProps<typeof FontAwesome>['name'];
@@ -44,6 +63,8 @@ type Run = ReportRun & {
   workflow_label?: string;
   primary_session_id?: string;
   primary_conversation_id?: string;
+  spawner_conversation_id?: string;
+  org_role_id?: string;
   goal_override?: string;
   gate_prompt?: string;
   gate_decision_id?: string;
@@ -70,7 +91,7 @@ function outcomeColor(tone: OutcomeTone, t: Palette): string {
 function statusVisual(status: string, t: Palette): { icon: IconName; label: string; color: string } {
   switch (status) {
     case 'running': return { icon: 'circle-o-notch', label: 'Running', color: t.cyan };
-    case 'paused': return { icon: 'pause-circle', label: 'Waiting', color: t.yellow };
+    case 'paused': return { icon: 'pause-circle', label: 'Waiting for approval', color: t.yellow };
     case 'completed': return { icon: 'check-circle', label: 'Done', color: t.green };
     case 'failed': return { icon: 'times-circle', label: 'Stopped', color: t.red };
     default: return { icon: 'clock-o', label: 'Queued', color: t.textMuted };
@@ -83,10 +104,27 @@ const STEP_MARK: Record<StepState, { icon: IconName; tone: keyof Palette }> = {
   live: { icon: 'circle-o-notch', tone: 'cyan' },
   waiting: { icon: 'pause', tone: 'yellow' },
   noted: { icon: 'hand-paper-o', tone: 'textDim' },
+  nothing: { icon: 'minus', tone: 'textMuted' },
+  unknown: { icon: 'question', tone: 'textMuted' },
 };
 
+/** A change run's head and link tones (lib/ship/changePage.ts), as the web's run page colors them. */
+function toneColor(tone: JourneyTone | ChangeLink['tone'], t: Palette): string {
+  switch (tone) {
+    case 'ok': return t.green;
+    case 'bad': return t.red;
+    case 'wait': return t.yellow;
+    case 'you': case 'working': return t.blue;
+    case 'agent': return t.orange;
+    case 'session': return t.violet;
+    default: return t.textMuted;
+  }
+}
+
+const ACT_ICON: Record<ChangeAction['kind'], IconName> = { newer: 'arrow-right', merge_switch: 'toggle-on', deploys: 'cloud-upload', session: 'comments-o', agent: 'comments-o', again: 'rocket', card: 'question-circle' };
+
 const answerColor = (answer: string | null, t: Palette) =>
-  /^ship\b/i.test(answer ?? '') ? t.green : /^drop\b/i.test(answer ?? '') ? t.red : /^revise\b/i.test(answer ?? '') ? t.yellow : t.textMuted;
+  optionIsShip(answer) ? t.green : /^drop\b/i.test(answer ?? '') ? t.red : /^revise\b/i.test(answer ?? '') ? t.yellow : t.textMuted;
 
 export default function RunScreen() {
   const Theme = useTheme();
@@ -109,10 +147,9 @@ export default function RunScreen() {
     return cid ? ((s.conversations as Record<string, { title?: string }>)[cid]?.title ?? (s.sessions as Record<string, { title?: string }>)[cid]?.title ?? null) : null;
   });
 
-  // Every run on the same task, newest first (the web's useCauseRuns).
-  useSyncRuns(run?.task_id ? { task_id: run.task_id, limit: 20 } : {}, !!run?.task_id);
-  const causeWhere = useMemo(() => (r: any) => !!run?.task_id && r.task_id === run.task_id && r._id !== run._id, [run?.task_id, run?._id]);
-  const others = useWorkflowRuns(causeWhere) as Run[];
+  // Every other run on the same task, newest first.
+  const taskRuns = useTaskRuns<Run>(run?.task_id);
+  const others = useMemo(() => taskRuns.filter((r) => r._id !== run?._id), [taskRuns, run?._id]);
   const [allOthers, setAllOthers] = useState(false);
 
   const answeredBy = detail?.decision?.status === 'answered' ? answererNameOf(detail, meId) : null;
@@ -120,6 +157,34 @@ export default function RunScreen() {
 
   const [gateText, setGateText] = useState('');
   const respondToGate = useInboxStore((s) => s.respondToGate);
+  // The session the run waits on asks a person: its card, answered on the decision's own screen.
+  const viewer = useJourneyViewer(run as any);
+  const ask = viewer.ask ?? null;
+  // A change run (a whole flow that lands a session's change): its head says where the change stands, with its PR, CI,
+  // review, merge and deploys as links and a stop's one way on, as the web's run page says it (ChangeRunHead).
+  const { flow: runFlow } = useRunFlow(run as any);
+  const changeFlow = runFlow && shipsChange(runFlow) ? runFlow : null;
+  const changePrRef = run && changeFlow ? changePr(run as any) : null;
+  const prMerge = usePullRequestMerge(changePrRef) ?? null;
+  // Its verdicts judged on the head GitHub has the PR on, as the PR's header judges them.
+  const changeRun = useMemo(() => (run ? onPrHead(run as any, prMerge?.head_sha) : run), [run, prMerge?.head_sha]);
+  const mergedSha = changeRun && changeFlow ? landedSha(changeRun as any) ?? (prMerge?.merged ? prMerge.merge_sha : null) : null;
+  const { reach, ready: reachRead } = useDeployReachRead(changeReachRef(changePrRef, !!prMerge?.merged, mergedSha));
+  const targets = useMemo<TargetState[]>(() => reachTargets(reach), [reach]);
+  // A later run on the task that merged this run's pull request: the change went on there.
+  const newerMerged = useMemo(() => (run ? newerMergedRun(run as any, others as any) : null), [run, others]);
+  const journey = useMemo(() => (changeRun && changeFlow ? changeJourney(changeFlow, changeRun as any, targets, viewer, { pr: prMerge, reading: !reachRead, newerMerged }) : null), [changeRun, changeFlow, targets, viewer, prMerge, reachRead, newerMerged]);
+  const head = journey && changeRun && changeFlow ? changeHeadline(journey, changeRun as any, changeFlow, { pr: prMerge, targets, reading: !reachRead, newerMerged }) : null;
+  const links = journey && changeRun && changeFlow ? changeLinks(changeRun as any, changeFlow, targets, prMerge) : [];
+  const newer = run ? [...others].filter((r) => r.created_at > run.created_at).sort((a, b) => b.created_at - a.created_at)[0]?._id ?? null : null;
+  // The role whose line started the run holds its merge switch: its page, read only when merge was off.
+  const holder = run ? mergeHolder(run as any) : null;
+  const mergeRole = useInboxStore((s) => (run && (holder || (run.org_role_id && mergeIsOff(run as any))) ? roleRowsOf(s as any).roles.find((r) => (holder ? r.handle?.replace(/^@/, '') === holder : r._id === run.org_role_id))?.short_id ?? null : null));
+  const act = journey && changeRun && changeFlow ? changeAction(journey, changeRun as any, changeFlow, { newer, pr: prMerge, mergeRole, targets }) : null;
+  // Ship again through the web's own press path (hooks/useShipAgain): one press in flight, and the confirm's judged files
+  // recorded as the person's approval.
+  const [confirmingAgain, setConfirmingAgain] = useState(false);
+  const again = useShipAgain(changeFlow, run?.spawner_conversation_id ?? null, confirmingAgain);
 
   // The run row paints alone; its graph (step labels) fills in when the workflow arrives.
   if (!run) return <ObjectMissing what="Run" loading={run === undefined} />;
@@ -127,7 +192,16 @@ export default function RunScreen() {
   const line = isLineRun(run as any);
   const live = run.status === 'running' || run.status === 'paused' || run.status === 'pending';
   const ended = run.status === 'completed' || run.status === 'failed';
-  const outcome = runOutcome(run, task, now);
+  const outcome = runOutcome(run, task, now, false, { graph: workflow as any, ask });
+  // A personal Ship lands, maybe twice: its latest landing, as its journey shows it.
+  const landing = landingOf(run, workflow as any);
+  // A stop that says to resume the run (a personal Ship's Landing unknown, a change run's CI never reported) offers that
+  // press, as its card and the web's run page do. Its words are the run's flow's (a stored row keeps no `stop`).
+  const resumeAt = resumeOf(run, (runFlow as any)?.nodes ?? (workflow as any)?.nodes, (runFlow as any)?.slug);
+  // The session the run waits on asks a person: whom it waits on and what, as the run's card says it.
+  const asking = live && run.waiting_on_session?.blocked && ask?.open !== false
+    ? { head: ask?.mine ? 'Waiting on you' : 'Waiting for a person', body: [ask?.question, run.waiting_on_session.note].filter(Boolean).join('\n') }
+    : null;
   const st = statusVisual(run.status, Theme);
   const flow = flowName({ label: workflow?.label ?? run.workflow_label, name: workflow?.name ?? run.workflow_name });
   const title = run.task_title ?? task?.title ?? flow;
@@ -148,7 +222,8 @@ export default function RunScreen() {
 
   // Approved to ship but its landing step refused a branch behind its base: the line's Rebase step lands it.
   const landingOut = (run.node_statuses ?? []).filter((n) => LANDING_STATIONS.has(n.node_id)).map((n) => n.result_preview).find((t) => behindBase(t));
-  const behind = !run.merge && /^ship\b/i.test(answer ?? '') && run.status === 'failed' ? behindBase(landingOut) : null;
+  const routed = gateRouted(run);
+  const behind = !run.merge && optionIsShip(routed ? choiceWords(routed.label) : answer) && run.status === 'failed' ? behindBase(landingOut) : null;
 
   const stop = () => appAlert('Stop this run?', 'It ends now, and its task reads stopped.', [
     { text: 'Keep running', style: 'cancel' },
@@ -160,6 +235,13 @@ export default function RunScreen() {
     { text: 'Rebase and land', onPress: () => { void useInboxStore.getState().landLineRun(run._id).catch((e: Error) => appAlert('Could not land', e.message)); } },
   ]);
   const answerGate = (text: string) => { const t = text.trim(); if (!t) return; respondToGate(run._id, t); setGateText(''); };
+  // Ship again: the session that made the change sends it through the same flow, as the web's Ship again does; a flow
+  // that asks before it lands (shipConfirms) is confirmed first, with the judged files the press approves.
+  const shipAgain = () => {
+    if (again.sent || !changeFlow) return;
+    if (shipConfirms(approvalOf(changeFlow))) setConfirmingAgain(true);
+    else again.send();
+  };
 
   const othersShown = allOthers ? others : others.slice(0, OTHER_RUNS_SHOWN);
 
@@ -180,12 +262,51 @@ export default function RunScreen() {
         </TouchableOpacity>
         <RNText style={objectStyles.title}>{title}</RNText>
         <RNView style={objectStyles.chips}>
-          <FactChip icon={st.icon} label={st.label} color={st.color} testID={`run-status-${run.status}`} />
+          {/* A change run says its state in its head below, as the web's run page does. */}
+          {head ? null : <FactChip icon={st.icon} label={st.label} color={st.color} testID={`run-status-${run.status}`} />}
           {taskRef ? <FactChip icon="circle-o" label={taskRef} color={Theme.violet} onPress={() => go(`/task/${taskRef}`)} link testID="run-task" /> : null}
-          {cardChip ? <FactChip icon="question-circle" label={cardChip} color={waitingOnCard ? Theme.yellow : answerColor(answer, Theme)} onPress={() => go(`/decisions/${run.gate_decision_short_id}`)} link testID="run-card" /> : null}
+          {cardChip && !(head && waitingOnCard) ? <FactChip icon="question-circle" label={cardChip} color={waitingOnCard ? Theme.yellow : answerColor(routed ? choiceWords(routed.label) : answer, Theme)} onPress={() => go(`/decisions/${run.gate_decision_short_id}`)} link testID="run-card" /> : null}
         </RNView>
 
-        <RNText style={[styles.outcome, { color: outcomeColor(outcome.tone, Theme) }]} testID="run-outcome">{outcome.text}</RNText>
+        {head ? (
+          <RNView style={styles.changeHead} testID="run-change-head">
+            <RNView style={styles.changeWordsRow}>
+              <RNView style={[styles.changeDot, { backgroundColor: toneColor(head.tone, Theme) }]} />
+              <RNText style={styles.changeWords} testID="run-change-words">{head.words}</RNText>
+            </RNView>
+            {head.waits ? <RNText style={styles.changeWaits} numberOfLines={3} testID="run-change-waits">{head.waits}</RNText> : null}
+            {/* A stop whose words name its one restart (a worktree something moved) shows them whole, as the web's bar does. */}
+            {journey && (journey.now.kind === 'stopped' || journey.now.kind === 'failed') && journey.now.whole && journey.now.why ? <RNText style={styles.changeWaits} testID="run-change-why">{journey.now.why}</RNText> : null}
+            {links.length ? (
+              <RNView style={objectStyles.chips}>
+                {links.map((l) => <FactChip key={`${l.kind}:${l.label}`} label={l.label} color={toneColor(l.tone, Theme)} onPress={() => void openLink(l.href)} link testID={`run-change-${l.kind}`} />)}
+              </RNView>
+            ) : null}
+          </RNView>
+        ) : <RNText style={[styles.outcome, { color: outcomeColor(outcome.tone, Theme) }]} testID="run-outcome">{outcome.text}</RNText>}
+        {/* A change run's one action, as the web's run page offers it (changePage changeAction); a card the verbs below
+            already open or answer is not offered twice. */}
+        {act && !(act.kind === 'card' && (waitingOnCard || ask?.open)) ? (
+          <RNView style={objectStyles.verbs}>
+            <ActionButton icon={ACT_ICON[act.kind]} label={act.kind === 'again' && again.sent ? 'Starting…' : act.label} color={Theme.blue} filled disabled={act.kind === 'again' && again.sent} onPress={act.kind === 'again' ? shipAgain : () => act.href && void openLink(act.href)} testID={`run-change-act-${act.kind}`} />
+          </RNView>
+        ) : null}
+        {act?.kind === 'again' && confirmingAgain && changeFlow ? (
+          <RNView style={[styles.gate, { borderColor: Theme.blue + '55', backgroundColor: Theme.blue + '10' }]} testID="run-ship-again-confirm">
+            <RNText style={[styles.gatePrompt, { fontWeight: '600' }]}>{`Ship again through ${changeFlow.label}`}</RNText>
+            {(again.files ?? []).map((f) => <RNText key={f.path} style={styles.gatePrompt}>{judgedFileWords(f)}</RNText>)}
+            <RNView style={styles.gateChoices}>
+              <ActionButton icon="rocket" label="Ship again" color={Theme.blue} filled onPress={() => { setConfirmingAgain(false); again.send(); }} testID="run-ship-again-confirm-send" />
+              <ActionButton icon="times" label="Not now" color={Theme.textMuted} onPress={() => setConfirmingAgain(false)} testID="run-ship-again-confirm-cancel" />
+            </RNView>
+          </RNView>
+        ) : null}
+        {asking && !head ? (
+          <RNView style={[styles.gate, { borderColor: Theme.yellow + '55', backgroundColor: Theme.yellow + '10' }]} testID="run-session-asks">
+            <RNText style={[styles.gatePrompt, { fontWeight: '600' }]}>{asking.head}</RNText>
+            {asking.body ? <RNText style={styles.gatePrompt}>{asking.body}</RNText> : null}
+          </RNView>
+        ) : null}
 
 
         {run.status === 'paused' && run.gate_prompt && !run.gate_decision_id ? (
@@ -218,10 +339,12 @@ export default function RunScreen() {
         {live || behind ? (
           <RNView style={objectStyles.verbs}>
             {waitingOnCard ? <ActionButton icon="question-circle" label="Answer it" color={Theme.yellow} filled onPress={() => go(`/decisions/${run.gate_decision_short_id ?? run.gate_decision_id}`)} testID="run-answer" /> : null}
+            {ask?.open ? <ActionButton icon="question-circle" label={ask.mine ? 'Answer it' : 'Open card'} color={Theme.yellow} filled={ask.mine} onPress={() => go(`/decisions/${ask.id}`)} testID="run-session-ask" /> : null}
             {behind ? <ActionButton icon="code-fork" label={`Rebase and land on ${behind}`} color={Theme.green} filled onPress={land} testID="run-land" /> : null}
             {live ? <ActionButton icon="stop" label="Stop the run" color={Theme.red} onPress={stop} testID="run-stop" /> : null}
           </RNView>
         ) : null}
+        {resumeAt ? <ResumeAtAction runId={run._id} resume={resumeAt} /> : null}
 
         <Facts>
           {hostId ? <FactRow label="Ran in" icon="comments-o" tone={Theme.blue} onPress={() => go(`/session/${hostId}`)} testID="run-session">{hostTitle ?? 'Its session'}</FactRow> : null}
@@ -238,24 +361,25 @@ export default function RunScreen() {
           {run.goal_override && !run.task_title ? <FactRow label="Goal">{run.goal_override}</FactRow> : null}
         </Facts>
 
-        {run.merge || card ? (
+        {/* A change run's head links its PR and merged commit already: here only the card's facts. */}
+        {(landing && !head) || card ? (
           <RNView style={objectStyles.section}>
-            <SectionLabel>Landed</SectionLabel>
+            <SectionLabel>{landing?.word ?? 'Merged'}</SectionLabel>
             <Facts testID="run-landed">
-              {run.merge ? (
-                <FactRow label="Merged" icon="code-fork" tone={Theme.green}>
+              {landing && !head ? (
+                <FactRow label={landing.word} icon="code-fork" tone={Theme.green}>
                   <RNView style={styles.shas}>
                     {pr ? (
-                      <TouchableOpacity onPress={() => go(`/commit/${pr[1]}/${pr[2]}/${run.merge!.sha}`)} activeOpacity={0.6} testID="run-merge-sha">
-                        <RNText style={styles.shaLink}>{short(run.merge.sha)}</RNText>
+                      <TouchableOpacity onPress={() => go(`/commit/${pr[1]}/${pr[2]}/${landing.sha}`)} activeOpacity={0.6} testID="run-merge-sha">
+                        <RNText style={styles.shaLink}>{short(landing.sha)}</RNText>
                       </TouchableOpacity>
-                    ) : <RNText style={styles.sha}>{short(run.merge.sha)}</RNText>}
-                    <RNText style={styles.factDim}>{`${run.merge.branch} → ${run.merge.into}`}</RNText>
+                    ) : <RNText style={styles.sha}>{short(landing.sha)}</RNText>}
+                    {run.merge ? <RNText style={styles.factDim}>{`${run.merge.branch} → ${run.merge.into}`}</RNText> : null}
                   </RNView>
                 </FactRow>
               ) : null}
               {card ? <FactRow label="Change">{`+${card.diff.added} −${card.diff.removed} in ${card.diff.files} ${card.diff.files === 1 ? 'file' : 'files'}`}</FactRow> : null}
-              {pr ? <FactRow label="Pull request" icon="github" onPress={() => go(`/pr/${pr[1]}/${pr[2]}/${pr[3]}`)} testID="run-pr">{`${pr[2]}#${pr[3]}`}</FactRow> : null}
+              {pr && !head ? <FactRow label="Pull request" icon="github" onPress={() => go(`/pr/${pr[1]}/${pr[2]}/${pr[3]}`)} testID="run-pr">{`${pr[2]}#${pr[3]}`}</FactRow> : null}
               {card?.headline ? <FactRow label="Card" onPress={() => go(`/decisions/${run.gate_decision_short_id ?? run.gate_decision_id}`)}>{card.headline}</FactRow> : null}
             </Facts>
           </RNView>
@@ -271,7 +395,8 @@ export default function RunScreen() {
             <SectionLabel>{`${others.some((r) => r.created_at > run.created_at) ? 'Other' : 'Earlier'} runs on ${taskRef ?? 'this task'} · ${others.length}`}</SectionLabel>
             <RNView style={objectStyles.list}>
               {othersShown.map((r) => {
-                const o = runOutcome(r, task, now, true);
+                // A run of the same flow reads by the same graph (a personal Ship's says so).
+                const o = runOutcome(r, task, now, true, { graph: r.workflow_id && r.workflow_id === run.workflow_id ? (workflow as any) : null });
                 return (
                   <TouchableOpacity key={r._id} style={styles.other} onPress={() => go(`/run/${r._id}`)} activeOpacity={0.6} testID={`run-other-${r._id}`}>
                     <RNView style={[styles.dot, { backgroundColor: outcomeColor(o.tone, Theme) }]} />
@@ -347,8 +472,9 @@ function StepRow({ step: s, onOpen, dim }: { step: ReportStep; onOpen: (href: st
     <>
       <FontAwesome name={mark.icon} size={11} color={color} style={styles.stepIcon} />
       <RNView style={{ flex: 1, minWidth: 0 }}>
-        <RNText style={styles.stepLabel} numberOfLines={1}>{s.label}</RNText>
+        <RNText style={styles.stepLabel} numberOfLines={1}>{[s.label, s.visits ? `${s.visits} visits` : null, s.asks ? `asked ${s.asks} times` : null].filter(Boolean).join(' · ')}</RNText>
         <RNText style={[styles.stepResult, { color: resultColor }]} numberOfLines={3}>{s.result}</RNText>
+        {s.lease ? <LeasePlaceText place={s.lease} style={styles.stepNote} /> : null}
         {s.note ? <RNText style={styles.stepNote} numberOfLines={2}>{s.note}</RNText> : null}
       </RNView>
       {route ? <FontAwesome name="angle-right" size={14} color={Theme.textDim} /> : null}
@@ -364,6 +490,11 @@ function StepRow({ step: s, onOpen, dim }: { step: ReportStep; onOpen: (href: st
 const styles = themedStyles((Theme) => StyleSheet.create({
   flow: { ...codeFont, fontSize: 12, color: Theme.textMuted, marginBottom: 6 },
   outcome: { fontSize: 16, lineHeight: 22, fontWeight: '600', marginBottom: Spacing.lg },
+  changeHead: { marginBottom: Spacing.lg, gap: 6 },
+  changeWordsRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  changeDot: { width: 9, height: 9, borderRadius: 5 },
+  changeWords: { flex: 1, fontSize: 18, lineHeight: 24, fontWeight: '600', color: Theme.text },
+  changeWaits: { marginLeft: 17, fontSize: 14, lineHeight: 20, color: Theme.textMuted },
   gate: { borderWidth: 1, borderRadius: 10, padding: Spacing.md, marginBottom: Spacing.lg, gap: Spacing.sm },
   gatePrompt: { fontSize: 14, lineHeight: 20, color: Theme.text },
   gateChoices: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },

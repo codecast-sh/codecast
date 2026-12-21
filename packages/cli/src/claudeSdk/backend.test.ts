@@ -2,9 +2,11 @@
 // real SDK against the replaying fake claude (testing/fakeClaude.ts).
 
 import { afterEach, describe, expect, test } from "bun:test";
+import * as fs from "node:fs";
 import * as path from "node:path";
-import { ClaudeSdkBackend, imagesFromTags, type ClaudeSdkBackendDeps } from "./backend.js";
+import { ClaudeSdkBackend, imagesFromTags, SdkQuestionOpenError, type ClaudeSdkBackendDeps } from "./backend.js";
 import { fakeWorld, until, type FakeWorld } from "./testing/harness.js";
+import { sdkHostPaths } from "./paths.js";
 import type { SdkActivity, SdkPermissionAnswer, SdkPermissionRequest } from "./protocol.js";
 
 const castArgv = [process.execPath, path.join(import.meta.dir, "..", "main.ts")];
@@ -21,6 +23,7 @@ function makeBackend(world: FakeWorld, answer: (r: SdkPermissionRequest) => SdkP
   const permissions: SdkPermissionRequest[] = [];
   const stopped: string[] = [];
   const cards: string[] = [];
+  const closed: string[] = [];
   const deps: ClaudeSdkBackendDeps = {
     log: (l) => { if (process.env.DEBUG_SDK) console.log(`[dbg] ${l}`); },
     castArgv: () => castArgvOverride ?? castArgv,
@@ -36,20 +39,22 @@ function makeBackend(world: FakeWorld, answer: (r: SdkPermissionRequest) => SdkP
       return a ?? new Promise<SdkPermissionAnswer | null>(() => {});
     },
     turnError: () => {},
+    questionClosed: (c) => closed.push(c),
     stopped: (_c, _s, why) => stopped.push(why),
     tooOld: () => {},
     sessionChanged: () => {},
     resumed: () => {},
     transcriptHas: async () => false,
     mayResume: async () => true,
-    resumeAccount: async (_c, saved) => saved,
+    resumeAccount: async (_c, saved) => ({ account: saved }),
     resumeModelEffort: () => ({ model: [], effort: [] }),
+    resumeCwd: async (_c, _s, cwd) => ({ cwd }),
     transcriptExists: () => true,
   };
   Object.assign(deps, over);
   const backend = new ClaudeSdkBackend(deps, world.hostDir, { noLaunchd: true, startTimeoutMs: castArgvOverride ? 3_000 : 240_000, initTimeoutMs: world.dir.includes("hang") ? 5_000 : 240_000 });
   backends.push(backend);
-  return { backend, activity, permissions, stopped, cards };
+  return { backend, activity, permissions, stopped, cards, closed };
 }
 
 const T = 600_000;
@@ -132,6 +137,37 @@ describe("ClaudeSdkBackend", () => {
     await until(() => b.activity.some((a) => a.turnCompletedAt), 240_000, "turn end");
   }, T);
 
+  test("a provider profile stays with the session when a restarted daemon resumes it", async () => {
+    const world = fakeWorld(["text", "text"]);
+    worlds.push(world);
+    // Claude notes the config dir each process was started under.
+    const dirs = path.join(world.dir, "config-dirs");
+    const exe = world.spec().executable;
+    fs.writeFileSync(exe, fs.readFileSync(exe, "utf8").replace("\n", `\necho "$CLAUDE_CONFIG_DIR" >> ${JSON.stringify(dirs)}\n`));
+    const asked: unknown[] = [];
+    const over: Partial<ClaudeSdkBackendDeps> = {
+      shellPrefix: async (_account, _agent, _pinBy, spec) => {
+        asked.push(spec?.claudeProfile);
+        return spec?.claudeProfile ? `export CLAUDE_CONFIG_DIR=/profiles/${spec.claudeProfile.id} && ` : "";
+      },
+      resumeModelEffort: (_session, _cwd, profile) => ({ model: profile?.model ? ["--model", profile.model] : [], effort: [] }),
+    };
+    const first = makeBackend(world, undefined, over);
+    await first.backend.start("conv1", world.spec({ claudeProfile: { id: "claude-go", model: "glm-5.4" } }));
+    await first.backend.deliver("conv1", "m1", "Reply with exactly the word pong and nothing else.");
+    await until(() => first.activity.some((a) => a.turnCompletedAt), 240_000, "turn end");
+    const { readHostState } = await import("./client.js");
+    first.backend.detachAll();
+    backends.splice(backends.indexOf(first.backend), 1);
+    process.kill(readHostState(world.spec().sessionId, world.hostDir)!.pid, "SIGKILL");
+
+    const second = makeBackend(world, undefined, over);
+    await second.backend.deliver("conv1", "m2", "Reply with exactly the word pong and nothing else.");
+    await until(() => second.activity.some((a) => a.turnCompletedAt), 240_000, "turn end");
+    expect(fs.readFileSync(dirs, "utf8").trim().split("\n")).toEqual(["/profiles/claude-go", "/profiles/claude-go"]);
+    expect(asked).toEqual([{ id: "claude-go", model: "glm-5.4" }, { id: "claude-go", model: "glm-5.4" }]);
+  }, T);
+
   test("a start whose host never comes up leaves no binding behind", async () => {
     const world = fakeWorld(["text"]);
     worlds.push(world);
@@ -159,6 +195,32 @@ describe("ClaudeSdkBackend", () => {
     expect(spawns[1]).toContain(`--session-id=${world.spec().sessionId}`);
   }, T);
 
+  test("a resume whose folder was torn down runs where resumeCwd places it, or refuses", async () => {
+    const world = fakeWorld(["text", "text"]);
+    worlds.push(world);
+    const { mkdirSync, realpathSync, rmSync } = await import("node:fs");
+    const worktree = path.join(world.dir, "worktree");
+    mkdirSync(worktree);
+    let place: { cwd: string } | { refused: string } = { refused: "no checkout here for it" };
+    const asked: string[] = [];
+    const b = makeBackend(world, undefined, { transcriptExists: () => false, resumeCwd: async (_c, _s, cwd) => { asked.push(cwd); return place; } });
+    await b.backend.start("conv1", world.spec({ cwd: worktree }));
+    const { readHostState } = await import("./client.js");
+    process.kill(readHostState(world.spec().sessionId, world.hostDir)!.pid, "SIGKILL");
+    await until(() => b.stopped.length, 60_000, "gone");
+    rmSync(worktree, { recursive: true, force: true });
+    await expect(b.backend.deliver("conv1", "m1", "hi")).rejects.toThrow(/cannot resume: no checkout here/);
+    expect(world.fakeLog().filter((l) => l.startsWith("spawn ")).length).toBe(1);
+    place = { cwd: world.spec().cwd };
+    await b.backend.deliver("conv1", "m2", "Reply with exactly the word pong and nothing else.");
+    await until(() => b.activity.some((a) => a.turnCompletedAt), 240_000, "turn end");
+    expect(asked).toEqual([worktree, worktree]);
+    const spawns = world.fakeLog().filter((l) => l.startsWith("spawn "));
+    expect(spawns.length).toBe(2);
+    expect(spawns[1]).toContain(`cwd=${realpathSync(world.spec().cwd)} `);
+    expect(b.backend.specFor("conv1")?.cwd).toBe(world.spec().cwd);
+  }, T);
+
   test("a permission prompt is answered through the card the daemon opens", async () => {
     const world = fakeWorld(["tool-allow"]);
     worlds.push(world);
@@ -183,6 +245,60 @@ describe("ClaudeSdkBackend", () => {
     await until(() => b.activity.some((a) => a.turnCompletedAt), 240_000, "turn end");
   }, T);
 
+  // A session whose agent has asked the person something and is waiting on it.
+  async function askedQuestion() {
+    const world = fakeWorld(["ask"]);
+    worlds.push(world);
+    const b = makeBackend(world);
+    await b.backend.start("conv1", world.spec());
+    await b.backend.deliver("conv1", "m1", "ask me");
+    await until(() => b.activity.some((a) => a.status === "permission_blocked" && a.message === "AskUserQuestion"), 240_000, "question");
+    const open = async () => (await b.backend.ensure("conv1"))!.state!.pending.map((p) => p.toolName);
+    // The message after the question reaches Claude (its second user line). A turn it starts has no recording to finish, so the test stops the host itself.
+    const reached = () => until(() => world.fakeLog().filter((l) => l.startsWith("user ")).length >= 2, 240_000, "the message at Claude");
+    const finish = async () => { await reached(); await b.backend.stop("conv1", { forget: true }); };
+    return { ...b, open, finish };
+  }
+  const pick = JSON.stringify({ __cc_poll: true, keys: ["2"], display: "Blue" });
+
+  test("a message a machine sent is held while a question is open, then goes in once it is answered", async () => {
+    const b = await askedQuestion();
+    await expect(b.backend.deliver("conv1", "m2", "The pull request was merged.", undefined, { machine: true })).rejects.toBeInstanceOf(SdkQuestionOpenError);
+    // Not a deny, not an answer: the question is as the person left it.
+    expect(await b.open()).toEqual(["AskUserQuestion"]);
+    expect(b.closed).toEqual([]);
+    expect(b.activity.some((a) => a.turnCompletedAt)).toBe(false);
+    expect(await b.backend.deliver("conv1", "m3", pick, undefined, { machine: false })).toBe("answered");
+    await until(() => b.closed.length > 0, 240_000, "question closed");
+    expect(await b.open()).toEqual([]);
+    // The turn the answer let finish is over before the held message goes in.
+    await until(() => b.activity.some((a) => a.turnCompletedAt), 240_000, "turn end");
+    expect(await b.backend.deliver("conv1", "m2", "The pull request was merged.", undefined, { machine: true })).toBe("sent");
+    await b.finish();
+  }, T);
+
+  test("a message the person typed still closes the question and goes in", async () => {
+    const b = await askedQuestion();
+    expect(await b.backend.deliver("conv1", "m2", "Actually, do it later.", undefined, { machine: false })).toBe("sent");
+    expect(await b.open()).toEqual([]);
+    expect(b.closed).toEqual(["conv1"]);
+    await b.finish();
+  }, T);
+
+  test("a poll answer reaches the question even when marked as a machine's", async () => {
+    const b = await askedQuestion();
+    expect(await b.backend.deliver("conv1", "m2", pick, undefined, { machine: true })).toBe("answered");
+    expect(await b.open()).toEqual([]);
+    await until(() => b.activity.some((a) => a.turnCompletedAt), 240_000, "turn end");
+  }, T);
+
+  test("a forced message from a machine goes through and closes the question", async () => {
+    const b = await askedQuestion();
+    expect(await b.backend.deliver("conv1", "m2", "Send anyway.", undefined, { machine: true, forced: true })).toBe("sent");
+    expect(await b.open()).toEqual([]);
+    await b.finish();
+  }, T);
+
   test("a restarted daemon reattaches and binds to the card already open", async () => {
     const world = fakeWorld(["tool-allow"]);
     worlds.push(world);
@@ -202,6 +318,81 @@ describe("ClaudeSdkBackend", () => {
     await until(() => second.activity.some((a) => a.turnCompletedAt), 240_000, "turn end");
     expect(second.permissions.map((p) => p.cardId)).toEqual(["card-1"]);
     expect(second.cards).toEqual([]);
+  }, T);
+
+  // 2026-12-08: a Mac's daemon was frozen when 23 sessions were killed, so the
+  // kills expired unrun, and each boot re-attached the hosts and kept them going.
+  // A Close reaches the machine the same way, so a closed session counts too: the
+  // daemon passes its own retired rule (killed, closed or completed).
+  // A host the boot could not attach (a loaded machine retries it later) is stopped all the same.
+  for (const attach of [true, false]) test(`a restarted daemon stops a ${attach ? "re-attached" : "still unattached"} host whose conversation the server has retired`, async () => {
+    const world = fakeWorld(["text"]);
+    worlds.push(world);
+    const first = makeBackend(world);
+    await first.backend.start("conv1", world.spec());
+    const { hostProcessAlive, readHostState } = await import("./client.js");
+    const host = await until(() => readHostState(world.spec().sessionId, world.hostDir), 60_000, "host state");
+    first.backend.detachAll();
+    backends.splice(backends.indexOf(first.backend), 1);
+
+    const second = makeBackend(world);
+    if (attach) expect(await second.backend.reattachAll()).toEqual(["conv1"]);
+    const torn: string[] = [];
+    const teardown = async (c: string, s: string) => { torn.push(`${c} ${s}`); await second.backend.stop(c, { forget: false }); };
+    // Not retired (never killed, or started again, which clears the marks), or no answer from the server: it keeps running.
+    expect(await second.backend.stopRetiredHosts(async () => false, teardown)).toEqual([]);
+    expect(await second.backend.stopRetiredHosts(async () => { throw new Error("offline"); }, teardown)).toEqual([]);
+    expect(torn).toEqual([]);
+    expect(await hostProcessAlive(host.pid, world.spec().sessionId, world.hostDir)).toBe(true);
+    // Retired while it ran: the daemon's kill teardown stops it.
+    expect(await second.backend.stopRetiredHosts(async () => true, teardown)).toEqual(["conv1"]);
+    expect(torn).toEqual([`conv1 ${world.spec().sessionId}`]);
+    expect(await hostProcessAlive(host.pid, world.spec().sessionId, world.hostDir)).toBe(false);
+    // A host that is gone is not stopped again, even when it died leaving its state file.
+    expect(await second.backend.stopRetiredHosts(async () => true, teardown)).toEqual([]);
+    fs.writeFileSync(sdkHostPaths(world.spec().sessionId, world.hostDir).state, JSON.stringify(host));
+    expect(await second.backend.stopRetiredHosts(async () => true, teardown)).toEqual([]);
+  }, T);
+
+  // A host this daemon is not attached to is stopped by signal. Its own stop waits up to 10 s for
+  // Claude to exit, and a Claude running a background task never does, so the host needs the time
+  // to end Claude itself; a wedged host is killed with Claude and everything Claude started.
+  for (const wedged of [false, true]) test(`stopping a ${wedged ? "wedged" : "lingering"} host this daemon never attached ends its Claude too`, async () => {
+    const world = fakeWorld(["text"], { FAKE_CLAUDE_LINGER_MS: "120000" });
+    worlds.push(world);
+    const first = makeBackend(world);
+    await first.backend.start("conv1", world.spec());
+    const { hostProcessAlive, pidAlive, readHostState } = await import("./client.js");
+    const host = await until(() => readHostState(world.spec().sessionId, world.hostDir), 60_000, "host state");
+    const { descendantRows, snapshotProcessTableAsync } = await import("../processTable.js");
+    const claude = descendantRows(await snapshotProcessTableAsync(), host.pid).map((r) => r.pid);
+    expect(claude.length).toBeGreaterThan(0);
+    first.backend.detachAll();
+    backends.splice(backends.indexOf(first.backend), 1);
+    if (wedged) process.kill(host.pid, "SIGSTOP");
+
+    const second = makeBackend(world);
+    expect(await second.backend.stop("conv1", { forget: false })).toBe(true);
+    expect(await hostProcessAlive(host.pid, world.spec().sessionId, world.hostDir)).toBe(false);
+    for (const pid of claude) await until(() => !pidAlive(pid), 10_000, `claude ${pid} gone`);
+    // A host that ran its own stop ended Claude by SIGTERM; a wedged one never could.
+    expect(world.fakeLog().includes("sigterm")).toBe(!wedged);
+  }, T);
+
+  // A dead host's pid can come back as another session's host. Reading it as alive sent every
+  // delivery to the dead socket for hours, and a stop would have killed the other session's host.
+  test("a pid that now belongs to another session's host reads as gone", async () => {
+    const world = fakeWorld(["text"]);
+    worlds.push(world);
+    const b = makeBackend(world);
+    await b.backend.start("conv1", world.spec());
+    const { attachSdkHost, hostProcessAlive, readHostState } = await import("./client.js");
+    const host = await until(() => readHostState(world.spec().sessionId, world.hostDir), 60_000, "host state");
+    const other = crypto.randomUUID();
+    fs.writeFileSync(sdkHostPaths(other, world.hostDir).state, JSON.stringify({ ...host, sessionId: other }));
+    expect(await hostProcessAlive(host.pid, world.spec().sessionId, world.hostDir)).toBe(true);
+    expect(await hostProcessAlive(host.pid, other, world.hostDir)).toBe(false);
+    expect(await attachSdkHost(other, world.hostDir, 1_000)).toBeNull();
   }, T);
 
   test("a host that died is resumed by the next delivery", async () => {

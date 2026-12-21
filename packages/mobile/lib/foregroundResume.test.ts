@@ -15,6 +15,13 @@ const state = {
 };
 const disk: Record<string, Row[]> = {};
 const reads: Array<{ convId: string; after: number }> = [];
+type NativeCall =
+  | { method: "writeState"; url: string }
+  | { method: "setToken"; token: string | null };
+const nativeCalls: NativeCall[] = [];
+let convexUrl = "https://server-b.test";
+let writeStateResult = true;
+let writeStateError: Error | null = null;
 
 mock.module("react-native", () => ({
   AppState: { addEventListener: () => ({ remove() {} }) },
@@ -25,9 +32,26 @@ mock.module("convex/browser", () => ({
     setAuth() {}
   },
 }));
-mock.module("@/lib/convex", () => ({ convex: {}, CONVEX_URL: "https://example.test" }));
+mock.module("@/lib/convex", () => ({
+  convex: {},
+  get CONVEX_URL() {
+    return convexUrl;
+  },
+}));
 mock.module("@/lib/socketStats", () => ({ socketStats: { lastConnectAt: 0 } }));
-mock.module("@/modules/codecast-push-prefetch", () => ({ pushPrefetchNative: null }));
+mock.module("@/modules/codecast-push-prefetch", () => ({
+  pushPrefetchNative: {
+    setToken(token: string | null) {
+      nativeCalls.push({ method: "setToken", token });
+    },
+    writeState(json: string) {
+      nativeCalls.push({ method: "writeState", url: JSON.parse(json).url });
+      if (writeStateError) throw writeStateError;
+      return writeStateResult;
+    },
+    takeAll: () => [] as string[],
+  },
+}));
 mock.module("@codecast/web/hooks/inboxWarm", () => ({
   readForward: async (_http: unknown, convId: string, after: number) => {
     reads.push({ convId, after });
@@ -56,7 +80,51 @@ beforeEach(() => {
   state.messages = {};
   for (const k of Object.keys(disk)) delete disk[k];
   reads.length = 0;
+  convexUrl = "https://server-b.test";
+  writeStateResult = true;
+  writeStateError = null;
   mod.setCatchUpToken(null);
+  nativeCalls.length = 0;
+});
+
+test("sign-in writes the current backend state before sharing a new token", () => {
+  convexUrl = "https://server-a.test";
+  mod.setCatchUpToken("server-a-token");
+  nativeCalls.length = 0;
+
+  convexUrl = "https://server-b.test";
+  mod.setCatchUpToken("server-b-token");
+
+  expect(nativeCalls).toEqual([
+    { method: "writeState", url: "https://server-b.test" },
+    { method: "setToken", token: "server-b-token" },
+  ]);
+});
+
+test("sign-in clears the shared token when writing backend state returns false", () => {
+  mod.setCatchUpToken("server-a-token");
+  nativeCalls.length = 0;
+  writeStateResult = false;
+
+  mod.setCatchUpToken("server-b-token");
+
+  expect(nativeCalls).toEqual([
+    { method: "writeState", url: "https://server-b.test" },
+    { method: "setToken", token: null },
+  ]);
+});
+
+test("sign-in clears the shared token when writing backend state throws", () => {
+  mod.setCatchUpToken("server-a-token");
+  nativeCalls.length = 0;
+  writeStateError = new Error("native write failed");
+
+  mod.setCatchUpToken("server-b-token");
+
+  expect(nativeCalls).toEqual([
+    { method: "writeState", url: "https://server-b.test" },
+    { method: "setToken", token: null },
+  ]);
 });
 
 test("a push about a conversation held only on disk reads forward from the saved newest row", async () => {

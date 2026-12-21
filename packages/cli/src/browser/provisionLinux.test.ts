@@ -428,7 +428,7 @@ describe.skipIf(process.platform !== "linux")("idle watchdog actions", () => {
   const roots: string[] = [];
   afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }); });
 
-  function watchdog(data: { minutes?: string; action?: string; home?: string } = {}) {
+  function watchdog(data: { minutes?: string; action?: string; home?: string | null } = {}) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "idle-actions-"));
     roots.push(root);
     const bin = path.join(root, "bin");
@@ -444,7 +444,9 @@ describe.skipIf(process.platform !== "linux")("idle watchdog actions", () => {
     const put = (name: string, value: string | undefined) => { if (value !== undefined) fs.writeFileSync(at(name), value); };
     put("minutes", data.minutes ?? "5");
     put("action", data.action);
-    put("home", data.home);
+    // Never the real home unless asked (null: no home file): a machine running the codecast daemon has a fresh
+    // ~/.codecast/host-active, which reads as active and kept these tests red there.
+    put("home", data.home === null ? undefined : data.home ?? root);
     put("uptime", "100.25 400.50");
     put("probe-code", "0");
     const script = idleWatchdogScript()
@@ -554,7 +556,7 @@ describe.skipIf(process.platform !== "linux")("idle watchdog actions", () => {
   }, 30_000);
 
   test("with no home file the probe gets /home/ubuntu", () => {
-    const w = watchdog();
+    const w = watchdog({ home: null });
     w.run();
     expect(fs.readFileSync(w.at("probe-args"), "utf8")).toBe(`${w.at("probe.py")} /home/ubuntu`);
   }, 30_000);

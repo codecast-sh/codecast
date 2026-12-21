@@ -11,6 +11,41 @@ final class HelperEntrypointSafetyTests: XCTestCase {
         XCTAssertFalse(source.contains("unlink("))
     }
 
+    /// The helper holds Full Disk Access once Messages is on, and everything it
+    /// spawns inherits that. So it spawns one thing: the downloaded imsg, only
+    /// after its signature passes on disk, and checks the running process again.
+    func testTheHelperExecsOnlyAVerifiedImsg() throws {
+        let source = try helperSource()
+        XCTAssertEqual(source.components(separatedBy: ".executableURL =").count - 1, 2)
+        XCTAssertEqual(source.components(separatedBy: ".executableURL = imsg").count - 1, 2)
+        XCTAssertEqual(source.components(separatedBy: "switch verifiedImsgURL()").count - 1, 2)
+        XCTAssertEqual(source.components(separatedBy: "killUnlessVerified(process)").count - 1, 2)
+        let resolve = compact(try region(of: "private func verifiedImsgURL()", until: "private func killUnlessVerified("))
+        XCTAssertTrue(resolve.contains("ImsgBinary.verifyOnDisk(path: path)"))
+        XCTAssertFalse(resolve.contains("requirement:"))
+        XCTAssertFalse(source.contains("posix_spawn"))
+        XCTAssertFalse(source.contains("execv"))
+        XCTAssertFalse(source.contains("launchPath"))
+    }
+
+    /// imsg serve exits on stdin EOF, and the helper itself runs with stdin on
+    /// /dev/null, so the service would exit as soon as it started.
+    func testTheServiceHoldsImsgsStdinOpen() throws {
+        let runtime = try region(of: "private final class MessagesServiceRuntime", until: "private final class PermissionRuntime")
+        XCTAssertTrue(runtime.contains("process.standardInput = stdin"))
+        XCTAssertTrue(runtime.contains("childStdin = stdin"))
+    }
+
+    /// The Automation prompt is raised by its button and nothing else.
+    func testTheAutomationPromptRunsOnlyFromItsButton() throws {
+        let source = try helperSource()
+        XCTAssertEqual(source.components(separatedBy: "\"--request\", \"automation\"").count - 1, 1)
+        XCTAssertTrue(try region(of: "@objc private func requestAutomation()", until: "private extension String")
+            .contains("\"--request\", \"automation\""))
+        XCTAssertFalse(try region(of: "private final class MessagesServiceRuntime", until: "private final class PermissionRuntime")
+            .contains("--request"))
+    }
+
     func testThePermissionPreflightCannotRequestOrCaptureTheScreen() throws {
         let source = try helperSource()
         let start = try XCTUnwrap(source.range(of: "private func screenCaptureTrustedSettled()"))

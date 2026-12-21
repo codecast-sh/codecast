@@ -24,9 +24,11 @@ import type { ActionCtx } from "./_generated/server";
 import { ConvexError, v } from "convex/values";
 import { explainAskFailure, type AskResult } from "@codecast/shared/contracts";
 import { internal } from "./_generated/api";
-import { readableConversation, readableConversationAs, streamMessageRows, isNonEmptyMessage } from "./conversations";
+import { distinctShortRef } from "./conversationSessionLookup";
+import { readableConversation, readableConversationAs, sameShortIdPayload, streamMessageRows, isNonEmptyMessage } from "./conversations";
 import type { QueryCtx } from "./_generated/server";
 import { readFileChangeIndex } from "./fileChangeBodies";
+import { comparePosition, scanCursorValidator, scanPositionValidator, type ScanCursor } from "./lib/conversationRead";
 import { callModel, callModelMetered, cheapModelCost, CHEAP_MODEL } from "./lib/anthropic";
 import { requireVendorAllowed } from "./lib/vendorGuard";
 import type { Id } from "./_generated/dataModel";
@@ -61,7 +63,7 @@ const readFor = (ctx: QueryCtx, a: Caller) =>
 
 type AskHead =
   | { error: string }
-  | { user_id: string; conversation: { id: string; short_id: string; title: string } };
+  | { user_id: string; conversation: Omit<AskResult["conversation"], "lines"> };
 
 /** Who is asking and whether they may read the session. Cheap: no message rows. */
 export const askHead = internalQuery({
@@ -74,8 +76,9 @@ export const askHead = internalQuery({
       user_id: user._id,
       conversation: {
         id: conv._id,
-        short_id: conv.short_id ?? conv._id.slice(0, 7),
+        short_id: await distinctShortRef(ctx, conv),
         title: conv.title || "Untitled session",
+        ...(await sameShortIdPayload(ctx, user._id, args.conversation_id, conv)),
       },
     };
   },
@@ -98,15 +101,15 @@ export const askFileChanges = internalQuery({
 
 type AskScanStep =
   | { error: string }
-  | { lines: AskScanLine[]; cursor?: { creation_time: number; skip: number }; reached?: boolean };
+  | { lines: AskScanLine[]; cursor?: ScanCursor; reached?: boolean };
 
 export const askScan = internalQuery({
   args: {
     ...callerArgs,
     order: v.union(v.literal("asc"), v.literal("desc")),
-    after: v.optional(v.object({ creation_time: v.number(), skip: v.number() })),
-    // Oldest-first steps stop before any row created after this (the tail already read it).
-    stop_after: v.optional(v.number()),
+    after: v.optional(scanCursorValidator),
+    // Oldest-first steps stop before any row past this position (the tail already read it).
+    stop_after: v.optional(scanPositionValidator),
     terms: v.array(v.string()),
     // Smaller steps than the byte bound, to exercise a long read on a shorter session.
     max_rows: v.optional(v.number()),
@@ -117,9 +120,10 @@ export const askScan = internalQuery({
     const lines: AskScanLine[] = [];
     let reached = false;
     const cursor = await streamMessageRows(ctx, access.conv._id, args.after, args.order, (m) => {
-      if (args.stop_after !== undefined && m._creationTime > args.stop_after) return (reached = true);
+      const at = { timestamp: m.timestamp, creation_time: m._creationTime };
+      if (args.stop_after !== undefined && comparePosition(at, args.stop_after) > 0) return (reached = true);
       if (!isNonEmptyMessage(m)) return;
-      lines.push({ id: m._id, creation_time: m._creationTime, ...toAskLine(m as unknown as AskMessage, 0, args.terms) });
+      lines.push({ id: m._id, ...at, ...toAskLine(m as unknown as AskMessage, 0, args.terms) });
       if (args.max_rows !== undefined && lines.length >= args.max_rows) return true;
     });
     return { lines, cursor: reached ? undefined : cursor, reached: reached || undefined };

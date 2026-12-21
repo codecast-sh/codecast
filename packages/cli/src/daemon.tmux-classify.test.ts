@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { isTitledRule } from "./interactivePrompt.js";
-import { tmuxComposerHoldsPayload, tmuxComposerText, autoContinueArmedOnPane, inputGuard, classifyStartedPane, parsePermissionModeFooter, stepPermissionMode, clearUnresolvablePane, extractTmuxLiveRegion, limitDialogOnPane, noteUnresolvablePane, paneContentAfterLaunchEcho, parseInteractivePrompt, planHighlightStep, planTrustPromptStep, selectRowHasLabel } from "./daemon.js";
+import { runningTriggerRuns } from "./triggerPane.js";
+import { tmuxComposerHoldsPayload, tmuxComposerText, autoContinueArmedOnPane, inputGuard, classifyStartedPane, parsePermissionModeFooter, stepPermissionMode, clearUnresolvablePane, extractTmuxLiveRegion, limitDialogOnPane, noteUnresolvablePane, paneContentAfterLaunchEcho, paneRebuildHold, parseInteractivePrompt, planHighlightStep, planTrustPromptStep, selectRowHasLabel } from "./daemon.js";
 import { classifyGlyphlessClientPaneState, classifyLivePaneFor, classifyTmuxLiveState, composerScrolledPastCaret, GROK_TRUST_PANE_CAPTURE_LINES, isClaudeIdleResumeDialog, isClaudeRewindDialog, isGrokTrustDialog, isIdleResumeOptionRow } from "./tmuxPaneState.js";
 import { AGENT_CLIENTS } from "@codecast/shared/contracts";
 import { CLAUDE_BYPASS_WARNING_PANE, CODEX_TRUST_PANE, GROK_TRUST_PANE } from "./test-helpers/trustDialogFrames.js";
@@ -597,7 +598,7 @@ codecast@ip-172-31-36-163 codecast-mv-a9dad4b2 % . '/Users/codecast/.codecast/la
 test("workspace trust prompt classifies as trust, not rewind", () => {
   const region = [
     " Accessing workspace:",
-    " /Users/ashot/src/products/web",
+    " /Users/dev/src/products/web",
     " Quick safety check: Is this a project you created or one you trust? (Like your own code, a well-known open source project, or work from your team). If not, take a moment to review what's in this folder first.",
     " Claude Code'll be able to read, edit, and execute files here.",
     " ❯ 1. Yes, I trust this folder",
@@ -823,6 +824,33 @@ describe("codex resume", () => {
   });
 });
 
+// tr-15620 (2026-12-16): a message to a running trigger run hit five unreadable
+// injects (its print-mode pane has no composer) and the rebuild killed the run.
+describe("paneRebuildHold", () => {
+  test("the pane of a trigger run the scheduler is running is never torn down", () => {
+    runningTriggerRuns.add("ct-claude-8kgpnw");
+    try {
+      expect(paneRebuildHold("4ab48c20-run", "ct-claude-8kgpnw")).toBe("is a running trigger run");
+    } finally {
+      runningTriggerRuns.delete("ct-claude-8kgpnw");
+    }
+    expect(paneRebuildHold("4ab48c20-run", "ct-claude-8kgpnw")).toBeNull();
+  });
+  test("a trigger run's process found without its pane is held by its session id", () => {
+    runningTriggerRuns.add("4ab48c20-run");
+    try {
+      expect(paneRebuildHold("4ab48c20-run", null)).toBe("is a running trigger run");
+    } finally {
+      runningTriggerRuns.delete("4ab48c20-run");
+    }
+    expect(paneRebuildHold("4ab48c20-run", null)).toBeNull();
+  });
+  test("background work holds the pane; an idle interactive pane may be rebuilt", () => {
+    expect(paneRebuildHold("s1", "cc-claude-x", { busy: () => true, triggerRun: () => false })).toBe("holds open background work");
+    expect(paneRebuildHold("s1", "cc-claude-x", { busy: () => false, triggerRun: () => false })).toBeNull();
+  });
+});
+
 // ── Deferral is finite (ct-48187) ──────────────────────────────────────────
 describe("noteUnresolvablePane", () => {
   test("rebuilds only after the threshold, counting well-spaced failures", () => {
@@ -884,7 +912,7 @@ describe("noteUnresolvablePane", () => {
 // another name. Both keys act on a selection nobody read.
 const TRUST_DIALOG = [
   " Accessing workspace:",
-  " /Users/ashot/src/bookmark",
+  " /Users/dev/src/bookmark",
   " Quick safety check: Is this a project you created or one you trust?",
   " Claude Code'll be able to read, edit, and execute files here.",
   " Security guide",
@@ -1339,7 +1367,7 @@ describe("a composer scrolled past its ❯ row", () => {
   ];
   const pane = (top: string, bottom = rule) => [
     "❯ continue",
-    "⏺ Both launch cards are now current and waiting on Ashot's yes.",
+    "⏺ Both launch cards are now current and waiting on Dev's yes.",
     "✻ Churned for 32s · done Monday 5:29 PM",
     "",
     top,
@@ -1352,6 +1380,17 @@ describe("a composer scrolled past its ❯ row", () => {
 
   test("reads as the idle composer, not unknown", () => {
     expect(classifyTmuxLiveState(extractTmuxLiveRegion(pane(scrolledTop)))).toBe("idle");
+  });
+
+  // A named session (`claude -n`, /rename) writes its title into the same rule.
+  // Captured from Claude Code 2.1.348, 100 columns.
+  test("a named session's scrolled rule reads the same", () => {
+    const named = `─── ↑ 46 more ${"─".repeat(62)} fix the build · step 2 ─`;
+    expect(classifyTmuxLiveState(extractTmuxLiveRegion(pane(named)))).toBe("idle");
+    expect(tmuxComposerText(pane(named))).toBe(draft.join("\n"));
+    expect(composerScrolledPastCaret(pane(named))).toBe(true);
+    const prose = "── ↑ 46 more ── and then some prose that ends with no rule";
+    expect(composerScrolledPastCaret(pane(prose))).toBe(false);
   });
 
   test("a running turn above it still reads busy", () => {

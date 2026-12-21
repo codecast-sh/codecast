@@ -62,6 +62,13 @@ export function pickLaunchPrompt<T extends LaunchPromptRow>(rows: readonly T[], 
   return stamped === null || Buffer.byteLength(stamped, "utf8") > LAUNCH_PROMPT_MAX_BYTES ? null : { row: first, text: stamped };
 }
 
+/** pickLaunchPrompt, then claim the row. A sender can cancel a queued message
+ *  until a machine claims it, so a refused claim means it must not launch. */
+export async function takeLaunchPrompt<T extends LaunchPromptRow>(rows: readonly T[], conversationId: string, claim: (messageId: string) => Promise<boolean>): Promise<{ row: T; text: string } | null> {
+  const picked = pickLaunchPrompt(rows, conversationId);
+  return picked && (await claim(picked.row._id)) ? picked : null;
+}
+
 /** The text to launch with, or null for a message only the composer can take:
  *  an image or attached file rides a downloaded file path, a poll answer is keystrokes, and a
  *  leading `/` or `!` is a composer mode rather than a prompt. */

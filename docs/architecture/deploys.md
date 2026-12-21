@@ -22,6 +22,7 @@ one target. Short id `dp-N`.
 | `carries` | the fixes it carried: problem, run, the card that shipped it, the merge, and how it is known (`sent`, `same commit`, `deployed after the merge`) |
 | `event_ids` | the markers that reported it |
 | `run_id` | the line-deploy run that carries it through its steps (DP8); each step's state is that run's station, read from the run |
+| `ship_run` | the personal flow run whose end recorded it (DP11): one deploy per run |
 
 A deploy marker stays an `external_events` row of kind `deploy` (the team's
 event stream, triggers, the Changes page); its `meta.deploy` names the deploy
@@ -89,6 +90,9 @@ deploy path, as one deploy.
   station reports `live`; Returned reports `failed` with the step's words
   (DP9). A marker from the path itself may finish the deploy first; a report
   never moves a deploy backwards.
+  A person stopping the line-deploy run closes its deploy as cancelled,
+  unless Send started a GitHub Actions run: stopping the line-deploy run does
+  not stop that one, so the deploy stays open for its marker.
 
 ## DP3. Which deploy carried a fix
 
@@ -212,6 +216,22 @@ through `packages/convex/run.sh`.
 - A decision page: a line card answered Ship says which deploy it went out in.
 - The Changes page's live strip and the Ops timeline: a deploy opens its
   deploy object.
+- The Deploys page in a personal workspace shows every project the person
+  ships at once: a row of project chips (multi-select, all on) filters the
+  page, each project wears its repository's face (a drawing in the role icon
+  language, `repo_icons`, asked for by the first deploy `recordDeployMarker`
+  records into the workspace, whatever path reported it; until it is drawn,
+  the name's first letter in the same color), and the columns mix the
+  chosen projects' runs and deploys. A run on its way shows the Check ·
+  Review · Land track of a flow that lands straight to main (`track:
+  "direct"`), or the pull request's steps (`track: "pr"`). It has no pause or
+  rollback controls; those are a team's. It reads the person's own workspace
+  (`user:<id>`): `deployTargets.view`, `deployRefs.recentForTeam`,
+  `workflow_runs.shippingRuns` and `checkouts.forTeam` each take `workspace`
+  in place of `team_id` (exactly one). For a personal workspace
+  `recentForTeam` returns every deploy of the last 30 days (up to 500) and
+  each repository's newest deploy and newest live one, whatever their age,
+  so a busy project never pushes a quiet one off the page.
 
 ## DP8. A deploy's steps are stations
 
@@ -265,7 +285,7 @@ show` draw them from the one home.
 
 Every step station's failure routes to Returned (`cast line deploy return
 dp-N`), which reads the failed station from the run, reports the deploy
-`failed` ("Stopped at Gate." and the step's words), and files one finding:
+`failed` ("Stopped at Send: <cause>" over the step's last words), and files one finding:
 source `deploy`, kind `regression`, and an issue key per project, target and
 step (`deploy:<project>:<target>:<step>`). `deploy` is a source whose finding
 opens a problem (signals.ts `CAUSE_OPENING_SOURCES`), so the first failure
@@ -275,13 +295,28 @@ deploy, its sha, the run's url, the fixes it carried, and what the step
 said. The carried fixes stay shipped and wait for the next deploy; the
 problem runs on the line like any other.
 
+The cause is one line of the step's whole output (`contracts/lineDeploy`
+`deployCauseLine`): the last line that names what it needed (`An Expo user
+account is required`) or an error, nearest the end where the step failed, else
+the last line that is no warning or stack frame; a wrapper's line that only says
+the command it ran failed (npm's lifecycle lines) never counts. The step prints it last (`exited 1: <cause>`), Returned
+puts it in the note's first line, and every surface that heads a failed deploy
+shows that line (`deployNoteHeadline`, which reads an older note's log the same
+way) with the whole note behind it.
+
 
 ## DP10. A repository's deploy targets
 
 Everything above is a line's deploy of fixes. A repository also has targets
 of its own, each a place its code goes live on its own clock. Codecast's are
 the backend (Convex), web (Railway), the CLI release, the mobile OTA and the
-desktop app. They are declared once, in the checkout:
+desktop app. A codecast change's Ship run sends each one its files touch
+(DP15): the backend at Merge, before the merge (its `ship` step; Deploy only
+waits for it); the CLI and
+mobile as `release` targets; web deploys itself on push. Desktop is `press`:
+its release signs with a Developer ID certificate on the machine that runs it,
+builds that checkout's working tree and pushes its own version bump, so a
+person sends it and the run waits. They are declared once, in the checkout:
 
 - A `[[target]]` table of `.codecast/deploy.toml` is one. `name` names it,
   `run` is the command that sends it (from the checkout's root; `$sha`,
@@ -290,8 +325,32 @@ desktop app. They are declared once, in the checkout:
   the target deploys itself when main moves and has no command), `live` how
   codecast reads what runs there (below), `rollback` the command that puts
   the previous version back, and `policy` who starts it (`press`, a person's
-  Deploy, the default; `auto`, it goes out by itself when CI on main's head
-  is green; `release`, it goes out with every release, DP15). `after`,
+  Deploy, the default; `auto`, it goes out by itself at the newest waiting
+  commit whose deciding CI passed (a commit a push carried under a later
+  head has no run of its own, so it takes that push's run and goes out at
+  that push's head, the tree the run tested; a runner tests the whole tree,
+  so a runner-decided target goes at the newest main commit after its oldest
+  waiting one that passed, whatever paths it touches), or, for a target whose command takes no
+  `$sha` and so sends the tree it runs in, once the newest waiting commit
+  passed; `release`, it goes out with every release,
+  DP15). `ci_workflow` names that deciding CI: a workflow file (`ci.yml`), or
+  our own runner by the name its verdicts carry (`runner:union-ci`, only its
+  main runs recorded in the target's workspace); with none, every GitHub run
+  on the commit decides and the runner's rows say nothing. The Deploys queue,
+  auto-deploy and a rollback pause's end all read it (`deployCiRows`,
+  convex/deployTargetsCi.ts). An `auto` target with `start = "merge"` goes
+  before its verdict instead: at the newest waiting commit whose deciding CI
+  is running or passed (never failed or infra), its send waiting for the
+  verdict itself before it publishes. An `auto` target is checked the moment a
+  run its deciding CI reads finishes (for a `start = "merge"` target, also the
+  moment a run first reports, a rerun included), main moves, or a deploy in
+  its repository goes live or fails (`kickAutoDeploy`), and every 10 minutes
+  as the backstop; the check is one mutation, so a burst of events asks for
+  one deploy. Every target has at most one send open at a time, `start =
+  "merge"` included. A send that exits 75 (`SEND_NOTHING_SENT`: the CLI
+  release's CI verdict never came) tried nothing, so its commit is not held
+  back. A run that ended `infra` (the runner broke)
+  says nothing: never a pass, never a red. `after`,
   `ci` and `finish` give a release its order and steps, and `deadline` how
   long a change flow's Deploy stage waits for it (DP15).
   `ci`, `gate`, `rollout` and `finish` are the deploy's step commands
@@ -317,22 +376,79 @@ like the CLI release's latest.json `sourceCommit`).
 The targets are published per repository to `deploy_targets` (workspace key
 of the repository's team) by every line profile publish and by `cast line
 deploy targets --publish`, with the machine and checkout that published
-them: where a deploy of a `here` target runs. A target the checkout stops
+them: where a deploy of a `here` target runs. A `here` target that names a
+`machine` (a device id or its first eight or more characters, as `cast
+machines` prints it; the CLI release names Ashot's Main Mac, the one machine
+holding its signing identity) is placed only by a publish from that machine
+(`deploySenders.ts placeTarget`). A publish from any other machine leaves it
+where it is, including a publish by an older cast that drops the key, so a
+pin is cleared only by a publish from its own machine of a file without the
+key. Until its own machine has published, a pinned target has no machine and
+nothing runs it. A `here` target's `standby` lists machines, by device id in
+order, that take a send its machine cannot (`deploySenders.ts`). Each records
+its checkout when it publishes, and its publish leaves the target on its own
+machine. A Send that its machine stopped before the command ran (no room to
+make the target's tree, or a tree that could not be made or set up), or that
+no daemon picked up in ten minutes (a sweep every two minutes), moves the
+same dp-N to the first standby it has not been on that has published, is the
+asker's and is online. The machine it leaves has its unclaimed command closed,
+and its runner's exit report is set aside: the report names its machine, or
+its bound token does, and from an older cast naming neither it counts as the
+machine left while the standby has not claimed its command. A publish without
+the key keeps the list; `standby = []` clears it.
+The deploy goes back to requested with no run, its note says where it moved
+and why, and nothing is filed as a failure. With no standby left, it fails as
+before. Union's production sends failed ten times in a day on one busy Mac,
+while another host could have sent them. A key of its own, not a list in
+`machine`, so an older cast reads past it. A change that lands
+`.codecast/line.toml`, `deploy.toml`, `workspace.toml` or a file in the
+line's own folder is republished by its run's Deploy station (`workflow/republishLanded.ts`):
+it checks out a clean detached worktree of the merged commit, runs `cast line
+profile --publish` there (`cast line deploy targets --publish` for a
+repository with no profile) with `CODECAST_PUBLISH_ROOT` naming the run's
+checkout, removes the worktree, and its last line says whether it did. The run's
+checkout need never hold the commit. Every publish names the repository's main
+checkout as the published root, whichever of its worktrees it ran in
+(`deployCheckout`): a run's worktree is destroyed once it lands, and dp-6357 was
+sent to one and failed before its first step (ct-113171). The daemon's
+`line_deploy` resolves the root the same way, and a root that is gone resolves
+through its nearest surviving directory to that repository's main checkout, so a
+target published before this still sends. A cast that does not read a key the files name would
+publish without it, so the publish runs with `--strict`: the cast that
+publishes checks the files, publishes nothing and exits 3 naming the keys, and
+the line names the cast that reads them (in codecast's own repository, the
+release after the newest release tag the commit holds). A target the checkout stops
 declaring is retired, not deleted. Every reader (the CLI, the server, the
 Deploys page) parses through `contracts/deployTargets`.
 
-The targets have their own file because every released CLI validates
-workspace.toml strictly (an unknown key in `[[ship.deploy]]`, `[ship]` or at
-the top level refuses the whole manifest, and with it `cast ship` and
-workspace acquire). Keep workspace.toml to the keys the oldest CLI in use
-reads. deploy.toml is read past that: a target key this CLI does not know is
+The targets have their own file because released CLIs validate
+workspace.toml strictly (an unknown key in `[[ship.deploy]]` or at the top
+level refuses the whole manifest, and with it `cast ship` and workspace
+acquire). Keep workspace.toml to the keys the oldest CLI in use reads.
+deploy.toml is read past that: a target key this CLI does not know is
 ignored and named (`cast line deploy targets` prints it), so a file written
 for a newer CLI still deploys. CLIs before 1.1.249 refuse an unknown target
 key instead, and a pressed deploy of that repository fails on them: raise
 `min_cli_version` to a release that knows a key before any repository writes
 it (`gate` and `rollout` came after `ci` and `finish`, which 1.1.235 reads).
 
+`[ship]` is the one workspace.toml table read the same way from 1.1.284:
+workspace acquire and the other readers skip a `[ship]` key they do not
+know. `cast ship` and the merge station's before-merge deploys still refuse
+it, naming the key (a newer cast's setting? cast update; a typo? fix it),
+because a skipped key may route the pass or name its deploys: a misspelled
+`flow` would push past the flow's review, and a misspelled `deploy` would
+merge a client before its backend. CLIs before 1.1.284 refuse it everywhere
+with the whole manifest, so a repository adds a `[ship]` key only once
+`min_cli_version` reaches a release that reads it.
+
 ## DP11. Every way a target goes live leaves a dp-N
+
+Each path records into the repository's team when one of the caller's teams
+works on it (`changesDeploy.findDeployTeam`: the GitHub App's team, else the
+one team publishing a checkout of it), and into the caller's own workspace
+(`user:<id>`) otherwise (`findDeployWorkspace`). A personal deploy has no
+`external_events` marker: there is no team event stream for it to feed.
 
 - **A ship.** `cast ship checkout` posts its pass to `ship_passes`
   (`deployTargets.recordShipPass`): the commits with the session behind each,
@@ -367,6 +483,9 @@ it (`gate` and `rollout` came after `ci` and `finish`, which 1.1.235 reads).
   only for that run's deploy: a second run queued behind the first is a deploy of its own, a
   rerun (attempt 2) another, and a run finishes an open deploy asked for from
   codecast only when it ships that deploy's sha or the deploy names none yet.
+  The one exception is a run codecast dispatched (DP18): a workflow_dispatch
+  run that starts with codecast's send finishes the deploy it sent even when
+  its delivery names only main's head, unless its run-name names another commit.
   A later report of the same sha (the target's live reader) finds the same
   deploy. A failure fires `deploy_failed` like any other.
 - **A release document.** `deployTargets.pollLiveReaders` (every five
@@ -375,6 +494,34 @@ it (`gate` and `rollout` came after `ci` and `finish`, which 1.1.235 reads).
 - **Release scripts.** scripts/deploy-all.sh marks `mobile` after `eas
   update` and `desktop` after its release; release.sh marks `desktop` itself
   when it commits the version.
+- **A personal flow run's end.** A run in a `user:` workspace that ends is
+  read for its deploy (`lib/runDeploy.ts`, scheduled by the runner's last
+  report as `runDeploys.record`; `personalDeploysBackfill:run` for runs that
+  ended before). Completed at an exit labelled Live or Shipped, it records a
+  live deploy; at Deployed, unverified, a live one noted as not seen running.
+  Ended at a station labelled Deploy failed, or whose id says the deploy
+  failed (`deploy_failed`, `deploy__failed`), it records a failed deploy only
+  when the step that ran the deploy failed (the personal flow's Deploy pinned
+  `failed`, or a `ship`/`deploy` command station failed), with that step's
+  words; when that step succeeded and only a station watching for it failed
+  after (`deploy__wait`), the deploy went out, so it is live, noted as
+  unconfirmed. Ended anywhere else (Landed: nothing documents a deploy), it
+  records nothing. The deploy goes to `production` of the GitHub repository
+  the run's sessions work in (the task's session, the run's, the one that
+  pressed Ship), at the run's merge sha, else the sha a deploy or landing
+  station pinned, else one a station's output names (`<sha> is on main`, a
+  ship step's line that starts with the sha it shipped), with source `<flow>
+  flow`. It carries the run's task and lists the landed commit under the
+  session that pressed Ship, so its card names both; with no sha, the card
+  still names the run's task and that session. Each run is a deploy of its
+  own, never merged into another of the same sha. A run with no GitHub
+  repository, a repository one of the person's teams works on (its team's own
+  path records it) and a line-deploy run (DP8, already a deploy) record
+  nothing. A run resumed after it ended (Deploy failed, then Live) updates its
+  deploy to what the new end says, with one exception: a deploy that went
+  live stays live when the resumed run's redeploy fails, at its sha, with
+  "A later redeploy failed: <reason>" added to its note. An unchanged end
+  changes nothing.
 
 A deploy that goes live fills its range on main (`fillDeployRange`): its
 previous sha (the target's live deploy before it) and the commits between
@@ -420,11 +567,49 @@ runs the line-deploy graph with the target's commands
 (`lineDeploy.deployProfileFor`): the send is its command or rollback, and a
 target read from elsewhere gets a live step (`cast line deploy await-live`)
 that waits for its reader to record the sha. Its other steps run the
-target's own commands (DP10), and a rollback runs none of them:
+target's own commands (DP10), and a rollback runs none of them. A checkout
+whose HEAD does not hold the deploy's commit on the default branch (a shared
+checkout with others' edits is not kept level, and a CI runner's worktree is
+left at the branch it tested last) runs what that commit declares, not its own
+files (`deployAtCommit.ts`). The commit is the deploy's sha, or, for a deploy
+that names none yet (a target whose command takes no `$sha`, asked for by `cast
+deploy` or the Deploys page), origin's head, fetched, which the first step then
+fixes as its sha. The step reads the target as that commit's deploy.toml has
+it, and runs its command in the target's own worktree on that machine
+(`deploy-<target>`, `keptTree`), moved to the commit, so every file the
+command reaches is the commit's: dp-5517 ran main's deploy.sh in a checkout 287
+commits behind, which lacked the ci-verdict.sh it calls. The tree is made and
+set up the way `cast ws acquire` makes one the first time (or when it is gone),
+then kept: each step resets it to its commit, keeping its ignored env files and
+install, and sets it up again only when a setup input (a lockfile, a package
+manifest, `.codecast/workspace.toml`) differs from the commit it was last set up
+at. One step holds it at a time. A fresh tree for every step made a checkout and
+an install each time, and ten of Union's sends failed in a day waiting for room
+to make one on a busy machine (dp-5914 to dp-6201). The checkout itself is never
+touched. A tree that cannot be made fails the step after three tries. A
+step that only follows the deploy (`cast line deploy ci`, `follow`,
+`await-live`) reads nothing from the repository and runs where it is. A commit
+the checkout lacks is fetched from origin first; one origin does not have
+either leaves the checkout's own files, and the log says so. `cast deploy` plans
+from the commit's targets the same way. A step's command runs without the
+deploy's `CODECAST_CWD`, so a `cast` command in it reads the directory it runs
+in, as in a person's shell. A send that prints `Waiting for …` (a release in
+flight, CI on main) puts that line on the running deploy's note, and the line
+it moves on with after it, so whoever waits on the deploy reads why: `cli: dp-13
+goes out after the CLI release in flight (runs 4604…), then sends 1a2b3c4`. The steps:
 
 - `ci` before the send: the sha's verdict (`cast line deploy ci`).
 - `gate` after the send: the gate's verdict on what went out.
 - `rollout` after the gate: the rollout finishing.
+- the live step (`cast line deploy await-live`): waits 30 minutes
+  (`LIVE_WAIT_MS`) for the target's reader to record the sha. A target that
+  names a `workflow` (DP11) is recorded live when the deploy's run of it ends,
+  and a gated run outlasts 30 minutes: dp-5577 stopped at Live while
+  deploy.yml was still in its eval gate. Its live step (`--workflow`) reads
+  that run on GitHub. While the run is going, Live waits on, and its 30
+  minutes count from the run's end. A run that ends any way but success fails
+  Live at once. The Live station's timeout, four hours, caps the whole wait:
+  Union's deploy.yml runs took up to 141 minutes when healthy.
 - `finish` once live: what follows (`$version` expands).
 
 A target whose send dispatches one GitHub Actions run that does CI, the gate
@@ -442,6 +627,42 @@ gate    = "cast line deploy follow --jobs gate,evals"
 rollout = "cast line deploy follow --jobs deploy"
 ``` From a terminal: `cast line
 deploy --target <name> [--redeploy dp-N | --rollback [dp-N]] --go`.
+
+A `here` target may name a `fallback_workflow` (the CLI names
+`cut-cli-release.yml`): when its machine is offline (no report in ten
+minutes) as the send is asked for, or has not picked the send up in four
+minutes, the standby sweep (`deploySenders.ts fallBackToGithub`, every two
+minutes) closes the machine's command, so it never runs it on coming back, and
+puts the same dp-N in codecast's GitHub queue (DP18) with that workflow and
+inputs `source_commit: ""` and `deploy: dp-N`, noted `<machine> is offline:
+cutting on GitHub`. The run builds main's head, which holds the deploy's
+commit; naming an older commit would reuse the tag of main's newest version
+bump (dp-7302). A deploy asked for with no commit takes main's head as
+codecast has read it, and one whose send command ran never falls back. A send
+its machine stopped before the command ran, for want of room (device busy,
+short of memory, a worktree it could not make or set up), that no standby took
+falls back at once from the machine's failed report (`deploys.report`,
+`moveStoppedSend`), noted `<machine> stopped the send (<cause>): cutting on
+GitHub`; failed, it would wait for the next automatic send, which goes to the
+same busy machine (dp-7593, dp-7597 and dp-7600 on Dec 20, 74 minutes). Short
+of that, one its machine has begun (a run, a step entered) stays its machine's.
+A send its machine took but never began
+falls back once that machine has been offline longer than ten minutes since it
+took it, noted `<machine> went offline after it took the send, before its run
+began` (dp-7510 waited four hours on Dec 20 for a Mac that claimed it and went
+silent). A deploy that fell back is no longer its machine's: that machine's
+runner, coming back, has every report refused before its step runs a command,
+and its exit report changes nothing (`deploys.report`). The cut names the deploy in its run-name and hands it to the
+finalize it starts, which names it too, and the deploy follows that run
+(`deployTargetsCi.ts recordFallbackCut`); a cut codecast's app started that
+names no deploy yet lands by its send, and any other records nothing. A run passing does not make
+the deploy live: its target's reader does, once it names a commit at or after
+the deploy's own on main. A run failing fails it, and so does nothing going
+live within three hours of the last run passing ("The release was never
+published"). A pause cancels the cut while it builds, never a finalize, which
+publishes as it goes. A rollback never falls back. A publish without the key
+keeps it; `fallback_workflow = ""` clears it. The CLI waited two hours twice on
+Dec 18–19 (dp-7233, dp-7302) for a Mac that was off.
 
 A deploy that goes live fires `deploy_live`, one that fails `deploy_failed`
 (trigger events, `source` the target), whoever sent it.
@@ -496,14 +717,15 @@ script. They are read only by the CLI; the server's copy leaves them out
 | `policy = "release"` | the target goes out with every release, and with a change flow's Deploy stage when the change touches it |
 | `after = ["backend"]` | sent only once those targets are live with this release; an `after` the release does not touch is not waited on; a cycle or an unknown name refuses the file |
 | `ci = "<command>"` | the line-deploy graph's CI station: the deploy sha's verdict before the send (`cast line deploy ci --workflow ci.yml`) |
-| `finish = "<command>"` | the Finish station once live; `$version` is what went out (`cast force-update $version` after a CLI release) |
+| `finish = "<command>"` | the Finish station once live; `$version` is what went out |
 | `deadline = "45m"` | how long a change flow's Deploy stage waits for the target to go live, from when it can first go out, before it calls the deploy stuck; default a day for a target a person or a role sends, 60m for one it sends, 30m for one that deploys itself; at most 24h |
+| `start = "merge"` | an auto target whose `run` sends `$sha` is sent when its commit lands on main, while that commit's CI still runs (the newest waiting commit whose CI is running or passed), and its send waits for the verdict before it publishes (`autoDeployTargetsCore`). Absent, it is sent once CI passed. One send at a time either way |
 
 Targets run side by side except where `after` orders them; a target whose
 `after` failed is not sent. The command exits 1 when any target failed.
 
-A release pushes commits of its own (the CLI release's Finalize step commits
-the version bump to main before it publishes `latest.json`), so once its
+A release can push commits of its own (the desktop release commits its version
+bump to main), so once its
 targets are done `cast deploy` levels the checkout it ran in onto origin
 (`land/levelSweep.ts levelOne`, under the repository's `[ship] level` opt-in)
 and prints what it moved. The checkout ends a release level with what it
@@ -540,6 +762,12 @@ still name a target the commit removed. Of the targets the change's files touch:
   on. A flow that composes the segment with `send=""` sends none of them and
   waits for a deploy someone else sends. `send` defaults to `release`, the
   library's default: a flow that composes the segment without it sends.
+- A target Merge sends (one whose `ship` step runs `before_push`), whatever
+  its policy: Merge deployed it from the change rebased onto main and recorded
+  it at the landed sha, so the stage only waits, ten minutes by default, for
+  that record. It never sends it, since a send from the checkout deploys the
+  checkout's working tree. With no deploy carrying the commit it ends stuck,
+  saying Merge's send failed or was not recorded.
 - `push` targets, whatever their policy: it waits until their own deploy
   carries the commit.
 - `auto` targets: it waits until the server sends them from green main CI (every
@@ -562,7 +790,15 @@ deploy sends main's head (DP13), so a later commit's deploy that carries the
 merged one satisfies the wait. When the send ends and a target it sent has no
 deploy carrying the commit, the stage fails at once rather than wait out the
 deadline, naming the sha the deploy did send: the checkout that publishes the
-target may be behind origin.
+target may be behind origin. A deploy that sent nothing (stopped at CI, or at
+Send on a refusal that comes before any upload: a release already in flight, a
+wait for one that ran out, another person's machine, missing credentials)
+makes the stop say no deploy took the commit out (`No deploy took 1a2b3c4 out:
+cli dp-3789 stopped at Send before sending anything (<cause>)`), and the change
+reads Not sent. Any other failure, Send's included (an OTA can publish to one
+channel and fail on the next), says the deploy that carried it failed. A target the stage only
+waits on names since when nobody has sent it (`nobody has sent desktop since
+46f3912 in dp-3793`).
 
 Every progress line names each target, what it waits for, how long and its
 deadline: `cli: dp-13 sending 1a2b3c4 (12m of 45m)`. A target's deadline starts
@@ -574,7 +810,8 @@ main's open culprit for the repository (main-red.md, `/cli/main-red/open`) that
 the commit's history holds, and, when the server names none or cannot answer,
 the oldest commit of the red run main's first-parent history ends in. Deadlines default to
 a day for a target a person or a role sends, an hour for one the stage sends and
-half an hour for one that deploys itself; `deadline` overrides each, up to a day.
+half an hour for one that deploys itself, ten minutes for one Merge sent; `deadline`
+overrides each, up to a day.
 The whole wait is capped at the longest deadline and an hour, from the station's
 first start. `$run_dir/deploy-clock.json` keeps that start for the merged commit
 across a station re-run mid-wait; it is deleted wherever merge.json is, and a
@@ -586,6 +823,10 @@ or any target still waiting at the cap, posts one blocker on the run's task
 naming the target, the commit and its last state, and ends it at Deploy stuck.
 Deploy targets have no owner of their own, so the task's blocker is the one
 card.
+
+The personal flow's Deploy (flows.md FL4) is not this stage: an agent runs the
+deploy the project's docs name, reads no targets, and ends Live only on seeing
+the landed commit run. Its run's end records the deploy (DP11).
 
 The `cast-deploy` skill ships everything uncommitted in a shared checkout and
 ends with `cast deploy`, so what a project deploys, in what order and with what
@@ -622,3 +863,193 @@ dormant, all of them speak. A pull request
 names its commit on main by `pull_requests.merge_commit_sha`, which the closed
 webhook and the GitHub sync write. The rule is `contracts/deployReach`; the
 web's store holds each answer in `deployReach`, keyed by its ref.
+
+## DP17. Pausing production
+
+A pause (`deploy_pauses`, one standing per repository) stops every send to
+the repository's targets: `deployTargets.request` refuses a deploy or a
+redeploy while one stands, and auto targets wait. It records who paused, why
+and when, and what ends it: nothing, when the person who paused or the
+Release Captain lifts it, or a commit green on main (a rollback's, DP18).
+A lifted pause is kept as the record (`lifted_at`, `lifted_by`), and the
+lift runs the auto-deploy check at once, so what the pause held goes out then.
+
+A pause also stops what it catches going out (`deployDispatch.cancelForPause`):
+on a workflow target, a deploy still queued and a run not yet at rollout
+(DP18); on a target a machine runs, a deploy with no Send or Roll out
+running and its Roll out not begun, closed as cancelled, which stops its
+line-deploy run (`contracts/lineDeploy` pauseMayCancel). One sending or
+rolling out is left to end, and so is one whose CLI said it was entering
+Send or Roll out before the runner marked the step running (`entered`).
+While the pause stands, the CLI says so before each Send, Gate and Roll
+out command (`deploys.report` `entering`), and a deploy that is not a
+rollback is cancelled there instead of running it, so one that was
+sending when the pause landed stops as it reaches its Gate.
+
+Pausing, lifting and rolling back are a permission of their own, separate
+from any deploy grant: team admins (founders) hold it, a member holds it
+once an admin grants it (`team_memberships.production_pause`, `cast line
+deploy grant <person>`), and a role holds it with the `production-pause`
+authority grant (the Release Captain) when the call comes from its session.
+Lifting is for whoever paused, or the Release Captain.
+
+`cast line deploy status|pause|lift` (`--json` for scripts; deploy.sh reads
+it before it sends) and the Deploys page. `deployTargets.view` returns
+each repository's production once (`productions`: its pause, and whether the
+viewer may pause and may lift), never a copy on each target.
+The shared rules are `contracts/deployPause`.
+
+## DP18. Codecast's deploy queue
+
+A target that names its `workflow` is sent by codecast itself: it
+dispatches the workflow through its GitHub app (the installation needs
+`actions: write`) on the default branch with an exact `sha`, the asker's
+first name as `actor`, and for a rollback the target's `rollback_inputs`
+(Union's `{ components = "backend-web" }`), so no publishing machine is
+needed (`deployDispatch.ts`). A rollback of a workflow target always goes this
+way (a target a machine runs with a `rollback` command rolls back on that
+machine, DP19); a deploy or redeploy goes this way when no machine publishes
+the target. The deploy row
+is the queue entry: `dispatch.state` is queued, sending (claimed by one
+send), then sent. The run's webhook (DP11) finishes it by its send, not its
+sha: codecast dispatches only when no run of the workflow is going, so a
+workflow_dispatch run that starts within a minute of the send (or after it)
+is that deploy's run. GitHub's first delivery can come before the run-name
+that names the commit, carrying only main's head, so the sha is checked only
+once the run-name names one, and a run naming another commit is a deploy of
+its own (`deploys.ts` `sentRun`; rollback dp-6209's run was recorded as
+dp-6210 and its pause cancelled it, 2026-12-16).
+
+A deploy is sent only when nothing of its target is going out: no deploy
+running or sent without a run yet, and GitHub listing no run of the workflow
+queued, in progress or waiting. A workflow's concurrency group keeps only
+its newest pending run, so a second dispatch would drop the one waiting. So
+a rollback is never refused for a running deploy: it waits in the queue and
+goes out when the run ends (a finished run's webhook runs the queue, and a
+sweep every two minutes is the backstop). A deploy that has heard nothing
+from GitHub for five minutes (running, or sent with no run named) is read
+from GitHub by that sweep and recorded as its webhook would have been, so a
+lost webhook never holds the queue. While production is paused only the
+rollback that paused it is sent: the pause is read again last, just before
+GitHub is asked to dispatch.
+
+A pause stops what it catches: a deploy still queued is cancelled at once,
+one claimed for sending is cancelled at that last read, and a run that has
+not reached rollout (no `deploy` or `rollout` job started) is cancelled on
+GitHub, including a run that starts after the pause (one sent before it). A
+run that ships the commit of the rollback the pause waits on, while that
+rollback is still open, is never cancelled by it, whichever deploy it was
+recorded on (`deployDispatch.ts` `shipsOpenRollback`). Each carries codecast's `cancel` (who, why,
+when), the only cancel that counts as a pause; a run cancelled anywhere
+else is neutral and is never retried.
+
+## DP19. Rolling production back
+
+`cast line deploy rollback [dp-N] --reason "<why>"` (and Roll back on the
+Deploys page) puts an earlier live deploy's commit back on the repository's
+workflow target, or on a target a machine publishes with a `rollback`
+command: the one before the live deploy, or the one named
+(`deployRollback.rollbackCore`). It is held like a pause (DP17), and in
+order it:
+
+1. queues the rollback (DP18) with the target's `rollback_inputs`, behind
+   whatever is going out; on a machine target it asks that machine to run
+   the `rollback` command, as the target's publisher (the machine's owner,
+   as an automatic send goes), so whoever holds the pause rolls back from
+   any machine, and a send that machine cannot take moves to a standby
+   (DP13). It does so even with a deploy open: the pause cancels an
+   open deploy not sending or rolling out (DP17), a deploy in its Gate
+   included, and a rollback queued behind one still sending or rolling out
+   names it (`waits_for`), so its own Send runs only once that deploy can
+   no longer push (`contracts/lineDeploy` deployCannotPush). The wait takes
+   at most 30 minutes of the Send station's 90, leaving the rollback
+   command the hour a send gets; past it the rollback fails without running
+   and says to ask again. A CLI too old to wait has its rollback's first
+   report refused while the earlier deploy can still push (`deploys.report`,
+   `waits_honored`), so it never runs the command early;
+2. reads what it takes off production, the commits on main after the
+   commit it puts back up to the live one, and whether any carries a
+   migration (a path under `migrations/` or `drizzle/`);
+3. files the commit that will end it to the Release Captain (the role
+   holding the pause authority, `@release` first) as a task: a revert of
+   each commit, or a fix forward when a migration rules the revert out (or
+   the range could not be read whole: unknown, or more commits than codecast
+   reads at once);
+4. pauses production with that task as what ends it, replacing any pause
+   standing, so only the rollback is sent;
+5. cancels what the pause catches (DP18).
+
+A deploy request for a rollback that skips this is refused. The pause lifts
+itself once the first commit on main after the rollback that names its task,
+or a commit after it, passes CI: the target's `ci_workflow` (a workflow file
+or a runner, DP10), else all of the commit's GitHub CI. A merge alone does not lift it, or
+a deploy of main's head would ship the change again while its CI runs. The
+webhook of each passing CI run checks, and a sweep every five minutes is the
+backstop. When main has more commits since the rollback than codecast reads at
+once and the task's commit is not among them, the pause stays and its
+reminder says the ending commit could not be found, so its lifter lifts it by
+hand. Whoever paused, or the Release Captain, can lift it sooner.
+
+A standing pause reminds whoever lifts it every four hours, on weekdays
+from 9:00 to 18:00 in the team's zone only: a rollback's reminds the
+Release Captain of its task, any other the one who paused
+(`production_paused`).
+
+## DP20. A CLI release makes the team's machines update
+
+A machine below its CLI floor updates itself and restarts its daemon. Its
+floor is the highest of the global `min_cli_version` (platform staff only,
+`systemConfig.setMinCliVersion`) and the floor of each team its owner
+belongs to (`teams.min_cli_version`), so a team floor never lowers the
+global one. The heartbeat and the daemon's forced-update check
+(`systemConfig.getMinCliVersion` with its token) both serve that highest
+floor (`systemConfig.effectiveMinCliVersion`).
+
+A team's admins raise its floor, and so does its Release Captain: the role
+holding the team's deploy grant, from its standing session, never a
+session a member merely filed under the role (`teamCliFloor.set`). The
+Release Captain only raises; the team's admins also lower or clear it
+(`teamCliFloor.lower`), the way back from a floor no release reaches.
+`cast force-update <version> --team <team>` raises it, `--team <team>
+--lower-to <version>` and `--team <team> --clear` lower and clear it;
+without `--team` only platform staff may run it, and it sets the global
+floor (anyone else is told which `--team` they meant). The CLI refuses a
+floor above the release latest.json names. A daemon below its floor that
+already runs the release latest.json names waits for a newer one rather
+than reinstall the same binary and restart below the floor on every
+check.
+
+A CLI release forces nothing when it goes live: the floor moves only to a
+release that has been live 8h with no rollback (sd-4745), so a bad build
+never reaches every daemon. Codecast's `cli` target has no `finish`. Once a
+release has soaked above the workspace's floor, `cast release sweep` lists it
+(`soaked`), which wakes the Release Captain's hourly check, and the captain
+runs `cast force-update <version> --deploy dp-N` (releaseFinish.ts). Forcing restarts every daemon, so it is
+worth it only when the daemon changed: the command compares the daemon build id
+(daemonBuildIdCompute) of the tree at the deploy's sha with the one at the
+release the team's machines were last forced onto: the live deploy of the
+same target whose version is the team's effective floor, else the global
+floor (`teamCliFloor.forcedRelease`), each tree read from `git archive`.
+So a release that skipped its force is made up by the next one. Equal ids
+force nothing. Different ids, or no such deploy on record, raise the
+deploy's team floor to the release, then read the team's fleet
+(`teamCliFloor.fleet`: every member's machine seen in the last day) each
+minute for up to 20 minutes (`--wait`), until no online machine lags. The
+decision and the fleet (took it, lagging, offline, cannot update itself:
+a source checkout, a managed install, or automatic update turned off) are
+appended to the deploy's note, re-read after the wait so a note written
+meanwhile is kept. A run whose caller may not raise the team's floor
+records "Not forced" with the refusal, and the team's @release hears it
+with the version (`teamCliFloor.tellRelease`); machines still lagging after
+the wait reach @release by name and version, once.
+
+Platform staff running it also raise the global floor, which
+forces every team. Anyone else forces only the deploy's team: forcing
+another team's machines is that team's Release Captain's call. So the
+server (`teamCliFloor.tellOtherTeams`; the caller cannot read other teams)
+tells each other team's @release, once per deploy, when its members'
+machines seen in the last day run older and its floor is below the
+release: the version, that it changes the daemon, the team's floor, how
+many machines run older, and `cast force-update <version> --team <team>`.
+The caller learns only how many teams were told, which the deploy's note
+records.

@@ -3,15 +3,14 @@ import { commentRow, storedComments } from "./testComments";
 import { sendMessage } from "./chat";
 import { addComment as addConversationComment, mirrorAgentReply } from "./comments";
 import { addComment as cliAddTaskComment, webAddComment } from "./tasks";
-import { deleteForWeb, submitComments } from "./artifacts";
 import {
   backfillThreadReads,
   purgeUserTeam,
   taskThreadParticipants,
   touchThread,
 } from "./threadReads";
-import { dismiss, markAllRead, markRead, unreadByWorkspace, unreadCount } from "./threads";
-import { ALICE, BOB, CAROL, BOT, TEAM, CHANNEL, CONVERSATION, PERSONAL_CONVERSATION, TASK, TOKEN, users, conversation, context, call, as, rows, rowOf, inbox } from "./testThreads";
+import { dismiss, listMineRows, markAllRead, markRead } from "./threads";
+import { ALICE, BOB, CAROL, BOT, TEAM, CHANNEL, CONVERSATION, PERSONAL_CONVERSATION, TASK, TOKEN, users, conversation, context, call, as, rows, rowOf, inbox, forYouCount } from "./testThreads";
 
 // Every write stamps Date.now(); a monotonic clock keeps "after the mark"
 // honest when two writes land inside one millisecond.
@@ -35,6 +34,9 @@ describe("touch per kind", () => {
       team_id: TEAM,
       unread: 1,
     });
+    // The room rides on the entry: a card from a team not on screen has no
+    // rail to name it from.
+    expect(view.entries[0].room).toEqual({ name: "general", team_id: TEAM });
     expect(view.entries[0].last_reply.preview).toBe("answer");
     expect(view.entries[0].last_reply.author_name).toBe("Bob");
     expect(view.payload.chat.roots[0].content).toBe("question");
@@ -224,13 +226,13 @@ describe("touch per kind", () => {
       setLevel(ctx, ALICE, "all");
       await agentPost(ctx, "started", "progress");
       expect((await inbox(ctx)).entries[0]).toMatchObject({ unread: 1, for_you: false });
-      expect(await call(unreadCount, ctx, { team_id: TEAM })).toBe(0);
+      expect(await forYouCount(ctx)).toBe(0);
       // A handoff posts as a review: news, but it asks no one in particular.
       await agentPost(ctx, "Handoff: done", "review");
       expect((await inbox(ctx)).entries[0]).toMatchObject({ unread: 2, for_you: false });
       await agentPost(ctx, "@alice which key?", "blocker");
       expect((await inbox(ctx)).entries[0]).toMatchObject({ unread: 3, for_you: true });
-      expect(await call(unreadCount, ctx, { team_id: TEAM })).toBe(1);
+      expect(await forYouCount(ctx)).toBe(1);
       // The level changed under an already-moved row: the progress note drops
       // out of the unread without a sweep; the review and the blocker stay.
       setLevel(ctx, ALICE, "needs_person");
@@ -358,7 +360,7 @@ describe("task thread membership: earned by a human act, never by identity", () 
     });
     expect(rowOf(ctx, ALICE, "task")).toMatchObject({ last_read_at: 0 });
     expect((await inbox(ctx)).entries).toEqual([]);
-    expect(await call(unreadCount, ctx, { team_id: TEAM })).toBe(0);
+    expect(await forYouCount(ctx)).toBe(0);
 
     // Alice writes in the thread by hand: her row is hers to keep. An agent
     // reply after that reaches her as unread.
@@ -390,7 +392,7 @@ describe("task thread membership: earned by a human act, never by identity", () 
       participants: [ALICE], activityAt: 100,
     });
     expect((await inbox(ctx)).entries).toEqual([]);
-    expect(await call(unreadCount, ctx, { team_id: TEAM })).toBe(0);
+    expect(await forYouCount(ctx)).toBe(0);
   });
 });
 
@@ -418,10 +420,10 @@ describe("for_you: a person's reply waits on you, an agent's only when it asks",
     await call(sendMessage, ctx, { channel_id: CHANNEL, content: "me too", thread_root_id: root.message_id });
     await call(sendMessage, as(ctx, BOT), { channel_id: CHANNEL, content: "status: 2 of 5", thread_root_id: root.message_id });
     expect((await inbox(ctx)).entries[0]).toMatchObject({ unread: 1, for_you: false });
-    expect(await call(unreadCount, ctx, { team_id: TEAM })).toBe(0);
+    expect(await forYouCount(ctx)).toBe(0);
     await call(sendMessage, as(ctx, BOT), { channel_id: CHANNEL, content: "@alice which branch?", thread_root_id: root.message_id });
     expect((await inbox(ctx)).entries[0]).toMatchObject({ unread: 2, for_you: true });
-    expect(await call(unreadCount, ctx, { team_id: TEAM })).toBe(1);
+    expect(await forYouCount(ctx)).toBe(1);
     await call(markRead, ctx, { kind: "chat", root_key: String(root.message_id) });
     await call(sendMessage, bob, { channel_id: CHANNEL, content: "thoughts?", thread_root_id: root.message_id });
     expect((await inbox(ctx)).entries[0]).toMatchObject({ unread: 1, for_you: true });
@@ -435,21 +437,21 @@ describe("for_you: a person's reply waits on you, an agent's only when it asks",
   });
 });
 
-describe("listMine and unreadCount", () => {
+describe("listMine", () => {
   test("a row whose entity the viewer can no longer see is dropped and not counted", async () => {
     const ctx = await context(ALICE);
     const bob = as(ctx, BOB);
     await call(addConversationComment, bob, { conversation_id: CONVERSATION, content: "hey" });
     await call(addConversationComment, as(ctx, ALICE), { conversation_id: CONVERSATION, content: "hey back" });
     expect((await inbox(bob)).entries.length).toBe(1);
-    expect(await call(unreadCount, bob, { team_id: TEAM })).toBe(1);
+    expect(await forYouCount(bob)).toBe(1);
     // Alice locks the conversation private: Bob's row stays, but his inbox
     // and badge no longer show it.
     const conv = ctx.db._tables.conversations.find((c: any) => c._id === CONVERSATION);
     conv.is_private = true;
     conv.team_visibility = undefined;
     expect((await inbox(bob)).entries).toEqual([]);
-    expect(await call(unreadCount, bob, { team_id: TEAM })).toBe(0);
+    expect(await forYouCount(bob)).toBe(0);
     expect(rowOf(ctx, BOB, "comment")).toBeDefined();
 
     // The same for a task the viewer was taken off.
@@ -461,13 +463,51 @@ describe("listMine and unreadCount", () => {
     expect((await inbox(bob)).entries).toEqual([]);
   });
 
-  test("the personal inbox is its own scope: no team_id on the row, none in the query", async () => {
+  test("a personal thread has no team_id, and the list holds it from any workspace", async () => {
     const ctx = await context(ALICE);
     await call(addConversationComment, ctx, { conversation_id: PERSONAL_CONVERSATION, content: "note to self" });
     expect(rowOf(ctx, ALICE, "comment").team_id).toBeUndefined();
-    expect((await inbox(ctx, {})).entries.map((e: any) => e._id)).toEqual([`comment:${PERSONAL_CONVERSATION}:global`]);
-    expect((await inbox(ctx, { team_id: TEAM })).entries).toEqual([]);
-    expect(await call(unreadCount, ctx, {})).toBe(0);
+    const ids = [`comment:${PERSONAL_CONVERSATION}:global`];
+    expect((await inbox(ctx, {})).entries.map((e: any) => e._id)).toEqual(ids);
+    expect(await forYouCount(ctx)).toBe(0);
+  });
+
+  test("one list across every workspace: personal and team threads together, counted and swept together", async () => {
+    const ctx = await context(ALICE);
+    const bob = as(ctx, BOB);
+    // A team task thread with news from Bob, and a personal session thread
+    // with news from Alice's agent.
+    await call(webAddComment, bob, { short_id: "ct-1", text: "which key?" });
+    await call(addConversationComment, ctx, { conversation_id: PERSONAL_CONVERSATION, content: "note to self" });
+    const team = rowOf(ctx, ALICE, "task");
+    const personal = rowOf(ctx, ALICE, "comment");
+    const replyAt = Date.now();
+    ctx.db._tables.review_comments.push(commentRow({
+      _id: "comment-agent-reply", conversation_id: PERSONAL_CONVERSATION, user_id: ALICE, content: "done",
+      created_at: replyAt, author_kind: "agent", agent_status: "done",
+    }));
+    personal.last_activity_at = replyAt;
+    expect(team.team_id).toBe(TEAM);
+    expect(personal.team_id).toBeUndefined();
+    const expected = [`comment:${PERSONAL_CONVERSATION}:global`, `task:${TASK}`].sort();
+    const entries = (await inbox(ctx, {})).entries;
+    expect(entries.map((e: any) => e._id).sort()).toEqual(expected);
+    // Each entry keeps its workspace, for the card's mark.
+    expect(entries.find((e: any) => e.kind === "task").team_id).toBe(TEAM);
+    expect(entries.find((e: any) => e.kind === "comment").team_id).toBeUndefined();
+    // The rows feed the sidebar badge counts is the same list, from anywhere.
+    const feed = await call(listMineRows, ctx, {});
+    expect(feed.entries.map((e: any) => e._id).sort()).toEqual(expected);
+    // The badge counts both workspaces' news.
+    expect(await forYouCount(ctx)).toBe(2);
+    // A one-workspace sweep (older clients) stays in its workspace...
+    await call(markAllRead, ctx, { team_id: TEAM });
+    expect(await forYouCount(ctx)).toBe(1);
+    expect(personal.last_read_at).toBeLessThan(personal.last_activity_at);
+    // ...and the Threads page's sweep takes every workspace.
+    await call(markAllRead, ctx, { every_workspace: true });
+    expect(personal.last_read_at).toBeGreaterThanOrEqual(personal.last_activity_at);
+    expect(await forYouCount(ctx)).toBe(0);
   });
 
   test("unread rules: own rows never count, agent rows always do, placeholders never do", async () => {
@@ -496,13 +536,42 @@ describe("listMine and unreadCount", () => {
     await call(webAddComment, bob, { short_id: "ct-1", text: "task" });
     const root = await call(sendMessage, ctx, { channel_id: CHANNEL, content: "root" });
     await call(sendMessage, bob, { channel_id: CHANNEL, content: "reply", thread_root_id: root.message_id });
-    const first = await inbox(ctx, { team_id: TEAM, limit: 2 });
+    const first = await inbox(ctx, { limit: 2 });
     expect(first.entries.map((e: any) => e.kind)).toEqual(["chat", "task"]);
     expect(first.has_more).toBe(true);
-    const second = await inbox(ctx, { team_id: TEAM, limit: 2, cursor: first.next_cursor });
+    const second = await inbox(ctx, { limit: 2, cursor: first.next_cursor });
     expect(second.entries.map((e: any) => e.kind)).toEqual(["comment"]);
     expect(second.has_more).toBe(false);
-    expect(await call(unreadCount, ctx, { team_id: TEAM })).toBe(3);
+    expect(await forYouCount(ctx)).toBe(3);
+  });
+
+  test("the first page names every unread row below it, so a held row read elsewhere can clear", async () => {
+    const ctx = await context(ALICE);
+    const bob = as(ctx, BOB);
+    await call(addConversationComment, bob, { conversation_id: CONVERSATION, content: "comment" });
+    await call(webAddComment, bob, { short_id: "ct-1", text: "task" });
+    const root = await call(sendMessage, ctx, { channel_id: CHANNEL, content: "root" });
+    await call(sendMessage, bob, { channel_id: CHANNEL, content: "reply", thread_root_id: root.message_id });
+    const first = await inbox(ctx, { limit: 1 });
+    expect(first.entries.map((e: any) => e.kind)).toEqual(["chat"]);
+    expect(first.older_unread.entries.map((e: any) => e.kind)).toEqual(["task", "comment"]);
+    // The scan saw every row, so nothing below it is unknown.
+    expect(first.older_unread.floor).toBe(0);
+    // Read on another device: the next first page no longer names it.
+    await call(markRead, ctx, { kind: "comment", root_key: `${CONVERSATION}:global` });
+    expect((await inbox(ctx, { limit: 1 })).older_unread.entries.map((e: any) => e.kind)).toEqual(["task"]);
+    // Only the first page reconciles; older pages carry none.
+    expect((await inbox(ctx, { limit: 1, cursor: first.next_cursor })).older_unread).toBeUndefined();
+  });
+
+  test("listMineRows is listMine's first page and older_unread without the payload", async () => {
+    const ctx = await context(ALICE);
+    const bob = as(ctx, BOB);
+    await call(addConversationComment, bob, { conversation_id: CONVERSATION, content: "comment" });
+    await call(webAddComment, bob, { short_id: "ct-1", text: "task" });
+    const full = await inbox(ctx, {});
+    const rows = await call(listMineRows, ctx, {});
+    expect(rows).toEqual({ entries: full.entries, has_more: full.has_more, older_unread: full.older_unread });
   });
 });
 
@@ -535,11 +604,11 @@ describe("markRead and markAllRead", () => {
     const bob = as(ctx, BOB);
     await call(addConversationComment, bob, { conversation_id: CONVERSATION, content: "comment" });
     await call(webAddComment, bob, { short_id: "ct-1", text: "task" });
-    expect(await call(unreadCount, ctx, { team_id: TEAM })).toBe(2);
+    expect(await forYouCount(ctx)).toBe(2);
     expect(await call(markAllRead, ctx, { team_id: TEAM, kind: "task" })).toEqual({ marked: 1 });
     expect((await inbox(ctx)).entries.map((e: any) => [e.kind, e.unread])).toEqual([["task", 0], ["comment", 1]]);
     expect(await call(markAllRead, ctx, { team_id: TEAM })).toEqual({ marked: 1 });
-    expect(await call(unreadCount, ctx, { team_id: TEAM })).toBe(0);
+    expect(await forYouCount(ctx)).toBe(0);
   });
 });
 
@@ -571,7 +640,7 @@ describe("migration and backfill", () => {
     expect(keys(BOB)).toEqual([`${CONVERSATION}:global`]);
     expect(keys(CAROL)).toEqual([`${CONVERSATION}:msg:messages_1`]);
     for (const r of rows(ctx)) expect(r.last_read_at).toBe(r.last_activity_at);
-    expect(await call(unreadCount, ctx, { team_id: TEAM })).toBe(0);
+    expect(await forYouCount(ctx)).toBe(0);
     // Re-running changes nothing.
     const before = rows(ctx).length;
     await call(backfillThreadReads, ctx, { kind: "comment" });
@@ -605,181 +674,5 @@ describe("migration and backfill", () => {
     const result = await call(backfillThreadReads, ctx, { kind: "comment" });
     expect(result).toMatchObject({ scanned: 400, done: false });
     expect(ctx._scheduled[0].args).toMatchObject({ kind: "comment", cursor: "400" });
-  });
-});
-
-// ── page kind: published page discussions (artifact_comments) ───────────────
-
-const ARTIFACT = "artifacts_9" as any;
-
-function pageSeed(extra: Record<string, any[]> = {}, page: Record<string, any> = {}) {
-  return {
-    artifacts: [{
-      _id: ARTIFACT, slug: "weekly-report", title: "Weekly report", user_id: ALICE,
-      storage_id: "storage-1", version: 1, size: 10, created_at: 1, updated_at: 1, ...page,
-    }],
-    artifact_comments: [],
-    artifact_identities: [
-      { _id: "ai-bob", token: "page-token-bob", artifact_id: ARTIFACT, user_id: BOB, created_at: 1 },
-      { _id: "ai-carol", token: "page-token-carol", artifact_id: ARTIFACT, user_id: CAROL, created_at: 1 },
-    ],
-    ...extra,
-  };
-}
-
-const submitPageComment = (ctx: any, o: { token?: string; name?: string; text: string }) =>
-  call(submitComments, ctx, {
-    slug: "weekly-report",
-    author_name: o.name ?? "someone",
-    version: 1,
-    identity_token: o.token,
-    comments: [{ text: o.text }],
-  });
-
-describe("page kind", () => {
-  test("a signed-in comment files the page for owner and commenter; the commenter's copy is read", async () => {
-    const ctx = await context(ALICE, pageSeed());
-    await submitPageComment(ctx, { token: "page-token-bob", text: "chart looks off" });
-    // Pages have no team: they land in the personal inbox scope.
-    const alice = await inbox(ctx, {});
-    expect(alice.entries.length).toBe(1);
-    expect(alice.entries[0]).toMatchObject({
-      _id: `page:${ARTIFACT}`,
-      kind: "page",
-      root_key: String(ARTIFACT),
-      artifact_id: ARTIFACT,
-      unread: 1,
-    });
-    expect(alice.entries[0].team_id).toBeUndefined();
-    expect(alice.entries[0].last_reply).toMatchObject({ author_name: "Bob", preview: "chart looks off" });
-    expect(alice.payload.pages[0]).toMatchObject({ _id: ARTIFACT, slug: "weekly-report", title: "Weekly report" });
-    expect(alice.payload.pages[0].comments[0]).toMatchObject({ text: "chart looks off", author_user_id: BOB });
-    // The payload never ships commenter emails, and never the artifact's keys.
-    expect("author_email" in alice.payload.pages[0].comments[0]).toBe(false);
-    expect("owner_key" in alice.payload.pages[0]).toBe(false);
-    expect(await call(unreadCount, ctx, {})).toBe(1);
-    expect((await inbox(as(ctx, BOB), {})).entries[0].unread).toBe(0);
-  });
-
-  test("an anonymous comment has no actor: everyone, owner included, sees it unread", async () => {
-    const ctx = await context(ALICE, pageSeed());
-    await submitPageComment(ctx, { token: "page-token-bob", text: "first" });
-    await call(markRead, ctx, { kind: "page", root_key: String(ARTIFACT) });
-    // The page is an opaque origin: an anonymous viewer carries no session.
-    const anon = { ...ctx, auth: { async getUserIdentity() { return null; } } };
-    await submitPageComment(anon, { name: "drive-by", text: "anonymous take" });
-    // No account, no row: only Alice and Bob follow the page.
-    expect(rows(ctx).filter((r) => r.kind === "page").map((r) => r.user_id).sort()).toEqual([ALICE, BOB].sort());
-    const alice = await inbox(ctx, {});
-    expect(alice.entries[0].unread).toBe(1);
-    expect(alice.entries[0].last_reply).toMatchObject({ author_name: "drive-by", preview: "anonymous take" });
-    expect(alice.entries[0].last_reply.user_id).toBeUndefined();
-    // Bob wrote the first comment himself: only the anonymous one is news.
-    expect((await inbox(as(ctx, BOB), {})).entries[0].unread).toBe(1);
-  });
-
-  test("access is owner or commenter: a mentioned teammate is filed but sees nothing until they comment", async () => {
-    // Published from Alice's team session, so Bob and Carol are its teammates.
-    const ctx = await context(ALICE, pageSeed({}, { session_conversation_id: CONVERSATION }));
-    await submitPageComment(ctx, { token: "page-token-bob", text: "ping @carol" });
-    // The mention filed Carol's row, but she has not commented: dropped.
-    expect(rowOf(ctx, CAROL, "page")).toBeDefined();
-    expect((await inbox(as(ctx, CAROL), {})).entries).toEqual([]);
-    expect(await call(unreadCount, as(ctx, CAROL), {})).toBe(0);
-    // Her first comment opens it.
-    await submitPageComment(ctx, { token: "page-token-carol", text: "on it" });
-    expect((await inbox(as(ctx, CAROL), {})).entries[0].unread).toBe(0);
-    expect((await inbox(ctx, {})).entries[0].unread).toBe(2);
-  });
-
-  test("the page backfill seeds owner and verified commenters READ", async () => {
-    const ctx = await context(ALICE, pageSeed({
-      artifact_comments: [
-        { _id: "ac-1", artifact_id: ARTIFACT, batch_id: "b1", author_name: "drive-by", text: "old", version: 1, status: "open", delivered: false, created_at: 100 },
-        { _id: "ac-2", artifact_id: ARTIFACT, batch_id: "b2", author_name: "Bob", author_user_id: BOB, text: "older", version: 1, status: "open", delivered: false, created_at: 200 },
-      ],
-    }));
-    expect(await call(backfillThreadReads, ctx, { kind: "page" })).toMatchObject({ scanned: 2, done: true });
-    expect(rows(ctx).map((r) => r.user_id).sort()).toEqual([ALICE, BOB].sort());
-    for (const r of rows(ctx)) {
-      expect(r).toMatchObject({ kind: "page", root_key: String(ARTIFACT), artifact_id: ARTIFACT, last_activity_at: 200, last_read_at: 200 });
-      expect(r.team_id).toBeUndefined();
-    }
-    expect(await call(unreadCount, ctx, {})).toBe(0);
-    // Re-running changes nothing.
-    const before = rows(ctx).length;
-    await call(backfillThreadReads, ctx, { kind: "page" });
-    expect(rows(ctx).length).toBe(before);
-  });
-
-  test("a signed-in web caller needs no identity token, and a client_id retry never double-posts", async () => {
-    const ctx = await context(ALICE, pageSeed());
-    const bob = as(ctx, BOB);
-    const reply = (clientId: string) => call(submitComments, bob, {
-      artifact_id: ARTIFACT,
-      author_name: "",
-      client_id: clientId,
-      comments: [{ text: "from the web" }],
-    });
-    const first = await reply("cl-1");
-    expect(first.count).toBe(1);
-    // Session auth resolved Bob; version defaulted to the artifact's.
-    expect(ctx.db._tables.artifact_comments[0]).toMatchObject({
-      author_user_id: BOB, author_name: "Bob", client_id: "cl-1", version: 1,
-    });
-    // The outbox retries: same row back, no twin, no second touch.
-    const retry = await reply("cl-1");
-    expect(retry.ids).toEqual(first.ids);
-    expect(ctx.db._tables.artifact_comments.length).toBe(1);
-    expect((await inbox(ctx, {})).entries[0].unread).toBe(1);
-  });
-
-  test("deleting the page purges every follow of its discussion", async () => {
-    const ctx = await context(ALICE, pageSeed());
-    await submitPageComment(ctx, { token: "page-token-bob", text: "hello" });
-    expect(rows(ctx).filter((r) => r.kind === "page").length).toBe(2);
-    const withStorage = { ...ctx, storage: { async delete() {} } };
-    expect(await call(deleteForWeb, withStorage, { slug: "weekly-report" })).toEqual({ ok: true });
-    expect(rows(ctx).filter((r) => r.kind === "page")).toEqual([]);
-  });
-});
-
-describe("unreadByWorkspace", () => {
-  test("names the other workspaces with unread and leaves out the one on screen", async () => {
-    const ctx = await context(ALICE);
-    await call(webAddComment, as(ctx, BOB), { short_id: "ct-1", text: "which key?" });
-    const teamCount = await call(unreadCount, ctx, { team_id: TEAM });
-    expect(teamCount).toBeGreaterThan(0);
-    // From Personal, the team's unread peeks through with the badge's own count.
-    expect(await call(unreadByWorkspace, ctx, { active: "personal" })).toEqual([
-      { team_id: String(TEAM), count: teamCount, newest_at: expect.any(Number) },
-    ]);
-    // On the team itself, nothing: its count belongs to unreadCount.
-    expect(await call(unreadByWorkspace, ctx, { active: TEAM })).toEqual([]);
-    expect(await call(unreadByWorkspace, await context(null), { active: "personal" })).toEqual([]);
-  });
-
-  test("a personal page thread counts under Personal only, never under every team", async () => {
-    const SIDE = "team-side" as any;
-    const ctx = await context(ALICE, pageSeed({
-      teams: [
-        { _id: TEAM, name: "Main", invite_code: "MAIN", created_at: 1, features: { chat: true } },
-        { _id: SIDE, name: "Side", invite_code: "SIDE", created_at: 1 },
-      ],
-      team_memberships: [
-        { _id: "m-alice", user_id: ALICE, team_id: TEAM, role: "member" },
-        { _id: "m-alice-side", user_id: ALICE, team_id: SIDE, role: "member" },
-      ],
-    }));
-    await submitPageComment(ctx, { token: "page-token-bob", text: "chart looks off" });
-    // The team view carries the page into its own list and badge...
-    expect(await call(unreadCount, ctx, { team_id: TEAM })).toBe(1);
-    // ...so from there it is on screen: no other team claims it, and Personal leaves it out.
-    expect(await call(unreadByWorkspace, ctx, { active: TEAM })).toEqual([]);
-    // From another team's view the same: the team view carries it.
-    expect(await call(unreadByWorkspace, ctx, { active: SIDE })).toEqual([]);
-    // From Personal it is home, and no team badge counts it.
-    expect(await call(unreadByWorkspace, ctx, { active: "personal" })).toEqual([]);
-    expect(await call(unreadCount, ctx, {})).toBe(1);
   });
 });

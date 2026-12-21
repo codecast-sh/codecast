@@ -175,6 +175,9 @@ export const revokeSendAccess = mutation({
     }
 
     await ctx.db.patch(args.grant_id, { status: "revoked" as const, updated_at: Date.now() });
+    // A bring-in (sessionTags.ts) gave reading with this grant; revoking ends both. A comment mention's grant stays.
+    const read = await ctx.db.query("conversation_read_grants").withIndex("by_conversation_user", (q: any) => q.eq("conversation_id", grant.conversation_id).eq("user_id", grant.grantee_user_id)).first();
+    if (read?.source === "bring_in") await ctx.db.delete(read._id);
     return { status: "revoked" };
   },
 });
@@ -196,23 +199,32 @@ export const collabRequests = query({
     if (!conversationId) return [];
 
     const conversation = await ctx.db.get(conversationId);
-    if (!conversation || conversation.user_id.toString() !== userId.toString()) return [];
+    if (!conversation) return [];
+    // The runner sees every request and grant. Anyone else sees only the tags they made that wait on the runner
+    // (sessionTags.ts), so a tag that did not reach its person says so where it was sent.
+    const runner = conversation.user_id.toString() === userId.toString();
 
     const grants = await ctx.db
       .query("collab_grants")
       .withIndex("by_conversation", (q: any) => q.eq("conversation_id", conversationId))
       .collect();
 
-    return grants
-      .filter((g: any) => g.status === "requested" || g.status === "granted")
-      .sort((a: any, b: any) => b.updated_at - a.updated_at)
-      .map((g: any) => ({
+    const shown = grants
+      .filter((g: any) => runner ? g.status === "requested" || g.status === "granted" : g.status === "requested" && String(g.tagged_by) === String(userId))
+      .sort((a: any, b: any) => b.updated_at - a.updated_at);
+    const runnerName = runner ? null : await ctx.db.get(conversation.user_id).then((u: any) => u?.name || u?.github_username || "the session's owner");
+    return await Promise.all(shown.map(async (g: any) => {
+      // A request an @-tag made (sessionTags.ts): who tagged them, so the card offers Bring in.
+      const by = g.status === "requested" && g.tagged_by ? await ctx.db.get(g.tagged_by) : null;
+      return {
         grant_id: g._id,
         grantee_user_id: g.grantee_user_id,
         grantee_name: g.grantee_name,
         grantee_image: g.grantee_image,
         status: g.status,
         updated_at: g.updated_at,
-      }));
+        ...(g.status === "requested" && g.tagged_by ? { tagged_by: String(g.tagged_by), tagged_by_name: (by as any)?.name || (by as any)?.github_username || "Someone", can_bring_in: runner, ...(runnerName ? { runner_name: runnerName } : {}) } : {}),
+      };
+    }));
   },
 });

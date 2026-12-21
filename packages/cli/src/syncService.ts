@@ -1,5 +1,5 @@
 import { ConvexHttpClient, ConvexClient } from "convex/browser";
-import { WriteBudgetBackoff, isWriteBudgetRefusal } from "./writeBudgetBackoff.js";
+import { redactClaudeProfileDirs } from "./claudeConfigDirs.js";
 import type { PermissionSource } from "./permissionHandler.js";
 import type { PermissionRuleRequest } from "@codecast/shared/contracts/permissionRules";
 // The rule engine is 25 KB the command tree never runs; the two calls that
@@ -9,6 +9,7 @@ import { recoveringWebSocket } from "@codecast/shared/network";
 import { readFile, stat } from "node:fs/promises";
 import * as os from "node:os";
 import * as nodePath from "node:path";
+import { createHash } from "node:crypto";
 import { lookupByHash, lookupByPath, storeUpload } from "./imageCache.js";
 import { decodeImageBase64, detectImageMediaType, hashImageBytes } from "./imagePayload.js";
 import { countingSemaphore } from "./semaphore.js";
@@ -17,13 +18,37 @@ import { deviceId } from "./remote/device.js";
 import { hashPath } from "./hash.js";
 import { isManagedExcludedPath, POLICY_EXCLUDED_SESSION } from "./config/managedPolicy.js";
 import { currentTranscriptDeadline } from "./workers/ingestDeadline.js";
-import type { OpenTaskReport, AgentStatus, TriggerFiringSource, TriggerPrecheckResult } from "@codecast/shared/contracts";
+import { AuthExpiredError, WriteBudgetBackoff, isAuthError, isWriteBudgetRefusal, gateOnTokenRejection, withNormalizedOutgoingRemotes, type TokenRejectionHooks } from "./syncRefusals.js";
+export { AuthExpiredError, isAuthError, type TokenRejectionHooks };
+import type { OpenTaskReport, AgentStatus, LoopState, ReplyStreamPushResult, SessionBrowserReport, TriggerFiringSource, TriggerPrecheckResult } from "@codecast/shared/contracts";
 import { argumentValidationProblem, withoutDeliveryId } from "@codecast/shared/contracts";
 import type { DeliveryEchoLedger } from "./deliveryEchoLedger.js";
 import { MAX_USER_FILE_SIZE, fileBasename, mediaTypeForFile } from "@codecast/shared/files";
 import { filesForWire, type SyncFile } from "./userFiles.js";
 import { callFrameAtPath, referenceCallFrames } from "./callFrameRefs.js";
+import type { DriftMessage, FolderDriftTracker } from "./folderDrift.js";
 export { filesForWire, type SyncFile } from "./userFiles.js";
+
+// The backend parses every request's args with serde_json, which refuses a
+// string escape holding half of a UTF-16 surrogate pair; the call then fails
+// as "Invalid arguments provided" before any function runs, on every retry.
+// Transcripts hold such halves wherever a tool or the agent cut an emoji, so
+// one old message could make a whole addMessages chunk undeliverable (dropped
+// after 15 retries, 2026-12-14).
+//
+// JSON.stringify writes a paired surrogate as the raw character and only a
+// lone half as a `\udXXX` escape, so in its output every such escape preceded
+// by an odd run of backslashes is a lone half. Each becomes U+FFFD, the same
+// replacement the backend makes on writes (convex/lib/wellFormed.ts): a cut
+// emoji costs one character, not the message.
+const LONE_SURROGATE_ESCAPE = /(?<!\\)((?:\\\\)*)\\u[dD][89a-fA-F][0-9a-fA-F]{2}/g;
+
+/** A JSON.stringify output with every lone-surrogate escape replaced by U+FFFD. */
+export function wellFormedJsonBody(body: string): string {
+  LONE_SURROGATE_ESCAPE.lastIndex = 0;
+  if (!LONE_SURROGATE_ESCAPE.test(body)) return body;
+  return body.replace(LONE_SURROGATE_ESCAPE, "$1\\ufffd");
+}
 
 const fetchWithIngestDeadline = ((input, init) => {
   const deadline = currentTranscriptDeadline();
@@ -31,7 +56,8 @@ const fetchWithIngestDeadline = ((input, init) => {
   const signals = [AbortSignal.timeout(60_000)];
   if (init?.signal) signals.push(init.signal);
   if (deadline) signals.push(deadline.signal);
-  return fetch(input, { ...init, signal: AbortSignal.any(signals) });
+  const body = typeof init?.body === "string" ? wellFormedJsonBody(init.body) : init?.body;
+  return fetch(input, { ...init, body, signal: AbortSignal.any(signals) });
 }) as typeof fetch;
 
 const MAX_CONTENT_SIZE = 100_000;
@@ -39,7 +65,8 @@ const MAX_TOOL_RESULT_SIZE = 50_000;
 // Max serialized bytes of one addMessages batch (~0.9MB, well under the 5MB
 // that triggered isolate OOM/timeouts in the 2026-05-13 stuck-sync incident).
 const MAX_BATCH_BYTES = 900_000;
-import { MAX_IMAGE_SIZE } from "./imageDownscale.js";
+import { MAX_IMAGE_SIZE, fitUnderImageCap } from "./imageDownscale.js";
+import { fetchHostSessions } from "./cloud/hostSessions.js";
 export { MAX_IMAGE_SIZE };
 
 // Markdown image/link whose target is an absolute (or ~/) local path with a
@@ -66,6 +93,8 @@ const MAX_FILES_PER_MESSAGE = 10;
 // made an image-heavy sync chunk slower than the live file grew, so the session
 // never caught up. Bounded so a burst can't stampede the backend.
 const IMAGE_UPLOAD_CONCURRENCY = 6;
+// Distinct contents uploadBytes remembers (a storage id string each).
+const UPLOADS_BY_CONTENT_MAX = 2_000;
 
 const MIN_REQUEST_INTERVAL_MS = 100;
 
@@ -117,13 +146,6 @@ export async function withTimeout<T>(promise: Promise<T>, ms: number, label: str
   }
 }
 
-export class AuthExpiredError extends Error {
-  constructor(message: string = "Authentication token expired") {
-    super(message);
-    this.name = "AuthExpiredError";
-  }
-}
-
 function truncate(str: string, maxLen: number): string {
   if (str.length <= maxLen) return str;
   return str.slice(0, maxLen) + `\n... [truncated ${str.length - maxLen} chars]`;
@@ -157,33 +179,6 @@ export function chunkMessagesBySize<T>(
   }
   if (current.length > 0) batches.push(current);
   return batches;
-}
-
-function isAuthError(error: any): boolean {
-  const message = (error?.message || String(error)).toLowerCase();
-
-  // Skip transient server errors - these are NOT auth errors
-  if (
-    message.includes("server error") ||
-    message.includes("request id:") ||
-    message.includes("optimisticconcurrencycontrolfailure") ||
-    message.includes("rate limit") ||
-    message.includes("timeout") ||
-    message.includes("network") ||
-    message.includes("econnrefused") ||
-    message.includes("econnreset")
-  ) {
-    return false;
-  }
-
-  // Only match definitive auth errors, not generic "unauthorized"
-  return (
-    message.includes("invalid token") ||
-    message.includes("token expired") ||
-    message.includes("token not found") ||
-    message.includes("authentication failed") ||
-    (message.includes("auth") && message.includes("expired"))
-  );
 }
 
 export type AgentType = "claude_code" | "codex" | "cursor" | "gemini" | "opencode" | "pi" | "grok" | "muse" | "antigravity";
@@ -264,6 +259,8 @@ export interface ConversationLifecycle {
   hasPendingMessages?: boolean;
   /** Declared agent on the conversation row. Missing on the status fallback. */
   agentType?: string | null;
+  /** Its /loop state; undefined on the status fallback or from an older server. */
+  loopState?: LoopState | null;
   /** True only when the hide fields were actually fetched (source === "lifecycle"). */
   hideStateKnown: boolean;
   source: "lifecycle" | "status-fallback";
@@ -334,6 +331,10 @@ export interface CreateConversationParams {
   // conversation isn't resolvable yet, so the server never treats the row as
   // a human-started session (teammate start notifications).
   isSubagent?: boolean;
+  // The transcript runs inside its parent's process (a subagents/ transcript,
+  // a codex child running in its lead). Left out, the server stamps it from
+  // the session id (conversations.createConversation).
+  runsInParent?: boolean;
   // The trigger this transcript is a spawned run of (taskScheduler.triggerRunTaskId).
   agentTaskId?: string;
   // Agent-team stamps from a teammate's JSONL (see parser.extractTeamInfo).
@@ -356,16 +357,21 @@ function withoutDeliveryIds<T extends { delivery_ids?: unknown }>(message: T): O
 }
 
 export class SyncService {
-  /** Stores the snapshot; the answer names the sessions a person put at background priority on this machine. */
-  async reportMachineResources(snapshot: import("@codecast/shared/contracts").MachineResourceSnapshot): Promise<{ background_sessions?: string[]; unattended_sessions?: string[] } | undefined> {
+  /** Stores the snapshot; the answer names the sessions a person put at background priority on this machine, and (work_queue on) each local session's rank. */
+  async reportMachineResources(snapshot: import("@codecast/shared/contracts").MachineResourceSnapshot): Promise<{ accepted?: boolean; background_sessions?: string[]; unattended_sessions?: string[]; ranks?: Record<string, number>; idle_park_requested_at?: number } | undefined> {
     try {
       return await this.mutate("machineResources:report" as any, { api_token: this.apiToken, snapshot }) as any;
     } catch (err) {
+      // Waiting asks are enrichment too, refused by a backend from before them: send the report without them.
+      if (snapshot.waitingJobs && /waitingJobs/.test(String(err))) {
+        const { waitingJobs: _jobs, ...bare } = snapshot;
+        return this.reportMachineResources(bare);
+      }
       // The governor level is enrichment: a backend deployed before it knew
       // the field rejects the whole report (closed validator), so send it bare.
       if (snapshot.sample.governor === undefined || !/governor/.test(String(err))) throw err;
       const { governor: _governor, ...sample } = snapshot.sample;
-      return await this.mutate("machineResources:report" as any, { api_token: this.apiToken, snapshot: { ...snapshot, sample } }) as any;
+      return this.reportMachineResources({ ...snapshot, sample });
     }
   }
 
@@ -382,7 +388,7 @@ export class SyncService {
   private apiToken?: string;
   private lastRequestTime = 0;
   private throttleQueue: Promise<void> = Promise.resolve();
-  // Bulk sync pauses after the deployment refuses a write for its write budget (writeBudgetBackoff.ts).
+  // Bulk sync pauses after the deployment refuses a write for its write budget (syncRefusals.ts).
   private writeBudget = new WriteBudgetBackoff();
   // Per-network-leg deadline for image uploads. A field (not the bare constant)
   // only so tests can shorten it; production always uses UPLOAD_IMAGE_TIMEOUT_MS.
@@ -400,6 +406,8 @@ export class SyncService {
     mediaType: string;
     storageId: string;
   }>();
+  // Storage objects by content (uploadBytes), oldest first.
+  private uploadsByContent = new Map<string, Promise<string | null>>();
   // Serializes addMessages per conversation. The server's addMessages reads+patches
   // the conversation document on every batch, so two addMessages for the SAME
   // conversation running at once collide on that one doc — Convex OCC-retries the
@@ -423,12 +431,16 @@ export class SyncService {
   }
 
   constructor(config: SyncConfig) {
-    this.client = new ConvexHttpClient(config.convexUrl, {
-      fetch: fetchWithIngestDeadline,
-    });
+    this.client = withNormalizedOutgoingRemotes(gateOnTokenRejection((transport) => new ConvexHttpClient(config.convexUrl, { fetch: transport }), fetchWithIngestDeadline, () => this.tokenRejection));
     this.convexUrl = config.convexUrl;
     this.userId = config.userId;
     this.apiToken = config.authToken;
+  }
+
+  private tokenRejection: TokenRejectionHooks | null = null;
+
+  setTokenRejectionHooks(hooks: TokenRejectionHooks | null): void {
+    this.tokenRejection = hooks;
   }
 
   // Every daemon mutation must bypass ConvexHttpClient's built-in mutation
@@ -440,9 +452,11 @@ export class SyncService {
   // wait exceeds ADD_MESSAGES_BATCH_TIMEOUT_MS, so callers time out while
   // their abandoned entries still run, retries re-enqueue duplicates, and
   // sync clogs against a perfectly healthy backend.
-  private mutate(name: string, args: Record<string, unknown>): Promise<any> {
+  // `backoff: false` keeps a caller's refusal out of the shared backoff, so a
+  // write nothing waits on (a live reply) can never pause message sync.
+  private mutate(name: string, args: Record<string, unknown>, { backoff = true } = {}): Promise<any> {
     return this.client.mutation(name as any, args, { skipQueue: true }).catch((err: unknown) => {
-      if (isWriteBudgetRefusal(err)) this.writeBudget.refused();
+      if (backoff && isWriteBudgetRefusal(err)) this.writeBudget.refused();
       throw err;
     });
   }
@@ -468,7 +482,7 @@ export class SyncService {
 
   /** Storage URL for an uploaded image, authed via api_token (the daemon's
    * client has no cookie session — unauthenticated callers get null). */
-  async getImageUrl(storageId: string): Promise<string | null> {
+  async getImageUrl(storageId: string, _conversationId?: string): Promise<string | null> {
     return await this.client.query("images:getImageUrl" as any, {
       storageId,
       api_token: this.apiToken,
@@ -488,6 +502,59 @@ export class SyncService {
       path: folder,
       ...opts,
     });
+  }
+
+  /** A live reply's text so far (replyStream.ts). It can never delay message
+   *  sync: it is not throttled, it sends nothing while the deployment's write
+   *  budget has paused bulk sync, and a refusal of its own does not feed that
+   *  pause. Null for both budget cases, which the tracker reads as "nobody is
+   *  watching"; any other failure rejects, so the tracker can say why. */
+  async pushReplyStream(args: { conversation_id: string; message_id: string; seq: number; started_at: number; text: string }): Promise<ReplyStreamPushResult | null> {
+    if (this.writeBudget.waitMs() > 0) return null;
+    try {
+      return await this.mutate("replyStreams:push", { api_token: this.apiToken, ...args }, { backoff: false });
+    } catch (err) {
+      if (isWriteBudgetRefusal(err)) return null;
+      throw err;
+    }
+  }
+
+  /** The icon the daemon guessed for a repo: a small PNG, keyed by the normalized remote, which is all of it that is sent (repoIcon/guess.ts). The server stores it as an object, so this is an action; it never joins the mutation queue or the write backoff. */
+  async reportRepoIcon(args: { repo_key: string; hash: string; png: string }): Promise<{ stored: boolean }> {
+    return await this.client.action("projects:reportRepoIcon" as any, { api_token: this.apiToken, ...args });
+  }
+
+  /** A session's calls concentrated in another repo (folderDrift.ts); the server nudges its agent when that repo is another workspace's. */
+  async reportFolderDrift(args: { session_id: string; dir: string; git_root?: string; git_remote_url?: string }): Promise<{ nudged: boolean; reason?: string }> {
+    return await this.mutate("folderMove:reportFolderDrift", { api_token: this.apiToken, ...args });
+  }
+
+  // Per conversation since this daemon started: which repos its tool calls went to.
+  private folderDrift: FolderDriftTracker | undefined;
+
+  /**
+   * A main session's synced calls concentrated in a repo other than its own
+   * (ct-103570): report it, and the server nudges the agent when that repo
+   * belongs to another workspace. Sent once per session and repo, whatever
+   * the outcome. Never waits on the server. Its modules load on first use:
+   * only the daemon calls it, and the CLI's boot graph stays without them.
+   */
+  noteFolderDrift(sessionId: string, conversationId: string, ownDir: string | undefined, messages: DriftMessage[], log: (line: string) => void): void {
+    if (!ownDir) return;
+    void (async () => {
+      try {
+        const { FolderDriftTracker } = await import("./folderDrift.js");
+        this.folderDrift ??= new FolderDriftTracker(os.homedir());
+        const repo = this.folderDrift.observe(conversationId, ownDir, messages);
+        if (!repo) return;
+        const { getGitLocation } = await import("./gitLocation.js");
+        const location = await getGitLocation(repo);
+        const res = await this.reportFolderDrift({ session_id: sessionId, dir: repo, git_root: location?.root ?? repo, git_remote_url: location?.remoteUrl });
+        log(`[folder-drift] ${sessionId.slice(0, 8)} works in ${repo}: ${res.nudged ? "nudged" : res.reason ?? "not nudged"}`);
+      } catch (err) {
+        log(`[folder-drift] report for ${sessionId.slice(0, 8)} failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    })();
   }
 
   async recordPeerLink(link: { from_device_id: string; to_device_id: string; mode: "direct" | "relay"; ok: boolean; reason?: string; bytes?: number }): Promise<void> {
@@ -751,6 +818,29 @@ export class SyncService {
 
   // The login flow's sign-in URL (the code-paste one), so a person on another
   // device can open it and paste the code back (submitLoginCode).
+  // An MCP server sign-in on this machine (mcp_login command): the
+  // authorization URL its CLI printed, then the outcome (convex/mcpLogin.ts).
+  async reportMcpLoginUrl(startedAt: number, url: string): Promise<void> {
+    await this.throttle();
+    await this.mutate("mcpLogin:reportUrl" as any, { api_token: this.apiToken, device_id: deviceId(), started_at: startedAt, url });
+  }
+
+  async reportMcpLoginNotice(startedAt: number, notice: string): Promise<void> {
+    await this.throttle();
+    await this.mutate("mcpLogin:reportNotice" as any, { api_token: this.apiToken, device_id: deviceId(), started_at: startedAt, notice });
+  }
+
+  async completeMcpLogin(startedAt: number, status: "confirmed" | "rejected", reason?: string): Promise<void> {
+    await this.throttle();
+    await this.mutate("mcpLogin:complete" as any, {
+      api_token: this.apiToken,
+      device_id: deviceId(),
+      started_at: startedAt,
+      status,
+      ...(reason ? { reason } : {}),
+    });
+  }
+
   async reportLoginFlowUrl(url: string): Promise<void> {
     await this.throttle();
     await this.mutate("accountSwitch:reportLoginFlowUrl" as any, {
@@ -883,6 +973,7 @@ export class SyncService {
   // images that already carry a storageId are left untouched.
   async offloadImages(
     messages: Array<{ images?: Array<{ mediaType: string; data?: string; localPath?: string; storageId?: string; toolUseId?: string }> }>,
+    _conversationId?: string,
   ): Promise<void> {
     type Img = { mediaType: string; data?: string; localPath?: string; storageId?: string; toolUseId?: string };
 
@@ -945,18 +1036,14 @@ export class SyncService {
 
       if (!candidate.data) return null;
       const data = candidate.data;
-      const storageId = await uploads.run(() => this.uploadImage(data, candidate.mediaType));
-      if (storageId) {
+      const uploaded = await uploads.run(() => this.uploadImage(data, candidate.mediaType));
+      if (uploaded) {
+        const { mediaType, storageId } = uploaded;
         if (localFile) {
-          this.localUploads.set(localFile.path, {
-            size: localFile.size,
-            mtimeMs: localFile.mtimeMs,
-            mediaType: candidate.mediaType,
-            storageId,
-          });
+          this.localUploads.set(localFile.path, { size: localFile.size, mtimeMs: localFile.mtimeMs, mediaType, storageId });
         }
         return {
-          mediaType: candidate.mediaType,
+          mediaType,
           storageId,
           toolUseId: candidate.toolUseId,
         };
@@ -1057,7 +1144,7 @@ export class SyncService {
     const hash = hashImageBytes(bytes);
     const cached = lookupByHash(hash);
     if (cached) return cached.url;
-    const storageId = await this.uploadImage(bytes.toString("base64"), mediaType);
+    const storageId = (await this.uploadImage(bytes.toString("base64"), mediaType))?.storageId;
     if (!storageId) return null;
     const url = await this.getImageUrl(storageId);
     if (!url) return null;
@@ -1065,7 +1152,9 @@ export class SyncService {
     return url;
   }
 
-  async uploadImage(base64Data: string, mediaType: string): Promise<string | null> {
+  /** Stores an image and returns its storage id with the type actually stored,
+   *  which differs from the type given when an oversized image is re-encoded. */
+  async uploadImage(base64Data: string, mediaType: string): Promise<{ storageId: string; mediaType: string } | null> {
     if (!base64Data) {
       console.warn("[SyncService] uploadImage called with no data");
       return null;
@@ -1079,12 +1168,13 @@ export class SyncService {
       console.warn(`[SyncService] Image upload rejected: invalid media type ${mediaType}`);
       return null;
     }
-    const binaryData = decoded.data;
-    if (binaryData.length > MAX_IMAGE_SIZE) {
-      console.warn(`[SyncService] Image too large: ${binaryData.length} bytes > ${MAX_IMAGE_SIZE}`);
+    const fitted = await fitUnderImageCap(decoded.data, decoded.mediaType);
+    if (!fitted) {
+      console.warn(`[SyncService] Image too large: ${decoded.data.length} bytes > ${MAX_IMAGE_SIZE}`);
       return null;
     }
-    return this.uploadBytes(binaryData, decoded.mediaType, "Image");
+    const storageId = await this.uploadBytes(fitted.data, fitted.mediaType, "Image");
+    return storageId ? { storageId, mediaType: fitted.mediaType } : null;
   }
 
   /**
@@ -1094,8 +1184,37 @@ export class SyncService {
    * any authenticated caller, and storage holds a PDF as happily as a PNG — so
    * images and sent files share this one leg. Callers own their own validation
    * and size caps before they get here; `label` only names the thing in logs.
+   *
+   * The same bytes reuse one storage object. Agents read the same screenshot
+   * again and again, and a batch often carries one image several times: on
+   * 2026-11-23/24, 20 of the 32 GB uploaded were content prod already held, 97%
+   * of the repeats within an hour of the first (ct-60898). Self-hosted Convex
+   * never deletes a blob, so every repeat was permanent disk. Keyed by content
+   * and type, holding the in-flight upload so concurrent copies share it; a
+   * failed upload is forgotten so the next attempt tries again. Message images
+   * are never deleted from storage, so a shared id cannot be pulled out from
+   * under another message.
    */
   async uploadBytes(bytes: Uint8Array, mediaType: string, label = "File", timeoutMs = this.imageUploadTimeoutMs): Promise<string | null> {
+    const key = `${mediaType}:${createHash("sha256").update(bytes).digest("hex")}`;
+    const known = this.uploadsByContent.get(key);
+    if (known) {
+      // Refresh recency so a hot image outlives the cap.
+      this.uploadsByContent.delete(key);
+      this.uploadsByContent.set(key, known);
+      return known;
+    }
+    const upload = this.putBytes(bytes, mediaType, label, timeoutMs);
+    this.uploadsByContent.set(key, upload);
+    if (this.uploadsByContent.size > UPLOADS_BY_CONTENT_MAX) {
+      this.uploadsByContent.delete(this.uploadsByContent.keys().next().value!);
+    }
+    const storageId = await upload;
+    if (!storageId && this.uploadsByContent.get(key) === upload) this.uploadsByContent.delete(key);
+    return storageId;
+  }
+
+  private async putBytes(bytes: Uint8Array, mediaType: string, label: string, timeoutMs: number): Promise<string | null> {
     try {
       const uploadUrl = await withTimeout(
         this.mutate(
@@ -1166,6 +1285,7 @@ export class SyncService {
           worktree_status: gitInfo?.worktreeName ? "active" : undefined,
           subagent_description: params.subagentDescription,
           is_subagent: params.isSubagent || undefined,
+          runs_in_parent: params.runsInParent,
           agent_task_id: params.agentTaskId,
           agent_team_name: params.agentTeamName,
           agent_name: params.agentName,
@@ -1187,6 +1307,14 @@ export class SyncService {
     await this.throttle();
     return this.guarded(async () => {
       await this.mutate("conversations:markInteractive" as any, { conversation_id: conversationId, api_token: this.apiToken });
+    });
+  }
+
+  /** Record the OpenCode profile whose own store holds this session (conversations:recordOpencodeStoreProfile). A server without it throws a missing-function error. */
+  async recordOpencodeStoreProfile(conversationId: string, profile: string, model?: string): Promise<void> {
+    await this.throttle();
+    return this.guarded(async () => {
+      await this.mutate("conversations:recordOpencodeStoreProfile" as any, { conversation_id: conversationId, opencode_profile: profile, ...(model ? { opencode_profile_model: model } : {}), api_token: this.apiToken });
     });
   }
 
@@ -1399,9 +1527,9 @@ export class SyncService {
           continue;
         }
         if (!img.data) continue;
-        const storageId = await this.uploadImage(img.data, img.mediaType);
-        if (storageId) {
-          images.push({ media_type: img.mediaType, storage_id: storageId, tool_use_id: img.toolUseId });
+        const uploaded = await this.uploadImage(img.data, img.mediaType);
+        if (uploaded) {
+          images.push({ media_type: uploaded.mediaType, storage_id: uploaded.storageId, tool_use_id: img.toolUseId });
         } else {
           const decoded = decodeImageBase64(img.data);
           if (decoded && decoded.data.length <= MAX_INLINE_IMAGE_SIZE) {
@@ -1505,9 +1633,9 @@ export class SyncService {
             continue;
           }
           if (!img.data) continue;
-          const storageId = await this.uploadImage(img.data, img.mediaType);
-          if (storageId) {
-            images.push({ media_type: img.mediaType, storage_id: storageId, tool_use_id: img.toolUseId });
+          const uploaded = await this.uploadImage(img.data, img.mediaType);
+          if (uploaded) {
+            images.push({ media_type: uploaded.mediaType, storage_id: uploaded.storageId, tool_use_id: img.toolUseId });
           } else {
             const decoded = decodeImageBase64(img.data);
             const dataBytes = decoded?.data.length;
@@ -1821,14 +1949,9 @@ export class SyncService {
     });
   }
 
-  /** The live sessions this device runs (cloud:hostSessions); throws rather than answer with an empty roster it did not get. */
+  /** The live sessions this device runs (cloud:hostSessionsPage); throws rather than answer with an empty roster it did not get. */
   async liveSessionsOnThisDevice(): Promise<Array<{ conversation_id: string; project_path: string | null; cloud_checkout_path: string | null }>> {
-    const rows = await this.client.query("cloud:hostSessions" as any, {
-      api_token: this.apiToken,
-      device_id: deviceId(),
-    });
-    if (!Array.isArray(rows)) throw new Error("Worktree ownership query returned no roster");
-    return rows;
+    return fetchHostSessions((name, args) => this.client.query(name as any, args as any), this.apiToken, deviceId());
   }
 
   async isWorktreeShared(conversationId: string, worktreePath: string): Promise<boolean> {
@@ -1929,6 +2052,7 @@ export class SyncService {
             closed: res.closed === true,
             hasPendingMessages: res.has_pending_messages ?? undefined,
             agentType: res.agent_type ?? null,
+            loopState: res.loop_state,
             hideStateKnown: true,
             source: "lifecycle",
           };
@@ -2033,6 +2157,11 @@ export class SyncService {
     });
   }
 
+  // This device's whole set of open browser tabs per session (convex/browserTabs.ts).
+  async reportBrowserTabs(sessions: SessionBrowserReport[]): Promise<void> {
+    await this.mutate("browserTabs:report" as any, { api_token: this.apiToken, device_id: deviceId(), sessions });
+  }
+
   async reportSessionMetrics(sessionId: string, cpu: number, memory: number, pidCount: number, agentPid?: number, awakeIdleMs?: number, agentStartedAt?: number): Promise<void> {
     try {
       await this.mutate("managedSessions:reportMetrics" as any, {
@@ -2078,7 +2207,7 @@ export class SyncService {
     }
   }
 
-  async getProjectInfo(conversationId: string): Promise<{ project_path: string | null; git_root: string | null; git_remote_url: string | null; effort: string | null; cc_account: string | null; execution_protocol_state: string | null } | null> {
+  async getProjectInfo(conversationId: string, opts: { strict?: boolean } = {}): Promise<{ project_path: string | null; git_root: string | null; git_remote_url: string | null; effort: string | null; cc_account: string | null; cc_account_auto?: boolean; claude_profile?: string | null; claude_profile_model?: string | null; codex_profile?: string | null; codex_profile_model?: string | null; opencode_profile?: string | null; opencode_profile_model?: string | null; execution_protocol_state: string | null } | null> {
     try {
       return await this.guarded(async () => {
         const result = await this.client.query("conversations:getProjectInfo" as any, {
@@ -2092,11 +2221,18 @@ export class SyncService {
           git_remote_url: result.git_remote_url ?? null,
           effort: result.effort ?? null,
           cc_account: result.cc_account ?? null,
+          claude_profile: result.claude_profile ?? null,
+          claude_profile_model: result.claude_profile_model ?? null,
+          codex_profile: result.codex_profile ?? null,
+          codex_profile_model: result.codex_profile_model ?? null,
+          opencode_profile: result.opencode_profile ?? null,
+          opencode_profile_model: result.opencode_profile_model ?? null,
+          ...(result.cc_account_auto === true ? { cc_account_auto: true } : {}),
           execution_protocol_state: result.execution_protocol_state ?? null,
         };
       });
     } catch (error) {
-      if (error instanceof AuthExpiredError) throw error;
+      if (error instanceof AuthExpiredError || opts.strict) throw error;
       return null;
     }
   }
@@ -2195,11 +2331,14 @@ export class SyncService {
     return result.status;
   }
 
-  async claimPendingMessageForDelivery(messageId: string, conversationId?: string): Promise<PendingMessageForDelivery | null> {
+  // `use`: "scan" checks the row is still this daemon's without stamping it,
+  // "paste" re-checks right before a paste (pendingDeliveryAdmission.ts).
+  async claimPendingMessageForDelivery(messageId: string, conversationId?: string, use?: "scan" | "paste"): Promise<PendingMessageForDelivery | null> {
     return this.guarded(async () => {
       const result = await this.mutate("pendingMessages:claimPendingMessageForDelivery" as any, {
         message_id: messageId,
         ...(conversationId ? { conversation_id: conversationId } : {}),
+        ...(use ? { use } : {}),
         api_token: this.apiToken,
         device_id: deviceId(),
       });
@@ -2268,7 +2407,7 @@ export class SyncService {
         "conversations:setSessionError" as any,
         {
           conversation_id: conversationId,
-          error,
+          error: error && redactClaudeProfileDirs(error),
           ...(opts.force ? { force: true } : {}),
           api_token: this.apiToken,
         }
@@ -2364,7 +2503,7 @@ export class SyncService {
    * continue on — then the server rewrites the row and answers with the
    * corrected pin. Falls back to the raw row read when the call fails, so an
    * old server or a blip never blocks a resume. */
-  async pinForResume(conversationId: string): Promise<{ cc_account: string | null } | null> {
+  async pinForResume(conversationId: string): Promise<{ cc_account: string | null; cc_account_auto?: boolean } | null> {
     if (!this.apiToken) return null;
     try {
       const res = await this.mutate("accountSwitch:pinForResume" as any, {
@@ -2372,7 +2511,11 @@ export class SyncService {
         device_id: deviceId(),
         api_token: this.apiToken,
       });
-      return res && typeof res === "object" ? { cc_account: (res as any).cc_account ?? null } : null;
+      // `cc_account_auto`: the machine chose this pin, so a launch may move off
+      // it when its account is spent (chooseLaunchAccount). An old server omits it.
+      return res && typeof res === "object"
+        ? { cc_account: (res as any).cc_account ?? null, ...((res as any).cc_account_auto === true ? { cc_account_auto: true } : {}) }
+        : null;
     } catch {
       return null;
     }
@@ -2434,14 +2577,15 @@ export class SyncService {
   // whether it is a session boundary (a resume / clear / manual compact, no
   // turn behind it) and when the lead turn ended. Both are what let the server
   // tell a real completion from a lifecycle event (ct-49533).
-  async updateSessionAgentStatus(conversationId: string, status: AgentStatus, clientTs?: number, permissionMode?: string, openTasks?: OpenTaskReport[], presumed?: boolean, hibernatedAt?: number | null, settle?: { sessionBoundary?: boolean; turnCompletedAt?: number }): Promise<boolean> {
+  // status undefined: a park clear that keeps the server's status (statusForStatuslessWake).
+  async updateSessionAgentStatus(conversationId: string, status: AgentStatus | undefined, clientTs?: number, permissionMode?: string, openTasks?: OpenTaskReport[], presumed?: boolean, hibernatedAt?: number | null, settle?: { sessionBoundary?: boolean; turnCompletedAt?: number }): Promise<boolean> {
     if (!this.apiToken) return false;
     try {
       const result = await this.mutate(
         "managedSessions:updateAgentStatus" as any,
         {
           conversation_id: conversationId,
-          agent_status: status,
+          ...(status ? { agent_status: status } : {}),
           client_ts: clientTs || Date.now(),
           api_token: this.apiToken,
           ...(permissionMode ? { permission_mode: permissionMode } : {}),
@@ -2590,9 +2734,11 @@ export class SyncService {
 
   async getMinCliVersion(): Promise<string | null> {
     try {
+      // The token makes it this user's floor: the global one raised by their
+      // teams' floors (systemConfig.effectiveMinCliVersion).
       const version = await this.client.query(
         "systemConfig:getMinCliVersion" as any,
-        {}
+        { api_token: this.apiToken }
       );
       return version as string | null;
     } catch {
@@ -2672,6 +2818,7 @@ export class SyncService {
     conversation_id: string;
     message_count: number;
     updated_at: number;
+    refused?: "deleted" | "moved";
   }>> {
     if (!this.apiToken || sessionIds.length === 0) {
       return [];
@@ -2690,6 +2837,7 @@ export class SyncService {
         conversation_id: string;
         message_count: number;
         updated_at: number;
+        refused?: "deleted" | "moved";
       }>;
     });
   }

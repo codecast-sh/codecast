@@ -1,4 +1,5 @@
 import { mutation, query, internalMutation, type MutationCtx } from "./functions";
+import { advanceReapWatermark, reapFrom, REAP_WATERMARK_KEY } from "./lib/reapWatermark";
 import { noteWriteCause } from "./lifecycleEvents";
 import { releaseQueuedRows } from "./pendingMessageWrites";
 import { v } from "convex/values";
@@ -9,16 +10,14 @@ import { findConversationBySessionReference } from "./conversationSessionLookup"
 import { AGENT_STATUSES, ACTIVE_AGENT_STATUSES, HEARTBEAT_REFRESH_MS, isHostedAgentType } from "@codecast/shared/contracts";
 import { openTaskValidator } from "./lib/openTasksValidator";
 import { internal } from "./_generated/api";
-import {
-  NEEDS_INPUT_IDLE_CHECK_DELAY_MS,
-  NEEDS_INPUT_PERMISSION_CHECK_DELAY_MS,
-} from "./inboxFilters";
+import { NEEDS_INPUT_IDLE_CHECK_DELAY_MS, NEEDS_INPUT_PERMISSION_CHECK_DELAY_MS } from "./inboxFilters";
+import { statusForStatuslessWake } from "./lib/statuslessWake";
 import { isDaemonManagedRow } from "./lib/liveSessions";
 import { isRegisterOnly } from "./lib/registerOnly";
 import { performListActiveSessions } from "./managedSessionsList";
 import { scheduleLiveActivityRefresh } from "./lib/liveActivityRefresh";
-import { scheduleFedSessionSettle } from "./callChat";
-import { scheduleWorkerSettle } from "./lib/workerSettleTrigger";
+import { scheduleFedSessionSettle, scheduleScribeFold } from "./callChat";
+import { scheduleClearOnIdle, scheduleSessionWaiters, scheduleWorkerSettle } from "./lib/workerSettleTrigger";
 import { closeSessionRepliesAfterTurn } from "./chatSessionReplies";
 import { onRoundTurnEnded } from "./chatRounds";
 import { scheduleGoalJudge } from "./lib/sessionGoalTrigger";
@@ -45,10 +44,10 @@ async function scheduleNeedsInputCheck(
   // resume out of both (ct-49533).
   if (!ACTIVE_AGENT_STATUSES.has(agentStatus)) await releaseDecisionPushes(ctx, conversationId, Date.now()); // the turn's cards are all in: their grouped push goes out
   if (sessionBoundary) return;
-  // A spawned worker that settles tells the session it reports to.
-  if (!ACTIVE_AGENT_STATUSES.has(agentStatus)) await scheduleWorkerSettle(ctx, conversationId, statusTs);
+  // A spawned worker that settles tells the session it reports to, and the sessions waiting on it (cast state --on).
+  if (!ACTIVE_AGENT_STATUSES.has(agentStatus)) for (const schedule of [scheduleWorkerSettle, scheduleSessionWaiters, scheduleClearOnIdle]) await schedule(ctx, conversationId, statusTs);
   const delay =
-    agentStatus === "idle"
+    agentStatus === "idle" || agentStatus === "done"
       ? NEEDS_INPUT_IDLE_CHECK_DELAY_MS
       : agentStatus === "permission_blocked"
         ? NEEDS_INPUT_PERMISSION_CHECK_DELAY_MS
@@ -59,14 +58,14 @@ async function scheduleNeedsInputCheck(
           ? NEEDS_INPUT_PERMISSION_CHECK_DELAY_MS
           : null;
   if (delay === null) return;
-  await ctx.scheduler.runAfter(delay, internal.notifications.checkNeedsInput, {
+  if (agentStatus !== "done") await ctx.scheduler.runAfter(delay, internal.notifications.checkNeedsInput, { // a done claim's refuting verdict pushes itself (idleSummary)
     conversation_id: conversationId,
     status_ts: statusTs,
   });
-  // The settle classifier rides the same idle transition but has its OWN gate
-  // (idleSummary.classifySettle): the push check above stands down for pinned,
-  // agent-spawned and schedule-run rows, and those still need a verdict.
-  if (agentStatus === "idle") {
+  // The settle classifier rides the same idle or done transition (it checks a
+  // done claim) under its OWN gate (idleSummary.classifySettle): the push check
+  // stands down for pinned, agent-spawned and schedule-run rows, which still need a verdict.
+  if (agentStatus === "idle" || agentStatus === "done") {
     await ctx.scheduler.runAfter(delay, internal.idleSummary.classifySettle, {
       conversation_id: conversationId,
       status_ts: statusTs,
@@ -789,7 +788,7 @@ export function activeStatusAcksInjected(agentStatus: string, presumed: boolean 
 export const updateAgentStatus = mutation({
   args: {
     conversation_id: v.id("conversations"),
-    agent_status: agentStatusValidator,
+    agent_status: v.optional(agentStatusValidator), // absent: statusForStatuslessWake
     client_ts: v.optional(v.number()),
     api_token: v.optional(v.string()),
     permission_mode: v.optional(v.union(v.literal("default"), v.literal("plan"), v.literal("acceptEdits"), v.literal("bypassPermissions"), v.literal("dontAsk"), v.literal("auto"))),
@@ -827,9 +826,10 @@ export const updateAgentStatus = mutation({
     if (!session) return { applied: false, reason: "missing_session" };
     if (session.user_id.toString() !== authUserId.toString()) return { applied: false, reason: "not_owner" };
     if (!(await canExecuteConversation(ctx, authUserId, args.conversation_id))) return { applied: false, reason: "not_owner" };
-    if (statusWriteIsStale(session, args.agent_status, args.client_ts)) return { applied: false, reason: "stale_status" };
-
-    return await applyAgentStatus(ctx, session, args);
+    const agent_status = args.agent_status ?? await statusForStatuslessWake(ctx, session, args.hibernated_at);
+    if (!agent_status) return { applied: true };
+    if (statusWriteIsStale(session, agent_status, args.client_ts)) return { applied: false, reason: "stale_status" };
+    return await applyAgentStatus(ctx, session, { ...args, agent_status });
   },
 });
 
@@ -970,7 +970,8 @@ async function applyAgentStatus(ctx: MutationCtx, session: Doc<"managed_sessions
   const activeSettled =
     ACTIVE_AGENT_STATUSES.has(session.agent_status ?? "") && !ACTIVE_AGENT_STATUSES.has(args.agent_status);
   if (turnStampAdvanced || activeSettled) {
-    await scheduleFedSessionSettle(ctx, args.conversation_id);
+    // Fed means the call is still on; past it, a Scribe told the call ended folds out of the inbox.
+    if (!(await scheduleFedSessionSettle(ctx, args.conversation_id))) await scheduleScribeFold(ctx, args.conversation_id);
     // What people queued for the end of this turn goes in now.
     await releaseQueuedRows(ctx, args.conversation_id);
     // Chat lines this turn read and did not answer stop saying "thinking".
@@ -1237,23 +1238,17 @@ export const getConversationBySessionId = query({
 // stops the registry growing without bound — Convex won't drop the row on its own
 // (a dead session's final row is its newest version, not a superseded one).
 //
-// The one non-obvious bit: `last_heartbeat` is indexed and rewritten every ~45s per
-// live session, and Convex keeps ~10 days of old index versions, so the OLD end of
-// `by_heartbeat` is a multi-million-row tombstone graveyard. An unbounded
-// `lt(cutoff)` scan timed out fetching even one row. The fix is the LOWER bound:
-// gte(cutoff - WINDOW) lets the index seek straight to the recent sliver and skip
-// the graveyard. That range is also disjoint from live heartbeats (which land at
-// > cutoff), so the deletes never collide with heartbeat writes. Everything in range
-// is dead by definition. WINDOW only needs to exceed the gap between cron runs so a
-// death is always caught before it ages out — 6h gives the 10-min cron wide margin.
+// Which heartbeats a pass scans, and why it is bounded below: lib/reapWatermark.
 //
 // One pass reads at most REAP_PAGE_SIZE rows and hands the rest to a scheduled
 // continuation that resumes after the last heartbeat it read. Collecting the whole
 // window in one mutation timed out on every run (6 an hour, none committed, on
 // 2026-11-07): ~330 dead rows plus the superseded heartbeat entries between them,
 // and a timed-out pass deletes nothing, so the backlog only grew.
-const REAP_WINDOW_MS = 6 * 60 * 60 * 1000;
+// Even that bound timed out once six hours of live beats sat inside it, so a
+// pass also starts from the last finished pass's watermark (lib/reapWatermark).
 export const REAP_PAGE_SIZE = 50;
+export { REAP_WATERMARK_KEY };
 export const reapStaleManagedSessions = internalMutation({
   args: {
     cutoffMs: v.optional(v.number()),
@@ -1264,12 +1259,13 @@ export const reapStaleManagedSessions = internalMutation({
   handler: async (ctx, args) => {
     noteWriteCause(ctx, "cron:reapStaleManagedSessions");
     const cutoff = args.cutoff ?? Date.now() - (args.cutoffMs ?? 60 * 60 * 1000); // dead = no beat in 1h
+    const from = args.after === undefined ? await reapFrom(ctx, cutoff) : 0;
     const readStart = Date.now();
     const dead = await ctx.db
       .query("managed_sessions")
       .withIndex("by_heartbeat", (q: any) => {
         const lower = args.after === undefined
-          ? q.gte("last_heartbeat", cutoff - REAP_WINDOW_MS)
+          ? q.gte("last_heartbeat", from)
           : q.gt("last_heartbeat", args.after);
         return lower.lt("last_heartbeat", cutoff);
       })
@@ -1288,6 +1284,8 @@ export const reapStaleManagedSessions = internalMutation({
         cutoff,
         after: dead[dead.length - 1].last_heartbeat,
       });
+    } else {
+      await advanceReapWatermark(ctx, cutoff);
     }
     if (reapable.length > 0) {
       console.log(

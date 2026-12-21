@@ -22,14 +22,16 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { TMUX_SESSION_SOCKET_PREFIX } from "@codecast/shared/contracts";
+import { LOCAL_AGENT_CLIENTS, TMUX_SESSION_SOCKET_PREFIX } from "@codecast/shared/contracts";
 import { readLocalConfig } from "./config/readLocalConfig.js";
 import { snapshotProcessTable, snapshotProcessTableAsync, tmuxServerRows, type ProcRow } from "./processTable.js";
 
 export const SESSION_SOCKET_PREFIX = TMUX_SESSION_SOCKET_PREFIX;
 
 /** Names of the tmux sessions agents run in (resumeCommand.ts MANAGED_TMUX_PREFIXES, plus workflow, task and wrapper panes). */
-const AGENT_SESSION_RE = /^(cc|cx|cu|gm|oc|pi|wf|ct|codecast)-[\w-]+$/;
+const AGENT_SESSION_RE = new RegExp(
+  `^(?:${[...Object.values(LOCAL_AGENT_CLIENTS).map((d) => d.tmuxPrefix), "wf", "ct", "codecast"].join("|")})-[\\w-]+$`,
+);
 
 export function tmuxSocketDir(env: NodeJS.ProcessEnv = process.env): string {
   return path.join(env.TMUX_TMPDIR || "/tmp", `tmux-${process.getuid?.() ?? 0}`);
@@ -310,4 +312,27 @@ export function paneOwnerId(paneId: string, socket: string): string {
 export function paneOwnerEnv(id: string, env: NodeJS.ProcessEnv = process.env): Record<string, string> {
   const [pane, socket] = id.split("@");
   return socket ? { TMUX_PANE: pane, TMUX: `${path.join(tmuxSocketDir(env), socket)},0,0` } : { TMUX_PANE: pane };
+}
+
+// A pane started through the wrapper (paneCommand in workflow/runResume.ts) logs its command's exit.
+/** The last line of a launch log once its pane's command has exited: `<mark> <exit code> <seconds>`. */
+export const RUNNER_EXIT_MARK = "codecast-runner-exit";
+
+/** The wrapper's $0, which its pane's start command names: a pane started with it ends with its command. */
+export const PANE_WRAPPER = "codecast-run";
+
+/** How a pane's command ended, from the launch log paneCommand wrote; null while it runs, or when none was logged. */
+export function readPaneExit(log: string): { code: number; seconds: number; stderr: string[] } | null {
+  let lines: string[];
+  try { lines = fs.readFileSync(log, "utf-8").split("\n").filter(Boolean); } catch { return null; }
+  const last = lines[lines.length - 1] ?? "";
+  if (!last.startsWith(`${RUNNER_EXIT_MARK} `)) return null;
+  const [, code, seconds] = last.split(" ");
+  return { code: Number(code), seconds: Number(seconds), stderr: lines.slice(0, -1) };
+}
+
+/** The launch log of a tmux call whose pane runs its command through the wrapper (paneCommand), else null. */
+export function paneLogOf(args: string[]): string | null {
+  const i = args.indexOf(PANE_WRAPPER);
+  return i > 0 && args[i - 2] === "-c" ? args[i + 1] ?? null : null;
 }

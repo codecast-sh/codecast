@@ -22,7 +22,8 @@ import {
   actedBlockedConversations,
   skippedBlockedWorkers,
   blockedIncidentNotice,
-  ccAccountsValidator,
+  ccAccountsArgValidator,
+  normalizeCcAccounts,
   decideAutoSwitch,
   fallbackProfiles,
   isWindowRolled,
@@ -38,26 +39,24 @@ import {
   AUTO_CONTINUE_WINDOW_MS,
   isAutoContinueEnabled,
   autoRecoveryEnabled,
+  withPersonRecovery,
   isBlockedConversation,
   isWorkflowRunLog,
   isCurrentBlock,
   blockedAt,
   BLOCKED_WINDOW_MS,
   isRemoteAuthBlocked,
-  isSubagentConversation,
   isDeviceOnline,
   isValidProfileName,
   targetAccountEmail,
   shouldSweepStaleFlag,
   LOGIN_FLOW_STALE_MS,
   MINT_FLOW_STALE_MS,
-  THROTTLE_CONTINUE_DELAY_MS,
   THROTTLE_CONTINUE_SPACING_MS,
   pickThrottleContinueBatch,
   pickLimitProbe,
   limitProbeStep,
   throttleContinueAttemptKey,
-  PACED_CONTINUE_KINDS,
   activeTokenProfile,
   fleetAccount,
   parkedOnActiveAccount,
@@ -67,16 +66,20 @@ import {
   listOnlineDevices,
   findFlowDevice,
   runsOwnFleet,
+  BLOCKED_FLAG_CLEAR,
 } from "./ccAccountsShared";
+import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
 import { awaitsManualTarget, decideSwitchAhead, dropLineHostRefused, holdsManualTarget, hostsLineWork } from "./ccSwitchAhead";
-import { poolUsageOverlay } from "./accountPool";
+import { PoolReads, poolUsageOverlay } from "./accountPool";
 import { deliverSessionNotificationToParties } from "./lib/sessionNotify";
 import { canOwnerOrTeamAccess } from "./privacy";
 import { recoveryFleet } from "./lib/hostRecovery";
-import { withSafetyBlock, describeDecision, peggedWindowLabel, oauthApprovalCode, CONTEXT_RECOVERY_DELAY_MS, fleetModels } from "@codecast/shared/contracts";
-import { spendCapsOf, withSpendCap } from "./lib/spendCaps";
+import { withSafetyBlock, describeDecision, peggedWindowLabel, oauthApprovalCode, fleetModels, DAEMON_COMMAND_TTL_MS, isUsageExhausted, exhaustedLabel, peggedWindow, formatCountdown, standingLabel } from "@codecast/shared/contracts";
+import { spendCapsOf } from "./lib/spendCaps";
+import { runsOnClaudeProfile } from "./sessionLaunch";
 import { hasUndeliveredContinue, insertSwitchCommands } from "./lib/switchCommands";
 import { pinModelLimitParks, splitModelLimitParks } from "./lib/modelLimitPins";
+import { onFreshApiErrorPark, scheduleAutoSwitchCheck } from "./lib/apiErrorPark";
 
 export { insertSwitchCommands };
 
@@ -89,6 +92,17 @@ export { insertSwitchCommands };
 // CLI) passes no cap: they asked for the whole incident, and the daemon paces
 // the resumes so the provider's per-minute cap still holds.
 const MAX_REVIVE = 30;
+
+// A provider profile session runs on its provider's credentials, so its limit or
+// sign-in park says nothing about a Claude account and no account switch,
+// sign-in or notice about one concerns it. The session shows its own error.
+const onClaudeAccount = (c: Doc<"conversations">): boolean => !runsOnClaudeProfile(c);
+// A Codex profile session runs on its own profile's login, not the machine's, and
+// its limits are not metered per profile yet. Its park says nothing about the
+// machine's login, so no reset credit is spent and no continue is tried on its account.
+const onCodexLogin = (c: Doc<"conversations">): boolean => !c.codex_profile;
+const raisesAccountNotice = (c: Doc<"conversations">): boolean =>
+  onClaudeAccount(c) || (c.pending_api_error_kind !== "limit" && c.pending_api_error_kind !== "auth");
 
 // Blocked conversations split by standing: subagents (workers spawned by/for
 // another session) are excluded from the default revive — their parent has
@@ -125,8 +139,8 @@ async function listBlockedConversations(
     .order("desc")
     .take(1000);
   const all: Doc<"conversations">[] = recent.map(withSafetyBlock).filter((c: Doc<"conversations">) => isBlockedConversation(c) && isCurrentBlock(c, now));
-  const topLevel = all.filter((c: Doc<"conversations">) => !isSubagentConversation(c));
-  const subagents = all.filter(isSubagentConversation);
+  const topLevel = all.filter((c: Doc<"conversations">) => !runsInParentProcess(c));
+  const subagents = all.filter(runsInParentProcess);
   const acted = includeSafety
     ? includeSubagents ? [...topLevel, ...subagents] : topLevel
     : actedBlockedConversations(all, includeSubagents);
@@ -140,11 +154,6 @@ async function listBlockedConversations(
   };
 }
 
-// The one patch that takes a conversation out of the blocked set — the
-// permanent "don't restart this" decision, whether the user made it with the
-// dismiss button (acknowledgeBlocked) or by leaving workers out of a revive
-// (dismissSkippedWorkers). Only a NEW banner re-flags a cleared row.
-const BLOCKED_FLAG_CLEAR = { pending_api_error: false, pending_api_error_kind: undefined, pending_api_error_at: undefined } as const;
 
 // A revive that leaves the workers out dismisses them in the same gesture:
 // the user chose not to continue them, and nothing else ever will, so
@@ -218,9 +227,9 @@ async function workerParks(
     const parentId = worker.parent_conversation_id;
     const parent = parentId ? fetched.get(parentId) ?? null : null;
     // A run's log has no agent to take a station's place.
-    if (worker.pending_api_error_kind !== "limit" || worker.agent_type === "codex" || !parentId || (parent && isWorkflowRunLog(parent))) continue;
+    if (worker.pending_api_error_kind !== "limit" || worker.agent_type === "codex" || !parentId || (parent && (isWorkflowRunLog(parent) || !onClaudeAccount(parent)))) continue;
     if (!parents.has(parentId)) {
-      parents.set(parentId, parent && !isSubagentConversation(parent) && !parent.inbox_dismissed_at
+      parents.set(parentId, parent && !runsInParentProcess(parent) && !parent.inbox_dismissed_at
         ? {
             ...parent,
             pending_api_error: true,
@@ -393,6 +402,12 @@ export const requestAccountSwitch = mutation({
     // the swapping machine's switch_account row, so the row the click painted
     // settles when that daemon reports; a replayed request queues nothing.
     request_id: v.optional(v.string()),
+    // Refuse a target whose meter shows no room, naming accounts that have
+    // some. `cast accounts use --continue` sends it (and leaves it off on
+    // --force): agents run that command from machines whose own view of the
+    // pool can be unmeasured. The app's pickers draw each account's meter
+    // beside it, so a person choosing there sees what they pick.
+    refuse_spent: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
@@ -413,6 +428,14 @@ export const requestAccountSwitch = mutation({
     // workers it did not name are someone else's decision.
     const skipped = scope ? [] : listed.skipped;
     const blocked = actedBlockedConversations(candidates, includeSubagents);
+    // Asked before the dry run answers, so the CLI's probe reports a refusal
+    // before it asks to confirm a revive that would then be refused.
+    if ((args.profile || args.email) && args.refuse_spent) {
+      const { online: seen, primary: seenPrimary } = await listOnlineDevices(ctx, userId, now);
+      const target = args.device_id ? seen.find((d: any) => d.device_id === args.device_id) : seenPrimary;
+      const refusal = await spentTargetRefusal(ctx, userId, seen, target, { profile: args.profile, email: args.email }, now);
+      if (refusal) throw new Error(refusal);
+    }
     if (args.dry_run) {
       return {
         devices: 0,
@@ -430,12 +453,15 @@ export const requestAccountSwitch = mutation({
     const onlineById = new Map(online.map((d: any) => [d.device_id, d]));
     const primary = args.device_id ? onlineById.get(args.device_id) : freshestPrimary;
 
-    if (!primary && (args.profile || args.email)) {
-      throw new Error(
-        args.device_id
-          ? "That device's daemon is offline"
-          : "No online daemon on a primary (non-remote) device to execute the switch",
-      );
+    // A pinned device must be online. Without a pin, an offline primary is no
+    // reason to refuse: every online owner of a parked session switches its
+    // own sessions on its own saved copy of the account, and the switch fails
+    // below only when none of them holds it. What needs the primary (reclaiming
+    // an offline owner's sessions, swapping for remotes on a pushed login) is
+    // left out: nothing queues it, so those sessions stay parked until a switch
+    // runs again with their owner or a primary online (or recovery moves them).
+    if (!primary && args.device_id && (args.profile || args.email)) {
+      throw new Error("That device's daemon is offline");
     }
 
     // A pure swap (continue_blocked: false) selects nothing, so `skipped` is
@@ -463,12 +489,26 @@ export const requestAccountSwitch = mutation({
       if (bound) await ctx.db.patch(bound._id, { request_id: args.request_id });
     }
     if ((args.profile || args.email) && res.devices === 0) {
+      const offline = primary ? [] : await offlineOwnerLabels(ctx, userId, blocked, onlineById);
+      const waiting = res.waitingOnPrimaryDevices;
+      const notes = [
+        offline.length > 0 &&
+          `parked sessions on ${offline.join(", ")} stay parked while ${offline.length === 1 ? "it is" : "they are"} offline`,
+        waiting.length > 0 &&
+          `${waiting.join(", ")} ${waiting.length === 1 ? "runs" : "run"} on the primary's pushed login, so ${waiting.length === 1 ? "its" : "their"} parked sessions wait for the primary`,
+      ].filter(Boolean);
+      const offlineNote =
+        `${notes.join("; ")}. No primary machine is online to take them over; run the switch again once one is back`;
+      if (notes.length > 0 && res.unswitchableDevices.length === 0) {
+        throw new Error(`No online machine can run this switch: ${offlineNote}.`);
+      }
       throw new Error(
         `No online device has the account ${args.email ?? `"${args.profile}"`} saved` +
           (res.unswitchableDevices.length > 0
             ? ` (missing on ${res.unswitchableDevices.join(", ")})`
             : "") +
-          " — log into it there once and save it: cast accounts save <name>",
+          " — log into it there once and save it: cast accounts save <name>" +
+          (notes.length > 0 ? `. Also, ${offlineNote}.` : ""),
       );
     }
 
@@ -507,10 +547,76 @@ export const requestAccountSwitch = mutation({
       // no command was sent for them; the account must be saved there first.
       unswitchable: res.unswitchable,
       unswitchable_devices: res.unswitchableDevices,
+      // Hosts on the primary's pushed login whose parked sessions wait for it.
+      waiting_on_primary_devices: res.waitingOnPrimaryDevices,
       command_ids: res.commandIds,
     };
   },
 });
+
+// The machines that own parked sessions but are offline, by label. With no
+// primary online nothing takes those sessions over, so a switch that sent no
+// command names them instead of blaming an account that may well be saved.
+async function offlineOwnerLabels(
+  ctx: { db: any },
+  userId: Id<"users">,
+  blocked: Doc<"conversations">[],
+  onlineById: Map<string, unknown>,
+): Promise<string[]> {
+  const owners = new Set(
+    blocked.map((c) => c.owner_device_id).filter((id): id is string => !!id && !onlineById.has(id)),
+  );
+  if (owners.size === 0) return [];
+  const devices: Doc<"devices">[] = await ctx.db
+    .query("devices")
+    .withIndex("by_user_id", (q: any) => q.eq("user_id", userId))
+    .collect();
+  return [...owners].map((id) => devices.find((d) => d.device_id === id)?.label ?? id.slice(0, 8));
+}
+
+// A manual switch moves the whole fleet, the cloud hosts that draw the pool
+// included, so a switch onto an account with no room parks every session
+// again a turn later. On 2026-12-16 agents on several machines each picked a
+// target from a view that showed pool accounts as unmeasured, and one host's
+// fleet went claude@ (week full) -> nora@ (5-hour window full) -> claude7@
+// (week full) in 25 minutes, every hop a fresh round of limit banners. The
+// server holds the one meter that counts (poolUsageOverlay: a pool copy reads
+// its holder's), so it refuses the hop and names the accounts that have room.
+async function spentTargetRefusal(
+  ctx: { db: any },
+  userId: Id<"users">,
+  online: Doc<"devices">[],
+  primary: Doc<"devices"> | undefined,
+  target: { profile?: string; email?: string },
+  now: number,
+): Promise<string | null> {
+  const inventories = [primary, ...online.filter((d) => d.device_id !== primary?.device_id)].filter(Boolean) as Doc<"devices">[];
+  let email = target.email?.toLowerCase();
+  for (const d of inventories) {
+    if (email) break;
+    email = targetAccountEmail(d.cc_accounts, target)?.toLowerCase();
+  }
+  if (!email) return null;
+  const base = inventories.find((d) => d.cc_accounts?.profiles?.some((p: any) => p.email?.toLowerCase() === email)) ?? primary;
+  if (!base) return null;
+  const profiles = await poolUsageOverlay(ctx, userId, base.cc_accounts?.profiles ?? []);
+  const hit = profiles.find((p) => p.email?.toLowerCase() === email);
+  if (!hit) return null;
+  const models = await runningClaudeModels(ctx, userId, now);
+  if (!isUsageExhausted(hit.usage, now, models)) return null;
+  const resetsAt = peggedWindow(hit.usage, now)?.resets_at;
+  const fleetEmail = fleetAccount(base.cc_accounts, now).email;
+  const room = fallbackProfiles(profiles, fleetEmail, now, models)
+    .filter((p) => p.email?.toLowerCase() !== email)
+    .slice(0, 3)
+    .map((p) => `${p.name} (${standingLabel(p.usage, now)})`);
+  return (
+    `${hit.email} has no room: ${exhaustedLabel(hit.usage, now)}` +
+    (resetsAt && resetsAt > now ? `, resets in ${formatCountdown(resetsAt - now)}` : "") +
+    `. ${room.length ? `Accounts with room: ${room.join(", ")}.` : "No saved account has room right now."}` +
+    " Switch anyway with --force."
+  );
+}
 
 // A recovery a person started: recorded as "manual" (so the loop's cooldown
 // and attempt memory see it) with the decision it amounts to, so the park card
@@ -568,6 +674,14 @@ async function stampManualRecovery(
   }
 }
 
+const SWITCH_CONTINUE_POLL_MS = 3_000;
+
+/** Whether a switch_account result comes from a daemon that admits its own continues by room. */
+export function daemonAdmitsContinues(result: string | undefined): boolean {
+  if (!result) return false;
+  try { return JSON.parse(result)?.admission === "room"; } catch { return false; }
+}
+
 export const enqueueSwitchContinue = internalMutation({
   args: {
     user_id: v.id("users"),
@@ -579,6 +693,21 @@ export const enqueueSwitchContinue = internalMutation({
   handler: async (ctx, args) => {
     const conversationId = args.conversation_ids[args.index];
     if (!conversationId) return;
+    // The daemon kills each session before it continues it. A continue that
+    // lands first goes into the turn the kill interrupts and is lost, and the
+    // daemon's own continue then dedupes against it (jx7e8bb, 2026-12-16), so
+    // the backup waits for the command to run, or to outlive its TTL, after
+    // which no daemon will run it.
+    const command = await ctx.db.get(args.command_id);
+    if (command && !command.executed_at && Date.now() - command.created_at < DAEMON_COMMAND_TTL_MS) {
+      await ctx.scheduler.runAfter(SWITCH_CONTINUE_POLL_MS, internal.accountSwitch.enqueueSwitchContinue, args);
+      return;
+    }
+    // A daemon that queues its continues against the machine's room says so
+    // in its result, and sends each when there is room for it. A backup sent
+    // now would resume every session at once, which is what took the eval
+    // Mac down (ct-113255).
+    if (command && daemonAdmitsContinues(command.result)) return;
     const conv = await ctx.db.get(conversationId);
     const clientId = args.client_ids?.[conversationId] ?? `acct-switch-${args.command_id}-${conversationId}`;
     // A continue already waiting is the retry. One already delivered under
@@ -630,7 +759,7 @@ export const reviveAuthBlockedOnRemotes = mutation({
     // Only remotes that are up: an offline owner would route the restart to
     // the primary, which cannot reach the session.
     const onlineRemotes = new Set(online.filter((d) => d.is_remote === true).map((d) => d.device_id));
-    const targets = blocked.filter((c) => isRemoteAuthBlocked(c, onlineRemotes));
+    const targets = blocked.filter((c) => onClaudeAccount(c) && isRemoteAuthBlocked(c, onlineRemotes));
     // A process that read a signed-out login keeps it for its lifetime, so a
     // "continue" alone answers "Not logged in" again: the no-switch revive
     // restarts those sessions, and the resume reads the fresh credential.
@@ -649,40 +778,9 @@ export const reviveAuthBlockedOnRemotes = mutation({
 // Blocked-incident notification: one aggregated bell/push per park burst
 // ---------------------------------------------------------------------------
 
-// Same debounce idea as the auto-switch check: a fleet parks over ~a minute,
-// and one notification covering the burst beats one per session.
-const BLOCKED_NOTIFY_DEBOUNCE_MS = 60 * 1000;
 // A fresh casualty inside the cooldown stays silent (the banner/pill already
 // show it); past the cooldown a new park re-announces the incident.
 const BLOCKED_NOTIFY_COOLDOWN_MS = 30 * 60 * 1000;
-
-/** The single hook the message paths call when a conversation freshly parks on
- * a blocked-kind banner (auth/limit/throttle/connection/fatal — never
- * self-retrying "error"). Fans out to every reaction: the auto-switch check
- * (limit and auth parks — the check itself gates auth on the opt-in flag),
- * the paced plain continue (throttle and connection parks — the account is
- * not spent, the turn just needs retrying), and the debounced incident
- * notification (all blocked kinds). All are idempotent and self-gating, so
- * over-scheduling is harmless. "fatal" (a terminal 4xx) gets no automatic
- * retry: the same request would fail the same way, and each retry would
- * re-park the session into a fresh banner forever. */
-export async function onFreshApiErrorPark(
-  ctx: { db?: any; scheduler: { runAfter: (ms: number, fn: any, args: any) => Promise<any> } },
-  userId: Id<"users">,
-  kind: string,
-  conversationId?: Id<"conversations">,
-): Promise<void> {
-  if (kind === "limit" || kind === "auth") await scheduleAutoSwitchCheck(ctx, userId);
-  if (PACED_CONTINUE_KINDS.has(kind)) await scheduleThrottleContinue(ctx, userId);
-  // A full context heals by restarting the session fresh (handoff.ts); the
-  // recovery re-checks the park when it fires, so a /compact typed first wins.
-  if (kind === "context" && conversationId) {
-    await ctx.scheduler.runAfter(CONTEXT_RECOVERY_DELAY_MS, internal.handoff.recoverContext, { conversation_id: conversationId });
-  }
-  await ctx.scheduler.runAfter(BLOCKED_NOTIFY_DEBOUNCE_MS, internal.accountSwitch.blockedNotifyCheck, {
-    user_id: userId,
-  });
-}
 
 // The debounced check: recount the blocked set at fire time and notify once
 // per incident. Dedupe state lives on the user row (one write per incident):
@@ -697,7 +795,7 @@ export const blockedNotifyCheck = internalMutation({
     const { blocked } = await listBlockedConversations(ctx, args.user_id, false, true);
     // Top-level sessions only: a parked worker is its parent session's to
     // handle, and its park neither raises nor re-raises the push.
-    const notice = blockedIncidentNotice(blocked);
+    const notice = blockedIncidentNotice(blocked.filter(raisesAccountNotice));
     if (!notice) return { notified: false, reason: "nothing_blocked" };
     const user = await ctx.db.get(args.user_id);
     if (!user) return { notified: false, reason: "no_user" };
@@ -888,7 +986,7 @@ export const completeLoginFlow = mutation({
       const { blocked } = await listBlockedConversations(ctx, userId, false);
       const authBlocked = blocked.filter(
         (c) =>
-          c.pending_api_error_kind === "auth" &&
+          c.pending_api_error_kind === "auth" && onClaudeAccount(c) &&
           !(c.owner_device_id && remoteIds.has(c.owner_device_id)),
       );
       const res = await insertSwitchCommands(ctx, userId, {
@@ -931,15 +1029,26 @@ export const acknowledgeBlocked = mutation({
   handler: async (ctx, args) => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!userId) throw new Error("Authentication failed: invalid token or session");
-    let acknowledged = 0;
+    const convs: Doc<"conversations">[] = [];
     for (const convId of args.conversation_ids.slice(0, 200)) {
       const conv = await ctx.db.get(convId);
       if (!conv || conv.user_id.toString() !== userId.toString()) continue;
       if (conv.pending_api_error !== true) continue;
-      await ctx.db.patch(convId, BLOCKED_FLAG_CLEAR);
-      acknowledged++;
+      convs.push(conv);
     }
-    return { acknowledged };
+    // A live line station's run waits on its park and re-stamps a cleared flag from the transcript
+    // (restampStationPark), so a bare clear comes back on the runner's next poll. Never restarting a
+    // station means stopping it: its run reads the hand killed and moves on.
+    const parents = await parentsOf(ctx, convs);
+    let stopped = 0;
+    for (const conv of convs) {
+      await ctx.db.patch(conv._id, BLOCKED_FLAG_CLEAR);
+      if (isLiveStation(conv, parents)) {
+        await ctx.scheduler.runAfter(0, internal.conversations.killDismissedStation, { user_id: conv.user_id, conversation_id: conv._id });
+        stopped++;
+      }
+    }
+    return { acknowledged: convs.length, stopped_stations: stopped };
   },
 });
 
@@ -1043,7 +1152,7 @@ export const publishDeviceAccounts = mutation({
   args: {
     api_token: v.optional(v.string()),
     device_id: v.string(),
-    cc_accounts: ccAccountsValidator,
+    cc_accounts: ccAccountsArgValidator,
   },
   handler: async (ctx, args) => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
@@ -1053,7 +1162,7 @@ export const publishDeviceAccounts = mutation({
       .withIndex("by_user_device", (q) => q.eq("user_id", userId).eq("device_id", args.device_id))
       .first();
     if (!device) return { published: false };
-    await ctx.db.patch(device._id, { cc_accounts: args.cc_accounts });
+    await ctx.db.patch(device._id, { cc_accounts: normalizeCcAccounts(args.cc_accounts) });
     return { published: true };
   },
 });
@@ -1066,9 +1175,6 @@ export const publishDeviceAccounts = mutation({
 // "continue" round trip takes a couple of minutes, and a premature second
 // action would burn another account on sessions that were about to recover.
 const AUTO_SWITCH_COOLDOWN_MS = 3 * 60 * 1000;
-// Debounce between a limit banner landing and the check: lets a fleet-wide
-// park burst coalesce into one decision instead of one per session.
-const AUTO_SWITCH_DEBOUNCE_MS = 45 * 1000;
 const MAX_ATTEMPT_HISTORY = 64;
 
 /** The switch state's attempt history with `keys` recorded at `at`, capped. */
@@ -1111,44 +1217,6 @@ export function codexResetCreditOffer(
   const active = accounts.profiles.find((p) => p.email === activeEmail);
   const available = active?.usage?.reset_credits?.available ?? 0;
   return active && available > 0 ? { profile: active.name, available } : null;
-}
-
-/** Schedule an auto-switch check for this user. Called from the message paths
- * that stamp a limit-kind banner — the event that makes a check worth running.
- * The check is idempotent and self-gating (no-ops without the device flag), so
- * over-scheduling is harmless. */
-export async function scheduleAutoSwitchCheck(
-  ctx: { scheduler: { runAfter: (ms: number, fn: any, args: any) => Promise<any> } },
-  userId: Id<"users">,
-): Promise<void> {
-  await ctx.scheduler.runAfter(AUTO_SWITCH_DEBOUNCE_MS, internal.accountSwitch.autoSwitchCheck, {
-    user_id: userId,
-  });
-}
-
-// Burst-throttle recovery. A throttle park (kind "throttle": the provider's
-// per-minute cap rejected a request, usually because many sessions resumed at
-// once) is healed by a plain continue after a short wait, never by an account
-// switch — every account trips the same cap under the same burst. The check
-// runs THROTTLE_CONTINUE_DELAY_MS after the newest park, continues a few of
-// the due sessions, and books itself again while more are due or waiting, so
-// the retry itself is paced instead of being the burst all over again. One
-// booking per user at a time (throttle_check_at on the primary's switch state);
-// with no primary online the booking is unconditional — nothing to stamp, and
-// a duplicate tick costs one extra query.
-async function scheduleThrottleContinue(
-  ctx: { db?: any; scheduler: { runAfter: (ms: number, fn: any, args: any) => Promise<any> } },
-  userId: Id<"users">,
-): Promise<void> {
-  const now = Date.now();
-  const primary = ctx.db ? (await listOnlineDevices(ctx as { db: any }, userId, now)).primary : undefined;
-  const state = primary?.cc_auto_switch_state ?? {};
-  if (primary && state.throttle_check_at && state.throttle_check_at > now) return;
-  const at = now + THROTTLE_CONTINUE_DELAY_MS;
-  await ctx.scheduler.runAfter(THROTTLE_CONTINUE_DELAY_MS, internal.accountSwitch.throttleContinueCheck, {
-    user_id: userId,
-  });
-  if (primary) await ctx.db.patch(primary._id, { cc_auto_switch_state: { ...state, throttle_check_at: at } });
 }
 
 // The client id of the loop's continue for a limit-parked row: bucketed so a
@@ -1212,7 +1280,7 @@ export const throttleContinueCheck = internalMutation({
     // probe's fate decides whether anything else leaves this tick.
     const probe = state.limit_probe;
     if (probe && primary) {
-      const step = limitProbeStep(blocked, probe, now);
+      const step = limitProbeStep(blocked.filter(onClaudeAccount), probe, now);
       if (step.step === "reparked") {
         // The account is still spent. The account loop reads the new park
         // against the continue it already recorded (continueHasNewEvidence)
@@ -1279,26 +1347,6 @@ export const throttleContinueCheck = internalMutation({
   },
 });
 
-// The recovery toggles live on the device row because both behaviors are
-// machine-global — it's this machine's login that rotates through profiles
-// (auto-switch) or waits for its own window to reset (auto-continue). Remotes
-// mirror the primary's account, so neither applies to them.
-async function loadPrimaryForToggle(
-  ctx: { db: any },
-  userId: Id<"users">,
-  deviceId: string,
-): Promise<Doc<"devices">> {
-  const device = await ctx.db
-    .query("devices")
-    .withIndex("by_user_device", (q: any) => q.eq("user_id", userId).eq("device_id", deviceId))
-    .first();
-  if (!device) throw new Error("Unknown device");
-  if (device.is_remote) {
-    throw new Error("Auto-switch runs on the primary machine — remotes mirror its account");
-  }
-  return device;
-}
-
 // The primary machine's recovery flags, for the CLI (`cast usage`): what
 // happens to a session on this machine when its account hits a limit. Token
 // auth so a daemon-side caller can ask without a browser session.
@@ -1317,34 +1365,6 @@ export const recoveryStatus = query({
       mode: recoveryModeOf(primary),
       session_tokens: true,
     };
-  },
-});
-
-// The web toggle for account rotation.
-export const setAutoSwitchAccounts = mutation({
-  args: {
-    api_token: v.optional(v.string()),
-    device_id: v.string(),
-    enabled: v.boolean(),
-  },
-  handler: async (ctx, args) => {
-    const userId = await getAuthenticatedUserId(ctx, args.api_token);
-    if (!userId) throw new Error("Authentication failed: invalid token or session");
-    const device = await loadPrimaryForToggle(ctx, userId, args.device_id);
-    await ctx.db.patch(device._id, {
-      cc_auto_switch: args.enabled,
-      // Auto-switch and ask-first are mutually exclusive: turning rotation on
-      // clears the ask-first flag so the two can never both be set.
-      ...(args.enabled ? { cc_recovery_ask: false } : {}),
-      // A fresh toggle starts a fresh incident history either way.
-      cc_auto_switch_state: undefined,
-    });
-    // Turning it on while sessions are already parked should act now, not on
-    // the next limit event.
-    if (args.enabled) {
-      await scheduleAutoSwitchCheck(ctx, userId);
-    }
-    return { enabled: args.enabled };
   },
 });
 
@@ -1531,7 +1551,6 @@ export const setSessionTokens = mutation({
   handler: async (ctx, args) => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!userId) throw new Error("Authentication failed: invalid token or session");
-    await loadPrimaryForToggle(ctx, userId, args.device_id);
     return { enabled: true, mint: null };
   },
 });
@@ -1569,53 +1588,31 @@ export const requestUsageRefresh = mutation({
   },
 });
 
-// The web toggle for same-account resume at window reset (default on — see
-// isAutoContinueEnabled). Shares the auto-switch bookkeeping and check.
-export const setAutoContinueAccounts = mutation({
-  args: {
-    api_token: v.optional(v.string()),
-    device_id: v.string(),
-    enabled: v.boolean(),
-  },
-  handler: async (ctx, args) => {
-    const userId = await getAuthenticatedUserId(ctx, args.api_token);
-    if (!userId) throw new Error("Authentication failed: invalid token or session");
-    const device = await loadPrimaryForToggle(ctx, userId, args.device_id);
-    await ctx.db.patch(device._id, {
-      cc_auto_continue: args.enabled,
-      cc_auto_switch_state: undefined,
-    });
-    if (args.enabled) {
-      await scheduleAutoSwitchCheck(ctx, userId);
-    }
-    return { enabled: args.enabled };
-  },
-});
-
-// The recovery mode selector — one mutually-exclusive choice, so the three
-// flags can never contradict (auto-switch AND ask-first both on was the bug
-// this replaces). "ask" is the default a new machine gets: recommend a switch
-// and wait. "auto" rotates accounts without asking. "resume" waits for the
-// window to reset on the same account. "off" parks and does nothing. Every
-// mode keeps same-account resume unless it is "off".
+// The recovery mode selector: one mutually exclusive choice for the person,
+// so every machine they run recovers the same way (withPersonRecovery). "ask"
+// recommends a switch and waits. "auto" rotates accounts without asking.
+// "resume" waits for the window to reset on the same account. "off" parks and
+// does nothing. Every mode but "off" resumes on the same account.
 export const setRecoveryMode = mutation({
   args: {
     api_token: v.optional(v.string()),
-    device_id: v.string(),
+    // Sent by clients from before the mode was per person; ignored.
+    device_id: v.optional(v.string()),
     mode: v.union(v.literal("ask"), v.literal("auto"), v.literal("resume"), v.literal("off")),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!userId) throw new Error("Authentication failed: invalid token or session");
-    const device = await loadPrimaryForToggle(ctx, userId, args.device_id);
-    await ctx.db.patch(device._id, {
-      cc_recovery_ask: args.mode === "ask",
-      cc_auto_switch: args.mode === "auto",
-      cc_auto_continue: args.mode !== "off",
-      // A fresh mode starts a fresh incident history — no stale proposal or
-      // attempt list carries across the change.
-      cc_auto_switch_state: undefined,
-    });
+    await ctx.db.patch(userId, { cc_recovery_mode: args.mode });
+    // A fresh mode starts a fresh incident history — no stale proposal or
+    // attempt list carries across the change, on whichever machine holds one.
+    const devices: Doc<"devices">[] = await ctx.db
+      .query("devices")
+      .withIndex("by_user_id", (q) => q.eq("user_id", userId))
+      .collect();
+    for (const d of devices) {
+      if (d.cc_auto_switch_state) await ctx.db.patch(d._id, { cc_auto_switch_state: undefined });
+    }
     // Ask and auto both act on sessions already parked: ask records a
     // recommendation now, auto switches now, rather than waiting for the next
     // limit event.
@@ -1639,7 +1636,7 @@ export const setRecoveryMode = mutation({
 // model-scoped week ("Fable") moves the fleet only when most of it runs that model.
 const RUNNING_MODELS_WINDOW_MS = 30 * 60 * 1000;
 
-async function runningClaudeModels(
+export async function runningClaudeModels(
   ctx: { db: any },
   userId: Id<"users">,
   now: number,
@@ -1652,7 +1649,10 @@ async function runningClaudeModels(
     .take(100);
   const sessions = new Map<string, Doc<"conversations">>();
   for (const c of [...recent, ...parked]) sessions.set(String(c._id), c);
-  return fleetModels([...sessions.values()].flatMap((c) => (c.agent_type !== "codex" && c.model ? [c.model] : [])));
+  // A profile session's subagents name its provider's models too.
+  const profiled = new Set([...sessions.values()].filter((c) => !onClaudeAccount(c)).map((c) => String(c._id)));
+  const counted = [...sessions.values()].filter((c) => onClaudeAccount(c) && !profiled.has(String(c.parent_conversation_id)));
+  return fleetModels(counted.flatMap((c) => (c.agent_type !== "codex" && c.model ? [c.model] : [])));
 }
 
 export const switchAheadCheck = internalMutation({
@@ -1787,7 +1787,7 @@ export const autoSwitchCheck = internalMutation({
     // for it below, and the worker stays blocked until the pass acts on it.
     const { workers, parents, stations } = await workerParks(ctx, primary, listed.skipped, listed.blocked);
     const skipped = listed.skipped.filter((c) => !workers.includes(c) && !stations.includes(c));
-    const blocked = [...listed.blocked, ...parents, ...stations];
+    const blocked = [...listed.blocked, ...parents, ...stations].filter(onClaudeAccount);
     const releaseWorkers = () => dismissSkippedWorkers(ctx, workers);
     // Before any account decision: the workers this pass will not act on leave
     // the blocked set now, whatever the pass decides about the rest.
@@ -1808,7 +1808,7 @@ export const autoSwitchCheck = internalMutation({
     // headroom, straight back into its own spent window (a re-park every
     // cooldown, forever), and could spend a Claude account's week on sessions
     // a Claude switch cannot reach.
-    const codexLimit = limitBlocked.filter((c) => c.agent_type === "codex");
+    const codexLimit = limitBlocked.filter((c) => c.agent_type === "codex" && onCodexLogin(c));
     // A park on one model's week ("Fable limit") moves the fleet only when
     // most of the fleet runs that model (fleetModels): one Fable session
     // hopped an Opus fleet across three accounts every few minutes
@@ -2243,7 +2243,7 @@ export const pinForResume = mutation({
     device_id: v.string(),
     api_token: v.optional(v.string()),
   },
-  handler: async (ctx, args): Promise<{ cc_account: string | null } | null> => {
+  handler: async (ctx, args): Promise<{ cc_account: string | null; cc_account_auto: boolean } | null> => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!userId) return null;
     const conv = await ctx.db.get(args.conversation_id);
@@ -2253,17 +2253,21 @@ export const pinForResume = mutation({
       .query("devices")
       .withIndex("by_user_device", (q: any) => q.eq("user_id", userId).eq("device_id", args.device_id))
       .first();
-    const pin = resumePinFor(conv, device ?? undefined, Date.now());
+    // A provider profile session has its own credentials, so no Claude account applies to it.
+    const pin = conv.claude_profile ? undefined : resumePinFor(conv, device ?? undefined, Date.now());
     // Only the session's runner corrects the stored pin: the pin names an
     // account on the runner's machines, and a teammate who can merely read the
     // session gets the answer for their own device without rewriting it.
-    if ((conv.cc_account ?? undefined) !== pin && String(conv.user_id) === String(userId)) {
+    const rewritten = (conv.cc_account ?? undefined) !== pin;
+    if (rewritten && String(conv.user_id) === String(userId)) {
       await ctx.db.patch(conv._id, { cc_account: pin, cc_account_auto: true });
       console.log(
         `pinForResume: ${conv._id} parked (${conv.pending_api_error_kind}) on pin "${conv.cc_account}" — resuming under ${pin ? `"${pin}"` : "the keychain login"}`,
       );
     }
-    return { cc_account: pin ?? null };
+    // A pin the machine chose (or one this answer rewrote) yields to an account
+    // with room when its own is spent; a person's --account does not.
+    return { cc_account: pin ?? null, cc_account_auto: rewritten || conv.cc_account_auto === true };
   },
 });
 
@@ -2384,6 +2388,7 @@ export const sweepStaleApiErrorFlags = internalMutation({
         pending_api_error: false,
         pending_api_error_kind: undefined,
         pending_api_error_at: undefined,
+        limit_resets: undefined,
       });
       swept++;
     }
@@ -2572,10 +2577,12 @@ export const listAccountProfiles = query({
     const userId = await getAuthUserId(ctx);
     if (!userId) return null;
     const now = Date.now();
-    const devices = await ctx.db
+    const user = await ctx.db.get(userId);
+    const ownDevices = await ctx.db
       .query("devices")
       .withIndex("by_user_id", (q) => q.eq("user_id", userId))
       .collect();
+    const devices = ownDevices.map((d) => withPersonRecovery(d, user));
     // Old daemons report only the machine-wide codex_usage snapshot; shape it
     // as a single-profile inventory so the web renders one code path. The
     // legacy field names match the new usage shape except plan_type, which
@@ -2604,8 +2611,12 @@ export const listAccountProfiles = query({
     );
     // A pool copy shows its holder's meter (poolUsageOverlay), the one home.
     const profilesOf = new Map<string, any[]>();
+    // One set of pool reads for every machine shown: they overlay the same
+    // shares, holders and teammates.
     const caps = await spendCapsOf(ctx, userId, now);
-    for (const d of shown) profilesOf.set(d.device_id, withSpendCap(await poolUsageOverlay(ctx, userId, d.cc_accounts?.profiles ?? []), caps));
+    const reads = new PoolReads(ctx);
+    reads.knowDevices(userId, ownDevices);
+    for (const d of shown) profilesOf.set(d.device_id, await poolUsageOverlay(ctx, userId, d.cc_accounts?.profiles ?? [], caps, reads));
     return {
       devices: shown
         .map((d) => ({

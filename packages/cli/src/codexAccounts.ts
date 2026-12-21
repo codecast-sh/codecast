@@ -88,6 +88,10 @@ export interface CodexProfileMeta {
   account_id?: string;
   plan?: string;
   saved_at?: number;
+  /** The name autoSaveActiveCodexProfile derived from the account's email, recorded under that name. It stays through a
+   *  re-save, so a later change of the account's email does not make the name look hand-picked. A profile renamed by
+   *  hand no longer matches it, so the rename alone is what shares it. */
+  auto_named?: string;
 }
 
 interface ProfileIndex {
@@ -110,7 +114,7 @@ const VALID_PROFILE_NAME = /^[a-z0-9][a-z0-9._-]{0,40}$/i;
 
 /** Snapshot the active login into a named profile dir. Refuses unusable blobs
  * (API-key-only or logged out) so a bad save can't poison a good profile. */
-export function saveCodexProfile(name: string): CodexProfileMeta & { name: string } {
+export function saveCodexProfile(name: string, opts: { autoNamed?: boolean } = {}): CodexProfileMeta & { name: string } {
   if (!VALID_PROFILE_NAME.test(name)) {
     throw new CodexAccountError(`Invalid profile name "${name}"`);
   }
@@ -126,13 +130,14 @@ export function saveCodexProfile(name: string): CodexProfileMeta & { name: strin
   // to change if auth.json's mode ever moves, which is how the two drift apart.
   const dir = profileDir(name);
   atomicWriteFile(path.join(dir, "auth.json"), raw, { mode: 0o600 });
+  const index = readProfileIndex();
   const meta: CodexProfileMeta = {
     email: summary.email,
     account_id: summary.account_id,
     plan: summary.plan,
     saved_at: Date.now(),
+    ...(opts.autoNamed || index.profiles[name]?.auto_named === name ? { auto_named: name } : {}),
   };
-  const index = readProfileIndex();
   index.profiles[name] = meta;
   writeProfileIndex(index);
   invalidateCodexAccountsCache();
@@ -240,7 +245,7 @@ export function autoSaveActiveCodexProfile(): (CodexProfileMeta & { name: string
   if (!active.usable || (!active.account_id && !active.email)) return null;
   const index = readProfileIndex();
   if (profileCovering(index, active)) return null;
-  return saveCodexProfile(deriveProfileName(active.email, Object.keys(index.profiles)));
+  return saveCodexProfile(deriveProfileName(active.email, Object.keys(index.profiles)), { autoNamed: true });
 }
 
 /** Codex twin of ccAccounts' migrateLegacyProfileNames: rename profiles still
@@ -361,6 +366,14 @@ export async function refreshCodexUsageSnapshots(
     // each account is read through its own auth.json. Throwing a
     // CloudApiError here is what drives the per-account backoff.
     backendFetch?: (codexHomeDir: string) => Promise<Omit<CodexUsageSnapshot, "models"> | null>;
+    // Called once the profile store is in step with the live login, before any
+    // probe: a server running under a profile's own copy of the grant that is
+    // now the live one has to stop first (one grant, one process).
+    onLoginSettled?: () => void | Promise<void>;
+    // A profile that has an app-server of its own running (the daemon's pool) must not get a second one in its
+    // home: a probe can rotate the grant's refresh token under the first. This returns how to read that profile's
+    // limits through the running server, and the probe takes it instead of starting a process.
+    pooled?: (name: string) => (() => Promise<any | null>) | undefined;
   } = {},
 ): Promise<CodexUsageRefreshSummary> {
   const now = opts.now ?? Date.now();
@@ -382,6 +395,7 @@ export async function refreshCodexUsageSnapshots(
   } catch {
     /* enrollment is best-effort; probing still works without a profile */
   }
+  await Promise.resolve(opts.onLoginSettled?.()).catch(() => {});
 
   const active = activeCodexSummary();
   const activeKey = active.account_id || active.email;
@@ -393,7 +407,7 @@ export async function refreshCodexUsageSnapshots(
   const knownKeys = new Set<string>();
   let wrote = false;
 
-  const probe = async (label: string, key: string, home?: string, models?: boolean) => {
+  const probe = async (label: string, key: string, home?: string, models?: boolean, read?: () => Promise<any | null>) => {
     knownKeys.add(key);
     const prev = cache.accounts[key];
     if (prev && now - prev.fetched_at < minInterval) {
@@ -402,7 +416,7 @@ export async function refreshCodexUsageSnapshots(
     }
     let snap: CodexUsageSnapshot | null = null;
     try {
-      snap = parseRateLimitsReadResult(await rpcFetch(home), now);
+      snap = parseRateLimitsReadResult(await (read ? read() : rpcFetch(home)), now);
     } catch {
       snap = null;
     }
@@ -504,7 +518,7 @@ export async function refreshCodexUsageSnapshots(
       knownKeys.add(key);
       continue;
     }
-    await probe(name, key, profileDir(name));
+    await probe(name, key, profileDir(name), false, opts.pooled?.(name));
   }
 
   if (wrote) {

@@ -405,6 +405,33 @@ describe("where a cloud session starts: cloud_start_from, cloud_seed, the prepar
     expect(rows.map((r: any) => r.short_id)).toEqual(["conv001"]);
   });
 
+  test("hostSessionsPage pages the device's active rows and drops completed, killed and other devices' ones", async () => {
+    const many = Array.from({ length: 150 }, (_, i) => parked({ _id: `conv_p${i}`, short_id: `p${String(i).padStart(6, "0")}` }));
+    const db = fixture([
+      ...many,
+      parked({ _id: "conv_2", short_id: "conv002", status: "completed" }),
+      parked({ _id: "conv_3", short_id: "conv003", inbox_killed_at: Date.now() }),
+      parked({ _id: "conv_4", short_id: "conv004", owner_device_id: "other" }),
+    ], [laptop()]);
+    const { hostSessionsPage } = await import("./cloud");
+    const ids: string[] = [];
+    let cursor: string | null = null;
+    let pages = 0;
+    for (;;) {
+      const page: any = await (hostSessionsPage as any)._handler(ctx(db), { device_id: "box", cursor });
+      pages++;
+      expect(page.rows.length).toBeLessThanOrEqual(50);
+      ids.push(...page.rows.map((r: any) => r.short_id));
+      if (page.done) break;
+      cursor = page.cursor;
+    }
+    expect(pages).toBeGreaterThan(1);
+    expect(new Set(ids).size).toBe(150);
+    expect(ids).not.toContain("conv002");
+    expect(ids).not.toContain("conv003");
+    expect(ids).not.toContain("conv004");
+  });
+
   test("enqueueCloudSpawn prefers the online local whose roots hold the row's repo over a more recently seen one, else last_seen; the args carry start_from", async () => {
     const { enqueueCloudSpawn } = await import("./cloudPlacement");
     const db = fixture([parked()], [laptop({ last_seen: live - 30_000 }), laptop({ _id: "dev_desk", device_id: "desk", label: "desk", local_project_roots: ["/Users/me/other"], last_seen: live })]);

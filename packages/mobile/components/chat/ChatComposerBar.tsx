@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  StyleSheet, TouchableOpacity, View as RNView, ScrollView, Platform, Keyboard,
+  StyleSheet, TouchableOpacity, View as RNView, ScrollView, Platform,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Text as RNText } from '@/components/Themed';
@@ -13,11 +13,14 @@ import { MentionStrip, type MentionCandidate } from './MentionStrip';
 import { composerAttachments, type ChatAttachmentArg } from './chatUpload';
 import { useComposerField, nativeComposerText } from '@/lib/composerField';
 import { MessageComposer, ComposerTool, useComposerImages } from '@/components/session/MessageComposer';
+import { useUndoBarAnchor } from '@/hooks/useUndoBarAnchor';
+import { useKeyboardUp } from '@/hooks/useKeyboardUp';
 
 // The one chat composer on mobile — channel floor and thread alike. It draws
 // the session screen's composer card (MessageComposer), as web chat draws the
-// session's MessageInput, with chat's own tools in the bottom row: mention,
-// emoji, and in a thread whether the reply also goes to its channel.
+// session's MessageInput, with chat's own tools in the bottom row (mention,
+// emoji) and, in a thread, whether the reply also goes to its channel on a
+// line of its own under the card.
 //
 // It owns the draft, the attachment strip, the typing report and the edit
 // banner, and hands the parent a finished (content, attachments) pair. The
@@ -29,21 +32,6 @@ import { MessageComposer, ComposerTool, useComposerImages } from '@/components/s
 //
 // `draftKey` keeps the draft in the store's drafts (the web composer's key for
 // the same box), so it survives leaving the screen and follows to the web.
-
-/** Whether the keyboard is up (iOS reports it before it moves, so the bar's
- *  padding changes with the slide instead of after it). */
-function useKeyboardUp(enabled: boolean): boolean {
-  const [up, setUp] = useState(false);
-  useEffect(() => {
-    if (!enabled) return;
-    const showEvt = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
-    const hideEvt = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
-    const a = Keyboard.addListener(showEvt, () => setUp(true));
-    const b = Keyboard.addListener(hideEvt, () => setUp(false));
-    return () => { a.remove(); b.remove(); };
-  }, [enabled]);
-  return up;
-}
 
 export type ComposerEdit = { messageId: string; content: string };
 
@@ -63,6 +51,7 @@ export function ChatComposerBar({
   draftKey,
   broadcastTo,
   atScreenBottom,
+  maxLength,
 }: {
   channelId: string | undefined;
   threadRootId?: string;
@@ -83,6 +72,11 @@ export function ChatComposerBar({
   /** The bar is the screen's bottom edge: it clears the home indicator while
    *  the keyboard is down, and sits on the keyboard when it is up. */
   atScreenBottom?: boolean;
+  /** The most characters this bar's receiver takes: team chat's limit in a
+   *  room or thread, a call thread's own shorter one. Past it the send is
+   *  held and the count shows (lib/composerLimit). Every caller names it,
+   *  because the receivers differ and a wrong one loses text. */
+  maxLength: number;
 }) {
   const Theme = useTheme();
   const [storedDraft] = useState(() => (draftKey ? String(useInboxStore.getState().drafts[draftKey]?.draft_message ?? '') : ''));
@@ -94,6 +88,9 @@ export function ChatComposerBar({
   const insets = useSafeAreaInsets();
   const keyboardUp = useKeyboardUp(!!atScreenBottom);
   const bottomPad = atScreenBottom && !keyboardUp ? Math.max(8, insets.bottom) : 8;
+  // At the screen's bottom the undo bar (dictation's notices included) sits
+  // above this bar, not over the box's first line.
+  const undoAnchor = useUndoBarAnchor(!!atScreenBottom);
 
   // ── Edit mode ─────────────────────────────────────────────────────────────
   // Entering an edit REPLACES the box (the previous draft is small on mobile
@@ -211,27 +208,31 @@ export function ChatComposerBar({
     <>
       <ComposerTool icon="at-sign" label="Mention someone" onPress={() => append('@')} />
       <ComposerTool icon="smile" label="Emoji" on={emojiOpen} onPress={() => setEmojiOpen((o) => !o)} />
-      {!!broadcastTo && (
-        <TouchableOpacity
-          style={[styles.broadcast, broadcast && styles.broadcastOn]}
-          onPress={() => { void Haptics.selectionAsync(); setBroadcast((b) => !b); }}
-          activeOpacity={0.6}
-          hitSlop={{ top: 8, bottom: 8 }}
-          accessibilityRole="checkbox"
-          accessibilityState={{ checked: broadcast }}
-          accessibilityLabel={`Also send to ${broadcastTo}`}
-        >
-          <Feather name={broadcast ? 'check-square' : 'square'} size={13} color={broadcast ? Theme.text : Theme.textMuted} />
-          <RNText style={[styles.broadcastText, broadcast && styles.broadcastTextOn]} numberOfLines={1}>
-            Also to {broadcastTo}
-          </RNText>
-        </TouchableOpacity>
-      )}
     </>
   );
 
+  // In a thread, whether the reply also goes to its channel: its own line under
+  // the card, not in the button row, where the mic and send left it "Also to…".
+  // It says where the message goes, so it stays whole, a long channel name too.
+  const broadcastEl = !editing && !!broadcastTo ? (
+    <TouchableOpacity
+      style={[styles.broadcast, broadcast && styles.broadcastOn]}
+      onPress={() => { void Haptics.selectionAsync(); setBroadcast((b) => !b); }}
+      activeOpacity={0.6}
+      hitSlop={{ top: 6, bottom: 6 }}
+      accessibilityRole="checkbox"
+      accessibilityState={{ checked: broadcast }}
+      accessibilityLabel={`Also send to ${broadcastTo}`}
+    >
+      <Feather name={broadcast ? 'check-square' : 'square'} size={13} color={broadcast ? Theme.text : Theme.textMuted} />
+      <RNText style={[styles.broadcastText, broadcast && styles.broadcastTextOn]} numberOfLines={2}>
+        Also to {broadcastTo}
+      </RNText>
+    </TouchableOpacity>
+  ) : null;
+
   return (
-    <RNView style={[styles.bar, { paddingBottom: bottomPad }]}>
+    <RNView ref={undoAnchor.ref} onLayout={undoAnchor.onLayout} collapsable={false} style={[styles.bar, { paddingBottom: bottomPad }]}>
       <MessageComposer
         field={{ ...field, onChangeText }}
         images={images}
@@ -240,10 +241,12 @@ export function ChatComposerBar({
         canSend={canSend}
         onSend={submit}
         sendIcon={editing ? 'check' : 'arrow-up'}
+        maxLength={maxLength}
         attach={!editing}
         tools={tools}
         above={above}
       />
+      {broadcastEl}
     </RNView>
   );
 }
@@ -271,15 +274,18 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   emojiStripContent: { paddingHorizontal: 10, gap: 2 },
   emoji: { width: 40, height: 40, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
   emojiText: { fontSize: 24 },
+  // Under the card, its box starting at the card's edge: 32pt, 44 with its slop.
   broadcast: {
     flexDirection: 'row',
     alignItems: 'center',
+    alignSelf: 'flex-start',
     gap: 6,
-    height: 32,
-    marginLeft: 6,
+    minHeight: 32,
+    marginTop: 4,
+    marginHorizontal: 10,
     paddingHorizontal: 10,
+    paddingVertical: 6,
     borderRadius: 16,
-    flexShrink: 1,
   },
   broadcastOn: { backgroundColor: Theme.bgHighlight },
   broadcastText: { fontSize: 13, color: Theme.textMuted, flexShrink: 1 },

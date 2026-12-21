@@ -191,18 +191,23 @@ describe("a deploy.sh push", () => {
 
   test("a ship pass's deploy went live when its step pushed: a dev push saved before the pass ended runs on top of it", async () => {
     const { t, ids, tokens, settle, save, view, deploys, addedBy } = await withTarget();
-    const pushed = Date.now();
+    // The step pushed 10s ago. The server dates the push as its own now minus the age sent, so live_at lands
+    // at pushed plus the mutation's latency; the 10s keeps that latency far from Ben's later save.
+    const pushed = Date.now() - 10_000;
     await pause();
     await save("ben", { sha: SHA2, dirty: 2, adds: ["fn:b:x"] });
     await pause();
+    const sent = Date.now();
     const pass = await t.mutation(api.deployTargets.recordShipPass, {
       api_token: tokens.ana, team_id: ids.team, repository: REPO, ok: true, stage: "done", pushed: SHA2, commits: [], held: [], started_at: pushed - 60_000,
-      deploys: [{ name: "convex", stage: "deploy", ok: true, target: "backend", machine: "ana-mac", via: "deploy.sh", adds: [], drops: [], changes_read_age_ms: Date.now() - pushed + 30_000, pushed_age_ms: Date.now() - pushed }],
+      deploys: [{ name: "convex", stage: "deploy", ok: true, target: "backend", machine: "ana-mac", via: "deploy.sh", adds: [], drops: [], changes_read_age_ms: sent - pushed + 30_000, pushed_age_ms: sent - pushed }],
     });
+    const answered = Date.now();
     await settle();
     const [row] = await deploys();
     expect(row.short_id).toBe(pass.deploys[0].deploy);
-    expect(row.live_at).toBeLessThanOrEqual(pushed + 2);
+    expect(row.live_at).toBeGreaterThanOrEqual(pushed);
+    expect(row.live_at).toBeLessThanOrEqual(pushed + (answered - sent));
     const shown = await view();
     expect(shown.live).toMatchObject({ short_id: row.short_id });
     expect(shown.dev_push).toMatchObject({ by: "Ben", adds_count: 1 });

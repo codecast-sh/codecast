@@ -201,7 +201,7 @@ export interface SessionTransferService {
   requestSessionExport(conversationId: string, deviceId: string, opts?: PeerRequestOpts): Promise<PeerRequest>;
   sessionExportOutcomes(ids: string[]): Promise<PeerOutcome[]>;
   discardSessionBundle(id: string): Promise<void>;
-  getImageUrl(storageId: string): Promise<string | null>;
+  getImageUrl(storageId: string, conversationId?: string): Promise<string | null>;
   recordPeerLink(link: { from_device_id: string; to_device_id: string; mode: TransferMode; ok: boolean; reason?: string; bytes?: number }): Promise<void>;
   reportPeerTransfer(
     conversationId: string,
@@ -266,7 +266,7 @@ export function fetchSessionForResume(opts: {
         return self ? { self: { ip: self.ip, name: self.name } } : null;
       },
       download: async (storageId, signal) => {
-        const url = await svc.getImageUrl(storageId);
+        const url = await svc.getImageUrl(storageId, conversationId);
         if (!url) return null;
         const timeout = AbortSignal.timeout(5 * 60_000);
         const res = await fetch(url, { signal: signal ? AbortSignal.any([timeout, signal]) : timeout });

@@ -3,6 +3,7 @@
 // `policy = "release"` sent by a person ([line.deploy] trigger = "person"). A
 // change run there must never send production, whatever either guard alone
 // says. The fixture is synthetic, in that shape.
+import { deploysFor, shipSpec } from "../land/shipCheckout.js";
 import { describe, expect, test } from "bun:test";
 import * as path from "node:path";
 import { checkoutTargets } from "../lineDeploy";
@@ -24,53 +25,25 @@ describe("a change run never sends a target a person sends", () => {
     expect(duties).toEqual([expect.objectContaining({ target: "production", action: "wait", how: "others", by: "a person" })]);
   });
 
-  test("codecast's own targets: a shared change never sends mobile before the backend it calls is live with the change", async () => {
-    // Read from this checkout, so the test follows codecast's deploy.toml and line.toml as they change.
+  test("codecast's own targets: a shared change's run sends no client itself, and Land puts the backend out before main moves", async () => {
+    // Read from this checkout, so the test follows codecast's deploy.toml, workspace.toml and line.toml as they change.
     const repo = path.resolve(import.meta.dir, "../../../..");
-    const plan = deployDuties(await checkoutTargets(repo), ["packages/shared/contracts/example.ts"], { held: lineHeld(loadLineProfile(repo).profile.deploy) });
-    const mobile = plan.duties.find((d) => d.target === "mobile");
-    expect(mobile?.after).toContain("backend");
-    const sha = "1a2b3c4d5e6f7a8b9c0d";
-    const run = async (backendLiveAt: number) => {
-      let tick = 0;
-      const sends: Array<{ targets: string[]; tick: number }> = [];
-      await awaitDeploy({ sha, base: "main", plan, intervalMs: 60_000 }, {
-        now: () => tick * 60_000,
-        sleep: async () => { tick++; },
-        mainHead: async () => sha,
-        // The backend's deploy carries the change from `backendLiveAt` (the Merge station's pre-merge deploy records it
-        // live at the landed sha); every other target goes live the poll after it is sent.
-        targets: async () => plan.duties.map((d) => d.target).concat("backend").map((name) => ({
-          name,
-          history: name === "backend"
-            ? (tick >= backendLiveAt ? [{ short_id: "dp-1", status: "live", sha, created_at: 1 }] : [])
-            : sends.some((s) => s.targets.includes(name) && s.tick < tick) ? [{ short_id: `dp-${name}`, status: "live", sha, created_at: 2 }] : [],
-        })),
-        carries: async (deployed) => deployed === sha,
-        mainCi: async () => ({ state: "passed", red: [] }),
-        redSince: async () => null,
-        send: async (targets) => { sends.push({ targets, tick }); return new Promise(() => {}); },
-        progress: () => {},
-        block: async () => {},
-        clock: { load: () => null, save: () => {} },
-      });
-      return sends;
-    };
-    // Whether the run sends backend itself (in the same `cast deploy`, which orders them) or a person or the Merge
-    // station does, mobile goes no earlier than backend.
-    for (const at of [0, 4]) {
-      const sends = await run(at);
-      const mobileSent = sends.find((s) => s.targets.includes("mobile"))!;
-      expect(mobileSent.targets.includes("backend") || mobileSent.tick >= at).toBe(true);
-    }
+    const files = ["packages/shared/contracts/example.ts"];
+    const plan = deployDuties(await checkoutTargets(repo), files, { held: lineHeld(loadLineProfile(repo).profile.deploy) });
+    // The server sends mobile once CI on main is green (auto), after the push that Land made only once the backend was out.
+    expect(plan.duties.filter((d) => d.action === "send")).toEqual([]);
+    expect(plan.duties.find((d) => d.target === "mobile")).toMatchObject({ action: "wait", how: "auto" });
+    expect(deploysFor(shipSpec(repo).deploy.filter((s) => s.stage === "before_push"), files).map((s) => s.target ?? s.name)).toContain("backend");
   });
 
-  // Codecast's backend is the target its [line.deploy] names: a person sends it. mobile goes after it.
+  // A backend a person sends ([line.deploy]): mobile goes after it.
   test("codecast's own targets: mobile behind a person-sent backend is still waiting at minute 61, not stuck", async () => {
     const repo = path.resolve(import.meta.dir, "../../../..");
     const plan = deployDuties(await checkoutTargets(repo), ["packages/shared/contracts/example.ts"], { held: lineHeld(loadLineProfile(repo).profile.deploy) });
     const backend = plan.duties.find((d) => d.target === "backend");
-    if (backend?.action !== "wait") return; // codecast's config moved on: the run sends backend itself, and the same cast deploy orders mobile.
+    // Codecast's backend is now sent by Merge before the merge (how "merge", awaitDeploy.test.ts covers it); this
+    // test is about a person-sent backend, so it holds only while one is declared.
+    if (backend?.action !== "wait" || backend.how !== "others") return;
     let tick = 0;
     const lines: string[] = [];
     const r = await awaitDeploy({ sha: "1a2b3c4d5e6f7a8b9c0d", base: "main", plan, intervalMs: 60_000, once: false }, {

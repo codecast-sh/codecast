@@ -8,13 +8,16 @@
 import type { Command } from "commander";
 import { cliErrorMessage } from "@codecast/shared/contracts";
 import { apiPost } from "./castApi.js";
-import { commandGroup, type GroupDeps } from "./commandGroups.js";
+import { type GroupDeps } from "./commandGroups.js";
+import { commandGroup } from "./commandGroupLookup.js";
 import { registerLineProfileCommands } from "./lineProfileCommand.js";
 import { registerMomentsCommands } from "./momentsCommand.js";
 import { registerReviewsCommands } from "./agentReviewsCommand.js";
 import { registerLineTrialCommands } from "./lineTrialCommand.js";
 import { registerLineDissolveCommand } from "./lineDissolveCommand.js";
 import { registerJudgingCommands } from "./judgingCommand.js";
+import { registerDeployPauseCommands } from "./deployPauseCommand.js";
+import { teamIdForFlag } from "./resolveWorkspace.js";
 
 export function registerLineCommand(program: Command, deps: GroupDeps): void {
   const line = program.command("line", { hidden: true }).description(commandGroup("line").description);
@@ -31,16 +34,16 @@ export function registerLineSubcommands(line: Command, deps: GroupDeps): void {
     .option("--cwd <path>", "The repository checkout (default: the current directory)")
     .option("--json", "Machine-readable output")
     .option("--record", "Store what landed on main and what each fix repaired on the server, read from this machine's own mirror of origin (the nightly run)")
-    .option("--team <id>", "With --record: the team the repository belongs to")
+    .option("--team <name|id>", "With --record: the team the repository belongs to")
     .option("--from <dir...>", "With --record: checkouts naming the repositories (only their origin is read; default: --cwd)")
     .option("--backfill-days <n>", "With --record: read this many days back instead of resuming after the newest recorded change")
     .action(async (options: any) => {
       if (options.record) {
-        if (!options.team) throw new Error("--record needs --team <id>");
+        if (!options.team) throw new Error("--record needs --team <name|id>");
         const { recordFixloop } = await import("./lineFixloopRecord.js");
         const out = await recordFixloop({
           roots: options.from?.length ? options.from : [options.cwd || process.cwd()],
-          teamId: options.team,
+          teamId: await teamIdOf(deps, String(options.team)),
           post: (p, body) => apiPost(deps, p, body, { exitOnError: false }),
           log: options.json ? undefined : (s) => console.log(s),
           ...(options.backfillDays ? { backfillDays: Number(options.backfillDays) } : {}),
@@ -111,9 +114,13 @@ export function registerLineSubcommands(line: Command, deps: GroupDeps): void {
     .option("--json", "Machine-readable output")
     .action(async (options: any) => {
       const { formatStage, runDeployGraph } = await import("./lineDeploy.js");
-      if (options.target && options.queue) {
+      let repository: string | null | undefined;
+      if (options.target) {
         const { readLocalGitContext } = await import("./prCommand.js");
-        const repository = readLocalGitContext(process.env.CODECAST_CWD || process.cwd()).repository;
+        repository = readLocalGitContext(process.env.CODECAST_CWD || process.cwd()).repository;
+        if (!repository) { console.error("No GitHub repository here: run inside the checkout whose target this is"); process.exit(1); }
+      }
+      if (options.target && options.queue) {
         const action = options.rollback !== undefined ? "rollback" : options.redeploy ? "redeploy" : "deploy";
         const of = typeof options.rollback === "string" ? options.rollback : options.redeploy || undefined;
         const asked = await apiPost(deps, "/cli/deploys/target/request", { repository, target: options.target, action, ...(of ? { of } : {}) });
@@ -121,10 +128,7 @@ export function registerLineSubcommands(line: Command, deps: GroupDeps): void {
         return;
       }
       if (options.target) {
-        const { readLocalGitContext } = await import("./prCommand.js");
         const root = process.env.CODECAST_CWD || process.cwd();
-        const repository = readLocalGitContext(root).repository;
-        if (!repository) { console.error("No GitHub repository here: run inside the checkout whose target this is"); process.exit(1); }
         const action = options.rollback !== undefined ? "rollback" : options.redeploy ? "redeploy" : "deploy";
         const of = typeof options.rollback === "string" ? options.rollback : options.redeploy || undefined;
         if (!options.go) {
@@ -164,12 +168,14 @@ export function registerLineSubcommands(line: Command, deps: GroupDeps): void {
       console.log(`${asked.short_id}: ${after?.status ?? "unknown"}${after?.sha ? ` at ${String(after.sha).slice(0, 10)}` : ""}`);
       if (after?.status !== "live") process.exit(code || 1);
     });
+  registerDeployPauseCommands(deploy, deps);
   deploy
     .command("targets")
     .description("This repository's deploy targets: what runs on each (its live deploy), what is going out, and the commits on main waiting for it, by session, with CI")
     .option("--target <name>", "One target")
     .option("--publish", "Publish this checkout's declared targets (.codecast/deploy.toml) first")
-    .option("--team <id>", "With --publish: the team, for a repository no GitHub installation or published checkout ties to one")
+    .option("--team <name|id>", "With --publish: the team, for a repository no GitHub installation or published checkout ties to one")
+    .option("--strict", "With --publish: publish nothing and exit 3 when this cast does not read a key the files name, since a publish by it would drop that key")
     .option("--json", "Machine-readable output")
     .action(async (_opts: any, cmd: any) => {
       // `deploy` itself takes --target and --json, so they land on it: read both levels.
@@ -186,9 +192,11 @@ export function registerLineSubcommands(line: Command, deps: GroupDeps): void {
       }
       const repository = readLocalGitContext(root).repository;
       if (!repository) { console.error("No GitHub repository here: run inside a checkout with a GitHub origin"); process.exit(1); }
+      const teamId = options.team ? await teamIdOf(deps, String(options.team)) : undefined;
       if (options.publish) {
-        const { publishDeployTargets } = await import("./lineProfileCommand.js");
-        const r = await publishDeployTargets(deps, root, await checkoutTargets(root), options.team);
+        const { publishDeployTargets, refuseUnknownKeys } = await import("./lineProfileCommand.js");
+        if (options.strict) await refuseUnknownKeys(root);
+        const r = await publishDeployTargets(deps, root, await checkoutTargets(root), teamId);
         const notPublished = r.skipped ?? r.refused;
         if (notPublished) console.error(`Not published: ${notPublished}`);
         else {
@@ -196,16 +204,17 @@ export function registerLineSubcommands(line: Command, deps: GroupDeps): void {
           await apiPost(deps, "/cli/deploys/targets/poll", { team_id: r.team_id }, { exitOnError: false }).catch(() => null);
         }
       }
-      const view = await apiPost(deps, "/cli/deploys/targets", { repository, ...(options.team ? { team_id: options.team } : {}), ...(options.target ? { target: String(options.target).toLowerCase() } : {}) }, { read: true });
+      const view = await apiPost(deps, "/cli/deploys/targets", { repository, ...(teamId ? { team_id: teamId } : {}), ...(options.target ? { target: String(options.target).toLowerCase() } : {}) }, { read: true });
       console.log(options.json ? JSON.stringify(view, null, 2) : formatTargets(view));
     });
   deploy
     .command("await-live")
     .description("Wait until a deploy (dp-N) is recorded live by its target's reader (GitHub, a release's latest.json): the live step of a target codecast reads from elsewhere")
     .argument("<deploy>", "The deploy (dp-N)")
-    .action(async (ref: string) => {
+    .option("--workflow <file>", "The target's deploy workflow (deploy.yml): wait while the deploy's run of it is going, and fail when that run fails")
+    .action(async (ref: string, options: { workflow?: string }) => {
       const { awaitLive } = await import("./lineDeploy.js");
-      process.exit(await awaitLive({ deploy: ref, read: (d) => apiPost(deps, "/cli/deploys/get", { ref: d }, { read: true }) }));
+      process.exit(await awaitLive({ deploy: ref, ...(options.workflow ? { workflow: options.workflow } : {}), read: (d) => apiPost(deps, "/cli/deploys/get", { ref: d }, { read: true }) }));
     });
   deploy
     .command("show")
@@ -244,6 +253,18 @@ export function registerLineSubcommands(line: Command, deps: GroupDeps): void {
       if (after?.status !== "live") process.exit(code || 1);
     });
   deploy
+    .command("hosted", { hidden: true })
+    .description("Run a deploy (dp-N) as the daemon's line_deploy does, in a tmux pane of its own, and report its exit to the deploy (ct-112276)")
+    .argument("<deploy>", "The deploy (dp-N)")
+    .action(async (ref: string) => {
+      const { hostClaimedDeploy, postExitReport } = await import("./lineDeployRunner.js");
+      const { resolveCastInvocation } = await import("./castInvocation.js");
+      const { siteUrl, apiToken } = deps.getCliEndpoint();
+      const { cmd, prefixArgs } = resolveCastInvocation();
+      const code = await hostClaimedDeploy({ deploy: ref, root: process.env.CODECAST_CWD || process.cwd(), cast: [cmd, ...prefixArgs], report: postExitReport(siteUrl, apiToken) });
+      process.exit(code);
+    });
+  deploy
     .command("step")
     .description("Run one step of a deploy (ci, send, gate, rollout, live) through this checkout's [line.deploy] command for it; a station of the line-deploy graph")
     .argument("<step>", "ci, send, gate, rollout or live")
@@ -257,13 +278,17 @@ export function registerLineSubcommands(line: Command, deps: GroupDeps): void {
       const read = (d: string) => apiPost(deps, "/cli/deploys/get", { ref: d }, { read: true });
       const d = await read(ref);
       const { profile, root: profileRoot } = d ? await deployProfileFor(d, root) : { profile: null, root };
+      // A Send holds this machine while it runs, so the daemon's forced update waits for it (lineDeploySend.ts).
+      const held = step === "send" ? (await import("./lineDeploySend.js")).holdDeploySend(ref) : null;
       const r = await runDeployStep({
         step: step as any, deploy: ref, root: profileRoot, profile, runId: options.run || undefined,
         read,
         post: (path, body) => apiPost(deps, path, body),
-      });
-      // The command's own output is the station's output already; only the exit is said again.
-      if (r.code !== 0) { console.error(r.note?.startsWith("exited") ? `exited ${r.code}` : r.note ?? `exited ${r.code}`); process.exit(r.code); }
+        report: (path, body) => apiPost(deps, path, body, { exitOnError: false }),
+      }).finally(() => held?.release());
+      // The command's own output is the station's output already; only the exit and its cause are said again, last, where
+      // the Returned station's note reads them (`exited 1: <cause>`).
+      if (r.code !== 0) { console.error(r.note?.split("\n")[0] || `exited ${r.code}`); process.exit(r.code); }
     });
   deploy
     .command("watch")
@@ -294,6 +319,8 @@ export function registerLineSubcommands(line: Command, deps: GroupDeps): void {
         post: (path, body) => apiPost(deps, path, body),
       });
       const { LINE_DEPLOY_STEP_LABELS } = await import("@codecast/shared/contracts/lineDeploy");
+      if (r.movedTo) return void console.log(`${ref} could not be sent from this machine; ${r.movedTo} sends it`);
+      if (!r.signal) return void console.log(`${ref} stopped at ${r.step ? LINE_DEPLOY_STEP_LABELS[r.step] : "a step"}: its commit's CI is red, which CI reports`);
       console.log(`${ref} stopped at ${r.step ? LINE_DEPLOY_STEP_LABELS[r.step] : "a step"}; ${r.signal?.task_short_id ? `the line has it as ${r.signal.task_short_id}` : `filed as ${r.signal?.short_id ?? "a finding"}`}`);
     });
   deploy
@@ -376,4 +403,9 @@ export function registerLineSubcommands(line: Command, deps: GroupDeps): void {
   registerLineDissolveCommand(line, deps);
   // Setting up and improving a project's judges (learning-loop.md LL4).
   registerJudgingCommands(line, deps);
+}
+
+/** `--team <name|id>` as the id the deploy routes take, read through the caller's roster. */
+function teamIdOf(deps: GroupDeps, team: string): Promise<string> {
+  return teamIdForFlag(() => apiPost(deps, "/cli/teams", {}, { read: true }), team);
 }

@@ -1,31 +1,41 @@
 import { internalMutation, mutation, syncAckPositions, syncAckReceipts } from "./functions";
 import { requestDeployCore } from "./deploys";
 import { requestTargetDeployCore } from "./deployTargetRequest";
+import { liftFor, pauseFor } from "./deployPause";
+import { rollbackFor } from "./deployRollback";
 import { noteWriteCause } from "./lifecycleEvents";
 import { heldKeysFor } from "./lib/accessKeys";
 import { addWaitCore, removeWaitCore, type AddWaitInput } from "./taskWaits";
 import { relateCore } from "./taskLinks";
 import { normalizeCharacterFields } from "@codecast/shared/contracts/sessionCharacter";
+import { PATCH_ONLY_ACTIONS } from "@codecast/shared/contracts/dispatchActions";
 import type { CodeAnchorText } from "@codecast/shared/comments";
 import { answerRefusal, guardClientResolution, personMayResolve, reopenCore, settleClientResolution, userMayRead } from "./sessionDecisions";
+import { snoozeCore, type ParkWire } from "./decisionSnooze";
+import { writeWaitingOn } from "./lib/waitingOn";
 import { escalateCore, passCore, type PassTarget, unassignCore } from "./decisionHandoff";
 import { applyAreasCore } from "./decisionAreas";
 import { shareOutCore } from "./decisionShareOut";
 import type { AreaAssignment } from "@codecast/shared/contracts/decisionAreas";
 import { createStackWithCore, removeFromStackCore, reorderStackCore } from "./decisionStacks";
 import { performGoalControl, performSetGoal } from "./sessionGoals";
-import { askCore as askDecisionCore, commentCore, deleteCore as deleteDecisionCommentCore, editCore as editDecisionCommentCore, resolveCore as resolveDecisionThreadCore } from "./decisionThread";
+import { DECISION_THREAD_SIDE_EFFECTS } from "./decisionThread";
 import { sendLineChatCore } from "./lineChat";
 import { askCore as askSideQuestionCore } from "./sideAnswers";
+import { REEXPLAIN_SIDE_EFFECTS } from "./decisionReexplain";
+import { SESSION_TAG_SIDE_EFFECTS } from "./sessionTags";
 import { clearHoldCore, libraryFlowId, moveLiveFlowCore, setOnCore, startLiveFlowCore, type LibraryFlowRef } from "./liveFlows";
-import type { ThreadKind } from "./threadReads";
+import { THREAD_KIND_NAMES, type ThreadKind } from "./threadReads";
 import { ConvexError, v } from "convex/values";
-import { resolveSpawnDefinition } from "./spawn";
+import { createFireAndForget, resolveSpawnDefinition } from "./spawn";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { performSetDeviceDirectLinks } from "./peerLinks";
+import { performSetAgentProfileLook, performSetClaudeProfileLook } from "./claudeProfileLooks";
 import { performSetDeviceAppearance, type DeviceAppearanceChange } from "./deviceAppearance";
 import { performSetDeviceReservation } from "./deviceReservation";
-import { enqueueStartSession, performRemoveDevices, performSetDeviceShares, performSetDeviceSnippet, performRequestDeviceUpdate, performSetProviderKey } from "./devices";
+import { performRemoveDevices, performSetDeviceShares, performSetDeviceSnippet, performRequestDeviceUpdate, performSetProviderKey } from "./devices";
+import { enqueueStartSession } from "./lib/startQueue";
+import { killUnlessQueued, START_UNQUEUED } from "./workQueue";
 import { performJoinTeamHost, performRemoveTeamHostMember, performRenameTeamHost, performUnregisterTeamHost } from "./teamHosts";
 import { performSetAccountDevices, performSetAccountShares } from "./accountPool";
 import { cancelBot, requestBot } from "./meetingBots";
@@ -35,15 +45,19 @@ import type { DeviceSnippetChange, ProviderKeyCommand } from "@codecast/shared/c
 import { upsertBinding } from "./capabilityBindings";
 import { Id } from "./_generated/dataModel";
 import { checkRateLimit } from "./rateLimit";
-import { resolveTeamForPath, buildShareUpdate, isTeamMember } from "./privacy";
+import { resolveTeamForPath, buildShareUpdate, buildCreationShare, isTeamMember, matchDirectoryMapping, PRIVATE_LOCK } from "./privacy";
 import { applyMembershipVisibilityChange } from "./teams";
 import { isTeamVisibilityLevel } from "./teamVisibility";
 import { resumeConversationSession } from "./daemonCommandUtils";
-import { addDepCore, removeDepCore, resolveAssigneeToUserId, recalcPlanProgress, subscribeUser } from "./tasks";
+import { addDepCore, notePickupOnIssue, removeDepCore, resolveAssigneeToUserId, recalcPlanProgress, subscribeUser } from "./tasks";
 import { resolveWorkerParentConversation, resolveTaskGitContext } from "./lib/taskLaunch";
+import { withTaskBrief } from "./lib/taskBrief";
 import { api, internal } from "./_generated/api";
+import { SETTINGS_SIDE_EFFECTS } from "./dispatchSettings";
+import { VAULT_SIDE_EFFECTS } from "./dispatchVault";
+import { REPO_LINK_SIDE_EFFECTS, placeByLinkOnCreate } from "./dispatchRepoLinks";
 import { sentryStatusFor } from "./sources/sentry";
-import { AGENT_MODEL_CONFIG, findModelOption, modelAgentKey, fromConvexAgentType, type ConvexAgentType,
+import { fromConvexAgentType, type ConvexAgentType,
   isHostedAgentType,
   checkoutInUseMessage,
   normalizeCloudWorkspace,
@@ -51,10 +65,10 @@ import { AGENT_MODEL_CONFIG, findModelOption, modelAgentKey, fromConvexAgentType
   recordingPressStale,
   recordingPressStaleWords,
 } from "@codecast/shared/contracts";
-import { applyHideTransition, hideBudgetLeft, noteGestureRows } from "./cleanup";
+import { applyHideTransition, closeAdoptionHolds, GROUP_SCAN_COST, hideBudgetLeft, noteGestureRows, spendHideBudget } from "./cleanup";
 import { closeSetsAsideOnServer } from "./lib/closeAside";
 import { isClosePatch } from "@codecast/shared/contracts";
-import { stampBrowserPaneOfferHandled, writeShareLink } from "./conversations";
+import { redeemShareTokenFor, stampBrowserPaneOfferHandled, writeShareLink } from "./conversations";
 import { performCancelPeerTransfer, performDismissPeerTransfer } from "./peerTransfers";
 import { writeObjectShareLink } from "./publicShare";
 import { setWeeklyCardEnabledFor, setWeeklyCardOptionsFor } from "./weeklyCards";
@@ -64,17 +78,19 @@ import { canAccessDoc } from "./docs";
 import { requireArtifactEditor } from "./lib/liveArtifactAccess";
 import { applyAsWebUser } from "./liveArtifacts";
 import { docTypeChangeAllowed } from "@codecast/shared/docs";
-import { startHostedConversationFor } from "./assistant/entry";
+import { startHostedConversationFor } from "./assistant/start";
 import { castMachinesEnabledFor, startOnCastMachine } from "./castMachines";
 import { parseQuoteDrafts, quotesWaiting, removeQuotes, saveQuotes, stampQuotesSent } from "./quoteDrafts";
 import { canSendProductMessage, enqueuePendingMessage, retryPendingMessageForUser, cancelPendingMessageForUser, reorderQueuedForUser, mergeQueuedForUser, releaseQueuedForUser } from "./pendingMessages";
+import { composerSendContent } from "./sendAttribution";
 import { composerChannel } from "./pendingMessageWrites";
-import { enqueueCloudSpawn, performCloudHostAction, performSetCloudAutoscale, performSetLocalMirror } from "./cloud";
+import { performCloudHostAction, performSetCloudAutoscale, performSetLocalMirror } from "./cloud";
 import type { CloudHostAction, LocalMirrorMode, MirrorResolve } from "@codecast/shared/contracts";
-import { effectiveStartFrom, parkOnCloudHost, resolveCloudDevice } from "./cloudPlacement";
-import { findSharedCheckoutOccupant } from "./cloudPlacement";
+import { effectiveStartFrom, enqueueCloudSpawn, findSharedCheckoutOccupant, parkOnCloudHost, resolveCloudDevice } from "./cloudPlacement";
 import { findConversationBySessionReference } from "./conversationSessionLookup";
-import { findAgentBoxSessionCreatedBy, retainSessionCreator, sessionLaunchRunner } from "./sessionLaunch";
+import { codexProfileCreate } from "./codexProfileLaunch";
+import { opencodeProfileCreate } from "./opencodeProfileLaunch";
+import { claudeProfileCreate, findAgentBoxSessionCreatedBy, refuseHostedClaudeProfile, retainSessionCreator, sessionLaunchRunner, stampLaunchModel } from "./sessionLaunch";
 import {
   BUCKETS_VIEW_CONTRACT_ID,
   BUCKETS_VIEW_KEY,
@@ -84,15 +100,18 @@ import {
   canFileConversation,
 } from "./buckets";
 import { advanceLocalViewRevision, runLocalCommand } from "./localFirstCommands";
+import { withoutCommandWrites } from "./lib/reconfigureWrites";
 import { RECEIPT_OWNS_SERVER_WRITE, hasReceiptCommandId, receiptCommandId, receiptLocalResult, receiptOrLegacyCommandId, runReceiptBackedCreate, validatedCreateContinuation } from "./dispatchReceipts";
 import { deleteRecordingRun } from "./callRecordings";
-import { isSessionOwner } from "./sessionOwners";
+import { addSessionTeamOwnerRow, isSessionOwner, setSessionOwnerRows } from "./sessionOwners";
+import { canUseTeamSessions } from "./lib/teamFeatureGuard";
+import { VIEWER_TRIAGE_FIELDS, isTeamOwnedConversation, recordViewerTriage, refuseHidingTeamSession } from "./lib/viewerTriage";
 import { hideConversationForViewer, unhideConversationForViewer } from "./inboxHides";
 import { patchCommentWithRevision } from "./commentViewWrites";
 import { getComment } from "./commentStore";
 import type { CommentId } from "./lib/conversationCommentRows";
 import { canAccessConversation, canAccessProject, canAccessTask, requireTeamMembership } from "./lib/access";
-import { patchConversationVisibility } from "./lib/conversationVisibility";
+import { moveConversationToWorkspace, patchConversationVisibility } from "./lib/conversationVisibility";
 import { enqueueConfigCommand } from "./users";
 import { patchConversationThroughFavoriteView } from "./favoriteViewWrites";
 import { startShipCore } from "./ship";
@@ -100,17 +119,18 @@ import { personEditCore, resolveProposalCore } from "./expectations";
 import { fileLineCauseCore, startLineCauseCore } from "./lineCause";
 import { askCheckoutCore } from "./checkoutAsk";
 import { makeProblemOfFindingCore, markAskDoneCore, mergeProblemCore, moveFindingOutCore } from "./signals";
-import { askLineAgentCore, editLineGraphCore, reaskTrialRunCore, tryLineStepCore } from "./lineActions";
+import { askLineAgentCore, editLineGraphCore, reaskDecisionCore, reaskOnRunMachineCore, tryLineStepCore } from "./lineActions";
 import { cancelRunByPerson, landAgainCore, resumeRunCore } from "./workflow_runs";
 import { pinCapExceeded, PIN_CAP_ERROR } from "./inboxProjection";
 import { dismissGuestSuggestionFor, sendGuestSuggestionFor, writeGuestSuggestions } from "./guestSuggestions";
 import { proposeAnswerFor, proposePermissionFor, sendMineNowFor, withdrawTeamSuggestionFor } from "./teamSuggestions";
 import { acknowledgeIfReadable, markUnreadIfReadable } from "./sessionReads";
-import { answerPresence, charterWire, deepMergeField, isServerId, linkConversationToObject, liveSecretWrite, opsRowId, type HandlerCtx } from "./dispatchHelpers";
+import { MILESTONE_VERBS, answerPresence, charterWire, deepMergeField, isServerId, linkConversationToObject, linkStartedSession, liveSecretWrite, opsRowId, refuseOnError, startWorkspace, threadKeyForwardable, type HandlerCtx } from "./dispatchHelpers";
 import { assertMayBind, handIsPrivate, handThreadToSession, handableThread } from "./chatHandoff";
 import { DISPATCHABLE_CONVERSATION_FIELDS, CLOUD_SESSION_SOURCES, type CloudSessionSource } from "@codecast/shared/contracts";
 import { claimProjectDefaultSession, readableProject } from "./sessionProjects";
 import { insertProject } from "./projects";
+import { provisionalTitle } from "./lib/provisionalTitle";
 
 type TableConfig =
   | {
@@ -177,25 +197,6 @@ const TABLE_CONFIG: Record<string, TableConfig> = {
   },
 };
 
-const PATCH_ONLY_ACTIONS = new Set([
-  "answerDecision", "applyWorkbench", "clearCurrentConversation", "clearSelection",
-  "clearSidePanelSession", "closeSidePanel", "closeTab", "deferSession",
-  "initPagination", "injectSession", "markKilling", "navigateToSession", "openSidePanel", "openTab",
-  "adoptSession", "patchConversation", "pinSession", "renameSession", "requestNavigate",
-  "saveCurrentTabState", "selectPanelSession", "setActiveBucketFilter",
-  "setActiveProjectFilter", "setCloudSessionMode", "setCloudSharedCheckout", "setConversationAgent",
-  "setConversationAgentDefinition", "setConversationModel", "setCurrentConversation", "setCurrentSession",
-  "setIsolatedWorktreeMode", "setNavCollapsed", "setPagination", "setRecentProjects",
-  "setSessionCharacter", "setSessionCharacters", "setSessionRest", "setViewingDismissedId",
-  "snoozeSession", "stageCloseLeaf", "stageExpandLeaf", "stageFocusLeaf",
-  "stageInsertLeaf", "stageMoveLeaf", "stageSetLeafPath", "stageSetSizes",
-  "switchTab", "toggleBucketFilterTerm", "toggleCollapsedSection",
-  "toggleFavorite", "toggleProjectFilterTerm", "toggleSidePanel", "touchMru",
-  "updateClientDismissed", "updateSessionProject", "updateTab", "wakeSnoozedSession",
-  "wsHide", "wsSetPresentation", "wsSetSize", "wsShow",
-  "wsToggle",
-]);
-
 export function isDispatchAction(action: string): boolean {
   return Object.prototype.hasOwnProperty.call(SIDE_EFFECTS, action) || PATCH_ONLY_ACTIONS.has(action);
 }
@@ -242,7 +243,7 @@ export const dispatch = mutation({
       !(hasReceiptCommandId(result) && RECEIPT_OWNS_SERVER_WRITE.has(action))
     ) {
       const close = EXPLICIT_CLOSE_ACTIONS.has(action);
-      await applyPatches(ctx, userId, patches, { forceKill: close || EXPLICIT_KILL_ACTIONS.has(action), close, cause: `web:${action}`, presence: answerPresence(action, actionArgs) });
+      await applyPatches(ctx, userId, withoutCommandWrites(action, actionArgs, patches), { forceKill: EXPLICIT_KILL_ACTIONS.has(action), close, cause: `web:${action}`, presence: answerPresence(action, actionArgs) });
     }
 
     const out = sideEffect ? await sideEffect(ctx, userId, actionArgs, result) : undefined;
@@ -288,6 +289,56 @@ const EXPLICIT_KILL_ACTIONS = new Set(["killSession", "killSessions"]);
 // the server to leave the session's triggers and queue alone.
 const EXPLICIT_CLOSE_ACTIONS = new Set(["closeSession", "closeSessions"]);
 
+// A close's adoptions, after every other row of the batch. Each is decided by
+// the cascade's own tests (cleanup.ts closeAdoptionHolds) and lands as the
+// cascade's would: accepted, the client's stamp is written; refused, the row is
+// written with its own value, whose echo settles the client's field lock. One
+// whose lead's row waits in a later batch, or past this transaction's read
+// budget, waits with it, so the client's painted card never blinks out before
+// the server has decided.
+async function decideCloseAdoptions(
+  ctx: HandlerCtx,
+  userId: Id<"users">,
+  rows: Array<[string, Record<string, any>]>,
+  deferred: Record<string, Record<string, Record<string, any>>> | null,
+  canDefer: boolean,
+): Promise<Record<string, Record<string, Record<string, any>>> | null> {
+  const waitingLeads = new Set(Object.keys(deferred?.conversations ?? {}));
+  const windows = new Map<string, Set<string>>();
+  for (const [docKey, fields] of rows) {
+    // Spent: wait for the next batch before reading anything for this one.
+    if (canDefer && hideBudgetLeft(ctx) < 1) {
+      ((deferred ??= {}).conversations ??= {})[docKey] = fields;
+      continue;
+    }
+    const id = ctx.db.normalizeId("conversations", docKey);
+    const child: any = id ? await ctx.db.get(id) : null;
+    if (!child) continue;
+    const mine = String(child.user_id) === String(userId) || child.owner_user_id?.toString() === String(userId)
+      || await isSessionOwner(ctx, child._id, userId);
+    if (!mine) continue;
+    const lead = child.parent_conversation_id ? String(child.parent_conversation_id) : null;
+    // Every decision costs a unit of the read budget, and a lead's first one
+    // its group scan too, so a bulk close of big groups waits in batches.
+    const cost = 1 + (lead && !windows.has(lead) ? GROUP_SCAN_COST : 0);
+    if (canDefer && ((lead && waitingLeads.has(lead)) || hideBudgetLeft(ctx) < cost)) {
+      ((deferred ??= {}).conversations ??= {})[docKey] = fields;
+      continue;
+    }
+    spendHideBudget(ctx, 1);
+    const stamp = fields.inbox_adopted_at;
+    const accepted = await closeAdoptionHolds(ctx, child, stamp, windows);
+    await ctx.db.patch(child._id, { inbox_adopted_at: accepted ? stamp : child.inbox_adopted_at });
+  }
+  return deferred;
+}
+
+// A conversation patch that carries nothing but an adoption stamp.
+function isAdoptionOnly(fields: Record<string, unknown>): boolean {
+  const keys = Object.keys(fields ?? {});
+  return keys.length > 0 && keys.every((k) => k === "inbox_adopted_at");
+}
+
 // Rows one applyPatches transaction applies before it schedules the rest.
 const PATCH_ROWS_INLINE = 25;
 
@@ -316,7 +367,16 @@ export async function applyPatches(
   let bucketViewChanged = false;
   // Every row this gesture names decides for itself: a lead's cascade never
   // writes over one, whatever order the rows come in (cleanup.ts).
-  if (patches.conversations) noteGestureRows(ctx, Object.keys(patches.conversations));
+  const isCloseAdoption = (table: string, fields: Record<string, any>) =>
+    table === "conversations" && !!opts?.close && isAdoptionOnly(fields) && !!fields.inbox_adopted_at;
+  if (patches.conversations) {
+    const rows = Object.entries(patches.conversations);
+    noteGestureRows(ctx, rows.filter(([, f]) => !isCloseAdoption("conversations", f)).map(([id]) => id), rows.filter(([, f]) => isCloseAdoption("conversations", f)).map(([id]) => id));
+  }
+  // A close's adoptions (rows carrying nothing but an adoption stamp) wait for
+  // every other row of the batch, their lead's close among them, and are then
+  // decided by the cascade's own tests (decideCloseAdoptions).
+  const adoptions: Array<[string, Record<string, any>]> = [];
   // A gesture on a lead patches every row of its group, and each conversation
   // row runs its hide or un-kill teardown here. A lead with 175 subagents did
   // all of that in one transaction and passed Convex's 4096-read cap, so it
@@ -331,6 +391,10 @@ export async function applyPatches(
     if (!config) continue;
 
     for (const [docKey, fields] of Object.entries(docs)) {
+      if (isCloseAdoption(table, fields)) {
+        adoptions.push([docKey, fields]);
+        continue;
+      }
       // Hide teardowns share the transaction's budget with the cascade they
       // start (cleanup.ts hideBudgetLeft), so a conversation row waits once it is spent.
       if ((inline-- <= 0 || (table === "conversations" && ("inbox_dismissed_at" in fields || "inbox_stashed_at" in fields) && hideBudgetLeft(ctx) === 0)) && scheduler) {
@@ -381,10 +445,9 @@ export async function applyPatches(
         if (table === "session_decisions" && safe.status !== "answered" && safe.status !== "dismissed") continue;
         // A hosted assistant's question is answered by its owner only, and a
         // Vault Ask first one by the asking session's owner, whose Approve
-        // takes a passkey grant. The refusal
-        // throws, so the outbox treats it as permanent and the client takes
-        // its painted answer back instead of showing it as answered.
-        if (table === "session_decisions") {
+        // takes a passkey grant. The refusal throws, so the outbox treats it as permanent and the client takes
+        // its painted answer back. A late answer (the row settled first, guardClientResolution) is dropped below, never refused.
+        if (table === "session_decisions" && Object.keys(guardClientResolution(doc as any, safe)).length > 0) {
           const refusal = await answerRefusal(ctx as any, doc as any, { kind: "user", id: String(userId), user_id: userId, signed_in: true, presence: opts?.presence }, { status: safe.status, answer_index: safe.answer_index });
           if (refusal) throw new Error(refusal);
         }
@@ -439,12 +502,57 @@ export async function applyPatches(
         // nested group, by the shared closeInFlightReason) is set aside
         // instead: a stash, so nothing is stopped. The client's paint was the
         // guess; this write's echo corrects it.
-        if (close && (finalSafe as any).inbox_dismissed_at && await closeSetsAsideOnServer(ctx, doc, Date.now(), { forceKill: opts?.forceKill })) {
+        if (close && (finalSafe as any).inbox_dismissed_at && await closeSetsAsideOnServer(ctx, doc, Date.now())) {
           (finalSafe as any).inbox_stashed_at = (finalSafe as any).inbox_dismissed_at;
           delete (finalSafe as any).inbox_dismissed_at;
+          // A set-aside close is a hidden stash, so its machine wakes leave it
+          // out until its pin brings it back (isClosedHidden).
+          (finalSafe as any).inbox_stash_hidden = true;
           // inbox_closed_at stays: with no dismissed stamp it is inert (not a close),
           // and it is the cell the close's undo finds to clear this stash with.
           if ((finalSafe as any).inbox_closed_at == null) (finalSafe as any).inbox_closed_at = (finalSafe as any).inbox_stashed_at;
+        }
+        // A close's adoption of a child (the client paints the children its
+        // close leaves standing) is the client's guess. The server decides it:
+        // the lead's cascade adopts within its own window, only while the lead
+        // is still in that close (shared leadStillInClose), from the child's
+        // own facts. So the client's value never lands; the row is written with
+        // the server's own value instead, whose echo settles the client's
+        // field lock (it retires on this write's acknowledgement at the value
+        // it saw). Any rail: a close action, its deferred batch, or a stamp
+        // equal to the lead's close stamp (a stub re-key or a replay).
+        if (table === "conversations" && (finalSafe as any).inbox_adopted_at && (doc as any).parent_conversation_id) {
+          const lead = close ? null : await ctx.db.get((doc as any).parent_conversation_id);
+          if (close || (lead && (finalSafe as any).inbox_adopted_at === lead.inbox_closed_at)) {
+            (finalSafe as any).inbox_adopted_at = (doc as any).inbox_adopted_at;
+          }
+        }
+        // A team session's dismiss, close, stash, snooze and pin are each
+        // person's own (lib/viewerTriage.ts): written for this person, never on
+        // the row the whole team reads. A kill stays on the row and ends it for
+        // everyone; the client marks a kill only by its action name
+        // (EXPLICIT_KILL_ACTIONS: forceKill without close).
+        const explicitKill = !!opts?.forceKill && !opts?.close;
+        if (
+          table === "conversations"
+          && VIEWER_TRIAGE_FIELDS.some((k) => k in finalSafe)
+          && await isTeamOwnedConversation(ctx as any, doc._id as Id<"conversations">, doc)
+        ) {
+          const f = finalSafe as any;
+          if (explicitKill && f.inbox_dismissed_at) {
+            // Killed for everyone: one field says so (inbox_killed_at), and it
+            // takes the session out of every member's window.
+            if (!f.inbox_killed_at && !(doc as any).inbox_killed_at) f.inbox_killed_at = f.inbox_dismissed_at;
+          } else if ((doc as any).inbox_killed_at && "inbox_dismissed_at" in f && !f.inbox_dismissed_at) {
+            // A restore of a killed team session brings it back for everyone,
+            // and this person's own hides come off with it.
+            f.inbox_killed_at = undefined;
+            await recordViewerTriage(ctx as any, userId, doc._id as Id<"conversations">, { inbox_dismissed_at: null, inbox_closed_at: null, inbox_stashed_at: null, inbox_stash_hidden: null, inbox_snoozed_until: null });
+          } else if (!f.inbox_killed_at) {
+            const triage: Record<string, any> = {};
+            for (const k of VIEWER_TRIAGE_FIELDS) if (k in f) { triage[k] = f[k]; delete f[k]; }
+            if (Object.keys(triage).length) await recordViewerTriage(ctx as any, userId, doc._id as Id<"conversations">, triage);
+          }
         }
         if (Object.keys(finalSafe).length === 0) continue;
         // Capture the PRE-patch hide state. The un-kill mirror below decides on
@@ -458,6 +566,11 @@ export async function applyPatches(
         } else {
           await ctx.db.patch(documentId, finalSafe);
         }
+        // A pin cleared from the web takes the wait it declared with it (its PR
+        // triggers, a person's card): the same writer `cast state clear` uses.
+        if (table === "conversations" && "thread_state" in finalSafe && !(finalSafe as any).thread_state && (doc as any).waiting_on) {
+          await writeWaitingOn(ctx as any, doc as any, null);
+        }
         if (table === "inbox_buckets") bucketViewChanged = true;
         // A decision resolved from the web: the same side effects a server
         // answer carries (inbox rows done, stack close, override scoring).
@@ -469,7 +582,9 @@ export async function applyPatches(
         // dismiss/stash path funnels through here — the inbox shortcuts, the
         // palette, the /sessions toggle (patchConversation), and any future one.
         if (table === "conversations" && ((finalSafe as any).inbox_dismissed_at || (finalSafe as any).inbox_stashed_at)) {
-          await applyHideTransition(ctx, doc, finalSafe as any, { forceKill: opts?.forceKill, close, cause: opts?.cause });
+          // A close is a forced close on every rail (the gesture, a stub's re-key flush,
+          // an undo replay): its cascade stops the members the aside check scanned.
+          await applyHideTransition(ctx, doc, finalSafe as any, { forceKill: opts?.forceKill || close, close, cause: opts?.cause });
         }
         // The un-kill mirror: a patch CLEARING either hide stamp on a row that
         // had it is the restore/undo gesture (web restoreSession, the /sessions
@@ -541,6 +656,7 @@ export async function applyPatches(
       }
     }
   }
+  if (adoptions.length) deferred = await decideCloseAdoptions(ctx, userId, adoptions, deferred, !!scheduler);
   if (deferred) {
     await scheduler.runAfter(0, internal.dispatch.applyDeferredPatches, {
       user_id: userId, patches: deferred, force_kill: opts?.forceKill, close: opts?.close, cause: opts?.cause,
@@ -556,31 +672,53 @@ export async function applyPatches(
   }
 }
 
+/** The fields of one owners change as the web store dispatches it
+ *  (store/sessionOwnersSlice), and of a restored owner row in it. Anything
+ *  else is refused, and every value is then checked by applyOwnersChange's own
+ *  argument validator. */
+const OWNERS_CHANGE_KEYS = new Set(["add", "remove", "restore", "role", "release_parent", "restore_parent", "take_over", "adopt_parent", "detach_parent"]);
+const RESTORE_ROW_KEYS = ["user_id", "added_by", "added_at", "seen_at", "note"] as const;
+
+function ownersChangeArgs(conversationId: string, change: unknown): Record<string, unknown> {
+  if (!change || typeof change !== "object" || Array.isArray(change)) throw new Error("An owners change must be an object");
+  const c = change as Record<string, unknown>;
+  const extra = Object.keys(c).filter((k) => !OWNERS_CHANGE_KEYS.has(k));
+  if (extra.length) throw new Error(`An owners change takes no ${extra.join(", ")}`);
+  // A restored row carries only its own typed fields: never a conversation of its own.
+  const restore = Array.isArray(c.restore)
+    ? c.restore.map((r) => (r && typeof r === "object" ? Object.fromEntries(RESTORE_ROW_KEYS.filter((k) => k in r).map((k) => [k, (r as Record<string, unknown>)[k]])) : r))
+    : c.restore;
+  return { ...c, ...(restore !== undefined ? { restore } : {}), session_id: conversationId };
+}
+
+// A core that returns its refusal, thrown: the mutation rolls back and the
+// client's permanent-refusal path undoes the paint and toasts the reason.
+function refuseLoudly<T extends object>(r: T | { error: string }): T {
+  if ("error" in r) throw new Error(r.error);
+  return r;
+}
+
 const SIDE_EFFECTS: Record<string, HandlerFn> = {
   // Decisions (docs/architecture/decisions-as-documents.md D2 / D5). The web
   // patches sessionDecisions and decisionStacks on the draft first; these are
   // the server writes the optimistic rows reconcile against.
   reopenDecision: async (ctx, userId, [decisionId]: [string]) => reopenCore(ctx, userId, decisionId as Id<"session_decisions">),
-  // A person hands an open question to a teammate or a role, with a note; refused by return.
-  passDecision: async (ctx, userId, [decisionId, to, note]: [string, PassTarget, string | undefined]) => passCore(ctx, userId, decisionId, to, note),
+  // A person hands an open question to a teammate or a role, with a note.
+  // The three hand-offs throw a refusal: a returned one acks as a success, so
+  // the card painted as handed off while the server kept it in the person's queue.
+  passDecision: async (ctx, userId, [decisionId, to, note]: [string, PassTarget, string | undefined]) => refuseLoudly(await passCore(ctx, userId, decisionId, to, note)),
   // A person sends it up to the owner's manager, else the admins, with a required note.
-  escalateDecision: async (ctx, userId, [decisionId, note]: [string, string]) => escalateCore(ctx, userId, decisionId, note),
+  escalateDecision: async (ctx, userId, [decisionId, note]: [string, string]) => refuseLoudly(await escalateCore(ctx, userId, decisionId, note)),
+  snoozeDecision: async (ctx, userId, [decisionId, until, park]: [string, number | null, ParkWire | undefined]) => refuseLoudly(await snoozeCore(ctx, userId, decisionId, until, park)), // until null and no thing brings it back
   // A person takes a pass or an escalation back: the decision is routed as its session would route it now.
-  unassignDecision: async (ctx, userId, [decisionId]: [string]) => unassignCore(ctx, userId, decisionId),
+  unassignDecision: async (ctx, userId, [decisionId]: [string]) => refuseLoudly(await unassignCore(ctx, userId, decisionId)),
   // Who decides for which areas, from the map "Change areas" previewed; and Share out's previewed moves (decisionAreas.ts, decisionShareOut.ts).
   applyDecisionAreas: async (ctx, userId, [teamId, map]: [string, AreaAssignment[]]) => applyAreasCore(ctx, userId, teamId as Id<"teams">, map),
   shareOutDecisions: async (ctx, userId, [teamId, moves]: [string, Array<{ decision_id: string; to: string }>]) => shareOutCore(ctx, userId, teamId as Id<"teams">, moves),
-  // A decision's team thread (decisionThread.ts): comment, ask its session, edit or delete your own, resolve.
-  // A refusal is returned, not thrown: the outbox would redrive a throw forever.
-  askDecisionSession: async (ctx, userId, [decisionId, clientId]: [string, string]) => askDecisionCore(ctx, userId, { decision: decisionId, client_id: clientId }),
-  editDecisionComment: async (ctx, userId, [commentId, text]: [string, string]) => editDecisionCommentCore(ctx, userId, { comment_id: commentId, text }),
-  deleteDecisionComment: async (ctx, userId, [commentId]: [string]) => deleteDecisionCommentCore(ctx, userId, { comment_id: commentId }),
-  resolveDecisionThread: async (ctx, userId, [decisionId, resolved]: [string, boolean]) => resolveDecisionThreadCore(ctx, userId, { decision: decisionId, resolved }),
-  commentOnDecision: async (ctx, userId, [decisionId, text, clientId, parentId]: [string, string, string, string | undefined]) =>
-    commentCore(ctx, userId, { decision: decisionId, text, client_id: clientId, ...(parentId ? { parent_id: parentId } : {}) }),
-  // The name bundles from before the thread send under.
-  discussDecision: async (ctx, userId, [decisionId, text, clientId]: [string, string, string]) =>
-    commentCore(ctx, userId, { decision: decisionId, text, client_id: clientId }),
+  // A decision's team thread (decisionThread.ts) and each reader's re-explain (decisionReexplain.ts).
+  ...DECISION_THREAD_SIDE_EFFECTS,
+  ...REEXPLAIN_SIDE_EFFECTS,
+  ...SESSION_TAG_SIDE_EFFECTS,
   // `/btw` in a conversation's composer (sideAnswers.ts): a pending row the cheap model answers, never sent to the agent.
   askSideQuestion: async (ctx, userId, [conversationId, question, clientId]: [string, string, string]) =>
     askSideQuestionCore(ctx as any, userId, { conversation_id: conversationId, question, client_id: clientId }),
@@ -619,6 +757,15 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   // the core through here. `target` carries the owner-set arithmetic
   // ({ owners, mode }) or a role; `note` rides the reparent into the line the
   // session and role are told.
+  // The owners menu's Save, take it over and Add me (the session_owners
+  // model): through the public applyOwnersChange, so its argument validator
+  // checks every field and its notifications fire, in this transaction.
+  // Acking a handoff: stamps the viewer's owner row seen. A no-op for a
+  // non-owner, or an id the server cannot resolve (an optimistic stub).
+  clearAssignedPing: async (ctx, _userId, [conversationId]: [string]) =>
+    ctx.runMutation!((api as any).sessionOwnership.ackSessionAssignment, { session_id: conversationId }),
+  applySessionOwners: async (ctx, _userId, [conversationId, change]: [string, unknown]) =>
+    ctx.runMutation!((api as any).sessionOwnership.applyOwnersChange, ownersChangeArgs(conversationId, change)),
   reparentOrgSession: async (ctx, _userId, [conversationId, target, opts]: [string, any, { note?: string; from_session?: string } | undefined]) => {
     return await ctx.runMutation!((api as any).orgRoles.reparentSession, {
       conversation_id: conversationId,
@@ -631,7 +778,17 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     return await ctx.runMutation!((api as any).orgRoles.reparent, { role_id: roleId, reports_to: reportsTo, ...(note ? { note } : {}) });
   },
   // A person reports to a person (orgPeople.ts); null lets them report to nobody.
-  reparentOrgPerson: async (ctx, _userId, [teamId, userId, to]: [string, string, string | null]) => ctx.runMutation!((api as any).orgPeople.reparentPerson, { team_id: teamId, user_id: userId, reports_to_user_id: to }),
+  // `to` is the whole list of managers (org-people.md P3); a bare id or null is the one-person shape queued before it.
+  // Who reports to a team role (org-people.md P3): written into each person's managers by orgRoles.performSetReports.
+  setRolePeople: async (ctx, _userId, [_teamId, roleId, userIds]: [string, string, string[]]) => ctx.runMutation!((api as any).orgRoles.setReports, { role_id: roleId, set: userIds }),
+  reparentOrgPerson: async (ctx, _userId, [teamId, userId, to]: [string, string, Array<{ kind: "user"; user_id: string } | { kind: "role"; role_id: string }> | string | null]) =>
+    ctx.runMutation!((api as any).orgPeople.reparentPerson, { team_id: teamId, user_id: userId, ...(Array.isArray(to) ? { managers: to } : { reports_to_user_id: to }) }),
+  // Everyone a role reports to, the drawn line first (orgRoles.setManagers, org-people.md P3).
+  setOrgRoleManagers: async (ctx, _userId, [roleId, managers]: [string, Array<{ kind: "user"; user_id: string } | { kind: "role"; role_id: string }>]) =>
+    ctx.runMutation!((api as any).orgRoles.setManagers, { role_id: roleId, managers }),
+  // A person's profile (orgPeople.setProfile, org-people.md P4); the store paints it first.
+  setOrgPersonProfile: async (ctx, _userId, [teamId, userId, patch]: [string, string, { title?: string; focus?: string; labels?: string[]; about?: string }]) =>
+    ctx.runMutation!((api as any).orgPeople.setProfile, { team_id: teamId, user_id: userId, ...patch }),
   createOrgRole: async (ctx, _userId, [input]: [any]) => {
     // The hire form (org-init.md O3) creates and provisions in one gesture and
     // may set caps; the plain add-a-role path passes neither. Caps have their
@@ -734,11 +891,16 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     if (!(ctx.db as any).normalizeId("projects", projectId)) return null;
     return await ctx.runMutation!((api as any).lineTrial.raiseLimits, { project: projectId, max_runs: maxRuns, cap_usd: capUsd });
   },
-  // "Re-ask" on a trial run paused where no answer can land (lineActions
-  // reaskTrialRunCore): its machine asks the run again.
+  // "Re-ask" on a run paused where no answer can land (lineActions
+  // reaskOnRunMachineCore): its machine asks the run again. From the trial's
+  // pane by problem, and from a decision's own page by decision.
   trialReask: async (ctx, userId, [taskId]: [string]) => {
     if (!(ctx.db as any).normalizeId("tasks", taskId)) return null;
-    return await reaskTrialRunCore(ctx, userId, taskId);
+    return await reaskOnRunMachineCore(ctx, userId, taskId);
+  },
+  reaskDecision: async (ctx, userId, [decisionId]: [string]) => {
+    if (!(ctx.db as any).normalizeId("session_decisions", decisionId)) return null;
+    return await reaskDecisionCore(ctx, userId, decisionId as Id<"session_decisions">);
   },
   // A person's verdict on one decision a line step made (line-workspace.md
   // LW4); null takes it back. The label lands where the run lives.
@@ -1005,12 +1167,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
       git_root: path,
     });
     const now = Date.now();
-    await ctx.db.insert("daemon_commands", {
-      user_id: userId,
-      command: "kill_session" as const,
-      args: JSON.stringify({ conversation_id: convId, cause: "web:switchProject" }),
-      created_at: now,
-    });
+    await killUnlessQueued(ctx, userId, conv, "web:switchProject", now);
     const daemonType = fromConvexAgentType(conv.agent_type);
     await enqueueStartSession(ctx, userId, {
       conversationId: convId as Id<"conversations">,
@@ -1021,7 +1178,9 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     });
   },
 
-  createSession: async (ctx, userId, [opts]: [{ agent_type?: string; project_path?: string; git_root?: string; session_id?: string; linked_object?: { type: string; id: string }; model?: string; effort?: string; isolated?: boolean; worktree_name?: string; stable_mode?: string; stable_exclude?: string[]; target_device_id?: string; cloud_device_id?: string; cloud_workspace?: string; cloud_start_from?: string; agent_definition?: string; private?: boolean; first_message?: string; first_message_client_id?: string; project_id?: string; project_default?: boolean; new_project?: { title: string; client_key?: string; description?: string; team_id?: string } }]) => {
+  createSession: async (ctx, userId, [opts]: [{ agent_type?: string; project_path?: string; git_root?: string; session_id?: string; linked_object?: { type: string; id: string }; model?: string; effort?: string; isolated?: boolean; worktree_name?: string; stable_mode?: string; stable_exclude?: string[]; target_device_id?: string; target_picked?: boolean; cloud_device_id?: string; cloud_workspace?: string; cloud_start_from?: string; agent_definition?: string; claude_profile?: string; codex_profile?: string; opencode_profile?: string; private?: boolean; team?: boolean; team_visibility?: string; first_message?: string; first_message_client_id?: string; project_id?: string; project_default?: boolean; new_project?: { title: string; client_key?: string; description?: string; team_id?: string }; priority?: string; /** Ignored: a tab from before milestones went still sends them (pl-1199). */ priority_step?: string; plan?: string; /** Started to do the linked task (SessionStart). */ task_start?: boolean; fire_and_forget?: boolean; first_message_images?: string[] }]) => {
+    // Fire and forget: this same create, out of sight, with the request as its first turn (spawn.ts).
+    if (opts.fire_and_forget && !isHostedAgentType(opts.agent_type)) return await createFireAndForget(ctx, userId, opts, (rest) => SIDE_EFFECTS.createSession(ctx, userId, [rest]));
     // A hosted conversation (the simple lane's assistant) runs in this
     // backend: no device, no daemon command. Its start queues the first
     // message in the same transaction, idempotent on session_id like below.
@@ -1031,6 +1190,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     const onCastMachine = isHostedAgentType(opts.agent_type) && castMachinesEnabledFor(userId);
     if (onCastMachine) opts = { ...opts, agent_type: "pi", target_device_id: undefined, cloud_device_id: undefined };
     if (handThread && isHostedAgentType(opts.agent_type)) throw new Error("A thread can only be handed to an agent on a machine");
+    refuseHostedClaudeProfile(opts);
     if (isHostedAgentType(opts.agent_type)) {
       const started = await startHostedConversationFor(ctx as any, userId, {
         session_id: opts.session_id,
@@ -1046,6 +1206,8 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
           await (ctx as any).scheduler?.runAfter(0, internal.sessionOwnership.reconcileHold, { conversation_id: started.conversation_id });
         }
       }
+      // A replayed create (the outbox re-firing) links nothing again.
+      if (started.created) await linkStartedSession(ctx, userId, started.conversation_id, opts);
       return started.conversation_id;
     }
     const sessionId = opts.session_id || crypto.randomUUID();
@@ -1109,6 +1271,9 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     // agent box (runner ≠ caller) or a foreign/laptop device id is refused
     // before any row exists.
     if (opts.cloud_device_id) await resolveCloudDevice(ctx, runnerUserId, opts.cloud_device_id);
+    // A Claude provider profile is refused here, before any row exists, or pins the create to its machine.
+    const profiled = await opencodeProfileCreate(ctx, runnerUserId, fromConvexAgentType(agentType), await codexProfileCreate(ctx, runnerUserId, fromConvexAgentType(agentType), await claudeProfileCreate(ctx, runnerUserId, fromConvexAgentType(agentType), opts)));
+    opts = profiled.opts;
 
     const mappings = await ctx.db
       .query("directory_team_mappings")
@@ -1156,7 +1321,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
       (opts.linked_object?.type === "plan" && opts.linked_object.id
         ? (opts.linked_object.id as Id<"plans">)
         : undefined);
-    const parentConversationId = await resolveWorkerParentConversation(ctx, userId, workerPlanId);
+    const parentConversationId = await resolveWorkerParentConversation(ctx, userId, workerPlanId, { task: linkedTask });
 
     // Born in the project its composer named (session-projects.md SP1). A
     // team project routes the session to its team when the folder names none;
@@ -1171,13 +1336,59 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
       : null;
     const project = newProjectId ? await ctx.db.get(newProjectId) : await readableProject(ctx, userId, opts.project_id);
     const projectId = project?._id ?? null;
+    // No project named and nothing else placing the session: the person's repo link does (session-projects.md SP7).
+    const linkPlacement = await placeByLinkOnCreate(ctx, userId, { project, parent: parentConversationId, task: linkedTask, plan: workerPlanId, folder: conversationPath, session: { git_remote_url: resolvedGitRemoteUrl, git_root: resolvedGitRoot, project_path: resolvedProjectPath, owner_device_id: opts.target_device_id ?? opts.cloud_device_id }, runner: runnerUserId });
     if (project?.team_id && !resolvedTeamId && (await isTeamMember(ctx as any, userId, project.team_id))) resolvedTeamId = project.team_id;
+    // Started from a priority: where nothing the person set names a
+    // team (no folder rule, no project or task team), the priority's
+    // workspace routes the session, in place of a team guessed from nowhere.
+    // A folder or project the person mapped to a team always wins, and
+    // sharing is only ever what the folder rule or their own pick gives: a
+    // Start never widens who reads a session. Where that leaves the session
+    // outside the priority's workspace, the link is refused (linkSession) and
+    // the composer says why (web lib/priorityStartLink).
+    const startIn = await startWorkspace(ctx, userId, opts.priority);
+    const mappedByPerson = !!matchDirectoryMapping(mappings, conversationPath) || !!project?.team_id || !!linkedTask?.team_id;
+    if (startIn && !mappedByPerson) resolvedTeamId = startIn.team ?? undefined;
     if (handChannel && String(resolvedTeamId ?? "") !== String(handChannel.team_id)) opts = { ...opts, private: true };
+    // Team (the composer's Personal | Team switch): a team session, owned by
+    // everyone on the team and read whole by them, on the team buildShareUpdate
+    // resolves. Behind the team's Team sessions feature. Personal sends nothing,
+    // so the folder rule decides as it always has.
+    let teamSession = false;
+    if (opts.team && !opts.private) {
+      const share = await buildCreationShare(ctx, { team_id: resolvedTeamId, git_root: resolvedGitRoot, project_path: resolvedProjectPath, git_remote_url: resolvedGitRemoteUrl }, userId);
+      // Only where that team has Team sessions on: elsewhere the pick changes
+      // nothing and the session starts as it always would.
+      if (share.team_id && await canUseTeamSessions(ctx as any, share.team_id)) {
+        resolvedTeamId = share.team_id;
+        isPrivate = false;
+        autoShared = false;
+        teamSession = true;
+      }
+    }
+    // What the team sees, picked in the composer (Hidden is `private` above):
+    // Summary or Full shares it from the first write, on the team a Team pick
+    // would land on, as a manual share the folder rule never revisits.
+    const pickedVisibility = !opts.private && !teamSession && (opts.team_visibility === "summary" || opts.team_visibility === "full")
+      ? opts.team_visibility : undefined;
+    let sharedVisibility: "summary" | "full" | undefined;
+    if (pickedVisibility) {
+      const share = await buildCreationShare(ctx, { team_id: resolvedTeamId, git_root: resolvedGitRoot, project_path: resolvedProjectPath, git_remote_url: resolvedGitRemoteUrl }, userId);
+      if (share.team_id) {
+        resolvedTeamId = share.team_id;
+        isPrivate = false;
+        autoShared = false;
+        sharedVisibility = pickedVisibility;
+      }
+    }
     const conversationId = await ctx.db.insert("conversations", {
+      runs_in_parent: false,
       user_id: runnerUserId,
       ...(runnerUserId !== userId ? { author_user_id: userId } : {}),
       team_id: resolvedTeamId,
-      ...(projectId ? { project_id: projectId } : {}),
+      ...(projectId ? { project_id: projectId } : linkPlacement),
+      ...profiled.fields,
       agent_type: agentType,
       session_id: sessionId,
       project_path: resolvedProjectPath,
@@ -1191,8 +1402,10 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
       // no folder rule can share it.
       ...(opts.private
         ? { is_private: true, team_visibility: "private" as const }
-        : { is_private: isPrivate, auto_shared: autoShared || undefined }),
+        : { is_private: isPrivate, auto_shared: autoShared || undefined, ...(teamSession ? { team_visibility: "full" as const } : sharedVisibility ? { team_visibility: sharedVisibility } : {}) }),
       status: "active" as const,
+      // Named from its first frame by what it is for, until the titler runs.
+      ...provisionalTitle(opts.first_message, linkedTask?.title),
       ...(linkedTask ? { active_task_id: linkedTask._id } : {}),
       // Stamp the plan so the inbox can group plan workers even without a viable
       // parent session to nest under (the grouping fallback).
@@ -1210,6 +1423,11 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
 
     await ctx.db.patch(conversationId, { short_id: conversationId.toString().slice(0, 7) });
     await retainSessionCreator(ctx, conversationId, userId, runnerUserId);
+    // A team session has no person owners: the team owns it.
+    if (teamSession && resolvedTeamId) {
+      await setSessionOwnerRows(ctx, conversationId, [], userId);
+      await addSessionTeamOwnerRow(ctx, conversationId, resolvedTeamId, userId);
+    }
     if (projectId && (opts.project_default || newProjectId)) await claimProjectDefaultSession(ctx, projectId, conversationId);
     // A session born bound to a task or plan a lead owns is the lead's (S35).
     if (linkedTask || workerPlanId) await (ctx as any).scheduler?.runAfter(0, internal.sessionOwnership.reconcileHold, { conversation_id: conversationId });
@@ -1228,20 +1446,20 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
       );
     }
     if (handThread) await handThreadToSession(ctx as any, userId, (await ctx.db.get(conversationId))!, handThread);
+    // Started from a priority: mapped to it, after any task link, so the priority the person chose wins.
+    await linkStartedSession(ctx, userId, conversationId, opts);
+    // Started to do the task (a composer opened on it), as spawnSessionForTask starts one: its issue hears a
+    // session took it and its first message carries the brief (withTaskBrief). A chat about the task is neither.
+    const startedTask = opts.task_start ? linkedTask : null;
+    if (startedTask) {
+      await ctx.db.patch(conversationId, { task_start: true });
+      await notePickupOnIssue(ctx, startedTask, conversationId);
+    }
 
     const daemonType = fromConvexAgentType(agentType);
-    // Per-session model/effort (validated against the shared contract; "default"
-    // = omit). Stamped on the conversation so the badge is right from t=0 — the
-    // rollup confirms/corrects from the first turn's switch echo or model field.
-    const modelOpt = opts.model ? findModelOption(agentType, opts.model) : undefined;
-    const effortOk = opts.effort && AGENT_MODEL_CONFIG[modelAgentKey(agentType)]?.efforts.includes(opts.effort);
-    const requestedModel = modelOpt?.cliAlias ? modelOpt.key : undefined;
-    if (requestedModel || effortOk) {
-      await ctx.db.patch(conversationId, {
-        ...(requestedModel ? { model: daemonType === "claude" ? `claude-${requestedModel}` : requestedModel } : {}),
-        ...(effortOk ? { effort: opts.effort } : {}),
-      });
-    }
+    // Per-session model/effort, stamped on the row and passed to the start: what the composer picked, else the
+    // task's own execution hints on a start to do it (task-graph.md TG8).
+    const launch = await stampLaunchModel(ctx, conversationId, agentType, { model: opts.model ?? startedTask?.model, effort: opts.effort ?? startedTask?.effort });
     // A cloud session starts nowhere yet: the browser cannot SSH, so an online
     // local daemon prepares the host (wake, refresh the checkout, acquire a
     // worktree) and then places the row, and placement is what enqueues the
@@ -1289,6 +1507,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
       projectPath: resolvedProjectPath || resolvedGitRoot,
       gitRoot: resolvedGitRoot,
       createdAt: now,
+      queueable: !(opts as any)[START_UNQUEUED],
       // The human behind the create: lets the chokepoint upgrade a dropdown
       // pick of the runner's own cloud host to placement (mobile has no cloud
       // toggle; it sends target_device_id alone).
@@ -1299,13 +1518,12 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
       // worktree" toggle silently did nothing until a later project switch.
       ...(opts.isolated ? { isolated: true } : {}),
       ...(opts.worktree_name ? { worktreeName: opts.worktree_name } : {}),
-      // The machine picked on the new-session page. Web creates are deferred to
-      // the first send, so the pick rides the create itself — there is no blank
-      // conversation to reconfigure beforehand (reconfigureSession serves the
-      // eager-create surfaces, e.g. mobile).
-      ...(opts.target_device_id ? { targetDeviceId: opts.target_device_id } : {}),
-      ...(requestedModel ? { model: requestedModel } : {}),
-      ...(effortOk ? { effort: opts.effort } : {}),
+      // The machine on the new-session page. Web creates are deferred to the first send, so it rides the create
+      // itself: there is no blank conversation to reconfigure beforehand (reconfigureSession serves the eager-create
+      // surfaces, e.g. mobile). target_picked false is the picker's untouched default, which the work queue does not
+      // pin to; an older tab sends none, a pin as before.
+      ...(opts.target_device_id ? { targetDeviceId: opts.target_device_id, ...(opts.target_picked === false ? { targetIsDefault: true } : {}) } : {}),
+      ...launch,
       ...(opts.stable_mode ? { stableMode: opts.stable_mode } : {}),
       ...(opts.stable_exclude?.length ? { stableExclude: opts.stable_exclude } : {}),
       ...(asDef.definition ? { definition: asDef.definition } : {}),
@@ -1329,7 +1547,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     const conversation = await ctx.db.get(convId as Id<"conversations">);
     if (!conversation) throw new Error("conversation_deleted");
     if (!(await canSendProductMessage(ctx, userId, conversation))) throw new Error("Unauthorized");
-    return await enqueuePendingMessage(ctx, conversation, userId, { content, client_id: clientId, human: true, ...composerChannel(typed), queue: true });
+    return await enqueuePendingMessage(ctx, conversation, userId, { content: await composerSendContent(ctx, conversation._id, userId, content), client_id: clientId, human: true, ...composerChannel(typed), queue: true });
   },
   releaseQueued: async (ctx, userId, [convId]: [string]) =>
     releaseQueuedForUser(ctx, userId, convId as Id<"conversations">),
@@ -1374,7 +1592,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     const stampQuotes = quoteClientIds && clientId ? quoteClientIds : undefined;
     const waiting = await quotesWaiting(ctx, conversation._id, stampQuotes);
     const queued = await enqueuePendingMessage(ctx, conversation, userId, {
-      content,
+      content: await withTaskBrief(ctx, conversation, await composerSendContent(ctx, conversation._id, userId, content), clientId),
       image_storage_ids: imageIds?.length ? (imageIds as any) : undefined,
       client_id: clientId,
       human: true,
@@ -1474,12 +1692,18 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     performSetProviderKey(ctx as any, userId, deviceId, change),
   // Settings > Daemon's Update: the web paints the row's request; the row
   // itself is what the device's next beat picks up.
-  requestDeviceUpdate: async (ctx, userId, [deviceId]: [string]) =>
-    performRequestDeviceUpdate(ctx as any, userId, deviceId),
+  requestDeviceUpdate: async (ctx, userId, [deviceId, version]: [string, string?]) =>
+    performRequestDeviceUpdate(ctx as any, userId, deviceId, version ?? undefined),
   // Settings > Devices' name and icon: the web paints the roster row (or the
   // agent box's settings row); the device row is the server home.
   setDeviceAppearance: async (ctx, userId, [deviceId, change, ownerUserId]: [string, DeviceAppearanceChange, string | undefined]) =>
     performSetDeviceAppearance(ctx as any, userId, deviceId, change, ownerUserId as Id<"users"> | undefined),
+  // Settings > Devices' per-profile name, icon and color: same shape, same owner rule.
+  setClaudeProfileLook: async (ctx, userId, [deviceId, profileId, change]: [string, string, { name?: string; icon?: string; color?: string }]) =>
+    performSetClaudeProfileLook(ctx as any, userId, deviceId, profileId, change),
+  // The same for an agent after Claude (Codex): its looks are keyed by agent, then profile id.
+  setAgentProfileLook: async (ctx, userId, [deviceId, agent, profileId, change]: [string, string, string, { name?: string; icon?: string; color?: string }]) =>
+    performSetAgentProfileLook(ctx as any, userId, deviceId, agent, profileId, change),
 
   linkConversation: async (ctx, userId, [objectType, objectId, conversationId]: [string, string, string]) => {
     await linkConversationToObject(
@@ -1550,18 +1774,21 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     if (conv.user_id.toString() !== userId.toString()) throw new Error("Unauthorized");
     // Sharing must guarantee a team_id (buildShareUpdate); locking forces the
     // private visibility marker. Never let is_private:false and team_id diverge.
+    await refuseHidingTeamSession(ctx as any, conv._id, { is_private: isPrivate });
     const updates = isPrivate
-      ? { is_private: true as const, team_visibility: "private" as const }
+      ? PRIVATE_LOCK
       : await buildShareUpdate(ctx, conv, userId);
     // Also rewrites linked work items' stored access key.
     await patchConversationVisibility(ctx, conv, updates);
   },
-
+  moveSessionToWorkspace: (ctx, userId, [convId, teamId]: [string, string | null]) => moveConversationToWorkspace(ctx, userId, convId, teamId),
   // "Anyone with the link" on (a client-minted token) or off (null). share_token
   // is not a dispatchable field, so this is its only web write path.
   setShareLink: async (ctx, userId, [convId, token]: [string, string | null]) => {
     await writeShareLink(ctx, userId, convId, token ?? null);
   },
+  // A signed-in viewer trades a presented share token for a durable redemption.
+  redeemShareToken: async (ctx, userId, [token]: [string]) => redeemShareTokenFor(ctx, userId, token),
 
   // Guest suggestions on a shared session (guestSuggestions.ts), owner only.
   // The client already shows the switch flipped and the decided card gone.
@@ -1603,6 +1830,41 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     await setWeeklyCardEnabledFor(ctx, userId, enabled === true);
   },
 
+  // A person's controls over their priorities (priorities.ts; web store/prioritiesSlice).
+  // The API's own mutations, so the owner, feature and step checks are theirs.
+  movePriority: async (ctx, _userId, [shortId, to]: [string, number | "up" | "down"]) =>
+    to === "up" ? ctx.runMutation!((api as any).priorities.moveUp, { short_id: shortId })
+      : to === "down" ? ctx.runMutation!((api as any).priorities.moveDown, { short_id: shortId })
+        : ctx.runMutation!((api as any).priorities.moveTo, { short_id: shortId, to }),
+  ...MILESTONE_VERBS,
+  setPriorityAside: async (ctx, _userId, [shortId]: [string]) => ctx.runMutation!((api as any).priorities.setAside, { short_id: shortId }),
+  restorePriority: async (ctx, _userId, [shortId]: [string]) => ctx.runMutation!((api as any).priorities.restore, { short_id: shortId }),
+  closePriority: async (ctx, _userId, [shortId]: [string]) => ctx.runMutation!((api as any).priorities.close, { short_id: shortId }),
+  snoozePriority: async (ctx, _userId, [shortId, until]: [string, number | null]) => ctx.runMutation!((api as any).priorities.snooze, { short_id: shortId, until }),
+  archivePriority: async (ctx, _userId, [shortId, archived]: [string, boolean]) => ctx.runMutation!((api as any).priorities.archive, { short_id: shortId, archived }),
+  renamePriorityTitle: async (ctx, _userId, [shortId, title]: [string, string]) => ctx.runMutation!((api as any).priorities.renameTitle, { short_id: shortId, title }),
+  markPriorityDone: async (ctx, _userId, [shortId]: [string]) => ctx.runMutation!((api as any).priorities.markDone, { short_id: shortId }),
+  // The undo of the person's own done (web lib/priorityWrites records it, on web and the phone): the state the press replaced comes back.
+  undoPriorityDone: async (ctx, _userId, [shortId, prior]: [string, Record<string, unknown>]) => ctx.runMutation!((api as any).priorities.undoDone, { short_id: shortId, prior }),
+  mergePriority: async (ctx, _userId, [shortId, into]: [string, string]) => ctx.runMutation!((api as any).priorities.merge, { short_id: shortId, into }),
+  passPriority: async (ctx, _userId, [shortId, to]: [string, { id: string }]) => ctx.runMutation!((api as any).priorities.pass, { short_id: shortId, to: to.id }),
+  // The second argument is the priority the web painted the session off; the mutation reads the session's own. The
+  // fourth, a milestone key, is ignored: a running tab still sends it (pl-1199 follow-up: drop it once none does).
+  movePrioritySession: async (ctx, _userId, [session, _from, shortId]: [string, string, string, string | null]) => ctx.runMutation!((api as any).priorities.moveSession, { session, short_id: shortId }),
+  movePriorityTask: async (ctx, _userId, [task, _from, shortId]: [string, string, string]) => ctx.runMutation!((api as any).priorities.moveTask, { task, short_id: shortId }),
+  prioritySessionNotThis: async (ctx, _userId, [session]: [string, string]) => ctx.runMutation!((api as any).priorities.sessionNotThis, { session }),
+  createPriority: async (ctx, _userId, [client_key, { from: _from, ...init }]: [string, { workspace: string; title: string; task?: string; from_call?: string; call_item?: string; from?: string }]) => ctx.runMutation!((api as any).priorities.create, { client_key, ...init }),
+  // Must-deliver on the web (its outbox re-drives it until acknowledged): the client key stores it once.
+  // Web sends [shortId, text, clientKey]; a tab from before pl-1199 sends a milestone key third and the client key fourth
+  // (pl-1199 follow-up: drop the four-argument form once none does).
+  correctPriority: async (ctx, _userId, args: [string, string, string | null | undefined, string?]) => {
+    const [shortId, text] = args;
+    const clientKey = args.length >= 4 ? args[3] : args[2];
+    return ctx.runMutation!((api as any).priorities.correct, { short_id: shortId, text, ...(clientKey ? { client_key: clientKey } : {}) });
+  },
+  deletePriorityCorrection: async (ctx, _userId, [correctionId]: [string]) => ctx.runMutation!((api as any).priorities.deleteCorrection, { correction_id: correctionId }),
+  runPriorities: async (ctx, _userId, [workspace]: [string]) => ctx.runMutation!((api as any).priorities.run, { workspace }),
+
   // A member's level for a whole team (settings, the share-in-full nudge).
   // Distinct from setTeamVisibility below, which is one conversation's override.
   setTeamMembershipVisibility: async (ctx, userId, [teamId, visibility, mode]: [string, string, "everything" | "going_forward" | undefined]) => {
@@ -1615,6 +1877,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   setTeamVisibility: async (ctx, userId, [convId, visibility]: [string, "summary" | "full" | null]) => {
     const conv = await ctx.db.get(convId as Id<"conversations">);
     if (!conv || conv.user_id.toString() !== userId.toString()) throw new Error("Unauthorized");
+    await refuseHidingTeamSession(ctx as any, conv._id, { team_visibility: visibility });
     // Setting any team visibility shares the conversation, so guarantee a
     // team_id alongside it (else it's shared-with-nobody).
     const updates = await buildShareUpdate(ctx, conv, userId);
@@ -1830,6 +2093,11 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     await (ctx as any).runMutation(api.projects.webUpdate, { id, ...charterWire(fields) });
   },
 
+  // Your icon for a repo (projects.setRepoIcon): the store paints the row, this is the authoritative write.
+  setRepoIcon: async (ctx, userId, [repoKey, choice]: [string, string]) => {
+    await (ctx as any).runMutation(api.projects.setRepoIcon, { repo_key: repoKey, choice });
+  },
+
   // An edit of a project's .codecast/line.toml from /line/settings (pl-838).
   // The file is the truth, so the store's paint is only a preview: this asks
   // the daemon on the machine that published the profile to apply the edits
@@ -1926,6 +2194,21 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   deployTarget: async (ctx, userId, [clientKey, teamId, repository, target, action, of]: [string, string, string, string, "deploy" | "redeploy" | "rollback", string | null]) => {
     if (!isServerId(teamId)) throw new ConvexError("The team is still being created");
     return await requestTargetDeployCore(ctx, userId as Id<"users">, { team_id: teamId as Id<"teams">, repository, target, action, ...(of ? { of } : {}), client_key: clientKey });
+  },
+  // "Pause" and "Lift" on the Deploys page (deploys.md DP17): a repository's production, held as the CLI holds it.
+  pauseProduction: async (ctx, userId, [teamId, repository, reason]: [string, string, string]) => {
+    if (!isServerId(teamId)) throw new ConvexError("The team is still being created");
+    return await pauseFor(ctx, userId as Id<"users">, { team_id: teamId as Id<"teams">, repository, reason });
+  },
+  liftProductionPause: async (ctx, userId, [teamId, repository]: [string, string]) => {
+    if (!isServerId(teamId)) throw new ConvexError("The team is still being created");
+    return await liftFor(ctx, userId as Id<"users">, { team_id: teamId as Id<"teams">, repository });
+  },
+  // "Roll back" on the Deploys page for a target whose deploys run as a workflow (DP19): pause, queue the rollback,
+  // file what ends it. The requested deploy supersedes the page's stub by its client key.
+  rollbackProduction: async (ctx, userId, [clientKey, teamId, repository, target, of, reason]: [string, string, string, string, string | null, string]) => {
+    if (!isServerId(teamId)) throw new ConvexError("The team is still being created");
+    return await rollbackFor(ctx, userId as Id<"users">, { team_id: teamId as Id<"teams">, repository, target, ...(of ? { of } : {}), reason, client_key: clientKey });
   },
   // "Stop the run" on a run far past its usual time: it ends as a person's cancel, and its task says so.
   stopLineRun: async (ctx, userId, [runId]: [string]) => {
@@ -2056,9 +2339,12 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   // A decline names "requested": a request filled since then is kept (secrets.remove).
   removeSecret: async (ctx, userId, [id, only]: [string, "requested" | undefined]) =>
     liveSecretWrite(ctx, id, () => (ctx as any).runMutation(api.secrets.remove, { ref: id, ...(only ? { only } : {}) })),
-  // `grant`: the Touch ID grant string turning it off spends.
+  // `grant`: the passkey grant string turning it off spends.
   setSecretAskFirst: async (ctx, userId, [id, askFirst, grant]: [string, boolean, string?]) =>
     liveSecretWrite(ctx, id, () => (ctx as any).runMutation(api.secrets.setAskFirst, { ref: id, ask_first: askFirst, grant })),
+  // `grant`: the passkey grant string turning it off spends.
+  setSecretTouchId: async (ctx, userId, [id, touchId, grant]: [string, boolean, string?]) =>
+    liveSecretWrite(ctx, id, () => (ctx as any).runMutation(api.secrets.setTouchId, { ref: id, touch_id: touchId, grant })),
   addIssueSyncSource: async (ctx, userId, [opts]: [any]) => {
     return await (ctx as any).runMutation(api.issueSync.addSource, {
       provider: opts.provider,
@@ -2090,6 +2376,8 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     if (!isServerId(id)) return;
     await (ctx as any).runMutation(api.issueSync.removeSource, { id });
   },
+  setMcpTool: async (ctx, userId, [id, enabled, hash]: [string, boolean, string?]) => { if (opsRowId(ctx, "mcp_server_tools", id)) refuseOnError(await (ctx as any).runMutation((api as any).mcpServers.setToolEnabled, { tool_id: id, enabled, hash })); },
+  removeMcpServer: async (ctx, userId, [id]: [string]) => { if (opsRowId(ctx, "mcp_servers", id) && await (ctx.db as any).get(id)) refuseOnError(await (ctx as any).runMutation((api as any).mcpServers.removeById, { server_id: id })); },
 
   // The Ops page (external-data.md X10, web store/opsSlice.ts). Each gesture
   // lands through the public function `cast sources|events|app` calls, which
@@ -2313,11 +2601,21 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   setTeamDefaultFlow: async (ctx, _userId, [teamId, slug]: [string, string | null]) => {
     return await ctx.runMutation!((api as any).teams.setDefaultFlow, { team_id: teamId as Id<"teams">, slug });
   },
+  setTeamAppsPolicy: async (ctx, _userId, [teamId, fields]: [string, { install?: boolean; full_access?: boolean }]) => {
+    return await ctx.runMutation!((api as any).teams.setAppsPolicy, { team_id: teamId as Id<"teams">, install: fields.install, full_access: fields.full_access });
+  },
+  setTeamRecordHuddles: async (ctx, _userId, [teamId, on]: [string, boolean]) => {
+    return await ctx.runMutation!((api as any).teams.setRecordHuddles, { team_id: teamId as Id<"teams">, on });
+  },
+
   setTeamWorkspaceAgent: async (ctx, _userId, [teamId, roleId]: [string, string | null]) => {
     return await ctx.runMutation!((api as any).anchors.setWorkspaceAgent, { team_id: teamId as Id<"teams">, role_id: roleId as Id<"org_roles"> | null });
   },
   setTeamMemberRole: async (ctx, _userId, [teamId, userId, role]: [string, string, "member" | "admin"]) => {
     return await ctx.runMutation!((api as any).teams.setMemberRole, { team_id: teamId as Id<"teams">, member_user_id: userId as Id<"users">, role });
+  },
+  setTeamMemberWorkingDays: async (ctx, _userId, [teamId, userId, days]: [string, string, number[] | null]) => {
+    return await ctx.runMutation!((api as any).decisionAreas.setWorkingDays, { team_id: teamId as Id<"teams">, member_user_id: userId as Id<"users">, days });
   },
   removeTeamMember: async (ctx, _userId, [teamId, userId]: [string, string]) => {
     return await ctx.runMutation!((api as any).teams.removeMember, { team_id: teamId as Id<"teams">, member_user_id: userId as Id<"users"> });
@@ -3004,37 +3302,26 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   },
   // Two arg shapes: the legacy [rootId] (old bundles and persisted outbox
   // entries, always a chat thread) and [kind, rootKey]. A comment key is
-  // `${conversation_id}:${anchor}`, so only its conversation half is an id.
+  // `${conversation_id}:${anchor}` and a decision's `decision:${id}`: the id is part of it.
   markThreadRead: async (ctx, _userId, args: [string] | [ThreadKind, string]) => {
     const [kind, rootKey] = args.length >= 2
       ? [args[0] as ThreadKind, String(args[1])]
       : ["chat" as ThreadKind, String(args[0])];
-    if (!["chat", "comment", "task", "page"].includes(kind)) return;
-    const idPart = kind === "comment" ? rootKey.split(":")[0] : rootKey;
-    if (!isServerId(idPart)) return;
+    if (!threadKeyForwardable(kind, rootKey)) return;
     return await ctx.runMutation!(api.threads.markRead, { kind, root_key: rootKey });
   },
   // One thread card's "done": archive the caller's own follow (threads.dismiss
   // deletes their thread_reads row). Same key rules as markThreadRead.
   dismissThread: async (ctx, _userId, args: [ThreadKind, string]) => {
     const [kind, rootKey] = [args[0] as ThreadKind, String(args[1])];
-    if (!["chat", "comment", "task", "page"].includes(kind)) return;
-    const idPart = kind === "comment" ? rootKey.split(":")[0] : rootKey;
-    if (!isServerId(idPart)) return;
+    if (!threadKeyForwardable(kind, rootKey)) return;
     return await ctx.runMutation!(api.threads.dismiss, { kind, root_key: rootKey });
   },
-  markAllThreadsRead: async (ctx, _userId, args: [string?] | [string | null | undefined, (ThreadKind | "all")?]) => {
-    const teamId = args[0] ?? undefined;
-    // A one-argument call is the legacy chat-only sweep (old bundles and
-    // persisted outbox entries). The unscoped every-kind sweep is opt-in: the
-    // new client sends the explicit "all" sentinel.
-    const kind = args.length === 1 ? "chat" : args[1];
-    return await ctx.runMutation!(api.threads.markAllRead, {
-      ...(teamId && isServerId(teamId) ? { team_id: teamId as Id<"teams"> } : {}),
-      ...(kind && kind !== "all" && ["chat", "comment", "task", "page"].includes(kind)
-        ? { kind: kind as ThreadKind }
-        : {}),
-    });
+  // Threads' "Mark all read": every workspace, one kind unless "all"; a kind this deployment does not know sweeps nothing.
+  markEveryThreadRead: async (ctx, _userId, args: [(ThreadKind | "all")?]) => {
+    const kind = args[0] ?? "all";
+    if (kind !== "all" && !(THREAD_KIND_NAMES as readonly string[]).includes(kind)) return;
+    return await ctx.runMutation!(api.threads.markAllRead, { every_workspace: true, ...(kind === "all" ? {} : { kind }) });
   },
   // The web's optimistic page reply: one comment onto a published page's
   // discussion, deduped server-side on (artifact, client_id) so an outbox
@@ -3162,11 +3449,11 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   setPinnedAgents: async (ctx, _userId, [agents]: [string[]]) => {
     return await ctx.runMutation!(api.users.setPinnedAgents, { agents });
   },
-  // The viewer's own settings on the users row (store actions paint
-  // currentUser first).
-  updateNotificationSettings: async (ctx, _userId, [patch]: [Record<string, any>]) => {
-    return await ctx.runMutation!(api.users.updateNotificationPreferences, patch as any);
+  // "Only my top priorities" (store setPriorityFocus paints currentUser.priority_focus first).
+  setPriorityFocus: async (ctx, _userId, [workspace, top]: [string, number | null]) => {
+    return await ctx.runMutation!(api.priorityFocus.set, { workspace, top });
   },
+  setSessionNotify: async (ctx, _userId, [conversation_id, level]: [string, any]) => ctx.runMutation!(api.sessionWatch.setLevel, { conversation_id, level }),
   setAgentPermissionModes: async (ctx, _userId, [modes]: [Record<string, any>]) => {
     return await ctx.runMutation!(api.users.updateAgentPermissionModes, modes as any);
   },
@@ -3190,6 +3477,26 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   },
   pinCallBoard: async (ctx, _userId, [roomKey]: [string]) => {
     return await ctx.runMutation!(api.callStage.pinCallBoard, { room_key: roomKey });
+  },
+  openCallBoard: async (ctx, _userId, [roomKey]: [string]) => {
+    return await ctx.runMutation!(api.callStage.openCallBoard, { room_key: roomKey });
+  },
+  // The call's Scribe (web useScribe): the claim answer goes back to the
+  // inviter, who spawns the agent only when it claimed the slot.
+  inviteScribe: async (ctx, _userId, [roomKey, auto]: [string, boolean?]) => {
+    return await ctx.runMutation!(api.transcriptsScribe.inviteScribe, { room_key: roomKey, ...(auto ? { auto: true } : {}) });
+  },
+  removeScribe: async (ctx, _userId, [roomKey, which]: [string, { target: string } | { claim: number } | { give_back: number }]) => {
+    return await ctx.runMutation!(api.transcriptsScribe.removeScribe, { room_key: roomKey, ...which });
+  },
+  // Point a live call's words at a session, doc or Slack thread (web useCallFeed),
+  // or seat the Scribe session a claimer spawned (lib/calls/scribeInvite).
+  addLiveRoute: async (
+    ctx,
+    _userId,
+    [transcriptId, route]: [string, { kind: "session" | "doc" | "slack"; target: string; mode: "live" | "after"; face?: boolean; role?: "scribe"; claim?: number }],
+  ) => {
+    return await ctx.runMutation!(api.transcripts.addRoute, { transcript_id: transcriptId as any, ...route });
   },
   setRoomTranscribeOff: async (ctx, _userId, [roomKey, off]: [string, boolean]) => {
     return await ctx.runMutation!(api.calls.setRoomTranscribeOff, { room_key: roomKey, off: !!off });
@@ -3260,6 +3567,32 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   setCallAgentFace: async (ctx, _userId, [transcriptId, target, face]: [string, string, boolean]) => {
     return await ctx.runMutation!(api.transcripts.setAgentFace, { transcript_id: transcriptId as Id<"transcripts">, target, face: !!face });
   },
+  // A voice note's speaker corrections (store assignCallSpeaker,
+  // confirmCallSpeaker, moveCallLineSpeaker paint them first).
+  assignCallSpeaker: async (
+    ctx,
+    _userId,
+    [transcriptId, key, assignment]: [string, string, { user_id?: string; name?: string; clear?: boolean }],
+  ) => {
+    return await ctx.runMutation!(api.transcripts.assignSpeaker, {
+      transcript_id: transcriptId as Id<"transcripts">,
+      key,
+      ...(assignment.user_id ? { user_id: assignment.user_id as Id<"users"> } : {}),
+      ...(assignment.name !== undefined ? { name: assignment.name } : {}),
+      ...(assignment.clear ? { clear: true } : {}),
+    });
+  },
+  confirmCallSpeaker: async (ctx, _userId, [transcriptId, key]: [string, string]) => {
+    return await ctx.runMutation!(api.transcripts.confirmSpeaker, { transcript_id: transcriptId as Id<"transcripts">, key });
+  },
+  moveCallLineSpeaker: async (ctx, _userId, [transcriptId, seq, key]: [string, number, string]) => {
+    return await ctx.runMutation!(api.transcripts.moveLineSpeaker, { transcript_id: transcriptId as Id<"transcripts">, seq, key });
+  },
+  // Settings › Voice, dictation and Phone (dispatchSettings.ts).
+  ...SETTINGS_SIDE_EFFECTS,
+  ...VAULT_SIDE_EFFECTS,
+  ...REPO_LINK_SIDE_EFFECTS,
+  setCallAgentMuted: async (ctx, _userId, [roomKey, conversationId, muted]: [string, string, boolean]) => await ctx.runMutation!(api.callFace.setAgentMuted, { room_key: roomKey, conversation_id: conversationId, muted: !!muted }),
   // A picture of the call taken off its public link (store
   // deleteCallFrameShare drops the row first). Already gone is acknowledged.
   deleteCallFrameShare: async (ctx, _userId, [shareId]: [string]) => {
@@ -3425,6 +3758,9 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   retryMigrationBatch: async (ctx, _userId, [batch_id]: [string]) => {
     return ctx.runMutation!(api.sessionMigrations.retryFailed, { batch_id });
   },
+  // The work queue on /resources (workQueue.ts): a drag, and Start now.
+  moveQueuedStart: async (ctx, _userId, [id, before_id]: [string, string | null]) => ctx.runMutation!(api.workQueue.move, { id: id as Id<"conversations">, before_id: before_id as Id<"conversations"> | null }),
+  startQueuedNow: async (ctx, _userId, [id]: [string]) => ctx.runMutation!(api.workQueue.startNow, { id: id as Id<"conversations"> }),
   // A live flow's switch (liveFlows.ts). Dispatch runs only as the signed-in
   // person, so an agent's API token never reaches it.
   setLiveFlowOn: async (ctx, userId, [id, on]: [string, boolean]) => {
@@ -3451,6 +3787,9 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   clearLiveFlowHold: async (ctx, userId, [id]: [string]) => {
     const flowId = ctx.db.normalizeId("live_flows", id);
     await clearHoldCore(ctx, userId, flowId ? await ctx.db.get(flowId) : null);
+  },
+  requestIdlePark: async (ctx, _userId, [device_id]: [string]) => {
+    return ctx.runMutation!(api.machineResources.requestIdlePark, { device_id });
   },
   setSessionBackground: async (ctx, _userId, [device_id, session_id, background]: [string, string, boolean]) => {
     return ctx.runMutation!(api.machineResources.setSessionBackground, { device_id, session_id, background });
@@ -3503,8 +3842,8 @@ const SESSION_COMMANDS = {
   resumeSession: api.users.resumeSession,
 };
 
-/** Start a session the way the composer does (createSession), for server code
- *  with no client to dispatch from: a project trigger's first run when the
- *  project has no main session yet (projectSources.fireProjectTrigger). */
+/** Start a session the way the composer does (createSession), for server code with no client to dispatch from:
+ *  a project trigger's first run when the project has no main session yet (projectSources.fireProjectTrigger).
+ *  Triggers never wait in the work queue, so it starts at once. */
 export const startSessionAsComposer = (ctx: HandlerCtx, userId: Id<"users">, opts: Record<string, any>): Promise<Id<"conversations">> =>
-  SIDE_EFFECTS.createSession(ctx, userId, [opts]);
+  SIDE_EFFECTS.createSession(ctx, userId, [{ ...opts, [START_UNQUEUED]: true }]);

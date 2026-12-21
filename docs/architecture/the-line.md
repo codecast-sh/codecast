@@ -266,12 +266,15 @@ field.
 
 ## L11. Limits
 
-Hands started by a run are unattended principals. Each opens with three
-lines (`unattendedOpening`, `packages/shared/contracts/unattended.ts`) that
-say only what is true of every unattended session: which step started it and
-that nobody is watching, that the run reads the outcome from the command the
-brief ends with (a pin when it names none), and that a decision which is a
-person's goes through `cast decide`, which pins the holder to a person. What one
+Hands started by a run are unattended principals. Each reads its work first,
+then how to work (`unattendedGuidance`, `packages/shared/contracts/unattended.ts`,
+FL12 in flows.md), which says only what is true of every unattended session:
+which step started it and that nobody is watching, the standard the work is
+held to (grounded in the record, fixed at the cause, simple, proven where
+people meet it, iterated until a round finds nothing), that the run reads the
+outcome from the command the brief ends with (a pin when it names none), and
+that a decision which is a person's goes through `cast decide`, which pins the
+holder to a person. What one
 station may do, such as committing and pushing its branch, is in that
 station's own prompt. A hand that settles with no message and no result
 never ran a turn, and one that shows no work for a while is killed (no
@@ -292,7 +295,9 @@ request. A line's change merges in either of two ways: the profile sets
 `[line.merge] auto`, or the role that owns the line holds the merge grant
 described below (`line_merge` on, a live merge authority, room in its daily
 limit). Under the grant the ship session merges through `cast line merge`,
-which checks the allowance again and counts the merge. A Ship pressed on the
+which checks the allowance again and counts the merge. It runs none of the
+default branch's before-merge steps (`[[ship.deploy]] stage = "before_push"`),
+so it refuses a change one of them covers and names the change flow instead. A Ship pressed on the
 pull request's page also merges.
 
 Written 2026-10-02. A line may end in a merge to the default branch, and it
@@ -383,7 +388,11 @@ count against the limit), then lands the branch: with a pull request named in
 the handoff's evidence, `gh pr merge --squash --match-head-commit <head>` once
 every check is green and the PR is open and mergeable, recording the PR's
 merge commit only once origin's default branch holds it; without one, a fast forward push onto the
-default branch. A branch the default branch has moved past lands its own
+default branch. A default branch GitHub protects, or one whose protection
+cannot be read, is never pushed to: the branch's open pull request merges on
+the same terms, and with none the step opens one and leaves the merge until
+its checks have run (an old onefix graph pushed past Union's required checks
+and turned main red, ct-95361). A branch the default branch has moved past lands its own
 commits replayed on top (authors, messages and session trailers kept, merges
 of the default branch into it dropped), but only when the default branch
 changed none of the files the branch touches since they parted and the replay

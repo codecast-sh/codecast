@@ -48,6 +48,8 @@ export interface CloudAgentRegistryDeps extends Omit<CloudAgentSessionsDeps, "wa
   retitleSession: (conversationId: string, title: string, replaces: string[]) => Promise<boolean>;
   /** Record whether the session's agent is archived on the provider's site; whether it took. */
   markArchived: (conversationId: string, archived: boolean) => Promise<boolean>;
+  /** Try these conversations' held messages now rather than at their next scheduled retry (a sign-in just passed). */
+  retryHeld?: (conversationIds: string[]) => void;
 }
 
 export interface CloudAgentWatchOptions extends Pick<CloudAgentWatcherOptions, "resolveRepoDir" | "log"> {
@@ -303,6 +305,10 @@ export class CloudAgentRegistry {
     if (state.state === "signed_in") {
       runtime.watcher?.signInPassed();
       runtime.watcher?.hurry();
+      // Messages held on this provider's setup wait out a backoff; the sign-in they waited for is here, so they go now and start their count over.
+      const held = [...this.setupHolds.keys()].filter((id) => this.forConversation(id) === runtime);
+      for (const id of held) this.setupHolds.delete(id);
+      if (held.length) this.deps.retryHeld?.(held);
     } else if (state.setup) runtime.watcher?.setRemoteSetup(state.setup);
     const { setup: _setup, ...shown } = state;
     return shown;

@@ -4,6 +4,7 @@ import { mutation, query, action, internalMutation, internalQuery } from "./func
 import { ConvexError, v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { api, internal } from "./_generated/api";
+import { ownersModelOnMemo } from "./lib/inboxOwners";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { isTeamAdmin, shareATeam } from "./privacy";
 import { dropOwnerRow, endMembership, ownerGrantHolds } from "./lib/teamMembershipEnd";
@@ -25,12 +26,10 @@ import { authorizeRoom, liveMembers } from "./callRooms";
 import { roomSeatClass, type SeatClass } from "./lib/callSeats";
 import { normalizeTeamTaskStatuses } from "@codecast/shared/tasks";
 import { DEFAULT_TEAM_FEATURES, teamFeatureEnabled } from "@codecast/shared/contracts";
-import { decommissionAnchorRow } from "./anchors";
 import { readLocalViewRevision } from "./localFirstCommands";
 import { bumpWindow } from "./ipRateLimit";
 import { emailProven, workDomain } from "./lib/workDomain";
 import { TEAM_RECORDINGS_PURGE_GRACE_MS } from "./lib/r2";
-import { stopTeamRecordings } from "./lib/callRecordingRuns";
 import { checkSeat, scheduleSeatSync, type SeatLimit } from "./lib/teamSeats";
 import {
   TEAM_MEMBERS_VIEW_CONTRACT_ID,
@@ -144,6 +143,12 @@ export const getUserTeams = query({
           task_statuses: team.task_statuses,
           features: team.features,
           default_flow: team.default_flow,
+          retired_flows: team.retired_flows,
+          // Installed apps policy (setAppsPolicy).
+          apps_install: team.apps_install,
+          apps_full_access: team.apps_full_access,
+          // Huddles record by default (setRecordHuddles).
+          record_huddles: team.record_huddles,
           // Managed policy (Team settings > Managed devices).
           policy: team.policy,
           role: m.role,
@@ -605,6 +610,7 @@ export const getTeamMembers = query({
           // Who decides for which areas (decisionAreas.ts): whether they take decisions, and the projects they cover.
           takes_decisions: m.takes_decisions !== false,
           focus_project_ids: m.focus_project_ids ?? [],
+          working_days: m.working_days,
           daemon_last_seen: user.daemon_last_seen,
           github_username: user.github_username,
           github_avatar_url: user.github_avatar_url,
@@ -735,7 +741,7 @@ export const sweepStaleSessionOwners = internalMutation({
 // database under a key nobody holds any more; its call recordings do not
 // (callRecordings.purgeTeamRecordings).
 export async function retireTeam(
-  ctx: { db: any; scheduler: any },
+  ctx: { db: any; scheduler: any; runMutation: any },
   team: { _id: Id<"teams">; name: string },
   actorId: Id<"users"> | undefined,
 ): Promise<{ members: number; anchors: number }> {
@@ -759,7 +765,7 @@ export async function retireTeam(
     deleted_members: roster,
     invite_code_expires_at: now,
   });
-  for (const m of memberships) await endMembership(ctx, m.user_id, team._id, actorId);
+  for (const m of memberships) await endMembership(ctx, m.user_id, team._id, actorId, { teamDeleted: true });
   // Mappings owned by non-members (a user removed earlier, a mapping created
   // before their membership ended) would otherwise outlive the team.
   const strays = await ctx.db
@@ -767,19 +773,10 @@ export async function retireTeam(
     .withIndex("by_team_id", (q: any) => q.eq("team_id", team._id))
     .collect();
   for (const dm of strays) await ctx.db.delete(dm._id);
-  const anchors = await ctx.db
-    .query("anchors")
-    .withIndex("by_team", (q: any) => q.eq("team_id", team._id))
-    .collect();
-  let retired = 0;
-  for (const anchor of anchors) {
-    if (anchor.status === "decommissioned") continue;
-    await decommissionAnchorRow(ctx, anchor);
-    retired++;
-  }
+  const retired: number = await ctx.runMutation(internal.orgRoles.decommissionTeamAnchors, { team_id: team._id });
   // A recording running in one of its rooms stops now: LiveKit would film on
   // until the room empties, and the purge below skips a call still recording.
-  await stopTeamRecordings(ctx, team._id);
+  await ctx.runMutation(internal.callRecordings.stopTeamRecordingsNow, { team_id: team._id });
   // Pictures shared from its calls are public storage URLs nothing can gate,
   // so they go now, a page of calls at a time, rather than serving through
   // the restore window (the calls' public links already stop at the
@@ -1488,6 +1485,11 @@ export async function applyMembershipVisibilityChange(
     detail: { before: { visibility: membership.visibility }, after: { visibility, mode } },
   });
   await invalidateForMember(ctx, userId, teamId);
+  // A wait on their sessions that escalated to someone this shuts out goes
+  // on to someone who can open it (owners model).
+  if ("scheduler" in ctx && (await ownersModelOnMemo(ctx, { team_id: teamId }))) {
+    await (ctx as any).scheduler.runAfter(0, internal.notifications.rerouteMemberEscalations, { user_id: String(userId), team_id: String(teamId) });
+  }
   return next;
 }
 
@@ -1575,6 +1577,36 @@ export const setDefaultFlow = mutation({
     if (!membership || membership.role !== "admin") throw new Error("Only admins can set the team's default flow");
     const slug = args.slug?.trim() || undefined;
     await ctx.db.patch(args.team_id, { default_flow: slug });
+    return { success: true };
+  },
+});
+
+/** The team's installed-apps policy (docs/architecture/installed-apps.md): may
+ *  members install pages as desktop apps, and may those apps get full access.
+ *  An admin's; a field left out keeps its value. */
+export const setAppsPolicy = mutation({
+  args: { team_id: v.id("teams"), install: v.optional(v.boolean()), full_access: v.optional(v.boolean()) },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Not authenticated");
+    if (!(await isTeamAdmin(ctx, userId, args.team_id))) throw new Error("Only admins can change the team's apps policy");
+    const patch: { apps_install?: boolean; apps_full_access?: boolean } = {};
+    if (args.install !== undefined) patch.apps_install = args.install;
+    if (args.full_access !== undefined) patch.apps_full_access = args.full_access;
+    if (Object.keys(patch).length) await ctx.db.patch(args.team_id, patch);
+    return { success: true };
+  },
+});
+
+/** Whether every new huddle of the team's starts recording by itself
+ *  (callRecordings.autoRecordHuddle). An admin's. */
+export const setRecordHuddles = mutation({
+  args: { team_id: v.id("teams"), on: v.boolean() },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Not authenticated");
+    if (!(await isTeamAdmin(ctx, userId, args.team_id))) throw new Error("Only admins can change whether the team's huddles record");
+    await ctx.db.patch(args.team_id, { record_huddles: args.on });
     return { success: true };
   },
 });

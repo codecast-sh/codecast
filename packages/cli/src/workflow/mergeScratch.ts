@@ -10,10 +10,13 @@
 // of the checkout shares it.
 
 import type { ChildProcess } from "../proc.js";
+import { watchSteps } from "../land/stepProgress.js";
+export type { StepTiming } from "../land/stepProgress.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
-import { defaultExec } from "../lineMerge.js";
+import { defaultExec, sleepSync, type Wait } from "../lineMerge.js";
+import { NoRoomToMake } from "../workspace/materializeSlot.js";
 
 /** A checkout the station rebases and runs the before-merge steps in. `setup` installs what the steps need (the
  *  workspace's env files and dependencies); a merge with no step to run never pays for it, and `again` runs it anew
@@ -27,6 +30,9 @@ const SCRATCH_PREFIX = "merge-scratch-";
 export const SCRATCH_STALE_MS = 3 * 3_600_000;
 /** How long a step gets to stop after SIGTERM before its tree is left for the sweep instead. */
 const STOP_GRACE_MS = 60_000;
+/** How many times a tree is asked for, and the pause between tries. */
+const TREE_ATTEMPTS = 3;
+const TREE_RETRY_MS = 10_000;
 
 // EPERM: the process lives but belongs to someone else; only "no such process" is dead.
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch (err: any) { return err?.code === "EPERM"; } };
@@ -106,7 +112,8 @@ export async function takeMergeLock(cwd: string, log: (line: string) => void): P
 
 /** Release the scratch trees stations left behind (killed before their cleanup ran): only workspaces marked as the
  *  Merge station's own, older than any station runs, whose maker is gone. A workspace merely named like one is a
- *  person's and stays. Called under the merge lock. */
+ *  person's and stays. Called under the merge lock, and by a deploy step before it takes a tree: a tree it removes has
+ *  no live maker, and a release another sweep already made fails here quietly. */
 export async function sweepScratchTrees(repo: string, now = Date.now()): Promise<void> {
   const { listStates } = await import("../workspace/contract.js");
   const { releaseWorkspace } = await import("../workspace/lifecycle.js");
@@ -126,11 +133,16 @@ export function trackStep(child: ChildProcess): void {
   child.once("close", () => running.delete(child));
 }
 
-/** Stop every running step's whole process group with SIGTERM (deploy.sh's launchd job boots itself out on it) and
- *  wait until each group is gone. False when one is still running after the grace: its tree must stay. */
-export async function stopSteps(graceMs = STOP_GRACE_MS): Promise<boolean> {
+/** Stop every running step's whole process group with SIGTERM (deploy.sh's launchd job boots itself out on it), or
+ *  `signal`, and wait until each group is gone. False when one is still running after the grace: its tree must stay. */
+/** A station's watch over its steps under the lease: a step's progress rides the lease's renewals, and one stalled past
+ *  the bound is stopped (killed if it ignores SIGTERM) before the lease goes to the line (a deploy.sh sat 48 minutes
+ *  idle on 2026-12-14); a lease lost any other way stops the running step too. */
+export const watchStationSteps = (dir: string) => watchSteps(dir, trackStep, () => stopSteps().then((ok) => ok || stopSteps(undefined, "SIGKILL")));
+
+export async function stopSteps(graceMs = STOP_GRACE_MS, signal: NodeJS.Signals = "SIGTERM"): Promise<boolean> {
   const live = [...running].filter((c) => c.exitCode === null && c.signalCode === null && c.pid);
-  for (const c of live) { try { process.kill(-c.pid!, "SIGTERM"); } catch {} }
+  for (const c of live) { try { process.kill(-c.pid!, signal); } catch {} }
   const until = Date.now() + graceMs;
   const ended = await Promise.all(live.map((c) => new Promise<boolean>((resolve) => {
     if (c.exitCode !== null || c.signalCode !== null) return resolve(true);
@@ -149,13 +161,23 @@ export async function stopSteps(graceMs = STOP_GRACE_MS): Promise<boolean> {
 
 /** The sha the merge landed as, once it has (merge.json is written first): a station stopped after that point still
  *  merged, and says so with exit 0, so the graph does not call a merged change "not merged". */
-let landedAs: string | null = null;
-export function noteLanded(sha: string): void { landedAs = sha; }
+let landed: string | null = null;
+export function noteLanded(sha: string | null): void { landed = sha; }
+export const landedAs = (): string | null => landed;
+
+/** How many trees hold a signal handler here, which ends the process itself once its tree is released. */
+let treeExits = 0;
+export const treeOwnsExit = (): boolean => treeExits > 0;
 
 /** What production may be left on if the station is stopped now: set while a step goes out again from main to
  *  replace a deploy, so a stop in the middle says so on the way out. */
 let restoring: string | null = null;
 export function noteRestoring(what: string | null): void { restoring = what; }
+
+/** What a signalled station finishes before a tree's handler here may exit the process: its lease's release, which
+ *  must not be cut off by a tree released first. */
+let exitHold: Promise<unknown> = Promise.resolve();
+export function holdExit(work: Promise<unknown>): void { exitHold = Promise.all([exitHold, work.catch(() => {})]); }
 
 /** On SIGTERM or SIGINT: stop the running step, then release the tree; a step that will not stop leaves its tree to
  *  the age-based sweep. Returns whether the tree was released. */
@@ -165,8 +187,27 @@ export async function shutDown(release: () => Promise<void>, graceMs = STOP_GRAC
   return true;
 }
 
+/** A tree from `make`, asked for again when refused: making a worktree can be refused for a moment (another acquire
+ *  holds the machine's port reservations, or a crashed one's lock is being cleared). Each refusal is said with `why`,
+ *  what the tree is for ("to rebase in"); the last one comes back as the error. */
+export async function treeWithRetries(make: () => Promise<ScratchTree>, why: string, log: (line: string) => void, wait: Wait = sleepSync): Promise<ScratchTree | { error: string }> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await make();
+    } catch (err) {
+      const said = err instanceof Error ? err.message : String(err);
+      // Out of the wait its caller gave it (makingWithin): another try would only fail the same way.
+      if (err instanceof NoRoomToMake) return { error: said };
+      if (attempt >= TREE_ATTEMPTS) return { error: `could not make a worktree ${why} after ${TREE_ATTEMPTS} tries: ${said}` };
+      log(`could not make a worktree ${why} (try ${attempt} of ${TREE_ATTEMPTS}): ${said}; trying again in ${TREE_RETRY_MS / 1000}s`);
+      wait(TREE_RETRY_MS);
+    }
+  }
+}
+
 /** A worktree acquired the way a run's is (`cast ws`), marked as the station's own, without its setup until `setup`
- *  asks for it. Released on SIGTERM or SIGINT once its step has stopped; a SIGKILL leaves it to the sweep. */
+ *  asks for it. Released on SIGTERM or SIGINT once its step has stopped; a SIGKILL leaves it to the sweep. The Merge
+ *  station's trees. */
 export async function acquiredTree(repo: string, at: string): Promise<ScratchTree> {
   const { acquireWorkspace, healWorkspace, releaseWorkspace } = await import("../workspace/lifecycle.js");
   const name = `${SCRATCH_PREFIX}${Date.now().toString(36)}-${randomUUID().slice(0, 6)}`;
@@ -177,18 +218,20 @@ export async function acquiredTree(repo: string, at: string): Promise<ScratchTre
   const release = async () => {
     if (released) return;
     released = true;
+    treeExits--;
     for (const sig of ["SIGTERM", "SIGINT"] as const) process.off(sig, onSignal);
     await releaseWorkspace(repo, name).catch(() => {});
     defaultExec("git", ["branch", "-D", branch], repo);
   };
   function onSignal(sig: NodeJS.Signals) {
     if (restoring) console.log(`stopped while ${restoring}: production may run a backend the default branch lacks until the next merge or deploy`);
-    void shutDown(release).finally(() => {
-      if (landedAs) { console.log(landedAs); process.exit(0); }
+    void shutDown(release).finally(() => exitHold).finally(() => {
+      if (landed) { console.log(landed); process.exit(0); }
       process.exit(sig === "SIGINT" ? 130 : 143);
     });
   }
   for (const sig of ["SIGTERM", "SIGINT"] as const) process.once(sig, onSignal);
+  treeExits++;
   let setUp = false;
   return {
     path: workspace.path,

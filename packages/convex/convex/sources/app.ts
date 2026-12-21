@@ -33,7 +33,7 @@ import { action, internalAction, internalMutation, internalQuery, mutation, quer
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import { scopeArgs, scopeOf, sourceByRef, type ScopeArgs } from "../lib/ingestScope";
-import { patchSourceStats } from "../lib/sourceStats";
+import { notePoll } from "../lib/sourceStats";
 import { connectionIdForSource, tokenFor, TOKEN_PROVIDERS, type FetchLike } from "../tokenConnectors";
 import { appHttp, signerOf } from "../lib/appHttp";
 import { isTokenRefusal, markConnectionLost } from "../lib/sourceHealth";
@@ -608,7 +608,7 @@ export const recordWatchPolls = internalMutation({
     const watchState = [...byKey.values()];
     const manifest = cachedManifest(await withManifest(ctx, row));
     await ctx.db.patch(row._id, { watch_state: watchState, next_watch_at: nextWatchAt(manifest, watchState, now) });
-    if (args.states.length) await patchSourceStats(ctx, row, () => ({ last_poll_at: now }), now);
+    if (args.states.length) await notePoll(ctx, row, now);
   },
 });
 

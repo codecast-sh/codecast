@@ -69,6 +69,7 @@ describe("line rebase station", () => {
     fs.writeFileSync(path.join(bin, "cast"), `#!/bin/bash
 if [ "$1 $2" = "ws path" ]; then echo "${work}"; exit 0; fi
 if [ "$1 $2" = "task comment" ]; then printf '%s\\n' "$4" >> "${comments}"; echo "ok Comment added to $3"; exit 0; fi
+if [ "$1 $2" = "ci gate" ]; then [ -f "${root}/gate-on" ] && { printf '{\\n  "repository": "o/r",\\n  "name": "codecast-ci",\\n  "on": true\\n}\\n'; exit 0; }; printf '{\\n  "repository": "o/r",\\n  "on": false\\n}\\n'; exit 0; fi
 if [ "$1 $2" = "flow landed" ]; then printf '%s\\n' "$@" > "${root}/landed-args"; [ -n "$REAL_LANDED" ] && { shift 2; exec bun "${root}/landed-shim.ts" "$@"; }; exit 0; fi
 exit 1
 `, { mode: 0o755 });
@@ -132,6 +133,64 @@ process.exit(await runLanded(process.cwd(), o as any));
     expect(fs.existsSync(path.join(root, "run", "merge.json"))).toBe(false);
   });
 
+  // A worktree made again, or reset onto main, has nothing to replay while the branch on origin still holds the
+  // change; reading that as landed sent a run to Live with nothing of its change on main (ct-112910, 2026-12-17).
+  test("a worktree that lost the change's commits is not landed while the branch on origin still holds them", () => {
+    git(work, "reset", "-q", "--hard", "origin/main");
+    const r = station();
+    expect(r.code).toBe(1);
+    expect(r.json).toMatchObject({ rebased: false, landed: false });
+    expect(r.json.why).toContain("does not hold the change");
+    expect(r.comments).toContain("Nothing was landed");
+    expect(fs.existsSync(path.join(root, "landed-args"))).toBe(false);
+    expect(fs.existsSync(path.join(root, "run", "merge.json"))).toBe(false);
+  });
+
+  // A two-commit branch squash-merged after main edited the same file: no one main commit matches either branch commit
+  // by patch, and no main commit's file equals the branch's. The worktree had commits the rebase dropped: landed.
+  test("a multi-commit change squash-merged onto main, after main edited the same file, is landed", () => {
+    const lines = Array.from({ length: 12 }, (_, i) => `line ${i + 1}`);
+    landOnMain("a.txt", lines.join("\n") + "\n", "a.txt");
+    git(work, "fetch", "-q", "origin");
+    git(work, "reset", "-q", "--hard", "origin/main");
+    const one = ["line 1, edited by the change", ...lines.slice(1)];
+    commit(work, "a.txt", one.join("\n") + "\n", "fix(ct-1): first part");
+    const two = [...one.slice(0, 5), "line 6, edited by the change", ...one.slice(6)];
+    commit(work, "a.txt", two.join("\n") + "\n", "fix(ct-1): second part");
+    git(work, "push", "-q", "-f", "origin", "codecast/line-ct-1");
+    landOnMain("a.txt", [...lines.slice(0, 11), "line 12, edited on main"].join("\n") + "\n", "someone else edits a.txt");
+    const other = path.join(root, "squasher");
+    git(root, "clone", "-q", origin, other);
+    git(other, "fetch", "-q", "origin", "codecast/line-ct-1");
+    git(other, "merge", "-q", "--squash", "FETCH_HEAD");
+    git(other, "commit", "-qm", "fix(ct-1): squashed");
+    git(other, "push", "-q", "origin", "main");
+    const r = station();
+    expect(r.code).toBe(0);
+    expect(r.json).toMatchObject({ rebased: true, landed: true });
+  });
+
+  // Landed by a cherry-pick after main edited the same file: main carries the change under another sha, and no main
+  // commit's file equals the branch's, so the patch on main is what says it landed.
+  test("a change main carries under another sha, after main edited the same file, is landed", () => {
+    const lines = Array.from({ length: 12 }, (_, i) => `line ${i + 1}`);
+    landOnMain("a.txt", lines.join("\n") + "\n", "a.txt");
+    git(work, "fetch", "-q", "origin");
+    git(work, "reset", "-q", "--hard", "origin/main");
+    commit(work, "a.txt", ["line 1, edited by the change", ...lines.slice(1)].join("\n") + "\n", "fix(ct-1): edit a.txt");
+    git(work, "push", "-q", "-f", "origin", "codecast/line-ct-1");
+    const change = git(work, "rev-parse", "HEAD");
+    landOnMain("a.txt", [...lines.slice(0, 11), "line 12, edited on main"].join("\n") + "\n", "someone else edits a.txt");
+    const other = path.join(root, "picker");
+    git(root, "clone", "-q", origin, other);
+    git(other, "fetch", "-q", "origin", "codecast/line-ct-1");
+    git(other, "cherry-pick", change);
+    git(other, "push", "-q", "origin", "main");
+    const r = station();
+    expect(r.code).toBe(0);
+    expect(r.json).toMatchObject({ rebased: true, landed: true });
+  });
+
   test("with no fork kept by Land, the commit the run froze the change on says where it started", () => {
     const start = git(work, "rev-parse", "HEAD~1");
     fs.mkdirSync(path.join(root, "run"), { recursive: true });
@@ -148,7 +207,7 @@ process.exit(await runLanded(process.cwd(), o as any));
     expect(mergeSha()).toBe(git(work, "rev-parse", "HEAD"));
   });
 
-  test("a land command that exits 0 with nothing on main ends Land at Not shipped", () => {
+  test("a land command that exits 0 with nothing on main ends Land at Not merged", () => {
     const r = ship("echo applied to a working tree");
     expect(r.code).toBe(1);
     expect(r.out).toContain("Land reported success but codecast/line-ct-1 is not on main: nothing was merged");
@@ -308,6 +367,63 @@ process.exit(await runLanded(process.cwd(), o as any));
     expect(git(work, "rev-parse", "HEAD")).toBe(before);
   });
 
+  // ct-112910 failed Land twice: flow-check's exit 2 (no machine had room for the typecheck) read as a failed check.
+  const noMachine = "echo 'flow-check: cast check exited 75 again with no verdict; exiting 2 (Not checked here): no machine could check cli: this one (its typecheck queue stayed full)'; exit 2";
+
+  test("with the landing CI gate on the check does not run: the rebased branch goes on, pushed, for the landing CI to judge", () => {
+    fs.writeFileSync(path.join(root, "gate-on"), "");
+    landOnMain("other.txt", "y\n", "someone else's change");
+    const ran = path.join(root, "check-ran");
+    const r = station(`touch ${JSON.stringify(ran)}; echo lint found 4 problems; exit 3`);
+    expect(r.code).toBe(0);
+    expect(r.json).toMatchObject({ rebased: true, landed: false });
+    expect(r.json.why).toContain("not checked here: the landing CI judges it");
+    expect(fs.existsSync(ran)).toBe(false);
+    // Land reads this: with the gate off by the time it runs, it sends the change back to be checked.
+    expect(fs.readFileSync(path.join(root, "run", "rebase-unchecked"), "utf-8").trim()).toBe("o/r");
+    git(work, "fetch", "-q", "origin");
+    expect(git(work, "rev-parse", "origin/codecast/line-ct-1")).toBe(git(work, "rev-parse", "HEAD"));
+    expect(git(work, "rev-list", "--count", "HEAD..origin/main")).toBe("0");
+  });
+
+  test("a change a gate-on rebase left unchecked is checked when it comes back with the gate off, main unmoved, and a pass takes the mark away", () => {
+    fs.mkdirSync(path.join(root, "run"), { recursive: true });
+    const mark = path.join(root, "run", "rebase-unchecked");
+    fs.writeFileSync(mark, "o/r\n");
+    const ran = path.join(root, "check-ran");
+    const failed = station(`touch ${JSON.stringify(ran)}; echo still red; false`);
+    expect(failed.code).toBe(1);
+    expect(fs.existsSync(ran)).toBe(true);
+    expect(fs.existsSync(mark)).toBe(true);
+    const r = station("true");
+    expect(r.code).toBe(0);
+    expect(r.json.why).not.toContain("not checked here");
+    expect(fs.existsSync(mark)).toBe(false);
+  });
+
+  test("a change left unchecked under the gate, back with the gate off where no machine can check it, drops the mark: Land then decides as on any gate-off run", () => {
+    fs.mkdirSync(path.join(root, "run"), { recursive: true });
+    const mark = path.join(root, "run", "rebase-unchecked");
+    fs.writeFileSync(mark, "o/r\n");
+    const r = station(noMachine);
+    expect(r.code).toBe(2);
+    expect(r.json.why).toContain("no machine could run the check");
+    expect(fs.existsSync(mark)).toBe(false);
+  });
+
+  test("a check no machine could run, with nothing else to judge it: ship decides on the branch as it was, never a failed check", () => {
+    const before = git(work, "rev-parse", "HEAD");
+    landOnMain("other.txt", "y\n", "someone else's change");
+    const r = station(noMachine);
+    expect(r.code).toBe(2);
+    expect(r.json).toMatchObject({ rebased: false, landed: false });
+    expect(r.json.why).toContain("no machine could run the check");
+    expect(r.json.why).toContain("no machine could check cli");
+    expect(r.comments).toContain("ship decides on the branch as it was");
+    expect(r.comments).not.toContain("no longer fits");
+    expect(git(work, "rev-parse", "HEAD")).toBe(before);
+  });
+
   test("a rebased branch the remote refuses to take is not reported rebased: ship decides on the branch as it is", () => {
     const before = git(work, "rev-parse", "HEAD");
     landOnMain("other.txt", "y\n", "someone else's change");
@@ -321,6 +437,128 @@ process.exit(await runLanded(process.cwd(), o as any));
     expect(r.json).toMatchObject({ rebased: false, landed: false });
     expect(r.json.why).toContain("push of the rebased branch failed");
     expect(git(work, "rev-parse", "HEAD")).toBe(before);
+  });
+
+  // A tree installed on the old base keeps the old copy of a file: dependency (bun copies the folder and the lockfile
+  // records only its path), and the check then failed with ~65 type errors nobody wrote (ct-113611, after ef314ab42).
+  // The rebase runs the workspace's own install again, through the real `cast ws install`, when the new base changed
+  // what an install reads. The project's install here records each call and can fail or rewrite the lockfile.
+  const INSTALL = path.join(import.meta.dir, "../workspace/reinstall.ts");
+  const bunProject = () => {
+    fs.writeFileSync(path.join(root, "install-shim.ts"), `import { runWsInstall } from ${JSON.stringify(INSTALL)};
+const a = process.argv.slice(2);
+process.exit(await runWsInstall(process.cwd(), a[0] === "--since" ? a[1] : undefined));
+`);
+    fs.writeFileSync(path.join(bin, "cast"), fs.readFileSync(path.join(bin, "cast"), "utf-8").replace("exit 1\n", `if [ "$1 $2" = "ws install" ] && [ -f "${root}/old-cast" ]; then [ "$3" = --help ] && { echo "Usage: cast ws [command]"; exit 0; }; echo "error: unknown command 'install'" >&2; exit 1; fi
+if [ "$1 $2" = "ws install" ]; then shift 2; [ "$1" = --help ] && { echo "  --since <rev>  Install only when..."; exit 0; }; exec bun "${root}/install-shim.ts" "$@"; fi
+exit 1
+`));
+    fs.writeFileSync(path.join(root, "install.sh"), `#!/bin/bash
+echo "install at $(git log -1 --format=%s)" >> "${root}/install-calls"
+[ -f "${root}/install-fails" ] && { echo "error: lockfile had changes, but lockfile is frozen"; exit 1; }
+[ -f "${root}/install-rewrites" ] && echo "rewritten by the install" >> bun.lock
+exit 0
+`, { mode: 0o755 });
+    const other = path.join(root, "setup-lander");
+    git(root, "clone", "-q", origin, other);
+    fs.mkdirSync(path.join(other, ".codecast"));
+    fs.mkdirSync(path.join(other, "platform", "engine"), { recursive: true });
+    fs.writeFileSync(path.join(other, ".codecast", "workspace.toml"), `[setup]\ninstall = ["${path.join(root, "install.sh")}"]\n`);
+    fs.writeFileSync(path.join(other, "bun.lock"), `{ "packages": { "@platform/engine": ["@platform/engine@file:platform/engine", {}] } }\n`);
+    fs.writeFileSync(path.join(other, "platform", "engine", "index.ts"), "export const v = 1;\n");
+    git(other, "add", "-A");
+    git(other, "commit", "-qm", "a bun project");
+    git(other, "push", "-q", "origin", "main");
+    git(work, "pull", "-q", "--rebase", "origin", "main");
+    git(work, "push", "-q", "-f", "origin", "codecast/line-ct-1");
+  };
+  const installCalls = () => fs.existsSync(path.join(root, "install-calls")) ? fs.readFileSync(path.join(root, "install-calls"), "utf-8") : "";
+  const ranInstall = `grep -q 'install at' ${"${root}"}/install-calls || { echo the check ran on the old install; exit 1; }`;
+
+  for (const [file, what] of [["bun.lock", "the lockfile"], ["platform/engine/index.ts", "a file: dependency's folder"]]) {
+    test(`a rebase onto a default branch that changed ${what} runs the workspace's install before the check`, () => {
+      bunProject();
+      landOnMain(file, "changed on main\n", "main moves");
+      const r = station(ranInstall.replace("${root}", root));
+      expect(r.code).toBe(0);
+      expect(r.json).toMatchObject({ rebased: true, landed: false });
+      expect(installCalls()).toBe("install at fix(ct-1): the intro names who offers what\n");
+    });
+  }
+
+  test("with the landing gate on the install still runs when the rebase changed what it reads, and the check does not", () => {
+    bunProject();
+    fs.writeFileSync(path.join(root, "gate-on"), "");
+    landOnMain("bun.lock", "changed on main\n", "main moves");
+    const ran = path.join(root, "check-ran");
+    const r = station(`touch ${JSON.stringify(ran)}`);
+    expect(r.code).toBe(0);
+    expect(r.json.why).toContain("not checked here: the landing CI judges it");
+    expect(installCalls()).toBe("install at fix(ct-1): the intro names who offers what\n");
+    expect(fs.existsSync(ran)).toBe(false);
+  });
+
+  test("a rebase whose new base leaves what an install reads alone runs no install", () => {
+    bunProject();
+    landOnMain("other.txt", "y\n", "someone else's change");
+    const r = station();
+    expect(r.code).toBe(0);
+    expect(installCalls()).toBe("");
+  });
+
+  // An old cast answers `ws install --help` as commander does for any unknown verb: the group's help, exit 0.
+  test("a cast without `ws install` skips the install and checks as before", () => {
+    bunProject();
+    fs.writeFileSync(path.join(root, "old-cast"), "");
+    landOnMain("bun.lock", "changed on main\n", "main moves");
+    const r = station();
+    expect(r.code).toBe(0);
+    expect(installCalls()).toBe("");
+  });
+
+  test("an install that fails after the rebase is not a failed check: no machine judged it, so ship decides on the branch as it was", () => {
+    bunProject();
+    const before = git(work, "rev-parse", "HEAD");
+    fs.writeFileSync(path.join(root, "install-fails"), "");
+    landOnMain("bun.lock", "changed on main\n", "main moves");
+    const r = station("echo the check should not run; exit 1");
+    expect(r.code).toBe(2);
+    expect(r.json.why).toContain("the workspace's install failed");
+    expect(r.json.why).toContain("install.sh` exited 1");
+    expect(r.comments).not.toContain("the check should not run");
+    expect(git(work, "rev-parse", "HEAD")).toBe(before);
+  });
+
+  test("with the gate on, an install that fails is said in the answer and a progress note, and the branch still goes on for the landing CI", () => {
+    bunProject();
+    fs.writeFileSync(path.join(root, "gate-on"), "");
+    fs.writeFileSync(path.join(root, "install-fails"), "");
+    landOnMain("bun.lock", "changed on main\n", "main moves");
+    const r = station("echo the check should not run; exit 1");
+    expect(r.code).toBe(0);
+    expect(r.json.why).toContain("not checked here: the landing CI judges it; the workspace's install failed");
+    expect(r.json.why).toContain("this worktree's dependencies are stale until an install passes");
+    expect(r.comments).toContain("this worktree's installed dependencies are from the old base");
+    git(work, "fetch", "-q", "origin");
+    expect(git(work, "rev-parse", "origin/codecast/line-ct-1")).toBe(git(work, "rev-parse", "HEAD"));
+  });
+
+  // The install's unfrozen fallback rewrites the lockfile; left in the tree, it made `git reset --keep` refuse, so the
+  // station said the branch was back where it was while it sat on the rebased commit with a dirty lockfile.
+  test("what the install rewrote is taken back out, so a failed check returns the branch, clean, and installs for it again", () => {
+    bunProject();
+    const before = git(work, "rev-parse", "HEAD");
+    fs.writeFileSync(path.join(root, "install-rewrites"), "");
+    landOnMain("bun.lock", "changed on main\n", "main moves");
+    const r = station("echo the check is red; false");
+    expect(r.code).toBe(1);
+    expect(r.comments).toContain("The branch is as it was before the rebase");
+    expect(git(work, "rev-parse", "HEAD")).toBe(before);
+    expect(git(work, "status", "--porcelain", "--untracked-files=no")).toBe("");
+    expect(fs.readFileSync(path.join(root, "run", "rebase-install.log.diff"), "utf-8")).toContain("+rewritten by the install");
+    // Installed on the rebased branch, then again on the branch as it was.
+    expect(installCalls().trim().split("\n")).toHaveLength(2);
+    expect(fs.readFileSync(path.join(root, "run", "rebase-install-back.log.diff"), "utf-8")).toContain("+rewritten by the install");
   });
 
   test("a branch already on the default branch skips the check", () => {

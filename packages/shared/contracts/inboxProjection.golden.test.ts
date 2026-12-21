@@ -118,6 +118,50 @@ const GOLDEN_HASH_BY_VERSION: Record<number, string> = {
   // its heartbeat (the pinned_dormant, pinned_done and dormant_claim rows in
   // buckets.json).
   29: "cc88df91db5d8a97",
+  // v30: the owners model on rows stamped owners_model (owners.json):
+  // nothing rides, and a wait an agent owner answers files as working.
+  30: "9781dfc51b7e955b",
+  // v31: a pinned block holds through hibernation, over a trigger, a done
+  // settle and an anchor's hiding (the hibernated_blocked rows in buckets.json).
+  31: "6bee8d665370845a",
+  // v32: the settle classifier's machine_wait parks behind a verified wake
+  // and stays needs_input without one (the machine_wait rows in buckets.json).
+  32: "9d3cb44d4441068b",
+  // v33: a wait an agent owner answers files dormant, not working (the owned
+  // waiting rows in owners.json); a refuted done claim and a handed settle
+  // have no fixture rows.
+  33: "2f53ba1538d3d1d3",
+  // v34: a pinned block holds over the daemon's waiting (the waiting_blocked
+  // row in buckets.json). No older fixture moved.
+  34: "aa69ec715659feeb",
+  // v35: a fire-and-forget session under its birth hide is in no list, running
+  // or retired, and one a block brought back files by its facts (the faf_ rows
+  // in buckets.json). No older fixture moved.
+  35: "d16c0c9a3eca109e",
+  // v36: a pinned standing session files under pinned, where the palette says
+  // it is (ct-111003); anchor_quiet loses its pin and anchor_pinned carries it.
+  36: "a141985bf09e904b",
+  // v37: a fleet worker still holding its slot is a server-seen wake
+  // (parked_wake_kind "worker"), so a machine_wait settle behind it files
+  // dormant (settled_machine_wait_on_worker in buckets.json). No older fixture moved.
+  37: "b8ae09b78290c5b3",
+  // v38: a machine-opened turn keeps the dormant or done pin before it unless
+  // its settle verdict asks (rowPinCarried, ct-112385); no fixture moves.
+  38: "b8ae09b78290c5b3",
+  // v39 (ct-112915): the carry no longer compares the pin's server time with the turn's machine time; no fixture moved.
+  39: "b8ae09b78290c5b3",
+  // v40 (ct-112911): a priority's own session its priority holds asleep is an
+  // exact server-seen wake (parked_wake_kind "priority"), so its dormant pin
+  // keeps Sleeping past 72h (pinned_dormant_priority_asleep_4d). No older fixture moved.
+  40: "4bf8f2dd7ef43303",
+  // v41: a run stamp counts whether or not its session's pane still beats
+  // (ct-112910); no fixture moves.
+  41: "4bf8f2dd7ef43303",
+  // v42 (ct-113547, ct-113548): a priority's sleep is the person's snooze, so a
+  // settle verdict that asks no longer surfaces its session
+  // (pinned_done_priority_aside_verdict_asks); an armed --spawn trigger the
+  // session created is an exact wake (pinned_dormant_spawn_trigger_3h). No older fixture moved.
+  42: "58090f566a3a0e0a",
 };
 
 type Expected = {

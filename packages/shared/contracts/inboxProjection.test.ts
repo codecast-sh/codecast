@@ -18,6 +18,7 @@ import {
   fnv1a32,
   rollupParentIdOf,
   isStackedAsk,
+  liftsAskingSession,
   rideLeadPlacements,
   inWorkingSet,
   inboxEpoch,
@@ -207,15 +208,59 @@ describe("classifyWorkState — an exit with an armed wake", () => {
   });
 });
 
+// A session that shipped through a flow waits on the run's CI, and the run's
+// end wakes it. jx70vnz (hibernated, its dormant pin older than its last turn,
+// the classifier reading "done") filed Done while its ship run sat in CI.
+describe("classifyWorkState — a live server-seen park under a done rest", () => {
+  const jx70vnz = { agentStatus: "hibernated", declaredStatus: "dormant", pinPredatesTurn: true, verifiedWake: true, settleVerdict: "done" } as const;
+
+  test("the stale-pin row with a live run files dormant, and done once the run ends", () => {
+    expect(classifyWorkState(input({ ...jx70vnz, parkedWakeLive: true }))).toBe("dormant");
+    expect(classifyWorkState(input({ ...jx70vnz, parkedWakeLive: false, verifiedWake: false }))).toBe("done");
+  });
+
+  test("a declared done, live or after the process exits, parks while the run lives", () => {
+    expect(classifyWorkState(input({ agentStatus: "done", parkedWakeLive: true }))).toBe("dormant");
+    expect(classifyWorkState(input({ agentStatus: "stopped", declaredStatus: "done", parkedWakeLive: true }))).toBe("dormant");
+    expect(classifyWorkState(input({ agentStatus: "done" }))).toBe("done");
+  });
+
+  test("it never hides an ask: a turn with no done verdict stays needs_input", () => {
+    expect(classifyWorkState(input({ ...jx70vnz, settleVerdict: null, parkedWakeLive: true }))).toBe("needs_input");
+    expect(classifyWorkState(input({ agentStatus: "idle", declaredStatus: "blocked", parkedWakeLive: true }))).toBe("needs_input");
+    expect(classifyWorkState(input({ agentStatus: "done", awaitingInput: true, parkedWakeLive: true }))).toBe("needs_input");
+  });
+});
+
+// jx7ebay: a worker's report opened a turn after the dormant pin, and the
+// agent answered "the check I scheduled will report" with a once trigger
+// armed. The classifier's machine_wait parks it only behind a verified wake.
+describe("classifyWorkState — a machine wait the classifier read", () => {
+  const jx7ebay = { agentStatus: "idle", isIdle: true, declaredStatus: "dormant", pinPredatesTurn: true, settleVerdict: "machine_wait" } as const;
+
+  test("with a wake the system sees, it files dormant", () => {
+    expect(classifyWorkState(input({ ...jx7ebay, verifiedWake: true, armedOnceTriggerHome: true }))).toBe("dormant");
+    expect(classifyWorkState(input({ ...jx7ebay, verifiedWake: true, parkedWakeLive: true }))).toBe("dormant");
+  });
+
+  test("with nothing armed, the claimed wait stays needs_input", () => {
+    expect(classifyWorkState(input({ ...jx7ebay, verifiedWake: false }))).toBe("needs_input");
+    expect(classifyWorkState(input({ agentStatus: "idle", isIdle: true, settleVerdict: "machine_wait" }))).toBe("needs_input");
+  });
+
+  test("it never outranks the agent's own declaration", () => {
+    expect(classifyWorkState(input({ agentStatus: "idle", isIdle: true, declaredStatus: "blocked", settleVerdict: "machine_wait", verifiedWake: true }))).toBe("needs_input");
+  });
+});
+
 describe("placeInboxRow — bucket precedence", () => {
   test("dismissed outranks everything, stashed next", () => {
     expect(placeInboxRow(input({ dismissed: true, stashed: true, asking: true, pinned: true })).bucket).toBe("dismissed");
     expect(placeInboxRow(input({ stashed: true, asking: true, pinned: true })).bucket).toBe("stashed");
   });
 
-  test("an anchor is hidden unless hard blocked or asking", () => {
+  test("an anchor is hidden unless hard blocked, asking or pinned", () => {
     expect(placeInboxRow(input({ isAnchor: true })).bucket).toBe("hidden");
-    expect(placeInboxRow(input({ isAnchor: true, pinned: true })).bucket).toBe("hidden");
     // A `cast decide` in a standing session's own thread is how a lead raises
     // a choice (org-staffing.md S28): it files as a question like any row.
     expect(placeInboxRow(input({ isAnchor: true, asking: true })).bucket).toBe("questions");
@@ -227,6 +272,18 @@ describe("placeInboxRow — bucket precedence", () => {
     expect(placeInboxRow(input({ isAnchor: true, isUnresponsive: true })).bucket).toBe("needs_input");
     // A dead anchor with no content is not blocked on anyone.
     expect(placeInboxRow(input({ isAnchor: true, agentStatus: "stopped", messageCount: 0 })).bucket).toBe("hidden");
+  });
+
+  test("a pinned anchor files under pinned, where the palette says it is (ct-111003)", () => {
+    // A role's standing session the person pinned from Cmd-K: the palette reads
+    // is_pinned, the inbox reads this bucket, and the two must agree.
+    expect(placeInboxRow(input({ isAnchor: true, pinned: true })).bucket).toBe("pinned");
+    expect(placeInboxRow(input({ isAnchor: true, pinned: true, personTurn: false, agentStatus: "dormant" })).bucket).toBe("pinned");
+    const row = { _id: "a", updated_at: 1, message_count: 5, is_idle: true, agent_status: "dormant", anchor_id: "an1", last_turn_origin: "machine" as const };
+    expect(placeProjectableRow(row, false, 2).bucket).toBe("hidden");
+    expect(placeProjectableRow({ ...row, inbox_pinned_at: 1 }, false, 2).bucket).toBe("pinned");
+    // A stash still outranks the pin, as for any session.
+    expect(placeInboxRow(input({ isAnchor: true, pinned: true, stashed: true })).bucket).toBe("stashed");
   });
 
   test("an anchor answering a turn a person started files like any session", () => {
@@ -308,6 +365,17 @@ describe("isHardBlocked", () => {
 
   test("an anchor that declares itself blocked surfaces out of hidden", () => {
     expect(placeInboxRow(input({ isAnchor: true, declaredStatus: "blocked" })).bucket).toBe("needs_input");
+  });
+  // The daemon hibernates an idle session to free the machine; that says
+  // nothing about who acts next, so a pinned block holds through it.
+  test("a declared block holds through hibernation, over a wake and a done settle", () => {
+    const hib = { agentStatus: "hibernated", declaredStatus: "blocked" };
+    expect(classifyWorkState(input({ ...hib, armedTriggerHome: true, verifiedWake: true }))).toBe("needs_input");
+    expect(classifyWorkState(input({ ...hib, settleVerdict: "done" }))).toBe("needs_input");
+    expect(isHardBlocked(input(hib))).toBe(true);
+    expect(placeInboxRow(input({ ...hib, isAnchor: true })).bucket).toBe("needs_input");
+    // A hibernated row with no pin still files by the verdict it carries.
+    expect(classifyWorkState(input({ agentStatus: "hibernated", armedTriggerHome: true }))).toBe("dormant");
   });
 });
 
@@ -669,8 +737,8 @@ describe("placeProjectableRow — the park facts", () => {
     const openTasks = { open_tasks: [{ id: "t1" }], open_tasks_at: EPOCH - 60_000 };
     expect(placeProjectableRow(claim(11 * HOUR, { ...openTasks, last_heartbeat: EPOCH - 1_000 }), false, EPOCH).bucket).toBe("dormant");
     expect(placeProjectableRow(claim(11 * HOUR, openTasks), false, EPOCH).bucket).toBe("needs_input");
-    // A worker still producing: its result will wake the parent. Once it stops, the claim is judged again.
-    expect(placeProjectableRow(claim(11 * HOUR, { producing_until: EPOCH + 60_000 }), false, EPOCH).bucket).toBe("dormant");
+    // A worker still producing: the lead is in motion. Once it stops, the claim is judged again.
+    expect(placeProjectableRow(claim(11 * HOUR, { producing_until: EPOCH + 60_000 }), false, EPOCH).bucket).toBe("working");
     expect(placeProjectableRow(claim(11 * HOUR, { producing_until: EPOCH - 60_000 }), false, EPOCH).bucket).toBe("needs_input");
     // Stale open-task report: the daemon has not vouched recently, so it is no wake.
     expect(placeProjectableRow(claim(11 * HOUR, { open_tasks: [{ id: "t1" }], open_tasks_at: EPOCH - 11 * HOUR }), false, EPOCH).bucket).toBe("needs_input");
@@ -695,10 +763,10 @@ describe("placeProjectableRow — the park facts", () => {
     expect(hosted({ agent_type: "claude_code", agent_status: "done" })).toBe("working");
   });
 
-  // A lead that ended its turn while its subagents (a background workflow's
-  // workers, a background Agent) still produce is parked on them: their result
-  // is its next turn. It used to read as working for the whole run (jx73a5s).
-  test("a settled lead with a producing subagent child is dormant, not working", () => {
+  // A lead that ended its turn while its subagents (a background Agent, a
+  // Workflow's agents) still produce is coordinating work happening now, so it
+  // reads as working, whatever its own pin says (jx7fk07).
+  test("a settled lead whose workers are producing is working, not dormant", () => {
     const lead = (extra: Record<string, any>) => {
       const facts = row("lead", {
         message_count: 40, updated_at: EPOCH - HOUR / 2, last_heartbeat: EPOCH - 10_000,
@@ -706,10 +774,17 @@ describe("placeProjectableRow — the park facts", () => {
       });
       return placeProjectableRow({ ...facts, ...deriveLiveAt(facts, EPOCH) }, false, EPOCH);
     };
-    const tasks = { open_tasks: [{ id: "w1", kind: "workflow" }], open_tasks_at: EPOCH - 60_000 };
-    expect(lead({ agent_status: "waiting", ...tasks }).work_state).toBe("dormant");
-    expect(lead({ agent_status: "idle" }).work_state).toBe("dormant");
+    const tasks = (kind: string) => ({ open_tasks: [{ id: "w1", kind }], open_tasks_at: EPOCH - 60_000 });
+    // A subagent child producing, whatever the lead's own settle says.
+    expect(lead({ agent_status: "idle" }).work_state).toBe("working");
+    expect(lead({ agent_status: "dormant", thread_state_status: "dormant" }).work_state).toBe("working");
     expect(lead({ agent_status: "idle", producing_until: EPOCH - 60_000 }).work_state).toBe("needs_input");
+    // An open task with no producing child is a wait, whatever its kind: the
+    // harness loses completion notices, and an Agent or Workflow that is really
+    // running has a child producing.
+    for (const kind of ["workflow", "agent", "background", "monitor"]) {
+      expect(lead({ agent_status: "waiting", producing_until: null, ...tasks(kind) }).work_state).toBe("dormant");
+    }
     expect(lead({ agent_status: "working" }).work_state).toBe("working");
     // A declared block still reaches the human while the workers run.
     expect(lead({ agent_status: "idle", thread_state_status: "blocked" }).work_state).toBe("needs_input");
@@ -743,9 +818,9 @@ describe("field ownership constants", () => {
     for (const f of INBOX_PROJECTION_FIELDS) expect(INBOX_FACT_FIELDS).not.toContain(f);
   });
 
-  test("the caps are the single source and the version is 29", () => {
-    expect(INBOX_WINDOW_CAPS).toEqual({ recent: 200, pinned: 100, dismissed: 200, stashed: 200, snoozed: 200, owned: 200, adopted: 100 });
-    expect(INBOX_PROJECTION_VERSION).toBe(29);
+  test("the caps are the single source and the version is 42", () => {
+    expect(INBOX_WINDOW_CAPS).toEqual({ recent: 200, pinned: 100, dismissed: 200, stashed: 200, snoozed: 200, owned: 200, adopted: 100, nested: 25, escalated: 200 });
+    expect(INBOX_PROJECTION_VERSION).toBe(42);
   });
 });
 
@@ -780,6 +855,12 @@ describe("isStackedAsk — which pending decide lifts its session", () => {
     expect(isStackedAsk({ status: "pending", blocking: false })).toBe(false);
     expect(isStackedAsk({ status: "pending", blocking: false, stack_id: "ds1" })).toBe(true);
     expect(isStackedAsk({ status: "answered", blocking: true })).toBe(false);
+  });
+
+  test("a priority card is in its person's queue but lifts no session as asking", () => {
+    const card = { status: "pending", blocking: true, priority_card: { v: 1 } };
+    expect([isStackedAsk(card), liftsAskingSession(card)]).toEqual([true, false]);
+    expect(liftsAskingSession({ status: "pending", blocking: true })).toBe(true);
   });
 });
 

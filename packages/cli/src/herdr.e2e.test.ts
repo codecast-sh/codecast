@@ -176,11 +176,11 @@ describe.skipIf(!bin || process.platform === "win32")("herdr", () => {
       const pane = snap.panes.find((p) => p.tokens?.codecast_session === "noattach-s1")!;
       writeFileSync(listingFails, "");
       await herdrRequest(viewerSocket, "pane.focus", { pane_id: pane.pane_id });
-      expect(await until(
-        async () => (await herdrRequest<{ read: { text: string } }>(viewerSocket, "pane.read", { pane_id: pane.pane_id, source: "recent_unwrapped", lines: 40 })).read.text,
-        (text) => text.includes("attach-session"),
-        25_000,
-      )).toContain("attach-session");
+      // The typed attach runs and tmux takes the pane's screen, so the real
+      // server's client list proves it, not the pane's text; the shim hides
+      // the same list from cast herd, which therefore never confirms it.
+      const attached = async () => (await tmuxRunAsync(["list-clients", "-t", name, "-F", "#{client_pid}"])).stdout.trim();
+      expect(await until(attached, Boolean, 25_000)).not.toBe("");
       // Past HerdFocus's 10s attach deadline, with room for the exit it used to end in.
       await new Promise((resolve) => setTimeout(resolve, 13_000));
       expect(await herdViewerAlive(viewerSocket)).toBe(true);

@@ -19,6 +19,7 @@ import { LivekitApiError } from "./lib/livekitServer";
 import { stableSigningWindow } from "./lib/r2";
 import { claimShareToken } from "./publicShare";
 import { roomNotice } from "./callGuests";
+import { ENV, fakeWorld, NS } from "./callRecordings.testkit";
 import { EGRESS_BEGIN_TIMEOUT_MS, EGRESS_FINISHING_SAVE_TIMEOUT_MS, EGRESS_SAVE_TIMEOUT_MS, EGRESS_UNREACHABLE_FAIL_MS, filmedSpan, restampRunShare, roomRecordingState } from "./lib/callRecordingRuns";
 
 // The first test pays for loading the calls module graph.
@@ -33,6 +34,7 @@ const modules = {
   "./_generated/server.ts": () => import("./_generated/server"),
   "./syncOutbox.ts": () => import("./syncOutbox"),
   "./callRecordings.ts": () => import("./callRecordings"),
+  "./callRecordingStart.ts": () => import("./callRecordingStart"),
   "./calls.ts": () => import("./calls"),
   "./callGuests.ts": () => import("./callGuests"),
   "./transcripts.ts": () => import("./transcripts"),
@@ -40,144 +42,10 @@ const modules = {
   "./publicShare.ts": () => import("./publicShare"),
   "./dispatch.ts": () => import("./dispatch"),
   "./teamFeatures.ts": () => import("./teamFeatures"),
+  "./orgRoles.ts": () => import("./orgRoles"),
 };
 
-const ENV: Record<string, string> = {
-  LIVEKIT_URL: "wss://lk.test",
-  LIVEKIT_API_KEY: "APIk",
-  LIVEKIT_API_SECRET: "secret",
-  R2_ENDPOINT: "https://acct.r2.test",
-  CALL_REC_R2_BUCKET: "codecast-call-recordings",
-  CALL_REC_R2_ACCESS_KEY_ID: "rec-key",
-  CALL_REC_R2_SECRET_ACCESS_KEY: "rec-secret",
-  CONVEX_SITE_URL: "https://site.test",
-};
 const saved: Record<string, string | undefined> = {};
-
-// ── A fake LiveKit and a fake bucket ──────────────────────────────────────
-
-type FakeEgress = { egress_id: string; room_name: string; status: string; kind: "room" | "track"; request: any; file_results: any[]; error?: string };
-const NS = (ms: number) => String(ms * 1e6);
-const RUNNING = ["EGRESS_STARTING", "EGRESS_ACTIVE", "EGRESS_ENDING"];
-
-function fakeWorld() {
-  const egresses = new Map<string, FakeEgress>();
-  const calls: Array<{ method: string; body: any }> = [];
-  const deletes: string[] = [];
-  // What is in the bucket: key to size, and when each was written (a key
-  // with no time reads as written long ago).
-  const objects = new Map<string, number>();
-  const modified = new Map<string, number>();
-  let participants: any[] = [];
-  let n = 0;
-  // The start request reaches LiveKit, which starts the egress, but its
-  // answer never comes back (a timeout, a dropped connection).
-  let loseStartAnswers = false;
-  // Refusals LiveKit gives the next starts of each kind, in order: the
-  // resource_exhausted text for each (a busy minute, or spent minutes).
-  const refusals: Record<"room" | "track", string[]> = { room: [], track: [] };
-  const realFetch = globalThis.fetch;
-  const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
-  const info = (e: FakeEgress) => ({
-    egress_id: e.egress_id,
-    room_name: e.room_name,
-    status: e.status,
-    [e.kind === "room" ? "room_composite" : "track_composite"]: e.request,
-    file_results: e.file_results,
-    ...(e.error ? { error: e.error } : {}),
-  });
-  globalThis.fetch = (async (input: any, init?: any) => {
-    const url = String(input);
-    if (url.startsWith(ENV.R2_ENDPOINT)) {
-      const u = new URL(url);
-      const key = decodeURIComponent(u.pathname.replace(/^\/codecast-call-recordings\/?/, ""));
-      if (init?.method === "DELETE") {
-        deletes.push(key);
-        objects.delete(key);
-        return new Response(null, { status: 204 });
-      }
-      if (init?.method === "HEAD") {
-        const size = objects.get(key);
-        return size === undefined ? new Response(null, { status: 404 }) : new Response(null, { status: 200, headers: { "content-length": String(size), "last-modified": new Date(1_790_000_000_000).toUTCString() } });
-      }
-      if (u.searchParams.get("list-type") === "2") {
-        const prefix = u.searchParams.get("prefix") ?? "";
-        const keys = [...objects.keys()].filter((k) => k.startsWith(prefix));
-        const at = (k: string) => new Date(modified.get(k) ?? 1_700_000_000_000).toISOString();
-        return new Response(`<ListBucketResult><IsTruncated>false</IsTruncated>${keys.map((k) => `<Contents><Key>${k}</Key><LastModified>${at(k)}</LastModified></Contents>`).join("")}</ListBucketResult>`, { status: 200 });
-      }
-      throw new Error(`unexpected R2 request ${init?.method ?? "GET"} ${url}`);
-    }
-    const m = url.match(/\/twirp\/livekit\.(\w+\/\w+)$/);
-    if (!m) throw new Error(`unexpected fetch ${url}`);
-    const body = JSON.parse(init?.body ?? "{}");
-    calls.push({ method: m[1], body });
-    switch (m[1]) {
-      case "Egress/StartRoomCompositeEgress":
-      case "Egress/StartTrackCompositeEgress": {
-        const kind = m[1] === "Egress/StartRoomCompositeEgress" ? "room" : "track";
-        const refusal = refusals[kind].shift();
-        if (refusal !== undefined) return json(429, { code: "resource_exhausted", msg: refusal });
-        const e: FakeEgress = { egress_id: `EG_${++n}`, room_name: body.room_name, status: "EGRESS_STARTING", kind, request: body, file_results: [] };
-        egresses.set(e.egress_id, e);
-        if (loseStartAnswers) throw new TypeError("fetch failed");
-        return json(200, info(e));
-      }
-      case "Egress/StopEgress": {
-        const e = egresses.get(body.egress_id);
-        if (!e) return json(404, { code: "not_found", msg: "egress not found" });
-        if (!["EGRESS_STARTING", "EGRESS_ACTIVE"].includes(e.status)) return json(412, { code: "failed_precondition", msg: "egress not active" });
-        e.status = "EGRESS_ENDING";
-        return json(200, info(e));
-      }
-      case "Egress/ListEgress": {
-        if (body.egress_id) {
-          const e = egresses.get(body.egress_id);
-          return e ? json(200, { items: [info(e)] }) : json(404, { code: "not_found", msg: "egress not found" });
-        }
-        const items = [...egresses.values()].filter((e) => (!body.room_name || e.room_name === body.room_name) && (!body.active || RUNNING.includes(e.status)));
-        return json(200, { items: items.map(info) });
-      }
-      case "RoomService/ListParticipants":
-        return json(200, { participants });
-      default:
-        throw new Error(`unexpected LiveKit method ${m[1]}`);
-    }
-  }) as any;
-  return {
-    egresses,
-    calls,
-    deletes,
-    objects,
-    modified,
-    stops: () => calls.filter((c) => c.method === "Egress/StopEgress").map((c) => c.body.egress_id),
-    setParticipants: (p: any[]) => (participants = p),
-    loseStartAnswers: (on: boolean) => (loseStartAnswers = on),
-    refuse: (kind: "room" | "track", ...msgs: string[]) => refusals[kind].push(...msgs),
-    starts: (kind: "room" | "track") =>
-      calls.filter((c) => c.method === (kind === "room" ? "Egress/StartRoomCompositeEgress" : "Egress/StartTrackCompositeEgress")).length,
-    fail(id: string, error: string) {
-      const e = egresses.get(id)!;
-      e.status = "EGRESS_FAILED";
-      e.error = error;
-    },
-    activate(id: string, filename: string, startedAt: number) {
-      const e = egresses.get(id)!;
-      e.status = "EGRESS_ACTIVE";
-      e.file_results = [{ filename, started_at: NS(startedAt) }];
-    },
-    complete(id: string, filename: string, startedAt: number, durationMs: number) {
-      const e = egresses.get(id)!;
-      e.status = "EGRESS_COMPLETE";
-      e.file_results = [{ filename, started_at: NS(startedAt), ended_at: NS(startedAt + durationMs), duration: NS(durationMs), size: "123456" }];
-      objects.set(filename, 123456);
-    },
-    restore: () => {
-      globalThis.fetch = realFetch;
-    },
-  };
-}
-
 let world: ReturnType<typeof fakeWorld>;
 // Every backend a test made. A run's loop keeps its own clock, and fetch is
 // global: a loop left alive would look at the NEXT test's fake LiveKit (the
@@ -395,6 +263,84 @@ describe("pressing Record", () => {
       for (const r of await ctx.db.query("call_recordings").collect()) await ctx.db.patch(r._id, { stop_requested_at: Date.now() - 10_000, updated_at: Date.now() });
     });
     expect((await as(String(ana)).mutation(api.callRecordings.startRecording, { room_key: room })).existing).toBe(false);
+  });
+});
+
+describe("a team that records every huddle", () => {
+  const recordsHuddles = (t: any, team: unknown, on: boolean) => t.run(async (ctx: any) => await ctx.db.patch(team, { record_huddles: on }));
+  const emptyRoom = (t: any, room: string) =>
+    t.run(async (ctx: any) => {
+      for (const m of await ctx.db.query("call_members").withIndex("by_room", (q: any) => q.eq("room_key", room)).collect()) await ctx.db.delete(m._id);
+    });
+  const scheduledAuto = (t: any) =>
+    t.run(async (ctx: any) => (await ctx.db.system.query("_scheduled_functions").collect()).filter((f: any) => f.name.includes("autoRecordHuddle") && f.state.kind === "pending"));
+  const auto = (t: any, room: string, team: unknown, since: number) => t.action(internal.callRecordingStart.autoRecordHuddle, { room_key: room, team_id: team, since });
+  // A look left scheduled would fire seconds later against the next test's fake LiveKit.
+  const cancelAuto = (t: any) => t.run(async (ctx: any) => {
+    for (const f of await ctx.db.system.query("_scheduled_functions").collect()) if (f.name.includes("autoRecordHuddle") && f.state.kind === "pending") await ctx.scheduler.cancel(f._id);
+  });
+
+  test("the first seat of a new huddle schedules it; a team that does not record schedules nothing", async () => {
+    const { t, team, ana, room, as } = await seed();
+    await emptyRoom(t, room);
+    await as(String(ana)).mutation(api.calls.joinRoom, { room_key: room });
+    expect(await scheduledAuto(t)).toHaveLength(0);
+
+    await as(String(ana)).mutation(api.calls.leaveRoom, { room_key: room });
+    await t.run(async (ctx: any) => {
+      for (const s of await ctx.db.query("call_room_state").collect()) await ctx.db.delete(s._id);
+      for (const r of await ctx.db.query("transcripts").collect()) await ctx.db.delete(r._id);
+    });
+    await recordsHuddles(t, team, true);
+    await emptyRoom(t, room);
+    await as(String(ana)).mutation(api.calls.joinRoom, { room_key: room });
+    const pending = await scheduledAuto(t);
+    expect(pending).toHaveLength(1);
+    expect(pending[0].args[0]).toMatchObject({ room_key: room, team_id: team });
+    await cancelAuto(t);
+  });
+
+  test("starts once LiveKit has the person, filed under the huddle's first seat, and the room is told it was the team's default", async () => {
+    const { t, team, ana, room, as } = await seed();
+    await recordsHuddles(t, team, true);
+    const since = Date.now() - 1000;
+    // LiveKit's room is still empty: nothing starts, and it looks again.
+    world.setParticipants([]);
+    await auto(t, room, team, since);
+    expect(await rows(t)).toHaveLength(0);
+    expect(await scheduledAuto(t)).toHaveLength(1);
+    await cancelAuto(t);
+
+    world.setParticipants([{ identity: String(ana), name: "Ana", tracks: [] }]);
+    await auto(t, room, team, since);
+    await settle(t);
+    const [run] = (await rows(t)).filter((r: any) => r.kind === "composite");
+    expect(run).toMatchObject({ status: "starting", egress_id: "EG_1" });
+    expect(await events(t)).toEqual(["record_on:default"]);
+    expect(world.starts("room")).toBe(1);
+    expect((await liveRoom(as, ana, room))?.recording).toBe(true);
+
+    // A second look finds a run already there and starts nothing more.
+    await auto(t, room, team, since);
+    expect(world.starts("room")).toBe(1);
+  });
+
+  test("a stop is never undone, and a team that switched it off is not recorded", async () => {
+    const { t, team, ana, room, as } = await seed();
+    await recordsHuddles(t, team, true);
+    world.setParticipants([{ identity: String(ana), name: "Ana", tracks: [] }]);
+    const since = Date.now() - 1000;
+    const { recording_id } = await as(String(ana)).mutation(api.callRecordings.startRecording, { room_key: room });
+    await settle(t);
+    await as(String(ana)).mutation(api.callRecordings.stopRecording, { room_key: room, run_id: String(recording_id) });
+    await auto(t, room, team, since);
+    expect(world.starts("room")).toBe(1);
+    expect(await events(t)).toEqual(["record_on", "record_off:pressed"]);
+
+    const later = await seed();
+    await recordsHuddles(later.t, later.team, false);
+    await auto(later.t, later.room, later.team, Date.now() - 1000);
+    expect(await rows(later.t)).toHaveLength(0);
   });
 });
 

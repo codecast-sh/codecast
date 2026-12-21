@@ -9,6 +9,7 @@ import { anyApi } from "convex/server";
 import schema from "./schema";
 import { hashToken } from "./apiTokens";
 import { runEndStatus } from "./workflow_runs";
+import { moveTaskStatus } from "./tasks";
 import { repairedClosedAt, repairedLineStatus } from "./lib/lineCauseRepair";
 
 const api = anyApi as any;
@@ -24,6 +25,7 @@ const modules = {
   "./notificationRouter.ts": () => import("./notificationRouter"),
   "./sessionDecisions.ts": () => import("./sessionDecisions"),
   "./issueSync.ts": () => import("./issueSync"),
+  "./runDeploys.ts": () => import("./runDeploys"),
 };
 
 const node = (node_id: string, at: number, status = "completed") => ({ node_id, status, outcome: "success", started_at: at - 1000, completed_at: at });
@@ -131,20 +133,50 @@ describe("a run's end (LE16)", () => {
     }
   });
 
-  test("park: the cause goes back to open to wait for admission", async () => {
+  test("park: the cause goes back to open to wait for admission, and lets go of the run that parked it", async () => {
     const { end, finish, read } = await setup({ status: "in_progress" });
     await end(lineNodes("park"));
     await finish();
     const { task, history } = await read();
     expect(task.status).toBe("open");
+    // A run that is over holds nothing: ground, the regroup and the quiet close read the cause again (ct-110420).
+    expect(task.workflow_run_id).toBeUndefined();
     expect(history.map((h: any) => h.new_value)).toEqual(["open"]);
   });
 
-  test("review reject: the open the verdict wrote stands", async () => {
+  test("another run's end settles nothing: the problem keeps the run bound to it", async () => {
+    const { t, ids, read } = await setup({ status: "open", readiness: "not_actionable", goal_ref: "pr-1" }, { status: "completed", node_statuses: lineNodes("park") });
+    const other = await t.run(async (ctx) => ctx.db.insert("workflow_runs", { user_id: ids.owner, workspace: `user:${ids.owner}`, task_id: ids.taskId, workflow_name: "line", status: "running", node_statuses: lineNodes(), created_at: T0, updated_at: T0 } as any));
+    await t.mutation(api.workflow_runs.updateProgress, { api_token: TOKEN, run_id: other, current_node_id: "exit", node_id: "exit", node_status: "completed", run_status: "completed" });
+    expect((await read()).task).toMatchObject({ status: "open", workflow_run_id: ids.runId });
+  });
+
+  test("park of a cause that serves no goal lets go of the run: admission passes such a cause by, so nothing starts it again", async () => {
+    const { end, finish, read } = await setup({ status: "in_progress", readiness: "ready", goal_ref: "none" });
+    await end(lineNodes("park"));
+    await finish();
+    const { task } = await read();
+    expect(task.status).toBe("open");
+    expect(task.workflow_run_id).toBeUndefined();
+  });
+
+  test("Unproven puts a ready cause with a goal back to open while its run holds it, and the run's end keeps the run: the line would start the same proof again at once", async () => {
+    const { t, ids, end, finish, read } = await setup({ status: "in_progress", readiness: "ready", goal_ref: "in-1" });
+    await end(lineNodes("prove", "unproven"));
+    // unproven.sh: `cast task update $task_id -s open`, from inside the live run.
+    await t.mutation(api.tasks.update, { api_token: TOKEN, short_id: "ct-1", status: "open" });
+    expect((await read()).task.workflow_run_id).toBe(ids.runId);
+    await finish();
+    expect((await read()).task).toMatchObject({ status: "open", workflow_run_id: ids.runId });
+  });
+
+  test("review reject: the open the verdict wrote stands, with no run holding it", async () => {
     const { end, finish, read } = await setup({ status: "open", review_verdict: { verdict: "reject", at: T0 } });
     await end(lineNodes("review"));
     await finish();
-    expect((await read()).task.status).toBe("open");
+    const { task } = await read();
+    expect(task.status).toBe("open");
+    expect(task.workflow_run_id).toBeUndefined();
   });
 
   test("another workflow's completed run hands the work to review, with history", async () => {
@@ -157,10 +189,69 @@ describe("a run's end (LE16)", () => {
   });
 
   test("a failed run blocks the task and leaves its status", async () => {
-    const { finish, read } = await setup({ status: "in_progress" });
+    const { ids, finish, read } = await setup({ status: "in_progress" });
     await finish("failed");
     const { task } = await read();
-    expect(task).toMatchObject({ status: "in_progress", execution_status: "blocked" });
+    // It keeps the run: a lead requeues the problem or resumes the run at a station.
+    expect(task).toMatchObject({ status: "in_progress", execution_status: "blocked", workflow_run_id: ids.runId });
+  });
+});
+
+// ct-110420: a problem names a run only while the run can still act on it (lib/runHold.ts).
+describe("a problem back at open lets go of a run that is over", () => {
+  const reopen = async (task: Record<string, any>, run: Record<string, any>, project?: Record<string, any>) => {
+    const s = await setup(task, run);
+    if (project) {
+      await s.t.run(async (ctx) => {
+        const id = await ctx.db.insert("projects", { title: "P", user_id: s.ids.owner, workspace: `user:${s.ids.owner}`, status: "active", created_at: T0, updated_at: T0, ...project } as any);
+        await ctx.db.patch(s.ids.taskId, { project_id: id } as any);
+      });
+    }
+    await s.t.mutation(api.tasks.update, { api_token: TOKEN, short_id: "ct-1", status: "open" });
+    const { task: after } = await s.read();
+    expect(after.status).toBe("open");
+    return { held: after.workflow_run_id === s.ids.runId, released: after.workflow_run_id === undefined, after };
+  };
+
+  test("a person's move back to open starts the problem over, whatever ground said: the run that is over lets go", async () => {
+    // ct-59964 on Dec 14: closed quiet on its parked run's verdict, then reopened by hand.
+    expect((await reopen({ status: "dropped", closed_at: T0 + 20, readiness: "not_actionable", goal_ref: "pr-1" }, { status: "completed", node_statuses: lineNodes("park") })).released).toBe(true);
+    expect((await reopen({ status: "done", closed_at: T0 + 20, readiness: "ready", goal_ref: "pr-1" }, { status: "completed", node_statuses: lineNodes("decide", "ship", "watch") })).released).toBe(true);
+    expect((await reopen({ status: "in_review", readiness: "needs_context", goal_ref: "pr-1" }, { status: "completed", node_statuses: lineNodes("decide") })).released).toBe(true);
+    const ungrounded = await reopen({ status: "in_review", execution_status: "done" }, { status: "completed", node_statuses: lineNodes("park") });
+    expect(ungrounded.released).toBe(true);
+    expect(ungrounded.after.execution_status).toBeUndefined();
+  });
+
+  test("a live run, a failed one, one whose merge waits on a person, a trial's run and a task that is no problem keep their hold", async () => {
+    expect((await reopen({ status: "in_review" }, { status: "paused", current_node_id: "decide", gate_node_id: "decide", node_statuses: lineNodes("decide") })).held).toBe(true);
+    expect((await reopen({ status: "in_progress", execution_status: "blocked" }, { status: "failed", fail_reason: "Stopped at build" })).held).toBe(true);
+    const left = { ...node("merge", T0 + 13), result_preview: "merge left to a person: merge is off for this flow" };
+    expect((await reopen({ status: "in_review" }, { status: "completed", node_statuses: [...lineNodes("decide", "ship", "push"), left, node("watch", T0 + 14)] })).held).toBe(true);
+    expect((await reopen({ status: "in_review" }, { status: "completed", node_statuses: lineNodes("park") }, { line_trial: { since: T0 } })).held).toBe(true);
+    expect((await reopen({ status: "in_review", source: undefined }, { status: "completed", node_statuses: lineNodes("park") })).held).toBe(true);
+  });
+
+  test("the line's own reopen lets go too: a finding after a quiet close, or during the watch after a ship", async () => {
+    for (const [task, nodes] of [
+      [{ status: "dropped", closed_at: T0 + 20, readiness: "not_actionable", goal_ref: "pr-1" }, lineNodes("park")],
+      [{ status: "done", closed_at: T0 + 20, readiness: "ready", goal_ref: "pr-1", watch_until: T0 + 7 * 86_400_000 }, lineNodes("decide", "ship", "watch")],
+    ] as const) {
+      const { t, ids, read } = await setup(task, { status: "completed", node_statuses: nodes });
+      await t.run(async (ctx) => { await moveTaskStatus(ctx, await ctx.db.get(ids.taskId), "open", { actorUserId: ids.owner, now: T0 + 30 }); });
+      const { task: after } = await read();
+      expect(after).toMatchObject({ status: "open" });
+      expect(after.workflow_run_id).toBeUndefined();
+    }
+  });
+
+  test("the repair of an old run end applies the run end's rule: a ready problem with a goal keeps the run that left it, another lets go", async () => {
+    for (const [readiness, goal_ref, held] of [["ready", "in-1", true], ["ready", "none", false], ["not_actionable", "none", false]] as const) {
+      const { t, ids, end, read } = await setup({ status: "in_review", readiness, goal_ref }, { status: "completed" });
+      await end(lineNodes("park"));
+      expect((await t.mutation(internal.workflow_runs.repairLineCauseStatus, { dry_run: false })).moved).toEqual([{ task: "ct-1", from: "in_review", to: "open" }]);
+      expect((await read()).task.workflow_run_id === ids.runId).toBe(held);
+    }
   });
 });
 
@@ -390,6 +481,15 @@ describe("a review approve inside a run that is not a line run", () => {
     await end(changeNodes("pr", "review", "verdicts", "merge", "landed", "deploy__wait"));
     await finish("completed");
     expect((await read()).task.status).toBe("done");
+  });
+
+  // Polish round 6 (verifier): a run handed to the role behind it completes with nothing merged; the reviewer's approve
+  // must not close the task until the role's merge goes live.
+  test("a run handed to its role leaves the task where it was; once its merge is recorded the approve closes it", () => {
+    const handed = { created_at: T0, status: "completed", current_node_id: "handed", node_statuses: changeNodes("pr", "review", "verdicts", "merge") };
+    expect(runEndStatus("in_review", "completed", handed, { verdict: "approve", at: T0 + 1 })).toBeNull();
+    expect(runEndStatus("in_progress", "completed", handed, { verdict: "approve", at: T0 + 1 })).toBe("in_review");
+    expect(runEndStatus("in_review", "completed", { ...handed, current_node_id: "exit", merge: { sha: "f".repeat(40) } }, { verdict: "approve", at: T0 + 1 })).toBe("done");
   });
 
   test("an approve from an earlier run does not close the task at this run's end", () => {

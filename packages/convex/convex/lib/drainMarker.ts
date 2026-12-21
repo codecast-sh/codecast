@@ -32,9 +32,21 @@ export async function claimDrain(ctx: Ctx, key: string, opts: { staleMs?: number
   return true;
 }
 
-/** A drain that scheduled its own next pass keeps the claim fresh. */
-export async function renewDrain(ctx: Ctx, key: string): Promise<void> {
-  for (const marker of await markersFor(ctx, key)) await ctx.db.patch(marker._id, { scheduled: true, scheduled_at: Date.now() });
+/**
+ * A drain that scheduled its own next pass keeps the claim fresh.
+ *
+ * Every writer reads the marker, so each write here conflicts with every writer
+ * in flight. With `staleMs` (the window claimDrain is given) a pass writes only
+ * once the claim is a third of the way to stale, which keeps it well clear of
+ * being taken as lost. A CI drain renewing on every 2s pass made ~6k webhook
+ * deliveries an hour retry on the marker (2026-12-15).
+ */
+export async function renewDrain(ctx: Ctx, key: string, opts: { staleMs?: number } = {}): Promise<void> {
+  const now = Date.now();
+  for (const marker of await markersFor(ctx, key)) {
+    if (marker.scheduled && opts.staleMs !== undefined && now - marker.scheduled_at < opts.staleMs / 3) continue;
+    await ctx.db.patch(marker._id, { scheduled: true, scheduled_at: now });
+  }
 }
 
 /** A drain that found nothing left hands the key back to the next writer. */

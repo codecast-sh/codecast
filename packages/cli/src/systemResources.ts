@@ -7,6 +7,8 @@ import { poolStatus } from "./sim/pool.js";
 import fs from "node:fs/promises";
 import { execFileAsync } from "./proc.js";
 import type { ProcessInfo } from "./resourceMonitor.js";
+import type { SyncService } from "./syncService.js";
+import { waitingJobs, writeRanks } from "./checkCapacity.js";
 import { RESOURCE_PROCESS_LIMIT, type MachineResourceSnapshot, type ResourceGroup, type ResourceKind, type ResourceProcess } from "@codecast/shared/contracts";
 
 export function resourceKind(command: string): ResourceKind {
@@ -238,6 +240,49 @@ async function readMemory(total: number) {
   return { pressure: "unknown" as const };
 }
 
+/**
+ * Whether a Mac runs on its battery, from `pmset -g batt`, whose first line
+ * names the source: "Now drawing from 'Battery Power'" or "'AC Power'" (a UPS
+ * reads "'UPS Power'", which is not this laptop's battery). Null when the text
+ * names none.
+ */
+export function parseMacPowerSource(pmset: string): boolean | null {
+  const m = /drawing from '([^']+)'/.exec(pmset);
+  if (!m) return null;
+  return m[1] === "Battery Power";
+}
+
+/**
+ * Whether a Linux machine runs on battery, from its power supplies as
+ * /sys/class/power_supply describes them (each one's type and online flag).
+ * A mains or USB supply online means no; a battery with no supply online
+ * means yes; a machine with neither (a server, a VM) cannot say.
+ */
+export function parseLinuxPowerSource(supplies: Array<{ type: string; online?: string }>): boolean | null {
+  const external = supplies.filter(s => s.type.trim() !== "Battery");
+  if (external.some(s => s.online?.trim() === "1")) return false;
+  if (!supplies.some(s => s.type.trim() === "Battery")) return null;
+  return external.length === 0 || external.every(s => s.online?.trim() === "0");
+}
+
+/** True on battery, false on mains, null when this machine cannot tell. Never throws. */
+export async function readOnBattery(): Promise<boolean | null> {
+  try {
+    if (process.platform === "darwin") {
+      const out = await resourceProbe("pmset", () => execFileAsync("pmset", ["-g", "batt"], { timeout: 3000, killSignal: "SIGKILL", maxBuffer: 64 * 1024 }), 3000);
+      return out ? parseMacPowerSource(out.stdout) : null;
+    }
+    if (process.platform === "linux") {
+      const root = "/sys/class/power_supply";
+      const names = await fs.readdir(root).catch(() => [] as string[]);
+      const read = (f: string) => fs.readFile(f, "utf8").catch(() => undefined);
+      const supplies = await Promise.all(names.map(async n => ({ type: (await read(`${root}/${n}/type`)) ?? "", online: await read(`${root}/${n}/online`) })));
+      return parseLinuxPowerSource(supplies);
+    }
+  } catch {}
+  return null;
+}
+
 /** The three host numbers the boot pacing plan reads (bootPacing.ts). Each
  * probe fails to undefined/"unknown" so a broken probe cannot slow a boot. */
 export async function readHostPressure(): Promise<{ load1?: number; cpuCount?: number; memoryPressure: "normal" | "elevated" | "critical" | "unknown" }> {
@@ -246,10 +291,22 @@ export async function readHostPressure(): Promise<{ load1?: number; cpuCount?: n
   return { load1: os.loadavg()[0], cpuCount: os.cpus().length, memoryPressure };
 }
 
-export async function collectMachineResources(deviceId: string, snapshot: Map<number, ProcessInfo> | undefined, sessions: Map<string, number>): Promise<MachineResourceSnapshot> {
-  const start = Date.now();
+/** This machine's memory now, in the shape the room rule reads (roomOf): the
+ * memory half of a resource report, cheap enough to take every few seconds. */
+export async function sampleMemory(at = Date.now()) {
   const memoryTotal = os.totalmem();
   const memory = await readMemory(memoryTotal);
+  return {
+    at, memoryTotal, memoryAvailable: os.freemem(), memoryAvailableIsEstimate: process.platform !== "linux" || !("memoryAvailable" in memory),
+    ...memory,
+  };
+}
+
+export async function collectMachineResources(deviceId: string, snapshot: Map<number, ProcessInfo> | undefined, sessions: Map<string, number>): Promise<MachineResourceSnapshot> {
+  const start = Date.now();
+  // Durations come from the monotonic clock: a wall clock stepped back mid-capture made this negative, and the server refuses a negative measurement.
+  const startedMono = performance.now();
+  const memory = await sampleMemory(start);
   const cpu = cpuPercent();
   const counters = await readIo();
   const ioAt = Date.now();
@@ -258,12 +315,30 @@ export async function collectMachineResources(deviceId: string, snapshot: Map<nu
   return {
     version: 1, deviceId, platform: process.platform,
     sample: {
-      at: start, memoryTotal, memoryAvailable: os.freemem(), memoryAvailableIsEstimate: process.platform !== "linux" || !("memoryAvailable" in memory),
+      ...memory,
       load1: os.loadavg()[0], logicalCpus: os.cpus().length, ...(snapshot ? { processCount: snapshot.size } : {}),
-      ...(cpu === undefined ? {} : { cpuPercent: cpu }), ...memory, ...rates,
+      ...(cpu === undefined ? {} : { cpuPercent: cpu }), ...rates,
     },
     ...summarizeProcesses(await applyBackground(await annotateLocalData(attributeProcesses(snapshot ?? new Map(), sessions, snapshot && envSessionLookup(snapshot, sessions), simulatorHolders())))),
-    collectionDurationMs: Date.now() - start,
+    collectionDurationMs: Math.round(performance.now() - startedMono),
     limitations: [...(snapshot ? [] : ["Process capture failed or timed out; process totals and session attribution are unavailable."]), "Process RSS includes shared pages and is not reclaimable memory.", "Shared and detached services may remain after a session moves.", "Network totals cover physical Ethernet/Wi-Fi interfaces; loopback and tunnels are excluded.", "Disk rates cover block devices, including disk images on Mac; they are not per-session I/O.", "Thread counts are not collected by this adapter.", "Processes with more than 32 session owners are left unattributed.", ...(process.platform === "linux" ? ["Process CPU is the ps lifetime average; machine CPU uses the interval between samples."] : [])],
   };
+}
+
+/**
+ * Send this machine's report with the typecheck asks waiting here, and keep
+ * the ranks an accepted report's answer hands back, which order those asks
+ * (checkCapacity ranks.json). An answer with none (the work_queue feature
+ * off, an older server) clears them, so the queue goes back to oldest first.
+ */
+export async function reportMachine(sync: SyncService, machine: MachineResourceSnapshot): ReturnType<SyncService["reportMachineResources"]> {
+  let jobs: ReturnType<typeof waitingJobs> = [];
+  try {
+    jobs = waitingJobs();
+  } catch {}
+  const answer = await sync.reportMachineResources(jobs.length ? { ...machine, waitingJobs: jobs } : machine);
+  try {
+    if (answer?.accepted) writeRanks(answer.ranks);
+  } catch {}
+  return answer;
 }

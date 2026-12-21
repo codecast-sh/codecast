@@ -130,6 +130,7 @@ export async function performReconciliation(
   conversationCache: Record<string, string> = {},
   maxFiles: number = 50,
   config?: Config,
+  inScope: (id: string, cwd?: string | null) => boolean = () => true,
 ): Promise<ReconciliationResult> {
   const result: ReconciliationResult = {
     timestamp: Date.now(),
@@ -161,6 +162,7 @@ export async function performReconciliation(
       (f) => {
         if (now - f.stat.mtimeMs >= maxAgeMs) return;
         if (!isTranscriptFileInSyncScope(f.path, config, f.cwd)) return;
+        if (!inScope(extractSessionIdFromPath(f.path), f.cwd)) return;
         recentFiles.push({ path: f.path, mtime: f.stat.mtimeMs });
       },
     );
@@ -200,6 +202,7 @@ export async function performReconciliation(
     conversation_id: string;
     message_count: number;
     updated_at: number;
+    refused?: "deleted" | "moved";
   }> = [];
 
   try {
@@ -225,7 +228,12 @@ export async function performReconciliation(
 
     result.checked++;
 
-    if (!backendData) {
+    if (backendData?.refused) {
+      // The server refuses this session for good (deleted by its owner, or
+      // moved to another account). Resetting its position only re-reads the
+      // whole transcript into the same refusal on every pass.
+      continue;
+    } else if (!backendData) {
       // Session not found in backend
       result.discrepancies.push({
         sessionId,

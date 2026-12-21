@@ -5,7 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { sweepHostDisk } from "./hostDiskSweep.js";
 import { LANDED_REF } from "./remote/session-move.js";
-import { moveToTrash, TRASH_GRACE_MS } from "./workspace/trash.js";
+import { moveToTrash, SWEEPING_PREFIX, TRASH_GRACE_MS, TRASH_PREFIX } from "./workspace/trash.js";
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf-8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } }).trim();
 
@@ -86,9 +86,32 @@ test("a line run's worktree goes once no live run works in it; what it left unco
   const { runTreesInUseVia } = await import("./worktreeGc.js");
   const r = await sweepHostDisk({ workDir: work, inUsePaths: [], runTreesInUse: runTreesInUseVia(async () => new Set(["run_live"])), log: () => {} });
   expect(r.released).toEqual([failed]);
-  expect(r.kept).toEqual([{ path: live, reason: "a live run works in it" }]);
+  // The released tree's trash is listed as kept while its detached rm still runs.
+  expect(r.kept.filter((k) => !path.basename(k.path).startsWith(TRASH_PREFIX))).toEqual([{ path: live, reason: "a live run works in it" }]);
   expect(git(repo, "branch", "--list", "codecast/agentwatch-ct-1")).toContain("codecast/agentwatch-ct-1");
   expect(git(repo, "show", "codecast/agentwatch-ct-1:scratch.log")).toBe("left over");
+});
+
+test("a tree the sweep releases counts as released while its idle-priority delete still runs, never also as kept", async () => {
+  const { work, repo } = world();
+  // A busy disk holds an idle-class rm back: here the priority tool waits before it deletes.
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), "slow-rm-"));
+  for (const tool of ["ionice", "taskpolicy"]) fs.writeFileSync(path.join(bin, tool), '#!/bin/sh\nwhile [ $# -gt 0 ] && [ "$1" != rm ]; do shift; done\nsleep 5\nexec "$@"\n', { mode: 0o755 });
+  const PATH = process.env.PATH;
+  process.env.PATH = `${bin}:${PATH}`;
+  try {
+    const wt = path.join(repo, ".codecast", "worktrees", "agentwatch-ct-3");
+    git(repo, "worktree", "add", "-q", "-b", "codecast/agentwatch-ct-3", wt);
+    fs.mkdirSync(path.join(repo, ".git", "cast-line", "agentwatch-ct-3", "runs"), { recursive: true });
+    fs.writeFileSync(path.join(repo, ".git", "cast-line", "agentwatch-ct-3", "runs", "run_done.json"), JSON.stringify({ run_id: "run_done", context: { worktree: "agentwatch-ct-3" } }));
+    const { runTreesInUseVia } = await import("./worktreeGc.js");
+    const r = await sweepHostDisk({ workDir: work, inUsePaths: [], runTreesInUse: runTreesInUseVia(async () => new Set()), log: () => {} });
+    expect(r.released).toEqual([wt]);
+    expect(fs.readdirSync(path.dirname(wt)).filter((n) => n.startsWith("_trash-"))).toHaveLength(1);
+    expect(r.kept).toEqual([]);
+  } finally {
+    process.env.PATH = PATH;
+  }
 });
 
 test("a destroyed worktree is deleted once its grace is over, with no git probe; a fresh one waits (line-2, 2026-11-21)", async () => {
@@ -106,8 +129,99 @@ test("a destroyed worktree is deleted once its grace is over, with no git probe;
   const past = new Date(Date.now() - TRASH_GRACE_MS - 60_000);
   fs.utimesSync(old, past, past);
   const fresh = destroyed("run-b");
+  // A claim an acquire's detached rm is still deleting is kept, and said so.
+  const claimed = path.join(root, `${SWEEPING_PREFIX}c1`);
+  fs.mkdirSync(claimed, { recursive: true });
   const r = await sweepHostDisk({ workDir: work, inUsePaths: [], log: () => {} });
   expect(r.released).toEqual([old]);
-  expect(r.kept).toEqual([{ path: fresh, reason: "destroyed under 5 min ago" }]);
+  expect(r.kept).toEqual(expect.arrayContaining([
+    { path: fresh, reason: "destroyed under 5 min ago" },
+    { path: claimed, reason: "an earlier sweep is deleting it" },
+  ]));
+  expect(r.kept).toHaveLength(2);
   expect([fs.existsSync(old), fs.existsSync(fresh)]).toEqual([false, true]);
+});
+
+test("a clean workspace a live session acquired, or a process works in, stays; once both are gone it goes (jx7cs6z:998, 2026-12-10)", async () => {
+  const { work } = world();
+  const repo = path.join(work, "app");
+  execFileSync("git", ["clone", "-q", path.join(work, "repo"), repo]);
+  const { acquireWorkspace } = await import("./workspace/lifecycle.js");
+  const { recordWorkspaceSession } = await import("./workspace/contract.js");
+  const mk = async (name: string, session: string) => {
+    const ws = (await acquireWorkspace(repo, name, { branch: `codecast/${name}`, skipPool: true, skipSetup: true, skipHooks: true, noPorts: true })).workspace;
+    recordWorkspaceSession(repo, name, session);
+    return ws.path;
+  };
+  // The session that acquired it sits in the main checkout and runs replays from inside the worktree.
+  const acquired = await mk("guest-reply-base", "live-session");
+  const busy = await mk("guest-reply-edit", "ended-session");
+  const done = await mk("finished", "ended-session");
+  const r = await sweepHostDisk({
+    workDir: work, inUsePaths: [repo], liveSessionIds: new Set(["live-session"]),
+    processCwds: async () => [path.join(busy, "outreach")], log: () => {},
+  });
+  expect(Object.fromEntries(r.kept.filter((k) => !path.basename(k.path).startsWith("_trash")).map((k) => [path.basename(k.path), k.reason]))).toEqual({
+    "guest-reply-base": "a live session acquired it", "guest-reply-edit": "a running process sits in it",
+  });
+  expect(r.released).toEqual([done]);
+  expect([fs.existsSync(acquired), fs.existsSync(busy), fs.existsSync(done)]).toEqual([true, true, false]);
+}, 60_000);
+
+test("a deploy target's kept tree stays while no deploy runs in it, so the next send needs no checkout and install", async () => {
+  const { work } = world();
+  const repo = path.join(work, "app");
+  execFileSync("git", ["clone", "-q", path.join(work, "repo"), repo]);
+  const { acquireWorkspace } = await import("./workspace/lifecycle.js");
+  const purpose = { kind: "deploy-tree" as const, pid: 1, started_at: 0 };
+  const tree = (await acquireWorkspace(repo, "deploy-production", { branch: "codecast/deploy-production", purpose, skipPool: true, skipSetup: true, skipHooks: true, noPorts: true })).workspace.path;
+  const r = await sweepHostDisk({ workDir: work, inUsePaths: [repo], liveSessionIds: new Set(), processCwds: async () => [], log: () => {} });
+  expect(r.kept.map((k) => [path.basename(k.path), k.reason])).toContainEqual(["deploy-production", "a deploy target's kept tree"]);
+  expect(r.released).toEqual([]);
+  expect(fs.existsSync(tree)).toBe(true);
+}, 60_000);
+
+test("a clean tree a process names on its command line stays, though no process sits in it: Union's Land runs line.ts from a tree of main (ct-113015, 2026-12-16)", async () => {
+  const { work } = world();
+  const repo = path.join(work, "app");
+  execFileSync("git", ["clone", "-q", path.join(work, "repo"), repo]);
+  const tree = (name: string) => {
+    const wt = path.join(repo, ".codecast", "worktrees", name);
+    git(repo, "worktree", "add", "-q", "--detach", wt);
+    return wt;
+  };
+  const pinned = tree("line-main-aaaa");
+  // Its path is the start of the named one, and nothing runs from it.
+  const prefix = tree("line-main-aa");
+  // Only the tmux server that a session started there names it.
+  const started = tree("session-tree");
+  const notTrash = (k: { path: string }) => !path.basename(k.path).startsWith(TRASH_PREFIX);
+  const r = await sweepHostDisk({
+    workDir: work, inUsePaths: [], log: () => {},
+    processCwds: async () => [path.join(work, "change-worktree")],
+    processArgs: async () => [
+      `bun ${pinned}/server/scripts/line.ts push --dir /tmp/run`,
+      `/usr/bin/tmux new-session -d -x 220 -y 50 -s cc-resume-1 -c ${started}`,
+    ],
+  });
+  expect(r.kept.filter(notTrash)).toEqual([{ path: pinned, reason: "a running process names a path in it" }]);
+  expect(r.released.sort()).toEqual([prefix, started].sort());
+  // Command lines it cannot read take nothing away on that ground.
+  const blind = await sweepHostDisk({ workDir: work, inUsePaths: [], log: () => {}, processCwds: async () => [], processArgs: async () => null });
+  expect(blind.kept.filter(notTrash)).toEqual([{ path: pinned, reason: "could not read which processes name it" }]);
+  expect(fs.readFileSync(path.join(pinned, "a.txt"), "utf-8")).toBe("a\n");
+});
+
+test("a directory under .codecast/worktrees that is not a worktree is left alone, beside a main checkout that is clean and level with origin", async () => {
+  const { work } = world();
+  const repo = path.join(work, "app");
+  execFileSync("git", ["clone", "-q", path.join(work, "repo"), repo]);
+  fs.appendFileSync(path.join(repo, ".git", "info", "exclude"), ".codecast/\n");
+  // Union's pinned main trees keep their last-use markers in one.
+  const markers = path.join(repo, ".codecast", "worktrees", ".line-main-used");
+  fs.mkdirSync(markers, { recursive: true });
+  fs.writeFileSync(path.join(markers, "line-main-aaaa"), "");
+  const r = await sweepHostDisk({ workDir: work, inUsePaths: [], log: () => {}, processCwds: async () => [], processArgs: async () => [] });
+  expect(r.released).toEqual([]);
+  expect(fs.existsSync(path.join(markers, "line-main-aaaa"))).toBe(true);
 });

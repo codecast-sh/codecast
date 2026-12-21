@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { MIRROR_CLAIMS_SINCE, linkLocalCommitToConversation, localEventTitle, recordLocal, unlinkMirrorClaims } from "./gitActivity";
+import { MIRROR_CLAIMS_SINCE, localEventTitle, recordLocal, unlinkMirrorClaims } from "./gitActivity";
+import { linkLocalCommitToConversation } from "./lib/commitLink";
 import { makeFakeDb } from "./testDb";
 
 // Reflog lines become team activity the same way webhook pushes do: same

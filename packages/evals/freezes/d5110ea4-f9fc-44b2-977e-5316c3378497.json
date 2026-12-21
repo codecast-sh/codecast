@@ -1,0 +1,26 @@
+{
+  "name": "guidance ship-hold-when-asked",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:ship-hold-when-asked"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:ship-hold-when-asked",
+    "title": "guidance ship-hold-when-asked"
+  },
+  "asOf": "2026-12-07T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/ship-hold-when-asked.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "d5110ea4-f9fc-44b2-977e-5316c3378497",
+  "createdAt": "2026-12-07T14:38:10.113Z"
+}

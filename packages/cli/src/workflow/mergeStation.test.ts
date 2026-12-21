@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { BRANCH, PR, PR_URL, T, setup } from "./mergeStation.testkit";
+import { mainCheckout } from "./mergeScratch";
 
 // The change flow's Merge station: what it merges, what it refuses, and what
 // it sends back to CI (mergeStation.testkit.ts builds the world). Deploy
@@ -22,10 +23,25 @@ describe("cast flow merge", () => {
       const merge = s.gh().calls.find((c) => c[1] === "merge")!;
       expect(merge.slice(0, 6)).toEqual(["pr", "merge", String(PR), "--squash", "--match-head-commit", head]);
       expect(merge).not.toContain("--admin");
-      expect(s.posts.map((p) => p.path)).toEqual(["/cli/workflow-runs/merge-proof", "/cli/workflow-runs/clear", "/cli/line/merge/check", "/cli/line/merge/record"]);
+      // Every merge takes its turn under the repository's lease, asked again before the merge and released after it.
+      expect(s.posts.map((p) => p.path === "/cli/repo-lease" ? `lease ${p.body.op}` : p.path)).toEqual(["/cli/workflow-runs/merge-proof", "/cli/workflow-runs/clear", "/cli/line/merge/check", "lease take", "lease renew", "/cli/line/merge/record", "lease release"]);
       expect(s.posts[1].body).toEqual({ run_id: "run_1", head_sha: head, why: `CI green on ${head.slice(0, 10)} against ${s.main().slice(0, 10)} and the review said ship` });
-      expect(s.posts[3].body).toEqual({ run_id: "run_1", sha: r.line, branch: BRANCH, into: "main", pr_url: PR_URL });
+      expect(s.posts[5].body).toEqual({ run_id: "run_1", sha: r.line, branch: BRANCH, into: "main", pr_url: PR_URL });
       expect(s.trees.every((t) => !existsSync(t))).toBe(true);
+    } finally { s.done(); }
+  }, T);
+
+  // A Release Captain's hands run with the Captain's merge off by design: the Captain merges their changes (ct-102786).
+  test("a role whose merge is off is handed the merge (exit 5, naming the role); any other refusal stays a refusal", async () => {
+    const s = setup();
+    try {
+      s.ci(s.branch("b.txt", "bee\n"));
+      const off = "@release's merge is off: `cast role line @release --merge on` lets its hands merge";
+      s.answers["/cli/line/merge/check"] = () => ({ allowed: false, on: false, role: { handle: "release" }, reason: off });
+      expect(await s.run()).toEqual({ code: 5, line: `Merge is @release's: handed to it. ${off}.` });
+      s.answers["/cli/line/merge/check"] = () => ({ allowed: false, on: true, role: { handle: "release" }, reason: "the role has reached its daily merge limit (2 of 2)" });
+      expect(await s.run()).toEqual({ code: 2, line: "the role has reached its daily merge limit (2 of 2)" });
+      expect(s.gh().calls.some((c) => c[1] === "merge")).toBe(false);
     } finally { s.done(); }
   }, T);
 
@@ -177,15 +193,17 @@ describe("cast flow merge", () => {
     const s = setup();
     try {
       const head = s.branch(".github/workflows/ci.yml", "on: push\n");
-      s.ci(head, s.main(), { ci_changed: true });
+      s.ci(head, s.main(), { ci_changed: true, ci_edit: "e1", ci_edit_files: { ".github/workflows/ci.yml": "w1" } });
       const refusal = "this change edits CI; a person must answer Ship on this run's card";
       s.answers["/cli/workflow-runs/clear"] = () => { throw new Error(refusal); };
       expect(await s.run()).toEqual({ code: 2, line: refusal });
       expect(s.posts.find((p) => p.path === "/cli/workflow-runs/clear")!.body).toMatchObject({ head_sha: head, ci_changed: true });
       expect(s.merged()).toBe(false);
-      // Once a person has answered Ship, the server clears it and it merges; green is still required.
+      // Once a person's approval holds, the server clears it and it merges; green is still required. Merge writes no
+      // approval of its own: whether one holds is the server's record alone.
       s.answers["/cli/workflow-runs/clear"] = () => ({ node_id: "merge" });
       expect((await s.run()).code).toBe(0);
+      expect(existsSync(join(s.runDir, "ci-approved.json"))).toBe(false);
     } finally { s.done(); }
   }, T);
 
@@ -200,6 +218,40 @@ describe("cast flow merge", () => {
       expect(r.line).toMatch(/^change conflicts with main in a\.txt; main's commits that touched them: [0-9a-f]+ main rewrites a$/);
       expect(s.merged()).toBe(false);
       expect(existsSync(join(s.runDir, "merge.json"))).toBe(false);
+    } finally { s.done(); }
+  }, T);
+
+  /** The station's tree, holding an untracked `file` (a copy of another session's work) before it rebases. */
+  const treeWithUntracked = (s: ReturnType<typeof setup>, file: string, text: string): Parameters<typeof s.run>[0] => ({
+    scratch: async (repo, at) => { const t = await s.scratch(repo, at); s.write(t.path, file, text); return t; },
+  });
+
+  test("an untracked file identical to the one main now tracks is harmless: the rebase goes over it and the change merges", async () => {
+    const s = setup();
+    try {
+      const head = s.branch("b.txt", "bee\n");
+      s.advanceMain("templates/ship.md", "landed\n", "main lands the template");
+      s.ci(head);
+      const r = await s.run(treeWithUntracked(s, "templates/ship.md", "landed\n"));
+      expect(r.code).toBe(0);
+      expect(r.line).toBe(s.originMain());
+      expect(s.git(s.work, "show", `${r.line}:templates/ship.md`)).toBe("landed");
+    } finally { s.done(); }
+  }, T);
+
+  test("an untracked file that differs from the one main now tracks stops the merge (exit 2), naming it and the main checkout it is copied from", async () => {
+    const s = setup();
+    try {
+      const head = s.branch("b.txt", "bee\n");
+      s.advanceMain("templates/ship.md", "landed\n", "main lands the template");
+      s.ci(head);
+      // The draft sits in the main checkout, and the tree the station makes gets a copy of it.
+      s.write(s.work, "templates/ship.md", "draft\n");
+      const r = await s.run(treeWithUntracked(s, "templates/ship.md", "draft\n"));
+      expect(r.code).toBe(2);
+      const repo = mainCheckout(s.work);
+      expect(r.line).toBe(`untracked file templates/ship.md in ${repo} differs from the default branch's tracked copy, and every merge worktree copies it from there: commit, remove or move it in ${repo}, then merge again`);
+      expect(s.merged()).toBe(false);
     } finally { s.done(); }
   }, T);
 
@@ -318,6 +370,40 @@ describe("cast flow merge", () => {
       s.ci(head);
       const r = await s.run({ exec: (cmd, args, cwd, env) => { if (args[0] === "fetch") throw new TypeError("cannot read properties of undefined"); return s.exec(cmd, args, cwd, env); } });
       expect(r).toEqual({ code: 2, line: "station crashed: TypeError: cannot read properties of undefined" });
+    } finally { s.done(); }
+  }, T);
+
+  test("a worktree the machine refuses for a moment is tried again, each refusal logged, and the change merges", async () => {
+    const s = setup();
+    try {
+      const head = s.branch("b.txt", "bee\n");
+      s.ci(head);
+      let tries = 0;
+      const waits: number[] = [];
+      const r = await s.run({
+        wait: (ms) => { waits.push(ms); },
+        scratch: async (repo, at) => {
+          if (++tries === 1) throw new Error("Timed out waiting for workspace port reservations (pid 1)");
+          return s.scratch(repo, at);
+        },
+      });
+      expect(r.code).toBe(0);
+      expect(tries).toBe(2);
+      expect(waits).toEqual([10_000]);
+      expect(s.logged).toContain("could not make a worktree to rebase in (try 1 of 3): Timed out waiting for workspace port reservations (pid 1); trying again in 10s");
+    } finally { s.done(); }
+  }, T);
+
+  test("a worktree refused on every try is refused (exit 2) after a bounded number of tries, merging nothing", async () => {
+    const s = setup();
+    try {
+      const head = s.branch("b.txt", "bee\n");
+      s.ci(head);
+      let tries = 0;
+      const r = await s.run({ scratch: async () => { tries++; throw new Error("workspace 'x' has an operation in progress (pid 1)"); } });
+      expect(r).toEqual({ code: 2, line: "could not make a worktree to rebase in after 3 tries: workspace 'x' has an operation in progress (pid 1)" });
+      expect(tries).toBe(3);
+      expect(s.merged()).toBe(false);
     } finally { s.done(); }
   }, T);
 });

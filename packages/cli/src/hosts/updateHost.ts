@@ -20,7 +20,7 @@ import { getVersion } from "../cliVersion.js";
 import { remoteExec } from "../browser/remote.js";
 import type { RemoteHost } from "../remote/session-move.js";
 import { installMacCast } from "./updateMac.js";
-import { MAC_HOST_PATH, macServiceLabel } from "./provisionMac.js";
+import { MAC_HOST_PATH, restartMacDaemon } from "./provisionMac.js";
 
 export type HostCastPlatform = "linux" | "darwin" | "devbox";
 
@@ -35,13 +35,42 @@ export interface HostCastUpdate {
   restart?: { pid: string } | { refused: string };
 }
 
-/** The host's cast version, or null when it has none or does not answer. */
-export function readHostCastVersion(host: RemoteHost, platform: HostCastPlatform): string | null {
+/** A host that has a cast which printed no version: too slow to start on a
+ *  loaded host, or a binary that lost its bundle and runs as bare Bun. It says
+ *  nothing about whether the host is behind. */
+export const CAST_UNREADABLE = "unreadable";
+
+const NO_CAST = "CAST-NOT-INSTALLED";
+
+/** How long the prep waits for a host's cast once the usual 30 s ran out: a
+ *  host held at its disk's IO limit took longer than that to start cast. */
+export const SLOW_HOST_READ_MS = 120_000;
+
+/**
+ * The shell line that asks a host for its cast's version, printing NO_CAST
+ * when none is on its PATH. It asks with `-V`: a cast binary that lost its
+ * bundle runs as bare Bun, which answers `--version` with Bun's own version
+ * (1.4.4, taken for a cast ahead of every laptop on 2026-12-14) and refuses
+ * `-V`. Reading a version installs nothing, so the host's own update stays off.
+ */
+export function hostCastQuery(pathLine: string): string {
+  return `${pathLine}; command -v cast >/dev/null 2>&1 || { echo ${NO_CAST}; exit 0; }; CODECAST_NO_AUTO_UPDATE=1 cast -V`;
+}
+
+/** The host's answer to hostCastQuery: its version, null for no cast, CAST_UNREADABLE for anything else. */
+export function parseHostCastAnswer(out: string): string | null {
+  if (out.includes(NO_CAST)) return null;
+  return out.match(/^\s*(\d+\.\d+\.\d+)\s*$/m)?.[1] ?? CAST_UNREADABLE;
+}
+
+/** The host's cast version; null when it has no cast; CAST_UNREADABLE when it
+ *  has one that gave no version in time, or the host did not answer. */
+export function readHostCastVersion(host: RemoteHost, platform: HostCastPlatform, timeoutMs = 30_000, exec: typeof remoteExec = remoteExec): string | null {
+  const path = platform === "darwin" ? MAC_HOST_PATH : 'export PATH="$HOME/.local/bin:/usr/local/bin:$PATH"';
   try {
-    const path = platform === "darwin" ? MAC_HOST_PATH : 'export PATH="$HOME/.local/bin:/usr/local/bin:$PATH"';
-    return remoteExec(host, `${path}; cast --version`, 30_000).match(/\d+\.\d+\.\d+/)?.[0] ?? null;
+    return parseHostCastAnswer(exec(host, hostCastQuery(path), timeoutMs));
   } catch {
-    return null;
+    return CAST_UNREADABLE;
   }
 }
 
@@ -55,10 +84,8 @@ export function updateHostCast(host: RemoteHost, platform: HostCastPlatform, opt
   if (platform === "darwin") {
     const version = installMacCast(host, log, source, opts.release);
     if (!opts.restart) return { version };
-    // Stop the daemon itself, then have launchd start the service again. A
-    // `kickstart -k` takes the job down whole and ended every session on the
-    // Mac with it (2026-10-16); a plain stop leaves their panes running.
-    remoteExec(host, `${MAC_HOST_PATH}; cast stop; sudo -n launchctl kickstart system/${macServiceLabel(host.user)}`, 60_000);
+    // The same script host setup runs, so a Mac still on the boot-time job moves to the login session here.
+    if (restartMacDaemon(host) === "at-login") return { version, restart: { refused: `no daemon runs on this Mac until ${host.user} signs into its desktop, where launchd starts it` } };
     return { version, restart: { pid: "launchd" } };
   }
   const { version } = installLinuxCast(host, log, source, opts.release);
@@ -83,41 +110,57 @@ export function updateHostCast(host: RemoteHost, platform: HostCastPlatform, opt
  * it restarts, which happens here on Linux unless live sessions refuse it,
  * and never on a Mac (a restart ends its sessions). The returned line says
  * which.
+ *
+ * A cast that gives no version may be newer than this laptop's, so it is
+ * asked once more with longer to answer, and if it still gives none the host
+ * gets the newest published release when that is newer than the laptop's.
+ * Taken for a host with no cast, it got each preparing machine's own version,
+ * an older one included: on 2026-12-14 8add88ce went back to 1.1.425 twice,
+ * from 1.1.427 and from 1.1.428, the version of a second Mac that prepares it.
  */
 export function castForPrepare(
   host: RemoteHost,
   platform: HostCastPlatform,
   log: (message: string) => void,
-  deps: { read?: typeof readHostCastVersion; update?: typeof updateHostCast; release?: (version: string) => CastRelease; laptop?: () => string } = {},
+  deps: { read?: typeof readHostCastVersion; update?: typeof updateHostCast; release?: (version: string) => CastRelease; laptop?: () => string; latest?: () => string | null } = {},
 ): string {
   const read = deps.read ?? readHostCastVersion;
   const laptop = (deps.laptop ?? getVersion)();
-  const current = read(host, platform);
-  if (current && compareVersions(current, laptop) >= 0) {
-    return current === laptop ? `cast ${current} on the host` : `cast ${current} on the host, ahead of this laptop's ${laptop}`;
+  let current = read(host, platform);
+  if (current === CAST_UNREADABLE) current = read(host, platform, SLOW_HOST_READ_MS);
+  const known = current === CAST_UNREADABLE ? null : current;
+  if (known && compareVersions(known, laptop) >= 0) {
+    return known === laptop ? `cast ${known} on the host` : `cast ${known} on the host, ahead of this laptop's ${laptop}`;
   }
-  log(`host cast ${current ?? "missing"} is behind this laptop's ${laptop}; installing ${laptop}…`);
-  const fail = (why: string) => new HostCastBehind(`the host runs cast ${current ?? "none"}, behind this laptop's ${laptop}, and ${why}; nothing was started there (cast hosts update to retry)`);
+  const shown = current === CAST_UNREADABLE ? "that gives no version" : (current ?? "none");
+  const fail = (why: string) => new HostCastBehind(`the host runs cast ${shown}, behind this laptop's ${laptop}, and ${why}; nothing was started there (cast hosts update to retry)`);
+  let want = laptop;
+  if (current === CAST_UNREADABLE) {
+    const latest = (deps.latest ?? latestReleaseVersion)();
+    if (!latest) throw fail("the newest release could not be read, so nothing was installed over a cast that may be newer");
+    if (compareVersions(latest, laptop) > 0) want = latest;
+  }
+  log(`host cast ${current === CAST_UNREADABLE ? "gives no version" : `${current ?? "missing"} is behind this laptop's ${laptop}`}; installing ${want}…`);
   let release: CastRelease;
   try {
-    release = (deps.release ?? releaseFor)(laptop);
+    release = (deps.release ?? releaseFor)(want);
   } catch (err) {
-    throw fail(`cast ${laptop} could not be fetched: ${err instanceof Error ? err.message : String(err)}`);
+    throw fail(`cast ${want} could not be fetched: ${err instanceof Error ? err.message : String(err)}`);
   }
   let up: HostCastUpdate;
   try {
     // A Mac restart ends the sessions it runs, so only Linux, whose restart refuses that, moves its daemon here.
     up = (deps.update ?? updateHostCast)(host, platform, { restart: platform !== "darwin", release }, log);
   } catch (err) {
-    throw fail(`installing ${laptop} failed: ${err instanceof Error ? err.message : String(err)}`);
+    throw fail(`installing ${want} failed: ${err instanceof Error ? err.message : String(err)}`);
   }
-  const now = read(host, platform);
-  if (now !== laptop) throw fail(`after installing ${laptop} it reports ${now ?? "no cast"}`);
+  const now = read(host, platform, SLOW_HOST_READ_MS);
+  if (now !== want) throw fail(`after installing ${want} it reports ${now === CAST_UNREADABLE ? "no version" : (now ?? "no cast")}`);
   const line = !up.restart
-    ? `host cast updated to ${laptop}; its daemon moves over on its next restart`
+    ? `host cast updated to ${want}; its daemon moves over on its next restart`
     : "refused" in up.restart
-      ? `host cast updated to ${laptop}; its daemon keeps the old build until its sessions can stop (cast hosts update --force)`
-      : `host cast updated to ${laptop} and its daemon restarted onto it`;
+      ? `host cast updated to ${want}; its daemon keeps the old build until its sessions can stop (cast hosts update --force)`
+      : `host cast updated to ${want} and its daemon restarted onto it`;
   log(line);
   return line;
 }

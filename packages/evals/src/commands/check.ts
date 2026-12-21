@@ -121,6 +121,27 @@ const surfaceOf = (f: Freeze): string => String((f.meta as { surface?: string } 
  */
 export const fakesCadence = (flags: Pick<CheckFlags, 'fakes' | 'cadence'>): string | undefined => (flags.fakes ? (flags.cadence ? `${flags.cadence}+fakes` : 'fakes') : flags.cadence);
 
+/**
+ * The order a lane runs its reps in: each a chain of its own, except that a
+ * surface sharing the prompt cache runs one freeze's reps back to back as one
+ * chain, so every rep after the first reads the prefix the one before it
+ * wrote (SurfaceMeta.sharePromptCache); freezes still run side by side.
+ */
+export function repChains<J extends { plan: { meta: Pick<SurfaceMeta, 'sharePromptCache'> }; freeze: { id: string } }>(jobs: J[]): J[][] {
+  const chains: J[][] = [];
+  const byFreeze = new Map<string, J[]>();
+  for (const j of jobs) {
+    const chain = j.plan.meta.sharePromptCache ? byFreeze.get(j.freeze.id) : undefined;
+    if (chain) {
+      chain.push(j);
+      continue;
+    }
+    chains.push([j]);
+    if (j.plan.meta.sharePromptCache) byFreeze.set(j.freeze.id, chains.at(-1)!);
+  }
+  return chains;
+}
+
 export async function runCheck(ids: string[], rawFlags: CheckFlags, sources: EvalSources): Promise<number> {
   const flags = { ...rawFlags, cadence: fakesCadence(rawFlags) };
   if (!flags.batch) return checkBatch(ids, flags, sources);
@@ -264,7 +285,12 @@ async function checkBatch(ids: string[], flags: CheckFlags, sources: EvalSources
   const lanes = scratchGap ? [{ jobs: jobs.filter((j) => !isAgent(j)), slots: parallel }, { jobs: jobs.filter(isAgent), slots: 1 }] : [{ jobs, slots: parallel }];
   if (scratchGap) console.log(fmt.muted(`agent reps run one at a time: their scratch is not private here (${scratchGap}); call reps keep --parallel ${parallel}`));
   // The time is what a real run would take, so a dry check sizes one for free. Lanes run side by side: the slowest sets it.
-  const laneMinutes = lanes.map((l) => checkMinutes(l.jobs.map((j) => ({ meta: j.plan.meta, reps: 1, model: modelOf(j) })), state, l.slots));
+  // A chain's reps run one after another (repChains), so a lane takes at least as long as its longest chain.
+  const minutesOf = (js: Job[], slots: number) => checkMinutes(js.map((j) => ({ meta: j.plan.meta, reps: 1, model: modelOf(j) })), state, slots);
+  const laneMinutes = lanes.map((l) => {
+    const each = [minutesOf(l.jobs, l.slots), ...repChains(l.jobs).map((c) => minutesOf(c, 1))];
+    return each.includes(null) ? null : Math.max(...(each as number[]));
+  });
   const minutes = laneMinutes.includes(null) ? null : Math.max(...(laneMinutes as number[]));
   const took = minutes != null ? `about ${Math.ceil(minutes)} min at --parallel ${parallel}${scratchGap ? ', agent reps one at a time' : ''}` : null;
   console.log(`${jobs.length} reps over ${plans.length} surface(s), estimated ${formatCost(estimate)}${flags.dry ? ` (dry: nothing is spent${took ? `; a real run takes ${took}` : ''})` : took ? ` and ${took}` : ''}`);
@@ -287,8 +313,13 @@ async function checkBatch(ids: string[], flags: CheckFlags, sources: EvalSources
   // Jobs in surface order, so a stop leaves the later surfaces unreached rather than every surface half run.
   const prepared = new Map(await Promise.all(plans.flatMap((plan) => plan.freezes.map(async (f) => [f.id, await prepareFreeze(f, opts(plan), facts)] as const))));
   const runJob = (j: (typeof jobs)[number]) => replayRep(prepared.get(j.freeze.id)!, j.rep, repCount(j.plan.reps), opts(j.plan, perRepUsd(j.plan.meta, state, modelOf(j)), perRepPeakUsd(j.plan.meta, state, modelOf(j))));
-  const laneResults = await Promise.all(lanes.map((l) => mapLimit(l.jobs, l.slots, runJob)));
-  const resultOf = new Map(lanes.flatMap((l, i) => l.jobs.map((j, k) => [j, laneResults[i]![k]!] as const)));
+  const runChain = async (chain: Job[]) => {
+    const out: Awaited<ReturnType<typeof runJob>>[] = [];
+    for (const j of chain) out.push(await runJob(j));
+    return chain.map((j, k) => [j, out[k]!] as const);
+  };
+  const laneResults = await Promise.all(lanes.map((l) => mapLimit(repChains(l.jobs), l.slots, runChain)));
+  const resultOf = new Map(laneResults.flat(2));
   const results = jobs.map((j) => resultOf.get(j)!);
   const budgetHit = Boolean(spent.stoppedBy);
   let failed = false;

@@ -90,7 +90,8 @@ function speakable(text) {
 }
 
 /** What Convex sends this agent on the room's data channel: "reply" (a reply
- *  the session posted, with its text) or "leave" (it was removed from the call). */
+ *  the session posted, with its text), "leave" (it was removed from the
+ *  call), or "mute" / "unmute" (someone in the call switched its voice). */
 function onFaceMessage(room, conversationId, kind, fn) {
   room.on(RoomEvent.DataReceived, (data, _p, _kind, topic) => {
     if (topic !== FACE_TOPIC) return;
@@ -101,19 +102,36 @@ function onFaceMessage(room, conversationId, kind, fn) {
   });
 }
 
+/** Muted by someone in the call: starts as the dispatch said and follows
+ *  every mute and unmute after. `onMute` stops whatever is being said now. */
+function muteState(room, meta, onMute) {
+  const state = { muted: !!meta.muted };
+  onFaceMessage(room, meta.conversation_id, "mute", () => {
+    state.muted = true;
+    onMute();
+  });
+  onFaceMessage(room, meta.conversation_id, "unmute", () => {
+    state.muted = false;
+  });
+  return state;
+}
+
 /** Face mode: say each reply word for word. */
 function runFace(room, meta, identity, tavusId) {
+  const toFace = (msg) =>
+    room.localParticipant
+      .publishData(new TextEncoder().encode(JSON.stringify(msg)), { reliable: true, topic: TAVUS_TOPIC, destination_identities: [identity] })
+      .catch((e) => console.error(`${msg.event_type} failed`, e));
+  const mute = muteState(room, meta, () => toFace({ message_type: "conversation", event_type: "conversation.interrupt", conversation_id: tavusId }));
   onFaceMessage(room, meta.conversation_id, "reply", (text) => {
-    if (!text) return;
+    if (!text || mute.muted) return;
     const echo = {
       message_type: "conversation",
       event_type: "conversation.echo",
       conversation_id: tavusId,
       properties: { modality: "text", text: speakable(text), done: true },
     };
-    room.localParticipant
-      .publishData(new TextEncoder().encode(JSON.stringify(echo)), { reliable: true, topic: TAVUS_TOPIC, destination_identities: [identity] })
-      .catch((e) => console.error("echo failed", e));
+    toFace(echo);
   });
 }
 
@@ -189,8 +207,10 @@ async function runRealtime(ctx, meta, face) {
   }
   // Quiet holds from the moment the model asks for it until someone names it
   // again: no lone-listener turns, no telling the session's results (they
-  // are in the call's chat already).
+  // are in the call's chat already). A mute is the room's: it cuts off what
+  // is being said and holds, named or not, until someone unmutes it.
   let quiet = false;
+  const mute = muteState(room, meta, () => session.interrupt());
   const agent = new voice.Agent({
     instructions: brief.instructions,
     tools: {
@@ -246,11 +266,11 @@ async function runRealtime(ctx, meta, face) {
   };
   session.on(voice.AgentSessionEventTypes.UserStateChanged, (ev) => {
     if (ev.newState === "speaking") answered = false;
-    else if (ev.oldState === "speaking" && !answered && turnIsForVoice({ quiet, alone: alone() })) answerTurn();
+    else if (ev.oldState === "speaking" && !answered && turnIsForVoice({ quiet, alone: alone(), muted: mute.muted })) answerTurn();
   });
   session.on(voice.AgentSessionEventTypes.UserInputTranscribed, (ev) => {
     if (!ev.isFinal || answered || !ev.transcript.trim()) return;
-    const verdict = turnVerdict({ transcript: ev.transcript, named, quiet, alone: alone() });
+    const verdict = turnVerdict({ transcript: ev.transcript, named, quiet, alone: alone(), muted: mute.muted });
     quiet = verdict.quiet;
     if (verdict.answer) answerTurn();
   });
@@ -260,7 +280,7 @@ async function runRealtime(ctx, meta, face) {
     if (text) convex("said", meta, room, { text }).catch((e) => console.error("said failed", e));
   });
   onFaceMessage(room, meta.conversation_id, "reply", (text) => {
-    if (!text || quiet) return;
+    if (!text || quiet || mute.muted) return;
     answer({
       instructions: `Your working session just finished what someone asked you for. What it said, already in the call's chat: "${text}". Tell the room the gist in one or two sentences, in your own words, starting with the answer itself.`,
     }).catch((e) => console.error("tell failed", e));

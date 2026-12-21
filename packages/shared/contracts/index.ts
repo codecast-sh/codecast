@@ -6,11 +6,14 @@ export * from "./agentStatus";
 export * from "./liveness";
 export * from "./hibernation";
 export * from "./openTasks";
+export * from "./browserTabs";
 export * from "./pendingStatus";
 export * from "./daemonCommands";
+export * from "./mcpLogin";
 export * from "./rewindFiles";
 export * from "./sshAttach";
 export * from "./agentClients";
+export * from "./joinedModelStamp";
 export * from "./agentPins";
 export * from "./executionBinding";
 export * from "./modelOptions";
@@ -19,6 +22,10 @@ export * from "./workState";
 // The needs-input digest: the window, the wording and the row grouping, shared
 // by the Convex fold-up and the web bell so both name the same set.
 export * from "./idleDigest";
+// "Only my top priorities": which sessions may interrupt a person.
+export * from "./priorityFocus";
+// The Decisions push switch, falling back to Mentions while it is unset.
+export * from "./decisionPushPref";
 // The Lock Screen Live Activity wire contract and the merge that produces it,
 // shared by Convex (the pusher) and the app (the local starter).
 export * from "./liveActivity";
@@ -30,6 +37,7 @@ export * from "./closedSession";
 export * from "./taskStats";
 export * from "./threadState";
 export * from "./subagentFleet";
+export * from "./workQueue";
 export * from "./apiErrorBanner";
 // Cloud placement: the one predicate the web composer and the Convex start
 // chokepoint share for "does this launch need a laptop to prepare the host".
@@ -67,14 +75,19 @@ export * from "./managedPolicy";
 export * from "./vendorCoverage";
 export * from "./stableContext";
 export * from "./vaultProtocol";
+export * from "./codeProtocol";
 export * from "./vaultMirror";
 export * from "./terminalStream";
+export * from "./replyStream";
 export * from "./browserStream";
 export * from "./callRoomKeys";
 export * from "./recordingAudio";
 export * from "./transcribeLanguage";
 export * from "./callPush";
 export * from "./transcriptChunk";
+// Who said each line of a voice note: the one resolver every surface names a
+// diarized line through, and the words-to-lines rule of the batch pass.
+export * from "./speakers";
 export * from "./callLinks";
 // A call's recordings (LiveKit Egress files) and the one rule that finds the
 // file and offset showing a moment of the call; and guests, the people who
@@ -120,6 +133,7 @@ export * from "./githubAppInstallState";
 // Convex overlay and the CLI inbox both call, the time-flip stamps and the
 // order-independent digest every client compares against (sync-convergence C3, C8).
 export * from "./inboxProjection";
+export * from "./inboxDim";
 export * from "./appSurfaces";
 // How a pull request is named: one parser for the reference forms people type
 // and one builder for the codecast page link, shared by the CLI, Convex and web.
@@ -139,7 +153,7 @@ export * from "./triggerLifecycle";
 // (bench/bootGraph.guard.test.ts): the barrel is on every entry's static
 // graph, so a re-export here is paid by `cast --help`.
 
-export { SESSION_SNOOZE_CHOICES, sessionSnoozeUntil, type SessionSnoozeKey } from "./sessionSnooze";
+export { SNOOZE_CHOICES, SNOOZE_DEFAULT_HOUR, snoozeAt, snoozeAtLabel, snoozeChoices, snoozeDay, snoozeUntil, type SnoozeKey } from "./snooze";
 export * from "./unattended";
 export * from "./handoffPrompt";
 export * from "./browserExtension";
@@ -150,3 +164,4 @@ export * from "./systemResources";
 export * from "./resourceOffloadPolicy";
 export * from "./testArtifacts";
 // Codecast for outside agents (MCP): the address, the read tools, what a connection can do.
+export * from "./speakerTurns";

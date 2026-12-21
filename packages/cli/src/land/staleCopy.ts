@@ -32,8 +32,8 @@
 
 import { createInterface } from "node:readline";
 import { spawn } from "../proc.js";
-import { gitTry } from "../wipSnapshot.js";
 import type { Frozen } from "./commitGroups.js";
+import { gitOverPaths, pathBatches } from "./level.js";
 import { readBlobs } from "./scan.js";
 
 const WINDOW_COMMITS = 3000;
@@ -123,8 +123,9 @@ function patchParser(paths: ReadonlySet<string>): { line: (line: string) => void
  * patches runs to hundreds of megabytes, past any buffer. Throws when git
  * fails, so a plan never passes a file it could not check.
  */
-async function streamPatches(root: string, args: string[], parser: ReturnType<typeof patchParser>): Promise<void> {
-  const child = spawn("git", ["-C", root, ...QUOTE_OFF, ...args], { stdio: ["ignore", "pipe", "pipe"] });
+async function streamPatches(root: string, args: string[], parser: ReturnType<typeof patchParser>, stdin?: string): Promise<void> {
+  const child = spawn("git", ["-C", root, ...QUOTE_OFF, ...args], { stdio: [stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"] });
+  if (stdin !== undefined) { child.stdin!.on("error", () => {}); child.stdin!.end(stdin); }
   let err = "";
   child.stderr!.on("data", (b: Buffer) => { err = (err + b.toString()).slice(-2000); });
   const exited = new Promise<number>((resolve) => child.on("close", (code) => resolve(code ?? 1)));
@@ -139,7 +140,7 @@ const QUOTE_OFF = ["-c", "core.quotePath=off"];
 /** Every commit in HEAD's recent history that changed one of `paths`, newest first, with its hunks. */
 async function touchesOf(root: string, base: string, paths: Set<string>): Promise<Map<string, Touch[]>> {
   const parser = patchParser(paths);
-  await streamPatches(root, ["log", "--no-renames", "--raw", "--no-abbrev", "-p", "-U0", "--no-color", "--no-ext-diff", LOG_FORMAT, `--max-count=${WINDOW_COMMITS}`, `--since=${WINDOW_DAYS}.days`, base, "--", ...paths], parser);
+  await streamPatches(root, ["log", "--no-renames", "--raw", "--no-abbrev", "-p", "-U0", "--no-color", "--no-ext-diff", LOG_FORMAT, `--max-count=${WINDOW_COMMITS}`, `--since=${WINDOW_DAYS}.days`, "--stdin", base], parser, `--\n${[...paths].join("\n")}\n`);
   return parser.touches;
 }
 
@@ -147,7 +148,8 @@ async function touchesOf(root: string, base: string, paths: Set<string>): Promis
 async function frozenHunks(root: string, base: string, tree: string, paths: Set<string>): Promise<Map<string, Hunk[]>> {
   const parser = patchParser(paths);
   parser.line(`\x01${"0".repeat(40)} 0 frozen`);
-  await streamPatches(root, ["diff-tree", "-r", "--no-renames", "-p", "-U0", "--no-color", "--no-ext-diff", base, tree, "--", ...paths], parser);
+  // diff-tree reads no pathspecs from stdin, so it runs once per batch that fits a command line; each path's hunks come from one batch.
+  for (const batch of pathBatches([...paths])) await streamPatches(root, ["diff-tree", "-r", "--no-renames", "-p", "-U0", "--no-color", "--no-ext-diff", base, tree, "--", ...batch], parser);
   return new Map([...parser.touches].map(([p, list]) => [p, list.flatMap((t) => t.hunks)]));
 }
 
@@ -155,7 +157,7 @@ async function frozenHunks(root: string, base: string, tree: string, paths: Set<
 async function blobsAt(root: string, rev: string, paths: string[]): Promise<Map<string, string | null>> {
   const result = new Map<string, string | null>();
   if (!paths.length) return result;
-  const out = (await gitTry(root, ["ls-tree", "-z", rev, "--", ...paths])) ?? "";
+  const out = await gitOverPaths(root, ["ls-tree", "-z", rev], paths).catch(() => "");
   for (const rec of out.split("\0")) {
     const tab = rec.indexOf("\t");
     if (tab > 0) result.set(rec.slice(tab + 1), rec.slice(0, tab).split(" ")[2]);

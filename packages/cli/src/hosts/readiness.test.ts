@@ -11,7 +11,8 @@ test("a new Mac keeps waiting for SSH beyond the Linux boot window", async () =>
 printf '%s\\n' '{"Reservations":[{"Instances":[{"State":{"Name":"running"},"PublicIpAddress":"203.0.113.1"}]}]}'
 `, { mode: 0o755 });
   fs.writeFileSync(path.join(bin, "ssh"), `#!/bin/sh
-case "$*" in *' -O exit '*) exit 0;; esac
+# Only the boot probes count: the tailnet lookup after them runs only on a laptop that is on a tailnet itself.
+case "$*" in *' -O exit '*|*'tailscale status'*) exit 0;; esac
 count=$(cat "$HOME/ssh-count" 2>/dev/null || echo 0)
 count=$((count + 1))
 printf '%s' "$count" > "$HOME/ssh-count"

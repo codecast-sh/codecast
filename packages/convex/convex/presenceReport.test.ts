@@ -39,10 +39,13 @@ describe("presenceReportPatch", () => {
       .toEqual({ last_input_at: lastInputAt, last_seen: now, updated_at: now });
   });
 
-  test("a focus change is written at once", () => {
-    const patch = presenceReportPatch(row(), { focused: false, lastInputAt: T }, T + 1_000);
-    expect(patch.focused).toBe(false);
-    expect(patch.last_seen).toBe(T + 1_000);
+  test("a focus change alone writes nothing: no reader needs it, and the roster would re-run", () => {
+    expect(presenceReportPatch(row(), { focused: false, lastInputAt: T }, T + 1_000)).toEqual({});
+  });
+
+  test("a focus change rides the next write the row gets anyway", () => {
+    const now = T + PRESENCE_SEEN_REFRESH_MS;
+    expect(presenceReportPatch(row(), { focused: false, lastInputAt: T }, now)).toEqual({ last_seen: now, focused: false, updated_at: now });
   });
 
   test("input never moves backward", () => {

@@ -30,7 +30,7 @@ for (const mode of ['current', 'old-tail']) test(`metadata actual child ${mode}`
   const owned = receipts.filter(receipt => /^(spawn|fixture-process|worker-source)-/.test(receipt.name));
   const valid = owned.every(receipt => receipt.value.token === token && Number.isSafeInteger(receipt.value.pid) && receipt.value.pid > 1);
   const remaining = valid ? [...new Set(owned.map(receipt => receipt.value.pid as number))].filter(alive) : [];
-  const census = await run('/bin/ps', ['-axo', 'pid=,ppid=,pgid=,command='], { timeout: 2000, maxBuffer: 2 * 1024 * 1024 }).then(output => ({ ok: true, ...output }), error => ({ ok: false, stdout: '', stderr: String(error) }));
+  const census = await run('/bin/ps', ['-axo', 'pid=,ppid=,pgid=,comm='], { timeout: 2000, maxBuffer: 2 * 1024 * 1024 }).then(output => ({ ok: true, ...output }), error => ({ ok: false, stdout: '', stderr: String(error) }));
   const groups = new Set(spawnReceipts.map(receipt => receipt.value.pid));
   const remainingGroups = census.stdout.split('\n').filter(line => groups.has(Number(line.trim().split(/\s+/)[2])));
   const artifact = { mode, root, token, result, receipts, valid, remaining, remainingGroups, censusKnown: census.ok };

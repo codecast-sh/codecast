@@ -21,6 +21,8 @@ describe("--from-chrome", () => {
     expect(ask.on).toBeUndefined();
     expect(parseRunCommand(ask.command)).toEqual({ argv: ["vault", "save-signin", "suno.com", "--from-chrome", "--name", "suno me", "--personal"] });
     expect(ask.question).toContain("for you");
+    // The person's consent before agents sign in as them names whose agents: theirs, or the team's.
+    expect(chromeSigninAsk("suno.com", { team: "t1" }, false).question).toMatch(/^Save your suno\.com sign-in from Chrome to the Vault for the team, so agents start signed in\?/);
     expect(chromeSigninAsk("suno.com", {}, true).on).toBe("laptop");
     expect(chromeSigninAsk("suno.com", { team: "t1" }, false).command).toBe("cast vault save-signin suno.com --from-chrome --team t1");
   });
@@ -37,5 +39,23 @@ describe("--from-chrome", () => {
       childErrorDetail: () => "",
     });
     expect(env).toEqual(NO_SESSION_ENV);
+  });
+
+  test("a save names its own command as the vouch; a check never does", async () => {
+    const runs: string[][] = [];
+    const deps = {
+      isRemoteDevice: () => false,
+      runCastCommand: async (args: string[]) => {
+        runs.push(args);
+        return { code: 0, stdout: JSON.stringify({ ok: true, action: "created", short_id: "sec-1", cookies: 2 }), stderr: "" };
+      },
+      log: () => {},
+      childErrorDetail: () => "",
+    };
+    await handleCaptureSigninCommand(JSON.stringify({ site: "bank.com", team_id: "t1" }), deps, false, "cmd42");
+    await handleCaptureSigninCommand(JSON.stringify({ site: "bank.com", team_id: "t1" }), deps, true, "cmd43");
+    expect(runs[0]).toContain("--vouch");
+    expect(runs[0][runs[0].indexOf("--vouch") + 1]).toBe("cmd42");
+    expect(runs[1]).not.toContain("--vouch");
   });
 });

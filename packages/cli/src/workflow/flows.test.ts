@@ -116,7 +116,7 @@ describe("expanding a segment", () => {
   test("a segment's params read the composing node's attributes, empty when it sets none", () => {
     const main = (attrs: string) => `digraph m { start [shape=Mdiamond] deploy [flow="deploy"${attrs}] exit [shape=Msquare] start -> deploy -> exit }`;
     const wait = (attrs: string) => parseWorkflowSource(main(attrs), root).nodes.get("deploy__wait")!.script!;
-    expect(wait(`, except="aivery-operator"`)).toContain(`--except "aivery-operator"`);
+    expect(wait(`, except="agent-worker"`)).toContain(`--except "agent-worker"`);
     expect(wait("")).toContain(`--except ""`);
     // send defaults to release; a flow whose deploys a person sends composes it empty and only waits.
     expect(wait("")).toContain(`--send "release"`);
@@ -124,6 +124,9 @@ describe("expanding a segment", () => {
     // Run vars are left for the runner; only the declared param is filled in.
     expect(wait(`, except="x"`)).toContain(`--merge "$run_dir/merge.json"`);
     expect(() => parseWorkflowSource(main(`, except="a; rm -rf ."`), root)).toThrow(/may hold only words/);
+    // One run variable passes through, for the runner to expand; anything around it does not.
+    expect(wait(`, except="$ci_card.output"`)).toContain(`--except "$ci_card.output"`);
+    expect(() => parseWorkflowSource(main(`, except="$x; rm -rf ."`), root)).toThrow(/may hold only words/);
   });
 
   test("a change to a segment changes the stations of every flow that uses it", () => {
@@ -175,7 +178,8 @@ describe("the shipped pool", () => {
     expect(change.kind).toBe("line");
     expect(validateWorkflow(change)).toEqual([]);
     const entries = [...change.nodes.values()].filter((n) => n.segment_entry).map((n) => n.segment_flow);
-    expect(entries).toEqual(["decide", "deploy"]);
+    // A repository that ships straight to main checks and lands through the check and ship segments.
+    expect(entries).toEqual(["decide", "deploy", "check", "ship", "deploy"]);
   });
 
   test("segments read the line's own station files, so the prompts are one copy", () => {

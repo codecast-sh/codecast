@@ -10,6 +10,8 @@ import type { RestrictionKey } from "./config/managedPolicy.js";
  *  Type-only imports, so this stays a leaf at runtime. */
 export interface GroupDeps extends PublishDeps {
   resolveProjectId: (ref: string) => Promise<string>;
+  /** The signed-in config (auth token decrypted), for a group that calls convex functions directly (`cast notify`). */
+  readConfig: () => { convex_url?: string; auth_token?: string } | null;
   /** What `cast flow` reads beyond the backend: the caller's session, its cwd and the team's pool. */
   flow: FlowDeps;
 }

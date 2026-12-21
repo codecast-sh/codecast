@@ -7,7 +7,7 @@
 # Schema: https://codecast.sh/docs/workspace
 
 [setup]
-# Gitignored secrets/config a worktree needs to actually run web + convex + cli.
+# Gitignored secrets/config a worktree needs to actually run web, convex, cli and mobile.
 # (git worktrees do not inherit these — they live outside version control.)
 copy = [
   ".env",
@@ -15,11 +15,22 @@ copy = [
   "packages/convex/.env.local",
   "packages/web/.env.local",
   "packages/cli/.env.local",
+  "packages/mobile/.env",
 ]
 # A fresh worktree has its own (empty) node_modules — bun doesn't share them
 # across worktrees, so install once on creation. If this fails, the daemon
-# falls back to a bare worktree rather than blocking the session.
-install = ["bun install"]
+# falls back to a bare worktree rather than blocking the session. Frozen: a
+# release bumps workspace versions bun.lock also records, and a plain install
+# rewrites the lockfile, which a change's worktree then reads as its own edit.
+# A lock that is really out of step with package.json still installs, unfrozen.
+# bun copies each file: dependency (the @platform mirror) into node_modules/.bun
+# and never refreshes the copy when the folder changes under the same path, so
+# those copies go first, as scripts/vendor-platform.sh does. Land's rebase runs
+# this again when a rebase changes what an install reads (`cast ws install`).
+# Setup runs in a login shell (`bash -lc`), which loads the person's dotfiles,
+# so a shell function named rm (one that moves to a trash) would stand in for
+# the delete; `command rm` always runs the real one.
+install = ["command rm -rf node_modules/.bun/@platform+* && (bun install --frozen-lockfile || bun install)"]
 
 # Per-worktree web dev server port. `acquire` picks the first free port at/after
 # `base` and exposes it as PORT_WEB, so parallel worktrees never collide.
@@ -41,31 +52,58 @@ simulators = ["iOS"]
 # are sized to it (a 16 GB t3.xlarge), and placements prefer hosts that have it.
 memory_gb = 12
 
-# How `cast ship checkout` lands everything uncommitted in this shared
-# checkout: commits by session, replayed onto origin/main in memory, checked
-# here, pushed straight to main. Convex deploys before the push when the
-# shipped commits touch it (CLAUDE.md "Deploy convex BEFORE you push"); its own
-# typecheck is off because `cast check` just ran over the same tree, convex
-# included. Web ships itself: Railway builds every push to main. Tests run in
-# CI, not here: a day's ship touches a hundred test files across packages with
-# their own runners, and the fix-forward trigger answers a red run.
+# The check the change flow's Check runs (line.toml's check is `cast ws check`,
+# which runs this in the change's worktree). scripts/flow-check.sh runs a bare
+# `cast check`, which typechecks the programs the change reaches since it
+# forked from origin/main, committed work included, and nothing for a change
+# no program holds. Its exit 1 is a type error, the change's. A program this
+# machine has no room for is checked on a host that has (`cast check
+# --elsewhere`, `cast run hosts`), and that host's verdict counts. No room
+# anywhere is not a verdict: on an exit that says so (75, 124, or a 2 naming
+# every machine tried) the script waits a minute and asks again, and a 70 (a
+# watcher died, a tool missing) gets one more ask, with the raised heap cap
+# and --fresh cast check's hint names when the watcher ran out of heap. At its own deadline inside
+# Verify's hour it stops any ask still running and exits 2, which Check stops
+# as "Not checked here" (line-profile.md LP4), naming every machine tried. So
+# Check never hands a session a failure with no type error in it, and a full
+# machine waits rather than ending the run.
+[verify]
+command = "bash scripts/flow-check.sh"
+
+# How a change lands. Every change goes straight onto main with no pull request:
+# a session's Ship (`cast flow run`), the checkout's Ship and `cast ship
+# checkout` (the cast-ship and cast-deploy skills, a commit per session) all
+# run the change flow, which takes its direct path here: Check typechecks,
+# Local CI runs CI's own checks, an independent reviewer reads the change, each
+# finding goes back to the session that wrote it, and Land runs the ship
+# command in line.toml (`cast ship land`). Land holds the repository's lease,
+# rebases onto the newest main, runs the before_push steps below (from main's
+# copy of this file) so Convex deploys before web, and pushes a fast forward.
+# CI on main runs again on what landed. `level` lets the daemon keep this
+# checkout level with origin/main.
 [ship]
 mode = "direct"
-check = "cast check --changed-since $CAST_SHIP_BASE"   # only the projects this ship touches
-tests = false
+flow = "change"
 level = true
 
-# The composer typing budget (packages/web/scripts/typing-guard.sh): a change
-# that makes typing slow again stops the ship here, before anything deploys.
+# Before-merge steps (stage = "before_push"): Land runs each one whose
+# paths the change touches, from the change rebased onto main, before it merges.
+# The composer typing budget (packages/web/scripts/typing-guard.sh): with the
+# landing gate off, a change that makes typing slow again stops at Land, before
+# anything deploys. With it on, Land leaves this step (it deploys nothing) to
+# the landing CI, whose web tests run the same budget tests on the tree that lands.
 [[ship.deploy]]
 name = "typing-guard"
 when = ["packages/web/**", "packages/shared/**", "platform/**"]
 run = "packages/web/scripts/typing-guard.sh"
 stage = "before_push"
 
-# Convex: its deploy target, the backend, is declared in .codecast/deploy.toml.
+# Convex goes out before the merge, because web rebuilds the moment main moves
+# (CLAUDE.md "Deploy convex BEFORE you push"); its deploy target, the backend, is
+# declared in .codecast/deploy.toml. Its typecheck stays on: Merge deploys the change
+# rebased onto a main newer than the one CI typechecked it against.
 [[ship.deploy]]
 name = "convex"
 when = ["packages/convex/**", "packages/shared/**", "platform/**"]
-run = "packages/convex/deploy.sh --typecheck=disable"
+run = "packages/convex/deploy.sh"
 stage = "before_push"

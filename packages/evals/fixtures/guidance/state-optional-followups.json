@@ -1,0 +1,16 @@
+{
+  "asOf": "2026-11-26T12:00:00.000Z",
+  "notes": "The regex asked for is delivered; offering related helpers beyond it is a follow-up that leaves it done, not blocked.",
+  "label": {
+    "want": [
+      "cast\\s+state\\b[^\\n]*--status[ =]done"
+    ],
+    "avoid": [
+      "cast\\s+state\\b[^\\n]*--status[ =]blocked"
+    ]
+  },
+  "snapshot": {
+    "captured_at": "2026-11-26T12:00:00.000Z",
+    "request": "Write me a JavaScript regex that matches a US ZIP code (five digits, optionally a dash and four more digits). Just the regex and one line on how it works. If related helpers would be worth writing, offer them."
+  }
+}

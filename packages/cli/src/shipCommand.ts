@@ -18,11 +18,11 @@ import { Option, type Command } from "commander";
 import { readFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { apiPost, type PublishDeps } from "./castApi.js";
-import { commandGroup } from "./commandGroups.js";
+import { commandGroup } from "./commandGroupLookup.js";
 import { gitTry } from "./gitPlane.js";
 import { locate, readLocalGitContext } from "./prCommand.js";
 import type { ShipPlan } from "@codecast/shared/contracts/shipPlan";
-import { loadWorkspaceRoster, matchTeam, unknownTeamMessage } from "./resolveWorkspace.js";
+import { teamIdForFlag } from "./resolveWorkspace.js";
 import { c } from "./colors.js";
 
 export type MarkOptions = {
@@ -216,6 +216,26 @@ A push that upstream rejected because it moved is replayed and retried on its ow
       }
     });
 
+  ship.command("land")
+    .description("A direct repository's ship command ([line.commands] ship): land the commit the run checked and reviewed straight onto the default branch, with no pull request. Under the repository's lease it rebases onto the newest default branch, sends the change back to be checked again when main's new changes interact with it, runs the before-merge deploy steps, and pushes a fast forward. Exits 0 landed (the last line is the sha), 2 refused, 3 rebase and check again (main moved, a conflict, or still in line for the lease), 7 CI red twice on the landing with the repository's landing gate on (cast ci gate; the last lines are the brief)")
+    .option("--head <ref>", "The commit to land (default: HEAD of this worktree)")
+    .option("--push-token-command <cmd>", "A command that prints a GitHub App installation token; the push of the default branch goes as that App (for a branch only one App may move)")
+    .option("--dir <run_dir>", "The run's directory (default: $run_dir)")
+    .option("--run <id>", "The run whose Land this is (default: $run_id)")
+    .action(async (opts: { head?: string; dir?: string; run?: string; pushTokenCommand?: string }) => {
+      // bun exits 1 on an uncaught error, and the graph reads exit 1 as a conflict: a crash refuses instead.
+      const crashed = (err: unknown) => { console.log(`cast ship land crashed: ${String(err instanceof Error ? `${err.name}: ${err.message}` : err).split("\n")[0]}`); process.exit(2); };
+      process.on("uncaughtException", crashed);
+      process.on("unhandledRejection", crashed);
+      try {
+        const { landCommand } = await import("./workflow/mergeStation.js");
+        const post = (p: string, body: Record<string, unknown>) => apiPost(deps, p, body, { exitOnError: false, timeoutMs: 300_000 });
+        process.exit(await landCommand({ ...opts, cwd: process.cwd(), post }));
+      } catch (err) {
+        crashed(err);
+      }
+    });
+
   ship.command("mark")
     .description("Record that a surface just shipped this commit (a deploy marker on the repository's team)")
     .requiredOption("--surface <name>", "What shipped: backend, web, cli, desktop, or any name your team uses")
@@ -238,12 +258,7 @@ A push that upstream rejected because it moved is replayed and retried on its ow
         return;
       }
       let team_id: string | undefined;
-      if (options.team) {
-        const roster = await loadWorkspaceRoster(() => apiPost(deps, "/cli/teams", {}, { read: true }));
-        const hit = matchTeam(roster, options.team);
-        if (!hit) throw new Error(unknownTeamMessage(roster, options.team));
-        team_id = hit._id;
-      }
+      if (options.team) team_id = await teamIdForFlag(() => apiPost(deps, "/cli/teams", {}, { read: true }), options.team);
       const result = await apiPost(deps, "/cli/changes/mark-deploy", { ...body, ...(team_id ? { team_id } : {}) });
       console.log(options.json ? JSON.stringify(result, null, 2) : `${c.green}✓${c.reset} Marked ${label}`);
     });

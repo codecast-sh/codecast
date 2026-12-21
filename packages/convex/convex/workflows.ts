@@ -1,15 +1,17 @@
-import { internalMutation, mutation, query } from "./functions";
+import { internalMutation, internalQuery, mutation, query } from "./functions";
 import { internal } from "./_generated/api";
 import { workspaceHasFeature } from "./lib/teamFeatureGuard";
 import { ConvexError, v } from "convex/values";
 import { verifyApiToken } from "./apiTokens";
+import { normalizeRepository } from "./lib/gitRefs";
+import { findConversationByAnyRef } from "./conversationSessionLookup";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import { LINE_SLUG_RE } from "@codecast/shared/contracts/orgProposal";
-import { publishableFlowSource } from "@codecast/shared/contracts/flowPool";
+import { CHANGE_FLOW_SLUG, publishableFlowSource } from "@codecast/shared/contracts/flowPool";
 import { createDataContext } from "./data";
 import { computeWorkspaceKey, isTeamMember } from "./lib/access";
-import { workflowEdgeValidator, workflowNodeValidator } from "./lib/workflowGraphValidators";
+import { gateProblems, workflowEdgeValidator, workflowNodeValidator } from "./lib/workflowGraphValidators";
 import { libraryOfFlow, recordWorkflowVersion } from "./flowVersions";
 import { flowRouteFor, type FlowRoute } from "./lib/flowRoute";
 import { isJudgeProblem } from "@codecast/shared/contracts/judgeReview";
@@ -128,6 +130,8 @@ export async function upsertWorkflowFor(ctx: any, userId: Id<"users">, { create_
   const existing = await workflowBySlug(ctx, userId, args.slug);
 
   if (existing && create_only) throw new ConvexError(`${args.slug} already exists: reload to see its stations`);
+  const gates = gateProblems(args.nodes);
+  if (gates.length) throw new ConvexError(`${args.slug}: ${gates.join("; ")}`);
   // A library flow changes only on a save (flowVersions.ts).
   if (existing?.runs_from === "library" && !save && !publish) return { id: existing._id, updated: false, held: true };
   const axes = await workflowAxes(ctx, userId, args.source, publish, existing);
@@ -269,6 +273,8 @@ export const poolForCli = query({
     const result = await verifyApiToken(ctx, args.api_token);
     if (!result) return { error: "Unauthorized" };
     const rows = await poolFlowRows(ctx, result.userId, args.team_id);
+    const member = !!args.team_id && (await isTeamMember(ctx, result.userId, args.team_id));
+    const team = member ? await ctx.db.get(args.team_id!) : null;
     const names = new Map<string, string | null>();
     for (const r of rows) {
       const id = String(r.user_id);
@@ -278,7 +284,9 @@ export const poolForCli = query({
       // Whether the workspace has the Flows feature on: session start names the pool only then.
       flows_on: await workspaceHasFeature(ctx, { team_id: args.team_id ?? null, user_id: result.userId }, "line"),
       // The flow the team set as its default (teams.default_flow): a nameless `cast flow run` resolves it with defaultFlowOf.
-      default_flow: args.team_id && (await isTeamMember(ctx, result.userId, args.team_id)) ? (await ctx.db.get(args.team_id))?.default_flow ?? null : null,
+      default_flow: member ? team?.default_flow ?? null : null,
+      // The flows the team retired (teams.retired_flows): the pool lists them no more, though a run already on one keeps running.
+      retired_flows: member ? team?.retired_flows ?? [] : [],
       flows: rows.map((r) => ({
         _id: r._id, slug: r.slug, name: r.name, source: r.source, workspace: r.workspace, updated_at: r.updated_at, runs_from: r.runs_from ?? null,
         nodes: r.nodes.map((n: any) => ({ id: n.id, ...(n.prompt ? { prompt: n.prompt } : {}), ...(n.script ? { script: n.script } : {}) })),
@@ -289,6 +297,92 @@ export const poolForCli = query({
     };
   },
 });
+
+/**
+ * `cast flow retire` and `cast flow restore <flow>` (ct-112198): a team's flows leave its library, or come back to it,
+ * by slug, a library flow of the team's or a built-in template alike. Retiring hides a flow and changes no run: a run
+ * already on it keeps the versions it started on. The team's default flow cannot be retired. The CLI refuses first a
+ * flow another live flow composes, since only it reads the built-in templates. A team admin's, as the default flow is.
+ */
+export const setRetiredForCli = mutation({
+  args: { api_token: v.string(), team_id: v.id("teams"), slugs: v.array(v.string()), retired: v.boolean() },
+  handler: async (ctx, args) => {
+    const auth = await verifyApiToken(ctx, args.api_token);
+    if (!auth) return { error: "Unauthorized" };
+    const membership = await ctx.db.query("team_memberships").withIndex("by_user_team", (q: any) => q.eq("user_id", auth.userId).eq("team_id", args.team_id)).unique();
+    if (!membership) return { error: "You are not in that team" };
+    if (membership.role !== "admin") return { error: "Only a team admin retires or restores the team's flows" };
+    const team = await ctx.db.get(args.team_id);
+    if (!team) return { error: "No such team" };
+    const slugs = [...new Set(args.slugs.map((s) => s.trim().replace(/\.cast$/, "")).filter(Boolean))];
+    if (!slugs.length) return { error: "Name a flow" };
+    const had = new Set(team.retired_flows ?? []);
+    // The default a nameless `cast flow run` and Ship take: the one the team set, else the shipped change (defaultFlowOf).
+    const defaultFlow = team.default_flow || CHANGE_FLOW_SLUG;
+    if (args.retired && slugs.includes(defaultFlow)) return { error: `${defaultFlow} is ${team.name}'s default flow: set another default before retiring it` };
+    const changed = slugs.filter((s) => had.has(s) !== args.retired);
+    for (const s of changed) if (args.retired) had.add(s); else had.delete(s);
+    if (changed.length) await ctx.db.patch(args.team_id, { retired_flows: [...had].sort() });
+    return { team: team.name, changed, unchanged: slugs.filter((s) => !changed.includes(s)), retired_flows: [...had].sort() };
+  },
+});
+
+/**
+ * What `cast flow` needs to tell a personal checkout (cli directoryTeam.ts): the workspace the calling session is
+ * stamped into (its team_id, which the web's Ship reads; null when there is no session or the caller owns none by that
+ * ref), and whether any team the caller belongs to already knows the checkout's repository, whatever folder it sits in:
+ * a teammate's published checkout of it (repo_sources), a pull request of it the team holds (pull_requests), a
+ * commit of it the team's sessions made (commits), or a share rule of a member's that names it (directory_team_mappings). `in_team`
+ * says whether the caller belongs to any team: one who belongs to none has nobody to share a checkout with. Internal:
+ * only the http route /cli/workflows/workspace-facts runs it, for the caller its token names.
+ */
+export const workspaceFactsForCli = internalQuery({
+  args: { api_token: v.string(), session: v.optional(v.string()), repository: v.optional(v.string()) },
+  handler: async (ctx, args) => {
+    const result = await verifyApiToken(ctx, args.api_token);
+    if (!result) return { error: "Unauthorized" };
+    const conv = args.session ? await findConversationByAnyRef(ctx, args.session, result.userId) : null;
+    // A session the server bound to an open team task (tasks.spawnSessionForTask) works for that team, whatever its
+    // own stamp: its change is never personal.
+    const bound: any = conv?.active_task_id ? await ctx.db.get(conv.active_task_id) : null;
+    const teamTask = bound?.team_id && bound.status !== "done" && bound.status !== "dropped" ? bound.team_id : null;
+    const workspace = conv ? (conv.team_id ? `team:${conv.team_id}` : teamTask ? `team:${teamTask}` : "personal") : null;
+    const membership = await ctx.db.query("team_memberships").withIndex("by_user_id", (q: any) => q.eq("user_id", result.userId)).first();
+    return {
+      workspace,
+      team_repository: args.repository ? await teamKnowsRepository(ctx, result.userId, normalizeRepository(args.repository)) : false,
+      in_team: !!membership,
+    };
+  },
+});
+
+/** Whether any of the caller's own teams knows a repository (teamKnowsRepository): the web's Ship picker asks it so its
+ *  preview of the personal Ship matches what `cast flow run change` decides (web lib/line/flowPool.ts previewsPersonal).
+ *  One boolean about the caller's own memberships; signed out reads as known, which previews the team's flow. */
+export const repositoryKnownToTeams = query({
+  args: { repository: v.string() },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) return true;
+    return await teamKnowsRepository(ctx, userId, normalizeRepository(args.repository));
+  },
+});
+
+async function teamKnowsRepository(ctx: { db: any }, userId: Id<"users">, repository: string): Promise<boolean> {
+  const memberships = await ctx.db.query("team_memberships").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
+  for (const m of memberships) {
+    const source = await ctx.db.query("repo_sources").withIndex("by_team_repository", (q: any) => q.eq("team_id", m.team_id).eq("repository", repository)).first();
+    if (source) return true;
+    const pr = await ctx.db.query("pull_requests").withIndex("by_team_repository", (q: any) => q.eq("team_id", m.team_id).eq("repository", repository)).first();
+    if (pr) return true;
+    const commit = await ctx.db.query("commits").withIndex("by_team_repository", (q: any) => q.eq("team_id", m.team_id).eq("repository", repository)).first();
+    if (commit) return true;
+    // A teammate's share rule on a checkout of it, auto-shared or not: the team works in it, privately or openly.
+    const rules = await ctx.db.query("directory_team_mappings").withIndex("by_team_id", (q: any) => q.eq("team_id", m.team_id)).collect();
+    if (rules.some((r: any) => !r.private && r.repository && normalizeRepository(r.repository) === repository)) return true;
+  }
+  return false;
+}
 
 // Rows from before keys stay their owner's (flows.md FL2): stamped personal,
 // and the team tag the old insert copied from the user is dropped, so both

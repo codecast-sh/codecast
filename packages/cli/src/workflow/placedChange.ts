@@ -9,7 +9,8 @@
 import * as fs from "node:fs";
 import { spawnSync } from "../proc.js";
 import { normalizeGitOrigin } from "@codecast/shared/contracts";
-import type { FrozenChange } from "./flowChangeFile.js";
+import { writePlacedChange, type FrozenChange } from "./flowChangeFile.js";
+import type { RunHands } from "../lineTrialBranch.js";
 
 /** The words that keep a run on the asking machine, whatever default is set. */
 const HERE = new Set(["here", "local", "this"]);
@@ -49,6 +50,7 @@ export function originOf(dir: string): string | null {
  */
 export function pushChangeBranch(top: string, change: Pick<FrozenChange, "source" | "branch">): string | null {
   if (change.source === "pr") return null;
+  if (originHasBranchAt(top, change.branch)) return null;
   const force = change.source === "session" ? "+" : "";
   const r = spawnSync("git", ["-C", top, "push", "--quiet", "origin", `${force}refs/heads/${change.branch}:refs/heads/${change.branch}`], { encoding: "utf-8" });
   if (r.status === 0) return null;
@@ -59,25 +61,47 @@ export function pushChangeBranch(top: string, change: Pick<FrozenChange, "source
   return `Could not push ${change.branch} to origin, so the other machine cannot fetch the change: ${said.split("\n").pop()}`;
 }
 
-export type CastRun = (args: string[], cwd: string) => Promise<{ code: number; out: string; err: string }>;
+/**
+ * Whether origin's branch already sits at this checkout's tip. `git push` learns that only after origin advertises every
+ * ref it has (16k on codecast's) and checks each against the local object store, which took over 20 minutes on a laptop
+ * under IO load and held the run there; `ls-remote` for the one ref answers in seconds.
+ */
+function originHasBranchAt(top: string, branch: string): boolean {
+  const local = spawnSync("git", ["-C", top, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], { encoding: "utf-8" });
+  if (local.status !== 0 || !local.stdout.trim()) return false;
+  const remote = spawnSync("git", ["-C", top, "ls-remote", "origin", `refs/heads/${branch}`], { encoding: "utf-8" });
+  return remote.status === 0 && remote.stdout.split(/\s/)[0] === local.stdout.trim();
+}
+
+/** Make `branch` free for the run on this machine (runBranch.ts claimRunBranchVia), or throw why not; says what it released. */
+export type ClaimBranch = (branch: string) => Promise<string | null>;
+
+/** A child `cast` on the run's machine; `stopped` when it ran out of its wait (flowAcquire.ts acquireWithin). */
+export type CastRun = (args: string[], cwd: string) => Promise<{ code: number; out: string; err: string; stopped?: { afterMs: number; doing: string | null } }>;
 
 /**
  * On the run's machine, before the runner starts: the change's branch fetched from origin into this checkout, the
  * run's worktree made on it (or an earlier one moved to its tip), and change.json written to the run's directory.
  * Throws with why, which the run fails with.
  */
-export async function preparePlacedChange(projectPath: string, runDir: string, placed: FrozenChange, cast: CastRun, runId?: string): Promise<FrozenChange> {
+export async function preparePlacedChange(projectPath: string, runDir: string, placed: FrozenChange, cast: CastRun, runId?: string, opts: { task?: string; hands?: RunHands; claim?: ClaimBranch } = {}): Promise<FrozenChange> {
   if (!fs.existsSync(projectPath)) throw new Error(`The run's checkout ${projectPath} is not on this machine`);
   const { fetchBranch, UnpushedCommitsError } = await import("./flowChange.js");
-  const { writeFrozenChange, acquireFailureWords } = await loadHelpers();
+  const { writeFrozenChange, acquireFailureWords, acquireStoppedWords } = await loadHelpers();
   // A worktree an earlier run of this change made, read before its branch moves: fetching moves the branch it has
   // checked out, and after that every difference between the old tip and the new one reads as uncommitted there.
   const earlierPath = (await cast(["ws", "path", placed.worktree], projectPath)).out.trim();
   const earlier = earlierPath && fs.existsSync(earlierPath) ? earlierPath : null;
-  if (earlier) {
+  // One on another branch (an earlier run's) keeps it there and is released (putChangeInWorktree).
+  if (earlier && spawnSync("git", ["-C", earlier, "symbolic-ref", "--quiet", "--short", "HEAD"], { encoding: "utf-8" }).stdout.trim() === placed.branch) {
     const dirty = spawnSync("git", ["-C", earlier, "status", "--porcelain", "--untracked-files=no"], { encoding: "utf-8" }).stdout.trim();
     if (dirty) throw new Error(`The run's worktree ${earlier} holds uncommitted work from an earlier run; finish or clear it before running this change again`);
   }
+  // The branch is this run's alone on this machine too, as `cast flow run` makes it on the asking one: a clean worktree
+  // an ended run left holding it here is released, anything else refuses with why (runBranch.ts claimRunBranch). The
+  // asking machine claimed only its own trees, so an earlier run's tree here failed the start (jx74kqazb:515).
+  const freed = await opts.claim?.(placed.branch);
+  if (freed) console.log(freed);
   let tip: string;
   try {
     tip = await fetchBranch(projectPath, placed.branch);
@@ -86,17 +110,21 @@ export async function preparePlacedChange(projectPath: string, runDir: string, p
     throw new Error(`Could not fetch ${placed.branch} from origin into ${projectPath}: ${err instanceof Error ? err.message.trim().split("\n").pop() : err}`);
   }
   const change: FrozenChange = { ...placed, tip, pushed: true, ...(runId ? { run: runId } : {}) };
-  const ws = await cast(["ws", "acquire", change.worktree, "--branch", change.branch, "--skip-pool", "--json"], projectPath);
-  if (ws.code !== 0) throw new Error(acquireFailureWords(change.worktree, ws.out, ws.err));
-  if (earlier) spawnSync("git", ["-C", earlier, "reset", "--quiet", "--hard", tip]);
+  const { putChangeInWorktree } = await import("./flowChange.js");
+  await putChangeInWorktree(projectPath, change.worktree, earlier, change, opts.task ?? change.worktree, async () => {
+    // No port: no station of a change runs a dev server of its own, and `cast dev` takes a free one if asked (ct-101923).
+    const ws = await cast(["ws", "acquire", change.worktree, "--branch", change.branch, "--skip-pool", "--no-ports", "--json"], projectPath);
+    if (ws.stopped) throw new Error(acquireStoppedWords(change.worktree, ws.stopped));
+    if (ws.code !== 0) throw new Error(acquireFailureWords(change.worktree, ws.out, ws.err));
+  }, opts.hands);
   writeFrozenChange(runDir, change);
   return change;
 }
 
 async function loadHelpers() {
   const { writeFrozenChange } = await import("./flowChangeFile.js");
-  const { acquireFailureLine } = await import("../flowAcquire.js");
-  return { writeFrozenChange, acquireFailureWords: acquireFailureLine };
+  const { acquireFailureLine, acquireStoppedLine } = await import("../flowAcquire.js");
+  return { writeFrozenChange, acquireFailureWords: acquireFailureLine, acquireStoppedWords: acquireStoppedLine };
 }
 
 /**
@@ -146,10 +174,7 @@ export function handOffPlacedChange(top: string, runDir: string, change: FrozenC
   change.pushed = true;
   const refused = pushChangeBranch(top, change);
   if (refused) { console.error(refused); process.exit(1); }
-  fs.mkdirSync(runDir, { recursive: true });
-  const file = `${runDir}/placed-change.json`;
-  fs.writeFileSync(file, JSON.stringify(change));
-  return file;
+  return writePlacedChange(runDir, change);
 }
 
 /** `cast flow refreeze <run>`: this session's edits frozen again onto a placed run's branch and pushed (refreezePlacedChange). */
@@ -161,6 +186,9 @@ export async function refreezeRunCommand(runId: string, cwd: string, cliPost: (r
   if (!placed) { console.error(got?.error ? `Could not read run ${runId}: ${got.error}` : `Run ${runId} was not placed on another machine: it freezes the session's edits again on its own`); process.exit(1); }
   try {
     const change = await refreezePlacedChange(top, placed);
+    // The branch's new tip is this run's own freeze: the next `cast flow run` here takes it as such (runBranch.ts).
+    const { lineRunsRoot } = await import("./runDirs.js");
+    writePlacedChange(`${lineRunsRoot(top)}/${change.worktree}`, change);
     console.log(`✓ ${change.paths.length} file${change.paths.length === 1 ? "" : "s"} frozen at ${change.tip.slice(0, 10)} on ${change.branch} and pushed; end your turn and the run fetches it`);
   } catch (err) {
     console.error(err instanceof Error ? err.message : String(err));

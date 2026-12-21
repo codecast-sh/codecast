@@ -2,7 +2,8 @@ import { cleanMetrics, metricArgValidator, requireSeries, type MetricArg } from 
 import { v } from "convex/values";
 import { charterPatch, projectCharterArgs } from "./lib/orgCharter";
 import type { Id } from "./_generated/dataModel";
-import { internalMutation, mutation, query } from "./functions";
+import { action, internalMutation, internalQuery, mutation, query } from "./functions";
+import { internal } from "./_generated/api";
 import { mintProjectShortId } from "./lib/projectShortId";
 import { verifyApiToken } from "./apiTokens";
 import { getAuthUserId } from "@convex-dev/auth/server";
@@ -11,6 +12,9 @@ import { isTeamMember } from "./privacy";
 import { projectCountsFor } from "./lib/projectTaskCounts";
 import { PROJECT_INSTRUCTIONS_MAX, utf8Bytes } from "@codecast/shared/contracts/projectContext";
 import { syncProjectTriggers } from "./lib/agentTaskRows";
+import { checkedProjectIcon } from "./lib/projectIcon";
+import { ownLinks, removeLink, runPage, setLink, startCount, startRun } from "./lib/projectRepoLinks";
+import { checkedGuessReport, guessIsCurrent, ownRepoIcons, recordGuess, setChoice } from "./lib/userRepoIcons";
 import {
   canAccessProject,
   canAccessTask,
@@ -348,8 +352,8 @@ export const webCreate = mutation({
     }
     if (team_id) await requireTeamMembership(ctx, userId, team_id);
 
-    const { workspace: _w, team_id: _t, ...fields } = args;
-    const id = await insertProject(ctx, userId, { ...fields, ...(team_id ? { team_id } : {}) });
+    const { workspace: _w, team_id: _t, icon, ...fields } = args;
+    const id = await insertProject(ctx, userId, { ...fields, ...(icon !== undefined ? { icon: await checkedProjectIcon(ctx, icon) } : {}), ...(team_id ? { team_id } : {}) });
 
     // Row rides back with the receipt: the client seeds its store before navigating.
     const row = await ctx.db.get(id);
@@ -390,6 +394,9 @@ export const webUpdate = mutation({
     }
     // A person's rename ends naming after the main session.
     if (fields.title !== undefined && project.title_from_session) updates.title_from_session = undefined;
+    // The icon is checked, not stored as sent: "" clears it (absent, as the client's paint has it).
+    if (fields.icon !== undefined) updates.icon = await checkedProjectIcon(ctx, fields.icon);
+    if (fields.color === "") updates.color = undefined;
 
     await ctx.db.patch(args.id, updates);
     await syncProjectTriggers(ctx, project._id, project.status, updates.status ?? project.status);
@@ -415,5 +422,145 @@ export const backfillShortIds = internalMutation({
       minted++;
     }
     return { minted, cursor: page.continueCursor, done: page.isDone };
+  },
+});
+
+// ── Repo icons (lib/userRepoIcons.ts) ──
+
+/** The daemon's guess for a repo: a small PNG from the checkout, kept as a storage object so no list ever carries its bytes. Stores the guess only, so a pick or the letter tile stays. An unchanged hash stores nothing. */
+export const reportRepoIcon = action({
+  args: { api_token: v.string(), repo_key: v.string(), hash: v.string(), png: v.string() },
+  handler: async (ctx, args): Promise<{ stored: boolean }> => {
+    const { repoKey, bytes } = checkedGuessReport(args);
+    const gate: { userId: Id<"users">; current: boolean } | null = await ctx.runQuery(internal.projects.repoIconGate, { api_token: args.api_token, repo_key: repoKey, hash: args.hash });
+    if (!gate) throw new Error("Unauthorized");
+    if (gate.current) return { stored: false };
+    const storageId = await ctx.storage.store(new Blob([bytes as unknown as ArrayBuffer], { type: "image/png" }));
+    try {
+      return await ctx.runMutation(internal.projects.recordRepoIconGuess, { user_id: gate.userId, repo_key: repoKey, hash: args.hash, storage_id: storageId });
+    } catch (err) {
+      await ctx.storage.delete(storageId).catch(() => {});
+      throw err;
+    }
+  },
+});
+
+/** Who a report's token is, and whether their row already holds the hash. */
+export const repoIconGate = internalQuery({
+  args: { api_token: v.string(), repo_key: v.string(), hash: v.string() },
+  handler: async (ctx, args): Promise<{ userId: Id<"users">; current: boolean } | null> => {
+    const auth = await verifyApiToken(ctx, args.api_token);
+    if (!auth) return null;
+    return { userId: auth.userId, current: await guessIsCurrent(ctx, auth.userId, args.repo_key, args.hash) };
+  },
+});
+
+export const recordRepoIconGuess = internalMutation({
+  args: { user_id: v.id("users"), repo_key: v.string(), hash: v.string(), storage_id: v.id("_storage") },
+  handler: async (ctx, args): Promise<{ stored: boolean }> =>
+    await recordGuess(ctx, args.user_id, { repo_key: args.repo_key, hash: args.hash, storage_id: args.storage_id }),
+});
+
+/** Your own repo icons. */
+export const listRepoIcons = query({
+  args: {},
+  handler: async (ctx) => {
+    const userId = await getAuthUserId(ctx);
+    return userId ? await ownRepoIcons(ctx, userId) : [];
+  },
+});
+
+/** Your choice for a repo: "guess", "letter", or an icon (glyph, emoji, uploaded image). */
+export const setRepoIcon = mutation({
+  args: { repo_key: v.string(), choice: v.string() },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Unauthorized");
+    return await setChoice(ctx, userId, args.repo_key, args.choice);
+  },
+});
+
+// The person's opt-in links from projects to repos (session-projects.md SP7). Every one is their own.
+
+/** Your own repo links. */
+export const listRepoLinks = query({
+  args: {},
+  handler: async (ctx) => {
+    const userId = await getAuthUserId(ctx);
+    return userId ? await ownLinks(ctx, userId) : [];
+  },
+});
+
+// A link is named by its project and what it links: a repo's normalized remote key, or a remote-less folder on one machine.
+const linkRefArgs = { project_id: v.id("projects"), repo_key: v.optional(v.string()), device_id: v.optional(v.string()), folder_path: v.optional(v.string()) };
+
+/** "This project is this repo". */
+export const setRepoLink = mutation({
+  args: linkRefArgs,
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Unauthorized");
+    const { project_id, ...target } = args;
+    return await setLink(ctx, userId, project_id, target);
+  },
+});
+
+/** Take a link away. The sessions it placed stay where they are. */
+export const removeRepoLink = mutation({
+  args: linkRefArgs,
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Unauthorized");
+    return await removeLink(ctx, userId, args);
+  },
+});
+
+const runKind = v.union(v.literal("count"), v.literal("move"), v.literal("undo"));
+
+/** One page of a link's count, move or undo, then the next page by the scheduler: each page is its own transaction over one page of
+ *  the person's sessions in the target (lib/repoLinkScan), however long the history. The state is the link row's. */
+export const repoLinkPage = internalMutation({
+  args: { link_id: v.id("project_repo_links"), kind: runKind, position: v.optional(v.string()), nonce: v.optional(v.string()) },
+  handler: async (ctx, args): Promise<void> => {
+    const next = await runPage(ctx, args.link_id, args.kind, args.position ?? null, args.nonce);
+    if (next !== null) await ctx.scheduler.runAfter(0, internal.projects.repoLinkPage, { ...args, position: next });
+  },
+});
+
+/** Count what "move existing sessions too" would take, for its review: the count fills in on the link row (`preview`) under the nonce. */
+export const previewRepoLinkMove = mutation({
+  args: { ...linkRefArgs, nonce: v.string() },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Unauthorized");
+    const { nonce: raw, ...ref } = args;
+    const nonce = raw.slice(0, 64);
+    const { started, link } = await startCount(ctx, userId, ref, nonce);
+    if (started) await ctx.scheduler.runAfter(0, internal.projects.repoLinkPage, { link_id: link._id, kind: "count" as const, nonce });
+    return { started };
+  },
+});
+
+/** "Move existing sessions too": starts the one-time move of the person's earlier sessions in the repo. The link row shows its progress. */
+export const moveSessionsToRepoLink = mutation({
+  args: linkRefArgs,
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Unauthorized");
+    const { started, link } = await startRun(ctx, userId, args, "move");
+    if (started) await ctx.scheduler.runAfter(0, internal.projects.repoLinkPage, { link_id: link._id, kind: "move" as const });
+    return { started };
+  },
+});
+
+/** Undo the move: the sessions that move placed leave the project. The link row shows its progress. */
+export const undoRepoLinkMove = mutation({
+  args: linkRefArgs,
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Unauthorized");
+    const { started, link } = await startRun(ctx, userId, args, "undo");
+    if (started) await ctx.scheduler.runAfter(0, internal.projects.repoLinkPage, { link_id: link._id, kind: "undo" as const });
+    return { started };
   },
 });

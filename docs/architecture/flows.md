@@ -60,20 +60,60 @@ code and published to the app on push, so anyone on the team can read it.
 Resolution of a flow name, in order: a path on disk; the repo's
 `.codecast/flows/<slug>.cast`; a flow the CLI ships
 (`packages/cli/src/workflow/templates/`); a flow published to the workspace's
-pool, by slug. The repo's flow is read from the checkout, so a checkout cut
-before the repo's flow landed would resolve the name to the library or the
-pool instead. `cast flow run <name>` refuses that case before starting
-anything: when the name resolves outside the repo but the default branch
-(`origin/HEAD`, else `origin/main`) holds `.codecast/flows/<name>.cast` at the
-repo root and the checkout's root lacks it, it says so and names the fix
-(rebase, or run from a checkout that has it); `--library` runs the library's
-flow anyway. `cast flow show` prints the same note without failing. The same
-order holds for a segment named inside another flow:
+pool, by slug. A repo flow named by `cast flow run <name>` runs as the
+default branch has it (`origin/HEAD`, else `origin/main`, fetched first), read
+through every file it pulls in: the `.cast`, the chain it extends, each segment
+it names by slug and each station's `@file`. Those files are written to this
+machine's flow cache at their repo paths and the run reads that copy
+(`workflow/repoFlowAtDefault.ts`). The graph then agrees with the scripts its
+stations run and the gates they read from the default branch, whatever
+checkout started the run: a checkout cut before the flow moved, or before it
+existed, still runs the current flow. The checkout's own copy runs only when it
+holds edits of its own to those files (uncommitted, or committed and not on the
+default branch), which is someone working on the flow. Either way `cast flow
+run` says which copy runs when it is not the checkout's file as it stands, and
+`cast flow show` shows the same copy. A path or a graph on stdin runs as given;
+`--library` runs the library's flow. The same order holds for a segment named
+inside another flow:
 each published flow the CLI reads from the pool is written under
 `~/.codecast/flows/<row id>/` and indexed by slug (`teamFlowIndex.ts`), so the
 parser finds a team segment on this machine for a local run and a daemon run
-alike. A read that names no team reads the pool of the team this directory is
-mapped to (`cast teams map`), else the active team (`directoryTeam.ts`).
+alike. A read that names no team reads the pool of the team the directory's
+listing maps it to (`cast teams map`), else the team of the person's folder
+rule that governs the checkout the way the server files its sessions (a rule
+covering its git_root, else a rule on another checkout of the same repository:
+`ruledTeam`), else the active team (`directoryTeam.ts`), unless the directory
+is established as personal. So a worktree of a mapped checkout, and a clone of
+a mapped repository on another machine, read the repository's team whatever
+team is active. Being established as personal takes all of these:
+
+- The calling session, if there is one, is stamped personal (the stamp the
+  web's Ship reads). A session not synced yet, and an agent with no session
+  id, are not established. So are the other sessions the change comes from:
+  `--session <id>`, a `--task`'s change session, and the task a session's own
+  run binds to must each be stamped personal, and a `--task` or bound task
+  that is a team's, or cannot be read, rules personal out.
+- The server's rule on the git_root the daemon syncs stamps personal, and no
+  team rule touches the checkout: none covers the directory or its git_root or
+  sits inside it, and none names its repository. A person with no folder rules
+  is personal only when they belong to no team; in one, the daemon stamps
+  their sessions with the active team.
+- No team the person is in already knows the repository
+  (`workflows.workspaceFactsForCli`): from a teammate's published checkout, a
+  pull request or a commit the team holds, or a member's share rule that names
+  it, auto-shared or not. A server that cannot say is not personal.
+
+A personal workspace ships through `personal` in place of the shipped `change`
+(`workspacePool`): a nameless `cast flow run` and `cast flow run change` run
+it, unless the repository has its own `change`, which every workspace ships
+through and beside which the personal Ship is not offered. A checkout cut
+before the repository's own `change` landed is refused, as for any flow it
+overrides. A team's pool never offers the shipped `personal`, and a team's own
+published `personal` keeps its place. The web's Ship previews the personal Ship
+for a session the web reads as personal and asks for `change`, so the CLI
+decides what runs and only the preview can differ (a person with no rules,
+say). Session start's flows line names the Ship as `change` and leaves that
+decision to the run.
 
 The pool is the team's. `cast flow publish` files the flow's `workflows` row
 under the publisher's team workspace (`workspace` is `team:<id>`, `team_id`
@@ -86,7 +126,13 @@ graph a draft or drops `kind=` takes it back to its owner. A row from before
 keys stays its owner's (`workflows.backfillWorkspace`). To run a teammate's
 flow, the CLI writes the row's source and each station's text under
 `~/.codecast/flows/<row id>/` at the paths the publisher's checkout held them,
-and runs that file.
+and runs that file. A run a member's daemon executes from that member's own
+copy of a flow the team keeps in its library runs the team's flow: it records
+the library's current versions, as the team's own hosts' runs do, so a machine
+that pushed an old file still runs what the team saved
+(`flowVersions.teamLibraryFlowFor`, sd-6638). A copy pinned to its checkout
+(`cast flow pin <flow> --repo` on that account) keeps its file, and a run in
+the calling process runs the graph that process chose.
 
 The web holds no parser and reads no checkout, so each checkout reports its
 repo's own flows: the session-start refresh (`stableContext.ts`,
@@ -103,9 +149,7 @@ not name, then the published ones, so it draws the flow a press runs. A
 checkout with no origin reports nothing, and a teammate's picker on someone
 else's session lacks the repo's flows until their own checkout of it has
 reported. A team
-flow never overrides a shipped one of the same slug: a directory that is not
-mapped reads the active team's pool, so an override would follow the person
-into every other repository they open.
+flow never overrides a shipped one of the same slug.
 
 The graph says what kind of flow it is and what it is for, so the pool needs no
 second record of it:
@@ -127,7 +171,9 @@ digraph review {
 - `draft`: the session an import belongs to until it is made general (FL5).
 
 The CLI ships a starter pool: the `line`, the `change` line (labelled Ship: PR, CI beside
-review, merge, deploy, FL4), the `climb` line (FL10: hill-climbing one goal metric through its environments), and the segments `check`, `eval`, `review`, `judge` (FL9), `decide`, `ship`
+review, merge, deploy, FL4), the `personal` line (labelled Ship too: the documented check beside review, land on
+main, the documented deploy, FL4; offered only in a personal workspace, where it takes `change`'s place, and never in a
+team's), the `climb` line (FL10: hill-climbing one goal metric through its environments), the `prototype` line (new work someone asked for, with nothing to reproduce: it extends `line`, putting Shape, which writes down the real choices and whether to build code or a clickable mock, and Preview, the profile's `preview` command bringing the branch up at a live link (line-profile.md LP4), in place of the proof; on Ship it lands through the line's own rebase, ship and watch), and the segments `check`, `eval`, `review`, `judge` (FL9), `decide`, `ship`
 (labelled Land: rebase, then land through the project's own ship command, the way a repository that pushes straight
 to its default branch ships), `deploy` and `prove-implement`, cut from the shipped line's own station files so their
 prompts stay one copy. The web reads the shipped pool from a generated
@@ -136,6 +182,14 @@ snapshot (`packages/web/lib/line/shippedFlows.generated.ts`, regenerated by
 `shippedFlows.test.ts`), and both sides fold a graph into its stations through
 one function, `foldFlow` in `packages/shared/contracts/flowPool.ts`, so `cast
 flow ls` and the app list the same steps in the same order.
+
+A team retires the flows it does not use, its own library flows and shipped ones alike: `cast flow retire <flow>...`
+(an admin's) adds their slugs to `teams.retired_flows`, which the pool read carries beside `default_flow`, and
+`unretired` (`packages/shared/contracts/flowPool.ts`) drops them from `cast flow ls`, the <flows> line at session start
+and the Flows page. Nothing is deleted: a run already on a retired flow keeps the versions it started on, and a library
+row stays readable for its versions and as a segment a run resolves. A repository's own flow of that slug still lists.
+A flow another listed flow composes (runs as a segment, or extends) refuses to retire, naming them, unless they retire
+in the same command; the team's default flow (its `default_flow`, else `change`) cannot retire. `cast flow restore <flow>` with no version brings one back.
 
 ## FL3. Segments compose
 
@@ -191,20 +245,34 @@ else the remote's default branch). When the replay fails, the branch stays on th
 HEAD-based commit and `change.json` records `behind`: a `conflict` (with its
 paths), which Ship's rebase meets again and routes to the session, or an
 `unreplayable` history (a merge commit in the checkout's own), with the
-reason; `cast flow run` prints it in one line. A checkout already holding
+reason; `cast flow run` prints it in one line. A session's change that would
+carry an unlanded commit the session did not write (another session's, or one
+no session's trailer names) does not start: `cast flow run` names each such
+commit and stops, since Land would ship them unreviewed under this change's
+task, unless `--carry-unpushed` says to carry them (`othersCarriedRefusal` in
+`workflow/unpushedCommits.ts`). A checkout already holding
 upstream, or with none, keeps the commit on HEAD. A change whose every file
 upstream already holds at its frozen content is `landed`: `cast flow run`
 says so and starts nothing (under `--json`, `{landed, upstream}`), and a
 refreeze records it and the run ends done there.
 Attribution is per file, so a file another session also wrote holds both
-sessions' lines. The freeze takes only this session's lines from it when the
-file is fully accounted for: each writer's Edit and MultiEdit calls since the
-file's last commit replay onto the committed file (no Write or shell command
-of it), and those versions merged reproduce the frozen file exactly
-(`workflow/ownLines.ts`). A line no replay explains, such as the session's own
-from before a commit that left it out, or a formatter's, fails that. Otherwise
-the run includes the whole file and names the other session and why, rather
-than leave out part of the change. Credential files stay out. The worktree is the one the run's isolated stations would make (`cast ws acquire`,
+sessions' lines. The freeze takes only this session's lines from it
+(`workflow/ownLines.ts`): each writer's Edit and MultiEdit calls replay onto
+the committed file, all of them or those after one of its last three commits,
+whichever widest window lands and leaves changes the frozen file holds, so a
+change that landed on the file after a writer's edits does not hide them and
+an edit a commit already carries is not applied twice. The cut is used when
+the other writers' replays merged with the session's reproduce the frozen
+file, or when a writer that wrote it since its last commit cannot be replayed
+(a Write, a shell command, a Codex session) and every write of the session's
+its window leaves out looks committed: what the replays leave is then that
+writer's, staying in the checkout for its own change. The whole file goes in,
+naming the other sessions and why, when the session wrote the file in a way no
+replay follows, when two sessions changed the same lines, or when every writer
+replays and a line none explains remains (a formatter's, a person's), rather
+than leave out part of the change. A file
+whose last commit came after the session's edits is still the session's when
+they replay onto it and are still uncommitted. Credential files stay out. The worktree is the one the run's isolated stations would make (`cast ws acquire`,
 same name), and `$run_dir/change.json` records the change; the runner reads it
 before the first station (`frozenChangeContext`), so `$branch` and `$worktree`
 are set from the start, for a detached daemon run too. A rerun on the same
@@ -252,14 +320,18 @@ parked, so its brief can queue behind a turn of its own: it has answered only
 when a turn after the brief reached it has ended (a pin after the brief's
 delivery, read from `/cli/messages/status`, or quiet reads after it; where
 delivery cannot be read, the transcript growing past the brief, going quiet,
-and a pin since the brief went out). The first writer to block or die stops the other waits, which hear
-the run no longer waits on them, and only its words reach the run: a block
-before a death, a death before success. Once every writer has answered the run
+and a pin since the brief went out). A writer that pins blocked waits for a
+person as the subject does. The first writer to die stops the other waits,
+which hear the run no longer waits on them, and only its words reach the run. Once every writer has answered the run
 freezes the pass again and goes on; the station's output names who was
 briefed. A finding that names no file of the change goes to the subject, and
 a run with none stops with it, as any run with no subject does. The writers
 are other people's sessions in a shared checkout, so nothing parks or retires
 them, nor the subject of a checkout's change.
+
+When a run starts, `cast flow run` names the flow's stages (PR → CI + Review →
+Merge → Deploy → Live for the library change flow), the same path the picker
+and the run card show, from one planner (shared `contracts/flowStagePlan.ts`).
 
 Every run binds to a task because the run's evidence, its gate decisions and
 its status already key on one (the-line.md L3, L6). The task is the record of
@@ -273,36 +345,143 @@ is the run's spawner, since the session runs `cast flow run` itself (the Ship
 button asks its agent to). A station with `backend=subject` is work for that
 session: the runner sends its brief, which names what a stage found, as a
 message in the session's own thread, waits for the session to work and settle
-(the station wait every session node uses, `waitOnStation`, which holds
-through a dormant pin and stops on a blocked one), then freezes the session's
+(the station wait every session node uses, `waitOnStation`), then freezes the session's
 change again on the same branch and resets the run's worktree to it
-(`refreezeSessionChange`). The session is never reported as a hand of the run,
+(`refreezeSessionChange`). A finding names the run's worktree, so the session
+may fix it there and leave it uncommitted. The runner records that worktree as a
+git tree in the run's directory before the brief (`snapshotRunTree`; a restart
+keeps the first record, and writing `change.json` afresh drops it), and the
+refreeze commits every file that differs from it. A deletion is always carried.
+A credential written there (a template such as `.env.example`, `*.sample` or
+`*.template` by its content only), or a written lockfile or generated file that
+neither the change's files (a branch's: all it changes off the default branch)
+nor those edits make, is held out: moved into `$run_dir/held` and named in the
+run's output and the next brief (`carry_held`). For a change frozen from a
+checkout, a credential the session committed in the worktree refuses the
+refreeze, naming the file; a branch's commits are the session's own push. The
+refreeze pushes nothing (the PR station pushes the branch as it always has). On
+a branch, task or pull request run the worktree must be on the change's branch,
+and origin's tip is the change's, with the run's own unpushed work replayed onto
+it locally: what the branch here holds over the newest commit under it that
+origin is known to have held, and that origin's tip does not hold now. Origin
+held its tip at the last freeze (`remote_tip`), what the run's own stations
+pushed (`pr.json`'s heads and rebases, `rebase.json`'s chain), what this
+checkout fetched since that freeze (the remote-tracking branch's reflog after
+`change.json`'s `frozen_at`; none without one), and its tip now.
+Nothing origin held is replayed, so a commit a force-push or a rewind took off
+origin stays off, and a commit origin already has is not applied twice. A
+branch here that sits on none of those while origin moved (rebased onto newer
+work) refuses; with none recorded at all, all the branch here adds over its
+common commit with origin is the run's own. A
+change frozen from a checkout carries the edits on top of each later freeze
+(`frozen_tip`, its files in `carried`, apart from `paths`). The worktree is
+read once more before the reset; a write made while the refreeze ran is carried
+on a second pass, and a worktree still changing after that is left as it is.
+The branch moves only once the carry is on the new tip; a conflict moves
+nothing. A failed reset puts the branch and the held files back and leaves
+`change.json` as it was; it says the worktree may be partly reset and names the
+commit holding the session's edits. What differed
+already at the brief is the run's own stations' writing, and the reset puts it
+back (ct-99118). A session that pins blocked asks a person, for the
+run or for anything else it holds (its own card, a CI outage), so the run
+waits for that person rather than stopping: the run's row says so
+(`waiting_on_session.blocked`, its note the pin). The run's card, page, outcome
+line and the session's Ship chip name the session's open card (`cast decide`
+asked since the station's brief; web `lib/ship/sessionAsk.ts` finds it by the
+session's conversation, never a run's own gate card or a pointer card): "Waiting
+on you" with the card to answer in place when the viewer may answer it, else
+"Waiting for a person" with the card or the session a press away, the pin shown
+beside it. An answered card reads "Fixing" until the session's turn ends; a
+dismissed or withdrawn one ends nothing, so the wait and its pin stay. An ended
+run claims no wait: a killed session's blocked pin stops it with
+"<station> stopped: its session was killed while it waited on a person", which
+surfaces read in the past tense (older rows said "<station> is waiting on a
+person"). The station's clock stops meanwhile, the wait reads
+only the session's row and the run's status until its transcript moves, and
+the session's next turn that ends otherwise answers the station as any turn
+would. Only a cancel ends the wait (ct-101065: read as the station's stop,
+such pins ended 8 of 164 Land runs, each needing a person to Ship again). A
+dormant pin answers the station, unless the run's task is held back by an open
+wait or a blocking task not yet closed (`taskWaiting`, parkedClock.ts): its
+change is not ready, so the run holds the same way, clock stopped, its row's
+note naming what the task waits on, until the session's next turn (ct-110065)
+or until the wait clears, which the run reads from the task again once a minute
+(`taskWaitCleared`, subjectTurn.ts): the blocker's clearing does not always wake
+the session, and a session whose dormant pin named the run, not the blocker, as
+its wake has nothing to wake it, so the two waited on each other (ct-115163). Only the run's own subject holds
+so; a writer does not hold the run's task, so no blocker wakes it, and its
+dormant pin answers as before. The session is never reported as a hand of the run,
 so the run's end does not stop it as it stops hands. The runner reads the
 subject's row with `include_killed` (`/cli/inbox`), so a killed subject is
 still read, and sent the brief all the same: the send restarts it, and the
 run's log says so. Only a subject the run cannot read stops the station.
 
+The subject is the session that asked for the run, and a subagent (a Task
+tool's or a Workflow tool's agent) is not one. Its Bash runs inside its
+parent's Claude process with its parent's session id, so the CLI tells the two
+apart by the transcript that holds the call (`subagentCaller.ts`): the newest
+Bash call made in the 30 seconds before the command started whose text names
+the command's words, in the session's own transcript or a subagent's (whose
+entries carry its `agentId`). A call that does not spell the words out (a
+script that runs cast, a `$VAR`) is found nowhere and counts as the session's
+own, so a subagent that calls cast that way still adopts its parent.
+
+A subagent's run adopts no session: with nothing named it refuses, a task
+named alone takes no session's edits, the session the task's change came from
+does not stand in as subject, and only `--session <id>` names one (and the
+run's spawner with it). `--no-subject` gives a named change (a task, branch,
+pull request or checkout) no subject even from the session itself. Either way
+`cast workflow run` is passed `--no-subject`: the run is created
+`no_subject`, so its spawner is the project lead's standing session when its
+project has a lead, and its gates ask that session, else the run's own log,
+never the session the task's change came from. A subagent's `cast task start`
+binds no session and sets no assignee; its `cast task ready --claim` and
+`cast plan bind` refuse (ct-101911).
+
+A `backend=subject` station on a run with no subject (a subagent's, or one
+started `--no-subject`) is worked by a hand of the run's own, spawned in the
+run's worktree with the station's brief (a run whose worktree is gone stops
+there), and the run then freezes the change again exactly as after a subject's
+turn. A blocked pin from that hand stops the run, as any hand's does. A named branch, task or pull request
+freezes again with no session; a change rebuilt from a session's edits cannot
+have none, so the station stops. A finding goes back into the same run rather
+than to a new run's push, CI and review. A checkout's change with no subject still stops at a
+finding its writers did not write, since its tree is other sessions'.
+
 Between its own stations the run does not need the session, so it parks it
 (`subjectPark.ts`). Before every other station, and every minute while one runs
 (Deploy's wait can last days), the runner reads the subject; once it has
 settled (`done`, `dormant` or `idle`, live, not parked, not killed) the runner
-stashes it hidden, once per settle, so it leaves the inbox, and asks its daemon
-to hibernate it, at most every five minutes while it stays live. The daemon's
-parking gate may refuse (attached, mid turn, resumed in the last ten minutes);
-the run asks again later. A subject that is back in the inbox at the settle the
-run stashed was brought back by a person: the run stashes and parks it no more,
-and notes it in the run's context (`subject_kept`), so a resumed runner keeps
-to that. A dry run and a run with no subject park nothing.
+asks its daemon to hibernate it, at most every five minutes while it stays
+live. The daemon's parking gate may refuse (attached, mid turn, resumed in the
+last ten minutes); the run asks again later. The subject stays in the inbox:
+the live run is a wake the server sees (`parked_wake_kind` `run`), so a settled
+subject files under Dormant until the run ends. A subject a person sent
+anything after the runner began watching it, a bare "yes" included
+(`last_person_turn_at` past `subject_watch_since` in the run's context), is
+theirs: the run parks it no more and never retires it (Retire reads the row
+again first), and notes that in the run's context (`subject_kept`), so a
+resumed runner keeps to it. The run's own sends are a machine's. A run placed
+on another machine sets no run wake on its subject, which then files by its
+pin. A dry run and a run with no subject park nothing.
 
 Everything the run sends its subject carries a `client_id` of its own (the
 run, what it sends, and a nonce), never one built from visit counts, which
 start over after a person's answer and on a resume: a second Revise brief
-keyed on them was taken for the first and dropped. Briefs
+keyed on them was taken for the first and dropped. A runner that stops while
+a subject station waits (a restart, a machine asleep) does not send the brief
+again when its daemon resumes it: the station keeps the brief in its checkpoint
+(`<node>.brief`: the visit, when it went, the wait under way and whether a hold
+told the session it holds) and waits on that same turn. Sent again, the session
+spent a turn on findings it already had, quoting the stamps of the first
+review (ct-114674). A new attempt (`cast workflow resume`) sends anew. Briefs
 and a gate's answer go out as quiet sends (`sendSessionMessage` `quiet`): like
 a trigger's wake, a quiet send from a session leaves a hidden stash and a
-snooze in place, while a killed or dismissed session still revives. So a
-session working on a failed check stays out of the inbox, and surfaces on its
-own only when it pins blocked. A run with no session of its own sends no
+snooze in place, and a closed session's close becomes a hidden stash
+(`wakeHideFields`), while a killed or dismissed session still revives. So a
+subject a person put out of sight stays there while it works on a failed
+check, and surfaces on its own only when it pins blocked (or, for an ordinary
+session a person closed, done: `pinHideFields`). A run with no session of its own sends no
 quiet briefs, and its log says so. A hibernated subject is not resumed to hear
 a gate's answer. A server older than `quiet` refuses the send, and the runner
 sends it again plain under the same `client_id`, so a first send that did land
@@ -332,33 +511,147 @@ station's `result_preview` says it ("Retired jx7...: its change is live from
 main at ..."). A subject already killed when a run completes (someone retired
 it, or an earlier run did) is not told either. Otherwise the session hears the
 end as below; a failed run's end message is an ordinary send that revives a
-killed subject on purpose, so the failure reaches someone.
+killed subject on purpose, so the failure reaches someone. It says the change
+is on the default branch only when git reads it there: the sha a landing
+station of the run recorded (Merge, a land segment's Merge, the personal Land)
+on origin's default branch, else the branch's change found there
+(`landedCommit`). Which stations ran says nothing about it: Union's onefix
+calls its card's Ship answer `shipped`, long before its Land merges anything.
+A station that ran out of rounds names the station that sent the last round
+back and what that station said (a segment's stop exit in its own words), as
+the task's card does.
 
-The `change` flow is the ship model for every workspace, with no person asked
-on the way:
+The `change` flow is the ship model for every team workspace, with no person
+asked on the way (a personal workspace ships through `personal`, below):
 
 ```
 PR → (CI ‖ Review) → Verdicts → Merge → Merged → Deploy → Live
  ↑                       │         │
  ├──── Fix findings ←────┤         ├── Resolve conflict → PR
  │                       │         └── Retest → CI   (at most 3 times)
- │                       ├── Wait for main → Onto main → CI   (at most 2 times)
- └──── Revise ←── Ship card ←── edits CI
+ │                       ├── Wait for green main → Onto main → CI   (at most 2 times)
+ └──── Revise ←── Approval card ←── edits CI
 ```
+
+A repository whose default branch says `[ship] mode = "direct"` in
+`.codecast/workspace.toml`, and either holds no CI workflows (`.github/workflows/*.yml`
+or `*.yaml`) or names its ship command (`[line.commands] ship` in `line.toml`),
+lands straight onto that branch, and the same flow takes another path from its
+start (`shipModeOf`, `workflow/startFacts.ts`):
+
+```
+Check → Review → Land → Deploy → Live
+  ↑       │        │
+  └── Fix findings, Resolve conflict, Fix CI (the session, at most 3 times each)
+```
+
+Both facts are read from the default branch as origin has it, never from a
+working tree or the change's branch, so a change cannot send itself past pull
+request, CI and the person's card. A repository with CI workflows and no ship
+command lands by pull request on green whatever its mode says (its mode there is
+only how `cast ship checkout` pushes); naming the ship command is how a
+repository with CI says what guards its default branch instead. `cast ship land`
+is that command: the Merge station with no pull request
+(`workflow/mergeStation.ts`). Under the repository's lease it rebases the run's
+checked commit onto the newest default branch, runs the before-merge steps from
+the rebased tree, and pushes a fast forward; a push refused because the branch
+moved is another round. What judges the rebased tree depends on the
+repository's landing gate (`cast ci gate`, a switch on its CI pool, never a
+commit, so a dead pool cannot block turning it off), which Land reads once a
+round (`landingRound` in `workflow/landSplit.ts`):
+
+- Gate off: the change goes back to be checked again when the default branch's
+  new changes overlap it and a model judges they interact, or when a conflict
+  only in generated files was regenerated (exit 3), and every before-merge
+  step runs. A round that read the gate off reads it again before the steps;
+  if it has come on, the round goes again under it.
+- Gate on: CI on the tree that lands is the judge. Land pushes the rebased tip
+  to a landing branch and asks the pool to run CI on exactly that sha
+  (`workflow/landingCi.ts`), before any before-merge step goes out: only a
+  pass lands. No model judges an overlap, a regenerated tree goes to that CI
+  rather than back to be checked, and the before-merge steps that deploy
+  nothing (no deploy target ships them) are left to that CI. The line flow's
+  Rebase station (`templates/line/rebase.sh`) skips its project check too
+  (it still installs when the rebase changed what an install reads) and leaves
+  `$run_dir/rebase-unchecked`, naming the repository whose gate it read.
+- Gate off with that mark: Land exits 3 and the change goes back to Rebase,
+  which checks it even when the default branch has not moved; a pass, or a
+  check no machine could run, takes the mark away. A mark for another
+  repository, or a Land that reads no repository, is refused (exit 2) rather
+  than sent round again.
+
+A landing CI that fails runs once more; red twice lands
+nothing and exits 7 with the brief. A run that ends without a verdict (infra,
+refused, not_triggered) is asked again, three runs at most, and so is each
+shorter stack CI runs on to split a batch red twice on its top. A pool that
+gives no verdict in those asks or within 25 minutes says nothing about the
+change: Land lands nothing, takes a new place in line before it lets the lease
+go to the next landing, and exits 4 with that place kept in the run's
+directory, so the graph runs Land again from there with no new check or review,
+and the landings stacked behind it keep their places (`poolHold` in
+`workflow/landSplit.ts`). The third such turn in a row fails the run (exit 2)
+naming the pool; any verdict starts the count again. A pool host that gave a
+sha back after an infra run leaves its retry to another host only while one
+holds a live run on the lane; alone, it runs the retry itself at once
+(`ciPoolHost.ts`). Once landed it levels the main checkout onto the default
+branch, the frozen edits of a change from that checkout giving way to what
+landed (`levelAfterLand`; ship-checkout.md, The level sweep). A level that
+does not go through is a line in Land's log, never a refusal: the change is
+on main, and the sweep's asks reach whoever holds the checkout. CI on the default branch runs again on whatever lands. Only a flow whose start routes on the ship mode reads these
+files, and it reads only `[ship] mode` and `[line.commands]`, past any other
+key a newer cast wrote; when those cannot be read, that flow refuses to start
+rather than guess. A direct run checks and lands with the check and
+ship commands its default branch's line profile names, never the working
+tree's. Check runs that check command in the run's worktree (none named stops
+at No check command). Review is an independent reviewer told that its approve
+lands the change with nothing after it. Land (the `ship` segment) rebases the
+branch onto origin's default branch and runs the ship command; with none, Land
+stops and says to set one, since no pull request may land it. A rebase that
+conflicts goes to the session to resolve, and a ship command that exits 7 (CI
+red on the change rebased onto the default branch, so nothing landed) goes to
+it with the command's brief. There is no pull request and no Merge.
+
+The start is decided before anything runs (`runGraph`, read by `cast
+workflow run`, the runner, `cast flow ls`, the pipeline and the Ship picker's
+checkout report, which marks the cut flow `decided_from`), so a direct run
+carries, and its card and the picker draw, only this path; every other
+repository keeps the library graph as it is. A resumed run keeps the start it
+took, read from the station it stands at. A variant whose own station hangs
+only on the pull request path (`cast flow edit change add lint --after pr`)
+refuses to start a direct run and names it, rather than skipping it.
 
 PR (`cast flow pr`, `workflow/prStation.ts`) starts each round: it deletes
 the last round's `ci.json`, `review.json`, `merge.json` and `rebase.json` from
 the run's directory, pushes the run's change branch and opens its pull
 request, or finds the open one the push just updated, and writes `pr.json` =
-{url, number, head_sha, branch, round}, where `round` is a fresh random nonce.
+{url, number, head_sha, branch, round}, where `round` is a fresh random nonce,
+plus `reviewed` = {verdict: "ship", head_sha} when the head it pushed is one
+the reviewer already said ship on. That ship is read from the server
+(`/cli/workflow-runs/merge-proof`: the reviewer verdict recorded in the run's
+current attempt, and its recorded station rebases), never from a file, and it
+stands for the pushed head when that is the head it read or one those rebases
+made from it (whose links go into `pr.json`'s `rebases`). A changes verdict is
+never carried, and a resume that starts a new attempt holds no review the
+server counts, so both get a fresh reviewer. It records the pull request and
+that head on the run, since an approval status
+reads a pull request no run reported as a bot's. A line whose own scripts open
+and rebase the pull request makes the same reports itself, or its pull requests
+wait on the approval status for good: `cast flow record-pr --number <n> --head
+<sha>` after opening or updating it, `cast flow record-rebase --from <sha> --to
+<sha>` before pushing each rebase, and its reviewer's `cast flow
+review-verdict ... --mechanism <true|false>`. A report that fails is printed and
+never fails the station.
 A branch goes up as a fast forward, or with `--force-with-lease` over exactly
 the head this run last pushed there (a branch frozen from a session's edits is
 the run's own, and a session's fix may rebase someone's branch); a head anyone
 else pushed is never overwritten, and a pull request from a fork stops the run
 (the station pushes only to origin). CI and Review then run at
-once in a fan-out (FL3's `shape=component`). CI (`cast flow ci --head <pr.json's
-head>`) always exits 0 with `ci.json`: the head it judged, green or not, and
-each failure with its job, test, assertion, file, line and excerpt. The
+once in a fan-out (FL3's `shape=component`), Review only when `pr.json` carries
+no ship: a fan-out edge with a condition runs its branch only when it holds,
+and a branch passed over keeps what it last said. CI (`cast flow ci --pushed`,
+which judges the head `pr.json` on disk holds, so a retest's rebase moves it)
+always exits 0 with `ci.json`: the head it judged, green or not, and each
+failure with its job, test, assertion, file, line and excerpt. The
 reviewer is an independent session reading the line's review prompt plus
 `templates/change/review.md`: it reviews commit `pr.json.head_sha`, not the
 branch as it stands, records its verdict with `cast flow review-verdict`, and
@@ -369,7 +662,11 @@ once more on its own; a second death stops the run at Review never finished.
 Verdicts (`cast flow verdicts`, `workflow/changeVerdicts.ts`) is given that
 pin and reads `pr.json` and `ci.json`. A file is never a verdict: anything on
 the machine could write one, the change's own author included, and a reviewer
-moved to another machine could not. The pin counts only with this round's
+moved to another machine could not. A pin of this round comes first; without
+one, a ship carried in `pr.json` counts only when the server still records
+that ship on that head in this attempt and CI judged a head it speaks for
+(Verdicts asks merge-proof again), and `review.json` then says `reused`. The
+pin counts only with this round's
 nonce and the head CI judged, or a head the run's own stations rebased from
 it this round (`pr.json`'s `rebases`), so neither a pin left from an earlier
 round (a fan-out keeps a branch's last output when the new one holds none)
@@ -392,7 +689,7 @@ station's go to the session after the rerun; a review that never arrived (no
 pin, another round's or head's, an unknown word) is asked once more, then
 briefed; a Verdicts station that fails stops at No verdicts. When every CI
 failure also fails on main (`ci.json.blocked_by_main`), nothing is the
-change's to fix: Wait for main (`cast flow wait-main`, `workflow/waitMain.ts`)
+change's to fix: Wait for green main (`cast flow wait-main`, `workflow/waitMain.ts`)
 parks until the default branch's own CI is green at its head, saying how long
 it has waited against its 4h deadline, then `cast flow pr --rebase` puts the
 change onto the new main, pushes it and records the rebase as Merge records
@@ -402,9 +699,20 @@ and CI runs again. It waits at most twice a run; past the deadline the run
 stops at Main stayed red, naming main's red jobs, and the session is never
 briefed for it. A change that edits CI (`ci.json.ci_changed`) is one CI
 cannot vouch for: when CI is green and the reviewer says ship, the run comments why on the task and asks the `decide`
-segment's Ship card; Ship merges, Revise briefs the session with the person's
+segment's approval card; Approve merge merges it (Merged), Revise briefs the session with the person's
 note, Drop ends the run, and a run with no session behind it stops at Needs a
-person. A CI-editing change CI finds red goes back like any red. Anything
+person. The answer stamps the card with the CI files the change edits, as the
+CI station recorded them on the server (`ci_verdict.ci_files`). A person's
+Approve merge on such a card holds for the task's later rounds and runs, through
+review fixes, CI fixes, conflict resolutions and rebases, and those merge with
+no card. The card comes back only when a person answered Revise or Drop (or
+dismissed an approval card) on the task after it, when a run of the task merged a
+change after it (each change on a task needs its own approval), or when the change
+now edits a CI file the approved one did not; editing the same CI files more
+asks nothing. The server decides this from its own record
+(`convex/lib/ciApproval.ts`, read through the merge proof), never from a file in
+the run's directory, and anything it cannot read asks. A CI-editing change CI
+finds red goes back like any red. Anything
 else is one brief to the session (`templates/change/brief.md`) carrying the
 reason, the failures the change causes and the review, and with no session
 behind the run it stops at Found work with the same reason. The reruns are
@@ -428,6 +736,25 @@ branch that lags such a rebase, PR replays the new commits onto origin's
 branch before it pushes. Every way back to the session returns to PR, so what
 merges is exactly the commit CI and the reviewer passed, never the session's
 live edits. Each way back has `max_visits=3`; the fourth visit ends the run.
+For Fix findings a visit is a brief that asks for a code change, as Verdicts'
+`fix` says: CI judged the pushed head red with anything other than failures
+main also has (a red naming no failure counts too), or this round's reviewer
+asked for changes. A brief only for a review that never came enters along a
+`free_visit` edge (`max_free_visits=3`) and spends nothing; past three such,
+each spends a visit like any other. The run card's round counter is Fix
+findings' visits as the runner reports them, the same count.
+
+A subject station marked `hold_unchanged=true` (Union's Fix findings and
+Revise) does not send back to be checked a change its session's turn left as it
+was. CI, the review and the panel would only find the same again, so the station
+sends the session one message that wakes it, saying it holds and how to go on,
+and waits on its next turn, under the task's blocker when it has one. It goes on
+once the change moves, or once the session comments on the task after the brief
+(any comment but a progress note) saying why it should be checked as it is,
+which the next review reads. A session that never takes that turn is stopped as
+a quiet hand is, its stop line closed with `; held unchanged:` so the run's
+report says it held (`HELD_UNCHANGED` in `lineWords.ts`). A run with no task
+does not hold, since only a change could release it (`subjectHold.ts`).
 
 The session hears how the run ended (done, or stopped where and why)
 in its own turn. A run on a task, a branch or a pull request started from inside a
@@ -450,6 +777,40 @@ returns the task to in_review, posts the reason as a note (not a blocker, so
 the task's followers are not notified), and the run's owner hears it: its
 subject session in the run's end message, else the person whose account ran
 it, through a note posted `to_owner`.
+
+A typecheck the machine has no memory for is the one such check that moves
+rather than stops. Codecast's own check (`scripts/flow-check.sh`) asks
+`cast check --elsewhere`: what this machine's admission refuses (no room for a
+program's learned size, or still queued when the queue's wait runs out) is
+checked through `cast run` on a host that has the room, and that host's verdict
+is the Check's. Hosts share one 20-minute budget per ask. With no room
+anywhere, flow-check waits a minute and asks again, so a full machine waits for
+room rather than ending the run (a watcher that died or a missing tool gets one
+more ask only). At its own deadline, short of Verify's hour, it stops any ask
+still running and exits 2 itself, because a Verify the runner kills reads as a
+failed check; the stop's last line names each host tried and why, so it says
+where the person would have to make room.
+
+A stop of the pipeline every change goes through (main stayed red, CI never
+reported, a deploy stuck or failed) is marked on its exit
+with the breakage it names, `shared="main_red"` (lowercase letters, digits and
+`_`; a bare `shared=true` names it by the exit's id); a segment exit's mark
+rides onto the step a flow routes it by. Only such a stop records a
+fingerprint, `flowstop:<repository>:<breakage>`, and files a held `flowstop`
+signal (convex `flowStops.ts`). The key holds no flow, so every flow composing
+one segment, and every exit naming one breakage (the change flow's `mainred`
+and `mainred_again`), meets in one cause. Once the same breakage holds runs of two different tasks,
+it opens one cause: the workspace's @release holds it, Ground and the line
+leave it alone, and each stopped run's task waits on it. When it closes, each
+run it still stops resumes at the station its exit names in `resume=` (the
+change flow's pipeline stops name PR: a resume is a new attempt, and Merge
+clears only on that attempt's CI and review), else at the station that failed
+(never a segment's exit step): queued where a line's sweep carries out the queue, else at once on its
+machine. Dropped as another problem's duplicate, its runs wait on that one. A
+stop about the change itself (a rejection, findings, a conflict) is never an
+incident, however alike its words read across changes, and neither is
+congestion (main keeps moving, a merge turn not won): nothing is broken, and
+each change resumes on its own.
 
 Every comment a run posts goes through the run's own primary session, so it is
 signed by the run in its flow's label ("Ship run"), and so are its notifications
@@ -485,9 +846,9 @@ stations that lead to Merge (the-line.md):
   review-verdict`, on that head or on one a recorded rebase chain leads to
   from it;
 - when the change edits CI's own config (`ci.json`'s `ci_changed`, sent with
-  the stamp and in the CI verdict), a person's Ship on this run's card. Without
-  one the station exits 2 with "this change edits CI; a person must answer
-  Ship".
+  the stamp and in the CI verdict), a person's approval of the task's CI edit
+  that still holds for it (above). Without one the station exits 2 with "this
+  change edits CI; a person must answer Ship".
 
 The files in `$run_dir` are what the graph routes on, and the server's record is
 what authorizes. Both protect against confused or mistaken agents and stale
@@ -529,14 +890,31 @@ launchd job; a step that will not stop leaves its tree in place. The next
 station sweeps only trees marked as its own, named `merge-scratch-*`, older
 than three hours and whose maker is gone. A person's workspace named `merge-*`
 is never touched. Each round
-fetches the default branch fresh and rebases onto it. A conflict exits 1,
-naming the files and the default branch's commits that touched them. So does a
+fetches the default branch fresh and rebases onto it. A conflict only in
+files the default branch's `.codecast/generated.toml` lists (each set with the
+command that writes it) is Merge's own: it takes the default branch's side,
+runs their generators over the rebased tree and commits the result. That tree
+is generator output CI never ran, so it never merges from there: Merge records
+it as a rebase of the head and pushes it (exit 3), and Retest sends it to CI.
+A direct landing with the gate on instead goes on with it, and the landing CI
+runs on that tree before it lands.
+A recorded rebase whose plain merge conflicts only in files the default
+branch's list names, and that differs from it only in those conflicted files,
+passes Merge's check once their generators, run in a worktree of it, write
+exactly what it holds (it fails closed when they cannot run). The reviewer's
+verdict then covers it, and the next Merge merges it once CI is green. A generator that
+writes outside its listed files, or moves the tree's HEAD, refuses (exit 2);
+what the tree's own setup writes is not counted. Any other conflict exits 1,
+naming the files and the default branch's commits that touched them, and so
+does a generator that fails. So does a
 change that would set the default branch's recent work back (a stale copy
 built on an old tree, lineMerge's `undoneChanges`): the line names each file
 with the commit it would undo and says to rebuild the change on the default
 branch, which the change's session does as well as anyone. When the
 default branch changed one of the change's files since `ci.json`'s
-`tested_main_sha`, a model judges whether the two diffs interact. It runs on
+`tested_main_sha`, a model judges whether the two diffs interact (except in a
+direct landing with the gate on, where the landing CI on the combined tree
+decides and the change stays at Land). It runs on
 the call node's path, `/cli/model/call`, with the diffs fenced as untrusted
 data. Interacting, or no answer, records the rebase as a link from the head CI
 tested to the rebased head, on the server and in `$run_dir/rebase.json`
@@ -551,7 +929,11 @@ The before-merge steps are the `[[ship.deploy]]` steps with
 at the commit the change is rebased onto, so a change never decides its own
 deploys), whose `when` globs match the change's files. They run from the
 rebased tree (codecast: the typing guard and `packages/convex/deploy.sh`, from
-a tree that holds origin/main). Any of these starts another round on the new
+a tree that holds origin/main). In a direct landing with the gate on, only the
+steps a deploy target ships run (codecast: `deploy.sh`); a step no target ships
+is taken to be a check the repository's CI runs, and is skipped. So a check step
+added here must also run in CI (the typing guard's tests are in CI's web
+shards), or it stops running once the gate is on. Any of these starts another round on the new
 default branch, up to three:
 
 - the default branch moves before a step;
@@ -606,7 +988,7 @@ out, that production may run a backend the default branch lacks.
 ### Deploy: the run takes the merged commit live
 
 `change` ends at Deploy after Merge, and a flow built on the `ship` segment after
-Land. The `deploy` segment is one station
+Land; `personal`'s Deploy is a station of its own that reads no targets (below). The `deploy` segment is one station
 with `parks=true`: while the run stands there it holds no machine slot and no
 session. The station runs `cast flow await-deploy --merge $run_dir/merge.json`
 in the run's worktree. It starts only from the sha Merge wrote there, else the
@@ -619,18 +1001,23 @@ branch left them, or the first commit a replay already holds, where merging the
 branch in changes nothing; a change that only deletes files needs one of the
 other two, since main may have moved them) and that the
 branch changed something of its own since its fork, read before the land
-command ran and kept in `$run_dir/since`. It records that commit on the run as
+command ran and kept in `$run_dir/since`. A profile ship command lands what the
+run's worktree holds, so for one both are read there: the fork from the
+worktree's HEAD before the command, and the landed commit from its HEAD after,
+named for the branch checked out there. The run's branch name need not resolve
+where the station started (sit's ct-102776 read an empty fork from it and
+called a change it had just pushed and deployed "not on main"). It records that commit on the run as
 its merge through the record `cast line merge` and the Merge station use
 (`/cli/line/merge/record`), as an observed landing: only the run's own runner
 may make it, it spends no merge allowance, says nothing on the task, and fills
 an empty `run.merge` only, never one the Merge station recorded. So
 `run.merge.sha` is the one landed truth whatever path landed the change; a
-record that fails is logged and Land goes on. With none, Land fails at Not shipped ("Land reported success but
+record that fails is logged and Land goes on. With none, Land fails at Not merged ("Land reported success but
 <branch> is not on main: nothing was merged"), so a land command that never
 committed can never send a run on to Deploy. Without a ship command, Land's
 `cast ship run` only starts Ship's session, which merges the pull request
 later: Land waits up to an hour for that merge, naming the pull request on the
-card, and a pull request still open then ends Land at Not shipped with a
+card, and a pull request still open then ends Land at Not merged with a
 progress note naming it and saying this run will not deploy the change, not a
 blocker. A known cost: Land does not park, so that wait
 holds a machine slot for up to the hour. Rebase's already-landed exit writes the file too,
@@ -670,6 +1057,166 @@ While the session works, the run carries `waiting_on_session` (`node_id`,
 `conversation_id`, `since`, `note`: what was sent, cut short), cleared when the
 session settles or the run ends; each node status carries `visits`, against
 the graph's `max_visits`.
+
+### Personal: Ship from the project's own docs
+
+A personal workspace (FL2) ships through the shipped `personal` flow
+(`templates/personal.cast`, labelled Ship): what a person shipping their own
+project does by hand. It opens no pull request, waits on no CI, needs no merge
+authority and raises no card, a change to `.github/**` or `.codecast/**`
+included: the independent reviewer alone vouches for those. The check and the
+deploy are what the project's docs say, read again every run.
+
+```
+Round → Find check → (Check ‖ Review) → Verdicts → Land → Landed → Deploy → Live
+ ↑ │                                       │         │                 ├→ Deployed, unverified
+ │ └─ Resolve conflict ─┐                  │         │                 ├→ Landed
+ ├──────────────────────┘                  │         │                 └→ Fix deploy → After the fix ─→ Deploy
+ ├──── Fix findings ←──────────────────────┘         │                                    │
+ ├──── main moved (at most 3 times) ←────────────────┘                                    │
+ └──── a fix in the repository ←──────────────────────────────────────────────────────────┘
+```
+
+Round (`personal/round.sh`) opens each round in the run's worktree: it aborts
+any rebase a Round cut off earlier left in progress, fetches origin's default
+branch, empties the worktree of anything a station left in it, rebases the
+change onto that branch, and prints `round.json` = {round, head_sha, main_sha,
+verdicts_at}, `round` a fresh nonce, so Check and Review judge exactly the
+commit Land pushes. A conflict (exit 1) is briefed to the session (Resolve
+conflict); a change with nothing left above the default branch (exit 4) goes to
+Left the run (below); any other failure stops at No round.
+
+Find check, once a run, is an agent session that reads the docs in the change's
+tree, in order: CLAUDE.md and AGENTS.md at the root and below, the lines of
+`~/.claude/CLAUDE.md` that name the repository or a class it belongs to,
+`.codecast/deploy.toml`, `line.toml` and `workspace.toml`, README.md, then
+scripts plainly named for the job. It runs nothing and invents nothing. It pins
+`{outcome: found|skipped, note, commands: [{run, cwd, source}]}`, each command
+with the doc line that names it; nothing documented is `skipped`, its note
+saying what it read. An answer the run cannot read stops at No check found.
+Check (`cast flow check`, `workflow/personalCheck.ts`) runs each command in the
+change's tree and writes `check.json` = {outcome, note, results}, each result
+with its exit code and its output's end (the whole in `check-<n>.log`). The
+exit codes decide: `pass` only when every command exited 0. Check runs nothing
+in a tree that is not at the round's head or holds changes of its own, nor a
+command whose directory is outside the tree, that `cd`s out of it, or that
+names the person's checkout by path: the station exits 2 and the run stops at
+Check did not run.
+
+Review runs beside Check: the line's review prompt, included whole, plus
+`personal/review.md`, which reads `git diff <main_sha>...<head_sha>` and pins
+{verdict, findings, round, head_sha}. Verdicts counts the pin only with this
+round's nonce; with none, the reviewer is asked once more in the round, then
+the run stops at Review never finished. A `ship` beside a passing or skipped
+check lands, so a project with no documented check lands on the reviewer's
+verdict alone. A red check or `changes` is one brief to the session (Fix
+findings, carrying `check.json` and the review); a rejection ends at Rejected.
+
+Land (`personal/land.sh`) pushes the round's head straight to origin's default
+branch, only while the worktree still holds it and origin has not moved since
+the round. A moved main, or a push refused because it just moved, opens a new
+round (exit 3), at most three times before Main keeps moving; a push refused
+otherwise (a protected branch) stops at Not landed. Before it pushes, Land
+writes the head it sets out to push (`land-pushing-<run>`), and once origin
+holds it, the head it pushed (`land-pushed-<run>`). A push whose answer is lost
+is a landing when origin holds the head; when origin cannot be read, or a push
+cut off is not on origin yet, the run stops at Landing unknown, and a resume at
+Land records the landing or pushes again. A Land its station cuts off is read
+from those two markers (Land cut off): pushed stops at Land cut off, saying the
+change landed, for a resume to finish; set out to push stops at Landing
+unknown; neither stops at Not landed with Land's own output. The head on origin by a push this run did not make goes to Left the
+run (exit 4). `cast flow landed` then records the commit on origin as the run's
+merge, an observed landing that spends no merge allowance (Deploy, above); a
+record that fails stops at Landing not recorded, saying the push succeeded.
+Land brings the person's checkout up to it with `cast land level --ref-last`,
+which keeps every local edit and moves the branch last, when that checkout is
+on the default branch, and says why when not. A commit the person makes in the
+checkout meanwhile wins: level puts back what it wrote, except the files that
+commit touched, and the note gives the one command that finishes the catch-up.
+
+Landed (`personal/landed.sh`) passes Land's {outcome, sha, note} on to Deploy
+once origin's default branch is still the landed commit; its id is `landed`,
+so a stop past it tells the session its change is on main. A newer commit on
+top stops at Main moved, and origin it cannot read at Main unchecked: neither
+deploys an older commit over a newer one.
+
+Deploy is an agent session in the run's worktree at the landed commit. It reads
+the same docs in the same order for the documented deploy (a push counts only
+when a doc says the push is the deploy), runs that and no other route, and
+confirms the landed commit is what runs (a version or health endpoint, the
+server's `git rev-parse HEAD`, the reloaded app). It pins `{outcome:
+live|unverified|skipped|failed, note, sha, seen_live, commands,
+left_for_you}`. The run ends Live only on `live` with the landed sha and what
+showed it running (`seen_live`); a deploy that ran but was not seen running
+ends Deployed, unverified; nothing documented ends Landed. The run's end
+records the deploy on the Deploys page (deploys.md DP11): Live and Deployed,
+unverified a live one, Deploy failed a failed one, Landed none. A step only a
+person's hands can do (reload an extension, press a button in an app) is done
+with `cast computer` when its grants are in place; otherwise Deploy names it in
+`left_for_you` and finishes the rest, and Left for you posts "One step left for
+you: …" on the task and the node. The run never waits for it. A documented
+deploy that fails goes to the session (Fix deploy), which fixes the script and
+the doc that describes it, or what broke outside the repository. After the fix
+(`personal/after_fix.sh`) then reads git alone: a change that holds nothing the
+landed commit lacks, with origin still at that commit, sends the same landing
+back to Deploy; a fix in the change opens a new round; a fix the session
+committed in the person's checkout stops at Fix not shipped, and origin moved
+past the landing stops at Main moved.
+
+Only the run lands the change: the briefs tell the session never to push the
+default branch itself. A session whose turn leaves nothing of the change above
+origin (it dropped the change, or landed it itself) stops the run at Left the
+run (a deploy fix of its own edits that it pushed itself stops at Main moved,
+from After the fix), which says from Land's markers what this run did: landed an earlier
+commit and deployed nothing after it, set out to push one and never heard back
+(so that push may be what landed it), or landed and deployed nothing. The run
+never deploys what it did not land. A brief after which the change cannot be
+frozen again stops at Fix not shipped when the session committed its fix in
+the person's checkout, else at Fix not frozen. Each way back to the session
+(Fix findings, Resolve conflict, Fix deploy) has `max_visits=3`. A run with no
+session behind it stops where it would brief one: Conflict, Found work, Deploy
+failed.
+
+### Machine slots: heavy stations take turns on one machine
+
+A Ship runs on the asking machine's daemon, so every Ship started there runs
+its Local CI on that one machine. A command station marked
+`machine_slot="<name>"` takes a place in that named slot of the machine before
+its script runs (`machineSlot.ts`; the names and their caps are
+`machineCaps.ts` MACHINE_SLOTS: `local_ci`, 2, and `worktree`, one per 16 GB
+of memory and at least one, unless `cast config <name>.per_machine` or
+`CAST_LOCAL_CI_MAX` / `CAST_WORKTREE_MAX` says otherwise; any other name, or
+the attribute on a station that is not a command, fails validation). Each
+place is a lock held by a live pid under `~/.codecast/slots/<name>/`, so a
+holder that died frees it on the next try. While the machine is short of
+memory (`watcherMemory.ts underPressure`: the kernel's pressure level, or swap
+filling while little is available) a slot admits one holder, never none, so
+pressure that outlasts every holder cannot starve them all; it never counts
+processes. The station waits up to its `timeout`, and the script's clock
+starts only once it holds a place; a run cancelled while it waits never
+starts the station. A wait that runs out is the outcome `no_slot`
+(`workflow/stationSlot.ts`), and it goes to the station the node names in
+`no_slot="<station>"`, never down the node's edges; without that attribute
+the run stops there. It is an attribute rather than an edge because a station
+placed with `before=` or `after=` writes no edges (its anchor's routes are
+its own), and a cast that predates machine slots ignores both attributes and
+runs the station as before. A station that is a branch of a fan-out needs no
+`no_slot=`: its wait running out fails that branch alone, and the join's
+edges decide whether the round goes on without it. Codecast's `change` runs
+Local CI that way, beside its check and the review (`direct_checks`): a round
+whose Local CI never got a place lands once the check passes and the review
+approves, and CI on main judges the change.
+The place is released when the station ends or the runner exits; the runner
+takes it without the lock's own signal handlers, so a Ctrl-C still records
+the run stopped before the runner exits.
+
+`cast slot run --name <n> [--wait <dur>] -- <cmd...>` takes the same places
+for any command (exit 75 when the wait runs out). A signal goes on to the
+command, and the place is given back only once the command has ended (killed
+after 10s), so no second holder starts beside one still winding down. Work
+that checks a worktree of its own (`/implement`, orchestrate's hands) runs as
+`cast slot run --name worktree -- <cmd>`. `cast slot ls` and `cast queue`
+list each slot's holders and waiters.
 
 ## FL5. A Claude Code workflow becomes a flow
 
@@ -720,7 +1267,12 @@ side by side; each step marked with who does it (an agent, a command, a
 person). A definition shows the routes off the path as neutral words under the
 step they leave, one form each: an end by its own name, a route to a station as
 "outcome → station". A run shows each step done, current or stopped, and only
-the route it took, red only where it stopped.
+the route it took, red only where it stopped. A step whose result (its pinned
+JSON or its script's, `lib/ship/stationResult.ts`) says `outcome: skipped` ran
+and found nothing to do: it is drawn Skipped, apart from done and stopped, its
+note on hover. A step a station left to the person reads "One step left for
+you: …" on its stage. A run that landed and ended short of Live says the end it
+reached (Deployed, unverified; Landed) where Live would be.
 
 - **In a conversation**, a flow is one object (FL8): a `cast flow run` card
   follows the run live (state in words, the task, Stop while it runs, the
@@ -733,17 +1285,22 @@ the route it took, red only where it stopped.
   change is offered first. A team admin sets it with Make default on a flow's
   page in /flows, where the library marks it Default; any flow that takes a
   branch qualifies. A team that set none, or set one that left the pool, gets
-  `change`, labeled Ship (`defaultFlowOf` in `shared/contracts/flowPool.ts`). The CLI reads it
+  `change`, labeled Ship (`defaultFlowOf` in `shared/contracts/flowPool.ts`). A
+  personal workspace (FL2) gets `personal`, also labelled Ship, and `change`
+  names it there unless the repository has a `change` flow of its own
+  (`workspacePool`, `shipFlowSlug`). The CLI reads it
   from `default_flow` on `/cli/workflows/pool` and resolves it by the same
   function against its own pool (FL2's, the repo's flows included): a nameless
   `cast flow run` runs it, `cast flow ls` marks it, and session start names it.
   The default is the team's only when that team was named or the directory is
   mapped to it; an unmapped directory takes none and gets `change`, as session
-  start, which reads no team there, names it.
+  start, which reads no team there, names it, unless it is established as
+  personal, which gets `personal`.
 - **On a session's header**, Ship lists the lines that take a branch from the
   session's own pool: the library's, the session repository's, and those filed
   under the session's workspace (its team, else the viewer's personal one), the
-  workspace's default first and picked. Each row is the flow's label (a
+  workspace's default first and picked; a personal session's lists `personal`
+  in `change`'s place (`shipPicks`). Each row is the flow's label (a
   repository's flow that replaces a library one adds the repository's name,
   "Change · union-mobile"), whether a person approves before it lands, read
   from the graph ("Asks you every time"; "Asks you if it edits CI" when a person is
@@ -982,12 +1539,36 @@ ask that person (Union's land runs it before a mechanism or gate-edit card)
 and routes on its exit, `cleared` when the starter's word covers the change
 and `ask` otherwise. It writes nothing to the run.
 
-Asker reads, in the order they were said, the words people typed into the
-sessions the change came through and their answers to the decision cards
-those sessions and the task asked (an answer a person gave on a card counts
-like a line they typed; an agent's or a policy's does not), and the run's
-starter (`cast flow asker $change_conversation --task --run`: the chain walk
-and provenance of `originator.ts`). Only a message's typed part counts
+Asker (`cast flow asker [$change_conversation] --task --run`, the chain walk
+and provenance of `originator.ts`) reads three things. The first is the words
+people typed into the sessions the change came through, in the order they
+said them. The second is their answers to the decision cards those sessions
+and the task asked. A person's answer on a card counts like a line they
+typed; an agent's or a policy's does not. The third is the run's starter.
+
+Which sessions it reads depends on how the run started:
+
+- A run that names a session (`$change_conversation`) reads that session's
+  chain and the chain of the session that filed the task. A run from a plain
+  shell names the task's live bound or handoff session.
+- A run that names none, because every such session is killed or
+  unreadable, reads what Verify walks. A run a session started reads its
+  spawner's chain and the filing session's.
+- A run no session started reads the task alone. `createFromCli` gives a run
+  that names no spawner the project lead's standing session and marks it
+  `spawner_stand_in`. No chain climbs to a stand-in, not even from the run's
+  own hands, whose spawner link names it.
+
+The task's sessions are the one that filed it, then those its change came
+through (`lib/taskOwner`): the sessions bound to it (`active_task_id`, set by
+a start or a move to in progress) and those that handed it off (a `Handoff:`
+review comment). Up to twelve of the newest count, never one reviewing the
+task, and each is walked up its own chain. A session that only linked itself
+to the task (a `cast task update` that does not move it to in progress) is
+none of them. A task no session the reader can read is tied to fails the
+read.
+
+Only a message's typed part counts
 (`typedPart`): what a composer send handed over as typed
 (`pending_messages.typed_text`, never the quotes, mention context or
 attachments folded around it; a joint send hands over none, and merging two
@@ -1013,9 +1594,11 @@ change inside what they asked for. Verify then sends `cast flow intent-verify
 --cite <session>:<line>` (or `--card sd-N`) `--quote --head --record`, and the
 server is the gate (`/cli/intent/verify`, `verifyCitation` and
 `verifyCardCitation`): the caller is the run's own runner; the cited line or
-card was said on the run's change chain (walked from the run's spawner and the
-session that filed its task, as the run's starter may read them; task
-comments name no anchor) or, for a card, on the run's task; a line is typed,
+card was said on a chain the server walks itself, as the run's starter may
+read them, never from a session the caller names: from the session that
+started the run and the one that filed its task, or, for a run no session
+started, from the task's filing, bound and handoff sessions (any other task
+comment names no anchor) or, for a card, on the run's task; a line is typed,
 a card was answered by a person; that person is `run.user_id` and no agent
 account; the line's typed part or the card's answer holds the quote with
 whitespace folded; and no person answered other than Ship on the task's Ship
@@ -1028,7 +1611,42 @@ head}`, the cite `<session>:<line>` or `card:sd-N`, the starter the server
 checked and the commit Change diffed) for the composing flow to read. Every
 other ending is `ask`, after one task comment saying why (`Intent asks a
 person: ...`: the model's why, the server's refusal, or the failure): no
-session behind the change, a branch that does not resolve, a failed script
+session or task behind the change, a task no session is tied to, a branch
+that does not resolve, a failed script
 or call, an answer that is not JSON, ship false, out of scope, or a refused
 citation. Asker removes any earlier intent.json first, so a leftover file
 never reads as a verified word.
+
+## FL12. Subagents
+
+A station's session can hand work to helpers of its own: subagents, declared
+in the flow as nodes that name the station (`subagent_of=<station>`). A
+subagent is never a step. No edge reaches or leaves it, the runner never runs
+it, `foldFlow` counts no station for it, and a diagram hangs it under its
+station (`cast flow show` prints it there, and the app opens its
+instructions from that chip). Its `prompt` is its instructions ($vars expand
+as a station's do), its `label` is what it is for, as the session reads it in
+its tool list, and its id is the name the session calls it by. Being a node,
+it versions, saves, diffs and edits like any station's prompt.
+
+When the runner starts the station's session it hands the subagents to the
+spawn (`/cli/spawn` `subagents`), and the daemon launches Claude with them
+(`--agents`); another client drops them with a warning. Each subagent's
+instructions are also written to `$run_dir/subagents/<name>.md`, and the
+station's brief names that path, so a session resumed without its launch
+flags, or on another client, gives the file to a general subagent.
+
+A subagent named `presenter` on a station some gate names as its asker
+(`asker=<station>`) writes that station's decision. It reads that it works for
+the session that started it, then the base presenter (`presenter.md`), then
+its own prompt as the line's addendum, and posts the decision with `cast
+decide`, which posts it as the station session's own. The station's brief
+carries a short handoff in place of the base presenter: start the presenter
+with the work, read what it posted as the person will, fix it with `cast
+decide edit`, and answer the person's replies. A station that presents with no
+presenter subagent reads its own prompt and then the base presenter, as before.
+
+Every unattended station reads the work first: the flow's goal as a heading,
+then the station's prompt, then how to work (`unattendedGuidance`, shared
+contracts), which ends with how the turn ends and when a decision goes to a
+person.

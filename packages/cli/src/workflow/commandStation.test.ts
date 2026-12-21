@@ -1,13 +1,14 @@
 // A station's processes never outlive it: not past its timeout, not past a
 // cancel, not past its runner (stationProcs.ts).
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { pollUntil } from "../test-helpers/pollUntil.js";
 import { isolateCodecastDir, type IsolatedCodecastDir } from "../test-helpers/codecastDir.js";
-import { executeCommand, silentBoundMs } from "./commandStation";
+import { checkoutGone, executeCommand, liveLines, reportedOutcome, silentBoundMs } from "./commandStation";
 import { parseWorkflowSource } from "./parser";
+import { runWorkflow } from "./runner";
 import { KILL_IF_SAME, bootTimeMs, reapDeadRunnerStations, stationRecordDir } from "./stationProcs";
 import { snapshotProcessTable } from "../processTable.js";
 import type { WorkflowNode } from "./types";
@@ -40,7 +41,7 @@ afterEach(() => {
   tmp = "";
 });
 
-// The script that leaked on Union's machines, in small: a child that ignores
+// The script that leaked on Acme's machines, in small: a child that ignores
 // TERM, a `set -m` job (a group of its own, as proof-tree.sh runs its command)
 // and a setsid grandchild that ignores TERM; the last two hold the station's
 // output pipe, so `close` never fires while they live. All four pids land in `pids`.
@@ -111,16 +112,19 @@ describe("a station whose runner goes", () => {
     expect(fs.existsSync(path.join(stationRecordDir(), `${runner.pid}.json`))).toBe(false);
   }, 60_000);
 
-  test("leaves a pid alone once it names another process, and KILLs it while it is the same one", async () => {
-    const proc = Bun.spawn(["sleep", "600"], { stdout: "ignore", stderr: "ignore" });
+  test("leaves a pid alone once it names another process, and KILLs it while it is the same one, whatever group it moved to", async () => {
+    // A helper the runner read just before its own setsid(): its group changed, it did not (CI, Nov 25).
+    const proc = Bun.spawn(["perl", "-MPOSIX", "-e", `$SIG{USR1} = sub { POSIX::setsid() }; sleep 1 while 1`], { stdout: "ignore", stderr: "ignore" });
     strays.push(proc.pid);
     await new Promise((r) => setTimeout(r, 1_100));
     const row = snapshotProcessTable().find((p) => p.pid === proc.pid)!;
+    expect(row.pgid).not.toBe(proc.pid);
+    process.kill(proc.pid, "SIGUSR1");
+    await pollUntil(() => snapshotProcessTable().find((p) => p.pid === proc.pid)?.pgid === proc.pid, "the process moving to a group of its own", { ms: 5_000 });
     const killIfSame = (identity: string) => Bun.spawnSync(["sh", "-c", KILL_IF_SAME, "sh", "0", String(proc.pid), identity], { env: { ...process.env, LANG: "C", LC_ALL: "C" } });
-    killIfSame(`${row.pgid} Thu Jan  1 00:00:00 1970`.replace(/\s+/g, " "));
-    killIfSame(`${Number(row.pgid) + 1} ${row.startedAt}`);
+    killIfSame("Thu Jan 1 00:00:00 1970");
     expect(alive(proc.pid)).toBe(true);
-    killIfSame(`${row.pgid} ${row.startedAt}`);
+    killIfSame(row.startedAt!);
     expect(await proc.exited).toBe(137);
   });
 
@@ -251,5 +255,127 @@ describe("a station that ends on its own", () => {
     expect(told[0].running).toBe(true);
     expect(ctx["slowok.output"]).toBe("ok");
     expect(ctx["slowok.notes"]).toContain("printed nothing for");
+  }, 30_000);
+});
+
+// Polish round 6 M1: Local CI still red after the session's turn on it goes on to the PR, and its record read ✓ success.
+describe("a station that declares it carried on", () => {
+  test("routes as a success and records carried; the next visit that declares nothing records success", async () => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "station-outcome-"));
+    const ctx: Record<string, string> = {};
+    const carried = { id: "lc", type: "command", script: 'echo "still red"; echo carried > "$CAST_STATION_OUTCOME"' } as WorkflowNode;
+    expect(await executeCommand(carried, ctx, tmp)).toBe("success");
+    expect(reportedOutcome("lc", ctx, "success")).toBe("carried");
+    expect(ctx["lc.output"]).toBe("still red");
+    const plain = { ...carried, script: "echo green" } as WorkflowNode;
+    expect(await executeCommand(plain, ctx, tmp)).toBe("success");
+    expect(reportedOutcome("lc", ctx, "success")).toBe("success");
+    // A failure is a failure, whatever it declared.
+    const red = { ...carried, script: 'echo carried > "$CAST_STATION_OUTCOME"; exit 1' } as WorkflowNode;
+    expect(await executeCommand(red, ctx, tmp)).toBe("failure");
+    expect(reportedOutcome("lc", ctx, "failure")).toBe("failure");
+  }, 30_000);
+});
+
+describe("a station whose checkout is gone", () => {
+  test("fails saying so, not with the spawn's bare ENOENT", async () => {
+    // ct-104746: a session's worktree removed under the run it started read as `posix_spawn 'bash'` ENOENT.
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "station-checkout-"));
+    const checkout = path.join(tmp, "session-tree");
+    const ctx: Record<string, string> = {};
+    const node = { id: "lint", label: "Lint", type: "command", script: "echo linted" } as WorkflowNode;
+    expect(await executeCommand(node, ctx, checkout)).toBe("failure");
+    expect(ctx["lint.output"]).toBe(`the run's checkout ${checkout} no longer exists, so Lint could not run in it`);
+    // The failure edge's station reads it as `$last_error` (line-deploy's Returned passes it as `--note`).
+    expect(ctx["last_error"]).toBe(ctx["lint.output"]);
+    fs.mkdirSync(checkout);
+    expect(checkoutGone(checkout)).toBeNull();
+    expect(await executeCommand(node, ctx, checkout)).toBe("success");
+    expect(ctx["lint.output"]).toBe("linted");
+  }, 30_000);
+});
+
+// ct-111694: Union's Merge waits in line for the lease, writing its place to stderr as it moves, and exits 10 when its
+// wait runs out. The runner's log showed none of those lines until the command exited, so the live place never showed.
+describe("a station that says where it stands on stderr while it waits", () => {
+  test("has each line in the runner's log as it comes, before it exits, and not again after", async () => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "station-stderr-"));
+    const moved = path.join(tmp, "moved"), done = path.join(tmp, "done");
+    const node = { id: "land__merge", label: "Merge", type: "command", timeout: 60, script: [
+      `echo "waiting for the lease on example-repo: 55th in line (0m)" >&2`,
+      `while [ ! -f ${moved} ]; do sleep 0.05; done`,
+      `printf "waiting for the lease on example-repo: 15th in line (60m)\\n" >&2`,
+      `while [ ! -f ${done} ]; do sleep 0.05; done`,
+      `exit 10`,
+    ].join("\n") } as WorkflowNode;
+    const logged: string[] = [];
+    const log = spyOn(console, "log").mockImplementation((...a: unknown[]) => { logged.push(a.map(String).join(" ")); });
+    try {
+      const ctx: Record<string, string> = {};
+      const ran = executeCommand(node, ctx, tmp);
+      const line = (place: string, mins: number) => `waiting for the lease on example-repo: ${place} in line (${mins}m)`;
+      const lines = (place: string, mins: number) => logged.filter((l) => l.replace(/\x1b\[[0-9;]*m/g, "") === line(place, mins)).length;
+      const said = (place: string) => lines(place, place === "55th" ? 0 : 60) > 0;
+      await pollUntil(() => said("55th"), "the first place in the log while the station waits", { ms: 10_000 });
+      expect(said("15th")).toBe(false);
+      fs.writeFileSync(moved, "");
+      await pollUntil(() => said("15th"), "the moved place in the log while the station still waits", { ms: 10_000 });
+      expect(ctx["land__merge.exit_code"]).toBeUndefined();
+      fs.writeFileSync(done, "");
+      expect(await ran).toBe("failure");
+      expect(ctx["land__merge.exit_code"]).toBe("10");
+      expect(ctx["land__merge.output"]).toContain("15th in line (60m)");
+      expect([lines("55th", 0), lines("15th", 60)]).toEqual([1, 1]);
+    } finally {
+      log.mockRestore();
+      // A red run lets the script go, so no station outlives the test.
+      for (const f of [moved, done]) fs.writeFileSync(f, "");
+    }
+  }, 30_000);
+
+  test("stops at its cap and leaves the rest for the end, and shows a last line with no newline", () => {
+    const shown: string[] = [];
+    const live = liveLines((l) => shown.push(l), 40);
+    live.push("15th in line\r\n14th in");
+    live.push(" line\n13th");
+    live.end();
+    expect(shown).toEqual(["15th in line", "14th in line", "13th"]);
+    expect(live.whole).toBe(true);
+    const capped = liveLines((l) => shown.push(l), 40);
+    shown.length = 0;
+    capped.push("a".repeat(30) + "\n" + "b".repeat(30) + "\n" + "c\n");
+    capped.end();
+    expect(shown).toEqual(["a".repeat(30), "(more on stderr; shown when the station ends)"]);
+    expect(capped.whole).toBe(false);
+  });
+});
+
+// A fanout runs its branches at once (runner.ts executeFanout), so two command branches' live lines interleave.
+describe("a fanout's command branches printing on stderr at once", () => {
+  test("say whose each live line is", async () => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "station-branches-"));
+    const g = parseWorkflowSource(`digraph g {
+      start [shape=Mdiamond]
+      checks [shape=component]
+      ci [label="CI", shape=parallelogram, script="echo 'CI: 9 of 14 jobs' >&2"]
+      lint [label="Lint", shape=parallelogram, script="echo 'linted 40 files' >&2"]
+      read [shape=tripleoctagon]
+      exit [shape=Msquare]
+      start -> checks
+      checks -> ci
+      checks -> lint
+      ci -> read
+      lint -> read
+      read -> exit
+    }`);
+    const logged: string[] = [];
+    const log = spyOn(console, "log").mockImplementation((...a: unknown[]) => { logged.push(a.map(String).join(" ").replace(/\x1b\[[0-9;]*m/g, "")); });
+    try {
+      expect(await runWorkflow(g, { cwd: tmp })).toBe("completed");
+    } finally {
+      log.mockRestore();
+    }
+    expect(logged).toContain("[CI] CI: 9 of 14 jobs");
+    expect(logged).toContain("[Lint] linted 40 files");
   }, 30_000);
 });

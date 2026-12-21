@@ -14,6 +14,7 @@
  * are not foreign: the delivery path reaches those directly.
  */
 
+import { execFileAsync } from "./proc.js";
 import { agentBinaryFromPsRow, argvSessionId, collectAncestorPids } from "./sessionProcessMatcher.js";
 import { SESSION_SOCKET_PREFIX } from "./tmuxRoute.js";
 
@@ -26,6 +27,17 @@ export interface PsRow {
 
 /** The ps arguments parsePsRows reads: every process, full command lines. */
 export const PS_ROWS_ARGS = ["-axww", "-o", "pid=,ppid=,tty=,args="];
+
+/**
+ * The live process table as rows. The whole table with full command lines
+ * runs past 1 MiB on a busy Mac (1.35 MB over 2,543 processes on one), and
+ * Node's default maxBuffer would fail the read there. A caller off the
+ * delivery path may give a loaded machine longer than the default.
+ */
+export async function readPsRows(timeoutMs = 5_000): Promise<PsRow[]> {
+  const { stdout } = await execFileAsync("ps", PS_ROWS_ARGS, { encoding: "utf8", timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024 });
+  return parsePsRows(String(stdout));
+}
 
 export function parsePsRows(out: string): PsRow[] {
   const rows: PsRow[] = [];

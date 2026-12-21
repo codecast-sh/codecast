@@ -19,6 +19,7 @@
 // notices a team switch) and shared by every subcommand.
 
 import { workspaceFeatureEnabled, type TeamFeatureKey, type TeamFeatures } from "@codecast/shared/contracts";
+import { isConvexId } from "@codecast/shared/entities";
 
 export type Workspace =
   | { kind: "team"; teamId: string; name?: string }
@@ -40,6 +41,7 @@ let cache: Cache | null = null;
 /** Test seam and switch-away reset. */
 export function clearWorkspaceCache(): void {
   cache = null;
+  stampRead = null;
 }
 
 /**
@@ -92,18 +94,34 @@ export function matchTeam(
 
 /**
  * Resolve the workspace for a READ. An explicit team wins; otherwise the
- * canonical pointer; otherwise personal. Never throws — a read that lands in
- * the wrong place costs a re-run.
+ * canonical pointer; otherwise personal. An unmatched value shaped like a team
+ * id passes through, since the roster can lag a new membership and a read that
+ * lands in the wrong place costs only a re-run. An unmatched name raises
+ * WorkspaceUnresolved with the real teams: the server can only refuse it as a
+ * malformed id.
  */
 export function resolveWorkspaceForRead(
   roster: WorkspaceRoster,
   explicitTeam?: string,
+  /** The calling session's server stamp (`team:<id>`, `personal`, or null
+   *  outside a session). The session's folder decides its workspace, so a
+   *  session reads its own before the pointer, which follows whatever the
+   *  person last picked in an app: a Codecast session of someone whose pointer
+   *  says Union otherwise woke Union's @release for Codecast work, and a
+   *  `~/.claude` session read Union's priorities and org. */
+  sessionStamp?: string | null,
 ): Workspace {
+  if (!explicitTeam && sessionStamp === "personal") return { kind: "personal" };
+  if (!explicitTeam && sessionStamp?.startsWith("team:")) {
+    const hit = roster.teams.find((t) => t._id === sessionStamp.slice("team:".length));
+    if (hit) return { kind: "team", teamId: hit._id, name: hit.name };
+  }
   if (explicitTeam) {
     const hit = matchTeam(roster, explicitTeam);
     if (hit) return { kind: "team", teamId: hit._id, name: hit.name };
     if (namesPersonalWorkspace(explicitTeam)) return { kind: "personal" };
-    return { kind: "team", teamId: explicitTeam };
+    if (!isConvexId(explicitTeam.trim())) throw new WorkspaceUnresolved(unknownTeamMessage(roster, explicitTeam));
+    return { kind: "team", teamId: explicitTeam.trim() };
   }
   if (roster.activeTeamId) {
     const hit = roster.teams.find((t) => t._id === roster.activeTeamId);
@@ -113,6 +131,17 @@ export function resolveWorkspaceForRead(
 }
 
 export class WorkspaceUnresolved extends Error {}
+
+/** The calling session's server stamp for resolveWorkspaceForRead, read once
+ *  per process: null outside a session or when the server cannot say. */
+let stampRead: { session: string; stamp: Promise<string | null> } | null = null;
+export function sessionTeamStamp(post: (route: string, body: Record<string, unknown>) => Promise<any>, session: string | undefined): Promise<string | null> {
+  if (!session) return Promise.resolve(null);
+  if (stampRead?.session !== session) {
+    stampRead = { session, stamp: post("/cli/workflows/workspace-facts", { session }).then((r) => (typeof r?.workspace === "string" ? r.workspace : null), () => null) };
+  }
+  return stampRead.stamp;
+}
 
 /**
  * Resolve the workspace for a WRITE. Same inputs, but the answer must be
@@ -149,12 +178,29 @@ function teamList(roster: WorkspaceRoster): string {
   return roster.teams.map((t) => `  ${t.name}  ${t._id}`).join("\n");
 }
 
+/**
+ * A command's `--team <name|id>` as a team id, for a route that takes only an
+ * id: a name sent as is reaches the server as a malformed id and comes back
+ * as "Value does not match validator". An id the roster lacks passes through,
+ * since the roster can lag a new membership and the server checks it anyway.
+ */
+export async function teamIdForFlag(
+  fetchRoster: Parameters<typeof loadWorkspaceRoster>[0],
+  wanted: string,
+): Promise<string> {
+  const roster = await loadWorkspaceRoster(fetchRoster);
+  const hit = matchTeam(roster, wanted);
+  if (hit) return hit._id;
+  if (isConvexId(wanted.trim())) return wanted.trim();
+  throw new WorkspaceUnresolved(`No team matching "${wanted}". Your teams:\n${teamList(roster)}`);
+}
+
 export function unknownTeamMessage(roster: WorkspaceRoster, wanted: string): string {
   return `No team matching "${wanted}". Your teams:\n${teamList(roster)}\n  personal  your own workspace`;
 }
 
 export function noTeamMessage(roster: WorkspaceRoster): string {
-  return `This command writes to a team, and no team is active. Pass --team <name|id>:\n${teamList(roster)}`;
+  return `This command writes to a team, and none is named. Pass --team <name|id>:\n${teamList(roster)}`;
 }
 
 export function stalePointerMessage(roster: WorkspaceRoster): string {

@@ -2,13 +2,19 @@
 // wire shapes, refusal handling and linking a conversation to a work item.
 
 import type { Id } from "./_generated/dataModel";
+import { codeThreadRootKey, parseCodeThreadRootKey } from "@codecast/shared/comments";
+import type { ThreadKind } from "./threadReads";
+import { MILESTONES_GONE } from "@codecast/shared/contracts/priorities";
 import { claimTaskOwnership } from "./lib/taskOwner";
+import { linkFromPlan, linkFromStart } from "./lib/priorityLinks";
+import { readerFor } from "./lib/priorityAccess";
+import { isTeamMember } from "./privacy";
 import { addConversationToWorkItem } from "./conversationLinks";
-import { canAccessTask } from "./lib/access";
+import { canAccessPlan, canAccessTask, workspaceForConversation, workspaceForResource, workspacesMatch } from "./lib/access";
 
 export type HandlerCtx = { db: any; storage?: any; runMutation?: any; runQuery?: any };
 
-// The Touch ID grant string an Ask first Approve carries beside its answer
+// The passkey grant string an Ask first Approve carries beside its answer
 // (the store's answerDecision input), handed to the decision patch's gate. It
 // rides the action's arguments, never a row field, so it is stored nowhere.
 export function answerPresence(action: string, args: any): string | undefined {
@@ -28,6 +34,25 @@ export function charterWire(fields: Record<string, any>): Record<string, any> {
 
 export function isServerId(value: unknown): value is string {
   return typeof value === "string" && SERVER_ID_RE.test(value);
+}
+
+// The thread kinds the client's read marks and Done reach the server for.
+const DISPATCHED_THREAD_KINDS: string[] = ["chat", "comment", "task", "page", "decision", "code"];
+
+// Whether a thread key names a real thread, so an optimistic stub never reaches
+// the mutation. A comment key's conversation half is an id, and a decision key
+// is `decision:<id>`. A code key (codeThreadRootKey:
+// `${repository}@${ref}#${anchor}`) holds no id at all, so it must parse back
+// into itself.
+export function threadKeyForwardable(kind: ThreadKind, rootKey: string): boolean {
+  if (!DISPATCHED_THREAD_KINDS.includes(kind)) return false;
+  if (kind === "code") {
+    const k = parseCodeThreadRootKey(rootKey);
+    return k.repository.includes("/")
+      && codeThreadRootKey(k.repository, k.ref, { file_path: k.filePath, line_number: k.lineNumber }) === rootKey;
+  }
+  if (kind === "decision") return rootKey.startsWith("decision:") && isServerId(rootKey.slice("decision:".length));
+  return isServerId(kind === "comment" ? rootKey.split(":")[0] : rootKey);
 }
 
 /** The id when it names a row of `table`; null for a stub key or another table's id. */
@@ -94,9 +119,52 @@ export async function linkConversationToObject(
     const plan = await ctx.db.get(objectId as Id<"plans">);
     if (!plan || plan.user_id.toString() !== userId.toString()) return;
     await addConversationToWorkItem(ctx, userId, "plan", plan, conversationId);
+    // A plan a priority links files a session mapped nowhere yet under it, as binding the plan does (plans.bindSession).
+    await linkFromPlan(ctx as any, conv, plan);
     return;
   }
 }
+
+/**
+ * The team a session started from a priority (`priority`) is routed to when
+ * nothing the person set names one (dispatch createSession): the priority's,
+ * so the link to it can hold (lib/priorityLinks linkSession refuses a session
+ * in another workspace). A team priority the starter can read and whose team
+ * they are in gives that team; their own personal priority gives no team.
+ * Undefined for anything else.
+ */
+export async function startWorkspace(ctx: HandlerCtx, userId: Id<"users">, priority: string | undefined): Promise<{ team: Id<"teams"> | null } | undefined> {
+  if (!priority) return undefined;
+  const p = await ctx.db.query("priorities").withIndex("by_short_id", (q: any) => q.eq("short_id", priority.trim().toLowerCase())).first();
+  if (!p || p.status === "merged") return undefined;
+  if (String(p.user_id) !== String(userId) && !(await (await readerFor(ctx as any, userId)).canRead(p))) return undefined;
+  if (p.workspace === `user:${userId}`) return { team: null };
+  if (!p.workspace.startsWith("team:")) return undefined;
+  const team = p.workspace.slice("team:".length) as Id<"teams">;
+  return (await isTeamMember(ctx as any, userId, team)) ? { team } : undefined;
+}
+
+/** A session created from a priority (createSession `priority`): mapped to it. Run once, when the session is created, after any task link so the priority the person chose wins. */
+export async function linkStartedSession(ctx: HandlerCtx, userId: Id<"users">, conversationId: Id<"conversations">, opts: { priority?: string }): Promise<boolean> {
+  return !!opts.priority && linkFromStart(ctx, userId, conversationId, opts.priority);
+}
+
+/** A milestone verb from a tab opened before milestones went: refused, so the rail reads it as refused and says why. */
+const refuseMilestone = async (): Promise<never> => {
+  throw new Error(MILESTONES_GONE);
+};
+/**
+ * Deploy aliases (pl-1199): an open tab from before milestones went may still
+ * queue these. Each is refused with the reason; delete them once no web build
+ * sends them.
+ */
+export const MILESTONE_VERBS = {
+  setPriorityStepTier: refuseMilestone,
+  setPriorityStepDone: refuseMilestone,
+  renamePriorityStep: refuseMilestone,
+  dropPriorityStep: refuseMilestone,
+  undoPriorityStepDone: refuseMilestone,
+};
 
 /** A side effect whose function answers a refusal as { error }: throw it, so the rail reads it as refused. */
 export function refuseOnError<T>(res: T): T {

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
@@ -38,6 +38,7 @@ function runCli(
       env: {
         ...process.env,
         HOME: home,
+        CODECAST_DIR: path.join(home, ".codecast"),
         NO_COLOR: "1",
         ...extraEnv,
       },
@@ -70,10 +71,24 @@ async function until(check: () => boolean, ms = 10_000): Promise<void> {
   while (!check() && Date.now() < end) await new Promise((r) => setTimeout(r, 25));
 }
 
-afterEach(() => {
+// The hook's detached after-step (record, then cache refresh) can still be
+// writing into a home when its test ends: wait until each step has taken its
+// job, and remove every home once more after the last test.
+const removedHomes: string[] = [];
+const afterJobPending = (home: string) => {
+  const dir = path.join(home, ".codecast", "stable-cache");
+  return fs.existsSync(dir) && fs.readdirSync(dir).some((name) => name.startsWith("after-"));
+};
+afterEach(async () => {
   for (const home of scratchHomes.splice(0)) {
+    await until(() => !afterJobPending(home), 5_000);
     fs.rmSync(home, { recursive: true, force: true });
+    removedHomes.push(home);
   }
+});
+afterAll(async () => {
+  await new Promise((r) => setTimeout(r, 1_000));
+  for (const home of removedHomes) fs.rmSync(home, { recursive: true, force: true });
 });
 
 const FLOWS_LINE = /^<flows>[^\n]*<\/flows>\n\n/;

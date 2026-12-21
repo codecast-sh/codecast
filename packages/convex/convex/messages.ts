@@ -1,4 +1,7 @@
-import { isHostedAgentType } from "@codecast/shared/contracts";
+import { endedEscalationPatch, isCompactionSummaryMessage, isHostedAgentType, nextToolBlocker, type ToolBlocker } from "@codecast/shared/contracts";
+import { isTeamOwnedConversation } from "./lib/viewerTriage";
+import { recordTeamAnswer } from "./lib/teamSessionAnswer";
+import { listSessionPartyIds } from "./sessionOwners";
 import { DELIVERED_ECHO_ADOPTION_WINDOW_MS, findEchoedPendingMessage, imageEchoMatchesPending, injectedImageRefs, injectedImageStorageIds, pendingImageStorageIds, resolveEchoImages, verifiedEchoImages } from "./lib/echoMatch";
 import { identityFieldsOf } from "./lib/sessionIdentityFields";
 import { clipText } from "./lib/wellFormed";
@@ -8,7 +11,7 @@ import { mutation, query, internalMutation, type MutationCtx, type QueryCtx } fr
 import { addRoleTokens } from "./lib/orgCaps";
 import { calibrationSlot } from "./usageCalibration";
 import { weightedTokens } from "@codecast/shared/contracts";
-import { linkLocalCommitToConversation } from "./gitActivity";
+import { linkLocalCommitToConversation } from "./lib/commitLink";
 import {
   deleteFileChange,
   FILE_CHANGE_BODY_KEYS_LIMIT,
@@ -21,13 +24,14 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { verifyApiToken } from "./apiTokens";
 import { Doc, Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
-import { maybeScheduleTitleGeneration, firstPromptOf, FIRST_PROMPT_STAMP_WINDOW } from "./titleGeneration";
+import { maybeScheduleTitleGeneration, firstPromptOf, FIRST_PROMPT_STAMP_WINDOW } from "./lib/titleSchedule";
 import { checkConversationAccess, isConversationOwner, teamVisibleConvTeam } from "./privacy";
 import { computeWorkspaceKey } from "./lib/access";
 import { redactSecrets } from "./redact";
 import { storeHostedReplay } from "./hostedReplay";
 import { canSendProductMessage, markPendingDelivered } from "./pendingMessages";
-import { personTurnAnswersPinPatch, pinTurnKind, queuedBy, scheduleUserSend, turnOpener, turnOpenerPatch, type TurnOpener } from "./lib/userSend";
+import { answersAsk, askIdsOf, openAskIds } from "./lib/askAnswer";
+import { personTurnAnswersPinPatch, personTurnStampPatch, isPersonCommand, pinTurnKind, scheduleUserSend, sendQueuedBy, turnOpener, turnOpenerPatch, type TurnOpener } from "./lib/userSend";
 import { recordUsageDays, type UsageTurn } from "./lib/usageDaily";
 import { validateCommandId } from "./localFirstCommands";
 import {
@@ -40,21 +44,24 @@ import {
   missingView,
   unauthenticatedView,
 } from "./smallViewContracts";
-import { onFreshApiErrorPark } from "./accountSwitch";
+import { onFreshApiErrorPark } from "./lib/apiErrorPark";
 import { isCurrentBlock } from "./ccAccountsShared";
 import { safetyBlockPatch } from "./conversationSafety";
 import { stripContextTags, navPromptField, navPromptPatch } from "./userMessagesFilter";
 import { dropMirroredMessage } from "./searchMirror";
-import { countMatches, parseSearchTerms } from "@codecast/shared/search";
+import { countMatches, drawnText, parseSearchTerms } from "@codecast/shared/search";
+import { listConversationPages, materializeConversationPages } from "./lib/conversationPages";
 import { batchHasLoopEvent, deriveLoopState } from "./loopState";
 import { nextAgentStatusOnAddMessages, classifyApiErrorBanner, apiErrorBatchAction, nextPendingApiError, parkWalk, liftsPark, isBannerTurn, NEEDS_INPUT_AUQ_CHECK_DELAY_MS } from "./inboxFilters";
 import { markAnsweredReviewNotes } from "./lib/reviewAnswered";
-import { relayDecisionReply } from "./decisionThread";
+import { relayDecisionReplyIfAsked } from "./lib/decisionReplyRelay";
 import { extractFileChanges, extractCommitHashFromContent, extractCommitBranchFromContent, hasFileChangeToolCall, type FileChange, type FileChangeBody, type FileChangeRef } from "./fileChanges/extractor";
 import { activityLine } from "@codecast/shared/render";
 import type { SessionActivity } from "@codecast/shared/contracts";
 import { attachmentViews, extractSessionImages, type SessionImageEntry } from "./sessionImages";
 import { trustedImageOrigin, latestImagePreviewUrl, listConversationFileChanges } from "./lib/messageReads";
+import { noteWatchedActivity } from "./lib/sessionWatchers";
+import { limitResetsPatch } from "./lib/spendCaps";
 export { latestImagePreviewUrl, listConversationFileChanges };
 
 /** Bound demand-scoped coverage checks independently of transcript size. */
@@ -751,20 +758,17 @@ export const getConversationImages = query({
   },
 });
 
-/** The pages this conversation published (`cast publish` from its session),
- *  oldest first: the header gallery shows them beside its images. Only the
- *  membership and when each joined, as one row keyed by the conversation; the
- *  page itself (title, version, gates, capture) is artifacts.embedInfo's to say. A republish from another session
- *  moves the page to that session's gallery, as its provenance moves. The web
- *  feeds on conversationPages.list; this path serves builds from before it. */
+/** Every published page in this conversation, oldest first: the pages its
+ *  session published (`cast publish`) and every page a message in the thread
+ *  links to, wherever it was published. The header gallery shows them beside
+ *  its images on web and phone. Only the membership and when each joined, as
+ *  one row keyed by the conversation; the page itself (title, version, gates,
+ *  capture) is artifacts.embedInfo's to say. The web feeds on
+ *  conversationPages.list; getConversationPages serves builds from before it. */
 export async function conversationPagesOf(ctx: QueryCtx, args: { conversation_id: Id<"conversations">; share_token?: string }): Promise<{ _id: Id<"conversations">; pages: Array<{ slug: string; created_at: number }> }> {
   const out = { _id: args.conversation_id, pages: [] as Array<{ slug: string; created_at: number }> };
   if (!(await readableConversation(ctx, args.conversation_id, args.share_token))) return out;
-  const rows = await ctx.db
-    .query("artifacts")
-    .withIndex("by_session_conversation", (q) => q.eq("session_conversation_id", args.conversation_id))
-    .take(SESSION_GALLERY_ROW_LIMIT);
-  out.pages = rows.map((r) => ({ slug: r.slug, created_at: r.created_at })).sort((a, b) => a.created_at - b.created_at);
+  out.pages = await listConversationPages(ctx, args.conversation_id, SESSION_GALLERY_ROW_LIMIT);
   return out;
 }
 
@@ -791,44 +795,60 @@ export const backfillConversationImages = mutation({
     if (!authUserId) throw new Error("Unauthorized");
     const conversation = await ctx.db.get(args.conversation_id);
     if (!conversation) throw new Error("Conversation not found");
-    if (conversation.user_id.toString() !== authUserId.toString()) {
+    // The same owner rule that tells the page it owns the session (is_own):
+    // the author, or a person the session was assigned to.
+    if (!(await isConversationOwner(ctx, authUserId, conversation))) {
       throw new Error("Can only backfill your own conversations");
     }
-    if (conversation.images_backfilled_at !== undefined) return;
+    // One pass over the history serves both derived lists: images and the
+    // published pages its messages link to (conversation_pages).
+    const images = conversation.images_backfilled_at === undefined;
+    const pages = conversation.pages_backfilled_at === undefined;
+    if (!images && !pages) return;
     await ctx.scheduler.runAfter(0, internal.messages.backfillConversationImagesPage, {
       conversation_id: args.conversation_id,
+      images,
+      pages,
     });
   },
 });
 
+/** One page of the history sweep, then the next: it materializes the derived
+ *  rows each caller asks for (images by default, pages with `pages: true`)
+ *  and stamps each kind's `*_backfilled_at` when the history is done. The
+ *  image and page sweeps share this one pass, started by backfillConversationImages. */
 export const backfillConversationImagesPage = internalMutation({
   args: {
     conversation_id: v.id("conversations"),
     cursor: v.optional(v.string()),
+    images: v.optional(v.boolean()),
+    pages: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
+    const images = args.images ?? true;
+    const pages = args.pages ?? false;
     const page = await ctx.db
       .query("messages")
       .withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", args.conversation_id))
       .paginate({ cursor: args.cursor ?? null, numItems: IMAGE_BACKFILL_PAGE_SIZE });
 
     for (const msg of page.page) {
-      await materializeConversationImages(
-        ctx,
-        args.conversation_id,
-        msg._id,
-        msg.timestamp,
-        msg.content,
-        msg.images,
-      );
+      if (images) await materializeConversationImages(ctx, args.conversation_id, msg._id, msg.timestamp, msg.content, msg.images);
+      if (pages) await materializeConversationPages(ctx, args.conversation_id, msg._id, msg.timestamp, msg.content);
     }
 
     if (page.isDone) {
-      await ctx.db.patch(args.conversation_id, { images_backfilled_at: Date.now() });
+      const now = Date.now();
+      await ctx.db.patch(args.conversation_id, {
+        ...(images ? { images_backfilled_at: now } : {}),
+        ...(pages ? { pages_backfilled_at: now } : {}),
+      });
     } else {
       await ctx.scheduler.runAfter(0, internal.messages.backfillConversationImagesPage, {
         conversation_id: args.conversation_id,
         cursor: page.continueCursor,
+        images,
+        pages,
       });
     }
     return { scanned: page.page.length, done: page.isDone };
@@ -919,6 +939,16 @@ async function settleEchoesOn(
     if (Object.keys(patch).length) await ctx.db.patch(message._id, patch);
   }
   for (const row of echoed) await settleEchoedPending(ctx, row, message._id);
+}
+
+// A person typing into a team session's own terminal answers it too: their
+// words arrive here, not through a send, and the rest of the team's alerts
+// clear the same way (lib/teamSessionAnswer). Only a turn a person opened
+// (lib/userSend.turnOpener), never a session's message, a trigger's wake or a
+// summary, and the answerer is that person.
+export async function answerTeamSessionFromTranscript(ctx: { db: any }, conversation: Doc<"conversations">, opener: TurnOpener | null) {
+  if (opener?.origin !== "person" || !(await isTeamOwnedConversation(ctx, conversation._id, conversation))) return;
+  await recordTeamAnswer(ctx, conversation._id, opener.by, await listSessionPartyIds(ctx, conversation._id), conversation.last_message_role === "assistant");
 }
 
 // Stamp what the session opened with (see titleGeneration.firstPromptOf),
@@ -1120,6 +1150,7 @@ export const addMessage = mutation({
         const current = { ...existing, ...patch };
         await materializeConversationImages(ctx, args.conversation_id, existing._id, existing.timestamp,
           current.content, current.images);
+        await materializeConversationPages(ctx, args.conversation_id, existing._id, existing.timestamp, current.content);
         if (safeToolCalls !== undefined || safeToolResults !== undefined) {
           await materializeFileChanges(ctx, args.conversation_id, existing._id, existing.timestamp,
             current.tool_calls, current.tool_results, extractFileChanges([existing]));
@@ -1175,6 +1206,7 @@ export const addMessage = mutation({
       if (images && images.length === 0) images = undefined;
     }
 
+    const answeredAsk = args.role === "user" && !!args.tool_results?.length && answersAsk(args, await openAskIds(ctx, args.conversation_id));
     const messageId = await ctx.db.insert("messages", {
       conversation_id: args.conversation_id,
       from_user_id: fromUserIdToStore,
@@ -1194,14 +1226,15 @@ export const addMessage = mutation({
       ...navPromptField({ role: args.role, content: contentToStore, tool_results: safeToolResults, images, subtype: args.subtype }),
     });
     if (matchingPending) await settleEchoedPending(ctx, matchingPending, messageId);
-    const sendMsg = { _id: messageId, role: args.role, content: contentToStore, tool_results: safeToolResults, from_user_id: fromUserIdToStore, queued: queuedBy(matchingPending) };
+    const sendMsg = { _id: messageId, role: args.role, content: contentToStore, tool_results: safeToolResults, from_user_id: fromUserIdToStore, queued: await sendQueuedBy(ctx, args.conversation_id, matchingPending, { role: args.role, tool_results: safeToolResults }, msgTimestamp) };
     await scheduleUserSend(ctx, conversation, sendMsg, msgTimestamp);
     const opener = turnOpener(conversation, sendMsg);
     await materializeFileChanges(ctx, args.conversation_id, messageId, msgTimestamp, safeToolCalls, safeToolResults);
     await bumpSessionTallies(ctx, conversation, undefined, { tool_results: safeToolResults });
     await materializeConversationImages(ctx, args.conversation_id, messageId, msgTimestamp, contentToStore, images);
+    await materializeConversationPages(ctx, args.conversation_id, messageId, msgTimestamp, contentToStore);
     if (args.role === "assistant") await markAnsweredReviewNotes(ctx, args.conversation_id, { _id: messageId, content: contentToStore, timestamp: msgTimestamp });
-    if (args.role === "assistant") await relayDecisionReply(ctx, args.conversation_id, { _id: messageId, content: contentToStore, timestamp: msgTimestamp, subtype: args.subtype });
+    if (args.role === "assistant") await relayDecisionReplyIfAsked(ctx, args.conversation_id, { _id: messageId, content: contentToStore, timestamp: msgTimestamp, subtype: args.subtype });
     const newMessageCount = conversation.message_count + 1;
     const now = Date.now();
 
@@ -1234,8 +1267,11 @@ export const addMessage = mutation({
       // transcript uploaded again weeks later must not sort as fresh.
       updated_at: Math.max(conversation.updated_at, msgTimestamp),
       last_message_role: args.role,
+      // An escalated wait ends with the next message (owners model).
+      ...endedEscalationPatch(conversation, newMessageCount - supersededBanners),
     };
     stampFirstPrompt(conversation, [{ role: args.role, content: safeContent, tool_results: args.tool_results }], convPatch);
+    await answerTeamSessionFromTranscript(ctx, conversation, opener);
     await rollUpUsage(ctx, conversation, [{ usage: args.usage, api_message_id: args.api_message_id, inserted: true, model: args.model, timestamp: msgTimestamp }], convPatch, now);
     const msgModel = lastKnownModelFromBatch([{ role: args.role, model: args.model, content: contentToStore, timestamp: msgTimestamp }]);
     if (msgModel && msgModel !== conversation.model) {
@@ -1263,6 +1299,11 @@ export const addMessage = mutation({
     if ((conversation.pending_api_error_at ?? undefined) !== nextBannerAt) {
       convPatch.pending_api_error_at = nextBannerAt;
     }
+    Object.assign(convPatch, limitResetsPatch(
+      conversation,
+      [{ role: args.role, content: contentToStore, timestamp: msgTimestamp }],
+      { pending: nextPending, liftedAt: msgIsRealTurn ? msgTimestamp : 0, now },
+    ));
     // A fresh park on a blocked-kind banner triggers the debounced reactions:
     // the auto-switch check (limit only) and the aggregated incident
     // notification (any blocked kind). Kind "error" (marked client errors)
@@ -1281,7 +1322,8 @@ export const addMessage = mutation({
     const turnKind = pinTurnKind(sendMsg);
     Object.assign(convPatch, turnOpenerPatch(conversation, opener, turnKind ? msgTimestamp : null));
     Object.assign(convPatch, personTurnAnswersPinPatch(conversation, turnKind === "person" ? msgTimestamp : null));
-    if (args.role === "user" && contentToStore?.trim()) {
+    Object.assign(convPatch, personTurnStampPatch(conversation, turnKind === "person" || answeredAsk || isPersonCommand(sendMsg) ? msgTimestamp : null));
+    if (args.role === "user" && contentToStore?.trim() && !isCompactionSummaryMessage(contentToStore)) {
       convPatch.last_message_preview = redactSecrets(contentToStore).replace(/\u001b\[\d+m/g, "").replace(/\[Image[:\s][^\]]*\]/gi, "").trim().slice(0, 200);
       convPatch.last_user_message_at = msgTimestamp;
     } else if (args.role === "user") {
@@ -1295,6 +1337,8 @@ export const addMessage = mutation({
     // inbox activity line; see schema.activity).
     const nextActivity = deriveActivity([{ role: args.role, timestamp: msgTimestamp, tool_calls: safeToolCalls }], conversation.activity, now);
     if (nextActivity) convPatch.activity = nextActivity;
+    const toolBlocker = nextToolBlocker([{ timestamp: msgTimestamp, tool_results: safeToolResults }], conversation.tool_blocker as ToolBlocker | undefined);
+    if (toolBlocker) convPatch.tool_blocker = toolBlocker;
     // Fold harness-loop events (ScheduleWakeup / scheduled_task_fire) into the
     // conversation's loop_state so the inbox trigger set sees the armed loop.
     const singleMsg = [{ role: args.role, subtype: args.subtype, timestamp: msgTimestamp, tool_calls: args.tool_calls }];
@@ -1320,6 +1364,8 @@ export const addMessage = mutation({
         });
       }
     }
+
+    if (args.role === "assistant" && safeContent?.trim()) await noteWatchedActivity(ctx, conversation);
 
     // Same open-poll trigger as addMessages (the retry-queue drain delivers
     // through this singular path).
@@ -1716,6 +1762,10 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
   let lastTurnOpener: TurnOpener | null = null;
   let lastTurnAt: number | null = null;
   let lastPersonTurnAt: number | null = null;
+  // The newest answer a person gave the agent's own question (lib/askAnswer), or command they invoked (isPersonCommand): it stamps last_person_turn_at and moves nothing else.
+  let lastAskAnswerAt = 0;
+  const askedBefore = args.messages.some((m) => m.role === "user" && m.tool_results?.length) ? await openAskIds(ctx, args.conversation_id) : new Set<string>();
+  const askedInBatch = askIdsOf(args.messages);
   // Batch positions this call inserted (vs patched an existing uuid), for
   // the usage rollup: a resync must never count a turn twice.
   const insertedIndexes = new Set<number>();
@@ -1800,6 +1850,7 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
         const current = { ...existing, ...written };
         await materializeConversationImages(ctx, args.conversation_id, existing._id, existing.timestamp,
           current.content, current.images);
+        await materializeConversationPages(ctx, args.conversation_id, existing._id, existing.timestamp, current.content);
         if (safeToolCalls !== undefined || safeToolResults !== undefined) {
           await materializeFileChanges(ctx, args.conversation_id, existing._id, existing.timestamp,
             current.tool_calls, current.tool_results, extractFileChanges([existing]));
@@ -1900,19 +1951,21 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
     ids.push(messageId);
     insertedCount++;
     insertedIndexes.add(batchIndex);
-    const sendMsg = { _id: messageId, role: msg.role, content: contentToStore, tool_results: safeToolResults, from_user_id: matchingPending?.from_user_id, queued: queuedBy(matchingPending) };
+    const sendMsg = { _id: messageId, role: msg.role, content: contentToStore, tool_results: safeToolResults, from_user_id: matchingPending?.from_user_id, queued: await sendQueuedBy(ctx, args.conversation_id, matchingPending, { role: msg.role, tool_results: safeToolResults }, msgTimestamp) };
     await scheduleUserSend(ctx, conversation, sendMsg, msgTimestamp);
     const opener = turnOpener(conversation, sendMsg);
     lastTurnOpener = opener ?? lastTurnOpener;
     const turnKind = pinTurnKind(sendMsg);
     if (turnKind) lastTurnAt = Math.max(lastTurnAt ?? 0, msgTimestamp);
     if (turnKind === "person") lastPersonTurnAt = Math.max(lastPersonTurnAt ?? 0, msgTimestamp);
+    if (answersAsk(msg, askedBefore) || answersAsk(msg, askedInBatch) || isPersonCommand(sendMsg)) lastAskAnswerAt = Math.max(lastAskAnswerAt, msgTimestamp);
     await materializeFileChanges(ctx, args.conversation_id, messageId, msgTimestamp, safeToolCalls, safeToolResults);
     await bumpSessionTallies(ctx, conversation, undefined, { tool_results: safeToolResults });
     await materializeConversationImages(ctx, args.conversation_id, messageId, msgTimestamp, contentToStore, images);
+    await materializeConversationPages(ctx, args.conversation_id, messageId, msgTimestamp, contentToStore);
     if (msg.role === "assistant") await markAnsweredReviewNotes(ctx, args.conversation_id, { _id: messageId, content: contentToStore, timestamp: msgTimestamp });
-    if (msg.role === "assistant") await relayDecisionReply(ctx, args.conversation_id, { _id: messageId, content: contentToStore, timestamp: msgTimestamp, subtype: msg.subtype });
-    if (msg.role === "user") lastUserContentStored = contentToStore;
+    if (msg.role === "assistant") await relayDecisionReplyIfAsked(ctx, args.conversation_id, { _id: messageId, content: contentToStore, timestamp: msgTimestamp, subtype: msg.subtype });
+    if (msg.role === "user" && !isCompactionSummaryMessage(contentToStore)) lastUserContentStored = contentToStore;
   }
 
   // Each row's usage, and whether this batch is its first write (inserted, or
@@ -1960,8 +2013,11 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
       message_count: newMessageCount - supersededBanners,
       updated_at: Math.max(conversation.updated_at, maxMsgTs || Date.now()),
       last_message_role: lastMsg.role,
+      // An escalated wait ends with the next message (owners model).
+      ...endedEscalationPatch(conversation, newMessageCount - supersededBanners),
     };
     stampFirstPrompt(conversation, args.messages, convPatch);
+    await answerTeamSessionFromTranscript(ctx, conversation, lastTurnOpener);
     await rollUpUsage(ctx, conversation, usageRows, convPatch, Date.now());
     if (oldRowEdits > 0) {
       convPatch.transcript_revision = (conversation.transcript_revision ?? 0) + 1;
@@ -1998,6 +2054,11 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
     if ((conversation.pending_api_error_at ?? undefined) !== nextBannerAt) {
       convPatch.pending_api_error_at = nextBannerAt;
     }
+    Object.assign(convPatch, limitResetsPatch(conversation, args.messages, {
+      pending: nextPending,
+      liftedAt: maxRealTurnTs,
+      now: Date.now(),
+    }));
     // A fresh blocked-kind park triggers the debounced reactions (see
     // addMessage): auto-switch check + aggregated incident notification.
     if (
@@ -2012,14 +2073,17 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
     if (safetyPatch) Object.assign(convPatch, safetyPatch);
     Object.assign(convPatch, turnOpenerPatch(conversation, lastTurnOpener, lastTurnAt));
     Object.assign(convPatch, personTurnAnswersPinPatch(conversation, lastPersonTurnAt));
+    Object.assign(convPatch, personTurnStampPatch(conversation, Math.max(lastPersonTurnAt ?? 0, lastAskAnswerAt) || null));
     const userMsgs = args.messages.filter((m) => m.role === "user");
     if (userMsgs.length > 0) {
-      const lastUserMsg = userMsgs[userMsgs.length - 1];
+      // A compaction's summary is no one's message: the card keeps the last
+      // real prompt rather than "This session is being continued…".
+      const lastUserMsg = userMsgs.filter((m) => !isCompactionSummaryMessage(m.content)).at(-1);
       const lastUserTs = userMsgs.reduce((max, m) => Math.max(max, m.timestamp || 0), 0);
       if (lastUserTs > 0) {
         convPatch.last_user_message_at = lastUserTs;
       }
-      const previewSrc = lastUserContentStored || lastUserMsg.content;
+      const previewSrc = lastUserContentStored || lastUserMsg?.content;
       const preview = clipText(redactSecrets(previewSrc || "").replace(/\u001b\[\d+m/g, "").replace(/\[Image[:\s][^\]]*\]/gi, "").trim(), 200);
       if (preview) {
         convPatch.last_message_preview = preview;
@@ -2033,6 +2097,8 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
     // inbox activity line; see schema.activity).
     const nextActivity = deriveActivity(args.messages, conversation.activity, Date.now());
     if (nextActivity) convPatch.activity = nextActivity;
+    const toolBlocker = nextToolBlocker(args.messages, conversation.tool_blocker as ToolBlocker | undefined);
+    if (toolBlocker) convPatch.tool_blocker = toolBlocker;
     const agentStatusProjection = getAddMessagesAgentStatusProjection(args.messages);
     let agentStatusProbe = agentStatusProjection
       ? nextAgentStatusProbe(conversation.agent_status_probe, agentStatusProjection, Date.now())
@@ -2093,6 +2159,13 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
   // (insertedCount 0), which is exactly the batch that must schedule the
   // check. The check re-reads the messages table at fire time, so a poll
   // answered in the meantime is a no-op. (see notifications.checkNeedsInput)
+  // Subscribers to every message hear assistant text in coalesced batches.
+  // Outside the insert block for the same reason: streamed text lands as a
+  // patch to a row already synced.
+  if (args.messages.some((m) => m.role === "assistant" && !!m.content?.trim())) {
+    await noteWatchedActivity(ctx, conversation);
+  }
+
   const newestBatchMsg = args.messages.reduce((a, b) => ((b.timestamp || 0) >= (a.timestamp || 0) ? b : a));
   if (
     newestBatchMsg.role === "assistant" &&
@@ -2409,7 +2482,7 @@ export function searchMessageMatches<T extends { _id: Id<"messages">; timestamp:
   const matches: { message_id: Id<"messages">; timestamp: number; match_count: number }[] = [];
   for (const msg of rows) {
     if (!msg.content) continue;
-    const count = countMatches(stripContextTags(msg.content), terms);
+    const count = countMatches(drawnText(stripContextTags(msg.content)), terms);
     if (count > 0) matches.push({ message_id: msg._id, timestamp: msg.timestamp, match_count: count });
   }
   return matches;

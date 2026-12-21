@@ -13,10 +13,13 @@
 
 import { hostReleaseScript } from "../hosts/installRelease.js";
 import { REMOTE_BUNDLE_DIR } from "./castBundle.js";
+import { bunWrapperScript } from "../bunIsolation.js";
 import { agentCliInstallScript } from "./provisionAgents.js";
 import { SHARED_HOST_MARKER } from "../remote/sharedHostGuard.js";
 import { DAEMON_WANTED_FILE } from "../systemdDaemonUnit.js";
 import { isLinuxUserName } from "@codecast/shared/contracts/teamHosts";
+import { hostGitScript, knownHostLinesFor } from "../cloud/hostGit.js";
+import { deviceKeyComment } from "../gitIdentity.js";
 
 export { isLinuxUserName };
 
@@ -156,12 +159,44 @@ fi`;
 }
 
 /**
+ * Before the links into homes go, every system unit that starts one is
+ * pointed at the link's own target, the binary it already runs. A box
+ * provisioned as a plain host runs its daemon unit from /usr/local/bin/cast,
+ * a link into ~/.local/bin; removing the link under it left the daemon running
+ * until its next restart (a forced update, 2026-12-08), then failing every start
+ * with 203/EXEC. A unit whose binary an earlier run already removed is pointed
+ * at its user's ~/.local/bin copy, so running the setup again repairs it.
+ * Leaves the repointed unit names in $repointed. Paths are parameters for tests.
+ */
+export function unitRepointScript(dirs = { bin: "/usr/local/bin", units: "/etc/systemd/system", home: "/home" }): string {
+  return `repointed=""
+for u in ${dirs.units}/*.service; do
+  [ -f "$u" ] && [ ! -L "$u" ] || continue
+  exe=$(sed -n 's/^ExecStart=\\([^ ]*\\).*/\\1/p' "$u" | head -n 1)
+  case "$exe" in ${dirs.bin}/*) ;; *) continue;; esac
+  real=""
+  if [ -L "$exe" ]; then
+    case "$(readlink "$exe")" in ${dirs.home}/*) real=$(readlink "$exe");; esac
+  elif [ ! -e "$exe" ]; then
+    owner=$(sed -n 's/^User=//p' "$u" | head -n 1)
+    copy="${dirs.home}/$owner/.local/bin/$(basename "$exe")"
+    if [ -n "$owner" ] && sudo test -x "$copy"; then real=$copy; fi
+  fi
+  [ -n "$real" ] || continue
+  sed "s#^ExecStart=$exe#ExecStart=$real#" "$u" | sudo tee "$u.new" >/dev/null && sudo mv -f "$u.new" "$u"
+  repointed="$repointed $(basename "$u")"
+  echo "repointed $(basename "$u") at $real"
+done`;
+}
+
+/**
  * Make the host shared, as its provisioning user. Idempotent. Writes the
  * marker and the per-user units, gives the owner the same PATH line every
  * user gets, answers the owner's Claude first-run screens, and removes every
  * /usr/local/bin link into a home directory: homes are 750 on Ubuntu, so such
  * a link is "permission denied" (systemd 203/EXEC) for everyone but its
- * owner. Each user runs their own copies from their own PATH instead.
+ * owner. Each user runs their own copies from their own PATH instead, and a
+ * unit that started one of those links now starts its target (unitRepointScript).
  * Everyone already signed in gets the wanted file, so the new units keep
  * running their daemons.
  */
@@ -178,7 +213,14 @@ sudo tee /etc/systemd/system/${USER_DAEMON_UNIT}.service >/dev/null <<'UNIT'
 ${units.service}UNIT
 sudo tee /etc/systemd/system/${USER_DAEMON_UNIT}.path >/dev/null <<'UNIT'
 ${units.path}UNIT
+${unitRepointScript()}
 sudo systemctl daemon-reload
+for n in $repointed; do
+  if systemctl is-enabled --quiet "$n" && ! systemctl is-active --quiet "$n"; then
+    sudo systemctl reset-failed "$n" || true
+    sudo systemctl restart "$n" && echo "started $n"
+  fi
+done
 for l in /usr/local/bin/*; do
   [ -L "$l" ] || continue
   case "$(readlink "$l")" in /home/*) sudo rm -f "$l"; echo "unlinked $l";; esac
@@ -291,7 +333,9 @@ ${ownPath}
 # otherwise the published release.
 if [ -f ${REMOTE_BUNDLE_DIR}/index.js ]; then
   mkdir -p "$HOME/.local/bin"
-  printf '#!/usr/bin/env bash\\nexec "$HOME/.bun/bin/bun" ${REMOTE_BUNDLE_DIR}/index.js "$@"\\n' > "$HOME/.local/bin/cast.next"
+  cat > "$HOME/.local/bin/cast.next" <<'CAST_WRAPPER'
+${bunWrapperScript('"$HOME/.bun/bin/bun"', `${REMOTE_BUNDLE_DIR}/index.js`).trimEnd()}
+CAST_WRAPPER
   chmod 755 "$HOME/.local/bin/cast.next" && mv -f "$HOME/.local/bin/cast.next" "$HOME/.local/bin/cast"
 else
 (
@@ -302,6 +346,38 @@ ${agents}
 ${bashrcPathScript()}
 ${claudeFirstRunScript()}
 echo ADD-USER-SELF-OK`;
+}
+
+/**
+ * The person's git on the box, run as them. A member's Linux user has no
+ * GitHub login of its own, so github.com goes through \`cast git-credential\`:
+ * a GitHub App installation token per fetch and push, for the repositories
+ * their team installed the app on and they may push to (convex
+ * cloud.hostGitCredential). A session's repository is cloned in its https
+ * form when the App answers for it (cloneCheckout), and keeps its ssh origin
+ * otherwise, where the device key this mints is the way in once granted. The
+ * rest is the cloud host's own setup (hostGit.ts): known hosts, identity, the
+ * helper, the gh wrapper. The ssh block keeps the default keys offered, so a
+ * key the person already pushes with keeps working. Idempotent: the join runs
+ * it once, and the member's own daemon runs it on every start (memberGit.ts),
+ * which covers a member who became ready some other way; that run keeps an
+ * identity the person set themselves (keepExistingIdentity).
+ */
+export function memberGitScript(user: string, identity: { name?: string; email?: string }, opts: { keepExistingIdentity?: boolean } = {}): string {
+  if (!isLinuxUserName(user)) throw new Error(`not a Linux user name: ${user}`);
+  const git = hostGitScript({
+    knownHostLines: knownHostLinesFor("github.com").lines,
+    sshHost: "github.com",
+    identity: identity.name && identity.email ? identity : undefined,
+    keyComment: deviceKeyComment(`team-${user}`),
+    identitiesOnly: false,
+    keepDefaultKeys: true,
+    keepExistingIdentity: opts.keepExistingIdentity === true,
+  });
+  // hostGitScript cuts its own stdin (exec </dev/null), so it cannot be read
+  // from stdin as the rest of a script: it runs as one \`bash -c\` argument.
+  return `set -eu
+bash -c '${git.replace(/'/g, `'\\''`)}'`;
 }
 
 /** Turn on the person's daemon: it starts as soon as their `cast login` lands. */

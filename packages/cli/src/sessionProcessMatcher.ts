@@ -92,7 +92,7 @@ const AGENT_BINARY_ALIASES = new Set(["gemini-cli"]);
 export function agentBinaryFromPsRow(comm: string, args: string): string | null {
   const argv = args.trim().split(/\s+/);
   const candidates = [argv[0] ?? ""];
-  if (AGENT_INTERPRETERS.includes(basename(argv[0] ?? "").toLowerCase()) && argv[1]) {
+  if (AGENT_INTERPRETERS.includes(basename(argv[0] ?? "").toLowerCase().replace(/\.exe$/, "")) && argv[1]) { // npm's bun is bun.exe
     candidates.push(argv[1]);
   }
   candidates.push(comm);

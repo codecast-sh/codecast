@@ -135,7 +135,7 @@ describe("a run on a change cut on fresh upstream", () => {
       start [shape=Mdiamond]
       check [label="Check", shape=parallelogram, script="v=$(git -C $project_path show $branch:a.txt); [ \\"$v\\" = good ] || { echo \\"error: a.txt says $v\\"; exit 1; }"]
       fix_check [label="Fix check", backend=subject, max_visits=3, prompt="Check failed on $task_id. $check.output"]
-      decide [label="Decide", shape=hexagon, prompt="Ship it?"]
+      decide [label="Decide", shape=hexagon, asker=check, prompt="Ship it?"]
       exit [shape=Msquare, label="Done"]
       start -> check
       check -> decide [condition="outcome = success"]

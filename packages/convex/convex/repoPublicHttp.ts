@@ -24,7 +24,7 @@
 
 import { httpAction } from "./_generated/server";
 import { internal } from "./_generated/api";
-import { ipRateLimited, keyRateLimited } from "./lib/httpRateLimit";
+import { ipRateLimited, keyRateLimited, SHARED_KEY_SHARDS } from "./lib/httpRateLimit";
 import { cacheKeyFor } from "./lib/repoRefreshSpec";
 
 /** Both prefixes reach this handler; see the registration in http.ts. */
@@ -199,16 +199,16 @@ export const serve = httpAction(async (ctx, request) => {
   const { repository, kind } = target;
 
   // Three limits. The first bounds one caller across every repository; the
-  // second bounds one repository across every caller and fails CLOSED, because
-  // contention on a single counter row is what a flood at one repository looks
-  // like; the third is code search, which is the expensive one at GitHub.
+  // second bounds one repository across every caller, fails CLOSED, and is
+  // sharded so honest traffic from many callers does not queue on one row; the
+  // third is code search, which is the expensive one at GitHub.
   const perCaller = await ipRateLimited(ctx, request, "public-repo", 240, 60_000);
   if (perCaller) return perCaller;
   if (kind === "search") {
     const searchLimit = await ipRateLimited(ctx, request, "public-repo-search", 20, 60_000);
     if (searchLimit) return searchLimit;
   }
-  const perRepo = await keyRateLimited(ctx, `public-repo:${repository}`, 600, 60_000, true);
+  const perRepo = await keyRateLimited(ctx, `public-repo:${repository}`, 600, 60_000, true, SHARED_KEY_SHARDS);
   if (perRepo) return perRepo;
 
   // --- Visibility, before anything is read ---

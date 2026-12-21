@@ -47,13 +47,12 @@ Run these commands from the repo root. Each package also has a `.env.example` li
 ```bash
 cat > packages/convex/.env.local << 'EOF'
 CONVEX_SELF_HOSTED_URL=https://convex.codecast.sh
-CONVEX_SELF_HOSTED_ADMIN_KEY=<production admin key: ask the team lead>
 CONVEX_URL=https://convex.codecast.sh
 CONVEX_SITE_URL=https://convex.codecast.sh
 EOF
 ```
 
-> **The admin key is a production deploy key.** With it in this file, `./dev.sh` pushes every Convex change you save straight to production through the gated pusher (step 5). Without it, the web app still runs against production data and the pusher just can't push, so leave it out until you mean to ship backend changes. To experiment without touching prod, point these values at your own deployment (see [Self-Hosting](SELF-HOSTING.md)) and set `CONVEX_FRESHNESS_REMOTE` to the remote that deployment ships from.
+> **Deploys read the admin key from the vault.** `packages/convex/deploy.sh`, which `cast flow run` runs when your change touches the backend (step 9), takes the production admin key from the Codecast team vault (`convex-admin-key`) when the shell does not carry it, so being signed in to `cast` as a Codecast team member is enough to land backend changes. Only the gated dev pusher in `./dev.sh` (step 5) reads `CONVEX_SELF_HOSTED_ADMIN_KEY` from this file, and with it there every Convex change you save goes straight to production. Leave it out until you mean that; without it the web app still runs against production data and the pusher just can't push. To experiment without touching prod, point these values at your own deployment (see [Self-Hosting](SELF-HOSTING.md)) and set `CONVEX_FRESHNESS_REMOTE` to the remote that deployment ships from.
 >
 > The pusher and `deploy.sh` refuse a tree behind the `codecast-sh/codecast` remote's `main`, whatever that remote is called; with no such remote they fall back to `origin`. If you cloned a fork, add it so they check the real source of truth: `git remote add upstream git@github.com:codecast-sh/codecast.git`. A fork's own `main` can sit hundreds of commits behind, and a push from that tree deletes every newer function from production.
 
@@ -62,12 +61,14 @@ EOF
 ```bash
 cat > packages/web/.env.local << 'EOF'
 VITE_CONVEX_URL=https://convex.codecast.sh
-VITE_SENTRY_DSN=<get-from-team-lead>
-VITE_POSTHOG_KEY=<get-from-team-lead>
+VITE_SENTRY_DSN=
+VITE_POSTHOG_KEY=
 VITE_POSTHOG_HOST=https://us.i.posthog.com
 PORT=3000
 EOF
 ```
+
+Sentry and PostHog stay off with these blank, which is what you want locally.
 
 ### `packages/cli/.env.local`
 
@@ -85,7 +86,7 @@ Only if working on the iOS app:
 ```bash
 cat > packages/mobile/.env.local << 'EOF'
 EXPO_PUBLIC_CONVEX_URL=https://convex.codecast.sh
-EXPO_PUBLIC_POSTHOG_KEY=<get-from-team-lead>
+EXPO_PUBLIC_POSTHOG_KEY=
 EXPO_PUBLIC_POSTHOG_HOST=https://us.i.posthog.com
 EOF
 ```
@@ -133,33 +134,41 @@ Leave the Convex pusher to `dev.sh`, which checks the tree is fresh before start
 
 ## 6. Convex Application Env Vars
 
-The `.env.local` file from step 3 handles deployment credentials. The application env vars below are already set on the production Convex deployment. You only need to run these when setting up a new instance; [Self-Hosting](SELF-HOSTING.md) lists every variable:
+The `.env.local` file from step 3 handles deployment credentials. The application env vars below are already set on the production Convex deployment. You only need to run these when setting up a new instance; [Self-Hosting](SELF-HOSTING.md) lists every variable. Each value is in the Codecast team vault under the same name (`cast vault ls` lists them):
 
 ```bash
 cd packages/convex
 npx convex env set SITE_URL "https://codecast.sh"
-npx convex env set RESEND_API_KEY "<get-from-team-lead>"
-npx convex env set ANTHROPIC_API_KEY "<get-from-team-lead>"
-npx convex env set AUTH_GITHUB_ID "<get-from-team-lead>"
-npx convex env set AUTH_GITHUB_SECRET "<get-from-team-lead>"
+npx convex env set RESEND_API_KEY "<from the vault>"
+npx convex env set ANTHROPIC_API_KEY "<from the vault>"
+npx convex env set AUTH_GITHUB_ID "<from the vault>"
+npx convex env set AUTH_GITHUB_SECRET "<from the vault>"
 npx convex env set AUTH_APPLE_ID "sh.codecast.web"
-npx convex env set AUTH_APPLE_SECRET "<get-from-team-lead>"
-npx convex env set GITHUB_APP_ID "<get-from-team-lead>"
-npx convex env set GITHUB_APP_PRIVATE_KEY "<get-from-team-lead>"
-npx convex env set GITHUB_APP_WEBHOOK_SECRET "<get-from-team-lead>"
+npx convex env set AUTH_APPLE_SECRET "<from the vault>"
+npx convex env set GITHUB_APP_ID "<from the vault>"
+npx convex env set GITHUB_APP_PRIVATE_KEY "<from the vault>"
+npx convex env set GITHUB_APP_WEBHOOK_SECRET "<from the vault>"
 npx convex env set GITHUB_APP_SLUG "codecast-sh"
-npx convex env set GITHUB_APP_CLIENT_ID "<get-from-team-lead>"
-npx convex env set GITHUB_APP_CLIENT_SECRET "<get-from-team-lead>"
-npx convex env set GITHUB_WEBHOOK_SECRET "<get-from-team-lead>"
+npx convex env set GITHUB_APP_CLIENT_ID "<from the vault>"
+npx convex env set GITHUB_APP_CLIENT_SECRET "<from the vault>"
+npx convex env set GITHUB_WEBHOOK_SECRET "<from the vault>"
 ```
 
-The Convex dashboard for the self-hosted instance runs on the Convex host: `ssh -N -L 6791:127.0.0.1:6791 pg-union`, then open `http://localhost:6791`.
+The Convex dashboard for the self-hosted instance runs on the Convex production host on port 6791: tunnel to it with `ssh -N -L 6791:127.0.0.1:6791 <host>`, then open `http://localhost:6791`. That host takes SSH only from allowlisted IP addresses with the key in the vault's `convex-prod-ssh-key`, so ask Ashot for the host name and to allow your IP.
 
 (`npx convex dashboard` does not work with self-hosted Convex.)
 
 ## 7. CLI Setup
 
-The quickest route is the released binary (`curl -fsSL codecast.sh/install | sh`). To work on the daemon, run it from your checkout instead; the README's "Run the daemon from source" section has the steps. To build a binary yourself:
+The quickest route is the released binary (`curl -fsSL codecast.sh/install | sh`), then `cast auth`.
+
+### Running the daemon from your checkout
+
+To work on the daemon, run it from source: `bun run packages/cli/src/main.ts setup`, then `bun run packages/cli/src/main.ts restart --wait`. It does not reload on save, so run `restart --wait` again after each edit. The README's "Run the daemon from source" section has the details and how to switch back to the released binary (`cast setup`, then `cast restart --wait`). A source daemon never updates itself, and a forced update (below) does not touch it; pull and restart to pick up other people's changes.
+
+### Building a binary
+
+To build a binary yourself:
 
 ```bash
 cd packages/cli
@@ -188,7 +197,7 @@ The CLI config lives at `~/.codecast/config.json`:
 
 ### Unit and integration tests
 
-Every package runs `bun test`. Run the test file you changed (`bun test <file>`) rather than a whole suite; whole-suite runs are the load a busy machine cannot absorb. CI (`.github/workflows/ci.yml`) runs typecheck, lint and the convex, web, cli, shared, platform, mobile and electron suites, plus the cli messaging e2e against a real tmux, on every pull request and every push to `main`.
+Every package runs `bun test`. Run the test file you changed (`bun test <file>`) rather than a whole suite; whole-suite runs are the load a busy machine cannot absorb. CI (`.github/workflows/ci.yml`) runs typecheck, lint and the convex, web, cli, shared, platform, mobile and electron suites, plus the cli messaging e2e against a real tmux. Its checks run twice for each change: on your machine as Local CI before it lands (step 9), and on Codecast's own CI machines once it is on `main`. `cast ci show <sha>` reads a commit's verdict, and every deploy waits for a green one.
 
 ### End-to-end proof
 
@@ -222,6 +231,8 @@ Install [Codecast for Chrome](https://chromewebstore.google.com/detail/codecast/
 
 `as-user` mints a real token pair through `packages/convex/run.sh verification:mintSession` (admin key, so only from the codecast checkout), parks every app window on a blank page, swaps the pair into localStorage and reloads. Parking matters: any live document on the origin holds an auth client that rotates a fresh refresh token the moment it sees it, and the reloaded page then boots signed out. The identity that was there is saved on the page; `as-user --restore` puts it back. It never changes the signed-in account in your own Chrome; use `--desktop` for an authorized account change in the desktop app. The user must own this machine's daemon for daemon-backed surfaces (terminal, vault, device commands) to read as online; doctor says when they do not.
 
+A dev server signs itself in. Every `cast dev` port is a fresh origin with nothing in its localStorage, so a dev build that boots signed out first POSTs to `/__cast/dev-session` on its own server (`packages/web/plugins/devSignIn.ts`, serve only, never in a production build). That mints a session for the user this machine's `cast` is signed in as, through the same `run.sh verification:mintSession`, from this checkout or the main checkout behind a worktree. The app installs it before it boots (`lib/devSignIn.ts`). Only a same-origin page on this machine gets an answer. A machine without the admin key, or a dev server pointed at another deployment, stays signed out and logs why in the console. Sign-in pages (`/login`, `/signup`, …) never sign themselves in, so the signed-out flows stay testable. The root is the marketing page either way, so open `/inbox`.
+
 The surface list lives in `@codecast/shared/contracts/appSurfaces.ts`. A test in `routes.manifest.test.ts` fails when a param-free signed-in route is missing from it, or when it names a route the router no longer serves.
 
 ### Convex test scripts
@@ -235,11 +246,46 @@ CONVEX_API_TOKEN=your-token bun packages/convex/test-pending-messages.ts
 ### Typecheck
 
 ```bash
-cast check                          # every program listed in .codecast/check.toml
+cast check                          # the programs in .codecast/check.toml this tree's changes reach
+cast check --all                    # every program listed there
 cast check web                      # one program
 ```
 
 `cast check` keeps one `tsc --watch` per program and answers in seconds after the first pass. Don't run `tsc --noEmit` yourself: each fresh run rebuilds the whole program, and many at once push the machine into swap.
+
+## 9. Landing a Change
+
+Changes go straight to `main`; the team does not open pull requests. When your change is done and verified, run this from the agent session that made it:
+
+```bash
+cast flow run
+```
+
+It commits only the files and lines that session wrote (other sessions' edits in the same checkout stay where they are) and takes the commit through the change flow, `.codecast/flows/change.cast` (`cast flow show change` prints it):
+
+| Station | What it does |
+|---------|-------------|
+| Check | Typechecks the change (`cast check` on the programs it reaches) |
+| Local CI | Runs CI's own checks (`scripts/ci/local.ts`) on exactly that change, on your machine |
+| Review | An independent agent reads the diff and approves, asks for changes or rejects |
+| Land | Rebases onto the newest `main`, runs the before-push steps the change touches (`.codecast/workspace.toml` `[[ship.deploy]]`), then pushes to `main` |
+| Deploy | Waits until every deploy target the change touches is live |
+
+A failure at Check or Local CI, changes asked for at Review, a conflict at Land, or red CI on `main` after landing comes back to the session as its next turn. Fix it and end the turn; the run goes on by itself, and no person is asked. `cast flow run --dry-run` shows what would run without starting anything. Outside an agent session, `cast flow run --checkout` takes everything uncommitted in the checkout instead, a commit per session that wrote it.
+
+Land's before-push steps are the composer typing guard (`packages/web/scripts/typing-guard.sh`, for `packages/web`, `packages/shared` and `platform`) and the Convex deploy (`packages/convex/deploy.sh`, for `packages/convex`, `packages/shared` and `platform`). Convex goes out before the push because web rebuilds the moment `main` moves, and a client calling a function prod lacks breaks the page that asked for it. A commit pushed by hand gets no such step, so if you ever push one that adds a Convex function, run `packages/convex/deploy.sh` from a tree holding it first.
+
+After a land, every target goes out on its own (`.codecast/deploy.toml`):
+
+| Target | How it goes live |
+|--------|------------------|
+| backend (Convex) | Deployed by Land, before the push |
+| web | Railway rebuilds on every push to `main` |
+| cli | A release is cut once CI on `main` is green, when the change touches `packages/cli`, `packages/shared` or `platform` (see "CLI Binary Distribution" below) |
+| mobile | An OTA update once CI is green, when the change touches mobile, shared, web or platform code |
+| desktop | A signed release once CI is green, when the change touches `packages/electron` |
+
+Nobody presses deploy. When CI on `main` goes red under your change, fix it forward straight away, since every later deploy waits on green.
 
 ---
 
@@ -303,7 +349,39 @@ TMUX / TMUX_PANE                    # tmux session/pane detection
 
 ## CLI Binary Distribution
 
-Releases are cut from CI (next section). The laptop path, `packages/cli/scripts/deploy.sh`, is only needed to publish the npm package and Homebrew tap mirrors. It reads R2 credentials from `packages/cli/.env.deploy`:
+Releases go out by themselves: when a commit that touches the CLI lands on `main`, the server sends the `cli` target, which runs `scripts/cut-cli-release.sh --runner codecast` while that commit's CI still runs, and publishes only once CI is green. That cuts on Codecast's own machines with no GitHub Actions in it: the darwin build and signing run on Ashot's Main Mac, whose login keychain holds the Developer ID certificate (`Developer ID Application: Ashot Petrosian (WRG9THCK9Q)`), and finalize runs on the codecast Linux host, which builds the linux and windows binaries and publishes with the vault's R2 and `latest.json` signing keys. So an automatic release waits until that Mac is on. A release is live once `https://dl.codecast.sh/latest.json` names its commit.
+
+### Cut a release from CI (no local certificate)
+
+When the automatic path is stuck (the Main Mac is off, say), cut one on GitHub Actions instead. The certificate and its passphrase also live in two repo secrets, `MACOS_SIGN_CERT_P12` and `MACOS_SIGN_CERT_PASSPHRASE`, so this needs only repo access:
+
+```bash
+gh workflow run cut-cli-release.yml -R codecast-sh/codecast
+```
+
+The workflow builds and signs the two darwin binaries on a macOS runner,
+uploads them to R2's staging prefix, and dispatches "Finalize pre-uploaded CLI
+release". Finalize builds the linux and windows binaries itself, waits for a
+green CI verdict on the commit, checks the darwin pair against the cut's
+manifest, tags the source commit, creates the GitHub release and
+publishes the immutable R2 objects and `latest.json` (only over an older
+release whose commit the source holds). Its version is one past the highest v* tag and `latest.json`. Pass
+`-f dry_run=true` to build and sign without publishing anything.
+
+### Forcing a release out
+
+A new release reaches machines as their daemons update on their own schedule. To make every machine in a team move to it now, raise the team's minimum version:
+
+```bash
+cast force-update <version> --team <team>              # team admins and the Release Captain
+cast force-update <version> --deploy dp-N               # the release's deploy: raises its team's floor only when the daemon changed, waits, records who took it
+```
+
+Force only a release you have checked: run it yourself first (`cast update`, then `cast status` and `cast doctor`), and give it time live. The team's rule is a release live for 8 hours with no rollback. A forced bad release restarts every machine onto it at once. Without `--team` or `--deploy` the command moves every machine's floor and is for platform staff only. A team admin undoes a floor with `--team <team> --lower-to <version>` or `--clear`.
+
+### npm and Homebrew mirrors
+
+Neither path publishes the npm package or the Homebrew tap. Those are non-fatal mirrors that `packages/cli/scripts/deploy.sh` publishes from a laptop. It reads R2 credentials from `packages/cli/.env.deploy`, whose two keys are the vault's `cli-release-r2-access-key-id` and `cli-release-r2-secret-access-key`:
 
 ```bash
 AWS_ACCESS_KEY_ID=<s3-access-key>
@@ -313,29 +391,7 @@ R2_ENDPOINT=https://<account>.r2.cloudflarestorage.com
 
 Then `cd packages/cli && ./scripts/deploy.sh`.
 
-### Cut a release from CI (no local certificate)
-
-The macOS binaries are signed with the Developer ID certificate
-(`Developer ID Application: Ashot Petrosian (WRG9THCK9Q)`). The certificate and
-its passphrase live in two repo secrets, `MACOS_SIGN_CERT_P12` and
-`MACOS_SIGN_CERT_PASSPHRASE`, so releases do not need the certificate in a
-personal keychain. To cut a release:
-
-```bash
-gh workflow run cut-cli-release.yml -R codecast-sh/codecast
-```
-
-The workflow builds all five binaries on a macOS runner, signs the two darwin
-binaries, uploads the staging objects to R2, and dispatches "Finalize
-pre-uploaded CLI release". Finalize validates everything, publishes the
-immutable R2 objects and `latest.json`, commits the version bump, tags, and
-creates the GitHub release. Pass `-f dry_run=true` to build and sign without
-publishing anything.
-
-The CI path does not publish the npm package or the Homebrew tap. Those are
-non-fatal mirrors that `deploy.sh` publishes from a laptop. To rotate the
-certificate: export a fresh `.p12` from Keychain Access and replace both
-secrets.
+To rotate the certificate: export a fresh `.p12` from Keychain Access on Ashot's machine (the escrow copy), replace both repo secrets, and import it into the Main Mac's login keychain.
 
 ---
 
@@ -374,4 +430,4 @@ CONVEX_CLOUD_URL       # alias for CONVEX_CLOUD_ORIGIN
 
 **Auth callback fails.** `SITE_URL` on the Convex deployment must match your web app URL exactly (with protocol, no trailing slash).
 
-**`npx convex dashboard` doesn't work.** Use the dashboard on the Convex host: `ssh -N -L 6791:127.0.0.1:6791 pg-union` then open `http://localhost:6791` directly. Self-hosted Convex doesn't support the CLI dashboard command.
+**`npx convex dashboard` doesn't work.** Self-hosted Convex doesn't support it. Tunnel to the dashboard on the Convex host instead (step 6).

@@ -9,7 +9,10 @@
 // made fresh per process: a path in shared /tmp that another user could
 // pre-create would let them add `core.fsmonitor` or `core.hooksPath` and run
 // commands as the developer on every git call. A GIT_CONFIG_GLOBAL already
-// set is kept.
+// set is kept. `bun test` never fires process "exit", so afterAll cleans up;
+// the variable goes too, or the next file in the same worker would skip this
+// and commit with no identity.
+import { afterAll } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,5 +22,8 @@ if (process.env.GIT_CONFIG_GLOBAL === undefined) {
   const file = join(dir, "config");
   writeFileSync(file, "[user]\n\tname = test\n\temail = test@example.com\n");
   process.env.GIT_CONFIG_GLOBAL = file;
-  process.on("exit", () => { try { rmSync(dir, { recursive: true, force: true }); } catch { /* left for the OS temp sweep */ } });
+  afterAll(() => {
+    delete process.env.GIT_CONFIG_GLOBAL;
+    rmSync(dir, { recursive: true, force: true });
+  });
 }

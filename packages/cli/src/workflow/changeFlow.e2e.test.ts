@@ -5,255 +5,15 @@
 // and Verdicts is the real one. The server is a fake that plays the reviewer,
 // which pins its verdict with the round's nonce as the real prompt asks, and
 // the session the change came from, which commits its fix to the branch when a
-// brief reaches it.
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { execFileSync } from "node:child_process";
+// brief reaches it. The harness is changeFlow.testkit.ts.
+import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
-import { writeFrozenChange } from "./flowChangeFile";
 import { graphHash, parseWorkflowFile, parseWorkflowSource } from "./parser";
-import { lineRunDir, runSlug, runWorkflow } from "./runner";
 import { BUILTIN_WORKFLOW_TEMPLATES } from "./templates";
+import { CHANGES, GREEN, RED, REJECTED, SHIP, SILENT, STATION, count, git, run, server, useChangeFlowSandbox, world } from "./changeFlow.testkit";
 
-const ENV = { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", GIT_CONFIG_NOSYSTEM: "1" };
-const CONV = "jx7ssssssssssssssssssssssssssss1";
-const saved: Record<string, string | undefined> = {};
-let sandbox = "";
-let origFetch: typeof fetch;
-let origLog: typeof console.log;
-
-// Each station's command, logged. CI writes the next queued ci.json for the head it was told to wait for (@HEAD@).
-// Verdicts and the retest refresh are the real ones; Merge clears a merge as the real station does, on the real
-// rebase chain (rebaseRecord.ts), and records its rebases with the real recorder, as Onto main does. The commits are
-// names, not objects, so the chain's merge-tree check is the one thing left out. origin-head is where origin's
-// branch stands.
-const FAKE_CAST = (verdicts: string, prStation: string, rebaseRecord: string) => `#!/bin/sh
-echo "$*" >> "$FAKE_STATE/calls.log"
-arg() { prev=""; for a in "$@"; do [ "$prev" = "$want" ] && { echo "$a"; return; }; prev="$a"; done; }
-pop() { f="$FAKE_STATE/$1.queue"; head -n 1 "$f"; tail -n +2 "$f" > "$f.tmp"; mv "$f.tmp" "$f"; }
-want=--dir; dir=$(arg "$@")
-case "$1 $2" in
-  "flow pr")
-    case "$3" in
-      --refresh)
-        bun -e 'import { refreshPr } from "${prStation}"; const fs = require("fs"); const [dir, st] = process.argv.slice(1); const origin = fs.readFileSync(st + "/origin-head", "utf-8").trim(); const r = refreshPr({ cwd: ".", dir, exec: () => ({ status: 0, stdout: origin + "\\trefs/heads/feat\\n", stderr: "" }) }); console.log(r.ok ? JSON.stringify(r.pr) : r.reason); process.exit(r.ok ? 0 : r.new_round ? 4 : 1)' "$dir" "$FAKE_STATE"; exit $? ;;
-      --rebase)
-        bun -e 'import { recordRebase } from "${rebaseRecord}"; const fs = require("fs"); const [dir, st] = process.argv.slice(1); const pr = JSON.parse(fs.readFileSync(dir + "/pr.json", "utf-8")); const origin = fs.readFileSync(st + "/origin-head", "utf-8").trim(); if (origin !== pr.head_sha) { console.log("origin moved: a new round"); process.exit(4); } const to = "onmain" + Math.random().toString(36).slice(2, 8); for (const f of ["ci.json", "merge.json"]) fs.rmSync(dir + "/" + f, { force: true }); fs.writeFileSync(st + "/origin-head", to); await recordRebase({ post: async () => ({}), runId: "run-9", runDir: dir, from: pr.head_sha, to }); const next = { ...pr, head_sha: to, rebases: [...(pr.rebases ?? []), { from: pr.head_sha, to }] }; fs.writeFileSync(dir + "/pr.json", JSON.stringify(next)); console.log(JSON.stringify(next))' "$dir" "$FAKE_STATE"; exit $? ;;
-      *)
-        rm -f "$dir/ci.json" "$dir/review.json" "$dir/merge.json" "$dir/rebase.json"
-        want=--branch; branch=$(arg "$@")
-        sha=$(git -C "$FAKE_ROOT" rev-parse "$branch"); n=$(wc -l < "$FAKE_STATE/calls.log" | tr -d ' ')
-        echo "$sha" > "$FAKE_STATE/origin-head"
-        echo "{\\"url\\": \\"https://github.com/acme/app/pull/7\\", \\"number\\": 7, \\"head_sha\\": \\"$sha\\", \\"branch\\": \\"$branch\\", \\"round\\": \\"round$n\\"}" | tee "$dir/pr.json" ;;
-    esac ;;
-  "flow ci")
-    want=--head; h=$(arg "$@")
-    line=$(pop ci)
-    if [ "$line" = '"pushed"' ]; then
-      # Someone pushes while CI waits for the round's head: it never comes, and the station times out on it.
-      echo stranger > "$FAKE_STATE/origin-head"
-      echo '{"green":false,"head_sha":null,"timed_out":true,"pending":[],"failing":[{"job":"ci-station","test":null,"assertion":null,"file":null,"line":null,"excerpt":"CI did not finish within 60m: waiting on the head to be '"$h"' (it is stranger)."}]}' > "$dir/ci.json"
-    else
-      printf '%s\\n' "$line" | sed "s/@HEAD@/$h/" > "$dir/ci.json"
-    fi
-    echo "CI read on PR 7" ;;
-  "flow verdicts")
-    [ -e "$FAKE_STATE/verdicts-crash" ] && { echo "TypeError: cannot read the round" >&2; exit 1; }
-    want=--review; review=$(arg "$@")
-    bun -e 'import { changeVerdicts } from "${verdicts}"; const [dir, review, st] = process.argv.slice(1); console.log(JSON.stringify(changeVerdicts(dir, review, require("fs").readFileSync(st + "/origin-head", "utf-8").trim())))' "$dir" "$review" "$FAKE_STATE"; exit $? ;;
-  "flow merge")
-    # As the real station clears a merge: green CI, the review saying ship, and the reviewer having read the head CI
-    # tested, or one the recorded chain of station rebases leads from.
-    bun -e 'import { chainBetween, readRebaseChain } from "${rebaseRecord}"; const fs = require("fs"); const d = process.argv[1]; const read = (f) => { try { return JSON.parse(fs.readFileSync(d + "/" + f, "utf-8")); } catch { return null; } }; const ci = read("ci.json"), r = read("review.json"); const no = (s) => { console.log(s); process.exit(2); }; if (!ci) no("no ci.json"); if (ci.green !== true) no("ci.json says CI is not green"); if (!r || r.verdict !== "ship") no("review.json does not say ship"); if (!r.head_sha) no("review.json names no head"); if (r.head_sha !== ci.head_sha && !chainBetween(readRebaseChain(d), r.head_sha, ci.head_sha)) no("the reviewer read " + r.head_sha + ", not the head CI tested (" + ci.head_sha + ")");' "$dir" || exit $?
-    answer=$(pop merge)
-    case "$answer" in
-      merged|merged-gone)
-        echo '{"sha": "5ca1ab1e00000000000000000000000000000000", "pr": 7, "url": "https://github.com/acme/app/pull/7"}' > "$dir/merge.json"
-        # gh 2.105's pr merge --delete-branch removes the worktree that has the branch checked out, then the branch.
-        if [ "$answer" = merged-gone ]; then
-          wt=$(git -C "$FAKE_ROOT" worktree list --porcelain | awk '/^worktree /{w=$2} /^branch refs\\/heads\\/feat$/{print w}')
-          [ -n "$wt" ] && git -C "$FAKE_ROOT" worktree remove --force "$wt"
-          git -C "$FAKE_ROOT" branch -q -D feat; touch "$FAKE_STATE/ws-gone"
-        fi
-        echo "rebased onto main"; echo 5ca1ab1e00000000000000000000000000000000 ;;
-      nojson) echo "said merged, wrote nothing" ;;
-      conflict) echo "feat conflicts with main in a.txt; main's commits that touched them: 1234abcd fix"; exit 1 ;;
-      stale) echo "feat would set back what main changed after it was built: 1234abcd fix; rebuild the change on main"; exit 1 ;;
-      refused) echo "the repository protects main from this merge"; exit 2 ;;
-      crashed) echo "TypeError: undefined is not an object" >&2; exit 1 ;;
-      retest|retest-pushed)
-        # As the real station records it, with the real recorder: from the head CI tested to the rebase it pushed.
-        to="rebased$(wc -l < "$FAKE_STATE/calls.log" | tr -d ' ')"
-        bun -e 'import { recordRebase } from "${rebaseRecord}"; const fs = require("fs"); const [d, to] = process.argv.slice(1); await recordRebase({ post: async () => ({}), runId: "run-9", runDir: d, from: JSON.parse(fs.readFileSync(d + "/ci.json", "utf-8")).head_sha, to })' "$dir" "$to" || exit 2
-        # Someone pushes to the branch right after Merge's rebase: origin no longer holds what Merge made.
-        if [ "$answer" = retest-pushed ]; then echo stranger; else echo "$to"; fi > "$FAKE_STATE/origin-head"
-        echo "main changed a.txt since CI tested; pushed feat rebased at $to to test again"; exit 3 ;;
-    esac ;;
-  "flow wait-main")
-    case "$(pop wait)" in
-      green) echo "Main CI is green at 0123456789." ;;
-      *) echo "Main CI stayed red for 4h (red since 0123456789), at 0123456789: CI: test-cli."; exit 1 ;;
-    esac ;;
-  "ws path")
-    [ -e "$FAKE_STATE/ws-gone" ] && { echo "Workspace '$3' not found in 1 checkouts of $FAKE_ROOT."; exit 1; }
-    echo "$FAKE_ROOT" ;;
-  "flow await-deploy")
-    pwd -P > "$FAKE_STATE/deploy-cwd"
-    [ -e "$FAKE_STATE/deploy-fails" ] && { echo "The deploy that carried 5ca1ab1e00 failed: web dp-13 (exit 1)."; exit 1; }
-    echo "Live: 5ca1ab1e00 on web dp-12." ;;
-esac
-exit 0
-`;
-
-beforeAll(() => {
-  sandbox = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "cast-change-flow-e2e-")));
-  const bin = path.join(sandbox, "bin");
-  fs.mkdirSync(bin);
-  fs.writeFileSync(path.join(bin, "cast"), FAKE_CAST(path.join(import.meta.dir, "changeVerdicts.ts"), path.join(import.meta.dir, "prStation.ts"), path.join(import.meta.dir, "rebaseRecord.ts")), { mode: 0o755 });
-  for (const [k, v] of Object.entries({ ...ENV, HOME: sandbox, CODECAST_DIR: path.join(sandbox, ".codecast"), PATH: `${bin}:${process.env.PATH}` })) {
-    saved[k] = process.env[k];
-    process.env[k] = v;
-  }
-  origFetch = globalThis.fetch;
-  origLog = console.log;
-});
-afterAll(() => {
-  for (const [k, v] of Object.entries(saved)) v === undefined ? delete process.env[k] : (process.env[k] = v);
-  globalThis.fetch = origFetch;
-  console.log = origLog;
-  fs.rmSync(sandbox, { recursive: true, force: true });
-});
-
-const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf-8", env: { ...process.env, ...ENV } }).trim();
-
-const GREEN = { green: true, head_sha: "@HEAD@", tested_main_sha: "aaa", failing: [], preexisting: [], pending: [], reran: false, timed_out: false };
-const RED = {
-  green: false, head_sha: "@HEAD@", tested_main_sha: "aaa", reran: true, timed_out: false, pending: [],
-  failing: [{ job: "test-cli", test: "a reads good", assertion: "expected good, got bad", file: "src/a.test.ts", line: 12, excerpt: "expect(a).toBe('good')" }],
-  preexisting: [{ job: "test-web", test: "flaky clock", assertion: "timed out", file: "web/clock.test.ts", line: 3, excerpt: "await tick()" }],
-};
-// As the CI station writes a timeout: its own entry in failing, the jobs still going in pending.
-const STATION = { job: "ci-station", test: null, assertion: null, file: null, line: null, excerpt: "CI did not finish within 60m: test-cli still running." };
-const SILENT = { ...GREEN, green: false, timed_out: true, pending: ["test-cli"], failing: [STATION] };
-const SHIP = { verdict: "ship", findings: [] };
-const CHANGES = { verdict: "changes", findings: ["high a.txt:1 says bad where the task asks for good, P2"] };
-const REJECTED = { verdict: "rejected", findings: ["blocker a.txt:1 the task should not be done at all"] };
-/**
- * What a reviewer pins: a verdict (with the round's nonce and head its prompt names), nothing, words that are not
- * JSON, a verdict with an old round's nonce, nothing while something else on the machine forges review.json saying
- * ship, or nothing at all because its session died before a turn.
- */
-type Review = object | "none" | "garbage" | "stale" | "forged" | "dead";
-
-let worlds = 0;
-/** The session committed its change on branch `feat` and ran `cast flow run change --branch feat` from inside itself. */
-function world(answers: { ci: Array<object | "pushed">; review: Review[]; merge?: string[]; wait?: string[]; gate?: string | string[] }) {
-  const root = path.join(sandbox, `repo-${++worlds}`);
-  const state = path.join(sandbox, `state-${worlds}`);
-  fs.mkdirSync(root);
-  fs.mkdirSync(state);
-  process.env.CODECAST_DIR = path.join(sandbox, `.codecast-${worlds}`);
-  process.env.FAKE_ROOT = root;
-  process.env.FAKE_STATE = state;
-  fs.writeFileSync(path.join(state, "ci.queue"), answers.ci.map((a) => JSON.stringify(a)).join("\n") + "\n");
-  fs.writeFileSync(path.join(state, "merge.queue"), (answers.merge ?? []).join("\n") + "\n");
-  fs.writeFileSync(path.join(state, "wait.queue"), (answers.wait ?? []).join("\n") + "\n");
-  fs.writeFileSync(path.join(state, "calls.log"), "");
-  git(root, "init", "-q", "-b", "main");
-  fs.writeFileSync(path.join(root, "a.txt"), "base\n");
-  git(root, "add", "-A");
-  git(root, "commit", "-qm", "base");
-  git(root, "checkout", "-q", "-b", "feat");
-  fs.writeFileSync(path.join(root, "a.txt"), "bad\n");
-  git(root, "commit", "-qam", "the change");
-  git(root, "checkout", "-q", "main");
-  // The run's worktree holds the branch, so the session commits from elsewhere: here, with plumbing.
-  let fixes = 0;
-  const commit = () => {
-    const blob = execFileSync("git", ["-C", root, "hash-object", "-w", "--stdin"], { input: `fix ${++fixes}\n`, encoding: "utf-8" }).trim();
-    const tree = execFileSync("git", ["-C", root, "mktree"], { input: `100644 blob ${blob}\ta.txt\n`, encoding: "utf-8" }).trim();
-    git(root, "update-ref", "refs/heads/feat", git(root, "commit-tree", tree, "-p", "feat", "-m", `fix ${fixes}`));
-  };
-  const calls = () => fs.readFileSync(path.join(state, "calls.log"), "utf-8").trim().split("\n").filter(Boolean).map((l) => l.split(" ").slice(0, /^flow pr --re(fresh|base)/.test(l) ? 3 : 2).join(" "));
-  const runDir = lineRunDir(root, runSlug(parseWorkflowSource(BUILTIN_WORKFLOW_TEMPLATES.change), { task_id: "ct-9" }, "run"));
-  return { root, runDir, commit, calls, reviews: [...answers.review], gate: answers.gate };
-}
-
-/** A message that asks the session to work: not how the run ended, nor a gate's answer, which only inform. */
-const isBrief = (body: string) => !/ is over: | stopped at |^Decide: /.test(body);
-
-/** The server: each spawned reviewer pins the next queued review; the session commits a fix when a brief reaches it. */
-function server(w: ReturnType<typeof world>) {
-  const calls: Array<{ route: string; body: any }> = [];
-  const spawned: any[] = [];
-  const pins = new Map<string, object>();
-  const dead = new Set<string>();
-  let messages = 10;
-  globalThis.fetch = (async (url: any, init: any) => {
-    const route = String(url).replace(/^https?:\/\/[^/]+/, "");
-    const body = structuredClone(JSON.parse(init?.body || "{}"));
-    calls.push({ route, body });
-    const reply = (v: unknown) => new Response(JSON.stringify(v), { status: 200 });
-    if (route === "/cli/work/get") return reply({ title: "Make a.txt good", status: "in_progress" });
-    // The person at the Ship card answers with the world's choice.
-    // A list answers each posted gate in turn.
-    if (route === "/cli/workflow-runs/poll-gate") {
-      const gates = calls.filter((c) => c.route === "/cli/workflow-runs/gate").length;
-      return reply({ status: "paused", gate_response: (Array.isArray(w.gate) ? w.gate[gates - 1] : w.gate) ?? null });
-    }
-    if (route === "/cli/spawn") {
-      spawned.push(body);
-      const id = `conv_review_${spawned.length}`;
-      // The reviewer pins the round and head its prompt names, as the real one copies them.
-      const round = /"round": "([^"]+)"/.exec(body.prompt)?.[1];
-      const head_sha = /"head_sha": "([^"]+)"/.exec(body.prompt)?.[1];
-      const review = w.reviews.shift() ?? SHIP;
-      const pin = (result?: string) => pins.set(id, { state: "Reviewed", status: "done", ...(result !== undefined ? { result } : {}), at: Date.now() });
-      if (review === "dead") dead.add(id);
-      else if (review === "none") pin();
-      else if (review === "garbage") pin("verdict: ship, I think");
-      else if (review === "stale") pin(JSON.stringify({ ...SHIP, round: "round0", head_sha }));
-      else if (review === "forged") {
-        pin();
-        fs.writeFileSync(path.join(w.runDir, "review.json"), JSON.stringify({ ...SHIP, round, head_sha }));
-      } else pin(JSON.stringify({ ...review, round, head_sha }));
-      return reply({ conversation_id: id, short_id: `rev${spawned.length}` });
-    }
-    if (route === "/cli/inbox") {
-      const id = body.session_ids?.[0];
-      return reply({ sessions: [{ id, work_state: "done", is_live: id === CONV, is_killed: false, message_count: id === CONV ? messages : dead.has(id) ? 0 : 4 }] });
-    }
-    if (route === "/cli/sessions/state/get") return reply(pins.get(body.session) ?? null);
-    if (route === "/cli/messages/send") {
-      if (body.to === CONV && isBrief(body.body)) w.commit();
-      messages += 3;
-      return reply({ ok: true });
-    }
-    return reply({ ok: true });
-  }) as typeof fetch;
-  const sent = () => calls.filter((c) => c.route === "/cli/messages/send").map((c) => c.body);
-  return {
-    spawned,
-    sent,
-    briefs: () => sent().filter((m) => isBrief(m.body)).map((m) => m.body as string),
-    failReason: () => calls.find((c) => c.route === "/cli/workflow-runs/progress" && c.body.run_status === "failed")?.body.fail_reason as string | undefined,
-  };
-}
-
-async function run(w: ReturnType<typeof world>, subject = true) {
-  const graph = parseWorkflowSource(BUILTIN_WORKFLOW_TEMPLATES.change);
-  const tip = git(w.root, "rev-parse", "feat");
-  writeFrozenChange(w.runDir, { source: "branch", ...(subject ? { session: CONV.slice(0, 7), conversation: CONV } : {}), base: tip, tip, branch: "feat", worktree: "change-ct-9", paths: ["a.txt"], shared: [], held: [] });
-  console.log = process.env.SHOW_RUN ? origLog : () => {};
-  try {
-    return await runWorkflow(graph, { cwd: w.root, taskId: "ct-9", runId: "run-9", runSession: "conv_run", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1 });
-  } finally {
-    console.log = origLog;
-  }
-}
-
-const count = (calls: string[], c: string) => calls.filter((x) => x === c).length;
+useChangeFlowSandbox();
 
 describe("the shipped change flow", () => {
   test("the builtin reads the same as the template run from disk", () => {
@@ -279,9 +39,11 @@ describe("the shipped change flow", () => {
     const ciCall = fs.readFileSync(path.join(process.env.FAKE_STATE!, "calls.log"), "utf-8").split("\n").find((l) => l.startsWith("flow ci "))!;
     const pushed = JSON.parse(fs.readFileSync(path.join(w.runDir, "pr.json"), "utf-8")).head_sha;
     expect(ciCall).toContain("--run run-9 --node ci");
-    expect(ciCall).toContain(`--head ${pushed}`);
+    // It judges the head pr.json holds on disk, read as JSON (a retest moves it), and that is the head ci.json names.
+    expect(ciCall).toContain("--pushed");
+    expect(JSON.parse(fs.readFileSync(path.join(w.runDir, "ci.json"), "utf-8")).head_sha).toBe(pushed);
     expect(s.briefs()).toEqual([]);
-    expect(s.sent().at(-1).body).toContain("The Ship run on ct-9 is over: Live.");
+    expect(s.sent().at(-1).body).toMatch(/The Ship run on ct-9 is over: Live[.:] /);
   }, 120_000);
 
   test("red CI goes back to the session as one brief with each failure's file, line and excerpt; the fix goes up as the PR again", async () => {
@@ -396,6 +158,17 @@ describe("the shipped change flow", () => {
     expect(s.sent().at(-1).body).toContain("CI did not finish: test-cli still running");
   }, 120_000);
 
+  // ct-102369: a resume is a new attempt, and Merge clears only on CI and a review the server holds for it.
+  test("CI never reported names a resume at PR, which runs CI and a fresh review again on the same change, to Live", async () => {
+    const w = world({ ci: [SILENT, SILENT, GREEN], review: [SHIP, SHIP], merge: ["merged"] });
+    const s = server(w);
+    expect(await run(w)).toBe("failed");
+    expect(s.failReason()).toContain("(`cast workflow resume ct-9 --at pr`)");
+    fs.rmSync(path.join(process.env.FAKE_STATE!, "proof.json")); // the new attempt holds no review from the last one
+    expect(await run(w, true, "pr")).toBe("completed");
+    expect([count(w.calls(), "flow pr"), count(w.calls(), "flow ci"), s.spawned.length]).toEqual([2, 3, 2]);
+  }, 120_000);
+
   test("CI that reports on its second try merges", async () => {
     const w = world({ ci: [SILENT, GREEN], review: [SHIP], merge: ["merged"] });
     const s = server(w);
@@ -437,6 +210,21 @@ describe("the shipped change flow", () => {
     expect(JSON.parse(fs.readFileSync(path.join(w.runDir, "pr.json"), "utf-8")).head_sha).toMatch(/^rebased/);
   }, 120_000);
 
+  test("a merge still in line after its wait runs again in its place, with nothing else asked again; past three it stops still in line, resumable at PR", async () => {
+    const w = world({ ci: [GREEN], review: [SHIP], merge: ["inline", "inline", "merged"] });
+    const s = server(w);
+    expect(await run(w)).toBe("completed");
+    expect(w.calls()).toEqual(["flow pr", "flow ci", "flow verdicts", "flow merge", "flow merge", "flow merge", "flow await-deploy"]);
+    expect(s.briefs()).toEqual([]);
+    const long = world({ ci: [GREEN], review: [SHIP], merge: ["inline", "inline", "inline", "inline"] });
+    const s2 = server(long);
+    expect(await run(long)).toBe("failed");
+    expect(count(long.calls(), "flow merge")).toBe(4);
+    expect(s2.sent().at(-1).body).toContain("stopped at Still in line");
+    expect(s2.failReason()).toContain("The change is not at fault: resume this run at PR (`cast workflow resume ct-9 --at pr`)");
+    expect(s2.sent().at(-1).body).toContain("still waiting for the lease after 40m");
+  }, 120_000);
+
   test("main that keeps moving is retested three times, then the run stops and says why", async () => {
     const w = world({ ci: [GREEN, GREEN, GREEN, GREEN], review: [SHIP], merge: ["retest", "retest", "retest", "retest"] });
     const s = server(w);
@@ -476,18 +264,32 @@ describe("the shipped change flow", () => {
     expect(fs.readFileSync(path.join(process.env.FAKE_STATE!, "deploy-cwd"), "utf-8").trim()).toBe(w.root);
     const deploy = fs.readFileSync(path.join(process.env.FAKE_STATE!, "calls.log"), "utf-8").split("\n").find((l) => l.startsWith("flow await-deploy "))!;
     expect(deploy).toContain(`--merge ${w.runDir}/merge.json`);
-    expect(s.sent().at(-1).body).toContain("The Ship run on ct-9 is over: Live.");
+    expect(s.sent().at(-1).body).toMatch(/The Ship run on ct-9 is over: Live[.:] /);
   }, 120_000);
 
   test("a deploy that fails after the merge tells the session its change landed but did not go live", async () => {
     const w = world({ ci: [GREEN], review: [SHIP], merge: ["merged"] });
+    // Merge puts the change on origin's main, where the run's end reads that it landed.
+    git(w.root, "remote", "add", "origin", w.root);
     fs.writeFileSync(path.join(process.env.FAKE_STATE!, "deploy-fails"), "");
     const s = server(w);
     expect(await run(w)).toBe("failed");
     const end = s.sent().at(-1).body;
     expect(end).toContain("stopped at Deploy failed");
     expect(end).toContain("The change is on the default branch; nothing after this stage ran.");
-    expect(end).not.toContain("was not shipped");
+    expect(end).not.toContain("was not merged");
+  }, 120_000);
+
+  test("a deploy that fails after a merge that took the branch away still says the change landed, from the sha Merge recorded", async () => {
+    const w = world({ ci: [GREEN], review: [SHIP], merge: ["merged-gone"] });
+    git(w.root, "remote", "add", "origin", w.root);
+    fs.writeFileSync(path.join(process.env.FAKE_STATE!, "deploy-fails"), "");
+    const s = server(w);
+    expect(await run(w)).toBe("failed");
+    expect(fs.existsSync(path.join(process.env.FAKE_STATE!, "ws-gone"))).toBe(true);
+    const end = s.sent().at(-1).body;
+    expect(end).toContain("stopped at Deploy failed");
+    expect(end).toContain("The change is on the default branch; nothing after this stage ran.");
   }, 120_000);
 
   test("a session whose fix never turns CI green is briefed three times, then the run stops and says why", async () => {
@@ -497,6 +299,52 @@ describe("the shipped change flow", () => {
     expect(s.briefs()).toHaveLength(3);
     expect(w.calls()).not.toContain("flow merge");
     expect(s.sent().at(-1).body).toContain("sent the change back 3 times");
+  }, 120_000);
+
+  test("a rerun on an unchanged head keeps the reviewer's ship: no reviewer, CI on the one pushed head, the round counter still", async () => {
+    // Red CI the session leaves as it was (it is not the change's, it says): the next round is that head again.
+    const w = world({ ci: [RED, GREEN], review: [SHIP], merge: ["merged"], fixes: [false] });
+    const s = server(w);
+    expect(await run(w)).toBe("completed");
+    expect(s.spawned).toHaveLength(1);
+    expect(w.calls()).toEqual(["flow pr", "flow ci", "flow verdicts", "flow pr", "flow ci", "flow verdicts", "flow merge", "flow await-deploy"]);
+    expect(s.briefRounds()).toEqual([1]);
+    const head = git(w.root, "rev-parse", "feat");
+    // pr.json as the real station writes it, its kept ship naming the head too; CI judged that one head.
+    const onDisk = fs.readFileSync(path.join(w.runDir, "pr.json"), "utf-8");
+    expect(onDisk).toContain('\n  "reviewed": {');
+    expect(JSON.parse(onDisk).reviewed).toEqual({ verdict: "ship", head_sha: head });
+    expect(JSON.parse(fs.readFileSync(path.join(w.runDir, "ci.json"), "utf-8")).head_sha).toBe(head);
+    expect(JSON.parse(fs.readFileSync(path.join(w.runDir, "review.json"), "utf-8"))).toEqual({ verdict: "ship", findings: [], head_sha: head, reused: true });
+  }, 120_000);
+
+  test("a kept ship goes on through a retest: CI judges the rebased head, and the same ship merges it", async () => {
+    const w = world({ ci: [RED, GREEN, GREEN], review: [SHIP], merge: ["retest", "merged"], fixes: [false] });
+    const s = server(w);
+    expect(await run(w)).toBe("completed");
+    expect(s.spawned).toHaveLength(1);
+    expect(count(w.calls(), "flow pr --refresh")).toBe(1);
+    expect(count(w.calls(), "flow ci")).toBe(3);
+    expect(JSON.parse(fs.readFileSync(path.join(w.runDir, "ci.json"), "utf-8")).head_sha).toMatch(/^rebased/);
+  }, 120_000);
+
+  test("a changes verdict on an unchanged head is never kept: a fresh reviewer reads it, and that review is a round", async () => {
+    const w = world({ ci: [GREEN, GREEN, GREEN], review: [CHANGES, CHANGES, SHIP], merge: ["merged"], fixes: [false, true] });
+    const s = server(w);
+    expect(await run(w)).toBe("completed");
+    expect(s.spawned).toHaveLength(3);
+    expect(s.briefs().some((b) => b.includes('"reused"'))).toBe(false);
+    expect(s.briefRounds()).toEqual([1, 2]);
+    expect(JSON.parse(fs.readFileSync(path.join(w.runDir, "review.json"), "utf-8"))).toMatchObject({ verdict: "ship", head_sha: git(w.root, "rev-parse", "feat") });
+  }, 120_000);
+
+  test("only a brief asking for a code change spends a round: a review that never came does not", async () => {
+    // A round with no review, then three red CIs: four briefs, three of them rounds; a fourth round would stop the run.
+    const w = world({ ci: [GREEN, RED, RED, RED, GREEN], review: ["none", "none", SHIP, SHIP, SHIP, SHIP], merge: ["merged"] });
+    const s = server(w);
+    expect(await run(w)).toBe("completed");
+    expect(s.briefs()).toHaveLength(4);
+    expect(s.briefRounds()).toEqual([0, 1, 2, 3]);
   }, 120_000);
 
   test("with no session behind the run, the first finding stops it, saying what CI and the reviewer found", async () => {
@@ -551,7 +399,7 @@ describe("when main is red under the change", () => {
 });
 
 describe("a change that edits CI", () => {
-  test("goes to a person's Ship card once the reviewer says ship, with why on the task, and merges on Ship", async () => {
+  test("goes to a person's approval card once the reviewer says ship, with why on the task, and merges on Ship", async () => {
     const w = world({ ci: [CI_CHANGED], review: [SHIP], gate: "S", merge: ["merged"] });
     const s = server(w);
     expect(await run(w)).toBe("completed");
@@ -571,16 +419,18 @@ describe("a change that edits CI", () => {
     expect(count(w.calls(), "flow pr")).toBe(2);
   }, 120_000);
 
-  test("a question typed at the Ship card goes to the reviewer, and the card asks again", async () => {
-    const w = world({ ci: [CI_CHANGED], review: [SHIP, SHIP], gate: ["does this rename the deploy job?", "S"], merge: ["merged"] });
+  test("a question typed at the approval card goes to the presenter, and the card asks again", async () => {
+    // The reviewer pins ship; the presenter pins its report, once for the card and once after the question.
+    const PRESENTED = { question: "Ship the CI rename?", recommend: "ship", why: "it renames a job", card: true };
+    const w = world({ ci: [CI_CHANGED], review: [SHIP, PRESENTED, PRESENTED], gate: ["does this rename the deploy job?", "S"], merge: ["merged"] });
     const s = server(w);
     expect(await run(w)).toBe("completed");
-    // The reviewer's session hears the question, not the subject session, and no brief goes out.
-    expect(s.sent().filter((m) => String(m.body).includes("does this rename the deploy job?"))).toEqual([]);
-    const asked = s.spawned.filter((x) => String(x.prompt).includes("does this rename the deploy job?"));
-    expect(asked).toHaveLength(1);
-    expect(asked[0]).toMatchObject({ title: "Review · ct-9", review_for_task: "ct-9" });
-    expect(asked[0].prompt).toContain("The person's question at the card");
+    // The presenting session hears the question, not the subject session, and no brief goes out.
+    const presenter = s.spawned.find((x) => String(x.prompt).includes("The flow's reason for asking"));
+    expect(presenter).toBeDefined();
+    const asked = s.sent().filter((m) => String(m.body).includes("does this rename the deploy job?"));
+    expect(asked.map((m) => m.to)).toEqual(["conv_review_2"]);
+    expect(String(asked[0].body)).toContain("The person's question about your decision");
     expect(s.briefs()).toEqual([]);
     expect(w.calls()).toContain("flow merge");
   }, 120_000);
@@ -601,7 +451,7 @@ describe("a change that edits CI", () => {
     expect(s.failReason()).toContain("This change edits CI, so CI can't vouch for it");
   }, 120_000);
 
-  test("one that CI finds red goes back to the session like any red, with no Ship card", async () => {
+  test("one that CI finds red goes back to the session like any red, with no approval card", async () => {
     const w = world({ ci: [{ ...CI_CHANGED, green: false, failing: RED.failing }, GREEN], review: [SHIP, SHIP], gate: "S", merge: ["merged"] });
     const s = server(w);
     expect(await run(w)).toBe("completed");
@@ -676,8 +526,10 @@ describe("what only the machine can fix never reaches the session", () => {
     expect(await run(w)).toBe("completed");
     expect(count(w.calls(), "flow ci")).toBe(2);
     expect(s.briefs()).toHaveLength(1);
-    expect(s.briefs()[0]).toContain("conflicts with the default branch, so GitHub runs no CI on it");
-    expect(s.briefs()[0]).toContain("has a merge conflict with main");
+    // Said once: the brief's lead does not restate what CI's words say (polish round 2).
+    expect(s.briefs()[0]).toContain("cannot merge: #7 has a merge conflict with main, so GitHub runs no CI on it.");
+    expect(s.briefs()[0].match(/runs no CI/g)).toHaveLength(1);
+    expect(s.briefs()[0]).not.toContain("Rebase it and push");
   }, 120_000);
 
   test("a push to the branch while CI waits starts a new round, so the new head is reviewed", async () => {

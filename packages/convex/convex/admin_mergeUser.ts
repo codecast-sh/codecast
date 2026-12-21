@@ -13,6 +13,11 @@ const USER_REFS: Array<{ table: string; field: string; index: string | null }> =
   // App tables with by_user_id (or equivalent leading-on-user) index.
   { table: "daemon_commands", field: "user_id", index: "by_user_pending" },
   { table: "team_memberships", field: "user_id", index: "by_user_id" },
+  // Vault access (vaultAccessSchema.ts): group membership, asks for access, outside input on sessions.
+  // A grant to the old account inside a secret's access list is not rewritten: an admin re-grants it.
+  { table: "team_group_members", field: "user_id", index: null },
+  { table: "secret_access_asks", field: "user_id", index: null },
+  { table: "session_outside_input", field: "user_id", index: null },
   { table: "directory_team_mappings", field: "user_id", index: "by_user_id" },
   { table: "conversations", field: "user_id", index: "by_user_id" },
   { table: "bookmarks", field: "user_id", index: "by_user_id" },

@@ -3,6 +3,7 @@
 //
 // Layout
 //   lib/issueMapping.ts   pure field mapping + conflict policy (S2, S3), unit tested
+//   lib/issueProviders/   one adapter per tracker: its API, payloads, webhook signature (S12)
 //   linearApi.ts          Linear GraphQL client (S5, S6)
 //   githubIssuesApi.ts    GitHub issues REST client (S5, S6)
 //   issueSync.ts          this file: inbound handlers, applyRemote, outbound, sources
@@ -26,21 +27,22 @@ import {
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { issueProviderValidator, issueSyncSourceKindValidator } from "./issueSyncSchema";
+import { pushInOrder, pushStateOf, pushesInOrder, retryPush, stampLost, withPending } from "./issuePush";
 import {
-  diffAgainstTask,
-  githubStateFor,
   kindFromDiff,
-  linearPriorityFor,
-  linearStateFor,
   normalizeGithubComment,
   normalizeGithubIssue,
   normalizeLinearComment,
   normalizeLinearIssue,
+  externalFacts, goneAfter, readAfter, roundFor, stampSeen,
+  type IssueProvider,
   type NormalizedComment,
   type NormalizedIssue,
   type TaskDiff,
 } from "./lib/issueMapping";
-import * as linearApi from "./linearApi";
+import { adapterFor } from "./lib/issueProviders";
+import type { PullResume, ProviderConn } from "./lib/issueProviders/types";
+import { scrubEndpoint } from "./lib/issueEndpoint";
 import * as githubIssuesApi from "./githubIssuesApi";
 import { createDataContext } from "./data";
 import { nextShortId } from "./counters";
@@ -55,9 +57,10 @@ import {
 } from "./tasks";
 import { afterStatusEdges } from "./taskLinks";
 import { recordTaskChange, type TaskChangeBy, type TaskFieldChange } from "./lib/taskHistory";
+import { linkedTaskMoved, movesCriticalPath } from "./lib/priorityLinks";
 import { verifyApiToken } from "./apiTokens";
 import { resolveTaskSpawnDevice } from "./spawn";
-import { connectionReaches, githubDeliveryServesSource, hasPersonalConnection, linearDeliveryServesSource, resolveLinearLabelIds } from "./lib/issueSyncAccess";
+import { connectionReaches, githubDeliveryServesSource, hasPersonalConnection, linearDeliveryServesSource } from "./lib/issueSyncAccess";
 import { teamTaskStatuses } from "@codecast/shared/tasks";
 import { mintProjectShortId } from "./lib/projectShortId";
 import { fireTriggers, maybeDelegate, recordFeedEvent } from "./lib/issueSyncDelegation";
@@ -89,6 +92,7 @@ export const normalizedIssueValidator = v.object({
   remote_created_at: v.optional(v.number()),
   actor: v.optional(v.string()),
   deleted: v.optional(v.boolean()),
+  seen: v.optional(v.record(v.string(), v.string())),
 });
 
 export const normalizedCommentValidator = v.object({
@@ -114,7 +118,7 @@ const RECONCILE_OVERLAP_MS = 5 * 60 * 1000;
 
 export type SourceDoc = {
   _id: Id<"issue_sync_sources">;
-  provider: "linear" | "github";
+  provider: IssueProvider;
   kind: string;
   external_id: string;
   project_id: Id<"projects">;
@@ -210,7 +214,8 @@ function externalFor(
     source_id: source?._id ?? prev?.source_id,
     remote_updated_at: Math.max(issue.remote_updated_at, prev?.remote_updated_at ?? 0),
     synced_at: now,
-    field_ts: prev?.field_ts,
+    field_ts: prev?.field_ts, ...pushStateOf(prev), ...goneAfter(issue),
+    ...readAfter(issue, prev),
     assignee_label: issue.assignee_label,
     state_name: issue.state_name,
     // The error is the last PUSH's verdict, and only the next push may clear
@@ -256,20 +261,11 @@ async function history(
  * repository list), so a stamp per webhook re-pushed half a megabyte to every
  * open tab every few seconds on a busy repository (2026-10-01).
  */
-const HEALTH_STAMP_MS = 60_000;
+export const HEALTH_STAMP_MS = 60_000;
 export async function stampInboundHealth(ctx: any, source: SourceDoc, now: number) {
   await ctx.db.patch(source._id, { last_webhook_at: now, updated_at: now });
   if (!source.team_id) return;
-  const rows = source.provider === "linear"
-    ? [await ctx.db
-      .query("app_installations")
-      .withIndex("by_provider_team", (q: any) => q.eq("provider", "linear").eq("team_id", source.team_id))
-      .first()]
-    : await ctx.db
-      .query("github_app_installations")
-      .withIndex("by_team_id", (q: any) => q.eq("team_id", source.team_id))
-      .collect();
-  for (const row of rows) {
+  for (const row of await adapterFor(source.provider).healthRows(ctx, source)) {
     if (row && !(now - (row.last_webhook_at ?? 0) < HEALTH_STAMP_MS)) await ctx.db.patch(row._id, { last_webhook_at: now });
   }
 }
@@ -524,7 +520,7 @@ export const applyRemote = internalMutation({
   handler: async (ctx, args) => await applyRemoteInner(ctx, args as ApplyArgs),
 });
 
-async function applyRemoteInner(ctx: any, args: ApplyArgs) {
+export async function applyRemoteInner(ctx: any, args: ApplyArgs) {
   const { issue } = args;
   const now = Date.now();
   const source: SourceDoc | null = args.source_id ? await ctx.db.get(args.source_id) : null;
@@ -653,20 +649,6 @@ async function createTaskFromIssue(ctx: any, source: SourceDoc, issue: Normalize
   return await ctx.db.get(id);
 }
 
-/**
- * The fields of `external` that say WHAT the provider holds, as opposed to
- * WHEN we last looked (`synced_at`, `remote_updated_at`). A pull that finds
- * the same issue again moves only the clocks, and a clock alone is not worth a
- * write: S3 says an inbound that changes nothing is a no-op, and a no-op that
- * still patched the row would bump `updated_at` on every reconcile and push
- * the task through the sync log for nothing.
- */
-function externalFacts(ext: any): string {
-  if (!ext) return "";
-  const { synced_at: _s, remote_updated_at: _r, field_ts: _f, ...facts } = ext;
-  return JSON.stringify(facts, Object.keys(facts).sort());
-}
-
 async function updateTaskFromIssue(
   ctx: any,
   source: SourceDoc | null,
@@ -677,13 +659,11 @@ async function updateTaskFromIssue(
   const teamId = task.team_id ?? source?.team_id;
   const assigneeId = await resolveProviderUser(ctx, issue, teamId);
 
-  // A deletion is not a field edit: the row stays (it carries our comments,
-  // sessions and history) and only its status moves (S6). A task already
-  // closed keeps its verdict: trashing a finished issue does not un-finish
-  // the work, it only takes the twin away.
+  // A deletion is not a field edit: the row stays (our comments, sessions, history) and only its
+  // status moves (S6). A task already closed keeps its verdict: trashing it does not un-finish the work.
   const diff: TaskDiff = issue.deleted
     ? (task.status === "dropped" || task.status === "done" ? {} : { status: "dropped" })
-    : diffAgainstTask(task, issue, { assignee: assigneeId ? String(assigneeId) : undefined });
+    : adapterFor(issue.provider).diff(task, issue, { assignee: assigneeId ? String(assigneeId) : undefined });
 
   const external = externalFor(issue, source, now, task.external);
   if (Object.keys(diff).length === 0 && externalFacts(external) === externalFacts(task.external)) {
@@ -702,6 +682,7 @@ async function updateTaskFromIssue(
   const fields = (["status", "title", "assignee", "priority"] as const).filter((f) => diff[f] !== undefined);
   await recordTaskChange(ctx, task._id, SYNC, fields.map((f): TaskFieldChange => [f, task[f], diff[f]]), now);
   await ctx.db.patch(task._id, patch);
+  if (movesCriticalPath(task, patch)) await linkedTaskMoved(ctx, task, patch);
 
   if (diff.status && task.plan_id) {
     await recalcPlanProgress(ctx, task.plan_id, task._id, diff.status);
@@ -710,6 +691,7 @@ async function updateTaskFromIssue(
   // a dropped duplicate hands them to its canonical and a reopen takes back
   // what a supersede moved (TG5).
   await afterStatusEdges(ctx, task, diff.status);
+  await adapterFor(issue.provider).afterUpdate?.(ctx, task, issue, diff, { assignee: assigneeId ? String(assigneeId) : undefined });
   return diff;
 }
 
@@ -831,130 +813,85 @@ async function providerAssignee(
 }
 
 /**
- * The token for a provider call, or null when no connection serves it.
+ * The connection for a provider call, or null when none serves it.
  *
  * The work's team is tried first, then the acting user's personal connection
  * (appDescriptors.ts SCOPE) — so a person who connected Linear or GitHub for
  * themself can import into, and push from, any workspace they work in, while
- * a team that connected its own never borrows a member's grant.
+ * a team that connected its own never borrows a member's grant. How a
+ * provider finds its credential is its adapter's (S12).
  */
-async function tokenFor(
+async function connectionFor(
   ctx: any,
   provider: string,
   teamId: Id<"teams"> | undefined,
   userId: Id<"users">,
   repo?: string,
-): Promise<string | null> {
-  if (provider === "linear") {
-    // Refreshes an expiring or unknown-age token first (Linear rotates 24h
-    // tokens). A missing connection is null like GitHub's; a refresh refusal
-    // is thrown so the source's last_error says "reconnect", not "401".
-    const res = await ctx.runAction(internal.oauthConnectors.getFreshAccessToken, {
-      provider: "linear",
-      team_id: teamId,
-      user_id: userId,
-    });
-    if (res.ok && res.token) return res.token;
-    if (res.error?.startsWith("no_connection")) return null;
-    throw new Error(res.error ?? "Linear token refresh failed");
-  }
-  if (!repo) return null;
-  const installation = teamId
-    ? (await ctx.runQuery(internal.githubApp.getInstallationForRepoInTeam, { repository: repo, team_id: teamId })) ??
-      (await ctx.runQuery(internal.githubApp.getPersonalInstallationForRepo, { repository: repo, user_id: userId }))
-    : await ctx.runQuery(internal.githubApp.getInstallationForRepo, { repository: repo, user_id: userId });
-  if (!installation) return null;
-  const token = await ctx.runAction(internal.githubApp.getInstallationToken, {
-    installation_id: installation.installation_id,
-  });
-  return token?.token ?? null;
+): Promise<ProviderConn | null> {
+  return await adapterFor(provider).connect(ctx, { teamId, userId, repo });
 }
 
+/** An error's message with the token, and a custom endpoint's address and header values (S11), taken out: it is logged and stored as `last_error`. */
+function messageFor(error: unknown, conn: ProviderConn | null): string {
+  return scrubEndpoint(error instanceof Error ? error.message : String(error), conn?.endpoint, conn?.token ? [conn.token] : []);
+}
+
+type PushResult = { pushed?: string[]; skipped?: string; error?: string };
 export const pushTask = internalAction({
-  args: { task_id: v.id("tasks"), fields: v.array(v.string()) },
-  handler: async (ctx, args): Promise<{ pushed?: string[]; skipped?: string; error?: string }> => {
+  args: { task_id: v.id("tasks"), fields: v.array(v.string()), lease: v.optional(v.number()), attempt: v.optional(v.number()), since: v.optional(v.number()) },
+  handler: async (ctx, args): Promise<PushResult> => {
     const info: any = await ctx.runQuery(internal.issueSync.taskPushContext, { task_id: args.task_id });
     if (!info) return { skipped: "no_external" };
-    const ext = info.external;
-    const want = new Set(args.fields);
-
-    try {
-      const token = await tokenFor(ctx, ext.provider, info.team_id, info.user_id, ext.repo);
-      if (!token) return { skipped: "no_connection" };
-
-      if (ext.provider === "linear") {
-        const input: linearApi.LinearIssueInput = {};
-        if (want.has("title")) input.title = info.title;
-        if (want.has("description")) input.description = info.description;
-        if (want.has("priority")) input.priority = linearPriorityFor(info.priority);
-        if (want.has("status") && ext.team_id) {
-          const states = await linearApi.fetchWorkflowStates(token, ext.team_id);
-          const state = linearStateFor(info.status, states, info.status_name);
-          if (state) input.stateId = state.id;
-        }
-        let refused: string[] = [];
-        if (want.has("labels") && ext.team_id) {
-          const labels = await resolveLinearLabelIds(token, ext.team_id, info.labels);
-          input.labelIds = labels.ids;
-          refused = labels.refused;
-        }
-        if (want.has("assignee")) {
-          if (info.assignee_cleared) input.assigneeId = null;
-          else if (info.assignee_emails.length > 0) {
-            const user = await linearApi.findUserByEmail(token, info.assignee_emails);
-            if (user) input.assigneeId = user.id;
-          }
-        }
-        // A parent with no Linear twin is undefined: the issue keeps whatever
-        // parent it has, because we cannot name the new one to Linear.
-        if (want.has("parent_id") && info.parent_issue_id !== undefined) input.parentId = info.parent_issue_id;
-        if (Object.keys(input).length === 0) return { skipped: "nothing_to_push" };
-        await linearApi.updateIssue(token, ext.id, input);
-        if (refused.length > 0) {
-          // The rest of the push landed; the task says which labels did not
-          // and why, instead of the whole write dying on one label. The
-          // provider's set wins on the next inbound (S3), so the history row
-          // is what remains of the label a person put on and Linear refused.
-          await ctx.runMutation(internal.issueSync.stampPushed, {
-            task_id: args.task_id,
-            fields: args.fields,
-            error: `Linear kept these labels off ${ext.identifier}: ${refused.join(", ")}`.slice(0, 500),
-            refused_labels: refused,
-          });
-          return { pushed: args.fields, error: refused.join(", ") };
-        }
-      } else {
-        const patch: githubIssuesApi.GithubIssuePatch = {};
-        if (want.has("title")) patch.title = info.title;
-        if (want.has("description")) patch.body = info.description;
-        if (want.has("status")) Object.assign(patch, githubStateFor(info.status));
-        if (want.has("labels")) patch.labels = info.labels;
-        if (want.has("assignee")) {
-          if (info.assignee_cleared) patch.assignees = [];
-          else if (info.assignee_login) patch.assignees = [info.assignee_login];
-        }
-        if (Object.keys(patch).length === 0) return { skipped: "nothing_to_push" };
-        if (!ext.repo || ext.number == null) return { skipped: "no_repo" };
-        await githubIssuesApi.updateIssue(token, ext.repo, ext.number, patch);
-      }
-
-      await ctx.runMutation(internal.issueSync.stampPushed, { task_id: args.task_id, fields: args.fields });
-      return { pushed: args.fields };
-    } catch (error) {
-      // Never throw out of an outbound push: the write already landed on our
-      // side. Nothing retries it: the 15 minute reconcile only pulls, so the
-      // error stamped below stays on the task until its next edit pushes again (S5).
-      const message = error instanceof Error ? error.message : String(error);
-      console.error(`issueSync.pushTask ${args.task_id}: ${message}`);
-      await ctx.runMutation(internal.issueSync.stampPushed, {
-        task_id: args.task_id,
-        fields: [],
-        error: message.slice(0, 500),
-      });
-      return { error: message };
-    }
+    return pushesInOrder(info.external.provider) ? await pushInOrder<PushResult>(ctx, args, pushNow) : await pushNow(ctx, args, info);
   },
 });
+
+async function pushNow(ctx: any, args: { task_id: Id<"tasks">; fields: string[]; attempt?: number; since?: number }, info: any, lease?: number): Promise<PushResult> {
+  const ext = info.external;
+  // A retry writes what the task holds now, and leaves a field a later push has written since to that push.
+  args = withPending(ext, args);
+  if (args.since !== undefined && args.fields.length === 0) return { skipped: "superseded" };
+  const built = { marks: ext.read_n ?? {}, lease, fields: args.fields };
+  let conn: ProviderConn | null = null;
+  try {
+    conn = await connectionFor(ctx, ext.provider, info.team_id, info.user_id, ext.repo);
+    if (!conn) return { skipped: "no_connection" };
+
+    const outcome = await adapterFor(ext.provider).pushTask(ctx, conn, info, new Set(args.fields));
+    if ("skipped" in outcome) return { skipped: outcome.skipped };
+    if (outcome.refused) {
+      // The rest of the push landed; the task says which labels did not
+      // and why, instead of the whole write dying on one label. The
+      // provider's set wins on the next inbound (S3), so the history row
+      // is what remains of the label a person put on and Linear refused.
+      await ctx.runMutation(internal.issueSync.stampPushed, {
+        task_id: args.task_id,
+        fields: args.fields,
+        seen: outcome.seen,
+        built,
+        error: outcome.refused.note.slice(0, 500),
+        refused_labels: outcome.refused.labels,
+      });
+      return { pushed: args.fields, error: outcome.refused.labels.join(", ") };
+    }
+
+    await ctx.runMutation(internal.issueSync.stampPushed, { task_id: args.task_id, fields: args.fields, seen: outcome.seen, built });
+    return { pushed: args.fields };
+  } catch (error) {
+    // Never throw out of an outbound push: the write already landed on our side. A reconcile only pulls, so
+    // the error stamped below stays until the next edit pushes again (S5), unless the adapter retries this failure.
+    const message = messageFor(error, conn);
+    console.error(`issueSync.pushTask ${args.task_id}: ${message}`);
+    await ctx.runMutation(internal.issueSync.stampPushed, {
+      task_id: args.task_id,
+      fields: [],
+      built,
+      error: message.slice(0, 500),
+    });
+    await retryPush(ctx, adapterFor(ext.provider), error, args);
+    return { error: message };
+  }
+}
 
 /**
  * Record a completed push (S3): `field_ts[field]` is what makes a webhook
@@ -964,6 +901,10 @@ export const stampPushed = internalMutation({
   args: {
     task_id: v.id("tasks"),
     fields: v.array(v.string()),
+    /** What the push wrote, in the provider's own form (a provider with no update time), so its echo reads as unchanged. */
+    seen: v.optional(v.record(v.string(), v.string())),
+    /** What the push began against: the read marks, so `seen` is kept only for a field no read has moved since, and the lease it held and the fields it was writing. */
+    built: v.optional(v.object({ marks: v.record(v.string(), v.number()), lease: v.optional(v.number()), fields: v.optional(v.array(v.string())) })),
     error: v.optional(v.string()),
     /** Labels the provider would not take; recorded in the task's history. */
     refused_labels: v.optional(v.array(v.string())),
@@ -972,10 +913,11 @@ export const stampPushed = internalMutation({
     const task = await ctx.db.get(args.task_id);
     if (!task?.external) return;
     const now = Date.now();
+    if (await stampLost(ctx, task, args, now)) return; // a push whose lease a later one took over records nothing
     const field_ts = { ...(task.external.field_ts ?? {}) };
     for (const field of args.fields) field_ts[field] = now;
     await ctx.db.patch(args.task_id, {
-      external: { ...task.external, field_ts, synced_at: now, last_error: args.error },
+      external: { ...task.external, field_ts, ...stampSeen(task.external, args), synced_at: now, last_error: args.error },
     });
     if (args.refused_labels?.length) {
       await history(ctx, args.task_id, "sync_refused", "labels", undefined, args.refused_labels.join(", "));
@@ -1022,14 +964,11 @@ export const pushComment = internalAction({
     const info: any = await ctx.runQuery(internal.issueSync.commentPushContext, { comment_id: args.comment_id });
     if (!info) return { skipped: "no_external" };
     const ext = info.external;
+    let conn: ProviderConn | null = null;
     try {
-      const token = await tokenFor(ctx, ext.provider, info.team_id, info.user_id, ext.repo);
-      if (!token) return { skipped: "no_connection" };
-      const posted = ext.provider === "linear"
-        ? await linearApi.createComment(token, ext.id, info.text)
-        : ext.repo && ext.number != null
-          ? await githubIssuesApi.createIssueComment(token, ext.repo, ext.number, info.text)
-          : null;
+      conn = await connectionFor(ctx, ext.provider, info.team_id, info.user_id, ext.repo);
+      if (!conn) return { skipped: "no_connection" };
+      const posted = await adapterFor(ext.provider).pushComment(conn, ext, info.text);
       if (!posted) return { skipped: "no_repo" };
       // The id write is what stops the echo: the webhook this post triggers
       // arrives with an id we now recognise and is skipped (S4.4).
@@ -1042,7 +981,7 @@ export const pushComment = internalAction({
       });
       return { pushed: true };
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      const message = messageFor(error, conn);
       console.error(`issueSync.pushComment ${args.comment_id}: ${message}`);
       return { error: message };
     }
@@ -1101,41 +1040,14 @@ export const pushNewTask = internalAction({
     const info: any = await ctx.runQuery(internal.issueSync.newTaskPushContext, { task_id: args.task_id });
     if (!info) return { skipped: "not_pushable" };
     const source = info.source;
+    let conn: ProviderConn | null = null;
     try {
-      const repo = source.provider === "github" ? source.external_id : undefined;
-      const token = await tokenFor(ctx, source.provider, info.team_id, info.user_id, repo);
-      if (!token) return { skipped: "no_connection" };
+      conn = await connectionFor(ctx, source.provider, info.team_id, info.user_id, source.external_id);
+      if (!conn) return { skipped: "no_connection" };
 
-      let issue: NormalizedIssue;
-      if (source.provider === "linear") {
-        const teamId = source.kind === "linear_team" ? source.external_id : source.external_key;
-        if (!teamId) return { skipped: "no_linear_team" };
-        const input: linearApi.LinearIssueInput = {
-          teamId,
-          title: info.title,
-          description: info.description || undefined,
-          priority: linearPriorityFor(info.priority),
-        };
-        if (source.kind === "linear_project") input.projectId = source.external_id;
-        if (info.parent_issue_id) input.parentId = info.parent_issue_id;
-        const states = await linearApi.fetchWorkflowStates(token, teamId);
-        const state = linearStateFor(info.status, states);
-        if (state) input.stateId = state.id;
-        if (info.labels.length > 0) input.labelIds = (await resolveLinearLabelIds(token, teamId, info.labels)).ids;
-        if (info.assignee_emails.length > 0) {
-          const user = await linearApi.findUserByEmail(token, info.assignee_emails);
-          if (user) input.assigneeId = user.id;
-        }
-        issue = normalizeLinearIssue(await linearApi.createIssue(token, input));
-      } else {
-        const created = await githubIssuesApi.createIssue(token, source.external_id, {
-          title: info.title,
-          body: info.description || undefined,
-          labels: info.labels.length > 0 ? info.labels : undefined,
-          assignees: info.assignee_login ? [info.assignee_login] : undefined,
-        });
-        issue = normalizeGithubIssue(created, source.external_id);
-      }
+      const created = await adapterFor(source.provider).createIssue(ctx, conn, source, info);
+      if ("skipped" in created) return { skipped: created.skipped };
+      const { issue } = created;
 
       await ctx.runMutation(internal.issueSync.setTaskExternal, {
         task_id: args.task_id,
@@ -1144,7 +1056,7 @@ export const pushNewTask = internalAction({
       });
       return { created: issue.identifier };
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      const message = messageFor(error, conn);
       console.error(`issueSync.pushNewTask ${args.task_id}: ${message}`);
       return { error: message };
     }
@@ -1174,6 +1086,8 @@ export const markSourceSynced = internalMutation({
     source_id: v.id("issue_sync_sources"),
     error: v.optional(v.string()),
     auth_failed: v.optional(v.boolean()),
+    /** The round the pull read (`comment_round`): pulls that read the same one step it once. */
+    round: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
     const now = Date.now();
@@ -1182,6 +1096,7 @@ export const markSourceSynced = internalMutation({
     const patch: Record<string, any> = { updated_at: now, last_error: args.error };
     if (!args.error) {
       patch.last_synced_at = now;
+      if (args.round !== undefined) patch.comment_round = Math.max(source.comment_round ?? 0, args.round + 1);
       // A parked source that syncs again is healthy again (a refreshed token,
       // a reconnect): flip it back without a manual resume.
       if (source.status === "error") patch.status = "active";
@@ -1208,8 +1123,7 @@ function isAuthFailure(message: string): boolean {
  */
 async function pullSource(ctx: any, source: any, since?: number, resume: PullResume = {}): Promise<{ applied: number; next?: PullResume }> {
   let applied = 0;
-  // Children whose parent had not been applied when they were: a page is
-  // ordered by updatedAt, not by tree, so the parent may follow its child.
+  // Children whose parent had not been applied when they were (a page is ordered by updatedAt, not by tree).
   const pendingParents: Array<{ issue: NormalizedIssue }> = [];
   const applyIssue = async (issue: NormalizedIssue, comments: NormalizedComment[]) => {
     const res: any = await ctx.runMutation(internal.issueSync.applyRemote, { source_id: source._id, issue, comments });
@@ -1221,62 +1135,28 @@ async function pullSource(ctx: any, source: any, since?: number, resume: PullRes
       await ctx.runMutation(internal.issueSync.applyRemote, { source_id: source._id, issue });
     }
   };
-  if (source.provider === "linear") {
-    const token = await tokenFor(ctx, "linear", source.team_id, source.user_id);
-    if (!token) throw new Error("no_connection");
-    let after: string | undefined = resume.after;
-    let more = false;
-    for (let page = 0; page < IMPORT_MAX_PAGES; page++) {
-      more = false;
-      const result = await linearApi.fetchIssuesPage(token, {
-        projectId: source.kind === "linear_project" ? source.external_id : undefined,
-        teamId: source.kind === "linear_team" ? source.external_id : undefined,
-        updatedAfter: since,
-        after,
-        withComments: true,
-      });
-      for (const node of result.nodes) {
-        const issue = normalizeLinearIssue(node);
-        const comments = (node?.comments?.nodes ?? []).map((c: any) =>
-          normalizeLinearComment(c, { issue_id: issue.id }));
-        await applyIssue(issue, comments);
-      }
-      if (!result.hasNextPage || !result.endCursor) break;
-      after = result.endCursor;
-      more = true;
-    }
+  const conn = await connectionFor(ctx, source.provider, source.team_id, source.user_id, source.external_id);
+  if (!conn) throw new Error("no_connection");
+  try {
+    const adapter = adapterFor(source.provider);
+    const { next, seen } = await adapter.pull(
+      conn,
+      source,
+      { since, resume, maxPages: IMPORT_MAX_PAGES },
+      applyIssue,
+    );
     await linkPending();
-    return { applied, ...(more && after ? { next: { after } } : {}) };
+    await adapter.afterPull?.(ctx, conn, source, seen);
+    return { applied, ...(next ? { next } : {}) };
+  } catch (error) {
+    // The token and a custom endpoint's address and headers never reach last_error (S11); an error with nothing to take out is rethrown as it was.
+    const raw = error instanceof Error ? error.message : String(error);
+    const message = messageFor(error, conn);
+    if (message !== raw) throw new Error(message);
+    throw error;
   }
-
-  const repo: string = source.external_id;
-  const token = await tokenFor(ctx, "github", source.team_id, source.user_id, repo);
-  if (!token) throw new Error("no_connection");
-  const firstPage = Math.max(1, resume.page ?? 1);
-  let nextPage: number | undefined;
-  for (let page = firstPage; page < firstPage + IMPORT_MAX_PAGES; page++) {
-    const { issues: rows, raw } = await githubIssuesApi.listIssuesPage(token, repo, { since, page });
-    nextPage = undefined;
-    for (const row of rows) {
-      const issue = normalizeGithubIssue(row, repo);
-      // The comment count is free in the list payload, so an issue nobody has
-      // commented on costs no extra request.
-      const comments = (row?.comments ?? 0) > 0
-        ? (await githubIssuesApi.listIssueComments(token, repo, row.number))
-          .map((c: any) => normalizeGithubComment(c, issue.id))
-        : [];
-      await applyIssue(issue, comments);
-    }
-    // The page GitHub sent, not what is left after pull requests are dropped.
-    if (raw < 100) break;
-    nextPage = page + 1;
-  }
-  await linkPending();
-  return { applied, ...(nextPage ? { next: { page: nextPage } } : {}) };
 }
 
-/** Where a pull that hit IMPORT_MAX_PAGES picks up: GitHub's page number, Linear's cursor. */
-type PullResume = { page?: number; after?: string };
 /** Continuations one import may chain, so a runaway listing ends (50 x 10 pages). */
 const IMPORT_MAX_HOPS = 50;
 
@@ -1286,13 +1166,13 @@ const IMPORT_MAX_HOPS = 50;
  * it at the page cap moved `last_synced_at` past issues never read, and the
  * next reconcile's window then started after them.
  */
-async function finishPull(ctx: any, sourceId: Id<"issue_sync_sources">, since: number | undefined, next: PullResume | undefined, hop: number) {
+async function finishPull(ctx: any, sourceId: Id<"issue_sync_sources">, since: number | undefined, next: PullResume | undefined, hop: number, round?: number) {
   if (next && hop < IMPORT_MAX_HOPS) {
-    await ctx.scheduler.runAfter(0, internal.issueSync.importSource, { source_id: sourceId, since, ...next, hop: hop + 1 });
+    await ctx.scheduler.runAfter(0, internal.issueSync.importSource, { source_id: sourceId, since, ...next, hop: hop + 1, round });
     return;
   }
   if (next) console.error(`issueSync: ${sourceId} still had pages after ${IMPORT_MAX_HOPS} runs; stamped synced without them`);
-  await ctx.runMutation(internal.issueSync.markSourceSynced, { source_id: sourceId });
+  await ctx.runMutation(internal.issueSync.markSourceSynced, { source_id: sourceId, round });
 }
 
 export const importSource = internalAction({
@@ -1303,13 +1183,16 @@ export const importSource = internalAction({
     page: v.optional(v.number()),
     after: v.optional(v.string()),
     hop: v.optional(v.number()),
+    round: v.optional(v.number()),
   },
   handler: async (ctx, args): Promise<{ applied?: number; error?: string }> => {
     const source: any = await ctx.runQuery(internal.issueSync.getSource, { source_id: args.source_id });
     if (!source) return { error: "no_source" };
+    // A chain of continuations keeps the round its first run read, so it steps the count once.
+    const round = args.round ?? roundFor(source);
     try {
-      const { applied, next } = await pullSource(ctx, source, args.since, { page: args.page, after: args.after });
-      await finishPull(ctx, args.source_id, args.since, next, args.hop ?? 0);
+      const { applied, next } = await pullSource(ctx, { ...source, comment_round: round }, args.since, { page: args.page, after: args.after });
+      await finishPull(ctx, args.source_id, args.since, next, args.hop ?? 0, round);
       return { applied };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -1332,7 +1215,7 @@ export const reconcileSources = internalAction({
       try {
         const since = source.last_synced_at ? source.last_synced_at - RECONCILE_OVERLAP_MS : undefined;
         const { next } = await pullSource(ctx, source, since);
-        await finishPull(ctx, source._id, since, next, 0);
+        await finishPull(ctx, source._id, since, next, 0, roundFor(source));
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         console.error(`issueSync.reconcileSources ${source._id}: ${message}`);
@@ -1362,7 +1245,8 @@ async function listSourcesFor(ctx: any, userId: Id<"users">) {
   const out = [];
   for (const row of rows) {
     const project = await ctx.db.get(row.project_id);
-    out.push({ ...row, project_short_id: project?.short_id, project_title: project?.title });
+    const { webhook_secret_enc, ...shown } = row;   // the secret never leaves: the card learns only that one is set
+    out.push({ ...shown, webhook_set: !!webhook_secret_enc, project_short_id: project?.short_id, project_title: project?.title });
   }
   return out.sort((a, b) => (b.created_at ?? 0) - (a.created_at ?? 0));
 }
@@ -1380,7 +1264,7 @@ async function addSourceFor(
   ctx: any,
   userId: Id<"users">,
   args: {
-    provider: "linear" | "github";
+    provider: IssueProvider;
     kind: string;
     external_id: string;
     external_key?: string;
@@ -1531,7 +1415,7 @@ async function removeSourceFor(ctx: any, userId: Id<"users">, id: Id<"issue_sync
  * project is ever deleted on the import's behalf.
  */
 async function isEmptyImportedProject(ctx: any, project: any): Promise<boolean> {
-  if (!/^Imported from (linear|github)$/.test(project.description ?? "")) return false;
+  if (!/^Imported from (linear|github|kaneo)$/.test(project.description ?? "")) return false;
   for (const [table, index] of [
     ["tasks", "by_project_id"],
     ["plans", "by_project_id"],
@@ -1568,56 +1452,14 @@ export const pruneOrphanImportedProjects = internalMutation({
   },
 });
 
-/** Linear teams and projects, or the GitHub repos the team's and the caller's own installations cover. */
+/** The teams and projects, or repos, this workspace's connection can import (S9). */
 async function remoteCandidatesFor(
   ctx: any,
   provider: string,
   teamId: Id<"teams"> | undefined,
   userId: Id<"users">,
 ): Promise<Array<{ kind: string; external_id: string; external_key?: string; name: string; url?: string }>> {
-  if (provider === "linear") {
-    const token = await tokenFor(ctx, "linear", teamId, userId);
-    if (!token) return [];
-    const [teams, projects] = await Promise.all([linearApi.fetchTeams(token), linearApi.fetchProjects(token)]);
-    return [
-      ...teams.map((t) => ({ kind: "linear_team", external_id: t.id, external_key: t.key, name: `${t.key} · ${t.name}` })),
-      ...projects.map((p) => ({
-        kind: "linear_project",
-        external_id: p.id,
-        // The project's team key is what a push needs to create an issue.
-        external_key: p.teams?.nodes?.[0]?.id,
-        name: p.name,
-        url: p.url,
-      })),
-    ];
-  }
-
-  const installations: any[] = await ctx.runQuery(internal.githubApp.installationsForWork, {
-    team_id: teamId,
-    user_id: userId,
-  });
-  const out: Array<{ kind: string; external_id: string; name: string; url?: string }> = [];
-  const seen = new Set<string>();
-  for (const installation of installations) {
-    let repos: Array<{ full_name: string; html_url?: string }> = installation.repositories ?? [];
-    if (installation.repository_selection === "all") {
-      const token = await ctx.runAction(internal.githubApp.getInstallationToken, {
-        installation_id: installation.installation_id,
-      });
-      repos = await githubIssuesApi.listInstallationRepos(token.token);
-    }
-    for (const repo of repos) {
-      if (seen.has(repo.full_name)) continue;
-      seen.add(repo.full_name);
-      out.push({
-        kind: "github_repo",
-        external_id: repo.full_name,
-        name: repo.full_name,
-        url: repo.html_url ?? `https://github.com/${repo.full_name}`,
-      });
-    }
-  }
-  return out;
+  return await adapterFor(provider).listCandidates(ctx, { teamId, userId });
 }
 
 /** The workspace an action should read a connection from, when none was named. */

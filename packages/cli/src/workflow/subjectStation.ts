@@ -6,10 +6,13 @@
 // hears the gate's answer and how the run ended. Everything here is what the
 // runner says to the session and how it reads its change back; the waiting is
 // the runner's own station wait (waitOnStation).
+import { handedRole } from "@codecast/shared/contracts/mergeOff";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { WorkflowGraph } from "./types";
 import { readFrozenChange, type FrozenChange } from "./flowChangeFile.js";
+import { PERSONAL_FLOW_SLUG } from "@codecast/shared/contracts/flowPool";
+import { ownRestartOf } from "@codecast/shared/contracts/runRestart";
 
 export type Subject = { conversationId: string; shortId: string };
 
@@ -88,6 +91,8 @@ export function writersNamed(
   change: { paths: string[]; writers?: Record<string, { conversation: string; session: string }> },
   text: string,
   roots: string[] = [],
+  /** Read only the lines that say something failed, and those beside them: a finding with none names nobody. */
+  opts: { failingOnly?: boolean } = {},
 ): { writers: Writer[]; unclaimed: string[] } {
   const base = (p: string) => p.slice(p.lastIndexOf("/") + 1);
   const sharing = new Map<string, number>();
@@ -105,7 +110,7 @@ export function writersNamed(
   const lines = findingLines(text, roots);
   const namedIn = (subset: string[]) => change.paths.filter((p) => subset.some((l) => tests.get(p)!.some((t) => t.test(l))));
   const strong = namedIn(lines.filter((l) => l.failing).map((l) => l.line));
-  const named = strong.length ? strong : namedIn(lines.map((l) => l.line));
+  const named = strong.length || opts.failingOnly ? strong : namedIn(lines.map((l) => l.line));
   const byWriter = new Map<string, Writer>();
   const unclaimed: string[] = [];
   for (const p of named) {
@@ -170,27 +175,68 @@ export async function findingRoots(cwd: string, worktree: string | undefined): P
   return [...new Set([cwd, at].filter((p): p is string => !!p).flatMap((p) => [p, real(p)]))];
 }
 
-/** How a run ended, said to the session it came from. */
-export function runEndMessage(graph: WorkflowGraph, opts: { taskId?: string; endLabel: string; failed: boolean; failReason?: string; lastOutput?: string; landed?: boolean }): string {
+/**
+ * What the run said last, for its end message: the newest station that printed anything speaks for the run. A
+ * segment's exit steps only say which exit they took, so they are passed over. A station that answered only in JSON
+ * said nothing for a person, so the end gives just its label, and never reaches past it to an older station's words:
+ * a retest that landed a newer commit must not end on the approval's "shipped <the older commit>".
+ */
+export function lastSaid(graph: Pick<WorkflowGraph, "nodes">, completed: readonly string[], context: Record<string, string>): string | undefined {
+  for (const id of [...completed].reverse()) {
+    if (graph.nodes.get(id)?.segment_exit) continue;
+    const out = context[`${id}.output`]?.trim();
+    if (out) return out.startsWith("{") ? undefined : out;
+  }
+  return undefined;
+}
+
+/** How a run ended, said to the session it came from; `detail` (what the last round found) follows the stop's words. */
+export function runEndMessage(graph: WorkflowGraph, opts: { taskId?: string; endLabel: string; failed: boolean; failReason?: string; lastOutput?: string; landed?: boolean; whole?: boolean; detail?: string }): string {
   const flow = graph.label || graph.name;
   const on = opts.taskId ? ` on ${opts.taskId}` : "";
+  const handed = opts.failed ? null : handedRole(opts.lastOutput);
+  // Handed to the role behind the run: nothing merged, and the server ends the run at Live once the role's merge is.
+  if (handed) return `The ${flow} run${on} handed its merge to @${handed}: @${handed}'s merge is off, so @${handed} merges the change itself. The run ends at Live once that merge goes live; nothing is waiting on this session for it meanwhile.`;
   if (!opts.failed) {
-    const said = (opts.lastOutput ?? "").replace(ANSI, "").split("\n").map((l) => l.trim()).filter(Boolean).pop();
-    return `The ${flow} run${on} is over: ${opts.endLabel}.${said && !said.startsWith("{") ? ` ${said}` : ""} Nothing more is waiting on this session for it.`;
+    // A fenced block (a log, a diff) is detail, not the station's last words: its closing fence was quoted as them.
+    const said = (opts.lastOutput ?? "").replace(ANSI, "").replace(/^\s*```[^\n]*\n[\s\S]*?(^\s*```\s*$|(?![\s\S]))/gm, "").split("\n").map((l) => l.trim()).filter(Boolean).pop();
+    // Words that open with the end's own name ("Live: e180ae0 on …") say it once.
+    const words = !said || said.startsWith("{") ? `${opts.endLabel}.` : said.startsWith(`${opts.endLabel}:`) ? (/[.!?]$/.test(said) ? said : `${said}.`) : `${opts.endLabel}. ${said}`;
+    // Words that leave a step to someone (a command to run) are not "nothing more is waiting".
+    return /`[^`]+`/.test(words) ? `The ${flow} run${on} is over: ${words}` : `The ${flow} run${on} is over: ${words} Nothing more is waiting on this session for it.`;
   }
   const why = (opts.failReason ?? "it failed").replace(/^Stopped:\s*/, "").replace(/\.$/, "");
+  // A stop that says all of it (whole_stop, or the runner's own words naming its restart) stands as it is.
+  if (opts.whole || ownRestartOf(opts.failReason)) return `The ${flow} run${on} stopped at ${opts.endLabel}: ${why}.`;
   // A stop after Land leaves the change on the default branch: only what comes after it did not happen.
-  const after = opts.landed ? "The change is on the default branch; nothing after this stage ran." : `The change was not shipped. Run it again with \`cast flow run ${graph.name}\` once it is ready.`;
-  return `The ${flow} run${on} stopped at ${opts.endLabel}: ${why}. ${after}`;
+  // The personal Ship lands with no merge, and runs as `change` in the workspace it ships (flowPool.ts workspacePool).
+  const personal = graph.name === PERSONAL_FLOW_SLUG;
+  const after = opts.landed ? "The change is on the default branch; nothing after this stage ran."
+    : `The change was not ${personal ? "landed" : "merged"}. Run it again with \`cast flow run ${personal ? "change" : graph.name}\` once it is ready.`;
+  return `The ${flow} run${on} stopped at ${opts.endLabel}: ${why}. ${after}${opts.detail ? `\n\n${opts.detail}` : ""}`;
 }
+
+/** The runner's banner for a run that completed: handed to the role behind it, or complete. */
+export const completeBanner = (lastOutput: string | undefined): string => {
+  const role = handedRole(lastOutput);
+  return role ? `Handed to @${role}` : "Workflow complete";
+};
 
 /** Why a run stops when a stage has sent the change back to its session as often as the flow allows. */
 export function sentBackWords(stage: string, times: number): string {
-  return `${stage} sent the change back ${times} times and it still does not pass.`;
+  return `${stage} sent the change back ${times} times, the most one run allows, and the last round still found something to fix.`;
 }
 
-/** A gate's answer, said to the session whose change it was about. */
-export function gateAnswerMessage(gateLabel: string, choice: string, note: string | undefined): string {
+/**
+ * A gate's answer, said to the session whose change it was about. A note that only repeats the choice says nothing.
+ * It names the change (its task, else its branch): a session with several runs in flight hears every run's answer in
+ * the same words, and one that cannot tell them apart spends turns matching each to its run.
+ */
+export function gateAnswerMessage(gateLabel: string, choice: string, note: string | undefined, change?: { taskId?: string; branch?: string }): string {
   const words = choice.replace(/^\[.\]\s*/, "").replace(/\s*::.*$/, "").trim();
-  return `${gateLabel}: ${words}.${note ? ` Their note: ${note}` : ""} The run goes on; this session will hear how it ends.`;
+  const said = (note ?? "").trim();
+  const plain = (s: string) => s.replace(/[.!\s]+$/, "").toLowerCase();
+  const own = said && plain(said) !== plain(words) ? ` Their note: ${/[.!?]$/.test(said) ? said : `${said}.`}` : "";
+  const on = change?.taskId || change?.branch ? ` on ${change.taskId || change.branch}` : "";
+  return `${gateLabel}: ${words}${on}.${own} The run goes on; this session will hear how it ends.`;
 }

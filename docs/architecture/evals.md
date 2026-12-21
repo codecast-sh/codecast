@@ -43,6 +43,7 @@ it stale; `index.ts` captures, replays and gates it.
 | org-review | agent | the org analyzer over a served workspace |
 | role-wake | agent | a role's trigger frame over its served reads |
 | anchor-brief | agent | a standing session's opening, and for a fixture the turns after it |
+| automatic-review | call | codecast's automatic review of a pull request no run is behind (`lib/automaticReview.ts`): one head's diff and the repository's mechanism definition, labelled with the mechanism answer a person expects |
 | card-write | agent | the line's presenting station (`workflow/presenter.md` with `line/card_write.md`), as the runner briefs it: the problem and its findings served from the record, the change built as a git repository in the rep, and the recording guard (`line-present-replay-bin/cast`) keeping the decision and the report it pins; gated on what the line itself refuses (ship over a failing check or a red proof, a finding the problem lacks) |
 | guidance | agent | the codecast sections an install writes into CLAUDE.md, loaded as the run's user-level CLAUDE.md (`prompt-dry-run.ts --claude-md`); each fixture is a request, graded on the first tool the agent reaches for |
 
@@ -60,7 +61,10 @@ inbox; see AGENTS.md "Prompt dry runs"). `--model` is always passed.
 - A call surface runs `--call`: the prompt is the whole user message, the
   system prompt is prod's (one neutral line when prod sends none), there are
   no tools and one turn, and
-  `--max-output-tokens` is prod's `max_tokens`. Three gaps remain. Temperature
+  `--max-output-tokens` is prod's `max_tokens`. A request's `output_schema`
+  goes as `--json-schema`, so a structured answer comes back as prod's does
+  (Claude Code answers it through a tool, so such a run reports two turns and
+  stop reason `tool_use`). Three gaps remain. Temperature
   is a knob `claude -p` cannot set; every `run.json` records `temperatureProd`
   (what each call sent, read from the request prod's builder made) and
   `temperatureReplay: 'cli-default'`. On a subscription login claude adds a
@@ -118,6 +122,7 @@ lists every surface's ref forms.
 | `<callId>` | call-summary | the call's end |
 | `tr-N` | role-wake | a trigger whose reads were captured within the hour by `./evals snapshot role-wake --trigger tr-N --team T --role <handle> --name n` |
 | `<session>[:<line>]` | anchor-brief | a standing session's opening, its reads captured by `./evals snapshot anchor-brief` |
+| `<owner/repo>#<n>@<owner/repo>:<path>` | automatic-review | a pull request's diff as GitHub shows it now, judged by the mechanism file the second part names on that repository's default branch; its label (`{"mechanism": true}`) is the answer a person expects |
 | `<team>:<ct-N>` | route | a task filed in a project or plan: its title and description are the request, the org tree as `cast org ls --team <team> --json` prints it is the roster, and the rule's owner for the task's anchor (`ownerOf`, which the router never sees) is the expected answer |
 | `<snapshotName>` | org-review | a served workspace under `EVALS_HOME/snapshots/org-review/`, such as `union-base8` |
 | `file:<path>` | changes-story, changes-edition | a real story or edition input, from a fixture-shaped file (`{asOf, snapshot}`) kept outside the repo: no access-checked read returns a story's gated inputs. The snapshot must carry `people` (everyone on the team) and, for a story, `withheld` (what the team gate kept out, `[]` when nothing); the no-leak gate reads both, so a file without them is refused |
@@ -778,6 +783,31 @@ inputs (ct-56832). Where that sandbox cannot apply (`prompt-dry-run.ts
 --isolation-check` says why), agent reps run one at a time in a lane beside
 the call reps, and the time estimate counts them that way.
 
+An agent surface whose meta sets `sharePromptCache` (guidance) runs each
+freeze's reps back to back in one slot, freezes side by side. Claude Code
+writes the run's own paths (its memory folder, its CLAUDE.md, its working
+directory) near the top of the prompt, so a rep at a fresh path shared no
+prompt cache past the tool list with any other: every guidance rep paid to
+write its whole CLAUDE.md and seeded transcript into the cache again, at twice
+the input price, which was 80% of what a guidance check cost (ct-113950). Such
+a rep now runs at a seat, a path under `EVALS_HOME/scratch/seats` named by
+everything the prompt's start depends on, and is moved into its run folder
+when it ends, so the next rep of the same prompt reads that start from the
+cache. The cache keeps the hour Claude Code asks for: a five-minute one is
+cheaper to write, but on a loaded machine the harness's own setup and
+teardown between two reps outlast it, and every rep wrote the prefix again.
+A seeded freeze whose working directory is a live checkout gets little from
+this: Claude Code puts that checkout's live `git status` in the prompt ahead
+of the shared part, and it changes whenever anyone edits the repo. Seed new
+freezes in a frozen tree under `EVALS_HOME/trees`.
+
+`./evals line` reads a surface's base side from an earlier run set rather than
+running it again when that set ran, within the last three days and after each
+freeze's label last changed, enough non-dirty reps of every freeze on the same
+surface sources, freeze and model (`reusableBase`). Main's reps do not change
+between edits to a branch, so a second proof against the same base pays only
+for its branch side. `--rerun-base` runs the base anyway.
+
 Two spawned triggers keep it current. Both are `--spawn` (not `--safe`) and
 `--model sonnet`:
 
@@ -844,14 +874,16 @@ which surfaces does this branch touch. It compares each surface's source hash
 at the merge base of `<ref>` and HEAD with the hash at HEAD, and adds any
 surface whose sources are dirty in the checkout. No state is read.
 
-`./evals line --base <ref> [--surfaces a,b] [--freeze id…] [--reps n] [--out
+`./evals line --base <ref> [--surfaces a,b] [--freeze id…] [--guard id…] [--reps n] [--out
 eval-result.json] [--dry]` is the station the line runs (the-line-end-to-end.md
 LE8). It runs `check` on those surfaces twice: in a detached worktree at the
 merge base, then in this tree. Both sides use this tree's eval tool and
 freezes, so they grade alike; a surface adapter the base already had stays the
 base's. Each side is one named batch (`--batch`) and neither moves the cadence
 state (`--no-state`). The `--freeze` ids are the proven freezes, the ones the
-run showed failing on the base; every freeze of the surface still runs.
+run showed failing on the base; every freeze of the surface still runs,
+unless `--guard` names any: then both sides replay only the proven and guard
+freezes, a chosen set that keeps an agent surface's run inside its budget.
 `eval-result.json` (`packages/shared/contracts/evalResult.ts`) holds per
 surface the separation of the branch's scores from the base's, both run sets,
 the gates that failed, the proven freezes and the freezes whose majority

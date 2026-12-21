@@ -227,6 +227,11 @@ export function pendingCapabilityPayload(): CapabilityHeartbeatPayload | undefin
   return undefined;
 }
 
+/** The last inventory collected, sent or not: what an extra server shared `capabilities` is told (servers/shareOut.ts). */
+export function currentCapabilityPayload(): CapabilityHeartbeatPayload | undefined {
+  return cached;
+}
+
 /** Record a delivered beat so the payload stops riding until it changes again
  *  (or the hourly floor comes due). */
 export function markCapabilityPayloadSent(hash: string): void {

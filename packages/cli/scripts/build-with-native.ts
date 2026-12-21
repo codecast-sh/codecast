@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { computeDaemonBuildId, findRepoRoot } from "../src/daemonBuildIdCompute.js";
 
 const args = process.argv.slice(2);
 const target = args.find((arg) => arg.startsWith("--target="))?.split("=")[1];
@@ -32,6 +33,25 @@ const target = args.find((arg) => arg.startsWith("--target="))?.split("=")[1];
  * splitting under `--compile` would cost the win silently.
  */
 const SPLIT_COMPILED_BUILDS = args.includes("--compile") && !args.includes("--splitting");
+
+/**
+ * A compiled cast reads no .env from the directory it starts in. bun's default
+ * for a standalone binary loads it, and everything that cast starts inherits
+ * it: a runner started beside Union's backend .env handed its dead
+ * GITHUB_TOKEN to every station it ran, and gh's credential helper took that
+ * token over the host's own login, so every fetch was refused (Union
+ * ct-102909). A project's CONVEX_URL would point the CLI at another backend
+ * the same way, and a checkout's bunfig.toml preload would run as the user (ct-95521).
+ */
+export const COMPILED_ENV_ARGS = ["--no-compile-autoload-bunfig", "--no-compile-autoload-dotenv"];
+
+/** COMPILED_ENV_ARGS for a compile, less the ones the caller already passes; a compile that turns either autoload back on is refused (ct-95521: a checkout's bunfig.toml preload ran as the user). */
+export function compileIsolationArgs(argv: string[]): string[] {
+  if (!argv.includes("--compile")) return [];
+  const reenabled = argv.find((arg) => /^--compile-autoload-(bunfig|dotenv)\b/.test(arg));
+  if (reenabled) throw new Error(`${reenabled} would let a compiled cast run a checkout's bunfig.toml or .env (ct-95521)`);
+  return COMPILED_ENV_ARGS.filter((flag) => !argv.includes(flag));
+}
 
 /**
  * Files the CLI starts as a `new Worker`. Bun bundles a worker only when the
@@ -88,17 +108,52 @@ const run = (command: string, argv: string[]) => {
 };
 
 const packageVersion = () => JSON.parse(fs.readFileSync(path.join(import.meta.dir, "../package.json"), "utf8")).version as string;
+/**
+ * The daemon build id of the tree being compiled, as the define that carries it
+ * into the bundle (src/daemonBuildId.ts). Hashed here rather than committed, so
+ * it always matches what was compiled and no two changes conflict on it.
+ */
+export const daemonBuildIdDefine = (id = computeDaemonBuildId(findRepoRoot()).id) => ["--define", `CODECAST_DAEMON_BUILD_ID=${JSON.stringify(id)}`];
+
+/**
+ * The signed imsg this release published (imsg-release.ts build), as the define
+ * src/imsg/pin.ts reads: the JSON of imsg.json, which build-binaries.sh exports
+ * as CODECAST_IMSG_PIN, or "" when the build has no imsg. Every target gets it,
+ * so `cast imsg enable` accepts only the bytes this release signed.
+ */
+export const imsgPinDefine = (pin = process.env.CODECAST_IMSG_PIN ?? "") => ["--define", `CODECAST_IMSG_PIN=${JSON.stringify(pin)}`];
+
 const signIdentity = () => (process.env.CODECAST_SKIP_SIGN === "1" ? undefined : process.env.CODECAST_SIGN_IDENTITY);
 
+/**
+ * The codesign argv for one target. `runtime` is the hardened runtime, which
+ * the browser icon helper and the computer helper bundle carry; a bun
+ * `--compile` binary signs without it, the way build-binaries.sh signs the
+ * CLI itself, because JSC needs to JIT. `entitlements` is a plist path.
+ */
+export function codesignArgs(opts: { identity?: string; identifier: string; runtime: boolean; entitlements?: string; target: string }): string[] {
+  return [
+    "--force",
+    "--sign",
+    opts.identity || "-",
+    "--identifier",
+    opts.identifier,
+    ...(opts.runtime ? ["--options", "runtime"] : []),
+    ...(opts.entitlements ? ["--entitlements", opts.entitlements] : []),
+    ...(opts.identity ? ["--timestamp"] : []),
+    opts.target,
+  ];
+}
+
 /** Sign the way the browser icon helper is signed, then prove the signature reads back. */
-function signAndVerify(target: string, identifier: string) {
-  const identity = signIdentity();
-  run("/usr/bin/codesign", ["--force", "--sign", identity || "-", "--identifier", identifier, "--options", "runtime", ...(identity ? ["--timestamp"] : []), target]);
-  run("/usr/bin/codesign", ["--verify", "--strict", target]);
+export function signAndVerify(target: string, identifier: string, entitlements?: string, sign: (argv: string[]) => void = (argv) => run("/usr/bin/codesign", argv)) {
+  sign(codesignArgs({ identity: signIdentity(), identifier, runtime: true, entitlements, target }));
+  sign(["--verify", "--strict", target]);
 }
 
 export const COMPUTER_HELPER_BUNDLE_ID = "sh.codecast.computer";
 export const COMPUTER_HELPER_BUNDLE_NAME = "codecast computer";
+export const COMPUTER_HELPER_ICON = path.join(import.meta.dir, "../../electron/assets/icon.icns");
 
 /**
  * Where the helper payload waits to be bundled. `helperPayload.ts` imports this
@@ -130,6 +185,47 @@ export async function packBrowserExtension(output = BROWSER_EXTENSION_PAYLOAD): 
   return fs.statSync(output).size;
 }
 
+/** The helper's Info.plist. LSUIElement keeps the socket mode out of the Dock;
+ *  the display name is what the TCC dialog and the System Settings row show the
+ *  human. Without NSAppleEventsUsageDescription macOS refuses the Messages
+ *  Automation prompt silently instead of raising it. */
+export function computerHelperInfoPlist(version: string): string {
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>${COMPUTER_HELPER_BUNDLE_ID}</string>
+  <key>CFBundleName</key><string>${COMPUTER_HELPER_BUNDLE_NAME}</string>
+  <key>CFBundleDisplayName</key><string>${COMPUTER_HELPER_BUNDLE_NAME}</string>
+  <key>CFBundleExecutable</key><string>codecast-computer</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
+  <key>CFBundleShortVersionString</key><string>${version}</string>
+  <key>CFBundleVersion</key><string>${version}</string>
+  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>LSUIElement</key><true/>
+  <key>NSAccessibilityUsageDescription</key><string>codecast computer reads and controls app windows for the cast computer command you ran.</string>
+  <key>NSAppleEventsUsageDescription</key><string>codecast sends your messages through Messages when you ask it to.</string>
+</dict>
+</plist>
+`;
+}
+
+/** Under the hardened runtime an Apple event to another app is refused unless
+ *  the responsible app carries this entitlement. imsg is downloaded apart from
+ *  the helper (imsg-release.ts) and sends through osascript as the helper's
+ *  child, so the helper is still the responsible app. */
+export function computerHelperEntitlements(): string {
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.automation.apple-events</key><true/>
+</dict>
+</plist>
+`;
+}
+
 /**
  * Compile the computer helper, wrap it in the app bundle that owns its TCC
  * grant, and write a tar of that bundle to `output`. A directory cannot be
@@ -159,26 +255,15 @@ export function buildComputerHelper(options: { stage: string; output: string; un
   fs.mkdirSync(path.join(bundle, "Contents/MacOS"), { recursive: true });
   fs.copyFileSync(binary, path.join(bundle, "Contents/MacOS/codecast-computer"));
   fs.chmodSync(path.join(bundle, "Contents/MacOS/codecast-computer"), 0o755);
-  // LSUIElement keeps the socket mode out of the Dock; the display name is what
-  // the TCC dialog and the System Settings row show the human.
-  fs.writeFileSync(path.join(bundle, "Contents/Info.plist"), `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>CFBundleIdentifier</key><string>${COMPUTER_HELPER_BUNDLE_ID}</string>
-  <key>CFBundleName</key><string>${COMPUTER_HELPER_BUNDLE_NAME}</string>
-  <key>CFBundleDisplayName</key><string>${COMPUTER_HELPER_BUNDLE_NAME}</string>
-  <key>CFBundleExecutable</key><string>codecast-computer</string>
-  <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>${options.version ?? packageVersion()}</string>
-  <key>CFBundleVersion</key><string>${options.version ?? packageVersion()}</string>
-  <key>LSMinimumSystemVersion</key><string>14.0</string>
-  <key>LSUIElement</key><true/>
-  <key>NSAccessibilityUsageDescription</key><string>codecast computer reads and controls app windows for the cast computer command you ran.</string>
-</dict>
-</plist>
-`);
-  signAndVerify(bundle, COMPUTER_HELPER_BUNDLE_ID);
+  fs.writeFileSync(path.join(bundle, "Contents/Info.plist"), computerHelperInfoPlist(options.version ?? packageVersion()));
+  // The codecast icon, so Finder, the setup window and the System Settings
+  // lists show codecast rather than a blank app.
+  fs.mkdirSync(path.join(bundle, "Contents/Resources"), { recursive: true });
+  fs.copyFileSync(COMPUTER_HELPER_ICON, path.join(bundle, "Contents/Resources/AppIcon.icns"));
+
+  const entitlements = path.join(options.stage, "computer-helper.entitlements");
+  fs.writeFileSync(entitlements, computerHelperEntitlements());
+  signAndVerify(bundle, COMPUTER_HELPER_BUNDLE_ID, entitlements);
 
   run("/usr/bin/tar", ["-cf", options.output, "-C", path.dirname(bundle), path.basename(bundle)]);
   return fs.statSync(options.output).size;
@@ -232,7 +317,7 @@ if (import.meta.main) {
       fs.writeFileSync(COMPUTER_HELPER_PAYLOAD, "");
     }
     console.error(`browser extension: ${await packBrowserExtension()} bytes embedded`);
-    run(process.execPath, ["build", ...args, ...workerBuildArgs(path.join(import.meta.dir, "../src")), ...(SPLIT_COMPILED_BUILDS ? ["--splitting"] : []), ...EXTERNAL_WS, "--define", `CODECAST_MAC_ICON_HELPER=${JSON.stringify(helper)}`]);
+    run(process.execPath, ["build", ...args, ...compileIsolationArgs(args), ...workerBuildArgs(path.join(import.meta.dir, "../src")), ...(SPLIT_COMPILED_BUILDS ? ["--splitting"] : []), ...EXTERNAL_WS, "--define", `CODECAST_MAC_ICON_HELPER=${JSON.stringify(helper)}`, ...daemonBuildIdDefine(), ...imsgPinDefine()]);
     if (SPLIT_COMPILED_BUILDS) dropChunkSourcemaps();
   } finally {
     // Leave the tracked placeholder empty again: the payload belongs in the

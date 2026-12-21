@@ -14,11 +14,16 @@ import { LANE_COPY } from '@codecast/web/components/simple/lane';
 import { PlanPage } from '@/components/hosted/PlanPage';
 import { MailPage } from '@/components/hosted/MailPage';
 import { VaultPage } from './VaultPage';
+import { VoicePage } from './VoicePage';
+import { PhonePage } from './PhonePage';
 import { useTeamRosterIdentity } from '@codecast/web/hooks/useTeamRoster';
 import { peopleOf } from '@codecast/shared/team/memberKind';
+import { decisionAreasPushOn, decisionPrefPins, decisionPushOn, sessionIdleOn } from '@codecast/shared/contracts';
+import { PRIORITY_FOCUS_TOPS, focusTopFor, focusTopLabel, type PriorityFocus } from '@codecast/shared/contracts/priorityFocus';
 import { Text as RNText, TextInput } from '@/components/Themed';
 import { Theme, Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import { copyToClipboard } from '@/lib/clipboard';
+import { webLink } from '@/lib/links';
 import { useAuth } from '@/lib/auth';
 import { appAlert, appPrompt, showActionSheet } from '@/lib/popups';
 import { showNotice } from '@/lib/undoBar';
@@ -27,7 +32,11 @@ import { liveActivityNative } from '@/modules/codecast-live-activity';
 import type { MobileSettingsSection } from '@/lib/settingsSections';
 import { SettingsScroll, SettingsGroup, ToggleRow, NavRow, SettingsSwitch, settingsStyles } from './SettingsUI';
 import { STYLE_ROW_SHOWN, StyleRow } from './StyleRow';
+import { LanguageRow } from './LanguageRow';
 import { TextSizeRow } from './TextSizeRow';
+import { ClearOnPrGroup } from './ClearOnPrGroup';
+import { RecapDefaultRow } from './RecapDefaultRow';
+import { serverImageSource } from '@/lib/serverSources';
 
 export const THEME_OPTIONS = [
   { key: undefined, label: 'System', icon: 'mobile' as const },
@@ -41,12 +50,26 @@ export const STATUS_OPTIONS = [
   { key: 'away', label: 'Away', icon: 'clock-o' as const, color: Theme.accent },
 ] as const;
 
-type NotificationType = 'team_session_start' | 'mention' | 'permission_request' | 'session_idle' | 'session_idle_digest' | 'session_error' | 'task_activity' | 'doc_activity' | 'plan_activity' | 'chat_activity' | 'live_activity' | 'machine_alerts';
+type NotificationType = 'team_session_start' | 'mention' | 'permission_request' | 'agent_notice' | 'session_idle' | 'session_idle_digest' | 'session_error' | 'task_activity' | 'doc_activity' | 'plan_activity' | 'chat_activity' | 'live_activity' | 'machine_alerts' | 'decision' | 'decision_areas';
+
+// Every switch reads as on when unset, except "Session idle", which is off
+// until the person turns it on (shared/contracts/idleDigest.ts), "Decisions",
+// which follows "Mentions" until set, and "Decisions in your areas", which
+// follows "Decisions" (decisionPushPref.ts).
+function prefOn(prefs: Record<string, any> | null | undefined, type: NotificationType): boolean {
+  if (type === 'session_idle') return sessionIdleOn(prefs);
+  if (type === 'decision') return decisionPushOn(prefs);
+  if (type === 'decision_areas') return decisionAreasPushOn(prefs);
+  return prefs?.[type] ?? true;
+}
 
 const SESSION_NOTIFICATIONS: Array<{ type: NotificationType; label: string; description: string }> = [
   { type: 'team_session_start', label: 'Team Sessions', description: 'When a team member starts a session' },
   { type: 'mention', label: 'Mentions', description: 'When someone mentions you' },
+  { type: 'decision', label: 'Decisions', description: "When an agent's card waits on you, or a decision is passed to you" },
+  { type: 'decision_areas', label: 'Decisions in Your Areas', description: "When a teammate's decision is given to you because you cover its project" },
   { type: 'permission_request', label: 'Permission Requests', description: 'When a session needs approval' },
+  { type: 'agent_notice', label: 'Agent Alerts', description: 'When an agent in one of your sessions alerts you directly' },
   { type: 'session_idle', label: 'Session Idle', description: 'When a session is waiting for input' },
   { type: 'session_idle_digest', label: 'Hourly Digest', description: 'Fold waiting sessions into one alert an hour' },
   { type: 'session_error', label: 'Session Errors', description: 'When a session encounters an error' },
@@ -88,7 +111,7 @@ export function UserAvatar({ user, size = 50 }: { user: any; size?: number }) {
   useTheme();
   const initial = user?.name?.[0]?.toUpperCase() || user?.email?.[0]?.toUpperCase() || '?';
   if (user?.github_avatar_url) {
-    return <Image source={{ uri: user.github_avatar_url }} style={{ width: size, height: size, borderRadius: size / 2 }} />;
+    return <Image source={serverImageSource(user.github_avatar_url)} style={{ width: size, height: size, borderRadius: size / 2 }} />;
   }
   return (
     <RNView style={[styles.avatar, { width: size, height: size, borderRadius: size / 2 }]}>
@@ -196,6 +219,10 @@ function ProfilePage() {
         />
       </SettingsGroup>
 
+      <ClearOnPrGroup />
+
+      <RecapDefaultRow />
+
       <SettingsGroup title="Danger Zone" footnote="Permanently delete your account and all data. This cannot be undone.">
         <NavRow
           icon="trash"
@@ -218,33 +245,35 @@ export function useNotificationToggles() {
       team_session_start: true,
       mention: true,
       permission_request: true,
-      session_idle: true,
       session_error: true,
       task_activity: true,
       doc_activity: true,
       plan_activity: true,
     };
 
-    const currentVal = (currentPrefs as any)[type] ?? true;
+    const currentVal = prefOn(currentPrefs, type);
     // The server ends an activity it started; one the app began on a phone
     // without push-to-start is only addressable from here.
     if (type === 'live_activity' && currentVal) liveActivityNative?.endAll().catch(() => {});
     updatePrefs({
       notification_preferences: {
         ...currentPrefs,
-        session_idle: currentPrefs.session_idle ?? true,
+        session_idle: sessionIdleOn(currentPrefs),
         session_idle_digest: (currentPrefs as any).session_idle_digest ?? true,
         session_error: currentPrefs.session_error ?? true,
         task_activity: currentPrefs.task_activity ?? true,
         doc_activity: currentPrefs.doc_activity ?? true,
         plan_activity: currentPrefs.plan_activity ?? true,
         chat_activity: (currentPrefs as any).chat_activity ?? true,
+        // Flipping a switch another still follows pins the follower where it
+        // reads now, so muting mentions no longer mutes decisions.
+        ...decisionPrefPins(currentPrefs as any, type),
         [type]: !currentVal,
       },
     });
   }, [currentUser, updatePrefs]);
 
-  const isOn = (type: NotificationType) => (currentUser?.notification_preferences as any)?.[type] ?? true;
+  const isOn = (type: NotificationType) => prefOn(currentUser?.notification_preferences, type);
   return { currentUser, updatePrefs, toggleType, isOn };
 }
 
@@ -276,7 +305,12 @@ function NotificationsPage() {
           label="Push Notifications"
           description="Receive notifications for team activity"
           value={enabled}
-          onValueChange={() => updatePrefs({ notifications_enabled: !currentUser?.notifications_enabled })}
+          onValueChange={() => {
+            // Off means off: the Lock Screen strip goes too, from here at once
+            // (the server ends it as well, and holds any new one).
+            if (enabled) liveActivityNative?.endAll().catch(() => {});
+            updatePrefs({ notifications_enabled: !currentUser?.notifications_enabled });
+          }}
         />
       </SettingsGroup>
 
@@ -292,7 +326,10 @@ function NotificationsPage() {
             {Platform.OS === 'ios' && toggleRow({ type: 'live_activity', label: 'Lock Screen', description: 'A Live Activity with every running agent, on the Lock Screen and in the Dynamic Island' })}
           </SettingsGroup>
 
-          <SettingsGroup title="Sessions">{SESSION_NOTIFICATIONS.map(toggleRow)}</SettingsGroup>
+          <SettingsGroup title="Sessions">
+            {SESSION_NOTIFICATIONS.map(toggleRow)}
+            <PriorityFocusRows />
+          </SettingsGroup>
           <SettingsGroup title="Tasks, docs and plans">{WORK_NOTIFICATIONS.map(toggleRow)}</SettingsGroup>
 
           {teammates.length > 0 && (
@@ -311,6 +348,45 @@ function NotificationsPage() {
         </>
       )}
     </SettingsScroll>
+  );
+}
+
+/** "Only my top priorities" (shared/contracts/priorityFocus): one row per
+ *  workspace the person works in (each team, then Personal), All or a top N. */
+function PriorityFocusRows() {
+  const focus = useInboxStore((s) => (s.currentUser as any)?.priority_focus) as PriorityFocus | undefined;
+  const me = useInboxStore((s) => s.currentUser?._id);
+  const teams = useInboxStore((s) => s.teams);
+  const setTop = useInboxStore((s) => s.setPriorityFocus);
+  if (!me) return null;
+  const workspaces = [
+    ...[...(teams ?? [])]
+      .filter((t: any) => t?._id && t.name)
+      .sort((a: any, b: any) => a.name.localeCompare(b.name))
+      .map((t: any) => ({ key: `team:${t._id}`, name: t.name as string })),
+    { key: `user:${me}`, name: 'Personal' },
+  ];
+  return (
+    <>
+      {workspaces.map((w) => {
+        const top = focusTopFor(focus, w.key);
+        const label = workspaces.length > 1 ? `Top Priorities in ${w.name}` : 'Top Priorities';
+        const pick = () => showActionSheet(label, [null, ...PRIORITY_FOCUS_TOPS].map((n) => ({
+          label: focusTopLabel(n),
+          selected: n === top,
+          onPress: () => setTop(w.key, n),
+        })));
+        return (
+          <NavRow
+            key={w.key}
+            label={label}
+            description="Only sessions on your top priorities buzz you. The rest land in the bell"
+            detail={focusTopLabel(top)}
+            onPress={pick}
+          />
+        );
+      })}
+    </>
   );
 }
 
@@ -348,6 +424,7 @@ function AppearancePage() {
           }
         />
         {STYLE_ROW_SHOWN ? <StyleRow /> : null}
+        <LanguageRow />
         <TextSizeRow />
         <ToggleRow
           label="Image Thumbnails"
@@ -402,7 +479,7 @@ function SecurityPage() {
         )}
       </SettingsGroup>
       <SettingsGroup>
-        <NavRow icon="key" label="Touch ID" description="Passkeys for the Vault" onPress={() => router.push('/passkeys')} />
+        <NavRow icon="key" label="Passkeys" description="Confirm Vault actions" onPress={() => router.push('/passkeys')} />
       </SettingsGroup>
     </SettingsScroll>
   );
@@ -413,7 +490,7 @@ function TeamPage() {
   const currentUser = useSettingsUser();
   const { activeTeamId, activeTeam } = useActiveTeamSettings();
   const regenerateInvite = useMutation(api.teams.regenerateInviteCode);
-  const inviteUrl = activeTeam?.invite_code ? `https://codecast.sh/join/${activeTeam.invite_code}` : null;
+  const inviteUrl = activeTeam?.invite_code ? webLink(`/join/${activeTeam.invite_code}`) : null;
 
   const handleShareInvite = useCallback(async () => {
     if (!inviteUrl) return;
@@ -559,6 +636,8 @@ export const SETTINGS_PAGES: Record<string, { title: string; Page: ComponentType
   about: { title: 'About', Page: AboutPage },
   plan: { title: 'Plan', Page: PlanPage },
   mail: { title: LANE_COPY.connections.mail, Page: MailPage },
+  voice: { title: 'Voice', Page: VoicePage },
+  phone: { title: 'Phone', Page: PhonePage },
 } satisfies Record<MobileSettingsSection, { title: string; Page: ComponentType }>;
 
 const styles = themedStyles((Theme) => StyleSheet.create({

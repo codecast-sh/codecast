@@ -161,6 +161,25 @@ export const REMOTE_DEVICE_MARKER_REL = ".codecast/remote-device";
 const REMOTE_DEVICE_MARKER = path.join(defaultConfigDir(), "remote-device");
 let cachedRemoteMarker: boolean | null = null;
 
+/**
+ * The marker's verdict for a whole test run, pinned by the cli test preload
+ * (src/test-helpers/remoteMarker.ts) on globalThis under this registered
+ * symbol, so the preload sets it before any test loads this module and the
+ * CLI's boot graph gains no file. Null outside tests.
+ */
+export const REMOTE_MARKER_PIN_KEY = Symbol.for("codecast.remoteMarkerTestPin");
+export function pinnedRemoteMarker(): boolean | null {
+  const pin = (globalThis as Record<symbol, unknown>)[REMOTE_MARKER_PIN_KEY];
+  return typeof pin === "boolean" ? pin : null;
+}
+
+/** Tests fix the marker's verdict, so a host that carries one, like a cloud
+ *  box, runs them as any laptop would. null clears the override: under the cli
+ *  test preload that returns to its pinned verdict, never to the disk. */
+export function setRemoteMarkerForTests(marker: boolean | null): void {
+  cachedRemoteMarker = marker;
+}
+
 /** The remote verdict from its two sources: the launch environment, and the marker on disk. */
 export function resolveRemoteDevice(input: { env: string | undefined; marker: boolean }): boolean {
   return input.env === "1" || input.marker;
@@ -174,6 +193,8 @@ export function resolveRemoteDevice(input: { env: string | undefined; marker: bo
  * Reading never writes the marker: only a daemon's start records it.
  */
 export function isRemoteDevice(): boolean {
+  const pinned = cachedRemoteMarker === null ? pinnedRemoteMarker() : null;
+  if (pinned !== null) return resolveRemoteDevice({ env: process.env.CODECAST_REMOTE_DEVICE, marker: pinned });
   if (cachedRemoteMarker === null) {
     try {
       cachedRemoteMarker = fs.existsSync(REMOTE_DEVICE_MARKER);
@@ -195,6 +216,9 @@ export function isRemoteDevice(): boolean {
  */
 export function recordRemoteLaunch(): void {
   if (process.env.CODECAST_REMOTE_DEVICE !== "1") return;
+  // The path was fixed from the real config dir at load, so under the test
+  // preload a write would mark the host itself remote.
+  if (pinnedRemoteMarker() !== null) return;
   try {
     if (fs.existsSync(REMOTE_DEVICE_MARKER)) return;
     fs.mkdirSync(path.dirname(REMOTE_DEVICE_MARKER), { recursive: true, mode: 0o700 });

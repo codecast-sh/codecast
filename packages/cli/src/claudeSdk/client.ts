@@ -36,10 +36,13 @@ const REQUEST_TIMEOUT_MS = 30_000;
 export { isPidAlive as pidAlive };
 
 /**
- * Is this pid a live SDK host? A pid recorded before a reboot can belong to
- * any process now, so the command line has to name the host entry too.
+ * Is this pid the live SDK host of `sessionId`? A recorded pid can belong to
+ * any process once its host is gone, another session's host included (pid
+ * 3362 outlived its host by a day as a different host, and every delivery to
+ * the first session dialed a dead socket for hours), so the command line has
+ * to name this session's own spec file.
  */
-export async function hostProcessAlive(pid: number | undefined | null): Promise<boolean> {
+export async function hostProcessAlive(pid: number | undefined | null, sessionId: string, dir?: string): Promise<boolean> {
   if (!isPidAlive(pid)) return false;
   // Async: the daemon's loop must not wait on ps, which takes seconds on a loaded machine.
   let stdout: string;
@@ -51,7 +54,7 @@ export async function hostProcessAlive(pid: number | undefined | null): Promise<
     return code !== 1;
   }
   // A killed host its parent has not reaped yet is a zombie: gone, though kill(pid, 0) still answers.
-  return !stdout.trimStart().startsWith("Z") && stdout.includes("_claude-sdk-host");
+  return !stdout.trimStart().startsWith("Z") && stdout.includes("_claude-sdk-host") && stdout.includes(sdkHostPaths(sessionId, dir).spec);
 }
 
 export function readHostState(sessionId: string, dir?: string): SdkHostState | null {
@@ -65,6 +68,7 @@ export function readHostState(sessionId: string, dir?: string): SdkHostState | n
 export class SdkHostClient extends EventEmitter<SdkHostClientEvents> {
   readonly sessionId: string;
   readonly paths: SdkHostPaths;
+  private readonly dir: string | undefined;
   private socket: net.Socket | null = null;
   private connecting: Promise<void> | null = null;
   private waiters = new Map<string, { resolve: (f: Extract<HostFrame, { type: "reply" }>) => void; timer: ReturnType<typeof setTimeout> }>();
@@ -75,6 +79,7 @@ export class SdkHostClient extends EventEmitter<SdkHostClientEvents> {
   constructor(sessionId: string, dir?: string) {
     super();
     this.sessionId = sessionId;
+    this.dir = dir;
     this.paths = sdkHostPaths(sessionId, dir);
   }
 
@@ -185,7 +190,7 @@ export class SdkHostClient extends EventEmitter<SdkHostClientEvents> {
 
   /** A host is gone only when its process is: a host too busy to answer under load is still the session's. */
   private reconnectWhileAlive(delayMs: number): void {
-    void hostProcessAlive(this._state?.pid).then((alive) => {
+    void hostProcessAlive(this._state?.pid, this.sessionId, this.dir).then((alive) => {
       if (this.closed || this.goneReported) return;
       if (!alive) return this.reportGone("host process ended");
       setTimeout(() => {
@@ -337,7 +342,7 @@ export async function launchSdkHost(spec: SdkLaunchSpec, opts: LaunchHostOptions
  */
 export async function attachSdkHost(sessionId: string, dir?: string, waitMs = 60_000): Promise<SdkHostClient | null> {
   const state = readHostState(sessionId, dir);
-  if (!state || !(await hostProcessAlive(state.pid))) return null;
+  if (!state || !(await hostProcessAlive(state.pid, sessionId, dir))) return null;
   const client = new SdkHostClient(sessionId, dir);
   const deadline = Date.now() + waitMs;
   for (;;) {
@@ -345,7 +350,7 @@ export async function attachSdkHost(sessionId: string, dir?: string, waitMs = 60
       await client.connect();
       return client;
     } catch (err) {
-      if (!(await hostProcessAlive(state.pid))) return null;
+      if (!(await hostProcessAlive(state.pid, sessionId, dir))) return null;
       if (Date.now() > deadline) throw new Error(`Claude SDK host ${state.pid} for ${sessionId} is running but not answering: ${(err as Error).message}`);
       await new Promise((r) => setTimeout(r, 500));
     }

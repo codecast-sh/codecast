@@ -29,13 +29,14 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { getAuthenticatedUserId } from "./pendingMessages";
 import { spendCapsOf, withSpendCap } from "./lib/spendCaps";
 import { isTeamMember } from "./privacy";
-import { profileHasSetupToken } from "./ccAccountsShared";
+import { profileCanRun, profileHasSetupToken, profileNeedsSignIn } from "./ccAccountsShared";
 import { normalizeEmail } from "./lib/sessionAccount";
 export { normalizeEmail };
 import { dayStartUtc } from "./lib/userSend";
+import { isCiReservation } from "@codecast/shared/contracts";
+import { Share } from "./lib/personalShares";
 
 type Ctx = { db: any };
-type Share = Doc<"account_shares">;
 
 /** A machine that has not been seen for this long gets no copy. */
 export const POOL_DEVICE_STALE_MS = 30 * 24 * 60 * 60 * 1000;
@@ -43,7 +44,6 @@ export const POOL_DEVICE_STALE_MS = 30 * 24 * 60 * 60 * 1000;
 export const POOL_SPLIT_DAYS = 7;
 /** A holder unseen this long stops sealing; another of the owner's machines with the token takes over. */
 export const SEALER_STALE_MS = 3 * 24 * 60 * 60 * 1000;
-const HOUR_MS = 60 * 60 * 1000;
 
 
 /** The profile name a pool copy takes on a teammate's machine. The daemon
@@ -97,17 +97,29 @@ export function deviceMayHold(share: Share, device: HoldingDevice, ownerRows: Sh
 /** One account in one pool, as the web keys it before the server row exists. */
 export const poolShareKey = (email: string, teamId?: string | null) => `${normalizeEmail(email)}|${teamId ?? "personal"}`;
 
+/** Is this user on this team? PoolReads passes a memoized one. */
+type MemberCheck = (userId: Id<"users">, teamId: Id<"teams">) => Promise<boolean>;
+
 /** A team share counts while its contributor is still on its team; a personal one always. */
-export async function shareCounts(ctx: Ctx, share: Share): Promise<boolean> {
-  return !share.team_id || isTeamMember(ctx, share.user_id, share.team_id);
+export async function shareCounts(
+  ctx: Ctx,
+  share: Share,
+  member: MemberCheck = (u, t) => isTeamMember(ctx, u, t),
+): Promise<boolean> {
+  return !share.team_id || member(share.user_id, share.team_id);
 }
 
 /** May `userId`'s machines draw on this share? The owner's always; a
  *  teammate's while both people are on the team. */
-export async function mayDraw(ctx: Ctx, share: Share, userId: Id<"users">): Promise<boolean> {
+export async function mayDraw(
+  ctx: Ctx,
+  share: Share,
+  userId: Id<"users">,
+  member: MemberCheck = (u, t) => isTeamMember(ctx, u, t),
+): Promise<boolean> {
   if (String(userId) === String(share.user_id)) return true;
   if (!share.team_id) return false;
-  return (await shareCounts(ctx, share)) && (await isTeamMember(ctx, userId, share.team_id));
+  return (await shareCounts(ctx, share, member)) && (await member(userId, share.team_id));
 }
 
 /** Every row of one account: what servingRow decides between. */
@@ -118,6 +130,15 @@ async function accountRows(ctx: Ctx, userId: Id<"users">, email: string): Promis
 /** The holder's own profile for the shared account, or undefined. */
 function holderProfile(holder: Doc<"devices"> | null, email: string) {
   return holder?.cc_accounts?.profiles.find((p) => !p.pool_share_id && p.email && normalizeEmail(p.email) === email);
+}
+
+/** The machine keeps the account as its own login and that login can still
+ *  run sessions. A dead own copy (its saved login refused, or its launch
+ *  credential past its lifetime with no live setup-token) does not count, so
+ *  the machine draws the pool's copy instead of losing the account. */
+function keepsLiveOwnCopy(device: Doc<"devices">, email: string, now: number): boolean {
+  const own = holderProfile(device, email);
+  return !!own && profileCanRun(own, now);
 }
 
 /** A share by the id a heartbeat reported, or null for one that is gone or malformed. */
@@ -153,6 +174,80 @@ async function holderDevice(ctx: Ctx, share: Share, now = Date.now()): Promise<D
 }
 
 /**
+ * The rows one pool read keeps going back to, each read once. Overlaying a
+ * machine's profiles asks, per pool copy and per unmeasured email, for the
+ * holder's whole devices list (rows of several KB, up to ~70 KB), the viewer's
+ * teams and every member of them, and the same membership checks again; the
+ * web's account list overlays every machine it shows. Without this the same
+ * rows were read dozens of times a call (listAccountProfiles: ~5.7 MB a call,
+ * ~200 GB an hour). Only for reads with no write between them: a caller makes
+ * one per query, or per overlay inside a mutation.
+ */
+export class PoolReads {
+  private memo = new Map<string, Promise<any>>();
+  constructor(readonly ctx: Ctx) {}
+
+  private once<T>(key: string, read: () => Promise<T>): Promise<T> {
+    let hit = this.memo.get(key);
+    if (!hit) {
+      hit = read();
+      this.memo.set(key, hit);
+    }
+    return hit;
+  }
+
+  /** Seed a user's devices the caller already read. */
+  knowDevices(userId: Id<"users">, devices: Doc<"devices">[]): void {
+    this.memo.set(`devices|${userId}`, Promise.resolve(devices));
+  }
+
+  devices(userId: Id<"users">): Promise<Doc<"devices">[]> {
+    return this.once(`devices|${userId}`, () => ownerDevices(this.ctx, userId));
+  }
+
+  member(userId: Id<"users">, teamId: Id<"teams">): Promise<boolean> {
+    return this.once(`member|${userId}|${teamId}`, () => isTeamMember(this.ctx, userId, teamId));
+  }
+
+  rows(userId: Id<"users">, email: string): Promise<Share[]> {
+    return this.once(`rows|${userId}|${email}`, () => accountRows(this.ctx, userId, email));
+  }
+
+  share(id: string): Promise<Share | null> {
+    return this.once(`share|${id}`, () => shareById(this.ctx, id));
+  }
+
+  /** The user and everyone on a team with them. */
+  teammates(userId: Id<"users">): Promise<string[]> {
+    return this.once(`teammates|${userId}`, async () => {
+      const ids = new Set<string>([String(userId)]);
+      const memberships = await this.ctx.db
+        .query("team_memberships")
+        .withIndex("by_user_id", (q: any) => q.eq("user_id", userId))
+        .collect();
+      for (const membership of memberships) {
+        if (!membership.team_id) continue;
+        const members = await this.ctx.db
+          .query("team_memberships")
+          .withIndex("by_team_id", (q: any) => q.eq("team_id", membership.team_id))
+          .collect();
+        for (const member of members) ids.add(String(member.user_id));
+      }
+      return [...ids];
+    });
+  }
+
+  /** mayDraw over memoized membership reads. */
+  mayDraw(share: Share, userId: Id<"users">): Promise<boolean> {
+    return mayDraw(this.ctx, share, userId, (u, t) => this.member(u, t));
+  }
+
+  async holder(share: Share, now = Date.now()): Promise<Doc<"devices"> | null> {
+    return sealerFor(share, await this.devices(share.user_id), now);
+  }
+}
+
+/**
  * The machines that should hold a copy of a share: every machine that may hold
  * it (deviceMayHold: the owner's through servingRow, a teammate's while
  * the share counts), can receive a sealed secret and was seen recently. Not a
@@ -173,7 +268,9 @@ export async function eligibleTargets(ctx: Ctx, share: Share, now: number): Prom
     const devices = await ownerDevices(ctx, uid as Id<"users">);
     for (const d of devices) {
       if (!deviceMayHold(share, d, rows) || !d.provider_key_pubkey || now - (d.last_seen ?? 0) > POOL_DEVICE_STALE_MS) continue;
-      if (holderProfile(d, share.email)) continue;
+      // A CI machine holds no one's account: nothing is sealed to it.
+      if (isCiReservation(d)) continue;
+      if (keepsLiveOwnCopy(d, share.email, now)) continue;
       out.push(d);
     }
   }
@@ -376,6 +473,9 @@ export const poolForDevice = query({
       .withIndex("by_user_device", (q: any) => q.eq("user_id", userId).eq("device_id", args.device_id))
       .collect();
     const self = devices.find((d) => d.device_id === args.device_id);
+    // A CI machine draws nothing: answering no copies makes its daemon remove every pool profile it installed
+    // (ccPool.ts runPoolPass), with the cast already on the host.
+    if (isCiReservation(self)) return { seal, copies: [] };
     const copies = [];
     for (const copy of mine) {
       const share: Share | null = await ctx.db.get(copy.share_id);
@@ -469,31 +569,18 @@ function accountUsage(holderUsage: any, drawerUsage: any): any {
  *  local copy the pool pass never stamped. A copy whose own holder has no
  *  reading must not be the meter: auto-switch scores "no reading" as unknown
  *  and leaves the account for whichever other login has a number. */
-async function bestSharedUsage(ctx: Ctx, userId: Id<"users">, emails: readonly string[]): Promise<any | undefined> {
+async function bestSharedUsage(reads: PoolReads, userId: Id<"users">, emails: readonly string[]): Promise<any | undefined> {
   const want = normalizeEmail(emails[0] ?? "");
   if (!want) return undefined;
-  const userIds = new Set<string>([String(userId)]);
-  const memberships = await ctx.db
-    .query("team_memberships")
-    .withIndex("by_user_id", (q: any) => q.eq("user_id", userId))
-    .collect();
-  for (const membership of memberships) {
-    if (!membership.team_id) continue;
-    const members = await ctx.db
-      .query("team_memberships")
-      .withIndex("by_team_id", (q: any) => q.eq("team_id", membership.team_id))
-      .collect();
-    for (const member of members) userIds.add(String(member.user_id));
-  }
   let best: { at: number; usage: any } | undefined;
-  for (const uid of userIds) {
+  for (const uid of await reads.teammates(userId)) {
     const seen = new Set<string>();
     for (const raw of emails) {
-      for (const share of await accountRows(ctx, uid as Id<"users">, raw)) {
+      for (const share of await reads.rows(uid as Id<"users">, raw)) {
         if (seen.has(String(share._id)) || normalizeEmail(share.email) !== want) continue;
         seen.add(String(share._id));
-        if (!(await mayDraw(ctx, share, userId))) continue;
-        const holder = holderProfile(await holderDevice(ctx, share), share.email);
+        if (!(await reads.mayDraw(share, userId))) continue;
+        const holder = holderProfile(await reads.holder(share), share.email);
         const usage = holder?.usage;
         const at = usage?.fetched_at;
         if (!usage || typeof at !== "number" || at <= 0) continue;
@@ -509,7 +596,7 @@ async function bestSharedUsage(ctx: Ctx, userId: Id<"users">, emails: readonly s
  *  named like one (`pool-…`), so an ordinary account that has not been probed
  *  yet does not pay for a team scan. */
 async function fillUnmeasuredSharedUsage<P extends { name?: string; email?: string; pool_share_id?: string; usage?: any }>(
-  ctx: Ctx,
+  reads: PoolReads,
   userId: Id<"users">,
   profiles: P[],
 ): Promise<P[]> {
@@ -529,7 +616,7 @@ async function fillUnmeasuredSharedUsage<P extends { name?: string; email?: stri
   if (need.size === 0) return profiles;
   const meters = new Map<string, any>();
   for (const key of need) {
-    const usage = await bestSharedUsage(ctx, userId, rawByEmail.get(key) ?? []);
+    const usage = await bestSharedUsage(reads, userId, rawByEmail.get(key) ?? []);
     if (usage) meters.set(key, usage);
   }
   if (meters.size === 0) return profiles;
@@ -549,26 +636,62 @@ async function fillUnmeasuredSharedUsage<P extends { name?: string; email?: stri
  * whose share no longer counts for `userId` are left out. Auto-switch and
  * the web read a pool profile's usage only through here.
  */
-export async function poolUsageOverlay<P extends { name?: string; email?: string; pool_share_id?: string; usage?: any }>(
+export async function poolUsageOverlay<P extends { name?: string; email?: string; pool_share_id?: string; usage?: any; access_refused_at?: number | null }>(
   ctx: Ctx,
   userId: Id<"users">,
   profiles: readonly P[],
+  // The user's spend caps when the caller already read them: spendCapsOf reads
+  // up to 50 parked conversations, so a caller overlaying several machines
+  // reads them once and passes them to each.
+  caps?: number[],
+  // Shared reads when the caller overlays several machines in one query.
+  reads: PoolReads = new PoolReads(ctx),
 ): Promise<P[]> {
   const out: P[] = [];
   if (profiles.some((p) => p.pool_share_id)) {
     for (const p of profiles) {
       if (!p.pool_share_id) { out.push(p); continue; }
-      const share = await shareById(ctx, p.pool_share_id);
-      if (!share || !(await mayDraw(ctx, share, userId))) continue;
-      const holder = holderProfile(await holderDevice(ctx, share), share.email);
-      out.push({ ...p, usage: accountUsage(holder?.usage, p.usage) });
+      const share = await reads.share(p.pool_share_id);
+      if (!share || !(await reads.mayDraw(share, userId))) continue;
+      const holder = holderProfile(await reads.holder(share), share.email);
+      // The holder's verdict on the account travels with its meter. A drawer
+      // never probes a copy it is not running, so without this a copy whose
+      // account lapsed kept its last reading (19% of the week, 74 hours old)
+      // and ranked as the roomiest target: the fleet moved onto it and every
+      // turn failed on "can't use your Claude subscription" (2026-12-18).
+      // The copy's own setup-token is the holder's sealed one, so it cannot
+      // vouch for the account: the copy reads as refused, which no live token
+      // overrides (canCarrySessions).
+      // The holder keeps the account's token, so a holder whose own login is
+      // dead with no live setup-token (a refused refresh, or an organization
+      // that refuses subscription access, which the heartbeat reports the same
+      // way) means every copy it sealed is dead with it.
+      const dead = p.access_refused_at ?? (profileNeedsSignIn(holder, Date.now()) ? holder?.login_expired_at : undefined);
+      out.push({ ...p, usage: accountUsage(holder?.usage, p.usage), ...(dead ? { access_refused_at: dead } : {}) });
     }
   } else {
     out.push(...profiles);
   }
-  const filled = await fillUnmeasuredSharedUsage(ctx, userId, out);
-  return withSpendCap(filled, await spendCapsOf(ctx, userId, Date.now()));
+  const filled = await fillUnmeasuredSharedUsage(reads, userId, out);
+  return withSpendCap(filled, caps ?? await spendCapsOf(ctx, userId, Date.now()));
 }
+
+/**
+ * The pool copies one of the caller's machines holds, each with the meter
+ * auto-switch ranks it on (poolUsageOverlay), for `cast usage`. A copy the
+ * caller may no longer draw is left out, as the overlay leaves it out.
+ */
+export const poolMetersForDevice = query({
+  args: { api_token: v.optional(v.string()), device_id: v.string() },
+  handler: async (ctx, args) => {
+    const userId = await getAuthenticatedUserId(ctx, args.api_token);
+    if (!userId) return null;
+    const device = (await ownerDevices(ctx, userId)).find((d) => d.device_id === args.device_id);
+    const copies = (device?.cc_accounts?.profiles ?? []).filter((p) => p.pool_share_id);
+    const overlaid = await poolUsageOverlay(ctx, userId, copies);
+    return overlaid.map((p) => ({ name: p.name, pool_share_id: p.pool_share_id, usage: p.usage ?? null }));
+  },
+});
 
 /**
  * Every account in the pools of the viewer's teams, and the viewer's own
@@ -647,48 +770,3 @@ export const listPool = query({
     return rows;
   },
 });
-
-// ---------------------------------------------------------------------------
-// The personal pool: every account on every one of the owner's machines
-// ---------------------------------------------------------------------------
-
-type HeartbeatAccounts = { profiles?: Array<{ email?: string; setup_token?: { expires_at: number }; pool_share_id?: string }> } | null | undefined;
-
-/** The accounts a machine keeps as its own with a live setup-token: the ones it can seal. */
-function ownTokenEmails(accounts: HeartbeatAccounts, now: number): string[] {
-  const out = new Set<string>();
-  for (const p of accounts?.profiles ?? []) {
-    if (!p.pool_share_id && p.email && profileHasSetupToken(p, now)) out.add(normalizeEmail(p.email));
-  }
-  return [...out].sort();
-}
-
-/**
- * Put every account this machine holds with a live setup-token into its
- * owner's personal pool: an account with no personal row gets one, which
- * seals it to each of the owner's machines (cloud hosts included) with no
- * step from them, whatever teams it is shared with. Runs from the heartbeat when the machine's set of such accounts
- * changes, and once an hour besides, so a row lost some other way (a team
- * deleted with its shares) comes back. Returns the emails it added.
- */
-export async function ensurePersonalShares(
-  ctx: any,
-  userId: Id<"users">,
-  deviceId: string,
-  accounts: HeartbeatAccounts,
-  previous: HeartbeatAccounts,
-  lastSeen: number | undefined,
-  now: number,
-): Promise<string[]> {
-  const emails = ownTokenEmails(accounts, now);
-  if (!emails.length) return [];
-  const changed = emails.join(",") !== ownTokenEmails(previous, now).join(",");
-  if (!changed && lastSeen !== undefined && Math.floor(lastSeen / HOUR_MS) === Math.floor(now / HOUR_MS)) return [];
-  const rows: Share[] = await ctx.db.query("account_shares").withIndex("by_user_email", (q: any) => q.eq("user_id", userId)).collect();
-  const have = new Set(rows.filter((r) => !r.team_id).map((r) => r.email));
-  const added = emails.filter((e) => !have.has(e));
-  for (const email of added) {
-    await ctx.db.insert("account_shares", { user_id: userId, provider: "claude", email, holder_device_id: deviceId, shared_at: now });
-  }
-  return added;
-}

@@ -1,11 +1,12 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { stripAnsi } from '@platform/cli-kit/render';
 
 import type { WorldSeed } from '../fakes/cast/world';
 import { FAKE_MODULE } from '../fakes/seed';
-import { DRY_RUN_SCRIPT } from '../paths';
+import { DRY_RUN_SCRIPT, homePaths } from '../paths';
 import { evalsApiKey, postCall } from './apiCall';
 import type { AgentOptions, AgentResult, CallResult, SurfaceRequest } from '../surface';
 
@@ -85,6 +86,7 @@ export async function runCall(req: SurfaceRequest, dir: string, opts: { dry: boo
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'prompt.md'), req.prompt);
   if (req.system) writeFileSync(join(dir, 'system.md'), req.system);
+  if (req.output_schema) writeFileSync(join(dir, 'schema.json'), JSON.stringify(req.output_schema));
   writeFileSync(join(dir, 'request.json'), JSON.stringify(req, null, 1));
   const started = Date.now();
   if (opts.dry) {
@@ -92,12 +94,13 @@ export async function runCall(req: SurfaceRequest, dir: string, opts: { dry: boo
     return { request: req, text: req.prompt, outputTokens, stopReason: 'end_turn', modelUsage: { [req.model]: { outputTokens } }, costUsd: 0, isError: false, exitCode: 0, dir, realMs: 0 };
   }
   const run = join(dir, 'run');
-  // With the evals' API key the call goes out as prod posts it; without one, through the harness's Claude Code.
+  // With the evals' API key the call goes out as prod posts it; without one, through the harness's Claude Code, which
+  // takes prod's output_schema as its --json-schema.
   const key = evalsApiKey();
   const exitCode = key
     ? await postCall(req, run, key)
     : await harness(
-        ['--run', run, '--prompt', join(dir, 'prompt.md'), '--call', ...(req.system ? ['--system', join(dir, 'system.md')] : []), '--model', req.model, '--max-output-tokens', String(req.max_tokens)],
+        ['--run', run, '--prompt', join(dir, 'prompt.md'), '--call', ...(req.system ? ['--system', join(dir, 'system.md')] : []), ...(req.output_schema ? ['--json-schema', join(dir, 'schema.json')] : []), '--model', req.model, '--max-output-tokens', String(req.max_tokens)],
         dir,
       );
   return readCallRun(req, run, exitCode, Date.now() - started);
@@ -121,6 +124,63 @@ export function readCallRun(req: SurfaceRequest, run: string, exitCode: number, 
   };
 }
 
+/**
+ * Claude Code writes the run's own paths into the top of its prompt: the
+ * memory folder and CLAUDE.md under the run's config dir, and the run dir as
+ * the working directory when nothing else is. A run at a fresh path therefore
+ * shares no prompt cache past the tool list with any other, and every rep
+ * paid to write its whole CLAUDE.md and seeded transcript again, at twice the
+ * input price: 80% of a guidance check (ct-113950). A seat is a path under
+ * EVALS_HOME/scratch named by everything the prompt's start depends on, so
+ * the next rep of the same prompt runs at the same path and reads that start
+ * from the cache. One run holds a seat at a time (a lock beside it); a second
+ * run of the same prompt in flight takes the next seat rather than wait.
+ */
+export function takeSeat(opts: AgentOptions): { dir: string; release: () => void } {
+  const key = createHash('sha256')
+    .update(JSON.stringify([opts.model, opts.prompt, opts.then ?? [], opts.claudeMd ?? null, opts.seed ?? null, opts.cwd ?? null, Boolean(opts.workdir), opts.tools ?? null, opts.serveDir ?? null, opts.guard ?? null]))
+    .digest('hex')
+    .slice(0, 16);
+  const root = join(homePaths().scratch, 'seats');
+  mkdirSync(root, { recursive: true });
+  for (let slot = 0; ; slot++) {
+    const dir = join(root, `${key}-${slot}`);
+    const lock = `${dir}.lock`;
+    try {
+      mkdirSync(lock);
+    } catch {
+      // A lock whose holder died is taken over.
+      const pid = Number(readText(join(lock, 'pid')));
+      if (pid && pidAlive(pid)) continue;
+      rmSync(lock, { recursive: true, force: true });
+      try {
+        mkdirSync(lock);
+      } catch {
+        continue;
+      }
+    }
+    // A run whose check died can outlive it (check forwards no signal to its harness): the seat is held while the harness the run left is alive.
+    const harness = Number(readText(join(dir, 'agent', 'harness.pid')));
+    if (harness && pidAlive(harness)) {
+      rmSync(lock, { recursive: true, force: true });
+      continue;
+    }
+    writeFileSync(join(lock, 'pid'), String(process.pid));
+    for (const leftover of [join(dir, 'agent'), join(dir, 'agent.harness')]) rmSync(leftover, { recursive: true, force: true });
+    mkdirSync(dir, { recursive: true });
+    return { dir, release: () => rmSync(lock, { recursive: true, force: true }) };
+  }
+}
+
+const pidAlive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'EPERM';
+  }
+};
+
 /** One agent turn against a served world; said.json and calls.log come back for layout.ts to fold in. */
 export async function runAgent(opts: AgentOptions, dir: string, flags: { dry: boolean; fake?: WorldSeed }): Promise<AgentResult> {
   mkdirSync(dir, { recursive: true });
@@ -138,12 +198,22 @@ export async function runAgent(opts: AgentOptions, dir: string, flags: { dry: bo
   const fakeSeedFile = flags.fake ? join(dir, 'fake-seed.json') : null;
   if (fakeSeedFile) writeFileSync(fakeSeedFile, JSON.stringify(flags.fake, null, 1));
   if (claudeMdFile) writeFileSync(claudeMdFile, opts.claudeMd!);
+  // The harness runs at the seat when the prompt has one, and the run is moved into the rep's dir when it ends.
+  const seat = opts.sharePromptCache && !flags.dry ? takeSeat(opts) : null;
+  const runAt = seat ? join(seat.dir, 'agent') : runSubdir;
+  let cwd: string | undefined;
+  try {
+    cwd = opts.workdir && !flags.dry ? opts.workdir(join(runAt, 'work')) : opts.cwd;
+  } catch (e) {
+    seat?.release();
+    throw e;
+  }
   if (flags.dry) {
     return { runSubdir, said: ['(dry run: no agent ran)'], turns: [['(dry run: no agent ran)']], wrote: [[]], calls: [], costUsd: 0, modelUsage: { [opts.model]: { outputTokens: 1 } }, isError: false, exitCode: 0, model: opts.model, realMs: 0 };
   }
   const exitCode = await harness(
     [
-      '--run', runSubdir,
+      '--run', runAt,
       '--prompt', promptFile,
       '--model', opts.model,
       ...(opts.serveDir ? ['--serve', opts.serveDir] : []),
@@ -152,11 +222,16 @@ export async function runAgent(opts: AgentOptions, dir: string, flags: { dry: bo
       ...thenFiles.flatMap((f) => ['--then', f]),
       ...(claudeMdFile ? ['--claude-md', claudeMdFile] : []),
       ...(opts.guard ? ['--guard', opts.guard] : []),
-      ...(opts.cwd ? ['--cwd', opts.cwd] : []),
+      ...(cwd ? ['--cwd', cwd] : []),
+      ...(opts.seed ? ['--seed', opts.seed] : []),
       ...(fakeSeedFile ? ['--fake', FAKE_MODULE, '--fake-seed', fakeSeedFile] : []),
     ],
     dir,
-  );
+  ).finally(() => {
+    if (!seat) return;
+    for (const [from, to] of [[runAt, runSubdir], [`${runAt}.harness`, `${runSubdir}.harness`]] as const) if (existsSync(from)) renameSync(from, to);
+    seat.release();
+  });
   return readAgentRun(runSubdir, opts.model, 1 + thenFiles.length, exitCode, Date.now() - started);
 }
 

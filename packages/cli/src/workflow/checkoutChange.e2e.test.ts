@@ -12,7 +12,7 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { freezeCheckoutChange, NoCheckoutChange, previewCheckoutChange, refreezeSessionChange, writeFrozenChange } from "./flowChange";
+import { freezeCheckoutChange, NoCheckoutChange, previewCheckoutChange, refreezeSessionChange, snapshotRunTree, writeFrozenChange } from "./flowChange";
 import { readFrozenChange } from "./flowChangeFile";
 import { parseWorkflowSource } from "./parser";
 import { lineRunDir, runSlug, runWorkflow } from "./runner";
@@ -158,6 +158,47 @@ describe("a shared checkout's pass is one flow change", () => {
     expect(change.behind).toBeUndefined();
     expect(git(root, "log", "--format=%s", `${change.base}..${change.tip}`)).toContain("add f, unpushed");
     expect(git(root, "diff", "--name-only", `${change.base}...${change.tip}`).split("\n")).toContain("src/f.ts");
+  }, 180_000);
+
+  test("a file carried from the run's worktree stays out of the checkout's paths, so a stranger's edit to it there never joins the change (ct-99118)", async () => {
+    const { root } = checkoutWorld();
+    const change = await freezeCheckoutChange(root, { branch: "codecast/pass", worktree: "pass", roster });
+    const runDir = path.join(root, ".git", "run-carry");
+    writeFrozenChange(runDir, { ...change, session: "jx7cccc", conversation: "jx7ccccccccccccccccccccccccccccc" });
+    const tree = path.join(sandbox, `pass-wt-${worlds}`);
+    git(root, "worktree", "add", "--quiet", tree, "codecast/pass");
+    await snapshotRunTree(tree, runDir);
+    write(tree, "src/d.ts", "export const d = 'from the worktree';\n");
+    const first = (await refreezeSessionChange(root, runDir, tree, { roster })).change;
+    expect(first.carried).toEqual(["src/d.ts"]);
+    expect(first.paths).not.toContain("src/d.ts");
+
+    // Then a session nobody's edit names writes src/d.ts in the shared checkout.
+    write(root, "src/d.ts", "export const d = 'a stranger';\n");
+    await snapshotRunTree(tree, runDir);
+    const second = (await refreezeSessionChange(root, runDir, tree, { roster })).change;
+    expect(git(root, "show", `${second.tip}:src/d.ts`)).toBe("export const d = 'from the worktree';");
+    expect(second.paths).not.toContain("src/d.ts");
+    expect(second.carried).toEqual(["src/d.ts"]);
+  }, 180_000);
+
+  test("--hold keeps the named groups' files uncommitted, and every refreeze keeps them out", async () => {
+    const { root, edit } = checkoutWorld();
+    const preview = await previewCheckoutChange(root, { roster, hold: "jx7bbbb,unattributed" });
+    expect(preview.groups.map((g) => [g.id, g.paths])).toEqual([["s:jx7aaaa", ["src/a.ts"]]]);
+    const heldWhy = (held: Array<{ path: string; why: string }>) => Object.fromEntries(held.filter((h) => h.why === "held by --hold").map((h) => [h.path, h.why]));
+    expect(heldWhy(preview.held)).toEqual({ "notes.txt": "held by --hold", "src/b.ts": "held by --hold" });
+
+    const change = await freezeCheckoutChange(root, { branch: "codecast/pass", worktree: "pass", roster, hold: "jx7bbbb,unattributed" });
+    expect(change.paths).toEqual(["src/a.ts"]);
+    const runDir = path.join(root, ".git", "run-pass");
+    writeFrozenChange(runDir, change);
+    // The held writer works on, and a fix of the shipped file lands: the refreeze takes the fix and still holds the rest.
+    edit(B, "src/b.ts", "export const b = 'better';\n");
+    edit(A, "src/a.ts", "export const a = 'good';\n");
+    const { change: again } = await refreezeSessionChange(root, runDir, null, { roster });
+    expect(again.paths).toEqual(["src/a.ts"]);
+    expect(heldWhy(again.held)).toEqual({ "notes.txt": "held by --hold", "src/b.ts": "held by --hold" });
   }, 180_000);
 
   test("a refreeze takes a writer's fix and a file it adds, and leaves a stranger's new file out", async () => {
@@ -332,29 +373,33 @@ describe("a shared checkout's pass is one flow change", () => {
 // The session that ran `cast flow run --checkout`: the run's subject, which hears findings that name no file of the change.
 const CALLER = "jx7cccccccccccccccccccccccccccc3";
 
-/** The change flow with a check that reads the frozen branch and prints `$1` for each file that is not good yet. */
-function changeFlow(check: string) {
+/** The change flow with a check that reads the frozen branch and prints `$1` for each file that is not good yet; a
+ *  `land` script runs before each check, the first and every one after a fix. */
+function changeFlow(check: string, land?: string) {
   const dir = fs.mkdtempSync(path.join(sandbox, "flows-"));
+  const quote = (script: string) => script.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
   fs.writeFileSync(path.join(dir, "tcheck.cast"), `digraph tcheck {
     graph [kind="segment", label="Check"]
     start [shape=Mdiamond]
-    verify [label="Verify", shape=parallelogram, script="${check.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"]
+    verify [label="Verify", shape=parallelogram, script="${quote(check)}"]
     passed [shape=Msquare, label="Passed"]
     failed [shape=Msquare, label="Checks failed", stop="The project's check failed on the change: $verify.output"]
     start -> verify
     verify -> passed [condition="outcome = success"]
     verify -> failed [condition="outcome = failure"]
   }`);
+  const first = land ? "land" : "check";
   return parseWorkflowSource(`digraph change {
     graph [label="Change", on_failure=stop]
     start [shape=Mdiamond]
+    ${land ? `land [label="Land", shape=parallelogram, script="${quote(land)}"]\n    land -> check` : ""}
     check [flow="tcheck"]
     fix_check [label="Fix check", backend=subject, max_visits=3, prompt="Check failed on $task_id.\\n\\n$stop_reason"]
     exit [shape=Msquare, label="Done"]
-    start -> check
+    start -> ${first}
     check -> exit
     check -> fix_check [condition="outcome = failure"]
-    fix_check -> check
+    fix_check -> ${first}
   }`, dir);
 }
 // Each file of the change whose content on the frozen branch does not say good is an error naming it.
@@ -444,6 +489,23 @@ describe("a finding goes to the writers of the files it names", () => {
     expect(parked(s)).toEqual([]);
   }, 1_200_000);
 
+  // A finding naming a writer's file and a file only the checkout's unpushed commit changed: the writer is briefed, and
+  // told which failing file is in that commit, and by whom, as a session's own brief is.
+  test("a writer's brief says which failing files are only in commits the change carries from the checkout", async () => {
+    const { root, edit } = checkoutWorld();
+    write(root, "src/e.ts", "export const e = 1;\n");
+    git(root, "add", "src/e.ts");
+    git(root, "commit", "-qm", "Editor", "-m", "Codecast-Session: https://codecast.sh/conversation/jx7d599abcdefghij");
+    const s = sessions({ [A]: () => edit(A, "src/a.ts", "export const a = 'good';\n") });
+    const check = `git -C $project_path show $branch:src/a.ts | grep -q good || { echo error: src/a.ts is not good; echo error: src/e.ts broke; exit 1; }`;
+    const { outcome } = await runOnCheckout(root, changeFlow(check));
+    expect(outcome).toBe("completed");
+    const [brief] = s.briefs();
+    expect(brief.to).toBe(A);
+    expect(brief.body).toContain("Some of the failing files are only in commits the change carries from the checkout, not in this session's edits: src/e.ts (commit ");
+    expect(brief.body).toContain("by session jx7d599). If this change caused the failure, fix it; otherwise say so in your reply.");
+  }, 1_200_000);
+
   test("a finding that names no file of the change goes to the session that ran the run", async () => {
     const { root } = checkoutWorld();
     const s = sessions({ [CALLER]: () => write(root, "notes.txt", "fixed\n") });
@@ -454,6 +516,77 @@ describe("a finding goes to the writers of the files it names", () => {
     expect(briefs[0].body).not.toContain("Your files among the failing ones");
     expect(git(root, "show", "codecast/change-ct-9:notes.txt")).toBe("fixed");
     expect(parked(s)).toEqual([]);
+  }, 1_200_000);
+});
+
+// ct-102477, the checkout path: a writer reset the run's worktree; the stage's words appended to the stop cut off the
+// one restart, so the session heard "Run it again with cast flow run change" and `cast workflow show` a fresh run.
+describe("a worktree a writer reset off the checkout's change", () => {
+  test("stops naming who moved it and the one restart, and every surface reads that restart", async () => {
+    const { root } = checkoutWorld();
+    const graph = changeFlow(GOOD_CHECK);
+    const tree = path.join(root, ".codecast", "worktrees", "change-ct-9");
+    const s = sessions({ [A]: () => { git(tree, "reset", "-q", "--hard", "origin/main"); write(tree, "src/a.ts", "export const a = 'good';\n"); git(tree, "commit", "-qam", "trimmed"); } });
+    const runDir = lineRunDir(root, runSlug(graph, { task_id: "ct-9" }, "run"));
+    const change = await freezeCheckoutChange(root, { branch: "codecast/change-ct-9", worktree: "change-ct-9", roster });
+    writeFrozenChange(runDir, { ...change, session: CALLER.slice(0, 7), conversation: CALLER });
+    git(root, "worktree", "add", "-q", tree, "codecast/change-ct-9");
+    console.log = process.env.SHOW_RUN ? origLog : () => {};
+    let outcome: string;
+    try {
+      outcome = await runWorkflow(graph, { cwd: root, taskId: "ct-9", runId: "run-9", runSession: "conv_run", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1, subjectParkMs: 1 });
+    } finally {
+      console.log = origLog;
+    }
+    expect(outcome).toBe("failed");
+    const fail = s.calls.find((c) => c.route === "/cli/workflow-runs/progress" && c.body.run_status === "failed")!.body.fail_reason as string;
+    expect(fail).toMatch(/^Could not freeze the checkout's change again: Something reset or rebased the run's worktree to [0-9a-f]{10}, off the change as last frozen \([0-9a-f]{10}\), so the run left it as it is\. To ship that worktree's branch as it stands now, run it again on this task: `cast flow run change --task ct-9 --branch codecast\/change-ct-9`\.$/);
+    const { ownRestartOf } = await import("@codecast/shared/contracts/runRestart");
+    expect(ownRestartOf(fail)).toBe("cast flow run change --task ct-9 --branch codecast/change-ct-9");
+    const { restartHint } = await import("./runsCli");
+    expect(restartHint({ task_short_id: "ct-9", workflow_slug: "change", takes_change: true, current_node_id: "fix_check", fail_reason: fail })).toBe("to ship the run's worktree as it stands now, run it again: cast flow run change --task ct-9 --branch codecast/change-ct-9");
+    const end = s.calls.filter((c) => c.route === "/cli/messages/send" && c.body.to === CALLER).at(-1)!.body.body as string;
+    expect(end).toBe(`The Change run on ct-9 stopped at Fix check: ${fail}`);
+  }, 1_200_000);
+});
+
+// ct-112390: Union's landing station squashes the change onto main in the run's worktree and records the rebase
+// (`cast flow record-rebase` keeps it in $run_dir/rebase.json). The refreeze after each fix took the squash for a
+// writer's reset, so the fix never went in and the stop named the squashed branch as the restart.
+describe("a worktree the run's own landing station squashed onto main", () => {
+  test("is frozen again from the writer's fix in the checkout, landed again, and passes", async () => {
+    const { root, edit } = checkoutWorld();
+    edit(B, "src/b.ts", "export const b = 'good';\n");
+    const tree = path.join(root, ".codecast", "worktrees", "change-ct-9");
+    const squashes = path.join(root, "..", "squashes.txt");
+    const land = `cd ${tree} && sq_from=$(git rev-parse HEAD) && sq_to=$(git commit-tree "HEAD^{tree}" -p origin/main -m Squashed) && git reset -q --keep $sq_to && printf '{"from":"%s","to":"%s"}' $sq_from $sq_to > $run_dir/rebase.json && echo $sq_to >> ${squashes}`;
+    const graph = changeFlow(GOOD_CHECK, land);
+    const s = sessions({ [A]: () => edit(A, "src/a.ts", "export const a = 'good';\n") });
+    const runDir = lineRunDir(root, runSlug(graph, { task_id: "ct-9" }, "run"));
+    const change = await freezeCheckoutChange(root, { branch: "codecast/change-ct-9", worktree: "change-ct-9", roster });
+    writeFrozenChange(runDir, { ...change, session: CALLER.slice(0, 7), conversation: CALLER });
+    git(root, "worktree", "add", "-q", tree, "codecast/change-ct-9");
+    console.log = process.env.SHOW_RUN ? origLog : () => {};
+    let outcome: string;
+    try {
+      outcome = await runWorkflow(graph, { cwd: root, taskId: "ct-9", runId: "run-9", runSession: "conv_run", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1, subjectParkMs: 1 });
+    } finally {
+      console.log = origLog;
+    }
+    const failed = s.calls.find((c) => c.route === "/cli/workflow-runs/progress" && c.body.run_status === "failed");
+    expect(failed?.body.fail_reason).toBeUndefined();
+    expect(outcome).toBe("completed");
+    expect(s.briefs().map((b) => b.to)).toEqual([A]);
+    // Landed twice: the squash before the fix, then the change frozen again with it, squashed anew.
+    const [before, after, ...more] = fs.readFileSync(squashes, "utf-8").trim().split("\n");
+    expect(more).toEqual([]);
+    expect(git(root, "show", `${before}:src/a.ts`)).toBe("export const a = 'still bad';");
+    expect(git(root, "show", `${after}:src/a.ts`)).toBe("export const a = 'good';");
+    expect(git(root, "rev-parse", "codecast/change-ct-9")).toBe(after);
+    // The second squash is the change as frozen again, the writer's fix included.
+    const frozenTip = readFrozenChange(runDir)!.tip;
+    expect(git(root, "show", `${frozenTip}:src/a.ts`)).toBe("export const a = 'good';");
+    expect(git(root, "rev-parse", `${after}^{tree}`)).toBe(git(root, "rev-parse", `${frozenTip}^{tree}`));
   }, 1_200_000);
 });
 
@@ -550,16 +683,45 @@ describe("writers answer for themselves", () => {
     expect(git(root, "show", "codecast/change-ct-9:src/a.ts")).toBe("export const a = 'good';");
   }, 1_200_000);
 
-  test("a writer that blocks stops the run with its ask, without waiting out a writer that never answers", async () => {
+  test("a writer that pins blocked waits for a person, and its next turn's end answers the station (ct-101065)", async () => {
+    const { root, edit } = checkoutWorld();
+    edit(B, "src/b.ts", "export const b = 'good';\n");
+    const ask = "Which config should src/a.ts read, the old one or the new one?";
+    const s = scripted({
+      [A]: (ctl) => {
+        ctl.deliver(A);
+        ctl.row(A).work_state = "working";
+        setTimeout(() => ctl.settle(A, { status: "blocked", state: ask }), 200);
+        // A person answers: it works again, fixes a.ts and ends its turn.
+        setTimeout(() => { ctl.row(A).work_state = "working"; ctl.row(A).message_count += 2; }, 900);
+        setTimeout(() => { edit(A, "src/a.ts", "export const a = 'good';\n"); ctl.settle(A, { status: "done", state: "fixed a.ts" }); }, 1200);
+      },
+    });
+    expect(await runOn(root, changeFlow(GOOD_CHECK))).toBe("completed");
+    expect(s.briefs(A)).toHaveLength(1);
+    expect(git(root, "show", "codecast/change-ct-9:src/a.ts")).toBe("export const a = 'good';");
+    const waits = s.calls.filter((c) => c.route === "/cli/workflow-runs/progress" && c.body.waiting_on_session).map((c) => c.body.waiting_on_session);
+    expect(waits.find((w) => w.blocked)).toMatchObject({ node_id: "fix_check", conversation_id: A, note: `jx7aaaa: ${ask}` });
+    expect(progressSaid(s)).not.toContain("waiting on a person");
+  }, 1_200_000);
+
+  test("a writer killed while the run waits for its person stops the run with its ask, and stops waiting on the others", async () => {
     const { root } = checkoutWorld();
     const ask = "Which config should src/a.ts read, the old one or the new one?";
     const s = scripted({
-      [A]: (ctl) => { ctl.deliver(A); ctl.row(A).work_state = "working"; setTimeout(() => ctl.settle(A, { status: "blocked", state: ask }), 200); },
+      [A]: (ctl) => {
+        ctl.deliver(A);
+        ctl.row(A).work_state = "working";
+        setTimeout(() => ctl.settle(A, { status: "blocked", state: ask }), 200);
+        setTimeout(() => { Object.assign(ctl.row(A), { is_killed: true, is_live: false }); }, 700);
+      },
       // B takes its brief and works on, never answering.
       [B]: (ctl) => { ctl.deliver(B); ctl.row(B).work_state = "working"; },
     });
     expect(await runOn(root, changeFlow(GOOD_CHECK))).toBe("failed");
-    expect(progressSaid(s)).toContain("fix_check is waiting on a person");
+    const waits = s.calls.filter((c) => c.route === "/cli/workflow-runs/progress" && c.body.waiting_on_session).map((c) => c.body.waiting_on_session);
+    expect(waits.some((w) => w.blocked && w.conversation_id === A)).toBe(true);
+    expect(progressSaid(s)).toContain("fix_check stopped: its session was killed while it waited on a person");
     expect(JSON.stringify(s.calls)).toContain(`jx7aaaa (writer of src/a.ts) asks: ${ask}`);
     expect(progressSaid(s)).not.toContain("killed after");
     // B hears the run no longer waits on it; A, who asked, is not told so.

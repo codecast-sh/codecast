@@ -14,10 +14,12 @@ import { internalMutation, mutation, query } from "./functions";
 import { canAccessConversation, canAccessProject } from "./lib/access";
 import { canAccessChannel } from "./chatAccess";
 import { mainSessionFor, mainSessionRefusal } from "./lib/projectMainSession";
-import { deliverTriggerRun, failTriggerFiring, insertTask, nextArmingAfterRun } from "./agentTasks";
+import { failTriggerFiring, refuseUnrunGate } from "./agentTasks";
+import { insertTask } from "./lib/triggerInsert";
+import { deliverTriggerRun, nextArmingAfterRun } from "./lib/roleRouteUp";
 import { patchTask, projectQuiet, projectRunsInline } from "./lib/agentTaskRows";
 import { startSessionAsComposer } from "./dispatch";
-import { TRIGGER_EVENT_SHORTHANDS, triggerEventLabel } from "@codecast/shared/contracts";
+import { TRIGGER_EVENT_SHORTHANDS, triggerEventLabel, triggerFiringGated } from "@codecast/shared/contracts";
 
 /** What a source's run is asked to do. The event lines follow it in the frame. */
 export const PROJECT_SOURCE_PROMPT = [
@@ -47,6 +49,11 @@ export const fireProjectTrigger = internalMutation({
     const lead = project.owner_role_id ? await ctx.db.get(project.owner_role_id) : null;
     if (lead?.status === "paused") {
       await patchTask(ctx, task, nextArmingAfterRun(task, now));
+      return null;
+    }
+    // A project's trigger fires from here, where no precheck can run: a firing its gate covers is refused, never run ungated.
+    if (triggerFiringGated(task)) {
+      await refuseUnrunGate(ctx, task, "a project's trigger fires from the server, which has no machine to run it on");
       return null;
     }
     const main = await mainSessionFor(ctx, project);

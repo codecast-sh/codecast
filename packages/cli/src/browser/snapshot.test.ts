@@ -58,6 +58,9 @@ interface FakeOpts {
   clickables?: FakeClickable[];
   /** Every CDP method the page was asked for, in order. */
   calls?: string[];
+  /** What `document.querySelector` finds: a backend node id, nothing, or a
+   *  selector the page rejects. */
+  query?: number | "none" | "invalid";
 }
 
 /** A PageSession that answers the handful of calls snapshotPage makes. */
@@ -70,6 +73,10 @@ function fakePage(tree: FakeNode, opts: FakeOpts = {}): PageSession {
       opts.calls?.push(method);
       if (method === "Runtime.evaluate") {
         const expr = String(params.expression ?? "");
+        if (expr.startsWith("document.querySelector(")) {
+          if (opts.query === "invalid") return { result: {}, exceptionDetails: { text: "SyntaxError" } };
+          return opts.query === undefined || opts.query === "none" ? { result: { subtype: "null" } } : { result: { objectId: "scope" } };
+        }
         // The scan's first call: does the DOM work, parks its matches.
         if (expr.includes("contenteditable")) {
           return { result: { value: JSON.stringify(clickables.map((c) => ({ name: c.name, edit: !!c.edit }))) } };
@@ -88,6 +95,7 @@ function fakePage(tree: FakeNode, opts: FakeOpts = {}): PageSession {
         };
       }
       if (method === "DOM.describeNode") {
+        if (params.objectId === "scope") return { node: { backendNodeId: opts.query } };
         const i = Number(String(params.objectId).slice(2));
         return { node: { backendNodeId: clickables[i]?.backendId } };
       }
@@ -230,6 +238,32 @@ describe("snapshot rendering", () => {
     const s = await snap({ id: "1", role: "RootWebArea" });
     expect(s.url).toBe("https://example.test/");
     expect(s.title).toBe("Example");
+  });
+});
+
+describe("scoped to a selector (-s)", () => {
+  const page: FakeNode = {
+    id: "1", role: "RootWebArea",
+    children: [
+      { id: "2", role: "navigation", name: "Shell", backendId: 5,
+        children: [{ id: "3", role: "link", name: "Home", backendId: 6 }] },
+      { id: "4", role: "main", name: "Vault", backendId: 9,
+        children: [{ id: "5", role: "button", name: "Unlock", backendId: 10 }] },
+    ],
+  };
+
+  test("prints only the matched element's subtree", async () => {
+    const s = await snap(page, { selector: "main", interactiveOnly: true }, { query: 9 });
+    expect(s.text).toBe('button "Unlock" #e10');
+    expect(s.refs.map((r) => r.ref)).toEqual([10]);
+  });
+
+  test("a selector that matches nothing says so", async () => {
+    await expect(snap(page, { selector: "main" }, { query: "none" })).rejects.toThrow("Selector 'main' did not match any element");
+  });
+
+  test("an invalid selector is named as invalid", async () => {
+    await expect(snap(page, { selector: "[[" }, { query: "invalid" })).rejects.toThrow("'[[' is not a valid CSS selector");
   });
 });
 

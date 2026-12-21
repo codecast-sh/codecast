@@ -168,6 +168,8 @@ is_read() {
     link|links|search|feed|sessions|diff|summary|calls|goals|overview|ov|context|similar|owners|timeline|agent-context) return 0 ;;
     # git blame with sessions; --install-fugitive writes vim config, --open opens a browser.
     blame) ! has_flag --install-fugitive "$@" && ! has_flag --open "$@" ;;
+    # The git-history hook's answer: the priorities a file's commits served (historyPriorities.ts).
+    _history-priorities) return 0 ;;
     # Recorded decisions and saved patterns, listed or looked up; add and delete write.
     decisions) case "${2:-}" in add|delete) return 1 ;; *) return 0 ;; esac ;;
     learn) case "${2:-}" in add|delete) return 1 ;; *) return 0 ;; esac ;;
@@ -187,6 +189,8 @@ is_read() {
     publish) case "${2:-}" in ls|versions|viewers|links) return 0 ;; comments) ! has_flag --resolve "$@" ;; *) return 1 ;; esac ;;
     # A pull request's reads; comment, review, resolve, merge and close write.
     pr) case "${2:-}" in ls|show|events|threads) return 0 ;; *) return 1 ;; esac ;;
+    # A person's priorities, listed, opened or charted; every other verb writes, and `run` starts a paid pass.
+    priorities) case "${2:-}" in ls|show|history) return 0 ;; *) return 1 ;; esac ;;
     # Team chat's reads; marking read is its own verb (/cli/chat/mark-read).
     chat) case "${2:-}" in read|thread|channels|ls|search) return 0 ;; *) return 1 ;; esac ;;
     # show, ls, kit (the report page kit: its guide, or a page written as
@@ -199,7 +203,9 @@ is_read() {
     stack) case "${2:-}" in show|ls|list) return 0 ;; *) return 1 ;; esac ;;
     state) [ "${2:-}" = show ] ;;
     # A project's expectations; propose, apply and drop write. `routine` prints a pass.
-    expectations) [ "${2:-}" = show ] || [ "${2:-}" = routine ] ;;
+    expectations) [ "${2:-}" = show ] || [ "${2:-}" = ls ] || [ "${2:-}" = routine ] ;;
+    # The flow library and one flow's stations, printed; run, edit, push and the rest write or start runs.
+    flow) case "${2:-}" in ls|show) return 0 ;; *) return 1 ;; esac ;;
     # The line's reads (learning-loop.md LL4, LL7): the setup pass, the profile
     # unpublished, moments listed, the budget unset, and a judge's request
     # printed without sending (a sent try spends the team's budget).
@@ -220,7 +226,7 @@ is_read() {
     # What a connected product lets codecast read; every other connector verb runs an action.
     connector) case "${2:-}" in ls|readers) return 0 ;; *) return 1 ;; esac ;;
     # A finder's observations; add, move, merge and split write.
-    signal) case "${2:-}" in ls|show) return 0 ;; *) return 1 ;; esac ;;
+    signal) case "${2:-}" in ls|list|show) return 0 ;; *) return 1 ;; esac ;;
     # Mod objects' reads; create, set, done, archive and restore write.
     obj|objects) case "${2:-}" in kinds|ls|list|show) return 0 ;; *) return 1 ;; esac ;;
     # A mod's reads; new, push, publish, enable, call and the rest write.
@@ -375,9 +381,22 @@ unknown_command() {
 # it holds the world and logs the calls it answered where the agent cannot
 # write, so neither can be forged. The reply is the exit code on its first
 # line, then the answer. 125 leaves the call to this guard.
+# reads_stdin <argv...>: the CLI reads this call's stdin: a `-` argument, or a
+# board verb that takes its items on stdin (`cast board place <doc> grid <<EOF`),
+# as wantsStdin says in packages/evals/src/fakes/cast/index.ts (a test keeps
+# this list equal to the board verbs whose spec reads stdin).
+reads_stdin() {
+  has_arg - "$@" && return 0
+  [ "${1:-}" = board ] || return 1
+  case "${2:-}" in
+    place|matrix|timeline|themes|map) return 0 ;;
+    apply) ! has_arg -f "$@" && ! has_arg --file "$@" ;;
+    *) return 1 ;;
+  esac
+}
 fake_via_broker() {
   local f="" n=0 reply="${TMPDIR:-${RUN_DIR:-$PWD}}/.fake-reply.$$" code
-  if has_arg - "$@"; then f="${TMPDIR:-${RUN_DIR:-$PWD}}/.fake-stdin.$$"; cat > "$f"; n="$(wc -c < "$f" | tr -dc 0-9)"; fi
+  if reads_stdin "$@"; then f="${TMPDIR:-${RUN_DIR:-$PWD}}/.fake-stdin.$$"; cat > "$f"; n="$(wc -c < "$f" | tr -dc 0-9)"; fi
   { [ -z "$f" ] || cat "$f"; printf '%s\0' "$@"; } | curl -sS --max-time 120 -o "$reply" -H "X-Dry-Run-Stdin-Bytes: ${n:-0}" -H "X-Dry-Run-Call: $CALL_ID" --data-binary @- "${DRY_RUN_BROKER%/read}/fake" || { rm -f "$f" "$reply"; return 125; }
   code="$(sed -n 1p "$reply" | tr -dc 0-9)"
   [ "${code:-125}" = 125 ] || tail -n +2 "$reply"

@@ -15,6 +15,7 @@
 import { quietWatchEnd, utcDayKey, windowDays } from "./flowMap";
 import { segmentTopOf } from "./flowPool";
 import { clearsBar, type FlowBar } from "./linePriority";
+import { servesNoGoal } from "./goalsBrief";
 import { endedFailing, mergeLeft, runEnd } from "./lineRunEnd";
 import { FUNNEL_DAYS, type FunnelRun, type FunnelTask } from "./lineFunnel";
 
@@ -104,7 +105,7 @@ export function backlogStand(o: {
   if (o.owned === false) return task.project_id ? "nolead" : "noproject";
   if (o.sourceTaken === false) return "offsource";
   if (task.readiness !== "ready") return "notready";
-  if (!task.goal_ref?.trim()) return "nogoal";
+  if (servesNoGoal(task.goal_ref)) return "nogoal";
   if (!clearsBar(task, o.bar)) return "underbar";
   return "eligible";
 }

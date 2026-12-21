@@ -1,14 +1,17 @@
-// A person's answers to decision cards: the task's Ship cards (the gate cards a
+// A person's answers to decision cards: the task's approval cards (the gate cards a
 // run posted that offered Ship, answered or dismissed by a person), and the
 // cards a session asked. Land reads the task's to know who authorizes a merge
 // (orgLineMerge.personAuthorized); the intent segment reads both beside the
 // person's typed lines (/cli/sessions/originator, /cli/intent/verify), where a
 // Revise on a card undoes an earlier "ship it" and a later "ship it" outranks it.
 import type { Id } from "../_generated/dataModel";
+import { optionIsShip, shipOption } from "@codecast/shared/contracts/shipAnswer";
+import { isPriorityCard } from "./priorityCardAccess";
 
-export const optionIsShip = (label: unknown): boolean => /^ship\b/i.test(String(label ?? "").trim());
-export const isShipAnswer = (card: any): boolean => card.status === "answered" && optionIsShip(card.options?.[card.answer_index ?? -1]?.label);
-export const offersShip = (card: any): boolean => (card.options ?? []).some((o: any) => optionIsShip(o?.label));
+// "Approve merge" is the approval card's button and means what "Ship" did (shared/contracts/shipAnswer).
+export { optionIsShip, shipOption };
+export const isShipAnswer = (card: any): boolean => card.status === "answered" && shipOption(card.options?.[card.answer_index ?? -1]);
+export const offersShip = (card: any): boolean => (card.options ?? []).some((o: any) => shipOption(o));
 export const cardRef = (card: any): string => card.short_id ?? String(card._id);
 /** When the verdict was given. */
 export const verdictAt = (card: any): number => card.resolved_at ?? card.created_at ?? 0;
@@ -24,7 +27,7 @@ export const verdictPerson = (card: any): string | null =>
 export const verdictLabel = (card: any): string =>
   card.status === "dismissed" ? "Dismissed" : String(card.options?.[card.answer_index ?? -1]?.label ?? card.answer_text ?? "something other than Ship").trim();
 
-/** A task's Ship cards that are not a trial's, newest first, in the statuses given. */
+/** A task's approval cards that are not a trial's, newest first, in the statuses given. */
 export async function taskShipCards(ctx: any, taskId: Id<"tasks">, statuses: string[]): Promise<any[]> {
   const rows = await Promise.all(statuses.map((status) =>
     ctx.db.query("session_decisions").withIndex("by_task", (q: any) => q.eq("task_id", taskId).eq("status", status)).order("desc").take(100)));
@@ -33,7 +36,7 @@ export async function taskShipCards(ctx: any, taskId: Id<"tasks">, statuses: str
 
 export type PersonVerdict = { ref: string; at: number; ship: boolean; label: string; note?: string; user_id: string; question: string };
 
-/** A person's verdicts on the task's Ship cards of its runs, newest first. */
+/** A person's verdicts on the task's approval cards of its runs, newest first. */
 export async function personVerdicts(ctx: any, taskId: Id<"tasks">): Promise<PersonVerdict[]> {
   const cards = await taskShipCards(ctx, taskId, ["answered", "dismissed"]);
   return cards.filter((d) => d.workflow_run_id && byPerson(d)).map((d) => ({
@@ -60,7 +63,8 @@ export async function personAnswersIn(ctx: any, conversationId: Id<"conversation
     .withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conversationId).eq("status", "answered"))
     .order("desc")
     .take(CARDS_PER_SESSION);
-  return rows.filter((d: any) => d.answered_by?.kind === "user").map((d: any) => ({
+  // A priority card answered in the session is not the session's verdict on its work (lib/priorityCardAccess).
+  return rows.filter((d: any) => d.answered_by?.kind === "user" && !isPriorityCard(d)).map((d: any) => ({
     ref: cardRef(d),
     at: verdictAt(d),
     ship: isShipAnswer(d),

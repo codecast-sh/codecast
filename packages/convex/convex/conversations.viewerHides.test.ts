@@ -106,4 +106,39 @@ describe("a viewer's hide of a teammate's session", () => {
       .rejects.toThrow(/No session found/);
     expect(db._tables.inbox_hides).toHaveLength(0);
   });
+
+  // Two sessions share the short id jx7ehwh: my own old one and a worker that
+  // runs under a teammate's account. `cast kill jx7ehwhd` hid the worker, but
+  // the reply said "hid jx7ehwh … cast restore jx7ehwh", and that restore
+  // reached my own session instead (jx7cmf4:253-256).
+  test("the reply names a session that shares its short id by the ref that reaches it", async () => {
+    const db = makeFakeDb({
+      users: [
+        { _id: ME, name: "Me", email: "me@example.com", team_id: TEAM },
+        { _id: MATE, name: "Mate", email: "mate@example.com", team_id: TEAM },
+      ],
+      teams: [{ _id: TEAM, name: "Team" }],
+      team_memberships: [
+        { _id: "tm_me", team_id: TEAM, user_id: ME },
+        { _id: "tm_mate", team_id: TEAM, user_id: MATE },
+      ],
+      conversations: [
+        { _id: "jx7ehwh9mine", short_id: "jx7ehwh", user_id: ME, status: "completed", updated_at: NOW, message_count: 5, team_id: TEAM, is_private: false, title: "Mine" },
+        { _id: "jx7ehwhdmate", short_id: "jx7ehwh", user_id: MATE, status: "active", updated_at: NOW, message_count: 2, team_id: TEAM, is_private: false, title: "Worker" },
+      ],
+      session_owners: [],
+      inbox_hides: [],
+      managed_sessions: [],
+      messages: [],
+    });
+    const ctx = { auth: auth(ME), db };
+    const hid = await (cliSetSessionVisibility as any)._handler(ctx, { session: "jx7ehwhd", action: "kill" });
+    expect(hid).toMatchObject({ outcome: "viewer_hide", short_id: "jx7ehwhd" });
+    expect(db._tables.inbox_hides[0]).toMatchObject({ conversation_id: "jx7ehwhdmate" });
+    const back = await (cliSetSessionVisibility as any)._handler(ctx, { session: hid.short_id, action: "undismiss" });
+    expect(back).toMatchObject({ outcome: "viewer_hide", short_id: "jx7ehwhd", was_hidden: true });
+    expect(db._tables.inbox_hides).toHaveLength(0);
+    const own = await (cliSetSessionVisibility as any)._handler(ctx, { session: "jx7ehwh9", action: "dismiss" });
+    expect(own.short_id).toBe("jx7ehwh9");
+  });
 });

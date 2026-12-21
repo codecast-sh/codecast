@@ -23,6 +23,8 @@ export const teamHostTables = {
     address: v.optional(v.string()),
     platform: v.string(),
     created_at: v.number(),
+    // When the admin was told its daemon is down (noticeDownAdminDaemons); cleared once it beats again.
+    admin_down_notified_at: v.optional(v.number()),
   })
     .index("by_team", ["team_id"])
     .index("by_host_key", ["host_key"]),

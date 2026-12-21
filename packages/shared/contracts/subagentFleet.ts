@@ -3,12 +3,21 @@
  * once, the queue a spawn joins when either limit is full, and what happened
  * to an isolated worker's changes when it finished.
  *
- * A subagent spawned with `cast spawn --subagent` takes a slot. The slot is the
- * row's own field (`subagent_slot`): "running" while the worker holds it,
- * "queued" while it waits, absent once the worker ends (done, blocked or
- * killed) or for rows the fleet never counted. The limits come from the
- * spawning machine's config (`cast config subagents.per_session 6`) and ride
- * on each row, so a queued row is judged by the limits it was spawned under.
+ * A subagent spawned with `cast spawn --subagent` takes a slot. While it waits
+ * the slot is the row's own field (`subagent_slot`: "queued"); while the worker
+ * runs it is a `subagent_slots` row, and the field is absent. Both are gone once
+ * the worker ends (done, blocked or killed). Workers that started before that
+ * table may still read "running" on their own row until they end.
+ *
+ * Two limits, each owned by whoever it protects. The per-session limit is the
+ * spawner's (`cast config subagents.per_session 6` where it runs) and rides on
+ * the row. The per-machine limit is the limit of the machine the worker counts
+ * against, as that machine configured it: each daemon reports its own
+ * `subagents.per_machine` on its heartbeat, and that report judges every row
+ * on it, queued ones included. A row carries a per-machine limit of its own
+ * only when it was spawned on the machine it counts against; it stands in
+ * until that machine's daemon reports one. A spawn onto another machine
+ * (`--device`) never brings the spawner's machine limit with it.
  *
  * Everything here is pure: the server feeds it rows and acts on the answer,
  * and the web derives a queued row's place in line from the same function.
@@ -55,14 +64,31 @@ export interface SlotRow {
   caps: SubagentCaps;
 }
 
-export type Admission = { start: true } | { start: false; full: "session" | "machine" };
+/** Device id → the `subagents.per_machine` that machine reports from its own config (0 = no limit). */
+export type MachineLimits = Readonly<Record<string, number>>;
+
+/** The caps a new worker is filed under: a spawn onto another machine drops the spawner's machine limit. */
+export function spawnedCaps(caps: SubagentCaps, at: { device: string | null; spawnDevice: string | null }): SubagentCaps {
+  return at.device && at.spawnDevice && at.device !== at.spawnDevice ? { ...caps, per_machine: NO_SUBAGENT_CAP } : caps;
+}
+
+/** The per-machine limit a row counts against: its machine's report, else the one it was spawned under. */
+export function machineLimitOf(row: Pick<SlotRow, "device" | "caps">, machines: MachineLimits = {}): number {
+  const reported = row.device ? machines[row.device] : undefined;
+  return reported !== undefined ? reported : row.caps.per_machine;
+}
+
+/** A waiting row names the limit that holds it, and how many run against it. */
+export type Admission = { start: true } | { start: false; full: "session" | "machine"; limit: number; running: number };
 
 /** Whether a worker with these facts may start beside the running ones. */
-export function admit(candidate: Pick<SlotRow, "parent" | "device" | "caps">, running: Pick<SlotRow, "parent" | "device">[]): Admission {
+export function admit(candidate: Pick<SlotRow, "parent" | "device" | "caps">, running: Pick<SlotRow, "parent" | "device">[], machines: MachineLimits = {}): Admission {
   const sameSession = candidate.parent ? running.filter((r) => r.parent === candidate.parent).length : 0;
-  if (candidate.parent && candidate.caps.per_session > NO_SUBAGENT_CAP && sameSession >= candidate.caps.per_session) return { start: false, full: "session" };
+  const sessionLimit = candidate.caps.per_session;
+  if (candidate.parent && sessionLimit > NO_SUBAGENT_CAP && sameSession >= sessionLimit) return { start: false, full: "session", limit: sessionLimit, running: sameSession };
   const sameMachine = candidate.device ? running.filter((r) => r.device === candidate.device).length : 0;
-  if (candidate.device && candidate.caps.per_machine > NO_SUBAGENT_CAP && sameMachine >= candidate.caps.per_machine) return { start: false, full: "machine" };
+  const machineLimit = machineLimitOf(candidate, machines);
+  if (candidate.device && machineLimit > NO_SUBAGENT_CAP && sameMachine >= machineLimit) return { start: false, full: "machine", limit: machineLimit, running: sameMachine };
   return { start: true };
 }
 
@@ -73,11 +99,11 @@ const byQueueOrder = (a: SlotRow, b: SlotRow) => a.at - b.at || (a.id < b.id ? -
  * out, but a row whose own limits are full does not hold up one behind it that
  * belongs to another session or machine.
  */
-export function drainQueue(rows: SlotRow[]): string[] {
+export function drainQueue(rows: SlotRow[], machines: MachineLimits = {}): string[] {
   const running = rows.filter((r) => r.slot === "running");
   const started: string[] = [];
   for (const row of rows.filter((r) => r.slot === "queued").sort(byQueueOrder)) {
-    if (!admit(row, running).start) continue;
+    if (!admit(row, running, machines).start) continue;
     running.push(row);
     started.push(row.id);
   }

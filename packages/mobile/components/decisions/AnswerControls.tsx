@@ -1,7 +1,14 @@
 // A decision's answer controls on the phone, for every kind (web
 // components/decisions/DecisionAnswerControls.tsx): single = tap an option;
 // multi = tick options and send; rank = move the options into an order and
-// send; form = one input per field and send. The draft lives in the store
+// send; form = one input per field and send. With `ownWords`, a single leads
+// with an open box for the person's own words (CC-design-5), and that box is
+// a Revise option's note: Revise sends what is typed there, or moves into the
+// box when it is empty. A gate on a workflow run takes only its options, as on
+// the web: free words would reach the run as its gate reply, so its open box
+// is its Revise note (sent back as Revise), and a gate without Revise has no
+// box. Without `ownWords` (a hosted approval), a Revise opens a note box under
+// it and answers with the note once one is typed. The draft lives in the store
 // (useDecisionDraft), so a choice survives the screen closing and every
 // surface answering the same decision sees the same ticks; the rules that
 // turn it into an answer are lib/decisionAnswer's, shared with the web.
@@ -9,8 +16,8 @@
 // The colours come from the caller (AnswerLook), so the decision screen
 // draws them in the app's palette and a hosted conversation's approval card
 // in its hosted colours (components/hosted).
-import { useState } from 'react';
-import { Pressable, StyleSheet, View, type PressableProps, type StyleProp, type ViewStyle } from 'react-native';
+import { useRef, useState } from 'react';
+import { Pressable, StyleSheet, View, type TextInput as RNTextInput, type PressableProps, type StyleProp, type ViewStyle } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import Feather from '@expo/vector-icons/Feather';
@@ -20,7 +27,7 @@ import { openLink } from '@/lib/links';
 import { mixColor } from '@/lib/solColor';
 import type { DecisionAnswerInput, SessionDecisionItem } from '@codecast/web/store/inboxStore';
 import { useDecisionDraft } from '@codecast/web/hooks/useDecisionDraft';
-import { ANSWER_WORDS, answerView, buildDecisionAnswer, moveInOrder, togglePicked, type AnswerDraft } from '@codecast/web/lib/decisionAnswer';
+import { ANSWER_WORDS, answerView, buildDecisionAnswer, heldForWords, leadingBox, moveInOrder, reviseAnswer, takesReviseNote, togglePicked, type AnswerDraft } from '@codecast/web/lib/decisionAnswer';
 
 export interface AnswerLook {
   text: string;
@@ -91,7 +98,7 @@ export function appAnswerLook(t: Palette): AnswerLook {
   };
 }
 
-const pageUrl = (slug: string) => `https://codecast.sh/a/${slug}`;
+const pagePath = (slug: string) => `/a/${slug}`;
 
 export function AnswerControls({
   decisionId,
@@ -100,15 +107,18 @@ export function AnswerControls({
   look,
   proceedingWith,
   guarded,
+  ownWords,
 }: {
   decisionId: string;
-  decision: Pick<SessionDecisionItem, 'options' | 'form' | 'kind'>;
+  decision: Pick<SessionDecisionItem, 'options' | 'form' | 'kind'> & { workflow_run_id?: string | null; card?: unknown };
   onAnswer: (input: DecisionAnswerInput) => void;
   look: AnswerLook;
   /** The option a non-blocking ask goes ahead with if nobody answers. */
   proceedingWith?: number;
-  /** Options that take Touch ID before they answer; they carry a lock. */
+  /** Options that take a passkey before they answer; they carry a lock. */
   guarded?: (index: number) => boolean;
+  /** Lead a single with the person's own-words box, which is also its Revise note (on a run's gate, only its Revise note). */
+  ownWords?: boolean;
 }) {
   const [draft, patchDraft] = useDecisionDraft<AnswerDraft>(decisionId);
   const [error, setError] = useState<string | null>(null);
@@ -116,6 +126,26 @@ export function AnswerControls({
   const kind = decision.kind ?? 'single';
   const view = answerView(decision, draft);
   const setValue = (key: string, v: unknown) => patchDraft((cur) => ({ values: { ...cur.values, [key]: v } }));
+  const reviseNote = draft.reviseNote ?? '';
+  const sendRevise = (i: number) => { const input = reviseAnswer(i, reviseNote); if (input) onAnswer(input); };
+  // The one open box this card leads with: own words, or on a run's gate or a change card only its Revise note (leadingBox).
+  const box = ownWords ? leadingBox(decision) : { field: null, revise: -1 };
+  const wordsBox = box.field === 'otherText';
+  const gateNote = box.field && !wordsBox ? box.revise : -1;
+  const otherText = draft.otherText ?? '';
+  const boxText = (box.field ? draft[box.field] : '') ?? '';
+  // A Revise other than the open box's opens its own note under it; an own-words card has none.
+  const pickedRevise = kind === 'single' && !wordsBox ? draft.revising ?? -1 : -1;
+  const revising = pickedRevise === gateNote ? -1 : pickedRevise;
+  const wordsRef = useRef<RNTextInput>(null);
+  // Words in the open box hold the other options until they are sent or cleared; a Revise sends them.
+  const wordsTyped = !!boxText.trim();
+  const pressRevise = (i: number) => {
+    if (!wordsBox && i !== gateNote) return patchDraft({ revising: revising === i ? -1 : i });
+    const input = reviseAnswer(i, boxText);
+    if (input) onAnswer(input); else wordsRef.current?.focus();
+  };
+  const boxPlaceholder = wordsBox ? WORDS_PLACEHOLDER : GATE_NOTE_PLACEHOLDER;
 
   const submit = () => {
     const built = buildDecisionAnswer(decision, view);
@@ -126,26 +156,48 @@ export function AnswerControls({
 
   return (
     <View style={{ gap: Spacing.md }}>
+      {wordsBox || gateNote >= 0 ? (
+        <View style={styles.field}>
+          <TextInput
+            ref={wordsRef}
+            style={[styles.input, styles.words, { color: look.text, backgroundColor: look.surface, borderColor: look.border }]}
+            value={boxText}
+            onChangeText={(t) => patchDraft({ [box.field!]: t })}
+            placeholder={boxPlaceholder}
+            placeholderTextColor={look.placeholder}
+            accessibilityLabel={boxPlaceholder}
+            multiline
+          />
+          {wordsTyped ? (
+            <AnswerButton look={look} label={wordsBox ? 'Send' : REVISE_SEND} onPress={() => (wordsBox ? onAnswer({ text: otherText.trim() }) : pressRevise(gateNote))} />
+          ) : null}
+        </View>
+      ) : null}
       <View style={styles.options}>
         {(kind === 'rank' ? view.order : options.map((_, i) => i)).map((i, pos) => {
           const o = options[i];
           if (!o) return null;
           const picked = kind === 'multi' && view.picked.includes(i);
-          const onPress = kind === 'single' ? () => onAnswer({ index: i })
+          const revise = kind === 'single' && takesReviseNote(o);
+          const held = kind === 'single' ? heldForWords(wordsTyped, o) : undefined;
+          const onPress = held ? undefined : revise ? () => pressRevise(i)
+            : kind === 'single' ? () => onAnswer({ index: i })
             : kind === 'multi' ? () => { void Haptics.selectionAsync().catch(() => {}); setError(null); patchDraft((cur) => togglePicked(cur, i)); }
             : undefined;
           return (
+            <View key={i} style={styles.options}>
             <Press
-              key={i}
               look={look}
               accessibilityRole={kind === 'multi' ? 'checkbox' : 'button'}
-              accessibilityState={kind === 'multi' ? { checked: picked } : undefined}
+              accessibilityState={kind === 'multi' ? { checked: picked } : held ? { disabled: true } : undefined}
               disabled={!onPress}
               onPress={onPress}
               style={[
                 styles.option,
                 { borderRadius: look.radius, borderColor: look.border, backgroundColor: look.surface },
                 picked && { borderColor: look.picked, backgroundColor: mixColor(look.picked, 8, 'transparent') },
+                (revising === i || (revise && wordsTyped)) && { borderColor: look.accent },
+                !!held && { opacity: 0.45 },
               ]}
             >
               {kind === 'multi' ? (
@@ -168,8 +220,9 @@ export function AnswerControls({
                 </View>
                 {o.description ? <Text style={[styles.optionDesc, { color: look.muted }]}>{o.description}</Text> : null}
                 {proceedingWith === i ? <Text style={[styles.tag, { color: look.faint }]}>{ANSWER_WORDS.proceeding}</Text> : null}
+                {held ? <Text style={[styles.tag, { color: look.faint }]}>{held}</Text> : null}
                 {o.page_slug ? (
-                  <Press look={look} accessibilityRole="link" onPress={() => openLink(pageUrl(o.page_slug!))} hitSlop={6} style={styles.linkRow}>
+                  <Press look={look} accessibilityRole="link" onPress={() => openLink(pagePath(o.page_slug!))} hitSlop={6} style={styles.linkRow}>
                     <Text style={[styles.link, { color: look.accent }]}>{ANSWER_WORDS.openPage}</Text>
                     <LookIcon look={look} name="page" size={12} color={look.accent} />
                   </Press>
@@ -182,6 +235,22 @@ export function AnswerControls({
                 </View>
               ) : null}
             </Press>
+            {revising === i ? (
+              <View style={styles.field}>
+                <TextInput
+                  style={[styles.input, styles.note, { color: look.text, backgroundColor: look.surface, borderColor: look.border }]}
+                  value={reviseNote}
+                  onChangeText={(t) => patchDraft({ reviseNote: t })}
+                  placeholder={REVISE_PLACEHOLDER}
+                  placeholderTextColor={look.placeholder}
+                  accessibilityLabel={REVISE_PLACEHOLDER}
+                  autoFocus
+                  multiline
+                />
+                <AnswerButton look={look} label={REVISE_SEND} disabled={!reviseNote.trim()} onPress={() => sendRevise(i)} />
+              </View>
+            ) : null}
+            </View>
           );
         })}
       </View>
@@ -217,10 +286,15 @@ export function AnswerControls({
   );
 }
 
+const WORDS_PLACEHOLDER = 'Answer in your own words';
+const GATE_NOTE_PLACEHOLDER = 'What should change? This goes back as Revise.';
+const REVISE_PLACEHOLDER = 'What should the builder change?';
+const REVISE_SEND = 'Send back with this note';
+
 /** The filled send button, in the caller's accent. */
-export function AnswerButton({ label, onPress, look }: { label: string; onPress: () => void; look: AnswerLook }) {
+export function AnswerButton({ label, onPress, look, disabled }: { label: string; onPress: () => void; look: AnswerLook; disabled?: boolean }) {
   return (
-    <Press look={look} accessibilityRole="button" style={[styles.primary, { borderRadius: look.radius, backgroundColor: look.accent }]} onPress={onPress}>
+    <Press look={look} accessibilityRole="button" accessibilityState={disabled ? { disabled } : undefined} disabled={disabled} style={[styles.primary, { borderRadius: look.radius, backgroundColor: look.accent }, disabled && { opacity: 0.4 }]} onPress={onPress}>
       <Text style={[styles.primaryText, { color: look.onAccent }]}>{label}</Text>
     </Press>
   );
@@ -276,6 +350,8 @@ const styles = StyleSheet.create({
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.sm },
   chip: { paddingVertical: 8, paddingHorizontal: 14, borderRadius: BorderRadius.pill, borderWidth: 1 },
   chipText: { fontSize: 14 },
+  note: { minHeight: 88, textAlignVertical: 'top' },
+  words: { minHeight: 48, textAlignVertical: 'top' },
   input: { fontSize: 15, borderWidth: 1, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: 10 },
   primary: { paddingVertical: 14, alignItems: 'center' },
   primaryText: { fontSize: 15, fontWeight: '600' },
