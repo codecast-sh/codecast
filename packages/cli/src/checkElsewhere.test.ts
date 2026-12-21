@@ -5,11 +5,13 @@
  * The machines are fakes; the verdict goes through the real summarize and the shipped Check segment's edges.
  */
 
-import { describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { CheckFailure, summarize, type ProjectOutcome } from "./checkOutcome.js";
-import { checkElsewhere, checkRefusedElsewhere, ELSEWHERE_BUDGET_S, JOB_NEED_GB, noRoomWhy, remoteCheckArgv, type ElsewhereDeps } from "./checkElsewhere.js";
+import { checkProject, eventsPath, readWatchState, watchDir, watcherIdentity, writeWatchState, type WatchState } from "./check.js";
+import { CheckFailure, summarize, type GivenUp, type ProjectOutcome } from "./checkOutcome.js";
+import { isolateCodecastDir, type IsolatedCodecastDir } from "./test-helpers/codecastDir.js";
+import { checkElsewhere, checkRefusedElsewhere, ELSEWHERE_BUDGET_S, JOB_NEED_GB, noRoomWhy, remoteCheckArgv, stopGivenUp, type ElsewhereDeps } from "./checkElsewhere.js";
 import { parseRunArgs } from "./run/cli.js";
 import { BUILTIN_JOBS } from "./run/client.js";
 import type { HostRoom } from "./run/cli.js";
@@ -25,14 +27,16 @@ function machines(hosts: HostRoom[], exits: Record<string, number>, opts: { seco
   const runs: Array<{ host: string; projects: string[] }> = [];
   const waits: number[] = [];
   const notes: string[] = [];
+  const retired: string[] = [];
   let clock = 0;
   const deps: ElsewhereDeps = {
     hosts: async () => hosts,
     run: async (host, projects, maxWaitS) => { runs.push({ host, projects }); waits.push(maxWaitS); clock += Math.min(maxWaitS, opts.secondsPerRun ?? 0); return exits[host] ?? 70; },
     note: (l) => notes.push(l),
+    retire: async (p) => { retired.push(p); },
     elapsedS: () => clock,
   };
-  return { deps, runs, waits, notes };
+  return { deps, runs, waits, notes, retired };
 }
 
 const refusedHere = (project: string, kind: "no-room" | "busy" = "no-room"): ProjectOutcome => ({ project, failure: new CheckFailure(`this machine could not check ${project}`, kind) });
@@ -93,6 +97,82 @@ describe("a refusal here goes to a machine with room, and its verdict carries th
     expect(await checkRefusedElsewhere("/wt", outcomes, deps, () => null)).toBeNull();
     expect(runs).toEqual([]);
   });
+});
+
+describe("a pass here that outlived the wait goes to a host, and the watcher here is stopped once it answers", () => {
+  // Ashot Main Mac, Dec 21 (ct-113748): web and mobile passed, sim never finished in 58 min, and the hour ran out.
+  const slowHere = (project: string): ProjectOutcome => ({ project, failure: new CheckFailure(`the ${project} typecheck is still running after 20 min; the machine is loaded`, "wait-elapsed", { gaveUp: { pid: 1, startedAt: 1, at: 1 } }) });
+
+  test("sim outlives the wait: a host checks it, Check passes, and only sim's watcher here is stopped", async () => {
+    const outcomes: ProjectOutcome[] = [{ project: "web", errors: 0 }, slowHere("sim"), refusedHere("convex")];
+    const { deps, runs, retired } = machines([{ id: "i-roomy", info: info() }], { "i-roomy": 0 });
+    expect(await checkRefusedElsewhere("/wt", outcomes, deps, () => null)).toBeNull();
+    expect(runs).toEqual([{ host: "i-roomy", projects: ["sim", "convex"] }]);
+    expect(summarize(outcomes).exit).toBe(0);
+    // convex never started a watcher here (admission refused it); web's passed and stays.
+    expect(retired).toEqual(["sim"]);
+  });
+
+  test("with no verdict anywhere the watcher here is left to finish, and 75 has flow-check ask again", async () => {
+    const { deps, retired } = machines([{ id: "i-full", info: info({ active: 2, slots: 2 }) }], {});
+    const r = await checkRefusedElsewhere("/wt", [slowHere("sim")], deps, () => null);
+    expect(retired).toEqual([]);
+    expect(r!.exit).toBe(75);
+    expect(r!.words).toContain("no machine could check sim: this one (its typecheck pass outlived the wait); i-full (all 2 run slots busy)");
+  });
+});
+
+describe("stopping the watcher this ask gave up on, after the host's minutes", () => {
+  let isolation: IsolatedCodecastDir;
+  let watcher: ReturnType<typeof Bun.spawn>;
+  const realIdentity = watcherIdentity.matches;
+  const target = { name: "sim", tsconfig: "sim/tsconfig.json" };
+  const dir = () => watchDir("/tree", "sim");
+
+  beforeEach(() => {
+    isolation = isolateCodecastDir("cast-check-given-up-");
+    watcher = Bun.spawn(["sleep", "60"]);
+    watcherIdentity.matches = (command, pid) => pid === watcher.pid || realIdentity(command, pid);
+    writeWatchState(dir(), { pid: watcher.pid, project: "sim", tsconfig: target.tsconfig, root: "/tree", startedAt: 1, passStartedAt: 2, inProgress: true });
+  });
+  afterEach(() => {
+    watcher.kill(9);
+    watcherIdentity.matches = realIdentity;
+    isolation.restore();
+  });
+
+  /** A real ask that runs out its wait on the stand-in, and the pass its failure names. */
+  const giveUp = async (): Promise<GivenUp> => {
+    const err = await checkProject(target, "/tree", { budgetMs: 50 }).catch((e) => e);
+    expect(err.kind).toBe("wait-elapsed");
+    return err.detail.gaveUp;
+  };
+  const minutesLater = () => Date.now() + 5 * 60_000;
+  const change = (over: Partial<WatchState>) => writeWatchState(dir(), { ...readWatchState(dir())!, ...over });
+
+  test("still in the same pass with nobody asking: stopped", async () => {
+    expect(await stopGivenUp("/tree", "sim", await giveUp(), minutesLater)).toBe(true);
+    await watcher.exited;
+    expect(readWatchState(dir())).toBeNull();
+    expect(fs.readFileSync(eventsPath(), "utf-8")).toContain("stop sim /tree another machine judged it");
+  });
+
+  const leftAlone: Array<[string, () => void, (() => number)?]> = [
+    ["its pass finished meanwhile", () => change({ inProgress: false, finishedAt: Date.now(), errors: 0 })],
+    ["it finished and began another pass", () => change({ passStartedAt: 3 })],
+    ["another ask is waiting on it", () => change({ askedAt: Date.now() + 30_000 })],
+    ["another watcher took its place", () => change({ startedAt: 9 })],
+    ["the host answered before another ask's heartbeat could show", () => {}, Date.now],
+  ];
+  for (const [why, meanwhile, now] of leftAlone) {
+    test(`${why}: left alone`, async () => {
+      const gaveUp = await giveUp();
+      meanwhile();
+      expect(await stopGivenUp("/tree", "sim", gaveUp, now ?? minutesLater)).toBe(false);
+      expect(watcher.exitCode).toBeNull();
+      expect(readWatchState(dir())?.pid).toBe(watcher.pid);
+    });
+  }
 });
 
 describe("no machine has room: cast check names every machine tried", () => {
