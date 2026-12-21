@@ -19,7 +19,7 @@ import { makePermanent, temporaryRowOf } from "./accessKeys";
 import { temporaryPlan } from "./temporaryPurge";
 import { scrubDerived } from "./temporaryScrub";
 import { fullTraceCheck } from "./temporaryFullTrace";
-import { sessionIdsOf, traceOf } from "./temporaryTraces";
+import { sessionIdsOf, shareTrace, teammateTrace, traceOf } from "./temporaryTraces";
 
 export { TEMPORARY_KEPT } from "./temporaryTables";
 
@@ -50,7 +50,7 @@ export async function idleMsFor(ctx: Ctx, userId: Id<"users">): Promise<number> 
  *  Also running: a hosted turn (queued or running) and a session being placed on or held for a cloud machine, whose
  *  heartbeat this backend does not see. With `recentWrites`, a message written in the last couple of minutes counts
  *  too: the daemon syncs it a moment after the agent finishes, and the idle clock has not seen it yet. */
-export async function agentIsRunning(ctx: Ctx, conv: Doc<"conversations">, now: number, opts: { recentWrites?: boolean } = {}): Promise<boolean> {
+export async function agentIsRunning(ctx: Ctx, conv: Doc<"conversations">, now: number, opts: { recentWrites?: boolean; queued?: boolean } = {}): Promise<boolean> {
   const rows = await ctx.db.query("managed_sessions").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conv._id)).collect();
   const waitingStale = now - (conv.updated_at ?? 0) > STATUS_TRUST_TTL_MS;
   const beating = rows.some((m: any) => {
@@ -61,7 +61,7 @@ export async function agentIsRunning(ctx: Ctx, conv: Doc<"conversations">, now: 
   });
   if (beating) return true;
   if (conv.agent_type === "codecast") {
-    for (const status of ["running", "queued"]) {
+    for (const status of opts.queued === false ? ["running"] : ["running", "queued"]) {
       if (await ctx.db.query("assistant_turns").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conv._id).eq("status", status)).first()) return true;
     }
   }
@@ -75,7 +75,9 @@ export async function agentIsRunning(ctx: Ctx, conv: Doc<"conversations">, now: 
   return false;
 }
 
-/** Start a session as temporary: owner only, locked private, off the team for good unless something later shares it. */
+/** Start a session as temporary: owner only, and only a session that is private right now. Temporary means nobody else
+ *  sees it, so a session that is shared, on a team's board or reachable by anyone but its runner is refused, not marked
+ *  and left for a sweep to make permanent later. Everything else that already points at it is refused too. */
 export async function markTemporary(ctx: Ctx, userId: Id<"users">, conv: Doc<"conversations">): Promise<{ phase: string }> {
   if (conv.user_id !== userId) throw new Error("Only the session's owner can make it temporary");
   if (conv.persistent || conv.parent_conversation_id) throw new Error("Only a session of its own can be temporary");
@@ -84,10 +86,11 @@ export async function markTemporary(ctx: Ctx, userId: Id<"users">, conv: Doc<"co
   if (existing && existing.phase !== "permanent") return { phase: existing.phase };
   // Something made it permanent (a decision, a commit, a share): that is not undone by asking again. Only the person's own Keep is.
   if (existing && existing.permanent_reason !== "kept") throw new Error(`Something already points at this session (${existing.permanent_reason}), so it cannot be temporary`);
-  // Everything that points at it, indexed or not, as the delete will check it: the share or decision that predates the mark counts.
-  const check = await fullTraceCheck(ctx, { ...conv, is_private: true, team_visibility: "private", share_token: undefined } as Doc<"conversations">, sessionIdsOf(conv, existing ? [existing.session_id, ...(existing.earlier_session_ids ?? [])] : []), { left: MARK_CHECK_BUDGET }, undefined);
+  if ((await shareTrace(ctx, conv)) || (await teammateTrace(ctx, conv))) throw new Error("Only a private session can be temporary: this one is shared or someone else can reach it");
+  // Everything else that points at it, indexed or not, as the delete will check it: a decision or a task that predates the mark counts.
+  const check = await fullTraceCheck(ctx, conv, sessionIdsOf(conv, existing ? [existing.session_id, ...(existing.earlier_session_ids ?? [])] : []), { left: MARK_CHECK_BUDGET }, undefined);
   if (check.trace) throw new Error(`Something already points at this session (${check.trace}), so it cannot be temporary`);
-  // A session on a team's board leaves it: temporary means nobody else sees it.
+  // Private by default (a session with no privacy set yet) is locked, so a later change to it goes through the visibility chokepoint.
   if (conv.is_private !== true || conv.team_visibility !== "private") await patchConversationVisibility(ctx, conv, PRIVATE_LOCK);
   const fields = { user_id: userId, conversation_id: conv._id, session_id: conv.session_id, phase: "active" as const, created_at: Date.now() };
   if (existing) await ctx.db.replace(existing._id, fields);
@@ -119,14 +122,16 @@ export async function expireTemporary(ctx: Ctx, row: Doc<"temporary_sessions">, 
   if (trace) { await makePermanent(ctx, conv._id, trace); return "permanent"; }
   if (opts.force && conv.agent_type === "codecast") {
     // Stopping a turn lets the next one start (typed words, a queued turn): the hiding goes on first, and no turn starts in a
-    // hidden session (assistant/turns leaseTurn), and what was queued goes. A turn that still runs after the stop is a busy session.
+    // hidden session (assistant/turns leaseTurn). A turn that still runs after the stop is a busy session, and the hiding is
+    // lifted with every queued turn still in place: they go only once the expiry is committed.
     await ctx.db.patch(conv._id, { temporary_expired_at: now });
-    for (const queued of await ctx.db.query("assistant_turns").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conv._id).eq("status", "queued")).collect()) await ctx.db.delete(queued._id);
     await stopRunningTurn(ctx as any, conv._id);
-    if (await agentIsRunning(ctx, { ...conv, temporary_expired_at: now }, now)) {
+    // A queued turn waits behind the hiding, so only a running one makes the session busy.
+    if (await agentIsRunning(ctx, { ...conv, temporary_expired_at: now }, now, { queued: false })) {
       await ctx.db.patch(conv._id, { temporary_expired_at: undefined });
       return "busy";
     }
+    for (const queued of await ctx.db.query("assistant_turns").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conv._id).eq("status", "queued")).collect()) await ctx.db.delete(queued._id);
   } else if (await agentIsRunning(ctx, conv, now, { recentWrites: !opts.force })) return "busy";
   await killConversation(ctx, conv.user_id, { conversation_id: conv._id, mark_completed: true }, { cause: "temporary_expired" });
   await ctx.db.patch(conv._id, { temporary_expired_at: now });
@@ -160,7 +165,12 @@ export async function deleteTemporarySessionRows(ctx: Ctx, row: Doc<"temporary_s
       const check = await fullTraceCheck(ctx, conv, ids, budget, row.trace_scan);
       if (check.trace) { await makePermanent(ctx, conv._id, check.trace); return "permanent"; }
       if (check.more) { await ctx.db.patch(row._id, { trace_scan: check.scan }); return "more"; }
-      if (await agentIsRunning(ctx, conv, Date.now())) return "busy";
+      // The pass that ends the check runs the indexed pointers again: one that has no write hook (a child, a fork, a doc, a page,
+      // a pull request) may have appeared since the first pass, and the flip below is what nothing can take back.
+      const late = await traceOf(ctx, conv, ids);
+      if (late) { await makePermanent(ctx, conv._id, late); return "permanent"; }
+      // Busy: the next look is a fresh check from the start, not the end of this one.
+      if (await agentIsRunning(ctx, conv, Date.now())) { await ctx.db.patch(row._id, { trace_scan: undefined }); return "busy"; }
     }
     await ctx.db.patch(row._id, { phase: "deleting", session_id: ids[0], earlier_session_ids: ids.slice(1), trace_scan: undefined });
   }

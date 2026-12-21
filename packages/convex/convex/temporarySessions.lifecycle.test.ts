@@ -77,15 +77,16 @@ describe("a delete that has started cannot be kept", () => {
 });
 
 describe("work during the day of grace", () => {
-  test("a message newer than the expiry brings the session back as a live temporary one, with its idle clock reset; an old line does not", async () => {
+  test("a message newer than the expiry brings the session back as a live temporary one, with its idle clock reset; an older one is stored without reviving it", async () => {
     const w = await setup();
     const conv = await temporary(w, 3 * HOUR, { inbox_killed_at: 5 });
     await sweep(w.t);
     const c = await convOf(w.t, conv);
     expect(c.temporary_expired_at).toBeGreaterThan(0);
     const old = await w.as(w.me).mutation(api.messages.addMessages, { conversation_id: conv, messages: [{ role: "user", content: "old", timestamp: c.temporary_expired_at - HOUR }] } as any);
-    expect(old.inserted).toBe(0);
+    expect(old.inserted).toBe(1);
     expect(await phase(w.t, conv)).toBe("expired");
+    expect((await convOf(w.t, conv)).temporary_expired_at).toBe(c.temporary_expired_at);
 
     const fresh = await w.as(w.me).mutation(api.messages.addMessages, { conversation_id: conv, messages: [{ role: "user", content: "still working in the terminal", timestamp: Date.now() }] } as any);
     expect(fresh.inserted).toBe(1);

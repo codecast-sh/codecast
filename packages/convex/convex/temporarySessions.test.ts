@@ -97,7 +97,7 @@ describe("idle expiry", () => {
     expect(await phase(w.t, quiet)).toBe("expired");
   });
 
-  test("an expired session is hidden from its owner and the team, listed for its owner, and takes no re-scan of its old lines", async () => {
+  test("an expired session is hidden from its owner and the team, listed for its owner, and stores an old line hidden with it", async () => {
     const w = await setup();
     const conv = await temporary(w, 3 * HOUR);
     await sweep(w.t);
@@ -116,8 +116,9 @@ describe("idle expiry", () => {
     expect(tomb.expired.map((r: any) => r.session_id)).toEqual([c.session_id]);
 
     const res = await w.as(w.me).mutation(api.messages.addMessages, { conversation_id: conv, messages: [{ role: "user", content: "an old line a re-scan found", timestamp: Date.now() - 5 * HOUR }] } as any);
-    expect(res.inserted).toBe(0);
-    expect((await convOf(w.t, conv)).message_count).toBe(3);
+    expect(res.inserted).toBe(1);
+    expect(await phase(w.t, conv)).toBe("expired");
+    expect((await convOf(w.t, conv)).temporary_expired_at).toBe(c.temporary_expired_at);
     await expect(w.as(w.me).mutation(api.conversations.createConversation, { user_id: w.me, agent_type: "claude_code", session_id: c.session_id } as any)).rejects.toThrow(/deleted/);
   });
 });
@@ -172,7 +173,7 @@ describe("the hard delete", () => {
     const seeded: Seeded[] = [];
     // The delete's own plan: it leaves out every trace (a grant, a commit, a page), since a session with one is never deleted.
     // A message of its own still queued would be a trace too, so the seeded ones are delivered.
-    await w.t.run(async (ctx: any) => seedTree(ctx, temporaryPlan([sessionId]), { _id: conv, user_id: w.me }, new Map(), seeded, { pending_messages: { status: "delivered" } }));
+    await w.t.run(async (ctx: any) => seedTree(ctx, temporaryPlan([sessionId]), { _id: conv, user_id: w.me }, new Map(), seeded, { pending_messages: { status: "delivered" }, session_owners: { user_id: w.me }, conversation_read_grants: { user_id: w.me } }));
     expect(new Set(seeded.map((s) => s.table)).size).toBeGreaterThan(45);
     const day = Date.UTC(2026, 11, 1);
     await w.t.run((ctx: any) => row(ctx, "usage_pending", { conversation_id: conv, day_start: day, token_hours: [...Array(24)].map((_, i) => (i === 3 ? 700 : 0)), spend_hours: [...Array(24)].map((_, i) => (i === 3 ? 2.5 : 0)) }));

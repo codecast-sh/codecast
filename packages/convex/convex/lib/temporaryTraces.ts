@@ -21,7 +21,7 @@ export function sessionIdsOf(conv: { session_id?: string }, extra: ReadonlyArray
 /** Someone besides the runner can reach the session: another person's owner row, a team owning it, a different
  *  owner on the row, a read grant (an @mention, a bring-in) or a guest of its share link. Each is a person who would
  *  find the session gone, so it is permanent. Indexed, so the sweep and the delete's last check both run it. */
-async function teammateTrace(ctx: Ctx, conv: Doc<"conversations">): Promise<boolean> {
+export async function teammateTrace(ctx: Ctx, conv: Doc<"conversations">): Promise<boolean> {
   const id = conv._id;
   if (conv.owner_user_id && String(conv.owner_user_id) !== String(conv.user_id)) return true;
   const owners = await ctx.db.query("session_owners").withIndex("by_conversation", (q: any) => q.eq("conversation_id", id)).take(20);
@@ -32,9 +32,26 @@ async function teammateTrace(ctx: Ctx, conv: Doc<"conversations">): Promise<bool
   return !!(await ctx.db.query("session_guests").withIndex("by_conversation_created", (q: any) => q.eq("conversation_id", id)).first());
 }
 
+/** The session can be read beyond its runner through its own settings: a share link, a team that sees it (a session
+ *  of a team that is not private is visible to it), a public flag or a collaborator. Marking refuses such a session. */
+export async function shareTrace(ctx: Ctx, conv: Doc<"conversations">): Promise<boolean> {
+  if (conv.share_token || (await first(ctx, "collab_grants", "by_conversation", "conversation_id", conv._id))) return true;
+  return conv.is_private === false || (!!conv.team_id && !conv.is_private) || (!!conv.team_visibility && conv.team_visibility !== "private");
+}
+
+/** A seat: the session is a role's or an anchor's standing session, or a priority's own. Something outside still points
+ *  at it (anchors, org_roles, priorities), and an idle seat would otherwise expire and be deleted under them. */
+async function seatTrace(ctx: Ctx, conv: Doc<"conversations">): Promise<PermanentReason | null> {
+  if (conv.persistent || conv.standing_role_id || conv.anchor_id) return "seat";
+  const priority = conv.priority_id ? await ctx.db.get(conv.priority_id) : null;
+  return priority && String(priority.session_id ?? "") === String(conv._id) ? "priority" : null;
+}
+
 export async function traceOf(ctx: Ctx, conv: Doc<"conversations">, earlierSessionIds: ReadonlyArray<string> = []): Promise<PermanentReason | null> {
   const id = conv._id;
   if (await teammateTrace(ctx, conv)) return "teammate";
+  const seat = await seatTrace(ctx, conv);
+  if (seat) return seat;
   const child = await first(ctx, "conversations", "by_parent_conversation_id", "parent_conversation_id", id);
   if (child) return child.is_subagent ? "subagent" : "child_session";
   if (await first(ctx, "conversations", "by_spawned_by", "spawned_by_conversation_id", id)) return "child_session";
@@ -50,8 +67,7 @@ export async function traceOf(ctx: Ctx, conv: Doc<"conversations">, earlierSessi
   if (await first(ctx, "docs", "by_conversation_id", "conversation_id", id)) return "doc";
   if (await first(ctx, "docs", "by_first_linked_conversation", "first_linked_conversation", id)) return "doc";
   if (await first(ctx, "artifacts", "by_session_conversation", "session_conversation_id", id)) return "page";
-  if (conv.share_token || (await first(ctx, "collab_grants", "by_conversation", "conversation_id", id))) return "share";
-  if (conv.is_private === false || (conv.team_visibility && conv.team_visibility !== "private")) return "share";
+  if (await shareTrace(ctx, conv)) return "share";
   if (await first(ctx, "commits", "by_conversation_id", "conversation_id", id)) return "commit";
   const link = await first(ctx, "entity_conversations", "by_conversation", "conversation_id", id);
   if (link) return link.entity_type === "plan" ? "plan" : "task";

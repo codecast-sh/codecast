@@ -1106,9 +1106,9 @@ export const addMessage = mutation({
       throw new Error("Unauthorized: can only add messages to your own conversations");
     }
     refuseHostedTranscriptWrite(conversation);
-    // A message newer than the expiry is the person working in the session: it ends the hiding (lib/accessKeys reviveOnActivity).
+    // A message newer than the expiry ends the hiding; an older one is stored hidden; none once the delete began (lib/accessKeys reviveOnActivity).
     if (isExpiredTemporary(conversation)) {
-      if (!(await reviveOnActivity(ctx, conversation, args.timestamp || Date.now()))) throw new Error("Session expired");
+      if (!(await reviveOnActivity(ctx, conversation, args.timestamp || Date.now()))) throw new Error("Session deleted by its owner");
       conversation = (await ctx.db.get(conversation._id)) ?? conversation;
     }
 

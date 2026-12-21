@@ -68,8 +68,8 @@ describe("every table that names a session", () => {
     expect(missing).toEqual([]);
   });
 
-  test("a trace is never also purged, except a table whose own delivered rows are content", () => {
-    expect(Object.keys(TEMPORARY_TRACES).filter((t) => purged.has(t))).toEqual(["pending_messages"]);
+  test("a trace is never also purged, except a table whose own delivered rows are content and the runner's own owner and grant rows", () => {
+    expect(Object.keys(TEMPORARY_TRACES).filter((t) => purged.has(t)).sort()).toEqual(["conversation_read_grants", "pending_messages", "session_owners"]);
   });
 
   test("a table is in one list only", () => {

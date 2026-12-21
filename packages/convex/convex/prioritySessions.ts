@@ -12,7 +12,7 @@ import { deviceWakesOnUse, formatSessionMessage, isReservedDevice } from "@codec
 import { internalMutation } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { prioritySessionsOn } from "./lib/prioritySessionGate";
-import { parseWorkspaceKey } from "./lib/accessKeys";
+import { makePermanent, parseWorkspaceKey } from "./lib/accessKeys";
 import { insertPriorityNote, listPriorityNotes, type PriorityNoteSource } from "./lib/priorityNotes";
 import { sessionVisibility } from "./lib/prioritySessionVisibility";
 import { fillBrief, fillMigration } from "./lib/prioritySessionBrief";
@@ -207,6 +207,7 @@ export const adoptPrioritySession = internalMutation({
     await move(conv, p._id, "person", (await sessionVisibility(ctx).workspaceOf(conv)) !== p.workspace);
     await recount();
     await ctx.db.patch(conv._id, { persistent: true });
+    await makePermanent(ctx, conv._id, "priority");
     await patchConversationVisibility(ctx, conv, PRIVATE_LOCK);
     await ctx.db.patch(p._id, { session_id: conv._id, session_deleted_at: undefined });
     return { ...out, adopted: true, already: false };

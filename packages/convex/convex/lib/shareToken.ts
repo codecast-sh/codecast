@@ -5,6 +5,7 @@
 // big import cycle (ct-92432).
 import type { Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
+import { makePermanent } from "./accessKeys";
 import { recordAuthorityEvent } from "./authorityEvents";
 import { policyWorkspaceOf, requireTeamPolicyAllows } from "./teamPolicyGuard";
 
@@ -61,6 +62,8 @@ export async function writeShareToken(
     .first();
   if (taken) throw new Error("Invalid share token");
   await ctx.db.patch(row._id, { share_token: token, ...dropVideo } as any);
+  // A link anyone can open ends a temporary session's being temporary (nothing may point at a deleted session).
+  if (table === "conversations") await makePermanent(ctx, row._id, "share");
   await audit("share_link_minted", token);
   return "minted";
 }

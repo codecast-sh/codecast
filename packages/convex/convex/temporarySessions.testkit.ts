@@ -84,7 +84,7 @@ export async function temporary(w: World, idleMs: number, extra: Record<string, 
   const conv: Id<"conversations"> = await w.t.run((ctx: any) =>
     ctx.db.insert("conversations", {
       user_id: w.me, team_id: w.team, agent_type: "claude_code", session_id: crypto.randomUUID(), started_at: 1,
-      updated_at: Date.now() - idleMs, message_count: 3, status: "active", is_private: false, title: "One-off question", ...extra,
+      updated_at: Date.now() - idleMs, message_count: 3, status: "active", is_private: true, team_visibility: "private", title: "One-off question", ...extra,
     }),
   );
   await w.as(w.me).mutation(api.sessionDelete.markTemporary, { conversation_id: conv });

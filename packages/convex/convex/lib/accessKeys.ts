@@ -274,7 +274,9 @@ export type PermanentReason =
   | "pull_request"
   | "project"
   | "workflow"
-  | "teammate";
+  | "teammate"
+  | "seat"
+  | "priority";
 
 export async function temporaryRowOf(ctx: Ctx, conversationId: unknown): Promise<Doc<"temporary_sessions"> | null> {
   if (!conversationId) return null;
@@ -333,15 +335,16 @@ export async function restoreHidden(ctx: Ctx, row: Pick<Doc<"temporary_sessions"
   });
 }
 
-/** The person worked in an expired session during its day of grace (a terminal or another machine kept writing
- *  into it): a message newer than the expiry is activity, so the session is a live temporary one again, hidden
- *  no more, with its idle clock starting over from that write. Older messages (a re-scan of the transcript)
- *  are not activity and stay refused. Returns whether the write may go on. */
+/** A write into an expired session during its day of grace. A message newer than the expiry is the person working in
+ *  it: the session is a live temporary one again, hidden no more, its idle clock starting over from that write. An older
+ *  one (a turn the laptop had not synced before the expiry, or a re-scan of the transcript) is stored without reviving
+ *  anything: it stays hidden with the session, so a Keep restores a whole transcript and the delete purges it with the
+ *  rest. Only a session whose delete has begun takes nothing. Returns whether the write may go on. */
 export async function reviveOnActivity(ctx: Ctx, conv: { _id: unknown; temporary_expired_at?: number }, newestTimestamp: number): Promise<boolean> {
   if (!isExpiredTemporary(conv)) return true;
-  if (!(newestTimestamp > (conv.temporary_expired_at as number))) return false;
   const row = await temporaryRowOf(ctx, conv._id);
-  if (!row || row.phase !== "expired") return false;
+  if (!row || row.phase === "deleting") return false;
+  if (row.phase !== "expired" || !(newestTimestamp > (conv.temporary_expired_at as number))) return true;
   await ctx.db.patch(row._id, { phase: "active", expired_at: undefined, delete_at: undefined, status_before: undefined, inbox_killed_before: undefined, trace_scan: undefined });
   await restoreHidden(ctx, row);
   return true;

@@ -10,8 +10,10 @@ import { conversationRowPlan } from "./deletionPlans";
 import type { PurgeNode } from "./purgeTree";
 import { TEMPORARY_TRACES } from "./temporaryTables";
 
-/** Traces that are also session content in part: the session's own delivered messages go, a message it sent out or still has queued is the trace. */
-const ALSO_PURGED = new Set(["pending_messages"]);
+/** Traces that are also session content in part: the session's own delivered messages go, a message it sent out or still has queued is the trace.
+ *  The runner's own owner row and own read grant are no trace (every launch writes them): by the time rows go, the last
+ *  check has found no one else's, so they go with the session. */
+const ALSO_PURGED = new Set(["pending_messages", "session_owners", "conversation_read_grants"]);
 
 const idOf = (p: any) => p._id;
 const userOf = (p: any) => p.user_id;
