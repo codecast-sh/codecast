@@ -42,6 +42,46 @@ async function world(extra: Record<string, unknown> = {}) {
   return { t, ids, as };
 }
 
+describe("who reads a recording (sd-7532)", () => {
+  const reads = async (t: any, ids: any, who: any) =>
+    t.run(async (ctx: any) => (await import("./callRooms")).canReadRoomlessCall(ctx, who, await ctx.db.get(ids.rec)));
+
+  test("correcting a voice match takes back the reading it gave", async () => {
+    const { t, ids, as } = await world();
+    await t.run((ctx) => ctx.db.patch(ids.rec, { recorded_people: [ids.mate] }));
+    expect(await reads(t, ids, ids.mate)).toBe(true);
+    await as(ids.owner).mutation(api.transcripts.assignSpeaker, { transcript_id: ids.rec, key: "spk:1", clear: true });
+    expect((await t.run((ctx) => ctx.db.get(ids.rec)))!.recorded_people).toEqual([]);
+    expect(await reads(t, ids, ids.mate)).toBe(false);
+  });
+
+  test("a teammate who was in the recording's Slack huddle keeps reading it after a correction", async () => {
+    const { t, ids, as } = await world();
+    await t.run(async (ctx) => {
+      const huddle = await ctx.db.insert("slack_huddles", {
+        workspace_id: "W1", room_id: "R1", link_id: "x" as any, team_id: ids.team, slack_channel_id: "C1", thread_ts: "1.0",
+        participants: [], participant_history: ["U0BOB"], started_at: 1, seen_at: 1, updated_at: 1,
+      } as any);
+      await ctx.db.insert("slack_users", { workspace_id: "W1", slack_user_id: "U0BOB", name: "Bob", codecast_user_id: ids.mate, fetched_at: 1 } as any);
+      await ctx.db.patch(ids.rec, { recorded_people: [ids.mate], slack_huddle_id: huddle });
+    });
+    await as(ids.owner).mutation(api.transcripts.assignSpeaker, { transcript_id: ids.rec, key: "spk:1", clear: true });
+    expect((await t.run((ctx) => ctx.db.get(ids.rec)))!.recorded_people).toEqual([ids.mate]);
+  });
+
+  test("Only you takes the identified teammates out, and the speech pass adds nobody back", async () => {
+    const { t, ids, as } = await world();
+    await t.run((ctx) => ctx.db.patch(ids.rec, { recorded_people: [ids.mate] }));
+    await as(ids.owner).mutation(api.transcripts.setRecordingScope, { transcript_id: ids.rec });
+    const row = (await t.run((ctx) => ctx.db.get(ids.rec)))!;
+    expect(row.recorded_people).toEqual([]);
+    expect(row.rec_shared).toBe(false);
+    expect(await reads(t, ids, ids.mate)).toBe(false);
+    const { voiceReaders } = await import("./lib/speechPassSpeakers");
+    expect(voiceReaders(row, [{ key: "spk:1", user_id: ids.mate, source: "voice" } as any])).toEqual([]);
+  });
+});
+
 describe("assignSpeaker", () => {
   test("the creator names a voice and every read path follows", async () => {
     const { t, ids, as } = await world({ routes: [{ kind: "doc", target: "d1", mode: "after", sent_seq: 0 }] });
@@ -374,6 +414,8 @@ describe("runSpeechPipeline", () => {
       { key: "spk:0", source: "voice" },
       { key: "spk:1", user_id: ids.mate, source: "voice", score: 0.91 },
     ]);
+    // The teammate the voice match named may read it now; the stranger's suggestion was dropped.
+    expect(row.t.recorded_people).toEqual([ids.mate]);
     // The live route had the whole draft: it has the replacement too. The after route gets it.
     expect(row.t.routes.map((r) => r.sent_seq)).toEqual([0, 6]);
     expect(row.t.transcribe_status).toBe("done");

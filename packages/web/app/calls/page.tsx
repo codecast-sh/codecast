@@ -133,6 +133,9 @@ import { FeatureUpsell } from "../../components/agentFeatures/FeatureUpsell";
 // A stable empty list, so a call page still loading asks no place query.
 const NO_CALLS: any[] = [];
 
+// An unshared recording's readers: you, plus the teammates it identified (its huddle, a voice it named).
+const readersLabel = (c: any) => (c.rec_readers ? `you + ${c.rec_readers} ${c.rec_readers === 1 ? "teammate" : "teammates"}` : "private");
+
 /** Where a recording of mine stands in triage, at a glance: private (the
  *  birth state) or the team its creator shared it into. Read-only here — the
  *  detail header holds the control. */
@@ -143,7 +146,7 @@ function RecordingScopeChip({ call }: { call: any }) {
   if (!call.rec_shared) {
     return (
       <span className="flex shrink-0 items-center gap-1 text-meta text-sol-text-dim">
-        <Lock className="h-2.5 w-2.5" /> private
+        {call.rec_readers ? <Users className="h-2.5 w-2.5" /> : <Lock className="h-2.5 w-2.5" />} {readersLabel(call)}
       </span>
     );
   }
@@ -303,16 +306,22 @@ function RecordingScopePicker({ call }: { call: any }) {
             </>
           ) : (
             <>
-              <Lock className="h-3 w-3" /> private
+              {call.rec_readers ? <Users className="h-3 w-3" /> : <Lock className="h-3 w-3" />} {readersLabel(call)}
             </>
           )}
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start">
         <DropdownMenuLabel>Who can open this recording</DropdownMenuLabel>
+        {!call.rec_shared && call.rec_readers > 0 && (
+          <DropdownMenuItem disabled>
+            <Users className="mr-1.5 h-3.5 w-3.5" /> You + teammates it identified ({call.rec_readers})
+            <Check className="ml-auto h-3.5 w-3.5" />
+          </DropdownMenuItem>
+        )}
         <DropdownMenuItem onClick={() => pick(null)}>
           <Lock className="mr-1.5 h-3.5 w-3.5" /> Only you
-          {!call.rec_shared && <Check className="ml-auto h-3.5 w-3.5" />}
+          {!call.rec_shared && !call.rec_readers && <Check className="ml-auto h-3.5 w-3.5" />}
         </DropdownMenuItem>
         {shareable.map((t: any) => (
           <DropdownMenuItem key={String(t._id)} onClick={() => pick(String(t._id))}>

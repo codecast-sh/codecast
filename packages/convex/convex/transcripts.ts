@@ -98,7 +98,7 @@ import { callSpeakerValidator, lineSpeakerNames } from "./lib/callSpeakers";
 import { segmentTime, callFilmed, callTasks, getCallCore, listCallsCore, listPersonalCallsCore, resolveCallRef, routeView, shapeCallRow } from "./callReads";
 import { canReadCall } from "./lib/callReadAccess";
 import { campplusEngine, runSpeechPipeline, scribeWordsSource } from "./lib/speechPipeline";
-import { vetSpeakers } from "./lib/speechPassSpeakers";
+import { readersAfterCorrection, vetSpeakers, voiceReaders } from "./lib/speechPassSpeakers";
 import {
   assignedSpeaker,
   confirmedSpeaker,
@@ -1786,19 +1786,22 @@ export const writeSpeechPass = internalMutation({
       await ctx.db.insert("transcript_segments", { transcript_id: t._id, seq, ...s });
     }
     const speakers = await vetSpeakers(ctx, t, args.speakers);
+    const readers = voiceReaders(t, speakers);
     await ctx.db.patch(t._id, {
       last_seq: seq,
       speakers,
+      ...(readers.length ? { recorded_people: [...(t.recorded_people ?? []), ...readers] } : {}),
       // Only a draft that had lines can have been delivered: with none
       // (last_seq 0, a phone's note), every route still owes the note.
       routes: t.routes.map((r) => (t.last_seq > 0 && r.sent_seq >= t.last_seq ? { ...r, sent_seq: seq } : r)),
     });
     const voices = new Set(args.segments.map((s) => s.speaker_id));
     const creator = await ctx.db.get(t.started_by);
-    if (voices.size === 1 && creator?.voice_id_enabled) {
+    const ownKey = voices.size === 1 ? [...voices][0]! : speakers.find((sp) => sp.source === "track" && sp.user_id)?.key;
+    if (ownKey && creator?.voice_id_enabled) {
       await ctx.scheduler.runAfter(0, internal.voiceprints.enrollFromSpeaker, {
         transcript_id: t._id,
-        key: [...voices][0]!,
+        key: ownKey,
         user_id: t.started_by,
         kind: "self" as const,
         match_required: false,
@@ -2281,7 +2284,7 @@ export const setRecordingScope = mutation({
       throw new Error("Recording not found");
     }
     if (!args.team_id) {
-      await ctx.db.patch(t._id, { rec_shared: false });
+      await ctx.db.patch(t._id, { rec_shared: false, ...(isRecRoomKey(t.room_key) ? { recorded_people: [] } : {}) }); // identified teammates leave too
       return;
     }
     if (!(await isTeamMember(ctx, userId, args.team_id))) {
@@ -2324,7 +2327,9 @@ async function requireSpeakerEditableCall(ctx: any, transcriptId: Id<"transcript
  *  sample), so it is never scheduled for someone with none. */
 async function writePersonSpeaker(ctx: any, t: Doc<"transcripts">, by: Id<"users">, entry: WireCallSpeaker): Promise<void> {
   const row = { ...entry, by, at: Date.now() } as SpeakerRow;
-  await ctx.db.patch(t._id, { speakers: withSpeaker(t.speakers, row) });
+  const speakers = withSpeaker(t.speakers, row);
+  const readers = isRecRoomKey(t.room_key) && (await readersAfterCorrection(ctx, t, speakers));
+  await ctx.db.patch(t._id, { speakers, ...(readers ? { recorded_people: readers } : {}) });
   if (!row.user_id) return;
   const person = await ctx.db.get(row.user_id);
   if (!person?.voice_id_enabled) return;

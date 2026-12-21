@@ -335,6 +335,8 @@ function plans() {
     byTeam("capability_bindings", "by_team_updated"),
     byTeam("capability_events", "by_team_created"),
     byTeam("slack_channel_links", "by_team"),
+    // By team, not under the link: an unlinked channel leaves its huddle rows.
+    byTeam("slack_huddles", "by_team"),
     byTeam("slack_installations", "by_team"),
     byTeam("github_app_installations", "by_team_id"),
     byTeam("repo_cache", "by_team_fetched"),
