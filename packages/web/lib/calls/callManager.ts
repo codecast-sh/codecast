@@ -59,6 +59,7 @@ import { track as trackEvent } from "../analytics";
 import { bindRoomChannels } from "./roomChannels";
 import { attachAudio, audioElementCount, clearAudio, detachAudio, markAudioBlocked, playRoomAudio, rebuildRoomAudio, repairOwnMic, roomBlocked, startAudioWatch } from "./remoteAudio";
 import { announceScreenShare } from "./shareBanner";
+import { traceScribeAsk, traceScribeSeat } from "./scribeTrace";
 import { focusExistingHuddle, huddleInOtherWindow } from "./huddleWindow";
 import { getMicLevel, startLevelMeter, stopLevelMeter } from "./localMicLevel";
 import { peekOsPermissions, permissionHint, refreshOsPermissions } from "../osPermissions";
@@ -738,6 +739,7 @@ async function joinCallHere(roomKey: string, opts?: JoinOpts): Promise<void> {
     if (superseded(r)) return;
     startLevelMeter(room);
     setCall({ phase: "connected", reconnecting: false });
+    traceScribeSeat(roomKey, deliberateRoomKey === roomKey, rejoin);
     markAudioBlocked(roomBlocked(r));
     startAudioWatch(() => room);
     if (!rejoin) soundCallJoin();
@@ -1526,9 +1528,13 @@ let autoScribeInFlight: Promise<unknown> | null = null;
  *  the server answers observer/off with no pipes opened, and a refusal is
  *  not this window's news (the huddle works without a transcript). */
 export function autoScribe(roomKey: string): void {
-  if (!convex || !room || currentRoomKey !== roomKey || autoScribeInFlight) return;
+  if (!convex || !room || currentRoomKey !== roomKey || autoScribeInFlight) {
+    traceScribeAsk(roomKey, !convex ? "no_convex" : !room ? "no_room" : currentRoomKey !== roomKey ? "other_room" : "in_flight");
+    return;
+  }
   autoScribeInFlight = startScribe({ convex, room, roomKey, routes: [], auto: true })
-    .catch(() => false)
+    .then((ok) => traceScribeAsk(roomKey, ok ? "scribe" : "not_scribe"))
+    .catch((err) => traceScribeAsk(roomKey, "error", err))
     .finally(() => {
       autoScribeInFlight = null;
     });

@@ -12,7 +12,8 @@ import { joinCall } from "../lib/calls/actions";
 import { admitGuest, denyGuest } from "../lib/calls/guestDoorActions";
 import { getCallStageOpen, useCallStageOpen } from "../lib/calls/callStage";
 import { getScribeStatus, setScribeFeedTargets, stopScribe, subscribeScribe } from "../lib/calls/transcription";
-import { decideAutoScribe } from "../lib/calls/autoScribe";
+import { decideAutoScribe, type AutoScribeInput } from "../lib/calls/autoScribe";
+import { traceScribeDecision } from "../lib/calls/scribeTrace";
 import { useScribeLeaseLapsed } from "../lib/calls/scribeLease";
 import { feedTargetsOf } from "../lib/calls/scribePacing";
 import { channelRoomKey, sessionRoomKey } from "@codecast/shared/contracts";
@@ -139,7 +140,7 @@ export function useCallSync(): void {
     !scribeActive,
   );
   useWatchEffect(() => {
-    const verdict = decideAutoScribe({
+    const input: AutoScribeInput = {
       roomKey: seatedRoomKey,
       connected: !!seatedRoomKey,
       deliberate: isDeliberateRoom(seatedRoomKey),
@@ -151,7 +152,9 @@ export function useCallSync(): void {
       live: liveStartedBy === undefined ? undefined : liveStartedBy === null ? null : { startedBy: liveStartedBy || null },
       scribeActive,
       scribeLapsed,
-    });
+    };
+    const verdict = decideAutoScribe(input);
+    traceScribeDecision(input, verdict);
     if (verdict === "start" && seatedRoomKey) autoScribe(seatedRoomKey);
     else if (verdict === "yield") void stopScribe({ keepLive: true });
     else if (verdict === "stop") void stopScribe();

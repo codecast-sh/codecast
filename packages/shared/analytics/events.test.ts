@@ -84,6 +84,13 @@ describe("the codecast event catalog", () => {
           jitter_ms: 18,
         },
       ],
+      ["call_scribe_seat", { room: "dm", deliberate: true, rejoin: false }],
+      [
+        "call_scribe_decision",
+        { room: "dm", verdict: "hold", deliberate: false, roster: 2, live: "open", me: true, scribe_active: false, transcribe_off: false, lapsed: false },
+      ],
+      ["call_scribe_ask", { room: "channel", outcome: "error", error: "TypeError" }],
+      ["call_scribe_ask", { room: "dm", outcome: "no_room" }],
       ["call_rejoined", { attempts: 2, ms: 3400 }],
       ["call_rejoin_failed", { attempts: 9, ms: 90000 }],
     ];
