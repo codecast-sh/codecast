@@ -34,7 +34,7 @@ import { useCallDetail, useCallList, useCallPlaces } from "../../hooks/useSyncCa
 import { AuthGuard } from "../../components/AuthGuard";
 import { DashboardLayout } from "../../components/DashboardLayout";
 import { toast } from "sonner";
-import { CALL_LINK_REFUSED_WORDS, callAnchorHref, callPathRef, callViewParam, humanizeConvexError, isMeetRoomKey, isRecRoomKey, isRoomlessKey, lineFrameMs, lineSeekMs, parseCallAnchor, parseCallMomentParam, parseCallShareParam, parseCallViewParam, type CallView } from "@codecast/shared/contracts";
+import { CALL_LINK_REFUSED_WORDS, RECORDING_LINK_REFUSED_WORDS, callAnchorHref, callPathRef, callViewParam, humanizeConvexError, isMeetRoomKey, isRecRoomKey, isRoomlessKey, lineFrameMs, lineSeekMs, parseCallAnchor, parseCallMomentParam, parseCallShareParam, parseCallViewParam, type CallView } from "@codecast/shared/contracts";
 import { callRefId } from "@codecast/shared/entities";
 import { joinCall } from "../../lib/calls/callManager";
 import { callTitle, type CallPlace } from "../../lib/calls/roomLabels";
@@ -804,7 +804,7 @@ function CallDetail({ id, preview, lead }: { id: string; preview?: any; lead?: R
               token: call.share_token,
               team: policyTeamOf("calls", call),
               // In the call or a team admin opens the link; any reader closes it.
-              openRefusal: call.can_share_link === false ? CALL_LINK_REFUSED_WORDS : null,
+              openRefusal: call.can_share_link === false ? (isRecRoomKey(call.room_key) ? RECORDING_LINK_REFUSED_WORDS : CALL_LINK_REFUSED_WORDS) : null,
             }}
             linkExtra={
               <>

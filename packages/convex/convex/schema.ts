@@ -44,7 +44,7 @@ import { storyScreenValidator } from "./lib/storyScreens";
 import { publishedLineProfileValidator } from "./lib/lineProfileValidator";
 import { signalPlacedValidator } from "./lib/signalPlacedValidator";
 import { predictedValidator, realisedValidator } from "./lib/predictionValidators";
-import { callTables } from "./callsSchema";
+import { callTables, recordingFileFields } from "./callsSchema";
 import { googleOAuthTables } from "./googleOAuthSchema";
 import { mcpTables } from "./mcpSchema";
 import { mcpServerTables } from "./mcpServersSchema";
@@ -8223,13 +8223,7 @@ export default defineSchema({
     // rather than a check of the routes, so a route somebody removed on
     // purpose is never put back.
     own_route_owed: v.optional(v.boolean()),
-    // The audio, when there is any. A recording (`rec:` room key) uploads what
-    // its microphone heard once it stops; a huddle has no single recording to
-    // keep. Best effort by design — the transcript is the artifact, and a
-    // failed upload must never cost anyone their words.
-    recording_storage_id: v.optional(v.id("_storage")),
-    track_levels_storage_id: v.optional(v.id("_storage")), // desktop recorder's mic/system loudness log (lib/trackLevels.ts)
-    slack_huddle_id: v.optional(v.id("slack_huddles")), // the Slack huddle this recording announced itself in (slackHuddles.ts)
+    ...recordingFileFields,
     // A SCREEN RECORDING: a video somebody recorded on their own screen while
     // talking and sent to a session (screenRecordings.ts). The file is its
     // call_recordings row (kind "screen") once uploaded; until then this
