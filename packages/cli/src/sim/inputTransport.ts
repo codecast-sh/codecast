@@ -108,7 +108,7 @@ export function foundationTempDir(): string {
 
 export function requireAxeVersion(): void {
   const r = axe(["--version"], { timeoutMs: 5_000 });
-  if (!r.ok || r.stdout.trim() !== "2.3.0")
+  if (!r.ok || !/^v?2\.3\.0$/.test(r.stdout.trim()))
     throw new Error("Safe input/recovery currently requires AXe 2.3.0; set AXE_BIN to that version");
 }
 

@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { Command } from "commander";
-import { cachedFoundationTempDir, canonicalUdid, completeTapArgs, createInputBoundary, inputStateDir, simOperationLockPath, unwrapAxeRead } from "./inputTransport.js";
+import { cachedFoundationTempDir, canonicalUdid, completeTapArgs, createInputBoundary, inputStateDir, requireAxeVersion, simOperationLockPath, unwrapAxeRead } from "./inputTransport.js";
 import { registerSimCommand } from "./cli.js";
 import type { PublishDeps } from "../castApi.js";
 import { assertDefaultDeviceSet, axe, simctl, type RunResult } from "./simctl.js";
@@ -17,6 +17,44 @@ function envelope(command: string, result: unknown): RunResult {
     schema: "axe.output.command-result", schemaVersion: "1", command, didError: false, data: { result },
   }) };
 }
+
+test.each([
+  { stdout: "2.3.0\n", status: 0, accepted: true },
+  // Homebrew's /opt/homebrew/bin/axe --version, captured on pl1327-mac.
+  { stdout: "v2.3.0\n", status: 0, accepted: true },
+  { stdout: " \tv2.3.0\r\n", status: 0, accepted: true },
+  { stdout: "v2.3.0\n", status: 1, accepted: false },
+  { stdout: "2.3.1\n", status: 0, accepted: false },
+  { stdout: "v2.3.1\n", status: 0, accepted: false },
+  { stdout: "v2.3.00\n", status: 0, accepted: false },
+  { stdout: "vv2.3.0\n", status: 0, accepted: false },
+  { stdout: "V2.3.0\n", status: 0, accepted: false },
+  { stdout: "v2.3.0-beta\n", status: 0, accepted: false },
+  { stdout: "AXe v2.3.0\n", status: 0, accepted: false },
+  { stdout: "v2.3.0\nunexpected output\n", status: 0, accepted: false },
+  { stdout: "", status: 0, accepted: false },
+])("AXe version transport accepts only the pinned release with an optional v: %j", ({ stdout, status, accepted }) => {
+  const root = temp(), bin = path.join(root, "axe"), calls = path.join(root, "calls");
+  const output = path.join(root, "version.txt");
+  fs.writeFileSync(output, stdout);
+  fs.writeFileSync(bin, `#!/bin/sh
+printf '%s\\n' "$@" >> '${calls}'
+[ "$#" -eq 1 ] && [ "$1" = "--version" ] || exit 99
+cat '${output}'
+exit ${status}
+`, { mode: 0o700 });
+  const priorBin = process.env.AXE_BIN, priorSet = process.env.AXE_DEVICE_SET_PATH;
+  try {
+    process.env.AXE_BIN = bin;
+    delete process.env.AXE_DEVICE_SET_PATH;
+    if (accepted) expect(requireAxeVersion).not.toThrow();
+    else expect(requireAxeVersion).toThrow("requires AXe 2.3.0");
+    expect(fs.readFileSync(calls, "utf8")).toBe("--version\n");
+  } finally {
+    if (priorBin === undefined) delete process.env.AXE_BIN; else process.env.AXE_BIN = priorBin;
+    if (priorSet === undefined) delete process.env.AXE_DEVICE_SET_PATH; else process.env.AXE_DEVICE_SET_PATH = priorSet;
+  }
+});
 
 test("Foundation cache preserves its exact path spelling across fresh CLI processes without another probe", () => {
   const root = temp(), target = temp(), alias = path.join(root, "alias"), cache = path.join(root, "private", "cache.json");
