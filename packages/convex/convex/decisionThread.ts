@@ -28,7 +28,7 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
 import { findDecision, userMayRead } from "./lib/decisionAccess";
-import { canAccessConversation, computeWorkspaceKey } from "./lib/access";
+import { canAccessConversation, computeWorkspaceKey, makePermanent } from "./lib/access";
 import { verifyApiToken } from "./apiTokens";
 import { conversationOfSessionRef } from "./conversationSessionLookup";
 import { decisionOwner, ownerName, DISCUSSION_MAX_CHARS } from "./decisionDiscussion";
@@ -194,6 +194,7 @@ async function askSession(ctx: Ctx, row: DecisionRow, userId: Id<"users">, sessi
     lines.push(`${await personName(ctx, names, String(c.author_user_id ?? ""))}: ${c.content}`);
   }
   const from = (await resolveActor(ctx as any, userId, null)).name ?? "A person";
+  await makePermanent(ctx, session._id, "decision");
   const placeholder = await insertEntry(ctx, row, {
     content: "",
     client_id: clientId,
@@ -286,6 +287,7 @@ export async function commentCore(ctx: Ctx, userId: Id<"users">, args: CommentAr
         await ctx.db.patch(asked._id, { content: text, agent_status: "done", decision_waiting: undefined, updated_at: now });
         comment = (await ctx.db.get(asked._id))!;
       } else {
+        await makePermanent(ctx, sessionRow._id, "decision");
         comment = await insertEntry(ctx, row, { content: text, client_id: args.client_id, author_kind: "agent", author_user_id: userId, decision_session_id: sessionRow._id, created_at: now, ...(parentId ? { parent_id: parentId } : {}) });
       }
       await fanOut(ctx, row, comment, undefined, await ownerName(ctx, sessionRow));

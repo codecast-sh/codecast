@@ -93,6 +93,10 @@ export async function traceOf(ctx: Ctx, conv: Doc<"conversations">, earlierSessi
   if (await first(ctx, "pull_request_sessions", "by_conversation", "conversation_id", id)) return "pull_request";
   if (await first(ctx, "pull_requests", "by_shepherd_conversation", "shepherd_conversation_id", id)) return "pull_request";
   if (await first(ctx, "projects", "by_default_session", "default_session_id", id)) return "project";
+  // A review note of another session sent to it, a note answered in it (the thread's ask), and the round of a room it holds the floor of.
+  if (await first(ctx, "review_comments", "by_sent_conversation_answered", "sent_to_conversation_id", id)) return "message";
+  if (await first(ctx, "review_comments", "by_decision_waiting", "decision_session_id", id)) return "decision";
+  if (await first(ctx, "chat_messages", "by_round_floor_session", "round.floor_session_id", String(id))) return "chat";
   if (await first(ctx, "pending_messages", "by_from_conversation", "from_conversation_id", id)) return "message";
   for (const status of QUEUED) {
     if (await ctx.db.query("pending_messages").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", id).eq("status", status)).first()) return "queued";
