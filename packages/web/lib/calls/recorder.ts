@@ -44,6 +44,7 @@ import { isDesktop } from "../desktop";
 import { readJoinPrefs, verifyClearMic } from "./joinPrefs";
 import { recorderMime } from "./walkieMessage";
 import { holdReloadsWhile, liveCallChanged } from "./liveCall";
+import { createTrackLevelLog, type TrackLevelLog } from "./trackLevels";
 
 const api = _api as any;
 
@@ -102,6 +103,10 @@ let systemAudio = false;
 let mixCtx: AudioContext | null = null;
 let mixDest: MediaStreamAudioDestinationNode | null = null;
 let micSource: MediaStreamAudioSourceNode | null = null;
+// The two inputs kept apart: how loud the microphone and the computer's audio
+// each are, every 50 ms (trackLevels.ts). The file mixes them; this log is how
+// the server tells the recorder's own voice from the far end's.
+let levels: TrackLevelLog | null = null;
 // Bumped on every microphone switch, so a slow device open that a newer pick
 // overtook lets go of what it opened instead of installing it.
 let micGen = 0;
@@ -241,6 +246,10 @@ export async function startRecording(): Promise<string | null> {
   attachMic(track);
 
   startAudioFile(buildFileStream(stream));
+  if (mixCtx) {
+    levels = createTrackLevelLog(mixCtx, performance.now());
+    levels.setTrack("mic", track);
+  }
 
   // A recording holds its own lease: there is no room and no seat to keep it
   // alive, so this beat is what tells the server the tab is still here. Miss
@@ -282,6 +291,8 @@ export async function stopRecording(): Promise<void> {
   // last chunk — and stopping the microphone track before that would truncate
   // it. Neither of these two waits blocks the other's result.
   const blob = await finishAudioFile();
+  const levelsFile = levels?.finish() ?? null;
+  levels = null;
   // `graceful`: give the recognizer its couple of seconds to commit the
   // sentence somebody pressed stop right after.
   await engine.stop({ graceful: true });
@@ -297,11 +308,17 @@ export async function stopRecording(): Promise<void> {
 
   if (blob && transcriptId && convex) {
     const storageId = await uploadBlobToStorage(convex, blob, blob.type);
+    // The input log goes up first so the pass the audio schedules can read it.
+    // Best effort: without it the recording is diarized as it always was.
+    const levelsId = storageId && levelsFile
+      ? await uploadBlobToStorage(convex, new Blob([JSON.stringify(levelsFile)], { type: "application/json" }), "application/json")
+      : null;
     if (storageId) {
       await convex
         .mutation(api.transcripts.attachRecording, {
           transcript_id: transcriptId,
           storage_id: storageId,
+          ...(levelsId ? { track_levels_storage_id: levelsId } : {}),
         })
         .catch(() => {});
     }
@@ -375,6 +392,7 @@ export async function switchRecorderMic(deviceId: string): Promise<void> {
   engine.detach("mic");
   dropMeter();
   attachMic(track);
+  levels?.setTrack("mic", track);
   for (const cb of levelSubscribers) cb();
   if (mixCtx && mixDest) {
     try {
@@ -432,6 +450,7 @@ async function addSystemAudio(transcriptId: string): Promise<void> {
   // feed: the recognizer keys speakers per track, and this track is "whatever
   // the computer played".
   engine.attach("system", track, "system", "Meeting audio");
+  levels?.setTrack("system", track);
   // Into the audio file's mix, mid-recording — WebAudio allows a source to
   // join a running graph.
   if (mixCtx && mixDest) {
@@ -451,6 +470,7 @@ async function addSystemAudio(transcriptId: string): Promise<void> {
   track.onended = () => {
     if (recTranscriptId !== transcriptId) return;
     engine.detach("system");
+    levels?.dropTrack("system");
     systemAudio = false;
     publish();
   };
