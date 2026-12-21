@@ -20,7 +20,8 @@
 //
 // --dry-run builds, signs and verifies the darwin binaries (the cut's dry run) and has finalize build the non-macOS
 // three and check the verdict, uploading, tagging and publishing nothing. Each phase's time is
-// printed and written to <out>/timings.json.
+// printed and written to <out>/timings.json, with each step's time in the cut (when it runs here) and in finalize; the
+// last lines name each half's slowest steps.
 //
 // Where each half runs: --mac and --linux take `local` (this machine), `host:<id>` (a codecast cloud host, reached with
 // `cast run --host <id>`, which runs the half unsandboxed in a fresh clone with the host's own cast and login), or an
@@ -40,6 +41,7 @@ import os from "node:os";
 import path from "node:path";
 import { gunzipSync } from "node:zlib";
 import { chainVerdict, decidingRow, type VerdictRow } from "./ci/release-ci-verdict";
+import { slowestSteps, type StepTime, stepDurations } from "./cli-release-steps";
 import { allocateVersion, publishedThis, seenVersions, takeReleaseLock } from "./cli-release-version";
 import { SEND_CI_RED, SEND_NOTHING_SENT } from "../packages/shared/contracts/lineDeploy";
 
@@ -74,7 +76,10 @@ if (!mac || !linux) {
 mkdirSync(out, { recursive: true });
 
 const timings: Record<string, number> = {};
+const steps: Record<string, StepTime[]> = {};
 const t0 = Date.now();
+const saveTimings = () =>
+  writeFileSync(path.join(out, "timings.json"), `${JSON.stringify({ ...timings, total: Math.round((Date.now() - t0) / 100) / 10, steps }, null, 2)}\n`);
 async function phase<T>(name: string, fn: () => Promise<T> | T): Promise<T> {
   const t = Date.now();
   console.log(`── ${name}`);
@@ -83,8 +88,19 @@ async function phase<T>(name: string, fn: () => Promise<T> | T): Promise<T> {
   } finally {
     timings[name] = Math.round((Date.now() - t) / 100) / 10;
     console.log(`   ${name}: ${timings[name]}s`);
-    writeFileSync(path.join(out, "timings.json"), `${JSON.stringify({ ...timings, total: Math.round((Date.now() - t0) / 100) / 10 }, null, 2)}\n`);
+    saveTimings();
   }
+}
+
+/**
+ * Each step's time in one half, from its job logs (the cut's when it ran here; finalize's as the host run printed them),
+ * saved at once: a half that fails stops the release before another phase would save them.
+ */
+function recordSteps(half: string, logs: string[]): void {
+  const times = logs.filter((f) => existsSync(f)).flatMap((f) => stepDurations(readFileSync(f, "utf-8")));
+  if (!times.length) return;
+  steps[half] = times;
+  saveTimings();
 }
 
 const git = (a: string[]) => {
@@ -244,6 +260,7 @@ try {
   const cutCode = await phase("cut on the Mac (build, sign, verify, manifest, staging upload)", () =>
     runWorkflow(mac, "cut", workflowRef, ".github/workflows/cut-cli-release.yml", ".codecast/release/cut.toml",
       ["--os", "darwin", "--unsandboxed", "--input", `version=${version}`, ...(dryRun ? ["--input", "dry_run=true"] : []), ...(source !== workflowRef || !dryRun ? ["--input", `source_commit=${source}`] : [])], cutLocalDir));
+  if (mac === "local") recordSteps("cut", [path.join(cutLocalDir, "jobs", "build.log")]);
   if (cutCode !== 0) throw new Error(`the cut ended ${cutCode === 1 ? "red" : "infra"} (log: ${path.join(out, "cut.log")})`);
 
   const manifest = JSON.parse(kept(mac, cutLocalDir, "build", "release-manifest.json")) as { version: string; source_commit: string };
@@ -283,6 +300,7 @@ try {
       "--input", `ci_verdict=${verdict ? JSON.stringify(verdict) : ""}`,
       ...(dryRun ? ["--input", "dry_run=true"] : []),
     ], finDir));
+  recordSteps("finalize", linux === "local" ? [path.join(finDir, "jobs", "finalize.log")] : [path.join(out, "finalize.log")]);
   if (finCode !== 0) throw new Error(`finalize ended ${finCode === 1 ? "red" : "infra"} (log: ${path.join(out, "finalize.log")})`);
   // latest.json now names this release: record the deploy live here rather than leave it to the server's 5-minute poll
   // of the target's live reader. When it names another (a newer release finished first and carries this one), the
@@ -293,6 +311,8 @@ try {
   if (!dryRun && !live) console.log(`   reading ${LATEST_JSON} failed; the live reader settles ${deploy ?? "the deploy"}`);
   else if (!dryRun && !ours) console.log(`   superseded: latest.json names ${live!.version} (${live!.sourceCommit?.slice(0, 10)}), not ${manifest.version}`);
   if (ours && deploy) shipMark(manifest.source_commit, manifest.version, deploy);
+  // Last, where the deploy's preview of this log keeps them.
+  for (const [half, times] of Object.entries(steps)) console.log(`   slowest ${half} steps: ${slowestSteps(times)}`);
   console.log(`${dryRun ? "dry run passed" : ours ? `CLI ${manifest.version} released` : `CLI ${manifest.version} tagged`} from ${manifest.source_commit.slice(0, 12)} in ${Math.round((Date.now() - t0) / 1000)}s; timings in ${path.join(out, "timings.json")}`);
 } catch (err) {
   console.error(`release stopped: ${err instanceof Error ? err.message : String(err)}`);
