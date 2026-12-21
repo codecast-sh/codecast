@@ -10,12 +10,17 @@
 // a person is not a failed run.
 
 import { spawnSync } from "./proc.js";
+import { withIndexLockRecoverySync } from "./gitIndexLock.js";
 
 export type Exec = (cmd: string, args: string[], cwd: string, env?: Record<string, string>) => { status: number; stdout: string; stderr: string };
 
 const EXEC_TIMEOUT_MS = 120_000;
 
-export const defaultExec: Exec = (cmd, args, cwd, env) => {
+export const defaultExec: Exec = (cmd, args, cwd, env) => cmd === "git"
+  ? withIndexLockRecoverySync(cwd, () => execOnce(cmd, args, cwd, env), (r) => (r.status === 0 ? null : r.stderr), env ? { ...process.env, ...env } : undefined)
+  : execOnce(cmd, args, cwd, env);
+
+const execOnce: Exec = (cmd, args, cwd, env) => {
   const r = spawnSync(cmd, args, { cwd, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"], timeout: EXEC_TIMEOUT_MS, ...(env ? { env: { ...process.env, ...env } } : {}) });
   // A command that never exited (the time limit's kill, the OOM killer, a spawn error) leaves no stderr of its own, and a
   // caller quoting it said nothing: Land's "git rebase failed: " on a loaded host (ct-111813, ct-112218).

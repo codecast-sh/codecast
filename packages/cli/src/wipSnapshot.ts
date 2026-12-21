@@ -78,6 +78,18 @@ export function wipRef(conversationId: string): string {
  * threshold and got force-restarted mid-move.
  */
 export async function git(cwd: string, args: string[], env?: NodeJS.ProcessEnv, stdin?: string): Promise<string> {
+  try {
+    return await gitOnce(cwd, args, env, stdin);
+  } catch (err) {
+    // A git killed mid-write leaves index.lock behind and every later write fails on it (ct-115549). Loaded only here,
+    // on a failure, to keep it off the daemon's boot graph.
+    const { retryAfterStaleIndexLock } = await import("./gitIndexLock.js");
+    if (retryAfterStaleIndexLock(cwd, err, env)) return gitOnce(cwd, args, env, stdin);
+    throw err;
+  }
+}
+
+async function gitOnce(cwd: string, args: string[], env?: NodeJS.ProcessEnv, stdin?: string): Promise<string> {
   if (stdin === undefined) {
     const { stdout } = await execFileAsync("git", ["-C", cwd, ...args], {
       encoding: "utf-8",

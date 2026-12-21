@@ -15,7 +15,8 @@
  * change both together.
  */
 
-import { execFileAsync, spawnSync } from "../proc.js";
+import { spawnSync } from "../proc.js";
+import { git as gitWrite } from "../wipSnapshot.js";
 import { resolveManifest } from "./resolver.js";
 import { fileDepDirs, installKey, LOCKFILES, readByInstall, readInstallStamp, writeInstallStamp } from "./installStamp.js";
 import { runSetup } from "./setup.js";
@@ -111,7 +112,7 @@ export async function reinstallIfStale(tree: string, from?: string): Promise<Sta
  */
 export async function resetAndReinstall(tree: string, tip: string): Promise<void> {
   const was = git(tree, ["rev-parse", "HEAD"]);
-  await execFileAsync("git", ["-C", tree, "reset", "--quiet", "--hard", tip], { encoding: "utf-8" });
+  await gitWrite(tree, ["reset", "--quiet", "--hard", tip]);
   const r = await reinstallIfStale(tree, was.ok ? was.out.trim() : undefined);
   if (r.ran) console.error(`Installed dependencies again in ${tree} (${r.why}); log ${r.log}`);
   else if (r.why === "install failed") console.error(`Installing dependencies again in ${tree} failed: ${r.error}`);
