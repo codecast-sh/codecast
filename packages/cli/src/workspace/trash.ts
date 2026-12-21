@@ -24,6 +24,34 @@ export const TRASH_GRACE_MS = 5 * 60_000;
 export const SWEEPING_PREFIX = `${TRASH_PREFIX}sweeping-`;
 export const SWEEP_RETRY_MS = 60 * 60_000;
 
+/** Where a checkout keeps its worktrees, relative to its root. */
+export const WORKTREES_DIR = ".codecast/worktrees";
+
+/**
+ * Every worktrees root of the repository `checkout` belongs to: the outermost checkout's and, below it, that of each
+ * worktree that keeps worktrees of its own. A tree is trashed beside where it stood, so one destroyed under a worktree
+ * leaves its trash there, where no later operation may ever run: a cloud host at 98% disk held three such trees, about
+ * 9.5 GB, under parents that were kept (2026-12-21). Trash and symlinks are never walked into.
+ */
+export function worktreeRoots(checkout: string): string[] {
+  const nested = checkout.indexOf(`/${WORKTREES_DIR}/`);
+  const roots: string[] = [];
+  const walk = (root: string) => {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(root, { withFileTypes: true });
+    } catch {
+      return; // no worktrees here
+    }
+    roots.push(root);
+    for (const e of entries) {
+      if (e.isDirectory() && !e.name.startsWith(TRASH_PREFIX)) walk(path.join(root, e.name, WORKTREES_DIR));
+    }
+  };
+  walk(path.join(nested < 0 ? checkout : checkout.slice(0, nested), WORKTREES_DIR));
+  return roots;
+}
+
 /** Rename `target` to a trash sibling and return the new path. */
 export function moveToTrash(target: string): string {
   const trashPath = path.join(path.dirname(target), `${TRASH_PREFIX}${randomUUID()}`);
@@ -37,6 +65,24 @@ export function moveToTrash(target: string): string {
     /* an unstampable trash dir is swept early, never late */
   }
   return trashPath;
+}
+
+/**
+ * Trash `tree`, then run `finish`, the rest of its destroy. When that fails the tree goes back where it stood: a
+ * destroy that reports a failure must not leave the tree, and work only it holds, for the next sweep to delete.
+ */
+export async function trashWhile(tree: string, finish: () => Promise<void>): Promise<void> {
+  const trash = moveToTrash(tree);
+  try {
+    await finish();
+  } catch (err) {
+    try {
+      fs.renameSync(trash, tree);
+    } catch (back) {
+      throw new Error(`${(err as Error).message}; its tree could not be put back (${(back as Error).message}) and is at ${trash}, which is deleted after ${TRASH_GRACE_MS / 60_000} minutes`);
+    }
+    throw err;
+  }
 }
 
 function trashIn(dir: string, now = Date.now()): { due: string[]; young: string[] } {
@@ -96,16 +142,16 @@ export function deleteInBackground(dir: string, run: SpawnDetached = spawnDetach
 }
 
 /**
- * Claim the due trash in `dir` and delete it in a detached low-priority rm, so
+ * Claim the due trash in `dirs` and delete it in a detached low-priority rm, so
  * the caller never waits on it. Deleting one worktree's node_modules took over
  * 13 minutes on a loaded Mac, and acquire used to await it before making the
  * worktree a change flow was waiting on.
  */
-export function sweepTrashDetached(dir: string, run: SpawnDetached = spawnDetached): string[] {
+export function sweepTrashDetached(dirs: string | readonly string[], run: SpawnDetached = spawnDetached): string[] {
   const claimed: string[] = [];
   const now = new Date();
-  for (const full of trashIn(dir).due) {
-    const claim = path.join(dir, `${SWEEPING_PREFIX}${randomUUID()}`);
+  for (const full of [dirs].flat().flatMap((dir) => trashIn(dir).due)) {
+    const claim = path.join(path.dirname(full), `${SWEEPING_PREFIX}${randomUUID()}`);
     try {
       fs.renameSync(full, claim);
     } catch {
