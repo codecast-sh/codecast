@@ -52,10 +52,19 @@ import { teamHasFeature } from "../../lib/teamFeatureRule";
 // The card's store reads as pure projections, so they can be BOTH a dep of the
 // card's single subscription and the value it renders (ct-49746).
 
-/** The card-chrome toggles the row draws, as one string. */
+/** The card-chrome toggles the row draws, as one string. WeakMap-cached on
+ *  `clientState.ui` so 100+ mounted SessionCards share one computation. */
+const cardChromeSigCache = new WeakMap<object, string>();
+const DEFAULT_CARD_CHROME_SIG = `${false ? 1 : 0}${true ? 1 : 0}${resolveImageThumbs(undefined) ? 1 : 0}${false ? 1 : 0}${resolveShowBranchPill(undefined) ? 1 : 0}${true ? 1 : 0}${resolveShowCharacters(undefined) ? 1 : 0}`;
+
 function cardChromeSig(clientState: any): string {
   const ui = clientState?.ui;
-  return `${ui?.show_model_badge === true ? 1 : 0}${ui?.show_agent_icon !== false ? 1 : 0}${resolveImageThumbs(ui) ? 1 : 0}${ui?.personify_sessions === true ? 1 : 0}${resolveShowBranchPill(ui) ? 1 : 0}${ui?.show_device_icon !== false ? 1 : 0}${resolveShowCharacters(ui) ? 1 : 0}`;
+  if (!ui || typeof ui !== "object") return DEFAULT_CARD_CHROME_SIG;
+  let cached = cardChromeSigCache.get(ui);
+  if (cached !== undefined) return cached;
+  cached = `${ui.show_model_badge === true ? 1 : 0}${ui.show_agent_icon !== false ? 1 : 0}${resolveImageThumbs(ui) ? 1 : 0}${ui.personify_sessions === true ? 1 : 0}${resolveShowBranchPill(ui) ? 1 : 0}${ui.show_device_icon !== false ? 1 : 0}${resolveShowCharacters(ui) ? 1 : 0}`;
+  cardChromeSigCache.set(ui, cached);
+  return cached;
 }
 
 /** Visible-child parent link: the parent's title, so the card wakes on that
