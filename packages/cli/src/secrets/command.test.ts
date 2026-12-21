@@ -325,6 +325,9 @@ describe("cast vault on the wire", () => {
     expect(h.out()).toContain("Say what failed: cast vault request zz-key --renew --why");
     await expect(h.run("request", "zz-none", "--renew", "--why", "401")).rejects.toThrow("exit 1");
     expect(h.out()).toContain("No stored zz-none to renew");
+    // --only sets who can use a new secret: a renewal keeps the secret's access, so it is refused before anything is sent.
+    await expect(h.run("request", "zz-key", "--renew", "--why", "401", "--only", "@ana")).rejects.toThrow("exit 1");
+    expect(h.out()).toContain("--only sets who can use a new secret");
     expect(h.calls.slice(sent).map((c) => c.path)).not.toContain("/cli/vault/request");
   });
 

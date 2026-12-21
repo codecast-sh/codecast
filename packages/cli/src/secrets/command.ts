@@ -765,6 +765,7 @@ function requestAction(deps: PublishDeps) {
     const before: SecretMeta[] = await apiPost(deps, "/cli/vault/list", {}, { read: true });
     const ready = before.filter((r) => (r.name === name || r.short_id === name) && r.status === "ready");
     const convo = conversationOf(deps);
+    if (o.renew && o.only !== undefined) fail(`--only sets who can use a new secret: ${name} keeps its access, which a person who manages it changes on the Vault page`);
     if (o.renew) return renewRequest(deps, name, o, ready, convo, scopeNamer);
     if (ready.length) {
       const scope = await scopeNamer(deps, ready);
