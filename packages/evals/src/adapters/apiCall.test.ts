@@ -3,10 +3,12 @@ import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { UsageError } from '@platform/evals/cli';
+
 import { anthropicBody } from '../../../convex/convex/lib/anthropic';
 import { CALL_MODEL } from '../models';
 import type { SurfaceRequest } from '../surface';
-import { postCall } from './apiCall';
+import { type CastRun, keychainKey, postCall, vaultKey } from './apiCall';
 import { readCallRun } from './dryRun';
 
 const realFetch = globalThis.fetch;
@@ -51,6 +53,8 @@ describe('a call rep posted with the evals key', () => {
     const run = join(mkdtempSync(join(tmpdir(), 'evals-apicall-')), 'run');
     expect(await postCall(req, run, 'sk-test')).toBe(0);
     expect(sent).toHaveLength(2);
+    // The run keeps each try's answer, so a rate limit shows even when the rep succeeded.
+    expect(JSON.parse(readFileSync(join(run, 'out.json'), 'utf8')).attempts.map((a: { status: number }) => a.status)).toEqual([429, 200]);
 
     fakeApi([{ status: 400, body: { error: { message: 'max_tokens too small' } } }]);
     const bad = join(mkdtempSync(join(tmpdir(), 'evals-apicall-')), 'run');
@@ -87,4 +91,44 @@ describe('a call rep posted with the evals key', () => {
     expect(await postCall(req, run, 'sk-test')).toBe(1);
     expect(readCallRun(req, run, 1, 5).harnessFailure).toContain('API error 529');
   }, 60_000);
+});
+
+describe('the evals key from the macOS keychain', () => {
+  const answer = (r: { status: number | null; stdout?: string; error?: Error }) => () => ({ stdout: '', ...r });
+
+  test('reads the key, and an item that is not there is no key', () => {
+    expect(keychainKey(answer({ status: 0, stdout: 'sk-ant-x\n' }))).toBe('sk-ant-x');
+    expect(keychainKey(answer({ status: 44 }))).toBeNull();
+  });
+
+  test('a locked keychain that never answers stops the run with what to do, instead of hanging it or falling back to another request', () => {
+    const timedOut = Object.assign(new Error('spawnSync security ETIMEDOUT'), { code: 'ETIMEDOUT' });
+    expect(() => keychainKey(answer({ status: null, error: timedOut }))).toThrow(/locked; log in on this Mac/);
+  });
+});
+
+describe('the evals key read from the Codecast vault', () => {
+  const answers = (r: Partial<CastRun>) => () => ({ status: null, stdout: '', stderr: '', ...r });
+
+  test('a filled secret is the key; an unfilled one, or no cast on the machine, is no key', () => {
+    let asked: string[] = [];
+    const key = vaultKey((args) => {
+      asked = args;
+      return { status: 0, stdout: 'sk-test\n', stderr: '' };
+    });
+    expect(key).toBe('sk-test');
+    expect(asked.slice(0, 5)).toEqual(['vault', 'get', 'codecast-evals-anthropic-key', '--team', 'Codecast']);
+    expect(vaultKey(answers({ status: 0, stdout: '\n' }))).toBeNull();
+    expect(vaultKey(answers({ status: 1, stderr: 'Error: codecast-evals-anthropic-key has no value yet' }))).toBeNull();
+    expect(vaultKey(answers({ error: Object.assign(new Error('spawnSync cast ENOENT'), { code: 'ENOENT' }) }))).toBeNull();
+  });
+
+  test('a read that waits on an approval, or times out, stops the run and says why', () => {
+    const waits = () => vaultKey(answers({ status: 3, stderr: 'Ask first:\nsee sd-1\n' }));
+    expect(waits).toThrow(UsageError);
+    expect(waits).toThrow(/approval.*Ask first: see sd-1$/);
+    const slow = () => vaultKey(answers({ error: Object.assign(new Error('spawnSync cast ETIMEDOUT'), { code: 'ETIMEDOUT' }) }));
+    expect(slow).toThrow(UsageError);
+    expect(slow).toThrow(/longer than 30s/);
+  });
 });
