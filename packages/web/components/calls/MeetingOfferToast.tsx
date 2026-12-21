@@ -13,9 +13,17 @@
 // NOTHING STARTS WITHOUT AN ANSWER. In ask mode the microphone is opened by the
 // Record button and by nothing else, which is the same rule the /calls button
 // follows. Auto mode is the person having answered in advance, in the setting.
+//
+// A Slack huddle is also TOLD (lib/calls/recordingNotice): in a connected
+// channel Codecast posts in the huddle's thread as the recording starts;
+// anywhere else the card asks whether everyone in the huddle knows, and only
+// a yes starts it, in auto mode too.
 import { useState } from "react";
+import { useConvex } from "convex/react";
 import { Ban, Mic, X } from "lucide-react";
-import { getRecorderStatus, startRecording } from "../../lib/calls/recorder";
+import { getRecorderStatus } from "../../lib/calls/recorder";
+import { startOfferedRecording } from "../../lib/calls/recordingNotice";
+import { ASK_YES } from "../../lib/calls/recordingAsk";
 import { getMeetingDetect, setMeetingDetect, type MeetingOffer } from "../../lib/desktopMeetings";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import "./recorder.css";
@@ -38,15 +46,24 @@ export function MeetingOfferFace({
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const [leaving, setLeaving] = useState(false);
-  const touched = expanded || starting || !!error;
+  // The question to answer before this meeting may be recorded, when the
+  // people in it could not be told any other way.
+  const [ask, setAsk] = useState<string | null>(null);
+  const convex = useConvex();
+  const touched = expanded || starting || !!error || !!ask;
 
-  const record = async () => {
+  const record = async (confirmed = false) => {
     setStarting(true);
     setError(null);
-    const id = await startRecording();
+    const started = await startOfferedRecording(convex, offer.app, confirmed);
     setStarting(false);
-    if (id) {
+    if (started.kind === "started") {
       onStarted?.();
+      return;
+    }
+    if (started.kind === "ask") {
+      setAsk(started.question);
+      setExpanded(true);
       return;
     }
     // startRecording puts the honest reason on its status: a refused
@@ -89,6 +106,28 @@ export function MeetingOfferFace({
     />
   );
 
+  if (ask) {
+    return (
+      <div {...shell} className={`rec-win rec-win-card${leave}`}>
+        <span className="rec-win-expand">
+          <span className="rec-win-mark" aria-hidden="true">
+            <Mic className="h-2.5 w-2.5" />
+          </span>
+          <span className="rec-win-name">{ask}</span>
+        </span>
+        {error && <p className="rec-win-error">{error}</p>}
+        <div className="rec-win-actions">
+          <button type="button" className="rec-win-go" onClick={() => void record(true)} disabled={starting}>
+            {starting ? "Waiting for the mic…" : ASK_YES}
+          </button>
+          <button type="button" className="rec-win-quiet" onClick={onClose}>
+            Not now
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   if (!expanded) {
     return (
       <div {...shell} className={`rec-win${leave}`}>
@@ -99,7 +138,7 @@ export function MeetingOfferFace({
           <span className="rec-win-name">{offer.name}</span>
           <span className="rec-win-dim">meeting?</span>
         </button>
-        <button type="button" className="rec-win-go" onClick={record} disabled={starting}>
+        <button type="button" className="rec-win-go" onClick={() => void record()} disabled={starting}>
           {starting ? "Mic…" : "Record"}
         </button>
         <button type="button" className="rec-win-ghost" title="Not now" aria-label="Not now" onClick={onClose}>
@@ -119,11 +158,14 @@ export function MeetingOfferFace({
         <span className="rec-win-name">Record {offer.name}?</span>
       </button>
       <p className="rec-win-copy">
-        Transcribed live from your mic, summarized when you stop. Only you see it.
+        Transcribed live from your mic, summarized when you stop.{" "}
+        {offer.app === "slack"
+          ? "When Codecast can, it tells the huddle in its Slack thread and teammates in the huddle can read it; when it can't, it asks you first."
+          : "Teammates it names by voice can read it."}
       </p>
       {error && <p className="rec-win-error">{error}</p>}
       <div className="rec-win-actions">
-        <button type="button" className="rec-win-go" onClick={record} disabled={starting}>
+        <button type="button" className="rec-win-go" onClick={() => void record()} disabled={starting}>
           {starting ? "Waiting for the mic…" : error ? "Try again" : "Record"}
         </button>
         <button type="button" className="rec-win-quiet" onClick={onClose}>

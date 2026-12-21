@@ -65,6 +65,9 @@ export type RecorderStatus = {
   /** The computer's own audio is being captured alongside the microphone
    *  (desktop loopback). False everywhere the shell cannot provide it. */
   systemAudio: boolean;
+  /** A Slack huddle this recording announced itself in was not told: the
+   *  notice failed to post. The person should tell the huddle, or stop. */
+  untold: boolean;
 };
 
 const IDLE: RecorderStatus = {
@@ -74,6 +77,7 @@ const IDLE: RecorderStatus = {
   error: null,
   tail: [],
   systemAudio: false,
+  untold: false,
 };
 
 const engine = createScribeEngine();
@@ -88,6 +92,7 @@ holdsMicrophoneWhile(() => (phase === "starting" || phase === "recording" || pha
 let recTranscriptId: string | null = null;
 let startedAt = 0;
 let error: string | null = null;
+let untold = false;
 const subscribers = new Set<() => void>();
 
 let stream: MediaStream | null = null;
@@ -125,6 +130,7 @@ function publish() {
     error: error ?? s.error,
     tail: s.tail,
     systemAudio,
+    untold,
   };
   if (
     next.phase === snapshot.phase &&
@@ -132,7 +138,8 @@ function publish() {
     next.startedAt === snapshot.startedAt &&
     next.error === snapshot.error &&
     next.tail === snapshot.tail &&
-    next.systemAudio === snapshot.systemAudio
+    next.systemAudio === snapshot.systemAudio &&
+    next.untold === snapshot.untold
   ) {
     return;
   }
@@ -149,6 +156,20 @@ holdReloadsWhile(() => snapshot.phase !== "idle");
 
 export function bindRecorder(client: ConvexHandle): void {
   convex = client;
+}
+
+/** The Convex client the recorder was bound to, for callers outside React
+ *  (the shell's offer handler) that ask the server around a start. */
+export function recorderConvex(): ConvexHandle | null {
+  return convex;
+}
+
+/** Say on the recording's own surfaces that its huddle was not told. Only for
+ *  the recording still running under that transcript. */
+export function markHuddleUntold(transcriptId: string): void {
+  if (recTranscriptId !== transcriptId || phase !== "recording") return;
+  untold = true;
+  publish();
 }
 
 export function subscribeRecorder(cb: () => void): () => void {
@@ -177,6 +198,7 @@ export function getRecorderLevel(): number {
 }
 
 function setPhase(next: RecorderPhase, err: string | null = null) {
+  if (next === "starting" || next === "idle") untold = false;
   phase = next;
   error = err;
   publish();
