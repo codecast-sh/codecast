@@ -2,10 +2,18 @@ import { describe, expect, test } from "bun:test";
 import { mutation, syncAckReceipts } from "./functions";
 import { makeFakeDb, schemaIndexes } from "./testDb";
 import schema from "./schema";
-import { drainSyncOutbox, readDeliveryReceipts, recover } from "./syncOutbox";
+import { drainSyncOutbox, planRecovery, readDeliveryReceipts, recover, recoverSlot } from "./syncOutbox";
 import { attachSyncOutbox, enqueueSyncAction } from "./syncOutboxWriter";
 import { makeSyncAckCollector } from "./syncLog";
 import { readRangePage } from "./syncLog";
+
+/** The recovery cron as convex runs it: an action whose plan and writes are
+ *  their own transactions. `settle` stands in for the write half. */
+const runRecover = (ctx: any, settle = (args: any) => (recoverSlot as any)._handler(ctx, args)) =>
+  (recover as any)._handler({
+    runQuery: async (_ref: any, args: any) => (planRecovery as any)._handler(ctx, args),
+    runMutation: async (_ref: any, args: any) => settle(args),
+  }, {});
 
 function fixture() {
   const db = makeFakeDb({ users: [{ _id: "owner" }] }, {
@@ -117,7 +125,7 @@ describe("durable sync delivery through wrapped application saves", () => {
     expect((await db.get(a.receipts[0].id))?.pending).toBe(true);
     jobs.get("job_1")!.state = { kind: "failed" };
     scheduled.length = 0;
-    await (recover as any)._handler(ctx, {});
+    await runRecover(ctx);
     expect(scheduled).toHaveLength(1);
     await deliverAll(ctx);
     expect(db._tables.sync_actions).toHaveLength(1);
@@ -225,14 +233,63 @@ describe("durable sync delivery through wrapped application saves", () => {
     await save(ctx, { fields: { title: "Waiting" } });
     await enqueueSyncAction(ctx, "team:t1", "tasks", "task", "upsert", { cargo: { partial: true } } as any);
     scheduled.length = 0;
-    for (let minute = 0; minute < 5; minute++) await (recover as any)._handler(ctx, {});
+    for (let minute = 0; minute < 5; minute++) await runRecover(ctx);
     expect(scheduled).toHaveLength(0);
     // A drain that died without delivering leaves its scope to recover.
     jobs.get("job_1")!.state = { kind: "failed" };
-    await (recover as any)._handler(ctx, {});
+    await runRecover(ctx);
     expect(scheduled.map((args) => args[2].id)).toEqual([db._tables.sync_outbox[0]._id]);
     expect(await runJobs()).toBe(2);
     expect(db._tables.sync_actions).toHaveLength(2);
+  });
+
+  test("recover leaves a slot with no drain of its own to the one its scope is waiting on", async () => {
+    const { ctx, db, scheduled, jobs, runJobs } = fixture();
+    // One save touching two rows of a scope schedules one drain, on the first.
+    const once = new Set<string>();
+    for (const task of ["with-job", "without-job"]) {
+      await enqueueSyncAction(ctx, "team:t1", "tasks", task, "upsert", { cargo: { partial: true } } as any, once);
+    }
+    const [withJob, withoutJob] = db._tables.sync_outbox;
+    expect([withJob.drain_job, withoutJob.drain_job]).toEqual(["job_1", undefined]);
+    // The first is saved again, so the slot with no drain now heads the pending index.
+    await db.patch(withoutJob._id, { updated_at: 1 });
+    await db.patch(withJob._id, { updated_at: 2 });
+    scheduled.length = 0;
+    for (let minute = 0; minute < 5; minute++) await runRecover(ctx);
+    expect(scheduled).toHaveLength(0);
+    expect(jobs.size).toBe(1);
+    expect(await runJobs()).toBe(1);
+    expect(db._tables.sync_outbox.every((row: any) => !row.pending)).toBe(true);
+  });
+
+  test("a slot that loses its retries costs recovery only itself, and one covered or delivered since the plan gets no second drain", async () => {
+    const { ctx, db, scheduled, jobs } = fixture();
+    for (const scope of ["team:busy", "team:covered", "team:delivered", "team:stranded"]) {
+      await enqueueSyncAction(ctx, scope, "tasks", `task-${scope}`, "upsert", { cargo: { partial: true } } as any);
+    }
+    for (const job of jobs.values()) job.state = { kind: "failed" };
+    scheduled.length = 0;
+    const slot = (scope: string) => db._tables.sync_outbox.find((r: any) => r.scope_key === scope);
+    const logged: string[] = [];
+    const error = console.error;
+    console.error = (line: string) => void logged.push(line);
+    try {
+      await runRecover(ctx, async (args) => {
+        if (args.id === slot("team:busy")._id) throw new Error("changed while this mutation was being run");
+        if (args.id === slot("team:covered")._id) await ctx.db.patch(args.id, { drain_job: await ctx.scheduler.runAfter(25, "drain", { id: args.id }) });
+        if (args.id === slot("team:delivered")._id) await drainSyncOutbox(ctx, args.id);
+        return (recoverSlot as any)._handler(ctx, args);
+      });
+    } finally {
+      console.error = error;
+    }
+    expect(scheduled.map((args) => args[2].id)).toEqual([slot("team:covered")._id, slot("team:stranded")._id]);
+    expect(logged).toHaveLength(1);
+    // The next pass picks up the one that failed, and only that one.
+    scheduled.length = 0;
+    await runRecover(ctx);
+    expect(scheduled.map((args) => args[2].id)).toEqual([slot("team:busy")._id]);
   });
 
   test("a lifecycle slot past one pass's event cap gets exactly one follow-up drain", async () => {
@@ -285,4 +342,22 @@ test("Convex transactions validate the schema and deliver actual title mutations
     expect(new Set(actions.map((r) => r.position)).size).toBe(12);
     for (let i = 0; i < ids.length; i++) expect((await ctx.db.get(ids[i]))?.title).toBe(`After ${i}`);
   });
+}, 120_000);
+
+test("the recovery cron delivers a stranded slot through its real plan and write functions", async () => {
+  const { convexTest } = await import("convex-test");
+  const { makeFunctionReference } = await import("convex/server");
+  const t = convexTest(schema, {
+    "./_generated/server.ts": () => import("./_generated/server"),
+    "./syncOutbox.ts": () => import("./syncOutbox"),
+  });
+  const id = await t.run((ctx) => ctx.db.insert("sync_outbox", {
+    scope_key: "team:t1", entity_type: "tasks", entity_id: "task", revision: 1, delivered_revision: 0,
+    position: 0, pending: true, updated_at: 1, op: "upsert", cargo: { partial: true },
+  } as any));
+  await t.action(makeFunctionReference<"action">("syncOutbox:recover"), {});
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  await t.finishInProgressScheduledFunctions();
+  const row = await t.run((ctx) => ctx.db.get(id));
+  expect(row).toMatchObject({ pending: false, delivered_revision: 1 });
 }, 120_000);
