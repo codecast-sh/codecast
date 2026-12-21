@@ -41,3 +41,19 @@ test("the repo is cloned to the same place under this home, and the session's su
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("a GitHub remote the App answers for is cloned from the address the chooser gives, not the ssh one", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "start-clone-app-"));
+  try {
+    const https = bareRepo(root);
+    const asked: string[] = [];
+    const dest = path.join(root, "home", "app");
+    // The real chooser (gitCredential.cloneSource) answers the https form when the App covers the repository.
+    const ok = await cloneCheckout("git@github.com:acme/app.git", dest, "[TEST]", async (r) => { asked.push(r); return https; });
+    expect(ok).toBe(true);
+    expect(asked).toEqual(["git@github.com:acme/app.git"]);
+    expect(execFileSync("git", ["-C", dest, "remote", "get-url", "origin"], { encoding: "utf-8" }).trim()).toBe(https);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

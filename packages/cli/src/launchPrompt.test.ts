@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { PendingDeliveryHeldError } from "./pendingDeliveryAdmission.js";
-import { LaunchPromptCarriedError, launchPromptFragment, launchPromptText, pickLaunchPrompt, promptFileShellWord, transcriptHasUserPrompt } from "./launchPrompt.js";
+import { LaunchPromptCarriedError, launchPromptFragment, launchPromptText, pickLaunchPrompt, promptFileShellWord, takeLaunchPrompt, transcriptHasUserPrompt } from "./launchPrompt.js";
 
 const scratch: string[] = [];
 afterEach(() => { for (const dir of scratch.splice(0)) fs.rmSync(dir, { recursive: true, force: true }); });
@@ -99,4 +99,17 @@ describe("transcriptHasUserPrompt", () => {
 
 test("a carried message reads as a held delivery to every injection path", () => {
   expect(new LaunchPromptCarriedError()).toBeInstanceOf(PendingDeliveryHeldError);
+});
+
+describe("takeLaunchPrompt", () => {
+  test("claims the message it picks, so its sender can no longer cancel it", async () => {
+    const claimed: string[] = [];
+    const taken = await takeLaunchPrompt([row()], "conv", async (id) => { claimed.push(id); return true; });
+    expect(taken?.row._id).toBe("m1");
+    expect(claimed).toEqual(["m1"]);
+  });
+
+  test("a message cancelled since it was listed does not ride the launch", async () => {
+    expect(await takeLaunchPrompt([row()], "conv", async () => false)).toBeNull();
+  });
 });

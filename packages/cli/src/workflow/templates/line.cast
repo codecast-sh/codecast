@@ -57,7 +57,10 @@
 //   card_draft, card_write, card
 //               the facts code computes (proof, checks, diff, cost, reach),
 //               then the presenting station's own decision (base presenter +
-//               card_write.md), checked against those facts (LE10)
+//               card_write.md), checked against those facts (LE10); a
+//               presenter that finds nothing a person must decide posts none,
+//               says why on the task, and the change goes on to rebase when
+//               the run showed it working, else back to the builder
 //   decide      the one question a run puts to a person, and the last thing
 //               it does before landing: it adopts that session's decision. An
 //               answer opening with Ship lands it, Drop closes the problem,
@@ -80,7 +83,7 @@
 //               after the Ship answer);
 //               an exit 7 says CI went red with its brief on the task, and the
 //               run goes back to the builder with that brief (three rounds a
-//               run; a fourth red ends it not shipped). The station parks, so
+//               run; a fourth red ends it not merged). The station parks, so
 //               a command waiting on CI holds no machine slot;
 //               without one, `cast ship run --task`: a ship session opens the
 //               pull request and shepherds it, merging only when the profile
@@ -97,7 +100,7 @@ digraph line {
   // on: the problem goes back to open with them, and nobody is asked.
   stopped  [shape=Msquare, label="Stopped", stop="$handoff_note"]
   rejected [shape=Msquare, label="Rejected", stop="The reviewer rejected the change. $review_note"]
-  ci_red   [shape=Msquare, label="Not shipped: CI stayed red", stop="Not shipped: CI stayed red after three rounds back to the builder. The last CI brief is the task's latest blocker comment."]
+  ci_red   [shape=Msquare, label="Not merged: CI stayed red", stop="Not merged: CI stayed red after three rounds back to the builder. The last CI brief is the task's latest blocker comment."]
 
   ground [label="Ground", backend=session, agent=claude, prompt="@line/ground.md"]
 
@@ -160,7 +163,6 @@ digraph line {
 
   decide [label="Decide", shape=hexagon, category=review, asker=card_write,
     prompt="$card_write.json.question",
-    doc="$card_write.json.why",
     card="$run_dir/card.json"]
 
   reopen [label="Reopen", shape=parallelogram, script="cast task update $task_id -s in_progress"]
@@ -237,6 +239,11 @@ digraph line {
   review -> rejected   [condition="review_verdict = reject"]
 
   card_draft -> card_write
+  // A presenter that finds nothing here a person must decide posts nothing and says why on the task: a change the run
+  // showed working lands, and one it did not (a failing check, no proof or score) goes back to the builder.
+  card_write -> rebase [condition="card_write.json.card = false and card_write.json.recommend = ship", label="no person needed"]
+  card_write -> implement      [condition="card_write.json.card = false and card_write.json.recommend != ship and category != line", label="no person needed, back to the builder"]
+  card_write -> implement_line [condition="card_write.json.card = false and card_write.json.recommend != ship and category = line", label="no person needed, back to the builder"]
   card_write -> card
   card -> decide     [condition="outcome = success"]
   card -> card_write [condition="outcome = failure", label="card refused"]
@@ -260,6 +267,6 @@ digraph line {
   ship -> implement      [condition="outcome = failure and ship.exit_code = 7 and ship.json.ci_red_rounds <= 3 and category != line", label="CI red", free_visit="implement"]
   ship -> implement_line [condition="outcome = failure and ship.exit_code = 7 and ship.json.ci_red_rounds <= 3 and category = line", label="CI red", free_visit="implement_line"]
   ship -> ci_red [condition="outcome = failure and ship.exit_code = 7 and ship.json.ci_red_rounds > 3", label="CI stayed red"]
-  ship -> exit   [condition="outcome = failure and ship.exit_code != 3 and ship.exit_code != 7", label="not shipped"]
+  ship -> exit   [condition="outcome = failure and ship.exit_code != 3 and ship.exit_code != 7", label="not merged"]
   watch -> exit
 }

@@ -6,12 +6,21 @@
 // - The owner of a decision is whoever it was passed to, else its holder,
 //   else the single person it was asked of, else the asking session's owner.
 // - A decision's pool is the members whose areas name its project: people
-//   (never bots) who take decisions and are not away.
+//   (never bots) who take decisions and are available (isAvailable).
+// - A person is available unless they are away, or today (in their own zone)
+//   is not one of their working days. No working days set means every day.
+// - A card whose first person is unavailable is owned by cover (coverFor): the
+//   others on it who are available, else that person's manager, else the
+//   admins, as escalation reaches, counting only those available. Everyone
+//   asked stays asked, and their name stays on the card as covering_for.
 // - The pool member with the fewest open decisions owns it; a tie goes to
 //   whoever was given one longest ago (never counts as longest).
 // - Areas are written in plain words ("Samvit: deals and intros; Jason:
 //   desk"); one model call maps the words onto the workspace's members and
 //   projects (areasPrompt, parseAreasReply).
+
+import { wallClockAt } from "@platform/assistant/zone";
+import { escalationTargetIds } from "./decisionEscalation";
 
 export type DecisionOwnerRef = { kind: "user" | "role"; id: string };
 
@@ -30,6 +39,64 @@ export function decisionOwnerOf(d: OwnedRow): DecisionOwnerRef | null {
   return d.user_id ? { kind: "user", id: String(d.user_id) } : null;
 }
 
+export const WEEKDAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"] as const;
+const WEEKDAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+export type Availability = { away?: boolean; bot?: boolean; working_days?: readonly number[] | null; timezone?: string | null };
+
+export function normalizeWorkingDays(days: readonly number[] | null | undefined): number[] | undefined {
+  const set = [...new Set((days ?? []).filter((d) => Number.isInteger(d) && d >= 0 && d <= 6))].sort((a, b) => a - b);
+  return set.length === 0 || set.length === 7 ? undefined : set;
+}
+
+export function parseWorkingDays(text: string): number[] | null {
+  const t = text.trim().toLowerCase();
+  if (!t) return null;
+  if (/^(every ?day|all|any|daily|\*)$/.test(t)) return [0, 1, 2, 3, 4, 5, 6];
+  const dayOf = (w: string) => WEEKDAYS.findIndex((d) => w.startsWith(d));
+  const out: number[] = [];
+  for (const part of t.split(/[\s,;/&]+/).filter((w) => w && w !== "and")) {
+    const range = part.split("-");
+    if (range.length === 2) {
+      const a = dayOf(range[0]);
+      const b = dayOf(range[1]);
+      if (a < 0 || b < 0) return null;
+      for (let d = a; ; d = (d + 1) % 7) { out.push(d); if (d === b) break; }
+      continue;
+    }
+    const d = dayOf(part);
+    if (d < 0 || part.length < 3) return null;
+    out.push(d);
+  }
+  return out.length ? [...new Set(out)].sort((a, b) => a - b) : null;
+}
+
+export function workingDaysText(days: readonly number[] | null | undefined): string {
+  const n = normalizeWorkingDays(days);
+  return n ? n.map((d) => WEEKDAY_NAMES[d]).join(", ") : "Every day";
+}
+
+export function isAvailable(m: Availability, now: number): boolean {
+  if (m.bot || m.away) return false;
+  const days = normalizeWorkingDays(m.working_days);
+  return !days || days.includes(wallClockAt(now, m.timezone).weekday);
+}
+
+export type CoverMember = Availability & { user_id: string; role?: string; manager_id?: string | null };
+
+export function coverFor(people: readonly string[], members: readonly CoverMember[], now: number): { people: string[]; covering_for?: string } {
+  const byId = new Map(members.map((m) => [String(m.user_id), m]));
+  const free = (id: string) => { const m = byId.get(String(id)); return !m || isAvailable(m, now); };
+  const ids = [...new Set(people.map(String))];
+  const first = ids[0];
+  if (!first || free(first)) return { people: ids };
+  const available = ids.filter(free);
+  const roster = members.filter((m) => String(m.user_id) === first || isAvailable(m, now)).map((m) => ({ user_id: String(m.user_id), role: m.role, is_bot: !!m.bot }));
+  const lead = available.length ? available : escalationTargetIds(first, byId.get(first)?.manager_id ?? null, roster);
+  if (lead.length === 0) return { people: ids };
+  return { people: [...new Set([...lead, ...ids])], covering_for: first };
+}
+
 /** One member as the rotation reads them. */
 export type AreaMember = {
   user_id: string;
@@ -37,6 +104,8 @@ export type AreaMember = {
   takes_decisions: boolean;
   away: boolean;
   bot: boolean;
+  working_days?: readonly number[];
+  timezone?: string;
   /** Open decisions they own now. */
   open: number;
   /** When the rotation last gave them one. */
@@ -46,11 +115,11 @@ export type AreaMember = {
 /** Whether a membership's fields say it takes decisions: unset reads as yes, so naming someone's areas is enough. */
 export const takesDecisions = (m: { takes_decisions?: boolean | null }): boolean => m.takes_decisions !== false;
 
-/** The members who may own a decision about any of these projects. */
-export function areaPool<M extends AreaMember>(members: readonly M[], projectIds: readonly string[]): M[] {
+/** The members who may own a decision about any of these projects now. */
+export function areaPool<M extends AreaMember>(members: readonly M[], projectIds: readonly string[], now: number): M[] {
   if (projectIds.length === 0) return [];
   const wanted = new Set(projectIds.map(String));
-  return members.filter((m) => !m.bot && !m.away && m.takes_decisions && m.project_ids.some((p) => wanted.has(String(p))));
+  return members.filter((m) => m.takes_decisions && isAvailable(m, now) && m.project_ids.some((p) => wanted.has(String(p))));
 }
 
 /** Fewest open first; a tie goes to whoever was given one longest ago, then a stable order. */
@@ -85,7 +154,7 @@ export function planShareOut(rows: readonly ShareOutRow[], members: readonly Are
   let unmatched = 0;
   let tick = 0;
   for (const row of [...rows].sort((a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id))) {
-    const pool = areaPool(live, row.project_ids);
+    const pool = areaPool(live, row.project_ids, now);
     if (pool.length === 0) { unmatched++; continue; }
     const owner = row.owner ? byId.get(row.owner) : undefined;
     if (owner) owner.open = Math.max(0, owner.open - 1);
@@ -102,7 +171,7 @@ export function planShareOut(rows: readonly ShareOutRow[], members: readonly Are
 
 /** One member's areas, as applied. */
 export type AreaAssignment = { user_id: string; project_ids: string[]; takes_decisions: boolean };
-export type AreasRosterMember = { user_id: string; name: string; email?: string };
+export type AreasRosterMember = { user_id: string; name: string; email?: string; working_days?: readonly number[] };
 export type AreasRosterProject = { id: string; title: string; short_id?: string };
 
 export const AREAS_MAX_TOKENS = 1500;

@@ -1,22 +1,17 @@
 import { describe, expect, test } from "bun:test";
-import { makeFakeDb, schemaIndexes } from "./testDb";
-import schema from "./schema";
+import { makeFakeDb } from "./testDb";
 import { resumeFailedRunCore } from "./failedRunResume";
 import { landAgainCore, reaskRunCore } from "./workflow_runs";
 import { restartRunFresh } from "./lineTrial";
-import { MERGE_AUTHORITY_ID, checkMergeCore, clearForMergeCore, mergeAllowance, performSetLineMerge, prUrlFromEvidence, mergeProofCore, recordCiVerdictCore, recordMergeCore, recordReviewVerdictCore, recordStationRebaseCore } from "./orgLineMerge";
+import { MERGE_AUTHORITY_ID, checkMergeCore, clearForMergeCore, mergeAllowance, performSetLineMerge, prUrlFromEvidence, mergeProofCore, recordCiVerdictCore, recordMergeCore, recordReviewVerdictCore, recordRunLandingCore, recordRunPrCore, recordStationRebaseCore } from "./orgLineMerge";
 import { lineOfRole } from "./orgRoles";
+import { DAY, HEAD, HOST, NOW, TEAM, card, solo } from "./orgLineMerge.testkit";
 
 // The line's merge step on the server (the-line.md L12): the allowance read
 // from the role row, the switch a person flips, and the record after a merge.
 
-const HOST = "u".repeat(31) + "h";
-const TEAM = "teams_acme" as any;
 const ROLE = "org_roles_growth";
 const STANDING = "conversations_standing";
-const NOW = Date.now();
-const DAY = 86_400_000;
-const HEAD = "a".repeat(40);
 
 const grant = (over: Record<string, any> = {}) => ({ id: MERGE_AUTHORITY_ID, kind: "write", label: "Merge", limit: { per_day: 2 }, granted_by: HOST, granted_at: NOW - DAY, ...over });
 
@@ -48,6 +43,8 @@ function world(role: Record<string, any> = {}, extra: Record<string, any[]> = {}
 describe("mergeAllowance", () => {
   test("off by default; on needs a live merge grant; the daily limit counts merges only", () => {
     expect(mergeAllowance({}, NOW)).toMatchObject({ on: false, allowed: false, reason: expect.stringContaining("merge is off") });
+    // Off names the role whose switch it is, and the command that lets its hands merge.
+    expect(mergeAllowance({ handle: "release" }, NOW).reason).toBe("@release's merge is off: `cast role line @release --merge on` lets its hands merge");
     expect(mergeAllowance({ line_merge: true }, NOW)).toMatchObject({ allowed: false, reason: "the role holds no merge authority" });
     expect(mergeAllowance({ line_merge: true, authority: [grant({ expires_at: NOW - 1 })] }, NOW)).toMatchObject({ allowed: false, reason: "the role's merge authority has expired" });
     expect(mergeAllowance({ line_merge: true, authority: [grant()] }, NOW)).toMatchObject({ allowed: true, reason: null, used: 0, limit: 2 });
@@ -143,55 +140,12 @@ describe("recordMergeCore", () => {
 // A run no role is behind merges on a person's word (orgLineMerge.personAuthorized): a Ship on a card of the task,
 // or the stamp a script station of its own graph wrote (clearForMergeCore) in its current attempt.
 describe("a merge no role is behind", () => {
-  function solo(opts: { indexes?: boolean } = {}) {
-    const tables: Record<string, any[]> = {
-      users: [{ _id: HOST, name: "Host", email: "host@x.ai" }],
-      team_memberships: [{ _id: "m1", user_id: HOST, team_id: TEAM, role: "admin", joined_at: 1 }],
-      teams: [{ _id: TEAM, name: "Acme", features: { org: true } }],
-      org_roles: [], anchors: [],
-      conversations: [
-        { _id: "conversations_hand", session_id: "hand", user_id: HOST, team_id: TEAM, status: "active", title: "Implement", agent_type: "claude_code", message_count: 1, updated_at: NOW, owner_device_id: "dev" },
-        { _id: "conversations_rev", short_id: "jx7revw", session_id: "rev-agent-uuid", user_id: HOST, team_id: TEAM, status: "active", title: "Review", agent_type: "claude_code", message_count: 1, updated_at: NOW },
-      ],
-      tasks: [{ _id: "tasks_1", short_id: "ct-7", title: "Add the thing", status: "open", user_id: HOST, team_id: TEAM, workspace: `team:${TEAM}`, created_at: 1, updated_at: 1 }],
-      // The composed graph the runner pushed at start: CI and Intent gate are script stations, the rest are sessions';
-      // CI and the reviewer both lead to the gate.
-      workflows: [{ _id: "workflows_change", user_id: HOST, name: "change", slug: "change", edges: [
-        { from: "ci", to: "verdicts" }, { from: "review__review", to: "verdicts" }, { from: "verdicts", to: "intent_gate" },
-      ], nodes: [
-        { id: "ci", label: "CI", shape: "parallelogram", type: "command", script: "cast flow ci --pr 5 --dir \"$run_dir\"" },
-        { id: "review__review", label: "Review", shape: "box", type: "agent", reviewer: true },
-        { id: "verdicts", label: "Verdicts", shape: "tripleoctagon", type: "fanin" },
-        { id: "intent_gate", label: "Land without asking?", shape: "parallelogram", type: "command", script: "bun gate.ts" },
-        { id: "fix_review", label: "Address review", shape: "box", type: "agent", backend: "subject" },
-        { id: "implement", label: "Implement", shape: "box", type: "agent" },
-        { id: "rebase", label: "Rebase", shape: "parallelogram", type: "command", script: "@line/rebase.sh" },
-      ] }],
-      workflow_runs: [{ _id: "workflow_runs_1", user_id: HOST, task_id: "tasks_1", workflow_id: "workflows_change", primary_conversation_id: "conversations_hand", status: "running", workspace: `team:${TEAM}`, team_id: TEAM, runner_device: "dev",
-        ci_verdict: { node_id: "ci", green: true, head_sha: HEAD, at: NOW, attempt: NOW },
-        review_verdict: { node_id: "review__review", verdict: "ship", head_sha: HEAD, round: "r1", at: NOW, attempt: NOW },
-        current_node_id: "intent_gate", node_statuses: [
-          { node_id: "ci", status: "completed", outcome: "success", completed_at: NOW },
-          { node_id: "review__review", status: "completed", outcome: "success", session_id: "rev", completed_at: NOW },
-          { node_id: "intent_gate", status: "running" },
-        ], created_at: NOW, updated_at: NOW }],
-      session_decisions: [], projects: [], daemon_commands: [], managed_sessions: [],
-      task_comments: [], pending_messages: [], org_role_history: [], org_changes: [], docs: [], counters: [], thread_reads: [], entity_subscriptions: [],
-    };
-    const db = makeFakeDb(tables, opts.indexes ? { indexes: schemaIndexes(schema as any) } : {});
-    const ctx: any = { db, scheduler: { runAfter: async () => {} } };
-    return { ctx, tables, run: () => tables.workflow_runs[0] };
-  }
-  // A gate card on the task, answered Ship by the host unless the test says otherwise.
-  const card = (id: string, over: Record<string, any> = {}) => ({
-    _id: id, short_id: id.replace("_", "-"), task_id: "tasks_1", status: "answered", answer_index: 0, options: [{ label: "Ship" }, { label: "Revise" }, { label: "Drop" }],
-    answered_by: { kind: "user", id: HOST }, created_at: NOW - DAY, resolved_at: NOW - DAY, user_id: HOST, conversation_id: "conversations_hand", session_id: "hand", question: "Ship?", blocking: true, ...over,
-  });
-  const merged = { run_id: "workflow_runs_1", sha: "abc123def456", branch: "codecast/line-ct-7", into: "main" };
+  // solo() and card() (orgLineMerge.testkit.ts): one change-flow run, and a gate card on its task answered Ship.
+  const merged ={ run_id: "workflow_runs_1", sha: "abc123def456", branch: "codecast/line-ct-7", into: "main" };
   const check = (ctx: any) => checkMergeCore(ctx, HOST as any, "workflow_runs_1");
   const clear = (ctx: any, why = "founder-intent read: ship", head_sha = HEAD) => clearForMergeCore(ctx, HOST as any, { run_id: "workflow_runs_1", why, head_sha }, NOW + 1);
 
-  // A run with no role behind it, no Ship card and no clear stamp. Its observed landing authorizes nothing, so it records.
+  // A run with no role behind it, no approval card and no clear stamp. Its observed landing authorizes nothing, so it records.
   test("a run nothing authorizes may still record an observed landing", async () => {
     const { ctx, run } = solo();
     await expect(check(ctx)).rejects.toThrow("nothing authorizes the merge");
@@ -281,6 +235,20 @@ describe("a merge no role is behind", () => {
     const ciApart = solo();
     ciApart.tables.workflows[0].edges = [{ from: "review__review", to: "verdicts" }, { from: "verdicts", to: "intent_gate" }];
     await expect(clear(ciApart.ctx)).rejects.toThrow("the CI station ci does not lead to it");
+  });
+
+  test("the PR station records the run's pull request and keeps the first head it pushed; the review records its mechanism answer", async () => {
+    const s = solo();
+    Object.assign(s.run(), { current_node_id: "ci", node_statuses: [{ node_id: "ci", status: "running", started_at: NOW + 1 }] });
+    const report = (head: string, user = HOST) => recordRunPrCore(s.ctx, user as any, { run_id: "workflow_runs_1", repository: "Union-AI/Union-Mobile", number: 12, head_sha: head }, NOW + 3);
+    expect(await report(HEAD)).toEqual({ first_head_sha: HEAD });
+    expect(await report("b".repeat(40))).toEqual({ first_head_sha: HEAD });
+    expect(s.run().pr).toEqual({ repository: "union-ai/union-mobile", number: 12, first_head_sha: HEAD, head_sha: "b".repeat(40), at: NOW + 3 });
+    await expect(report(HEAD, "users_someone")).rejects.toThrow("Only the run's own runner");
+    Object.assign(s.run(), { current_node_id: "review__review", node_statuses: [{ node_id: "review__review", status: "running", started_at: NOW + 1, session_id: "jx7revw" }] });
+    await expect(report(HEAD)).rejects.toThrow("is not a running script station");
+    await recordReviewVerdictCore(s.ctx, HOST as any, { session_id: "rev-agent-uuid", verdict: "ship", head_sha: HEAD, mechanism: true }, NOW + 4);
+    expect(s.run().review_verdict).toMatchObject({ verdict: "ship", mechanism: true });
   });
 
   test("the CI verdict is recorded only by the run's runner, from a script station running now in this attempt", async () => {
@@ -380,12 +348,53 @@ describe("a merge no role is behind", () => {
     await expect(say(reviewing(), { verdict: "lgtm" })).rejects.toThrow("is not a verdict");
   });
 
+  // An account holds thousands of running runs parked at a queue, far more than any scan of them reads.
+  test("the reviewer's run is read by key, whatever the account's other running runs", async () => {
+    const crowded = (opts: { parkedNewer: boolean; parentRun?: string }) => {
+      const s = solo({ indexes: true });
+      const parked = Array.from({ length: 201 }, (_, i) => {
+        const at = opts.parkedNewer ? NOW + 10 + i : i + 1;
+        return { _id: `workflow_runs_parked${i}`, _creationTime: at, user_id: HOST, workflow_id: "workflows_change", status: "running", workspace: `team:${TEAM}`, current_node_id: "queue", node_statuses: [{ node_id: "queue", status: "running", started_at: 1 }], created_at: at, updated_at: at };
+      });
+      Object.assign(s.run(), { _creationTime: NOW, review_verdict: undefined, current_node_id: "review__review", node_statuses: [{ node_id: "review__review", status: "running", started_at: NOW + 1, session_id: "jx7revw" }] });
+      s.tables.workflow_runs.unshift(...parked);
+      if (opts.parentRun) {
+        // The station runs nested under the run's own session, which names the run (or, for a session that launched
+        // several runs, the newest of them).
+        Object.assign(s.tables.conversations.find((c: any) => c._id === "conversations_hand"), { workflow_run_id: opts.parentRun });
+        Object.assign(s.tables.conversations.find((c: any) => c._id === "conversations_rev"), { parent_conversation_id: "conversations_hand" });
+      }
+      return s;
+    };
+    const say = (s: ReturnType<typeof solo>, over: Record<string, any> = {}) => recordReviewVerdictCore(s.ctx, HOST as any, { session_id: "rev-agent-uuid", verdict: "ship", head_sha: HEAD, ...over }, NOW + 2);
+    const runOf = (s: ReturnType<typeof solo>) => s.tables.workflow_runs.find((r: any) => r._id === "workflow_runs_1");
+
+    // Every other running run is newer than the reviewer's: only the key the station's session holds finds it.
+    const linked = crowded({ parkedNewer: true, parentRun: "workflow_runs_1" });
+    expect(await say(linked)).toMatchObject({ run_id: "workflow_runs_1", node_id: "review__review" });
+    expect(runOf(linked).review_verdict).toMatchObject({ verdict: "ship", head_sha: HEAD });
+
+    // The session launched a newer run since, so its pointer names that one: the session's running runs, read by their
+    // primary, still hold the reviewer's; and the run the station reports names its run itself.
+    const relaunched = crowded({ parkedNewer: true, parentRun: "workflow_runs_parked200" });
+    expect(await say(relaunched)).toMatchObject({ run_id: "workflow_runs_1", node_id: "review__review" });
+    expect(await say(crowded({ parkedNewer: true, parentRun: "workflow_runs_parked200" }), { run_id: "workflow_runs_1" })).toMatchObject({ run_id: "workflow_runs_1", node_id: "review__review" });
+    // A named run is still held to the same rules: the caller must be its reviewer station in this attempt.
+    await expect(say(crowded({ parkedNewer: true }), { run_id: "workflow_runs_parked0" })).rejects.toThrow("no running run's reviewer station");
+
+    // A station whose conversation names no run is found by the fallback scan, newest first.
+    expect(await say(crowded({ parkedNewer: false }))).toMatchObject({ run_id: "workflow_runs_1", node_id: "review__review" });
+  });
+
   test("merge proof: the runner reads this attempt's reviewed head and rebase links, nothing older and nobody else", async () => {
     const s = solo();
     Object.assign(s.run(), { station_rebases: [{ from: "1".repeat(40), to: "2".repeat(40), at: NOW, attempt: NOW - 1 }, { from: HEAD, to: "c".repeat(40), at: NOW, attempt: NOW }] });
-    expect(await mergeProofCore(s.ctx, HOST as any, "workflow_runs_1")).toEqual({ review: { verdict: "ship", head_sha: HEAD, node_id: "review__review" }, rebases: [{ from: HEAD, to: "c".repeat(40) }] });
-    s.run().visits_reset_at = NOW + 1;
-    expect(await mergeProofCore(s.ctx, HOST as any, "workflow_runs_1")).toEqual({ review: null, rebases: [] });
+    expect(await mergeProofCore(s.ctx, HOST as any, "workflow_runs_1")).toMatchObject({ review: { verdict: "ship", head_sha: HEAD, node_id: "review__review" }, rebases: [{ from: HEAD, to: "c".repeat(40) }], ci_shipped: false });
+    // A person's Ship on the run's own card in this attempt: the change flow asks nobody again for the same CI edit.
+    s.tables.session_decisions.push(card("session_decisions_1", { workflow_run_id: "workflow_runs_1", resolved_at: NOW + 1 }));
+    expect(await mergeProofCore(s.ctx, HOST as any, "workflow_runs_1")).toMatchObject({ ci_shipped: true });
+    s.run().visits_reset_at = NOW + 2;
+    expect(await mergeProofCore(s.ctx, HOST as any, "workflow_runs_1")).toMatchObject({ review: null, rebases: [], ci_shipped: false });
     await expect(mergeProofCore(s.ctx, "users_someone" as any, "workflow_runs_1")).rejects.toThrow("Only the run's own runner");
   });
 
@@ -405,7 +414,43 @@ describe("a merge no role is behind", () => {
     await expect(recordStationRebaseCore(solo().ctx, HOST as any, { run_id: "workflow_runs_1", from: HEAD, to: HEAD }, NOW)).rejects.toThrow("two different commit shas");
   });
 
-  test("a change that edits CI clears only once a person answered Ship on this run's own card in this attempt", async () => {
+  test("a recorded rebase re-posts the run's pull request status, which the push may have worked out before the link was stored", async () => {
+    const s = solo();
+    s.tables.github_app_installations = [{ _id: "inst1", installation_id: 42, account_login: "union-ai", approval_gate: [{ repository: "union-ai/union-mobile", judges_path: "outreach/line/change/judges.txt", mode: "required" }] }];
+    s.run().pr = { repository: "union-ai/union-mobile", number: 12, first_head_sha: HEAD, head_sha: HEAD, at: NOW };
+    const posts: any[] = [];
+    s.ctx.scheduler.runAfter = async (_ms: number, _fn: unknown, args: unknown) => { posts.push(args); };
+    await recordStationRebaseCore(s.ctx, HOST as any, { run_id: "workflow_runs_1", from: HEAD, to: "c".repeat(40) }, NOW + 2);
+    expect(posts).toEqual([{ repository: "union-ai/union-mobile", pr_number: 12, post: true }]);
+  });
+
+  test("a landing with no pull request: the first sha stays, each push and a rebase from it move the sha, and every one re-posts the status on that commit", async () => {
+    const s = solo();
+    s.tables.github_app_installations = [{ _id: "inst1", installation_id: 42, account_login: "union-ai", approval_gate: [{ repository: "union-ai/union-mobile", judges_path: "outreach/line/change/judges.txt", mode: "required" }] }];
+    const posts: any[] = [];
+    s.ctx.scheduler.runAfter = async (_ms: number, _fn: unknown, args: unknown) => { posts.push(args); };
+    const SQUASH = "a1".repeat(20), CARRIED = "c3".repeat(20);
+    const land = (sha: string, user = HOST, repository = "Union-AI/Union-Mobile") => recordRunLandingCore(s.ctx, user as any, { run_id: "workflow_runs_1", repository, sha }, NOW + 3);
+    expect(await land(SQUASH)).toEqual({ first_sha: SQUASH });
+    expect(s.run().landing).toEqual({ repository: "union-ai/union-mobile", first_sha: SQUASH, sha: SQUASH, at: NOW + 3 });
+    // The carry onto a newer main is recorded as a rebase before its push: the landing moves to it at once.
+    await recordStationRebaseCore(s.ctx, HOST as any, { run_id: "workflow_runs_1", from: SQUASH, to: CARRIED }, NOW + 4);
+    expect(s.run().landing).toMatchObject({ first_sha: SQUASH, sha: CARRIED, at: NOW + 4 });
+    expect(await land(CARRIED)).toEqual({ first_sha: SQUASH });
+    const evaluation = (sha: string) => ({ repository: "union-ai/union-mobile", run_id: "workflow_runs_1", sha, post: true });
+    expect(posts).toEqual([evaluation(SQUASH), evaluation(CARRIED), evaluation(CARRIED)]);
+    // A rebase of some other commit leaves the landing where it is; nothing here reads a pull request number.
+    await recordStationRebaseCore(s.ctx, HOST as any, { run_id: "workflow_runs_1", from: "9".repeat(40), to: "8".repeat(40) }, NOW + 5);
+    expect(s.run().landing.sha).toBe(CARRIED);
+    expect(s.run().pr).toBeUndefined();
+    // Only the run's own runner, from its running script station, with a real sha.
+    await expect(land(SQUASH, "users_someone")).rejects.toThrow("Only the run's own runner");
+    await expect(land("main")).rejects.toThrow("is not a commit sha");
+    Object.assign(s.run(), { current_node_id: "review__review", node_statuses: [{ node_id: "review__review", status: "running", started_at: NOW + 1, session_id: "jx7revw" }] });
+    await expect(land(SQUASH)).rejects.toThrow("is not a running script station");
+  });
+
+  test("with no list of the CI files it edits, a change that edits CI clears only once a person answered Ship on this run's own card in this attempt", async () => {
     const refusal = "this change edits CI; a person must answer Ship on this run's card";
     const flagged = solo();
     flagged.run().ci_verdict.ci_changed = true;
@@ -456,6 +501,21 @@ describe("a merge no role is behind", () => {
     await expect(check(ctx)).rejects.toThrow("its card sd-1 is still waiting on a person, so nothing authorizes the merge");
     Object.assign(tables.session_decisions[0], { status: "answered", answer_index: 0, answered_by: { kind: "user", id: HOST }, resolved_at: NOW });
     expect(await check(ctx)).toMatchObject({ allowed: true, authorized: { user_id: HOST, why: "ship on card sd-1" } });
+  });
+
+  test("Approve merge, the approval card's button, authorizes as Ship does, on the run's card and on an earlier run's", async () => {
+    const options = [{ label: "Approve merge" }, { label: "Revise" }, { label: "Drop" }];
+    const own = solo();
+    Object.assign(own.run(), { gate_node_id: "decide__decide", gate_decision_id: "sd_1" });
+    own.tables.session_decisions.push(card("sd_1", { workflow_run_id: "workflow_runs_1", options }));
+    expect(await check(own.ctx)).toMatchObject({ allowed: true, authorized: { user_id: HOST, why: "ship on card sd-1" } });
+    const earlier = solo();
+    earlier.tables.session_decisions.push(card("sd_2", { workflow_run_id: "workflow_runs_0", options }));
+    expect(await check(earlier.ctx)).toMatchObject({ allowed: true, authorized: { user_id: HOST, why: "ship on earlier run's card sd-2" } });
+    // Revise on the same card is still no yes.
+    const revised = solo();
+    revised.tables.session_decisions.push(card("sd_3", { workflow_run_id: "workflow_runs_0", options, answer_index: 1 }));
+    await expect(check(revised.ctx)).rejects.toThrow("nothing authorizes the merge");
   });
 
   test("the run's own card decides whoever answered it: a role's Ship is no person's, and an older person's Ship does not override it", async () => {

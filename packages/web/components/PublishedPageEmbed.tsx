@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useMutation } from "convex/react";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
-import { Link as LinkIcon, Link2, ArrowUpRight, Check, ChevronDown, ChevronUp, ChevronsDownUp, ChevronsUpDown, Columns2, MessageSquarePlus } from "lucide-react";
+import { Link as LinkIcon, Link2, ArrowUpRight, AppWindow, Check, ChevronDown, ChevronUp, ChevronsDownUp, ChevronsUpDown, Columns2, MessageSquarePlus } from "lucide-react";
 import { toast } from "sonner";
 import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
 import { usePageInfo } from "../hooks/usePageInfo";
@@ -20,9 +20,10 @@ import { MessageIdentity } from "../lib/conversationBlockContexts";
 import { PAGE_AGENT_LABELS } from "@codecast/shared/contracts";
 import { useNativeBrowserPane } from "../hooks/useNativeBrowserPane";
 import { copyToClipboard } from "../lib/utils";
+import { CopyLinkButton } from "./CopyLinkButton";
 import { isDesktop } from "../lib/desktop";
 import { openBrowserPane } from "../lib/stage";
-import { pageEmbedSrc, pageFrameSrc, pageShareUrl } from "../lib/publishedPageUrls";
+import { pageEmbedSrc, pageFrameSrc, pageOpenUrl, pageShareUrl } from "../lib/publishedPageUrls";
 import { claudeArtifactUrl, entityRoute } from "../lib/entityLinks";
 import { FeatureUpsell } from "./agentFeatures/FeatureUpsell";
 import { ClaudeIcon } from "./BrandIcons";
@@ -30,6 +31,9 @@ import { HeightGrip } from "./HeightGrip";
 import { KeyCap } from "./KeyCap";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./ui/tooltip";
 import { useWatchEffect } from "../hooks/useWatchEffect";
+import { useInstallAsApp } from "../hooks/useInstalledApps";
+import { InstallHandoff } from "./installedApps/InstallAsApp";
+import { INSTALL_AS_APP } from "../lib/installedApps";
 
 const api = _api as any;
 
@@ -51,28 +55,6 @@ const api = _api as any;
 
 const HEADER_ACTION =
   "flex items-center gap-1 text-meta text-sol-text-dim hover:text-sol-blue transition-colors";
-
-/** Copy a page's share URL. */
-function CopyLinkButton({ url, title, className }: { url: string; title: string; className?: string }) {
-  return (
-    <button
-      type="button"
-      onClick={(e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        void copyToClipboard(url).then(
-          () => toast.success("Link copied"),
-          () => toast.error("Couldn't copy link"),
-        );
-      }}
-      className={className}
-      title={title}
-      aria-label={title}
-    >
-      <Link2 className="h-3 w-3" />
-    </button>
-  );
-}
 
 /** "Open in a pane", in the two sizes this file needs: a strip button in the
  *  card header, and a quiet sibling glyph on the inline pill. `native` asks
@@ -268,12 +250,16 @@ function Tool({ label, onClick, pressed, className = "", children }: {
 }
 
 /** A page's verbs: comment on it (where the viewer can reply in this thread),
- *  copy its share link, open it beside your work, open it in a tab. */
-export function PublishedPageActions({ slug, notes }: {
+ *  copy its share link, open it beside your work, open it in a tab, install
+ *  it as a desktop app. */
+export function PublishedPageActions({ slug, title, notes }: {
   slug: string;
+  /** The page's title, for the install fallback when the app info has not come. */
+  title?: string;
   notes?: ReturnType<typeof usePageNotes>;
 }) {
   const [copied, setCopied] = useState(false);
+  const installApp = useInstallAsApp(slug);
   useWatchEffect(() => {
     if (!copied) return;
     const t = setTimeout(() => setCopied(false), 1400);
@@ -304,9 +290,13 @@ export function PublishedPageActions({ slug, notes }: {
       <Tool label="Open beside your work" onClick={() => openBrowserPane({ kind: "url", url: pageFrameSrc(slug) })}>
         <Columns2 className="h-3.5 w-3.5" />
       </Tool>
-      <Tool label="Open in a new tab" onClick={() => window.open(pageShareUrl(slug), "_blank", "noopener,noreferrer")}>
+      <Tool label="Open in a new tab" onClick={() => window.open(pageOpenUrl(slug), "_blank", "noopener,noreferrer")}>
         <ArrowUpRight className="h-3.5 w-3.5" />
       </Tool>
+      <Tool label={INSTALL_AS_APP} onClick={installApp.install}>
+        <AppWindow className="h-3.5 w-3.5" />
+      </Tool>
+      <InstallHandoff slug={slug} title={title} act={installApp} />
     </>
   );
 }
@@ -638,7 +628,7 @@ function PublishedPageFrame({ slug, caption, height, decision, whole = false, fi
       <span className="not-prose my-3 flex max-w-md flex-col gap-1 rounded-md border border-dashed border-sol-border bg-sol-bg-alt px-3 py-2 text-xs" data-page-embed-note={locked ? "locked" : "missing"}>
         <span className="text-sol-text-dim">{locked ? "Protected page: open it to enter its password" : "Published page unavailable"}</span>
         <a
-          href={pageShareUrl(slug)}
+          href={pageOpenUrl(slug)}
           target="_blank"
           rel="noopener noreferrer"
           className="break-all modern:font-mono text-sol-text-dim hover:text-sol-blue"
@@ -654,7 +644,7 @@ function PublishedPageFrame({ slug, caption, height, decision, whole = false, fi
   return (
     <FramelessPage
       title={title}
-      href={pageShareUrl(slug)}
+      href={pageOpenUrl(slug)}
       caption={fill ? undefined : caption}
       height={fill ? "100%" : frameHeight}
       stageRef={stageRef}
@@ -669,7 +659,7 @@ function PublishedPageFrame({ slug, caption, height, decision, whole = false, fi
         setLoadedSrc(null);
         setCollapsed((v) => !v);
       }}
-      actions={<PublishedPageActions slug={slug} notes={notes} />}
+      actions={<PublishedPageActions slug={slug} title={meta?.title} notes={notes} />}
       expand={canToggle && !(whole && reported) && !fill ? { expanded: tall, onToggle: toggleExpand } : undefined}
       grip={
         <span className="page-embed__grip" onDoubleClick={() => { setDragged(null); setExpanded(false); }} title="Drag to resize, double-click to fit">
@@ -729,7 +719,7 @@ export function PublishedPagePill({ slug, href, label }: { slug: string; href: s
       icon={<PageFavicon />}
       text={label || meta?.title || "published page"}
       title={meta?.title || href}
-      href={href}
+      href={pageOpenUrl(slug, href)}
       hoverClass="hover:border-sol-violet/50"
       pane={{ url: pageFrameSrc(slug) }}
     />

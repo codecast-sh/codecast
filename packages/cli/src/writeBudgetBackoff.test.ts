@@ -1,5 +1,5 @@
 import { describe, it, expect } from "bun:test";
-import { WriteBudgetBackoff, isWriteBudgetRefusal } from "./writeBudgetBackoff.js";
+import { WriteBudgetBackoff, isWriteBudgetRefusal } from "./syncRefusals.js";
 import { SyncService } from "./syncService.js";
 
 const REFUSAL = "[Request ID: x] Server Error\nToo many writes per second. Your deployment is limited to 4 MiB bytes written per 1 second.";

@@ -46,6 +46,8 @@ export interface Config extends CloudSessionSyncSettings {
   user_id?: string;
   team_id?: string;
   convex_url?: string;
+  /** A lane's config only: its server's site. */
+  site_url?: string;
   web_url?: string;
 
   // --- Working-tree snapshots (daemon.ts sweepWipSnapshots) ---
@@ -122,6 +124,14 @@ export interface Config extends CloudSessionSyncSettings {
   // `cast accounts codex reset-credit` (a person typing a command) is unaffected.
   codex_reset_credit_auto?: boolean;
 
+  // --- Claude sessions moved to another account ---
+  // Claude Code refuses to continue a session on another account and offers a
+  // copy, which shares the whole history with that account. May codecast take
+  // the copy itself when it moved the session between two logins saved on this
+  // machine? Default OFF: the two can be in different organizations, and what
+  // was shared cannot be taken back. Off, the person is asked each time.
+  claude_account_copy_auto?: boolean;
+
   // --- Update behavior ---
   // index.ts wrote `auto_update`; daemon.ts wrote `desktop_auto_update` (opt out of
   // the daemon updating the desktop app out-of-band, default: on). Both are real
@@ -188,6 +198,9 @@ export interface Config extends CloudSessionSyncSettings {
   // machine-wide; anything else (or unset) leaves it on. Set via
   // `cast config browser_capture off`; `--no-capture` overrides per command.
   browser_capture?: string;
+  // "strict" binds each Vault secret to its Sites for `cast browser
+  // type-secret`; unset types it on any https page. browser/secretType.ts.
+  vault_sites?: string;
   chat_enabled?: boolean;
   chat_version?: string;
   calls_enabled?: boolean;
@@ -211,6 +224,11 @@ export interface Config extends CloudSessionSyncSettings {
   // beat, so a hand `--disable` sticks until the team flips again); the
   // install wizard skips a snippet known to be off for every team.
   snippet_availability?: Record<string, boolean>;
+  // Last heartbeat-reported reply_streaming: whether any of this user's teams
+  // has live replies on. A mirror of the server's answer, kept so a session
+  // auto-resumed at boot, before the first beat, still gets the hook
+  // (replyStream.ts). Not a user setting.
+  reply_streaming?: boolean;
   // How much of each capability the installed sections carry: "full" (the
   // default) writes the whole guide into CLAUDE.md, "stub" writes what the
   // capability is and when to reach for it and leaves the flags to
@@ -264,6 +282,19 @@ export interface Config extends CloudSessionSyncSettings {
   // re-validation at the kill, so it can only over-report: a session it names
   // may still refuse for real. Absent = off (the pass parks).
   hibernate_dry_run?: boolean;
+  // While the machine is under strain (memory pressure elevated or critical,
+  // or running on battery), a session whose transcript has been silent this
+  // long is parked even with the two knobs above off. Every gate the park
+  // applies still holds, and a parked session resumes on its next message.
+  // Absent = STRAIN_HIBERNATE_IDLE_MS (3h); 0 = never park for strain. The
+  // overload alert's "Park idle sessions" uses this bar too (3h when 0).
+  hibernate_strain_idle_ms?: number;
+  // A session the Claude SDK backend hosts (`cast _claude-sdk-host`, no
+  // terminal) whose transcript has been silent this long is parked, with the
+  // knobs above off and the machine at ease, behind every gate a park applies.
+  // Its next message resumes it. Absent = DEFAULT_SDK_IDLE_PARK_MS (15 min);
+  // 0 = park SDK sessions only for the reasons above.
+  hibernate_sdk_idle_ms?: number;
 
   // --- OpenCode rich transport (daemon.ts, opencodeServer.ts) ---
   // The optional `opencode serve` sidecar the daemon attaches to for opencode's
@@ -336,6 +367,12 @@ export interface Config extends CloudSessionSyncSettings {
   // a repository (owner/name) for one. A device id, label or hostname of the user's own; "here" keeps runs local.
   flow?: { device?: string; devices?: Record<string, string> };
   interactive_jobs?: { per_machine?: number };
+  // Places in the named slot local_ci (default 2; machineSlot.ts): Local CI stations and `cast slot run --name local_ci`.
+  local_ci?: { per_machine?: number };
+  // Places in the named slot worktree (default one per 16 GB of memory): `cast slot run --name worktree`.
+  worktree?: { per_machine?: number };
+  // Places in the named slot materialize (default 2): worktrees being checked out and installed at once (workspace/lifecycle.ts).
+  materialize?: { per_machine?: number };
 
   // --- Server-stamped bookkeeping (index.ts) ---
   created_at?: string;

@@ -10,18 +10,20 @@ import * as path from "node:path";
 import { flowDeviceChoice, preparePlacedChange, pushChangeBranch, repoKeyMatches, type CastRun } from "./placedChange";
 import { changeReturnWords, readFrozenChange, type FrozenChange } from "./flowChangeFile";
 import { refreezeSessionChange } from "./flowChange";
+import { claimRunBranch, YOUNG_TREE_MS, type RunLiveness } from "./runBranch";
+import { lineRunDir } from "./runner";
 
 const ORIGIN = "git@github.com:codecast-sh/codecast.git";
 
 describe("flowDeviceChoice", () => {
-  const config = { device: "nose", devices: { "codecast-sh/codecast": "union-box" } };
+  const config = { device: "nose", devices: { "codecast-sh/codecast": "acme-box" } };
   test("--device wins over every default, and here keeps the run local", () => {
     expect(flowDeviceChoice("b8335a40", config, ORIGIN)).toEqual({ name: "b8335a40", from: "--device" });
     expect(flowDeviceChoice("here", config, ORIGIN)).toBeNull();
     expect(flowDeviceChoice("Local", config, ORIGIN)).toBeNull();
   });
   test("a repository's default comes before the default for every repository", () => {
-    expect(flowDeviceChoice(undefined, config, ORIGIN)).toEqual({ name: "union-box", from: "flow.device.codecast-sh/codecast" });
+    expect(flowDeviceChoice(undefined, config, ORIGIN)).toEqual({ name: "acme-box", from: "flow.device.codecast-sh/codecast" });
     expect(flowDeviceChoice(undefined, config, "https://github.com/someone/else")).toEqual({ name: "nose", from: "flow.device" });
     expect(flowDeviceChoice(undefined, { devices: config.devices }, "https://github.com/someone/else")).toBeNull();
     expect(flowDeviceChoice(undefined, undefined, null)).toBeNull();
@@ -163,11 +165,64 @@ describe("a change placed on another machine", () => {
     expect(git(origin, "rev-parse", branch)).toBe(git(laptop, "rev-parse", branch));
   });
 
+  test("a branch origin already holds at this tip is not pushed again", () => {
+    const laptop = path.join(sandbox, "laptop");
+    const branch = "codecast/change-ct-up-to-date";
+    git(laptop, "branch", "-f", branch, "main");
+    git(laptop, "push", "-q", "origin", branch);
+    // Any push from here now fails: only a skipped push answers null.
+    const fetchUrl = git(laptop, "remote", "get-url", "origin");
+    git(laptop, "remote", "set-url", "--push", "origin", path.join(sandbox, "no-such-remote.git"));
+    try {
+      for (const source of ["branch", "task", "session"] as const) expect(pushChangeBranch(laptop, { source, branch })).toBeNull();
+      // A tip origin lacks still goes through the push, and says it could not.
+      fs.writeFileSync(path.join(laptop, "c.ts"), "new\n");
+      git(laptop, "checkout", "-q", branch);
+      git(laptop, "add", "c.ts");
+      git(laptop, "commit", "-q", "-m", "not on origin");
+      git(laptop, "checkout", "-q", "main");
+      expect(pushChangeBranch(laptop, { source: "branch", branch })).toContain("Could not push");
+    } finally {
+      git(laptop, "remote", "set-url", "--push", "origin", fetchUrl);
+    }
+  });
+
+  test("a clean worktree an ended run left holding the branch on the run's machine is released, and the run starts (jx74kqazb:515)", async () => {
+    const laptop = path.join(sandbox, "laptop");
+    const box = path.join(sandbox, "box");
+    const branch = "codecast/decision-open-session";
+    git(laptop, "branch", "-f", branch, "main");
+    git(laptop, "push", "-q", "-f", "origin", branch);
+    const tip = git(laptop, "rev-parse", branch);
+    // An earlier run of another task (ct-715) ran this branch here and ended, its worktree still on it.
+    git(box, "fetch", "-q", "origin", `${branch}:${branch}`);
+    const leftover = path.join(box, ".codecast", "worktrees", "change-ct-715");
+    git(box, "worktree", "add", "-q", leftover, branch);
+    fs.mkdirSync(lineRunDir(box, "change-ct-715"), { recursive: true });
+    const change: FrozenChange = { source: "branch", base: tip, tip, branch, worktree: "change-ct-906", paths: [], shared: [], held: [], pushed: true };
+    const worktrees = path.join(box, ".codecast", "worktrees");
+    const live: RunLiveness = { trees: async () => new Map(), taskRun: async () => null };
+    const claim = (b: string) => claimRunBranch(box, change.worktree, b, { rewrites: false, live, cwd: box, now: Date.now() + YOUNG_TREE_MS + 60_000, processes: async () => [] });
+    const log = console.log;
+    console.log = () => {};
+    try {
+      const ready = await preparePlacedChange(box, lineRunDir(box, change.worktree), change, fakeCast(worktrees), "run906", { claim });
+      expect(ready).toMatchObject({ tip, branch });
+    } finally {
+      console.log = log;
+    }
+    expect(git(path.join(worktrees, "change-ct-906"), "symbolic-ref", "--short", "HEAD")).toBe(branch);
+    expect(git(leftover, "rev-parse", "HEAD")).toBe(tip);
+  });
+
   test("a worktree the run's machine cannot make fails the run with why", async () => {
     const box = path.join(sandbox, "box");
     const change: FrozenChange = { source: "branch", base: "x", tip: "x", branch: "main", worktree: "no-room", paths: [], shared: [], held: [], pushed: true };
     const refuse: CastRun = async (args) => (args[1] === "acquire" ? { code: 1, out: "", err: "disk full\n" } : { code: 0, out: "", err: "" });
     await expect(preparePlacedChange(box, path.join(sandbox, "rd2"), change, refuse)).rejects.toThrow(/Could not make the worktree for the change: disk full/);
+    // An acquire that ran out of its wait (acquireWithin) fails the run with what it was doing (ct-112040).
+    const stuck: CastRun = async (args) => (args[1] === "acquire" ? { code: 1, out: "", err: "", stopped: { afterMs: 20 * 60_000, doing: "acquire: running setup install `bun install`" } } : { code: 0, out: "", err: "" });
+    await expect(preparePlacedChange(box, path.join(sandbox, "rd3"), change, stuck)).rejects.toThrow('cast ws acquire was still at "running setup install `bun install`" after 20 minutes');
   });
 
   test("a branch origin does not have, and a checkout not on this machine, fail with why", async () => {

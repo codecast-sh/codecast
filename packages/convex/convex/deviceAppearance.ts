@@ -1,5 +1,5 @@
 import type { Id } from "./_generated/dataModel";
-import { ownDevice } from "./devices";
+import { ownDevice } from "./lib/startQueue";
 import { isTeamAdmin } from "./privacy";
 
 // The name and icon a person sees for a machine, set in Settings > Devices.

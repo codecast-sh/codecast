@@ -264,17 +264,14 @@ describe("orgProposals.acceptAll", () => {
   });
 });
 
-// A session may withdraw only what it posted itself; a person decides or
-// withdraws anything else on the org page or at a plain shell.
+// A session withdraws on its person's terms, whichever session posted it.
 describe("orgProposals.withdraw by a session", () => {
-  test("the authoring session or role may withdraw its own proposal; any other session is refused", async () => {
+  test("any session of the author's account may withdraw, not only the one that posted it", async () => {
     const db = fixtures();
     const bySession = await performCreateProposal(ctxOf(db), ME as any, { team_id: TEAM, from_session: "s1", spec: spec([change({ kind: "budget", handle: "growth", caps: { wakes_per_day: 12 } })]) });
     const byRole = await performCreateProposal(ctxOf(db), ME as any, { team_id: TEAM, from_session: "s_growth", spec: spec([change({ kind: "trust", handle: "growth", trust: "decide" })]) });
-    await expect(performWithdrawProposal(ctxOf(db), ME as any, { proposal: bySession.short_id, from_session: "s_growth" })).rejects.toThrow("A session may withdraw only the proposal it posted");
-    await expect(performWithdrawProposal(ctxOf(db), ME as any, { proposal: byRole.short_id, from_session: "s1" })).rejects.toThrow("A session may withdraw only the proposal it posted");
-    expect(await performWithdrawProposal(ctxOf(db), ME as any, { proposal: bySession.short_id, from_session: "s1" })).toEqual({ proposal: bySession.short_id, status: "withdrawn" });
-    expect(await performWithdrawProposal(ctxOf(db), ME as any, { proposal: byRole.short_id, from_session: "s_growth" })).toEqual({ proposal: byRole.short_id, status: "withdrawn" });
+    expect(await performWithdrawProposal(ctxOf(db), ME as any, { proposal: bySession.short_id, from_session: "s_growth" })).toEqual({ proposal: bySession.short_id, status: "withdrawn" });
+    expect(await performWithdrawProposal(ctxOf(db), ME as any, { proposal: byRole.short_id, from_session: "s1" })).toEqual({ proposal: byRole.short_id, status: "withdrawn" });
   });
 });
 

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { answerLocalRead, pendingLocalReads, readRequestStatus, repoAccess, requestLocalRead } from "./repos";
+import { GITHUB_READ_RETRY_MS, LOCAL_DECLINE_TTL_MS, answerLocalRead, pendingLocalReads, readRequestStatus, repoAccess, requestLocalRead } from "./repos";
 import { makeFakeDb } from "./testDb";
 
 // A read no installation can serve is a request row until a publishing
@@ -50,10 +50,41 @@ describe("requestLocalRead", () => {
   });
   test("a recent failure is reported back; an old one is asked again", async () => {
     const ctx = context("reader", { repo_read_requests: [{ _id: "r", team_id: "team", repository: "acme/demo", kind: "blob", ref: "main", path: "src/x.ts", requested_by: "reader", status: "failed", error: "no such path", created_at: 1, updated_at: Date.now() }] });
-    expect(await request(ctx, {})).toEqual({ failed: true, error: "no such path" });
+    expect(await request(ctx, {})).toEqual({ failed: true, error: "no such path", github_asked: false });
     ctx.db._tables.repo_read_requests[0].updated_at = Date.now() - 5 * 60_000;
     expect(await request(ctx, {})).toEqual({ failed: false, request_id: "r" });
     expect(ctx.db._tables.repo_read_requests[0].status).toBe("pending");
+  });
+  test("a failure GitHub was asked about too stands longer, and says so", async () => {
+    // A deleted branch: every checkout declined, then GitHub answered 404. A page re-asking every few minutes must
+    // not send the read back to every publisher (whose declines all collide on this row) to reach the same answer.
+    const ctx = context("reader", { repo_read_requests: [{ _id: "r", team_id: "team", repository: "acme/demo", kind: "blob", ref: "main", path: "src/x.ts", requested_by: "reader", status: "failed", error: "GitHub returned 404", declined_by: ["publisher"], fallback_installation_id: 7, fallback_team_id: "team", created_at: 1, updated_at: Date.now() - 5 * 60_000 }] });
+    expect(await request(ctx, { fallback_installation_id: 7, fallback_team_id: "team" })).toEqual({ failed: true, error: "GitHub returned 404", github_asked: true });
+    expect(ctx.db._tables.repo_read_requests[0]).toMatchObject({ status: "failed", declined_by: ["publisher"] });
+    ctx.db._tables.repo_read_requests[0].updated_at = Date.now() - GITHUB_READ_RETRY_MS - 1;
+    expect(await request(ctx, { fallback_installation_id: 7, fallback_team_id: "team" })).toEqual({ failed: false, request_id: "r" });
+    expect(ctx.db._tables.repo_read_requests[0]).toMatchObject({ status: "pending", declined_by: undefined });
+  });
+  test("re-asking a read GitHub refused goes to GitHub alone while the checkouts' declines are fresh", async () => {
+    const stale = Date.now() - GITHUB_READ_RETRY_MS - 1;
+    const ctx = context("publisher", { repo_read_requests: [{ _id: "r", team_id: "team", repository: "acme/demo", kind: "blob", ref: "main", path: "src/x.ts", requested_by: "reader", status: "failed", error: "GitHub returned 404", declined_by: ["publisher"], declined_at: Date.now() - 20 * 60_000, fallback_installation_id: 7, fallback_team_id: "team", created_at: 1, updated_at: stale }] });
+    expect(await request(ctx, { fallback_installation_id: 7, fallback_team_id: "team" })).toEqual({ failed: false, request_id: "r" });
+    expect(ctx.db._tables.repo_read_requests[0]).toMatchObject({ status: "pending", declined_by: ["publisher"] });
+    // The publisher that declined is not asked again; the grace timer hands the read to GitHub.
+    expect(await pending(ctx)).toEqual([]);
+
+    // An hour on, the checkouts are asked again: one may have fetched the ref since.
+    Object.assign(ctx.db._tables.repo_read_requests[0], { status: "failed", updated_at: stale, declined_at: Date.now() - LOCAL_DECLINE_TTL_MS - 1 });
+    await request(ctx, { fallback_installation_id: 7, fallback_team_id: "team" });
+    expect(ctx.db._tables.repo_read_requests[0]).toMatchObject({ status: "pending", declined_by: undefined, declined_at: undefined });
+    expect(await pending(ctx)).toHaveLength(1);
+  });
+  test("a decline records when the first decline landed", async () => {
+    const ctx = context("publisher");
+    await request(ctx, { fallback_installation_id: 7, fallback_team_id: "team" });
+    const before = Date.now();
+    await answer(ctx, { request_id: ctx.db._tables.repo_read_requests[0]._id, error: "not in this checkout" });
+    expect(ctx.db._tables.repo_read_requests[0].declined_at).toBeGreaterThanOrEqual(before);
   });
   test("the fallback installation rides on the row, and a re-ask forgets earlier declines", async () => {
     const ctx = context("reader");
@@ -111,6 +142,27 @@ describe("pendingLocalReads and answerLocalRead", () => {
     expect(await pending(context(null))).toEqual([]);
   });
 
+  test("reads only the pending rows of the source's team, not the repository's failures", async () => {
+    const failed = Array.from({ length: 50 }, (_, i) => ({ _id: `f${i}`, team_id: "team", repository: "acme/demo", kind: "blob", ref: "main", path: `old/${i}.ts`, requested_by: "reader", status: "failed", error: "no such path", created_at: 1, updated_at: 1 }));
+    const ctx = context("publisher", { repo_read_requests: failed });
+    await request(ctx, {});
+    const scanned: any[] = [];
+    const query = ctx.db.query.bind(ctx.db);
+    ctx.db.query = (table: string) => {
+      const q = query(table);
+      const withIndex = q.withIndex.bind(q);
+      q.withIndex = (name: string, range: any) => {
+        const r = withIndex(name, range);
+        const collect = r.collect.bind(r);
+        r.collect = async () => { const rows = await collect(); if (table === "repo_read_requests") scanned.push(...rows); return rows; };
+        return r;
+      };
+      return q;
+    };
+    expect((await pending(ctx)).map((r: any) => r.path)).toEqual(["src/x.ts"]);
+    expect(scanned.map((r: any) => r.status)).toEqual(["pending"]);
+  });
+
   test("an answer lands under the request's key and closes it", async () => {
     const ctx = context("publisher");
     await request(ctx, {});
@@ -151,6 +203,30 @@ describe("pendingLocalReads and answerLocalRead", () => {
     expect(await answer(other, { request_id: id, error: "not here either" })).toEqual({ ok: true });
     expect(other.db._tables.repo_read_requests[0]).toMatchObject({ status: "failed", declined_by: ["publisher", "reader"] });
     expect(other.scheduled).toEqual([{ ms: 0, args: { request_id: id } }]);
+  });
+
+  test("a decline that changes nothing writes nothing and schedules no second GitHub read", async () => {
+    const second = { _id: "s3", user_id: "reader", team_id: "team", repository: "acme/demo", root: "/home/r/demo", enabled: true, last_synced_at: 1, created_at: 1, updated_at: 1 };
+    const ctx = context("publisher", { repo_sources: [
+      { _id: "s", user_id: "publisher", team_id: "team", repository: "acme/demo", root: "/home/p/src/demo", enabled: true, last_synced_at: 1, created_at: 1, updated_at: 1 },
+      second,
+    ] });
+    await request(ctx, { fallback_installation_id: 7, fallback_team_id: "team" });
+    const id = ctx.db._tables.repo_read_requests[0]._id;
+    await answer(ctx, { request_id: id, error: "not in this checkout" });
+    // The same person's other machine declines too: the row is left as it was.
+    const before = { ...ctx.db._tables.repo_read_requests[0] };
+    expect(await answer(ctx, { request_id: id, error: "not on this host" })).toEqual({ ok: true, reason: "declined" });
+    expect(ctx.db._tables.repo_read_requests[0]).toEqual(before);
+
+    const other = context("reader", { repo_sources: ctx.db._tables.repo_sources, repo_read_requests: ctx.db._tables.repo_read_requests });
+    await answer(other, { request_id: id, error: "not here either" });
+    expect(other.scheduled).toHaveLength(1);
+    // A late decline after the request failed does not fail it again or re-arm the fallback.
+    const failed = { ...other.db._tables.repo_read_requests[0] };
+    expect(await answer(other, { request_id: id, error: "late" })).toEqual({ ok: true, reason: "declined" });
+    expect(other.db._tables.repo_read_requests[0]).toEqual(failed);
+    expect(other.scheduled).toHaveLength(1);
   });
 
   test("a commit request writes the diff onto the commit row", async () => {

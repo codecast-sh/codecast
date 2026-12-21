@@ -13,6 +13,8 @@
 import { Marked, type Tokens } from "marked";
 import hljs from "highlight.js/lib/common";
 import { escHtml, escAttr } from "./htmlEscape";
+import { PAGE_WHEEL_JS, PAGE_WHEEL_MESSAGE } from "@codecast/shared/render";
+import { PAGE_HOSTED_JS } from "@codecast/shared/contracts";
 
 // GitHub-style heading slugs: lowercase, strip punctuation, spaces to hyphens,
 // numeric suffix on repeats. One `seen` map per render keeps ids unique
@@ -93,6 +95,7 @@ const MD_LIGHT = `
   --md-line: rgba(17,22,20,.1); --md-card: #f6f7f5; --md-raise: #ffffff; --md-soft: rgba(17,22,20,.055);
   --md-accent: #1f7a6b; --md-link: #1a6c5e; --md-mark: rgba(234,179,8,.24); --md-quote: #c9cfcc;
   --md-shadow: 0 1px 2px rgba(16,24,22,.04), 0 18px 40px -24px rgba(16,24,22,.2);
+  --md-check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='white' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4.2 8.3 2.5 2.5 5.1-5.4'/%3E%3C/svg%3E");
   --md-k: #859900; --md-s: #2aa198; --md-n: #d33682; --md-f: #268bd2; --md-c: #8b9490;
   --md-t: #b58900; --md-v: #cb4b16; --md-b: #dc322f;`;
 const MD_DARK = `
@@ -100,7 +103,8 @@ const MD_DARK = `
   --md-page: #101312; --md-bg: #171b1a; --md-head: #f1f3f2; --md-ink: #d2d8d5; --md-mut: #9aa39f; --md-dim: #6c7571;
   --md-line: rgba(255,255,255,.085); --md-card: #1d2220; --md-raise: #212725; --md-soft: rgba(255,255,255,.07);
   --md-accent: #5dbfa9; --md-link: #72c9b5; --md-mark: rgba(234,179,8,.26); --md-quote: #3a423f;
-  --md-shadow: 0 1px 2px rgba(0,0,0,.4), 0 20px 48px -24px rgba(0,0,0,.7); --md-c: #6c7571;`;
+  --md-shadow: 0 1px 2px rgba(0,0,0,.4), 0 20px 48px -24px rgba(0,0,0,.7); --md-c: #6c7571;
+  --md-check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23101312' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4.2 8.3 2.5 2.5 5.1-5.4'/%3E%3C/svg%3E");`;
 
 const MONO = `"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace`;
 const SANS = `"Instrument Sans", system-ui, -apple-system, "Segoe UI", sans-serif`;
@@ -159,17 +163,21 @@ export const MD_THEME_CSS = `
 .md pre { position: relative; margin: 1.5em 0; padding: 1.05em 1.2em; background: var(--md-card);
   border: 1px solid var(--md-line); border-radius: 10px; overflow-x: auto; font-size: .8em; line-height: 1.65;
   -webkit-overflow-scrolling: touch; tab-size: 2; }
-.md pre code { display: block; font-size: 1em; background: none; padding: 0; white-space: pre; color: var(--md-ink); }
-.md pre[data-lang] { padding-top: 2.3em; }
+/* Long lines wrap by default; the Wrap toggle (.nowrap) puts them back on one scrolling line. */
+.md pre code { display: block; font-size: 1em; background: none; padding: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--md-ink); }
+.md pre.nowrap code { white-space: pre; overflow-wrap: normal; }
+.md pre[data-lang], .md pre:has(> .tools) { padding-top: 2.3em; }
 .md pre[data-lang]::before { content: attr(data-lang); position: absolute; top: 10px; left: 1.5em; color: var(--md-dim);
   font: 500 .8em/1 ${MONO}; pointer-events: none; }
-.md pre .copy { all: unset; position: absolute; top: 6px; right: 8px; cursor: pointer; color: var(--md-mut);
+.md pre .tools { position: absolute; top: 6px; right: 8px; display: flex; gap: 4px; opacity: 0; transition: opacity .15s ease; }
+.md pre .tools button { all: unset; cursor: pointer; color: var(--md-mut);
   font: 500 .8em/1 ${SANS}; padding: 5px 8px; border-radius: 6px;
-  background: var(--md-raise); border: 1px solid var(--md-line); opacity: 0; transition: opacity .15s ease, color .15s ease; }
-.md pre:hover .copy, .md pre .copy:focus-visible, .md pre .copy.done { opacity: 1; }
-.md pre .copy:hover { color: var(--md-head); }
-.md pre .copy.done { color: var(--md-accent); border-color: color-mix(in srgb, var(--md-accent) 45%, transparent); }
-@media (hover: none) { .md pre .copy { opacity: 1; } }
+  background: var(--md-raise); border: 1px solid var(--md-line); transition: color .15s ease; }
+.md pre:hover .tools, .md pre .tools:focus-within, .md pre .tools:has(.done) { opacity: 1; }
+.md pre .tools button:hover { color: var(--md-head); }
+.md pre .tools button:focus-visible { box-shadow: 0 0 0 2px var(--md-accent); }
+.md pre .tools .wrap[aria-pressed=true], .md pre .copy.done { color: var(--md-accent); border-color: color-mix(in srgb, var(--md-accent) 45%, transparent); }
+@media (hover: none) { .md pre .tools { opacity: 1; } }
 .md blockquote { margin: 1.4em 0; padding: .1em 0 .1em 1.1em; border-left: 2px solid var(--md-quote); color: var(--md-mut); }
 .md blockquote p { margin-bottom: .7em; }
 .md blockquote > :last-child { margin-bottom: 0; }
@@ -177,14 +185,14 @@ export const MD_THEME_CSS = `
 .md li { margin: .35em 0; padding-left: .3em; }
 .md li > p { margin-bottom: .5em; }
 .md li > ul, .md li > ol { margin: .3em 0 .3em; }
-.md li::marker { color: var(--md-dim); }
-.md ol > li::marker { font-variant-numeric: tabular-nums; }
-.md li:has(> input[type=checkbox]) { list-style: none; margin-left: -1.4em; padding-left: 0; display: flex; gap: .6em; align-items: baseline; }
-.md input[type=checkbox] { appearance: none; -webkit-appearance: none; width: .95em; height: .95em; margin: 0; flex: none;
-  position: relative; top: .12em; border: 1.5px solid var(--md-dim); border-radius: 4px; background: var(--md-raise); opacity: 1; }
-.md input[type=checkbox]:checked { border-color: var(--md-accent); background: var(--md-accent); }
-.md input[type=checkbox]:checked::after { content: ""; position: absolute; left: .26em; top: .08em; width: .28em; height: .5em;
-  border: solid var(--md-bg); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.md li::marker { color: var(--md-accent); }
+.md li li::marker { color: var(--md-dim); }
+.md ol > li::marker { font-weight: 600; font-variant-numeric: tabular-nums; }
+.md li:has(> input[type=checkbox]) { list-style: none; margin-left: -1.4em; padding-left: 0; display: flex; gap: .6em; align-items: flex-start; }
+/* The box sits centred on the first line; the tick is an icon, centred in it. */
+.md input[type=checkbox] { appearance: none; -webkit-appearance: none; width: 1.05em; height: 1.05em; margin: calc((1.68em - 1.05em) / 2 + .06em) 0 0; flex: none;
+  border: 1.5px solid var(--md-dim); border-radius: .3em; background: var(--md-raise) center / 100% 100% no-repeat; opacity: 1; }
+.md input[type=checkbox]:checked { border-color: var(--md-accent); background-color: var(--md-accent); background-image: var(--md-check); }
 .md li:has(> input[type=checkbox]:checked) { color: var(--md-dim); text-decoration: line-through;
   text-decoration-color: color-mix(in srgb, var(--md-dim) 60%, transparent); }
 .md hr { border: 0; border-top: 1px solid var(--md-line); margin: 2.4em 0; height: 0; }
@@ -209,12 +217,12 @@ export const MD_THEME_CSS = `
 .md table { border-collapse: collapse; width: 100%; font-size: .92em; line-height: 1.5; font-variant-numeric: tabular-nums lining-nums; }
 .md th, .md td { text-align: left; padding: .6em .9em; border-bottom: 1px solid var(--md-line); vertical-align: top; }
 .md td.prose { min-width: 15em; }
-.md th { font-weight: 600; font-size: .9em; color: var(--md-head); background: var(--md-card); white-space: nowrap; }
+.md th { font-weight: 600; font-size: .9em; color: var(--md-head); background: color-mix(in srgb, var(--md-accent) 7%, var(--md-bg)); white-space: nowrap; }
 .md tbody tr:last-child td { border-bottom: 0; }
 .md tbody tr:hover td { background: color-mix(in srgb, var(--md-card) 60%, transparent); }
 .md details { margin: 1.2em 0; padding: .65em 1em; border: 1px solid var(--md-line); border-radius: 10px; background: var(--md-card); }
 .md summary { cursor: pointer; font-weight: 600; color: var(--md-head); }
-.md summary::marker { color: var(--md-dim); }
+.md summary::marker { color: var(--md-accent); }
 .md details[open] > summary { margin-bottom: .6em; }
 .md .hljs-comment, .md .hljs-quote { color: var(--md-c); font-style: italic; }
 .md .hljs-keyword, .md .hljs-selector-tag, .md .hljs-doctag, .md .hljs-formula { color: var(--md-k); }
@@ -237,11 +245,11 @@ export const MD_THEME_CSS = `
 // wears the right palette. The artifact origin is opaque, so storage throws:
 // the reader's choice also rides the address (?theme=) to survive a reload.
 const MD_THEME_BOOT = `<script>(function(){
-  var d=document.documentElement,t=null,framed=false;
-  try{framed=window.self!==window.top;}catch(e){framed=true;}
+  var d=document.documentElement,t=null,framed=${PAGE_HOSTED_JS};
   try{t=new URLSearchParams(location.search).get("theme");}catch(e){}
   if(t!=="dark"&&t!=="light"){try{t=localStorage.getItem("cc-md-theme");}catch(e){t=null;}}
   if(t==="dark"||t==="light"){d.setAttribute("data-theme",t);if(framed)d.setAttribute("data-theme-host","");}
+  if(framed&&/[?&]embed=1(&|$)/.test(location.search))d.setAttribute("data-embed","");
 })();</script>`;
 
 const SUN = `<svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>`;
@@ -254,6 +262,11 @@ const MD_SCRIPT = `<script>(function(){
   var pres=document.querySelectorAll(".md pre");
   Array.prototype.forEach.call(pres,function(pre){
     var code=pre.querySelector("code"); if(!code) return;
+    var tools=document.createElement("div"); tools.className="tools";
+    var w=document.createElement("button"); w.type="button"; w.className="wrap"; w.textContent="Wrap";
+    w.setAttribute("aria-pressed","true"); w.setAttribute("aria-label","Wrap long lines");
+    w.addEventListener("click",function(){
+      var on=pre.classList.toggle("nowrap"); w.setAttribute("aria-pressed",on?"false":"true"); });
     var b=document.createElement("button"); b.type="button"; b.className="copy"; b.textContent="Copy";
     b.setAttribute("aria-label","Copy code");
     var t=null;
@@ -268,7 +281,7 @@ const MD_SCRIPT = `<script>(function(){
       if(navigator.clipboard&&navigator.clipboard.writeText){ navigator.clipboard.writeText(text).then(done,fallback); }
       else fallback();
     });
-    pre.appendChild(b);
+    tools.appendChild(w); tools.appendChild(b); pre.appendChild(tools);
   });
 
   var d=document.documentElement;
@@ -300,10 +313,31 @@ const MD_SCRIPT = `<script>(function(){
     try{var u=new URL(location.href);u.searchParams.set("theme",t);history.replaceState(history.state,"",u.href);}catch(err){}
   });
   if(os&&os.addEventListener) os.addEventListener("change",label);
+  ${PAGE_WHEEL_JS}
+  // The host's live palette (its --sol-* tokens, whatever colour theme and
+  // visual style it wears) repaints the page in it, so an embedded page reads
+  // as part of the window around it. Opened on its own, the page keeps its own.
+  var hostCss=null;
+  var palette=function(t){
+    var v=function(k){var x=t[k];return typeof x==="string"&&/^[^;{}<>]+$/.test(x)?x:null;};
+    var bg=v("sol-bg"),tx=v("sol-text");
+    if(!bg||!tx) return;
+    var map={"md-page":bg,"md-bg":bg,"md-head":tx,"md-ink":v("sol-text-secondary")||tx,"md-mut":v("sol-text-muted"),"md-dim":v("sol-text-dim"),
+      "md-card":v("sol-bg-alt"),"md-raise":v("sol-card"),"md-accent":v("sol-cyan"),"md-link":v("sol-cyan"),
+      "md-k":v("sol-green"),"md-s":v("sol-cyan"),"md-n":v("sol-magenta"),"md-f":v("sol-blue"),"md-c":v("sol-text-dim"),
+      "md-t":v("sol-yellow"),"md-v":v("sol-orange"),"md-b":v("sol-red")};
+    var css=":root:root:root{";
+    for(var k in map) if(map[k]) css+="--"+k+":"+map[k]+";";
+    css+="--md-line:color-mix(in srgb,"+(v("sol-border")||tx)+" 45%,transparent);--md-soft:color-mix(in srgb,"+tx+" 6%,transparent);}";
+    if(!hostCss){hostCss=document.createElement("style");document.head.appendChild(hostCss);}
+    hostCss.textContent=css;
+  };
   window.addEventListener("message",function(e){
     var m=e.data;
+    if(e.source===window.parent&&m&&m.type===${JSON.stringify(PAGE_WHEEL_MESSAGE)}){ccWheel(m);return;}
     if(e.source!==window.parent||!m||m.type!=="codecast:theme"||(m.theme!=="dark"&&m.theme!=="light")) return;
     d.setAttribute("data-theme-host","");
+    if(m.tokens&&typeof m.tokens==="object") palette(m.tokens);
     setTheme(m.theme,null);
   });
 })();</script>`;
@@ -333,7 +367,7 @@ ${MD_THEME_BOOT}
     padding: clamp(16px, 5vh, 48px) calc(20px + env(safe-area-inset-right)) calc(96px + env(safe-area-inset-bottom)) calc(20px + env(safe-area-inset-left)); }
   /* The document is a sheet on the page: one hairline, a soft lift, the
      card radius of the app's Modern style. */
-  main { max-width: 46rem; margin: 0 auto; background: var(--md-bg);
+  main { max-width: 56rem; margin: 0 auto; background: var(--md-bg);
     border: 1px solid var(--md-line); border-radius: 14px; box-shadow: var(--md-shadow);
     padding: clamp(36px, 6vw, 64px) clamp(28px, 7vw, 76px) clamp(40px, 6vw, 72px);
     animation: md-rise .6s cubic-bezier(.2,.7,.2,1) both; }
@@ -360,6 +394,12 @@ ${MD_THEME_BOOT}
     :root:not([data-theme]) .md-theme .sun { opacity: 1; transform: none; color: #b58900; }
     :root:not([data-theme]) .md-theme .moon { opacity: 0; transform: rotate(90deg) scale(.5); }
   }
+  /* Framed by a codecast embed, the frame is the sheet: the document fills it
+     as one surface, with no page around it and no outline of its own. */
+  :root[data-embed], :root[data-embed] body { background: var(--md-bg); }
+  :root[data-embed] body { min-height: 0; padding: 0; }
+  :root[data-embed] main { max-width: 54rem; border: 0; border-radius: 0; box-shadow: none; animation: none;
+    padding: clamp(28px, 5.5vw, 56px) clamp(24px, 6vw, 56px) clamp(36px, 6vw, 64px); }
   /* A codecast window framing the page owns its theme. */
   :root[data-theme-host] .md-theme { display: none; }
   @media (prefers-reduced-motion: reduce) { main { animation: none; } .md-theme svg { transition: none; } }
@@ -374,7 +414,7 @@ ${MD_THEME_BOOT}
     :root { --md-page: #fff; --md-bg: #fff; --md-ink: #000; --md-head: #000; --md-card: #fff; }
     body { padding: 0; }
     main { max-width: none; padding: 0; border: 0; box-shadow: none; animation: none; }
-    .md .anchor, .md .copy, .md-theme { display: none !important; }
+    .md .anchor, .md pre .tools, .md-theme { display: none !important; }
     .md pre, .md blockquote, .md .tbl, .md img { break-inside: avoid; }
     main.md .tbl { width: auto; max-width: none; margin-left: 0; transform: none; }
     .md a { color: inherit; text-decoration: none; }

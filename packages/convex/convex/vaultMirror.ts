@@ -29,6 +29,7 @@ import {
   VAULT_MIRROR_MAX_STAMP_BATCH,
   VAULT_MIRROR_MAX_TAGS,
 } from "@codecast/shared/contracts";
+import { VAULT_BODY_UPLOAD_PATH } from "./lib/httpPaths";
 
 // One push carries at most this many notes. The daemon already chunks by
 // serialized bytes (the syncService lesson: a multi-MB mutation can't commit
@@ -130,7 +131,6 @@ export function clampMirrorNote<T extends { tags: string[]; links: string[] }>(n
 // only with that proof and claims it, so a row can never point at a blob some
 // other account stored, and dropBody can never delete one.
 
-export const VAULT_BODY_UPLOAD_PATH = "/cli/vault/upload";
 const UPLOAD_TICKET_TTL_MS = 10 * 60_000;
 // The daemon gates bodies at VAULT_MIRROR_MAX_BODY_BYTES; the slack covers a
 // file that grew between its size check and its read.

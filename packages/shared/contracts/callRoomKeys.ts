@@ -11,6 +11,14 @@ import { isPerson } from "../team/memberKind";
 export const CALL_HEARTBEAT_MS = 15_000;
 export const CALL_MEMBER_STALE_MS = 45_000;
 export const CALL_INVITE_TTL_MS = 45_000;
+// The scribe's own lease, apart from its seat. One user's seat can outlive the
+// device that was transcribing (the call moved to their phone, which never
+// scribes; every recognizer failed), and a live seat with no words froze the
+// room's transcript for 19 minutes (cl-286). The transcribing client beats
+// every SCRIBE_BEAT_MS while it has a recognizer open; a scribe silent past
+// SCRIBE_LEASE_MS is an orphan any seated client may adopt.
+export const SCRIBE_BEAT_MS = 10_000;
+export const SCRIBE_LEASE_MS = 30_000;
 // A knock at a locked room: the same 45s as a ring, and for the same reason —
 // it is a live gesture, not a queued request. Whoever is inside sees it while
 // the knocker is still standing there, or not at all.
@@ -35,12 +43,46 @@ export function channelHuddleMemberIds(
   return [...new Set(teammates.flatMap((m) => isPerson(m) && (!allowed || allowed.has(String(m._id))) ? [String(m._id)] : []))];
 }
 
+export type ChannelBuzz = { memberIds: string[]; wholeTeam: boolean };
+
+/** Who a channel's buzz reaches, the same set calls.startHuddle rings;
+ *  undefined until the roster (or a private channel's members) has loaded. */
+export function channelBuzzOf(...args: Parameters<typeof channelHuddleMemberIds>): ChannelBuzz | undefined {
+  const memberIds = channelHuddleMemberIds(...args);
+  if (!memberIds) return undefined;
+  const kind = args[0];
+  return { memberIds, wholeTeam: kind !== "private" && kind !== "dm" && kind !== "community" };
+}
+
+/** The people a channel buzz rings, other than the caller. */
+export function buzzRecipients(buzz: ChannelBuzz, viewerId: string | null | undefined): string[] {
+  return buzz.memberIds.filter((id) => id !== viewerId);
+}
+
+const BUZZ_NAMES_SHOWN = 6;
+
+/**
+ * What a channel huddle's start says it reaches, by name. A public channel's
+ * buzz rings the whole team, including people who never post there (or are
+ * not in the Slack channel it mirrors), so the line says "the whole team" and
+ * names them: otherwise their ringing faces read as strangers in the room.
+ */
+export function channelBuzzLine(buzz: ChannelBuzz, viewerId: string | null | undefined, nameOf: (id: string) => string): string {
+  const names = buzzRecipients(buzz, viewerId).map(nameOf);
+  if (names.length === 0) return "Nobody else to buzz yet";
+  const shown = names.slice(0, BUZZ_NAMES_SHOWN);
+  const rest = names.length - shown.length;
+  const list = rest > 0 ? `${shown.join(", ")} and ${rest} more` : shown.length > 1 ? `${shown.slice(0, -1).join(", ")} and ${shown[shown.length - 1]}` : shown[0];
+  return buzz.wholeTeam ? `Buzzes the whole team: ${list}` : `Buzzes ${list}`;
+}
+
 const MAX_ROOM_KEY_LENGTH = 400;
 
 export type ParsedRoomKey =
-  // A member set: sorted, unique user ids, two or more. `dm:` is the historic
+  // A member set: sorted, unique user ids, one or more. `dm:` is the historic
   // prefix — a 1:1 and a group of five are the same shape with different
-  // counts, so nothing else in the system needs a second "group" kind.
+  // counts, so nothing else in the system needs a second "group" kind. A set
+  // of one is a huddle with yourself: its room admits only you.
   | { kind: "dm"; users: string[] }
   | { kind: "channel"; channelId: string }
   | { kind: "session"; conversationId: string }
@@ -71,7 +113,7 @@ const REC_ID = /^[A-Za-z0-9-]{8,64}$/;
 export function parseRoomKey(roomKey: string): ParsedRoomKey | null {
   if (typeof roomKey !== "string" || roomKey.length > MAX_ROOM_KEY_LENGTH) return null;
   const parts = roomKey.split(":");
-  if (parts[0] === "dm" && parts.length >= 3 && parts.length <= MAX_ROOM_MEMBERS + 1) {
+  if (parts[0] === "dm" && parts.length >= 2 && parts.length <= MAX_ROOM_MEMBERS + 1) {
     const users = parts.slice(1);
     // Canonical order is part of the key's identity: a swapped or repeated
     // form is invalid, not an alias — otherwise one set of people could
@@ -208,12 +250,25 @@ function peopleTitle(
   return `${word} with ${shown}${more > 0 ? ` and ${more} more` : ""}`;
 }
 
+/** What every surface reads of a call to say whether it is on and how long it ran. */
+export type CallClock = { status?: string; started_at: number; ended_at?: number | null; idle_since?: number | null };
+
+/** Is anybody in this call now? A huddle's record stays live for a short
+ *  grace after the room empties (convex lib/huddleGrace HUDDLE_GRACE_MS) so a
+ *  rejoin carries on the same call; inside it the room is empty and the call
+ *  reads as over from the moment the last person hung up. */
+export function isCallLive(c: CallClock): boolean {
+  return c.status === "live" && !c.ended_at && !c.idle_since;
+}
+
 /** How long a call ran, on every surface that lists it (the web's history
- *  and call page, `cast calls`): `31s` under a minute, `12m`, `1h 14m`, or
- *  `live` while it has no end. One rule, so a call has one length. */
-export function callLength(startedAt: number, endedAt: number | null | undefined): string {
+ *  and call page, the phone, `cast calls`): `31s` under a minute, `12m`,
+ *  `1h 14m`, or `live` while somebody is in it. A call waiting out its grace
+ *  ran until its room emptied. One rule, so a call has one length. */
+export function callLength(c: CallClock): string {
+  const endedAt = c.ended_at ?? c.idle_since;
   if (!endedAt) return "live";
-  const sec = Math.max(1, Math.round((endedAt - startedAt) / 1000));
+  const sec = Math.max(1, Math.round((endedAt - c.started_at) / 1000));
   if (sec < 60) return `${sec}s`;
   const min = Math.round(sec / 60);
   if (min < 60) return `${min}m`;

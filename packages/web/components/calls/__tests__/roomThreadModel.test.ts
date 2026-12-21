@@ -4,6 +4,9 @@ import {
   PASSAGE_PREVIEW_CHARS,
   PASSAGE_SILENCE_MS,
   buildPassages,
+  callThreadRows,
+  roomEventText,
+  type EventRow,
   countWords,
   flatTurns,
   isEventRow,
@@ -205,5 +208,30 @@ describe("mergeTimeline", () => {
     expect(isEventRow(row(1))).toBe(false);
     expect(isEventRow(row(1, { event: null }))).toBe(false);
     expect(isEventRow(row(1, { event: "transcribe_off", text: "" }))).toBe(true);
+  });
+});
+
+describe("callThreadRows", () => {
+  const A = { callId: "t1", anchorAt: START + 1000, endedAt: START + 9000 };
+  test("a stamped line belongs to its huddle; an unstamped one to the span", () => {
+    const rows = [
+      row(START + 2000, { _id: "mine", transcript_id: "t1" }),
+      row(START + 2000, { _id: "other", transcript_id: "t0" }),
+      row(START + 500, { _id: "before" }),
+      row(START + 3000, { _id: "during" }),
+      row(START + 9500, { _id: "after" }),
+    ];
+    expect(callThreadRows(rows, A).map((r) => r._id)).toEqual(["mine", "during"]);
+  });
+  test("with nothing to anchor on, typed lines stay and events go", () => {
+    const rows = [row(START, { _id: "typed" }), row(START, { _id: "ev", event: "transcribe_on" })];
+    expect(callThreadRows(rows, {}).map((r) => r._id)).toEqual(["typed"]);
+  });
+});
+
+describe("roomEventText", () => {
+  test("names the actor, and says nothing for an unknown kind", () => {
+    expect(roomEventText(row(START, { event: "transcribe_on" }) as EventRow, "Ana")).toBe("Ana switched transcription on");
+    expect(roomEventText(row(START, { event: "brand_new" as any }) as EventRow, "Ana")).toBeNull();
   });
 });

@@ -226,6 +226,11 @@ export function primaryValue(s: ReadSecret, filePath?: string): { value: string 
   return fieldValue(s, defaultField(s.kind) ?? "value");
 }
 
+/** A secret as one value handed to a CI job (`${{ secrets.X }}`): a file secret's contents, since a job has no temp file of ours to read. */
+export function ciSecretValue(s: ReadSecret): { value: string } | { error: string } {
+  return s.kind === "file" ? fieldValue(s, "content") : primaryValue(s);
+}
+
 /**
  * `paths`: each written file secret's temp path, by short id (two secrets in
  * different workspaces can share a name). `unfilled`:

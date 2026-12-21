@@ -19,7 +19,7 @@ import { MONITOR_LIMITS } from '@codecast/shared/contracts/metricMonitor';
 import { Text as RNText } from '@/components/Themed';
 import { CHROME_FONT_CAP, Spacing, themedStyles, useTheme, type Palette } from '@/constants/Theme';
 import { appAlert, appPrompt, showActionSheet } from '@/lib/popups';
-import { WEB_ORIGIN } from '@/lib/links';
+import { webLink } from '@/lib/links';
 import { ActionButton, FactChip, FactRow, Facts, ObjectHeader, ObjectMissing, SectionLabel, objectStyles } from '@/components/objects/ObjectParts';
 import { Vital, ago, opsStyles } from '@/components/ops/OpsRows';
 import { MetricChart } from '@/components/ops/MetricChart';
@@ -121,7 +121,7 @@ function WatchBody({ watch, readOnly = false }: { watch: OpsWatch; readOnly?: bo
 
   return (
     <>
-      <ObjectHeader type={null} shortId={watch.short_id} title={watch.name} link={`${WEB_ORIGIN}${opsHref.metric(ref)}`} />
+      <ObjectHeader type={null} shortId={watch.short_id} title={watch.name} link={webLink(opsHref.metric(ref)) ?? undefined} />
       <ScrollView style={objectStyles.container} contentContainerStyle={objectStyles.content}>
         <RNText style={objectStyles.title} selectable>{watch.name}</RNText>
         <RNView style={objectStyles.chips}>

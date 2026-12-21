@@ -223,8 +223,8 @@ async function dropUnwanted(top: string, head: string, env: NodeJS.ProcessEnv, o
 
 /**
  * Snapshot the working tree of `cwd` (any directory inside a checkout; the
- * checkout is what gets snapshotted). Returns null outside a repo or before
- * the first commit.
+ * checkout is what gets snapshotted). Returns null outside a working tree
+ * (including a directory inside a `.git`) or before the first commit.
  *
  * `opts.paths`: when the caller knows which paths changed (the turn's Edit and
  * Write calls), only those are re-read; the rest of the index is trusted. Pass
@@ -240,10 +240,15 @@ export async function createTurnSnapshot(
     const started = Date.now();
     const head = await gitTry(cwd, ["rev-parse", "--verify", "HEAD"]);
     if (!head) return null;
+    // No toplevel means no working tree to snapshot: a directory inside a
+    // `.git` (a scratch dir an agent runs in under `.git/cast-line/…`) resolves
+    // HEAD and a state dir, yet every `add` there fails "must be run in a work
+    // tree", once per turn and sweep for as long as the session lives.
+    const top = await gitTry(cwd, ["rev-parse", "--show-toplevel"]);
+    if (!top) return null;
     const idx = await ensureIndex(cwd, stateDir);
     const env = { ...process.env, GIT_INDEX_FILE: idx };
     const excludes = (opts.exclude ?? []).map((p) => `:(exclude)${p}`);
-    const top = (await gitTry(cwd, ["rev-parse", "--show-toplevel"])) || cwd;
     await dropUnwanted(top, head, env, { ignored: true });
     if (opts.paths?.length) {
       // `add -A` on a pathspec stages adds, edits and deletions of just those

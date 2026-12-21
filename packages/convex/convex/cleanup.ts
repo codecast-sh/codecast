@@ -8,7 +8,13 @@ import { hasRecentPendingDaemonCommand } from "./daemonCommandUtils";
 import { cancelTasksBoundToConversation } from "./lib/agentTaskRows";
 import { cancelQueuedMessagesOnKill } from "./pendingMessages";
 import { releaseSubagentSlot, subagentEnded } from "./subagentFleet";
-import { cascadeTakesDown, nestedGroupOf } from "./lib/closeAside";
+import { leaveStartQueue } from "./lib/startQueue";
+import { cascadeTakesDown, finishedByRow, holdFactsOnServer, nestedGroupOf } from "./lib/closeAside";
+import { leadStillInClose, standsApartFromLead, stillHolds } from "@codecast/shared/contracts/closeCascade";
+import { releaseDeadParentChildrenLater } from "./lib/deadParentRelease";
+import { scheduleSessionWaiters } from "./lib/workerSettleTrigger";
+import { killRetires } from "./lib/prioritySessionRow";
+import { rideLeadStash } from "./lib/stashRide";
 
 // ---------------------------------------------------------------------------
 // Abandoned empty-conversation GC.
@@ -128,7 +134,7 @@ export async function conversationHasNoWork(
   if (!isGcableEmptyConversation(conv)) return false;
   const hasMsg = await ctx.db
     .query("messages")
-    .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conv._id))
+    .withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", conv._id))
     .first();
   if (hasMsg) return false;
   const hasPending = await ctx.db
@@ -292,11 +298,15 @@ const HIDE_TEARDOWNS_INLINE = 20;
 // `decided`: rows this transaction's own gesture names (applyPatches notes them
 // first). A cascade never writes over one, whatever order the rows come in:
 // the row's own patch is its decision.
-type HideTxnState = { spent: number; done: Set<string>; decided: Set<string> };
+// `adoptions`: rows this gesture names only to adopt (a client's close
+// adoption, decided by dispatch.ts after the cascade). The cascade leaves their
+// adoption to that decision, but still takes one down that goes down with its
+// lead (a teammate the client painted as standing before it knew).
+type HideTxnState = { spent: number; done: Set<string>; decided: Set<string>; adoptions: Set<string> };
 const hideTxnStates = new WeakMap<object, HideTxnState>();
 function hideTxnState(ctx: { db: any }): HideTxnState {
   let state = hideTxnStates.get(ctx);
-  if (!state) hideTxnStates.set(ctx, (state = { spent: 0, done: new Set(), decided: new Set() }));
+  if (!state) hideTxnStates.set(ctx, (state = { spent: 0, done: new Set(), decided: new Set(), adoptions: new Set() }));
   return state;
 }
 export function hideBudgetLeft(ctx: { db: any }): number {
@@ -304,16 +314,26 @@ export function hideBudgetLeft(ctx: { db: any }): number {
 }
 /** The conversation rows a gesture's own patch names, noted before any of them
  *  applies, so no lead's cascade overrides one of them. */
-export function noteGestureRows(ctx: { db: any }, ids: Iterable<string>): void {
-  const decided = hideTxnState(ctx).decided;
-  for (const id of ids) decided.add(String(id));
+export function noteGestureRows(ctx: { db: any }, ids: Iterable<string>, adoptionIds: Iterable<string> = []): void {
+  const txn = hideTxnState(ctx);
+  for (const id of ids) txn.decided.add(String(id));
+  for (const id of adoptionIds) txn.adoptions.add(String(id));
 }
+
+/** Charge `units` of this transaction's hide budget (a unit is about one
+ *  teardown's reads; a group scan costs GROUP_SCAN_COST). */
+export function spendHideBudget(ctx: { db: any }, units: number): void {
+  hideTxnState(ctx).spent += units;
+}
+/** A lead's group scan (nestedGroupOf: up to two pages of NESTED_GROUP_SCAN
+ *  rows) in hide-budget units. */
+export const GROUP_SCAN_COST = 8;
 
 export async function applyHideTransition(
   ctx: { db: any },
   doc: any,
   patch: { inbox_dismissed_at?: any; inbox_stashed_at?: any },
-  opts?: { cascade?: boolean; forceKill?: boolean; close?: boolean; cause?: string },
+  opts?: { cascade?: boolean; forceKill?: boolean; close?: boolean; cause?: string; cascadeVictim?: boolean },
 ): Promise<{
   action: "reap" | "kill" | "none";
   canceledSchedules: number;
@@ -352,6 +372,7 @@ export async function applyHideTransition(
     // from another window), and deleting the row under it loses that message
     // and strands the client's copy of the session (2026-10-01).
     teardownEnqueued = await enqueueKillSessionCommand(ctx, doc, Date.now(), `${opts?.cause ?? "hide"}:reap`);
+    await leaveStartQueue(ctx, doc);
     await subagentEnded(ctx, doc, "killed");
   } else if (action === "kill") {
     // false = an unexecuted kill_session for this conversation is ALREADY on the
@@ -360,6 +381,8 @@ export async function applyHideTransition(
     // duplicate command. A kill the daemon already executed leaves no pending
     // row, so the re-kill that matters — the resurrection case — always inserts.
     teardownEnqueued = await enqueueKillSessionCommand(ctx, doc, Date.now(), opts?.cause ?? "hide", { keepWorkspace: opts?.close });
+    // A killed or closed session waiting in the work queue never starts.
+    await leaveStartQueue(ctx, doc);
     // A persistent anchor never auto-completes on a dismiss/kill — it goes
     // dormant, not retired (only decommissionAnchor clears `persistent`).
     // inbox_killed_at records when the session was FIRST killed: a forced
@@ -382,11 +405,17 @@ export async function applyHideTransition(
       if (!doc?.persistent) killPatch.status = "completed";
     }
     if (Object.keys(killPatch).length > 0) await ctx.db.patch(doc._id, killPatch);
+    // A killed parent owns no child any more: they are released to their people.
+    // The root kill does it; a child the cascade took down only when it has
+    // children of its own (a subagent's own subagents are not cascaded).
+    if (!opts?.close) await releaseDeadParentChildrenLater(ctx as any, doc, { onlyWithChildren: opts?.cascadeVictim });
     // A killed worker frees its fleet slot and keeps its worktree. A closed one
     // only frees its slot: it has not ended, so its lead hears nothing (a
     // settle note would revive the lead the person just closed).
     if (opts?.close) await releaseSubagentSlot(ctx, doc);
     else if (!doc?.persistent) await subagentEnded(ctx, doc, "killed");
+    // Sessions waiting on this one (`cast state --on`) hear it stopped.
+    if (!opts?.close && !doc?.persistent) await scheduleSessionWaiters(ctx, doc._id);
     // Dismiss retires the session — a standing schedule that injects
     // into it must die with it, or its next fire would silently
     // resurrect a session the user just retired. User gestures only:
@@ -410,7 +439,7 @@ export async function applyHideTransition(
     // again with it.)
     //
     // A close is not a retirement either: it keeps both, for every session.
-    if (!doc?.persistent && !opts?.close) {
+    if (!opts?.close && doc && (await killRetires(ctx, doc))) {
       canceledSchedules = await cancelTasksBoundToConversation(ctx, doc.user_id, doc._id);
       canceledMessages = await cancelQueuedMessagesOnKill(ctx, doc._id);
     }
@@ -432,12 +461,13 @@ export async function applyHideTransition(
 // the inbox renders beneath the card (nestParentIdOf): Task subagents
 // (parent_conversation_id) and agent-team teammates (spawned_by +
 // agent_team_name). A dismiss or kill stamps and tears down every child. A
-// stash stamps only the children that are inbox members of their own
-// (teammates, plan handoffs): server windows and rideLeadPlacements read their
-// stamps. A child that is never its own member (isOrphanOrSubagent: a Task
-// subagent, a workflow sub, an orphan) takes no stash stamp; every reader
-// files it with its parent instead (placeInboxRows, the idle-pane reaper's
-// lifecycle facts), so it follows the parent back out on any restore. The web
+// close takes only the children that go down with the lead (shared
+// goesDownWithLead: Task subagents and teammates) and adopts the nested ones
+// it leaves up that still hold something, so they stand as their own cards
+// while the lead is closed (closeLeavesStanding). A stash stamps no child: its
+// own members ride the lead's stash (lib/stashRide), and one that is never its
+// own member (isOrphanOrSubagent) takes no mark; every reader files both with
+// the lead (placeInboxRows, stashedAtWithRide), so they follow it back out. The web
 // store sweeps its own gesture optimistically (hideSessionInDraft); this
 // server twin is what makes cast kill/dismiss and every non-web caller behave
 // the same. Single level, matching the web sweep: a hidden child's own Task
@@ -466,15 +496,46 @@ export async function cascadeHideToNestedChildren(
   if (!stamp) return 0;
   // The same group a close's aside check reads (lib/closeAside nestedGroupOf).
   const childIds: string[] = [];
+  const standingIds: string[] = [];
   for (const child of await nestedGroupOf(ctx, lead)) {
     const idStr = child._id.toString();
+    if (hideTxnState(ctx).decided.has(idStr)) continue; // its own patch decides it
+    // A close leaves a child with its own process running; one that would
+    // only show beneath the closed lead and still holds something stands as
+    // its own card instead (shared closeLeavesStanding), judged in the
+    // batches below. A finished one (its row says so, no reads) stays nested
+    // under the closed lead and comes back with it.
+    if (opts?.close && field === "inbox_dismissed_at" && standsApartFromLead(child)) {
+      // A client's adoption of it is decided after this (dispatch.ts).
+      if (!hideTxnState(ctx).adoptions.has(idStr) && !finishedByRow(child, Date.now())) standingIds.push(idStr);
+      continue;
+    }
     // The one per-child rule the close's aside check scans by (lib/closeAside).
     if (!cascadeTakesDown(child, field, opts)) continue;
-    if (hideTxnState(ctx).decided.has(idStr)) continue; // its own patch decides it
     childIds.push(idStr);
   }
-  await hideNestedChildren(ctx, lead._id, field, stamp, childIds, opts);
+  await hideNestedChildren(ctx, lead._id, field, stamp, childIds, opts, standingIds);
   return childIds.length;
+}
+
+/** Whether the close stamped `stamp` adopts this child, by the cascade's own
+ *  tests: the lead is still in that close, the child stands apart from it,
+ *  sits in the window the cascade reads, and still holds something. A
+ *  client's adoption of a child is decided here (dispatch.ts), so it lands as
+ *  the cascade's would. The caller charges the decision; a group scan read
+ *  here charges GROUP_SCAN_COST. */
+export async function closeAdoptionHolds(ctx: { db: any }, child: any, stamp: number, windows: Map<string, Set<string>>): Promise<boolean> {
+  if (!child?.parent_conversation_id || !standsApartFromLead(child)) return false;
+  const lead = await ctx.db.get(child.parent_conversation_id);
+  if (!lead || !leadStillInClose(lead, stamp)) return false;
+  const key = String(lead._id);
+  let win = windows.get(key);
+  if (!win) {
+    spendHideBudget(ctx, GROUP_SCAN_COST);
+    windows.set(key, (win = new Set((await nestedGroupOf(ctx, lead)).map((c: any) => String(c._id)))));
+  }
+  if (!win.has(String(child._id)) || finishedByRow(child, Date.now())) return false;
+  return stillHolds(await holdFactsOnServer(ctx, child, Date.now()));
 }
 
 // Each child's teardown costs tens of reads, so a lead with 175 subagents
@@ -490,8 +551,12 @@ async function hideNestedChildren(
   stamp: number,
   childIds: string[],
   opts?: { forceKill?: boolean; close?: boolean; cause?: string },
+  // Children a close leaves up, to adopt if they still hold something. Each
+  // check reads its child's facts, so they share the batch with the teardowns.
+  standingIds: string[] = [],
 ): Promise<void> {
-  const now = ctx.scheduler ? childIds.slice(0, Math.min(CASCADE_BATCH, hideBudgetLeft(ctx))) : childIds;
+  const budget = ctx.scheduler ? Math.min(CASCADE_BATCH, hideBudgetLeft(ctx)) : Infinity;
+  const now = childIds.slice(0, budget);
   const txn = hideTxnState(ctx);
   for (const id of now) {
     // A child this transaction already decided (torn down, or named by the
@@ -502,16 +567,33 @@ async function hideNestedChildren(
     const found = await ctx.db.get(id);
     if (!found) continue;
     const child = { ...found };
+    if (field === "inbox_stashed_at") {
+      const cause = `cascade<-${opts?.cause ?? "hide"}`;
+      if (await rideLeadStash(ctx, child, stamp)) await applyHideTransition(ctx, child, { inbox_stashed_at: stamp }, { cascade: false, cascadeVictim: true, cause });
+      continue;
+    }
     const alreadyHidden = !!child[field];
     if (alreadyHidden && !opts?.forceKill) continue;
     const childPatch = { [field]: alreadyHidden ? child[field] : stamp };
     if (!alreadyHidden) await ctx.db.patch(child._id, childPatch);
-    await applyHideTransition(ctx, child, childPatch, { cascade: false, forceKill: opts?.forceKill, close: opts?.close, cause: `cascade<-${opts?.cause ?? "hide"}` });
+    await applyHideTransition(ctx, child, childPatch, { cascade: false, cascadeVictim: true, forceKill: opts?.forceKill, close: opts?.close, cause: `cascade<-${opts?.cause ?? "hide"}` });
+  }
+  let standNow = standingIds.slice(0, Math.max(0, budget - now.length));
+  let standRest = standingIds.slice(standNow.length);
+  // Every adoption batch adopts only while the lead is still in this close.
+  if (standingIds.length && !leadStillInClose((await ctx.db.get(leadId)) ?? {}, stamp)) standNow = standRest = [];
+  for (const id of standNow) {
+    if (txn.decided.has(String(id))) continue;
+    const child = await ctx.db.get(id);
+    if (!child || !standsApartFromLead(child)) continue;
+    txn.spent++;
+    if (stillHolds(await holdFactsOnServer(ctx, child, Date.now()))) await ctx.db.patch(child._id, { inbox_adopted_at: stamp });
   }
   const rest = childIds.slice(now.length);
-  if (rest.length) {
+  if (rest.length || standRest.length) {
     await ctx.scheduler.runAfter(0, internal.cleanup.continueCascadeHide, {
       lead_id: leadId, field, stamp, child_ids: rest, force_kill: opts?.forceKill, close: opts?.close, cause: opts?.cause,
+      ...(standRest.length ? { standing_ids: standRest } : {}),
     });
   }
 }
@@ -522,15 +604,17 @@ export const continueCascadeHide = internalMutation({
     field: v.union(v.literal("inbox_dismissed_at"), v.literal("inbox_stashed_at")),
     stamp: v.number(),
     child_ids: v.array(v.string()),
+    standing_ids: v.optional(v.array(v.string())),
     force_kill: v.optional(v.boolean()),
     close: v.optional(v.boolean()),
     cause: v.optional(v.string()),
   },
-  handler: async (ctx, { lead_id, field, stamp, child_ids, force_kill, close, cause }) => {
+  handler: async (ctx, { lead_id, field, stamp, child_ids, standing_ids, force_kill, close, cause }) => {
     const lead = await ctx.db.get(lead_id);
     if (!lead || !(lead as any)[field]) return;
     if (cause) noteWriteCause(ctx, cause);
-    await hideNestedChildren(ctx, lead_id, field, stamp, child_ids, { forceKill: force_kill, close, cause });
+    // Adoptions belong to this close only (hideNestedChildren checks the lead).
+    await hideNestedChildren(ctx, lead_id, field, stamp, child_ids, { forceKill: force_kill, close, cause }, standing_ids ?? []);
   },
 });
 
@@ -563,7 +647,7 @@ export const gcEmptyConversations = internalMutation({
       // Authoritative checks — the denormalized flags can lag reality.
       const hasMsg = await ctx.db
         .query("messages")
-        .withIndex("by_conversation_id", (q) => q.eq("conversation_id", c._id))
+        .withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", c._id))
         .first();
       if (hasMsg) continue;
       const hasPending = await ctx.db
@@ -649,13 +733,16 @@ export async function deleteConversationBySessionIdCore(
   if (!conv) return { found: false, deleted: 0, done: true };
   const msgs = await ctx.db
     .query("messages")
-    .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conv._id))
+    .withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", conv._id))
     .take(500);
   for (const m of msgs) await ctx.db.delete(m._id);
   // Drop the conversation only once its messages are drained, so a caller
   // can loop until done without orphaning rows past the per-call batch.
   const done = msgs.length < 500;
-  if (done) await ctx.db.delete(conv._id);
+  if (done) {
+    await releaseDeadParentChildrenLater(ctx as any, conv);
+    await ctx.db.delete(conv._id);
+  }
   return { found: true, deleted: msgs.length, done };
 }
 
@@ -696,7 +783,7 @@ export const deleteCursorConversationsWithMessages = mutation({
     for (const conv of convos) {
       const msgs = await ctx.db
         .query("messages")
-        .withIndex("by_conversation_id", (q) => q.eq("conversation_id", conv._id))
+        .withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", conv._id))
         .take(1000);
 
       for (const msg of msgs) {

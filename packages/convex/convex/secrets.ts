@@ -28,9 +28,14 @@ import { canAccessConversation, heldKeysFor, requireTeamMembership, workspaceKey
 import { decryptRefreshToken, encryptRefreshToken } from "./googleOAuth";
 import { connectionKey } from "./tokenConnectors";
 import { nextShortId } from "./counters";
-import { emitNotification } from "./notificationRouter";
-import { askCore, peopleFor, withdrawCore } from "./sessionDecisions";
-import { bumpRedaction, recordSecretEvent, redactionCounter } from "./lib/secretApprovals";
+import { withdrawCore } from "./sessionDecisions";
+import { approvalHolds } from "./lib/secretAskFirst";
+import { readGate } from "./lib/secretReadGate";
+import { fileAccessAsk } from "./lib/secretAccessAsks";
+import { bumpRedaction, recordSecretEvent, redactionCounter, refreshApprovalDecision } from "./lib/secretApprovals";
+import { renewalOf } from "./lib/secretRenewal";
+import { notifyAsked } from "./lib/secretAskNotice";
+import { valueDigest } from "./lib/secretDigest";
 import { consumePresence } from "./lib/presence";
 import { displayName } from "./lib/displayNames";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
@@ -39,6 +44,7 @@ import { pickOnlineLocalDevice } from "./cloud";
 import { isConvexId } from "@codecast/shared/entities";
 import {
   bareSite,
+  chromeSigninRunSite,
   cleanSecretEdit,
   cleanSecretList,
   cleanSecretSites,
@@ -46,30 +52,32 @@ import {
   loginSitesProblem,
   siteProblem,
   ambiguousSecretName,
-  APPROVE_FOR_SESSION,
-  DENY,
   envFor,
   envNameProblem,
   payloadFingerprint,
   pickSecretByName,
   redactionValuesOf,
+  REDACTION_RULES_VERSION,
   secretEnvProblem,
   secretNameProblem,
   signinExpiresAt,
   signinScopeProblem,
   validatePayload,
-  SECRET_APPROVAL_TTL_MS,
   SECRET_VERSION_TTL_MS,
   type LoginPayload,
   type SecretKind,
   type SecretMeta,
   type SecretNeedsApproval,
   type SecretPayload,
-  type SecretReadPurpose,
   type SecretVersionMeta,
   type SigninPayload,
 } from "@codecast/shared/contracts/secrets";
 import { DAEMON_COMMAND_TTL_MS, formatVaultDeclined, formatVaultReady, isHostedAgentType } from "@codecast/shared/contracts";
+import { isManaged, vaultRows } from "./lib/managedSecret";
+import { captureAccessFor, runVouchFor, scopedBy, vouchFor } from "./lib/secretCapture";
+import { approvedForUser, feedRow, hasValue, liveVersions, reachedUser, valueRefOf, valueVersion, type FeedRow, type ValueRef } from "./lib/secretFeed";
+import { accessForWrite, accessInputValidator, accessRefusal, accessInputOf, fillNeed, heldForPerson, roleFor, vaultAccessFor, viewOf, type AccessInput, type RowView, type VaultJudge } from "./lib/secretAccess";
+import { atLeast, isExposed, isRestricted, type VaultRole } from "@codecast/shared/contracts/secretAccess";
 
 type SecretRow = Doc<"secrets">;
 
@@ -85,6 +93,7 @@ const MAX_LIST = 32;
 const EVENTS_SHOWN = 50;
 
 const deploymentKey = () => connectionKey("Vault");
+export const secretDigestOf = (kind: SecretKind, payload: SecretPayload) => valueDigest(kind, payload, deploymentKey());
 
 export async function encryptSecret(payload: SecretPayload, workspace: string): Promise<string> {
   return encryptRefreshToken(JSON.stringify(payload), deploymentKey(), HKDF_PREFIX + workspace);
@@ -128,14 +137,14 @@ async function resolveWriteKey(
 }
 
 async function byName(ctx: any, workspace: string, name: string): Promise<SecretRow | null> {
-  return await ctx.db.query("secrets").withIndex("by_workspace_name", (q: any) => q.eq("workspace", workspace).eq("name", name)).first();
+  return await ctx.db.query("secrets").withIndex("by_workspace_name", (q: any) => q.eq("workspace", workspace).eq("name", name)).filter((q: any) => q.eq(q.field("managed_by"), undefined)).first();
 }
 
 /** All rows across the workspaces the viewer holds a key for. */
 async function rowsFor(ctx: any, userId: Id<"users">): Promise<SecretRow[]> {
   const rows: SecretRow[] = [];
   for (const key of await heldKeysFor(ctx, userId)) {
-    rows.push(...(await ctx.db.query("secrets").withIndex("by_workspace", (q: any) => q.eq("workspace", key)).collect()));
+    rows.push(...vaultRows<SecretRow>(await ctx.db.query("secrets").withIndex("by_workspace", (q: any) => q.eq("workspace", key)).collect()));
   }
   return rows;
 }
@@ -150,11 +159,12 @@ async function rowsFor(ctx: any, userId: Id<"users">): Promise<SecretRow[]> {
  * alike, so a team repo never reads or rewrites a person's own secret of the
  * same name.
  */
-async function findSecret(
+export async function findSecret(
   ctx: any,
   userId: Id<"users">,
   ref: string,
-  opts: { prefer?: string; status?: SecretRow["status"] } = {},
+  need: VaultRole | "see",
+  opts: { prefer?: string; status?: SecretRow["status"]; judge?: VaultJudge } = {},
 ): Promise<SecretRow | { error: string }> {
   const r = ref.trim();
   const keys = await heldKeysFor(ctx, userId);
@@ -164,6 +174,7 @@ async function findSecret(
     const id = ctx.db.normalizeId("secrets", r);
     row = id ? await ctx.db.get(id) : null;
   }
+  if (isManaged(row)) row = null;
   if (!row || !keys.has(row.workspace)) {
     const found: SecretRow[] = [];
     for (const key of keys) {
@@ -175,7 +186,9 @@ async function findSecret(
     row = picked;
   }
   if (!row) return { error: `No secret ${r} that you can read: cast vault lists them, and cast vault request ${r} asks a person for it` };
-  return row;
+  if (need === "see") return row;
+  const role = (opts.judge ?? (await vaultAccessFor(ctx, userId))).roleOf(row);
+  return atLeast(role, need) ? row : { error: await accessRefusal(ctx, row, role, need) };
 }
 
 /**
@@ -191,49 +204,8 @@ async function resolveConversation(ctx: any, userId: Id<"users">, ref?: string):
 
 // ── Who answers for a sign-in's sites ────────────────────────────────────────
 
-/**
- * A browser writes back every cookie it holds for a sign-in's sites, so the
- * sites are a person's decision: a token that could set them for the team
- * would plant a jar for a site and collect the real session of the next
- * teammate who signs in there. undefined when a person set them (signed in to
- * the app, or through a Save sign-in from my Chrome they asked a laptop for),
- * else the user whose token did; such a sign-in signs in and takes write-backs
- * only from that user's browsers until a person sets its sites.
- */
-async function scopedBy(ctx: any, userId: Id<"users">, person: boolean, sites: string[] | undefined): Promise<Id<"users"> | undefined> {
-  if (person || !sites?.length || (await captureAskedFor(ctx, userId, sites))) return undefined;
-  return userId;
-}
-
-/** The person's own Save sign-in from my Chrome (requestSigninCapture) still running for these sites: the cookies their laptop stores with their token are theirs. */
-async function captureAskedFor(ctx: any, userId: Id<"users">, sites: string[]): Promise<boolean> {
-  const now = Date.now();
-  const pending: Doc<"daemon_commands">[] = await ctx.db
-    .query("daemon_commands")
-    .withIndex("by_user_pending", (q: any) => q.eq("user_id", userId).eq("executed_at", undefined))
-    .collect();
-  return pending.some((c) => {
-    if (c.command !== "vault_capture_signin" || now - c.created_at > DAEMON_COMMAND_TTL_MS) return false;
-    try {
-      const site = JSON.parse(c.args ?? "{}").site;
-      return typeof site === "string" && sites.every((s) => bareSite(s) === bareSite(site));
-    } catch {
-      return false;
-    }
-  });
-}
-
+/** Signed in to the app, not an api token: an agent holds the token, so guarded changes (lib/secretAccess heldForPerson) take a person. */
 const isPerson = async (ctx: any) => !!(await getAuthUserId(ctx));
-
-/**
- * Ask first guards a value both ways. An api token, what the gated agent
- * holds, neither reads one without approval nor replaces, restores, renames,
- * re-targets or deletes it: a live key swapped for one the agent chose sends
- * the next run's payments or traffic to that key's owner as surely as a read
- * leaks it. A person signed in to the app does all of these.
- */
-const askFirstRefusal = (row: { name: string; ask_first?: boolean }, person: boolean, change: string) =>
-  row.ask_first && !person ? `${row.name} is Ask first, so only a person ${change}: do it in its panel on the Vault page` : null;
 
 const foreignScope = (row: { name: string; sites_by_token?: Id<"users"> }, userId: Id<"users">) =>
   row.sites_by_token && String(row.sites_by_token) !== String(userId)
@@ -242,13 +214,6 @@ const foreignScope = (row: { name: string; sites_by_token?: Id<"users"> }, userI
 
 // ── Values (secret_values) ───────────────────────────────────────────────────
 
-/** Where a value's ciphertext is: its secret_values row, or inline on a row written before the split (LEGACY, moveValuesOut). */
-type ValueRef = { value_id?: Id<"secret_values">; value_enc?: string };
-
-const hasValue = (h: ValueRef) => !!(h.value_id || h.value_enc);
-
-/** What an action carries to load a value later: the id, or the legacy inline ciphertext when there is none. */
-const valueRefOf = (h: ValueRef): ValueRef => (h.value_id ? { value_id: h.value_id } : { value_enc: h.value_enc });
 
 /** A holder's value as a secret_values row, moving a legacy inline ciphertext there first. */
 async function valueIdOf(ctx: any, secret: { _id: Id<"secrets">; workspace: string }, h: ValueRef): Promise<Id<"secret_values"> | undefined> {
@@ -265,24 +230,31 @@ export const ciphertexts = internalQuery({
 // A value runs to SECRET_PAYLOAD_MAX before encryption, so a handful per query
 // keeps each read far under Convex's 16 MiB cap.
 const CIPHER_BATCH = 8;
+// Batches read this many at a time. A workspace with a few hundred secrets
+// holds thousands of value refs; one query after another took redactionValues
+// to 30 s under load, past the daemon's timeout, so every daemon refetched it
+// each minute and held two action slots for the whole wait (2026-12-14).
+const CIPHER_READS_IN_FLIGHT = 8;
 
 /** The ciphertexts refs point at, in order (null for one that is gone), read a batch per query. */
-async function loadCiphertexts(ctx: any, refs: ValueRef[]): Promise<(string | null)[]> {
+export async function loadCiphertexts(ctx: any, refs: ValueRef[]): Promise<(string | null)[]> {
   const out = refs.map((r) => (r.value_id ? null : r.value_enc ?? null));
   const ids = refs.flatMap((r, i) => (r.value_id ? [[i, r.value_id] as const] : []));
-  for (let i = 0; i < ids.length; i += CIPHER_BATCH) {
-    const chunk = ids.slice(i, i + CIPHER_BATCH);
-    const got: (string | null)[] = await ctx.runQuery(internal.secrets.ciphertexts, { ids: chunk.map(([, id]) => id) });
-    chunk.forEach(([at], k) => { out[at] = got[k]; });
-  }
+  const chunks: (typeof ids)[] = [];
+  for (let i = 0; i < ids.length; i += CIPHER_BATCH) chunks.push(ids.slice(i, i + CIPHER_BATCH));
+  let next = 0;
+  const reader = async () => {
+    while (next < chunks.length) {
+      const chunk = chunks[next++];
+      const got: (string | null)[] = await ctx.runQuery(internal.secrets.ciphertexts, { ids: chunk.map(([, id]) => id) });
+      chunk.forEach(([at], k) => { out[at] = got[k]; });
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(CIPHER_READS_IN_FLIGHT, chunks.length) }, reader));
   return out;
 }
 
 // ── Ask first approvals ──────────────────────────────────────────────────────
-
-/** An approval lets its session read while the session is active, for SECRET_APPROVAL_TTL_MS at most. */
-const approvalHolds = (a: Doc<"secret_approvals"> | null | undefined, conversation: any, now: number) =>
-  a?.status === "approved" && now - a.at < SECRET_APPROVAL_TTL_MS && conversation?.status === "active";
 
 /**
  * Drop a secret's approvals. After a new value, the approved ones: a person
@@ -297,6 +269,8 @@ async function clearApprovals(ctx: any, row: SecretRow, which: "approved" | "all
     // Deleted before the withdraw, so its settle finds no approval to mark denied.
     await ctx.db.delete(a._id);
     if (a.status !== "pending") continue;
+    // A batched decision still covering other secrets stays open for them, rewritten to name only those.
+    if (await refreshApprovalDecision(ctx, a.decision_id)) continue;
     const decision = await ctx.db.get(a.decision_id);
     if (decision?.status === "pending") await withdrawCore(ctx, decision, now, undefined, reason);
   }
@@ -305,7 +279,6 @@ async function clearApprovals(ctx: any, row: SecretRow, which: "approved" | "all
 // ── Bookkeeping ──────────────────────────────────────────────────────────────
 
 /** The version of a row's value a write-back names; a row stored before value_updated_at existed falls back to updated_at. */
-const valueVersion = (row: SecretRow) => row.value_updated_at ?? row.updated_at;
 
 /**
  * The version a new value gets: past the millisecond it is written in and past
@@ -323,7 +296,8 @@ const nextValueVersion = (row: SecretRow, now: number) => Math.max(now + 1, valu
 const metaStamp = (row: SecretRow, by: Id<"users">) => ({ updated_by: by, updated_at: Date.now(), value_updated_at: valueVersion(row) });
 
 async function redactionVersionFor(ctx: any, userId: Id<"users">): Promise<string> {
-  const parts: string[] = [];
+  // The rules that turn a payload into values are part of the version: a daemon holding values the old rules produced refetches.
+  const parts: string[] = [`rules=${REDACTION_RULES_VERSION}`];
   for (const key of [...(await heldKeysFor(ctx, userId))].sort()) {
     const row = await ctx.db.query("counters").withIndex("by_name", (q: any) => q.eq("name", redactionCounter(key))).unique();
     parts.push(`${key}=${row?.value ?? 0}`);
@@ -365,6 +339,7 @@ function valueFields(kind: SecretKind, payload: SecretPayload) {
 
 const valueFieldValidators = {
   fingerprint: v.optional(v.string()),
+  value_digest: v.optional(v.string()),
   signin_expires_at: v.optional(v.number()),
   has_otp: v.optional(v.boolean()),
 };
@@ -375,8 +350,27 @@ async function namesOf(ctx: any, ids: (Id<"users"> | undefined)[]): Promise<Map<
   return out;
 }
 
-/** A row as every surface sees it: metadata only. Built field by field so a new column never leaks by default. */
-function metaOf(row: SecretRow, names: Map<string, string>): SecretMeta {
+/** A row as every surface sees it: metadata only, field by field so a new column never leaks. A viewer without use gets
+ *  the locked projection: its name and who has access, nothing about the value, its use, its guards or why it was asked for. */
+function metaOf(row: SecretRow, names: Map<string, string>, view: RowView = { role: "manage" }): SecretMeta {
+  // A request holds no value, and whoever fills it needs to see what it is for: never locked.
+  if (view.role === "none" && row.status === "ready") {
+    return {
+      _id: String(row._id),
+      short_id: row.short_id,
+      name: row.name,
+      kind: row.kind,
+      status: "locked",
+      workspace: row.workspace,
+      team_id: row.team_id ? String(row.team_id) : undefined,
+      created_at: row.created_at,
+      updated_at: row.created_at,
+      role: "none",
+      locked: true,
+      access: view.access,
+      access_asks: view.asks,
+    };
+  }
   return {
     _id: String(row._id),
     short_id: row.short_id,
@@ -403,14 +397,20 @@ function metaOf(row: SecretRow, names: Map<string, string>): SecretMeta {
     requested_by_name: row.requested_by ? names.get(String(row.requested_by)) : undefined,
     requested_from_conversation: row.requested_from_conversation ? String(row.requested_from_conversation) : undefined,
     request_why: row.request_why,
+    renewal: row.renewal ? { why: row.renewal.why, at: row.renewal.at, by_name: names.get(String(row.renewal.by)) } : undefined,
     updated_by_name: row.updated_by ? names.get(String(row.updated_by)) : undefined,
     has_otp: row.has_otp,
     ask_first: row.ask_first,
+    touch_id: row.touch_id,
     version_count: row.version_count,
+    role: view.role,
+    access: view.access,
+    exposed: isExposed(row as any) || undefined,
+    access_asks: view.asks,
   };
 }
 
-const peopleOf = (r: SecretRow) => [r.created_by, r.requested_by, r.updated_by];
+const peopleOf = (r: SecretRow) => [r.created_by, r.requested_by, r.updated_by, r.renewal?.by];
 
 // ── Reads (metadata) ─────────────────────────────────────────────────────────
 
@@ -419,11 +419,12 @@ export const list = query({
   args: { api_token: v.optional(v.string()) },
   handler: async (ctx, args): Promise<SecretMeta[]> => {
     const userId = await requireCaller(ctx, args.api_token);
-    const rows = await rowsFor(ctx, userId);
-    const names = await namesOf(ctx, rows.flatMap(peopleOf));
-    return rows
-      .sort(compareSecrets)
-      .map((r) => metaOf(r, names));
+    const judge = await vaultAccessFor(ctx, userId);
+    const rows = (await rowsFor(ctx, userId)).sort(compareSecrets);
+    const views = await Promise.all(rows.map(async (r) => [r, judge.roleOf(r)] as const));
+    // Names only of the rows the viewer may open, and of the people who asked for access.
+    const names = await namesOf(ctx, views.flatMap(([r, role]) => (role === "none" && r.status === "ready" ? [] : peopleOf(r))));
+    return await Promise.all(rows.map(async (r) => metaOf(r, names, await viewOf(ctx, r, judge, names))));
   },
 });
 
@@ -432,9 +433,11 @@ export const show = query({
   args: { api_token: v.optional(v.string()), ref: v.string(), status: v.optional(v.union(v.literal("ready"), v.literal("requested"))) },
   handler: async (ctx, args): Promise<SecretMeta | { error: string }> => {
     const userId = await requireCaller(ctx, args.api_token);
-    const row = await findSecret(ctx, userId, args.ref, { status: args.status });
+    const judge = await vaultAccessFor(ctx, userId);
+    const row = await findSecret(ctx, userId, args.ref, "see", { status: args.status, judge });
     if ("error" in row) return row;
-    return metaOf(row, await namesOf(ctx, peopleOf(row)));
+    const names = await namesOf(ctx, peopleOf(row));
+    return metaOf(row, names, await viewOf(ctx, row, judge, names));
   },
 });
 
@@ -447,9 +450,13 @@ export const events = query({
   args: { api_token: v.optional(v.string()), ref: v.string() },
   handler: async (ctx, args) => {
     const userId = await requireCaller(ctx, args.api_token);
-    const row = await findSecret(ctx, userId, args.ref);
+    const judge = await vaultAccessFor(ctx, userId);
+    const row = await findSecret(ctx, userId, args.ref, "see", { judge });
     let evs: Doc<"secret_events">[];
     if (!("error" in row)) {
+      // The trail names who used it from which session: its users' and its admins' to read.
+      const role = judge.roleOf(row);
+      if (!atLeast(role, "use") && !judge.isAdminOf(row)) return { error: await accessRefusal(ctx, row, role, "use") };
       evs = await ctx.db.query("secret_events").withIndex("by_secret_at", (q: any) => q.eq("secret_id", row._id)).order("desc").take(EVENTS_SHOWN);
     } else {
       const shortId = args.ref.trim().toLowerCase();
@@ -458,6 +465,8 @@ export const events = query({
       evs = (await ctx.db.query("secret_events").withIndex("by_short_id_at", (q: any) => q.eq("secret_short_id", shortId)).order("desc").take(EVENTS_SHOWN))
         .filter((e) => keys.has(e.workspace));
       if (!evs.length) return row;
+      // A secret deleted while restricted leaves its trail to its team's admins.
+      if (evs.some((e) => e.kind === "deleted" && e.restricted) && !judge.isAdminOf(evs[0])) return row;
     }
     const names = await namesOf(ctx, evs.map((e) => e.actor_user_id));
     const decisions = new Map<string, string | undefined>();
@@ -475,6 +484,7 @@ export const events = query({
       kind: e.kind,
       at: e.at,
       purpose: e.purpose,
+      detail: e.detail,
       actor_name: e.actor_user_id ? names.get(String(e.actor_user_id)) : undefined,
       conversation_id: e.conversation_id ? String(e.conversation_id) : undefined,
       session_short_id: e.conversation_id ? convs.get(String(e.conversation_id))?.short_id : undefined,
@@ -521,13 +531,19 @@ export const insertSecret = internalMutation({
     sites: v.optional(v.array(v.string())),
     note: v.optional(v.string()),
     person: v.boolean(),
+    access: v.optional(accessInputValidator),
   },
   handler: async (ctx, args) => {
     // Checked again inside the transaction: two creates of one name race past resolveCreate.
     const twin = await byName(ctx, args.workspace, args.name);
     if (twin) return { error: duplicate(twin) };
     const now = Date.now();
-    const { user_id, value_enc, person, ...fields } = args;
+    const { user_id, value_enc, person, access: given, ...fields } = args;
+    const accessIn = given ?? (args.kind === "signin" && !person && args.team_id ? await captureAccessFor(ctx, user_id, { name: args.name, workspace: args.workspace, sites: args.sites }) : null);
+    // Who may use it is set where the value first lands; the author keeps manage.
+    const set = accessIn ? await accessForWrite(ctx, args.workspace, accessIn, user_id, now, user_id) : null;
+    if (set && "error" in set) return set;
+    if (set) (fields as any).access = set.access;
     const sites_by_token = args.kind === "signin" ? await scopedBy(ctx, user_id, person, args.sites) : undefined;
     const short_id = await nextShortId(ctx.db as any, "sec");
     const id = await ctx.db.insert("secrets", { ...fields, sites_by_token, short_id, status: "ready", created_by: user_id, created_at: now, updated_by: user_id, updated_at: now, value_updated_at: now } as any);
@@ -548,6 +564,7 @@ export const create = action({
     env: v.optional(v.array(v.string())),
     sites: v.optional(v.array(v.string())),
     note: v.optional(v.string()),
+    access: v.optional(accessInputValidator),
     ...workspaceArgs,
   },
   handler: async (ctx, args): Promise<{ id: string; short_id: string; name: string; value_updated_at: number } | { error: string }> => {
@@ -575,10 +592,12 @@ export const create = action({
       kind: args.kind,
       value_enc: await encryptSecret(checked.payload, where.workspace),
       ...valueFields(args.kind, checked.payload),
+      value_digest: await secretDigestOf(args.kind, checked.payload),
       env,
       sites,
       note,
       person: await isPerson(ctx),
+      access: args.access,
     });
   },
 });
@@ -587,15 +606,23 @@ const alreadyFilled = (row: SecretRow) => `${row.name} already has a value: repl
 
 /** The row an action is about to write a value into, checked for access. */
 export const valueTarget = internalQuery({
-  args: { user_id: v.id("users"), ref: v.string(), want: v.union(v.literal("ready"), v.literal("requested")) },
+  args: { user_id: v.id("users"), ref: v.string(), want: v.union(v.literal("ready"), v.literal("requested")), need: v.union(v.literal("use"), v.literal("manage")), vouch: v.optional(v.string()) },
   handler: async (ctx, args) => {
     // A fill means the request: of one name in two workspaces, the requested row.
-    const row = await findSecret(ctx, args.user_id, args.ref, args.want === "requested" ? { status: "requested" } : {});
+    const judge = await vaultAccessFor(ctx, args.user_id);
+    const row = await findSecret(ctx, args.user_id, args.ref, "see", { judge, ...(args.want === "requested" ? { status: "requested" as const } : {}) });
     if ("error" in row) return row;
-    if (row.status !== args.want) {
+    // An open request holds no value, so anyone in the team fills it (lib/secretAccess fillNeed); everything else needs `need`.
+    const role = judge.roleOf(row);
+    const need = fillNeed(row, args.need);
+    if (need && !atLeast(role, need)) return { error: await accessRefusal(ctx, row, role, need) };
+    const renew = args.want === "requested" && row.status === "ready" && !!row.renewal;
+    if (row.status !== args.want && !renew) {
       return { error: args.want === "ready" ? `${row.name} has no value yet (${row.short_id} is a request): fill it with cast vault fulfill ${row.name}` : alreadyFilled(row) };
     }
-    return { id: row._id, workspace: row.workspace, kind: row.kind, name: row.name, sites: row.sites, value_updated_at: valueVersion(row), ...valueRefOf(row) };
+    // A sign-in saved again from the person's own Chrome at their press (lib/secretCapture) is the person's write.
+    const vouched = row.kind === "signin" ? (args.vouch ? await vouchFor(ctx, args.user_id, args.vouch, row) : null) ?? (await runVouchFor(ctx, args.user_id, row)) : null;
+    return { renew, vouched: vouched ? String(vouched) : undefined, id: row._id, workspace: row.workspace, kind: row.kind, name: row.name, sites: row.sites, value_updated_at: valueVersion(row), ...valueRefOf(row) };
   },
 });
 
@@ -607,7 +634,12 @@ export const storeValue = internalMutation({
     value_enc: v.string(),
     ...valueFieldValidators,
     event: v.union(v.literal("rotated"), v.literal("fulfilled"), v.literal("refreshed")),
+    need: v.union(v.literal("use"), v.literal("manage")),
     person: v.boolean(),
+    // A fill's choice of who may use it, replacing the request's proposal; the filler keeps manage.
+    access: v.optional(accessInputValidator),
+    // The person's press this write runs for (valueTarget): a person for a restricted sign-in, never for Ask first; spent here.
+    vouch: v.optional(v.union(v.id("daemon_commands"), v.id("session_decisions"))),
     // refresh: the value_updated_at this machine read the row at; a value written since refuses the write-back.
     // A login rotate passes the version it merged from, so a write in between is merged again rather than lost.
     expected_updated_at: v.optional(v.number()),
@@ -618,16 +650,22 @@ export const storeValue = internalMutation({
     // that moved or vanished meanwhile must not take it.
     if (!row || row.workspace !== args.workspace) return { error: "The secret changed while saving: try again" };
     if (!(await heldKeysFor(ctx, args.user_id)).has(row.workspace)) return { error: `You can no longer write ${row.name}: ask someone in its team` };
+    // Judged again on the row as it is now: its access may have changed since the action read it.
+    const role = (await vaultAccessFor(ctx, args.user_id)).roleOf(row);
+    const need = fillNeed(row, args.need);
+    if (need && !atLeast(role, need)) return { error: await accessRefusal(ctx, row, role, need) };
     if (args.event === "refreshed") {
       const foreign = foreignScope(row, args.user_id);
       if (foreign) return { error: foreign };
       // A write-back follows an approved read: without one, a token's cookies would replace the session a person approved.
-      if (row.ask_first && !args.person && !(await approvedForUser(ctx, row, args.user_id, Date.now()))) {
-        return { error: `${row.name} is Ask first: a browser writes its cookies back only while one of your sessions holds an approval to read it` };
-      }
+      if (row.ask_first && !args.person && !(await approvedForUser(ctx, row, args.user_id, Date.now()))) return { error: `${row.name} is Ask first: a browser writes its cookies back only while one of your sessions holds an approval to read it` };
+      // A restricted one's follows a use of the value it replaces: a token's own cookies never stand in for a session its users never had.
+      if (!row.ask_first && !args.person && isRestricted(row.access as any) && !(await reachedUser(ctx, row, args.user_id, { kinds: ["read", "signed_in"] }))) return { error: `${row.name} is restricted: a browser writes its cookies back only after one of your agents signed in with its current value` };
     }
-    const held = args.event === "rotated" ? askFirstRefusal(row, args.person, "replaces its value") : null;
+    const vouched = !!args.vouch && !row.ask_first && !(await ctx.db.get(args.vouch))?.vouch_spent_at;
+    const held = args.event === "rotated" ? heldForPerson(row, args.person || vouched, "replaces its value") : null;
     if (held) return { error: held };
+    if (vouched) await ctx.db.patch(args.vouch!, { vouch_spent_at: Date.now() });
     // A refresh names the value it read; naming none is as stale as naming an old one, so a blind overwrite never lands.
     if ((args.event === "refreshed" || args.expected_updated_at !== undefined) && valueVersion(row) !== args.expected_updated_at) {
       return {
@@ -643,6 +681,15 @@ export const storeValue = internalMutation({
     const now = Date.now();
     const version = nextValueVersion(row, now);
     const wasRequest = row.status === "requested";
+    // A fill lands the value under the filler's access, or the request's proposal; either way the filler keeps manage and the asker keeps use.
+    let access = row.access;
+    if (args.event === "fulfilled" && wasRequest && row.workspace.startsWith("team:") && (args.access || isRestricted(row.access as any))) {
+      const set = await accessForWrite(ctx, row.workspace, args.access ?? accessInputOf(row.access!), args.user_id, now, args.user_id, row.requested_by);
+      if ("error" in set) return set;
+      access = set.access;
+    }
+    // Exposure belongs to the value: only a different one clears it; a cookie refresh never does.
+    const clearsExposure = args.event !== "refreshed" && (!args.value_digest || args.value_digest !== row.value_digest);
     // A sign-in's cookie refresh replaces in place; every other value write
     // keeps the one it replaces, and ends the approvals given for it.
     let value_id = row.value_id;
@@ -659,18 +706,22 @@ export const storeValue = internalMutation({
       value_enc: undefined,
       status: "ready",
       fingerprint: args.fingerprint,
+      value_digest: args.value_digest,
       signin_expires_at: args.signin_expires_at,
       has_otp: args.has_otp,
       updated_by: args.user_id,
       updated_at: now,
       value_updated_at: version,
-      ...(args.event === "rotated" ? { rotated_at: now } : {}),
+      access,
+      ...(clearsExposure ? { exposed_at: undefined } : {}),
+      ...(args.event === "rotated" ? { rotated_at: now, renewal: undefined } : {}),
       // New cookies under the row's sites: whoever wrote them answers for them, as at create.
       ...(row.kind === "signin" && args.event !== "refreshed" ? { sites_by_token: await scopedBy(ctx, args.user_id, args.person, row.sites) } : {}),
     });
     await recordSecretEvent(ctx, row, args.event, { actor: args.user_id });
     await bumpRedaction(ctx, row.workspace);
-    const delivered = wasRequest && args.event === "fulfilled" ? await deliverReady(ctx, { ...row, status: "ready" }, args.user_id, !!args.has_otp) : false;
+    const delivered = wasRequest && args.event === "fulfilled" ? await deliverReady(ctx, { ...row, status: "ready" }, args.user_id, !!args.has_otp)
+      : args.event === "rotated" && row.renewal ? await deliverReady(ctx, row, args.user_id, !!args.has_otp, row.renewal.from) : false;
     return { id: String(row._id), short_id: row.short_id, name: row.name, delivered, value_updated_at: version };
   },
 });
@@ -684,6 +735,9 @@ async function keepVersion(ctx: any, row: SecretRow, by: Id<"users">, now: numbe
     fingerprint: row.fingerprint,
     signin_expires_at: row.signin_expires_at,
     has_otp: row.has_otp,
+    ...(row.exposed_at ? { exposed_at: row.exposed_at } : {}),
+    ...(row.value_digest ? { value_digest: row.value_digest } : {}),
+    current_from: valueVersion(row),
     rotated_at: now,
     rotated_by: by,
     expires_at: now + SECRET_VERSION_TTL_MS,
@@ -697,20 +751,32 @@ const askersOf = (row: SecretRow): Id<"conversations">[] =>
 
 // A line from a person into every session that asked, waking each like a
 // decision answer does. A hosted conversation takes input from its owner alone.
-async function tellAskers(ctx: any, row: SecretRow, from: Id<"users">, content: string, clientId: string): Promise<boolean> {
+async function tellAskers(ctx: any, askers: Id<"conversations">[], from: Id<"users">, content: string, clientId: string): Promise<boolean> {
   let delivered = false;
-  for (const id of askersOf(row)) {
+  for (const id of askers) {
     const conversation: any = await ctx.db.get(id);
     if (!conversation) continue;
     if (isHostedAgentType(conversation.agent_type) && String(from) !== String(conversation.user_id)) continue;
-    await enqueuePendingMessage(ctx, conversation, from, { content, client_id: clientId, human: true, wake_cause: "approval" });
+    // The line is the Vault's own fixed notice, so it records nobody's input into the session.
+    await enqueuePendingMessage(ctx, conversation, from, { content, client_id: clientId, human: true, wake_cause: "approval", server_notice: true });
     delivered = true;
   }
   return delivered;
 }
 
-const deliverReady = (ctx: any, row: SecretRow, fulfiller: Id<"users">, hasOtp: boolean) =>
-  tellAskers(ctx, row, fulfiller, formatVaultReady({ short_id: row.short_id, name: row.name, kind: row.kind, vars: envFor(row).map((b) => b.var), sites: row.sites, has_otp: hasOtp }), `vault-ready:${String(row._id)}`);
+/** The ready line to every asking session whose runner may use it; an asker it was restricted away from hears how to ask, never its env or sites. */
+async function deliverReady(ctx: any, row: SecretRow, fulfiller: Id<"users">, hasOtp: boolean, askers = askersOf(row)): Promise<boolean> {
+  const may: Id<"conversations">[] = [];
+  const locked: Id<"conversations">[] = [];
+  for (const id of askers) {
+    const conversation: any = await ctx.db.get(id);
+    if (!conversation) continue;
+    (atLeast(await roleFor(ctx, conversation.user_id, row), "use") ? may : locked).push(id);
+  }
+  const told = await tellAskers(ctx, may, fulfiller, formatVaultReady({ short_id: row.short_id, name: row.name, kind: row.kind, vars: envFor(row).map((b) => b.var), sites: row.sites, has_otp: hasOtp }), `vault-ready:${String(row._id)}`);
+  const refused = locked.length ? await tellAskers(ctx, locked, fulfiller, await accessRefusal(ctx, row, "none", "use"), `vault-ready-locked:${String(row._id)}`) : false;
+  return told || refused;
+}
 
 const LOGIN_FIELDS = ["username", "password", "totp_seed", "url"] as const;
 
@@ -727,15 +793,19 @@ const MERGE_ATTEMPTS = 3;
 
 async function writeValue(
   ctx: any,
-  args: { api_token?: string; ref: string; payload: unknown; expected_updated_at?: number },
+  args: { api_token?: string; ref: string; payload: unknown; expected_updated_at?: number; access?: AccessInput; vouch?: string },
   want: "ready" | "requested",
   event: "rotated" | "fulfilled" | "refreshed",
 ) {
   const userId = await ctx.runQuery(internal.secrets.callerOf, { api_token: args.api_token });
   if (!userId) return { error: "Unauthorized: sign in, or run `cast auth` on this machine" };
   for (let attempt = 1; ; attempt++) {
-    const target = await ctx.runQuery(internal.secrets.valueTarget, { user_id: userId, ref: args.ref, want });
+    // A sign-in's cookie write-back is upkeep by someone who uses it; every other value is a manager's.
+    const need = event === "refreshed" ? "use" : "manage";
+    const target = await ctx.runQuery(internal.secrets.valueTarget, { user_id: userId, ref: args.ref, want, need, vouch: args.vouch });
     if ("error" in target) return target;
+    // Filling a renewal replaces the value in use, so it is a rotate: the old value stays restorable.
+    if (target.renew) event = "rotated";
     // A refresh keeps no version, so it is only ever a sign-in's cookie upkeep; a new value for anything else is a rotate.
     if (event === "refreshed" && target.kind !== "signin") {
       return { error: `${target.name} is a ${target.kind}, and refresh only writes a saved sign-in's cookies back: replace its value with cast vault rotate ${target.name}, which keeps the old one for 7 days` };
@@ -764,16 +834,20 @@ async function writeValue(
       workspace: target.workspace,
       value_enc: await encryptSecret(checked.payload, target.workspace),
       ...valueFields(target.kind, checked.payload),
+      value_digest: await secretDigestOf(target.kind as SecretKind, checked.payload),
       event,
+      need,
       person: await isPerson(ctx),
+      vouch: target.vouched,
       expected_updated_at: expected,
+      access: args.access,
     });
     if (!res.stale || event !== "rotated") return res;
     if (attempt === MERGE_ATTEMPTS) return { error: `${target.name} kept changing while saving: try again` };
   }
 }
 
-const valueArgs = { api_token: v.optional(v.string()), ref: v.string(), payload: v.any() };
+const valueArgs = { api_token: v.optional(v.string()), ref: v.string(), payload: v.any(), vouch: v.optional(v.string()) };
 
 /** Replace a secret's value; the previous one stays restorable for 7 days. A login keeps the fields the new payload leaves out. */
 export const rotate = action({
@@ -797,7 +871,7 @@ export const refresh = action({
 
 /** Fill a requested secret; the session that asked is told it is ready (never the value) and wakes. */
 export const fulfill = action({
-  args: valueArgs,
+  args: { ...valueArgs, access: v.optional(accessInputValidator) },
   handler: async (ctx, args): Promise<any> => writeValue(ctx, args, "requested", "fulfilled"),
 });
 
@@ -813,7 +887,7 @@ export const updateMeta = mutation({
   },
   handler: async (ctx, args) => {
     const userId = await requireCaller(ctx, args.api_token);
-    const row = await findSecret(ctx, userId, args.ref);
+    const row = await findSecret(ctx, userId, args.ref, "manage");
     if ("error" in row) return row;
     const patch: Partial<SecretRow> = cleanSecretEdit(args);
     const person = await isPerson(ctx);
@@ -821,7 +895,7 @@ export const updateMeta = mutation({
     const moves = (patch.name !== undefined && patch.name !== row.name)
       || ("env" in patch && String(patch.env ?? "") !== String(row.env ?? ""))
       || ("sites" in patch && String(patch.sites ?? "") !== String(row.sites ?? ""));
-    const held = moves ? askFirstRefusal(row, person, "renames it or changes its env or sites") : null;
+    const held = moves ? heldForPerson(row, person, "renames it or changes its env or sites") : null;
     if (held) return { error: held };
     // A saved sign-in's next write-back captures the browser's cookies for every
     // site it names, so a site added to one is a person's call, never a token's.
@@ -858,14 +932,24 @@ export const remove = mutation({
   args: { api_token: v.optional(v.string()), ref: v.string(), only: v.optional(v.literal("requested")) },
   handler: async (ctx, args) => {
     const userId = await requireCaller(ctx, args.api_token);
-    const row = await findSecret(ctx, userId, args.ref);
+    const judge = await vaultAccessFor(ctx, userId);
+    const row = await findSecret(ctx, userId, args.ref, "see", { judge });
     if ("error" in row) return row;
+    // An open request holds no value, so anyone in the team declines it; a renewal or a stored value is its managers'.
+    const role = judge.roleOf(row);
+    if (!(row.status === "requested" && !row.renewal) && role !== "manage") return { error: await accessRefusal(ctx, row, role, "manage") };
+    if (args.only && row.renewal) {
+      // Declining a renewal keeps the secret and its value: only the ask goes.
+      await ctx.db.patch(row._id, { renewal: undefined });
+      await tellAskers(ctx, row.renewal.from, userId, formatVaultDeclined(row.name), `vault-declined:${String(row._id)}:${row.renewal.at}`);
+      return { removed: false, declined: true, short_id: row.short_id, name: row.name, status: row.status };
+    }
     if (args.only && row.status !== args.only) return { removed: false, short_id: row.short_id, name: row.name, status: row.status };
     // Deleting frees the name for a twin holding a value the agent chose; a request holds no value, so declining one stays open.
-    const held = row.status === "ready" ? askFirstRefusal(row, await isPerson(ctx), "deletes it") : null;
+    const held = row.status === "ready" ? heldForPerson(row, await isPerson(ctx), "deletes it") : null;
     if (held) return { error: held };
-    if (row.status === "requested") await tellAskers(ctx, row, userId, formatVaultDeclined(row.name), `vault-declined:${String(row._id)}`);
-    await recordSecretEvent(ctx, row, "deleted", { actor: userId });
+    if (row.status === "requested") await tellAskers(ctx, askersOf(row), userId, formatVaultDeclined(row.name), `vault-declined:${String(row._id)}`);
+    await recordSecretEvent(ctx, row, "deleted", { actor: userId, restricted: isRestricted(row.access as any) });
     for (const r of await ctx.db.query("secret_versions").withIndex("by_secret", (q) => q.eq("secret_id", row._id)).collect()) await ctx.db.delete(r._id);
     for (const r of await ctx.db.query("secret_values").withIndex("by_secret", (q) => q.eq("secret_id", row._id)).collect()) await ctx.db.delete(r._id);
     await clearApprovals(ctx, row, "all", `${row.name} was removed from the Vault`);
@@ -877,11 +961,10 @@ export const remove = mutation({
 
 /**
  * Ask first on or off. On, an agent's read from a session needs a person's
- * approval for that session (cliRead files the decision); a person's own
- * reveal on the web takes Touch ID instead (reveal). Anyone may turn it on, a
- * token included; turning it off takes a person signed in to the app, since an
- * api token is what the gated agent itself holds, and an ask_first_off grant
- * (passkeys.ts), since an agent may be driving that app, spent with the
+ * approval for that session (cliRead files the decision). Anyone may turn it
+ * on, a token included; turning it off takes a person signed in to the app,
+ * since an api token is what the gated agent itself holds, and, when the
+ * secret has Passkey on, an ask_first_off grant (passkeys.ts), spent with the
  * `grant` string the person's confirmation handed their client. The web's
  * dispatch side effect calls this.
  */
@@ -890,11 +973,10 @@ export const setAskFirst = mutation({
   handler: async (ctx, args) => {
     const userId = args.ask_first ? await requireCaller(ctx, args.api_token) : await getAuthUserId(ctx);
     if (!userId) return { error: "Only a person turns Ask first off: switch it off in the secret's panel on the Vault page" };
-    const row = await findSecret(ctx, userId, args.ref);
+    const row = await findSecret(ctx, userId, args.ref, "manage");
     if ("error" in row) return row;
     if (!!row.ask_first !== args.ask_first) {
-      // The person's own browser may be driven by an agent, so off takes a passkey too.
-      const refusal = args.ask_first ? null : await consumePresence(ctx, userId, "ask_first_off", String(row._id), args.grant);
+      const refusal = !args.ask_first && row.touch_id ? await consumePresence(ctx, userId, "ask_first_off", String(row._id), args.grant) : null;
       if (refusal) return { error: refusal };
       await ctx.db.patch(row._id, { ask_first: args.ask_first, ...metaStamp(row, userId) });
       await recordSecretEvent(ctx, row, args.ask_first ? "ask_first_on" : "ask_first_off", { actor: userId });
@@ -907,17 +989,39 @@ export const setAskFirst = mutation({
   },
 });
 
-async function liveVersions(ctx: any, secretId: Id<"secrets">, now: number): Promise<Doc<"secret_versions">[]> {
-  const rows: Doc<"secret_versions">[] = await ctx.db.query("secret_versions").withIndex("by_secret", (q: any) => q.eq("secret_id", secretId)).order("desc").collect();
-  return rows.filter((r) => r.expires_at > now);
-}
+/**
+ * Passkey on or off, independent of Ask first. On, revealing the value,
+ * approving an Ask first read of it and turning either guard off take a
+ * passkey. Anyone may turn it on; off takes a person signed in to the app and
+ * a touch_id_off grant. Open Ask first decisions follow the switch, so their
+ * Approve asks (or stops asking) for a passkey at once.
+ */
+export const setTouchId = mutation({
+  args: { api_token: v.optional(v.string()), ref: v.string(), touch_id: v.boolean(), grant: v.optional(v.string()) },
+  handler: async (ctx, args) => {
+    const userId = args.touch_id ? await requireCaller(ctx, args.api_token) : await getAuthUserId(ctx);
+    if (!userId) return { error: "Only a person turns Passkey off: switch it off in the secret's panel on the Vault page" };
+    const row = await findSecret(ctx, userId, args.ref, "manage");
+    if ("error" in row) return row;
+    if (!!row.touch_id !== args.touch_id) {
+      const refusal = args.touch_id ? null : await consumePresence(ctx, userId, "touch_id_off", String(row._id), args.grant);
+      if (refusal) return { error: refusal };
+      await ctx.db.patch(row._id, { touch_id: args.touch_id, ...metaStamp(row, userId) });
+      await recordSecretEvent(ctx, row, args.touch_id ? "touch_id_on" : "touch_id_off", { actor: userId });
+      const pending = await ctx.db.query("secret_approvals").withIndex("by_secret_conversation", (q) => q.eq("secret_id", row._id)).collect();
+      for (const a of pending) if (a.status === "pending") await refreshApprovalDecision(ctx, a.decision_id);
+    }
+    return { id: String(row._id), short_id: row.short_id, name: row.name, touch_id: args.touch_id };
+  },
+});
+
 
 /** A secret's previous values, newest first: metadata only. */
 export const versions = query({
   args: { api_token: v.optional(v.string()), ref: v.string() },
   handler: async (ctx, args): Promise<SecretVersionMeta[] | { error: string }> => {
     const userId = await requireCaller(ctx, args.api_token);
-    const row = await findSecret(ctx, userId, args.ref);
+    const row = await findSecret(ctx, userId, args.ref, "use");
     if ("error" in row) return row;
     const rows = await liveVersions(ctx, row._id, Date.now());
     const names = await namesOf(ctx, rows.map((r) => r.rotated_by));
@@ -934,9 +1038,9 @@ export const versions = query({
 export const restoreVersion = internalMutation({
   args: { user_id: v.id("users"), ref: v.string(), version: v.optional(v.string()), person: v.boolean() },
   handler: async (ctx, args) => {
-    const row = await findSecret(ctx, args.user_id, args.ref);
+    const row = await findSecret(ctx, args.user_id, args.ref, "manage");
     if ("error" in row) return row;
-    const held = askFirstRefusal(row, args.person, "restores an earlier value");
+    const held = heldForPerson(row, args.person, "restores an earlier value");
     if (held) return { error: held };
     const now = Date.now();
     const kept = await liveVersions(ctx, row._id, now);
@@ -954,6 +1058,9 @@ export const restoreVersion = internalMutation({
       value_enc: undefined,
       version_count: row.version_count ?? 1,
       fingerprint: ver.fingerprint,
+      value_digest: ver.value_digest,
+      // The value comes back with its exposure: anyone who held it then still does.
+      exposed_at: ver.exposed_at,
       signin_expires_at: ver.signin_expires_at,
       has_otp: ver.has_otp,
       updated_by: args.user_id,
@@ -1008,9 +1115,13 @@ export const request = mutation({
     /** Left out, a new request is a key and an open one keeps its kind. */
     kind: v.optional(kindValidator),
     why: v.optional(v.string()),
+    /** The stored value stopped working: ask a person to replace it in place, in whichever workspace holds it. */
+    renew: v.optional(v.boolean()),
     env: v.optional(v.array(v.string())),
     sites: v.optional(v.array(v.string())),
     conversation: v.optional(v.string()),
+    /** Who may use it once filled: a proposal the person filling it sees and may replace. */
+    access: v.optional(accessInputValidator),
     ...workspaceArgs,
   },
   handler: async (ctx, args) => {
@@ -1021,13 +1132,30 @@ export const request = mutation({
     const why = args.why?.trim() || undefined;
     const problem = metaProblem({ name, env, sites, note: why });
     if (problem) return { error: problem };
-    const where = await resolveWriteKey(ctx, userId, args);
-    if ("error" in where) return where;
     const conversation = await resolveConversation(ctx, userId, args.conversation);
     const now = Date.now();
+    if (args.renew) {
+      // Only an explicit renewal replaces a value: a plain ask for a name that exists is told it exists.
+      if (!why) return { error: `Say what failed with --why, so the person knows why ${name} needs a new value` };
+      const held = await findSecret(ctx, userId, name, "use", { status: "ready" });
+      if ("error" in held) return held;
+      if (held.status !== "ready") return { error: `${held.name} has no value yet (${held.short_id} is a request): ask without --renew` };
+      await ctx.db.patch(held._id, { renewal: renewalOf(held, userId, conversation?._id, why, now) });
+      await recordSecretEvent(ctx, held, "requested", { actor: userId, conversation_id: conversation?._id });
+      if (conversation) await notifyAsked(ctx, held, conversation, `needs a new ${held.name}: ${why}`);
+      return { id: String(held._id), short_id: held.short_id, name: held.name, workspace: held.workspace, requested: true, renewal: true };
+    }
+    // A name the caller cannot use, anywhere they hold it: ask its managers rather than file a second row.
+    const locked = await findSecret(ctx, userId, name, "see", { status: "ready", prefer: args.team_id ? `team:${args.team_id}` : undefined });
+    if (!("error" in locked) && locked.status === "ready" && !atLeast(await roleFor(ctx, userId, locked), "use")) {
+      if (!why) return { error: `Say what it is for with --why, so ${locked.name}'s managers know why your task needs it` };
+      return await fileAccessAsk(ctx, locked, userId, conversation, why);
+    }
+    const where = await resolveWriteKey(ctx, userId, args);
+    if ("error" in where) return where;
     let row = await byName(ctx, where.workspace, name);
     if (row?.status === "ready") {
-      return { exists: true, id: String(row._id), short_id: row.short_id, name, message: `${name} already exists (${row.short_id}): read it with cast vault get ${name}` };
+      return { exists: true, id: String(row._id), short_id: row.short_id, name, message: `${name} already exists (${row.short_id}): read it with cast vault get ${name}. If it stopped working, ask for a new value: cast vault request ${name} --renew --why "<what failed>"` };
     }
     // The first asker's kind decides the form the person fills: a later ask
     // naming another kind is refused rather than turning a login into a key.
@@ -1058,10 +1186,13 @@ export const request = mutation({
         updated_at: now,
       });
     } else {
+      const proposed = args.access && where.team_id ? await accessForWrite(ctx, where.workspace, args.access, userId, now, userId) : null;
+      if (proposed && "error" in proposed) return proposed;
       const short_id = await nextShortId(ctx.db as any, "sec");
       const id = await ctx.db.insert("secrets", {
         workspace: where.workspace,
         team_id: where.team_id,
+        ...(proposed ? { access: proposed.access } : {}),
         short_id,
         name,
         kind,
@@ -1081,21 +1212,7 @@ export const request = mutation({
     }
     await recordSecretEvent(ctx, row, "requested", { actor: userId, conversation_id: conversation?._id });
     if (kind === "signin") await ctx.scheduler.runAfter(0, internal.signinAutofill.asked, { workspace: row.workspace });
-    if (conversation) {
-      const people = await peopleFor(ctx, conversation);
-      await emitNotification(ctx as any, {
-        event_type: "permission_request",
-        // No actor: the asker is usually the person's own agent, and the
-        // router skips the actor, which would skip the one person to tell.
-        actor_name: conversation.title || "An agent",
-        entity_type: "conversation",
-        entity_id: String(conversation._id),
-        conversation_id: conversation._id,
-        message: `needs ${name} from the Vault${why ? `: ${why}` : ""}`,
-        link: `/vault?s=${row.short_id}`,
-        recipient_ids: people,
-      });
-    }
+    if (conversation) await notifyAsked(ctx, row, conversation, `needs ${name} from the Vault${why ? `: ${why}` : ""}`);
     return { id: String(row._id), short_id: row.short_id, name, requested: true };
   },
 });
@@ -1111,7 +1228,7 @@ export const request = mutation({
  */
 export const requestSigninCapture = mutation({
   // check: only count the site's cookies there (vault_check_signin), so the dialog shows what a share hands over before it is confirmed.
-  args: { site: v.string(), name: v.optional(v.string()), device_id: v.string(), check: v.optional(v.boolean()), ...workspaceArgs },
+  args: { site: v.string(), name: v.optional(v.string()), device_id: v.string(), check: v.optional(v.boolean()), access: v.optional(accessInputValidator), ...workspaceArgs },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) return { error: "Sign in to codecast to save a sign-in" };
@@ -1129,13 +1246,16 @@ export const requestSigninCapture = mutation({
     const devices = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
     const laptop = pickOnlineLocalDevice(devices as any, Date.now(), args.device_id);
     if (!laptop) return { error: "That laptop is not online: wake it or pick another, or sign in through the agent browser" };
+    const commandArgs = { site, ...(name ? { name } : {}), ...(where.team_id ? { team_id: where.team_id } : { personal: true }), ...(args.access && where.team_id ? { access: args.access } : {}) };
     const command_id = await ctx.db.insert("daemon_commands", {
       user_id: userId,
       command: args.check ? ("vault_check_signin" as const) : ("vault_capture_signin" as const),
-      args: JSON.stringify({ site, ...(name ? { name } : {}), ...(where.team_id ? { team_id: where.team_id } : { personal: true }) }),
+      args: JSON.stringify(commandArgs),
       created_at: Date.now(),
       target_device_id: laptop.device_id,
+      ...(args.check ? {} : { person_asked: true }),
     });
+    // The laptop's daemon names this command's id as `vouch` on its write, so a restricted sign-in's new value is the person's, once.
     return { command_id, device_id: laptop.device_id, label: laptop.label };
   },
 });
@@ -1147,7 +1267,7 @@ export const readTargets = internalQuery({
   handler: async (ctx, args) => {
     const rows: ({ id: Id<"secrets">; short_id: string; name: string; kind: SecretKind; workspace: string; env?: string[]; sites?: string[]; sites_by_token?: Id<"users">; value_updated_at: number } & ValueRef)[] = [];
     for (const ref of args.refs) {
-      const row = await findSecret(ctx, args.user_id, ref, { prefer: args.prefer });
+      const row = await findSecret(ctx, args.user_id, ref, "see", { prefer: args.prefer });
       if ("error" in row) return row;
       // A name and its sec-N are one secret: read, counted, logged and asked for once.
       if (rows.some((r) => r.id === row._id)) continue;
@@ -1161,80 +1281,6 @@ export const readTargets = internalQuery({
   },
 });
 
-const PURPOSE_PHRASE: Record<SecretReadPurpose, string> = {
-  get: "read it",
-  run: "run a command with it",
-  env: "export it into a shell",
-  otp: "make a 2FA code",
-  signin: "sign in",
-};
-
-/**
- * Ask first: every gated secret of an agent's read needs an approval for
- * that conversation. Without one, a decision is filed on the conversation
- * (or the open one reused, its why rewritten when a newer one comes) and the
- * read answers with it instead of values.
- * Only the conversation's owner reads under its approval, so naming someone
- * else's approved session lends nothing.
- */
-async function askFirstGate(
-  ctx: any,
-  userId: Id<"users">,
-  rows: SecretRow[],
-  conversationId: Id<"conversations"> | undefined,
-  purpose: SecretReadPurpose,
-  why: string | undefined,
-): Promise<SecretNeedsApproval | { error: string } | null> {
-  const gated = rows.filter((r) => r.ask_first);
-  if (!gated.length) return null;
-  const conversation: any = conversationId ? await ctx.db.get(conversationId) : null;
-  // An ended session's approval lends nothing: its id is visible to every other session of the user.
-  if (!conversation || !conversation.session_id || String(conversation.user_id) !== String(userId) || conversation.status !== "active") {
-    return { error: `${gated[0].name} is Ask first: a person approves each session's use, so read it from inside your own live agent session` };
-  }
-  const now = Date.now();
-  const approvals: { decision: string; secret: string }[] = [];
-  for (const row of gated) {
-    const existing = await ctx.db
-      .query("secret_approvals")
-      .withIndex("by_secret_conversation", (q: any) => q.eq("secret_id", row._id).eq("conversation_id", conversation._id))
-      .first();
-    if (approvalHolds(existing, conversation, now)) continue;
-    // The why is the agent's own words, so it is the context's first line rather than part of the question.
-    const reason = why?.trim() ? `Why: ${why.trim()}` : `To ${purpose === "signin" && row.sites?.[0] ? `sign in to ${row.sites[0]}` : PURPOSE_PHRASE[purpose]}.`;
-    const context_md = `${reason}\n\n${row.name} (${row.short_id}) is Ask first in the Vault. Approve lets this session read it until the session ends, for ${SECRET_APPROVAL_TTL_MS / 3_600_000} hours at most, and a new value asks again.`;
-    const open = existing?.status === "pending" ? await ctx.db.get(existing.decision_id) : null;
-    if (open?.status === "pending") {
-      // A newer why rewrites the open decision in place; a repeat without one leaves it as asked.
-      if (why?.trim() && open.context_md !== context_md) await ctx.db.patch(open._id, { context_md, updated_at: now });
-      approvals.push({ decision: open.short_id, secret: row.name });
-      continue;
-    }
-    const asked = await askCore(ctx, { userId: conversation.user_id }, {
-      session_id: conversation.session_id,
-      question: `${conversation.title || conversation.short_id || "A session"} asks to use ${row.name}`,
-      options: [{ label: APPROVE_FOR_SESSION }, { label: DENY }],
-      context_md,
-      category: "access",
-      blocking: true,
-    });
-    if (asked?.error) return { error: `Could not ask for ${row.name}: ${asked.error}` };
-    const fields = { decision_id: asked.id, status: "pending" as const, approved_by: undefined, at: now };
-    if (existing) await ctx.db.patch(existing._id, fields);
-    else await ctx.db.insert("secret_approvals", { secret_id: row._id, workspace: row.workspace, conversation_id: conversation._id, ...fields });
-    await recordSecretEvent(ctx, row, "approval_requested", { actor: userId, conversation_id: conversation._id, purpose, decision_id: asked.id });
-    approvals.push({ decision: asked.short_id, secret: row.name });
-  }
-  if (!approvals.length) return null;
-  const ids = approvals.map((a) => a.decision).join(", ");
-  const names = approvals.map((a) => a.secret).join(", ");
-  return {
-    needs_approval: approvals[0],
-    approvals,
-    message: `${names} ${approvals.length > 1 ? "are" : "is"} Ask first: a person approves this session in ${ids}. End your turn dormant naming ${ids}; the answer wakes you, then run the same command again.`,
-  };
-}
-
 export const recordReads = internalMutation({
   args: {
     user_id: v.id("users"),
@@ -1243,19 +1289,19 @@ export const recordReads = internalMutation({
     conversation_id: v.optional(v.id("conversations")),
     purpose: v.optional(purposeValidator),
     why: v.optional(v.string()),
-    // revealed: the Touch ID grant string an Ask first secret's reveal spends.
+    // revealed: the passkey grant string a passkey secret's reveal spends.
     grant: v.optional(v.string()),
   },
   handler: async (ctx, args): Promise<SecretNeedsApproval | { error: string } | null> => {
-    if (args.kind === "read") {
-      const rows = (await Promise.all(args.ids.map((id) => ctx.db.get(id)))).filter((r): r is SecretRow => !!r);
-      const held = await askFirstGate(ctx, args.user_id, rows, args.conversation_id, args.purpose ?? "get", args.why);
-      if (held) return held;
-    } else {
-      // A reveal of an Ask first secret takes a passkey: the click may be an agent driving the person's own browser.
+    // Access, outside input and Ask first, judged on the rows as they are now, before any value leaves.
+    const rows = (await Promise.all(args.ids.map((id) => ctx.db.get(id)))).filter((r): r is SecretRow => !!r);
+    const held = await readGate(ctx, args.user_id, rows, args.kind, args.conversation_id, args.purpose ?? "get", args.why);
+    if (held) return held;
+    if (args.kind === "revealed") {
+      // A reveal of a passkey secret takes a passkey: the click may be an agent driving the person's own browser.
       for (const id of args.ids) {
         const row = await ctx.db.get(id);
-        const refusal = row?.ask_first ? await consumePresence(ctx, args.user_id, "reveal", String(row._id), args.grant) : null;
+        const refusal = row?.touch_id ? await consumePresence(ctx, args.user_id, "reveal", String(row._id), args.grant) : null;
         if (refusal) return { error: refusal };
       }
     }
@@ -1268,11 +1314,42 @@ export const recordReads = internalMutation({
       // An Ask first value reaching this user's agents the first time joins their daemon's feed (redactionRows); a reveal reached only their screen.
       if (kind !== "revealed" && row.ask_first && !(await reachedUser(ctx, row, args.user_id))) await bumpRedaction(ctx, row.workspace);
       await recordSecretEvent(ctx, row, kind, { actor: args.user_id, conversation_id: args.conversation_id, purpose: args.purpose });
-      if (args.kind === "read") {
-        await ctx.db.patch(row._id, { last_used_at: now, last_used_by_conversation: args.conversation_id, use_count: (row.use_count ?? 0) + 1 });
-      }
+      if (args.kind === "read") await ctx.scheduler.runAfter(USE_TALLY_DELAY_MS, internal.secrets.tallyUse, { id: row._id, through: now });
     }
     return null;
+  },
+});
+
+/**
+ * A read leaves its use on the row later. Patching the row inside the read
+ * made every concurrent read of one secret conflict on it, and a burst (a
+ * fleet starting with the same key, 22 in one minute on 2026-12-02) failed
+ * the reads themselves after Convex's retries. The read's event is the
+ * record; `tallyUse` runs USE_TALLY_DELAY_MS later and folds the read events
+ * since the row's last_used_at into use_count, last_used_at and
+ * last_used_by_conversation. By then every read that started before the
+ * cutoff has committed, so nothing is counted twice or skipped, and the
+ * first tally of a burst counts it all: the later ones find nothing and
+ * write nothing.
+ */
+const USE_TALLY_DELAY_MS = 10_000;
+const USE_TALLY_SETTLE_MS = 3_000;
+const USE_KINDS = new Set(["read", "signed_in"]);
+
+export const tallyUse = internalMutation({
+  args: { id: v.id("secrets"), through: v.number() },
+  handler: async (ctx, args) => {
+    const row = await ctx.db.get(args.id);
+    if (!row) return 0;
+    const from = row.last_used_at ?? 0;
+    const through = Math.max(args.through, Date.now() - USE_TALLY_SETTLE_MS);
+    if (through <= from) return 0;
+    const events = await ctx.db.query("secret_events").withIndex("by_secret_at", (q) => q.eq("secret_id", args.id).gt("at", from).lte("at", through)).collect();
+    const uses = events.filter((e) => USE_KINDS.has(e.kind));
+    const last = uses.at(-1);
+    if (!last) return 0;
+    await ctx.db.patch(row._id, { last_used_at: last.at, last_used_by_conversation: last.conversation_id, use_count: (row.use_count ?? 0) + uses.length });
+    return uses.length;
   },
 });
 
@@ -1291,8 +1368,8 @@ async function openRows(ctx: any, rows: ({ name: string; workspace: string } & V
 /**
  * One secret's value for a signed-in person on the web. The reveal is
  * recorded before the value leaves. An Ask first secret's reveal spends a
- * reveal grant for it (passkeys.ts) with the `grant` string its Touch ID
- * confirmation handed this caller, so the press needs Touch ID.
+ * reveal grant for it (passkeys.ts) with the `grant` string its passkey
+ * confirmation handed this caller, so the press needs a passkey.
  */
 export const reveal = action({
   args: { ref: v.string(), grant: v.optional(v.string()) },
@@ -1368,78 +1445,15 @@ export const cliRead = action({
   },
 });
 
-/** Whether one of the user's own sessions holds a live approval (approvalHolds) to read this Ask first secret; with `live` false, whether any ever got one for its current value (a new value or a switch drops them). */
-async function approvedForUser(ctx: any, row: SecretRow, userId: Id<"users">, now: number, live = true): Promise<boolean> {
-  const approvals = await ctx.db.query("secret_approvals").withIndex("by_secret_conversation", (q: any) => q.eq("secret_id", row._id)).collect();
-  for (const a of approvals) {
-    if (a.status !== "approved") continue;
-    const conversation: any = await ctx.db.get(a.conversation_id);
-    if (conversation && String(conversation.user_id) === String(userId) && (!live || approvalHolds(a, conversation, now))) return true;
-  }
-  return false;
-}
-
-/**
- * Event kinds that mean a value reached a user's terminal or agents, which
- * puts an Ask first value in their daemon's feed: an agent of theirs read it
- * or signed in with it, or their daemon loaded it to redact. A reveal reached
- * the person's screen only and stays in the trail alone: the feed's token is
- * the gated agent's too, so counting it would hand a Touch ID reveal to the agent.
- */
-const FEED_KINDS = ["read", "signed_in", "redaction_sync"] as const;
-
-/** Whether a value of the row reached `userId` by one of `kinds`: by default its current value (since it was written); with `before`, one it held until then. */
-async function reachedUser(
-  ctx: any,
-  row: SecretRow,
-  userId: Id<"users">,
-  { kinds = FEED_KINDS, before }: { kinds?: readonly (typeof FEED_KINDS)[number][]; before?: number } = {},
-): Promise<boolean> {
-  for (const kind of kinds) {
-    const hit = await ctx.db
-      .query("secret_events")
-      .withIndex("by_secret_actor_kind_at", (q: any) => {
-        const at = q.eq("secret_id", row._id).eq("actor_user_id", userId).eq("kind", kind);
-        return before === undefined ? at.gte("at", valueVersion(row)) : at.lte("at", before);
-      })
-      .first();
-    if (hit) return true;
-  }
-  return false;
-}
-
-/**
- * The rows whose values go to the user's daemon, each with its current value
- * and the previous ones still restorable: a value rotated away after a leak
- * still sits in logs and files an agent may print. An Ask first secret goes
- * once its current value has reached the user's agents (an approval for one
- * of their sessions, a read, a copy already in their daemon; not their own
- * reveal on screen, FEED_KINDS) and stays until
- * a new value: an approval that lapsed, a session that ended or a switch to
- * Ask first after a leak leaves the value in agents' hands and terminals, so
- * it must stay redacted. A value it held before (kept) stays too, so a rotate
- * after a leak keeps the leaked value redacted. A user a value never reached
- * is not sent it, since the feed's token is the gated agent's too. `unsent`
- * marks a row whose current value this user's daemon has not loaded yet
- * (recordRedactionSync); a kept value was recorded when it was current. Value
- * refs only; the action loads the ciphertexts a batch at a time.
- */
 export const redactionRows = internalQuery({
   args: { user_id: v.id("users") },
   handler: async (ctx, args) => {
     const now = Date.now();
-    const rows: { id: Id<"secrets">; name: string; kind: SecretKind; workspace: string; values: ValueRef[]; unsent: boolean }[] = [];
+    const judge = await vaultAccessFor(ctx, args.user_id);
+    const rows: FeedRow[] = [];
     for (const r of await rowsFor(ctx, args.user_id)) {
-      if (r.status !== "ready" || !hasValue(r)) continue;
-      const held = !r.ask_first || (await approvedForUser(ctx, r, args.user_id, now, false)) || (await reachedUser(ctx, r, args.user_id));
-      const kept: ValueRef[] = [];
-      for (const ver of await liveVersions(ctx, r._id, now)) {
-        if (ver.workspace !== r.workspace) continue;
-        if (held || (await reachedUser(ctx, r, args.user_id, { before: ver.rotated_at }))) kept.push(valueRefOf(ver));
-      }
-      if (!held && !kept.length) continue;
-      const unsent = held && !(await reachedUser(ctx, r, args.user_id, { kinds: ["redaction_sync"] }));
-      rows.push({ id: r._id, name: r.name, kind: r.kind, workspace: r.workspace, values: held ? [valueRefOf(r), ...kept] : kept, unsent });
+      const row = await feedRow(ctx, r, args.user_id, judge, now);
+      if (row) rows.push(row);
     }
     return { version: await redactionVersionFor(ctx, args.user_id), rows };
   },
@@ -1454,12 +1468,22 @@ export const redactionRows = internalQuery({
  * approvals and reads out of the secret's activity within hours.
  */
 export const recordRedactionSync = internalMutation({
-  args: { user_id: v.id("users"), ids: v.array(v.id("secrets")) },
-  handler: async (ctx, args) => {
-    for (const id of args.ids) {
+  args: { user_id: v.id("users"), unsent: v.array(v.id("secrets")), by_role: v.array(v.id("secrets")) },
+  // Records each unsent value's first copy; rows held only by role are judged again, so a narrowing mid-fetch sends nothing.
+  handler: async (ctx, args): Promise<string[]> => {
+    const judge = await vaultAccessFor(ctx, args.user_id);
+    const dropped: string[] = [];
+    for (const id of args.by_role) {
       const row = await ctx.db.get(id);
-      if (row && !(await reachedUser(ctx, row, args.user_id, { kinds: ["redaction_sync"] }))) await recordSecretEvent(ctx, row, "redaction_sync", { actor: args.user_id });
+      if (!row || !atLeast(judge.roleOf(row), "use")) dropped.push(String(id));
     }
+    for (const id of args.unsent) {
+      if (dropped.includes(String(id))) continue;
+      const row = await ctx.db.get(id);
+      // Stamped no earlier than the value's version (a millisecond ahead of its write): a sync in that millisecond counts.
+      if (row && !(await reachedUser(ctx, row, args.user_id, { kinds: ["redaction_sync"] }))) await recordSecretEvent(ctx, row, "redaction_sync", { actor: args.user_id, at: Math.max(Date.now(), valueVersion(row)) });
+    }
+    return dropped;
   },
 });
 
@@ -1476,13 +1500,20 @@ export const redactionValues = action({
     if (!userId) return { error: "Unauthorized: run `cast auth` on this machine" };
     const got = await ctx.runQuery(internal.secrets.redactionRows, { user_id: userId });
     const values: { name: string; value: string }[] = [];
-    const unsent: Id<"secrets">[] = [];
     const encs = await loadCiphertexts(ctx, got.rows.flatMap((row) => row.values));
+    // Judged again, and each first copy recorded, before any value leaves.
+    const unsent = got.rows.filter((r) => r.unsent).map((r) => r.id);
+    const byRole = got.rows.filter((r) => r.byRole).map((r) => r.id);
+    const dropped = new Set<string>(unsent.length || byRole.length ? await ctx.runMutation(internal.secrets.recordRedactionSync, { user_id: userId, unsent, by_role: byRole }) : []);
     let at = 0;
     for (const row of got.rows) {
       const found = new Set<string>();
       let opened = false;
-      for (const enc of encs.slice(at, (at += row.values.length))) {
+      // A row judged away keeps only the kept versions that reached this user; its current value stays.
+      const keep = dropped.has(String(row.id)) ? new Set(row.ifDropped) : null;
+      const encsOf = encs.slice(at, (at += row.values.length));
+      for (const [i, enc] of encsOf.entries()) {
+        if (keep && !keep.has(i)) continue;
         const payload = enc ? await decryptSecret(enc, row.workspace) : null;
         if (!payload) continue;
         opened = true;
@@ -1490,9 +1521,7 @@ export const redactionValues = action({
       }
       if (!opened) continue;
       for (const value of found) values.push({ name: row.name, value });
-      if (row.unsent) unsent.push(row.id);
     }
-    if (unsent.length) await ctx.runMutation(internal.secrets.recordRedactionSync, { user_id: userId, ids: unsent });
     return { version: got.version, values };
   },
 });

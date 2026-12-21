@@ -31,6 +31,20 @@ function source(state: Parameters<typeof backend>[0]) {
 }
 
 describe("vault redaction source", () => {
+  test("while paused (a rejected token) no poll reaches the server and the held values stay", async () => {
+    const { calls, fetch } = backend({ version: "v1", values: [{ name: "stripe", value: "sk_vault_kept_123456" }] });
+    let paused = false;
+    const src = vaultRedactionSource({ endpoint: () => ({ siteUrl: SITE, apiToken: "tok", paused }), fetch });
+    expect(await src.refresh()).toBe(true);
+    paused = true;
+    for (let i = 0; i < 5; i++) expect(await src.refresh()).toBe(false);
+    expect(calls).toEqual({ version: 1, values: 1 });
+    expect(src.values().map((v) => v.value)).toEqual(["sk_vault_kept_123456"]);
+    paused = false;
+    await src.refresh();
+    expect(calls).toEqual({ version: 2, values: 1 });
+  });
+
   test("fetches values on first poll, refetches only when the version moves", async () => {
     const state = { version: "team:a=1", values: [{ name: "stripe", value: "sk_vault_9f8e7d6c5b4a" }] };
     const { src, calls } = source(state);

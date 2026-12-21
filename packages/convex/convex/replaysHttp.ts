@@ -31,9 +31,6 @@ import { sha256Hex } from "./lib/hash";
 import { admitIngestKey, ingestCorsHeaders, ingestJson, ingestRoute } from "./ingestHttp";
 import { REPLAY_LIMITS } from "@codecast/shared/contracts/replay";
 
-/** The path the SDK posts to, on either prefix the proxy forwards. */
-export const REPLAY_SIGN_PREFIXES = ["/cli/ingest/replay-sign/", "/api/ingest/replay-sign/"] as const;
-
 /** Sign requests a source may make per minute: a 60 chunk recording and its retries, several at once. */
 const SIGN_PER_MINUTE = 600;
 
@@ -158,9 +155,6 @@ export const replaySign = httpAction(async (ctx, request) => {
   if (!key) return ingestJson(404, { error: "not found" }, ingestCorsHeaders());
   return await handleReplaySign(ctx, request, key);
 });
-
-/** The path the web player and the CLI read one chunk through. */
-export const REPLAY_CHUNK_PATH = "/cli/replays/chunk";
 
 /**
  * GET /cli/replays/chunk?replay=<rp-N|id>&seq=<n>[&kind=dom]. The web signs in with its

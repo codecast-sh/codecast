@@ -1,8 +1,12 @@
 import "./test-helpers/isolatedTmuxServer.js";
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
+import { paneCommand } from "./workflow/runResume.js";
+import { readPaneExit, RUNNER_EXIT_MARK } from "./tmuxRoute.js";
 import { spawnSync } from "./proc.js";
+import { pollUntil } from "./test-helpers/pollUntil.js";
 import { tmuxRun, tmuxRunAsync } from "./tmux.js";
 import { sessionServerSockets, tmuxSocketDir, withTmuxSession } from "./tmuxRoute.js";
 
@@ -16,6 +20,8 @@ const orphaned = `wf-e2e${run}`;
 // Generous timeouts: these run beside a busy fleet.
 const on = { env: { CODECAST_TMUX_PER_SESSION: "1" }, timeout: 60_000 };
 const slow = { timeout: 60_000 };
+// Well under the 20s a start that never sees its session waits before it gives up.
+const SERVER_START_WAIT_MS = 10_000;
 const socketPath = (session: string) => path.join(tmuxSocketDir(), `cast-${session}`);
 // A raw client must be handed the environment: without one it does not see the
 // private TMUX_TMPDIR the preload set, and reaches the machine's real server.
@@ -112,6 +118,28 @@ describe("one tmux server per agent session", () => {
     expect(sessionServerSockets()).not.toContain(`cast-${second}`);
   });
 
+  // 2026-12-15: a scheduled run reuses its pane name and kills the last run's
+  // session right before its new-session, which reached the exiting server
+  // ("server exited unexpectedly", "duplicate session", "can't find pane").
+  test("a kill that ends a session's server returns once the server is gone, so the same name starts again at once", async () => {
+    const reused = `ct-claude-reuse${run}`;
+    const serverPid = () => Number((spawnSync("pgrep", ["-f", `tmux -L cast-${reused} `], { encoding: "utf-8" }).stdout ?? "").trim().split("\n")[0]);
+    const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    for (const kill of [() => tmuxRun(["kill-session", "-t", reused], slow), () => tmuxRunAsync(["kill-session", "-t", reused], slow)]) {
+      expect((await tmuxRunAsync(["new-session", "-d", "-s", reused, "-x", "80", "-y", "20"], on)).status).toBe(0);
+      const pid = serverPid();
+      expect(pid).toBeGreaterThan(1);
+      expect((await kill()).status).toBe(0);
+      expect(alive(pid)).toBe(false);
+      expect(fs.existsSync(socketPath(reused))).toBe(false);
+    }
+    for (let i = 0; i < 5; i++) {
+      expect((await tmuxRunAsync(["new-session", "-d", "-s", reused, "-x", "80", "-y", "20"], on)).status).toBe(0);
+      expect((await tmuxRunAsync(["send-keys", "-t", reused, "-l", "true"], slow)).status).toBe(0);
+      expect((await tmuxRunAsync(["kill-session", "-t", reused], slow)).status).toBe(0);
+    }
+  });
+
   test("with the switch off an agent session stays on the shared server", () => {
     const plain = `cc-claude-plain${run}`;
     expect(tmuxRun(["new-session", "-d", "-s", plain], { env: { CODECAST_TMUX_PER_SESSION: "0" }, timeout: 60_000 }).status).toBe(0);
@@ -131,5 +159,30 @@ describe("one tmux server per agent session", () => {
     await tmuxRunAsync(["new-session", "-d", "-s", orphaned, "-x", "80", "-y", "20"], on);
     expect(servers()).toEqual([first]);
     expect(rawTmux(["-L", `cast-${orphaned}`, "has-session", "-t", `=${orphaned}`])).toBe(0);
+  });
+
+  // A runner whose pane command exits within the first poll ends its session and server before has-session sees
+  // them: the start used to wait out its 20s and throw "did not start", hiding the cause the launch log held.
+  test("a pane whose command ends at once counts as started, and its launch log says why", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pane-exit-"));
+    try {
+      for (const [i, argv, code] of [[1, ["/bin/sh", "-c", "echo boom >&2; exit 3"], 3], [2, ["/no/such/cast"], 127]] as const) {
+        const log = path.join(dir, `${i}.log`);
+        fs.writeFileSync(log, `${RUNNER_EXIT_MARK} 0 1\n`);
+        const session = `wf-e2e-exit${i}${run}`;
+        const t0 = Date.now();
+        const cmd = ["new-session", "-d", "-s", session, ...paneCommand([...argv], { log, path: process.env.PATH ?? "" })];
+        const r = i === 1 ? await tmuxRunAsync(cmd, on) : tmuxRun(cmd, on);
+        expect(r.status).toBe(0);
+        expect(Date.now() - t0).toBeLessThan(SERVER_START_WAIT_MS);
+        // new-session can return before the wrapper writes the exit line (Linux CI, run 50108887739); the seeded
+        // `0` line is cleared by the wrapper's awk on start, so wait for this command's code.
+        await pollUntil(() => readPaneExit(log)?.code === code, `pane ${i}'s exit line`).catch(() => {});
+        expect(readPaneExit(log)?.code).toBe(code);
+        if (i === 1) expect(readPaneExit(log)?.stderr).toEqual(["boom"]);
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -48,10 +48,10 @@ describe("agent switch notice", () => {
     const body = formatAgentSwitchNotice({
       toAgent: "codex",
       fromAgent: "codex",
-      toModel: "gpt-5.4",
-      fromModel: "gpt-5.4",
+      toModel: "gpt-6.2-sol",
+      fromModel: "gpt-6.2-sol",
     });
-    expect(parseAgentSwitchNotice(body)).toEqual({ toLabel: "Codex · GPT-5.4" });
+    expect(parseAgentSwitchNotice(body)).toEqual({ toLabel: "Codex · GPT-6.2 Sol" });
   });
 
   test("rejects ordinary user text", () => {
@@ -64,7 +64,7 @@ describe("model display", () => {
   test("maps stored claude ids and picker keys to the picker label", () => {
     expect(modelDisplayLabel("claude_code", "opus")).toBe("Opus");
     expect(modelDisplayLabel("claude_code", "claude-opus-4-8")).toBe("Opus");
-    expect(modelDisplayLabel("codex", "gpt-5.4")).toBe("GPT-5.4");
+    expect(modelDisplayLabel("codex", "gpt-6.3-astra")).toBe("GPT-6.3 Astra");
     expect(modelDisplayLabel("claude_code", "default")).toBeUndefined();
   });
 });

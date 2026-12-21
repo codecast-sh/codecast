@@ -4,6 +4,7 @@
 // a change takes when every station passes. The CLI's pool (`cast flow ls`,
 // `cast flow show`) and the web's (the Flows view, the flow widgets) read
 // flows through this one function. Pure.
+import { LIBRARY_FLOW_GRAPHS } from "./libraryFlowGraphs.generated";
 
 /** The id prefix a segment's stations take inside the graph that uses it (parser.ts SEGMENT_SEP). */
 export const SEGMENT_SEP = "__";
@@ -36,6 +37,8 @@ export type FlowNodeIn = {
   fold?: boolean;
   /** A side-route person's step: what makes a run ask, finishing "Asks you if …" (`asks_if="it edits CI"`). */
   asks_if?: string;
+  /** A subagent: the station whose session may start it (drawn on that step, never as a step). */
+  subagent_of?: string;
 };
 export type FlowEdgeIn = { from: string; to: string; label?: string; condition?: string };
 
@@ -87,6 +90,22 @@ export function flowGraphAttr(source: string | null | undefined, key: string): s
   return m ? (m[1] ?? m[2] ?? null) : null;
 }
 
+/**
+ * One graph attribute as the flow runs with it, for a reader holding no parser: the source's own, else, for a variant
+ * that leaves it unset, the library flow its `extends` names (cli parser.ts inherit: a variant's graph attributes
+ * override its base's one by one). Codecast's own Change is only `graph [extends="change"]` plus its stations, and it
+ * takes a branch and is a line because the library's Change is. Only a bare name reads the library (the parser reads a
+ * name with `.cast` or a path as a file beside the variant), and a repository file of that name beside it, or a flow
+ * only the team's pool holds, is not known here: then the source's own attributes are all that reads. `extends` and
+ * `serves` are a file's own.
+ */
+export function flowRunAttr(source: string | null | undefined, key: string): string | null {
+  const own = flowGraphAttr(source, key);
+  if (own !== null || key === "extends" || key === "serves") return own;
+  const base = flowGraphAttr(source, "extends");
+  return base && /^[\w-]+$/.test(base) && Object.prototype.hasOwnProperty.call(LIBRARY_FLOW_GRAPHS, base) ? LIBRARY_FLOW_GRAPHS[base][key] ?? null : null;
+}
+
 /** The flows a DOT source composes as segments (`flow="<slug>"` on a node), by slug, each once, for a reader holding no parser. */
 export function flowSegmentSlugs(source: string | null | undefined): string[] {
   const out = new Set<string>();
@@ -100,8 +119,8 @@ export function flowSegmentSlugs(source: string | null | undefined): string[] {
  * for its own change does.
  */
 export function sourceTakesSessionChange(source: string | null | undefined): boolean {
-  if (!/\bbranch\b/.test(flowGraphAttr(source, "takes") ?? "")) return false;
-  return flowGraphAttr(source, "kind") === "line" || /\bflow\s*=\s*"?ship(?:"|[\s,;\]])/.test(source ?? "");
+  if (!/\bbranch\b/.test(flowRunAttr(source, "takes") ?? "")) return false;
+  return flowRunAttr(source, "kind") === "line" || /\bflow\s*=\s*"?ship(?:"|[\s,;\]])/.test(source ?? "");
 }
 
 /** The nodes a source fills with steps it writes in place (`subgraph <node> { ... }`), for a reader holding no parser. */
@@ -163,6 +182,8 @@ export function foldFlow(nodes: ReadonlyArray<FlowNodeIn>, edges: ReadonlyArray<
   const top = new Map<string, FlowNodeIn>();
   const steps = new Map<string, number>();
   for (const n of nodes) {
+    // A subagent is a helper of its station's session, never a station (flowDiagram draws it on that step).
+    if (n.subagent_of) continue;
     const t = segmentTopOf(n.id);
     if (t === n.id) top.set(t, n);
     else if (!n.segment_exit && n.type !== "exit") steps.set(t, (steps.get(t) ?? 0) + 1);
@@ -272,14 +293,43 @@ const RETIRED_FLOWS: Readonly<Record<string, string>> = {
 export const retiredFlowLine = (slug: string): string | null =>
   Object.prototype.hasOwnProperty.call(RETIRED_FLOWS, slug) ? `${slug} is no longer in the library: use ${RETIRED_FLOWS[slug]}` : null;
 
+/** A pool without the flows its team retired (teams.retired_flows, `cast flow retire`): what `cast flow ls`, session
+ *  start's <flows> line and the Flows page list. A repository's own flow of that name stays, since its checkout names
+ *  it; a run already on a retired flow is untouched. */
+export function unretired<F extends { slug: string; where?: string }>(pool: ReadonlyArray<F>, retired: ReadonlyArray<string> | null | undefined): F[] {
+  const out = new Set(retired ?? []);
+  return out.size ? pool.filter((f) => f.where === "repo" || !out.has(f.slug)) : pool.slice();
+}
+
 /** Can a session's own change run through it? A flow that takes a branch can (the run freezes the session's edits onto one). */
 export const takesSessionChange = (flow: { takes: ReadonlyArray<string> }) => flow.takes.includes("branch");
 
+/** The Ship of a personal workspace: reviewed, landed on main and deployed the way the project's docs say, with no pull request. */
+export const PERSONAL_FLOW_SLUG = "personal";
+
+/**
+ * A pool in its workspace's terms. A personal workspace (a directory no team shares, no --team) ships through
+ * `personal` in place of the shipped `change`, unless the repository has its own `change`, which still wins; a team's
+ * pool never offers the shipped `personal`.
+ */
+export function workspacePool<F extends { slug: string; where?: string }>(pool: ReadonlyArray<F>, personal: boolean): F[] {
+  const shipped = (slug: string) => (f: F) => f.slug === slug && f.where === "shipped";
+  // A repository's own `change` is its Ship in every workspace, so the shipped personal one is not offered beside it.
+  if (!personal || pool.some((f) => f.slug === CHANGE_FLOW_SLUG && f.where === "repo")) return pool.filter((f) => !shipped(PERSONAL_FLOW_SLUG)(f));
+  return pool.some(shipped(PERSONAL_FLOW_SLUG)) ? pool.filter((f) => !shipped(CHANGE_FLOW_SLUG)(f)) : pool.slice();
+}
+
+/** The flow a name runs in a pool: `change` is the personal Ship where the pool has no `change` (a personal workspace's, workspacePool). */
+export function shipFlowSlug(pool: ReadonlyArray<{ slug: string }>, slug: string): string {
+  return slug === CHANGE_FLOW_SLUG && !pool.some((f) => f.slug === CHANGE_FLOW_SLUG) && pool.some((f) => f.slug === PERSONAL_FLOW_SLUG) ? PERSONAL_FLOW_SLUG : slug;
+}
+
 /** The workspace's default flow out of a pool (flows.md FL4): the slug it set when that flow is in the pool and takes a
- *  session's change, else Change, else the first that does. The web's pickers and a nameless `cast flow run` both read it. */
+ *  session's change, else Change (the personal Ship in a personal workspace's pool), else the first that does. The
+ *  web's pickers and a nameless `cast flow run` both read it. */
 export function defaultFlowOf<F extends { slug: string; takes: ReadonlyArray<string> }>(pool: ReadonlyArray<F>, workspaceSlug: string | null | undefined): F | null {
   const ok = (slug: string | null | undefined) => {
-    const f = slug ? pool.find((p) => p.slug === slug) : undefined;
+    const f = slug ? pool.find((p) => p.slug === shipFlowSlug(pool, slug)) : undefined;
     return f && takesSessionChange(f) ? f : null;
   };
   return ok(workspaceSlug) ?? ok(CHANGE_FLOW_SLUG) ?? pool.find(takesSessionChange) ?? null;

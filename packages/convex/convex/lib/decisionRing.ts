@@ -1,14 +1,24 @@
 // What a decision card's phone push says, and whether it still should. A leaf
 // (no pushRouter import), so the push flush can re-check a staged card push
 // without closing a cycle through lib/decisionPush.ts.
+import { parkedNow, type ParkFields } from "@codecast/shared/contracts/decisionPark";
 import type { Id } from "../_generated/dataModel";
 import { CARD_GATE_NODE_ID } from "@codecast/shared/contracts/changeCard";
+import { decisionPushOn } from "@codecast/shared/contracts";
 
 type Ctx = { db: any };
 
 export const DECISION_PUSH_TYPE = "decision_waiting";
 
 type Card = { _id: any; question: string; short_id?: string; status: string; blocking: boolean; silent?: boolean; trial?: boolean };
+
+/** Whether a person parked their queue row (snoozed to a time, or on a thing) and it has not come back yet. */
+export { parkedNow };
+
+/** Whether a decision's queue row waits on this person now: theirs, pending, and not snoozed. */
+export function queueRowWaits(row: { user_id: unknown; status: string } & ParkFields, userId: unknown, now: number = Date.now()): boolean {
+  return String(row.user_id) === String(userId) && row.status === "pending" && !parkedNow(row, now);
+}
 
 /** A card that rings a phone: open, parking its session, a person's to answer (not a pointer card, not a trial's). */
 export function ringsPhone(d: Card): boolean {
@@ -37,14 +47,14 @@ async function cardsWaitingOn(ctx: Ctx, conversationId: Id<"conversations">, use
       .query("decision_inbox")
       .withIndex("by_decision", (q: any) => q.eq("decision_id", d._id))
       .collect();
-    if (queued.some((r: any) => String(r.user_id) === String(userId) && r.status === "pending")) n++;
+    if (queued.some((r: any) => queueRowWaits(r, userId))) n++;
   }
   return n;
 }
 
 /** Whether this person's "waiting for you" would repeat a card that already rang them. */
-export async function cardRangFor(ctx: Ctx, conversationId: Id<"conversations">, user: { _id: Id<"users">; notification_preferences?: { mention?: boolean } }): Promise<boolean> {
-  if (user.notification_preferences?.mention === false) return false;
+export async function cardRangFor(ctx: Ctx, conversationId: Id<"conversations">, user: { _id: Id<"users">; notification_preferences?: { mention?: boolean; decision?: boolean } }): Promise<boolean> {
+  if (!decisionPushOn(user.notification_preferences)) return false;
   return (await cardsWaitingOn(ctx, conversationId, user._id)) > 0;
 }
 
@@ -108,7 +118,7 @@ export async function liveDecisionPush<R extends { user_id: any; title: string; 
       .query("decision_inbox")
       .withIndex("by_decision", (q: any) => q.eq("decision_id", d._id))
       .collect();
-    if (queued.some((r: any) => String(r.user_id) === String(row.user_id) && r.status === "pending")) live.push(d);
+    if (queued.some((r: any) => queueRowWaits(r, row.user_id))) live.push(d);
   }
   if (live.length === 0) return null;
   if (live.length === ids.length) return row;

@@ -204,6 +204,10 @@ export type UnreadTally = {
   /** How many lines mention the viewer, wherever they live. This is the count
    *  allowed to shout. */
   mentions: number;
+  /** The mentions on lines the room's own timeline shows (a root, or a reply
+   *  also sent to the channel): what reading the room clears. A mention in a
+   *  thread reply is the thread's. */
+  roomMentions: number;
 };
 
 /** A chat row as the server stores it and every client caches it: the fields
@@ -253,15 +257,20 @@ export function tallyUnread(
   }
   let unread = 0;
   let mentions = 0;
+  let roomMentions = 0;
   for (const m of rows) {
     if (m.user_id === viewerId) continue;
     if (lastReadAt !== undefined && m.created_at <= lastReadAt) continue;
     if (m.created_at < ownAt) continue;
     if (!isUnreadNews(m)) continue;
-    if (m.thread_root_id === undefined || m.broadcast === true) unread++;
-    if (opts.isDm || m.mention_scope === "here" || mentionUserIds(m.mentions).includes(viewerId)) mentions++;
+    const onRoom = m.thread_root_id === undefined || m.broadcast === true;
+    if (onRoom) unread++;
+    if (opts.isDm || m.mention_scope === "here" || mentionUserIds(m.mentions).includes(viewerId)) {
+      mentions++;
+      if (onRoom) roomMentions++;
+    }
   }
-  return { unread, mentions };
+  return { unread, mentions, roomMentions };
 }
 
 const isPersonLine = (m: UnreadRow) => !m.author_kind || m.author_kind === "user";
@@ -299,6 +308,9 @@ export type ToastDecisionInput = {
   activeThreadRootId?: string;
   /** The thread this message belongs to, if any. */
   threadRootId?: string;
+  /** A thread reply that was also sent to the channel: it is a channel post
+   *  as well, so the room's notify level applies to it. */
+  broadcast?: boolean;
   /** The viewer has posted in this thread, so replies to it are addressed to
    *  them in every sense that matters. */
   viewerInThread?: boolean;
@@ -347,6 +359,7 @@ export function chatToastTier(input: ToastDecisionInput): ChatToastTier {
     activeChannelId,
     activeThreadRootId,
     threadRootId,
+    broadcast,
     viewerInThread,
     isDm,
     answersViewer,
@@ -384,6 +397,10 @@ export function chatToastTier(input: ToastDecisionInput): ChatToastTier {
   if (addressed) return "loud";
 
   if (channelMuted || notifyLevel === "mentions") return "silent";
+  // A reply in a thread you are not part of is not a post to the room: the
+  // server's "all" level (chat_post) and the channel's unread count both leave
+  // it out, as Slack's "All new posts" does. Also sent to the channel, it is.
+  if (threadRootId && !broadcast) return "silent";
   // The room is busy. Let it be a badge until it settles.
   if (recentToastsFromChannel >= QUIET_TOAST_BURST_CAP) return "silent";
   return "quiet";

@@ -279,11 +279,17 @@ export function contextBannerContent(shownAs: string | null | undefined): string
   return shown ? `${CONTEXT_BANNER_PREFIX} · ${shown}` : CONTEXT_BANNER_PREFIX;
 }
 
-// Auth subset — the user can act by re-running /login. "Login expired" covers
-// the CLI's expired-grant banner forms ("Login expired · Please run /login",
-// "Login expired · run /login").
+// Auth subset: the account the session runs on cannot serve it, and another
+// account (or a fresh /login) is the cure. "Login expired" covers the CLI's
+// expired-grant banner forms ("Login expired · Please run /login", "Login
+// expired · run /login"). The subscription refusals are the account itself
+// gone: "Claude Code can't use your Claude subscription, usually because your
+// plan has ended or a payment is past due · Pay or renew at …" (the SDK's
+// oauth_org_not_allowed, seen 2026-12-18 on a pool account whose plan lapsed)
+// and "Your organization has disabled Claude subscription access". Retrying
+// on that account never works, so they park for the account switch.
 const AUTH_BANNER_RE =
-  /^(?:please run \/login|login expired\b|not logged in|invalid api key|credit balance is too low|oauth (?:token|authentication))/i;
+  /^(?:please run \/login|login expired\b|not logged in|invalid api key|credit balance is too low|oauth (?:token|authentication)|claude code can['’]t use your claude subscription\b|your organization has disabled claude subscription access\b)/i;
 
 // Usage/session/spend limit banners. Real-world forms:
 //   "You've hit your session limit · resets 11:30pm (America/New_York)"

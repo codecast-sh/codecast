@@ -3,46 +3,15 @@ import { internalMutation, internalAction, internalQuery, type ActionCtx, type M
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { isRefusalProse } from "./idleSummary";
+import { isRefusalProse } from "./lib/summaryProse";
 import { isHostedAgentType, isToolResultCarrier, parseWorkflowHarnessFrame } from "@codecast/shared/contracts";
+import { withoutNewSessionPreamble } from "@codecast/shared/contracts/priorityNewSession";
 import { callModel, CHEAP_MODEL, type SurfaceRequest } from "./lib/anthropic";
 import { earlierTitlesAfter } from "./searchCore";
 import { redactSecrets } from "./redact";
-
-// Floor between generateTitle schedulings for one conversation. The
-// no-subtitle fallback fires on every sync batch of an untitled conversation;
-// without a floor, one busy untitled session enqueues a job per batch (~1/s),
-// and once the scheduler lags, subtitles stop being written, which makes every
-// active conversation untitled — jobs then arrive faster than they run and the
-// queue never recovers (the 2026-07 scheduler wedge). The stamp starts unset,
-// so a new session still gets its first title at message 2.
-const TITLE_GEN_MIN_INTERVAL_MS = 5 * 60 * 1000;
-
-// Single gate for scheduling title generation from message writes. Covers the
-// count milestones for every count in (prevMessageCount, newMessageCount] plus
-// the no-subtitle self-heal, then rate-limits by title_gen_scheduled_at.
-export async function maybeScheduleTitleGeneration(
-  ctx: MutationCtx,
-  conversation: Doc<"conversations">,
-  prevMessageCount: number,
-  newMessageCount: number,
-): Promise<void> {
-  if (conversation.skip_title_generation) return;
-  let shouldGen = false;
-  for (let c = prevMessageCount + 1; c <= newMessageCount; c++) {
-    if (shouldGenerateTitle(c)) { shouldGen = true; break; }
-  }
-  if (!shouldGen && conversation.subtitle === undefined && newMessageCount > 2) {
-    shouldGen = true;
-  }
-  if (!shouldGen) return;
-  const now = Date.now();
-  if (now - (conversation.title_gen_scheduled_at ?? 0) < TITLE_GEN_MIN_INTERVAL_MS) return;
-  await ctx.db.patch(conversation._id, { title_gen_scheduled_at: now });
-  await ctx.scheduler.runAfter(0, internal.titleGeneration.generateTitle, {
-    conversation_id: conversation._id,
-  });
-}
+import { askClassifier } from "./lib/priorityClassifierHook";
+import { isLowSignalPrompt, extractTitleJson } from "./lib/titleText";
+import { firstPromptOf } from "./lib/titleSchedule";
 
 /** A hosted turn's answer has landed in full: name the conversation from it
  *  now. The count milestone at message 2 fires while the reply is still
@@ -84,6 +53,8 @@ export const setTitleAndSubtitle = internalMutation({
     }
     if (Object.keys(patch).length === 0) return;
     await ctx.db.patch(args.conversation_id, patch);
+    // A first title places the session under a milestone (lib/priorityClassifierHook).
+    if (patch.title) await askClassifier(ctx, { ...conv, ...patch }, "title");
     // A project named after this session (started with the new project
     // switch) takes the session's title until a person renames it.
     if (patch.title && conv.project_id) {
@@ -329,7 +300,7 @@ export const sweepFirstPrompts = internalMutation({
       if (c.first_prompt || (c.message_count ?? 0) === 0) continue;
       const opening = firstPromptOf(await ctx.db
         .query("messages")
-        .withIndex("by_conversation_id", (q) => q.eq("conversation_id", c._id))
+        .withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", c._id))
         .order("asc")
         .take(12));
       if (!opening) continue;
@@ -353,42 +324,6 @@ export const sweepFirstPrompts = internalMutation({
 const SPINE_BUCKETS = 12;
 const SPINE_PER_BUCKET = 4;
 const SPINE_END_FETCH = 10;
-
-// User rows that are real prompts but carry no topic signal — interruption
-// markers, bare image sends, background-task callbacks, import notices, fork
-// scaffolding, and a workflow subagent's relay of the request that started
-// the run (every agent in the run carries the same one; its own computed task
-// follows). They'd waste spine slots and anchor the model on noise.
-export function isLowSignalPrompt(content: string): boolean {
-  const t = content.trimStart();
-  return (
-    parseWorkflowHarnessFrame(t)?.kind === "user request" ||
-    t.startsWith("[Request interrupted") ||
-    t.startsWith("<task-notification>") ||
-    t.startsWith("<fork-boilerplate>") ||
-    t.startsWith("[Codecast import]") ||
-    /^\[image\]$/i.test(t.trim())
-  );
-}
-
-// The opening of the first prompt a session was given, for search
-// (conversations.first_prompt): what the session was when it began, which its
-// title stops saying once the work moves on. A workflow subagent's first
-// prompt is its computed task, without the harness's frame line. `rows` are
-// oldest first. Stamped once by the message writers, while the session is
-// young enough that the batch at hand holds its opening.
-const FIRST_PROMPT_CHARS = 400;
-export const FIRST_PROMPT_STAMP_WINDOW = 50;
-export function firstPromptOf(
-  rows: ReadonlyArray<{ role: string; content?: string | null; tool_results?: readonly unknown[] | null }>,
-): string | undefined {
-  for (const m of rows) {
-    if (m.role !== "user" || !m.content || isToolResultCarrier(m) || isLowSignalPrompt(m.content)) continue;
-    const text = (parseWorkflowHarnessFrame(m.content.trimStart())?.body ?? m.content).replace(/\s+/g, " ").trim();
-    if (text) return text.slice(0, FIRST_PROMPT_CHARS);
-  }
-  return undefined;
-}
 
 // The fields of a message row the title selector reads. A database row fits,
 // and so does a row an eval rebuilt from `/cli/read`.
@@ -483,8 +418,9 @@ export function selectTitleInput(
   const llmTitled = !conversation.title_is_custom && !!conversation.subtitle;
 
   // A workflow subagent's task opens with a header of harness boilerplate
-  // longer than the excerpt the model sees; read past it to the task.
-  const text = (m: TitleRow) => ({ role: m.role, content: parseWorkflowHarnessFrame(m.content)?.body ?? m.content });
+  // longer than the excerpt the model sees, and a priority's New session with
+  // a preamble that says nothing about the work; read past both to the task.
+  const text = (m: TitleRow) => ({ role: m.role, content: withoutNewSessionPreamble(parseWorkflowHarnessFrame(m.content)?.body ?? m.content ?? "") });
   return {
     spine: spine.map(text),
     recent: recent.map(text),
@@ -492,6 +428,21 @@ export function selectTitleInput(
     messageCount: conversation.message_count ?? 0,
     ...(isHostedAgentType(conversation.agent_type) ? { hosted: true } : {}),
   };
+}
+
+/** The opening of a session that has not started: a worker's brief held for
+ *  its subagent slot, then the first messages held for its start. */
+async function heldOpening(ctx: { db: any }, conversation: Doc<"conversations">): Promise<TitleRow[]> {
+  const rows: TitleRow[] = [];
+  const brief = conversation.subagent_queued_start?.prompt;
+  if (typeof brief === "string" && brief.trim()) rows.push({ _id: `${conversation._id}:brief`, role: "user", content: brief, timestamp: conversation._creationTime });
+  const held = await ctx.db
+    .query("pending_messages")
+    .withIndex("by_conversation_created", (q: any) => q.eq("conversation_id", conversation._id))
+    .order("asc")
+    .take(5);
+  for (const m of held) if (m.content?.trim() && m.status !== "cancelled") rows.push({ _id: String(m._id), role: "user", content: m.content, timestamp: m.created_at });
+  return rows;
 }
 
 export const getConversationForTitle = internalQuery({
@@ -523,7 +474,7 @@ export const getConversationForTitle = internalQuery({
     const firstPrompts = await userPrompts("asc").take(SPINE_END_FETCH);
     const lastPrompts = await userPrompts("desc").take(SPINE_END_FETCH);
 
-    const spineRows: Doc<"messages">[] = [...firstPrompts, ...lastPrompts];
+    const spineRows: TitleRow[] = [...firstPrompts, ...lastPrompts];
     const lo = firstPrompts[0]?.timestamp;
     const hi = lastPrompts[0]?.timestamp;
     if (lo !== undefined && hi !== undefined) {
@@ -551,11 +502,15 @@ export const getConversationForTitle = internalQuery({
 
     const latest = await ctx.db
       .query("messages")
-      .withIndex("by_conversation_id", (q) =>
+      .withIndex("by_conversation_timestamp", (q) =>
         q.eq("conversation_id", args.conversation_id)
       )
       .order("desc")
       .take(20);
+
+    // A session still waiting to start has no transcript: read the words it
+    // will start with (lib/provisionalTitle titleWaitingSession).
+    if (latest.length === 0) spineRows.push(...(await heldOpening(ctx, conversation)));
 
     return selectTitleInput({ spine: spineRows, latest }, conversation);
   },
@@ -678,29 +633,6 @@ export function buildTitleMessageContext(
   return sections.join("\n\n");
 }
 
-// Pull the {"title", "subtitle"} object out of a model response. The model
-// occasionally wraps the JSON in a fence or a preamble (or answers the
-// conversation instead) — take the outermost brace span and parse that. A null
-// here means skip the update; raw text must never become a title.
-export function extractTitleJson(
-  text: string,
-): { title?: string; subtitle?: string; short_title?: string } | null {
-  const start = text.indexOf("{");
-  const end = text.lastIndexOf("}");
-  if (start === -1 || end <= start) return null;
-  try {
-    const parsed = JSON.parse(text.slice(start, end + 1));
-    if (typeof parsed !== "object" || parsed === null) return null;
-    return {
-      title: typeof parsed.title === "string" ? parsed.title : undefined,
-      subtitle: typeof parsed.subtitle === "string" ? parsed.subtitle : undefined,
-      short_title: typeof parsed.short_title === "string" ? parsed.short_title : undefined,
-    };
-  } catch {
-    return null;
-  }
-}
-
 // A short title is a NAME: one or two words, no sentence punctuation, within
 // the budget every reference surface renders it in. Anything else (a whole
 // title echoed back, a stray quote, an empty value) is dropped so the pill
@@ -724,11 +656,4 @@ export function sampleEvenly<T>(items: T[], max: number): T[] {
     picked.push(items[Math.round((i * (items.length - 1)) / (max - 1))]);
   }
   return picked;
-}
-
-export function shouldGenerateTitle(messageCount: number): boolean {
-  if (messageCount === 2) return true;
-  if (messageCount <= 20) return messageCount % 5 === 0;
-  if (messageCount <= 60) return messageCount % 10 === 0;
-  return messageCount % 20 === 0;
 }

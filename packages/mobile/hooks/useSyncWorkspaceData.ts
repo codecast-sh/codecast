@@ -4,6 +4,8 @@ import { useSyncCollection } from "@codecast/web/hooks/useSyncCollection";
 import { useBootstrapCollection } from "@codecast/web/hooks/useBootstrapCollection";
 import { useSyncOrgTreeFeeder } from "@codecast/web/hooks/useSyncOrgTree";
 import { useSyncViewerRoles } from "@codecast/web/hooks/useSyncViewerRoles";
+import { useSyncUserRepoIcons } from "@codecast/web/hooks/useSyncUserRepoIcons";
+import { useSyncProjectRepoLinks } from "@codecast/web/hooks/useSyncProjectRepoLinks";
 import { workspaceStamp } from "@codecast/web/hooks/useWorkspaceArgs";
 import { useSyncTasks } from "./useSyncTasks";
 import { useSyncPlans } from "./useSyncPlans";
@@ -11,7 +13,7 @@ import { useSyncDocs } from "./useSyncDocs";
 import { useWorkspaceArgs } from "./useWorkspaceArgs";
 
 // The workspace's work data, fed ahead of any screen: notifications, tasks,
-// plans, docs, projects and the org's roles. Teams and the roster are fed by
+// plans, docs, projects, the org's roles and the viewer's mods. Teams and the roster are fed by
 // StoreSyncBridge itself, beside the chat feeders that also need them.
 // Mounted once in StoreSyncBridge so the Tasks tab, a task/plan/doc opened
 // from a push, the Notifications tab and Settings all open on rows already in
@@ -31,6 +33,15 @@ export function useSyncWorkspaceData(): void {
   useSyncOrgTreeFeeder();
   // Every role the viewer can see, the one home of a role's face (lib/roleRows).
   useSyncViewerRoles();
+  // The viewer's repo icons and the teammates' they may see (a row's lead mark).
+  useSyncUserRepoIcons();
+  useSyncProjectRepoLinks();
+  // The viewer's mods and what their local halves publish, through web's own
+  // queries (lib/mods/useMods): an enabled mod's priority handicaps weight the
+  // inbox's tags, sort and Top N and the Priorities list as they do on web
+  // (store/priorityOrder publishedHandicaps reads only the viewer's own mods).
+  useSyncCollection("modState", (api as any).modLocal.webState, {});
+  useSyncCollection("mods", (api as any).mods.webList, {});
 }
 
 /** Is a workspace list still on its cold first load? True while its bootstrap

@@ -1,6 +1,6 @@
 // `cast decide --run` (shared/contracts/commandRun.ts): the card carries the
-// command; only the session's person, signed in and confirmed with Touch ID,
-// can press Run; Run sends it to the session's machine; the machine's report
+// command; only the session's person, signed in, can press Run, in one
+// press; Run sends it to the session's machine; the machine's report
 // delivers the answer with the output; Don't run sends nothing to the machine.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { convexTest } from "convex-test";
@@ -71,7 +71,7 @@ test("a run line that is not one cast command is refused at ask", async () => {
   expect((await ask("cast role authority @ads --grant -")).error).toMatch(/no stdin/);
 });
 
-test("Run is refused through an api token, to another person, and without Touch ID", async () => {
+test("Run is refused through an api token and to another person", async () => {
   const { t, ask, as, ana, ben, commands, row } = await seed();
   const { id } = await ask(GRANT);
   // The asking agent holds the same token: a plain-shell answer and --for-human both refuse.
@@ -79,16 +79,14 @@ test("Run is refused through an api token, to another person, and without Touch 
   expect((await t.mutation(api.sessionDecisions.answer, { api_token: ANA_TOKEN, decision_id: id, session_id: "sess-ana-1", for_human: true, answer_index: 0 })).error).toMatch(/signed in|cannot answer its own/);
   // A teammate who can read the session is not the person it runs as.
   await expect(as(ben).mutation(api.sessionDecisions.resolve, { decision_id: id, status: "answered", answer_index: 0, grant: await seedPresence(t, ben, "approve", String(id)) })).rejects.toThrow();
-  // The person, without a passkey grant (an agent driving their browser has none).
-  await expect(as(ana).mutation(api.sessionDecisions.resolve, { decision_id: id, status: "answered", answer_index: 0 })).rejects.toThrow();
   expect(await commands()).toHaveLength(0);
   expect((await row(id)).status).toBe("pending");
 });
 
-test("a person's Run goes to the session's machine, and the report delivers the answer with the output", async () => {
+test("a person's Run, one press with no passkey, goes to the session's machine, and the report delivers the answer with the output", async () => {
   const { t, ask, as, ana, row, commands, messages } = await seed();
   const { id } = await ask(GRANT);
-  await as(ana).mutation(api.sessionDecisions.resolve, { decision_id: id, status: "answered", answer_index: 0, grant: await seedPresence(t, ana, "approve", String(id)) });
+  await as(ana).mutation(api.sessionDecisions.resolve, { decision_id: id, status: "answered", answer_index: 0 });
   const cmds = await commands();
   expect(cmds).toHaveLength(1);
   expect(cmds[0]).toMatchObject({ command: "run_cast", target_device_id: "dev-ana" });
@@ -116,10 +114,47 @@ test("a person's Run goes to the session's machine, and the report delivers the 
   await expect(t.mutation(api.sessionDecisions.reportCommandRun, { api_token: BEN_TOKEN, decision_id: id, state: "done" })).rejects.toThrow(/not found/);
 });
 
+test("--on sends the run to the machine it names: the laptop managing a cloud host, or a device by id or label; an unknown one is refused at ask", async () => {
+  const { t, ana, conv, as, row, commands } = await seed();
+  const now = Date.now();
+  await t.run(async (ctx: any) => {
+    await ctx.db.patch(conv, { owner_device_id: "dev-host", project_path: "/home/ana/repo" });
+    await ctx.db.insert("devices", { user_id: ana, device_id: "dev-host", label: "Linux - host", platform: "linux", is_remote: true, last_seen: now, cloud_host: { managed_by: "dev-mac", instance_id: "i-1", provider: "aws", state: "running", images: [], logins_held: [], at: now } });
+    await ctx.db.insert("devices", { user_id: ana, device_id: "dev-mac", label: "macOS - Ana Mac", platform: "darwin", last_seen: now });
+  });
+  const askOn = (on: string) => t.mutation(api.sessionDecisions.ask, { api_token: ANA_TOKEN, session_id: "sess-ana-1", question: `Run it on ${on}?`, options: [], run: "cast update", run_on: on });
+
+  // The cloud host's folder does not exist on the laptop, so the run carries none.
+  const laptop = await askOn("laptop");
+  // The card names the machine, since it is not the one the agent sits on.
+  expect((await row(laptop.id)).run).toMatchObject({ device_id: "dev-mac", machine: "Ana Mac" });
+  expect((await row(laptop.id)).run.cwd).toBeUndefined();
+  await as(ana).mutation(api.sessionDecisions.resolve, { decision_id: laptop.id, status: "answered", answer_index: 0, grant: await seedPresence(t, ana, "approve", String(laptop.id)) });
+  expect((await commands())[0]).toMatchObject({ command: "run_cast", target_device_id: "dev-mac" });
+
+  expect((await row((await askOn("dev-mac")).id)).run.device_id).toBe("dev-mac");
+  expect((await row((await askOn("macOS - Ana Mac")).id)).run.device_id).toBe("dev-mac");
+  // Naming the session's own machine keeps its folder.
+  const home = (await row((await askOn("dev-host")).id)).run;
+  expect(home).toMatchObject({ device_id: "dev-host", cwd: "/home/ana/repo" });
+  expect(home.machine).toBeUndefined();
+  expect((await askOn("nowhere-machine")).error).toMatch(/--on: Unknown device "nowhere-machine"/);
+});
+
+test("--on laptop from a cloud host no laptop manages is refused at ask", async () => {
+  const { t, ana, conv } = await seed();
+  await t.run(async (ctx: any) => {
+    await ctx.db.patch(conv, { owner_device_id: "dev-box" });
+    await ctx.db.insert("devices", { user_id: ana, device_id: "dev-box", label: "Linux - box", platform: "linux", is_remote: true, last_seen: Date.now() });
+  });
+  const asked = await t.mutation(api.sessionDecisions.ask, { api_token: ANA_TOKEN, session_id: "sess-ana-1", question: "Update?", options: [], run: "cast update", run_on: "laptop" });
+  expect(asked.error).toMatch(/no laptop of yours manages this cloud host/);
+});
+
 test("a machine that cannot take the run fails the card and tells the session", async () => {
   const { t, ask, as, ana, row, commands, messages } = await seed();
   const { id } = await ask(GRANT);
-  await as(ana).mutation(api.sessionDecisions.resolve, { decision_id: id, status: "answered", answer_index: 0, grant: await seedPresence(t, ana, "approve", String(id)) });
+  await as(ana).mutation(api.sessionDecisions.resolve, { decision_id: id, status: "answered", answer_index: 0 });
   const [cmd] = await commands();
   await t.mutation(api.users.reportCommandResult, { api_token: ANA_TOKEN, command_id: cmd._id, error: "Unknown command: run_cast" });
   await new Promise((r) => setTimeout(r, 30));

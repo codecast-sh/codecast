@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useState } from 'react';
-import { approvesPersonsAct } from '@codecast/shared/contracts/commandRun';
+import { approveNeedsPresence } from '@codecast/shared/contracts/commandRun';
+import { isPriorityCard } from '@codecast/shared/contracts/priorityCard';
 import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, TouchableOpacity, View } from 'react-native';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import * as Haptics from 'expo-haptics';
@@ -8,21 +9,28 @@ import { Spacing, BorderRadius, themedStyles, useTheme } from '@/constants/Theme
 import { MarkdownContent } from '@/components/MarkdownRenderer';
 import { CollapsibleBody } from '@/components/CollapsibleBody';
 import { QueueChip, askingSessionLine } from '@/components/decisions/QueueMeta';
-import { openLink } from '@/lib/links';
+import { PageEmbed } from '@/components/PageEmbed';
+import { decisionWords } from '@codecast/shared/contracts/changeCard';
 import { rosterEscalationTargets, useInboxStore, type DecisionAnswerInput, type SessionDecisionItem } from '@codecast/web/store/inboxStore';
 import { windowOrgTree } from '@codecast/web/store/orgSlice';
 import { useDecisionQueue } from '@codecast/web/hooks/useDecisionQueue';
 import { decisionQueueItems } from '@codecast/web/lib/decisionQueue';
-import { useDecisionDraft } from '@codecast/web/hooks/useDecisionDraft';
 import { useSyncDecisionDetail, useDecisionDetail } from '@codecast/web/hooks/useSyncDecisionDetail';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
-import type { AnswerDraft } from '@codecast/web/lib/decisionAnswer';
 import { AnswerButton, AnswerControls, appAnswerLook } from '@/components/decisions/AnswerControls';
 import { decisionAnswerLabel } from '@codecast/shared/contracts';
+import { snoozeChoices } from '@codecast/shared/contracts/snooze';
+import { isParkedDecision, type ParkedOn } from '@codecast/shared/contracts/decisionPark';
+import { parkedOnOf, useParkCandidates } from '@codecast/web/hooks/useParkCandidates';
+import { appPickDate } from '@/lib/popups';
+import { wakesLabel } from '@codecast/web/lib/priorities';
+import { CHECKING_LABEL, CHECKING_NEXT, isCheckingDecision } from '@codecast/shared/contracts/decisionChecking';
 
 import { DecisionThread } from '@/components/decisions/DecisionThread';
+import { DecisionReexplain } from '@/components/decisions/DecisionReexplain';
+import { useViewerReexplain } from '@codecast/web/lib/decisionReexplain';
+import { FlowContext } from '@/components/flow/FlowContext';
 import { useDecisionAnswer } from '@/components/decisions/DecisionCard';
-import { pageShareUrl } from '@codecast/shared/entities';
 import { teamMembersOf } from '@codecast/web/lib/activeTeam';
 
 // One `cast decide` at a time. The queue (useDecisionQueue) is the same model
@@ -49,14 +57,16 @@ export default function DecisionScreen() {
     if (!id) return undefined;
     return s.sessionDecisions[id] ?? Object.values(s.sessionDecisions).find((d) => d.short_id === id);
   }) ?? detail?.decision;
+  // Re-explain (ct-112021): the viewer's own rewrite reads in place of the asker's words, for them alone.
+  const reexplain = useViewerReexplain(row);
   // An advisory ask sits outside the stacked queue (isStackedAsk) but is still
   // answerable when a link opens it; read it as a queue item from its row.
   const session = useInboxStore((s) => (row ? s.sessions[row.conversation_id] : undefined));
   const item = queued ?? (row?.status === 'pending' ? decisionQueueItems({ [row._id]: row }, session ? { [row.conversation_id]: session } : {})[0] : undefined);
   const decisionId = item?.decisionId ?? row?._id ?? id ?? '';
 
-  const [draft, patchDraft] = useDecisionDraft<AnswerDraft>(decisionId);
-  const [handoff, setHandoff] = useState<'pass' | 'escalate' | null>(null);
+  const [handoff, setHandoff] = useState<'pass' | 'escalate' | 'park' | null>(null);
+  const snoozeDecision = useInboxStore((s) => s.snoozeDecision);
   const look = appAnswerLook(Theme);
 
   // The next decision after this one, wrapping, never this one.
@@ -92,17 +102,17 @@ export default function DecisionScreen() {
   const defaultOption = item ? item.defaultOption : row?.default_option;
   const contextMd = item ? item.contextMd : row?.context_md;
   const reportSlug = item ? item.reportSlug : row?.report_slug;
-  const docBody = detail?.doc?.content?.trim();
-  const otherText = draft.otherText ?? '';
-  // A typed answer is the rare path: its box opens on request, or holds a saved draft.
-  const writing = !!draft.otherOpen || !!otherText;
+  const words = decisionWords(reexplain.text ?? contextMd, detail?.doc?.content);
 
   const title = queued ? `${position + 1} of ${decideQueue.length}` : 'Decision';
+  // A gate on a flow: the whole flow around the station that asks, every station one tap away.
+  const runId = row?.workflow_run_id ?? null;
+  const flow = runId ? <FlowContext runId={runId} focus={{ decisionId: row?._id ?? decisionId, nodeId: row?.gate_node_id }} /> : null;
 
   // Settled: say how, and move on.
   if (!item) {
     const settled = row && row.status !== 'pending'
-      ? row.status === 'answered' ? `Answered: ${decisionAnswerLabel(row, row) ?? ''}` : row.status === 'withdrawn' ? 'The agent withdrew this question.' : 'Dismissed.'
+      ? row.status === 'answered' ? `Answered: ${decisionAnswerLabel(row, row) ?? ''}` : row.status === 'withdrawn' ? 'The agent withdrew this question.' : isCheckingDecision(row) ? `${CHECKING_LABEL}. ${CHECKING_NEXT}` : 'Dismissed.'
       : 'This decision is no longer in your queue.';
     return (
       <>
@@ -110,6 +120,13 @@ export default function DecisionScreen() {
         <ScrollView style={{ backgroundColor: Theme.bg }} contentContainerStyle={styles.body}>
           <Text style={styles.question}>{source.question}</Text>
           <Text style={styles.muted}>{settled}</Text>
+          {/* Settled or not, the conversation that asked is one tap away. */}
+          {row?.conversation_id ? (
+            <TouchableOpacity onPress={() => router.push(`/session/${row.conversation_id}`)} hitSlop={8}>
+              <Text style={styles.session} numberOfLines={1}>{row.session_title || 'Open the conversation'} ›</Text>
+            </TouchableOpacity>
+          ) : null}
+          {flow}
           {nextId ? <AnswerButton look={look} label="Next decision" onPress={goNext} /> : null}
         </ScrollView>
       </>
@@ -124,64 +141,138 @@ export default function DecisionScreen() {
           <QueueChip item={item} now={now} />
           <Text style={styles.question} selectable>{item.question}</Text>
           {row ? <HandoffNote row={row} /> : null}
+          {row ? <ParkNote row={row} now={now} /> : null}
           {askingSessionLine(item) ? (
             <TouchableOpacity onPress={() => router.push(`/session/${item.conversationId}`)} hitSlop={8}>
               <Text style={styles.session} numberOfLines={1}>{askingSessionLine(item)} ›</Text>
             </TouchableOpacity>
           ) : null}
+          {flow}
 
           {/* The reasoning folds, so the answers stay in reach without scrolling. */}
-          {contextMd || (docBody && docBody !== contextMd?.trim()) ? (
-            <CollapsibleBody fadeColor={Theme.bg} height={150}>
-              {contextMd ? <MarkdownContent text={contextMd} baseStyle={styles.context} /> : null}
-              {docBody && docBody !== contextMd?.trim() ? <MarkdownContent text={docBody} baseStyle={styles.context} /> : null}
+          {words ? (
+            <CollapsibleBody fadeColor={Theme.bg} height={150} labels={['Read the whole decision', 'Show less']} toggleColor={Theme.blue}>
+              <MarkdownContent text={words} baseStyle={styles.context} />
             </CollapsibleBody>
           ) : null}
-          {reportSlug ? <LinkRow label="Open the report" onPress={() => openLink(pageShareUrl(reportSlug))} /> : null}
+          {row && !row.card && !isPriorityCard(row) ? <DecisionReexplain row={row} state={reexplain} /> : null}
+          {reportSlug ? <PageEmbed slug={reportSlug} decision={decisionId} kicker="Report" height={360} /> : null}
 
-          <AnswerControls decisionId={decisionId} decision={{ options, form: source.form, kind }} onAnswer={answer} look={look} proceedingWith={blocking ? undefined : defaultOption} guarded={(i) => approvesPersonsAct(source, i)} />
+          {/* The person's own words lead; the options are shortcuts under them (CC-design-5). */}
+          <AnswerControls decisionId={decisionId} decision={{ options, form: source.form, kind, workflow_run_id: row?.workflow_run_id ?? item?.runId, card: row?.card }} onAnswer={answer} look={look} proceedingWith={blocking ? undefined : defaultOption} guarded={(i) => approveNeedsPresence(source, i)} ownWords />
 
-          {kind === 'single' && !writing ? (
-            <TouchableOpacity onPress={() => patchDraft({ otherOpen: true })} hitSlop={8}>
-              <Text style={styles.footerText}>Answer in your own words</Text>
-            </TouchableOpacity>
-          ) : null}
-          {kind === 'single' && writing ? (
-            <View style={styles.other}>
-              <TextInput
-                style={[styles.input, styles.otherInput]}
-                value={otherText}
-                onChangeText={(t) => patchDraft({ otherText: t })}
-                placeholder="Your answer"
-                autoFocus
-                placeholderTextColor={Theme.inputPlaceholder}
-                multiline
-              />
-              {otherText.trim() ? <AnswerButton look={look} label="Send" onPress={() => answer({ text: otherText.trim() })} /> : null}
-            </View>
-          ) : null}
+          {/* Talking to the session is a primary answer: its box sits right under the answers. */}
+          <DecisionThread decisionId={decisionId} conversationId={item?.conversationId ?? row?.conversation_id} />
 
           <View style={styles.footer}>
             <TouchableOpacity onPress={() => answer({ dismiss: true })} hitSlop={8}>
               <Text style={styles.footerText}>Dismiss</Text>
             </TouchableOpacity>
-            <TouchableOpacity onPress={() => setHandoff(handoff === 'pass' ? null : 'pass')} hitSlop={8}>
-              <Text style={[styles.footerText, handoff === 'pass' && { color: Theme.text }]}>Pass</Text>
-            </TouchableOpacity>
-            <TouchableOpacity onPress={() => setHandoff(handoff === 'escalate' ? null : 'escalate')} hitSlop={8}>
-              <Text style={[styles.footerText, { color: Theme.orange }]}>Escalate</Text>
-            </TouchableOpacity>
+            {/* Out of the queue until a time or until a task, plan or decision finishes, with a note; a parked one brings back. */}
+            {row && isParkedDecision(row) ? (
+              <TouchableOpacity onPress={() => snoozeDecision(decisionId, null)} hitSlop={8}>
+                <Text style={styles.footerText}>Unpark</Text>
+              </TouchableOpacity>
+            ) : row?.in_queue ? (
+              <TouchableOpacity onPress={() => setHandoff(handoff === 'park' ? null : 'park')} hitSlop={8}>
+                <Text style={[styles.footerText, handoff === 'park' && { color: Theme.text }]}>Park</Text>
+              </TouchableOpacity>
+            ) : null}
+            {/* A priority card stays with its person: no Pass or Escalate (THE RULE on isPriorityCard). */}
+            {isPriorityCard(row) ? null : (
+              <>
+                <TouchableOpacity onPress={() => setHandoff(handoff === 'pass' ? null : 'pass')} hitSlop={8}>
+                  <Text style={[styles.footerText, handoff === 'pass' && { color: Theme.text }]}>Pass</Text>
+                </TouchableOpacity>
+                <TouchableOpacity onPress={() => setHandoff(handoff === 'escalate' ? null : 'escalate')} hitSlop={8}>
+                  <Text style={[styles.footerText, { color: Theme.orange }]}>Escalate</Text>
+                </TouchableOpacity>
+              </>
+            )}
             {nextId ? (
               <TouchableOpacity onPress={goNext} hitSlop={8}>
                 <Text style={styles.footerText}>Skip ›</Text>
               </TouchableOpacity>
             ) : null}
           </View>
-          {handoff ? <HandoffPanel key={handoff} mode={handoff} decisionId={decisionId} holderKey={row?.holder_key} onDone={goNext} /> : null}
-          <DecisionThread decisionId={decisionId} conversationId={item?.conversationId ?? row?.conversation_id} />
+          {handoff === 'park' ? <ParkPanel decisionId={decisionId} onDone={() => { setHandoff(null); goNext(); }} /> : handoff ? <HandoffPanel key={handoff} mode={handoff} decisionId={decisionId} holderKey={row?.holder_key} onDone={goNext} /> : null}
         </ScrollView>
       </KeyboardAvoidingView>
     </>
+  );
+}
+
+// A park's wait and note: what it waits on while parked, and the note once it came back.
+function ParkNote({ row, now }: { row: SessionDecisionItem; now: number }) {
+  const Theme = useTheme();
+  const parked = isParkedDecision(row);
+  if (row.status !== 'pending' || (!parked && !row.park_note)) return null;
+  const on = row.parked_on;
+  const label = !parked ? 'Back from parking' : on ? `Parked until ${on.ref} finishes` : `Parked · ${wakesLabel(row.snoozed_until!, now)}`;
+  return (
+    <View style={[styles.handoffNote, { borderColor: parked ? Theme.yellow : Theme.borderLight }]}>
+      <Text style={[styles.handoffLabel, { color: parked ? Theme.yellow : Theme.textMuted }]}>{label}</Text>
+      {on && parked && on.title ? <Text style={styles.muted} numberOfLines={1}>{on.title}</Text> : null}
+      {row.park_note ? <Text style={styles.context} selectable>{row.park_note}</Text> : null}
+    </View>
+  );
+}
+
+// Park: a note on what it waits for, then a time, a picked day, or a task, plan or decision to wait on.
+function ParkPanel({ decisionId, onDone }: { decisionId: string; onDone: () => void }) {
+  const Theme = useTheme();
+  const [note, setNote] = useState('');
+  const [query, setQuery] = useState<string | null>(null);
+  const snoozeDecision = useInboxStore((s) => s.snoozeDecision);
+  const found = useParkCandidates(query ?? '', decisionId);
+  const park = (until: number | null, on?: ParkedOn) => {
+    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    snoozeDecision(decisionId, until, { ...(note.trim() ? { note } : {}), ...(on ? { on } : {}) });
+    onDone();
+  };
+  return (
+    <View style={styles.other}>
+      <TextInput
+        style={[styles.input, styles.otherInput]}
+        value={note}
+        onChangeText={setNote}
+        placeholder="Waiting for… (optional)"
+        placeholderTextColor={Theme.inputPlaceholder}
+        maxLength={200}
+      />
+      <View style={styles.people}>
+        {snoozeChoices(Date.now()).map((c) => (
+          <TouchableOpacity key={c.key} onPress={() => park(c.until)} style={styles.person}>
+            <Text style={styles.personText}>{c.label}</Text>
+          </TouchableOpacity>
+        ))}
+        <TouchableOpacity onPress={() => appPickDate('Park until', (until) => park(until))} style={styles.person}>
+          <Text style={styles.personText}>Pick date…</Text>
+        </TouchableOpacity>
+        <TouchableOpacity onPress={() => setQuery(query === null ? '' : null)} style={[styles.person, query !== null && { borderColor: Theme.blue }]}>
+          <Text style={[styles.personText, query !== null && { color: Theme.blue }]}>Until done…</Text>
+        </TouchableOpacity>
+      </View>
+      {query !== null ? (
+        <>
+          <TextInput
+            style={styles.input}
+            value={query}
+            onChangeText={setQuery}
+            placeholder="ct-12, pl-3, sd-40 or words"
+            placeholderTextColor={Theme.inputPlaceholder}
+            autoFocus
+            autoCapitalize="none"
+          />
+          {found.map((c) => (
+            <TouchableOpacity key={c.ref} onPress={() => park(null, parkedOnOf(c))} style={styles.parkOn}>
+              <Text style={styles.muted}>{c.ref}</Text>
+              <Text style={styles.personText} numberOfLines={1}>{c.title}</Text>
+            </TouchableOpacity>
+          ))}
+        </>
+      ) : null}
+    </View>
   );
 }
 
@@ -212,15 +303,15 @@ function HandoffPanel({ mode, decisionId, holderKey, onDone }: { mode: 'pass' | 
   const [to, setTo] = useState<string | null>(null);
   const meId = useInboxStore((s) => String(s.currentUser?._id ?? ''));
   const members = useInboxStore(teamMembersOf);
-  const orgPeople = useInboxStore((s) => windowOrgTree(s)?.people);
+  const orgTree = useInboxStore((s) => windowOrgTree(s));
   const passDecision = useInboxStore((s) => s.passDecision);
   const escalateDecision = useInboxStore((s) => s.escalateDecision);
   const people = useMemo(() => (members ?? []).filter((m: any) => !m.is_bot && String(m._id) !== meId && holderKey !== `user:${m._id}`), [members, meId, holderKey]);
   const nameOf = (id: string) => { const m = (members ?? []).find((u: any) => String(u._id) === id); return m?.name ?? m?.email ?? 'a teammate'; };
   const upTo = useMemo(() => {
     const owner = holderKey?.startsWith('user:') ? holderKey.slice(5) : meId;
-    return rosterEscalationTargets(owner, orgPeople, members);
-  }, [holderKey, meId, orgPeople, members]);
+    return rosterEscalationTargets(owner, orgTree, members);
+  }, [holderKey, meId, orgTree, members]);
   const escalating = mode === 'escalate';
   const ready = escalating ? !!note.trim() && upTo.length > 0 : !!to;
   const send = () => {
@@ -259,14 +350,6 @@ function HandoffPanel({ mode, decisionId, holderKey, onDone }: { mode: 'pass' | 
   );
 }
 
-function LinkRow({ label, onPress }: { label: string; onPress: () => void }) {
-  return (
-    <TouchableOpacity onPress={onPress} hitSlop={6}>
-      <Text style={styles.link}>{label} ↗</Text>
-    </TouchableOpacity>
-  );
-}
-
 const styles = themedStyles((Theme) => StyleSheet.create({
   center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   body: { padding: Spacing.lg, gap: Spacing.md, paddingBottom: Spacing.xxxl * 2 },
@@ -274,7 +357,6 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   session: { fontSize: 12, color: Theme.textMuted0 },
   context: { fontSize: 14, lineHeight: 21, color: Theme.textSecondary },
   muted: { fontSize: 13, color: Theme.textMuted },
-  link: { fontSize: 13, color: Theme.blue },
   input: {
     fontSize: 15,
     color: Theme.text,
@@ -293,5 +375,6 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   handoffLabel: { fontSize: 12, fontWeight: '600' },
   people: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.sm },
   person: { borderWidth: 1, borderColor: Theme.borderLight, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: 6 },
-  personText: { fontSize: 14, color: Theme.text },
+  personText: { fontSize: 14, color: Theme.text, flexShrink: 1 },
+  parkOn: { flexDirection: 'row', gap: Spacing.sm, alignItems: 'center', paddingVertical: 6 },
 }));

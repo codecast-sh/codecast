@@ -38,6 +38,7 @@ import { isExpectationId } from "@codecast/shared/contracts/expectations";
 import { latestExpectations } from "./lib/expectationsApply";
 import { leadRoleOf } from "./lineCause";
 import { admitRoleRun, roleMayStartHands, startRoleRun, type LineLoads } from "./orgLine";
+import { withHandsToday } from "./lib/orgCaps";
 import { lineStartsOn } from "@codecast/shared/contracts/roleAutonomy";
 import { isLiveRunStatus } from "./workflow_runs";
 import {
@@ -195,7 +196,7 @@ async function diagnosingRole(ctx: any, finding: Doc<"signals">, now: number): P
   if (project.line_trial) return { waiting_on: `${project.title} is a trial, so its flow never starts a diagnosis; the run that ruled it wrong records one with cast signal diagnosis.` };
   const role = await leadRoleOf(ctx, project);
   if (!role) return { waiting_on: `No role leads ${project.title}, so no flow diagnoses its findings.` };
-  if (!roleMayStartHands(role, now)) {
+  if (!roleMayStartHands(await withHandsToday(ctx, role, now), now)) {
     return { waiting_on: role.status === "active" && lineStartsOn(role)
       ? `@${role.handle} has started all the sessions it may today; the diagnosis starts tomorrow.`
       : `The flow for ${project.title} is off; the diagnosis starts once "Start problems on their own" is on.` };

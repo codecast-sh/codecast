@@ -13,7 +13,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import open from "open";
 import { cliFetchRead } from "./cliHttp.js";
-import { contentLinesToMatch as selectContentLines, extractSessionTrailer, overlapLinesBySha, type ContentLine } from "@codecast/shared/blame";
+import { contentLinesToMatch as selectContentLines, extractSessionTrailer, overlapLinesBySha, sessionTrailerCount, type ContentLine } from "@codecast/shared/blame";
+import { git } from "./code/codeGit.js";
 import { defaultConfigDir } from "./config/configDir.js";
 import { webBaseUrl } from "./config/readLocalConfig.js";
 
@@ -60,6 +61,7 @@ export interface SessionRef {
   role_handle?: string;
   // How the session was found: trailer, commit, hash, subject, overlap, edit.
   via?: string;
+  priority?: { id: string; title: string | null; status: string }; // the session's priority, when readable (historyPriorities.ts)
 }
 
 export interface BlameResolution {
@@ -70,6 +72,11 @@ export interface BlameResolution {
   // is a bot organizing other sessions' work — the authoring session is the
   // one whose reasoning you want to read.
   byLine: Map<string, SessionRef>;
+  // sha → how many sessions a sweep commit names in its Codecast-Session
+  // trailers. Such a commit carries several sessions' work, so the session
+  // that ran `git commit` (found by hash, commit row or subject) wrote none
+  // of it in particular and is never the answer for its lines.
+  sweeps?: Map<string, number>;
 }
 
 export const EMPTY_RESOLUTION: BlameResolution = {
@@ -159,10 +166,14 @@ export function sessionLabel(ref: SessionRef): string {
   return label.length > MAX_WHO_LABEL ? label.slice(0, MAX_WHO_LABEL - 2) + ".." : label;
 }
 
+/** The session behind one blamed line: the authoring session (content match)
+ *  beats the committing session (sha match). */
+export function sessionForLine(line: BlameLine, resolution: BlameResolution): SessionRef | undefined {
+  return resolution.byLine.get(line.content.trim()) ?? resolution.bySha.get(line.sha);
+}
+
 function whoFor(line: BlameLine, meta: BlameCommitMeta, resolution: BlameResolution): string {
-  // Authoring session (content match) beats committing session (sha match)
-  // beats the git author.
-  const ref = resolution.byLine.get(line.content.trim()) ?? resolution.bySha.get(line.sha);
+  const ref = sessionForLine(line, resolution);
   return ref ? sessionLabel(ref) : meta.author;
 }
 
@@ -266,6 +277,7 @@ export function contentLinesToMatch(parsed: ParsedBlame, nowMs: number): Content
 }
 
 function execGit(args: string[], cwd: string): Promise<{ stdout: string; stderr: string }> {
+  if (!fs.existsSync(cwd)) return Promise.reject(new Error(`No such directory: ${cwd} (relative paths are read from ${process.cwd()})`));
   return new Promise((resolve, reject) => {
     execFile("git", args, { cwd, maxBuffer: 256 * 1024 * 1024 }, (error, stdout, stderr) => {
       if (error) reject(new Error(stderr.trim() || error.message));
@@ -293,13 +305,13 @@ export interface CommitDescriptor {
 // commit objects in one `git cat-file --batch`. The shas go in on stdin, so a
 // file with any number of blamed commits fits, and a commit git cannot read (a
 // shallow clone missing it) answers "missing" and costs only itself.
-export async function readSessionTrailers(shas: string[], cwd: string): Promise<Map<string, string>> {
+export async function readSessionTrailers(shas: string[], cwd: string, sweeps?: Map<string, number>): Promise<Map<string, string>> {
   const found = new Map<string, string>();
   const wanted = [...new Set(shas)].filter((sha) => /^[0-9a-f]{4,64}$/i.test(sha));
   if (wanted.length === 0) return found;
   let out: Buffer;
   try {
-    out = await execGitBuffer(["cat-file", "--batch"], cwd, `${wanted.join("\n")}\n`);
+    out = await git(cwd, ["cat-file", "--batch"], { buffer: true, input: `${wanted.join("\n")}\n`, maxBuffer: 256 * 1024 * 1024, timeoutMs: 120_000 });
   } catch {
     return found; // Attribution falls back to the server's other evidence.
   }
@@ -316,27 +328,23 @@ export async function readSessionTrailers(shas: string[], cwd: string): Promise<
     if (type !== "commit") continue;
     const text = body.toString("utf-8");
     const headerEnd = text.indexOf("\n\n");
-    const session = extractSessionTrailer(headerEnd < 0 ? "" : text.slice(headerEnd + 2));
+    const message = headerEnd < 0 ? "" : text.slice(headerEnd + 2);
+    const count = sessionTrailerCount(message);
+    if (count > 1) {
+      sweeps?.set(sha, count);
+      continue;
+    }
+    const session = extractSessionTrailer(message);
     if (session) found.set(sha, session);
   }
   return found;
 }
 
-function execGitBuffer(args: string[], cwd: string, input: string): Promise<Buffer> {
-  return new Promise((resolve, reject) => {
-    const child = execFile("git", args, { cwd, maxBuffer: 256 * 1024 * 1024, encoding: "buffer" }, (error, stdout, stderr) => {
-      if (error) reject(new Error(String(stderr).trim() || error.message));
-      else resolve(stdout as Buffer);
-    });
-    child.stdin?.end(input);
-  });
-}
-
-async function resolveSessions(
+export async function resolveSessions(
   siteUrl: string,
   apiToken: string,
   commits: CommitDescriptor[],
-  filePath: string,
+  filePath: string | undefined,
   contentLines: ContentLine[],
 ): Promise<BlameResolution> {
   if (commits.length === 0 && contentLines.length === 0) return EMPTY_RESOLUTION;
@@ -354,7 +362,7 @@ async function postResolve(
   siteUrl: string,
   apiToken: string,
   commits: CommitDescriptor[],
-  filePath: string,
+  filePath: string | undefined,
   contentLines: ContentLine[],
 ): Promise<BlameResolution> {
   const controller = new AbortController();
@@ -400,7 +408,8 @@ export async function resolveFromParsed(
 ): Promise<BlameResolution> {
   if (!config.auth_token || !config.convex_url) return EMPTY_RESOLUTION;
   const shas = [...new Set(parsed.lines.map((l) => l.sha))].filter((s) => s !== ZERO_SHA);
-  const trailers = await readSessionTrailers(shas, path.dirname(absFilePath));
+  const sweeps = new Map<string, number>();
+  const trailers = await readSessionTrailers(shas, path.dirname(absFilePath), sweeps);
   const overlapLines = overlapLinesBySha(
     parsed.lines
       .filter((line) => line.sha !== ZERO_SHA && !trailers.has(line.sha))
@@ -420,7 +429,12 @@ export async function resolveFromParsed(
   const contentLines = contentLinesToMatch(parsed, Date.now());
   const siteUrl = config.convex_url.replace(".cloud", ".site");
   try {
-    return await resolveSessions(siteUrl, config.auth_token, commits, absFilePath, contentLines);
+    const resolution = await resolveSessions(siteUrl, config.auth_token, commits, absFilePath, contentLines);
+    if (sweeps.size === 0) return resolution;
+    // A sweep's lines belong to whoever wrote them: keep an overlap match,
+    // drop an answer that only found the session that committed the sweep.
+    const bySha = new Map([...resolution.bySha].filter(([sha, ref]) => !sweeps.has(sha) || ref.via === "overlap"));
+    return { ...resolution, bySha, sweeps };
   } catch (error) {
     console.error(
       `cast blame: session resolution unavailable (${error instanceof Error ? error.message : error})`,
@@ -486,9 +500,8 @@ export async function runBlameCommand(
     }
   }
 
-  if (parsed.lines.length > 0) {
-    console.log(formatDefaultBlame(parsed, resolution, displayLen));
-  }
+  if (parsed.lines.length > 0) console.log(formatDefaultBlame(parsed, resolution, displayLen));
+  (await import("./historyPriorities.js")).printBlamePriorities(parsed, resolution);
 }
 
 // ── vim-fugitive integration ────────────────────────────────────────────────

@@ -1,8 +1,10 @@
-// Images shared to Codecast from the iOS share sheet start a new session.
+// Images shared to Codecast from the share sheet start a new session.
 //
-// The share extension (targets/share) leaves the files in the app group and
-// opens the app. Each time the app becomes active, signed in, this takes what
-// is waiting and opens the new session sheet with it attached. Signed out, the
+// On iOS the share extension (targets/share) leaves the files in the app group
+// and opens the app; on Android the share intent opens the app directly
+// (modules/codecast-share-inbox/android). Each time the app becomes active,
+// signed in, this takes what is waiting and opens the new session sheet with
+// it attached. Signed out, the
 // files stay where they are until someone signs in.
 
 import { useEffect } from 'react';
@@ -16,7 +18,13 @@ function takeShared() {
     uris = shareInboxNative?.takeAll() ?? [];
   } catch {}
   if (!uris.length) return;
-  openCompose(null, uris.map((uri) => ({ uri, mime: uri.endsWith('.png') ? 'image/png' : 'image/jpeg' })));
+  openCompose(null, uris.map((uri) => ({ uri, mime: imageMime(uri) })));
+}
+
+const MIMES: Record<string, string> = { png: 'image/png', webp: 'image/webp', gif: 'image/gif' };
+
+function imageMime(uri: string): string {
+  return MIMES[uri.split('.').pop()?.toLowerCase() ?? ''] ?? 'image/jpeg';
 }
 
 export function useShareInbox(signedIn: boolean) {

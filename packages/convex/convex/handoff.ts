@@ -24,10 +24,14 @@ import { verifyApiToken } from "./apiTokens";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { isSummarizableMessage } from "./idleSummary";
 import { addConversationToWorkItem } from "./conversationLinks";
-import { enqueueKillAndResume, launchModelKeyOf, performSetThreadState } from "./conversations";
+import { enqueueKillAndResume, launchModelKeyOf } from "./conversations";
+import { performSetThreadState } from "./lib/threadStateWrite";
 import { briefingFor } from "./anchors";
+import { queuedTurnsOf, reseatRole, standingConversationOf } from "./orgRoles";
+import { isFencedPendingMessage } from "./executionBindings";
 import { enqueuePendingMessage } from "./pendingMessages";
-import { enqueueStartSession } from "./devices";
+import { enqueueStartSession } from "./lib/startQueue";
+import { claudeProfileRestartRefusal } from "./sessionLaunch";
 import { isBannerTurn } from "./inboxFilters";
 import { callModel, CHEAP_MODEL, type SurfaceRequest } from "./lib/anthropic";
 import type { VendorGate } from "./lib/vendorGuard";
@@ -394,6 +398,10 @@ export async function applyHandoffLink(
   // The source is finished: its pinned state names the successor, filed as
   // done so it leaves Needs You. The source agent ends its turn after this.
   await performSetThreadState(ctx, source, handoffStateLine(child.short_id, child.agent_type, child.model), "done");
+
+  // A role's standing session hands the role on with its work: the child
+  // becomes the seat, and the source retires as a fresh restart retires one.
+  await moveSeatToContinuation(ctx, userId, await ctx.db.get(source._id), child._id);
 }
 
 // ── Context recovery: the same session, a fresh context ─────────────────────
@@ -582,12 +590,20 @@ export const applyContextRecovery = internalMutation({
       console.log(`[context recovery] ${args.conversation_id}: not applied, ${stale}`);
       return { recovered: false };
     }
+    // A profile this machine cannot start would leave the park lifted and a prompt queued for nothing.
+    const profileRefusal = await claudeProfileRestartRefusal(ctx, conv);
+    if (profileRefusal) {
+      await ctx.db.patch(conv._id, { session_error: profileRefusal, updated_at: now });
+      console.log(`[context recovery] ${args.conversation_id}: not applied, ${profileRefusal}`);
+      return { recovered: false };
+    }
     await ctx.db.patch(conv._id, {
       context_recovered_at: now,
       context_recovery_mode: mode,
       pending_api_error: false,
       pending_api_error_kind: undefined,
       pending_api_error_at: undefined,
+      limit_resets: undefined,
       updated_at: now,
     });
     await enqueuePendingMessage(ctx, conv, conv.user_id, {
@@ -608,9 +624,42 @@ export const applyContextRecovery = internalMutation({
       gitRoot: conv.git_root,
       ...(model ? { model } : {}),
       ...(conv.effort ? { effort: conv.effort } : {}),
-      ...(conv.cc_account ? { ccAccount: conv.cc_account } : {}),
+      ...(conv.cc_account ? { ccAccount: conv.cc_account, ccAccountAuto: conv.cc_account_auto === true } : {}),
     });
     console.log(`[context recovery] ${args.conversation_id}: restarted in a fresh context`);
     return { recovered: true, mode };
   },
 });
+
+// The live role whose current seat `source` is, or null (a stale pointer on a
+// retired role's old seat names none).
+export async function liveSeatRole(ctx: any, source: any): Promise<any> {
+  if (!source?.standing_role_id) return null;
+  const role = await ctx.db.get(source.standing_role_id);
+  if (!role || role.status === "retired") return null;
+  const seat = await standingConversationOf(ctx, role);
+  return seat && String(seat._id) === String(source._id) ? role : null;
+}
+
+// A role's standing session handed off to a continuation (handoff.start, in
+// the mutation that created it): the role moves there. The caller already
+// runs or owns the seat (findHandoffSource), which is what lets it hand the
+// seat on, so no role admin check stands between a seat and its successor.
+// A handoff never fails on the seat: when a fresh restart would refuse (a
+// paused role, a message fenced to the old seat), the role stays where it is
+// and the continuation is told how to take it once that clears.
+export async function moveSeatToContinuation(ctx: any, userId: Id<"users">, source: any, childId: Id<"conversations">): Promise<void> {
+  const role = await liveSeatRole(ctx, source);
+  if (!role) return;
+  const child = await ctx.db.get(childId);
+  const held = role.status === "paused" ? `@${role.handle} is paused (resume it first)`
+    : (await queuedTurnsOf(ctx, source._id)).some(isFencedPendingMessage) ? `@${role.handle}'s old seat has a queued message that cannot move (let it deliver or cancel it first)` : null;
+  if (held) {
+    await enqueuePendingMessage(ctx, child, userId, {
+      content: `${held}, so the role stays on ${source.short_id ?? source._id} for now. Then run \`cast role adopt @${role.handle} ${child.short_id}\` to move it here.`,
+      client_id: `seat-held:${role._id}:${childId}`,
+    });
+    return;
+  }
+  await reseatRole(ctx, userId, role, source, { adopt: child, via: "handoff" });
+}

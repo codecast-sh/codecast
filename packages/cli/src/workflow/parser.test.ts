@@ -2,7 +2,8 @@ import { describe, test, expect } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
-import { parseWorkflowSource, parseWorkflowFile, validateWorkflow } from "./parser.js";
+import { parseWorkflowSource, parseWorkflowFile, parseWorkflowBase, validateWorkflow } from "./parser.js";
+import { graphNodesPayload } from "./graphPayload.js";
 
 // ── Parser tests ──────────────────────────────────────────────────────────────
 
@@ -235,5 +236,133 @@ describe("workflow/validateWorkflow", () => {
     g.edges.push({ from: "start", to: "ghost" });
     const errs = validateWorkflow(g);
     expect(errs.some(e => e.includes("ghost"))).toBe(true);
+  });
+
+  test("a gate is asked through a presenting station: one with no asker=, or one naming no station, is refused", () => {
+    const g = (gate: string) => parseWorkflowSource(`digraph g {
+      start [shape=Mdiamond]
+      present [label="Present"]
+      decide [shape=hexagon, ${gate}]
+      exit [shape=Msquare]
+      start -> present -> decide
+      decide -> exit [label="[S] Ship"]
+    }`);
+    expect(validateWorkflow(g(`asker=present`))).toEqual([]);
+    expect(validateWorkflow(g(`prompt="Ship it?"`))).toEqual(["gate decide names no asker=: a gate is asked through a presenting station, the session that writes and posts its card"]);
+    expect(validateWorkflow(g(`asker=nobody`))).toEqual([`decide [asker="nobody"] names no station of this flow`]);
+  });
+});
+
+describe("workflow/parser resume=", () => {
+  const SEG = `digraph land {
+    graph [kind="segment"]
+    start [shape=Mdiamond]
+    pr [shape=parallelogram, script="true"]
+    wait [shape=parallelogram, script="true"]
+    done [shape=Msquare]
+    red [shape=Msquare, shared=true, resume="pr", stop="main stayed red"]
+    start -> pr
+    pr -> wait
+    wait -> done [condition="outcome = success"]
+    wait -> red
+  }`;
+  const compose = (edges: string) => parseWorkflowSource(`digraph c {
+    start [shape=Mdiamond]
+    land [flow="land"]
+    exit [shape=Msquare]
+    stopped [shape=Msquare, stop="$stop_reason"]
+    start -> land
+    ${edges}
+  }`, undefined, { resolveFlow: (slug) => (slug === "land" ? { src: SEG } : null) });
+
+  test("a segment's stop names its own station, renamed with it, on the exit and on the step a routed stop leaves by", () => {
+    const kept = compose(`land -> exit`);
+    expect(kept.nodes.get("land__red")?.resume).toBe("land__pr");
+    expect(validateWorkflow(kept)).toEqual([]);
+    const routed = compose(`land -> exit [condition="outcome = success"]\n    land -> stopped [condition="outcome = failure"]`);
+    expect(routed.nodes.get("land__red")).toMatchObject({ segment_exit: "stop", shared: true, resume: "land__pr" });
+    expect(validateWorkflow(routed)).toEqual([]);
+  });
+
+  test("shared= names the breakage, rides onto a routed stop's step, and is spelled in lowercase, digits and _", () => {
+    const named = parseWorkflowSource(`digraph c {
+      start [shape=Mdiamond]
+      land [flow="land"]
+      exit [shape=Msquare]
+      stopped [shape=Msquare, stop="$stop_reason"]
+      start -> land
+      land -> exit [condition="outcome = success"]
+      land -> stopped [condition="outcome = failure"]
+    }`, undefined, { resolveFlow: (slug) => (slug === "land" ? { src: SEG.replace("shared=true", 'shared="main_red"') } : null) });
+    expect(named.nodes.get("land__red")?.shared).toBe("main_red");
+    expect(graphNodesPayload(named).find((n) => n.id === "land__red")?.shared).toBe("main_red");
+    expect(validateWorkflow(named)).toEqual([]);
+    const g = (shared: string) => parseWorkflowSource(`digraph g {
+      start [shape=Mdiamond]
+      x [shape=Msquare, shared=${shared}, stop="red"]
+      start -> x
+    }`);
+    expect(g("true").nodes.get("x")?.shared).toBe(true);
+    expect(g("false").nodes.get("x")?.shared).toBeUndefined();
+    expect(validateWorkflow(g(`"Main Red"`))).toEqual([`x [shared="Main Red"]: name the breakage in lowercase letters, digits and _ (shared="main_red"), or shared=true for the exit's own id`]);
+  });
+
+  test("names a station of the flow, on a stop exit", () => {
+    const g = (attrs: string) => parseWorkflowSource(`digraph g {
+      start [shape=Mdiamond]
+      s [shape=parallelogram, script="true"]
+      x [shape=Msquare, ${attrs}]
+      exit [shape=Msquare]
+      start -> s
+      s -> exit [condition="outcome = success"]
+      s -> x
+    }`);
+    expect(validateWorkflow(g(`resume="s", stop="red"`))).toEqual([]);
+    expect(validateWorkflow(g(`resume="nowhere", stop="red"`))).toEqual([`x [resume="nowhere"] names no station of this flow`]);
+    expect(validateWorkflow(g(`resume="s"`))).toEqual([`x [resume="s"]: only a stop exit (stop=) says where a run stopped there resumes`]);
+  });
+});
+
+describe("parseWorkflowBase", () => {
+  // cast workflow validate .codecast/flows/change.cast read extends="change" as a file and failed with "No workflow file".
+  test("a repo flow that extends a library flow by its own name reads the library's, never itself", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cast-wf-base-"));
+    const file = path.join(dir, ".codecast", "flows", "change.cast");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const src = `digraph change {\n  graph [extends="change"]\n  extra [label="Extra", before="land", shape=parallelogram, script="true"]\n}\n`;
+    fs.writeFileSync(file, src);
+    const base = parseWorkflowBase(src, path.dirname(file), file)!;
+    expect(base.name).toBe("change");
+    expect(base.nodes.has("land")).toBe(true);
+    expect(base.nodes.has("extra")).toBe(false);
+    // Without the file's path, the source text alone still keeps it from reading itself.
+    expect(parseWorkflowBase(src, path.dirname(file))!.nodes.has("extra")).toBe(false);
+  });
+
+  // A worktree lives under its main checkout (.codecast/worktrees/<name>): once the main checkout's change.cast differed
+  // from the worktree's, the worktree's read the main one as its base and every run failed with "local_ci
+  // [before=direct_review]: change already has a station local_ci".
+  test("a flow in a worktree nested in another checkout never reads that checkout's flows", () => {
+    const main = fs.mkdtempSync(path.join(os.tmpdir(), "cast-wf-nest-"));
+    fs.mkdirSync(path.join(main, ".git"));
+    const ext = (label: string) => `digraph change {\n  graph [extends="change"]\n  extra [label="${label}", before="direct_review", shape=parallelogram, script="true"]\n}\n`;
+    fs.mkdirSync(path.join(main, ".codecast", "flows"), { recursive: true });
+    fs.writeFileSync(path.join(main, ".codecast", "flows", "change.cast"), ext("Main's"));
+    const tree = path.join(main, ".codecast", "worktrees", "wt");
+    fs.mkdirSync(path.join(tree, ".codecast", "flows"), { recursive: true });
+    fs.writeFileSync(path.join(tree, ".git"), `gitdir: ${path.join(main, ".git", "worktrees", "wt")}\n`);
+    const file = path.join(tree, ".codecast", "flows", "change.cast");
+    fs.writeFileSync(file, ext("Worktree's"));
+    const g = parseWorkflowFile(file);
+    expect(g.nodes.get("extra")!.label).toBe("Worktree's");
+    expect(g.nodes.has("direct_review")).toBe(true);
+  });
+
+  test("a base named as a file beside the graph, and none when it extends nothing", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cast-wf-base-"));
+    fs.writeFileSync(path.join(dir, "base.cast"), `digraph base {\n  start [shape=Mdiamond]\n  done [shape=Msquare]\n  start -> done\n}\n`);
+    const src = `digraph v {\n  graph [extends="base.cast"]\n}\n`;
+    expect(parseWorkflowBase(src, dir)!.name).toBe("base");
+    expect(parseWorkflowBase(`digraph v {\n  start [shape=Mdiamond]\n}\n`, dir)).toBeUndefined();
   });
 });

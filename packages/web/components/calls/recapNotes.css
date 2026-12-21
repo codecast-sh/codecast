@@ -1,0 +1,301 @@
+/* The recap's deeper half (RecapNotes.tsx). It sits inside .rt-recap-body,
+   so it shares its violet frame and its words column. */
+
+.rn-strip {
+  display: grid;
+  gap: 6px;
+  margin: 10px 0 4px;
+}
+.rn-row {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 10px;
+}
+.rn-row-label,
+.rn-length {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: var(--fs-mark);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--sol-text-dim);
+}
+.rn-length {
+  text-transform: none;
+  font-variant-numeric: tabular-nums;
+}
+.rn-bar {
+  display: flex;
+  gap: 2px;
+  height: 8px;
+  border-radius: 4px;
+  overflow: hidden;
+}
+.rn-bar-seg {
+  min-width: 3px;
+  background: currentColor;
+  opacity: 0.75;
+}
+.rn-legend {
+  display: flex;
+  gap: 10px;
+  font-size: var(--fs-meta);
+  white-space: nowrap;
+}
+.rn-pct {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-variant-numeric: tabular-nums;
+  color: var(--sol-text-muted);
+}
+.rn-track {
+  position: relative;
+  height: 18px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--sol-text) 6%, transparent);
+}
+.rn-track-seg {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 3px;
+  opacity: 0.55;
+  color: var(--sol-card);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11px;
+  font-weight: 600;
+  overflow: hidden;
+  transition: opacity 120ms, transform 120ms;
+  box-shadow: inset -1px 0 0 var(--sol-card, transparent);
+}
+.rn-track-seg:hover,
+.rn-track-seg:focus-visible {
+  opacity: 0.95;
+  transform: scaleY(1.15);
+}
+
+.rn-block {
+  margin-top: 12px;
+}
+.rn-list li {
+  display: flex;
+  gap: 6px;
+  color: var(--sol-text);
+  font-size: var(--rt-body);
+  line-height: var(--rt-body-lh);
+}
+.rn-list li + li {
+  margin-top: 2px;
+}
+.rn-mark {
+  flex-shrink: 0;
+  margin-top: 0.3em;
+}
+.rn-by {
+  color: var(--sol-text-muted);
+}
+.rn-at {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: var(--fs-meta);
+  font-variant-numeric: tabular-nums;
+  color: var(--sol-text-dim);
+  white-space: nowrap;
+}
+.rn-at-btn {
+  padding: 0 4px;
+  border-radius: 4px;
+  color: var(--sol-blue);
+  background: color-mix(in srgb, var(--sol-blue) 8%, transparent);
+}
+.rn-at-btn:hover {
+  background: color-mix(in srgb, var(--sol-blue) 18%, transparent);
+}
+
+.rn-pending {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 12px;
+  font-size: var(--rt-secondary);
+  color: var(--sol-text-dim);
+}
+
+.rn-full {
+  margin-top: 14px;
+  border-top: 1px dashed color-mix(in srgb, var(--sol-violet) 25%, transparent);
+}
+.rn-full-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 10px 0 4px;
+  text-align: left;
+  color: var(--sol-violet);
+}
+.rn-full-open .rt-chevron {
+  transform: rotate(90deg);
+}
+.rn-full-head {
+  font-size: var(--rt-secondary);
+}
+.rn-full-title {
+  font-weight: 500;
+}
+.rn-full-counts {
+  font-size: var(--fs-meta);
+  color: var(--sol-text-dim);
+}
+.rn-full-head:hover .rn-full-counts {
+  color: var(--sol-text-muted);
+}
+.rn-full-body {
+  padding-top: 6px;
+}
+.rn-overview {
+  color: var(--sol-text);
+  font-size: var(--rt-body);
+  line-height: var(--rt-body-lh);
+}
+
+.rn-topics {
+  display: grid;
+  gap: 12px;
+  margin-top: 14px;
+}
+.rn-topic {
+  padding-left: 12px;
+  border-left: 3px solid color-mix(in srgb, var(--rn-tone) 70%, transparent);
+}
+.rn-topic-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.rn-topic-n {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: var(--fs-meta);
+  font-weight: 600;
+  color: var(--rn-tone);
+}
+.rn-topic-title {
+  font-size: var(--rt-body);
+  font-weight: 600;
+  color: var(--sol-text);
+}
+.rn-topic-gist {
+  margin-top: 2px;
+  color: var(--sol-text);
+  font-size: var(--rt-body);
+  line-height: var(--rt-body-lh);
+}
+.rn-points {
+  margin-top: 4px;
+  display: grid;
+  gap: 2px;
+}
+.rn-points li {
+  position: relative;
+  padding-left: 14px;
+  color: var(--sol-text-muted);
+  font-size: var(--rt-secondary);
+  line-height: 1.45;
+}
+.rn-points li::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 0.6em;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--rn-tone) 70%, transparent);
+}
+
+.rn-split + .rn-split {
+  margin-top: 10px;
+}
+.rn-split-topic {
+  font-size: var(--rt-body);
+  font-weight: 500;
+  color: var(--sol-text);
+  margin-bottom: 4px;
+}
+.rn-sides {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 6px;
+}
+.rn-side {
+  display: grid;
+  align-content: start;
+  gap: 2px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border-left: 3px solid currentColor;
+  background: color-mix(in srgb, currentColor 6%, transparent);
+}
+.rn-side-who {
+  font-size: var(--fs-meta);
+  font-weight: 600;
+}
+.rn-side-view {
+  color: var(--sol-text);
+  font-size: var(--rt-secondary);
+  line-height: 1.45;
+}
+
+.rn-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 6px;
+}
+.rn-fact {
+  display: grid;
+  align-content: start;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  text-align: left;
+  border: 1px solid var(--sol-border);
+  background: var(--sol-card, transparent);
+}
+button.rn-fact:hover {
+  border-color: color-mix(in srgb, var(--sol-blue) 40%, var(--sol-border));
+}
+.rn-fact-value {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--sol-text);
+  line-height: 1.3;
+}
+.rn-fact-label {
+  font-size: var(--fs-meta);
+  color: var(--sol-text-muted);
+}
+
+/* Decided beside taken on: two columns when the page is wide. */
+.rn-pair {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  column-gap: 24px;
+}
+.rn-pair > .rt-recap-items,
+.rn-pair > .rn-block {
+  margin-top: 12px;
+}
+
+/* With the strip and the notes the recap needs the column's width; its prose
+   keeps the reading measure. */
+.rt[data-surface="page"] .rt-recap-body.rn-wide {
+  max-width: min(100%, 1040px);
+}
+.rn-wide > p,
+.rn-overview,
+.rn-topic-gist,
+.rn-points {
+  max-width: var(--rt-measure);
+}

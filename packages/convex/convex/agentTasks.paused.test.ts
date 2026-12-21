@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { applyActivate, insertTask } from "./agentTasks";
+import { applyActivate } from "./agentTasks";
+import { insertTask } from "./lib/triggerInsert";
 import { makeFakeDb } from "./testDb";
 
 // A routine created paused (org-hire.md H8): no run_at, nothing fires; one

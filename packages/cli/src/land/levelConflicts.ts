@@ -30,7 +30,7 @@ import { LEVEL_FORBID, levelAskWords, shellWord, type LevelMerge } from "@codeca
 import { execFileAsync } from "../proc.js";
 import { gitTry } from "../wipSnapshot.js";
 import { attributeEdits, type Attribution } from "./attribute.js";
-import type { LevelResult } from "./level.js";
+import { gitOverPaths, type LevelResult } from "./level.js";
 
 /**
  * Deliver `body` to conversation `to` as a machine wake. `clientId` makes a
@@ -106,7 +106,7 @@ export function clearMerges(gitDir: string): void {
 
 /** Each path's mode in `rev`; "" when it has none. */
 async function upstreamModes(root: string, rev: string, paths: string[]): Promise<Map<string, string>> {
-  const out = (await gitTry(root, ["--literal-pathspecs", "ls-tree", "-r", "-z", rev, "--", ...paths])) ?? "";
+  const out = await gitOverPaths(root, ["--literal-pathspecs", "ls-tree", "-r", "-z", rev], paths).catch(() => "");
   const modes = new Map(paths.map((p) => [p, ""]));
   for (const entry of out.split("\0")) {
     const tab = entry.indexOf("\t");
@@ -188,7 +188,8 @@ export async function writeMerges(root: string, dir: string, paths: string[], fr
 
 /** The upstream commits in from..to that touched any of `paths`, newest first, capped. */
 async function upstreamCommits(root: string, from: string, to: string, paths: string[]): Promise<string[]> {
-  const log = (await gitTry(root, ["--literal-pathspecs", "log", "--format=- %h %s", `${from}..${to}`, "--", ...paths])) ?? "";
+  // The paths go on stdin after a "--" line (log --stdin): one walk, newest first, however many paths a jump moved.
+  const log = (await gitTry(root, ["--literal-pathspecs", "log", "--format=- %h %s", "--stdin", `${from}..${to}`], undefined, `--\n${paths.join("\n")}\n`)) ?? "";
   const lines = log.split("\n").filter(Boolean);
   if (!lines.length) return ["- (upstream's history does not name them)"];
   return lines.length > COMMITS_MAX ? [...lines.slice(0, COMMITS_MAX), `- +${lines.length - COMMITS_MAX} more`] : lines;
@@ -236,7 +237,7 @@ async function racedBrief(root: string, r: LevelResult, paths: string[], merges:
   for (const p of paths) {
     lines.push("", `${p} changed upstream in:`, ...(await upstreamCommits(root, r.from, r.to, [p])), action(root, p, merges.get(p) ?? { kind: "none" }, r.to));
   }
-  lines.push("", `Edit only the ${one ? "file" : "files"} named here. ${LEVEL_FORBID}`, "Once your file carries upstream's change, nothing else is needed.");
+  lines.push("", `Edit only the ${one ? "file" : "files"} named here. ${LEVEL_FORBID}`, "Copy upstream's change in and keep your own edit at least one line away from it; nothing else is needed.");
   return formatSessionMessage("codecast", lines.join("\n"), { name: "level sweep" });
 }
 

@@ -70,7 +70,7 @@ test("message links are the owner's: a teammate cannot mint one, and an old team
   const ids = await seed(t);
   const { ownerId, messageId } = await t.run(async (ctx) => {
     const conv = (await ctx.db.get(ids.full))!;
-    const message = (await ctx.db.query("messages").withIndex("by_conversation_id", (q) => q.eq("conversation_id", ids.full)).first())!;
+    const message = (await ctx.db.query("messages").withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", ids.full)).first())!;
     // A link a teammate made before minting became owner-only.
     await ctx.db.insert("message_shares", { share_token: "old-teammate-link", message_id: message._id, user_id: ids.viewer, created_at: Date.now() });
     return { ownerId: conv.user_id, messageId: message._id };

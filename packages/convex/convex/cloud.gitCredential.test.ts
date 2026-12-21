@@ -87,6 +87,34 @@ describe("hostGitInstallation — who may ask for a push credential", () => {
     expect(await resolve(db, { device_id: "ghost" })).toEqual({ reason: "device ghost is not a cloud host of yours" });
   });
 
+  test("the caller's own user on a team machine counts as a host; a member row still joining, or someone else's, does not", async () => {
+    const members = [
+      { _id: "m1", host_id: "h1", user_id: USER, linux_user: "me", device_id: "mac", status: "ready", requested_at: 0 },
+      { _id: "m2", host_id: "h1", user_id: OTHER, linux_user: "them", device_id: "theirs_peer", status: "ready", requested_at: 0 },
+      { _id: "m3", host_id: "h2", user_id: USER, linux_user: "me", device_id: "pending", status: "joining", requested_at: 0 },
+    ];
+    const db = await fixture({
+      github_app_installations: [install({ scope_user_id: USER })],
+      team_hosts: [
+        { _id: "h1", team_id: TEAM, name: "box", host_key: "k1" },
+        { _id: "h2", team_id: TEAM, name: "box2", host_key: "k2" },
+        { _id: "h3", team_id: "teams_9", name: "not my team", host_key: "k3" },
+      ],
+      team_host_members: [...members, { _id: "m4", host_id: "h3", user_id: USER, linux_user: "me", device_id: "elsewhere", status: "ready", requested_at: 0 }],
+      devices: [
+        { _id: "dev_elsewhere", user_id: USER, device_id: "elsewhere", is_remote: false, last_seen: Date.now() },
+        { _id: "dev_laptop", user_id: USER, device_id: "mac", is_remote: false, last_seen: Date.now() },
+        { _id: "dev_pending", user_id: USER, device_id: "pending", is_remote: false, last_seen: Date.now() },
+        { _id: "dev_tp", user_id: OTHER, device_id: "theirs_peer", is_remote: false, last_seen: Date.now() },
+      ],
+    });
+    expect(await resolve(db, { device_id: "mac" })).toEqual(answered({ personal: true }));
+    expect((await resolve(db, { device_id: "pending" })).reason).toContain("not a cloud host of yours");
+    expect((await resolve(db, { device_id: "theirs_peer" })).reason).toContain("not a cloud host of yours");
+    // A member row on a machine of a team they have since left no longer counts.
+    expect((await resolve(db, { device_id: "elsewhere" })).reason).toContain("not a cloud host of yours");
+  });
+
   test("an installation belonging to somebody else is not reachable", async () => {
     const db = await fixture({ github_app_installations: [install({ scope_user_id: OTHER })] });
     expect((await resolve(db)).reason).toContain("not installed on ashot/codecast");
@@ -190,6 +218,14 @@ describe("hostGitCredential — the credential the helper prints", () => {
       const unlinked = act(answered({ personal: false }), { token: "ghs_secret", expires_at: 1234, permissions: { contents: "write" } });
       expect((await unlinked.result).reason).toContain("could not confirm that you may push");
       expect(unlinked.calls.filter((c) => c[0] === "action")).toHaveLength(0);
+
+      // A linked account whose token GitHub no longer accepts (401) is told to sign in again, since it is already linked.
+      globalThis.fetch = (async () => ({ ok: false, status: 401, json: async () => ({}) }) as any) as any;
+      const revoked = act(answered({ personal: false, viewer_github_token: "gho_dead", viewer_github_login: "armen" }), { token: "ghs_secret", expires_at: 1234, permissions: { contents: "write" } });
+      const stale: any = await revoked.result;
+      expect(stale.reason).toContain("no longer accepts the sign-in codecast holds for you (armen)");
+      expect(stale.reason).toContain("Reconfigure next to GitHub in codecast Settings, Accounts");
+      expect(revoked.calls.filter((c) => c[0] === "action")).toHaveLength(0);
 
       globalThis.fetch = (async (url: any) => {
         seen.push(String(url));

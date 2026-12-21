@@ -4,12 +4,12 @@ import {
   computeSessionsLiveness,
   collectInboxSessionsByIds,
   collectInboxSessionsPaginated,
-  tallyInboxRows,
   INBOX_PROJECTION_FIELDS,
   INBOX_LIVENESS_FIELDS,
   INBOX_FAST_FIELDS,
   _resetChildAuqProbeCacheForTests,
 } from "./conversations";
+import { tallyInboxRows } from "./lib/sessionsTally";
 import { INBOX_PINNED_CAP } from "./inboxProjection";
 import {
   AGENT_IDLE_GRACE_MS,
@@ -394,7 +394,7 @@ describe("overlay projection — the time flip", () => {
     expect(liveness.conversations_g.stale_bucket).toBe("needs_input");
   });
 
-  test("child term: a live producing subagent parks the settled parent until the child's own term lapses", async () => {
+  test("child term: a live producing subagent keeps the settled parent working until the child's own term lapses", async () => {
     // The child is quiet past its producing grace and kept alive only by its
     // live active status, so the parent's first flip is the child's heartbeat.
     const childAt = EPOCH - 10 * MIN;
@@ -409,7 +409,7 @@ describe("overlay projection — the time flip", () => {
       ],
     };
     const { liveness } = await computeSessionsLiveness({ db: db(tables) }, ME as any);
-    expect(liveness.conversations_p.bucket).toBe("dormant");
+    expect(liveness.conversations_p.bucket).toBe("working");
     expect(liveness.conversations_p.bucket_stale_at).toBe(childHeartbeat + HEARTBEAT_ALIVE_MS);
     expect(liveness.conversations_p.stale_bucket).toBe("needs_input");
   });
@@ -605,8 +605,12 @@ describe("overlay read budget", () => {
     // dismissed x2, stashed x2, snoozed x2, owners.
     expect(by("conversations")).toBe(11);
     expect(by("session_owners")).toBe(1);
+    // The viewer's teams, whose live team sessions join the owned window
+    // (sessionOwners.teamOwnerRowsForUser): one read here, where the viewer is
+    // in no team; a member also reads their own user row and one range per team.
+    expect(by("team_memberships")).toBe(1);
     expect(by("get")).toBe(0);
-    expect(ops.length).toBe(17);
+    expect(ops.length).toBe(18);
   });
 });
 
@@ -880,5 +884,17 @@ describe("overlay read budget — the newest-message cache (ct-92571)", () => {
     const next = countingCtx(db(answered));
     expect((await computeSessionsLiveness(next.ctx, ME as any)).liveness.conversations_live.awaiting_input).toBe(false);
     expect(messageReads(next.ops)).toBe(1);
+  });
+});
+
+describe("the row carries the priority it serves", () => {
+  test("priority_id rides the base list, null when unmapped; priority_step_key is always null (a deploy alias for old phones)", async () => {
+    const tables = {
+      conversations: [conv("a", { priority_id: "priorities_1", priority_step_key: "s2" }), conv("b")],
+    };
+    const { sessions } = await computeInboxSessions({ db: db(tables) }, ME as any, { includeLiveness: false });
+    const byId = new Map(sessions.map((s: any) => [s._id, s]));
+    expect(byId.get("conversations_a")).toMatchObject({ priority_id: "priorities_1", priority_step_key: null });
+    expect(byId.get("conversations_b")).toMatchObject({ priority_id: null, priority_step_key: null });
   });
 });

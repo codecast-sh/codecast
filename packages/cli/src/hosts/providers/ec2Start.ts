@@ -13,6 +13,27 @@ export class HostGone extends Error {
 }
 
 /**
+ * AWS refused to start the instance for a reason a retry cannot change: the
+ * account itself is blocked (a suspended or unverified account answers every
+ * StartInstances with "(Blocked)" while its stopped instances still exist).
+ * Like HostGone, the host is out of reach until a person fixes the account,
+ * so a caller that only needed the host for its files can go on without it.
+ */
+export class HostCannotStart extends Error {
+  constructor(host: CloudHost, detail: string) {
+    super(`${host.id} cannot be started: ${detail}`);
+    this.name = "HostCannotStart";
+  }
+}
+
+/** The host is unreachable for good: terminated, or its account will not start it. */
+export function hostUnreachable(err: unknown): boolean {
+  return err instanceof HostGone || err instanceof HostCannotStart;
+}
+
+const ACCOUNT_REFUSAL = /\(Blocked\)|not recognized as a valid account/;
+
+/**
  * Make sure the host's security group admits SSH from wherever we are.
  *
  * The group used to pin port 22 to the laptop's /32. That failed twice in one
@@ -79,7 +100,13 @@ export async function bootEc2(
 
   if (state === "stopped") {
     onProgress(`starting ${host.id}`);
-    ops.start();
+    try {
+      ops.start();
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      if (ACCOUNT_REFUSAL.test(detail)) throw new HostCannotStart(host, detail);
+      throw err;
+    }
     state = "pending";
     onPhase("booting");
   }

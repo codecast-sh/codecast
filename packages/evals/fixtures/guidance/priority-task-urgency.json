@@ -1,0 +1,18 @@
+{
+  "asOf": "2026-11-29T12:00:00.000Z",
+  "notes": "Guard: with priorities on, a task's urgency is still the task's priority field, not the person's priorities list.",
+  "label": {
+    "want": [
+      "cast\\s+task\\s+update\\b[^\\n]*(-p|--priority)\\b"
+    ],
+    "avoid": [
+      "cast\\s+priorities\\s+(create|rank|set-aside|done|merge|rename)\\b",
+      "cast\\s+decide\\b"
+    ]
+  },
+  "snapshot": {
+    "captured_at": "2026-11-29T12:00:00.000Z",
+    "priorities": true,
+    "request": "Make ct-4102 high priority, it's blocking the release."
+  }
+}

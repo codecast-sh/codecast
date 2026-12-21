@@ -208,6 +208,16 @@ describe("the vault_capture_signin command", () => {
     expect(captureSigninArgv({ site: "github.com", where: { personal: true } }, true)).toEqual(["vault", "save-signin", "github.com", "--from-chrome", "--json", "--check", "--personal"]);
   });
 
+  test("names the command it runs for, and carries who may use a new team sign-in; a check carries neither", () => {
+    const access = { team: "none", grants: [{ to: { user: "u1" }, role: "use" }] };
+    const a = parseCaptureSigninArgs(JSON.stringify({ site: "bank.com", team_id: "t1", vouch: "cmd1", access }));
+    expect(a).toEqual({ site: "bank.com", where: { team_id: "t1" }, vouch: "cmd1", access });
+    expect(captureSigninArgv(a)).toEqual(["vault", "save-signin", "bank.com", "--from-chrome", "--json", "--team", "t1", "--vouch", "cmd1", "--access-json", JSON.stringify(access)]);
+    expect(captureSigninArgv(a, true)).toEqual(["vault", "save-signin", "bank.com", "--from-chrome", "--json", "--check", "--team", "t1"]);
+    // A personal sign-in takes no access.
+    expect(parseCaptureSigninArgs(JSON.stringify({ site: "bank.com", personal: true, access }))).toEqual({ site: "bank.com", where: { personal: true } });
+  });
+
   const handler = (stdout: string, code = 0, remote = false, check = false) => {
     const ran: string[][] = [];
     const out = handleCaptureSigninCommand(JSON.stringify({ site: "github.com", personal: true }), {

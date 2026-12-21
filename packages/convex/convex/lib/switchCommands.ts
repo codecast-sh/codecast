@@ -16,7 +16,7 @@ import {
   runsOwnFleet,
 } from "../ccAccountsShared";
 import { fleetHostFollowsSwitch } from "../ccSwitchAhead";
-import { withSafetyBlock } from "@codecast/shared/contracts";
+import { withSafetyBlock, isReservedDevice } from "@codecast/shared/contracts";
 
 export async function hasUndeliveredContinue(ctx: { db: any }, conversationId: Id<"conversations">): Promise<boolean> {
   for (const status of ["pending", "injected"] as const) {
@@ -70,6 +70,10 @@ export async function insertSwitchCommands(
   messaged: number;
   unswitchable: number;
   unswitchableDevices: string[];
+  // Hosts on the primary's pushed login that own parked sessions while no
+  // primary is online: they cannot switch until it is back, and saving the
+  // account on them would not help, so they are not unswitchable.
+  waitingOnPrimaryDevices: string[];
   commandIds: Id<"daemon_commands">[];
 }> {
   const onlineById = new Map(opts.online.map((d) => [d.device_id, d]));
@@ -79,11 +83,12 @@ export async function insertSwitchCommands(
   const switchRequested = !!(opts.profile || opts.email);
   // The identity behind the request: an explicit email, or the email the
   // primary's inventory records for the named profile (absent on old daemons —
-  // resolution then degrades to exact-name matching per device).
-  const targetEmail = targetAccountEmail(opts.primary?.cc_accounts, {
-    profile: opts.profile,
-    email: opts.email,
-  });
+  // resolution then degrades to exact-name matching per device). With no
+  // primary online, the first online inventory that knows the name says it.
+  const target = { profile: opts.profile, email: opts.email };
+  const targetEmail = opts.primary
+    ? targetAccountEmail(opts.primary.cc_accounts, target)
+    : opts.online.map((d) => targetAccountEmail(d.cc_accounts, target)).find(Boolean);
 
   // The plain "continue" for a session that needs no restart: the same
   // enqueue a hand-typed continue in its composer would make, under the
@@ -107,12 +112,20 @@ export async function insertSwitchCommands(
   };
 
   const groups = new Map<string, Doc<"conversations">[]>();
+  // Sessions of offline machines a reserved primary would have reclaimed.
+  let heldBack = 0;
   for (const conv of opts.blocked) {
     if (withSafetyBlock(conv).pending_api_error_kind === "safety") continue;
+    // The primary reclaims a session whose owner is offline only when it is
+    // unreserved: a reserved machine runs a switch for its own keychain and
+    // never takes over another machine's sessions.
     const owner =
       conv.owner_device_id && onlineById.has(conv.owner_device_id)
         ? conv.owner_device_id
-        : opts.primary?.device_id;
+        : opts.primary && !isReservedDevice(opts.primary)
+          ? opts.primary.device_id
+          : undefined;
+    if (!owner && opts.primary) heldBack++;
     if (!owner) {
       // No daemon to execute a restart. A plain continue still has a home —
       // the delivery rail holds it until a daemon comes back — so the
@@ -127,7 +140,9 @@ export async function insertSwitchCommands(
   // Accounts are device-specific: a switch runs on the devices that own the
   // blocked sessions, not on the primary as a matter of course. The primary
   // joins without blocked work of its own in exactly two cases: a pure swap
-  // (nothing blocked — the Settings flow), and a fleet with remote-owned
+  // (nothing blocked, the Settings flow; or sessions of offline machines a
+  // reserved primary leaves alone, where an unreserved one would have joined
+  // by reclaiming them), and a fleet with remote-owned
   // sessions (remotes never swap locally; their credential is the primary's
   // push, so the primary must perform the swap for their revive to matter).
   const hasRemoteGroup = [...groups.keys()].some((id) => runsPushedLogin(deviceFor(id)));
@@ -135,7 +150,7 @@ export async function insertSwitchCommands(
     switchRequested &&
     opts.primary &&
     !groups.has(opts.primary.device_id) &&
-    (opts.blocked.length === 0 || hasRemoteGroup)
+    (opts.blocked.length === 0 || heldBack > 0 || hasRemoteGroup)
   ) {
     groups.set(opts.primary.device_id, []);
   }
@@ -154,18 +169,23 @@ export async function insertSwitchCommands(
     !!resolveDeviceProfile(opts.primary?.cc_accounts, {
       profile: opts.profile,
       email: targetEmail,
-    });
+    }, opts.now);
 
   const commandIds: Id<"daemon_commands">[] = [];
   let routed = 0;
   let restarted = 0;
   let unswitchable = 0;
   const unswitchableDevices: string[] = [];
+  const waitingOnPrimaryDevices: string[] = [];
   for (const [deviceId, convs] of groups) {
     const device = deviceFor(deviceId);
     // A host on a fleet store of its own (line-pool copies) switches under
     // its own name for the account, like any local machine.
     const isRemote = runsPushedLogin(device);
+    if (switchRequested && isRemote && !opts.primary) {
+      waitingOnPrimaryDevices.push(device?.label ?? deviceId.slice(0, 8));
+      continue;
+    }
     if (switchRequested && isRemote && !primaryCanSwitch) {
       unswitchable += convs.length;
       unswitchableDevices.push(device?.label ?? deviceId.slice(0, 8));
@@ -181,7 +201,7 @@ export async function insertSwitchCommands(
       localProfile = resolveDeviceProfile(device?.cc_accounts, {
         profile: opts.profile,
         email: targetEmail,
-      });
+      }, opts.now);
       if (!localProfile) {
         unswitchable += convs.length;
         unswitchableDevices.push(device?.label ?? deviceId.slice(0, 8));
@@ -267,5 +287,5 @@ export async function insertSwitchCommands(
       );
     }
   }
-  return { devices: commandIds.length, routed, restarted, messaged, unswitchable, unswitchableDevices, commandIds };
+  return { devices: commandIds.length, routed, restarted, messaged, unswitchable, unswitchableDevices, waitingOnPrimaryDevices, commandIds };
 }

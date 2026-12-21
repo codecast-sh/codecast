@@ -8,7 +8,7 @@ import { isUsageLimitDialog } from "@codecast/shared/contracts";
 // `unnumbered`: the menu's rows carry no digits, so an answer must move the
 // highlight (selectHighlightedOption) rather than press a digit. `detail`: the
 // dialog's own explanatory text between its title and its options.
-export type InteractivePrompt = { question: string; options: Array<{ label: string; description?: string }>; isConfirmation?: boolean; header?: string; firstOptionIdx?: number; multiSelect?: boolean; unnumbered?: boolean; detail?: string };
+export type InteractivePrompt = { question: string; options: Array<{ label: string; description?: string }>; isConfirmation?: boolean; header?: string; firstOptionIdx?: number; multiSelect?: boolean; unnumbered?: boolean; detail?: string; askUserQuestion?: boolean };
 
 // Unicode "Box Drawing" block (┌┐└┘─│ …). An AskUserQuestion option's `preview`
 // renders as a box to the RIGHT of the options; tmux capture-pane flattens those
@@ -34,7 +34,9 @@ const RULE_RUN_EDGE = /^[─━═▔▁\-_]{3,}\s*|\s*[─━═▔▁\-_]{3,}$
 // classified "unknown", and every message to the session deferred for hours
 // (GitHub #88). The title is one run of non-rule text between rule runs that
 // together span a full rule, so a line of prose with a dash in it never counts.
-const TITLED_RULE = /^([─━]+)[^\S\n]+[^─━\s](?:[^─━\n]*[^─━\s])?[^\S\n]+([─━]+)$/;
+// A draft scrolled past the box puts its hidden-line count in the same rule,
+// ahead of the title: "─── ↑ 46 more ───…──── Fix the login bug ─".
+const TITLED_RULE = /^([─━]+(?:[^\S\n]+↑[^\S\n]*\d+[^\S\n]+more[^\S\n]+[─━]+)?)[^\S\n]+[^─━\s](?:[^─━\n]*[^─━\s])?[^\S\n]+([─━]+)$/;
 export function isTitledRule(line: string): boolean {
   const m = TITLED_RULE.exec(line.trim());
   return !!m && m[1].length + m[2].length >= 20;
@@ -56,8 +58,24 @@ const SYNTHETIC_OPTION = /^(?:type something\.?|chat about this)$/i;
 // The agent's own question (AskUserQuestion), told from the terminal's dialogs
 // (a permission confirmation, the safeguards interstitial, a select list) by
 // the free-text rows only Claude Code's question menu draws.
-export function isAskUserQuestionMenu(prompt: { options: Array<{ label: string }>; isConfirmation?: boolean; unnumbered?: boolean }): boolean {
-  return !prompt.isConfirmation && !prompt.unnumbered && prompt.options.some((o) => SYNTHETIC_OPTION.test(o.label.replace(CHECKBOX_PREFIX, "").trim()));
+// A menu with side previews draws "Chat about this" below a rule, outside the
+// numbered rows, so the parse marks that menu `askUserQuestion` from its
+// dialog footer (askUserQuestionFooter).
+export function isAskUserQuestionMenu(prompt: { options: Array<{ label: string }>; isConfirmation?: boolean; unnumbered?: boolean; askUserQuestion?: boolean }): boolean {
+  if (prompt.isConfirmation || prompt.unnumbered) return false;
+  return !!prompt.askUserQuestion || prompt.options.some((o) => SYNTHETIC_OPTION.test(o.label.replace(CHECKBOX_PREFIX, "").trim()));
+}
+
+// The question menu's own rows between its options and its footer: an
+// unnumbered "Type something." / "Chat about this", or the preview's
+// "n to add notes" hint. No terminal dialog draws them.
+function askUserQuestionFooter(lines: string[], lastOptionIdx: number): boolean {
+  for (let i = lastOptionIdx + 1, cap = Math.min(lines.length, lastOptionIdx + 41); i < cap; i++) {
+    const trimmed = lines[i].trim();
+    if (SYNTHETIC_OPTION.test(trimmed.replace(/^[❯›>]\s*/, "")) || /\bn to add notes\b/i.test(lines[i])) return true;
+    if (isMenuFooterRow(lines[i])) return false;
+  }
+  return false;
 }
 
 // Key-hint rows of a real interactive dialog footer ("Enter to select · ↑/↓ to
@@ -178,6 +196,8 @@ function extractPromptHeading(lines: string[], firstOptionIdx: number): { header
   return { header, question };
 }
 
+const ENTER_HINT = /(?:press\s+)?enter\s+to\s+(continue|confirm|proceed|accept)[\s.…]*/i;
+
 export function parseInteractivePrompt(text: string, structural = false): InteractivePrompt | null {
   const lines = text.split("\n");
   // '›' (U+203A) belongs here alongside '❯': codex draws its menu cursor with it.
@@ -260,14 +280,23 @@ export function parseInteractivePrompt(text: string, structural = false): Intera
     const hasFooter = menuFooterBelowOptions(lines, lastOptionIdx, structural);
     if (hasCursorIndicator || hasFooter) {
       const { header, question } = extractPromptHeading(lines, firstOptionIdx);
-      return { question, options, firstOptionIdx, ...(header ? { header } : {}), ...(hasCheckbox ? { multiSelect: true } : {}) };
+      const auq = askUserQuestionFooter(lines, lastOptionIdx);
+      return { question, options, firstOptionIdx, ...(header ? { header } : {}), ...(hasCheckbox ? { multiSelect: true } : {}), ...(auq ? { askUserQuestion: true } : {}) };
     }
   }
+
+  // A select list over an "Enter to confirm" hint: Enter takes the highlighted
+  // row, which can be Exit, so the card needs the list's own options. Read
+  // before the composer check below, which an earlier "❯ message" just above the
+  // dialog trips. A limit dialog stays a confirmation, the shape its park is
+  // recognized by.
+  const list = parseSelectDialog(withoutFooterHint(lines));
+  if (list && !isUsageLimitDialog(list.options.map((o) => o.label))) return list;
 
   // Detect confirmation prompts: "Press Enter to continue..." / "Esc to cancel"
   const tailLines = lines.slice(-15);
   const joined = tailLines.join("\n");
-  const enterMatch = joined.match(/(?:press\s+)?enter\s+to\s+(continue|confirm|proceed|accept)[\s.…]*/i);
+  const enterMatch = joined.match(ENTER_HINT);
   const escMatch = joined.match(/esc(?:ape)?\s+to\s+(cancel|exit|quit|go back)[\s.…]*/i);
   if (enterMatch && !(structural ? structuralComposerBelow(lines, -1) : tailLines.some(l => COMPOSER_BAR.test(l) || SPINNER_ROW.test(l) || COMPOSER_CARET_ROW.test(l)))) {
     // Question extraction: real interstitials (the usage-limit dialog, trust
@@ -295,7 +324,7 @@ export function parseInteractivePrompt(text: string, structural = false): Intera
     return { question, options: confirmOptions, isConfirmation: true };
   }
 
-  return parseSelectDialog(lines);
+  return list;
 }
 
 // Claude Code raises some dialogs of its own as a plain select list: no digits
@@ -365,6 +394,21 @@ export function parseSelectDialog(lines: string[]): InteractivePrompt | null {
   if (paragraphs.length === 0) return null;
   const [question, ...body] = paragraphs;
   return { question, options, firstOptionIdx: start, unnumbered: true, ...(body.length ? { detail: body.join("\n\n") } : {}) };
+}
+
+/** The option rows of the select dialog asking `question`, and only those: none once the capture no longer shows it.
+ *  A transcript line above the dialog can repeat an option's label behind a cursor glyph. */
+export function liveSelectRows(text: string, question: string): string[] {
+  const lines = withoutFooterHint(text.split("\n"));
+  const list = parseSelectDialog(lines);
+  if (!list?.firstOptionIdx || list.question !== question) return [];
+  return lines.slice(list.firstOptionIdx, list.firstOptionIdx + list.options.length);
+}
+
+function withoutFooterHint(lines: string[]): string[] {
+  let end = lines.length;
+  while (end > 0 && !lines[end - 1].trim()) end--;
+  return ENTER_HINT.test(lines[end - 1] ?? "") ? lines.slice(0, end - 1) : lines;
 }
 
 // Claude Code's spend-limit interstitial — "What do you want to do?" over the
@@ -505,4 +549,36 @@ export function autoDenyDeadline(paneText: string, now: number): number | null {
     ? (Number(m[1]) * 60 + Number(m[2])) * 1000
     : Number(m[3]) * (m[4] === "minute" ? 60_000 : 1000);
   return now + leftMs;
+}
+
+// Guard against a stale sidecar (a prior question's tool_input) being stamped onto the
+// menu now on screen: only trust it when its first question matches the scraped one.
+// Both are normalized to alphanumerics so the scrape's wrapping/glyph noise doesn't
+// defeat the match; a 24-char overlap either way is a confident same-question signal.
+export function sidecarMatchesScrape(questions: any[], scrapedQuestion: string): boolean {
+  const norm = (s: string) => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  const sq = norm(questions?.[0]?.question);
+  const pq = norm(scrapedQuestion);
+  if (sq.length < 8 || pq.length < 8) return false;
+  return sq.includes(pq.slice(0, 24)) || pq.includes(sq.slice(0, 24));
+}
+
+// Build the AskUserQuestion card's `questions`: the hook's real tool_input when it's for
+// THIS on-screen question (full option descriptions, header, multiSelect — all of which
+// the box-art scrape loses), otherwise the scraped prompt as a graceful fallback.
+export function resolveInteractiveQuestions(prompt: InteractivePrompt, sidecar: { questions: any[] } | null): any[] {
+  if (sidecar && sidecarMatchesScrape(sidecar.questions, prompt.question)) return sidecar.questions;
+  return [{
+    question: prompt.question,
+    ...(prompt.header ? { header: prompt.header } : {}),
+    ...(prompt.detail ? { detail: prompt.detail } : {}),
+    options: prompt.options,
+    ...(prompt.isConfirmation ? { isConfirmation: true } : {}),
+    // The terminal's own dialog (a confirmation, folder trust, an unnumbered
+    // /model list), not the agent's question menu: it takes no typed words, so
+    // no card offers a box for them (ct-112152). One test with the daemon's
+    // own refusal of typed words on a live dialog.
+    ...(!isAskUserQuestionMenu(prompt) ? { terminalDialog: true } : {}),
+    ...(prompt.multiSelect ? { multiSelect: true } : {}),
+  }];
 }

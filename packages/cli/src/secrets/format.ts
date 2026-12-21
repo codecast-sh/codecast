@@ -5,6 +5,7 @@ import { ago, until } from "../externalDataCli.js";
 import { fmt } from "../colors.js";
 import { envFor, isExpiring, secretHealth, type SecretHealth, type SecretMeta, type SecretVersionMeta } from "@codecast/shared/contracts/secrets";
 import { gapLine, type VaultMap } from "./projectMap.js";
+import { accessChip, accessText, lockedLine } from "./access.js";
 
 const session = (id: string | undefined) => (id ? id.slice(0, 7) : undefined);
 
@@ -25,9 +26,19 @@ export function healthToken(s: SecretMeta, now: number = Date.now()): string {
   return h === "expired" ? fmt.error(word) : fmt.warning(word);
 }
 
-/** A ready row's flags after its binding: Ask first, and the earlier values restore can put back. */
+/**
+ * A ready row's flags after its binding: who it is restricted to, an old value
+ * still out (people who lost use hold it: rotate), Ask first, Passkey, and the
+ * earlier values restore can put back.
+ */
 function markers(s: SecretMeta): string[] {
-  return [s.ask_first ? fmt.warning("ask-first") : "", s.version_count ? fmt.muted(`${s.version_count} earlier`) : ""];
+  return [
+    s.access ? fmt.accent(`restricted:${accessChip(s.access)}`) : "",
+    s.exposed ? fmt.warning("exposed") : "",
+    s.ask_first ? fmt.warning("ask-first") : "",
+    s.touch_id ? fmt.warning("passkey") : "",
+    s.version_count ? fmt.muted(`${s.version_count} earlier`) : "",
+  ];
 }
 
 const kindText = (s: SecretMeta) => `${s.kind}${s.has_otp ? "+2fa" : ""}`;
@@ -35,6 +46,10 @@ const kindText = (s: SecretMeta) => `${s.kind}${s.has_otp ? "+2fa" : ""}`;
 /** One list row; `projectVars` are the env vars this checkout's [vault] fills from it. */
 export function formatSecretLine(s: SecretMeta, scope: string, now: number = Date.now(), projectVars?: string[]): string {
   const project = projectVars?.length ? fmt.highlight(`project ${projectVars.join(",")}`) : "";
+  // Locked: the viewer may not use it, so the row holds only its name, kind and who to ask.
+  if (s.status === "locked") {
+    return [fmt.id(s.short_id), fmt.warning("locked"), s.name, s.kind, project, fmt.muted(scope), s.access && fmt.muted(`restricted to ${accessChip(s.access)}: cast vault access ${s.name}`)].filter(Boolean).join("  ");
+  }
   if (s.status === "requested") {
     const who = s.requested_by_name ? ` by ${s.requested_by_name}` : "";
     const from = s.requested_from_conversation ? ` from ${session(s.requested_from_conversation)}` : "";
@@ -55,10 +70,18 @@ export type SecretEvent = { kind: string; at: number; purpose?: string; actor_na
 
 export function formatShow(s: SecretMeta, scope: string, events: SecretEvent[], now: number = Date.now()): string {
   const row = (label: string, value: string | undefined) => (value ? `  ${fmt.label(label.padEnd(12))}${value}` : null);
+  const team = s.workspace.startsWith("team:");
+  if (s.status === "locked") {
+    return [`${fmt.id(s.short_id)}  ${fmt.highlight(s.name)}  ${s.kind}  ${fmt.muted(scope)}  ${fmt.warning("locked")}`, row("access", accessText(s.access, scope)), "", lockedLine(s.name, s.access)].filter((l): l is string => l !== null).join("\n");
+  }
   const lines = [
     `${fmt.id(s.short_id)}  ${fmt.highlight(s.name)}  ${kindText(s)}  ${fmt.muted(scope)}${s.status === "requested" ? `  ${fmt.warning("requested")}` : ""}`,
+    // Who can use it: everyone in the team and each grant, for every team secret (a personal one is its owner's).
+    row("access", team ? accessText(s.access, scope) : undefined),
+    row("exposed", s.exposed ? fmt.warning("people who lost use hold the current value: rotate it on the Vault page") : undefined),
     row("health", healthToken(s, now) || undefined),
     row("ask first", s.ask_first ? `on  ${fmt.muted("a person approves each session's first read")}` : undefined),
+    row("passkey", s.touch_id ? `on  ${fmt.muted("reveals and approvals take a passkey")}` : undefined),
     row("env", s.kind === "signin" ? undefined : `${envFor(s).map((b) => b.var).join(", ")}${s.env?.length ? "" : `  ${fmt.muted("from its name")}`}`),
     row("sites", s.sites?.join(", ")),
     row("expires", s.kind === "signin" ? signinExpiry(s.signin_expires_at, now) : undefined),

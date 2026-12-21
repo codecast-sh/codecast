@@ -1458,7 +1458,7 @@ private func permissionStatusSnapshotSettled() -> PermissionStatusSnapshot {
     )
 }
 
-private func openSystemSettings(_ value: String) {
+func openSystemSettings(_ value: String) {
     guard let url = URL(string: value) else { return }
     NSWorkspace.shared.open(url)
 }
@@ -4005,104 +4005,203 @@ private func writeAll(_ data: Data, to fd: Int32) -> Bool {
     }
 }
 
-private enum PermissionKind {
-    case accessibility
-    case screenshots
-
-    static func parse(_ value: String?) -> PermissionKind? {
-        switch value {
-        case "accessibility": return .accessibility
-        case "screenshots", "screen", "screen-recording": return .screenshots
-        default: return nil
-        }
-    }
-
-    var title: String {
-        switch self {
-        case .accessibility: return "Accessibility"
-        case .screenshots: return "Screen Recording"
-        }
-    }
-
-    var instruction: String {
-        switch self {
-        case .accessibility:
-            return "Add codecast computer to the Accessibility list in System Settings, then turn it on. Reveal the helper below and drag it into the list if it is not already there."
-        case .screenshots:
-            return "Add codecast computer to the Screen Recording list in System Settings, then turn it on. Reveal the helper below and drag it into the list if it is not already there."
-        }
-    }
-
-    var settingsURL: String {
-        switch self {
-        case .accessibility:
-            return "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
-        case .screenshots:
-            return "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
-        }
-    }
-
-    func requestAndOpenSettings() {
-        if self == .screenshots {
-            _ = CGRequestScreenCaptureAccess()
-        }
-        openSystemSettings(settingsURL)
+/// The downloaded imsg, once its signature passes on disk, and nothing a
+/// caller names (ImsgBinary). `--messages-service` and the Automation button
+/// both run only what this returns, and check the running process again.
+func verifiedImsgURL() -> Result<URL, ImsgBinaryError> {
+    let root = ImsgBinary.root(environment: ProcessInfo.processInfo.environment, home: homeDirectory())
+    switch ImsgBinary.current(root: root) {
+    case .failure(let why): return .failure(why)
+    case .success(let path):
+        if let why = ImsgBinary.verifyOnDisk(path: path) { return .failure(why) }
+        return .success(URL(fileURLWithPath: path))
     }
 }
 
-/// The setup window: the System Settings pane, plus the one instruction the
-/// human needs and a way to reach the helper the list wants dragged into it.
-private final class PermissionRuntime: NSObject, NSApplicationDelegate {
-    private let kinds: [PermissionKind]
-    private var window: NSWindow?
+/// Right after a spawn: the process the kernel mapped is codecast's imsg, or it dies now.
+func killUnlessVerified(_ process: Process) -> ImsgBinaryError? {
+    guard let why = ImsgBinary.verifyRunning(pid: process.processIdentifier) else { return nil }
+    kill(process.processIdentifier, SIGKILL)
+    return why
+}
 
-    init(kinds: [PermissionKind]) {
-        self.kinds = kinds
+func homeDirectory() -> String {
+    ProcessInfo.processInfo.environment["HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? NSHomeDirectory()
+}
+
+/// Full Disk Access, read the only way that never prompts: list a directory
+/// only that grant opens.
+func messagesArchiveReadable() -> Bool {
+    let dir = MessagesServicePolicy.messagesDirectory(environment: ProcessInfo.processInfo.environment, home: homeDirectory())
+    return (try? FileManager.default.contentsOfDirectory(atPath: dir)) != nil
+}
+
+/// Supervises `imsg serve` for as long as this process lives (ct-105992).
+///
+/// The helper is the responsible process for anything it spawns, so imsg
+/// reads chat.db with the helper's Full Disk Access and sends with its
+/// Automation grant. It runs only the downloaded imsg whose signature passes
+/// (ImsgBinary), never a path it is told, and never while another process already serves the socket (Averil's imsg
+/// takes the same default path, and two servers would steal it from each
+/// other on every restart).
+/// Every member runs on the main queue, which is the only queue its timers,
+/// signal sources and termination hops use.
+private final class MessagesServiceRuntime: @unchecked Sendable {
+    private let queue = DispatchQueue.main
+    private let socketPath: String
+    private var child: Process?
+    private var childStdin: Pipe?
+    private var startedAt = Date()
+    private var backoff = MessagesServiceBackoff()
+    private var fullDiskAccess: Bool?
+    private var stopping = false
+    private var waitingOnOther = false
+    private var timers: [DispatchSourceTimer] = []
+    private var signals: [DispatchSourceSignal] = []
+
+    init() {
+        socketPath = MessagesServicePolicy.socketPath(environment: ProcessInfo.processInfo.environment, home: homeDirectory())
     }
 
-    func applicationDidFinishLaunching(_ notification: Notification) {
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 12
-        stack.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
-
-        let heading = NSTextField(labelWithString: "codecast computer needs \(kinds.map(\.title).joined(separator: " and "))")
-        heading.font = .boldSystemFont(ofSize: 15)
-        stack.addArrangedSubview(heading)
-
-        for kind in kinds {
-            let detail = NSTextField(wrappingLabelWithString: kind.instruction)
-            detail.preferredMaxLayoutWidth = 420
-            stack.addArrangedSubview(detail)
-            kind.requestAndOpenSettings()
+    func run() -> Never {
+        let lockPath = MessagesServicePolicy.lockPath(environment: ProcessInfo.processInfo.environment, home: homeDirectory())
+        try? FileManager.default.createDirectory(atPath: (lockPath as NSString).deletingLastPathComponent, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let fd = open(lockPath, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        guard fd >= 0, flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            fputs("codecast computer: another messages service holds \(lockPath)\n", stderr)
+            exit(0)
         }
-
-        let reveal = NSButton(title: "Reveal codecast computer in Finder", target: self, action: #selector(revealHelper))
-        stack.addArrangedSubview(reveal)
-
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 460, height: 220),
-            styleMask: [.titled, .closable],
-            backing: .buffered,
-            defer: false
-        )
-        window.title = "codecast computer"
-        window.contentView = stack
-        window.center()
-        window.makeKeyAndOrderFront(nil)
-        self.window = window
-        NSApp.activate(ignoringOtherApps: true)
+        for sig in [SIGTERM, SIGINT, SIGHUP] {
+            signal(sig, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: sig, queue: queue)
+            source.setEventHandler { [weak self] in self?.stop() }
+            source.resume()
+            signals.append(source)
+        }
+        fullDiskAccess = messagesArchiveReadable()
+        log("starting; Full Disk Access \(fullDiskAccess == true ? "granted" : "not granted"); socket \(socketPath)")
+        every(5) { [weak self] in self?.watchGrant() }
+        start()
+        dispatchMain()
     }
 
-    // The setup window is all this process is: closing it ends the process,
-    // which otherwise stayed in the Dock with no window and no menu.
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        return true
+    private func every(_ seconds: TimeInterval, _ body: @escaping () -> Void) {
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + seconds, repeating: seconds)
+        timer.setEventHandler(handler: body)
+        timer.resume()
+        timers.append(timer)
     }
 
-    @objc private func revealHelper() {
-        NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+    private func log(_ line: String) {
+        fputs("[messages-service] \(line)\n", stderr)
+    }
+
+    /// Someone other than our child answers on the socket.
+    private func socketServedElsewhere() -> Bool {
+        guard child == nil else { return false }
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        let bytes = Array(socketPath.utf8)
+        guard bytes.count < MemoryLayout.size(ofValue: addr.sun_path) else { return false }
+        withUnsafeMutableBytes(of: &addr.sun_path) { raw in
+            raw.copyBytes(from: bytes)
+            raw[bytes.count] = 0
+        }
+        let size = socklen_t(MemoryLayout<sockaddr_un>.size)
+        return withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, size) == 0 }
+        }
+    }
+
+    private func start() {
+        guard !stopping, child == nil else { return }
+        if socketServedElsewhere() {
+            if !waitingOnOther { log("another process serves \(socketPath); waiting for it to stop") }
+            waitingOnOther = true
+            queue.asyncAfter(deadline: .now() + 30) { [weak self] in self?.start() }
+            return
+        }
+        waitingOnOther = false
+        let imsg: URL
+        switch verifiedImsgURL() {
+        case .success(let url): imsg = url
+        case .failure(let why):
+            // Not downloaded yet, or not ours: look again later, never run it.
+            log("not starting imsg: \(why)")
+            queue.asyncAfter(deadline: .now() + 30) { [weak self] in self?.start() }
+            return
+        }
+        let process = Process()
+        process.executableURL = imsg
+        process.arguments = MessagesServicePolicy.serveArguments(socketPath: socketPath)
+        process.environment = MessagesServicePolicy.childEnvironment(parent: ProcessInfo.processInfo.environment)
+        // imsg serve exits when its stdin closes, its sign that the parent
+        // died. This process is started with stdin on /dev/null, so the child
+        // gets a pipe whose write end only this process holds.
+        let stdin = Pipe()
+        process.standardInput = stdin
+        childStdin = stdin
+        process.terminationHandler = { [weak self] ended in
+            self?.queue.async { self?.ended(ended) }
+        }
+        do {
+            try process.run()
+        } catch {
+            log("could not start imsg: \(error)")
+            retry(afterRunOf: 0)
+            return
+        }
+        child = process
+        startedAt = Date()
+        if let why = killUnlessVerified(process) {
+            log("killed imsg right after its start: \(why)")
+            return
+        }
+        log("imsg serve started (pid \(process.processIdentifier))")
+    }
+
+    private func ended(_ process: Process) {
+        guard child === process else { return }
+        child = nil
+        childStdin = nil
+        if stopping {
+            exit(0)
+        }
+        log("imsg serve exited (\(process.terminationReason == .exit ? "status" : "signal") \(process.terminationStatus))")
+        retry(afterRunOf: Date().timeIntervalSince(startedAt))
+    }
+
+    private func retry(afterRunOf uptime: TimeInterval) {
+        let wait = backoff.delay(afterRunOf: uptime)
+        queue.asyncAfter(deadline: .now() + wait) { [weak self] in self?.start() }
+    }
+
+    private func watchGrant() {
+        let now = messagesArchiveReadable()
+        let restart = MessagesServicePolicy.restartForGrant(previous: fullDiskAccess, current: now)
+        fullDiskAccess = now
+        guard restart else { return }
+        log("Full Disk Access turned on; restarting imsg serve")
+        backoff.reset()
+        if let child, child.isRunning {
+            child.terminate()
+        } else {
+            start()
+        }
+    }
+
+    private func stop() {
+        stopping = true
+        guard let child, child.isRunning else { exit(0) }
+        child.terminate()
+        queue.asyncAfter(deadline: .now() + 5) {
+            kill(child.processIdentifier, SIGKILL)
+            exit(0)
+        }
     }
 }
 
@@ -4117,7 +4216,7 @@ private func runAgent(socketPath: String, token: String) {
 @MainActor
 private func runPermissionSetup(kinds: [PermissionKind]) {
     let app = NSApplication.shared
-    let delegate = PermissionRuntime(kinds: kinds)
+    let delegate = PermissionSetupDelegate(kinds: kinds)
     app.delegate = delegate
     // Setup must foreground reliably; the long lived agent stays accessory only.
     app.setActivationPolicy(.regular)
@@ -4159,13 +4258,21 @@ case "--agent":
     AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), AppResponsiveness.readSeconds)
     runAgent(socketPath: arguments[1], token: token)
 case "--permissions":
-    runPermissionSetup(kinds: [.accessibility, .screenshots])
+    // `--messages` adds the two Messages rows; the CLI passes it only when
+    // Messages is on for this Mac.
+    runPermissionSetup(kinds: [.accessibility, .screenshots] + (arguments.contains("--messages") ? PermissionKind.messages : []))
 case "--permission":
+    if arguments.dropFirst().first == "messages" {
+        runPermissionSetup(kinds: PermissionKind.messages)
+        exit(0)
+    }
     guard let kind = PermissionKind.parse(arguments.dropFirst().first) else {
-        fputs("--permission must be \"accessibility\" or \"screenshots\"\n", stderr)
+        fputs("--permission must be \"accessibility\", \"screenshots\" or \"messages\"\n", stderr)
         exit(2)
     }
     runPermissionSetup(kinds: [kind])
+case "--messages-service":
+    MessagesServiceRuntime().run()
 case "--permission-status-file":
     guard arguments.count >= 2 else {
         fputs("usage: codecast-computer --permission-status-file <path>\n", stderr)

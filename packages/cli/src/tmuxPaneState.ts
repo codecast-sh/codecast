@@ -67,7 +67,11 @@ export function isCodexTrustDialog(text: string): boolean {
 // Escape we sent quit every session a fresh machine launched (ct-55193). The
 // launch already chose bypass mode, so accepting is what it asked for, and it is
 // answered the trust dialog's way: select "Yes, I accept", then confirm.
-export function isClaudeBypassWarning(text: string): boolean {
+// `stillPainted` asks whether it is the dialog the pane is showing now, its
+// footer the last thing under the options: its words higher up are history.
+export function isClaudeBypassWarning(text: string, stillPainted = false): boolean {
+  const rows = text.split("\n").filter((line) => line.trim());
+  if (stillPainted && !(/Yes,\s*I accept/i.test(rows.at(-2) ?? "") && /Enter to confirm/i.test(rows.at(-1) ?? ""))) return false;
   return /running in Bypass Permissions mode/i.test(text) && /^[^\S\n]*[❯›>]?[^\S\n]*(?:\d+[.)][^\S\n]*)?Yes,\s*I accept\b/im.test(text);
 }
 
@@ -199,6 +203,43 @@ export function isAgentLoginScreen(text: string): boolean {
 // held only padding + "Grok Build  1.0.30 [stable]".
 export const GROK_TRUST_PANE_CAPTURE_LINES = 80;
 
+// Claude Code's first-run setup (claudeOnboarding.ts seeds the config that skips it).
+/**
+ * Claude Code's first-run theme step, as the last thing the pane painted: its
+ * heading, then the "/theme" row and a theme option under a ❯, with no composer
+ * rule (a run of ─) after it. Anchored that way because a live session's own
+ * transcript can quote the heading (a session working on this code), and that
+ * pane is ready, not on the picker. The picker's own rules are dashed (╌).
+ */
+export function isClaudeOnboardingScreen(pane: string): boolean {
+  const at = pane.search(/Choose the text style that looks best with your terminal/i);
+  if (at < 0) return false;
+  const after = pane.slice(at);
+  return /To change this later, run \/theme/i.test(after)
+    && /^\s*❯\s*(?:✔\s*)?(?:Auto \(match terminal\)|(?:Dark|Light) mode)/m.test(after)
+    && !/─{8,}/.test(after);
+}
+
+export const CLAUDE_ONBOARDING_HOLD_REASON = "Claude Code is showing its first-run setup on this machine";
+
+/** The unknown-state message a pane on the setup screen fails with; the delivery layer rebuilds on it at once. */
+export const ONBOARDING_PANE_ERROR = "AGENT_UNKNOWN_STATE: Claude Code first-run setup on screen";
+
+// Relaunches into the setup screen are bounded: once the config holds the keys,
+// a fresh Claude Code skips setup, so one that draws it again reads a config we
+// did not find, and relaunching more would loop. Then the message is held.
+const RELAUNCH_CAP = 3;
+const RELAUNCH_WINDOW_MS = 10 * 60_000;
+const relaunches = new Map<string, number[]>();
+
+/** Record a relaunch for `sessionId`; false once the cap is spent inside the window. */
+export function noteOnboardingRelaunch(sessionId: string, now = Date.now(), store = relaunches): boolean {
+  const recent = (store.get(sessionId) ?? []).filter((t) => now - t < RELAUNCH_WINDOW_MS);
+  if (recent.length >= RELAUNCH_CAP) { store.set(sessionId, recent); return false; }
+  store.set(sessionId, [...recent, now]);
+  return true;
+}
+
 export type TmuxLiveState =
   | "idle"          // empty input prompt — safe to paste
   | "busy"          // spinner / "esc to interrupt" — wait
@@ -211,6 +252,7 @@ export type TmuxLiveState =
   | "limit_dialog"  // usage/spend limit dialog — Escape (its options are billing actions and a day-long wait)
   | "offer_dialog"  // agent's own suggestion ("esc not now") — Escape declines it (Enter would accept a settings change)
   | "cwd_picker"    // Codex resume "Choose working directory" picker — answered by answerResumeCwdPicker
+  | "onboarding"    // Claude Code's first-run setup (theme picker) — seed the config and relaunch, never type into it
   | "signed_out"    // the agent's own login splash — hold, press nothing; the machine must log in
   | "menu"          // a select dialog (parseSelectDialog) or a numbered dialog with its cursor on an option — only a card answer moves it; press nothing, hold delivery
   | "exited"        // bare shell, agent has exited — abort
@@ -287,7 +329,8 @@ export function claudeTurnRunningOnPane(region: string): boolean {
 // With no ❯ in view the pane read "unknown", and a typed scheduled task that
 // had not been submitted held every message to its session for hours
 // (2026-11-17: six messages to two sessions, 2h+ each). One line each.
-export const CLAUDE_COMPOSER_SCROLLED_ABOVE = /^\s*[─━]{2,}\s+↑\s*\d+\s+more\s+[─━]{2,}\s*$/;
+// The top rule also carries a named session's title: "─── ↑ 46 more ───… name ─".
+export const CLAUDE_COMPOSER_SCROLLED_ABOVE = /^\s*[─━]{2,}\s+↑\s*\d+\s+more\s+[─━]{2,}(?:\s+[^─━\s](?:[^─━\n]*[^─━\s])?\s+[─━]+)?\s*$/;
 export const CLAUDE_COMPOSER_SCROLLED_BELOW = /^\s*[─━]{2,}\s+↓\s*\d+\s+more\s+[─━]{2,}\s*$/;
 
 // Claude Code's slash-command menu hangs under the composer's bottom rule and
@@ -358,6 +401,8 @@ export function backgroundAgentPanelOnPane(text: string): boolean {
 export function classifyTmuxLiveState(region: string): TmuxLiveState {
   if (/Resume this session with:/i.test(region)) return "exited";
   if (/-(?:ba)?sh:.*(?:No such file|command not found)/.test(region)) return "exited";
+  // First-run setup: its theme list carries a ❯ cursor the idle rule reads as a composer (claudeOnboarding.ts).
+  if (isClaudeOnboardingScreen(region)) return "onboarding";
   // Why: a painted composer is not proof the TUI reads stdin. codex paints
   // "› Ask Codex to do anything" while it is still replaying a resumed session
   // ("Resuming session…", header still "model: loading"), the ›-glyph rule below
@@ -585,4 +630,28 @@ export function classifyLivePaneFor(agentType: AgentClientId, paneContent: strin
   return glyphless
     ? classifyGlyphlessClientPaneState(paneContent, glyphless)
     : classifyTmuxLiveState(paneContent);
+}
+
+/** Whether reconcileStatusFromPane reads live tmux panes for `agentType`.
+ *  antigravity paints a persistent busy/idle footer ("esc to cancel" vs
+ *  "? for shortcuts" under ─ / >), so whole-pane busy-first classification
+ *  is authoritative; the remaining GLYPHLESS_PROMPT_CLIENTS stay transcript-driven. */
+export function usesPaneStatusReconcile(agentType: AgentClientId): boolean {
+  return agentType === "antigravity" || !GLYPHLESS_PROMPT_CLIENTS.has(agentType);
+}
+
+/** Live pane busy/idle observation for reconcileStatusFromPane, or null when
+ *  this client's status is reconciled from its transcript instead. */
+export function paneReconcileObservation(
+  agentType: AgentClientId,
+  paneContent: string,
+  extractLiveRegion: (pane: string) => string,
+): { state: TmuxLiveState; turnRunning: boolean } | null {
+  if (!usesPaneStatusReconcile(agentType)) return null;
+  if (agentType === "antigravity") {
+    const state = classifyLivePaneFor(agentType, paneContent);
+    return { state, turnRunning: state === "busy" };
+  }
+  const region = extractLiveRegion(paneContent);
+  return { state: classifyTmuxLiveState(region), turnRunning: claudeTurnRunningOnPane(region) };
 }

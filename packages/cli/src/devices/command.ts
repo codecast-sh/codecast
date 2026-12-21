@@ -13,14 +13,14 @@ import {
   cloudAgentSetupSentence,
   cliErrorMessage,
   deviceDisplayName,
-  distinctDeviceNames,
+  listedDeviceNames,
   getProviderKeySpec,
   isMachineSetting,
   machineOutOfService,
   snippetBySlug,
   type AgentToolSetupStatus,
 } from "@codecast/shared/contracts";
-import { commandGroup } from "../commandGroups.js";
+import { commandGroup } from "../commandGroupLookup.js";
 import { fmt, icons } from "../colors.js";
 import { formatAgeShort } from "../publishCommand.js";
 import { convexClient } from "../remote/convexClient.js";
@@ -28,11 +28,15 @@ import { deviceId as localDeviceId } from "../remote/device.js";
 import { requireDestructiveConfirm } from "../destructiveCommands.js";
 import { promptHiddenSecret } from "../hiddenSecret.js";
 import { encryptProviderKey } from "../providerKeyCrypto.js";
+import { deviceListView } from "./listView.js";
 import { deviceLine, pickDevice } from "./resolve.js";
+import { sshHostIntent } from "./sshHost.js";
+import { isCurrent, notCurrent, settle, summaryLine, unsettled, verdictLine, versionMark, type Verdict } from "./updateReport.js";
 
 export type Team = { _id: string; name: string; role?: string };
 
-export type Backend = { client: any; token: string; api: any };
+/** `client` prints a server refusal and exits; `raw` throws it, for a verb that reports each machine's refusal on its own line. */
+export type Backend = { client: any; raw: any; token: string; api: any };
 
 export function die(message: string): never {
   console.error(fmt.error(message));
@@ -41,7 +45,7 @@ export function die(message: string): never {
 
 /** The signed-in client, with every server refusal printed as its one sentence (cliErrorMessage) rather than a request id and stack. */
 export async function backend(): Promise<Backend> {
-  let b: Backend;
+  let b: Awaited<ReturnType<typeof convexClient>>;
   try {
     b = await convexClient();
   } catch {
@@ -52,7 +56,7 @@ export async function backend(): Promise<Backend> {
     query: (fn: any, args: any) => said(b.client.query(fn, args)),
     mutation: (fn: any, args: any) => said(b.client.mutation(fn, args)),
   };
-  return { ...b, client };
+  return { ...b, client, raw: b.client };
 }
 
 const ownDevices = (b: Backend): Promise<any[]> => b.client.query(b.api.devices.listDevices, { api_token: b.token });
@@ -84,20 +88,28 @@ export function pickTeams(teams: Team[], names: string[]): Team[] {
 }
 
 /** Pad to a visible width: colour codes take no columns. */
-const pad = (text: string, width: number) => text + " ".repeat(Math.max(1, width - text.replace(/\x1b\[[0-9;]*m/g, "").length));
+const visibleWidth = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, "").length;
+const pad = (text: string, width: number) => text + " ".repeat(Math.max(1, width - visibleWidth(text)));
 
-/** Names for a list: the display name, plus the hostname where two machines would otherwise read the same. */
-function listNames(rows: any[]): Map<string, string> {
-  return new Map([...distinctDeviceNames(rows)].map(([id, n]) => [id, n.host ? `${n.name} ${fmt.muted(n.host)}` : n.name]));
+/** Names for a list: the display name, plus the hostname (or a short id) where two machines would otherwise read the same. */
+function listNames(names: Map<string, { name: string; host?: string }>): Map<string, string> {
+  return new Map([...names].map(([id, n]) => [id, n.host ? `${n.name} ${fmt.muted(n.host)}` : n.name]));
 }
 
 const seen = (d: any) => (d.online ? fmt.success("online") : fmt.muted(`${formatAgeShort(Date.now() - d.last_seen)} ago`));
 
-function version(d: any): string {
+function version(d: any, latest: string | null): string {
   if (!d.cli_version) return fmt.muted("—");
-  if (d.update_required) return fmt.error(`${d.cli_version} (below floor)`);
-  if (d.update_available) return fmt.warning(`${d.cli_version} (update)`);
+  const mark = versionMark(d, latest);
+  if (mark === "below floor") return fmt.error(`${d.cli_version} (below floor)`);
+  if (mark === "update") return fmt.warning(`${d.cli_version} (update)`);
   return d.cli_version;
+}
+
+/** The release the manifest names now (updateReport.versionMark), or null when it cannot be read. */
+async function latestRelease(): Promise<string | null> {
+  const { updater } = await import("../update.js");
+  return (await updater.fetchManifest().catch(() => null))?.version ?? null;
 }
 
 /** Wait for the daemon's answer to a watched command, up to `seconds`. */
@@ -148,17 +160,20 @@ export function registerDevicesCommand(program: Command): void {
     .command("ls", { isDefault: true })
     .alias("list")
     .description("Your machines and the team machines opened to you: state, version, sharing")
+    .option("--all", "Also list team machines out of service (offline a day or more, or a cloud host that is gone)")
     .option("--json", "Machine-readable")
-    .action(async (o: { json?: boolean }) => {
+    .action(async (o: { json?: boolean; all?: boolean }) => {
       const b = await backend();
-      const [own, team, teams] = await Promise.all([ownDevices(b), teamMachines(b), myTeams(b)]);
+      const [own, allTeam, teams, latest] = await Promise.all([ownDevices(b), teamMachines(b), myTeams(b), o.json ? null : latestRelease()]);
+      const now = Date.now();
+      const view = deviceListView(own, allTeam, { all: o.all, now });
+      const team = view.team;
       if (o.json) { console.log(JSON.stringify({ this_device: localDeviceId(), devices: own, team_machines: team, teams }, null, 2)); return; }
       const here = localDeviceId();
-      const now = Date.now();
       const sorted = [...own].sort((a, b2) => Number(b2.online) - Number(a.online) || b2.last_seen - a.last_seen);
-      const names = listNames([...own, ...team]);
+      const names = listNames(view.names);
       const line = (d: any, tail: string) =>
-        console.log(`  ${fmt.id(d.device_id.slice(0, 8))}  ${pad(names.get(d.device_id)!, 44)}${pad(d.platform, 7)}${pad(version(d), 19)}${pad(seen(d), 14)}${tail}`);
+        console.log(`  ${fmt.id(d.device_id.slice(0, 8))}  ${pad(names.get(d.device_id)!, 44)}${pad(d.platform, 7)}${pad(version(d, latest), 19)}${pad(seen(d), 14)}${tail}`);
       console.log(fmt.highlight(`Your machines`) + fmt.muted(`  ${own.filter((d) => d.online).length} of ${own.length} online`));
       for (const d of sorted) {
         const tags = [
@@ -180,6 +195,7 @@ export function registerDevicesCommand(program: Command): void {
       }
       const stale = own.filter((d) => !d.online && machineOutOfService(d, own, now));
       if (stale.length) console.log(fmt.muted(`\n${stale.length} inactive (not seen in ${STALE_MACHINE_MS / 3_600_000}h): cast devices rm --stale`));
+      if (view.hiddenTeam) console.log(fmt.muted(`${stale.length ? "" : "\n"}${view.hiddenTeam} team machine${view.hiddenTeam === 1 ? "" : "s"} out of service not shown: cast devices --all`));
     });
 
   devices
@@ -188,7 +204,7 @@ export function registerDevicesCommand(program: Command): void {
     .option("--json", "Machine-readable")
     .action(async (needle: string, o: { json?: boolean }) => {
       const b = await backend();
-      const [own, team, teams] = await Promise.all([ownDevices(b), teamMachines(b), myTeams(b)]);
+      const [own, team, teams, latest] = await Promise.all([ownDevices(b), teamMachines(b), myTeams(b), latestRelease()]);
       const r = pickDevice([...own, ...team.filter((t) => !own.some((d) => d.device_id === t.device_id))], needle);
       if ("error" in r) die(r.error);
       const d = r.device;
@@ -198,7 +214,7 @@ export function registerDevicesCommand(program: Command): void {
       row("id", d.device_id);
       row("platform", `${d.platform}${d.is_remote ? " (cloud host)" : ""}${d.hostname ? `  ${d.hostname}` : ""}`);
       row("state", seen(d));
-      row("version", version(d));
+      row("version", version(d, latest));
       if (d.ssh_host) row("ssh", d.ssh_host);
       if (d.owner_user_id) {
         row("owner", d.is_bot ? `bot ${d.bot_name ?? ""}` : (d.runner_name ?? "a teammate"));
@@ -300,35 +316,113 @@ export function registerDevicesCommand(program: Command): void {
 
   devices
     .command("update [devices...]")
-    .description("Update codecast on machines now (works with automatic update off)")
-    .option("--all", "Every online machine of yours that is behind")
-    .action(async (needles: string[], o: { all?: boolean }) => {
+    .description("Update codecast on machines to the latest release and report what each one runs (works with automatic update off)")
+    .option("--all", "Every machine of yours (inactive ones are listed and skipped)")
+    .option("--wait <seconds>", "How long to wait for the machines to update", "300")
+    .action(async (needles: string[], o: { all?: boolean; wait: string }) => {
+      if (!o.all && !needles.length) die("name machines to update, or pass --all");
+      const waitS = Number(o.wait);
+      if (!Number.isFinite(waitS) || waitS < 0) die(`--wait takes seconds, not "${o.wait}"`);
+      // The release as the manifest says now: a machine's own check is cached
+      // for up to a day and cannot say whether it is current.
+      const { updater } = await import("../update.js");
+      const manifest = await updater.fetchManifest().catch(() => null);
+      if (!manifest) die("could not read the release manifest (dl.codecast.sh), so cannot tell which machines are current");
+      const latest = manifest.version;
       const b = await backend();
       const own = await ownDevices(b);
+      const now = Date.now();
       const targets = o.all
-        ? own.filter((d) => d.online && (d.update_available || d.update_required))
+        ? own
         : needles.map((n) => { const r = pickDevice(own, n, "machine of yours"); if ("error" in r) die(r.error); return r.device; });
-      if (!targets.length) { console.log(o.all ? "every online machine is current" : "name machines to update, or pass --all"); return; }
+
+      const names = listNames(listedDeviceNames(targets));
+      const nameOf = (d: any) => names.get(d.device_id) ?? deviceDisplayName(d);
+      const verdicts = new Map<string, Verdict>();
+      const asked = new Map<string, { at: number; from?: string }>();
       for (const d of targets) {
-        await b.client.mutation(b.api.devices.requestDeviceUpdate, { api_token: b.token, device_id: d.device_id });
-        console.log(`${fmt.success("asked")} ${deviceLine(d)} (on ${d.cli_version ?? "unknown"}) to update${d.online ? "" : "; it runs when the machine is back"}`);
+        if (isCurrent(d.cli_version, latest)) { verdicts.set(d.device_id, { kind: "current" }); continue; }
+        if (o.all && !d.online && machineOutOfService(d, own, now)) {
+          verdicts.set(d.device_id, { kind: "skipped", reason: `inactive, last seen ${formatAgeShort(now - d.last_seen)} ago (cast devices remove --stale)` });
+          continue;
+        }
+        // Runs from source, or from a folder it cannot write (an MDM install):
+        // nothing here can update it, so --all lists it rather than fail on it.
+        if (o.all && d.can_self_update === false) {
+          verdicts.set(d.device_id, { kind: "skipped", reason: d.distribution === "source" ? "runs from source" : "cannot replace its own binary (folder not writable, or installed by an MDM)" });
+          continue;
+        }
+        try {
+          const res = await b.raw.mutation(b.api.devices.requestDeviceUpdate, { api_token: b.token, device_id: d.device_id, version: latest });
+          asked.set(d.device_id, { at: res.requested_at, from: d.cli_version });
+          console.log(`${fmt.muted("asked")} ${nameOf(d)} (on ${d.cli_version ?? "unknown"}) to update to ${latest}`);
+        } catch (err) {
+          verdicts.set(d.device_id, { kind: "failed", reason: cliErrorMessage(err) });
+        }
       }
+
+      // Each asked machine until its daemon reports the release running, or
+      // its run fails, or the wait ends. A restarting daemon is briefly offline.
+      // The roster as of each request, until a poll reads it back.
+      let rows = new Map<string, any>(targets.map((d) => {
+        const ask = asked.get(d.device_id);
+        return [d.device_id, ask ? { ...d, update_requested_at: ask.at, update_state: "requested" } : d];
+      }));
+      const until = Date.now() + waitS * 1000;
+      const waiting = (id: string) => !verdicts.has(id) && (rows.get(id)?.online || rows.get(id)?.update_state === "installing");
+      if ([...asked.keys()].some(waiting) && waitS > 0) console.log(fmt.muted(`waiting up to ${waitS}s for the machines to update…`));
+      while ([...asked.keys()].some(waiting) && Date.now() < until) {
+        await new Promise((r) => setTimeout(r, 3000));
+        const fresh: any[] | null = await b.raw.query(b.api.devices.listDevices, { api_token: b.token }).catch(() => null);
+        if (!fresh) continue;
+        rows = new Map(fresh.map((d) => [d.device_id, d]));
+        for (const [id, { at, from }] of asked) {
+          if (verdicts.has(id) || !rows.get(id)) continue;
+          const v = settle(rows.get(id), latest, at);
+          if (!v) continue;
+          verdicts.set(id, v.kind === "updated" ? { kind: "updated", from } : v);
+          console.log(fmt.muted(`${v.kind === "updated" ? "updated" : "failed"} ${nameOf(rows.get(id))}`));
+        }
+      }
+      for (const [id, { at }] of asked) {
+        if (verdicts.has(id)) continue;
+        const row = rows.get(id) ?? {};
+        const seenAgo = row.last_seen ? formatAgeShort(Date.now() - row.last_seen) : undefined;
+        verdicts.set(id, settle(row, latest, at) ?? unsettled(row, Math.round(waitS), seenAgo));
+      }
+
+      console.log(`\nlatest release ${latest}`);
+      const width = Math.max(...targets.map((d) => visibleWidth(nameOf(d)))) + 2;
+      for (const d of targets) {
+        const row = rows.get(d.device_id) ?? d;
+        console.log(verdictLine(verdicts.get(d.device_id)!, pad(nameOf(d), width), row.cli_version));
+      }
+      const all = [...verdicts.values()];
+      console.log(summaryLine(all, latest));
+      if (all.some(notCurrent)) process.exitCode = 1;
     });
 
   devices
     .command("ssh-host <device> [host]")
-    .description("How to reach a machine over ssh, for attach commands (omit host to clear); an admin may set a team agent box's")
-    .action(async (needle: string, host: string | undefined) => {
+    .description("How to reach a machine over ssh, for attach commands: no host prints the saved one, a host sets it, --clear removes it; an admin may set a team agent box's")
+    .option("--clear", "Remove the saved ssh host")
+    .action(async (needle: string, host: string | undefined, o: { clear?: boolean }) => {
+      const intent = sshHostIntent(host, o);
+      if (intent.kind === "error") die(intent.message);
       const b = await backend();
       const [own, team] = await Promise.all([ownDevices(b), teamMachines(b)]);
       const editable = [...own, ...team.filter((t) => t.can_edit && !own.some((d) => d.device_id === t.device_id))];
       const r = pickDevice(editable, needle, "machine you can edit");
       if ("error" in r) die(r.error);
       const d = r.device;
+      if (intent.kind === "show") {
+        console.log(d.ssh_host ? `${deviceDisplayName(d)}: ssh ${d.ssh_host}` : `${deviceDisplayName(d)} has no ssh host saved (set one: cast devices ssh-host ${needle} <host>)`);
+        return;
+      }
       const res = await b.client.mutation(b.api.devices.setDeviceSshHost, {
         api_token: b.token,
         device_id: d.device_id,
-        ssh_host: host ?? "",
+        ssh_host: intent.kind === "set" ? intent.host : "",
         ...(d.owner_user_id ? { owner_user_id: d.owner_user_id } : {}),
       });
       console.log(res.ssh_host ? `${fmt.success("ok")} ${deviceDisplayName(d)}: ssh ${res.ssh_host}` : `${fmt.success("ok")} cleared ${deviceDisplayName(d)}'s ssh host`);

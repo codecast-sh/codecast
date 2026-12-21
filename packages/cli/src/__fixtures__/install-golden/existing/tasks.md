@@ -18,18 +18,20 @@ A user's own section sitting BETWEEN two codecast blocks. Nothing may move it.
 
 Every codecast object has a short ID. Written anywhere (a message, comment, doc or prompt), it renders as a live reference: title, state and a link.
 
-| Object  | Short ID  | Where to find it |
-|---------|-----------|------------------|
-| Session | `jx7c6zk` | `cast feed`, `cast search`, `cast context` |
-| Task    | `ct-4102` | `cast task ls`, `cast task ready` |
-| Plan    | `pl-88`   | `cast plan ls` |
-| Trigger | `tr-42`   | `cast trigger ls` |
-| Doc     | `doc:<id>` | `cast doc ls`, `cast doc search` |
-| Call    | `cl-42`   | `cast calls` |
-| Flow    | `flow:change` | `cast flow ls` |
-| Deploy  | `dp-1972` | `cast line deploy targets` |
+- Session `jx7c6zk`: `cast feed`, `cast search`, `cast context`
+- Message `jx7c6zk:412` (a stretch `jx7c6zk:412-418`): the line numbers `cast read` prints; never a bare `L412`
+- Task `ct-4102`: `cast task ls`, `cast task ready`
+- Plan `pl-88`: `cast plan ls`
+- Trigger `tr-42`: `cast trigger ls`
+- Doc `doc:<id>`: `cast doc ls`, `cast doc search`
+- Call `cl-42`: `cast calls`
+- Flow `flow:change`: `cast flow ls`
+- Deploy `dp-1972`: `cast line deploy targets`
+- Issue `eg-2242`: `cast events groups`
+- Metric `mw-12`: `cast metrics ls`
+- Replay `rp-311@1:23`: `cast replay ls`
 
-Write the bare ID by default (`Filed under ct-4102.`); it reads as a sentence and renders in full. A flow ID alone on a line draws the flow, each step open to its prompt. Write `@[Title id]` (`@[Fix the auth race ct-4102]`) when the sentence needs the name. Never paste a 32-character internal ID: it renders as a blob, and every command takes the short one.
+Write the bare ID by default (`Filed under ct-4102.`); it reads as a sentence and renders in full. An ID alone on its line is a live card: a metric's chart, an issue's last 72h, a flow's steps. Write `@[Title id]` (`@[Fix the auth race ct-4102]`) when the sentence needs the name. Never paste a 32-character internal ID: it renders as a blob, and every command takes the short one.
 <!-- cast @VERSION@ -->
 <!-- /codecast-references -->
 
@@ -59,7 +61,7 @@ A human tracks your work through a dashboard: report status through tasks and pl
 If bound to a plan, post progress and directional decisions there (`cast plan comment <plan_id> "…"`, `-d -r "why"` for a decision). If blocked, say so: **BLOCKED: <reason>** (needs a human), **NEEDS_CONTEXT: <what>** (escalates to the user), **DONE_WITH_CONCERNS: <concern>** (finished, flagged for review). After compaction, reground with `cast task context --current` / `cast plan context --current`, not memory.
 
 ```bash
-cast task create "Title" -p high               # --blocked-by "#42", --parent, --plan, --project, --human
+cast task create "Title"                       # --blocked-by "#42", --parent, --plan, --project, --human
 cast task start <id> | done <id> -m "what you verified"
 cast task comment <id> "…" -t progress
 cast task update <id> -t "…" -d "…" -s <status>

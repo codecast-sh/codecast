@@ -4,7 +4,7 @@
 import type { FlowEdgeIn, FlowNodeIn } from "@codecast/shared/contracts/flowPool";
 import type { WorkflowGraph, WorkflowNode } from "./types.js";
 
-const FLOW_NODE_KEYS = ["id", "label", "type", "shape", "backend", "agent", "segment", "segment_label", "segment_flow", "segment_entry", "segment_exit", "slot", "segment_generated", "stop", "max_visits"] as const satisfies ReadonlyArray<keyof FlowNodeIn & keyof WorkflowNode>;
+const FLOW_NODE_KEYS = ["id", "label", "type", "shape", "backend", "agent", "segment", "segment_label", "segment_flow", "segment_entry", "segment_exit", "slot", "segment_generated", "stop", "max_visits", "subagent_of"] as const satisfies ReadonlyArray<keyof FlowNodeIn & keyof WorkflowNode>;
 
 export function flowNodeOf(n: WorkflowNode): FlowNodeIn {
   const out: Record<string, unknown> = {};
@@ -15,7 +15,7 @@ export function flowNodeOf(n: WorkflowNode): FlowNodeIn {
 export const edgesOf = (g: WorkflowGraph): FlowEdgeIn[] => g.edges.map((e) => ({ from: e.from, to: e.to, ...(e.label ? { label: e.label } : {}), ...(e.condition ? { condition: e.condition } : {}) }));
 
 /** What drawing a flow reads of a node: the rest (its shape, agent client, a segment's label on each step) stays home. */
-const DRAWN_KEYS = new Set<string>(["id", "label", "type", "backend", "segment", "segment_flow", "segment_entry", "segment_exit", "slot", "segment_generated", "stop", "max_visits"]);
+const DRAWN_KEYS = new Set<string>(["id", "label", "type", "backend", "segment", "segment_flow", "segment_entry", "segment_exit", "slot", "segment_generated", "stop", "max_visits", "subagent_of"]);
 
 /** The graph as a drawing needs it, for a fence that travels in a transcript. */
 export const drawnGraphIn = (g: WorkflowGraph): { nodes: FlowNodeIn[]; edges: FlowEdgeIn[] } => ({

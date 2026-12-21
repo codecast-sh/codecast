@@ -132,6 +132,8 @@ describe("who hears about it", () => {
       await commentCore(ctx, MATE, { decision: "sd-9", text: "Does this touch checkout?", client_id: "n1" });
       expect(notesTo(tables, MATE)).toHaveLength(0);
       expect(notesTo(tables, HOST).map((n) => n.type)).toEqual(["decision_comment"]);
+      // The notice opens the session that answers for the decision: no screen draws the thread.
+      expect(notesTo(tables, HOST)[0].link).toMatch(/^\/conversation\//);
 
       await commentCore(ctx, HOST, { decision: "sd-9", text: "@jason can you check, and @out too?", client_id: "n2" });
       expect(notesTo(tables, HOST)).toHaveLength(1);
@@ -247,6 +249,21 @@ describe("hand-offs in the thread", () => {
     expect(view.comments[0]).toMatchObject({ author_name: "Ashot", event_to_names: ["Samvit"], decision_event: "passed" });
     // The new owner has the thread, filed by the pass.
     expect(tables.thread_reads.some((r) => r.user_id === MATE && r.kind === "decision")).toBe(true);
+  });
+});
+
+describe("what Threads reads to place it", () => {
+  test("an open decision, or one whose thread holds only hand-offs, stays off Threads; a settled one with talk joins", async () => {
+    const { ctx, tables } = seed();
+    await passCore(ctx, HOST, "sd-9", { kind: "user", id: MATE }, "You own the parser now.");
+    const mateRead = () => tables.thread_reads.find((r) => r.user_id === MATE && r.kind === "decision");
+    expect((await call(myThreads, as(ctx, MATE), {}))[0]).toMatchObject({ decision_open: true, has_talk: false });
+    expect(await decisionThreadKind.facts(ctx, mateRead(), {})).toEqual({ decision_open: true, has_talk: false });
+
+    await commentCore(ctx, HOST, { decision: "sd-9", text: "Ping me when it ships", client_id: "u1" });
+    tables.session_decisions[0].status = "answered";
+    expect((await call(myThreads, as(ctx, MATE), {}))[0]).toMatchObject({ decision_open: false, has_talk: true });
+    expect(await decisionThreadKind.facts(ctx, mateRead(), {})).toEqual({ decision_open: false, has_talk: true });
   });
 });
 

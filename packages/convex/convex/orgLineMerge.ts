@@ -29,6 +29,9 @@ import { roleOfRun } from "./lib/actor";
 import { roleMergeAllowance } from "./lib/regretRead";
 import { runWorkflowOf } from "./lib/runGraph";
 import { byPerson, cardRef, isShipAnswer, newestFirst, offersShip, verdictLabel } from "./lib/taskVerdicts";
+import { heldCiApproval, type CiApproval } from "./lib/ciApproval";
+import { scheduleApprovalPost, scheduleRunApprovalPost } from "./lib/changeApprovalRows";
+import { parseOwnerRepo } from "@codecast/shared/contracts";
 
 /** The pull request a handoff named in its evidence ("PR: <url>", taskClaim
  *  handoffCommentText), or null. */
@@ -208,12 +211,23 @@ export async function clearForMergeCore(ctx: any, userId: Id<"users">, args: { r
   const attempt = runAttempt(run);
   const gap = unproven(graph, run, attempt, args.head_sha);
   if (gap) throw new Error(`${run.current_node_id} cannot clear the run: ${gap}. Only a graph whose CI recorded green on the head it merges and whose reviewer said ship on that head, both leading to it, clears a run to land`);
-  // A change to CI's own config can change what green means, so it needs a person's word as well.
-  if ((args.ci_changed || run.ci_verdict?.ci_changed) && !(await personShippedRun(ctx, run, attempt))) {
+  // A change to CI's own config can change what green means, so it needs a person's approval that holds for it.
+  if ((args.ci_changed || run.ci_verdict?.ci_changed) && !(await ciEditCleared(ctx, run, attempt))) {
     throw new Error("this change edits CI; a person must answer Ship on this run's card");
   }
   await ctx.db.patch(run._id, { merge_cleared: { at: now, node_id: run.current_node_id, why: why.slice(0, 500), by: userId, attempt }, updated_at: now });
   return { run_id: String(run._id), node_id: run.current_node_id, attempt };
+}
+
+/**
+ * A person's approval holds for the run's CI edit (lib/ciApproval.ts). With no list of the CI files this head edits no
+ * earlier approval can stand for it, so Verdicts asks, and the person's Ship on this run's own card clears that merge.
+ * It counts any Ship in this attempt, as casts from before ci_files need; ct-110535 narrows it to one answered after
+ * CI judged this head (`run.ci_verdict.at`) once every runner reports the files.
+ */
+async function ciEditCleared(ctx: any, run: any, attempt: number): Promise<boolean> {
+  if ((await heldCiApproval(ctx, run)).held) return true;
+  return !Array.isArray(run.ci_verdict?.ci_files) && (await personShippedRun(ctx, run, attempt));
 }
 
 /** A person answered Ship on one of this run's own cards in this attempt. */
@@ -245,7 +259,7 @@ function leadsTo(graph: any, from: string, to: string): boolean {
 
 /** The heads a review of `reviewed` covers in this attempt: that head, and every head a recorded rebase chain leads
  *  to from it, link by link (R to X, then X to Y). */
-function coveredHeads(run: any, attempt: number, reviewed: string): Set<string> {
+export function coveredHeads(run: any, attempt: number, reviewed: string): Set<string> {
   const links = (run.station_rebases ?? []).filter((r: any) => r.attempt === attempt);
   const heads = new Set([reviewed]);
   for (let grew = true; grew; ) {
@@ -276,19 +290,27 @@ function unproven(graph: any, run: any, attempt: number, head: string | undefine
 const SHA = /^[0-9a-f]{40}$/;
 
 /** The canonical ids of the calling session: the conversation its agent session id names (or that id itself, when
- *  it is a conversation's), as its full id and as the short id the runner reports on the stations it spawns. */
-async function callerIds(ctx: any, userId: Id<"users">, sessionRef: string): Promise<Set<string>> {
-  if (!sessionRef) return new Set();
+ *  it is a conversation's), as its full id and as the short id the runner reports on the stations it spawns. With
+ *  them, the runs those conversations name: a station is spawned nested under its run's own session, which carries
+ *  the run's id and is the primary of its running runs, and a station the runner found by its session id carries it
+ *  itself (workflow_runs.reportProgress). */
+async function callerIds(ctx: any, userId: Id<"users">, sessionRef: string): Promise<{ ids: Set<string>; runIds: Set<string> }> {
+  const ids = new Set<string>();
+  const runIds = new Set<string>();
+  if (!sessionRef) return { ids, runIds };
   const byAgent = await ctx.db.query("conversations").withIndex("by_session_id", (q: any) => q.eq("session_id", sessionRef)).take(5);
   const asId = ctx.db.normalizeId?.("conversations", sessionRef);
   const direct = asId ? await ctx.db.get(asId) : null;
-  const ids = new Set<string>();
   for (const c of [...byAgent, ...(direct ? [direct] : [])]) {
     if (String(c.user_id) !== String(userId)) continue;
     ids.add(String(c._id));
     ids.add(c.short_id ?? String(c._id).slice(0, 7));
+    const parent = c.parent_conversation_id ? await ctx.db.get(c.parent_conversation_id) : null;
+    for (const runId of [c.workflow_run_id, parent?.workflow_run_id]) if (runId) runIds.add(String(runId));
+    // A session that launched several runs points at its newest alone: each running one is read by its primary.
+    if (parent) for (const r of await ctx.db.query("workflow_runs").withIndex("by_primary_status", (q: any) => q.eq("primary_conversation_id", parent._id).eq("status", "running")).collect()) runIds.add(String(r._id));
   }
-  return ids;
+  return { ids, runIds };
 }
 
 /**
@@ -299,26 +321,36 @@ async function callerIds(ctx: any, userId: Id<"users">, sessionRef: string): Pro
  * This keeps a confused agent or a stale verdict from counting; it is no defence against a process that holds the
  * account's token, which could push the default branch directly anyway.
  */
-export async function recordReviewVerdictCore(ctx: any, userId: Id<"users">, args: { session_id?: string; verdict: string; head_sha: string; round?: string; run_id?: string; node_id?: string }, now = Date.now()): Promise<{ run_id: string; node_id: string; attempt: number }> {
+export async function recordReviewVerdictCore(ctx: any, userId: Id<"users">, args: { session_id?: string; verdict: string; head_sha: string; round?: string; run_id?: string; node_id?: string; mechanism?: boolean }, now = Date.now()): Promise<{ run_id: string; node_id: string; attempt: number }> {
   if (!SHA.test(args.head_sha)) throw new Error(`${args.head_sha} is not a commit sha`);
   if (!["ship", "changes", "rejected"].includes(args.verdict)) throw new Error(`${args.verdict} is not a verdict: ship, changes or rejected`);
-  const ids = await callerIds(ctx, userId, String(args.session_id ?? ""));
+  const { ids, runIds } = await callerIds(ctx, userId, String(args.session_id ?? ""));
   if (!ids.size) throw new Error("This session is not one of your sessions codecast knows: a review verdict is recorded from the reviewer station's own session");
-  const runs: any[] = args.run_id
-    ? [await ctx.db.get(args.run_id as Id<"workflow_runs">)].filter((r) => r && String(r.user_id) === String(userId) && r.status === "running")
-    : await ctx.db.query("workflow_runs").withIndex("by_user_status", (q: any) => q.eq("user_id", userId).eq("status", "running")).take(200);
-  const found: Array<{ run: any; node_id: string; attempt: number }> = [];
-  for (const run of runs) {
-    const attempt = runAttempt(run);
-    const mine = (run.node_statuses ?? []).filter((s: any) => ids.has(String(s.session_id ?? "")) && (s.started_at ?? 0) >= attempt && (!args.node_id || s.node_id === args.node_id));
-    if (!mine.length) continue;
-    const nodes = (await runWorkflowOf(ctx, run))?.nodes ?? [];
-    for (const s of mine) if (nodes.some((n: any) => n.id === s.node_id && n.type === "agent" && n.reviewer === true)) found.push({ run, node_id: s.node_id, attempt });
+  const reviewerOf = async (runs: any[]) => {
+    const found: Array<{ run: any; node_id: string; attempt: number }> = [];
+    for (const run of runs) {
+      if (!run || String(run.user_id) !== String(userId) || run.status !== "running") continue;
+      const attempt = runAttempt(run);
+      const mine = (run.node_statuses ?? []).filter((s: any) => ids.has(String(s.session_id ?? "")) && (s.started_at ?? 0) >= attempt && (!args.node_id || s.node_id === args.node_id));
+      if (!mine.length) continue;
+      const nodes = (await runWorkflowOf(ctx, run))?.nodes ?? [];
+      for (const s of mine) if (nodes.some((n: any) => n.id === s.node_id && n.type === "agent" && n.reviewer === true)) found.push({ run, node_id: s.node_id, attempt });
+    }
+    return found;
+  };
+  // The run is read by key: the one named, else the ones the caller's conversations name. An account can hold
+  // thousands of running runs (parked at a queue for weeks), so scanning them is only the fallback, newest first.
+  const get = (id: string) => ctx.db.get(id as Id<"workflow_runs">);
+  let found = await reviewerOf(await Promise.all(args.run_id ? [get(args.run_id)] : [...runIds].map(get)));
+  if (!args.run_id && !found.length) {
+    found = await reviewerOf(await ctx.db.query("workflow_runs").withIndex("by_user_status", (q: any) => q.eq("user_id", userId).eq("status", "running")).order("desc").take(200));
   }
   if (!found.length) throw new Error("This session is no running run's reviewer station in this attempt: only the reviewer station's own session records its review verdict");
   if (found.length > 1) throw new Error(`This session is the reviewer station of ${found.length} running runs; pass --run to name one`);
   const { run, node_id, attempt } = found[0];
-  await ctx.db.patch(run._id, { review_verdict: { node_id, verdict: args.verdict, head_sha: args.head_sha, ...(args.round ? { round: args.round.slice(0, 100) } : {}), at: now, attempt }, updated_at: now });
+  await ctx.db.patch(run._id, { review_verdict: { node_id, verdict: args.verdict, head_sha: args.head_sha, ...(args.round ? { round: args.round.slice(0, 100) } : {}), ...(args.mechanism !== undefined ? { mechanism: args.mechanism } : {}), at: now, attempt }, updated_at: now });
+  // The approval status reads the mechanism answer once codecast sees this station finish (changeApprovals.mechanismOf).
+  await scheduleRunApprovalPost(ctx, run);
   return { run_id: String(run._id), node_id, attempt };
 }
 
@@ -329,22 +361,78 @@ export async function recordReviewVerdictCore(ctx: any, userId: Id<"users">, arg
  * itself before it trusts one (workflow/rebaseRecord.ts verifyRebaseChain); this record says only who claimed it.
  */
 export async function recordStationRebaseCore(ctx: any, userId: Id<"users">, args: { run_id: string; from: string; to: string }, now = Date.now()): Promise<{ attempt: number }> {
-  const run = await ctx.db.get(args.run_id as Id<"workflow_runs">);
-  if (!run || String(run.user_id) !== String(userId)) throw new Error("Only the run's own runner records its rebase");
   if (!SHA.test(args.from) || !SHA.test(args.to) || args.from === args.to) throw new Error("a rebase names two different commit shas");
-  const station = (run.node_statuses ?? []).find((s: any) => s.node_id === run.current_node_id);
-  const node = ((await runWorkflowOf(ctx, run))?.nodes ?? []).find((n: any) => n.id === run.current_node_id);
-  if (run.status !== "running" || station?.status !== "running" || station.session_id || node?.type !== "command") {
-    throw new Error(`${run.current_node_id} is not a running script station: only a station's own script records its rebase`);
-  }
+  const run = await runningScriptStation(ctx, userId, args.run_id, "its rebase");
   const attempt = runAttempt(run);
-  await ctx.db.patch(run._id, { station_rebases: [...(run.station_rebases ?? []), { from: args.from, to: args.to, at: now, attempt }].slice(-10), updated_at: now });
+  const station_rebases = [...(run.station_rebases ?? []), { from: args.from, to: args.to, at: now, attempt }].slice(-10);
+  // A rebase of the landing commit (the squash, a carry onto a newer main) moves the landing to the commit about to be pushed.
+  const landing = run.landing?.sha === args.from ? { ...run.landing, sha: args.to, at: now } : undefined;
+  await ctx.db.patch(run._id, { station_rebases, ...(landing ? { landing } : {}), updated_at: now });
+  // The push's own status may have been worked out before this link was stored, and the review covers `to` only through it.
+  await scheduleRunApprovalPost(ctx, { ...run, station_rebases, ...(landing ? { landing } : {}) });
   return { attempt };
 }
 
+/** Only the run's own runner, from the script station running now: what a station's own report must come from. */
+async function runningScriptStation(ctx: any, userId: Id<"users">, runId: string, what: string): Promise<any> {
+  const run = await ctx.db.get(runId as Id<"workflow_runs">);
+  if (!run || String(run.user_id) !== String(userId)) throw new Error(`Only the run's own runner records ${what}`);
+  const station = (run.node_statuses ?? []).find((s: any) => s.node_id === run.current_node_id);
+  const node = ((await runWorkflowOf(ctx, run))?.nodes ?? []).find((n: any) => n.id === run.current_node_id);
+  if (run.status !== "running" || station?.status !== "running" || station.session_id || node?.type !== "command") {
+    throw new Error(`${run.current_node_id} is not a running script station: only a station's own script records ${what}`);
+  }
+  return run;
+}
+
+/**
+ * `cast flow record-landing`: a station of the run pushed the change as one landing commit (to a branch, for CI), and
+ * main is fast-forwarded to exactly that commit, with no pull request. The first sha it reports is what a Ship press is
+ * tied to (changeApprovals.ts); each re-push (the commit carried onto a newer main, recorded as a rebase first) moves
+ * only `sha`. Every report works the approval status out again for the sha.
+ */
+export async function recordRunLandingCore(ctx: any, userId: Id<"users">, args: { run_id: string; repository: string; sha: string }, now = Date.now()): Promise<{ first_sha: string }> {
+  const run = await runningScriptStation(ctx, userId, args.run_id, "its landing commit");
+  if (!SHA.test(args.sha)) throw new Error(`${args.sha} is not a commit sha`);
+  const repository = parseOwnerRepo(args.repository);
+  if (!repository) throw new Error("A landing's repository is owner/name");
+  const same = run.landing?.repository === repository;
+  const landing = { ...(same ? run.landing : {}), repository, first_sha: same ? run.landing.first_sha : args.sha, sha: args.sha, at: now };
+  await ctx.db.patch(run._id, { landing, updated_at: now });
+  await scheduleRunApprovalPost(ctx, { ...run, landing });
+  return { first_sha: landing.first_sha };
+}
+
+export const recordRunLanding = mutation({
+  args: { api_token: v.string(), run_id: v.string(), repository: v.string(), sha: v.string() },
+  handler: async (ctx, { api_token, ...args }) => recordRunLandingCore(ctx, await requireToken(ctx, api_token), args),
+});
+
+/**
+ * The PR station opened (or found) the run's pull request and pushed a head: the run's own runner, from the script
+ * station running now, as a rebase is recorded. The first head it reports is the one a Ship press is tied to
+ * (changeApprovals.ts); a later round moves only `head_sha`. Every report re-posts the approval status.
+ */
+export async function recordRunPrCore(ctx: any, userId: Id<"users">, args: { run_id: string; repository: string; number: number; head_sha: string }, now = Date.now()): Promise<{ first_head_sha: string }> {
+  const run = await runningScriptStation(ctx, userId, args.run_id, "the run's pull request");
+  if (!SHA.test(args.head_sha)) throw new Error(`${args.head_sha} is not a commit sha`);
+  const repository = parseOwnerRepo(args.repository);
+  if (!repository || !Number.isInteger(args.number) || args.number < 1) throw new Error("A pull request is owner/name and a number");
+  const same = run.pr && run.pr.repository === repository && run.pr.number === args.number;
+  const first_head_sha = same ? run.pr.first_head_sha : args.head_sha;
+  await ctx.db.patch(run._id, { pr: { repository, number: args.number, first_head_sha, head_sha: args.head_sha, at: now }, updated_at: now });
+  await scheduleApprovalPost(ctx, repository, args.number);
+  return { first_head_sha };
+}
+
+export const recordRunPr = mutation({
+  args: { api_token: v.string(), run_id: v.string(), repository: v.string(), number: v.number(), head_sha: v.string() },
+  handler: async (ctx, { api_token, ...args }) => recordRunPrCore(ctx, await requireToken(ctx, api_token), args),
+});
+
 /** What the server holds for this attempt that a merge stands on: the reviewer's verdict and the head it read, and
  *  the recorded rebase links. The Merge station verifies the chain from that head itself, and trusts no file for it. */
-export async function mergeProofCore(ctx: any, userId: Id<"users">, runId: string): Promise<{ review: { verdict: string; head_sha: string; node_id: string } | null; rebases: Array<{ from: string; to: string }> }> {
+export async function mergeProofCore(ctx: any, userId: Id<"users">, runId: string): Promise<{ review: { verdict: string; head_sha: string; node_id: string } | null; rebases: Array<{ from: string; to: string }>; ci_held: CiApproval; ci_shipped: boolean }> {
   const run = await ctx.db.get(runId as Id<"workflow_runs">);
   if (!run || String(run.user_id) !== String(userId)) throw new Error("Only the run's own runner reads what its merge stands on");
   const attempt = runAttempt(run);
@@ -352,6 +440,10 @@ export async function mergeProofCore(ctx: any, userId: Id<"users">, runId: strin
   return {
     review: r ? { verdict: r.verdict, head_sha: r.head_sha, node_id: r.node_id } : null,
     rebases: (run.station_rebases ?? []).filter((x: any) => x.attempt === attempt).map((x: any) => ({ from: x.from, to: x.to })),
+    // Whether a person's approval holds for the change's CI edit (lib/ciApproval.ts): Verdicts merges on it without a card.
+    ci_held: await heldCiApproval(ctx, run),
+    // Read by casts from before ci_held, which pair it with their own approval file; ct-110535 removes it.
+    ci_shipped: await personShippedRun(ctx, run, attempt),
   };
 }
 
@@ -361,7 +453,7 @@ export const mergeProof = query({
 });
 
 export const recordReviewVerdict = mutation({
-  args: { api_token: v.string(), session_id: v.optional(v.string()), verdict: v.string(), head_sha: v.string(), round: v.optional(v.string()), run_id: v.optional(v.string()), node_id: v.optional(v.string()) },
+  args: { api_token: v.string(), session_id: v.optional(v.string()), verdict: v.string(), head_sha: v.string(), round: v.optional(v.string()), run_id: v.optional(v.string()), node_id: v.optional(v.string()), mechanism: v.optional(v.boolean()) },
   handler: async (ctx, { api_token, ...args }) => recordReviewVerdictCore(ctx, await requireToken(ctx, api_token), args),
 });
 
@@ -375,7 +467,7 @@ export const recordStationRebase = mutation({
  * stands on what the server holds rather than on a ci.json any script can write. Only the run's own runner account,
  * for a script station of the run's graph that is running now, in this attempt, with no session on it.
  */
-export async function recordCiVerdictCore(ctx: any, userId: Id<"users">, args: { run_id: string; node_id: string; green: boolean; head_sha: string; ci_changed?: boolean }, now = Date.now()): Promise<{ attempt: number }> {
+export async function recordCiVerdictCore(ctx: any, userId: Id<"users">, args: { run_id: string; node_id: string; green: boolean; head_sha: string; ci_changed?: boolean; ci_files?: string[] }, now = Date.now()): Promise<{ attempt: number }> {
   const run = await ctx.db.get(args.run_id as Id<"workflow_runs">);
   if (!run || String(run.user_id) !== String(userId)) throw new Error("Only the run's own runner records its CI verdict");
   if (run.status !== "running") throw new Error(`The run is ${run.status}: only a running CI station records a verdict`);
@@ -386,12 +478,14 @@ export async function recordCiVerdictCore(ctx: any, userId: Id<"users">, args: {
   if (node?.type !== "command" || station?.status !== "running" || station.session_id || (station.started_at ?? 0) < attempt) {
     throw new Error(`${args.node_id} is not a running script station of the run's graph: only the CI station records a verdict, while it runs`);
   }
-  await ctx.db.patch(run._id, { ci_verdict: { node_id: args.node_id, green: args.green, head_sha: args.head_sha, ...(args.ci_changed ? { ci_changed: true } : {}), at: now, attempt }, updated_at: now });
+  // The CI files are kept only beside ci_changed: a list with no CI edit approves nothing.
+  const ciFiles = args.ci_changed && args.ci_files ? { ci_files: [...new Set(args.ci_files)].sort() } : {};
+  await ctx.db.patch(run._id, { ci_verdict: { node_id: args.node_id, green: args.green, head_sha: args.head_sha, ...(args.ci_changed ? { ci_changed: true } : {}), ...ciFiles, at: now, attempt }, updated_at: now });
   return { attempt };
 }
 
 export const recordCiVerdict = mutation({
-  args: { api_token: v.string(), run_id: v.string(), node_id: v.string(), green: v.boolean(), head_sha: v.string(), ci_changed: v.optional(v.boolean()) },
+  args: { api_token: v.string(), run_id: v.string(), node_id: v.string(), green: v.boolean(), head_sha: v.string(), ci_changed: v.optional(v.boolean()), ci_files: v.optional(v.array(v.string())) },
   handler: async (ctx, { api_token, ...args }) => recordCiVerdictCore(ctx, await requireToken(ctx, api_token), args),
 });
 

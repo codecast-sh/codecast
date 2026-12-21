@@ -16,7 +16,7 @@ export type ShortcutAction =
   | 'session.moveToBucket'
   | 'view.switch'
   | 'session.stash'
-  | 'session.stashHide'
+  | 'session.dim'
   | 'session.close'
   | 'session.deferAdvance'
   | 'session.dormantAdvance'
@@ -43,6 +43,7 @@ export type ShortcutAction =
   | 'pane.prev'
   | 'ui.zenToggle'
   | 'ui.toggleShortcutsHelp'
+  | 'ui.iconLegend'
   | 'ui.openTours'
   | 'ui.guideOrg'
   | 'ui.guideFlows'
@@ -54,6 +55,9 @@ export type ShortcutAction =
   | 'undoWalk.pin'
   | 'inbox.toggleFlatView'
   | 'inbox.toggleTriageBar'
+  | 'inbox.sortRecent'
+  | 'inbox.sortCreated'
+  | 'inbox.groupStatus'
   | 'nav.inbox'
   | 'nav.ops'
   | 'nav.back'
@@ -146,6 +150,11 @@ export type ShortcutAction =
   | 'changes.filter'
   | 'changes.copyLink'
   | 'changes.escape'
+  | 'priorities.next'
+  | 'priorities.prev'
+  | 'priorities.open'
+  | 'priorities.search'
+  | 'priorities.escape'
   | 'task.status'
   | 'task.priority'
   | 'task.labels'
@@ -163,6 +172,11 @@ export type ShortcutAction =
   | 'call.find'
   | 'vault.toggleEdit'
   | 'vault.sourceMode'
+  | 'code.quickOpen'
+  | 'code.closeTab'
+  | 'code.reopenTab'
+  | 'code.splitRight'
+  | 'code.tabSwitcher'
   | 'evals.attribute'
   | 'evalsRun.nextSeed'
   | 'evalsRun.prevSeed'
@@ -223,9 +237,9 @@ export const SHORTCUTS: ShortcutDef[] = [
   // the editor whenever there is text to delete. Stash sets the session aside
   // with the agent still running; dismiss retires it AND kills the agent.
   { key: 'ctrl+backspace', action: 'session.stash', skipInputCheck: 'whenEmpty', description: 'Stash session (keep agent running)' },
-  // Stash and hide: the stash survives trigger wakes (a plain stash pops back
-  // on one). One modifier up from stash, same as dormant sits above defer.
-  { key: 'ctrl+alt+backspace', action: 'session.stashHide', skipInputCheck: 'whenEmpty', description: 'Stash and hide (stays out through trigger wakes)' },
+  // Dim: the lighter set-aside. The row stays where it is, quieted until its
+  // next turn or pin. One modifier up from stash, same as dormant sits above defer.
+  { key: 'ctrl+alt+backspace', action: 'session.dim', skipInputCheck: 'whenEmpty', description: 'Dim session until something happens' },
   { key: 'ctrl+shift+backspace', action: 'session.close', skipInputCheck: 'whenEmpty', description: 'Close session (sets it aside if it is mid-turn)' },
   { key: 'shift+backspace', action: 'session.deferAdvance', skipInputCheck: 'whenEmpty', description: 'Defer and advance' },
   // Dormant joins the backspace triage family one modifier up from defer, its
@@ -237,7 +251,7 @@ export const SHORTCUTS: ShortcutDef[] = [
   // Shift+Backspace itself. Non-destructive: the row moves to the Dormant
   // section and comes back on its own at the next wake.
   { key: 'alt+z', action: 'session.snooze', skipInputCheck: true, description: 'Snooze session…' },
-  { key: 'alt+shift+backspace', action: 'session.dormantAdvance', skipInputCheck: 'whenEmpty', description: 'Dormant and advance (a machine wakes it)' },
+  { key: 'alt+shift+backspace', action: 'session.dormantAdvance', skipInputCheck: 'whenEmpty', description: 'Sleep and advance (a machine wakes it)' },
   // Ctrl+N opens the new-session popup over the current view; Ctrl+Alt+N the
   // same surface as a page in the main window. Ctrl+Shift+N is the desktop's
   // system-wide chord for the popup, so in the app it opens the popup too.
@@ -264,6 +278,18 @@ export const SHORTCUTS: ShortcutDef[] = [
   // so this chord only has to open the list from rest.
   { key: 'alt+r', mac: 'ctrl+r', action: 'recents.open', skipInputCheck: true, description: 'Search recently viewed' },
 
+  // The code workspace in Files (components/code/workspace). Each handler
+  // declines outside it, so the chord falls through to its app-wide use:
+  // Close editor tab acts while an editor tab is open and focus is in the
+  // Files surface holding the workspace (the editor, the tree, the search
+  // pane: [data-files-surface]), as Zed and VS Code close the editor tab from
+  // their sidebars. With no editor tab open it closes the app tab below.
+  { key: 'ctrl+p', mac: 'meta+p', action: 'code.quickOpen', skipInputCheck: true, description: 'Go to file' },
+  { key: 'ctrl+w', mac: 'meta+w', action: 'code.closeTab', skipInputCheck: true, description: 'Close editor tab' },
+  { key: 'ctrl+shift+t', mac: 'meta+shift+t', action: 'code.reopenTab', skipInputCheck: true, description: 'Reopen closed editor tab' },
+  { key: 'ctrl+alt+\\', mac: 'meta+\\', action: 'code.splitRight', skipInputCheck: true, description: 'Split editor right' },
+  // Fixed: the workspace reads Ctrl+Tab itself, ahead of the recently viewed walk.
+  { key: 'ctrl+tab', action: 'code.tabSwitcher', skipInputCheck: true, fixed: true, description: 'Switch editor tab (most recent first)' },
   { key: 'ctrl+t', mac: 'meta+t', action: 'tab.new', skipInputCheck: true, description: 'New tab' },
   { key: 'ctrl+w', mac: 'meta+w', action: 'tab.close', skipInputCheck: true, description: 'Close tab' },
   // shift+bracket arrives as '[' or '{' depending on browser/layout — register
@@ -297,6 +323,11 @@ export const SHORTCUTS: ShortcutDef[] = [
   { key: 'ctrl+.', action: 'ui.zenToggle', skipInputCheck: true, description: 'Toggle zen mode' },
   { key: 'ctrl+,', action: 'inbox.toggleFlatView', skipInputCheck: true, description: 'Cycle inbox view (grouped / time / label)' },
   { key: '?', action: 'ui.toggleShortcutsHelp', description: 'Toggle shortcuts help' },
+  // The same from inside a field or a focused code editor, where "?" is typed
+  // text (or vim's backward search). shift+slash arrives as '/' or '?'
+  // depending on browser/layout: both spellings.
+  { key: 'ctrl+shift+/', mac: 'meta+shift+/', action: 'ui.toggleShortcutsHelp', skipInputCheck: true, description: 'Toggle shortcuts help' },
+  { key: 'ctrl+shift+?', mac: 'meta+shift+?', action: 'ui.toggleShortcutsHelp', skipInputCheck: true, description: 'Toggle shortcuts help' },
   // meta+, is the OS settings convention on mac; ctrl+, is taken by the inbox
   // view cycle above, so non-mac gets the shifted variant. shift+comma arrives
   // as ',' or '<' depending on browser/layout — register both spellings.
@@ -534,15 +565,26 @@ export const SHORTCUTS: ShortcutDef[] = [
   // the context while it is the active pane and its handlers decline
   // otherwise. Escape fires from the filter field too, so it can clear it.
   { key: 't', action: 'changes.today', when: 'changes', noRepeat: true, description: 'Back to today' },
-  { key: 'j', action: 'changes.next', when: 'changes', description: 'Next story' },
-  { key: 'k', action: 'changes.prev', when: 'changes', description: 'Previous story' },
-  { key: 'e', action: 'changes.evidence', when: 'changes', noRepeat: true, description: 'Open or close the story' },
-  { key: 'enter', action: 'changes.evidence', when: 'changes', noRepeat: true, description: 'Open or close the story' },
-  { key: 'o', action: 'changes.open', when: 'changes', noRepeat: true, description: 'Open the story session, else its largest commit' },
+  { key: 'j', action: 'changes.next', when: 'changes', description: 'Next change' },
+  { key: 'k', action: 'changes.prev', when: 'changes', description: 'Previous change' },
+  { key: 'enter', action: 'changes.evidence', when: 'changes', noRepeat: true, description: 'Open or close the change' },
+  { key: 'o', action: 'changes.open', when: 'changes', noRepeat: true, description: 'Open the session behind the change, else its largest commit' },
   { key: 'r', action: 'changes.risks', when: 'changes', noRepeat: true, description: 'Risks only' },
   { key: '/', action: 'changes.filter', when: 'changes', noRepeat: true, description: 'Filter stories' },
   { key: 'c', action: 'changes.copyLink', when: 'changes', noRepeat: true, description: 'Copy a link to the story' },
-  { key: 'escape', action: 'changes.escape', when: 'changes', skipInputCheck: true, description: 'Clear the filter text and leave the field, else close the evidence, then clear filters' },
+  { key: 'escape', action: 'changes.escape', when: 'changes', skipInputCheck: true, description: 'Clear the filter text and leave the field, else close the open change, then clear filters' },
+  // /priorities (components/priorities/usePriorityKeys). The page activates
+  // the context while it is the active pane, and its handlers decline while a
+  // menu is open. The walk takes the arrows as well as j/k (a focused rank
+  // handle keeps its own); Enter leaves a focused control its own. Escape
+  // clears the focus, never from a field: the search box's Escape is its own.
+  { key: 'j', action: 'priorities.next', when: 'priorities', description: 'Next priority or item' },
+  { key: 'arrowdown', action: 'priorities.next', when: 'priorities', description: 'Next priority or item' },
+  { key: 'k', action: 'priorities.prev', when: 'priorities', description: 'Previous priority or item' },
+  { key: 'arrowup', action: 'priorities.prev', when: 'priorities', description: 'Previous priority or item' },
+  { key: 'enter', action: 'priorities.open', when: 'priorities', noRepeat: true, description: "Open the priority or item, unfold the heading" },
+  { key: '/', action: 'priorities.search', when: 'priorities', noRepeat: true, description: 'Search priorities' },
+  { key: 'escape', action: 'priorities.escape', when: 'priorities', description: 'Clear the focus' },
   // The Evals area (components/evals, spec 4). Its walks use the list
   // context (j/k/Enter); these are the verbs an Evals view adds. Each page
   // activates the context while it is the active pane.

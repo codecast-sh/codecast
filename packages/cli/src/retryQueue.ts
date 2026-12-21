@@ -33,6 +33,7 @@ import {
   parseRateLimitDelay,
 } from "@platform/cli-kit/retryQueue";
 import { SHUTDOWN_FLUSH_MS } from "./shutdownBudget.js";
+import { isLoadShed, isWriteConflict } from "./cliHttp.js";
 import { POLICY_EXCLUDED_SESSION } from "./config/managedPolicy.js";
 import { AsyncResource } from "node:async_hooks";
 
@@ -125,23 +126,26 @@ export function isStaleConversationError(error: string): boolean {
 
 // Answers that mean "not now", never "not this op": the daemon's own transcript
 // pool was full or a pass ran out of its deadline, or Convex shed load (its
-// concurrency cap, queue expiry, OCC contention on a hot table) or a call hit
-// its abort timeout. Read as ordinary failures they dropped 736 ops at
-// maxAttempts while prod recovered from an outage on 2026-11-10; as overload
-// they back off and retry until the backend can take them.
+// concurrency cap, queue expiry) or lost a write race on a hot table (cliHttp.ts
+// says which, by code or by the message a CLI route relays), or a call hit its
+// abort timeout. Read as ordinary failures they dropped 736 ops at maxAttempts
+// while prod recovered from an outage on 2026-11-10; as overload they back off
+// and retry until the backend can take them.
 const LOAD_REFUSALS = [
   "ingest reservation capacity",
   "ingest transaction deadline",
-  "TooManyConcurrentRequests",
-  "ExpiredInQueue",
-  "OptimisticConcurrencyControlFailure",
   "The operation timed out",
 ];
 
+// The command every ClientCertError names (clientCertNet.ts). Not imported from there: that would put three more files on the daemon's static graph (bench/bootGraph.guard.test.ts), and clientCertNet.test.ts holds the two together.
+export const CLIENT_CERT_FIX_COMMAND = "cast server cert set --server";
+
 export function classifyRetryError(error: string): ErrorClass {
+  // A client certificate that cannot be opened (a file moved or being renewed) or that the server turns down is the person's to fix: the operations wait for it, they are never dropped as a failure of their own.
+  if (error.includes(CLIENT_CERT_FIX_COMMAND)) return "network";
   const cls = defaultClassifyError(error);
   if (cls !== "retry") return cls;
-  return LOAD_REFUSALS.some((refusal) => error.includes(refusal)) ? "overload" : "retry";
+  return isLoadShed(error) || isWriteConflict(error) || LOAD_REFUSALS.some((refusal) => error.includes(refusal)) ? "overload" : "retry";
 }
 
 // createConversation refusals that hold for good: the session moved to another
@@ -559,7 +563,8 @@ export class RetryQueue {
   //                    the queue is doing.
   // One pass over the queued ops (not the messages on disk), so it stays cheap
   // enough to call on every heartbeat across 100+ sessions.
-  getHealth(stalled: readonly { conversationId?: string; sessionId: string; pendingSince: number; lastSyncedAt?: number }[] = []): {
+  /** `owns` limits the count to the sessions one server holds (servers/boot.ts); left out, everything counts. */
+  getHealth(stalled: readonly { conversationId?: string; sessionId: string; pendingSince: number; lastSyncedAt?: number }[] = [], owns?: (id: string) => boolean): {
     ops: number;
     pending: number;
     messages: number;
@@ -575,7 +580,7 @@ export class RetryQueue {
     const conversations = new Set<string>();
     const addMessagesConversations = new Set<string>();
     let nonAddMessagesOps = 0;
-    const ops = this.getPendingOperations();
+    const ops = this.getPendingOperations().filter((op) => !owns || owns(conversationIdOf(op) ?? String(op.params.sessionId ?? "")));
     for (const op of ops) {
       const age = now - op.createdAt;
       if (age > oldestPendingMs) oldestPendingMs = age;
@@ -590,6 +595,7 @@ export class RetryQueue {
       }
     }
     for (const file of stalled) {
+      if (owns && !owns(file.conversationId ?? file.sessionId)) continue;
       const key = file.conversationId ?? `session:${file.sessionId}`;
       if (!conversations.has(key)) nonAddMessagesOps++;
       conversations.add(key);

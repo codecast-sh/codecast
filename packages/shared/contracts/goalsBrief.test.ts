@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { briefReadTargets, briefGoalRefs, compactPrinciples, GROUND_NOTE_MAX, goalRefLabel, groundUpdateBody, parseGroundReply, renderGoalsBrief, type GoalsBrief } from "./goalsBrief";
+import { briefReadTargets, briefGoalRefs, compactPrinciples, GROUND_NOTE_MAX, goalRefLabel, groundUpdateBody, parseGroundReply, readyWithGoal, renderGoalsBrief, type GoalsBrief } from "./goalsBrief";
 
 const NOW = Date.UTC(2026, 9, 2, 12);
 const DAY = 86_400_000;
@@ -101,6 +101,15 @@ Teams that try it keep using it.
   test("the order is stable whatever order the rows arrive in", () => {
     const reversed = { ...brief, initiatives: [...brief.initiatives].reverse(), projects: [...brief.projects].reverse() };
     expect(renderGoalsBrief(reversed, { now: NOW })).toBe(renderGoalsBrief(brief, { now: NOW }));
+  });
+});
+
+describe("readyWithGoal (LE5)", () => {
+  test("the line starts a cause ground marked ready with a goal it serves; none, a blank or no goal parks", () => {
+    expect(readyWithGoal({ readiness: "ready", goal_ref: "in-1:retention" })).toBe(true);
+    expect(readyWithGoal({ readiness: "ready", goal_ref: "line" })).toBe(true);
+    for (const goal_ref of ["none", " none ", " ", undefined, null]) expect(readyWithGoal({ readiness: "ready", goal_ref })).toBe(false);
+    expect(readyWithGoal({ readiness: "needs_context", goal_ref: "in-1" })).toBe(false);
   });
 });
 

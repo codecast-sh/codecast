@@ -23,7 +23,7 @@ const noop = () => {};
 function Answered({ decision, now, flyIds }: { decision: typeof DECISION; now: number; flyIds: boolean }) {
   return (
     <>
-      <DecisionCompactCardView decision={decision} session={ASKING} now={now} onAnswer={noop} onDismiss={noop} onJumpToAsk={noop} />
+      <DecisionCompactCardView talk={false} decision={decision} session={ASKING} now={now} onAnswer={noop} onDismiss={noop} onJumpToAsk={noop} />
       <div className="px-4 pb-3 pt-2">
         <div {...(flyIds ? fly("desk/decide.answer") : {})} className="origin-left">
           <DecisionRecordedAnswer decision={decision} />
@@ -55,7 +55,7 @@ function DecisionAsk({ now }: PartProps) {
     <div {...fly("desk/decide.card")} data-hero-live="" className="relative m-2 grid">
       {/* The pending card fades from under the answered one, which takes only its own height. */}
       <div {...fly("desk/decide.pending")} className={`col-start-1 row-start-1 ${card}`} inert={filmAnswered || undefined}>
-        <DecisionCompactCardView decision={pending} session={ASKING} now={now} onAnswer={onAnswer} onDismiss={noop} onJumpToAsk={noop} />
+        <DecisionCompactCardView talk={false} decision={pending} session={ASKING} now={now} onAnswer={onAnswer} onDismiss={noop} onJumpToAsk={noop} />
       </div>
       {filmAnswered && (
         <div {...fly("desk/decide.answered")} className={`col-start-1 row-start-1 self-start ${card}`}>

@@ -1,0 +1,100 @@
+// The readers `cast decide` starts on a card (decideCheck.ts): what each is handed, how the spawn's roster maps back
+// to them, and the repository addendum every brief carries.
+import { describe, expect, test } from "bun:test";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { execFileSync } from "child_process";
+import { READER_ANGLES, readerBrief, readersFromRoster, readersSpawnInput, repoAddendum, withAddendum, type CardToRead } from "./decideCheck";
+import { describeRead, formatDecisionList, pickDecisionTarget, type DecisionRow } from "./decideCommand";
+
+const card: CardToRead = { handle: "sd-42", version: 2, question: "Should a declined card get one retry?", report_url: "https://codecast.sh/a/abc123", task: "ct-9", asked_in: "jx7abcd" };
+
+describe("each reader's brief", () => {
+  test("names the card, its version and page, and ends with the verdict command for that version", () => {
+    for (const angle of READER_ANGLES) {
+      const brief = readerBrief(angle, card, null);
+      expect(brief).toContain("Card sd-42, version 2");
+      expect(brief).toContain("https://codecast.sh/a/abc123");
+      expect(brief.trimEnd()).toEndWith("EOF");
+      expect(brief).toContain("cast decide read sd-42 --version 2 --verdict pass|revise|stand_down --findings -");
+    }
+  });
+
+  test("the cold reader is not told where the card came from; the record reader is", () => {
+    expect(readerBrief("cold", card, null)).not.toContain("ct-9");
+    expect(readerBrief("cold", card, null)).not.toContain("jx7abcd");
+    expect(readerBrief("record", card, null)).toContain("Its task: ct-9");
+    expect(readerBrief("record", card, null)).toContain("jx7abcd");
+  });
+
+  test("the cold reader judges from the page alone; the record reader tests need and evidence", () => {
+    const cold = readerBrief("cold", card, null);
+    expect(cold).toContain("its page alone, without opening anything else");
+    expect(cold).toContain("produced by running");
+    const record = readerBrief("record", card, null);
+    expect(record).toContain("does a person need to be asked");
+    expect(record).toContain("wording a named person owns");
+    expect(record).toContain("stand_down");
+  });
+
+  test("a second round hands each reader its own angle's findings and the writer's answer", () => {
+    const again = { ...card, prior_checks: [
+      { angle: "cold", verdict: "revise", findings: "1. The question names a test.", version: 1 },
+      { angle: "record", verdict: "pass", findings: "", version: 1 },
+    ], check_reply: "1. Reworded in terms of customers." };
+    const cold = readerBrief("cold", again, null);
+    expect(cold).toContain("1. The question names a test.");
+    expect(cold).toContain("1. Reworded in terms of customers.");
+    expect(readerBrief("record", again, null)).not.toContain("The question names a test.");
+  });
+
+  test("a card with no page says so as a finding", () => {
+    expect(readerBrief("cold", { ...card, report_url: undefined }, null)).toContain("It has no page");
+  });
+
+  test("the spawn input is one brief per reader, split on the line spawn splits on, with none inside a brief", () => {
+    const input = readersSpawnInput(card, "Owners:\n---\nSamvit owns policy wording.");
+    expect(input.split(/\r?\n---\r?\n/)).toHaveLength(READER_ANGLES.length);
+  });
+});
+
+describe("the readers' sessions", () => {
+  test("map to the readers by the order the briefs went in", () => {
+    const out = `warning\n${JSON.stringify({ parent: "jx7abcd", sessions: [{ short_id: "jx1", conversation_id: "c1" }, { short_id: "jx2", conversation_id: "c2" }] })}`;
+    expect(readersFromRoster(out)).toEqual([{ angle: "cold", session: "jx1" }, { angle: "record", session: "jx2" }]);
+  });
+  test("a roster short of a reader is an error, never a half-read card", () => {
+    expect(() => readersFromRoster(JSON.stringify({ sessions: [{ short_id: "jx1" }] }))).toThrow("expected 2");
+  });
+});
+
+describe("the repository addendum", () => {
+  test("is read from .codecast/presenter.md at the checkout's root and follows the brief", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "addendum-"));
+    execFileSync("git", ["init", "-q", dir]);
+    expect(repoAddendum(dir)).toBeNull();
+    fs.mkdirSync(path.join(dir, ".codecast"));
+    fs.writeFileSync(path.join(dir, ".codecast", "presenter.md"), "Policy wording goes to Samvit.\n");
+    fs.mkdirSync(path.join(dir, "sub"));
+    expect(repoAddendum(path.join(dir, "sub"))).toBe("Policy wording goes to Samvit.");
+    expect(withAddendum("# Base", repoAddendum(dir))).toBe("# Base\n\n# This team's addendum (.codecast/presenter.md)\n\nPolicy wording goes to Samvit.");
+    expect(withAddendum("# Base\n", null)).toBe("# Base");
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe("how the CLI shows a read card", () => {
+  const row = (extra: Partial<DecisionRow>): DecisionRow => ({ id: "x", short_id: "sd-42", question: "Retry?", options: [{ label: "Yes" }], blocking: true, status: "checking", created_at: Date.now(), ...extra });
+  test("a card with its readers says nobody is asked yet, its page and where the read stands", () => {
+    const text = formatDecisionList([row({ report_url: "https://codecast.sh/a/abc123", read: { version: 2, passed: 1, of: 2, started: 2, verdicts: [{ angle: "cold", verdict: "pass" }] } })]);
+    expect(text).toContain("with its readers, nobody asked yet (read: 1 of 2 passed (version 2; cold pass))");
+    expect(text).toContain("page: https://codecast.sh/a/abc123");
+  });
+  test("a read that never started says so", () => {
+    expect(describeRead(row({ read: { version: 1, passed: 0, of: 2, started: 0, verdicts: [] } }))).toBe("read: 0 of 2 passed (version 1; no readers started)");
+  });
+  test("edit and cancel with no id find a card still with its readers", () => {
+    expect(pickDecisionTarget([row({})])).toEqual({ id: "sd-42" });
+  });
+});

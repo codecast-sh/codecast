@@ -1,0 +1,520 @@
+// The start queue and the one writer that starts a session on a machine
+// (enqueueStartSession). A leaf under devices.ts, workQueue.ts and
+// machineResources.ts, which import each other through it: without it the
+// three formed a cycle that every session writer loaded whole.
+import type { QueryCtx } from "../_generated/server";
+import type { Doc, Id } from "../_generated/dataModel";
+import { workspaceHasFeature } from "./teamFeatureGuard";
+import { startRank } from "./startQueueRank";
+import { DEVICE_ONLINE_MS, pickOwnerDevice, type RoutableDevice, pathUnderRoot } from "../deviceRouting";
+import { type AgentClientId, type AgentDefinitionSpec, type QueueDevice, type QueueSample, type QueueStart, checkoutInUseMessage, deviceWakesOnUse, findModelOption, isClosedSession, localAgentTypeOf, placeStart, queueKey, QUEUED_RESUME_REFUSAL, startNowDevice } from "@codecast/shared/contracts";
+import { assertNotRegisterOnly } from "./registerOnly";
+import { cloudPlacementNeeded, parkOnCloudHost, findSharedCheckoutOccupant } from "../cloudPlacement";
+import { claudeProfileStart } from "../sessionLaunch";
+import { codexProfileStart } from "../codexProfileLaunch";
+import { opencodeProfileStart } from "../opencodeProfileLaunch";
+import { activeTokenProfile } from "../ccAccountsShared";
+import { restartSlotClock } from "./fleetSlots";
+import { ownDevice } from "./ownDevice";
+
+export async function listResourceSnapshots(ctx: QueryCtx, userId: Id<"users">) {
+  const rows = await ctx.db.query("machine_resources").withIndex("by_user", q => q.eq("user_id", userId)).take(100);
+  const devices = await ctx.db.query("devices").withIndex("by_user_id", q => q.eq("user_id", userId)).collect();
+  const ids = new Set(devices.map(d => d.device_id));
+  return rows.filter(r => ids.has(r.device_id));
+}
+
+export type Ctx = { db: any };
+
+export type StartOpts = Parameters<typeof enqueueStartSession>[2];
+
+/** enqueueStartSession's opts that concern the work queue. */
+export type StartQueueOpts = {
+  // A brand-new session's first start (dispatch.createSession, `cast spawn`
+  // through startSpawnedSession, tasks.spawnSessionForTask): with the
+  // work_queue feature on it waits in the work queue until a machine has
+  // room. Restarts, moves, handoffs and the queue's own starts never pass it.
+  queueable?: boolean;
+  // targetDeviceId is the person's saved default (`cast spawn` with no
+  // --device), not a choice: the queued row is pinned to no machine, and the
+  // default is its route only when no online machine that can run it has
+  // reported recently (placeStart's normal route).
+  targetIsDefault?: boolean;
+  // The work queue's own start of a queued row (its drain, Start now).
+  // Every other start for a row still in the queue updates what it will
+  // start with instead (updateQueuedStart).
+  fromStartQueue?: boolean;
+};
+
+export type Machine = { device: QueueDevice; sample: QueueSample | null; row: Doc<"devices">; report: Doc<"machine_resources">["snapshot"] | null };
+
+/** The most queued rows one drain or list reads. */
+export const QUEUE_READ = 200;
+
+export function queuedRows(ctx: Ctx, userId: Id<"users">): Promise<Doc<"conversations">[]> {
+  return ctx.db
+    .query("conversations")
+    .withIndex("by_user_start_queue", (q: any) => q.eq("user_id", userId).gte("start_queue_key", 0))
+    .take(QUEUE_READ);
+}
+
+/** The user's machines as the room rule reads them, each with its latest resource sample. */
+export async function machinesOf(ctx: Ctx, userId: Id<"users">, now: number): Promise<Machine[]> {
+  const devices: Doc<"devices">[] = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
+  const reports = new Map((await listResourceSnapshots(ctx as any, userId)).map((r) => [r.device_id, r.snapshot]));
+  return devices.map((d) => ({
+    row: d,
+    report: reports.get(d.device_id) ?? null,
+    sample: reports.get(d.device_id)?.sample ?? null,
+    device: {
+      device_id: d.device_id,
+      online: now - d.last_seen < DEVICE_ONLINE_MS,
+      is_remote: d.is_remote,
+      reserved_for: d.reserved_for,
+      local_project_roots: d.local_project_roots,
+      queue_started_at: d.queue_started_at,
+    },
+  }));
+}
+
+export function queueStartOf(conv: Doc<"conversations">): QueueStart {
+  const start = conv.start_queue?.start ?? {};
+  const paths = [start.gitRoot ?? conv.git_root, start.projectPath ?? conv.project_path].filter((p): p is string => !!p);
+  return { paths, pinned: conv.start_queue?.device ?? null };
+}
+
+/** A killed, closed or completed session never starts from the queue. */
+export function leftForGood(conv: Doc<"conversations">): boolean {
+  return !!conv.inbox_killed_at || conv.status === "completed" || isClosedSession(conv);
+}
+
+/** Take a row out of the queue (a start, a kill, a close). */
+export async function leaveStartQueue(ctx: Ctx, conv: { _id: Id<"conversations">; start_queue_key?: number } | null | undefined): Promise<void> {
+  if (conv?.start_queue_key === undefined) return;
+  await ctx.db.patch(conv._id, { start_queue_key: undefined, start_queue: undefined });
+}
+
+/**
+ * Start one queued row on `device` (null: its normal route, or its pin).
+ * The machine is stamped, so its next queued start waits
+ * QUEUE_START_SPACING_MS. A start that refuses (the row's runtime moved to
+ * another protocol, say) leaves the queue with the refusal as its error, so
+ * one bad row never wedges the drain.
+ */
+export async function startQueued(ctx: Ctx, conv: Doc<"conversations">, device: string | null, machines: Machine[], now: number): Promise<Id<"daemon_commands"> | null> {
+  const start = conv.start_queue!.start as StartOpts;
+  await leaveStartQueue(ctx, conv);
+  // A fleet worker's start window begins now, not when it took its slot and
+  // queued here (subagentFleet atRest).
+  await restartSlotClock(ctx, conv, now);
+  let commandId: Id<"daemon_commands"> | null = null;
+  try {
+    commandId = await enqueueStartSession(ctx, conv.user_id, {
+      ...start,
+      conversationId: conv._id,
+      createdAt: now,
+      targetDeviceId: device ?? start.targetDeviceId ?? null,
+      fromStartQueue: true,
+    });
+  } catch (err) {
+    await ctx.db.patch(conv._id, { session_error: err instanceof Error ? err.message : String(err), updated_at: now });
+    return null;
+  }
+  const m = device ? machines.find((x) => x.device.device_id === device) : undefined;
+  if (m) {
+    await ctx.db.patch(m.row._id, { queue_started_at: now });
+    m.device.queue_started_at = now;
+  }
+  return commandId;
+}
+
+/**
+ * Whether the work queue holds this person's new sessions: the work_queue
+ * feature on in one of their workspaces, unless they turned it off for
+ * themselves (Settings, `ui.work_queue: false` on their client_state). Every
+ * gate reads this, so an opt-out also starts whatever is still waiting.
+ */
+export async function workQueueOn(ctx: Ctx, userId: Id<"users">): Promise<boolean> {
+  const state = await ctx.db.query("client_state").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).first();
+  if (state?.ui?.work_queue === false) return false;
+  return workspaceHasFeature(ctx, { user_id: userId }, "work_queue");
+}
+
+/**
+ * Start every queued row a machine has room for, top of the queue first.
+ * With the feature off, every row still waiting starts on its normal route,
+ * so turning the feature off never strands one. Returns each started row's
+ * start_session command.
+ */
+export async function drainStartQueue(ctx: Ctx, userId: Id<"users">, now = Date.now()): Promise<Map<string, Id<"daemon_commands"> | null>> {
+  const started = new Map<string, Id<"daemon_commands"> | null>();
+  const rows = await queuedRows(ctx, userId);
+  if (rows.length === 0) return started;
+  const on = await workQueueOn(ctx, userId);
+  const machines = await machinesOf(ctx, userId, now);
+  for (const conv of rows) {
+    // One row that throws leaves the queue with its error; the rest still drain.
+    try {
+      if (leftForGood(conv)) { await leaveStartQueue(ctx, conv); continue; }
+      // A migration fence: the move owns the row until it lands or fails.
+      if (conv.migration) continue;
+      const placement = on ? placeStart(queueStartOf(conv), machines, now) : { start: true as const, device: null };
+      if (!placement.start) continue;
+      started.set(String(conv._id), await startQueued(ctx, conv, placement.device, machines, now));
+    } catch (err) {
+      await leaveStartQueue(ctx, conv);
+      await ctx.db.patch(conv._id, { session_error: err instanceof Error ? err.message : String(err), updated_at: now });
+    }
+  }
+  return started;
+}
+
+/**
+ * Called by enqueueStartSession for a queueable start with the feature on:
+ * file the row under its frozen rank, then drain, which starts it at once
+ * when a machine has room (or no online machine that can run it has reported
+ * recently, so none can hold it back).
+ * Returns its start_session command, or null while it waits.
+ */
+export async function joinStartQueue(ctx: Ctx, userId: Id<"users">, conv: Doc<"conversations">, opts: StartOpts): Promise<Id<"daemon_commands"> | null> {
+  const now = Date.now();
+  const rank = await startRank(ctx, conv);
+  const start = storedStart(opts);
+  await ctx.db.patch(conv._id, {
+    start_queue_key: queueKey(rank, now),
+    start_queue: { at: now, rank, device: opts.targetIsDefault ? null : opts.targetDeviceId ?? null, start },
+  });
+  // A bad row elsewhere in the queue must never make a new create throw.
+  try {
+    const started = await drainStartQueue(ctx, userId, now);
+    return started.get(String(conv._id)) ?? null;
+  } catch (err) {
+    console.error("work queue drain failed while a session queued", err);
+    return null;
+  }
+}
+
+/** enqueueStartSession's queue step: a queueable start with the feature on joins the queue (its command, or null while it waits); undefined when it starts as usual. */
+export async function joinIfQueueable(ctx: Ctx, userId: Id<"users">, conv: Doc<"conversations"> | null, opts: StartOpts): Promise<Id<"daemon_commands"> | null | undefined> {
+  if (!opts.queueable || !conv || !(await workQueueOn(ctx, userId))) return undefined;
+  return joinStartQueue(ctx, userId, conv, opts);
+}
+
+/** A start's opts as the queue stores them: plain data, undefined fields dropped, ids as strings. */
+export function storedStart(opts: StartOpts): Record<string, any> {
+  const { queueable: _q, createdAt: _c, conversationId: _id, fromStartQueue: _f, targetIsDefault: _d, ...rest } = opts;
+  return JSON.parse(JSON.stringify(rest));
+}
+
+/**
+ * A start asked for a row still waiting in the queue (a model, effort or
+ * folder change through reconfigureSession, a project switch): the row keeps
+ * its place and the drain starts it with these opts laid over the stored
+ * ones. Starting it here would run it past the queue without its prompt.
+ */
+export async function updateQueuedStart(ctx: Ctx, conv: Doc<"conversations">, opts: StartOpts): Promise<null> {
+  const update = storedStart(opts);
+  // Only a real machine re-pins: reconfigureSession sends null for "no pick", which must not unpin.
+  if (!update.targetDeviceId) delete update.targetDeviceId;
+  const start = { ...conv.start_queue!.start, ...update };
+  await ctx.db.patch(conv._id, { start_queue: { ...conv.start_queue!, start, device: update.targetDeviceId ?? conv.start_queue!.device } });
+  return null;
+}
+
+/**
+ * A person moved a row that is still waiting to start onto `deviceId` (Run
+ * here, a reassign or reparent, `cast remote move`): it starts there now, as
+ * Start now would, never as a resume of a session that never ran. Null when
+ * the row is not in the queue, so the caller moves it as before.
+ */
+export async function startQueuedOn(
+  ctx: Ctx,
+  id: Id<"conversations">,
+  deviceId: string | null,
+  extra: { start?: Record<string, unknown>; requestId?: string } = {},
+): Promise<{ commandId: Id<"daemon_commands"> | null } | null> {
+  const conv: Doc<"conversations"> | null = await ctx.db.get(id);
+  if (!conv?.start_queue || conv.start_queue_key === undefined) return null;
+  if (leftForGood(conv)) {
+    await leaveStartQueue(ctx, conv);
+    return { commandId: null };
+  }
+  const row = extra.start
+    ? { ...conv, start_queue: { ...conv.start_queue, start: { ...conv.start_queue.start, ...JSON.parse(JSON.stringify(extra.start)) } } }
+    : conv;
+  const now = Date.now();
+  const machines = await machinesOf(ctx, conv.user_id, now);
+  // No machine named: Start now's choice (its pin, else the freest machine that can run it, else its normal route).
+  const device = deviceId ?? startNowDevice(queueStartOf(row), machines);
+  const commandId = await startQueued(ctx, row, device, machines, now);
+  // The move's request id rides the start, so a replayed move finds it instead of moving again.
+  if (commandId && extra.requestId) await ctx.db.patch(commandId, { request_id: extra.requestId });
+  return { commandId };
+}
+
+/**
+ * A session moved to `deviceId` (performMoveSessionToDevice): a row still in
+ * the queue starts there (startQueuedOn). A foreground `cast resume`
+ * (`resume` false: the CLI runs the agent itself) is refused, since the drain
+ * would start a second. Null when the row is not queued.
+ */
+export async function startQueuedOnMove(ctx: Ctx, conv: Doc<"conversations">, deviceId: string, resume: boolean | undefined, projectPath: string | undefined): Promise<{ commandId: Id<"daemon_commands"> | null } | null> {
+  if (conv.start_queue_key === undefined) return null;
+  if (resume === false) throw new Error(QUEUED_RESUME_REFUSAL);
+  return startQueuedOn(ctx, conv._id, deviceId, { start: { projectPath } });
+}
+
+/**
+ * A restart, repair or resume asked for a row still waiting in the work queue
+ * (`cast restart`, `cast resume --tmux`, the header's Restart, a context
+ * recovery, a role's seat): a session that never ran has nothing to kill or
+ * resume, and a resume would bring it up beside the drain's later start. It
+ * starts now instead: on its pin, else the machine the caller named, else
+ * Start now's choice. Null when the row is not queued.
+ */
+export async function startQueuedForResume(
+  ctx: Ctx,
+  id: Id<"conversations">,
+  opts: { device?: string | null; requestId?: string; start?: Record<string, unknown> } = {},
+): Promise<{ commandId: Id<"daemon_commands"> | null } | null> {
+  const conv: Doc<"conversations"> | null = await ctx.db.get(id);
+  if (conv?.start_queue_key === undefined) return null;
+  return startQueuedOn(ctx, id, conv.start_queue?.device ?? opts.device ?? null, { requestId: opts.requestId, start: opts.start });
+}
+
+/**
+ * DB-backed wrapper around {@link pickOwnerDevice}: loads the user's devices and
+ * delegates the (pure) routing decision. Used to target `start_session` at one
+ * machine instead of letting every daemon race it.
+ */
+export async function resolveOwnerDevice(
+  ctx: { db: any },
+  userId: Id<"users">,
+  opts: {
+    projectPath?: string | null;
+    gitRoot?: string | null;
+    ownerDeviceId?: string | null;
+    targetDeviceId?: string | null;
+  },
+): Promise<string | null> {
+  const devices = await ctx.db
+    .query("devices")
+    .withIndex("by_user_id", (q: any) => q.eq("user_id", userId))
+    .collect();
+  return pickOwnerDevice(devices as RoutableDevice[], opts, Date.now());
+}
+
+/**
+ * Enqueue a `start_session` command routed to the device that owns the session,
+ * and stamp that ownership on the conversation so it stays in sync with routing.
+ * Single chokepoint for every start_session producer — replaces ad-hoc inserts
+ * so the targeting/ownership logic can never drift between call sites.
+ */
+export async function enqueueStartSession(
+  ctx: { db: any },
+  userId: Id<"users">,
+  opts: {
+    conversationId: Id<"conversations">;
+    agentType: AgentClientId;
+    projectPath?: string | null;
+    gitRoot?: string | null;
+    // The machine the user picked by hand. Honoured whether or not it is
+    // online: an offline pick queues the start for that machine. Routing never
+    // substitutes another machine for a pick.
+    targetDeviceId?: string | null;
+    sessionId?: string;
+    isolated?: boolean;
+    worktreeName?: string;
+    prompt?: string;
+    createdAt?: number;
+    // Per-session launch overrides (shared-contract option key + effort level).
+    // The daemon maps them to agent flags (claude --model/--effort, codex -m/-c);
+    // they ride the payload so old daemons just ignore them.
+    model?: string;
+    effort?: string;
+    // Saved Claude account profile to launch on (the daemon sources its setup-token file).
+    ccAccount?: string;
+    ccAccountAuto?: boolean; // a pin the machine kept, not a person: yields when spent (chooseLaunchAccount)
+    ccAccountRequired?: boolean; // a new spawn named ccAccount: the daemon refuses rather than fall back
+    // Stable-context launch prefs from the new-session page: override the
+    // machine's stable mode for this session ("off" suppresses injection) and
+    // drop specific feed cards. Same ride-along contract as model/effort.
+    stableMode?: string;
+    stableExclude?: string[];
+    // A resolved agent definition: tool policy, system prompt, mode and
+    // worktree, applied by the daemon after the argv allowlist (the prompt
+    // rides a file). Same ride-along contract: old daemons ignore it.
+    definition?: AgentDefinitionSpec;
+    // Needs no checkout: a remote machine runs it in its home folder instead of
+    // staying silent on a start that names no folder (daemon start_session).
+    homeOk?: boolean;
+    // The HUMAN behind this launch, when known (createQuickSession,
+    // dispatch.createSession, spawnSessionCore, reconfigureSession). The cloud
+    // upgrade below runs only when it equals the runner: a team agent box's
+    // runner is its bot, and parking a teammate's box spawn would strand it.
+    callerUserId?: Id<"users"> | null;
+  } & StartQueueOpts,
+): Promise<Id<"daemon_commands"> | null> {
+  const conv = await ctx.db.get(opts.conversationId);
+  assertNotRegisterOnly(conv, "a registered session can't be started");
+  // A quiescing/fenced conversation's runtime belongs to the execution
+  // coordinator; emitting a legacy start here would spawn a second, unmanaged
+  // runtime beside the coordinator's binding (split-brain via the start
+  // channel). The daemon re-checks on delivery for commands that were already
+  // queued when the fence transitioned.
+  if (conv?.execution_protocol_state) {
+    throw new Error(
+      `EXECUTION_PROTOCOL_LEGACY_START_REFUSED: conversation is ${conv.execution_protocol_state}`,
+    );
+  }
+  // A hosted conversation runs in this backend; no machine starts it.
+  localAgentTypeOf(conv?.agent_type);
+  localAgentTypeOf(opts.agentType);
+  if (conv?.start_queue_key !== undefined && !opts.fromStartQueue) return await updateQueuedStart(ctx, conv, opts);
+  const projectPath = opts.projectPath ?? conv?.project_path ?? null;
+  const gitRoot = opts.gitRoot ?? conv?.git_root ?? null;
+
+  // A row parked on the cloud host receives no start_session: the laptop's
+  // `cast cloud start` places it, and placement re-reads the row's model /
+  // agent / effort — so whatever the caller just patched rides placement.
+  // Starting it here would either run it on the host's MAIN checkout (host
+  // online) or re-home it to a laptop while cloud_placement stays pending.
+  if (conv?.cloud_placement === "pending") return null;
+
+  // The one place a dropdown-targeted launch from ANY client (mobile, `cast
+  // spawn --device "Cloud Linux"`, the composer's reconfigure) is upgraded to
+  // cloud placement: the runner's own wake-on-use host, a laptop folder, the
+  // caller being the runner. The shared predicate decides; never throws for
+  // lack of an online laptop (the row parks and the next laptop heartbeat
+  // prepares it).
+  if (opts.callerUserId && opts.callerUserId === userId) {
+    const cloudTarget = await cloudPlacementNeeded(ctx, {
+      callerUserId: opts.callerUserId,
+      runnerUserId: userId,
+      conv,
+      targetDeviceId: opts.targetDeviceId,
+      paths: [gitRoot, projectPath],
+    });
+    if (cloudTarget && conv) {
+      return await parkOnCloudHost(ctx, userId, conv, cloudTarget.device_id, { projectPath, gitRoot });
+    }
+  }
+
+  const joined = await joinIfQueueable(ctx, userId, conv, { ...opts, projectPath, gitRoot });
+  if (joined !== undefined) return joined;
+
+  const target = await resolveOwnerDevice(ctx, userId, {
+    projectPath,
+    gitRoot,
+    ownerDeviceId: conv?.owner_device_id ?? null,
+    // A profile lives on one machine, so a restart stays on the owner rather than following a live checkout.
+    targetDeviceId: opts.targetDeviceId ?? ((opts.agentType === "claude" && conv?.claude_profile) || (opts.agentType === "codex" && conv?.codex_profile) || (opts.agentType === "opencode" && conv?.opencode_profile) ? conv.owner_device_id : null) ?? null,
+  });
+
+  // A start that lands in a folder of the cloud host's OWN roots (the
+  // predicate calls it native, so nothing parks it) works in the checkout as
+  // it stands, beside any moved sessions, but never in a checkout a shared
+  // cloud session holds on its own branch: the two would fight over one
+  // working tree. Refused as an error on the row, never a start.
+  if (target && conv) {
+    const path = projectPath ?? gitRoot;
+    const targetDevice = await ownDevice(ctx, userId, target);
+    if (path && targetDevice && deviceWakesOnUse(targetDevice)
+      && (targetDevice.local_project_roots ?? []).some((r: string) => pathUnderRoot(path, r))) {
+      const occupant = await findSharedCheckoutOccupant(ctx, userId, target, { projectPath: path, excludeId: opts.conversationId.toString(), merging: true });
+      if (occupant) {
+        await ctx.db.patch(opts.conversationId, { session_error: checkoutInUseMessage(path, occupant), updated_at: Date.now() });
+        return null;
+      }
+    }
+  }
+
+  const profiled = await claudeProfileStart(ctx, userId, conv, opts.agentType, target) ?? await codexProfileStart(ctx, userId, conv, opts.agentType, target) ?? await opencodeProfileStart(ctx, userId, conv, opts.agentType, target);
+  if (profiled?.refused) return null;
+
+  // Keep ownership in lockstep with routing: the machine we route to becomes the
+  // owner, which also lets a live device reclaim a session whose prior owner went
+  // offline (resolveOwnerDevice already skips offline owners).
+  if (target && conv && conv.owner_device_id !== target) {
+    await ctx.db.patch(opts.conversationId, { owner_device_id: target });
+  }
+
+  // Codecast-owned model default: a launch with no explicit per-session pick
+  // falls back to the user's default for this client (users.default_models),
+  // so every managed session gets an explicit launch flag and the agent's own
+  // saved default — a file any /model one-shot can rewrite — never decides
+  // what a codecast session runs. Resolved here, the single start_session
+  // chokepoint, so web creates, task assigns, spawns and triggers all inherit
+  // it. Only launchable options qualify (cliAlias); resumes are unaffected —
+  // the daemon re-derives a resumed session's model from its transcript.
+  let model = profiled ? profiled.model : opts.model;
+  if (!model && !profiled) {
+    const userRow = await ctx.db.get(userId);
+    const preferred = userRow?.default_models?.[opts.agentType];
+    if (preferred && findModelOption(opts.agentType, preferred)?.cliAlias) {
+      model = preferred;
+      // Stamp the badge like dispatch does for explicit picks, but never
+      // clobber a model the conversation already knows (an explicit pick's
+      // stamp, or a prior session's rollup).
+      if (conv && !conv.model) {
+        await ctx.db.patch(opts.conversationId, {
+          model: opts.agentType === "claude" ? `claude-${preferred}` : preferred,
+        });
+      }
+    }
+  }
+
+  const args: Record<string, any> = {
+    agent_type: opts.agentType,
+    conversation_id: opts.conversationId,
+    ...profiled?.args,
+  };
+  if (projectPath) args.project_path = projectPath;
+  if (opts.sessionId) args.session_id = opts.sessionId;
+  if (opts.isolated) args.isolated = true;
+  if (opts.worktreeName) args.worktree_name = opts.worktreeName;
+  if (opts.homeOk) args.home_ok = true;
+  if (opts.prompt) args.prompt = opts.prompt;
+  if (model) args.model = model;
+  if (opts.effort) args.effort = opts.effort;
+  // A Claude launch that names no account is pinned to the profile covering
+  // that machine's current login when it has a live setup-token. Stamped on
+  // the row too, so the pin survives every resume. Resolved here, the single
+  // start chokepoint.
+  let ccAccount = profiled ? undefined : opts.ccAccount;
+  if (!ccAccount && !profiled && opts.agentType === "claude" && target) {
+    const targetDevice = await ownDevice(ctx, userId, target);
+    ccAccount = activeTokenProfile(targetDevice?.cc_accounts, Date.now());
+    if (ccAccount && conv && (conv.cc_account !== ccAccount || conv.cc_account_auto !== true)) {
+      await ctx.db.patch(opts.conversationId, { cc_account: ccAccount, cc_account_auto: true });
+    }
+  }
+  if (ccAccount) args.cc_account = ccAccount;
+  if (ccAccount && (opts.ccAccountAuto || ccAccount !== opts.ccAccount)) args.cc_account_auto = true;
+  else if (ccAccount && opts.ccAccountRequired && opts.agentType === "claude") args.cc_account_required = true;
+  if (opts.stableMode) args.stable_mode = opts.stableMode;
+  if (opts.stableExclude?.length) args.stable_exclude = opts.stableExclude;
+  if (opts.definition) args.definition = opts.definition;
+
+  return await ctx.db.insert("daemon_commands", {
+    user_id: userId,
+    command: "start_session" as const,
+    args: JSON.stringify(args),
+    created_at: opts.createdAt ?? Date.now(),
+    target_device_id: target ?? undefined,
+  });
+}
+
+export { ownDevice };
+
+/** Each queued row's place (1 = next), by conversation id. */
+export function placesOf(rows: Doc<"conversations">[]): Map<string, number> {
+  const out = new Map<string, number>();
+  rows.filter((r) => !leftForGood(r)).forEach((r, i) => out.set(String(r._id), i + 1));
+  return out;
+}
+
+/** Every queued session's place in its runner's queue (1 = next), by conversation id. */
+export async function startQueuePlaces(ctx: Ctx, userId: Id<"users">): Promise<Map<string, number>> {
+  return placesOf(await queuedRows(ctx, userId));
+}

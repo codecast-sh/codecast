@@ -1,11 +1,12 @@
 import { useRef, useState, type MouseEvent, type ReactNode } from "react";
-import { Maximize2, MicOff, Minimize2, MonitorUp } from "lucide-react";
+import { Loader2, Maximize2, MicOff, Minimize2, MonitorUp } from "lucide-react";
 import { callParticipantKind } from "@codecast/shared/contracts";
 import { isOwnScreen, type ParticipantTile } from "../../lib/calls/callMedia";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { useNaturalSize, useScreenCursorSender } from "../../hooks/useScreenCursorSender";
 import { useShareZoom } from "../../hooks/useShareZoom";
 import { ScreenCursors } from "./ScreenCursors";
+import { PersonReactions } from "./CallReactions";
 import { Avatar } from "./Avatar";
 import { firstName } from "./speakers";
 import { ParticipantTag, PersonName } from "./GuestTag";
@@ -29,7 +30,7 @@ import "./callSurface.css";
 // room's guests (`guest:<id>`); a guest's roster is built from the media
 // room itself. Either way a guest is marked by identity (PersonName).
 
-function PersonActions(p: { identity: string; name: string; variant: "tile" | "row" }) {
+function PersonActions(p: { identity: string; name: string; variant: "tile" | "row"; small?: boolean }) {
   const host = useStageHost();
   return <>{host.personActions?.(p) ?? null}</>;
 }
@@ -101,10 +102,12 @@ export function AutoStage({
       <div className="stage-fit flex min-h-0 min-w-0 flex-1">
       <div className="stage-split flex min-h-0 min-w-0 flex-1 gap-2">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-1.5">
-          {/* Everything that can hold the stage, as tabs over it: a share and
-              each pinned thing. A row of its own, so it never covers a
-              shared screen's corner or a board's controls. */}
-          {screens.length > 1 && (
+          {/* Everything on the stage, as named blocks over it: each screen
+              share and each pinned thing, a board among them. Shown for one
+              block too, so the stage always says whose screen or which board
+              it holds. A row of its own, so it never covers a shared
+              screen's corner or a board's controls. */}
+          {screens.length > 0 && (
             <div className="flex shrink-0 items-center gap-1 overflow-x-auto" role="tablist" aria-label="On the stage">
               {screens.map((t) => (
                 <button
@@ -117,8 +120,8 @@ export function AutoStage({
                   }}
                   className={`shrink-0 rounded-full px-2.5 py-0.5 font-mono text-meta transition-colors ${
                     t.key === hero.key
-                      ? isPinShare(t) ? "bg-sol-cyan/20 text-sol-text" : "bg-sol-violet/30 text-white"
-                      : "bg-white/[0.05] text-sol-text-muted hover:bg-white/[0.08] hover:text-sol-text"
+                      ? isPinShare(t) ? "bg-sol-cyan/20 text-sol-text" : "bg-sol-violet/30 text-sol-text"
+                      : "bg-sol-text/[0.05] text-sol-text-muted hover:bg-sol-text/[0.08] hover:text-sol-text"
                   } modern:rounded-control modern:font-sans modern:font-medium`}
                 >
                   <span className="flex max-w-[220px] items-center gap-1">
@@ -286,10 +289,11 @@ function FocusFace({ m, speaking }: { m: any; speaking?: ReadonlySet<string> }) 
   const on = useIsSpeaking(String(m.user_id), speaking);
   return (
     <div
-      className={`flex h-full w-full flex-col items-center justify-center gap-4 rounded-xl bg-white/[0.05] transition-shadow ${
+      className={`relative flex h-full w-full flex-col items-center justify-center gap-4 rounded-xl bg-sol-text/[0.05] transition-shadow ${
         on ? SPEAKING_RING : ""
       }`}
     >
+      <PersonReactions identity={String(m.user_id)} variant="tile" />
       <Avatar m={m} size={120} />
       <span className="flex items-center gap-2 font-mono text-[15px] text-sol-text">
         <PersonName identity={String(m.user_id)} name={m.user_name} />
@@ -305,7 +309,7 @@ function StripVoiceRow({ m, speaking, onPin }: { m: any; speaking?: ReadonlySet<
     <PersonMenuArea identity={String(m.user_id)} name={m.user_name} className="shrink-0">
       <button
         onClick={() => onPin(String(m.user_id))}
-        className={`flex items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-white/[0.06] ${
+        className={`flex items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-sol-text/[0.06] ${
           on ? "bg-sol-cyan/10" : ""
         } modern:rounded-control`}
         title="Pin this person"
@@ -313,6 +317,7 @@ function StripVoiceRow({ m, speaking, onPin }: { m: any; speaking?: ReadonlySet<
         <Avatar m={m} size={24} />
         <PersonName identity={String(m.user_id)} name={m.user_name} className="font-mono text-[12px] text-sol-text" />
         {m.muted && <MicOff className="h-3 w-3 shrink-0 text-sol-text-muted" />}
+        <PersonReactions identity={String(m.user_id)} variant="inline" />
       </button>
     </PersonMenuArea>
   );
@@ -367,10 +372,11 @@ function GridVoiceTile({ m, speaking }: { m: any; speaking?: ReadonlySet<string>
     <PersonMenuArea
       identity={String(m.user_id)}
       name={m.user_name}
-      className={`group flex min-h-0 flex-col items-center justify-center gap-2.5 rounded-xl bg-white/[0.05] transition-shadow ${
+      className={`group relative flex min-h-0 flex-col items-center justify-center gap-2.5 rounded-xl bg-sol-text/[0.05] transition-shadow ${
         on ? SPEAKING_RING : ""
       }`}
     >
+      <PersonReactions identity={String(m.user_id)} variant="tile" />
       <Avatar m={m} size={64} />
       <div className="relative flex max-w-full items-center gap-1.5 px-2">
         <PersonName identity={String(m.user_id)} name={m.user_name} className="font-mono text-[12.5px] text-sol-text" />
@@ -498,6 +504,24 @@ function TrackVideo({ tile, speaking: speakingSet, muted, small, contain }: Stag
           {cursorsOn && <ScreenCursors tile={tile} boxRef={frameRef} videoRef={ref} getRoom={host.getRoom} />}
         </div>
       </div>
+      {/* A teammate's share is subscribed before its first frame decodes: a
+          1440p keyframe at a fresh connection's starting bitrate takes a few
+          seconds, and until it lands the <video> is an empty box. Say the
+          picture is on its way, so an empty box never reads as a broken share.
+          Cameras are left alone: a camera with no frame is usually just off. */}
+      {tile.kind === "screen" && !tile.isLocal && !natural && (
+        <div
+          data-share-connecting
+          className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 text-white/80"
+        >
+          <Loader2 className={`animate-spin ${small ? "h-4 w-4" : "h-6 w-6"}`} aria-hidden="true" />
+          {!small && <span className="font-mono text-[13px]">connecting to {firstName(tile.name)}'s screen</span>}
+        </div>
+      )}
+      {/* A reaction is drawn on the person. Over their camera it flies; on
+          their screen share, which may be the only tile they have, it is the
+          badge alone, and nothing crosses what they are showing. */}
+      <PersonReactions identity={tile.identity} variant={tile.kind === "camera" ? "tile" : "mark"} />
       <span className="absolute bottom-2 left-2 flex items-center gap-1.5">
         <span
           className={`flex items-center gap-1.5 rounded-full bg-black/45 font-mono text-white/90 backdrop-blur ${
@@ -514,7 +538,11 @@ function TrackVideo({ tile, speaking: speakingSet, muted, small, contain }: Stag
         {!small && host.FollowChip && callParticipantKind(tile.identity) === "person" && (
           <host.FollowChip identity={tile.identity} name={tile.name} variant="tile" always={tile.kind === "screen"} />
         )}
-        {!small && !tile.isLocal && <PersonActions identity={tile.identity} name={tile.name} variant="tile" />}
+        {/* A strip tile beside a share keeps only an agent's: Mute and
+            Remove are how the room stops it, share or no share. */}
+        {!tile.isLocal && (!small || callParticipantKind(tile.identity) === "agent") && (
+          <PersonActions identity={tile.identity} name={tile.name} variant="tile" small={small} />
+        )}
       </span>
       {zoomable && (
         <span
@@ -595,6 +623,7 @@ function VoiceRow({ m, speaking, followed }: { m: any; speaking?: ReadonlySet<st
       <Avatar m={m} size={22} followed={followed} />
       <PersonName identity={String(m.user_id)} name={m.user_name} className="font-mono text-[12px] text-sol-text" />
       {m.muted && <MicOff className="h-3 w-3 shrink-0 text-sol-text-muted" />}
+      <PersonReactions identity={String(m.user_id)} variant="inline" />
       <span className="ml-auto flex shrink-0 items-center gap-1">
         <PersonActions identity={String(m.user_id)} name={m.user_name} variant="row" />
         {host.FollowChip && callParticipantKind(String(m.user_id)) === "person" && (
@@ -674,10 +703,11 @@ function AudioFace({ m, size, speaking }: { m: any; size: number; speaking?: Rea
   return (
     <PersonMenuArea identity={String(m.user_id)} name={m.user_name} className="group flex flex-col items-center gap-3">
       <div
-        className={`rounded-full transition-all duration-300 ${
+        className={`relative rounded-full transition-all duration-300 ${
           on ? "ring-2 ring-sol-cyan/80 ring-offset-4 ring-offset-sol-bg shadow-[0_0_0_8px_rgba(42,161,152,0.14)]" : ""
         }`}
       >
+        <PersonReactions identity={String(m.user_id)} variant="face" />
         <Avatar m={m} size={size} />
       </div>
       <div className="relative flex max-w-[160px] items-center gap-1.5">

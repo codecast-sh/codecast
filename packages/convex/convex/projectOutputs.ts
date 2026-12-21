@@ -24,6 +24,7 @@ import { accessJudgeFor, canAccessConversation, canAccessProject, isTeamMember }
 import { viewerSeesPage } from "./artifacts";
 import { effectiveSessionProjectId, sessionProjectCache } from "./sessionProjects";
 import { sessionImages } from "./lib/sessionMedia";
+import { getPullRequest, PR_LIST_PARTS } from "./lib/prParts";
 import { codecastPrPath, foldShepherdState } from "@codecast/shared/contracts";
 import {
   joinProjectOutputs,
@@ -247,7 +248,7 @@ export async function computeProjectItems(ctx: Ctx, viewerId: Id<"users">, proje
     if (prs.length >= PRS_MAX || prReads >= PR_READS_MAX || prBudget <= 0) { truncated = true; break; }
     if (link.team && !(await mayTeam(link.team))) continue;
     prReads++;
-    const pr: Doc<"pull_requests"> | null = await ctx.db.get(prId as Id<"pull_requests">);
+    const pr: Doc<"pull_requests"> | null = await getPullRequest(ctx, prId as Id<"pull_requests">, PR_LIST_PARTS);
     if (!pr) continue;
     prBudget -= prBytes(pr);
     if (!(await mayTeam(String(pr.team_id)))) continue;

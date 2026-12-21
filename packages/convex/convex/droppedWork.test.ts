@@ -1,7 +1,7 @@
 import { describe, expect, mock, test } from "bun:test";
 import { api } from "./_generated/api";
 import * as notificationRouter from "./notificationRouter";
-import { HOUR, pause, REPO, setup, SHA2, SHA3, SHA4 } from "./deployRecord.testkit";
+import { HOUR, pause, READ_GAP_MS, REPO, setup, SHA2, SHA3, SHA4 } from "./deployRecord.testkit";
 
 // Who put a dropped name on a target, and telling them their uncommitted work was dropped. Synthetic data only.
 
@@ -37,7 +37,7 @@ describe("who added a name", () => {
     const { ids, save, ship, notes, addedBy } = await setup();
     // Ben's deploy.sh reads prod at t=1, then sits in its typecheck.
     const t1 = Date.now();
-    await pause();
+    await pause(READ_GAP_MS);
     // Ana's dev push adds a table at t=5.
     await save("ana", { adds: ["table:anas"] });
     await pause();
@@ -57,7 +57,7 @@ describe("who added a name", () => {
     await pause();
     // A diff read between Ana's saves: her row's last save comes after it.
     const read = Date.now();
-    await pause();
+    await pause(READ_GAP_MS);
     await save("ana", { adds: ["fn:a:more"] });
     await pause();
     await ship("ben", { sha: SHA2, changes_read_age_ms: Date.now() - read });

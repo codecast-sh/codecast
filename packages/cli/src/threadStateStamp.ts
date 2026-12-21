@@ -15,7 +15,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { parseThreadStateStatus, type ThreadStateStatus } from "@codecast/shared/contracts";
+import { DECLARED_VERDICT_STATUSES, parseThreadStateStatus, type ThreadStateStatus } from "@codecast/shared/contracts";
 import { defaultConfigDir } from "./config/configDir.js";
 
 function threadStateDir(): string {
@@ -62,6 +62,17 @@ export function readThreadStateStamp(sessionId: string): ThreadStateStamp | null
   } catch {
     return null;
   }
+}
+
+/** The declared verdict ("dormant" / "done") the session's pin holds, if any.
+ * After a daemon restart it stands in for the status the daemon last settled
+ * on, which died with the process (daemon.ts sendAgentStatus): the boot's
+ * replayed `working` file or a reconnect's `connected` is then a flip off a
+ * declaration, not a new turn. Counted as one, it spent every done pin on the
+ * machine and filed 15 finished workers under Needs You (2026-12-13). */
+export function declaredPinStatus(sessionId: string): "dormant" | "done" | undefined {
+  const status = readThreadStateStamp(sessionId)?.status;
+  return status && DECLARED_VERDICT_STATUSES.has(status) ? (status as "dormant" | "done") : undefined;
 }
 
 /** Drop the stamp — a session with no pinned state is never nudged. */

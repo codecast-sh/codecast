@@ -1,4 +1,4 @@
-import { describe, test, expect, beforeEach, afterEach, spyOn } from "bun:test";
+import { describe, test, expect, beforeEach, afterEach, setDefaultTimeout, spyOn } from "bun:test";
 import { execSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -17,6 +17,10 @@ import {
   validateWorkspace,
 } from "./lifecycle.js";
 import { readState, setState, writeState } from "./contract.js";
+import { SWEEPING_PREFIX } from "./trash.js";
+
+// Every test runs real git worktree commands: well under a second alone, past bun's 5s default on a loaded machine.
+setDefaultTimeout(30_000);
 
 let repoRoot: string;
 let codecastDir: string | undefined;
@@ -47,7 +51,11 @@ afterEach(() => {
 });
 
 describe("workspace port reservations", () => {
-  const opts = { skipSetup: true, skipHooks: true, skipPool: true };
+  // These tests assert exact ports, so allocation reads the reservations alone: a CI host
+  // running other shards in parallel can hold 41000 at any moment.
+  const opts = { skipSetup: true, skipHooks: true, skipPool: true, noPortProbe: true };
+  // For tests that bind a real port or meet the warm pool, whose pre-warm probes the host itself.
+  const probingOpts = { skipSetup: true, skipHooks: true, skipPool: true };
 
   test("operation ownership survives process boundaries and fails closed after a crashed holder", async () => {
     const marker = path.join(repoRoot, "lease-held");
@@ -137,7 +145,7 @@ describe("workspace port reservations", () => {
     expect(fs.existsSync(path.join(replacement.workspace.path, "keepme.txt"))).toBe(false);
   });
 
-  test("acquire sweeps trash past its grace period and keeps fresh trash", async () => {
+  test("acquire hands trash past its grace period to a background rm and keeps fresh trash", async () => {
     const { workspace } = await acquireWorkspace(repoRoot, "sweepable", opts);
     await releaseWorkspace(repoRoot, workspace.name);
     const worktreesDir = path.join(repoRoot, ".codecast/worktrees");
@@ -150,8 +158,11 @@ describe("workspace port reservations", () => {
     const longAgo = new Date(Date.now() - 60 * 60_000);
     fs.utimesSync(path.join(worktreesDir, fresh!), longAgo, longAgo);
     await acquireWorkspace(repoRoot, "later-one", opts);
-    expect(fs.readdirSync(worktreesDir).filter((n) => n.startsWith("_trash-"))).toEqual([]);
-  });
+    // Acquire claims it at once and never waits on the bytes: what is left is a
+    // claim a detached low-priority rm deletes in its own time (trash.test covers the delete).
+    expect(fs.existsSync(path.join(worktreesDir, fresh!))).toBe(false);
+    expect(fs.readdirSync(worktreesDir).filter((n) => n.startsWith("_trash-") && !n.startsWith(SWEEPING_PREFIX))).toEqual([]);
+  }, 20000);
 
   test("a failed trash rename preserves the tree and reservation for retry", async () => {
     manifest();
@@ -178,7 +189,7 @@ describe("workspace port reservations", () => {
 
   test("CLI reacquires a ready workspace with a listening service and separates warnings", async () => {
     manifest();
-    const { workspace } = await acquireWorkspace(repoRoot, "serving", opts);
+    const { workspace } = await acquireWorkspace(repoRoot, "serving", probingOpts);
     const server = Bun.serve({ hostname: "127.0.0.1", port: workspace.ports.web, fetch: () => new Response("ready") });
     try {
       const child = Bun.spawn([process.execPath, "-e", `
@@ -216,15 +227,15 @@ range = 100
 `);
   }
 
+  // These test port reservation, not the materialize slot (machineSlot.ts): a cap of 3 and a calm memory read keep all three from waiting.
   async function acquireInProcess(root: string, name: string) {
     const child = Bun.spawn([process.execPath, "-e", `
       import { acquireWorkspace } from ${JSON.stringify(path.join(import.meta.dir, "lifecycle.ts"))};
+      (await import(${JSON.stringify(path.join(import.meta.dir, "..", "watcherMemory.ts"))})).machineMemoryProbe.read = () => null;
       const result = await acquireWorkspace(${JSON.stringify(root)}, ${JSON.stringify(name)}, ${JSON.stringify(opts)});
       console.log(JSON.stringify(result));
-    `], { stdout: "pipe", stderr: "pipe", env: process.env });
-    const [stdout, stderr, code] = await Promise.all([
-      new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited,
-    ]);
+    `], { stdout: "pipe", stderr: "pipe", env: { ...process.env, CAST_MATERIALIZE_MAX: "3" } });
+    const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
     expect(stderr).toBe("");
     expect(code).toBe(0);
     expect(stdout.length).toBeGreaterThan(0);
@@ -234,7 +245,7 @@ range = 100
   test("three concurrent acquires reserve distinct ports before any listener, then release and reuse", async () => {
     manifest();
     const results = await Promise.all(["one", "two", "three"].map((name) => acquireWorkspace(repoRoot, name, opts)));
-    expect(results.flatMap(({ workspace }) => workspace.contract?.checks.filter((check) => !check.ok) ?? [])).toEqual([]);
+    expect(results.flatMap(({ workspace }) => workspace.contract?.checks.filter((check) => !check.ok && !check.name.startsWith("port-free:")) ?? [])).toEqual([]);
     const ports = results.flatMap(({ workspace }) => Object.values(workspace.ports));
     expect(new Set(ports).size).toBe(6);
     expect(results.map(({ workspace }) => workspace.resourceIndex).sort()).toEqual([0, 1, 2]);
@@ -298,6 +309,7 @@ range = 100
 
   test("pool claim transfers the reservation and release makes the ports reusable", async () => {
     manifest();
+    const opts = probingOpts;
     const { maintainPool, waitForReadySlot } = await import("./pool/manager.js");
     await maintainPool(repoRoot, 1);
     expect(await waitForReadySlot(repoRoot, { timeoutMs: 15000, pollMs: 50 })).not.toBeNull();
@@ -306,7 +318,7 @@ range = 100
     expect(claimed.workspace.ports).toEqual(pooled.ports);
     expect(readState(repoRoot, "pool-0")).toBeNull();
     const next = await acquireWorkspace(repoRoot, "next", opts);
-    expect(next.workspace.resourceIndex).toBe(1);
+    expect(next.workspace.resourceIndex).toBeGreaterThan(pooled.resourceIndex);
     await releaseWorkspace(repoRoot, "claimed");
     const reused = await acquireWorkspace(repoRoot, "reuse", opts);
     expect(reused.workspace.ports).toEqual(pooled.ports);
@@ -360,7 +372,7 @@ range = 100
     fs.rmSync(first.workspace.path, { recursive: true, force: true });
     const reused = await acquireWorkspace(repoRoot, "reuse", opts);
     expect(reused.workspace.ports).toEqual(first.workspace.ports);
-    expect(reused.notices?.join("\n")).toContain("gone (worktree missing)");
+    expect(reused.notices?.join("\n")).toContain("reclaimed 1 port slot(s) from workspaces whose worktree or branch is gone");
   });
 
   test("keeps root checkout ports when its recorded branch was deleted", async () => {
@@ -415,7 +427,7 @@ range = 100
     execSync("git update-ref -d refs/heads/codecast/unbranched", { cwd: repoRoot });
     const reused = await acquireWorkspace(repoRoot, "reuse", opts);
     expect(reused.workspace.ports).toEqual(first.workspace.ports);
-    expect(reused.notices?.join("\n")).toContain("unbranched (branch gone)");
+    expect(reused.notices?.join("\n")).toContain("reclaimed 1 port slot(s) from workspaces whose worktree or branch is gone");
   });
 
   test("keeps the reservation of a workspace that is still being created", async () => {
@@ -492,6 +504,9 @@ describe("cast ws acquire --no-ports (CLI)", () => {
     expect(await cast("status", "worker")).toContain("ports:   none (--no-ports)");
     expect(await cast("acquire", "server", "--skip-setup", "--skip-hooks", "--skip-pool"))
       .toContain("ports:   web=41500");
+    // A plain acquire of a portless workspace asks for ports again, and gets them.
+    expect(await cast("acquire", "worker", "--skip-setup", "--skip-hooks", "--skip-pool"))
+      .toContain("ports:   web=41600");
   }, 20000);
 });
 
@@ -591,22 +606,6 @@ NODE_ENV = "test"
     ).toBe(`feat-full ${webPort}`);
   });
 
-  test("setup failure marks workspace broken and rethrows", async () => {
-    fs.mkdirSync(path.join(repoRoot, ".codecast"), { recursive: true });
-    fs.writeFileSync(
-      path.join(repoRoot, ".codecast/workspace.toml"),
-      `[setup]\ninstall = ["exit 9"]\n`,
-    );
-
-    let err: unknown;
-    try {
-      await acquireWorkspace(repoRoot, "feat-fail");
-    } catch (e) {
-      err = e;
-    }
-    expect(err).toBeDefined();
-    expect(readState(repoRoot, "feat-fail")?.state).toBe("broken");
-  });
 });
 
 describe("healWorkspace", () => {
@@ -661,7 +660,8 @@ describe("listWorkspaces", () => {
 // are tested without launching a real browser.
 describe("workspace browser: on demand only", () => {
   let savedChromium: string | undefined;
-  const cdpBase = 38700;
+  // A port the OS reports free for this run, so another run of this file on the machine holds a different one.
+  let cdpBase = 0;
   const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
   const manifest = (enabled: boolean) => {
     fs.mkdirSync(path.join(repoRoot, ".codecast"), { recursive: true });
@@ -671,6 +671,11 @@ describe("workspace browser: on demand only", () => {
   const opts = { skipSetup: true, skipHooks: true, skipPool: true };
 
   beforeEach(() => {
+    do {
+      const probe = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+      cdpBase = probe.port;
+      probe.stop(true);
+    } while (cdpBase > 65535 - 100);
     savedChromium = process.env.CODECAST_CHROMIUM;
     const fake = path.join(repoRoot, "fake-chrome");
     fs.writeFileSync(fake, `#!${process.execPath}

@@ -153,6 +153,32 @@ describe("a commit's reach", () => {
     expect(await w.reach(`acme/app@${sha(3)}`, STRANGER)).toBeNull();
   });
 
+  // What a target exempts (its `unless`, published with it) ships nothing there: the CLI's duties and this reach agree.
+  test("a commit's files that a target exempts reach no deploy of it", async () => {
+    const w = await world();
+    await (publish as any)._handler(w.ctx, {
+      api_token: TOKEN, team_id: TEAM, repository: REPO,
+      targets: [
+        { name: "web", runs: "push", live: { kind: "marker" }, policy: "press", paths: ["web/**"], unless: ["**/*.test.tsx"] },
+        { name: "api", runs: "push", live: { kind: "marker" }, policy: "press", paths: ["api/**"] },
+      ],
+    });
+    expect(w.t.deploy_targets.find((t) => t.name === "web").unless).toEqual(["**/*.test.tsx"]);
+    w.t.commits.push({ _id: "commit_5", sha: sha(5), message: "change 5", author_name: "Ana", author_email: "a@x", timestamp: NOW, files_changed: 2, insertions: 0, deletions: 0, repository: REPO, team_id: TEAM, branch: "main", files: [file("web/e.test.tsx"), file("api/e.ts")] });
+    await stampMainOrder(w.ctx, ["commit_5" as any], NOW - 1_000);
+    expect((await w.reach(`acme/app@${sha(5)}`)).targets.map((x: any) => x.target)).toEqual(["api"]);
+    // A publish from a CLI that does not read the key clears it: the target counts its tests again.
+    await (publish as any)._handler(w.ctx, {
+      api_token: TOKEN, team_id: TEAM, repository: REPO,
+      targets: [
+        { name: "web", runs: "push", live: { kind: "marker" }, policy: "press", paths: ["web/**"] },
+        { name: "api", runs: "push", live: { kind: "marker" }, policy: "press", paths: ["api/**"] },
+      ],
+    });
+    expect(w.t.deploy_targets.find((t) => t.name === "web").unless).toBeUndefined();
+    expect((await w.reach(`acme/app@${sha(5)}`)).targets.map((x: any) => x.target).sort()).toEqual(["api", "web"]);
+  });
+
   test("a repository with no targets the viewer can read is null", async () => {
     const w = await world();
     for (const t of w.t.deploy_targets) t.workspace = `user:${STRANGER}`;
@@ -191,4 +217,16 @@ test("a deploy's corrected sha moves its place on main: commits after it are no 
   expect(w.t.deploys[0].cut_at).toBe(w.t.commits.find((c: any) => c.sha === sha(2)).main_at);
   expect((await w.reach("acme/app#12")).state).toBe("live");
   expect((await w.reach(`acme/app@${sha(4)}`)).state).toBe("waiting");
+});
+
+test("a change that went out more than a window of deploys ago names the deploy that first carried it", async () => {
+  const w = await world();
+  await w.mark("web", 2, "live", NOW - 9_000);
+  const first = w.t.deploys.find((d: any) => d.short_id === "dp-1");
+  // 22 later web deploys of sha(4), unstamped as prod's are: every one holds the merge, and the newest 20 all do.
+  for (let i = 0; i < 22; i++) {
+    w.t.deploys.push({ ...first, _id: `dp_later_${i}`, short_id: `dp-${100 + i}`, sha: sha(4), cut_at: undefined, created_at: NOW - 8_000 + i * 10, live_at: NOW - 8_000 + i * 10 + 5 });
+  }
+  const r = await w.reach("acme/app#12");
+  expect(r.targets[0]).toMatchObject({ target: "web", state: "live", deploy: { short_id: "dp-1" } });
 });

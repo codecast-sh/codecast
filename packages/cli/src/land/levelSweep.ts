@@ -13,7 +13,9 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { gitTry } from "../wipSnapshot.js";
-import { levelCheckout, type LevelResult } from "./level.js";
+import { unshippedPaths, type LevelResult } from "./level.js";
+import { levelWithRecord, pruneLevelBases, recordLevelBases } from "./levelBases.js";
+import type { FrozenChange } from "../workflow/flowChangeFile.js";
 import { briefRacedStale, clearMerges, pruneStale, type BriefDeps } from "./levelConflicts.js";
 import { isAncestor } from "./replay.js";
 import { shipLockHeld, shipSpec, upstreamRef } from "./shipCheckout.js";
@@ -33,7 +35,13 @@ export type LevelSweepOutcome =
   | { root: string; skipped: string; gitDir?: string }
   | { root: string; gitDir: string; result: LevelResult };
 
-export async function levelOne(root: string, now = Date.now()): Promise<LevelSweepOutcome> {
+/**
+ * Level `root` onto its upstream, or with `dryRun` only say what a level would do now: fetched afresh, and nothing in
+ * the checkout moves (the clearing agent's start reads it, checkoutReport.ts recheckHeld). Its level record may still
+ * lose entries HEAD has already spent (levelBases.ts recordedBases prunes them on every read, as `cast land level
+ * --dry-run` does); nothing a later level needs.
+ */
+export async function levelOne(root: string, now = Date.now(), opts: { dryRun?: boolean } = {}): Promise<LevelSweepOutcome> {
   if (!shipSpec(root).level) return { root, skipped: "level not enabled" };
   const gitDir = await gitTry(root, ["rev-parse", "--absolute-git-dir"]);
   if (!gitDir) return { root, skipped: "not a git checkout" };
@@ -48,23 +56,47 @@ export async function levelOne(root: string, now = Date.now()): Promise<LevelSwe
   const [remote, ...rest] = upstream.split("/");
   const branch = rest.join("/");
   if ((await gitTry(root, ["symbolic-ref", "--short", "-q", "HEAD"])) !== branch) return { root, skipped: `not on ${branch}` };
-  if (now - (lastFetch.get(root) ?? 0) >= LEVEL_FETCH_MS) {
+  if (opts.dryRun || now - (lastFetch.get(root) ?? 0) >= LEVEL_FETCH_MS) {
     lastFetch.set(root, now);
     await gitTry(root, ["fetch", "--quiet", remote, branch]);
   }
   const head = await gitTry(root, ["rev-parse", "HEAD"]);
   const up = await gitTry(root, ["rev-parse", upstream]);
-  if (head && head === up) return { root, gitDir, skipped: "level" };
-  if (!head || !up) return { root, skipped: TRANSIENT_SKIPS.unread };
-  if (!(await isAncestor(root, head, up))) {
-    // Commits pushed from elsewhere (a detached worktree, a cherry-pick) leave
-    // the checkout diverged but holding nothing upstream lacks: `git cherry`
-    // marks each such commit "-". Those level like any other.
-    const cherry = ((await gitTry(root, ["cherry", upstream, head])) ?? "+").split("\n").filter(Boolean);
-    if (cherry.some((l) => !l.startsWith("-"))) return { root, skipped: "holds commits upstream lacks" };
-    return { root, gitDir, result: await levelCheckout(root, upstream, { rewritten: true }) };
+  if (head && head === up) {
+    if (!opts.dryRun) await pruneLevelBases(root, gitDir, head);
+    return { root, gitDir, skipped: "level" };
   }
-  return { root, gitDir, result: await levelCheckout(root, upstream) };
+  if (!head || !up) return { root, skipped: TRANSIENT_SKIPS.unread };
+  // A file a change froze here and landed elsewhere levels from the frozen blob (levelBases.ts).
+  let result: LevelResult;
+  if (!(await isAncestor(root, head, up))) {
+    // Commits upstream already holds under other shas (pushed from a worktree, a cherry-pick, a squash-merged pull
+    // request) leave the checkout diverged but holding nothing upstream lacks. Those level like any other.
+    if ((await unshippedPaths(root, head, up)).length) return { root, skipped: "holds commits upstream lacks" };
+    result = await levelWithRecord(root, upstream, { rewritten: true, dryRun: opts.dryRun });
+  } else {
+    result = await levelWithRecord(root, upstream, { dryRun: opts.dryRun });
+  }
+  return { root, gitDir, result };
+}
+
+/**
+ * After a change flow's Land pushed `landed`: level the run's checkout now, rather than at the next sweep, so the edits
+ * the change was frozen from give way to what landed while the session that wrote them is still awake (ct-110113).
+ * For a change frozen from the checkout's own edits, each file still as frozen first records the frozen blob as its
+ * base (levelBases.ts), so main's rebased copy of the session's edit replaces it rather than conflicting with it.
+ * Returns the line for Land's log, or null when the checkout does not level (not opted in, a worktree).
+ */
+export async function levelAfterLand(checkout: string, change: Pick<FrozenChange, "source" | "tip" | "frozen_tip" | "paths" | "carried"> | null, landed: string): Promise<string | null> {
+  const gitDir = await gitTry(checkout, ["rev-parse", "--absolute-git-dir"]);
+  if (!gitDir || !shipSpec(checkout).level) return null;
+  if (change && (change.source === "session" || change.source === "checkout") && /^[0-9a-f]{40}$/.test(landed)) {
+    const carried = new Set(change.carried ?? []);
+    await recordLevelBases(checkout, gitDir, change.frozen_tip ?? change.tip, change.paths.filter((p) => !carried.has(p)), landed);
+  }
+  const o = await levelOne(checkout);
+  if ("skipped" in o) return o.skipped === "level" ? `${path.basename(checkout)}: level with its upstream` : `${path.basename(checkout)}: not levelled (${o.skipped})`;
+  return describeLevel(o);
 }
 
 /**

@@ -48,7 +48,7 @@ describe("cast vault on the wire", () => {
 
   test("every place that teaches get hands the value to stdin, and names $(…) only to forbid it: ps shows argv to other local users", async () => {
     const { VAULT_SNIPPET, VAULT_REFERENCE } = await import("@codecast/shared/contracts");
-    const { commandGroup } = await import("../commandGroups.js");
+    const { commandGroup } = await import("../commandGroupLookup.js");
     await h.run("get", "--help").catch(() => {});
     expect(VAULT_SNIPPET).toContain("Never print one or put it in argv");
     for (const text of [VAULT_REFERENCE, commandGroup("vault").description, stdout]) {
@@ -275,6 +275,20 @@ describe("cast vault on the wire", () => {
     expect(h.calls).toEqual([]);
   });
 
+  test("a verb given more arguments than it takes is refused and asks for nothing: request show sec-406 once filed a request named show", async () => {
+    h.answer = (p) => (p === "/cli/teams" ? TEAMS : []);
+    await expect(h.run("request", "show", "sec-406")).rejects.toThrow();
+    await expect(h.run("show", "sec-406", "extra")).rejects.toThrow();
+    expect(h.calls.filter((c) => c.path === "/cli/vault/request")).toEqual([]);
+  });
+
+  test("request refuses a vault verb as the secret's name and points at the verb", async () => {
+    h.answer = (p) => (p === "/cli/teams" ? TEAMS : []);
+    await expect(h.run("request", "show")).rejects.toThrow("exit 1");
+    expect(h.calls.filter((c) => c.path === "/cli/vault/request")).toEqual([]);
+    expect(h.out()).toContain("cast vault show sec-N");
+  });
+
   test("request is bound to the session and says how to wait", async () => {
     let listed: SecretMeta[] = [];
     h.answer = (p) => (p === "/cli/teams" ? TEAMS : p === "/cli/vault/list" ? listed : { id: "x", short_id: "sec-9", name: "github-bot", requested: true });
@@ -290,11 +304,28 @@ describe("cast vault on the wire", () => {
     expect(h.out()).toContain("already requested (sec-9) github-bot in Acme, asked again");
   });
 
-  test("request of a name ready in any workspace you can read asks for nothing, even when it would land in another", async () => {
+  test("request of a name ready in any workspace you can read asks for nothing, why or not, even when it would land in another", async () => {
     h.answer = (p) => (p === "/cli/teams" ? TEAMS : p === "/cli/vault/list" ? [meta({ short_id: "sec-119", name: "zz-key", workspace: "user:u1", team_id: undefined })] : { error: "unexpected" });
-    await h.run("request", "zz-key", "--why", "x");
-    expect(h.out()).toContain("zz-key already exists in personal (sec-119): cast vault run zz-key -- <cmd>");
+    await h.run("request", "zz-key");
+    expect(h.out()).toContain("zz-key already exists in personal (sec-119): cast vault run zz-key -- <cmd>. If it stopped working, ask for a new value: cast vault request zz-key --renew");
+    // A why says what it is for, not that the value failed: an ordinary ask with one still asks for nothing.
+    await h.run("request", "zz-key", "--why", "run the billing tests");
+    expect(h.out()).toContain("zz-key already exists in personal (sec-119)");
     expect(h.calls.map((c) => c.path)).not.toContain("/cli/vault/request");
+  });
+
+  test("request --renew of a ready name asks for a new value of that secret, wherever it lives, and needs a why", async () => {
+    h.answer = (p) => (p === "/cli/teams" ? TEAMS : p === "/cli/vault/list" ? [meta({ short_id: "sec-119", name: "zz-key", workspace: "user:u1", team_id: undefined })]
+      : p === "/cli/vault/request" ? { short_id: "sec-119", name: "zz-key", requested: true, renewal: true } : { error: "unexpected" });
+    await h.run("request", "zz-key", "--renew", "--why", "401 from the API");
+    expect(h.calls.find((c) => c.path === "/cli/vault/request")?.body).toEqual({ name: "zz-key", renew: true, why: "401 from the API", conversation: "s1" });
+    expect(h.out()).toContain("asked for a new value sec-119 zz-key in personal");
+    const sent = h.calls.length;
+    await expect(h.run("request", "zz-key", "--renew")).rejects.toThrow("exit 1");
+    expect(h.out()).toContain("Say what failed: cast vault request zz-key --renew --why");
+    await expect(h.run("request", "zz-none", "--renew", "--why", "401")).rejects.toThrow("exit 1");
+    expect(h.out()).toContain("No stored zz-none to renew");
+    expect(h.calls.slice(sent).map((c) => c.path)).not.toContain("/cli/vault/request");
   });
 
   test("rm names the workspace, and needs --yes off a terminal", async () => {
@@ -407,6 +438,28 @@ describe("cast vault on the wire", () => {
       expect(h.calls).toEqual([]);
       await expect(h.run("ask-first", "stripe-live", "maybe")).rejects.toThrow("exit 1");
     });
+
+    test("passkey on posts at once; off is a person's, on the Vault page, and never reaches the backend", async () => {
+      h.answer = (_p, b) => ({ id: "x", short_id: "sec-4", name: "stripe-live", touch_id: b.touch_id });
+      await h.run("passkey", "stripe-live", "on");
+      expect(h.calls).toEqual([{ path: "/cli/vault/touch-id", body: { ref: "stripe-live", touch_id: true } }]);
+      expect(h.out()).toContain("passkey on");
+      h.calls.length = 0;
+      await expect(h.run("passkey", "stripe-live", "off")).rejects.toThrow("exit 1");
+      expect(h.out()).toContain("Only a person turns Passkey off");
+      expect(h.calls).toEqual([]);
+    });
+
+    test("touch-id still works as a hidden alias of passkey", async () => {
+      h.answer = (_p, b) => ({ id: "x", short_id: "sec-4", name: "stripe-live", touch_id: b.touch_id });
+      await h.run("touch-id", "stripe-live", "on");
+      expect(h.calls).toEqual([{ path: "/cli/vault/touch-id", body: { ref: "stripe-live", touch_id: true } }]);
+      expect(h.out()).toContain("passkey on");
+      stdout = "";
+      await h.run("--help").catch(() => {});
+      expect(stdout).toContain("passkey");
+      expect(stdout).not.toContain("touch-id");
+    });
   });
 
   describe("restore", () => {
@@ -444,6 +497,83 @@ describe("cast vault on the wire", () => {
       await expect(h.run("restore", "stripe-test", "7", "--yes")).rejects.toThrow("exit 1");
       expect(h.out()).toContain("stripe-test has no version 7");
       expect(h.calls.map((c) => c.path)).not.toContain("/cli/vault/restore");
+    });
+  });
+
+  describe("access: restricted, locked and exposed secrets", () => {
+    const PAYMENTS = { team: "none" as const, grants: [{ to: { group: "g1" }, role: "manage" as const, name: "Payments", people: 4 }, { to: { user: "u2" }, role: "use" as const, name: "Ana" }] };
+    const LOCKED = { _id: "y", short_id: "sec-7", name: "prod-db", kind: "key" as const, status: "locked" as const, workspace: "team:t1", team_id: "t1", created_at: 0, updated_at: 0, locked: true, role: "none" as const, access: PAYMENTS };
+    const PEOPLE = { people: [{ _id: "u1", name: "Sam", handle: "sam", is_you: true }, { _id: "u2", name: "Ana Diaz", handle: "ana" }] };
+
+    test("ls marks a restricted row with who it is for and an exposed one, and puts a locked row last with how to look it up", async () => {
+      h.answer = (p) => (p === "/cli/teams" ? TEAMS : [LOCKED, meta({ access: PAYMENTS, role: "use", exposed: true })]);
+      await h.run();
+      const [first, last] = h.out().split("\n");
+      for (const part of ["stripe-test", "restricted:Payments +1", "exposed"]) expect(first).toContain(part);
+      for (const part of ["sec-7", "locked", "prod-db", "restricted to Payments +1: cast vault access prod-db"]) expect(last).toContain(part);
+    });
+
+    test("show of a locked secret prints only who has it and how to ask, and reads no activity", async () => {
+      h.answer = (p) => (p === "/cli/teams" ? TEAMS : LOCKED);
+      await h.run("show", "prod-db");
+      for (const part of ["sec-7", "locked", "everyone in Acme: no access; Payments (group, 4 people): can manage; Ana: can use", 'cast vault request prod-db --why "<what for>"']) expect(h.out()).toContain(part);
+      expect(h.calls.map((c) => c.path)).not.toContain("/cli/vault/events");
+    });
+
+    test("show of a usable team secret has an access line; an exposed one says to rotate", async () => {
+      h.answer = (p) => (p === "/cli/teams" ? TEAMS : p === "/cli/vault/events" ? [] : meta({ access: PAYMENTS, role: "manage", exposed: true }));
+      await h.run("show", "stripe-test");
+      expect(h.out()).toContain("everyone in Acme: no access; Payments");
+      expect(h.out()).toContain("rotate it on the Vault page");
+    });
+
+    test("access prints who can use it and that a person changes it on the Vault page; --json the same facts", async () => {
+      h.answer = (p) => (p === "/cli/teams" ? TEAMS : LOCKED);
+      await h.run("access", "prod-db");
+      for (const part of ["sec-7  prod-db  locked", "Payments", "group, 4 people", "No access", "Only a person changes who can use it, on the Vault page"]) expect(h.out()).toContain(part);
+      expect(h.calls.map((c) => c.path)).toEqual(["/cli/vault/show", "/cli/teams"]);
+      stdout = "";
+      await h.run("access", "prod-db", "--json");
+      expect(JSON.parse(h.out().slice(h.out().indexOf("{")))).toMatchObject({ short_id: "sec-7", restricted: true, locked: true, role: "none", access: PAYMENTS });
+    });
+
+    test("add --only resolves people in the team it lands in and sends the restriction with the value", async () => {
+      process.env.VAULT_TEST_VALUE = VALUE;
+      h.answer = (p) => (p === "/cli/teams" ? TEAMS : p === "/cli/chat/people" ? PEOPLE : { id: "x", short_id: "sec-4", name: "stripe-test" });
+      await h.run("add", "stripe-test", "--from-env", "VAULT_TEST_VALUE", "--only", "@ana");
+      delete process.env.VAULT_TEST_VALUE;
+      expect(h.calls.find((c) => c.path === "/cli/chat/people")?.body).toMatchObject({ team_id: "t1" });
+      expect(h.calls.find((c) => c.path === "/cli/vault/create")?.body).toMatchObject({ access: { team: "none", grants: [{ to: { user: "u2" }, role: "use" }] }, team_id: "t1" });
+      expect(h.out()).toContain("only Ana Diaz");
+    });
+
+    test("add --only refuses a group name or a personal secret before storing anything", async () => {
+      process.env.VAULT_TEST_VALUE = VALUE;
+      h.answer = (p) => (p === "/cli/teams" ? TEAMS : p === "/cli/chat/people" ? PEOPLE : { id: "x", short_id: "sec-4", name: "stripe-test" });
+      await expect(h.run("add", "stripe-test", "--from-env", "VAULT_TEST_VALUE", "--only", "Payments")).rejects.toThrow("exit 1");
+      expect(h.out()).toContain("A group is given access on the Vault page");
+      await expect(h.run("add", "stripe-test", "--from-env", "VAULT_TEST_VALUE", "--only", "@ana", "--personal")).rejects.toThrow("exit 1");
+      delete process.env.VAULT_TEST_VALUE;
+      expect(h.out()).toContain("already yours alone");
+      expect(h.calls.map((c) => c.path)).not.toContain("/cli/vault/create");
+    });
+
+    test("request --only proposes the restriction for the fill", async () => {
+      h.answer = (p) => (p === "/cli/teams" ? TEAMS : p === "/cli/vault/list" ? [] : p === "/cli/chat/people" ? PEOPLE : { id: "x", short_id: "sec-9", name: "prod-db", requested: true });
+      await h.run("request", "prod-db", "--only", "ana,sam", "--why", "run the migration");
+      expect(h.calls.find((c) => c.path === "/cli/vault/request")?.body).toMatchObject({ access: { team: "none", grants: [{ to: { user: "u2" }, role: "use" }, { to: { user: "u1" }, role: "use" }] } });
+    });
+
+    test("request of a locked name asks its managers: a filed decision exits 3 like an Ask first wait", async () => {
+      const ask = { requested: true, access_ask: true, id: "y", short_id: "sec-7", name: "prod-db", decision: "sd-12", message: "prod-db: asked Ana in sd-12. End your turn dormant naming sd-12; the answer wakes you, then run the same command again." };
+      h.answer = (p) => (p === "/cli/teams" ? TEAMS : p === "/cli/vault/list" ? [LOCKED] : ask);
+      await expect(h.run("request", "prod-db", "--why", "run the migration")).rejects.toThrow("exit 3");
+      expect(h.out()).toContain("asked Ana in sd-12. End your turn dormant naming sd-12");
+      expect(h.calls.find((c) => c.path === "/cli/vault/request")?.body).toMatchObject({ name: "prod-db", why: "run the migration" });
+      // No decision filed (no session to put it on): the message stands and nothing waits.
+      h.answer = (p) => (p === "/cli/teams" ? TEAMS : p === "/cli/vault/list" ? [LOCKED] : { ...ask, decision: undefined, message: "asked on the Vault page" });
+      await h.run("request", "prod-db", "--why", "run the migration");
+      expect(h.out()).toContain("asked on the Vault page");
     });
   });
 

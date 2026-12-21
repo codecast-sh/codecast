@@ -30,7 +30,7 @@ const bucketId = "bucket00000000000000000000000000";
 const realId = "jx70000000000000000000000000test";
 useInboxStore.setState({
   sessions: {}, conversations: {}, buckets: { [bucketId]: { _id: bucketId, name: "Product", created_at: 1, updated_at: 1 } },
-  bucketAssignments: {}, pending: {}, activeBucketFilter: null, chipFilterExclude: false,
+  bucketAssignments: {}, pending: {}, activeBucketFilter: null, bucketFilterExclude: false, projectFilterExclude: false,
 });
 useInboxStore.getState()._setDispatch(async () => undefined);
 const session = useInboxStore.getState().beginOptimisticSession({ agentType: "claude_code", deferCreate: true, create: async () => realId });

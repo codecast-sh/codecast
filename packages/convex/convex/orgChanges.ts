@@ -14,6 +14,8 @@ import { setTaskStatus } from "./orgInit";
 import { outsideKeptArea, scopeIds } from "./lib/orgScope";
 import { cliDocWriter, writeDocBody } from "./lib/docBody";
 import { noteOrgChange, openOrgBatch, openBatchId, sessionParent, withOrgChange, type OrgWrite } from "./lib/orgChangeLog";
+import { withOwnersAudit } from "./lib/ownersAudit";
+import { pastSeatsFromLog } from "./lib/roleSeats";
 import { canonical, dependentBatches, invertRow, type OrgLogEntry, type OrgLogRow, type OrgUndoPreview } from "@codecast/shared/contracts/orgChange";
 
 type Ctx = { db: any; auth?: any };
@@ -51,6 +53,7 @@ async function mayChangeRow(ctx: Ctx, userId: Id<"users">, row: any): Promise<bo
     const roleId = row.before.parent?.org_role_id ?? row.after.parent?.org_role_id;
     return !roleId || access === "owner" || userCanAdminRole(ctx, userId, await ctx.db.get(roleId));
   }
+  if (row.subject.type === "person") return mayEditProfile(ctx, userId, row.workspace, await ctx.db.get(row.subject.id));
   const record = await ctx.db.get(row.subject.id);
   return !!record && record.workspace === row.workspace;
 }
@@ -105,6 +108,14 @@ export async function getEntry(ctx: Ctx, userId: Id<"users">, ref: string) {
   return { entry: await entryOf(ctx, userId, batch), rows: rows.filter((r) => r.workspace === batch.workspace).map(publicRow) };
 }
 
+/** A profile is the person's own or a team admin's to change (orgPeople.performSetProfile). */
+async function mayEditProfile(ctx: Ctx, userId: Id<"users">, workspace: string, m: any): Promise<boolean> {
+  if (!m || `team:${m.team_id}` !== workspace) return false;
+  if (String(m.user_id) === String(userId)) return true;
+  const mine: any = await ctx.db.query("team_memberships").withIndex("by_user_team", (q: any) => q.eq("user_id", userId).eq("team_id", m.team_id)).first();
+  return mine?.role === "admin";
+}
+
 async function mayWrite(ctx: Ctx, userId: Id<"users">, workspace: string, write: OrgWrite, doc: any): Promise<boolean> {
   if (!doc) return false;
   if (write.table === "org_roles") return userCanAdminRole(ctx, userId, doc);
@@ -118,6 +129,7 @@ async function mayWrite(ctx: Ctx, userId: Id<"users">, workspace: string, write:
   }
   if (write.table === "anchors") return userCanAdminRole(ctx, userId, doc);
   if (write.table === "users") return !!doc.is_bot;
+  if (write.table === "team_memberships") return mayEditProfile(ctx, userId, workspace, doc);
   return doc.workspace === workspace;
 }
 
@@ -229,10 +241,13 @@ export async function planUndo(ctx: Ctx, userId: Id<"users">, ref: string, inclu
   for (const row of orderedRows) {
     if (row.undone_by) continue;
     if (!(await mayChangeRow(ctx, userId, row))) { preview.refused = "You can only undo changes you could make yourself"; continue; }
-    if (row.effects?.restarted_fresh) {
+    if (row.effects?.restarted_fresh || row.effects?.reseated) {
+      const what = row.effects.restarted_fresh ? "fresh restart" : "move of the seat to another session";
       preview.refused = String(row.batch) === String(target._id)
-        ? "A fresh restart cannot be undone: the old session was retired. Restart the role fresh again for a new session"
-        : "This cannot be undone: a later fresh restart depends on it, and that restart retired the old session";
+        ? (row.effects.restarted_fresh
+          ? "A fresh restart cannot be undone: the old session was retired. Restart the role fresh again for a new session"
+          : "Moving the seat cannot be undone: the old session was retired. Adopt another session with cast role adopt")
+        : `This cannot be undone: a later ${what} depends on it, and it retired the old session`;
       continue;
     }
     const writes: OrgWrite[] = [];
@@ -241,7 +256,7 @@ export async function planUndo(ctx: Ctx, userId: Id<"users">, ref: string, inclu
     const standing = new Set<string>();
     for (const w of row.writes ?? []) {
       const current = await read(w.id);
-      const leaveAlone = (suffix: string, skipped: string) => preview.left_alone.push({ row: { ...publicRow(row), _id: `${row._id}:${suffix}`, subject: w.id === row.subject.id ? row.subject : { type: w.table === "conversations" ? "session" : w.table === "org_roles" ? "role" : w.table === "tasks" ? "task" : w.table === "plans" ? "plan" : w.table === "initiatives" ? "initiative" : "project", id: w.id, label: current?.title ?? current?.name ?? row.subject.label }, skipped } });
+      const leaveAlone = (suffix: string, skipped: string) => preview.left_alone.push({ row: { ...publicRow(row), _id: `${row._id}:${suffix}`, subject: w.id === row.subject.id ? row.subject : { type: w.table === "conversations" ? "session" : w.table === "org_roles" ? "role" : w.table === "tasks" ? "task" : w.table === "plans" ? "plan" : w.table === "initiatives" ? "initiative" : w.table === "team_memberships" ? "person" : "project", id: w.id, label: current?.title ?? current?.name ?? row.subject.label }, skipped } });
       if (!(await mayWrite(ctx, userId, row.workspace, w, current))) {
         preview.left_alone.push({ row: { ...publicRow(row), _id: `${row._id}:unavailable`, skipped: "a related record is no longer available in this workspace" } });
         continue;
@@ -297,7 +312,16 @@ export async function planUndo(ctx: Ctx, userId: Id<"users">, ref: string, inclu
   return { original, target, preview, steps };
 }
 
+// A session's owners an undo puts back are one audited change (lib/ownersAudit),
+// whichever of the writes below makes it.
 async function restoreWrite(ctx: Ctx, userId: Id<"users">, w: OrgWrite) {
+  if (w.table !== "conversations") return restoreWriteCore(ctx, userId, w);
+  const current = await ctx.db.get(w.id);
+  if (!current) return restoreWriteCore(ctx, userId, w);
+  return withOwnersAudit(ctx, current, { user_id: userId }, "org_undo", () => restoreWriteCore(ctx, userId, w));
+}
+
+async function restoreWriteCore(ctx: Ctx, userId: Id<"users">, w: OrgWrite) {
   const current = await ctx.db.get(w.id);
   // A row logged before a role's charter moved to its doc (lib/roleCharter) may name the old field: it is never written back.
   const { owner_user_ids: owners, owner_rows: ownerRows, ...patch } = patchOf(w.before);
@@ -313,7 +337,7 @@ async function restoreWrite(ctx: Ctx, userId: Id<"users">, w: OrgWrite) {
   }
   if (w.table === "conversations" && "org_role_id" in patch) {
     const owners = (await sessionParent(ctx, current)).owner_user_ids;
-    await performReparentSession(ctx, userId, { session_id: w.id, target: patch.org_role_id ? { kind: "role", role_id: patch.org_role_id } : { kind: "user", owners: (await sessionParent(ctx, current)).owner_user_ids.length ? (await sessionParent(ctx, current)).owner_user_ids : [String(current.owner_user_id ?? current.user_id)] } });
+    await performReparentSession(ctx, userId, { session_id: w.id, via: "org_undo", target: patch.org_role_id ? { kind: "role", role_id: patch.org_role_id } : { kind: "user", owners: (await sessionParent(ctx, current)).owner_user_ids.length ? (await sessionParent(ctx, current)).owner_user_ids : [String(current.owner_user_id ?? current.user_id)] } });
     if (!owners.length) {
       for (const id of (await sessionParent(ctx, current)).owner_user_ids) await removeSessionOwnerRow(ctx, current._id, id as Id<"users">);
       await syncPrimaryOwnerCache(ctx, current._id);
@@ -339,7 +363,7 @@ async function restoreWrite(ctx: Ctx, userId: Id<"users">, w: OrgWrite) {
   const rearm = interval && (patch.status === "scheduled" || ("interval_ms" in patch && current.status === "scheduled"));
   if (w.table === "agent_tasks") await patchTask(ctx, current, { ...patch, ...(rearm ? { run_at: Date.now() + interval, cadence_slot_at: undefined } : {}) });
   else await ctx.db.patch(w.id, patch);
-  if (w.table === "conversations" && owners) await setSessionOwnerRows(ctx, current._id, owners, userId, ownerRows ?? []);
+  if (w.table === "conversations" && owners) await setSessionOwnerRows(ctx, current._id, owners, userId, ownerRows ?? [], { replaceTeam: true });
   if (w.table === "tasks" && current.plan_id) await recalcPlanProgress(ctx, current.plan_id, current._id, patch.status ?? current.status);
 }
 
@@ -362,15 +386,18 @@ export async function performUndo(ctx: Ctx, userId: Id<"users">, args: { batch: 
   if (!plan.steps.length) throw new Error("Nothing can be restored: the records changed after this entry");
   openOrgBatch(ctx, { door: "history", gesture: redo ? "redo" : "undo", undoes: plan.target._id });
   for (const step of plan.steps) {
-    await withOrgChange(ctx, userId, { kind: step.inverse.kind, subject: step.row.subject, undoes: step.row._id as Id<"org_changes"> }, async () => {
+    // A session's step is one owners change, however many writes put it back.
+    const subjectRow = step.row.subject?.type === "session" ? await ctx.db.get(step.row.subject.id) : null;
+    const audited = <T>(run: () => Promise<T>): Promise<T> => (subjectRow ? withOwnersAudit(ctx, subjectRow, { user_id: userId }, "org_undo", run) : run());
+    await withOrgChange(ctx, userId, { kind: step.inverse.kind, subject: step.row.subject, undoes: step.row._id as Id<"org_changes"> }, () => audited(async () => {
       for (const w of [...step.writes].reverse()) await restoreWrite(ctx, userId, w);
       if (step.parent) {
         const c = await ctx.db.get(step.row.subject.id);
-        await performReparentSession(ctx, userId, { session_id: c._id, target: { kind: "user", owners: step.parent.owner_user_ids, mode: "set" } });
-        if (step.parent.org_role_id) await performReparentSession(ctx, userId, { session_id: c._id, target: { kind: "role", role_id: step.parent.org_role_id } });
+        await performReparentSession(ctx, userId, { session_id: c._id, via: "org_undo", target: { kind: "user", owners: step.parent.owner_user_ids, mode: "set" } });
+        if (step.parent.org_role_id) await performReparentSession(ctx, userId, { session_id: c._id, via: "org_undo", target: { kind: "role", role_id: step.parent.org_role_id } });
       }
       await noteOrgChange(ctx, userId, { workspace: step.row.workspace, team_id: plan.target.team_id }, { kind: step.inverse.kind, subject: step.inverse.subject, before: step.inverse.before, after: step.inverse.after, effects: step.inverse.effects, labels: step.inverse.labels });
-    });
+    }));
   }
   const batch = openBatchId(ctx)!;
   for (const id of new Set(plan.steps.map((s) => s.row.batch))) await ctx.db.patch(id, { undone_by: { batch, user_id: userId, at: Date.now() } });
@@ -402,6 +429,29 @@ export async function recordOrigin(ctx: Ctx, userId: Id<"users">, subjectId: str
   return { at: made.created_at, batch: String(batch._id), ...(batch.proposal ? { proposal: { short_id: batch.proposal.short_id, ...(batch.proposal.title ? { title: batch.proposal.title } : {}) } } : {}), undone: !!made.undone_by };
 }
 
+/**
+ * The sessions that held a role's seat before this one, newest first, when
+ * `conversationId` is a role's standing session; null otherwise. A fresh seat
+ * starts an empty transcript, so its page names where the role's earlier work
+ * is. Seats the viewer cannot open are left out.
+ */
+export async function previousSeatsOf(ctx: Ctx, userId: Id<"users">, conversationId: string) {
+  const convId = ctx.db.normalizeId("conversations", conversationId);
+  const conv = convId ? await ctx.db.get(convId) : null;
+  if (!conv?.standing_role_id || (await checkConversationAccess(ctx, userId, conv)) === "denied") return null;
+  const role = await ctx.db.get(conv.standing_role_id);
+  if (!role) return null;
+  const rows: any[] = await ctx.db.query("org_changes").withIndex("by_subject", (q: any) => q.eq("subject.id", String(role._id))).order("desc").take(500);
+  const seats = [];
+  for (const s of pastSeatsFromLog(rows, String(conv._id), role.previous_standing_conversation_id ? String(role.previous_standing_conversation_id) : null)) {
+    const id = ctx.db.normalizeId("conversations", s.conversation_id);
+    const c = id ? await ctx.db.get(id) : null;
+    if (!c || (await checkConversationAccess(ctx, userId, c)) === "denied") continue;
+    seats.push({ conversation_id: String(c._id), short_id: c.short_id ?? null, started_at: s.seated_at ?? c.started_at ?? c._creationTime, left_at: s.left_at ?? null, message_count: c.message_count ?? null });
+  }
+  return { role_name: role.name as string, seats };
+}
+
 async function caller(ctx: any, token?: string) {
   const id = await getAuthenticatedUserId(ctx, token);
   if (!id) throw new Error("Authentication required");
@@ -411,6 +461,7 @@ const authArgs = { api_token: v.optional(v.string()) };
 export const list = query({ args: { ...authArgs, team_id: v.optional(v.id("teams")), role: v.optional(v.string()), since: v.optional(v.number()), before: v.optional(v.number()), limit: v.optional(v.number()) }, handler: async (ctx, args) => listEntries(ctx, await caller(ctx, args.api_token), args) });
 export const get = query({ args: { ...authArgs, batch: v.string() }, handler: async (ctx, args) => getEntry(ctx, await caller(ctx, args.api_token), args.batch) });
 export const origin = query({ args: { subject: v.string() }, handler: async (ctx, args) => { const id = await getAuthenticatedUserId(ctx); return id ? recordOrigin(ctx, id, args.subject) : null; } });
+export const previousSeats = query({ args: { conversation_id: v.string() }, handler: async (ctx, args) => { const id = await getAuthenticatedUserId(ctx); return id ? previousSeatsOf(ctx, id, args.conversation_id) : null; } });
 export const previewUndo = query({ args: { ...authArgs, batch: v.string(), with: v.optional(v.array(v.string())) }, handler: async (ctx, args) => (await planUndo(ctx, await caller(ctx, args.api_token), args.batch, args.with)).preview });
 const undoArgs = { ...authArgs, batch: v.string(), with: v.optional(v.array(v.string())), from_session: v.optional(v.string()) };
 export const undo = mutation({ args: undoArgs, handler: async (ctx, args) => performUndo(ctx, await caller(ctx, args.api_token), args) });

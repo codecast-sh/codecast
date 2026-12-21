@@ -18,9 +18,10 @@ import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import {
   DAY_MS, FLOW_MAP_DAYS, FLOW_MAP_ESCAPE_DAYS, FLOW_MAP_OUTCOME_DAYS, STALLED_MS, emptyOutcomes, normalDay, problemOutcome, shippedFixes, sourceState, stationWords, utcDayKey, windowDays,
-  type FlowMap, type FlowMapLane, type FlowMapOutcomes, type FlowMapSource, type FlowMapStep,
+  type FlowMap, type FlowMapLane, type FlowMapOutcomes, type FlowMapSource, type FlowMapStand, type FlowMapStep, type FlowMapStepRun,
 } from "@codecast/shared/contracts/flowMap";
 import { JUDGE_CASE_SOURCE } from "@codecast/shared/contracts/judgeReview";
+import { readyWithGoal } from "@codecast/shared/contracts/goalsBrief";
 import { flowFamily, flowRouteFor, type FlowRouteRow } from "./lib/flowRoute";
 import { eventSourceWords, sourceWords } from "./lib/flowMapLabels";
 import { flowHands, flowHold, flowRoles } from "./liveFlows";
@@ -194,7 +195,7 @@ export const problemsPage = internalQuery({
       if (isOpen) {
         open++;
         if (t.cause?.scored) scored++;
-        if (t.status === "open" && !t.workflow_run_id && t.readiness === "ready") queued++;
+        if (t.status === "open" && !t.workflow_run_id && readyWithGoal(t)) queued++;
       }
       // An old closed problem moved nothing in the window: its run is read only when the problem is open, new, or touched since.
       if (!isOpen && !recent && (t.updated_at ?? t.created_at) < args.since) continue;
@@ -463,16 +464,17 @@ const daysArray = (days: ReadonlyArray<{ day: string; n: number }>, keys: string
 /** A graph's stations a lane shows: the ones agents and people work at, in graph order. */
 const isWorkStation = (n: { type?: string }) => n.type === "agent" || n.type === "human" || n.type === "prompt";
 
-type StepCount = { running: number; stalled: number; waiting: number };
-const zeroStep = (): StepCount => ({ running: 0, stalled: 0, waiting: 0 });
+type StepCount = { running: number; stalled: number; waiting: number; runs: FlowMapStepRun[] };
+const zeroStep = (): StepCount => ({ running: 0, stalled: 0, waiting: 0, runs: [] });
 /** A live run waits on a person when it is paused at a card, a blocking decision of its runner names it, or its task
- *  holds a wait (task-graph.md TG2): those are never stalled, however long they sit. */
+ *  holds a wait (task-graph.md TG2): those are never stalled, however long they sit. Each counted run is named with
+ *  where it stands, so the run list a count opens is the runs it counted. */
 function countRun(c: StepCount, r: any, now: number, waiting: boolean) {
-  if (waiting) c.waiting++;
-  else {
-    c.running++;
-    if (now - (r.updated_at ?? r.created_at ?? 0) > STALLED_MS) c.stalled++;
-  }
+  const stand: FlowMapStand = waiting ? "waiting" : now - (r.updated_at ?? r.created_at ?? 0) > STALLED_MS ? "stalled" : "moving";
+  if (stand === "waiting") c.waiting++;
+  else c.running++;
+  if (stand === "stalled") c.stalled++;
+  c.runs.push({ id: String(r._id), stand });
 }
 
 function stepsOf(nodes: ReadonlyArray<{ id: string; label?: string; type?: string }>, live: Map<string, StepCount>): FlowMapStep[] {

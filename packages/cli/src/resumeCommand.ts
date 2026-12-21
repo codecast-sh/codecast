@@ -6,7 +6,8 @@ import {
   chooseClaudeTailMessagesForTokenBudget,
   type ExportResult,
 } from "./jsonlGenerator.js";
-import { AGENT_CLIENTS, LOCAL_AGENT_CLIENTS, findModelOption, type AgentClientId, localAgentClient } from "@codecast/shared/contracts";
+import { AGENT_CLIENTS, LOCAL_AGENT_CLIENTS, findModelOption, splitJoinedModelEffort, type AgentClientId, localAgentClient } from "@codecast/shared/contracts";
+import { isClaudeProviderModelId } from "@codecast/shared/contracts/modelOptions";
 import { appendModelEffortFlags } from "./launchCommand.js";
 
 import { CLAUDE_UUID_RE } from "./syncScope.js";
@@ -263,11 +264,14 @@ export function buildNonClaudeResumeCommand(
   } else {
     base = client.resumeCmd(sessionId);
   }
+  const joined = splitJoinedModelEffort(agentType, opts.model);
+  const effectiveModel = joined ? joined.model : opts.model;
+  const effectiveEffort = opts.effort ?? joined?.effort;
   const modelFlags: string[] = [];
   appendModelEffortFlags(modelFlags, {
     agentType,
-    modelAlias: opts.model ? findModelOption(agentType, opts.model)?.cliAlias : undefined,
-    requestedEffort: opts.effort,
+    modelAlias: effectiveModel ? findModelOption(agentType, effectiveModel)?.cliAlias : undefined,
+    requestedEffort: effectiveEffort,
   });
   const withFlags = (args?: string | null, permFlags?: string | null): string => {
     let extra = args || "";
@@ -529,6 +533,24 @@ function lastFlagFromFileWindows(jsonlPath: string, scan: (content: string) => s
   } catch {
     return "";
   }
+}
+
+// The last in-session /model switch alone ("default" included), for a session
+// whose recorded model names say nothing about which --model to pass: a
+// provider profile maps aliases to its own models.
+const MODEL_SWITCH_RE = /<local-command-stdout>Set model to (?:(?:\\u001b|\x1b)\[\d+m|`)*([^\s<`"\\\x1b]+)/g;
+
+/** What a switch line's first word names: an alias, or a provider's model id.
+ *  A bare word of a display name ("Kimi K3") is neither. */
+function switchedModel(word: string): string | undefined {
+  const alias = /^(opus|sonnet|haiku|fable|default)(?![-._:/\d])/i.exec(word)?.[1];
+  if (alias) return alias.toLowerCase();
+  const id = word.replace(/[.,:]+$/, "");
+  return /[\d\-/:]/.test(id) && isClaudeProviderModelId(id) ? id : undefined;
+}
+
+export function claudeModelSwitchFromFile(jsonlPath: string): string | undefined {
+  return lastFlagFromFileWindows(jsonlPath, (content) => [...content.matchAll(MODEL_SWITCH_RE)].map((m) => switchedModel(m[1])).filter(Boolean).at(-1) ?? "") || undefined;
 }
 
 // Effort twin of claudeModelAlias/resumeModelFlag. Effort has NO per-message

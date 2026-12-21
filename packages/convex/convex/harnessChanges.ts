@@ -8,6 +8,10 @@
 import { mutation, query } from "./functions";
 import { v } from "convex/values";
 import { getAuthenticatedUserId } from "./pendingMessages";
+import { hashToken } from "./apiTokens";
+import { sanitizeClaudeProfileInventory } from "./deviceSettingsShared";
+import { normalizeCodexProfileInventory } from "@codecast/shared/contracts/codexProfile";
+import { normalizeOpencodeProfileInventory } from "@codecast/shared/contracts/opencodeProfile";
 
 /** Kept per device. The page shows the newest; older rows are pruned on write. */
 const KEEP_PER_DEVICE = 300;
@@ -109,5 +113,71 @@ export const listForDevice = query({
       bytes_before: r.bytes_before,
       bytes_after: r.bytes_after,
     }));
+  },
+});
+
+/** The Claude provider profiles in this machine's config dirs, forwarded by
+ *  /cli/heartbeat like the changes above. The report is untyped on purpose: a
+ *  validator would refuse a newer daemon's whole report for one unknown key.
+ *  The stored hash is of what is stored, so a part this server drops is written
+ *  by a later one that knows it, and an unchanged resend writes nothing. */
+export const reportClaudeProfiles = mutation({
+  args: { api_token: v.string(), device_id: v.string(), report: v.any() },
+  handler: async (ctx, args) => {
+    const userId = await getAuthenticatedUserId(ctx, args.api_token);
+    if (!userId) throw new Error("Authentication required");
+    const report = sanitizeClaudeProfileInventory(args.report);
+    const device = report && await ctx.db
+      .query("devices")
+      .withIndex("by_user_device", (q) => q.eq("user_id", userId).eq("device_id", args.device_id))
+      .first();
+    if (!report || !device) return { recorded: false };
+    // can_launch and live_profile are stored state too: an upgraded daemon reporting the same profiles must still write them.
+    const hash = (await hashToken(JSON.stringify(report.can_launch ? [report.can_launch, report.live_profile === true, report.profiles] : report.profiles))).slice(0, 16);
+    if (device.claude_profiles?.hash === hash) return { recorded: false };
+    await ctx.db.patch(device._id, { claude_profiles: { hash, ...report } });
+    return { recorded: true };
+  },
+});
+
+/** The saved Codex profiles on this machine, forwarded by /cli/heartbeat like the
+ *  Claude ones above, with the same untyped report and the same hash of what is
+ *  stored. */
+export const reportCodexProfiles = mutation({
+  args: { api_token: v.string(), device_id: v.string(), report: v.any() },
+  handler: async (ctx, args) => {
+    const userId = await getAuthenticatedUserId(ctx, args.api_token);
+    if (!userId) throw new Error("Authentication required");
+    const report = normalizeCodexProfileInventory(args.report);
+    const device = report && await ctx.db
+      .query("devices")
+      .withIndex("by_user_device", (q) => q.eq("user_id", userId).eq("device_id", args.device_id))
+      .first();
+    if (!report || !device) return { recorded: false };
+    const hash = (await hashToken(JSON.stringify([report.can_launch, report.live_profile, report.profiles]))).slice(0, 16);
+    if (device.codex_profiles?.hash === hash) return { recorded: false };
+    await ctx.db.patch(device._id, { codex_profiles: { hash, ...report } });
+    return { recorded: true };
+  },
+});
+
+/** The OpenCode profiles on this machine, forwarded by /cli/heartbeat like the
+ *  Codex ones above, with the same untyped report and the same hash of what is
+ *  stored. */
+export const reportOpencodeProfiles = mutation({
+  args: { api_token: v.string(), device_id: v.string(), report: v.any() },
+  handler: async (ctx, args) => {
+    const userId = await getAuthenticatedUserId(ctx, args.api_token);
+    if (!userId) throw new Error("Authentication required");
+    const report = normalizeOpencodeProfileInventory(args.report);
+    const device = report && await ctx.db
+      .query("devices")
+      .withIndex("by_user_device", (q) => q.eq("user_id", userId).eq("device_id", args.device_id))
+      .first();
+    if (!report || !device) return { recorded: false };
+    const hash = (await hashToken(JSON.stringify([report.can_launch, report.live_profile, report.profiles]))).slice(0, 16);
+    if (device.opencode_profiles?.hash === hash) return { recorded: false };
+    await ctx.db.patch(device._id, { opencode_profiles: { hash, ...report } });
+    return { recorded: true };
   },
 });

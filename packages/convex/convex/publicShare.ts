@@ -17,7 +17,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id, TableNames } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
 import { canAccessDoc, canAccessInitiative, canAccessPlan, canAccessProject, canAccessTask, isSameWorkspace, workspaceForResource } from "./lib/access";
-import { canReadCall } from "./transcripts";
+import { canReadCall } from "./lib/callReadAccess";
 import { sharedCallVideoKey, sharedCallVideos } from "./callRecordings";
 import { callTeamRetired, mayPublishCall, restampRunShare } from "./lib/callRecordingRuns";
 import { stampRoomWordsPublic } from "./callRooms";
@@ -29,8 +29,10 @@ import { canViewTask } from "./agentTasks";
 import { canReadRun } from "./workflow_runs";
 import { CALL_LINK_REFUSED_WORDS, isRecRoomKey } from "@codecast/shared/contracts";
 import { publicName } from "./lib/displayNames";
+import { lineSpeakerNames } from "./lib/callSpeakers";
 import { publicWeekCard, weeklyCardAllowed, type WeekCardStats } from "@codecast/shared/contracts/weeklyCard";
 import { runWorkflowOf } from "./lib/runGraph";
+import { isPriorityCard } from "@codecast/shared/contracts/priorityCard";
 
 export { SHARE_TOKEN_SHAPE, type ShareTable };
 
@@ -96,7 +98,8 @@ const SHARE_KINDS = {
   },
   project: { table: "projects", canManage: (ctx: any, u: Id<"users">, row: any) => canAccessProject(ctx, u, row) },
   initiative: { table: "initiatives", canManage: (ctx: any, u: Id<"users">, row: any) => canAccessInitiative(ctx, u, row) },
-  decision: { table: "session_decisions", canManage: (ctx: any, u: Id<"users">, row: any) => userMayRead(ctx, u, row) },
+  // A priority card is its person's alone (isPriorityCard): it is never published.
+  decision: { table: "session_decisions", canManage: async (ctx: any, u: Id<"users">, row: any) => !isPriorityCard(row) && (await userMayRead(ctx, u, row)) },
   stack: { table: "decision_stacks", canManage: (ctx: any, u: Id<"users">, row: any) => canReadStack(ctx, u, row) },
   trigger: { table: "agent_tasks", canManage: (ctx: any, u: Id<"users">, row: any) => canViewTask(ctx, u, row) },
   run: { table: "workflow_runs", canManage: (ctx: any, u: Id<"users">, row: any) => canReadRun(ctx, u, row) },
@@ -190,6 +193,8 @@ export const getSharedCall = query({
       .query("transcript_segments")
       .withIndex("by_transcript_seq", (q) => q.eq("transcript_id", t._id))
       .collect();
+    // A voice note's diarized lines show who each voice is (lib/callSpeakers).
+    const nameOf = await lineSpeakerNames(ctx, t);
     // Speakers are told apart by position, never by their user ids.
     const speakerKey = new Map<string, string>();
     const keyOf = (id: string) => {
@@ -218,7 +223,7 @@ export const getSharedCall = query({
       segments: segs.map((s) => ({
         seq: s.seq,
         speaker_id: keyOf(s.speaker_id),
-        speaker_name: s.speaker_name,
+        speaker_name: nameOf(s),
         text: s.text,
         t0: s.t0,
         t1: s.t1,

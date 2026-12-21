@@ -258,8 +258,8 @@ const VIGNETTES: Record<string, (t: Tone) => ReactNode> = {
         </div>
       ))}
       <div className="flex items-center gap-2">
-        <span className="w-10 shrink-0 text-sol-text-dim">Critic</span>
-        <Panel className="px-1.5 py-1 text-sol-text-dim">final sweep</Panel>
+        <span className="w-10 shrink-0 text-sol-text-dim">Check</span>
+        <Panel className="px-1.5 py-1 text-sol-text-dim">whole plan</Panel>
       </div>
     </div>
   ),

@@ -40,8 +40,10 @@ import { action, internalMutation, internalQuery, mutation, query } from "./func
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { consumePresence, grantChallengeId, grantString } from "./lib/presence";
-import { pendingApproval } from "./lib/secretApprovals";
+import { pendingApprovals } from "./lib/secretApprovals";
 import { runPresenceLabel } from "./lib/commandRuns";
+import { atLeast } from "@codecast/shared/contracts/secretAccess";
+import { vaultAccessFor } from "./lib/secretAccess";
 import { heldKeysFor } from "./lib/accessKeys";
 import { sha256Hex } from "./lib/hash";
 import { passkeyOrigins, siteUrl } from "./lib/siteUrl";
@@ -73,7 +75,7 @@ export function rpIdFor(origin: string): string {
 
 /** The relying party a ceremony runs for: the caller's origin's, which must be one passkeys run on, or the web's when it names none (a desktop or phone handing off). */
 function ceremonyRp(origin?: string): { rp_id: string } | { error: string } {
-  if (origin && !passkeyOrigins().has(origin)) return { error: `Touch ID runs on ${siteUrl()} only` };
+  if (origin && !passkeyOrigins().has(origin)) return { error: `Passkeys run on ${siteUrl()} only` };
   return { rp_id: rpIdFor(origin ?? siteUrl()) };
 }
 
@@ -183,25 +185,47 @@ export const challenge = query({
 async function presenceSubject(ctx: any, userId: Id<"users">, action: PresenceAction, target: string): Promise<{ label?: string } | { error: string }> {
   const missing = { error: "Nothing to confirm: it was removed, or it is not yours" };
   if (action === "add_passkey") return target === String(userId) ? {} : missing;
-  if (action === "reveal" || action === "ask_first_off") {
+  if (action === "reveal" || action === "ask_first_off" || action === "touch_id_off") {
     const id = ctx.db.normalizeId("secrets", target);
     const row = id ? await ctx.db.get(id) : null;
-    return row && (await heldKeysFor(ctx, userId)).has(row.workspace) ? { label: row.name } : missing;
+    if (!row || !(await heldKeysFor(ctx, userId)).has(row.workspace)) return missing;
+    // A reveal is for who uses it; switching a guard off for who manages it (lib/secretAccess.ts).
+    return atLeast((await vaultAccessFor(ctx, userId)).roleOf(row), action === "reveal" ? "use" : "manage") ? { label: row.name } : missing;
+  }
+  if (action === "access") {
+    // A secret's access: its managers, or an admin's override. A group: its team's admins.
+    const secretId = ctx.db.normalizeId("secrets", target);
+    const groupId = secretId ? null : ctx.db.normalizeId("team_groups", target);
+    const row = secretId ? await ctx.db.get(secretId) : groupId ? await ctx.db.get(groupId) : null;
+    if (!row) return missing;
+    const judge = await vaultAccessFor(ctx, userId);
+    if (secretId) return (await heldKeysFor(ctx, userId)).has(row.workspace) && (judge.roleOf(row) === "manage" || judge.isAdminOf(row)) ? { label: `Who can use ${row.name}` } : missing;
+    return judge.isAdminOf({ workspace: `team:${String(row.team_id)}` }) ? { label: `Who is in ${row.name}` } : missing;
   }
   if (action === "approve") {
-    // An Ask first read's decision or a run card takes it. Its label is the Vault's words or the command, never the question the asking agent may edit.
+    // An Ask first read's decision takes it. Its label is the Vault's words, never the question the asking agent may edit.
     const id = ctx.db.normalizeId("session_decisions", target);
     const row = id ? await ctx.db.get(id) : null;
     if (!row) return missing;
+    // A run card from a client that still confirms Run with a passkey (runPresenceLabel; removed by ct-111135).
     if (row.run) {
       const label = await runPresenceLabel(ctx, row, userId);
       return label ? { label } : missing;
     }
+    // An access ask: a give is confirmed by someone who manages the secret, or a team admin (lib/secretAccessAsks.ts).
+    const ask = await ctx.db.query("secret_access_asks").withIndex("by_decision", (q: any) => q.eq("decision_id", row._id)).first();
+    if (ask) {
+      const secret = await ctx.db.get(ask.secret_id);
+      const judge = await vaultAccessFor(ctx, userId);
+      const asker = await ctx.db.get(ask.user_id);
+      return secret && String(ask.user_id) !== String(userId) && (judge.roleOf(secret) === "manage" || judge.isAdminOf(secret)) ? { label: `Give ${(asker as any)?.name ?? "them"} ${secret.name}` } : missing;
+    }
     if (String(row.user_id) !== String(userId)) return missing;
-    const approval = await pendingApproval(ctx, row._id);
-    if (!approval) return { error: "Only an Ask first read or a Run card takes Touch ID" };
-    const [secret, conversation] = await Promise.all([ctx.db.get(approval.secret_id), ctx.db.get(approval.conversation_id)]);
-    return secret && conversation ? { label: `${secret.name} for ${conversation.short_id ?? "a session"}` } : missing;
+    const approvals = await pendingApprovals(ctx, row._id);
+    if (!approvals.length) return { error: "Only an Ask first read or a Run card takes a passkey" };
+    const [conversation, ...secrets] = await Promise.all([ctx.db.get(approvals[0].conversation_id), ...approvals.map((a) => ctx.db.get(a.secret_id))]);
+    const names = secrets.filter(Boolean).map((s: any) => s.name);
+    return names.length && conversation ? { label: `${names.join(", ")} for ${conversation.short_id ?? "a session"}` } : missing;
   }
   const id = ctx.db.normalizeId("passkeys", target);
   const row = id ? await ctx.db.get(id) : null;
@@ -236,7 +260,7 @@ export const openChallenge = internalMutation({
       }
     } else {
       const here = passkeys.filter((p) => p.rp_id === args.rp_id);
-      if (!here.length) return { error: "Set up Touch ID first: you have no passkey here yet", needs_passkey: true };
+      if (!here.length) return { error: "Add a passkey first: you have none here yet", needs_passkey: true };
       if (!here.some((p) => confirmsFor(p, args.rp_id))) return { error: OTHER_SITE };
       const subject = await presenceSubject(ctx, args.user_id, args.action!, args.target!);
       if ("error" in subject) return subject;
@@ -273,7 +297,7 @@ export const registrationBegin = action({
   args: { origin: v.optional(v.string()), grant: v.optional(v.string()) },
   handler: async (ctx, args): Promise<any> => {
     const userId = await getAuthUserId(ctx);
-    if (!userId) return { error: "Sign in to codecast to set up Touch ID" };
+    if (!userId) return { error: "Sign in to codecast to add a passkey" };
     const rp = ceremonyRp(args.origin);
     if ("error" in rp) return rp;
     return await ctx.runMutation(internal.passkeys.openChallenge, { user_id: userId, purpose: "register", challenge: random32(), rp_id: rp.rp_id, grant: args.grant });
@@ -292,7 +316,7 @@ export const presenceBegin = action({
   args: { action: actionValidator, target: v.optional(v.string()), origin: v.optional(v.string()) },
   handler: async (ctx, args): Promise<any> => {
     const userId = await getAuthUserId(ctx);
-    if (!userId) return { error: "Sign in to codecast to confirm with Touch ID" };
+    if (!userId) return { error: "Sign in to codecast to confirm with a passkey" };
     const target = args.action === "add_passkey" ? String(userId) : args.target;
     if (!target) return { error: "Name what to confirm: the secret, the decision or the passkey" };
     const rp = ceremonyRp(args.origin);
@@ -376,7 +400,7 @@ export const storePasskey = internalMutation({
         settings_url: `${siteUrl()}/settings/accounts`,
       });
     }
-    await tellOwner(ctx, userId, `Touch ID added: ${args.name}`);
+    await tellOwner(ctx, userId, `Passkey added: ${args.name}`);
     return { id: String(id), name: args.name, first: !existing.length };
   },
 });
@@ -531,7 +555,7 @@ export const remove = mutation({
     const refusal = await consumePresence(ctx, got.userId, "remove_passkey", String(got.row._id), args.grant);
     if (refusal) return { error: refusal };
     await ctx.db.delete(got.row._id);
-    await tellOwner(ctx, got.userId, `Touch ID removed: ${got.row.name}`);
+    await tellOwner(ctx, got.userId, `Passkey removed: ${got.row.name}`);
     return { removed: true, id: args.id };
   },
 });

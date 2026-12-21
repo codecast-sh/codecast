@@ -112,6 +112,23 @@ export function machineOutOfService<T extends RetiredProbe & { last_seen: number
   return machineGoneQuiet(d, now) || cloudHostRetired(d, roster);
 }
 
+/**
+ * The machines a picker, a move menu or a machine list shows: every one still
+ * in service, plus the ones named in `keep` (the machine a session runs on,
+ * has picked or is moving to), so their rows still say where it is. A dead VM,
+ * a laptop's old install that has not reported in a day, or a cloud host whose
+ * instance is gone stays out; Settings → Devices shows it as inactive and
+ * removes it.
+ */
+export function listedMachines<T extends RetiredProbe & { device_id: string; last_seen: number }>(
+  machines: readonly T[],
+  keep?: string | null | ReadonlyArray<string | null | undefined>,
+  now = Date.now(),
+): T[] {
+  const kept = new Set(typeof keep === "string" ? [keep] : (keep ?? []).filter((id): id is string => !!id));
+  return machines.filter((d) => kept.has(d.device_id) || !machineOutOfService(d, machines as T[], now));
+}
+
 /** True if `p` is at or below a known project root (`root` or a child of it). */
 export function pathUnderRoot(p: string, root: string): boolean {
   return p === root || p.startsWith(root.endsWith("/") ? root : root + "/");
@@ -147,6 +164,16 @@ export function pathHome(p: string): string | null {
  */
 export function isReservedDevice(d: { reserved_for?: string | null }): boolean {
   return !!d.reserved_for?.trim();
+}
+
+/**
+ * Is this machine kept for CI (a reservation whose purpose starts "ci:", as a CI pool host's does)? A CI machine
+ * holds no one's credentials: no laptop pushes it the Claude login or provider keys, and the account pool seals
+ * nothing to it, so its daemon draws no account. Its runs get per-job secrets instead. It is also the opt-out for
+ * a personal machine that should carry none of these.
+ */
+export function isCiReservation(d: { reserved_for?: string | null } | null | undefined): boolean {
+  return /^ci:/i.test(d?.reserved_for?.trim() ?? "");
 }
 
 /** The cleaned purpose a person typed for a reservation, or null to clear it. */

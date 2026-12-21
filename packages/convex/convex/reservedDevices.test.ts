@@ -4,6 +4,7 @@ import schema from "./schema";
 import { allModules } from "./testModules.testkit";
 import { hashToken } from "./apiTokens";
 import { api } from "./_generated/api";
+import { listOnlineDevices } from "./ccAccountsShared";
 
 setDefaultTimeout(30_000);
 
@@ -61,5 +62,62 @@ describe("a reserved machine takes work only by name", () => {
     const claim = await t.mutation(api.devices.claimConversationForStart, { api_token: TOKEN, conversation_id: fresh, device_id: "line-4" });
     expect(claim.won).toBe(true);
     expect(await t.mutation(api.deviceReservation.setDeviceReservation, { api_token: TOKEN, device_id: "line-4", purpose: "  Union   line " })).toEqual({ reserved_for: "Union line" });
+  });
+});
+
+describe("the machine that runs an account switch", () => {
+  async function primaryAmong(devices: Array<Record<string, unknown>>) {
+    const t = convexTest(schema, allModules);
+    const now = Date.now();
+    return t.run(async (ctx) => {
+      const user = await ctx.db.insert("users", { name: "me" } as any);
+      for (const d of devices) await ctx.db.insert("devices", { user_id: user, platform: "darwin", last_seen: now, ...d } as any);
+      return (await listOnlineDevices(ctx, user, now)).primary?.device_id ?? null;
+    });
+  }
+
+  test("prefers an unreserved local machine", async () => {
+    expect(await primaryAmong([
+      { device_id: "own", reserved_for: "my own work", cc_accounts: { active_email: "a@x.com", profiles: [] } },
+      { device_id: "open", last_seen: Date.now() - 30_000 },
+    ])).toBe("open");
+  });
+
+  test("falls back to a reserved one with a signed-in account when every local is reserved", async () => {
+    expect(await primaryAmong([
+      { device_id: "intern", reserved_for: "needs-claude-login", cc_accounts: { profiles: [] } },
+      { device_id: "own", reserved_for: "my own work", last_seen: Date.now() - 30_000, cc_accounts: { active_email: "a@x.com", profiles: [] } },
+      { device_id: "ci", reserved_for: "ci: pool", cc_accounts: { active_email: "a@x.com", profiles: [] } },
+      { device_id: "cloud", is_remote: true },
+    ])).toBe("own");
+  });
+
+  test("never a CI machine", async () => {
+    expect(await primaryAmong([{ device_id: "ci", reserved_for: "ci: pool" }])).toBeNull();
+  });
+});
+
+describe("an account switch with every local machine reserved", () => {
+  test("runs on the signed-in reserved Mac and leaves an offline machine's sessions where they are", async () => {
+    const t = convexTest(schema, allModules);
+    const now = Date.now();
+    const profiles = [{ name: "work", email: "work@x.com" }, { name: "spare", email: "spare@x.com" }];
+    const conv = await t.run(async (ctx) => {
+      const user = await ctx.db.insert("users", { name: "me" } as any);
+      await ctx.db.insert("api_tokens", { user_id: user, token_hash: await hashToken(TOKEN), name: "cli", created_at: 1, last_used_at: 1 } as any);
+      await ctx.db.insert("devices", { user_id: user, device_id: "own", platform: "darwin", last_seen: now, reserved_for: "my own work", cc_accounts: { active_email: "work@x.com", profiles } } as any);
+      await ctx.db.insert("devices", { user_id: user, device_id: "intern", platform: "darwin", last_seen: now, reserved_for: "needs-claude-login", cc_accounts: { profiles } } as any);
+      await ctx.db.insert("devices", { user_id: user, device_id: "gone", platform: "darwin", last_seen: now - 60 * 60_000, cc_accounts: { active_email: "work@x.com", profiles } } as any);
+      return ctx.db.insert("conversations", {
+        user_id: user, session_id: "s-gone", agent_type: "claude_code", status: "active", started_at: now, updated_at: now, message_count: 2,
+        owner_device_id: "gone", pending_api_error: true, pending_api_error_kind: "limit", pending_api_error_at: now - 60_000,
+      } as any);
+    });
+    const res = await t.mutation(api.accountSwitch.requestAccountSwitch, { api_token: TOKEN, email: "spare@x.com" });
+    const commands = await t.run((ctx) => ctx.db.query("daemon_commands").collect()) as any[];
+    const switches = commands.filter((c) => c.command === "switch_account");
+    expect(switches.map((c) => c.target_device_id)).toEqual(["own"]);
+    expect(JSON.stringify(switches.map((c) => c.args))).not.toContain(conv);
+    expect(res.devices).toBe(1);
   });
 });

@@ -21,6 +21,18 @@ describe("session parking commands without daemon startup", () => {
     expect(calls[1]).toEqual(["/cli/sessions/command-results", { command_ids: ["authorized-command"] }]);
     expect(printed.at(-1)).toBe(command === "wake" ? "session: resumed" : "session: hibernated, resumes on send");
   });
+  test("phone hands the named session, or the current one, to the phone", async () => {
+    const calls: unknown[] = [], printed: string[] = [];
+    const io = { print: (s: string) => printed.push(s), currentSession: () => "jx7self", post: async (path: string, body: Record<string, unknown>) => { calls.push([path, body]); return { short_id: String(body.session) }; } };
+    const named = new Command();
+    registerSessionParkingCommands(named, io);
+    await named.parseAsync(["bun", "cast", "phone", "jx7c6zk"]);
+    const current = new Command();
+    registerSessionParkingCommands(current, io);
+    await current.parseAsync(["bun", "cast", "phone"]);
+    expect(calls).toEqual([["/cli/sessions/phone-handoff", { session: "jx7c6zk" }], ["/cli/sessions/phone-handoff", { session: "jx7self" }]]);
+    expect(printed[0]).toContain("opens on your phone the next time you open Codecast there");
+  });
   test("skip is reported and missing acknowledgment stays pending", async () => {
     const skipped = await awaitSessionCommand("id", { print: () => {}, post: async () => [{ command_id: "id", executed_at: 1, result: "skipped_attached", error: "not parked: attached" }] });
     expect(skipped).toEqual({ state: "skipped", message: "not parked: attached" });

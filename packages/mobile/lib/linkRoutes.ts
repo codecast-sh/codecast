@@ -68,6 +68,9 @@ export const MOBILE_ENTITY_ROUTE: Partial<Record<EntityType, string>> = {
   // A product source and a recording (`rp-12`, or a moment of one, `rp-12@1:23`).
   source: '/source',
   replay: '/replay',
+  // An Ops issue (`eg-N`) and a metric watch (`mw-N`).
+  issue: '/issue',
+  metric: '/metric',
   commit: '/commit',
   deploy: '/deploy',
   // A flow of the pool by its slug (`flow:change`), and an org proposal (`op-55`, or one change of it, `op-55#3`).
@@ -83,6 +86,9 @@ export const MOBILE_ENTITY_ROUTE: Partial<Record<EntityType, string>> = {
   // A project and a goal have screens of their own (app/project, app/goal).
   project: '/project',
   initiative: '/goal',
+  // A priority (`pri-N`) has a screen of its own (app/priority); the web's
+  // /priorities list is a page (PAGE_ROUTES), not one priority.
+  priority: '/priority',
 };
 
 /** The mobile route for an object id, or null when that type has no screen.
@@ -108,6 +114,7 @@ export function mobileEntityRoute(type: EntityType, id: string): string | null {
     const slug = flowSlugOf(/^flow:/i.test(id) ? id : `flow:${id}`);
     return slug ? `${base}/${slug}` : null;
   }
+  if (type === 'priority') return `${base}/${id.toLowerCase()}`;
   if (type === 'proposal') {
     const change = parseProposalChangeRef(id);
     return change ? `${base}/${change.proposal}?focus=${change.seq}` : `${base}/${id.toLowerCase()}`;
@@ -141,6 +148,7 @@ const PAGE_ROUTES: Record<string, string> = {
   '/decisions': '/decisions',
   '/questions': '/decisions',
   '/calls': '/calls',
+  '/priorities': '/priorities',
   // The team's deploy targets, each with its live deploy and any dev push on top (a dev push's notice links here).
   '/deploys': '/deploys',
   '/plans': '/(tabs)/tasks?segment=plans',

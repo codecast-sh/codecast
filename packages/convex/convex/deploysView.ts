@@ -38,6 +38,9 @@ export async function shapeView(ctx: any, d: Doc<"deploys">): Promise<DeployView
     _id: String(d._id),
     short_id: d.short_id,
     ...(d.client_key ? { client_key: d.client_key } : {}),
+    ...(d.team_id ? { team_id: String(d.team_id) } : {}),
+    // The access key, so what the deploy files about itself (a failed step's problem) stays as readable as the deploy.
+    workspace: d.workspace,
     project_id: d.project_id ? String(d.project_id) : null,
     target: d.target,
     status: d.status,
@@ -56,6 +59,7 @@ export async function shapeView(ctx: any, d: Doc<"deploys">): Promise<DeployView
     note: d.note ?? null,
     action: d.action ?? null,
     rollback_of: d.rollback_of ?? null,
+    waits_for: d.waits_for ?? null,
     dirty: d.dirty ?? null,
     machine: d.machine ?? null,
     pushed_via: d.pushed_via ?? null,

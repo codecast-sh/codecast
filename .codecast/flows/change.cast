@@ -1,0 +1,45 @@
+// How this project's change differs from the library's: one line per edit (cast flow edit change --help).
+digraph change {
+  graph [extends="change", description="Its check, Local CI and an independent review side by side, then straight to main and deploy; the session fixes what they find, and no person is asked"]
+  // Codecast ships straight to main ([ship] mode = "direct", [line.commands] ship = "cast ship land"). Check typechecks
+  // the change, Local CI runs CI's own checks on it and an independent reviewer reads it, all three at once, every
+  // round; what they find goes to the session in one brief, and the next round runs all three on its fix (ct-112846).
+  // Land puts it on main under the repository's lease, Convex first. CI on main runs again once it lands.
+  direct_check [removed]
+  direct_fix [removed]
+  direct_revise [removed]
+  direct_checks [label="Check, Local CI and review", shape=component]
+  // The project's check, as the check segment runs it; exit 2 is "no machine could typecheck it" (scripts/flow-check.sh).
+  direct_typecheck [label="Check", shape=parallelogram, timeout=3600,
+    script="cmd=$line.commands.check; [ -n \"$cmd\" ] || { echo \"this repository names no check command\"; exit 1; }; wt=\"$(cast ws path $worktree)\"; [ -n \"$wt\" ] && cd \"$wt\" && bash -c \"$cmd\""]
+  // local_ci.sh says when it carries on. A run that waits its whole timeout for one of the machine's Local CI places
+  // ends the branch no_slot, and the round goes on without Local CI.
+  local_ci [label="Local CI", shape=parallelogram, script="@change/local_ci.sh", timeout=1800, machine_slot="local_ci"]
+  direct_joined [label="All three done", shape=tripleoctagon]
+  // One fix for the whole round: the runner puts every failed branch's words and the reviewer's note in $stop_reason.
+  // Five rounds is the most any change took in Dec 3-17, when the three had a cap of three each.
+  checks_fix [label="Fix findings", backend=subject, max_visits=5, prompt="@change/checks_fix.md"]
+  direct_unchecked [shape=Msquare, label="Not checked here", machine=true, stop="No machine could run the project's check, so the change is not judged yet: $direct_typecheck.summary. Fix the machine, or run the flow again on one that can."]
+
+  start -> pr
+  start -> direct_checks [condition="ship_mode = direct", label="straight to main"]
+  direct_checks -> direct_typecheck
+  direct_checks -> local_ci
+  direct_checks -> direct_review
+  direct_typecheck -> direct_joined
+  local_ci -> direct_joined
+  direct_review -> direct_joined
+  // A failed fan-out routes only on edges that name an outcome (runner.ts), so each of these does. local_ci's no_slot
+  // and carried are neither failure here: the round goes on without it.
+  direct_joined -> direct_unchecked [condition="direct_typecheck.outcome = failure and direct_typecheck.exit_code = 2", label="nowhere to typecheck"]
+  direct_joined -> direct_rejected [condition="review_verdict = reject and direct_review.outcome = success", label="rejected"]
+  // The fix finds who fixes it: the session the change came from, a shared checkout's writers of the files named, or
+  // with neither a hand of the run's own; a checkout's change from no session stops there with what was found.
+  direct_joined -> checks_fix [condition="direct_typecheck.outcome = failure or local_ci.outcome = failure or review_verdict = changes", label="found work"]
+  direct_joined -> land [condition="review_verdict = approve and direct_review.outcome = success", label="all clear"]
+  direct_joined -> direct_unreviewed [condition="outcome = failure", label="no verdict"]
+  direct_joined -> direct_unreviewed [label="no verdict"]
+  checks_fix -> direct_checks
+  direct_conflict -> direct_checks
+  direct_ci_red -> direct_checks
+}

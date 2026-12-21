@@ -1,22 +1,70 @@
-import { useCallback, useMemo, useState } from "react";
+import { Fragment, useCallback, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
-import { LayoutDashboard, Users, UserMinus, RefreshCw } from "lucide-react";
+import { LayoutDashboard, Users, UserMinus, RefreshCw, Copy } from "lucide-react";
 import { toast } from "sonner";
 import { useInboxStore, type SavedViewRow } from "../store/inboxStore";
 import { chipFilterOf, matchesWorkbench, type WorkbenchSnapshot } from "../store/workbench";
-import { switchToWorkbench, sortedWorkbenches } from "../lib/workbenchSwitch";
+import { switchToWorkbench, sortedWorkbenches, reorderedWorkbenchKeys } from "../lib/workbenchSwitch";
 import { KeyCap } from "./KeyboardShortcutsHelp";
 import { getShortcutsForAction, formatShortcutParts, useKeyBindingsVersion, type ShortcutAction } from "../shortcuts";
+import { useT } from "../hooks/useI18n";
+import { tActive } from "@codecast/shared/i18n";
+import { useMountEffect } from "../hooks/useMountEffect";
+import { useEventListener } from "../hooks/useEventListener";
 
 // Saved layouts (store/workbench.ts): the whole chrome arrangement as a named,
 // one-click switch. Nothing ships by default — every row here is one the user
 // saved from a real arrangement, and adjusting one is the same gesture in
 // reverse: switch to it, move the panels, hit update. No per-panel controls
 // appear anywhere; the point of a workbench is that you stop touching panels.
+// The rows sit in the order the person drags them into (ui.layout_order).
 
 function keyHint(action: ShortcutAction): string[] | null {
   const defs = getShortcutsForAction(action);
   return defs.length ? formatShortcutParts(defs[0]) : null;
+}
+
+/** The one naming box the rail uses: saving a new layout, renaming one, and
+ *  naming a copy. It opens with its text selected and reports once: the
+ *  trimmed name on Enter, Tab, a shortcut or a press elsewhere, null on
+ *  Escape. Focus the app moves by itself does not end it: a double-click's
+ *  first click switches layout, and the conversation that switch opens
+ *  focuses its composer. */
+function LayoutNameInput({ initial = "", placeholder, onDone }: {
+  initial?: string;
+  placeholder?: string;
+  onDone: (name: string | null) => void;
+}) {
+  const [value, setValue] = useState(initial);
+  const ref = useRef<HTMLInputElement>(null);
+  const done = useRef(false);
+  const userLeft = useRef(false);
+  useMountEffect(() => ref.current?.select());
+  useEventListener("pointerdown", (e) => { if (e.target !== ref.current) userLeft.current = true; }, document, { capture: true });
+  const finish = (name: string | null) => {
+    if (done.current) return;
+    done.current = true;
+    onDone(name);
+  };
+  return (
+    <input
+      ref={ref}
+      autoFocus
+      value={value}
+      onChange={(e) => setValue(e.target.value)}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === "Tab") finish(value.trim());
+        if (e.key === "Escape") finish(null);
+        if (e.metaKey || e.ctrlKey || e.altKey) userLeft.current = true;
+      }}
+      onBlur={() => {
+        if (userLeft.current) finish(value.trim());
+        else requestAnimationFrame(() => { if (!done.current) ref.current?.focus(); });
+      }}
+      placeholder={placeholder}
+      className="w-full min-w-0 bg-sol-bg-alt border border-sol-border rounded px-2 py-0.5 text-[13px] text-sol-text placeholder:text-sol-text-dim focus:outline-none focus:border-sol-cyan"
+    />
+  );
 }
 
 export function WorkbenchSection({
@@ -27,6 +75,7 @@ export function WorkbenchSection({
   onMobileClose?: () => void;
 }) {
   useKeyBindingsVersion();
+  const t = useT();
   const router = useRouter();
   const pathname = usePathname();
   const workspace = useInboxStore((s) => s.workspace);
@@ -38,24 +87,35 @@ export function WorkbenchSection({
   const deleteSavedView = useInboxStore((s) => s.deleteSavedView);
   const updateSavedView = useInboxStore((s) => s.updateSavedView);
   const activeTeamId = useInboxStore((s) => s.clientState.ui?.active_team_id);
+  const layoutOrder = useInboxStore((s) => s.clientState.ui?.layout_order);
+  const hiddenLayouts = useInboxStore((s) => s.clientState.ui?.hidden_layouts);
   // The chip filter is part of the layout, so matching reads it too. Selected
   // field by field: one selector returning the composed filter would hand
   // zustand a fresh object every render.
   const activeBucketFilter = useInboxStore((s) => s.activeBucketFilter);
   const activeProjectFilter = useInboxStore((s) => s.activeProjectFilter);
   const activeProjectPath = useInboxStore((s) => s.activeProjectPath);
-  const chipFilterExclude = useInboxStore((s) => s.chipFilterExclude);
+  const bucketFilterExclude = useInboxStore((s) => s.bucketFilterExclude);
+  const projectFilterExclude = useInboxStore((s) => s.projectFilterExclude);
+  const extraBucketFilters = useInboxStore((s) => s.extraBucketFilters);
+  const extraProjectFilters = useInboxStore((s) => s.extraProjectFilters);
   const buckets = useInboxStore((s) => s.buckets);
 
   const liveFilter = useMemo(
-    () => chipFilterOf({ activeBucketFilter, activeProjectFilter, activeProjectPath, chipFilterExclude, buckets }),
-    [activeBucketFilter, activeProjectFilter, activeProjectPath, chipFilterExclude, buckets],
+    () => chipFilterOf({ activeBucketFilter, activeProjectFilter, activeProjectPath, bucketFilterExclude, projectFilterExclude, extraBucketFilters, extraProjectFilters, buckets }),
+    [activeBucketFilter, activeProjectFilter, activeProjectPath, bucketFilterExclude, projectFilterExclude, extraBucketFilters, extraProjectFilters, buckets],
   );
 
   const saved = useMemo(
-    () => sortedWorkbenches({ savedViews: savedViewRows ?? {}, clientState: { ui: { active_team_id: activeTeamId } } }),
-    [savedViewRows, activeTeamId],
+    () => sortedWorkbenches({ savedViews: savedViewRows ?? {}, clientState: { ui: { active_team_id: activeTeamId, layout_order: layoutOrder, hidden_layouts: hiddenLayouts } } }),
+    [savedViewRows, activeTeamId, layoutOrder, hiddenLayouts],
   );
+  // Teammates' layouts this rail would list had you not removed them: the
+  // way back to one, at the foot of the list, for as long as any is hidden.
+  const hiddenHere = useMemo(() => {
+    const hidden = new Set(hiddenLayouts ?? []);
+    return sortedWorkbenches({ savedViews: savedViewRows ?? {}, clientState: { ui: { active_team_id: activeTeamId } } }).filter((v) => hidden.has(v._id));
+  }, [savedViewRows, activeTeamId, hiddenLayouts]);
 
   // The row you are "in". The stamped id (last switch) wins, so the highlight
   // survives while you adjust panels away from the saved shape — exactly the
@@ -73,7 +133,24 @@ export function WorkbenchSection({
   }, [saved, activeId, workspace, zen, liveFilter, buckets]);
 
   const [naming, setNaming] = useState(false);
-  const [name, setName] = useState("");
+  // The row whose name is being edited, and the row a copy is being named
+  // under. A copy is made when its name is settled, so the create carries
+  // the name and there is no rename racing the server's first echo.
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [copyingId, setCopyingId] = useState<string | null>(null);
+  // Drag a layout onto another to move it there: before the row when the
+  // pointer is above its middle, after it otherwise.
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [dropHint, setDropHint] = useState<{ id: string; after: boolean } | null>(null);
+  const clearDrag = useCallback(() => {
+    setDraggingId(null);
+    setDropHint(null);
+  }, []);
+  const moveLayout = useCallback((draggedId: string, targetId: string, after: boolean) => {
+    const st = useInboxStore.getState();
+    const next = reorderedWorkbenchKeys(st.savedViews ?? {}, st.clientState.ui?.layout_order, draggedId, targetId, after);
+    if (next) st.updateClientUI({ layout_order: next });
+  }, []);
 
   const apply = useCallback(
     (v: SavedViewRow) => {
@@ -83,14 +160,44 @@ export function WorkbenchSection({
     [router, pathname, onMobileClose],
   );
 
-  const commitSave = useCallback(() => {
-    const trimmed = name.trim();
+  const commitSave = useCallback((trimmed: string | null) => {
     setNaming(false);
-    setName("");
     if (!trimmed) return;
     saveWorkbench(trimmed, pathname ?? undefined);
     toast.success(`Saved the current layout as "${trimmed}"`);
-  }, [name, pathname, saveWorkbench]);
+  }, [pathname, saveWorkbench]);
+
+  const commitRename = useCallback((v: SavedViewRow, trimmed: string | null) => {
+    setRenamingId(null);
+    if (trimmed && trimmed !== v.name) updateSavedView(v._id, { name: trimmed });
+  }, [updateSavedView]);
+
+  // The copy lands just below its original and is yours alone, even when the
+  // original is a teammate's shared layout. Escape keeps the suggested name,
+  // the way a duplicate in Finder does: the duplicate was the ask.
+  const commitCopy = useCallback((v: SavedViewRow, typed: string | null, suggested: string) => {
+    setCopyingId(null);
+    const st = useInboxStore.getState();
+    const { client_key } = st.createSavedView({ name: typed || suggested, page: "workspace", prefs: structuredClone(v.prefs ?? {}) });
+    const now = useInboxStore.getState();
+    const next = reorderedWorkbenchKeys(now.savedViews ?? {}, now.clientState.ui?.layout_order, `temp_view_${client_key}`, v._id, true);
+    if (next) now.updateClientUI({ layout_order: next });
+  }, []);
+
+  // A teammate's shared layout is theirs to delete, so removing one takes it
+  // off your rail alone (ui.hidden_layouts). Undo, or the "Show hidden" row
+  // at the foot of the list, puts it back.
+  const unhide = useCallback((ids: string[]) => {
+    const st = useInboxStore.getState();
+    st.updateClientUI({ hidden_layouts: (st.clientState.ui?.hidden_layouts ?? []).filter((id) => !ids.includes(id)) });
+  }, []);
+  const hide = useCallback((v: SavedViewRow) => {
+    const st = useInboxStore.getState();
+    st.updateClientUI({ hidden_layouts: [...(st.clientState.ui?.hidden_layouts ?? []).filter((id) => id !== v._id), v._id] });
+    toast.success(tActive("Removed \"{name}\" from your layouts", { name: v.name }), {
+      action: { label: tActive("Undo"), onClick: () => unhide([v._id]) },
+    });
+  }, [unhide]);
 
   const update = useCallback(
     (v: SavedViewRow) => {
@@ -135,19 +242,54 @@ export function WorkbenchSection({
           const hint = i < 9 ? keyHint(`workbench.${i + 1}` as ShortcutAction) : null;
           const mine = v.is_mine !== false;
           const showUpdateAlways = active && activeIsDirty && mine;
+          const renaming = renamingId === v._id;
+          const copyName = `${v.name} copy`;
           return (
+            <Fragment key={v._id}>
             <div
-              key={v._id}
-              className={`flex items-center group/wb border-l-2 transition-colors motion-reduce:transition-none ${
+              data-layout-row={v._id}
+              draggable={!renaming}
+              onDragStart={(e) => {
+                e.dataTransfer.setData("codecast/layout-id", v._id);
+                e.dataTransfer.effectAllowed = "move";
+                setDraggingId(v._id);
+              }}
+              onDragEnd={clearDrag}
+              onDragOver={(e) => {
+                if (!e.dataTransfer.types.includes("codecast/layout-id")) return;
+                e.preventDefault();
+                e.dataTransfer.dropEffect = "move";
+                const rect = e.currentTarget.getBoundingClientRect();
+                const after = e.clientY > rect.top + rect.height / 2;
+                setDropHint((cur) => (cur?.id === v._id && cur.after === after ? cur : { id: v._id, after }));
+              }}
+              onDragLeave={() => setDropHint((cur) => (cur?.id === v._id ? null : cur))}
+              onDrop={(e) => {
+                const draggedId = e.dataTransfer.getData("codecast/layout-id");
+                if (!draggedId) return;
+                e.preventDefault();
+                const rect = e.currentTarget.getBoundingClientRect();
+                moveLayout(draggedId, v._id, e.clientY > rect.top + rect.height / 2);
+                clearDrag();
+              }}
+              style={dropHint?.id === v._id ? { boxShadow: `inset 0 ${dropHint.after ? "-2px" : "2px"} 0 0 var(--sol-cyan)` } : undefined}
+              className={`flex items-center group/wb border-l-2 transition-colors motion-reduce:transition-none ${draggingId === v._id ? "opacity-40" : ""} ${
                 active
                   ? "bg-sol-bg-highlight text-sol-text border-sol-cyan"
                   : "text-sol-text-muted border-transparent hover:text-sol-text hover:bg-sol-bg-highlight/60"
               }`}
             >
+              {renaming ? (
+                <div className="flex-1 flex items-center gap-2.5 px-4 py-1 min-w-0">
+                  <LayoutDashboard className="w-3.5 h-3.5 flex-shrink-0" />
+                  <LayoutNameInput initial={v.name} onDone={(n) => commitRename(v, n)} />
+                </div>
+              ) : (
               <button
                 onClick={() => apply(v)}
+                onDoubleClick={mine ? () => setRenamingId(v._id) : undefined}
                 className="flex-1 flex items-center gap-2.5 px-4 py-1.5 min-w-0 text-left"
-                title={`Switch to "${v.name}"`}
+                title={mine ? t("Switch to \"{name}\" (double-click to rename, drag to reorder)", { name: v.name }) : t("Switch to \"{name}\" (drag to reorder)", { name: v.name })}
                 aria-current={active ? "true" : undefined}
               >
                 <LayoutDashboard className="w-3.5 h-3.5 flex-shrink-0" />
@@ -158,9 +300,10 @@ export function WorkbenchSection({
                   </span>
                 )}
               </button>
+              )}
               {/* Update is THE adjust gesture — pinned visible the moment the
                   active layout drifts from what this row has saved. */}
-              {showUpdateAlways && (
+              {showUpdateAlways && !renaming && (
                 <button
                   onClick={() => update(v)}
                   className="p-1 mr-1 rounded text-sol-cyan hover:text-sol-text flex-shrink-0"
@@ -169,65 +312,97 @@ export function WorkbenchSection({
                   <RefreshCw className="w-3 h-3" />
                 </button>
               )}
-              {mine && !showUpdateAlways && (
+              {!renaming && (
                 <span className="hidden group-hover/wb:flex items-center flex-shrink-0 mr-1">
+                  {mine && !showUpdateAlways && (
+                    <button
+                      onClick={() => update(v)}
+                      className="p-1 rounded text-sol-text-dim hover:text-sol-text flex-shrink-0"
+                      title="Update to the current layout"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                    </button>
+                  )}
                   <button
-                    onClick={() => update(v)}
+                    onClick={() => setCopyingId(v._id)}
                     className="p-1 rounded text-sol-text-dim hover:text-sol-text flex-shrink-0"
-                    title="Update to the current layout"
+                    title={t("Duplicate")}
+                    aria-label={t("Duplicate")}
                   >
-                    <RefreshCw className="w-3 h-3" />
+                    <Copy className="w-3 h-3" />
                   </button>
-                  <button
-                    onClick={() => {
-                      if (!activeTeamId && !v.shared) {
-                        toast.error("Pick a team first", { description: "A shared layout needs a team to share with." });
-                        return;
-                      }
-                      updateSavedView(v._id, { shared: !v.shared, team_id: v.team_id ?? activeTeamId });
-                      toast.success(v.shared ? `"${v.name}" is private again` : `"${v.name}" shared with your team`);
-                    }}
-                    className="p-1 rounded text-sol-text-dim hover:text-sol-text flex-shrink-0"
-                    title={v.shared ? "Stop sharing with your team" : "Share with your team"}
-                  >
-                    {v.shared ? <UserMinus className="w-3 h-3" /> : <Users className="w-3 h-3" />}
-                  </button>
-                  <button
-                    onClick={() => deleteSavedView(v._id)}
-                    className="p-1 rounded text-sol-text-dim hover:text-sol-text flex-shrink-0"
-                    title="Remove saved layout"
-                  >
-                    <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-                    </svg>
-                  </button>
+                  {mine && (
+                    <>
+                      <button
+                        onClick={() => {
+                          if (!activeTeamId && !v.shared) {
+                            toast.error("Pick a team first", { description: "A shared layout needs a team to share with." });
+                            return;
+                          }
+                          updateSavedView(v._id, { shared: !v.shared, team_id: v.team_id ?? activeTeamId });
+                          toast.success(v.shared ? `"${v.name}" is private again` : `"${v.name}" shared with your team`);
+                        }}
+                        className="p-1 rounded text-sol-text-dim hover:text-sol-text flex-shrink-0"
+                        title={v.shared ? "Stop sharing with your team" : "Share with your team"}
+                      >
+                        {v.shared ? <UserMinus className="w-3 h-3" /> : <Users className="w-3 h-3" />}
+                      </button>
+                      <button
+                        onClick={() => deleteSavedView(v._id)}
+                        className="p-1 rounded text-sol-text-dim hover:text-sol-text flex-shrink-0"
+                        title="Remove saved layout"
+                      >
+                        <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                          <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+                        </svg>
+                      </button>
+                    </>
+                  )}
+                  {!mine && (
+                    <button
+                      onClick={() => hide(v)}
+                      className="p-1 rounded text-sol-text-dim hover:text-sol-text flex-shrink-0"
+                      title={t("Remove from your layouts")}
+                      aria-label={t("Remove from your layouts")}
+                    >
+                      <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+                      </svg>
+                    </button>
+                  )}
                 </span>
               )}
-              {hint && (
-                <span className={`flex items-center gap-0.5 mr-2 flex-shrink-0 ${mine && !showUpdateAlways ? "group-hover/wb:hidden" : ""}`}>
+              {hint && !renaming && (
+                <span className="flex items-center gap-0.5 mr-2 flex-shrink-0 group-hover/wb:hidden">
                   {hint.map((part, j) => (
                     <KeyCap key={j} size="xs">{part}</KeyCap>
                   ))}
                 </span>
               )}
             </div>
+            {copyingId === v._id && (
+              <div className="flex items-center gap-2.5 px-4 py-1 border-l-2 border-transparent text-sol-text-muted">
+                <LayoutDashboard className="w-3.5 h-3.5 flex-shrink-0" />
+                <LayoutNameInput initial={copyName} onDone={(n) => commitCopy(v, n, copyName)} />
+              </div>
+            )}
+            </Fragment>
           );
         })}
         {naming && (
           <div className="px-4 py-1">
-            <input
-              autoFocus
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") commitSave();
-                if (e.key === "Escape") { setNaming(false); setName(""); }
-              }}
-              onBlur={commitSave}
-              placeholder="Name this layout…"
-              className="w-full bg-sol-bg-alt border border-sol-border rounded px-2 py-1 text-[13px] text-sol-text placeholder:text-sol-text-dim focus:outline-none focus:border-sol-cyan"
-            />
+            <LayoutNameInput placeholder="Name this layout…" onDone={commitSave} />
           </div>
+        )}
+        {hiddenHere.length > 0 && (
+          <button
+            data-show-hidden-layouts
+            onClick={() => unhide(hiddenHere.map((v) => v._id))}
+            className="w-full px-4 py-1 pl-[42px] text-left text-xs text-sol-text-dim hover:text-sol-text transition-colors"
+            title={hiddenHere.map((v) => v.name).join(", ")}
+          >
+            {t("{count, plural, one {Show # hidden layout} other {Show # hidden layouts}}", { count: hiddenHere.length })}
+          </button>
         )}
       </div>
     </div>

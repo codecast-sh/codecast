@@ -5,7 +5,7 @@ import { Platform } from 'react-native';
 import * as Device from 'expo-device';
 import { api } from '@codecast/convex/convex/_generated/api';
 import type { PresenceAction, PresenceGrant } from '@codecast/shared/contracts/secrets';
-import { convex } from '@/lib/convex';
+import { convex, IS_CUSTOM_SERVER } from '@/lib/convex';
 import { optionalNative } from '@/lib/optionalNative';
 import type { Begun, NativePasskeyDeps } from '@/lib/passkeyCeremony';
 
@@ -16,6 +16,9 @@ export function nativePasskeyDeps(calls: {
   begin: (action: PresenceAction, target: string) => Promise<unknown>;
   enroll: (grant?: PresenceGrant) => Promise<unknown>;
 }): NativePasskeyDeps | null {
+  // The app's associated domain is codecast.sh, so the OS refuses a ceremony
+  // for a self-hosted server: hand off to that server's /confirm page instead.
+  if (IS_CUSTOM_SERVER) return null;
   const Passkey = optionalNative('Passkey', () => (require('react-native-passkey') as Lib).Passkey);
   if (!Passkey?.isSupported()) return null;
   return {

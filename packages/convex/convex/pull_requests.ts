@@ -6,6 +6,8 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { requireUser } from "./lib/auth";
 import { commitRecordedBy, isConversationLinkable, normalizeRepository } from "./lib/gitRefs";
 import { patchPullRequest } from "./prShepherd";
+import { moveRowPartFields, PR_LIST_PARTS, rowPartFields, withPrParts, writePrParts } from "./lib/prParts";
+import { prCommitValidator, prFileValidator } from "./lib/prPartValidators";
 import { linkPullRequestSessions, pullRequestsLinkedToConversation, syncPullRequestSessions, SESSION_CARD_MAX_SESSIONS, SESSION_CARD_PR_FIELDS } from "./lib/prSessions";
 import {
   canAccessConversation,
@@ -48,6 +50,17 @@ export async function recordPRMergedActivity(
     },
   });
   return true;
+}
+
+/**
+ * A pull request that just left "open" (merged or closed): ask for the sessions committed to it to be judged
+ * (prSessionClear.ts). The close webhook does the same on its own; every other writer of the state calls this, so a
+ * session held on a pull request that ended without a webhook is still picked up. A run is harmless twice: its links
+ * carry a stamp.
+ */
+export async function scheduleClearOnPrEnd(ctx: any, prId: any, previousState: string | undefined, nextState: string | undefined): Promise<void> {
+  if (previousState !== "open" || !nextState || nextState === "open") return;
+  await ctx.scheduler.runAfter(0, (internal as any).prSessionClear.clearForClosedPr, { pr: prId });
 }
 
 /** The codecast user behind a GitHub login, when they are a member of the team. */
@@ -182,11 +195,13 @@ export const syncPRFromGitHub = internalMutation({
         previousState,
         args.state,
       );
+      await scheduleClearOnPrEnd(ctx, existing._id, previousState, args.state);
       return { pr_id: existing._id, created: false };
     }
 
+    const { base_sha, ...rowFields } = fields;
     const prId = await ctx.db.insert("pull_requests", {
-      ...fields,
+      ...rowFields,
       team_id: args.team_id,
       github_pr_id: args.github_pr_id,
       repository: normalizeRepository(args.repository),
@@ -195,6 +210,7 @@ export const syncPRFromGitHub = internalMutation({
       pr_comment_posted: false,
       created_at: args.created_at,
     });
+    await writePrParts(ctx, prId, { base_sha });
     return { pr_id: prId, created: true };
   },
 });
@@ -264,7 +280,7 @@ export const listPRsForTeam = query({
       prs = prs.slice(0, args.limit);
     }
 
-    return prs;
+    return await Promise.all(prs.map((pr) => withPrParts(ctx, pr, PR_LIST_PARTS)));
   },
 });
 
@@ -284,7 +300,7 @@ export const getPRByNumber = query({
   handler: async (ctx, args) => {
     const userId = await requireUser(ctx);
     const pr = await pullRequestByNumber(ctx, args.repository, args.number);
-    return pr && (await canAccessPullRequest(ctx, userId, pr)) ? pr : undefined;
+    return pr && (await canAccessPullRequest(ctx, userId, pr)) ? await withPrParts(ctx, pr) : undefined;
   },
 });
 
@@ -310,7 +326,7 @@ export const webGet = query({
         ? await pullRequestByNumber(ctx, args.repository, args.number)
         : null;
     if (!pr || !(await canAccessPullRequest(ctx, userId, pr))) return null;
-    return pr;
+    return await withPrParts(ctx, pr);
   },
 });
 
@@ -326,42 +342,51 @@ export const getPRById = query({
       .query("team_memberships")
       .withIndex("by_user_team", (q) => q.eq("user_id", userId).eq("team_id", pr.team_id))
       .first();
-    return membership ? pr : null;
+    return membership ? await withPrParts(ctx, pr, PR_LIST_PARTS) : null;
   },
 });
 
 export const updatePRCommits = internalMutation({
   args: {
     pr_id: v.id("pull_requests"),
-    commits: v.array(v.object({
-      sha: v.string(),
-      message: v.string(),
-      author_login: v.optional(v.string()),
-      author_name: v.optional(v.string()),
-      author_avatar_url: v.optional(v.string()),
-      committed_at: v.optional(v.number()),
-      url: v.optional(v.string()),
-    })),
+    commits: v.array(prCommitValidator),
   },
   handler: async (ctx, args) => {
     const pr = await ctx.db.get(args.pr_id);
     if (!pr) return;
-    await ctx.db.patch(args.pr_id, { commits: args.commits, commits_count: args.commits.length });
+    const strip = await moveRowPartFields(ctx, pr, { commits: args.commits });
+    const count = pr.commits_count !== args.commits.length ? { commits_count: args.commits.length } : {};
+    if (Object.keys(strip).length || Object.keys(count).length) await ctx.db.patch(args.pr_id, { ...strip, ...count });
     await linkCommittingSessions(ctx, args.pr_id, args.commits.map((c) => c.sha));
   },
 });
 
+// A document holds at most 1 MiB. Each patch is capped at 50 KB when fetched,
+// but a 100-file PR's patches sum past that with its commits and checks, and
+// the whole files write was refused (13 times in 6h, 2026-11-23). Patches are
+// kept in GitHub's order while they fit the room the rest of the row leaves;
+// a file whose patch does not fit keeps its counts and goes without one, as
+// GitHub sends large files.
+const PR_ROW_BYTES = 1024 * 1024 - 64 * 1024;
+
+export function fitFilePatches<F extends { patch?: string }>(files: F[], rest: Record<string, unknown>): F[] {
+  const utf8 = new TextEncoder();
+  const size = (value: unknown) => utf8.encode(JSON.stringify(value)).length;
+  const bare = files.map(({ patch: _patch, ...file }) => file as F);
+  let room = PR_ROW_BYTES - size(rest) - size(bare);
+  return files.map((file, i) => {
+    if (file.patch === undefined) return file;
+    const bytes = size(file.patch) + 10;
+    if (bytes > room) return bare[i];
+    room -= bytes;
+    return file;
+  });
+}
+
 export const updatePRFiles = internalMutation({
   args: {
     pr_id: v.id("pull_requests"),
-    files: v.array(v.object({
-      filename: v.string(),
-      status: v.string(),
-      additions: v.number(),
-      deletions: v.number(),
-      changes: v.number(),
-      patch: v.optional(v.string()),
-    })),
+    files: v.array(prFileValidator),
     additions: v.number(),
     deletions: v.number(),
     changed_files: v.number(),
@@ -381,7 +406,7 @@ export const updatePRFiles = internalMutation({
     }
 
     const updates: any = {
-      files: args.files,
+      files: fitFilePatches(args.files, { ...pr, files: undefined }),
       additions: args.additions,
       deletions: args.deletions,
       changed_files: args.changed_files,
@@ -401,6 +426,7 @@ export const updatePRFiles = internalMutation({
     }
 
     await patchPullRequest(ctx, args.pr_id, updates);
+    await scheduleClearOnPrEnd(ctx, args.pr_id, pr.state, args.state);
     return args.pr_id;
   },
 });
@@ -433,6 +459,7 @@ export const updatePRState = internalMutation({
     });
 
     await recordPRMergedActivity(ctx, pr, previousState, args.state);
+    await scheduleClearOnPrEnd(ctx, pr._id, previousState, args.state);
 
     return pr._id;
   },
@@ -455,6 +482,42 @@ export const backfillPullRequestSessions = internalMutation({
   },
 });
 
+/**
+ * Moves every row's behind_by, base_sha, checks, files and commits into
+ * pull_request_parts and strips them from the row (lib/prParts.ts), a page at
+ * a time. Paced: a moved row costs about twice its size in writes (the parts
+ * plus the slimmer row), and these rows reach 185 KB, so the defaults keep the
+ * run near 0.4 MB/s against a 4 MiB/s write limit. Idempotent; a row already
+ * moved is only read. A dry run (the default) counts one page.
+ *   packages/convex/run.sh pull_requests:movePartsOffRows '{"dryRun": false}'
+ */
+export const movePartsOffRows = internalMutation({
+  args: {
+    cursor: v.optional(v.union(v.string(), v.null())),
+    pageSize: v.optional(v.number()),
+    delayMs: v.optional(v.number()),
+    dryRun: v.optional(v.boolean()),
+  },
+  handler: async (ctx, args): Promise<{ scanned: number; moved: number; done: boolean }> => {
+    const pageSize = args.pageSize ?? 4;
+    const dryRun = args.dryRun ?? true;
+    const page = await ctx.db.query("pull_requests").paginate({ cursor: args.cursor ?? null, numItems: pageSize });
+    let moved = 0;
+    for (const row of page.page) {
+      if (!Object.keys(rowPartFields(row)).length) continue;
+      moved++;
+      if (dryRun) continue;
+      await ctx.db.patch(row._id, await moveRowPartFields(ctx, row));
+    }
+    if (!page.isDone && !dryRun) {
+      await ctx.scheduler.runAfter(args.delayMs ?? 2000, internal.pull_requests.movePartsOffRows, {
+        cursor: page.continueCursor, pageSize, delayMs: args.delayMs, dryRun: false,
+      });
+    }
+    return { scanned: page.page.length, moved, done: page.isDone };
+  },
+});
+
 export const getPRsForConversation = query({
   args: {
     conversation_id: v.id("conversations"),
@@ -467,7 +530,7 @@ export const getPRsForConversation = query({
 
     const visible = [];
     for (const pr of await pullRequestsLinkedToConversation(ctx, args.conversation_id)) {
-      if (await canAccessPullRequest(ctx, userId, pr)) visible.push(pr);
+      if (await canAccessPullRequest(ctx, userId, pr)) visible.push(await withPrParts(ctx, pr, PR_LIST_PARTS));
     }
     return visible;
   },
@@ -553,6 +616,8 @@ export const sessionCardPRs = query({
   },
 });
 
+const TIMELINE_READ_BUDGET = 8 * 1024 * 1024;
+
 export const getPRsForTimeline = query({
   args: {
     repository: v.optional(v.string()),
@@ -568,15 +633,49 @@ export const getPRsForTimeline = query({
     // Each team's newest `limit`, merged: reading every PR a team has ran out of
     // memory or time on large teams (~900 failures in 6h, 2026-11-10).
     const repository = args.repository ? normalizeRepository(args.repository) : undefined;
-    const prs = (await Promise.all(memberships.map((membership) => {
-      const newest = ctx.db
-        .query("pull_requests")
-        .withIndex("by_team_updated", (q: any) => q.eq("team_id", membership.team_id))
-        .order("desc");
-      return (repository ? newest.filter((q: any) => q.eq(q.field("repository"), repository)) : newest).take(limit);
-    }))).flat();
+    // A row with its patches reaches 1 MB: the rows go out as list rows (the
+    // store keeps files, commits and checks in pullRequestDetails, fed by the
+    // PR page), and reading stops at a budget under the 16 MiB read cap. Full
+    // rows overran the 8 MiB return limit ~1,200 times in 6h (2026-11-23).
+    let readBytes = 0;
+    const utf8 = new TextEncoder();
+    const teams = new Set(memberships.map((m) => String(m.team_id)));
+    const prs = new Map<string, Record<string, any>>();
+    // Every row read counts against the budget, kept or not. Returns whether it was kept.
+    const keep = (pr: Record<string, any>) => {
+      readBytes += utf8.encode(JSON.stringify(pr)).length;
+      if (!teams.has(String(pr.team_id))) return false;
+      const { files: _files, commits: _commits, checks: _checks, ...row } = pr;
+      prs.set(String(pr._id), row);
+      return true;
+    };
+    const overBudget = () => readBytes > TIMELINE_READ_BUDGET;
 
-    prs.sort((a, b) => b.updated_at - a.updated_at);
-    return prs.slice(0, limit);
+    if (repository) {
+      // One repository reads only its own rows: its open PRs, then its newest
+      // by number. Filtering a team's newest by repository read every PR of
+      // the team's other repositories first, and those rows went uncounted:
+      // 1,598 rows and 100 MB per call, 128 failures in an hour (2026-11-25).
+      const open = ctx.db.query("pull_requests").withIndex("by_repository_state", (q: any) => q.eq("repository", repository).eq("state", "open"));
+      for await (const pr of open) { keep(pr); if (overBudget()) break; }
+      const newest = ctx.db.query("pull_requests").withIndex("by_repository_number", (q: any) => q.eq("repository", repository)).order("desc");
+      let taken = 0;
+      if (!overBudget()) for await (const pr of newest) { if (keep(pr)) taken++; if (taken >= limit || overBudget()) break; }
+    } else {
+      for (const membership of memberships) {
+        const newest = ctx.db
+          .query("pull_requests")
+          .withIndex("by_team_updated", (q: any) => q.eq("team_id", membership.team_id))
+          .order("desc");
+        let taken = 0;
+        for await (const pr of newest) { keep(pr); if (++taken >= limit || overBudget()) break; }
+        if (overBudget()) break;
+      }
+    }
+
+    const rows = [...prs.values()].sort((a, b) => b.updated_at - a.updated_at);
+    // One repository's answer holds every open PR it read, past `limit` (its newest loop already stopped at `limit`):
+    // the Deploys page lists each one, and drops a row it held as open that the answer lacks (it closed).
+    return await Promise.all((repository ? rows : rows.slice(0, limit)).map((pr) => withPrParts(ctx, pr, PR_LIST_PARTS)));
   },
 });

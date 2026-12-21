@@ -7,7 +7,8 @@
 // A decision stays where it is when a person chose its owner (passed,
 // escalated, or asked of named people with --to), when a role holds it, when
 // it is a protected category, a trial's, a hosted assistant's or the areas
-// card itself, when its session is private to its owner, or when nobody
+// card itself, when its session is private to its owner, when its session's
+// own person answers it (decisionRouting ownPersonAnswers), or when nobody
 // covers its project.
 import { v } from "convex/values";
 import { query } from "./functions";
@@ -18,7 +19,7 @@ import { decisionOwnerOf, planShareOut, type ShareOutMove, type ShareOutRow } fr
 import { isProtectedCategory } from "./lib/decisionCategory";
 import { roleOfConversation } from "./lib/actor";
 import { syncDecisionInbox } from "./lib/decisionInbox";
-import { areaProjectsOf, noticeAreaOwner, readLoads, teamAreaMembers, teamReadsDecision } from "./decisionRouting";
+import { areaProjectsOf, noticeAreaOwner, ownPersonAnswers, readLoads, teamAreaMembers, teamReadsDecision } from "./decisionRouting";
 
 type Ctx = { db: any; scheduler?: any };
 type DecisionRow = Doc<"session_decisions">;
@@ -51,6 +52,7 @@ async function movable(ctx: Ctx, d: DecisionRow, teamId: Id<"teams">): Promise<{
   if (!conversation || isHostedAgentType(conversation.agent_type) || (await roleOfConversation(ctx, conversation))) return null;
   const task = d.task_id ? await ctx.db.get(d.task_id) : null;
   if (!teamReadsDecision(conversation, task, d.workflow_run_id, teamId)) return null;
+  if (await ownPersonAnswers(ctx, conversation, teamId)) return null;
   return { conversation, task };
 }
 

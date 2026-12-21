@@ -36,7 +36,7 @@ Check in priority order:
 4. **Integration** — Does this fit with the existing codebase? Correct API usage, proper types, no hallucinated imports.
 5. **Simplicity** — Is this the simplest solution? Unnecessary abstraction, dead code, defensive programming for impossible cases.
 
-Do NOT review for style or formatting — linters handle that.
+Leave style and formatting to the linters.
 
 ### 3. Verdict
 

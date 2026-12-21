@@ -7,11 +7,14 @@ import { useShallow } from "zustand/react/shallow";
 import { MessagePromptPreview } from "./MessagePromptPreview";
 import { MachineKindIcon, MachineSourceLabel, AuthorFace, AuthorTag, HoverPreview } from "./MessageNavPreview";
 import { AvatarImg } from "../lib/avatarCache";
+import { useAuthToken } from "@convex-dev/auth/react";
+import { primeJumpWindow } from "../lib/primeJumpWindow";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { Id } from "@codecast/convex/convex/_generated/dataModel";
 import {
   buildNavigatorRows,
   filterNavigatorRows,
+  shownCurrentId,
   hiddenRowsNoun,
   formatTimeAgo,
   sampleTicks,
@@ -47,6 +50,7 @@ function NavDropdown({
   authorship,
   comments,
   conversationId,
+  loadedIds,
   currentMessageId,
   triggerRect,
   onClose,
@@ -62,6 +66,8 @@ function NavDropdown({
   authorship: NavigatorAuthorship;
   comments: CommentEntry[];
   conversationId: string;
+  // Ids of the messages the feed holds: a jump to one is local.
+  loadedIds: ReadonlySet<string>;
   currentMessageId: string | null;
   triggerRect: DOMRect;
   onClose: () => void;
@@ -69,7 +75,7 @@ function NavDropdown({
   onMouseLeave: () => void;
   pinned: boolean;
   onPin: () => void;
-  onScrollToMessage?: (messageId: string) => void;
+  onScrollToMessage?: (messageId: string, timestamp?: number) => void;
   tab: "messages" | "comments";
   onTabChange: (t: "messages" | "comments") => void;
 }) {
@@ -92,6 +98,12 @@ function NavDropdown({
   const scrollRef = useRef<HTMLDivElement>(null);
   const currentItemRef = useRef<HTMLDivElement>(null);
   useMountEffect(() => setMounted(true));
+
+  const { humanCount, hiddenCount: machineCount, chipLabel } = navigatorHeaderLabels(messages);
+  const attributed = authorship.attributed;
+  const onlyAuthor = attributed && authorKey ? authorship.authors.find((a) => a.key === authorKey) ?? null : null;
+  const filtered = filterNavigatorRows(messages, { search, showHidden: showMachine, authors: authorship, authorKey: onlyAuthor?.key });
+  const highlightId = shownCurrentId(messages, filtered, currentMessageId);
 
   // Keep the highlighted row in view so the list lines up with the prompt
   // at the top of the transcript. On first open with no current row yet,
@@ -116,23 +128,31 @@ function NavDropdown({
       }
       if (sc && !alignedOnceRef.current) sc.scrollTop = sc.scrollHeight;
     });
-  }, [mounted, currentMessageId]);
-
-  const { humanCount, hiddenCount: machineCount, chipLabel } = navigatorHeaderLabels(messages);
-  const attributed = authorship.attributed;
-  const onlyAuthor = attributed && authorKey ? authorship.authors.find((a) => a.key === authorKey) ?? null : null;
-  const filtered = filterNavigatorRows(messages, { search, showHidden: showMachine, authors: authorship, authorKey: onlyAuthor?.key });
+  }, [mounted, highlightId]);
 
   useEffect(() => { setFocusIndex(-1); }, [search, authorKey]);
 
+  // The row carries its message's timestamp, so a jump to a message outside
+  // the loaded window asks the server for one thing (the window around it)
+  // instead of first looking the timestamp up. Resting on a row (the preview's
+  // 250 ms) fetches that window over HTTP (lib/primeJumpWindow), so the click
+  // usually finds it in hand. A row the feed already holds jumps locally and
+  // fetches nothing; a pointer sweeping down the list fetches nothing either.
+  const token = useAuthToken();
+  const prefetchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const prefetchWindow = useCallback((m: NavigatorRow) => {
+    if (!isConvexId(m._id) || loadedIds.has(m._id)) return;
+    primeJumpWindow(conversationId, m.timestamp, token);
+  }, [conversationId, token, loadedIds]);
   const navigateToMessage = useCallback((m: NavigatorRow) => {
+    prefetchWindow(m);
     onPin();
     if (onScrollToMessage) {
-      onScrollToMessage(m._id);
+      onScrollToMessage(m._id, m.timestamp);
     } else {
-      useInboxStore.getState().requestNavigate(conversationId, { scrollToMessageId: m._id });
+      useInboxStore.getState().requestNavigate(conversationId, { scrollToMessageId: m._id, scrollToMessageTimestamp: m.timestamp });
     }
-  }, [conversationId, onPin, onScrollToMessage]);
+  }, [conversationId, onPin, onScrollToMessage, prefetchWindow]);
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -165,6 +185,8 @@ function NavDropdown({
 
   const handleItemHover = useCallback((id: string, el: HTMLElement, msg: NavigatorRow) => {
     setHoveredId(id);
+    if (prefetchTimerRef.current) clearTimeout(prefetchTimerRef.current);
+    prefetchTimerRef.current = setTimeout(() => prefetchWindow(msg), 250);
     if (previewLeaveTimerRef.current) clearTimeout(previewLeaveTimerRef.current);
     if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
     if (!msg.display && !msg.images?.length) return; // nothing to preview (machine row whose parsed body is empty)
@@ -172,7 +194,7 @@ function NavDropdown({
       setHoveredRect(el.getBoundingClientRect());
       setPreviewMsg(msg);
     }, 250);
-  }, []);
+  }, [prefetchWindow]);
 
   const dismissPreview = useCallback(() => {
     if (previewLeaveTimerRef.current) clearTimeout(previewLeaveTimerRef.current);
@@ -189,6 +211,7 @@ function NavDropdown({
   const handleItemLeave = useCallback(() => {
     setHoveredId(null);
     if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
+    if (prefetchTimerRef.current) clearTimeout(prefetchTimerRef.current);
     dismissPreview();
   }, [dismissPreview]);
 
@@ -306,7 +329,7 @@ function NavDropdown({
               </div>
             ) : (
             filtered.map((m, filterIdx) => {
-              const isCurrent = m._id === currentMessageId;
+              const isCurrent = m._id === highlightId;
               const isFocused = filterIdx === focusIndex;
               const isHovered = m._id === hoveredId;
               const isActive = isFocused || isHovered;
@@ -318,15 +341,16 @@ function NavDropdown({
                 return (
                   <div
                     key={m._id}
+                    ref={isCurrent ? currentItemRef : undefined}
                     data-focus-index={filterIdx}
                     onMouseEnter={(e) => handleItemHover(m._id, e.currentTarget, m)}
                     onMouseLeave={handleItemLeave}
                     onClick={() => navigateToMessage(m)}
                     className={`px-3 py-2 cursor-pointer transition-colors ${
-                      isActive ? "bg-sol-blue/15" : "hover:bg-sol-bg-highlight"
+                      isActive ? "bg-sol-blue/15" : isCurrent ? "bg-sol-blue/10" : "hover:bg-sol-bg-highlight"
                     }`}
                   >
-                    <div className={`flex items-start gap-2 transition-opacity ${isActive ? "opacity-100" : "opacity-70"}`}>
+                    <div className={`flex items-start gap-2 transition-opacity ${isActive || isCurrent ? "opacity-100" : "opacity-70"}`}>
                       <span className="w-4 flex-shrink-0 flex justify-end text-sol-violet pt-[2px]">
                         <MachineKindIcon kind={m.kind} />
                       </span>
@@ -482,9 +506,6 @@ function NavDropdown({
   );
 }
 
-/** The fewest asks a message rail is drawn for. */
-const MIN_RAIL = 2;
-
 const NO_PROGRESS = (): (() => void) => () => {};
 
 export function MessageNavButton({
@@ -503,7 +524,7 @@ export function MessageNavButton({
    *  subscription, so a scroll frame redraws the rail only when it moves the
    *  active tick. */
   scrollProgress?: ScrollProgressSignal;
-  onScrollToMessage?: (messageId: string) => void;
+  onScrollToMessage?: (messageId: string, timestamp?: number) => void;
   loadedMessages?: Parameters<typeof mergeNavigatorSources>[1];
 }) {
   const [open, setOpen] = useState(false);
@@ -536,6 +557,10 @@ export function MessageNavButton({
   const messages = useMemo(
     () => mergeNavigatorSources(rawUserMessages, loadedMessages),
     [rawUserMessages, loadedMessages],
+  );
+  const loadedIds = useMemo(
+    () => new Set((loadedMessages ?? []).map((m) => m._id)),
+    [loadedMessages],
   );
   const loadedImages = useInboxStore(useShallow((s) => Object.fromEntries(
     (s.messages[conversationId] ?? [])
@@ -630,7 +655,7 @@ export function MessageNavButton({
   // Skeleton: query in flight on a conversation with multiple messages.
   // Reserves space + gives a subtle pulse so the indicator doesn't pop in
   // late on big/cold conversations.
-  if (isLoading && storeMsgCount >= MIN_RAIL) {
+  if (isLoading && storeMsgCount > 0) {
     const skeletonCount = Math.min(Math.max(storeMsgCount, 6), 16);
     return (
       <div
@@ -644,9 +669,9 @@ export function MessageNavButton({
     );
   }
 
-  if (!messages || total < MIN_RAIL) return null;
+  if (!messages || total === 0) return null;
 
-  const MAX_BARS = 24;
+  const MAX_BARS = 72;
   const hasComments = topLevelComments.length > 0;
 
   return (
@@ -663,13 +688,18 @@ export function MessageNavButton({
         }}
         onMouseEnter={scheduleOpen}
         onMouseLeave={scheduleClose}
-        className={`flex flex-col gap-[3px] items-end justify-center px-2 py-1.5 rounded transition-colors relative ${
+        className={`flex flex-col ${total > 24 ? "gap-[2px]" : "gap-[3px]"} items-end justify-center px-2 py-1.5 rounded transition-colors relative ${
           open ? "text-sol-cyan" : "text-sol-text-dim hover:text-sol-text-secondary"
         }`}
         title={`${humanTotal} message${humanTotal !== 1 ? "s" : ""}${authorship.attributed ? ` (${authorship.authors.map((a) => `${a.count} ${a.label === "You" ? "yours" : `from ${a.label}`}`).join(", ")})` : ""}${machineTotal > 0 ? ` / ${machineTotal} ${hiddenRowsNoun(processed.filter((m) => m.kind !== "user"))}` : ""}${hasComments ? ` / ${topLevelComments.length} comment${topLevelComments.length !== 1 ? "s" : ""}` : ""}`}
       >
         {(() => {
-          const ticks = sampleTicks(processed, MAX_BARS, activeIndex);
+          const ticks = sampleTicks(
+            processed,
+            MAX_BARS,
+            activeIndex,
+            authorship.attributed ? (row) => authorship.byRow.get(row._id)?.key ?? "" : undefined,
+          );
           const here = ticks.findIndex((t) => t.active);
           return ticks.map(({ row: msg, active: isActive }, i) => {
             const hasComment = msg.commentCount > 0;
@@ -685,13 +715,16 @@ export function MessageNavButton({
                   isActive
                     ? "cc-rail-here"
                     : isNear
-                    ? `${hasComment ? "bg-sol-cyan h-[2px]" : "bg-current h-px"} cc-rail-near`
+                    ? `${hasComment ? "bg-sol-orange h-[2px]" : "bg-current h-px"} cc-rail-near`
                     : tone
-                    ? `w-3 ${hasComment ? "h-[2px]" : "h-[1.5px]"} opacity-90`
+                    ? `w-3 ${hasComment ? "h-[2px]" : "h-[1.5px]"} opacity-55`
                     : hasComment
-                    ? "bg-sol-cyan w-3.5 h-[2px] opacity-70"
+                    ? "bg-sol-orange w-3.5 h-[2px] opacity-50"
                     : isMachine
                     ? "bg-current w-2 h-px opacity-20"
+                    : authorship.attributed
+                    // Yours, beside other people's colored ticks.
+                    ? "bg-current w-3 h-[1.5px] opacity-75"
                     : "bg-current w-3 h-px opacity-35"
                 }`}
               />
@@ -705,6 +738,7 @@ export function MessageNavButton({
           authorship={authorship}
           comments={topLevelComments}
           conversationId={conversationId}
+          loadedIds={loadedIds}
           currentMessageId={effectiveId}
           triggerRect={triggerRect}
           onClose={handleClose}

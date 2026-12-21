@@ -109,8 +109,8 @@ export function AnchorPanel() {
           <button
             onClick={openFull}
             className="cc-panel__btn"
-            title={`Open ${name}'s page (its scope, settings and Slack)`}
-            aria-label={`Open ${name}'s page`}
+            title={`Open ${name}'s session`}
+            aria-label={`Open ${name}'s session`}
           >
             <ArrowUpRight className="w-3.5 h-3.5" />
           </button>
@@ -149,7 +149,7 @@ export function AnchorPanel() {
 }
 
 /** The header identity: the role's face, its name, its handle and workspace,
- *  and its status. A click opens the role's page. */
+ *  and its status. A click opens its session. */
 function RootAgentHead({ current, shown, onOpenFull }: { current: AnchorRow | null; shown: ResolvedPin | null; onOpenFull: () => void }) {
   const now = useCoarseNow(30_000);
   const status = deriveAnchorStatus(current, now);
@@ -159,7 +159,7 @@ function RootAgentHead({ current, shown, onOpenFull }: { current: AnchorRow | nu
     <button
       onClick={onOpenFull}
       className="flex items-center gap-2.5 min-w-0 rounded-md px-1 py-0.5 -ml-1 hover:bg-sol-bg-highlight/60 transition-colors text-left"
-      title={shown ? `Open ${name}'s page` : "Set up the workspace's agent"}
+      title={shown ? `Open ${name}'s session` : "Set up the workspace's agent"}
     >
       {current || !shown ? <AnchorAvatar anchor={current} size={28} /> : <SessionPinFace id={shown.conversationId ?? ""} size={28} />}
       <span className="min-w-0">
@@ -264,11 +264,12 @@ export function HeaderPins() {
   );
 }
 
-/** Where a pin's full page lives: a role's page, else the session. */
+/** Where a pin opens in full: its conversation, the same one the panel shows.
+ *  A role still coming online has no conversation yet, so it opens the role's page. */
 function pagePathOf(pin: ResolvedPin | null): string {
+  if (pin?.conversationId) return `/conversation/${pin.conversationId}`;
   const role = pin?.anchor?.role;
-  if (pin?.anchor) return role ? `/org/${role.short_id}` : "/org/workspace";
-  return pin?.conversationId ? `/conversation/${pin.conversationId}` : "/org/workspace";
+  return role ? `/org/${role.short_id}` : "/org/workspace";
 }
 
 /** What the panel opens for a pin. */
@@ -455,7 +456,7 @@ function PinMenu({ state }: { state: ReturnType<typeof useContextMenu<ResolvedPi
             {pin && (
               <>
                 <CtxHeader title={pin.name} />
-                <CtxItem icon={ArrowUpRight} onSelect={() => router.push(pagePathOf(pin))}>Open {pin.name}&apos;s page</CtxItem>
+                <CtxItem icon={ArrowUpRight} onSelect={() => router.push(pagePathOf(pin))}>Open {pin.name}&apos;s session</CtxItem>
                 {id && <CtxItem icon={PinOff} onSelect={() => toggleHeaderPin(id.kind, id.id)}>Unpin from header</CtxItem>}
                 <CtxSeparator />
               </>

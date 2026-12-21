@@ -13,9 +13,19 @@
  * and logged, for a person to decide.
  *
  * "In use" is the server's roster of live sessions this device runs
- * (cloud:hostSessions); a path any of them sits in is never touched. A line
- * run's worktree is also in use while a live run works in it (`runTreesInUse`),
- * and goes once none does, whatever it holds (worktreeGc.ts).
+ * (cloud:hostSessions); a path any of them sits in is never touched. A session
+ * that runs `cast ws acquire` from the main checkout never sits in its worktree,
+ * so a worktree is also in use while a live session the workspace recorded
+ * (recordWorkspaceSession) runs, or while any process works inside it: a clean
+ * one went from under a live session's eval replays twice in one night
+ * (jx7cs6z:998, 2026-12-10). A process works inside a tree when its working
+ * directory is there or its command line names a path there: Union's Land runs
+ * `bun <tree>/.../line.ts` from the change's worktree, and a clean tree of main
+ * went from under a push station that way (ct-113015, 2026-12-16). A line run's
+ * worktree is also in use while a live run works in it (`runTreesInUse`), and
+ * goes once none does, whatever it holds (worktreeGc.ts). Only worktrees are
+ * judged: in any other directory there (Union keeps its tree markers in one),
+ * git would answer for the main checkout instead.
  */
 
 import * as fs from "node:fs";
@@ -23,7 +33,7 @@ import * as path from "node:path";
 import { execFileAsync } from "./proc.js";
 import { LANDED_REF, MOVE_CLONE_RE } from "./remote/session-move.js";
 import { releaseSessionWorktree, type GcVerdict, type RunTreesInUse } from "./worktreeGc.js";
-import { sweepTrashAtLowPriority, TRASH_GRACE_MS, TRASH_PREFIX } from "./workspace/trash.js";
+import { removeAtLowPriority, SWEEPING_PREFIX, sweepTrashAtLowPriority, TRASH_GRACE_MS, TRASH_PREFIX } from "./workspace/trash.js";
 
 async function git(cwd: string, args: string[]): Promise<string> {
   const { stdout } = await execFileAsync("git", ["-C", cwd, ...args], { encoding: "utf-8", timeout: 60_000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
@@ -32,6 +42,21 @@ async function git(cwd: string, args: string[]): Promise<string> {
 
 const isRepo = (dir: string) => fs.existsSync(path.join(dir, ".git"));
 const inUse = (dir: string, paths: readonly string[]) => paths.some((p) => p === dir || p.startsWith(`${dir}/`));
+
+/**
+ * Whether a command line names `dir` or a path under it, as an argument or
+ * inside one (`--root=<dir>/x`). A tmux server keeps the command line of the
+ * client that started it (`new-session -c <dir>`) for as long as it lives, so
+ * it names nothing it uses; its panes count by their own working directories.
+ */
+function namesPath(cmd: string, dir: string): boolean {
+  if (/^(?:\S*\/)?tmux(?:\s|$)/.test(cmd)) return false;
+  for (let at = cmd.indexOf(dir); at >= 0; at = cmd.indexOf(dir, at + 1)) {
+    const next = cmd.charAt(at + dir.length);
+    if (next === "" || next === "/" || /[\s"']/.test(next)) return true;
+  }
+  return false;
+}
 
 /** Why a move clone must stay, or null when it may go. */
 export async function moveCloneKeepReason(dir: string): Promise<string | null> {
@@ -45,10 +70,26 @@ export async function moveCloneKeepReason(dir: string): Promise<string | null> {
 
 export type SweepResult = { released: string[]; kept: Array<{ path: string; reason: string }> };
 
-type SweepOpts = { inUsePaths: readonly string[]; runTreesInUse?: RunTreesInUse; log: (m: string) => void };
+type SweepOpts = {
+  inUsePaths: readonly string[];
+  /** Agent session ids live on this device: a workspace one of them acquired stays. */
+  liveSessionIds?: ReadonlySet<string>;
+  /** Every process's cwd, or null when that cannot be read (then nothing goes on that ground). */
+  processCwds?: () => Promise<string[] | null>;
+  /** Every process's command line, or null when that cannot be read (likewise). */
+  processArgs?: () => Promise<string[] | null>;
+  runTreesInUse?: RunTreesInUse;
+  log: (m: string) => void;
+};
 
 export async function sweepHostDisk(opts: SweepOpts & { workDir: string; checkouts?: readonly string[] }): Promise<SweepResult> {
   const result: SweepResult = { released: [], kept: [] };
+  // Read once per sweep, and only when a worktree asks.
+  let cwds: Promise<string[] | null> | null = null;
+  let args: Promise<string[] | null> | null = null;
+  const read = opts.processCwds ?? (async () => (await import("./land/scan.js")).readProcessCwds());
+  const readArgs = opts.processArgs ?? (async () => (await import("./land/scan.js")).readProcessArgs());
+  opts = { ...opts, processCwds: () => (cwds ??= read().catch(() => null)), processArgs: () => (args ??= readArgs().catch(() => null)) };
   let entries: string[] = [];
   try { entries = fs.readdirSync(opts.workDir); } catch { return result; }
   for (const name of entries) {
@@ -64,7 +105,11 @@ export async function sweepHostDisk(opts: SweepOpts & { workDir: string; checkou
       result.kept.push({ path: dir, reason });
       continue;
     }
-    fs.rmSync(dir, { recursive: true, force: true });
+    await removeAtLowPriority([dir]);
+    if (fs.existsSync(dir)) {
+      result.kept.push({ path: dir, reason: "its delete did not finish; the next sweep tries again" });
+      continue;
+    }
     opts.log(`[DISK] released move clone ${dir}`);
     result.released.push(dir);
   }
@@ -74,6 +119,22 @@ export async function sweepHostDisk(opts: SweepOpts & { workDir: string; checkou
   return result;
 }
 
+/** Why a worktree no live session sits in is still in use, or null. */
+async function workspaceUseReason(repo: string, wt: string, opts: SweepOpts): Promise<string | null> {
+  const { listStates } = await import("./workspace/contract.js");
+  const state = listStates(repo).find((s) => path.resolve(s.path) === wt);
+  // Kept between a target's deploys so a send needs no checkout and install (deployAtCommit.ts keptTree).
+  if (state?.purpose?.kind === "deploy-tree") return "a deploy target's kept tree";
+  if (state?.sessions?.some((s) => opts.liveSessionIds?.has(s))) return "a live session acquired it";
+  const cwds = await opts.processCwds?.();
+  if (cwds === null) return "could not read which processes sit in it";
+  if (cwds && inUse(wt, cwds)) return "a running process sits in it";
+  const args = await opts.processArgs?.();
+  if (args === null) return "could not read which processes name it";
+  if (args?.some((cmd) => namesPath(cmd, wt))) return "a running process names a path in it";
+  return null;
+}
+
 async function sweepWorktrees(repo: string, opts: SweepOpts, result: SweepResult): Promise<void> {
   const root = path.join(repo, ".codecast", "worktrees");
   let names: string[] = [];
@@ -81,7 +142,12 @@ async function sweepWorktrees(repo: string, opts: SweepOpts, result: SweepResult
   for (const name of names) {
     if (name.startsWith(TRASH_PREFIX)) continue;
     const wt = path.join(root, name);
-    if (!fs.statSync(wt).isDirectory() || inUse(wt, opts.inUsePaths)) continue;
+    if (!fs.statSync(wt).isDirectory() || !isRepo(wt) || inUse(wt, opts.inUsePaths)) continue;
+    const using = await workspaceUseReason(repo, wt, opts).catch((err) => `could not tell who uses it: ${String(err).slice(0, 80)}`);
+    if (using) {
+      result.kept.push({ path: wt, reason: using });
+      continue;
+    }
     const verdict: GcVerdict = await releaseSessionWorktree(wt, opts.log, undefined, opts.runTreesInUse).catch((err) => ({ action: "kept" as const, name, path: wt, reason: String(err).slice(0, 120) }));
     if (verdict.action === "released") result.released.push(wt);
     else if (verdict.action === "kept") result.kept.push({ path: wt, reason: verdict.reason });
@@ -89,5 +155,11 @@ async function sweepWorktrees(repo: string, opts: SweepOpts, result: SweepResult
   const trash = await sweepTrashAtLowPriority(root);
   if (trash.swept.length) opts.log(`[DISK] deleted ${trash.swept.length} destroyed worktree(s) in ${root}`);
   result.released.push(...trash.swept);
-  result.kept.push(...trash.young.map((p) => ({ path: p, reason: `destroyed under ${TRASH_GRACE_MS / 60_000} min ago` })));
+  // A tree this pass released sits in the trash while its background delete runs: it counts as released, never also as kept.
+  const trashedBefore = new Set(names.filter((n) => n.startsWith(TRASH_PREFIX)));
+  for (const p of trash.young) {
+    const name = path.basename(p);
+    if (name.startsWith(SWEEPING_PREFIX)) result.kept.push({ path: p, reason: "an earlier sweep is deleting it" });
+    else if (trashedBefore.has(name)) result.kept.push({ path: p, reason: `destroyed under ${TRASH_GRACE_MS / 60_000} min ago` });
+  }
 }

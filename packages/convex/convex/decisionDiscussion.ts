@@ -22,7 +22,7 @@ import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import { findDecision, peopleFor, userMayRead } from "./sessionDecisions";
-import { projectLeadRole } from "./lib/orgAccess";
+import { routingLeadRole } from "./lib/orgAccess";
 import { reachableRole } from "./pendingMessages";
 import { workspaceAnchorFor } from "./anchors";
 import { isToolResultCarrier, parseDecisionDiscussion } from "@codecast/shared/contracts";
@@ -70,7 +70,7 @@ export async function decisionOwner(ctx: Ctx, row: Pick<DecisionRow, "conversati
   if (await answersForItself(ctx, starter)) return { conversation: starter, via: "run" };
   const taskId = row.task_id ?? run?.task_id;
   const task = taskId ? await ctx.db.get(taskId) : null;
-  const lead = await projectLeadRole(ctx, task);
+  const lead = await routingLeadRole(ctx, task);
   const leadSession = lead ? (await reachableRole(ctx, lead._id))?.standing : null;
   if (leadSession && !leadSession.inbox_killed_at) return { conversation: leadSession, via: "lead" };
   const teamId = asker?.team_id ?? run?.team_id ?? task?.team_id;

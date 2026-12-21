@@ -35,7 +35,7 @@
 // `scopes` names which of the two a connector can bind to; Gmail is personal
 // by nature (mail belongs to a person), the rest take either.
 
-export const APP_IDS = ["slack", "github", "gmail", "linear", "notion", "sentry", "posthog", "app"] as const;
+export const APP_IDS = ["slack", "github", "gmail", "linear", "notion", "sentry", "posthog", "app", "kaneo"] as const;
 
 export type AppId = (typeof APP_IDS)[number];
 
@@ -48,7 +48,7 @@ export type AppConnectKind = "oauth-popup" | "github-app-install" | "token-paste
  * connection card, the CLI disconnect and the web revoke all find these rows
  * the same way instead of each naming providers.
  */
-export const APP_INSTALLATION_APPS: readonly AppId[] = ["linear", "notion", "sentry", "posthog", "app"];
+export const APP_INSTALLATION_APPS: readonly AppId[] = ["linear", "notion", "sentry", "posthog", "app", "kaneo"];
 
 export function isAppInstallationApp(id: AppId): boolean {
   return APP_INSTALLATION_APPS.includes(id);
@@ -107,7 +107,20 @@ export interface AppDescriptor {
    * over the config fields (`{host}`), and the scopes it needs for what the
    * connector reads and does.
    */
-  tokenHelp?: { createUrl: string; scopes: readonly string[] };
+  tokenHelp?: {
+    createUrl: string;
+    scopes: readonly string[];
+    /** The key carries no scopes: it acts as the person who made it. `scopes` is then empty. */
+    unscoped?: boolean;
+  };
+  /**
+   * token-paste only: the service runs at an address the person types (a
+   * self-hosted tracker), so the form asks for a base URL and optional request
+   * headers beside the token. Both are stored encrypted and never shown again
+   * (docs/architecture/issue-sync.md S11). `{base_url}` in `tokenHelp.createUrl`
+   * is what was typed.
+   */
+  endpoint?: { placeholder: string; required: boolean };
   /**
    * token-paste only: the connection works without a token. An app connector
    * is called with codecast's signature on every request (codecastSignature.ts),
@@ -221,6 +234,22 @@ export const APP_DESCRIPTORS: Record<AppId, AppDescriptor> = {
       { key: "host", label: "Host", flag: "host", default: "https://us.posthog.com", placeholder: "https://us.posthog.com" },
     ],
   },
+  kaneo: {
+    id: "kaneo",
+    name: "Kaneo",
+    tagline: "Keep a self-hosted Kaneo board in step with the code agents ship.",
+    bullets: [
+      "Import a Kaneo project as a codecast project, its tasks as tasks",
+      "Write a task's title, status, priority, assignee and comments back",
+      "Reach a board behind an access gateway with the headers you set",
+    ],
+    connectKind: "token-paste",
+    scopes: ["team", "personal"],
+    tokenLabel: "API key",
+    tokenHelp: { createUrl: "{base_url}/dashboard/settings/account/developer", scopes: [], unscoped: true },
+    tokenConfig: [],
+    endpoint: { placeholder: "https://kaneo.example.com", required: true },
+  },
   app: {
     id: "app",
     name: "Your app",
@@ -263,6 +292,11 @@ export type AppConnectionStatus =
       at: number;
       /** The external account it is bound to (Slack workspace name, GitHub org). */
       detail?: string;
+      /**
+       * A self-hosted app's own address and headers: which are set, never what
+       * they are. Both are secrets, so a card can only say "set" or "not set".
+       */
+      endpoint?: { base_url: boolean; headers: boolean };
       /**
        * Present when an existing revoke path can take this connection down FOR
        * THIS CALLER — the id that path accepts (GitHub: the

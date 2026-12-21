@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { jobVerdict, launchdJobState, wantsInteractivePriority } from "./interactiveJob.js";
+import { jobVerdict, launchdJobState, treeSignature, wantsInteractivePriority } from "./interactiveJob.js";
 import { EXIT_INFRA } from "./infraExit.js";
 
 test("cloud placement and the host verbs that build, upload or mirror run at Interactive priority; everything else stays put", () => {
@@ -21,7 +21,7 @@ test("a job's own exit code passes through; a SIGKILL is the tool's failure, wit
 });
 
 test("launchctl print says whether the job runs, and how it ended when it does not", () => {
-  expect(launchdJobState(0, "\tstate = running\n\tpid = 4\n")).toEqual({ running: true, detail: null });
+  expect(launchdJobState(0, "\tstate = running\n\tpid = 4\n")).toEqual({ running: true, detail: null, pid: 4 });
   expect(launchdJobState(0, "\tstate = not running\n\tlast exit code = 0\n")).toEqual({ running: false, detail: "last exit code 0" });
   expect(launchdJobState(0, "\tstate = not running\n\tlast terminating signal = Killed: 9\n")).toEqual({ running: false, detail: "last signal: Killed: 9" });
   expect(launchdJobState(113, "")).toEqual({ running: false, detail: null });
@@ -30,4 +30,14 @@ test("launchctl print says whether the job runs, and how it ended when it does n
   expect(launchdJobState(5, "")).toEqual({ running: true, detail: null });
   // A job still being spawned on a loaded machine has not ended.
   expect(launchdJobState(0, "\tstate = spawn scheduled\n")).toEqual({ running: true, detail: null });
+});
+
+// Land judges a relayed deploy by its launchd job's own processes (land/stepProgress.ts), read as a tree from the job's pid.
+test("treeSignature keeps the job's tree alone: its processes and their CPU, never the relay's", () => {
+  const ps = ["  1     0 1:00.00", " 50     1 0:01.00", " 60    50 0:02.50", " 61    60 0:00.10", " 70     1 0:09.99", "garbage"].join("\n");
+  expect(treeSignature(ps, 50)).toBe("50:0:01.00 60:0:02.50 61:0:00.10");
+  expect(treeSignature(ps, 99)).toBe("");
+  // A grandchild spending CPU changes it; the relay (70) spending CPU does not.
+  expect(treeSignature(ps.replace("0:00.10", "0:00.20"), 50)).not.toBe(treeSignature(ps, 50));
+  expect(treeSignature(ps.replace("0:09.99", "0:10.50"), 50)).toBe(treeSignature(ps, 50));
 });

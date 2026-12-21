@@ -2,6 +2,7 @@ import { execFileSync } from "../proc.js";
 import { MANIFEST_SIGNED_SH, RELEASE_MANIFEST_SIGNING, manifestSignedByPinnedKey } from "../releaseTrust.js";
 import { SHARED_HOST_MARKER } from "../remote/sharedHostGuard.js";
 import { sshBase, sshDestination, type RemoteHost } from "../remote/session-move.js";
+import { CLI_RELEASE_REPOSITORY } from "@codecast/shared/contracts/deploys";
 
 /**
  * What a host runs: the published release (the default), which updates itself
@@ -83,7 +84,7 @@ export function releaseFor(version: string, fetch: (url: string) => string = fet
   if (latest?.version === version) return latest;
   const digests: Record<string, string> = {};
   try {
-    const assets = github(`https://api.github.com/repos/codecast-sh/codecast/releases/tags/v${version}`)?.assets;
+    const assets = github(`https://api.github.com/repos/${CLI_RELEASE_REPOSITORY}/releases/tags/v${version}`)?.assets;
     for (const a of Array.isArray(assets) ? assets : []) {
       const m = typeof a?.digest === "string" ? /^sha256:([0-9a-f]{64})$/.exec(a.digest) : null;
       if (typeof a?.name === "string" && m) digests[a.name] = m[1]!;
@@ -92,7 +93,7 @@ export function releaseFor(version: string, fetch: (url: string) => string = fet
   if (!Object.keys(digests).length) throw new Error(`could not read the asset digests of GitHub release v${version}, which confirm cast ${version}'s binaries`);
   let commits: string[] = [];
   try {
-    const listed = github(`https://api.github.com/repos/codecast-sh/codecast/commits?sha=v${version}&per_page=${RELEASE_COMMIT_SEARCH}`);
+    const listed = github(`https://api.github.com/repos/${CLI_RELEASE_REPOSITORY}/commits?sha=v${version}&per_page=${RELEASE_COMMIT_SEARCH}`);
     commits = Array.isArray(listed) ? listed.map((c: any) => c?.sha).filter((sha: unknown): sha is string => typeof sha === "string" && /^[0-9a-f]{40}$/.test(sha)) : [];
   } catch { /* named below */ }
   if (!commits.length) throw new Error(`could not read the history of GitHub tag v${version}, which locates cast ${version}'s release objects`);
@@ -135,7 +136,10 @@ cp "$stage/latest.json" "$stage/manifest.json"`;
   return `set -euo pipefail
 export PATH="$HOME/.local/bin:$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
 stage=$(mktemp -d)
-trap 'rm -rf "$stage"' EXIT
+# The staged binary goes too: a run that fails or is killed before its rename
+# would otherwise leave a whole binary's worth under a name no run reuses.
+next=""
+trap 'rm -rf "$stage"; [ -z "$next" ] || rm -f "$next"' EXIT
 ${manifest}
 python3 - "$stage" '${platform}' <<'PY'
 import hashlib, json, os, platform, re, subprocess, sys
@@ -170,9 +174,12 @@ actual=$("$stage/cast" --version)
 mkdir -p "$HOME/.local/bin"
 target="$HOME/.local/bin/cast"
 if [ -e "$target" ] && [ ! -e "$target.before-remote-release" ]; then cp -p "$target" "$target.before-remote-release"; fi
-cp "$stage/cast" "$target.next"
-chmod 755 "$target.next"
-mv -f "$target.next" "$target"
+# Several machines prepare one host, sometimes at once: each run stages under
+# its own name beside the target, so the rename swaps in one whole binary.
+next=$(mktemp "$target.next.XXXXXX")
+cp "$stage/cast" "$next"
+chmod 755 "$next"
+mv -f "$next" "$target"
 ln -sf cast "$HOME/.local/bin/codecast"
 ${platform === "linux" && systemLinks ? `# A shared host keeps /usr/local/bin free of links into homes (docs/architecture/shared-hosts.md).
 if [ ! -e ${SHARED_HOST_MARKER} ]; then sudo ln -sf "$target" /usr/local/bin/cast; sudo ln -sf "$target" /usr/local/bin/codecast; fi` : ""}

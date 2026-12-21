@@ -5,15 +5,17 @@ import * as policy from "../hibernation.js";
 import { functionBlock } from "./sourceRegion.js";
 import { withTmuxSession } from "../tmuxRoute.js";
 import { releasePromptHold } from "../pendingPromptHold.js";
+import { spendCompactionVerdict } from "../idleCompactionVerdict.js";
 
 const names = [
-  "collectHibernationCandidates", "hibernationRefusalReason", "hibernateSessionNow", "runHibernationPass",
+  "collectHibernationCandidates", "hibernationCandidate", "hibernateSessionNow", "runHibernationPass",
+  "hibernationPassOnce", "hibernationPasses", "sdkHibernationCandidate", "parkSdkCandidate",
   "attemptHibernation", "previewHibernation", "refuseTarget", "takeTargetRefusal", "hibernationLocalUnchanged",
   "trackSessionPaneForTests", "sessionParkStateForTests", "setSyncServiceForTests",
   "wakeStatusAfterPark", "clearHibernationPark", "forgetHibernationPark", "clearSessionTrackingForKill",
   "subagentParentSessionFromPath", "noteSubagentActivity", "subagentActiveAgoMs", "resetSubagentActivityForTests",
   "sendAgentStatus", "markTurnStarted", "statusFlipStartsTurn", "statusFlipEndsTurn", "reapOneTerminal", "withTmuxLock", "injectViaTmux",
-  "knownAgentStatus",
+  "knownAgentStatus", "noteHibernationRefusal",
 ] as const;
 
 type PublicNames = Extract<typeof names[number], keyof typeof import("../daemon.js")>;
@@ -31,6 +33,9 @@ type HarnessApi = Pick<typeof import("../daemon.js"), PublicNames> & {
 
 export function createHibernationHarness() {
   const source = readFileSync(new URL("../daemon.ts", import.meta.url), "utf8");
+  // The refusal registry, pass queue and expected exits live in hibernation.ts: each harness starts with none recorded.
+  policy.resetHibernationRefusalsForTests();
+  policy.expectedHibernationExits.clear();
   const effects: Array<{ kind: string; args: unknown[] }> = [];
   const record = (kind: string) => (...args: unknown[]) => { effects.push({ kind, args }); };
   const forbidden = (kind: string) => (...args: unknown[]): never => {
@@ -41,6 +46,7 @@ export function createHibernationHarness() {
     ...policy, path, ACTIVE_AGENT_STATUSES, DECLARED_VERDICT_STATUSES, MID_TURN_AGENT_STATUSES, SETTLE_VERDICT_STATUSES,
     // The real hold registry: a settle releases the hold a test placed, and is a no-op otherwise.
     releasePromptHold,
+    spendCompactionVerdict,
     isSupersededAppServerSession: () => false,
     keystrokeInference: { cancel: () => {} },
     serializeSessionStatus: (_id: string, fn: () => Promise<unknown>) => fn(),
@@ -58,7 +64,7 @@ export function createHibernationHarness() {
     agentStatusOnDisk: () => undefined,
     productionHibernationIo: Object.fromEntries([
       "policy", "tmuxSessions", "awakeIdleMs", "subagentActiveAgoMs", "conversationIds",
-      "askSidecarMtimeMs", "transcriptLastRealMs", "lifecycle", "canReapPidTree", "deliveryActive", "park", "now",
+      "askSidecarMtimeMs", "transcriptLastRealMs", "transcriptIdleMs", "lifecycle", "canReapPidTree", "deliveryActive", "park", "now",
     ].map((key) => [key, forbidden(`production-${key}`)])),
     summarizeReapSkips: (skips: string[]) => skips.join(","),
   };
@@ -67,7 +73,7 @@ export function createHibernationHarness() {
     "sessionProcessCache", "resumeInFlight", "resumeInFlightStarted", "lastWorkingStatusSent", "turnStartedAt",
     "lastAgentStatusSentAt", "turnCompletedAtBySession",
     "pendingOpenTaskReports", "lastOpenTasksSentJson", "tmuxTargetLocks",
-    "hibernationInFlight", "hibernationEvidenceJobs", "hibernationRefusedAt", "expectedHibernationExits", "pendingHibernationStamps", "hibernationStampCleared", "lastTargetRefusal",
+    "hibernationInFlight", "hibernationEvidenceJobs", "pendingHibernationStamps", "hibernationStampCleared", "lastTargetRefusal",
   ].map((name) => `const ${name} = new Map();`).join("\n");
   const sets = ["managedHeartbeatSessions", "hibernatedSessions", "restartingSessionIds", "abandonedEvidenceJobs"]
     .map((name) => `const ${name} = new Set();`).join("\n");
@@ -76,7 +82,10 @@ export function createHibernationHarness() {
     ${maps}
     ${sets}
     let syncServiceRef = null;
+    // No SDK backend in this world: every session is a pane.
+    let claudeSdkBackend = null;
     const SUBAGENT_ACTIVITY_MAX_ENTRIES = 500;
+    let subagentCoverageLostAt = -Infinity;
     const WORKING_STATUS_THROTTLE_MS = 10_000;
     const TMUX_LOCK_WAIT_MS = 60_000;
     const HIBERNATION_ATTEMPT_TIMEOUT_MS = 15_000;

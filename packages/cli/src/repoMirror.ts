@@ -21,6 +21,7 @@
 import { execFile } from "./proc.js";
 import { promisify } from "node:util";
 import { createHash } from "node:crypto";
+import * as fs from "node:fs";
 import * as path from "node:path";
 import { extractRepoFromRemoteUrl, repositoryKeyOfRemote } from "@codecast/shared/contracts";
 import { extractSessionTrailer } from "@codecast/shared/blame";
@@ -43,7 +44,8 @@ const NUL = "\x00";
 const RS = "\x1e";
 const US = "\x1f";
 
-export type GitRunner = (cwd: string, args: string[]) => Promise<string>;
+/** `signal` ends the read early; a runner that takes none simply runs to its end. */
+export type GitRunner = (cwd: string, args: string[], signal?: AbortSignal) => Promise<string>;
 
 export interface MirrorRow {
   kind: string;
@@ -79,11 +81,13 @@ export interface RepoMirror {
   commits: MirrorCommit[];
 }
 
-export async function runGit(cwd: string, args: string[]): Promise<string> {
+/** With `signal`, the read ends when it aborts: the running git is killed. */
+export async function runGit(cwd: string, args: string[], signal?: AbortSignal): Promise<string> {
   const { stdout } = await execFileAsync("git", ["-C", cwd, ...args], {
     encoding: "utf-8",
     timeout: GIT_TIMEOUT_MS,
     maxBuffer: 32 * 1024 * 1024,
+    signal,
   });
   return stdout;
 }
@@ -484,6 +488,16 @@ export interface LocalReadRequest {
   params: Record<string, any>;
 }
 
+/**
+ * Whether this machine may answer a read request: the checkout is here, and the
+ * server asking (the default's: the daemon subscribes to no other) may be told
+ * about its folder. A folder another server's rule owns goes unanswered rather
+ * than answered to the wrong server (servers/scope.ts).
+ */
+export async function mayAnswerLocalRead(request: Pick<LocalReadRequest, "root">, exists: (folder: string) => boolean = fs.existsSync): Promise<boolean> {
+  return exists(request.root) && (await import("./servers/resolve.js")).folderIsServedHere(request.root);
+}
+
 export interface DiffFileRow {
   filename: string;
   status: string;
@@ -497,6 +511,29 @@ export type LocalReadAnswer =
   | { row: MirrorRow }
   | { commit: { files: DiffFileRow[]; additions: number; deletions: number } }
   | { error: string };
+
+/** Longest a decline waits for a sibling machine's decline to land first. */
+export const LOCAL_READ_DECLINE_SPREAD_MS = 3000;
+
+/**
+ * Whether this daemon should still send its decline. Every machine one person
+ * runs (a laptop and its cloud hosts) publishes the same repository and
+ * declines the same request at the same instant, and all those identical
+ * writes collide on the one request row. The server keeps one decline per
+ * person, so the machines spread theirs out and send one only while the
+ * request is still pending for this person: once a sibling's decline lands,
+ * the subscription stops listing it here. The spread stays well inside the
+ * server's grace window before GitHub takes the read.
+ */
+export async function shouldSendDecline(
+  requestId: string,
+  stillPending: (id: string) => boolean,
+  wait: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
+  random: () => number = Math.random,
+): Promise<boolean> {
+  await wait(Math.floor(random() * LOCAL_READ_DECLINE_SPREAD_MS));
+  return stillPending(requestId);
+}
 
 const IMAGE_RE = /\.(png|jpe?g|webp|gif|ico|avif)$/i;
 /** Same cap as the GitHub blob fetcher: past it the row says how big, not what. */

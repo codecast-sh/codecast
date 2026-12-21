@@ -4,9 +4,12 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { workspaceGrantsAccess } from "./lib/accessKeys";
 import { nextShortId } from "./counters";
 import { enqueueConfigCommand } from "./users";
+import { ownDevice } from "./lib/ownDevice";
 import { DEPLOY_SHORT_ID_PREFIX, liveDeploys } from "@codecast/shared/contracts/deploys";
-import { canRedeploySha, commitTouchesTarget } from "@codecast/shared/contracts/deployTargets";
+import { canRedeploySha, commitRowFiles, commitTouchesTarget, isLiveVersionBump, NOT_YOUR_MACHINE } from "@codecast/shared/contracts/deployTargets";
 import { teamKey } from "./deployTargetsCi";
+import { refuseWhilePaused } from "./deployPause";
+import { kickDispatch, sendsThroughGithub } from "./deployDispatch";
 import { COMMITS_MAX, commitBySha, deployCommitsOf, devPushOver, mainCommitsAfter, repositoryArg, targetDeploys, targetRows } from "./deployTargetsState";
 
 /**
@@ -20,7 +23,7 @@ import { COMMITS_MAX, commitBySha, deployCommitsOf, devPushOver, mainCommitsAfte
 export async function requestTargetDeployCore(
   ctx: any,
   userId: Id<"users">,
-  args: { team_id: Id<"teams">; target: string; repository?: string; action?: "deploy" | "redeploy" | "rollback"; of?: string; sha?: string; here?: boolean; cli?: boolean; client_key?: string; request_id?: string },
+  args: { team_id: Id<"teams">; target: string; repository?: string; action?: "deploy" | "redeploy" | "rollback"; of?: string; sha?: string; here?: boolean; cli?: boolean; auto?: boolean; client_key?: string; request_id?: string; actor?: string; paused?: boolean },
 ): Promise<{ _id: string; short_id: string; target: string; action: string; sha: string | null; commits: number }> {
   const workspace = teamKey(args.team_id);
   if (!(await workspaceGrantsAccess(ctx, userId, workspace))) throw new Error("Not a member of that team");
@@ -32,10 +35,28 @@ export async function requestTargetDeployCore(
   const action = args.action ?? "deploy";
   if (t.runs === "push") throw new Error(`${name} deploys itself when main moves; there is nothing to send from here`);
   if (!t.command) throw new Error(`${name} names no command`);
-  if (!args.here && (!t.device_id || !t.root)) throw new Error(`No machine publishes ${name}, so nothing can run it`);
+  // A pause lets only a rollback through.
+  if (action !== "rollback") await refuseWhilePaused(ctx, workspace, t.repository);
+  // A target whose deploys run as a workflow is sent through codecast's GitHub app (DP18): a rollback always, any other
+  // deploy when no machine publishes the target.
+  const viaGithub = !args.here && sendsThroughGithub(t) && (action === "rollback" || !t.device_id || !t.root);
+  if (!args.here && !viaGithub && (!t.device_id || !t.root)) throw new Error(`No machine publishes ${name}, so nothing can run it`);
+  // Codecast's rollback pauses production first and names what ends it (deployRollback.rollbackCore, DP19).
+  if (viaGithub && action === "rollback" && !args.paused) throw new Error(`A rollback of ${name} pauses production first: cast line deploy rollback --reason "<why>", or Roll back on the Deploys page`);
+  // Only a machine's owner can send it commands (enqueueConfigCommand), so a send goes as whoever asks, and must be
+  // theirs. Codecast's rollback (paused first, by someone deployRollback found holds the pause) goes as the target's
+  // publisher, as an automatic send does: whoever holds the pause rolls back from any machine (drill ct-100367).
+  // Refused before anything is written: a deploy written first stays "requested" with nothing to run it once an
+  // automatic send catches the throw, and refuses every send after it (codecast's cli target, 2026-12-16).
+  const sender: Id<"users"> = action === "rollback" && args.paused ? t.publisher_user_id : userId;
+  const notYours = (why: string) => new Error(`${name} runs on the machine that published it, ${NOT_YOUR_MACHINE}: ask its owner, or run \`cast line deploy --target ${name} --go\` there (${why})`);
+  if (!args.here && !viaGithub && !(await ownDevice(ctx, sender, t.device_id!))) throw notYours("That machine is not yours: only its owner can send it commands");
   const deploys = await targetDeploys(ctx, workspace, name);
   const open = deploys.find((d) => (d.status === "requested" || d.status === "running") && (!d.repository || d.repository === t.repository));
-  if (open) throw new Error(`${open.short_id} is already going out to ${name} (${open.status}); wait for it to finish`);
+  // A rollback queues behind what is going out instead of being refused: on GitHub's queue, or, for codecast's own
+  // rollback (paused first), on the machine: the row names the open deploy (waits_for) and its Send waits until that one
+  // ends, while the pause cancels it if it has not begun sending (cancelForPause).
+  if (open && !(action === "rollback" && (viaGithub || args.paused))) throw new Error(`${open.short_id} is already going out to ${name} (${open.status}); wait for it to finish`);
   // What a deploy goes on from, a rollback goes back from, and "already live" means: the deploy that went live last.
   const lives = liveDeploys(deploys, { repository: t.repository });
   const live = lives[0];
@@ -48,7 +69,8 @@ export async function requestTargetDeployCore(
       : lives.find((d) => d._id !== live?._id && d.sha && d.sha !== live?.sha);
     if (!of?.sha) throw new Error(args.of ? `No deploy ${args.of} of ${name} with a sha` : `No earlier live deploy of ${name} to go back to`);
     if (action === "redeploy" && !canRedeploySha(t)) throw new Error(`${name}'s command sends the tree it runs in, not a sha: it cannot redeploy ${of.short_id}${t.rollback ? "; use its rollback" : ""}`);
-    if (action === "rollback" && !t.rollback) throw new Error(`${name} names no rollback command`);
+    if (action === "rollback" && !viaGithub && !t.rollback) throw new Error(`${name} names no rollback command`);
+    if (action === "rollback" && viaGithub && !t.rollback_inputs) throw new Error(`${name} names no rollback_inputs: a rollback dispatches ${t.workflow} with them (.codecast/deploy.toml)`);
     sha = of.sha;
     rollbackOf = of.short_id;
   }
@@ -70,17 +92,27 @@ export async function requestTargetDeployCore(
     }
     sha = commit.sha;
   }
-  // What it will send: the commits on main after the live sha that touch the target, up to the sha it makes live.
+  // What it will send: the commits on main after the live sha that touch the target, up to the sha it makes live, less
+  // the live release's own version bump, which carries nothing (isLiveVersionBump, as the targets view's queue).
   let commits: Doc<"deploys">["commits"] & {} = [];
   if (action === "deploy") {
     const after = await mainCommitsAfter(ctx, t.repository, live?.sha ?? null, sha ?? null);
     commits = await deployCommitsOf(ctx, after.commits
-      .filter((c) => commitTouchesTarget(t.paths, (c.files ?? []).map((f) => f.filename)))
+      .filter((c) => commitTouchesTarget(t, commitRowFiles(c)) && !isLiveVersionBump(t, { subject: c.message, files: commitRowFiles(c) }, live?.version))
       .reverse()
       .slice(0, COMMITS_MAX));
   }
   const now = Date.now();
   const user = await ctx.db.get(userId);
+  const by = user?.name ?? user?.github_username ?? user?.email ?? "someone";
+  // Codecast sends an exact commit: main's head as it has read it, when the deploy names none.
+  if (viaGithub && !sha) {
+    sha = (await mainCommitsAfter(ctx, t.repository, live?.sha ?? null)).commits.at(-1)?.sha;
+    if (!sha) throw new Error(`Nothing on ${t.repository}'s default branch after what is live on ${name}`);
+  }
+  const dispatch = viaGithub
+    ? { state: "queued" as const, at: now, inputs: { sha: sha!, actor: args.actor ?? by.split(/\s+/)[0], ...(action === "rollback" ? t.rollback_inputs : {}) } }
+    : undefined;
   const shortId = await nextShortId(ctx.db, DEPLOY_SHORT_ID_PREFIX);
   const id = await ctx.db.insert("deploys", {
     short_id: shortId,
@@ -89,8 +121,9 @@ export async function requestTargetDeployCore(
     team_id: args.team_id,
     target: name,
     status: "requested",
-    trigger: "person",
-    started_by: { kind: args.cli ? "cli" : "person", name: user?.name ?? user?.github_username ?? user?.email ?? "someone", user_id: userId },
+    // A deploy that goes out by itself (policy auto) is asked for as the target's publisher, but nobody pressed it.
+    trigger: args.auto ? "schedule" : "person",
+    started_by: { kind: args.cli ? "cli" : "person", name: by, user_id: userId },
     source: "codecast",
     event_ids: [],
     repository: t.repository,
@@ -100,14 +133,20 @@ export async function requestTargetDeployCore(
     carries: [],
     action,
     ...(rollbackOf ? { rollback_of: rollbackOf } : {}),
+    ...(open && action === "rollback" && !viaGithub ? { waits_for: open.short_id } : {}),
+    ...(dispatch ? { dispatch } : {}),
+    ...(!viaGithub && !args.here && t.device_id ? { device_id: t.device_id } : {}),
     created_at: now,
     updated_at: now,
   });
-  if (!args.here) {
+  if (viaGithub) await kickDispatch(ctx, workspace, name);
+  else if (!args.here) {
     try {
-      await enqueueConfigCommand(ctx, userId, "line_deploy", JSON.stringify({ deploy: shortId, root: t.root }), t.device_id, args.request_id);
+      // Named on the deploy, so a send no daemon picks up can move to a standby machine (deploySenders.ts).
+      const command = await enqueueConfigCommand(ctx, sender, "line_deploy", JSON.stringify({ deploy: shortId, root: t.root }), t.device_id, args.request_id);
+      await ctx.db.patch(id, { send_command: command });
     } catch (err) {
-      throw new Error(`${name} runs on the machine that published it, which is not yours: ask its owner, or run \`cast line deploy --target ${name} --go\` there (${err instanceof Error ? err.message : String(err)})`);
+      throw notYours(err instanceof Error ? err.message : String(err));
     }
   }
   return { _id: String(id), short_id: shortId, target: name, action, sha: sha ?? null, commits: commits.length };

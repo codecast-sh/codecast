@@ -13,7 +13,7 @@ import { PersonHoverContent } from "./identity/PersonHoverCard";
 import { sessionIdentity } from "../lib/sessionIdentity";
 import { useIdentityPrefs } from "../hooks/useIdentityPrefs";
 import {
-  Target,
+  Map as MapIcon, Target,
   ArrowUpRight,
   MessageSquare,
   FolderOpen,
@@ -24,9 +24,6 @@ import {
   Phone,
   Signpost,
   Check,
-  CircleCheck,
-  CircleMinus,
-  CircleQuestionMark,
   Zap,
   GitPullRequest,
   GitCommitHorizontal,
@@ -38,6 +35,9 @@ import {
   UserRound,
 } from "lucide-react";
 import { taskVisual } from "./TaskStatusBadge";
+import { DECISION_STATE } from "../lib/entityCardAccent";
+import { Mark } from "./Mark";
+import { deployMarkId, taskStatusMarkId } from "../lib/marks/work";
 import { GoalHoverContent } from "./initiatives/GoalHoverContent";
 import { Popover, PopoverContent, PopoverAnchor } from "./ui/popover";
 import { useHoverCard } from "../hooks/useHoverCard";
@@ -70,14 +70,13 @@ import {
 } from "../lib/entityLinks";
 import { isOnThreadRoute, openSessionAtMessage } from "../lib/openSessionAtMessage";
 import { SharedMessageCard, SharedMessagePill } from "./SharedMessageCard";
-import { AuthorAvatar, DottedRow, TaskPeople, type DottedPart } from "./entityDisplay";
+import { AuthorAvatar } from "./entityDisplay";
 import { taskPriorityBadge } from "../lib/taskPriority";
 import {
   STATUS_COLOR,
   STATUS_LABEL,
   TYPE_LABEL,
   relativeTime,
-  taskProject,
   useEntityResolution,
 } from "../lib/entityDisplay";
 import { repoObjectRefOf } from "../lib/repoObjects";
@@ -107,9 +106,10 @@ import { useInboxStore, type SessionDecisionItem } from "../store/inboxStore";
 import { useWorkspaceFeature } from "../lib/teamFeatures";
 import { SessionHoverContent } from "./SessionHoverContent";
 import { DocDates } from "./DocDates";
-import { TimeAgo } from "./tasks/TaskCommentStream";
 import { useRevealRef } from "../lib/revealHost";
 import { RevealOpenLink } from "./ObjectReveal";
+import { TaskCardBand } from "./tasks/TaskSessionAction";
+import { plainParagraphs } from "@codecast/shared/contracts/plainText";
 import { ModObjectPill } from "./mods/ModObjectPill";
 import { ProviderIcon, SOURCE_PROVIDER_LABEL, SOURCE_STATE, sourceFacts } from "./ops/parts";
 import { replayFacts, replayTitle } from "./ops/opsModel";
@@ -117,14 +117,25 @@ import { ModPaneEmbed } from "./mods/ModPaneEmbed";
 import { OBJECT_REF_PREFIX } from "@codecast/shared/contracts/mods";
 import { actionsRunKey } from "@codecast/shared/contracts/deploys";
 import { DeployPillSuffix } from "./deploys/deployRefLook";
+import { OwnerFace, PriorityPill, RankMark } from "./priorities/PriorityRef";
+import { useTaskPriority } from "../hooks/useTaskPriority";
 import { DeployHoverContent, ProductionReach } from "./deploys/DeployHoverContent";
 import { RefChangeSegment } from "./changes/RefChangeSegment";
+import { usePrFace } from "../hooks/useRefLifecycle";
+import { accentVar } from "../lib/externalEvents";
 import { CommitHoverContent, PullRequestHoverContent, RepoObjectUnknownHoverContent } from "./RepoObjectHoverContent";
 import { deployLook } from "../lib/deploys/deployLook";
-import { deployPillSuffix, runRefKey } from "../lib/deploys/deployPill";
-import { prStateKey } from "../lib/prView";
+import { deployPillSuffix, isRollback, runRefKey } from "../lib/deploys/deployPill";
+import { pillCopyRef } from "../lib/copyRefs";
+import { publicUrl } from "@codecast/shared/entities";
 
 export { SessionHoverContent };
+
+/** Kinds whose hover card already names the kind (its own word, or GenericHoverContent's). */
+const KIND_IN_CARD = new Set<string>(["doc", "flow", "project", "proposal"]);
+/** Kinds whose pill draws the kind's own glyph. */
+const PILL_KINDS = new Set<string>(["session", "plan", "trigger", "doc", "project", "role", "person", "proposal", "call", "source", "replay", "flow", "priority", "commit"]);
+
 
 // `date:<iso>` optionally trailed by `|<label>` — the payload remarkEntityIds
 // writes for a serialized date pill (`@[<label> date:<iso>]`).
@@ -140,49 +151,22 @@ function parseDateRef(text: string): { iso: string; label?: string } | null {
 // implementation, so an object reads the same as a pill, a hover card, and a
 // shared-object card.
 
-function TaskHoverContent({ task }: { task: any }) {
-  const { icon: StatusIcon, color: statusColor, label: statusLabel } = taskVisual(task.status);
-  const priority = taskPriorityBadge(task.priority);
-  const project = taskProject(task);
-  const kind = task.task_type && task.task_type !== "task" ? task.task_type : null;
-  const source = task.source && task.source !== "human" ? task.source : null;
-  const labels: string[] = task.labels ?? [];
-  // The live answer carries the thread; the store's row, which paints first, carries only its count.
-  const commentCount = task.comments?.length ?? task.comment_count ?? 0;
-  const sessionCount = task.conversation_ids?.length ?? 0;
+/** A task's description as the card previews it: plain paragraphs, no blank
+ *  lines between them, and each link as its host, so the clamp holds words. */
+function taskPreview(description: string): string {
+  return plainParagraphs(description)
+    .replace(/<?https?:\/\/([^/\s>]+)[^\s>)]*>?/g, "$1")
+    .replace(/\n{2,}/g, "\n")
+    .slice(0, 900);
+}
 
-  // Where the task lives and when, one wrapping line: no label column, each
-  // fact carries its own glyph.
-  const facts: DottedPart[] = [];
-  if (project) {
-    facts.push({
-      key: "project",
-      shrink: true,
-      node: (
-        <span className="inline-flex min-w-0 items-center gap-1">
-          <Folder className="w-2.5 h-2.5 flex-shrink-0" />
-          <span className="truncate">{project.title}</span>
-        </span>
-      ),
-    });
-  }
-  if (task.plan) {
-    facts.push({
-      key: "plan",
-      shrink: true,
-      node: (
-        <span className="inline-flex min-w-0 items-center gap-1 text-sol-cyan">
-          <Target className="w-2.5 h-2.5 flex-shrink-0" />
-          <span className="truncate">{task.plan.title}</span>
-        </span>
-      ),
-    });
-  }
-  if (task.created_at) facts.push({ key: "dates", node: <DocDates doc={task} variant="full" className="gap-2" /> });
-  if (task.closed_at) {
-    facts.push({ key: "closed", node: <span>Closed <TimeAgo ts={task.closed_at} /></span> });
-  }
-  if (source) facts.push({ key: "source", node: <span className="capitalize">{source.replace(/_/g, " ")}</span> });
+/** `showPriority` false: on a priority's own rows, where the priority is the page. */
+function TaskHoverContent({ task, showPriority = true }: { task: any; showPriority?: boolean }) {
+  const { icon: StatusIcon, color: statusColor, label: statusLabel } = taskVisual(task.status);
+  const linked = useTaskPriority(showPriority ? task : null);
+  const priority = taskPriorityBadge(task.priority);
+  const kind = task.task_type && task.task_type !== "task" ? task.task_type : null;
+  const labels: string[] = task.labels ?? [];
 
   return (
     <div className="space-y-2">
@@ -213,47 +197,41 @@ function TaskHoverContent({ task }: { task: any }) {
         </div>
       </div>
 
+      {linked && (
+        // The priority it serves, under its title: the card sits inside a link, so this names it rather than linking.
+        <div data-task-priority={linked.short_id} className="flex min-w-0 items-center gap-1.5 pl-[22px] text-meta text-sol-cyan" title={`${linked.short_id}: ${linked.title}`}>
+          {/* Whose it is, before its rank: a teammate's #8 is their eighth, not the viewer's. */}
+          <OwnerFace row={linked} />
+          <RankMark rank={linked.rank} />
+          <span className="truncate">{linked.title}</span>
+        </div>
+      )}
+
       {task.description && (
-        <p className="text-meta text-sol-text-muted line-clamp-2 leading-relaxed pl-[22px]">
-          {stripMarkdown(task.description).slice(0, 200)}
+        <p className="text-meta text-sol-text-muted line-clamp-[8] leading-relaxed whitespace-pre-line pl-[22px]">
+          {taskPreview(task.description)}
         </p>
       )}
 
-      <div className="space-y-1 pl-[22px]">
-        <TaskPeople task={task} />
-        <DottedRow parts={facts} />
-        {labels.length > 0 && (
-          <div className="flex flex-wrap gap-1 pt-0.5">
-            {labels.map((l) => (
-              <span key={l} className="rounded bg-sol-magenta/10 px-1.5 text-meta leading-[1.6] text-sol-magenta">
-                {l}
-              </span>
-            ))}
-          </div>
-        )}
-      </div>
-
-      <div className="flex items-center justify-between gap-2 pt-1 border-t border-sol-border/40">
-        <span className="flex items-center gap-1.5 min-w-0 whitespace-nowrap text-meta text-sol-text-dim">
-          <ShortId id={task.short_id} />
-          {commentCount > 0 && (
-            <span className="inline-flex items-center gap-0.5">
-              <span className="text-sol-text-dim/60">·</span>
-              <MessageSquare className="w-2.5 h-2.5" />
-              {commentCount}
-            </span>
+      {(task.plan || labels.length > 0) && (
+        <div className="space-y-1">
+          {task.plan && (
+            <div className="flex min-w-0 items-center gap-2 text-meta text-sol-cyan">
+              <MapIcon className="w-3.5 h-3.5 flex-shrink-0" />
+              <span className="truncate">{task.plan.title}</span>
+            </div>
           )}
-          {sessionCount > 0 && (
-            <span>
-              <span className="text-sol-text-dim/60">· </span>
-              {sessionCount} {sessionCount === 1 ? "session" : "sessions"}
-            </span>
+          {labels.length > 0 && (
+            <div className="flex flex-wrap gap-1 pt-0.5 pl-[22px]">
+              {labels.map((l) => (
+                <span key={l} className="rounded bg-sol-magenta/10 px-1.5 text-meta leading-[1.6] text-sol-magenta">
+                  {l}
+                </span>
+              ))}
+            </div>
           )}
-        </span>
-        <span className="text-meta text-sol-text-dim inline-flex items-center gap-0.5 flex-shrink-0">
-          Open <ArrowUpRight className="w-2.5 h-2.5" />
-        </span>
-      </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -270,7 +248,7 @@ function PlanHoverContent({ plan }: { plan: any }) {
   return (
     <div className="space-y-2">
       <div className="flex items-start gap-2">
-        <Target className={`w-3.5 h-3.5 flex-shrink-0 mt-0.5 ${statusColor}`} />
+        <MapIcon className={`w-3.5 h-3.5 flex-shrink-0 mt-0.5 ${statusColor}`} />
         <div className="min-w-0 flex-1">
           <div className="text-xs font-medium text-sol-text leading-snug">
             {plan.title || plan.short_id}
@@ -328,19 +306,23 @@ function PlanHoverContent({ plan }: { plan: any }) {
   );
 }
 
-// One state vocabulary for a decision reference. The pill keeps the
-// decision's yellow in every state (color names the object type); its glyph
-// says whether the question is still open, and a settled one fades.
-const DECISION_STATE: Record<string, { label: string; color: string; icon: typeof Signpost }> = {
-  pending: { label: "Open", color: "text-sol-yellow", icon: CircleQuestionMark },
-  answered: { label: "Answered", color: "text-sol-green", icon: CircleCheck },
-  dismissed: { label: "Dismissed", color: "text-sol-text-dim", icon: CircleMinus },
-  withdrawn: { label: "Withdrawn", color: "text-sol-text-dim", icon: CircleMinus },
-};
-
 // What a decision reference has to answer at a glance: the question, whether
 // it is still open, and the option labels with the chosen ones marked. What
 // each option means lives on the decision page, one click away.
+/** A task's or a plan's hover card body by short id, resolved only once the card opens (the priority page's item rows). */
+export function WorkItemHoverContent({ id, kind }: { id: string; kind: "task" | "plan" }) {
+  const { entity, href } = useEntityResolution(id, kind);
+  return (
+    <>
+      <div className="p-3">
+        {!entity ? <div className="text-meta text-sol-text-dim">{id}</div> : kind === "task" ? <TaskHoverContent task={entity} showPriority={false} /> : <PlanHoverContent plan={entity} />}
+      </div>
+      {/* The same band a task reference's card ends with: who works it, Start or Resume, Open. */}
+      {kind === "task" && entity && <TaskCardBand task={entity} open={<RevealOpenLink href={href} label="Open task" variant="compact" />} />}
+    </>
+  );
+}
+
 function DecisionHoverContent({ decision }: { decision: SessionDecisionItem }) {
   const state = DECISION_STATE[decision.status] ?? DECISION_STATE.pending;
   const chosen = new Set(chosenOptions(decision));
@@ -612,7 +594,7 @@ export function EntityAwareCode({ children, className, ...allProps }: any) {
   // `lib/foo.ts:38` in backticks — the commonest way an agent names a file.
   // The code span keeps its look; the link wraps it.
   const mention = className ? null : filePathMention(text);
-  if (mention) return <FilePathLink path={mention.path} line={mention.line}>{code}</FilePathLink>;
+  if (mention) return <FilePathLink path={mention.path} line={mention.line} column={mention.column}>{code}</FilePathLink>;
   return code;
 }
 
@@ -769,7 +751,7 @@ export function EntityAwareLink({ href, children, ...allProps }: any) {
   // A file mention remarkEntityIds turned into a /files?path= link: re-resolve
   // it here, where the conversation's working directory is in context.
   const fileRef = parseFilePathHref(href);
-  if (fileRef) return <FilePathLink path={fileRef.path} line={fileRef.line}>{children}</FilePathLink>;
+  if (fileRef) return <FilePathLink path={fileRef.path} line={fileRef.line} column={fileRef.column}>{children}</FilePathLink>;
   if (href?.startsWith("mention://")) {
     const name = decodeURIComponent(href.slice(10));
     return (
@@ -858,6 +840,7 @@ export function EntityAwareLink({ href, children, ...allProps }: any) {
     // text, or the `owner/repo#N` reference, and the page it opens offers the
     // GitHub link when the row is missing.
     const repoObject = entityRef.type === "pr" || entityRef.type === "commit";
+    const to = repoObject ? repoObjectDeepHref(href) ?? undefined : entityRef.to;
     return (
       <EntityIdPill
         type={entityRef.type}
@@ -865,7 +848,9 @@ export function EntityAwareLink({ href, children, ...allProps }: any) {
         mention={mention}
         certain={repoObject}
         label={repoObject && text && text !== href ? text : undefined}
-        to={repoObject ? repoObjectDeepHref(href) ?? undefined : entityRef.to}
+        to={to}
+        // A link that carries a share token or a place inside the object copies whole.
+        copyAs={to ? publicUrl(href) : undefined}
       />
     );
   }
@@ -1058,8 +1043,10 @@ export function EntityIdPill({
   certain = false,
   label: labelProp,
   to,
+  copyAs,
   wide = false,
   bare = false,
+  undimmed = false,
   idLabel,
 }: {
   shortId?: string;
@@ -1085,9 +1072,13 @@ export function EntityIdPill({
    *  object (a pull request's file view, a line in it) rather than the
    *  object itself. */
   to?: string;
+  /** What a copy of the pill takes, when its own reference would lose something (lib/copyRefs). */
+  copyAs?: string;
   /** The pill without the state it says on the line ("not live yet"): a surface whose row already says where the
    *  object stands (a Deploys queue). Its hover card still says it. */
   bare?: boolean;
+  /** A merged pull request at full colour, not dimmed as settled: a list where every one is merged (a Deploys board). */
+  undimmed?: boolean;
   /** Read as this ID whatever the object is titled or whoever the session is (a column of IDs); the hover card says the rest. */
   idLabel?: string;
 }) {
@@ -1141,18 +1132,20 @@ export function EntityIdPill({
   const decisionSettled = type === "decision" && (status ?? "pending") !== "pending";
   // A deploy wears its state: glyph and chrome say live, going out or failed before a word is read.
   const deployV = type === "deploy" && entity ? deployLook(entity, Date.now()) : null;
-  // A merged pull request or a commit carries how far it has gone toward production.
+  // A merged pull request or a commit carries how far it has gone toward production, on its hover card.
   const cardReach = entity && ((isPr && entity.state === "merged") || isCommit) ? repoObjectRefOf(type!, entity, 40) : null;
-  // A bare pill keeps its reach for the hover card only.
-  const reachRef = bare ? null : cardReach;
-  // Every other pull request says its state: open, draft or closed (a bare pill says none).
-  const prState = !bare && isPr && entity && !reachRef ? prStateKey(entity) : null;
-  const saysState = !!reachRef || !!prState;
+  // A pull request wears its chips' face (lib/prStateGlyph): its life in the glyph, what it waits on after its name.
+  const prFace = usePrFace(isPr ? entity : null, { reach: !bare });
+  const PrAfter = bare ? undefined : prFace?.After;
+  // A pull request's wait or a commit's change follows its name, so its title is cut to keep it on the line; a bare one keeps its whole title.
+  const saysState = !bare && !!entity && (isCommit || !!PrAfter);
+  // An answered decision and a settled pull request dim alike; a list of nothing but merged ones (a Deploys board) keeps them bright.
+  const settled = decisionSettled || (!!prFace?.settled && !undimmed);
 
   // Who a session IS (session-characters.md S3): once a session wears a
   // character or a role, the reference reads as that person — the face in
   // place of the generic session glyph, the character's name in place of the
-  // title. The title is still one hover away, and on the link's tooltip, so
+  // title. The title is still one hover away, and on the label's tooltip, so
   // nothing is lost from a sentence that names four sessions.
   const prefs = useIdentityPrefs();
   const identity = isSession && entity ? sessionIdentity(entity, prefs) : null;
@@ -1161,7 +1154,7 @@ export function EntityIdPill({
   const Icon = isSession
     ? MessageSquare
     : isPlan
-      ? Target
+      ? MapIcon
       : isTrigger
         ? Zap
         : type === "doc"
@@ -1186,13 +1179,36 @@ export function EntityIdPill({
               ? Film
             : type === "flow"
               ? Workflow
+            : type === "priority"
+              ? Target
             : deployV
               ? deployV.Icon
             : isPr
-              ? GitPullRequest
+              ? prFace?.Pr ?? GitPullRequest
               : isCommit
                 ? GitCommitHorizontal
                 : taskV.icon;
+  const glyph = <Icon className={`w-[1em] h-[1em] block ${isTask ? taskV.color : type === "source" && status === "error" ? "text-sol-red" : deployV?.iconClass ?? ""}`} />;
+  // The glyph's registered mark: a pill shows its object's title, never its
+  // kind, so the kind's glyph (or its state's) is bare. Kinds the chain above
+  // has no glyph for fall through to the task disc and stay unregistered. It is
+  // quiet: the pill's hover card names the state, or the kind (`cardKind`).
+  const markId = isTask
+    ? taskStatusMarkId(status)
+    : type === "decision"
+      ? `decision.${status === "answered" ? "answered" : status === "dismissed" || status === "withdrawn" ? "dismissed" : "pending"}`
+      : isPr
+        ? prFace?.mark ?? "pr.open"
+        : deployV
+          ? deployMarkId(deployV.state, isRollback(entity))
+          : type === "initiative"
+            ? "entity.goal"
+            : type && type !== "deploy" && PILL_KINDS.has(type)
+              ? `entity.${type}`
+              : null;
+  // A kind's glyph says what the object is; the cards that don't already say it
+  // carry the word, so the quiet glyph's meaning is one hover away.
+  const cardKind = markId?.startsWith("entity.") && !(entity && KIND_IN_CARD.has(type!)) ? TYPE_LABEL[type!] : null;
 
   const colors = isSession
     ? "bg-sol-blue/[0.08] text-sol-blue hover:bg-sol-blue/[0.16]"
@@ -1230,11 +1246,13 @@ export function EntityIdPill({
             // A flow wears the cyan of plans: both say the way the work goes, step by step.
             : type === "flow"
               ? "bg-sol-cyan/[0.08] text-sol-cyan hover:bg-sol-cyan/[0.16]"
+            // A priority wears cyan, as its resolved pill does (components/priorities/PriorityRef).
+            : type === "priority"
+              ? "bg-sol-cyan/10 text-sol-cyan hover:bg-sol-cyan/[0.16]"
             : deployV
               ? deployV.chrome
-            // Merged is violet, as the pull request's own card and chip say it.
             : isPr
-              ? entity?.state === "merged" ? "bg-sol-violet/[0.08] text-sol-violet hover:bg-sol-violet/[0.16]" : "bg-sol-green/[0.08] text-sol-green hover:bg-sol-green/[0.16]"
+              ? "bg-sol-green/[0.08] text-sol-green hover:bg-sol-green/[0.16]"
               : isCommit
                 ? "bg-sol-yellow/[0.08] text-sol-yellow hover:bg-sol-yellow/[0.16]"
                 : "bg-sol-violet/[0.08] text-sol-violet hover:bg-sol-violet/[0.16]";
@@ -1301,6 +1319,8 @@ export function EntityIdPill({
   if ((isPr || isCommit) && !entity && !certain) return fallback !== undefined ? <>{fallback}</> : <span className="modern:font-mono">{rawId}</span>;
   // A GitHub Actions run is a deploy only once codecast says so; until then, and for every CI run, it stays its link.
   if (type === "deploy" && !entity && runRefKey(rawId)) return <>{fallback}</>;
+  // A priority in hand is its own pill: the critical meter on the line, the card on hover, a sheet on a tap.
+  if (type === "priority" && entity) return <PriorityPill row={entity} href={href} label={pillLabel} suffix={suffix} wide={wide} />;
 
   // Quiet chrome: the reference sits IN the sentence — same size as the
   // prose, no border, a faint tint of the type's color, the way a mention
@@ -1315,7 +1335,11 @@ export function EntityIdPill({
   // instead of a box that jumps to a line of its own or stacks two lines
   // tall inside the sentence (ct-87448). `.entity-ref--flow` in globals.css.
   const flows = !wide && !saysState && !deployV;
-  const linkTitle = deployV ? `${fullLabel} · ${deployPillSuffix(entity, Date.now())}` : wide || saysState || fullLabel !== pillLabel ? fullLabel : undefined;
+  const linkLabel = deployV ? `${fullLabel} · ${deployPillSuffix(entity, Date.now())}` : prFace ? `${fullLabel} · ${prFace.phrase}` : undefined;
+  // A cut or shortened label keeps its whole title on the words, never around
+  // the glyph (its mark), but not while the hover card is open: the browser's
+  // tooltip, slower than the card, drew a second copy of the title over it.
+  const labelTitle = !hoverOpen && (wide || saysState || fullLabel !== pillLabel) ? fullLabel : undefined;
   return (
     <>
     <Popover open={hoverOpen} onOpenChange={setHoverOpen}>
@@ -1330,9 +1354,10 @@ export function EntityIdPill({
           onMouseEnter={revealOpen ? closeNow : openSoon}
           onMouseLeave={closeSoon}
           data-reveal-open={revealOpen ? "" : undefined}
-          className={`not-prose entity-ref${compact ? " entity-ref-compact" : ""}${canReveal ? " entity-ref--split" : ""}${flows ? " entity-ref--flow" : " whitespace-normal inline-flex items-center gap-[0.2em] leading-none"} px-[0.2em] rounded-[0.2em] text-[1em] font-medium ${revealOpen ? "underline" : "no-underline"} ${colors}${decisionSettled ? " opacity-60" : ""}${wide ? " min-w-0 max-w-full" : saysState ? (canReveal ? " max-w-[calc(100%-1.3em)]" : " max-w-full") : ""} transition-colors cursor-pointer align-baseline hover:underline decoration-current/40 underline-offset-2`}
-          title={linkTitle}
-          aria-label={deployV ? linkTitle : undefined}
+          // A copy takes the reference, not the title (lib/copyRefs).
+          data-copy-ref={copyAs ?? pillCopyRef(rawRef, type, (entity as { short_id?: string } | null)?.short_id)}
+          className={`not-prose entity-ref${compact ? " entity-ref-compact" : ""}${canReveal ? " entity-ref--split" : ""}${flows ? " entity-ref--flow" : " whitespace-normal inline-flex items-center gap-[0.2em] leading-none"} px-[0.2em] rounded-[0.2em] text-[1em] font-medium ${revealOpen ? "underline" : "no-underline"} ${colors}${settled ? " opacity-60" : ""}${wide ? " min-w-0 max-w-full" : saysState ? (canReveal ? " max-w-[calc(100%-1.3em)]" : " max-w-full") : ""} transition-colors cursor-pointer align-baseline hover:underline decoration-current/40 underline-offset-2`}
+          aria-label={linkLabel}
         >
           <span className="entity-ref__icon relative flex-shrink-0 opacity-80 inline-flex items-center">
             {persona && entity ? (
@@ -1344,7 +1369,7 @@ export function EntityIdPill({
             ) : isSession && (entity?.author_name || entity?.author_avatar) ? (
               <AuthorAvatar name={entity.author_name} avatar={entity.author_avatar} size="1em" />
             ) : (
-              <Icon className={`w-[1em] h-[1em] block ${isTask ? taskV.color : type === "source" && status === "error" ? "text-sol-red" : deployV?.iconClass ?? ""}`} />
+              markId ? <Mark id={markId} quiet>{glyph}</Mark> : glyph
             )}
             {((isSession && status === "active") || (isTrigger && status === "running")) && (
               <span className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-sol-green" />
@@ -1353,10 +1378,15 @@ export function EntityIdPill({
           {/* The label, not the icon, gives the pill its baseline, so the
               text sits on the line with the words around it. */}
           {/* A pill that carries its state cuts its title, so the state stays on the line with it. */}
-          <span className={wide ? "self-baseline min-w-0 truncate leading-tight" : saysState ? "self-baseline min-w-0 max-w-[28ch] truncate leading-tight" : flows ? "entity-ref__label" : "self-baseline"}>{pillLabel}</span>
+          <span className={wide ? "self-baseline min-w-0 truncate leading-tight" : saysState ? "self-baseline min-w-0 max-w-[28ch] truncate leading-tight" : flows ? "entity-ref__label" : "self-baseline"} title={labelTitle}>{pillLabel}</span>
           {deployV && <DeployPillSuffix deploy={entity} />}
-          {/* A pull request or commit says where it stands as its change: the Branches page's track and word. */}
-          {(isPr || isCommit) && entity ? <RefChangeSegment type={isPr ? "pr" : "commit"} entity={entity} /> : null}
+          {/* A pull request's wait in its glyph and color, as its chips draw it; a commit's change as the Branches page's track. */}
+          {PrAfter && prFace ? (
+            <Mark id={prFace.afterMark!} quiet>
+              <PrAfter aria-hidden data-pr-state={prFace.state} className="self-center w-[0.9em] h-[0.9em] shrink-0" strokeWidth={2.5} style={{ color: accentVar(prFace.accent) }} />
+            </Mark>
+          ) : null}
+          {saysState && isCommit ? <RefChangeSegment type="commit" entity={entity} /> : null}
         </Link>
       </PopoverAnchor>
       {/* The other half of the pill: the caret opens the full page in a band
@@ -1369,14 +1399,14 @@ export function EntityIdPill({
           aria-expanded={revealOpen}
           aria-label={revealOpen ? "Hide full page" : "Show full page here"}
           title={revealOpen ? "Hide full page" : "Show full page here"}
-          className={`not-prose entity-ref__expand ${colors.split(" ").filter((c) => c.startsWith("text-")).join(" ")}${decisionSettled ? " opacity-60" : ""}`}
+          className={`not-prose entity-ref__expand ${colors.split(" ").filter((c) => c.startsWith("text-")).join(" ")}${settled ? " opacity-60" : ""}`}
         >
           <ChevronDown aria-hidden className="entity-ref__caret" />
         </button>
       )}
       </KeepWithCaret>
       <PopoverContent
-        className={`${type === "doc" || cardReach ? "w-96" : "w-80"} max-w-[calc(100vw-16px)] bg-sol-bg border border-sol-border shadow-xl p-0 relative`}
+        className={`${type === "doc" || type === "task" || cardReach ? "w-96" : "w-80"} max-w-[calc(100vw-16px)] bg-sol-bg border border-sol-border shadow-xl p-0 relative`}
         side="top"
         align="start"
         sideOffset={6}
@@ -1389,6 +1419,7 @@ export function EntityIdPill({
             "inside" the card while crossing it, so moving up to click never
             dismisses the popover. */}
         <span aria-hidden className="absolute inset-x-0 top-full h-2" />
+        {cardKind ? <div data-card-kind className="px-3 pt-2 -mb-1.5 text-mark font-medium uppercase tracking-wide text-sol-text-dim">{cardKind}</div> : null}
         <HoverCardClose.Provider value={closeNow}>
         {/* A role's card is the one every place that names a role shows, a
             link of its own, so it is not wrapped in a second one. */}
@@ -1439,7 +1470,9 @@ export function EntityIdPill({
         {/* The card is the preview; the pill's caret opens the full page in
             place. Said once here, where a reader hovering for the first time
             is looking, so the split pill reads before they click. */}
-        {canReveal && (
+        {isTask && entity ? (
+          <TaskCardBand task={entity} open={canReveal ? <RevealOpenLink href={href} label={openLabel} onOpen={handleOpen} variant="compact" /> : null} />
+        ) : canReveal && (
           <div className="flex items-center justify-between gap-2 border-t border-sol-border/60 px-3 py-1.5 text-meta text-sol-text-dim">
             <span className="inline-flex min-w-0 items-center gap-1.5">
               <ChevronDown className="h-3 w-3 shrink-0" />

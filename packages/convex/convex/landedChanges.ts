@@ -13,7 +13,7 @@ import { verifyApiToken } from "./apiTokens";
 import { requireUserOrToken } from "./lib/auth";
 import { requireTeamMembership, workspaceGrantsAccess } from "./lib/access";
 import { normalizeRepository } from "./lib/gitRefs";
-import { newResolveCaches, resolveCommitSessions } from "./blame";
+import { newResolveCaches, resolveCommitSessions } from "./lib/commitSessions";
 import { enqueueConfigCommand } from "./users";
 import { regretSummaryFor } from "./lib/regretRead";
 export { liveAtFor, regretChanges, regretSummaryFor, roleMergeAllowance } from "./lib/regretRead";

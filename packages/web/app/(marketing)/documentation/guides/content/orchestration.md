@@ -1,4 +1,4 @@
-Orchestration hands a whole [plan](/documentation/tasks-and-plans) to one lead agent, and that agent runs a team. It starts an implementer for every task that is ready, has a reviewer check each one before it lands, and finishes with critics who look over the combined result. Several tasks move at once, and you follow the plan page instead of steering one conversation through every step.
+Orchestration hands a whole [plan](/documentation/tasks-and-plans) to one lead agent, and that agent runs a team. It starts an implementer for each sizeable task that is ready and does the small ones itself. Every finished task is checked before it lands, and at the end the combined result is checked against the plan. Several tasks move at once, and you follow the plan page instead of steering one conversation through every step.
 
 It only starts when you ask for it.
 
@@ -28,23 +28,23 @@ WavesFigure
 Eight tasks in three waves. Each wave starts the moment the work it depends on is done.
 ```
 
-**In waves.** Every task whose dependencies are done starts at once, each with its own implementer. As those finish, the next tasks unlock.
+**In waves.** Every task whose dependencies are done starts at once. A sizeable task gets its own implementer, and the lead agent does the small ones itself. As those finish, the next tasks unlock.
 
-**Each in its own copy.** Every implementer works in a separate copy of your repository on its own branch, so agents running side by side never touch each other's files. Finished work merges back once it passes review.
+**Each in its own copy.** Every implementer works in a separate copy of your repository on its own branch, so agents running side by side never touch each other's files. Finished work merges back once it passes its check.
 
 ```figure
 ReviewVerdictFigure
-A reviewer's verdict decides each task's path. After a few failed rounds, the lead agent asks you instead of looping.
+The verdict on a finished task decides its path. After a few failed rounds, the lead agent asks you instead of looping.
 ```
 
-**Reviewed before it lands.** A reviewer checks each finished task against what the task asked for and passes it, sends it back with notes, or rejects it. The lead agent tries a task a few times at most, then stops and asks you.
+**Checked before it lands.** Each finished task is checked against what the task asked for, then passed, sent back with notes, or rejected. The lead agent reads a small change itself. It sends a reviewer when the change is large, when it touches sign-in, permissions, billing or stored data, or when it can't tell from the diff whether the change is right. A task that touches those areas always goes to an implementer and a reviewer, however small. The lead agent tries a task a few times at most, then stops and asks you.
 
 ```figure
 CriticRoundFigure
-Critics look at the whole result, not single tasks. Serious findings go back in as a new wave.
+The final check looks at the whole result, not single tasks. Serious findings go back in as a new wave.
 ```
 
-**A final sweep.** Once every task has passed, critics review the combined code. Anything serious becomes new fix tasks and another wave. When they find nothing serious, the plan is done.
+**A final check.** Once every task has passed, the combined code is checked as a whole against the plan's goal. The lead agent reads it when implementers wrote all of it and it is small enough to read in one pass. When the lead agent wrote some of it, or the change is large, a critic reads it instead, so no code is approved only by the agent that wrote it. Anything serious becomes new fix tasks and another wave. When nothing serious is left, the plan is done.
 
 ## Follow it on the plan page
 
@@ -56,9 +56,9 @@ Open the plan. Its tasks move from **Open** to **In Progress** to **Done** as ag
 
 ![A plan's Graph tab](/documentation/orchestration/graph.webp "The Graph tab: finished tasks, the ones running now, and the ones still waiting on them.")
 
-The lead agent's own conversation narrates each wave: what it started, what passed review, what it sent back. Message it at any point to change course.
+The lead agent's own conversation narrates each wave: what it started, what passed its check, what it sent back. Message it at any point to change course.
 
-When it needs you, you hear about it. A task the agents can't finish, a rejected review or a missing piece of context comes back as a question, and the lead's conversation is flagged in your inbox as needing you.
+When it needs you, you hear about it. A task the agents can't finish, a rejected change or a missing piece of context comes back as a question, and the lead's conversation is flagged in your inbox as needing you.
 
 ## Orchestration or a workflow
 

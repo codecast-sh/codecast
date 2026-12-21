@@ -320,7 +320,7 @@ describe("fenced daemon runtime rail", () => {
     const daemonSource = fs.readFileSync(path.join(import.meta.dir, "..", "daemon.ts"), "utf8");
     const guard = daemonSource.indexOf("assertLegacyDeliveryEnvelope(pendingMsg)");
     const legacyClaim = daemonSource.indexOf(
-      "claimPendingMessageForDelivery(pendingMsg._id)",
+      "claimPendingMessageForDelivery(pendingMsg._id, undefined, \"scan\")",
       guard,
     );
     expect(guard).toBeGreaterThan(-1);

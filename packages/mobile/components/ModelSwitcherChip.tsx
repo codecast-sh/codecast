@@ -9,6 +9,8 @@ import { Feather } from '@expo/vector-icons';
 import { AGENT_MODEL_CONFIG, cloudAgentLaunch, cloudAgentLaunchWords, launchRailOptions, liveRailOptions, modelAgentKey } from '@codecast/shared/contracts';
 import { canControlModel, commitModelChange, modelOptionKey, modelFitsAgent, effortGlyph } from '@codecast/web/lib/modelSwitch';
 import { ModelEffortSheet } from '@/components/ModelEffortSheet';
+import { ProfileBadge } from '@/components/SessionAgentBadge';
+import type { SessionProfile } from '@codecast/shared/contracts/agentProfileSession';
 import { Theme, chipShell, chipText, chipQuiet, CHROME_FONT_CAP } from '../constants/Theme';
 import { themedStyles, useTheme } from '@/constants/Theme';
 
@@ -24,6 +26,7 @@ export function ModelSwitcherChip({
   sessionId,
   agentType,
   model,
+  profile,
   effort,
   messageCount,
   canEdit,
@@ -33,6 +36,8 @@ export function ModelSwitcherChip({
   sessionId: string | undefined;
   agentType: string | undefined;
   model: string | undefined;
+  /** The provider profile the session runs under: its icon leads the chip and its model's display name follows the id. */
+  profile?: SessionProfile | null;
   effort: string | undefined | null;
   messageCount: number | undefined;
   canEdit: boolean;
@@ -65,8 +70,8 @@ export function ModelSwitcherChip({
 
   const chip = (
     <View style={styles.chip}>
-      <Feather name="cpu" size={10} color={Theme.cyan} />
-      <Text style={styles.chipText} numberOfLines={1} maxFontSizeMultiplier={CHROME_FONT_CAP}>{label}</Text>
+      {profile ? <ProfileBadge profile={profile} size={11} /> : <Feather name="cpu" size={10} color={Theme.cyan} />}
+      <Text style={styles.chipText} numberOfLines={1} maxFontSizeMultiplier={CHROME_FONT_CAP}>{label}{profile?.modelName ? ` ${profile.modelName}` : ''}</Text>
       {!!glyph && <Text style={styles.chipGlyph}>{glyph}</Text>}
       {interactive && <Feather name="chevron-down" size={9} color={Theme.textDim} />}
     </View>

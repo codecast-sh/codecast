@@ -23,6 +23,15 @@ import lineDiagnose from "./templates/line/diagnose.md" with { type: "text" };
 import judgeReviewCast from "./templates/judge-review.cast" with { type: "text" };
 import lineDeployCast from "./templates/line-deploy.cast" with { type: "text" };
 import lineUnproven from "./templates/line/unproven.sh" with { type: "text" };
+import prototypeCast from "./templates/prototype.cast" with { type: "text" };
+import prototypeGround from "./templates/prototype/ground.md" with { type: "text" };
+import prototypeShape from "./templates/prototype/shape.md" with { type: "text" };
+import prototypeBuild from "./templates/prototype/build.md" with { type: "text" };
+import prototypeReview from "./templates/prototype/review.md" with { type: "text" };
+import prototypePresent from "./templates/prototype/present.md" with { type: "text" };
+import prototypePreview from "./templates/prototype/preview.sh" with { type: "text" };
+import prototypeFree from "./templates/prototype/free.sh" with { type: "text" };
+import prototypeDown from "./templates/prototype/down.sh" with { type: "text" };
 import checkCast from "./templates/check.cast" with { type: "text" };
 import reviewCast from "./templates/review.cast" with { type: "text" };
 import evalCast from "./templates/eval.cast" with { type: "text" };
@@ -35,6 +44,7 @@ import judgeCast from "./templates/judge.cast" with { type: "text" };
 import judgeRisk from "./templates/judge/risk.md" with { type: "text" };
 import intentCast from "./templates/intent.cast" with { type: "text" };
 import intentAsker from "./templates/intent/asker.md" with { type: "text" };
+import decidePresent from "./templates/decide/present.md" with { type: "text" };
 import climbCast from "./templates/climb.cast" with { type: "text" };
 import climbFrame from "./templates/climb/frame.md" with { type: "text" };
 import climbPropose from "./templates/climb/propose.md" with { type: "text" };
@@ -44,8 +54,26 @@ import climbPromoteLine from "./templates/climb/promote_line.md" with { type: "t
 import climbRecord from "./templates/climb/record.sh" with { type: "text" };
 import changeReview from "./templates/change/review.md" with { type: "text" };
 import changeBrief from "./templates/change/brief.md" with { type: "text" };
+import changeDirectFix from "./templates/change/direct_fix.md" with { type: "text" };
+import changeDirectReview from "./templates/change/direct_review.md" with { type: "text" };
+import changeDirectRevise from "./templates/change/direct_revise.md" with { type: "text" };
+import changeDirectConflict from "./templates/change/direct_conflict.md" with { type: "text" };
+import changeDirectCiRed from "./templates/change/direct_ci_red.md" with { type: "text" };
+import changeDirectReturn from "./templates/change/direct_return.md" with { type: "text" };
 import changeConflict from "./templates/change/conflict.md" with { type: "text" };
 import changeCiConflict from "./templates/change/ci_conflict.md" with { type: "text" };
+import personalCast from "./templates/personal.cast" with { type: "text" };
+import personalRound from "./templates/personal/round.sh" with { type: "text" };
+import personalFindCheck from "./templates/personal/find_check.md" with { type: "text" };
+import personalReview from "./templates/personal/review.md" with { type: "text" };
+import personalVerdicts from "./templates/personal/verdicts.sh" with { type: "text" };
+import personalLand from "./templates/personal/land.sh" with { type: "text" };
+import personalAfterFix from "./templates/personal/after_fix.sh" with { type: "text" };
+import personalLanded from "./templates/personal/landed.sh" with { type: "text" };
+import personalDeploy from "./templates/personal/deploy.md" with { type: "text" };
+import personalBrief from "./templates/personal/brief.md" with { type: "text" };
+import personalConflict from "./templates/personal/conflict.md" with { type: "text" };
+import personalDeployFix from "./templates/personal/deploy_fix.md" with { type: "text" };
 import featureCast from "../../workflows/feature/workflow.cast" with { type: "text" };
 import planAutopilotCast from "../../workflows/plan-autopilot/workflow.cast" with { type: "text" };
 import { JUDGE_REVIEW_GRAPH } from "@codecast/shared/contracts/judgeReview";
@@ -79,15 +107,44 @@ export const LINE_TEMPLATE_FILES: Readonly<Record<string, string>> = {
   // (judge-review.cast, learning-loop.md LL11).
   "line/diagnose.md": lineDiagnose,
   "line/unproven.sh": lineUnproven,
+  // The prototype line's own stations (prototype.cast): new work, shaped, built, previewed and presented.
+  "prototype/ground.md": prototypeGround,
+  "prototype/shape.md": prototypeShape,
+  "prototype/build.md": prototypeBuild,
+  "prototype/review.md": prototypeReview,
+  "prototype/present.md": prototypePresent,
+  "prototype/preview.sh": prototypePreview,
+  "prototype/free.sh": prototypeFree,
+  "prototype/down.sh": prototypeDown,
   // The change flow's reviewer, and what it sends back to the session a change came from (flows.md FL4).
   "change/review.md": changeReview,
   "change/brief.md": changeBrief,
+  "change/direct_fix.md": changeDirectFix,
+  "change/direct_review.md": changeDirectReview,
+  "change/direct_revise.md": changeDirectRevise,
+  "change/direct_conflict.md": changeDirectConflict,
+  "change/direct_ci_red.md": changeDirectCiRed,
+  "change/direct_return.md": changeDirectReturn,
   "change/conflict.md": changeConflict,
   "change/ci_conflict.md": changeCiConflict,
+  // The personal workspace's Ship (personal.cast): its stations and what it sends back to the session.
+  "personal/round.sh": personalRound,
+  "personal/find_check.md": personalFindCheck,
+  "personal/review.md": personalReview,
+  "personal/verdicts.sh": personalVerdicts,
+  "personal/land.sh": personalLand,
+  "personal/after_fix.sh": personalAfterFix,
+  "personal/landed.sh": personalLanded,
+  "personal/deploy.md": personalDeploy,
+  "personal/brief.md": personalBrief,
+  "personal/conflict.md": personalConflict,
+  "personal/deploy_fix.md": personalDeployFix,
   // What the blind risk judge reads (judge.cast).
   "judge/risk.md": judgeRisk,
   // What the intent segment's model reads (intent.cast).
   "intent/asker.md": intentAsker,
+  // The presenter the decide segment's gate adopts the card of (decide.cast).
+  "decide/present.md": decidePresent,
   // The climb's stations (climb.cast, flows.md FL10).
   "climb/frame.md": climbFrame,
   "climb/propose.md": climbPropose,
@@ -119,6 +176,8 @@ export function inlineTemplateFiles(source: string, files: Readonly<Record<strin
 
 export const BUILTIN_WORKFLOW_TEMPLATES: Readonly<Record<string, string>> = {
   line: inlineTemplateFiles(lineCast, LINE_TEMPLATE_FILES),
+  // New work with nothing to reproduce: the line with Shape and Preview in place of its proof (prototype.cast).
+  prototype: inlineTemplateFiles(prototypeCast, LINE_TEMPLATE_FILES),
   [JUDGE_REVIEW_GRAPH]: inlineTemplateFiles(judgeReviewCast, LINE_TEMPLATE_FILES),
   // A deploy's steps as stations (deploys.md DP8).
   [LINE_DEPLOY_GRAPH]: lineDeployCast,
@@ -129,11 +188,13 @@ export const BUILTIN_WORKFLOW_TEMPLATES: Readonly<Record<string, string>> = {
   judge: inlineTemplateFiles(judgeCast, LINE_TEMPLATE_FILES),
   intent: inlineTemplateFiles(intentCast, LINE_TEMPLATE_FILES),
   eval: inlineTemplateFiles(evalCast, LINE_TEMPLATE_FILES),
-  decide: decideCast,
+  decide: inlineTemplateFiles(decideCast, LINE_TEMPLATE_FILES),
   ship: inlineTemplateFiles(shipCast, LINE_TEMPLATE_FILES),
   deploy: deployCast,
   "prove-implement": inlineTemplateFiles(proveImplementCast, LINE_TEMPLATE_FILES),
   change: inlineTemplateFiles(changeCast, LINE_TEMPLATE_FILES),
+  // The change line of a personal workspace: check and review, land on main, deploy as the docs say.
+  personal: inlineTemplateFiles(personalCast, LINE_TEMPLATE_FILES),
   // Hill-climbing one goal metric through its environments (flows.md FL10).
   climb: inlineTemplateFiles(climbCast, LINE_TEMPLATE_FILES),
   feature: featureCast,

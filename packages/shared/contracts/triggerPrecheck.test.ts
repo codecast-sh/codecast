@@ -3,6 +3,7 @@ import {
   describeTriggerPrecheckFailure,
   triggerFiringSource,
   triggerPrecheckApplies,
+  triggerFiringGated,
   triggerPrecheckPassed,
   judgeTriggerPrecheck,
   triggerPrecheckMode,
@@ -52,6 +53,17 @@ describe("which firings the precheck gates", () => {
   test("every source is decided, none falls through", () => {
     const sources: TriggerFiringSource[] = ["manual", "scheduled", "recurring", "event"];
     for (const source of sources) expect(typeof triggerPrecheckApplies(source)).toBe("boolean");
+  });
+
+  // Read from the row before any claim, so the server knows a firing it must
+  // leave to a machine: it cannot run the gate itself.
+  test("a row's next firing is gated when it has a precheck and its source is one the gate covers", () => {
+    expect(triggerFiringGated({ precheck: "exit 1", schedule_type: "recurring" })).toBe(true);
+    expect(triggerFiringGated({ precheck: "exit 1", schedule_type: "once" })).toBe(true);
+    expect(triggerFiringGated({ precheck: "exit 1", schedule_type: "recurring", requested_run_source: "manual" })).toBe(false);
+    expect(triggerFiringGated({ precheck: "exit 1", schedule_type: "event" })).toBe(false);
+    expect(triggerFiringGated({ precheck: "   ", schedule_type: "recurring" })).toBe(false);
+    expect(triggerFiringGated({ schedule_type: "recurring" })).toBe(false);
   });
 });
 

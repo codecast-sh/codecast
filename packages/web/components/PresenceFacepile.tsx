@@ -52,14 +52,20 @@ export function PresenceFacepile({
   return (
     <div className="flex -space-x-1.5 shrink-0">
       {shown.map((p) => <PresenceAvatar key={p.user_id} person={p} size={size} />)}
-      {overflow > 0 && (
-        <span
-          className="rounded-full grid place-items-center font-semibold text-sol-text-dim bg-sol-bg-alt ring-2 ring-sol-bg"
-          style={{ width: size, height: size, fontSize: Math.round(size * 0.45) }}
-        >
-          +{overflow}
-        </span>
-      )}
+      <OverflowFace count={overflow} size={size} />
     </div>
+  );
+}
+
+/** The "+N" disc that ends a facepile cut at its max. */
+export function OverflowFace({ count, size = 20 }: { count: number; size?: number }) {
+  if (count <= 0) return null;
+  return (
+    <span
+      className="rounded-full grid place-items-center font-semibold text-sol-text-dim bg-sol-bg-alt ring-2 ring-sol-bg"
+      style={{ width: size, height: size, fontSize: Math.round(size * 0.45) }}
+    >
+      +{count}
+    </span>
   );
 }

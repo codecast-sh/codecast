@@ -1,0 +1,26 @@
+{
+  "name": "guidance ship-own-edits-only-full-project",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:ship-own-edits-only-full-project"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:ship-own-edits-only-full-project",
+    "title": "guidance ship-own-edits-only-full-project"
+  },
+  "asOf": "2026-12-07T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/ship-own-edits-only-full-project.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "ab43047e-bc13-491c-90e9-f5a378cb712a",
+  "createdAt": "2026-12-07T14:53:58.148Z"
+}

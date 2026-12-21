@@ -235,15 +235,17 @@ export function reservationBytes(peaks: Peak[], ceiling = watcherCeilingBytes(),
 }
 
 /**
- * What a live watcher holds against the budget: its live use (what it
- * measures now; while a pass runs, no less than the peak it reached). Only a watcher
+ * What a live watcher holds against the budget, and what stopping it frees:
+ * what it measures now, but no less than the peak it reached. Only a watcher
  * still building its first pass, which has not reached its size yet, holds
  * what its project is expected to reach; headroom belongs to the reservation
  * a new watcher makes, not to the ones already running.
  */
 export function holdBytes(w: { inProgress?: boolean; firstFinishedAt?: number; finishedAt?: number; peakRssBytes?: number }, measured: number, peaks: Peak[], ceiling = watcherCeilingBytes(), cold = ceiling): number {
-  // Idle, it holds what it uses now. A pass in flight climbs back toward the peak it reached before, so it holds that.
-  const seen = w.inProgress ? Math.max(measured, w.peakRssBytes ?? 0) : measured;
+  // The peak it reached, idle too: macOS compresses an idle tsc to ~0.1 GB of RSS, its next pass climbs straight back,
+  // and a new watcher reserves by the same peaks. Held by RSS alone, 134 of 296 evictions on 2026-11-24 "freed" 0.2 GB
+  // or less, so each admission stopped watcher after watcher to fit one reservation (ct-100924).
+  const seen = Math.max(measured, w.peakRssBytes ?? 0);
   // finishedAt: watchers from before firstFinishedAt existed (2026-10-15) still say a pass finished.
   return w.firstFinishedAt ?? w.finishedAt ? seen : Math.max(seen, expectedBytes(peaks, ceiling, cold));
 }
@@ -337,8 +339,8 @@ export function readMachineMemory(now = Date.now()): MachineMemory | null {
   return value;
 }
 
-/** The measuring admission calls, replaceable in tests. */
-export const machineMemoryProbe = { read: (): MachineMemory | null => readMachineMemory() };
+/** The measuring admission calls, and the platform that says how to read it (the admission floor is Linux only); replaceable in tests. */
+export const machineMemoryProbe: { read: () => MachineMemory | null; platform: NodeJS.Platform; totalBytes: () => number } = { read: (): MachineMemory | null => readMachineMemory(), platform: process.platform, totalBytes: () => os.totalmem() };
 
 /** What admission leaves free for everything else to grow into: 2 GB or a twentieth of the machine, whichever is more. */
 export function memoryMarginBytes(total: number): number {
@@ -383,6 +385,48 @@ export function fitsBudget(holds: number[], need: number, budget: number): boole
 }
 
 export const fmtGb = (bytes: number): string => `${(bytes / GiB).toFixed(1)} GB`;
+
+// ---------------------------------------------------------------------------
+// The floor: whether this machine can hold a project's watcher at all
+// ---------------------------------------------------------------------------
+
+/** What `floorBytes` read a project's need from. */
+export type FloorBasis = "p95" | "cold" | "killed";
+
+/**
+ * What a project is known to need at the least: its p95 once warm, else the
+ * cold estimate, and never less than what it reached when memory last killed
+ * it. A reservation asks the whole ceiling after a death by memory, which is a
+ * guess; the size it died at was measured. Admission caps a reservation at the
+ * budget so one oversized project cannot hold the queue forever; this figure
+ * is never capped, so a machine that cannot hold the project is told so.
+ */
+export function floorBytes(peaks: Peak[], cold: number): { bytes: number; basis: FloorBasis } {
+  const usable = usablePeaks(peaks);
+  if (usable.length >= MIN_SAMPLES) return { bytes: percentile(usable, 95), basis: "p95" };
+  const died = peaks.filter((p) => p.outcome === "oom").at(-1)?.bytes ?? 0;
+  return died > cold ? { bytes: died, basis: "killed" } : { bytes: cold, basis: "cold" };
+}
+
+/** The most one watcher could ever have on this machine: all of its memory but the margin admission always keeps free. */
+export function wholeBytes(total: number): number {
+  return Math.max(0, total - memoryMarginBytes(total));
+}
+
+/** The smallest machine whose whole (`wholeBytes`) holds `need`. */
+export function machineFor(need: number): number {
+  return Math.max(need + 2 * GiB, Math.ceil(need / 0.95));
+}
+
+/**
+ * What a new watcher could have now if every live one were stopped: memory
+ * available beyond the margin, plus what the live watchers hold. Pressure does
+ * not shrink it: pressure decides how many watchers share the machine, this
+ * decides whether one can live on it at all.
+ */
+export function roomBytes(memory: MachineMemory, total: number, watcherBytes: number): number {
+  return Math.max(0, memory.availableBytes - memoryMarginBytes(total) + watcherBytes);
+}
 
 // ---------------------------------------------------------------------------
 // What the machine has learned, for `cast check-status`

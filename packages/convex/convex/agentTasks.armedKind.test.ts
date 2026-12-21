@@ -192,9 +192,11 @@ function extractPatchCalls(src: string): string[] {
 }
 
 describe("every agent_tasks writer restamps the home (exhaustive)", () => {
-  // The writer is agentTasks.ts and the row helpers it shares with the
-  // conversation lifecycle (lib/agentTaskRows.ts, where patchTask lives).
-  const src = ["agentTasks.ts", "lib/agentTaskRows.ts"].map((f) => readFileSync(join(import.meta.dir, f), "utf8")).join("\n");
+  // The writer is agentTasks.ts, the row helpers it shares with the
+  // conversation lifecycle (lib/agentTaskRows.ts, where patchTask lives), and
+  // the leaves it keeps out of its import cycle (lib/triggerInsert.ts, where
+  // insertTask lives, and lib/roleRouteUp.ts).
+  const src = ["agentTasks.ts", "lib/agentTaskRows.ts", "lib/triggerInsert.ts", "lib/roleRouteUp.ts"].map((f) => readFileSync(join(import.meta.dir, f), "utf8")).join("\n");
   const patchCalls = extractPatchCalls(src);
 
   test("the patchTask chokepoint exists and restamps", () => {
@@ -223,6 +225,7 @@ describe("every agent_tasks writer restamps the home (exhaustive)", () => {
       "conversationId",     // refreshArmedTriggerKind's own conversation stamp
       "copy._id",           // re-created trigger copies get their parent session back (created_by backlink, inert)
       "existing._id",       // notifyRunAttention re-arms an unread notifications row (not a task row)
+      "pr._id",             // followShepherdTrigger: the pull request's shepherd flag (not a task row)
       "prev._id",           // superseded run fold (conversation row)
       "runConv._id",        // run conversation fold (conversation row)
       "t._id",              // adminBackfillCreatedBy (inert field)

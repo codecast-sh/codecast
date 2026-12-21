@@ -13,15 +13,16 @@ import { writeDaemonExitStamp, writeHangMarker, type HangMarker } from "./daemon
 import { parseSessionFile } from "./parser.js";
 import { TEST_SCRATCH_DIRNAME } from "./syncScope.js";
 import type { Config } from "./config/types.js";
+import { defaultConfigDir } from "./config/configDir.js";
 import type { ProcRow } from "./processTable.js";
 import type { killProcessTree } from "./processTable.js";
 
 const baseConfig = { auth_token: "t", convex_url: "https://x.example" } as unknown as Config;
 
 describe("pickDoctorProjectDir", () => {
-  test("sync all: defaults to a dir under ~/.codecast/doctor", () => {
+  test("sync all: defaults to a dir under the config dir", () => {
     const dir = pickDoctorProjectDir({ ...baseConfig, sync_mode: "all" } as Config, "abc123");
-    expect(dir).toBe(path.join(os.homedir(), ".codecast", "doctor", "e2e-abc123"));
+    expect(dir).toBe(path.join(defaultConfigDir(), "doctor", "e2e-abc123"));
   });
 
   test("selected mode: falls through to a dir under an allowed root", () => {
@@ -40,7 +41,7 @@ describe("pickDoctorProjectDir", () => {
 
   test("excluded_paths knocks out a candidate the allowlist would accept", () => {
     const dir = pickDoctorProjectDir(
-      { ...baseConfig, sync_mode: "all", excluded_paths: path.join(os.homedir(), ".codecast") } as unknown as Config,
+      { ...baseConfig, sync_mode: "all", excluded_paths: defaultConfigDir() } as unknown as Config,
       "x",
     );
     expect(dir).toBeNull();

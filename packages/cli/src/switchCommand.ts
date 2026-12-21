@@ -15,7 +15,7 @@ import {
 } from "@codecast/shared/contracts";
 import { c, fmt } from "./colors.js";
 import { apiPost, type PublishDeps } from "./castApi.js";
-import { commandGroup } from "./commandGroups.js";
+import { commandGroup } from "./commandGroupLookup.js";
 
 const AGENT_NAMES = Object.keys(LOCAL_AGENT_CLIENTS).join(", ");
 
@@ -56,7 +56,7 @@ export function registerSwitchCommand(program: Command, deps: PublishDeps): void
     .command("switch")
     .description(commandGroup("switch").description)
     .option("--agent <name>", `Agent to continue as (${AGENT_NAMES})`)
-    .option("--model <name>", "Model option key (opus, sonnet, gpt-5.4, …)")
+    .option("--model <name>", "Model option key (opus, sonnet, gpt-6.2-sol, …)")
     .option("--effort <level>", "Effort level (low, medium, high, max, …)")
     .option("-s, --session <id>", "Session to switch (default: the current one)")
     .option("--fork", "Create a new session instead of continuing here")

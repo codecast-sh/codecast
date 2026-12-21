@@ -9,6 +9,7 @@
 // Convex, Node/Bun and the browser.
 
 import { isPublicSuffix, siteOf } from "./productView";
+import { GIVE_FOR_SESSION, type AccessSummary, type VaultRole } from "./secretAccess";
 import { ENV_NAME_RE, envNameProblem, SECRET_REDACTION_MAX, SECRET_REDACTION_MIN, isCredentialName, parseDotenv, parseDotenvLine } from "./secretRules";
 export { SECRET_NAME_RE, ENV_NAME_RE, secretNameProblem, envNameIssue, envNameProblem, type EnvNameIssue, SECRET_REDACTION_MAX, SECRET_REDACTION_MIN, isCredentialName, parseDotenv, parseDotenvLine } from "./secretRules";
 
@@ -36,6 +37,8 @@ export const SECRET_EVENT_KINDS = [
   "deleted",
   "ask_first_on",
   "ask_first_off",
+  "touch_id_on",
+  "touch_id_off",
   "approval_requested",
   "approved",
   "denied",
@@ -43,6 +46,14 @@ export const SECRET_EVENT_KINDS = [
   "withdrawn",
   "restored",
   "redaction_sync",
+  // Access (shared/contracts/secretAccess.ts): who may use or manage it changed, with a one-line detail.
+  "access_changed",
+  // Someone without use asked for it; a manager gave it (for a session or always) or declined.
+  "access_requested",
+  "access_given",
+  "access_declined",
+  // A manager ended a session give before it ran out.
+  "give_ended",
 ] as const;
 export type SecretEventKind = (typeof SECRET_EVENT_KINDS)[number];
 
@@ -222,11 +233,16 @@ export function siteProblem(site: string): string | null {
 
 /**
  * Why a login cannot be stored with these sites, or null. A login is a
- * website account and a browser fill types it only on its sites, so one
- * stored without a site could never be used to sign in.
+ * website account: its site says which account a page signs in to, and under
+ * `cast config vault_sites strict` it is the only place a browser fill types it.
  */
 export function loginSitesProblem(kind: SecretKind | undefined, sites: string[] | undefined): string | null {
-  return kind === "login" && !sites?.length ? "A login names the site it signs in to, like facebook.com (--site, or Site on the Vault page): browser fill types it only there" : null;
+  return kind === "login" && !sites?.length ? "A login names the site it signs in to, like facebook.com (--site, or Site on the Vault page): its site says which account it is" : null;
+}
+
+/** The site a `cast vault save-signin <site> --from-chrome` run saves (a Run card's argv, without `cast`), or null for any other command. */
+export function chromeSigninRunSite(argv: readonly string[]): string | null {
+  return argv[0] === "vault" && argv[1] === "save-signin" && argv[2] && !argv[2].startsWith("-") && argv.includes("--from-chrome") ? argv[2] : null;
 }
 
 /** A site as a sign-in compares it: lowercase, no leading dots or `www.`. */
@@ -481,6 +497,9 @@ function redactionChunks(v: string): string[] {
  *  pieces too, a sign-in's session cookies (holdsSession) and the storage
  *  that may hold its token (storagePieces). A key or a file piece too long to
  *  match whole goes in as redactionChunks. Usernames and urls are not secret. */
+/** Bump whenever redactionValuesOf would return different values for the same secret: it is part of the redaction feed's version, so every daemon refetches instead of keeping values the old rules produced. */
+export const REDACTION_RULES_VERSION = 3;
+
 export function redactionValuesOf(kind: SecretKind, payload: SecretPayload): string[] {
   const out: string[] = [];
   const push = (v: string | undefined) => {
@@ -528,16 +547,37 @@ const FILE_PIECE_MIN = 16;
 /** A dotenv value is a credential at any length the daemon's floors accept (knownValueRedaction MIN_LENGTH). */
 const DOTENV_VALUE_MIN = 8;
 
+/** Each word of a name for a personal detail, not a credential: whose card, where they live, a note about it. */
+const PERSONAL_DETAIL_WORD_RE = /^(?:(?:first|last|full|holder|card(?:holder)?)?name|holder|address\d*|street|city|state|zip(?:code)?|postal(?:code)?|country|note|notes|memo|comment|description|label|title|limit|email|phone)$/i;
+
+/**
+ * Words separated by spaces under a name for a personal detail: a
+ * cardholder's name, a street address, a note. Such a value is printed in
+ * ordinary text everywhere (a card file's `name=` blanked its owner's name
+ * out of every transcript), so it is no redaction target. Any other name
+ * keeps a spaced value, since a recovery phrase or a passphrase is spaced
+ * too (MNEMONIC=, SEED_PHRASE=); so do digit groups (a spaced card number).
+ */
+const isPersonalProse = (name: string, value: string) => {
+  const v = value.trim();
+  if (!/\s/.test(v) || /^[\d\s-]+$/.test(v)) return false;
+  const words = name.replace(/([a-z])([A-Z])/g, "$1_$2").split(/[_.\-]+/).filter(Boolean);
+  const qualifier = (w: string) => /^(?:card|cardholder|billing|shipping|home|mailing|work|line\d*)$/i.test(w);
+  return words.some((w) => PERSONAL_DETAIL_WORD_RE.test(w)) && words.every((w) => PERSONAL_DETAIL_WORD_RE.test(w) || qualifier(w));
+};
+
 /** A YAML `key: value` line (a list item's too). */
 const YAML_PAIR_RE = /^\s*(?:-\s+)?([\w.-]+)\s*:\s+(.+)$/;
 /** The value after a .netrc `password` or `account` keyword, wherever it sits on the line. */
 const NETRC_SECRET_RE = /(?:^|\s)(?:password|account)\s+(\S+)/g;
+/** A .netrc entry starts `machine <host>` or `default`. Only such a text gets NETRC_SECRET_RE: in prose it reads "a password manager" as the password `manager`. */
+const NETRC_ENTRY_RE = /^\s*(?:machine\s+\S+|default)(?:\s|$)/m;
 
 /**
  * The parts of a file secret a command prints on their own: each dotenv or
  * INI value (`grep KEY .env`), each YAML value that is one token or sits
  * under a credential name (`token: …` in a kubeconfig), each .netrc
- * password, each JSON string value (`jq -r .private_key`) and each line that
+ * password (in a file shaped like one), each JSON string value (`jq -r .private_key`) and each line that
  * is one token (a base64 line of a PEM). A value under a credential name
  * counts from SECRET_REDACTION_MIN, any dotenv value from DOTENV_VALUE_MIN,
  * anything else from FILE_PIECE_MIN. PEM armour and urls are the same in
@@ -562,10 +602,12 @@ function filePieces(content: string): string[] {
     } catch {}
   }
   for (const text of texts) {
+    const netrc = NETRC_ENTRY_RE.test(text);
     for (const line of text.split(/\r?\n/)) {
       const env = parseDotenvLine(line);
       if (env) {
-        keep(env[1], isCredentialName(env[0]) ? SECRET_REDACTION_MIN : DOTENV_VALUE_MIN);
+        if (isCredentialName(env[0])) keep(env[1], SECRET_REDACTION_MIN);
+        else if (!isPersonalProse(env[0], env[1])) keep(env[1], DOTENV_VALUE_MIN);
         continue;
       }
       const yaml = YAML_PAIR_RE.exec(line);
@@ -575,7 +617,7 @@ function filePieces(content: string): string[] {
         else if (!/\s/.test(value)) keep(value);
         continue;
       }
-      for (const m of line.matchAll(NETRC_SECRET_RE)) keep(m[1]!, SECRET_REDACTION_MIN);
+      if (netrc) for (const m of line.matchAll(NETRC_SECRET_RE)) keep(m[1]!, SECRET_REDACTION_MIN);
       if (!/\s/.test(line.trim())) keep(line);
     }
   }
@@ -709,7 +751,8 @@ export type SecretMeta = {
   short_id: string;
   name: string;
   kind: SecretKind;
-  status: SecretStatus;
+  /** `locked`: the viewer may not use it (a planner that reads only ready rows leaves it out as a gap). */
+  status: SecretStatus | "locked";
   workspace: string;
   team_id?: string;
   env?: string[];
@@ -717,7 +760,8 @@ export type SecretMeta = {
   note?: string;
   fingerprint?: string;
   signin_expires_at?: number;
-  created_by: string;
+  /** Absent on a locked row. */
+  created_by?: string;
   created_by_name?: string;
   created_at: number;
   updated_at: number;
@@ -731,13 +775,27 @@ export type SecretMeta = {
   requested_by_name?: string;
   requested_from_conversation?: string;
   request_why?: string;
+  /** Asked again for a new value: the stored one stopped working for an agent (`cast vault request <name> --why`). */
+  renewal?: { why: string; at: number; by_name?: string };
   updated_by_name?: string;
   /** A login with a 2FA seed (`cast vault otp` works). */
   has_otp?: boolean;
   /** An agent's read needs a person's approval per session. */
   ask_first?: boolean;
+  /** Revealing it, approving an Ask first read of it and turning a guard off take a passkey. */
+  touch_id?: boolean;
   /** Previous values kept for restore (`versions`). */
   version_count?: number;
+  /** The viewer's role (shared/contracts/secretAccess.ts). Absent on rows from a server before access existed: read as manage. */
+  role?: VaultRole;
+  /** The viewer may not use it: only its name, kind, short id and who has access are sent. */
+  locked?: boolean;
+  /** Who has access, when it is restricted (not everyone in the team manages it). */
+  access?: AccessSummary;
+  /** People who lost use hold the current value: rotate it (shared/contracts/secretAccess.ts isExposed). */
+  exposed?: boolean;
+  /** Open asks for access, shown to its managers and to the asker. */
+  access_asks?: { by: string; by_name?: string; why: string; at: number; mine: boolean; decision_id?: string; session?: string }[];
 };
 
 /** One previous value of a secret, as `versions` lists it: metadata only. */
@@ -761,55 +819,13 @@ export const DENY = "Deny";
 
 /** Whether answering `decision` with option `index` lets its session read an Ask first secret. */
 export function approvesSecretRead(decision: { category?: string; options: readonly { label: string }[] }, index: number): boolean {
-  return decision.category === "access" && decision.options[index]?.label === APPROVE_FOR_SESSION;
+  const label = decision.options[index]?.label;
+  // An access ask's gives open a secret too (convex lib/secretAccessAsks.ts), behind the same passkey.
+  return decision.category === "access" && (label === APPROVE_FOR_SESSION || label === GIVE_FOR_SESSION);
 }
 
-/**
- * What a passkey presence grant unlocks (convex/passkeys.ts): one action on
- * one target, once. The target is the secret id for reveal and ask_first_off,
- * the decision id for approve, the passkey id for remove_passkey, and the
- * user's own id for add_passkey.
- */
-export const PRESENCE_ACTIONS = ["reveal", "approve", "ask_first_off", "add_passkey", "remove_passkey"] as const;
-export type PresenceAction = (typeof PRESENCE_ACTIONS)[number];
-
-/** How long a presence challenge waits for its assertion, and then how long the grant it earns stays usable. */
-export const PRESENCE_TTL_MS = 2 * 60 * 1000;
-
-/**
- * A grant is spent by the one who began it. presenceBegin answers a `grant`
- * string beside the challenge id, and the gated call takes it (`grant` on
- * reveal, setAskFirst, resolve, passkeys.remove and registrationBegin;
- * `presence` on a decision answer). It is in no query, no challenge and no
- * /confirm URL, so another caller holding the same sign-in cannot spend a
- * grant the person just earned.
- */
-export type PresenceGrant = string;
-
-/** The code every presence gate refuses with, first in its message, so a client knows to run the passkey ceremony and retry. */
-export const PRESENCE_REQUIRED = "presence_required";
-
-/** What each action does, as a clause after "to": the refusal and the confirm page both say it. */
-export const PRESENCE_PHRASE: Record<PresenceAction, string> = {
-  reveal: "reveal an Ask first secret",
-  approve: "approve this decision",
-  ask_first_off: "turn Ask first off",
-  add_passkey: "add another passkey",
-  remove_passkey: "remove a passkey",
-};
-
-export function presenceRequiredMessage(action: PresenceAction): string {
-  return `${PRESENCE_REQUIRED}: confirm with Touch ID or your security key to ${PRESENCE_PHRASE[action]}`;
-}
-
-/** Whether an error (thrown, or a returned `{ error }`) is a presence gate's refusal. */
-export function isPresenceRequired(err: unknown): boolean {
-  const text = typeof err === "string" ? err : err instanceof Error ? err.message : typeof (err as any)?.error === "string" ? (err as any).error : "";
-  return text.includes(`${PRESENCE_REQUIRED}:`);
-}
-
-/** What a client's gated press answers when the person did not confirm with Touch ID, so nothing was sent. */
-export const NOT_CONFIRMED = Symbol("not confirmed");
+export * from "./secretPresence";
+import type { PresenceAction } from "./secretPresence";
 
 /** A passkey as its owner's settings list shows it; the public key never leaves the backend. */
 export type PasskeyMeta = {
@@ -884,9 +900,11 @@ export const SECRET_HEALTH_DAYS = { expiring: 3, unused: 1, stale: 90 } as const
 /** A sign-in that has not expired yet but will within SECRET_HEALTH_DAYS.expiring. */
 export const isExpiring = (exp: number, now: number) => exp > now && exp - now < SECRET_HEALTH_DAYS.expiring * DAY_MS;
 
-/** The order every Vault list shows: open requests first, then by name. */
+const STATUS_RANK: Record<SecretMeta["status"], number> = { requested: 0, ready: 1, locked: 2 };
+
+/** The order every Vault list shows: open requests first, then the secrets you can use, then locked ones; each by name. */
 export const compareSecrets = (a: Pick<SecretMeta, "status" | "name">, b: Pick<SecretMeta, "status" | "name">) =>
-  a.status === b.status ? a.name.localeCompare(b.name) : a.status === "requested" ? -1 : 1;
+  a.status === b.status ? a.name.localeCompare(b.name) : STATUS_RANK[a.status] - STATUS_RANK[b.status];
 
 /**
  * A ready secret's health from its metadata alone: a sign-in past or within

@@ -5,18 +5,58 @@
 // sessionDecisions calls in and hands over its delivery, so this file never
 // imports that module graph.
 
-import { RUN_OPTION, approvesCommandRun, clipRunOutput, commandLine, runResultText, type CommandRun } from "@codecast/shared/contracts/commandRun";
+import { RUN_ON_LAPTOP, RUN_OPTION, approvesCommandRun, clipRunOutput, commandLine, runResultText, type CommandRun } from "@codecast/shared/contracts/commandRun";
 import { decisionAnswerClientId, parseDecisionAnswer } from "@codecast/shared/contracts/decisionAnswers";
 import type { Doc, Id } from "../_generated/dataModel";
-import { consumePresence, presenceRefusal } from "./presence";
 import { isSessionOwner } from "../sessionOwners";
+import { resolveDeviceSelector, type DeviceSelectorRow } from "./deviceSelector";
+import { deviceDisplayName } from "@codecast/shared/contracts";
 
 type Ctx = { db: any };
 type Row = { _id: Id<"session_decisions">; conversation_id: Id<"conversations">; options: Array<{ label: string }>; run?: CommandRun };
 type Verdict = { status: string; answer_index?: number };
-type By = { kind: string; user_id?: Id<"users">; signed_in?: boolean; presence?: string };
+type By = { kind: string; user_id?: Id<"users">; signed_in?: boolean };
 /** Delivers the answer into the asking session, with the run's result after the tag. */
 export type DeliverRunAnswer = (detail: string) => Promise<void>;
+
+/**
+ * The machine a run card's command runs on, from `--on`. Absent, the asking session's own. `laptop`, the person's
+ * own computer: from a cloud host the laptop that manages it, from a laptop itself. Anything else names one of the
+ * person's devices by label, name or id (resolveDeviceSelector). A value that names no machine is
+ * refused when the card is asked, so the agent hears it then rather than after the person's Yes.
+ */
+export function runDeviceFor(on: string | undefined, asking: string | undefined, devices: DeviceSelectorRow[]): { device_id?: string } | { error: string } {
+  const wanted = on?.trim();
+  if (!wanted) return { device_id: asking };
+  if (wanted === RUN_ON_LAPTOP) {
+    const own = devices.find((d) => d.device_id === asking);
+    if (!own) return { error: "--on laptop: this session runs on no machine of yours, so there is no laptop to send it to. Name the machine instead." };
+    if (!own.is_remote) return { device_id: own.device_id };
+    const laptop = own.cloud_host?.managed_by;
+    if (laptop && devices.some((d) => d.device_id === laptop)) return { device_id: laptop };
+    return { error: "--on laptop: no laptop of yours manages this cloud host. Name the machine instead." };
+  }
+  try {
+    return { device_id: resolveDeviceSelector(devices, wanted) };
+  } catch (e) {
+    return { error: `--on: ${e instanceof Error ? e.message : String(e)}` };
+  }
+}
+
+/**
+ * The run a run card carries while it waits: the command, the machine it runs on (runDeviceFor), named when it is not the
+ * asking session's own so the card can say so, and the session's folder only on that session's machine (it does not exist elsewhere).
+ */
+export async function waitingRun(ctx: Ctx, userId: Id<"users">, conversation: Pick<Doc<"conversations">, "owner_device_id" | "git_root" | "project_path">, argv: string[], on: string | undefined, now: number): Promise<CommandRun | { error: string }> {
+  const devices: DeviceSelectorRow[] = on?.trim() ? await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect() : [];
+  const target = runDeviceFor(on, conversation.owner_device_id, devices);
+  if ("error" in target) return target;
+  const home = target.device_id === conversation.owner_device_id;
+  const cwd = home ? conversation.git_root ?? conversation.project_path : undefined;
+  const away = home ? undefined : devices.find((d) => d.device_id === target.device_id);
+  const machine = away ? deviceDisplayName({ ...away, label: away.label ?? away.device_id, platform: away.platform ?? "" }) : undefined;
+  return { argv, state: "waiting", device_id: target.device_id, ...(machine ? { machine } : {}), ...(cwd ? { cwd } : {}), at: now };
+}
 
 const approves = (row: Row, verdict: Verdict) => verdict.status === "answered" && approvesCommandRun(row, verdict.answer_index ?? -1);
 
@@ -29,19 +69,25 @@ async function mayRun(ctx: Ctx, conversation: Doc<"conversations"> | null, userI
 /**
  * Why `by` may not resolve this run decision, or null. Run executes a command
  * in the person's name, so it is the asking session's person's, signed in to
- * the app (never an api token, which the asking agent holds too), and it
- * takes Touch ID, since an agent may drive the person's signed-in browser.
- * Don't run and a dismissal stay one press. With no verdict the answer is
+ * the app (never an api token, which the asking agent holds too). A tab an
+ * agent drives holds the press on every surface that answers it
+ * (web hooks/useDecisionAnswer, lib/agentTabGuard). Every answer is one press. With no verdict the answer is
  * taken to run.
  */
 export async function commandRunRefusal(ctx: Ctx, row: Row, by: By, verdict?: Verdict): Promise<string | null> {
   if (!row.run || (verdict && !approves(row, verdict))) return null;
   if (by.kind !== "user" || !by.signed_in) return `${RUN_OPTION} runs a command in your name: press it on the web or the phone, where you are signed in`;
   if (!(await mayRun(ctx, await ctx.db.get(row.conversation_id), by.user_id))) return `Only the person whose session asked can press ${RUN_OPTION}`;
-  return await presenceRefusal(ctx, by.user_id!, "approve", String(row._id), by.presence);
+  return null;
 }
 
-/** What Touch ID confirms for pressing Run on `row`: the command itself, when the run still waits and `userId` may press it; else null. */
+/**
+ * What an older client's passkey confirmation for Run names: the command,
+ * when the run still waits and `userId` may press it; else null. Run takes no
+ * passkey now, but a phone or tab from before still asks for one before it
+ * answers, so the challenge opens and the answer ignores its grant. Removed
+ * once the phone update has gone out and old tabs have reloaded (ct-111135).
+ */
 export async function runPresenceLabel(ctx: Ctx, row: Row, userId: Id<"users">): Promise<string | null> {
   if (row.run?.state !== "waiting") return null;
   return (await mayRun(ctx, await ctx.db.get(row.conversation_id), userId)) ? commandLine(row.run.argv) : null;
@@ -64,7 +110,6 @@ export async function settleCommandRun(ctx: Ctx, row: Row, verdict: Verdict, by:
   }
   const conversation: Doc<"conversations"> | null = await ctx.db.get(row.conversation_id);
   if (by.kind !== "user" || !by.signed_in || !(await mayRun(ctx, conversation, by.user_id))) return false;
-  if (await consumePresence(ctx, by.user_id!, "approve", String(row._id), by.presence)) return false;
   const device_id = run.device_id ?? conversation?.owner_device_id;
   if (!conversation || !device_id) {
     const failed: CommandRun = { ...run, state: "failed", output: "No machine runs this session, so the command did not run.", at: now };
@@ -126,5 +171,5 @@ export async function clientRunAnswerRefusal(ctx: Ctx, content: string, clientId
   if (clientId === decisionAnswerClientId(answer.id)) return null;
   const id = ctx.db.normalizeId?.("session_decisions", answer.id);
   const row = id ? await ctx.db.get(id) : null;
-  return row?.run ? "This app is out of date: Run on this card needs the current version, which confirms with Touch ID and returns the command's output" : null;
+  return row?.run ? "This app is out of date: Run on this card needs the current version, which returns the command's output" : null;
 }

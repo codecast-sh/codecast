@@ -1,0 +1,179 @@
+/**
+ * ct-112974: a change run's Check on a machine whose admission refuses a typecheck (no room for the program's learned
+ * size, or still queued for memory when the wait ran out) checks it on a host with room and carries on with that
+ * host's verdict; it stops for a person only when no machine had room, and then names each machine and why.
+ * The machines are fakes; the verdict goes through the real summarize and the shipped Check segment's edges.
+ */
+
+import { describe, expect, test } from "bun:test";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { CheckFailure, summarize, type ProjectOutcome } from "./checkOutcome.js";
+import { checkElsewhere, checkRefusedElsewhere, ELSEWHERE_BUDGET_S, JOB_NEED_GB, noRoomWhy, remoteCheckArgv, type ElsewhereDeps } from "./checkElsewhere.js";
+import { parseRunArgs } from "./run/cli.js";
+import { BUILTIN_JOBS } from "./run/client.js";
+import type { HostRoom } from "./run/cli.js";
+import type { HostInfoWire } from "./run/hostRunner.js";
+import { evalCondition } from "./workflow/condition.js";
+import { outputSummary } from "./workflow/runFailure.js";
+
+const GB = 2 ** 30;
+const info = (over: Partial<HostInfoWire> = {}): HostInfoWire => ({ host: "h", cpus: 4, memAvailGb: 12, memTotalGb: 16, diskFreeGb: 80, load1: 0.5, active: 0, queued: 0, slots: 2, ...over });
+
+/** Fake machines: each host's room, and the exit its `cast check` gives. Records every run asked for. */
+function machines(hosts: HostRoom[], exits: Record<string, number>, opts: { secondsPerRun?: number } = {}) {
+  const runs: Array<{ host: string; projects: string[] }> = [];
+  const waits: number[] = [];
+  const notes: string[] = [];
+  let clock = 0;
+  const deps: ElsewhereDeps = {
+    hosts: async () => hosts,
+    run: async (host, projects, maxWaitS) => { runs.push({ host, projects }); waits.push(maxWaitS); clock += Math.min(maxWaitS, opts.secondsPerRun ?? 0); return exits[host] ?? 70; },
+    note: (l) => notes.push(l),
+    elapsedS: () => clock,
+  };
+  return { deps, runs, waits, notes };
+}
+
+const refusedHere = (project: string, kind: "no-room" | "busy" = "no-room"): ProjectOutcome => ({ project, failure: new CheckFailure(`this machine could not check ${project}`, kind) });
+
+// The shipped Check segment's edges, as the admission floor test reads them.
+const checkCast = fs.readFileSync(path.join(import.meta.dir, "workflow/templates/check.cast"), "utf-8");
+const edge = (to: string) => new RegExp(`verify -> ${to} \\[condition="([^"]+)"\\]`).exec(checkCast)![1]!;
+const route = (exit: number) => ["passed", "failed", "unjudged"].filter((to) => evalCondition(edge(to), { outcome: exit === 0 ? "success" : "failure", "verify.exit_code": String(exit), "line.commands.check": "cast ws check" }));
+
+describe("a refusal here goes to a machine with room, and its verdict carries the run on", () => {
+  test("offload-2 refuses convex (6 GB learned): the host with room checks it, and Check passes", async () => {
+    const outcomes: ProjectOutcome[] = [{ project: "cli", errors: 0 }, refusedHere("convex")];
+    const { deps, runs } = machines([
+      { id: "i-small", info: info({ memAvailGb: 5.7 }) },
+      { id: "i-roomy", info: info({ memAvailGb: 11.5 }) },
+    ], { "i-roomy": 0 });
+    const nowhere = await checkRefusedElsewhere("/wt", outcomes, deps, (p) => (p === "convex" ? 6 * GB : null));
+    expect(nowhere).toBeNull();
+    // Only what was refused goes; cli already has its verdict here.
+    expect(runs).toEqual([{ host: "i-roomy", projects: ["convex"] }]);
+    expect(summarize(outcomes).exit).toBe(0);
+    expect(route(0)).toEqual(["passed"]);
+  });
+
+  test("the other machine's type errors are the change's: Check fails, and the session fixes them", async () => {
+    const outcomes: ProjectOutcome[] = [refusedHere("web", "busy")];
+    const { deps } = machines([{ id: "i-roomy", info: info() }], { "i-roomy": 1 });
+    expect(await checkRefusedElsewhere("/wt", outcomes, deps, () => null)).toBeNull();
+    const exit = summarize(outcomes).exit;
+    expect(exit).toBe(1);
+    expect(route(exit)).toEqual(["failed"]);
+  });
+
+  test("a host that cannot hold it either is passed over for the next, least loaded first, then a stopped one", async () => {
+    const { deps, runs } = machines([
+      { id: "i-stopped", stopped: true },
+      { id: "i-busy", info: info({ load1: 3.5 }) },
+      { id: "i-idle", info: info({ load1: 0.1 }) },
+    ], { "i-idle": 2, "i-busy": 75, "i-stopped": 0 });
+    const r = await checkElsewhere(["convex"], 6, deps);
+    expect(runs.map((x) => x.host)).toEqual(["i-idle", "i-busy", "i-stopped"]);
+    expect(r).toEqual({ exit: 0, machine: "i-stopped", tried: [
+      { machine: "i-idle", why: "could not hold the typecheck either (exit 2)" },
+      { machine: "i-busy", why: "its queue stayed full (exit 75)" },
+    ] });
+  });
+
+  test("a run with type errors here already has its verdict and goes nowhere", async () => {
+    const outcomes: ProjectOutcome[] = [{ project: "cli", errors: 2 }, refusedHere("convex")];
+    const { deps, runs } = machines([{ id: "i-roomy", info: info() }], { "i-roomy": 0 });
+    expect(await checkRefusedElsewhere("/wt", outcomes, deps, () => null)).toBeNull();
+    expect(runs).toEqual([]);
+  });
+
+  test("a failure that is not admission (a watcher died) is not sent anywhere: flow-check asks again here", async () => {
+    const outcomes: ProjectOutcome[] = [{ project: "cli", failure: new CheckFailure("died", "died") }];
+    const { deps, runs } = machines([{ id: "i-roomy", info: info() }], { "i-roomy": 0 });
+    expect(await checkRefusedElsewhere("/wt", outcomes, deps, () => null)).toBeNull();
+    expect(runs).toEqual([]);
+  });
+});
+
+describe("no machine has room: cast check names every machine tried", () => {
+  test("each machine and why it gave no verdict, in the line the stop shows", async () => {
+    const outcomes: ProjectOutcome[] = [refusedHere("convex")];
+    const { deps, runs } = machines([
+      { id: "i-dead", error: "no answer in 5s" },
+      { id: "i-small", info: info({ memAvailGb: 5.7 }) },
+      { id: "i-full", info: info({ active: 2, slots: 2 }) },
+      { id: "i-roomy", info: info() },
+    ], { "i-roomy": 2 });
+    const words = await checkRefusedElsewhere("/wt", outcomes, deps, () => 6 * GB);
+    expect(runs.map((x) => x.host)).toEqual(["i-roomy"]);
+    expect(words!.words).toBe(
+      "no machine could check convex: this one (no room for the typecheck); i-dead (did not answer (no answer in 5s)), i-small (5.7 GB free, needs 9.0 GB), " +
+      "i-full (all 2 run slots busy), i-roomy (could not hold the typecheck either (exit 2)). Free memory on one of them, or add a host with room (`cast run hosts`), then run the check again",
+    );
+    expect(words!.exit).toBe(2);
+    // cast check exits 2 with these words as its last line: the stop is the machine's, and its summary is this line.
+    expect(route(2)).toEqual(["unjudged"]);
+    expect(outputSummary(`✗ convex: this machine could not check convex\ncast: hint: ${words!.words}\n`, undefined, 400)).toContain("no machine could check convex: this one");
+  });
+
+  test("with no other machine registered, it says so rather than naming none", async () => {
+    const { deps } = machines([], {});
+    const r = await checkRefusedElsewhere("/wt", [refusedHere("web")], deps, () => null);
+    expect(r!.exit).toBe(2);
+    expect(r!.words).toContain("no machine could check web: this one (no room for the typecheck); no other machine is registered to take it (`cast run hosts` lists none)");
+  });
+
+  test("a queue that only stayed full keeps its 75, so flow-check asks once more here, where it may fit by then", async () => {
+    const { deps } = machines([], {});
+    const r = await checkRefusedElsewhere("/wt", [refusedHere("web", "busy")], deps, () => null);
+    expect(r!.exit).toBe(75);
+    expect(r!.words).toContain("no machine could check web: this one (its typecheck queue stayed full); no other machine is registered to take it (`cast run hosts` lists none)");
+  });
+
+  test("a host needs at least what its runner admits cast run's check job by, even for a small program", async () => {
+    expect(JOB_NEED_GB).toBe(BUILTIN_JOBS.find((j) => j.name === "cast check")!.memoryGb!);
+    const { deps, runs } = machines([{ id: "i-3gb", info: info({ memAvailGb: 3 }) }], {});
+    const r = await checkRefusedElsewhere("/wt", [refusedHere("cli")], deps, () => 1.8 * GB);
+    expect(runs).toEqual([]);
+    expect(r!.words).toContain(`i-3gb (3.0 GB free, needs ${(JOB_NEED_GB + 1).toFixed(1)} GB)`);
+    expect(noRoomWhy(info({ diskFreeGb: 3 }), 2)).toBe("3.0 GB disk free");
+  });
+
+  test("every host shares one budget inside Verify's hour: a host the time ran out for is named, never started", async () => {
+    // Each roomy host runs out its whole wait: the first gets 1200 s at most, and nothing is left for the others.
+    const { deps, runs, waits } = machines([
+      { id: "i-a", info: info({ load1: 0.1 }) },
+      { id: "i-b", info: info({ load1: 0.2 }) },
+      { id: "i-c", info: info({ load1: 0.3 }) },
+    ], { "i-a": 124, "i-b": 124, "i-c": 124 }, { secondsPerRun: 1500 });
+    const r = await checkElsewhere(["convex"], 6, deps);
+    expect(runs.map((x) => x.host)).toEqual(["i-a"]);
+    expect(waits).toEqual([ELSEWHERE_BUDGET_S]);
+    expect(r.exit).toBe(2);
+    expect(r.tried.map((t) => t.machine + ": " + t.why)).toEqual([
+      "i-a: the check outlived the wait (exit 124)",
+      "i-b: not tried: the 20 min for checking elsewhere ran out",
+      "i-c: not tried: the 20 min for checking elsewhere ran out",
+    ]);
+  });
+});
+
+describe("flow-check stops asking inside Verify's hour", () => {
+  test("its deadline is short of Verify's timeout, so the runner never kills a Check into a 124 that reads as failed", () => {
+    const verifyTimeout = Number(/timeout=(\d+)/.exec(checkCast)![1]);
+    const script = fs.readFileSync(path.join(import.meta.dir, "../../../scripts/flow-check.sh"), "utf-8");
+    expect(Number(/FLOW_CHECK_WAIT_S:-(\d+)/.exec(script)![1])).toBeLessThan(verifyTimeout);
+  });
+});
+
+describe("the run sent to a host", () => {
+  test("cast run reads it as that host and `cast check <projects>`, even for an id it has not registered", () => {
+    // A bare `--host local` once ran `local` as the command on the stand-in host (exit 127).
+    const [verb, ...args] = remoteCheckArgv("local", ["cli", "convex"], 900);
+    expect(verb).toBe("run");
+    const { flags, rest } = parseRunArgs(args, () => false);
+    expect(flags.host).toBe("local");
+    expect(flags.maxWaitS).toBe(900);
+    expect(rest).toEqual(["cast", "check", "cli", "convex"]);
+  });
+});

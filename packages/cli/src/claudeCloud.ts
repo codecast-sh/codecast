@@ -212,6 +212,8 @@ export class ClaudeCloudWatcher extends EventEmitter {
   private readonly now: () => number;
   private readonly log: (msg: string) => void;
   private state: StateFile = { sessions: {} };
+  /** The login the session list refused (401/403): polling waits, without asking, until readToken returns another. */
+  private refusedToken: string | null = null;
 
   constructor(opts: ClaudeCloudWatcherOptions = {}) {
     super();
@@ -280,8 +282,21 @@ export class ClaudeCloudWatcher extends EventEmitter {
     this.inFlight = true;
     try {
       const token = await this.readToken();
-      if (!token) return;
-      const rows = await this.listSessions(token);
+      if (!token || token === this.refusedToken) return;
+      this.refusedToken = null;
+      let rows: CloudSessionRow[];
+      try {
+        rows = await this.listSessions(token);
+      } catch (err) {
+        // A refused login is refused on every pass (union-line-4 logged it every 30s): said once, then no more asks
+        // with it. A network failure or a 5xx is asked again as before.
+        const status = (err as { status?: number }).status;
+        if (status === 401 || status === 403) {
+          this.refusedToken = token;
+          throw new Error(`${(err as Error).message}: this machine's Claude login was refused, so the cloud poll stops until the login changes`);
+        }
+        throw err;
+      }
       this.cadence.busy = rows.some((r) => r.worker_status === "running" || r.worker_status === "requires_action");
       for (const row of rows) {
         const known = this.state.sessions[row.id];
@@ -315,7 +330,7 @@ export class ClaudeCloudWatcher extends EventEmitter {
 
   private async getJson(token: string, url: string): Promise<any> {
     const resp = await this.fetchImpl(url, { headers: this.headers(token), signal: AbortSignal.timeout(20_000) });
-    if (!resp.ok) throw new Error(`claude cloud ${new URL(url).pathname} ${resp.status}`);
+    if (!resp.ok) throw Object.assign(new Error(`claude cloud ${new URL(url).pathname} ${resp.status}`), { status: resp.status });
     return resp.json();
   }
 

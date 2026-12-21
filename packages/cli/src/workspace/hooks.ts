@@ -16,7 +16,7 @@
  *     continue to work.
  */
 
-import { spawn } from "../proc.js";
+import { childDone, spawn } from "../proc.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { HookName } from "./types.js";
@@ -62,16 +62,18 @@ export class HookError extends Error {
   }
 }
 
-/** Run a lifecycle hook. Returns ran=false if no script exists for the hook. */
+/** Run a lifecycle hook. Returns ran=false if no script exists for the hook; `onStep` is told the script it runs. */
 export async function runHook(
   hook: HookName,
   ctx: HookContext,
+  onStep?: (step: string) => void,
 ): Promise<HookResult> {
   const hooksRoot = ctx.hooksRoot ?? ctx.worktreePath;
   const scriptPath = path.join(hooksRoot, HOOKS_DIR, `${hook}.sh`);
   if (!fs.existsSync(scriptPath)) {
     return { ran: false };
   }
+  onStep?.(`running the ${hook} hook ${scriptPath}`);
 
   const env = buildHookEnv(ctx, hook);
   const { exitCode, output } = await execScript(scriptPath, ctx.worktreePath, env);
@@ -153,7 +155,6 @@ function execScript(
     child.stderr?.on("data", (b: Buffer) => {
       output += b.toString("utf-8");
     });
-    child.on("error", reject);
-    child.on("close", (code) => resolve({ exitCode: code, output }));
+    childDone(child).then((exitCode) => resolve({ exitCode, output }), reject);
   });
 }

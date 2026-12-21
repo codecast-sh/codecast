@@ -23,7 +23,7 @@ import { TaskListContent } from "../../tasks/page";
 import { TaskDetailContent } from "../../tasks/[id]/page";
 import { DetailSplitLayout } from "../../../components/DetailSplitLayout";
 import { ErrorBoundary } from "../../../components/ErrorBoundary";
-import { projectDotClass } from "../../../lib/projectColors";
+import { ProjectIconPicker } from "../../../components/projects/ProjectIconPicker";
 import { useCoarseNow } from "../../../hooks/useCoarseNow";
 import { useIsPhone } from "../../../hooks/useIsPhone";
 import { useWatchEffect } from "../../../hooks/useWatchEffect";
@@ -211,7 +211,7 @@ function ProjectDetailContent() {
       <ProjectPinButton projectId={project._id} title={project.title} />
   </>);
   const actions = <>{verbs}{share}</>;
-  const glyph = <span className={cn("w-2 h-2 rotate-45 rounded-[2px] flex-shrink-0", projectDotClass(project))} data-project-glyph />;
+  const glyph = <ProjectIconPicker project={project} />;
 
 
   return (

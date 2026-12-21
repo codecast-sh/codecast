@@ -1,7 +1,30 @@
 import { describe, expect, test } from "bun:test";
-import { mirrorFiles, slackFileLinkLines } from "./slackFiles";
+import { fileLabel, mirrorFiles, slackFileLinkLines } from "./slackFiles";
 
 describe("files shared in Slack", () => {
+  test("a pasted snippet's text lands on the line; code keeps its fence; a sign-in page stays a link", async () => {
+    const snippet = (id: string, filetype: string) => ({ id, mode: "snippet", title: "untitled", name: "untitled", filetype, pretty_type: "Plain Text", mimetype: "text/plain", size: 20, url_private: `https://files.slack.com/${id}`, permalink: `https://union.slack.com/files/U1/${id}/untitled` });
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (url: any) => String(url).endsWith("F3")
+      ? new Response("<html>sign in</html>", { headers: { "content-type": "text/html" } })
+      : new Response(String(url).endsWith("F2") ? "const x = 1;\n" : "do as many iterations as you need\n", { headers: { "content-type": "text/plain; charset=utf-8" } })) as any;
+    try {
+      const r = await mirrorFiles({} as any, { bot_token: "xoxb" } as any, [snippet("F1", "text"), snippet("F2", "javascript"), snippet("F3", "text")]);
+      expect(r.attachments).toEqual([]);
+      expect(r.extra).toEqual([
+        "do as many iterations as you need",
+        "```javascript\nconst x = 1;\n```",
+        "📎 [Plain Text](https://union.slack.com/files/U1/F3/untitled)",
+      ]);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+  test("an untitled file is named by its kind", () => {
+    expect(fileLabel({ title: "Untitled", pretty_type: "Plain Text" })).toBe("Plain Text");
+    expect(fileLabel({ title: "untitled.txt" })).toBe("file");
+    expect(fileLabel({ title: "notes.md" })).toBe("notes.md");
+  });
   test("a shared image comes over as an attachment; a sign-in page in its place stays a link", async () => {
     const stored: Blob[] = [];
     const ctx: any = { storage: { store: async (b: Blob) => { stored.push(b); return `storage_${stored.length}`; } } };

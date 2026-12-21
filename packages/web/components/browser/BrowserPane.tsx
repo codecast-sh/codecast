@@ -348,7 +348,7 @@ export function BrowserPane() {
           </ShortcutTooltip>
         ))}
         {leafId && (
-          <PaneControls onExpand={() => stageExpand(leafId)} onClose={() => stageClose(leafId)} />
+          <PaneControls leafId={leafId} onExpand={() => stageExpand(leafId)} onClose={() => stageClose(leafId)} />
         )}
       </div>
 

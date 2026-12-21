@@ -4,11 +4,8 @@ import { useLocation } from "react-router";
 import { useChatUnread } from "../hooks/useChatSync";
 import { useWatchEffect } from "../hooks/useWatchEffect";
 import { PANE_EMBED, appDocumentTitle } from "../lib/browserPane";
-import { pathLabel } from "../lib/pathLabel";
-import { tabTitle } from "../lib/tabTitle";
-import { activeWorkspaceKey } from "../lib/workspaceScope";
 import { useInboxStore } from "../store/inboxStore";
-import { teamMembersOf } from "../lib/activeTeam";
+import { pageTitleParts } from "../lib/pageTitle";
 
 // The window title's one writer, as a leaf: the title moves with every
 // session switch and every mention, and that must not re-render the shell.
@@ -35,18 +32,7 @@ export function WindowTitle() {
 function useWindowTitle(path: string) {
   const { mentions } = useChatUnread();
   const title = useInboxStore((s) => {
-    const label = pathLabel(path);
-    // An inbox window titles by the session it is SHOWING (the store pointer);
-    // the URL's ?s= deep link is the fallback inside tabTitle.
-    const inboxish = path.startsWith("/inbox") || path.startsWith("/conversation");
-    const sessionId = inboxish ? s.currentSessionId ?? undefined : undefined;
-    // The same arguments the tab strip passes, so a tab and its window name a
-    // goal, role, project or person the same way.
-    const rest = tabTitle({ id: "window", path, sessionId, title: "", createdAt: 0 }, s.sessions, s.chatChannels, teamMembersOf(s), s.currentUser?._id, s.initiatives, activeWorkspaceKey(s.clientState.ui?.active_team_id, s.currentUser?._id), s);
-    // An object on the Org screen sits on the Org surface once its name is
-    // known ("Codecast Org | Win the private network"); its kind and handle
-    // ("Goal in-1") stand in only until the store holds the row.
-    const surface = path.startsWith("/org/") && rest !== label ? "Org" : label;
+    const { surface, thing: rest } = pageTitleParts(path, s);
     return appDocumentTitle(surface, rest, PANE_EMBED);
   });
   useWatchEffect(() => {

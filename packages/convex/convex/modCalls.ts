@@ -11,7 +11,13 @@ import { ownMod, reachesMod, tokenUser } from "./modLocal";
  * a call is not a row of any collection the store syncs.
  */
 
-const CALLS_KEPT = 100;
+/**
+ * How long a finished call is kept. A caller waits at most two minutes for its
+ * answer (modLocal's CALL_EXPIRY_MS, the web's own timer), so a call this old
+ * is read by no one.
+ */
+const CALL_TTL_MS = 10 * 60_000;
+const PRUNE_PER_CALL = 20;
 
 /**
  * Queue a call into a mod's local half. It runs on the author's machines, so
@@ -23,8 +29,12 @@ export async function enqueueCall(ctx: any, userId: Id<"users">, mod: any, metho
   if (!mod.local_code) throw new Error(`${mod.name} has no local half`);
   const now = Date.now();
   const id = await ctx.db.insert("mod_calls", { mod_id: mod._id, user_id: mod.user_id, caller_id: userId, method: method.slice(0, 80), args: callArgs ?? null, status: "pending", created_at: now, updated_at: now });
-  const old = await ctx.db.query("mod_calls").withIndex("by_mod_created", (q: any) => q.eq("mod_id", mod._id)).order("desc").take(CALLS_KEPT + 20);
-  for (const c of old.slice(CALLS_KEPT)) await ctx.db.delete(c._id);
+  // Prune only rows past their TTL. Reading the newest rows to keep a count
+  // put the fresh end of the index in every enqueue's read set, so a second
+  // call to the same mod and the daemon's claim and finish patches on recent
+  // calls each conflicted with it, and a burst of calls failed outright.
+  const old = await ctx.db.query("mod_calls").withIndex("by_mod_created", (q: any) => q.eq("mod_id", mod._id).lt("created_at", now - CALL_TTL_MS)).take(PRUNE_PER_CALL);
+  for (const c of old) await ctx.db.delete(c._id);
   return id;
 }
 

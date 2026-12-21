@@ -6,7 +6,7 @@ import { Facepile } from "./OccupancyChip";
 import { LiveRoomAction, LiveRoomLabel } from "./LiveNow";
 import { RecordButton } from "./RoomRecording";
 import { firstName } from "./speakers";
-import { useLiveRooms } from "../../hooks/useLiveRooms";
+import { useLiveNowRooms } from "../../hooks/useLiveRooms";
 import { useSeatedRoomKey } from "../../hooks/useRoomRecording";
 import { useRecorderStatus } from "../../hooks/useRecorder";
 import { getRecorderStatus, startRecording } from "../../lib/calls/recorder";
@@ -18,7 +18,7 @@ import { getRecorderStatus, startRecording } from "../../lib/calls/recorder";
 // is most of them. Locked rooms list too — seeing one is what makes knocking
 // possible — with Knock in place of Join for the people the lock shuts out.
 export function LiveNowSection({ transcribedRoomKeys }: { transcribedRoomKeys: Set<string> }) {
-  const rooms = useLiveRooms().filter((r) => !transcribedRoomKeys.has(r.roomKey));
+  const rooms = useLiveNowRooms().filter((r) => !transcribedRoomKeys.has(r.roomKey));
   if (rooms.length === 0) return null;
   return (
     <>
@@ -97,7 +97,7 @@ export function RecordMeetingButton() {
  * Record (the same press, first-time question and Stop), above the voice
  * note so the two are never taken for each other. A voice note records this
  * computer's microphone, privately; this records the room, and the room is
- * told. With no huddle to film, a line says where Record lives.
+ * told. With no huddle to film, nothing: Record lives on the huddle itself.
  */
 export function SeatedHuddleRecord() {
   const seated = useSeatedRoomKey();
@@ -108,9 +108,5 @@ export function SeatedHuddleRecord() {
       </div>
     );
   }
-  return (
-    <p className="mt-1 text-meta leading-snug text-sol-text-dim/80">
-      To film a huddle, press Record on its card at the top of the window, beside Mute, or on the open call.
-    </p>
-  );
+  return null;
 }

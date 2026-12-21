@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { heartbeat, updateAgentStatus, reapStaleManagedSessions, REAP_PAGE_SIZE } from "./managedSessions";
+import { heartbeat, updateAgentStatus, reapStaleManagedSessions, REAP_PAGE_SIZE, REAP_WATERMARK_KEY } from "./managedSessions";
 import { performListActiveSessions } from "./managedSessionsList";
 import { makeFakeDb } from "./testDb";
 
@@ -22,6 +22,24 @@ describe("hibernation status mutation ordering", () => {
     const f = fixture({ agent_status: "hibernated", hibernated_at: 100 });
     expect(await f.write("connected", 300, { hibernated_at: null })).toEqual({ applied: true });
     expect(await f.write("hibernated", 200, { hibernated_at: 200 })).toEqual({ applied: false, reason: "stale_status" });
+    expect(f.row().agent_status).toBe("connected");
+    expect(f.row().hibernated_at).toBeUndefined();
+  });
+
+  // A restarted daemon clears a park it may not remember making, knowing only
+  // that the pane is up. It used to send "connected", which filed every
+  // recovered dormant row as Working, then Needs You (jx7ej8v, 2026-12-15).
+  test("a wake with no status keeps a settled row's status and clears the stamp", async () => {
+    const f = fixture({ agent_status: "dormant", agent_status_updated_at: 100, agent_status_write_at: 100, hibernated_at: 50 });
+    expect(await f.write(undefined as unknown as string, 300, { hibernated_at: null })).toEqual({ applied: true });
+    expect(f.row()).toMatchObject({ agent_status: "dormant", agent_status_updated_at: 100, agent_status_write_at: 100, last_heartbeat: 100 });
+    expect(f.row().hibernated_at).toBeUndefined();
+    expect(f.scheduled).toEqual([]);
+  });
+
+  test("a wake with no status reads a parked row as connected", async () => {
+    const f = fixture({ agent_status: "hibernated", hibernated_at: 100 });
+    expect(await f.write(undefined as unknown as string, 300, { hibernated_at: null })).toEqual({ applied: true });
     expect(f.row().agent_status).toBe("connected");
     expect(f.row().hibernated_at).toBeUndefined();
   });
@@ -108,5 +126,33 @@ describe("hibernation status mutation ordering", () => {
     expect(await reap(next)).toEqual({ deleted: 7, more: false });
     expect(f.scheduled).toHaveLength(1);
     expect(f.db._tables.managed_sessions.map((r: any) => r._id)).toEqual(["managed"]);
+  });
+
+  test("a finished pass records its cutoff, and the next pass scans only from there", async () => {
+    const f = fixture({ last_heartbeat: Date.now() });
+    const reap = (args: object) => (reapStaleManagedSessions as any)._handler(f.ctx, args);
+    const firstCutoff = Date.now() - 3 * 3600_000;
+    expect(await reap({ cutoff: firstCutoff })).toEqual({ deleted: 0, more: false });
+    const mark = () => f.db._tables.system_config.find((r: any) => r.key === REAP_WATERMARK_KEY)?.value;
+    expect(mark()).toBe(String(firstCutoff));
+
+    // Inside the 6h window but below the watermark: a pass already covered it, so the next one skips it.
+    f.db._tables.managed_sessions.push({ _id: "below", last_heartbeat: firstCutoff - 3600_000, agent_status: "stopped" });
+    f.db._tables.managed_sessions.push({ _id: "fresh", last_heartbeat: firstCutoff + 60_000, agent_status: "stopped" });
+    expect(await reap({})).toEqual({ deleted: 1, more: false });
+    const ids = f.db._tables.managed_sessions.map((r: any) => r._id);
+    expect(ids).toContain("below");
+    expect(ids).not.toContain("fresh");
+    expect(Number(mark())).toBeGreaterThan(firstCutoff);
+  });
+
+  test("a pass that stops mid-range leaves the watermark where it was", async () => {
+    const f = fixture({ last_heartbeat: Date.now() });
+    const base = Date.now() - 2 * 3600_000;
+    for (let i = 0; i < REAP_PAGE_SIZE + 1; i++) {
+      f.db._tables.managed_sessions.push({ _id: `dead${i}`, last_heartbeat: base + i, agent_status: "stopped" });
+    }
+    expect(await (reapStaleManagedSessions as any)._handler(f.ctx, {})).toEqual({ deleted: REAP_PAGE_SIZE, more: true });
+    expect((f.db._tables.system_config ?? []).length).toBe(0);
   });
 });

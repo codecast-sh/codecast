@@ -136,8 +136,10 @@ async function beginCore(ctx: any, userId: Id<"users">, args: BeginArgs): Promis
   // found once its URL has lapsed and processed then (probeUpload).
   await ctx.scheduler.runAfter(UPLOAD_URL_SECONDS * 1000 + 60_000, internal.screenRecordings.probeUpload, { transcript_id: id });
   // A recording picked and never sent is nobody's: it is removed once the
-  // person has had a fair while to send it (sweepUnsent). That holds for one
-  // opened without a session too: nothing can ever send it.
+  // person has had a fair while to send it (sweepUnsent). One opened without
+  // a session (a new session's first message) is bound to the session its
+  // sending lands in (lib/screenRecordingSent), and is swept the same way
+  // when that never happens.
   await ctx.scheduler.runAfter(UNSENT_GRACE_MS, internal.screenRecordings.sweepUnsent, { transcript_id: id });
   return { transcript_id: id, call: t.short_id!, upload_url: uploadUrl };
 }

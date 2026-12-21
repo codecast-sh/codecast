@@ -96,7 +96,7 @@ const { useInboxStore } = await import("../../../store/inboxStore");
 const { HeroSandbox } = await import("./sandbox");
 const { World } = await import("./surfaces");
 const { createFilmClock, FilmClockContext } = await import("./filmClock");
-const { loadAllChapters } = await import("./chapters");
+const { LAZY_CHAPTERS, loadAllChapters } = await import("./chapters");
 const { DURATION, SCENES, SURFACES } = await import("./world");
 const { MemoryRouter, useLocation } = await import("react-router");
 const { useMentionLinkNavigation } = await import("../../../hooks/useMentionLinkNavigation");
@@ -188,7 +188,11 @@ describe("hero sandbox isolation", () => {
     let setItem: ReturnType<typeof spyOn>;
 
     beforeAll(async () => {
-      // Let module boot settle before taking the baseline.
+      // Let module boot settle before taking the baseline. Loading the hero's code requests its conversation chapter
+      // at once (chapters/index.ts), and that chunk brings in the app's write log, which puts its key and pointer
+      // listeners on the window as it loads. Wait for that load itself: a fixed pause ran out on a slow runner, so
+      // the listeners landed after the spies and (c) counted them as the film's.
+      await LAZY_CHAPTERS.conversation();
       await act(async () => new Promise((r) => setTimeout(r, 50)));
       store.getState()._setIDBWrite((...args: unknown[]) => void idbWrites.push(args));
       store.getState()._setOutbox(async (e: unknown) => void enqueued.push(e), async () => {}, async () => []);
@@ -216,6 +220,12 @@ describe("hero sandbox isolation", () => {
       await act(async () => appRoot.render(<MemoryRouter initialEntries={["/"]}><AppShell /></MemoryRouter>));
       bodyBefore = [...w.document.body.children];
 
+      // jsdom's selector engine (@asamuzakjp/dom-selector) is built per document on its first query, and it adds
+      // its own focus, key and mouse listeners to the window then. Build it here, before the spies, so (c) counts
+      // only what the app adds: when another file in the same process ran first, the first query came mid-film.
+      w.document.querySelector("body");
+      w.document.body.matches("body");
+      w.document.body.closest("html");
       const winAdd = spyOn(w, "addEventListener").mockImplementation(function (this: unknown, type: string) {
         listeners.push(`window:${type}`);
       } as any);
@@ -318,6 +328,10 @@ describe("hero sandbox isolation", () => {
       await act(async () => void stray.dispatchEvent(click));
       expect(click.defaultPrevented, "a click on a link React does not own").toBe(true);
       stray.remove();
+
+      // The film's links draw without an href, so the homepage lists no signed-in app route (/threads, /vault, /pr/…) to crawlers.
+      const hrefs = [...host.querySelectorAll("[data-hero-sandbox] a[href^=\"/\"]")].map((a) => a.getAttribute("href"));
+      expect(hrefs, "site paths linked from inside the hero").toEqual([]);
 
       // Every surface and region rendered, and no part fell into its boundary.
       for (const s of SURFACES) for (const name of Object.keys(s.regions)) expect(host.querySelector(`[data-region="${s.id}.${name}"]`), `${s.id}.${name}`).not.toBeNull();

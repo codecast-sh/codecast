@@ -46,6 +46,8 @@ export interface CodexAppServerIo {
     sandbox?: "read-only" | "workspace-write" | "danger-full-access";
     approvalPolicy?: "untrusted" | "on-failure" | "on-request" | "never";
   }): void;
+  /** A reason this conversation cannot start here, or undefined. Asked before any thread is made. */
+  refuse?(conversationId: string): Promise<string | undefined>;
   inspectThread(threadId: string): Promise<"alive" | "missing" | "unknown">;
   stopThread(threadId: string): Promise<void>;
   quarantineThread(threadId: string, reason: string): Promise<void>;
@@ -82,6 +84,8 @@ export class CodexAppServerRuntimeDriver implements RuntimeDriver {
         },
       };
     }
+    const refused = await this.io.refuse?.(request.target.conversationId);
+    if (refused) return { state: "failed-before-effect", failure: { code: "CODEX_APP_SERVER_TARGET_REFUSED", message: refused } };
     try {
       const defaults = this.defaultPermissions?.();
       const sandbox = request.target.isolation?.sandbox ?? defaults?.sandbox ?? "danger-full-access";

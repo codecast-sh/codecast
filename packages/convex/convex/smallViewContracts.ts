@@ -58,6 +58,15 @@ const CURRENT_USER_METADATA_FIELDS = [
   // The shutter, for exactly the same reason: dropped in projection it reads
   // as "not snoozed", which is a door somebody shut opening itself again.
   "walkie_snoozed_until",
+  // Voice recognition consent (voiceprints.ts): Settings › Voice reads the
+  // switch off currentUser, and a dropped field would read as off.
+  "voice_id_enabled",
+  // Dictation switch (dictation.ts): the mic reads it off currentUser.
+  "dictation_enabled",
+  // The ask observer opt-in, read by Settings > Agents. Absent is off.
+  "ask_observer_enabled",
+  // Clear-on-pr switches (Settings > Profile): absent is off, and a dropped field would read as off.
+  "clear_sessions_on_pr",
   "timezone",
   "hide_activity",
   "username",
@@ -69,6 +78,11 @@ const CURRENT_USER_METADATA_FIELDS = [
   "sync_projects",
   "team_share_paths",
   "muted_members",
+  "muted_projects",
+  "muted_folders",
+  // "Only my top priorities": Settings › Notifications draws it, and dropped
+  // in projection it reads as off.
+  "priority_focus",
   "agent_permission_modes",
   "agent_default_params",
   "claude_backend",
@@ -99,6 +113,11 @@ export function projectPrincipalTeam(team: Record<string, any>, membership: Reco
     ...(team.task_statuses !== undefined ? { task_statuses: team.task_statuses } : {}),
     ...(team.features !== undefined ? { features: team.features } : {}),
     ...(team.default_flow !== undefined ? { default_flow: team.default_flow } : {}),
+    ...(team.retired_flows !== undefined ? { retired_flows: team.retired_flows } : {}),
+    // Installed apps policy (teams.setAppsPolicy); unset reads as the default (pageApp teamAppsPolicy).
+    ...(team.apps_install !== undefined ? { apps_install: team.apps_install } : {}),
+    ...(team.apps_full_access !== undefined ? { apps_full_access: team.apps_full_access } : {}),
+    ...(team.record_huddles !== undefined ? { record_huddles: team.record_huddles } : {}),
     role: membership.role,
     joined_at: membership.joined_at,
     visibility: currentMembershipVisibility(membership),

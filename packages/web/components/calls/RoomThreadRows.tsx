@@ -6,6 +6,7 @@ import { memo, useState } from "react";
 import { AlertTriangle, Captions, CaptionsOff, ChevronRight, Circle, DoorOpen, Globe, ImageUp, Pin, Link2Off, ListChecks, ListPlus, Sparkles, Square, Trash2, UserMinus, Video, VideoOff } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import { callShareHref, describeClockSpans, recordingFailureWords, recordingLostWords, recordingStoppedItselfWords } from "@codecast/shared/contracts";
+import type { CallNotes } from "@codecast/shared/contracts/callNotes";
 import { ChatAttachments } from "../chat/ChatAttachments";
 import { MESSAGE_MD_COMPONENTS, MESSAGE_MD_REHYPE, USER_MD_REMARK } from "../messageMarkdown";
 import { EntityAwareLink } from "../EntityIdPill";
@@ -16,9 +17,11 @@ import { prefersReducedMotion } from "../../hooks/useBottomAnchoredList";
 import { Avatar } from "./Avatar";
 import { SessionFace } from "../identity";
 import { TranscriptTurnList, type ClickedLine } from "./TranscriptTurns";
+import { useSpeakerAttribution } from "./speakerContext";
 import { CallLinkButton } from "./CallLinkButton";
-import { turnsAnchor } from "./transcriptTurnModel";
-import { firstName, speakerColor } from "./speakers";
+import { turnsAnchor, type TranscriptSegment } from "./transcriptTurnModel";
+import { RecapDecisions, RecapFullNotes, RecapStrip, type RecapJump } from "./RecapNotes";
+import { firstName, speakerAccent, speakerColor } from "./speakers";
 import { formatCallTime, parseCallRef } from "@codecast/shared/entities";
 import { GuestTag, ParticipantTag } from "./GuestTag";
 import { HEARS, type EventRow, type Passage, type ThreadRow } from "./roomThreadModel";
@@ -82,6 +85,7 @@ export const PassageBlock = memo(function PassageBlock({
   live,
   fresh,
   recording,
+  voices = false,
   dayOf,
   onToggle,
   selection,
@@ -96,6 +100,8 @@ export const PassageBlock = memo(function PassageBlock({
   /** Began after the thread mounted: it rises in like any other new row. */
   fresh: boolean;
   recording: boolean;
+  /** A recording whose lines carry voice keys: turns by speaker, named through SpeakerAttribution. */
+  voices?: boolean;
   /** The call's start: a wall clock on the same day drops its date. */
   dayOf: number | undefined;
   /** Handed the passage, so the thread can pass one stable function. */
@@ -104,14 +110,15 @@ export const PassageBlock = memo(function PassageBlock({
   /** The call the passage belongs to: its turns and its head offer links. */
   callId?: string;
 }) {
-  const units = recording ? "line" : "turn";
+  const lines = recording && !voices;
+  const units = lines ? "line" : "turn";
   const n = passage.turns.length;
   const bodyId = `${idPrefix}p${passage.index}`;
   const className = `rt-passage${open ? " rt-passage-open" : ""}${live ? " rt-passage-live" : ""}${fresh ? " rt-in" : ""}`;
   // One turn of a huddle: its row already carries the name and the clock,
   // so a head over it would say the same twice and outweigh the words.
   // The rule stays, so it still reads as spoken.
-  if (!recording && n === 1) {
+  if (!lines && n === 1) {
     return (
       <section className={className}>
         <div className="rt-passage-body">
@@ -143,8 +150,10 @@ export const PassageBlock = memo(function PassageBlock({
       >
         <ChevronRight className="rt-chevron h-3 w-3" aria-hidden="true" />
         <span className="rt-passage-who">
-          {recording ? (
+          {lines ? (
             <span className="text-sol-text-muted">Spoken</span>
+          ) : voices ? (
+            <PassageVoices speakers={passage.speakers} />
           ) : (
             passage.speakers.map((sp, i) => (
               <span key={sp.id} className={speakerColor(sp.id)}>
@@ -179,7 +188,7 @@ export const PassageBlock = memo(function PassageBlock({
             isSelected={selection?.isSelected}
             onTurnClick={selection?.onTurnClick}
             onTurnHold={selection?.onTurnHold}
-            compact={recording}
+            compact={lines}
             activeIndex={selection?.activeIndex ?? null}
             activeSeq={selection?.activeSeq}
             filmed={selection?.filmed}
@@ -190,6 +199,24 @@ export const PassageBlock = memo(function PassageBlock({
     </section>
   );
 });
+
+/** A voice note passage's head: who speaks in it, as the picker last named them. */
+function PassageVoices({ speakers }: { speakers: Passage["speakers"] }) {
+  const ctx = useSpeakerAttribution();
+  return (
+    <>
+      {speakers.map((sp, i) => {
+        const who = ctx ? ctx.resolve({ speaker_id: sp.id, speaker_name: sp.name }) : { key: sp.id, name: sp.name, suggested: false };
+        return (
+          <span key={sp.id} className={`${speakerAccent(sp.id)}${who.suggested ? " opacity-70" : ""}`}>
+            {who.name}
+            {i < speakers.length - 1 ? ", " : ""}
+          </span>
+        );
+      })}
+    </>
+  );
+}
 
 // ── The recap so far ───────────────────────────────────────────────────────
 
@@ -208,10 +235,21 @@ export function RecapCard({
   focus,
   taskFor,
   onMakeTask,
+  notes = null,
+  notesStatus,
+  segments = [],
+  onJump,
 }: {
   summary: string;
   items: string[];
   live: boolean;
+  /** The full notes (lib/callNotes), once the ended call has them. */
+  notes?: CallNotes | null;
+  notesStatus?: string | null;
+  /** The call's lines: who held the floor, and where each cited line falls. */
+  segments?: TranscriptSegment[];
+  /** Open a stretch of the transcript by its line numbers. */
+  onJump?: RecapJump;
   /** The task made from an action item, when there is one. */
   taskFor?: (item: string) => { short_id: string } | undefined;
   /** Make an action item a task on this call. */
@@ -244,53 +282,58 @@ export function RecapCard({
         </span>
         {/* The sentence regenerates every 90 s while the call runs; the old
             one fades out under the new so words never swap mid read. */}
-        {!open && <CrossfadeText text={firstSentence(summary)} className="rt-recap-line" />}
+        {!open && <CrossfadeText text={notes?.brief ?? firstSentence(summary)} className="rt-recap-line" />}
       </button>
       <Fold open={open}>
-        <div className="rt-recap-body">
+        <div className={`rt-recap-body${segments.length ? " rn-wide" : ""}`}>
           <p className="group" data-call-anchor="summary">
             {summary}
             {callId && (
               <CallLinkButton callId={callId} anchor={{ kind: "summary" }} title="Copy a link to the summary" className="ml-1 align-middle" />
             )}
           </p>
-          {items.length > 0 && (
-            <div className="rt-recap-items">
-              <div className="rt-recap-items-label">
-                <ListChecks className="h-3 w-3" /> Action items
+          <RecapStrip segments={segments} notes={notes} onJump={onJump} />
+          <div className="rn-pair">
+            {notes && <RecapDecisions notes={notes} segments={segments} onJump={onJump} />}
+            {items.length > 0 && (
+              <div className="rt-recap-items">
+                <div className="rt-recap-items-label">
+                  <ListChecks className="h-3 w-3" /> Action items
+                </div>
+                <ul>
+                  {items.map((a, i) => {
+                    const task = taskFor?.(a);
+                    return (
+                      <li key={i} className="group" data-call-anchor={`action-${i}`}>
+                        <span className="text-sol-violet">→</span>
+                        <span>
+                          {a}
+                          {callId && (
+                            <CallLinkButton
+                              callId={callId}
+                              anchor={{ kind: "action", index: i }}
+                              title="Copy a link to this action item"
+                              className="ml-1 align-middle"
+                            />
+                          )}
+                          {task ? (
+                            <span className="rt-item-task" title={`Tracked as ${task.short_id}`}>
+                              <ListPlus className="h-3 w-3" /> {task.short_id}
+                            </span>
+                          ) : onMakeTask ? (
+                            <button type="button" className="rt-item-make" onClick={() => onMakeTask(a)} title="Make this action item a task on this call">
+                              <ListPlus className="h-3 w-3" /> Task
+                            </button>
+                          ) : null}
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ul>
               </div>
-              <ul>
-                {items.map((a, i) => {
-                  const task = taskFor?.(a);
-                  return (
-                    <li key={i} className="group" data-call-anchor={`action-${i}`}>
-                      <span className="text-sol-violet">→</span>
-                      <span>
-                        {a}
-                        {callId && (
-                          <CallLinkButton
-                            callId={callId}
-                            anchor={{ kind: "action", index: i }}
-                            title="Copy a link to this action item"
-                            className="ml-1 align-middle"
-                          />
-                        )}
-                        {task ? (
-                          <span className="rt-item-task" title={`Tracked as ${task.short_id}`}>
-                            <ListPlus className="h-3 w-3" /> {task.short_id}
-                          </span>
-                        ) : onMakeTask ? (
-                          <button type="button" className="rt-item-make" onClick={() => onMakeTask(a)} title="Make this action item a task on this call">
-                            <ListPlus className="h-3 w-3" /> Task
-                          </button>
-                        ) : null}
-                      </span>
-                    </li>
-                  );
-                })}
-              </ul>
-            </div>
-          )}
+            )}
+          </div>
+          {!live && <RecapFullNotes notes={notes} status={notesStatus} segments={segments} onJump={onJump} />}
         </div>
       </Fold>
     </section>
@@ -388,6 +431,22 @@ export function EventLine({
       </div>
     );
   }
+  if (row.event === "agent_failed") {
+    // The agent's turn ended on its own error banner (not signed in, a usage
+    // limit): what it showed is kept behind the line, and its name opens the
+    // session, where the fix for that error is.
+    return (
+      <div className={`rt-event${fresh ? " rt-in" : ""}`} role="note">
+        <span className="rt-event-glyph flex w-5 shrink-0 justify-center" aria-hidden="true">
+          <AlertTriangle className="h-3 w-3 text-sol-orange" />
+        </span>
+        <span className="min-w-0 flex-1" title={row.text || undefined}>
+          {name} could not answer{row.text ? <span className="text-sol-text-dim"> · {row.text}</span> : null}
+        </span>
+        <span className="rt-when rt-event-when">{fmtWallClock(row.at, dayOf)}</span>
+      </div>
+    );
+  }
   // A kind this build does not know (a newer server's) says nothing rather
   // than something untrue: every line below is one of these four.
   if (row.event !== "transcribe_on" && row.event !== "transcribe_off" && row.event !== "agent_joined" && row.event !== "agent_left") return null;
@@ -468,7 +527,7 @@ export function RecordEventLine({
   const itself = row.event === "record_off" ? recordingStoppedItselfWords(row.event_reason) : null;
   const span = row.event === "record_deleted" ? row.event_span : null;
   let words: React.ReactNode;
-  if (row.event === "record_on") words = <>{who} started recording</>;
+  if (row.event === "record_on") words = row.event_reason === "default" ? <>Recording started, as this team records every huddle</> : <>{who} started recording</>;
   else if (span) words = <>{who} deleted the recording from {formatCallTime(span.from_ms)} to {formatCallTime(span.to_ms)}</>;
   else if (row.event === "record_deleted") words = <>{who} deleted a recording</>;
   else if (lost) words = recordingLostWords(row.text);
@@ -489,7 +548,7 @@ export function RecordEventLine({
         <button
           type="button"
           onClick={moment.onSeek}
-          className={`${clock} transition-colors hover:bg-white/[0.06] hover:text-sol-text`}
+          className={`${clock} transition-colors hover:bg-sol-text/[0.06] hover:text-sol-text`}
           title="Show the video at this moment"
         >
           {moment.label}
@@ -636,7 +695,7 @@ export const ChatLine = memo(function ChatLine({
   onOpen: (id: string) => void;
 }) {
   return (
-    <div className={`rt-line${sameAuthor ? " rt-line-cont" : ""}${fresh ? " rt-in" : ""}`}>
+    <div className={`rt-line${sameAuthor ? " rt-line-cont" : ""}${m.agent ? " rt-line-agent" : ""}${fresh ? " rt-in" : ""}`}>
       <span className="w-5 shrink-0 pt-0.5">
         {!sameAuthor &&
           (m.agent ? (

@@ -1,9 +1,9 @@
 import type { ConvoMessage, ProductionReply } from '@platform/evals';
 
-import { isRefusalProse } from '../../../../convex/convex/idleSummary';
+import { isRefusalProse } from '../../../../convex/convex/lib/summaryProse';
+import { extractTitleJson } from '../../../../convex/convex/lib/titleText';
 import {
   cleanShortTitle,
-  extractTitleJson,
   pickSpineRows,
   selectTitleInput,
   shortTitleRequest,

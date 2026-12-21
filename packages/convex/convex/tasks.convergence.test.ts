@@ -74,21 +74,41 @@ describe("tasks: one row, every channel", () => {
       expect(ids.length).toBeGreaterThan(0);
       expect(Object.keys(crawl).sort()).toEqual([...ids].sort());
       for (const id of ids) {
-        expect(refetch[id]).toEqual(list[id]);
+        // The row as the store keeps it: the thread comes off, its length stays.
+        const { comments, ...thin } = refetch[id];
+        expect(thin.comment_count).toBe(comments.length);
+        expect(thin).toEqual(list[id]);
         expect(crawl[id]).toEqual(list[id]);
       }
     });
   }
 
-  test("every channel carries comments, oldest first, with session_info only where the viewer can read the session", async () => {
-    const { list } = await channels({ workspace: "team", team_id: TEAM });
-    expect(list.k_quiet.comments).toEqual([]);
-    const comments = list.k_team.comments;
+  test("byIds carries the thread, oldest first, with session_info only where the viewer can read the session", async () => {
+    const { refetch } = await channels({ workspace: "team", team_id: TEAM });
+    expect(refetch.k_quiet.comments).toEqual([]);
+    const comments = refetch.k_team.comments;
     expect(comments.map((c: any) => c._id)).toEqual(["tc_1", "tc_2", "tc_3"]);
     expect(comments[0].session_info?.session_id).toBe("sess-mine");
     expect(comments[1].session_info).toBeNull();
     expect(comments[1].conversation_id).toBeUndefined();
     expect(comments[2].session_info).toBeNull();
+  });
+
+  test("the list channels send a thread's count and read no comment's session", async () => {
+    const tables = world();
+    const c = ctx(tables);
+    const get = c.db.get.bind(c.db);
+    const read: string[] = [];
+    c.db.get = async (id: any) => { read.push(String(id)); return get(id); };
+    const list = (await (webList as any)._handler(c, { workspace: "team", team_id: TEAM, include_derived: true })).items;
+    const crawl = (await (webListPaginated as any)._handler(c, { workspace: "team", team_id: TEAM, include_derived: true, paginationOpts: { numItems: 100, cursor: null } })).page;
+    for (const rows of [list, crawl]) {
+      const team = rows.find((r: any) => r._id === "k_team");
+      expect(team.comments).toBeUndefined();
+      expect(team.comment_count).toBe(3);
+      expect(rows.find((r: any) => r._id === "k_quiet").comment_count).toBe(0);
+    }
+    expect(read.filter((id) => id.startsWith("c_"))).toEqual([]);
   });
 
   test("a row carries its blockers' and parent's state, read past the page, never across a workspace", async () => {

@@ -258,6 +258,11 @@ describe("env and redaction", () => {
     expect(got).not.toContain("ana");
   });
 
+  test("prose that says password or account is not read as a .netrc", () => {
+    const got = redactionValuesOf("file", { content: "# Passwords\n\nUse a password manager for everything.\nOne account settings page per person.\n" });
+    for (const v of ["manager", "settings"]) expect(got).not.toContain(v);
+  });
+
   test("a sign-in redacts its session cookies, never consent or preference words", () => {
     const cookie = (name: string, value: string, httpOnly = false) => ({ name, value, domain: ".acme.dev", path: "/", secure: true, httpOnly });
     const cookies = [
@@ -293,6 +298,24 @@ describe("env and redaction", () => {
     expect(got).toContain("VJTUt9Us8cKjMzEfYyjiWA4R4/M2bS1GB4t7NXp98C3SC6dVMvDu");
     // Armour, urls and the JSON's own short words name no secret.
     expect(got.some((v) => v === "-----BEGIN PRIVATE KEY-----" || v.startsWith("https://") || v === "service_account")).toBe(false);
+  });
+
+  test("a dotenv-shaped card file redacts its number, never its holder's name, address or a note", () => {
+    const card = "number=4111111111111111\nexp=12/29\ncvv=123\nname=Ada Lovelace\naddress=12 Example Street, Brooklyn NY 11215\nlimit=500 a month, ads only\nspaced=4111 1111 1111 1111\nDB_PASSWORD=correct horse battery\n";
+    const got = redactionValuesOf("file", { content: card });
+    expect(got).toContain("4111111111111111");
+    expect(got).toContain("4111 1111 1111 1111");
+    // A credential name keeps a value with spaces in it.
+    expect(got).toContain("correct horse battery");
+    for (const prose of ["Ada Lovelace", "12 Example Street, Brooklyn NY 11215", "500 a month, ads only"]) expect(got).not.toContain(prose);
+  });
+
+  test("a spaced value under any other name stays a redaction target: a recovery phrase, a passphrase", () => {
+    const phrase = "abandon ability able about above absent absorb abstract absurd abuse access accident";
+    const wallet = `MNEMONIC=${phrase}\nWALLET_PASSPHRASE=correct horse battery staple\nSEED_PHRASE=${phrase} zoo\nRECOVERY=${phrase} two\nBILLING_ADDRESS=12 Example Street, Brooklyn\nCardholderName=Ada Lovelace\n`;
+    const got = redactionValuesOf("file", { content: wallet });
+    for (const secret of [phrase, "correct horse battery staple", `${phrase} zoo`, `${phrase} two`]) expect(got).toContain(secret);
+    for (const prose of ["12 Example Street, Brooklyn", "Ada Lovelace"]) expect(got).not.toContain(prose);
   });
 });
 

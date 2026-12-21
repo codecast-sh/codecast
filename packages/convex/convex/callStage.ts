@@ -14,7 +14,9 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { internalMutation, mutation, query, type MutationCtx } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { parseStagePinRef, stagePinRowId, STAGE_PIN_LIMIT, type StagePinTarget } from "@codecast/shared/contracts/stagePins";
-import { liveSeat, readRoomState } from "./callRooms";
+import { liveMembers, liveSeat, readRoomState } from "./callRooms";
+import { parseRoomKey } from "@codecast/shared/contracts";
+import { isOwnerOnlyRoom } from "./callRoomOwnership";
 import { liveTranscriptFor, postEvent } from "./callChat";
 import { canAccessDoc } from "./lib/access";
 import { verifyApiToken } from "./apiTokens";
@@ -118,9 +120,36 @@ async function removePin(ctx: MutationCtx, roomKey: string, raw: string): Promis
   return true;
 }
 
+/** A private huddle's board lives in one person's workspace, so everyone
+ *  else in the huddle opens it through an explicit grant (docs.readers):
+ *  the people a DM names and everyone seated when it is made, and whoever
+ *  sits down later (calls.joinRoom passes them as `people`). A team board
+ *  needs none: its workspace already admits the room. Idempotent. */
+export async function grantRoomBoard(ctx: MutationCtx, roomKey: string, people?: Id<"users">[]): Promise<void> {
+  const t = await liveTranscriptFor(ctx, roomKey);
+  if (!t?.board_doc_id) return;
+  const board = await ctx.db.get(t.board_doc_id);
+  if (!board || board.archived_at || String(board.workspace ?? "").startsWith("team:")) return;
+  let wanted = people;
+  if (!wanted) {
+    const parsed = parseRoomKey(roomKey);
+    const seated = await ctx.db.query("call_members").withIndex("by_room", (q: any) => q.eq("room_key", roomKey)).collect();
+    wanted = [
+      ...(parsed?.kind === "dm" ? (parsed.users as Id<"users">[]) : []),
+      ...liveMembers(seated, Date.now()).map((m) => m.user_id),
+    ];
+  }
+  const readers = new Set((board.readers ?? []).map(String));
+  const before = readers.size;
+  for (const id of wanted) if (String(id) !== String(board.user_id)) readers.add(String(id));
+  if (readers.size === before) return;
+  await ctx.db.patch(board._id, { readers: [...readers].sort() as Id<"users">[] });
+}
+
 /** The call's board, made on first need and pinned on the stage when made.
  *  It lives where the huddle's people can open it: the team's workspace, or
- *  for a private huddle the personal workspace of whoever asked for it.
+ *  for a private or owner-only huddle the personal workspace of whoever
+ *  asked for it, with the huddle's people granted (grantRoomBoard).
  *  Returns the board's id, or null when the room has no live record to hang
  *  it on. */
 export async function ensureCallBoard(
@@ -129,13 +158,15 @@ export async function ensureCallBoard(
   userId: Id<"users">,
   /** The agent whose arrival made it: the pin and the thread line are its. */
   bySession?: Id<"conversations">,
+  /** false: make it without putting it on the stage (a person opening it, callStage.openCallBoard). */
+  pin = true,
 ): Promise<Id<"docs"> | null> {
   if (t.status !== "live") return null;
   if (t.board_doc_id) {
     const doc = await ctx.db.get(t.board_doc_id);
     if (doc && !doc.archived_at) return t.board_doc_id;
   }
-  const isPrivate = !!(await readRoomState(ctx, t.room_key))?.private;
+  const isPrivate = !!(await readRoomState(ctx, t.room_key))?.private || (await isOwnerOnlyRoom(ctx, t.room_key));
   const day = new Date(t.started_at).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
   const title = `${t.title?.trim() || "Huddle"} board · ${day}`;
   const { id } = await createDocAs(ctx, userId, {
@@ -146,17 +177,58 @@ export async function ensureCallBoard(
   });
   const boardId = id as Id<"docs">;
   await ctx.db.patch(t._id, { board_doc_id: boardId });
-  await writePin(ctx, t.room_key, t.team_id, userId, { kind: "doc", id: String(boardId), ref: `doc:${boardId}` }, bySession, "the call's board");
+  if (isPrivate) await grantRoomBoard(ctx, t.room_key);
+  if (pin) await writePin(ctx, t.room_key, t.team_id, userId, { kind: "doc", id: String(boardId), ref: `doc:${boardId}` }, bySession, "the call's board");
   return boardId;
 }
 
-/** The board for a call an agent just joined (transcripts.syncAgentFeeds). */
+/** Grants the boards of private huddles live now, made before boards
+ *  granted their huddle's people. Dry run unless `apply`; idempotent.
+ *  `packages/convex/run.sh callStage:grantLiveBoards '{"apply":true}'` */
+export const grantLiveBoards = internalMutation({
+  args: { apply: v.optional(v.boolean()) },
+  handler: async (ctx, args) => {
+    const live = await ctx.db.query("transcripts").withIndex("by_status", (q: any) => q.eq("status", "live")).take(500);
+    const out: Array<{ call: string | null; board: string; readers_before: number; readers_after: number }> = [];
+    for (const t of live) {
+      if (!t.board_doc_id) continue;
+      const before = (await ctx.db.get(t.board_doc_id))?.readers?.length ?? 0;
+      if (!args.apply) {
+        out.push({ call: t.short_id ?? null, board: String(t.board_doc_id), readers_before: before, readers_after: before });
+        continue;
+      }
+      await grantRoomBoard(ctx, t.room_key);
+      const after = (await ctx.db.get(t.board_doc_id))?.readers?.length ?? 0;
+      out.push({ call: t.short_id ?? null, board: String(t.board_doc_id), readers_before: before, readers_after: after });
+    }
+    return { apply: !!args.apply, live: live.length, boards: out };
+  },
+});
+
+/** The board for a call an agent just joined (transcripts.syncAgentFeeds).
+ *  `scribe`: Scribe joined, so a board the call already had goes on the stage
+ *  too, unless it is there already. */
 export const ensureBoardForFeed = internalMutation({
-  args: { transcript_id: v.id("transcripts"), user_id: v.id("users"), conversation_id: v.id("conversations") },
+  // `pin` is accepted and ignored for runs scheduled before every agent's board was pinned.
+  args: {
+    transcript_id: v.id("transcripts"),
+    user_id: v.id("users"),
+    conversation_id: v.id("conversations"),
+    pin: v.optional(v.boolean()),
+    scribe: v.optional(v.boolean()),
+  },
   handler: async (ctx, args) => {
     const t = await ctx.db.get(args.transcript_id);
     if (!t) return null;
-    return await ensureCallBoard(ctx, t, args.user_id, args.conversation_id);
+    const had = t.board_doc_id ?? null;
+    const boardId = await ensureCallBoard(ctx, t, args.user_id, args.conversation_id);
+    if (args.scribe && boardId && String(boardId) === String(had)) {
+      const ref = `doc:${boardId}`;
+      if (!(await roomPins(ctx, t.room_key)).some((p) => p.ref === ref)) {
+        await writePin(ctx, t.room_key, t.team_id, args.user_id, { kind: "doc", id: String(boardId), ref }, args.conversation_id, "the call's board");
+      }
+    }
+    return boardId;
   },
 });
 
@@ -245,6 +317,22 @@ export const pinCallBoard = mutation({
     const boardId = await ensureCallBoard(ctx, t, userId);
     if (!boardId) throw new Error("The call has ended");
     await writePin(ctx, args.room_key, seat.team_id, userId, { kind: "doc", id: String(boardId), ref: `doc:${boardId}` }, undefined, "the call's board");
+    return { doc_id: boardId };
+  },
+});
+
+/** The call's board for one person to open (the phone's board screen): made if the room has none,
+ *  never pinned, so looking at it changes nobody else's stage. */
+export const openCallBoard = mutation({
+  args: { room_key: v.string() },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Unauthorized");
+    if (!(await liveSeat(ctx, userId, args.room_key))) throw new Error("Only someone in the huddle can open its board");
+    const t = await liveTranscriptFor(ctx, args.room_key);
+    if (!t) throw new Error("The huddle has no call record yet: turn transcription on to give it a board");
+    const boardId = await ensureCallBoard(ctx, t, userId, undefined, false);
+    if (!boardId) throw new Error("The call has ended");
     return { doc_id: boardId };
   },
 });

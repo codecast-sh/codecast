@@ -157,9 +157,38 @@ export function requestSessionRestart(conversationId: string, ghost?: Record<str
   });
 }
 
+type LatestCommandIndex = {
+  restart: Map<string, SessionCommandRow>;
+  interrupt: Map<string, SessionCommandRow>;
+};
+const latestCommandIndexCache = new WeakMap<object, LatestCommandIndex>();
+
+function latestCommandIndex(rows: Record<string, SessionCommandRow>): LatestCommandIndex {
+  let idx = latestCommandIndexCache.get(rows);
+  if (idx) return idx;
+  const restart = new Map<string, SessionCommandRow>();
+  const interrupt = new Map<string, SessionCommandRow>();
+  for (const key in rows) {
+    if (!Object.hasOwn(rows, key)) continue;
+    const row = rows[key];
+    if (!row?.kind || !row.conversation_id) continue;
+    const cid = row.conversation_id;
+    if (isRestartRow(row)) {
+      const prev = restart.get(cid);
+      if (!prev || sessionCommandStartedAt(row) > sessionCommandStartedAt(prev)) restart.set(cid, row);
+    } else if (row.kind === "interrupt") {
+      const prev = interrupt.get(cid);
+      if (!prev || sessionCommandStartedAt(row) > sessionCommandStartedAt(prev)) interrupt.set(cid, row);
+    }
+  }
+  idx = { restart, interrupt };
+  latestCommandIndexCache.set(rows, idx);
+  return idx;
+}
+
 /** The conversation's newest restart/repair row. */
 export function latestRestartRow(rows: Record<string, SessionCommandRow> | undefined | null, conversationId: string | undefined) {
-  return conversationId ? latestSessionCommand(rows, (r) => r.conversation_id === conversationId && isRestartRow(r)) : undefined;
+  return conversationId && rows ? latestCommandIndex(rows).restart.get(conversationId) : undefined;
 }
 
 // ── Stops (Escape) ───────────────────────────────────────────────────────────
@@ -172,7 +201,7 @@ export const INTERRUPT_ACK_MS = 30_000;
 export const INTERRUPT_VERDICT_LINGER_MS = 5 * 60_000;
 
 export function latestInterruptRow(rows: Record<string, SessionCommandRow> | undefined | null, conversationId: string | undefined) {
-  return conversationId ? latestSessionCommand(rows, (r) => r.conversation_id === conversationId && r.kind === "interrupt") : undefined;
+  return conversationId && rows ? latestCommandIndex(rows).interrupt.get(conversationId) : undefined;
 }
 
 /**

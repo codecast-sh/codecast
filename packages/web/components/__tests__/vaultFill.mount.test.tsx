@@ -205,6 +205,18 @@ test("a card whose short id no longer resolves rests as gone, never as a same-na
   await t.unmount();
 });
 
+test("a restricted secret the viewer cannot use rests as a locked line: who can use it, and no fill box", async () => {
+  useInboxStore.getState().recordSyncMeta(syncMetaKey("secrets", "viewer"), { backfilledAt: 1 });
+  useInboxStore.getState().stageSecret(row({ status: "locked", locked: true, workspace: `team:${TEAM}`, access: { team: "none", grants: [{ to: { user: "user_other" }, role: "manage", name: "Other" }] } } as any));
+  const t = await mount(<VaultRequestCard name="zz-stripe-test" kind="key" output="Asked for zz-stripe-test (sec-901)" isError={false} />, fakeConvex().client);
+  expect(t.q('[data-vault-request-state="locked"]')).not.toBeNull();
+  expect(t.text()).toContain("Other can use it");
+  expect(t.text()).toContain("asked its managers");
+  expect(t.q("input[name=vault-value]")).toBeNull();
+  expect(t.text()).not.toContain("Decline");
+  await t.unmount();
+});
+
 test("a card names its row by short id in any of the viewer's workspaces", async () => {
   useInboxStore.getState().recordSyncMeta(syncMetaKey("secrets", "viewer"), { backfilledAt: 1 });
   useInboxStore.getState().stageSecret(row({ workspace: "team:team_elsewhere" }));

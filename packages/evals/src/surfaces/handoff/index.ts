@@ -10,7 +10,8 @@ import {
   shapeHandoffTranscript,
   type HandoffSourceFacts,
 } from '../../../../convex/convex/handoff';
-import { isRefusalProse, isSummarizableMessage } from '../../../../convex/convex/idleSummary';
+import { isSummarizableMessage } from '../../../../convex/convex/idleSummary';
+import { isRefusalProse } from '../../../../convex/convex/lib/summaryProse';
 import { readConversation, toConvoMessages, toRows, type MessageRow } from '../../adapters/convo';
 import { readSessionMoment, SESSION_LINE_FORMS } from '../../adapters/moment';
 import { gate, type SurfaceImpl } from '../../surface';

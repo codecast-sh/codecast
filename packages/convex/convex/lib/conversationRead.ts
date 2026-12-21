@@ -4,6 +4,27 @@
 // handed, so the HTTP route can run it without importing conversations.ts,
 // which sits in the big import cycle (ct-92432).
 import { countMatches } from "@codecast/shared/search";
+import { isCompactionSummaryMessage } from "@codecast/shared/contracts";
+import { v } from "convex/values";
+import type { Id } from "../_generated/dataModel";
+
+/**
+ * A row a compaction writes: its boundary, its summary, and Claude Code's
+ * idle-compaction notice. None is anyone's words, and after an idle compaction
+ * all three sit after the session's final answer.
+ */
+export function isCompactionRow(m: { role?: string; subtype?: string; content?: string }): boolean {
+  if (m.role === "system") return m.subtype === "compact_boundary" || (m.subtype === "informational" && /^Compacted while idle\b/.test(m.content ?? ""));
+  return m.role === "user" && isCompactionSummaryMessage(m.content);
+}
+
+/** How many of the newest rows (indexes 0.. of a newest-first scan) are one trailing compaction. */
+export function trailingCompaction(compaction: readonly number[], scanned: number): number {
+  const rows = new Set(compaction);
+  let n = 0;
+  while (n < scanned && rows.has(n)) n++;
+  return n;
+}
 
 /** Messages one readConversationLines call returns at most. */
 export const READ_PAGE_SIZE = 50;
@@ -63,7 +84,44 @@ type ReadRangeArgs = {
   grep?: string;
 };
 
-export type ScanCursor = { creation_time: number; skip: number };
+/**
+ * A message's place in a scan: its key in messages.by_conversation_timestamp,
+ * which orders by `timestamp` and then, as every Convex index does, by
+ * `_creationTime`.
+ */
+export type ScanPosition = { timestamp: number; creation_time: number };
+
+/** Negative when `a` comes before `b` in an oldest-first scan. */
+export function comparePosition(a: ScanPosition, b: ScanPosition): number {
+  return a.timestamp - b.timestamp || a.creation_time - b.creation_time;
+}
+
+/**
+ * Where a scan resumes: rows at this position, of which `skip` were already
+ * scanned (two rows can share one). A cursor without `timestamp` comes from a
+ * release that scanned in `_creationTime` order; streamMessageRows places it
+ * at the row it names.
+ */
+export type ScanCursor = { timestamp?: number; creation_time: number; skip: number };
+
+export const scanCursorValidator = v.object({ timestamp: v.optional(v.number()), creation_time: v.number(), skip: v.number() });
+export const scanPositionValidator = v.object({ timestamp: v.number(), creation_time: v.number() });
+
+/**
+ * The scan position a cursor resumes at. A cursor from an older release
+ * carries only the `_creationTime` of the last row it read; it resumes at that
+ * row's place in timestamp order, found through the system creation-time
+ * index (or at a timestamp equal to that creation time when the row is gone).
+ */
+export async function scanResumePosition(ctx: { db: any }, conversationId: Id<"conversations">, after: ScanCursor): Promise<ScanPosition> {
+  if (after.timestamp !== undefined) return { timestamp: after.timestamp, creation_time: after.creation_time };
+  const row = await ctx.db
+    .query("messages")
+    .withIndex("by_creation_time", (q: any) => q.eq("_creationTime", after.creation_time))
+    .filter((q: any) => q.eq(q.field("conversation_id"), conversationId))
+    .first();
+  return { timestamp: row?.timestamp ?? after.creation_time, creation_time: after.creation_time };
+}
 
 type ReadSteps = {
   scan: (args: {
@@ -109,11 +167,13 @@ async function scanLines(
   steps: ReadSteps,
   args: ReadRangeArgs,
   newestFirst: boolean,
-  enough: (ids: string[], anchorIndex: number | undefined, matches: number[]) => boolean,
+  enough: (ids: string[], anchorIndex: number | undefined, matches: number[], compaction: number[]) => boolean,
 ) {
   const ids: string[] = [];
   // Indexes into `ids` of the rows holding args.grep.
   const matches: number[] = [];
+  // Indexes into `ids` of a compaction's rows (newest-first scans only).
+  const compaction: number[] = [];
   let head: any;
   let anchorIndex: number | undefined;
   let after: ScanCursor | undefined;
@@ -133,10 +193,11 @@ async function scanLines(
     head ??= step;
     if (step.anchor_index !== undefined && anchorIndex === undefined) anchorIndex = ids.length + step.anchor_index;
     for (const i of step.matches ?? []) matches.push(ids.length + i);
+    for (const i of step.compaction ?? []) compaction.push(ids.length + i);
     ids.push(...step.ids);
-    if (!step.cursor) return { ids, head, anchorIndex, matches, complete: true };
+    if (!step.cursor) return { ids, head, anchorIndex, matches, compaction, complete: true };
     after = step.cursor;
-    if (enough(ids, anchorIndex, matches)) return { ids, head, anchorIndex, matches, complete: false };
+    if (enough(ids, anchorIndex, matches, compaction)) return { ids, head, anchorIndex, matches, compaction, complete: false };
   }
 }
 
@@ -148,9 +209,11 @@ async function fetchLines(steps: ReadSteps, args: ReadRangeArgs, ids: string[], 
     const page = await steps.fetch({
       api_token: args.api_token,
       conversation_id: args.conversation_id,
-      ids: ids.slice(done),
+      // One step reads at most READ_PAGE_SIZE rows, so it is handed no more:
+      // a long range's whole remainder overruns Convex's 8192-element argument cap.
+      ids: ids.slice(done, done + READ_PAGE_SIZE),
       first_line: firstLine + done,
-      ...(lines ? { lines: lines.slice(done) } : {}),
+      ...(lines ? { lines: lines.slice(done, done + READ_PAGE_SIZE) } : {}),
       full_content: args.full_content,
     });
     if (page?.error) return { error: page };
@@ -182,13 +245,23 @@ function pinnedTo(args: ReadRangeArgs, head: any): ReadRangeArgs {
 export async function readConversationRange(steps: ReadSteps, args: ReadRangeArgs): Promise<any> {
   if (args.tail !== undefined) {
     const n = Math.max(1, Math.min(Math.floor(args.tail), READ_TAIL_MAX));
-    const scan = await scanLines(steps, { ...args, around_message_id: undefined, grep: undefined }, true, (ids) => ids.length >= n);
+    // A compaction at the very end (an idle one writes its boundary, summary
+    // and notice after the final answer) is skipped, so the tail ends on what
+    // the session last said; the reply names the rows it stepped over.
+    const scan = await scanLines(steps, { ...args, around_message_id: undefined, grep: undefined }, true,
+      (ids, _a, _m, compaction) => ids.length >= n + trailingCompaction(compaction, ids.length));
     if ("error" in scan) return scan.error;
-    const ids = scan.ids.slice(0, n).reverse();
+    let skipped = trailingCompaction(scan.compaction, scan.ids.length);
+    if (skipped === scan.ids.length) skipped = 0;
+    const ids = scan.ids.slice(skipped, skipped + n).reverse();
     const count = scan.complete ? scan.ids.length : Math.max(scan.ids.length, scan.head.conversation.message_count ?? 0);
-    const fetched = await fetchLines(steps, pinnedTo(args, scan.head), ids, scan.complete ? count - ids.length + 1 : -ids.length);
+    const fetched = await fetchLines(steps, pinnedTo(args, scan.head), ids, scan.complete ? count - skipped - ids.length + 1 : -(skipped + ids.length));
     if ("error" in fetched) return fetched.error;
-    return { conversation: { ...scan.head.conversation, message_count: count, message_count_exact: scan.complete }, messages: fetched.messages };
+    return {
+      conversation: { ...scan.head.conversation, message_count: count, message_count_exact: scan.complete },
+      messages: fetched.messages,
+      ...(skipped ? { skipped_compaction: skipped } : {}),
+    };
   }
 
   if (args.grep !== undefined) {

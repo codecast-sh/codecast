@@ -86,11 +86,19 @@ export function taskEditLabel(state: any, task: any, subject: string, fields: Re
 
 /** One task's write, with "and N subtasks" when a status move cascaded. */
 function taskLabel(ctx: UndoCtx, shortId: string, fields: Record<string, unknown>): string {
-  const ownRows = Object.values(ctx.before?.tasks ?? {}).filter((t: any) => t?.short_id === shortId) as any[];
-  const own = new Set(ownRows.map((t) => String(t._id)));
-  const subtasks = rowIds(cellsOf(ctx, "tasks")).filter((id) => !own.has(id)).length;
+  const touched = rowIds(cellsOf(ctx, "tasks"));
+  const own = new Set<string>();
+  let firstOwn: any;
+  for (const id of touched) {
+    const row = ctx.before?.tasks?.[id] ?? ctx.after?.tasks?.[id];
+    if (row?.short_id === shortId) {
+      own.add(id);
+      if (!firstOwn) firstOwn = ctx.before?.tasks?.[id] ?? row;
+    }
+  }
+  const subtasks = touched.filter((id) => !own.has(id)).length;
   const moved = subtasks > 0 ? `${shortId} and ${counted(subtasks, "subtask")}` : shortId;
-  return taskEditLabel(ctx.after, ownRows[0], shortId, fields, moved);
+  return taskEditLabel(ctx.after, firstOwn, shortId, fields, moved);
 }
 
 // closed_at and the attempt stamps are the server's to set: a reopen leaves

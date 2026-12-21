@@ -12,6 +12,7 @@ import { internalMutation, mutation, query } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { DAEMON_COMMAND_TTL_MS } from "@codecast/shared/contracts";
+import { isRestricted } from "@codecast/shared/contracts/secretAccess";
 import { cleanSecretSites, keepsOwnLogin, siteProblem } from "@codecast/shared/contracts/secrets";
 import { requireTeamMembership, workspaceKey } from "./lib/access";
 import { pickOnlineLocalDevice } from "./cloud";
@@ -90,7 +91,8 @@ async function fill(ctx: any, grant: Doc<"signin_autofill">, now: number): Promi
   const onTheWay = new Set(pending.map((c) => { try { return JSON.parse(c.args ?? "{}").name as string; } catch { return ""; } }));
   const tried = { ...(grant.tried ?? {}) };
   const asked: Doc<"secrets">[] = (await ctx.db.query("secrets").withIndex("by_workspace", (q: any) => q.eq("workspace", grant.workspace)).collect())
-    .filter((r: Doc<"secrets">) => r.kind === "signin" && r.status === "requested" && r.sites?.length);
+    // A restricted request is filled by a person who chooses who may use it, never by a standing autofill.
+    .filter((r: Doc<"secrets">) => r.kind === "signin" && r.status === "requested" && r.sites?.length && !isRestricted(r.access as any));
   let sent = 0;
   for (const row of asked) {
     if (room <= 0) break;

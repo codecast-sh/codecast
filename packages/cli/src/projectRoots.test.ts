@@ -47,3 +47,57 @@ describe("repos kept in ~/git", () => {
     expect(await enumerateLocalRootsAsync(home)).toContain(want);
   });
 });
+
+// A machine whose code sat outside the conventional parents (a repo under
+// ~/Desktop) reported no project, so new sessions opened in ~/.claude.
+describe("recentSessionFolders", () => {
+  const all = () => true;
+  async function scan(home: string, sessions: Array<{ cwd: string; daysAgo?: number }>, inScope: (f: string) => boolean = all) {
+    const { recentSessionFolders } = await import("./projectRoots");
+    sessions.forEach(({ cwd, daysAgo = 0 }, i) => {
+      const dir = path.join(home, ".claude", "projects", cwd.replace(/[^A-Za-z0-9]/g, "-") + i);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, `s${i}.jsonl`), JSON.stringify({ type: "user", cwd }) + "\n");
+      const at = new Date(Date.now() - daysAgo * 86_400_000);
+      fs.utimesSync(dir, at, at);
+    });
+    return recentSessionFolders(home, inScope);
+  }
+
+  test("a repo outside the usual parents counts, its worktrees folded to it", async () => {
+    const home = tmpHome();
+    const repo = path.join(home, "Desktop", "notes", "my-repo");
+    const wave = path.join(repo, ".claude", "worktrees", "wave-1");
+    const nested = path.join(wave, ".codecast", "worktrees", "change-1");
+    fs.mkdirSync(nested, { recursive: true });
+    expect(await scan(home, [{ cwd: wave }, { cwd: nested }])).toEqual([repo]);
+  });
+
+  test("skips stale and non-project folders", async () => {
+    const home = tmpHome();
+    const roots = await scan(home, [
+      { cwd: path.join(home, "Desktop", "old"), daysAgo: 40 },
+      { cwd: home },
+      { cwd: path.join(home, ".ssh") },
+      { cwd: path.join(home, "Library", "Application Support", "scratch") },
+    ]);
+    expect(roots).toEqual([]);
+  });
+
+  test("names only folders the sync scope admits", async () => {
+    const home = tmpHome();
+    const shared = path.join(home, "Desktop", "shared");
+    const privateRepo = path.join(home, "Desktop", "private");
+    expect(await scan(home, [{ cwd: shared }, { cwd: privateRepo }], (f) => f !== privateRepo)).toEqual([shared]);
+  });
+
+  test("past the cap, keeps the folders worked in most lately", async () => {
+    const home = tmpHome();
+    // 101 folders, the oldest written first so directory order favours it.
+    const sessions = Array.from({ length: 101 }, (_, i) => ({ cwd: path.join(home, "Desktop", `repo-${i}`), daysAgo: (100 - i) / 10 }));
+    const roots = await scan(home, sessions);
+    expect(roots).toHaveLength(100);
+    expect(roots).not.toContain(path.join(home, "Desktop", "repo-0"));
+    expect(roots[0]).toBe(path.join(home, "Desktop", "repo-100"));
+  });
+});

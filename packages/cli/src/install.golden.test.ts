@@ -94,6 +94,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { SNIPPET_CATALOG } from "@codecast/shared/contracts";
+import { getVersion } from "./cliVersion";
 
 const cliRoot = process.env.GOLDEN_CLI_ROOT ?? path.join(import.meta.dir, "..");
 const cliEntry = path.join(cliRoot, "src", "index.ts");
@@ -168,7 +169,7 @@ function runCli(home: string, args: string[], attempt = ""): string {
   const proc = spawnSync(process.execPath, [cliEntry, ...args], {
     // As a person's shell runs it: an agent session's id in the env makes every command deliver its plan log, which
     // needs an auth the scratch HOME does not have.
-    env: { ...personEnv(process.env), HOME: home, NO_COLOR: "1" },
+    env: { ...personEnv(process.env), HOME: home, CODECAST_DIR: path.join(home, ".codecast"), NO_COLOR: "1" },
     encoding: "utf8",
     timeout: 60_000,
   });
@@ -260,9 +261,10 @@ function maskVersion(text: string): string {
   return text.split(pkgVersion).join("@VERSION@");
 }
 
-const pkgVersion = JSON.parse(
-  fs.readFileSync(path.join(import.meta.dir, "..", "package.json"), "utf8"),
-).version as string;
+// The version the CLI under test stamps: a source run reports the newest release tag when it is above
+// package.json's (frozen since releases moved onto tags), so masking package.json's alone stops matching
+// the first time a release is tagged above it.
+const pkgVersion = getVersion();
 
 function walk(dir: string): string[] {
   const out: string[] = [];

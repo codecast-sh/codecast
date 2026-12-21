@@ -1,6 +1,10 @@
 // A command station: a script the run's shell expands and runs, and the
 // record every node's result lands in.
-import { constants as osConstants } from "node:os";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { randomUUID } from "node:crypto";
+import { constants as osConstants, tmpdir } from "node:os";
+import { CARRIED_OUTCOME, STATION_OUTCOME_ENV } from "@codecast/shared/contracts/stationOutcome";
 import { spawn } from "../proc.js";
 import { lineCommandEnv } from "../lineProfile.js";
 import { c } from "../colors.js";
@@ -34,6 +38,20 @@ export function recordNodeOutput(context: Record<string, string>, nodeId: string
   const json = parsed === undefined ? undefined : JSON.stringify(parsed);
   if (json !== undefined && json.length <= NODE_JSON_CAP) context[`${nodeId}.json`] = json;
   else delete context[`${nodeId}.json`];
+}
+
+/**
+ * A command station that does not run this visit: `words` say why, where its output would, and no exit code an earlier
+ * visit left routes it. Fails it, so the graph's failure edge takes the run on, with `words` as the run's last error as
+ * any failed station leaves it: a failure station's `$last_error` that resolves to nothing is left to the shell, which
+ * drops the argument (line-deploy's Returned failed "option '--note <text>' argument missing", dp-5962).
+ */
+export function stationNotRun(node: WorkflowNode, context: Record<string, string>, words: string): NodeOutcome {
+  console.log(`  ${c.yellow}! ${words}${c.reset}`);
+  recordNodeOutput(context, node.id, words);
+  context["last_error"] = keepEnds(words.trim(), 2000);
+  delete context[`${node.id}.exit_code`];
+  return "failure";
 }
 
 // $var in a script expands like $var in a prompt, but each value is quoted
@@ -162,9 +180,10 @@ function stationEnded(group: number): void {
  * processes are read again for its record. `graceMs` is how long
  * its processes get between TERM and KILL when it is cut off (tests shorten it).
  * `silent` hears a station that printed nothing past its `silent=` bound,
- * while it still runs, so the runner can tell a person.
+ * while it still runs, so the runner can tell a person. `branch` names a station that runs beside others (a fanout's
+ * branch), so the stderr lines it prints as they come say whose they are.
  */
-export type StationWatch = { ended?: () => Promise<boolean>; everyMs?: number; graceMs?: number; silent?: (note: string) => void };
+export type StationWatch = { ended?: () => Promise<boolean>; everyMs?: number; graceMs?: number; silent?: (note: string) => void; branch?: string };
 
 /** Seconds a station may print nothing before it is flagged (node `silent=`, 0 never). */
 const SILENT_DEFAULT_S = 1800;
@@ -182,7 +201,54 @@ export const silentBoundMs = (node: WorkflowNode): number => (node.silent ?? (no
  */
 const PIPE_CLOSE_GRACE_MS = 2000;
 
+/** What of a station's stderr the runner's log shows as it comes: a line at most this long, this many bytes in all. */
+const LIVE_LINE_CAP = 500, LIVE_LOG_CAP = 16_000;
+
+/**
+ * A station's stderr in the runner's log line by line as it comes, so a station that waits says where it stands while
+ * it waits: Union's Merge prints "waiting for the lease on <repo>: Nth in line" for an hour before it exits 10, and the
+ * log showed none of it until then. Past `cap` bytes it stops; `whole` says every line was shown, else the end prints
+ * the rest with stdout, both ends kept.
+ */
+export function liveLines(print: (line: string) => void, cap = LIVE_LOG_CAP): { push: (chunk: string) => void; end: () => void; readonly whole: boolean } {
+  let pending = "", shown = 0, full = false;
+  const stop = () => { full = true; pending = ""; print("(more on stderr; shown when the station ends)"); };
+  const show = (line: string) => {
+    if ((shown += line.length + 1) > cap) return stop();
+    line = line.replace(/\r$/, "");
+    print(line.length > LIVE_LINE_CAP ? `${line.slice(0, LIVE_LINE_CAP)}…` : line);
+  };
+  return {
+    push(chunk) {
+      if (full) return;
+      pending += chunk;
+      for (let at = pending.indexOf("\n"); at >= 0 && !full; at = pending.indexOf("\n")) { show(pending.slice(0, at)); pending = pending.slice(at + 1); }
+      // A line that never ends holds no more than the cap.
+      if (!full && shown + pending.length > cap) stop();
+    },
+    end() { if (!full && pending) show(pending); pending = ""; },
+    get whole() { return !full; },
+  };
+}
+
 const seconds = (ms: number) => (ms >= 120_000 ? `${Math.round(ms / 60_000)}m` : `${Math.round(ms / 1000)}s`);
+
+/**
+ * The outcome a station's record carries: "carried" for a script that succeeded after declaring it ended red and the
+ * run goes on past it (contracts/stationOutcome.ts), else the outcome the graph routes on. Routing never sees "carried".
+ */
+export function reportedOutcome(nodeId: string, context: Record<string, string>, outcome: NodeOutcome): NodeOutcome {
+  return outcome === "success" && context[`${nodeId}.carried`] === "true" ? CARRIED_OUTCOME : outcome;
+}
+
+/**
+ * Why nothing can run in the run's checkout, or null while it is there. A checkout removed under a live run (a
+ * session's worktree, deleted once the session that started the run was killed) failed every later spawn with a
+ * bare `ENOENT: no such file or directory, posix_spawn 'bash'`, which two sessions read as a missing tool (ct-104746).
+ */
+export function checkoutGone(cwd: string): string | null {
+  return fs.existsSync(cwd) ? null : `the run's checkout ${cwd} no longer exists`;
+}
 
 /** `env` is what the runner adds to the script's environment beyond the line's run values: its run's own session (runner.ts stationEnv). */
 export async function executeCommand(
@@ -196,6 +262,9 @@ export async function executeCommand(
   console.log(`${c.dim}  $ ${script.split('\n')[0]}${script.includes('\n') ? '...' : ''}${c.reset}`);
   const graceMs = watch.graceMs ?? STATION_KILL_GRACE_MS;
   void reapDeadRunnerStations(undefined, graceMs).catch(() => {});
+  // Where the script may declare an outcome its exit code cannot say (`carried`, contracts/stationOutcome.ts).
+  const outcomeFile = path.join(tmpdir(), `cast-station-outcome-${randomUUID()}`);
+  delete context[`${node.id}.carried`];
 
   try {
     // A repo's check command (the line's verify station) outruns the old two
@@ -204,12 +273,13 @@ export async function executeCommand(
     const timeoutMs = (node.timeout ?? 120) * 1000;
     const silentMs = silentBoundMs(node);
     type Result = { status: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string; timedOut: boolean; stopped: boolean; notes: string[] };
+    const live = liveLines((line) => console.log(c.dim + (watch.branch ? `[${watch.branch}] ` : "") + line + c.reset));
     const result = await new Promise<Result>((resolve, reject) => {
       const child = spawn("bash", ["-c", script], {
         cwd,
         // A project's line command (line-profile.md LP2) names run values
         // ($run_dir, $task_id, ...) that its own shell expands.
-        env: { ...process.env, ...lineCommandEnv(context), ...env },
+        env: { ...process.env, ...lineCommandEnv(context), ...env, [STATION_OUTCOME_ENV]: outcomeFile },
         stdio: ["ignore", "pipe", "pipe"],
         // Its own process group, so ending the station takes the script's
         // children with it. spawnSync's timeout sent one SIGTERM to bash
@@ -246,7 +316,8 @@ export async function executeCommand(
       }, watch.everyMs ?? Math.min(30_000, silentMs || 30_000));
       const heard = () => { quietSince = Date.now(); flagged = false; };
       child.stdout!.on("data", (d) => { stdout += d; heard(); });
-      child.stderr!.on("data", (d) => { stderr += d; heard(); });
+      child.stderr!.setEncoding("utf8");
+      child.stderr!.on("data", (d: string) => { stderr += d; live.push(d); heard(); });
       let onClose: (() => void) | null = null;
       child.on("close", () => { closed = true; onClose?.(); });
       const settle = () => { clearTimeout(timer); clearInterval(tick); if (child.pid) stationEnded(child.pid); };
@@ -268,12 +339,15 @@ export async function executeCommand(
       });
     });
 
-    const output = result.stdout + result.stderr
-      + result.notes.map((n) => `\n${n}`).join("")
+    live.end();
+    const tail = result.notes.map((n) => `\n${n}`).join("")
       + (result.timedOut ? `\ntimed out after ${timeoutMs / 1000}s` : "")
       + (result.stopped ? "\nstopped: the run ended" : "");
-    if (output.trim()) {
-      console.log(c.dim + keepEnds(output, 2000) + c.reset);
+    const output = result.stdout + result.stderr + tail;
+    // What stderr showed as it came is not printed again.
+    const unshown = live.whole ? result.stdout + tail : output;
+    if (unshown.trim()) {
+      console.log(c.dim + keepEnds(unshown, 2000) + c.reset);
     }
 
     // A station that succeeded is what it printed to stdout; what it logged to stderr while it worked is its log,
@@ -288,8 +362,11 @@ export async function executeCommand(
     if (ok && result.notes.length) context[`${node.id}.notes`] = result.notes.join("\n");
     else delete context[`${node.id}.notes`];
 
+    let declared = "";
+    try { declared = fs.readFileSync(outcomeFile, "utf-8").trim(); fs.rmSync(outcomeFile, { force: true }); } catch {}
     if (ok) {
-      console.log(`  ${c.green}✓ success${c.reset}`);
+      if (declared === CARRIED_OUTCOME) context[`${node.id}.carried`] = "true";
+      console.log(`  ${declared === CARRIED_OUTCOME ? `${c.yellow}✓ carried on (it ended red)` : `${c.green}✓ success`}${c.reset}`);
       return "success";
     } else {
       console.log(`  ${c.red}✗ failed (${result.timedOut ? "timed out" : result.stopped ? "the run ended" : `exit ${result.status}`})${c.reset}`);
@@ -297,8 +374,12 @@ export async function executeCommand(
       return "failure";
     }
   } catch (err: any) {
-    console.log(`  ${c.red}✗ error: ${err.message}${c.reset}`);
-    recordNodeOutput(context, node.id, err.message);
+    // A spawn into a checkout removed under the run fails with a bare ENOENT, so the station names the missing checkout.
+    const gone = checkoutGone(cwd);
+    const why = gone ? `${gone}, so ${node.label || node.id} could not run in it` : err.message;
+    console.log(`  ${c.red}✗ error: ${why}${c.reset}`);
+    recordNodeOutput(context, node.id, why);
+    context["last_error"] = keepEnds(why.trim(), 2000);
     return "failure";
   }
 }

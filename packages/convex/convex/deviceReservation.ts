@@ -2,7 +2,7 @@ import { mutation } from "./functions";
 import { v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
 import { cleanReservationPurpose } from "@codecast/shared/contracts";
-import { ownDevice } from "./devices";
+import { ownDevice } from "./lib/startQueue";
 import { getAuthenticatedUserId } from "./permissions";
 
 /**

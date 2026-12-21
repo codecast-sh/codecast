@@ -15,6 +15,7 @@ import {
   type ChromeInstance,
 } from "./chrome.js";
 import { isPortFree } from "./ports.js";
+import { loadScaledMs } from "../test-helpers/machineLoad.js";
 
 const CHROME_PATH = findChromeBinary();
 const HAVE_CHROME = CHROME_PATH !== null;
@@ -49,18 +50,27 @@ afterEach(async () => {
 
 describe("keychainArgs", () => {
   test("a macOS home without a login keychain gets the mock keychain flag", () => {
-    expect(keychainArgs({ HOME: tmpDir }, "darwin")).toEqual(["--use-mock-keychain"]);
+    expect(keychainArgs(null, { HOME: tmpDir }, "darwin")).toEqual(["--use-mock-keychain"]);
   });
 
   test("a macOS home with a login keychain keeps the real keychain", () => {
     const dir = path.join(tmpDir, "Library", "Keychains");
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, "login.keychain-db"), "");
-    expect(keychainArgs({ HOME: tmpDir }, "darwin")).toEqual([]);
+    expect(keychainArgs(null, { HOME: tmpDir }, "darwin")).toEqual([]);
+  });
+
+  test("Chrome for Testing gets the mock keychain even in a home with a login keychain", () => {
+    const dir = path.join(tmpDir, "Library", "Keychains");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "login.keychain-db"), "");
+    const cft = "/u/.codecast/chrome-for-testing/158/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing";
+    expect(keychainArgs(cft, { HOME: tmpDir }, "darwin")).toEqual(["--use-mock-keychain"]);
+    expect(keychainArgs("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", { HOME: tmpDir }, "darwin")).toEqual([]);
   });
 
   test("other platforms never pass the flag", () => {
-    expect(keychainArgs({ HOME: tmpDir }, "linux")).toEqual([]);
+    expect(keychainArgs(null, { HOME: tmpDir }, "linux")).toEqual([]);
   });
 });
 
@@ -383,7 +393,7 @@ describe.if(HAVE_CHROME)("launchChrome — real Chrome", () => {
     );
     expect(typeof (res as { Browser?: string }).Browser).toBe("string");
     expect((res as { Browser: string }).Browser).toMatch(/Chrome|Chromium/i);
-  }, 20000);
+  }, loadScaledMs(20000));
 
   test("two simultaneous instances get distinct ports and PIDs", async () => {
     const portA = await pickPort(39700);
@@ -414,7 +424,7 @@ describe.if(HAVE_CHROME)("launchChrome — real Chrome", () => {
     )) as { Browser?: string };
     expect(verA.Browser).toBeTruthy();
     expect(verB.Browser).toBeTruthy();
-  }, 25000);
+  }, loadScaledMs(25000));
 
   test.each([3000, 0])("stopChrome terminates the process with a %ims grace period", async (timeoutMs) => {
     const port = await pickPort(39800);
@@ -429,7 +439,7 @@ describe.if(HAVE_CHROME)("launchChrome — real Chrome", () => {
     expect(isPidAlive(inst.pid)).toBe(false);
     // CDP port released.
     expect(await isPortFree(port)).toBe(true);
-  }, 20000);
+  }, loadScaledMs(20000));
 
   test("launch errors with explicit bad binary path", async () => {
     await expect(

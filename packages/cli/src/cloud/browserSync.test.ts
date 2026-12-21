@@ -28,6 +28,7 @@ import { OWN_LOGIN_REASON } from "../browser/credentials.js";
 import { AwsCliFailed, type CloudHost } from "../browser/cloudHost.js";
 import type { RemoteHost } from "../remote/session-move.js";
 import type { InstanceState } from "../browser/instance.js";
+import type { RealProfile } from "../browser/profile.js";
 
 const daemonJson = JSON.stringify({ host_device_id: "box-device-id", cdp_port: 37121, origin: "https://github.com", all: false });
 
@@ -56,7 +57,7 @@ describe("parseBrowserSyncArgs — the daemon's JSON, validated like the mutatio
 });
 
 describe("pickLaptopProfile — whose cookies are carried", () => {
-  const profiles = [{ dir: "Profile 2", name: "work", email: null, lastUsed: false }, { dir: "Profile 7", name: "me", email: null, lastUsed: true }];
+  const profiles: RealProfile[] = [{ browser: "chrome", dir: "Profile 2", name: "work", email: null, lastUsed: false }, { browser: "chrome", dir: "Profile 7", name: "me", email: null, lastUsed: true }];
   test("prefers the managed browser's source profile and channel", () => {
     const state = { sourceProfile: "Profile 2", channel: "canary" } as unknown as InstanceState;
     expect(pickLaptopProfile(state, profiles)).toEqual({ profileDir: "Profile 2", channel: "canary" });
@@ -65,6 +66,10 @@ describe("pickLaptopProfile — whose cookies are carried", () => {
     const remote = { sourceProfile: null, channel: "chrome", remote: { host: "h", user: "u" } } as unknown as InstanceState;
     expect(pickLaptopProfile(remote, profiles)).toEqual({ profileDir: "Profile 7", channel: "chrome" });
     expect(pickLaptopProfile(null, [])).toEqual({ profileDir: "Default", channel: "chrome" });
+  });
+  test("the profile agents work in wins over Chrome's last used, in its own browser", () => {
+    const brave: RealProfile = { browser: "brave", dir: "Profile 1", name: "Jamie", email: null, lastUsed: true };
+    expect(pickLaptopProfile(null, profiles, brave)).toEqual({ profileDir: "Profile 1", channel: "brave" });
   });
 });
 
@@ -142,6 +147,7 @@ function carryDeps(over: Partial<CarryDeps> & { policy?: any } = {}) {
     loadMachinePolicy: () => over.policy ?? null,
     readState: () => ({ sourceProfile: "Profile 2", channel: "chrome" } as unknown as InstanceState),
     listRealProfiles: () => [],
+    bridgeProfile: () => null,
     ...over,
   };
   return { deps, calls };

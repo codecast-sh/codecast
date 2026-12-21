@@ -8,6 +8,8 @@ import { makeFakeDb } from "./testDb";
 import { cancelCore, updateProgress } from "./workflow_runs";
 import { closeEndedRunStations } from "./migrations";
 import { hashToken } from "./apiTokens";
+import { recordDeployMarker } from "./deploys";
+import { closeStoppedRunDeploys } from "./deployRepairs";
 
 const OWNER = "users_owner";
 const TOKEN = "run-end-token";
@@ -52,6 +54,50 @@ describe("a run that ends closes the stations it still marks running", () => {
     await cancelCore(ctx, tables.workflow_runs[0], 5_000);
     expect(tables.workflow_runs[0]).toMatchObject({ status: "failed", fail_reason: "Cancelled by user" });
     expect(node(tables, "deploy__wait")).toMatchObject({ status: "failed", outcome: "stopped", completed_at: 5_000 });
+  });
+
+  // dp-4951: a mobile send hung on a host, its line-deploy run was cancelled, and the deploy read running for hours.
+  test("a cancelled line-deploy run closes the open deploy it carries, and no other", async () => {
+    const { ctx, tables } = await makeCtx({ goal_override: "dp-7", current_node_id: "send" });
+    tables.deploys = [
+      { _id: "deploys_7", short_id: "dp-7", status: "running", run_id: RUN, target: "mobile" },
+      { _id: "deploys_8", short_id: "dp-8", status: "running", run_id: "workflow_runs_other", target: "mobile" },
+    ];
+    await cancelCore(ctx, tables.workflow_runs[0], 5_000);
+    expect(tables.deploys[0]).toMatchObject({ status: "cancelled", finished_at: 5_000, note: "its deploy run was stopped: Cancelled by user" });
+    expect(tables.deploys[1].status).toBe("running");
+  });
+
+  test("a cancelled run whose goal names a deploy another run carries leaves that deploy alone", async () => {
+    const { ctx, tables } = await makeCtx({ goal_override: "dp-8" });
+    tables.deploys = [{ _id: "deploys_8", short_id: "dp-8", status: "running", run_id: "workflow_runs_other", target: "mobile" }];
+    await cancelCore(ctx, tables.workflow_runs[0], 5_000);
+    expect(tables.deploys[0].status).toBe("running");
+  });
+
+  test("a stopped run whose Send started an Actions run leaves the deploy open, and that run's live marker finishes it", async () => {
+    const { ctx, tables } = await makeCtx({ goal_override: "dp-9", current_node_id: "watch" });
+    tables.deploys = [{ _id: "deploys_9", short_id: "dp-9", status: "running", run_id: RUN, target: "web", workspace: "team:t1", workflow_run: "4242", sha: "a".repeat(40), carries: [], event_ids: [], created_at: 4_000 }];
+    await cancelCore(ctx, tables.workflow_runs[0], 5_000);
+    expect(tables.deploys[0].status).toBe("running");
+    await recordDeployMarker(ctx, { workspace: "team:t1", target: "web", status: "live", sha: "a".repeat(40), workflow_run: "4242", at: 6_000 } as any);
+    expect(tables.deploys[0]).toMatchObject({ status: "live", live_at: 6_000 });
+  });
+
+  test("the deploy repair closes, dry first, an open deploy whose run already ended, and nothing else", async () => {
+    const { ctx, tables } = await makeCtx({ status: "failed", fail_reason: "Cancelled by user", goal_override: "dp-1" });
+    tables.workflow_runs.push({ _id: "workflow_runs_live", user_id: OWNER, status: "running", goal_override: "dp-2", node_statuses: [], created_at: 1, updated_at: 1 });
+    tables.deploys = [
+      { _id: "deploys_1", short_id: "dp-1", status: "running", run_id: RUN },
+      { _id: "deploys_2", short_id: "dp-2", status: "running", run_id: "workflow_runs_live" },
+    ];
+    const dry = await (closeStoppedRunDeploys as any)._handler(ctx, {});
+    expect(dry).toMatchObject({ dryRun: true, closed: ["dp-1"] });
+    expect(tables.deploys[0].status).toBe("running");
+    await (closeStoppedRunDeploys as any)._handler(ctx, { dryRun: false });
+    expect(tables.deploys[0]).toMatchObject({ status: "cancelled", note: "its deploy run was stopped: Cancelled by user" });
+    expect(tables.deploys[1].status).toBe("running");
+    expect(await (closeStoppedRunDeploys as any)._handler(ctx, { dryRun: false })).toMatchObject({ closed: [] });
   });
 
   test("the repair closes a station an ended run left running, at the run's own end, and leaves live runs alone", async () => {

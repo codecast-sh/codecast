@@ -61,6 +61,21 @@ export function remoteHome(host: RemoteHost): string {
   return host.homeDir ?? `/Users/${host.user}`;
 }
 
+/** `p` is the home folder `home` itself (a session run there holds no project of its own). */
+export function isHomeFolder(p: string, home: string): boolean {
+  const trim = (x: string) => x.replace(/\/+$/, "");
+  return trim(p) === trim(home);
+}
+
+/**
+ * Why a pull leaves the working tree where it is because one end is a home
+ * folder (null when neither is). A home folder is the whole machine's files,
+ * not the session's, so copying one over the other is never right.
+ */
+export function homeFolderKept(move: { remoteCwd: string; localCwd: string }, homes: { remote: string; local: string }): string | null {
+  return isHomeFolder(move.remoteCwd, homes.remote) || isHomeFolder(move.localCwd, homes.local) ? "a home folder's files stay on their machine" : null;
+}
+
 // --------------------------------------------------------------------------
 // SSH / rsync primitives
 // --------------------------------------------------------------------------
@@ -1178,7 +1193,7 @@ export async function pullSession(
   sessionId: string,
   host: RemoteHost,
   move: MoveResult,
-  opts: { aloneInCheckout?: (remoteRoot: string) => Promise<boolean>; hostFolderInRepo?: boolean } = {},
+  opts: { aloneInCheckout?: (remoteRoot: string) => Promise<boolean>; hostFolderInRepo?: boolean; leaveFiles?: boolean } = {},
 ): Promise<{ ff: boolean; reason?: string; appliedWork?: boolean; conflicts?: string[]; hostKept?: string; hostCleared?: boolean }> {
   // transcript back (rsync into the project dir)
   const remoteJsonl = path.posix.join(move.remoteProjectDir, `${sessionId}.jsonl`);
@@ -1196,7 +1211,13 @@ export async function pullSession(
     const why = await pullPath(host, b);
     if (why) console.error(`WARNING: ${b.local} did not come back: ${why}`);
   }
-  // working tree back
+  // working tree back, unless the move asked to leave it there
+  if (opts.leaveFiles) return { ff: true, hostKept: "the files stayed on the host, as the move asked" };
+  // A home folder is the whole machine's files, not the session's: copying the
+  // host's home over this one (with --delete) would wipe it. Only the
+  // transcript moves.
+  const homeKept = homeFolderKept(move, { remote: remoteHome(host), local: laptopHome() });
+  if (homeKept) return { ff: true, hostKept: homeKept };
   // A host folder in no repository holds no git work to replay, and copying it
   // over a checkout here would replace that checkout's files with the host's
   // loose copies: its files stay on the host.

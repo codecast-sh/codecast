@@ -1,20 +1,22 @@
 "use client";
 
-import React, { memo, useMemo, useRef, useState } from "react";
+import React, { memo, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useLayoutFlag } from "../hooks/useOverflows";
 import { Check, ChevronDown, Copy, Maximize2, X } from "lucide-react";
 import { useDecisionOpener } from "../lib/decisionOpenRegistry";
 import { toast } from "sonner";
-import { threadStateAskParts, type ThreadStateRow } from "@codecast/shared/contracts";
-import { useInboxStore } from "../store/inboxStore";
+import { threadStateAskParts, type ThreadStateRow, type ThreadStateStatus } from "@codecast/shared/contracts";
+import { placedInboxVersion, sidebarStatusOf, subscribePlacedInbox, useInboxStore } from "../store/inboxStore";
 import { withoutUndo } from "../store/undoStack";
 import { useCoarseNow } from "../hooks/useCoarseNow";
-import { BELOW_SM, useMediaQuery } from "../hooks/useIsPhone";
-import { LinkedPrChips, PrStatusChip } from "./PrStatusChip";
+import { PrStack, PrStatusChip } from "./PrStatusChip";
 import { sessionPullRequestsSig, titledSessionPullRequests, type LinkedPr } from "../lib/sessionPullRequests";
 import { TextWithMentions } from "./EntityIdPill";
 import { threadStateView, THREAD_STATE_STATUS_META, type ThreadStateView } from "../lib/threadState";
 import { copyText } from "../lib/copyText";
+import { PriorityPinLineView } from "./priorities/PriorityPinLine";
+import { usePriorityPinLine } from "../hooks/usePriorityPinLine";
+import type { PriorityPinLine } from "@codecast/shared/contracts/priorities";
 
 import { useWatchEffect } from "../hooks/useWatchEffect";
 // The pinned thread state, rendered directly above the composer: the agent's own
@@ -62,6 +64,16 @@ export const ThreadStatePanel = memo(function ThreadStatePanel({
   // is this session waiting on. The field only changes when the shepherd
   // rewrites it, so subscribing to it directly does not follow row churn.
   const prStatus = useInboxStore((s) => s.sessions[conversationId]?.pr_status ?? null);
+  // The status the sidebar shows this session under: the chip shows the pin's
+  // declared status only when it agrees. A scalar, so row churn that leaves the
+  // verdict alone re-renders nothing. Undefined for a session not in the store:
+  // its pin speaks for itself. The sidebar places after the store publishes, so
+  // the panel also re-reads each time it places (placedInboxVersion).
+  useSyncExternalStore(subscribePlacedInbox, placedInboxVersion, placedInboxVersion);
+  const placed = useInboxStore((s) => {
+    const row = s.sessions[conversationId];
+    return row ? sidebarStatusOf(s, row, now) : undefined;
+  });
   // Every other pull request the session links, beside it.
   const prSig = useInboxStore((s) => sessionPullRequestsSig(s as any, conversationId));
   const linkedPrs = useMemo(() => titledSessionPullRequests(useInboxStore.getState() as any, conversationId), [prSig, conversationId]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -69,6 +81,7 @@ export const ThreadStatePanel = memo(function ThreadStatePanel({
   // The decision docked under this panel, when there is one: the `You` line
   // usually names it ("answer the card…"), so pressing the line opens it.
   const openDecision = useDecisionOpener(conversationId);
+  const priorityLine = usePriorityPinLine(conversationId);
 
   const toggle = () =>
     useInboxStore.getState().updateClientUI({ thread_state_collapsed: !collapsed });
@@ -107,12 +120,14 @@ export const ThreadStatePanel = memo(function ThreadStatePanel({
       threadStateAt={threadStateAt}
       threadStateMsgCount={threadStateMsgCount}
       threadStateStatus={threadStateStatus}
+      placed={placed}
       messageCount={messageCount}
       now={now}
       collapsed={collapsed}
       onOpenDecision={openDecision ?? undefined}
       prStatus={prStatus}
       linkedPrs={linkedPrs}
+      priorityLine={priorityLine}
       onToggle={toggle}
       onClear={canClear ? clear : undefined}
     />
@@ -129,11 +144,13 @@ export function ThreadStatePanelView({
   threadStateAt,
   threadStateMsgCount,
   threadStateStatus,
+  placed,
   messageCount,
   now,
   collapsed,
   prStatus,
   linkedPrs = [],
+  priorityLine = null,
   onToggle,
   onClear,
   onOpenDecision,
@@ -143,11 +160,15 @@ export function ThreadStatePanelView({
   threadStateAt?: number | null;
   threadStateMsgCount?: number | null;
   threadStateStatus?: string | null;
+  /** The status the sidebar shows the session under (sidebarStatusOf); omitted, the declared status stands. */
+  placed?: ThreadStateStatus | null;
   messageCount?: number | null;
   now: number;
   collapsed: boolean;
   prStatus: React.ComponentProps<typeof PrStatusChip>["status"];
   linkedPrs?: readonly LinkedPr[];
+  /** The priority this session serves: Codecast's line under the header, shown folded or open. */
+  priorityLine?: PriorityPinLine | null;
   onToggle: () => void;
   onClear?: (headline: string) => void;
   /** Opens the decision docked below, when the thread has one open. */
@@ -159,7 +180,6 @@ export function ThreadStatePanelView({
   // measuring the unclamped body would always read "fits" and eat the control
   // that collapses it back.
   const [expanded, setExpanded] = useState(false);
-  const narrow = useMediaQuery(BELOW_SM);
   const bodyRef = useRef<HTMLDivElement>(null);
   useWatchEffect(() => setExpanded(false), [conversationId]);
   const overflows = useLayoutFlag(bodyRef, (el) => el.scrollHeight > el.clientHeight + 1, [threadState, collapsed], !expanded);
@@ -173,6 +193,7 @@ export function ThreadStatePanelView({
     },
     messageCount ?? 0,
     now,
+    placed,
   );
   const otherPrs = prStatus ? linkedPrs.filter((p) => p.id !== String(prStatus.pr_id)) : linkedPrs;
   if (!view) {
@@ -182,8 +203,7 @@ export function ThreadStatePanelView({
     return (
       <div className="relative z-20 bg-sol-bg pt-1.5">
         <div className="mx-auto conv-col px-2 sm:px-4 pb-1.5 flex items-center gap-1 flex-wrap">
-          <PrStatusChip status={prStatus} size="panel" />
-          <LinkedPrChips prs={otherPrs} size="panel" max={4} inCard={false} />
+          <PrStack shepherd={prStatus} prs={otherPrs} />
         </div>
       </div>
     );
@@ -192,8 +212,11 @@ export function ThreadStatePanelView({
   const tone = TONE[view.freshness];
   // The declared status owns the bar when present — it is the semantic signal;
   // freshness keeps the age and takes the bar over only on rows written before
-  // the status existed.
-  const statusMeta = view.status ? THREAD_STATE_STATUS_META[view.status] : null;
+  // the status existed. Where the inbox files the session elsewhere (a pin a
+  // later turn left behind), the chip says where it files: the panel and the
+  // sidebar name the same status, never a pin's claim beside silence.
+  const shownStatus = view.status ?? placed ?? null;
+  const statusMeta = shownStatus ? THREAD_STATE_STATUS_META[shownStatus] : null;
   const barClass = statusMeta ? statusMeta.bar : tone.bar;
   const canClear = !!onClear;
   const clear = () => onClear?.(view.headline);
@@ -239,9 +262,7 @@ export function ThreadStatePanelView({
                 <span data-cc-tech className={`ml-auto mt-[3px] shrink-0 text-meta ${tone.meta}`}>{view.stamp}</span>
               )}
             </button>
-            <PrStatusChip status={prStatus} size="panel" className="shrink-0" />
-            {/* A phone has room for the count, not the chips: it opens them. */}
-            <LinkedPrChips prs={otherPrs} size="panel" max={narrow ? (prStatus ? 0 : 1) : 2} className="shrink-0" inCard={false} />
+            <PrStack shepherd={prStatus} prs={otherPrs} />
             <div className="flex items-center shrink-0">
               {canClear && (
                 <button
@@ -267,6 +288,7 @@ export function ThreadStatePanelView({
               </button>
             </div>
           </div>
+          <PriorityPinLineView line={priorityLine} />
           {!collapsed && view.rows.length > 0 && (
             <div className="px-3 pb-2.5">
               <div

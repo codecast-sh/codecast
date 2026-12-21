@@ -50,9 +50,27 @@ async function verify() {
   mock.module("../../../hooks/useShareSummaries", () => ({ useShareSummaries: () => ({ summaries, loading: false, reload: () => {} }) }));
   mock.module("../../../hooks/useQueryNoThrow", () => ({ useQueryNoThrow: (_q: any, args: any) => ({ data: args === "skip" ? undefined : fx.sessions }) }));
   mock.module("../../../components/settings/TeamVisibilityControl", () => ({ TeamVisibilityControl: () => null }));
+  const realFsBrowse = { ...(await import("../../../lib/fsBrowse")) };
+  const { splitDirQuery } = await import("../../../lib/utils");
   mock.module("../../../lib/fsBrowse", () => ({
+    ...realFsBrowse,
+    // The daemon's answers, from the fixture, shaped as the real ones are:
+    // folders by name; a listing of the directory asked, ~ expanded by the
+    // daemon, which also brings home back; and no existence answer (so no
+    // home) when there are no paths to ask about.
+    useDirSearch: (_c: any, name: string | null, opts: { enabled: boolean }) =>
+      opts.enabled && name ? { query: name.trim(), dirs: fx.disk?.[name.trim()] ?? [] } : null,
+    useDirListing: (_c: any, q: string, home: string | undefined, base: string | undefined, opts: { enabled: boolean }) => {
+      const dir = opts.enabled ? splitDirQuery(q, home, base)?.dir : undefined;
+      if (!dir) return { listing: null, home: undefined };
+      // The daemon resolves what it is asked: ~ expanded, slashes normalized.
+      const path = dir.replace(/^~(?=\/|$)/, "/Users/me").replace(/\/{2,}/g, "/").replace(/(.)\/$/, "$1");
+      const exists = !(fx.missing ?? []).includes(path);
+      return { listing: { home: "/Users/me", path, exists, dirs: exists ? fx.dirsIn?.[path] ?? [] : [] }, home: "/Users/me" };
+    },
     fetchLocalSessions: async () => fx.local ?? null,
-    fetchPathsExist: async (_c: any, paths: string[]) => ({ home: "/Users/me", exists: Object.fromEntries(paths.map((p) => [p, !(fx.gone ?? []).includes(p)])) }),
+    fetchPathsExist: async (_c: any, paths: string[]) =>
+      paths.length === 0 ? null : ({ home: "/Users/me", exists: Object.fromEntries(paths.map((p) => [p, !(fx.gone ?? []).includes(p)])) }),
   }));
   mock.module("next/link", () => ({ default: ({ href, children, ...rest }: any) => React.createElement("a", { href, ...rest }, children) }));
   mock.module("sonner", () => ({ toast: Object.assign((m: string) => toasts.push(m), { success: (m: string) => toasts.push(`ok:${m}`), error: (m: string) => toasts.push(`err:${m}`), info: (m: string) => toasts.push(`info:${m}`) }) }));
@@ -64,6 +82,7 @@ async function verify() {
       const name = getFunctionName(ref).replace(/^.*[:.]/, "");
       return async (args: any) => {
         calls.push(`${name}:${JSON.stringify(args)}`);
+        if (fx.hold) await fx.hold;
         if (fx.failNext) { fx.failNext = false; throw new Error("Server Error"); }
         return {};
       };
@@ -79,6 +98,8 @@ async function verify() {
   const render = async () => { await act(async () => { root.render(React.createElement(SyncPage)); }); };
 
   // ── nothing synced yet: the page says everything is private, and how to write a rule first ──
+  // This machine's daemon answers (no sessions here yet), so the box can look on disk.
+  fx.local = [];
   await render();
   assert.match(text(), /Nothing has synced yet, so nothing is shared/);
   assert.match(text(), /add a folder above/);
@@ -90,33 +111,90 @@ async function verify() {
   await render();
   assert.match(text(), /Nothing has synced yet, so nothing is shared/);
   assert.ok(!/Nothing shared with Union/.test(text()) && !/teammates/.test(text()), "no empty team header");
-  assert.equal(byText("+ Add path"), undefined, "with nothing listed the add row is simply open");
-  const input = document.querySelector<HTMLInputElement>('input[placeholder^="Full path of a folder"]')!;
-  assert.ok(input, "the add row has the path field");
+  assert.equal(byText("+ Add path"), undefined, "one box: no separate add row to open");
+  assert.equal(document.querySelector('input[placeholder^="Full path of a folder"]'), null, "no second field");
+  const input = document.querySelector<HTMLInputElement>('input[placeholder^="Find a folder"]')!;
+  assert.ok(input, "the one box is there even with nothing listed");
   const setValue = (v: string) => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, v);
     input.dispatchEvent(new (dom.window as any).Event("input", { bubbles: true }));
   };
-  // An empty field has nothing to add: the button says so by being disabled,
-  // not by swallowing the click (a user rage clicked it fifteen times).
-  assert.equal(byText("Add")!.disabled, true, "Add is disabled while the field is empty");
-  await act(async () => { setValue("   "); });
-  assert.equal(byText("Add")!.disabled, true, "whitespace is still empty");
-  await act(async () => { setValue("notes"); });
-  assert.equal(byText("Add")!.disabled, false, "a typed path enables Add");
-  await act(async () => { byText("Add")!.click(); });
-  assert.equal(calls.length, 0, "a relative path writes nothing");
-  assert.match(toasts.pop() ?? "", /^err:Type the full path/);
-  // A failed save keeps the typed path and says so, rather than clearing the
-  // field and leaving nothing behind.
-  await act(async () => { setValue("/Users/me/health/"); });
+  const addButtons = () => buttons().filter((b) => b.textContent === "Add");
+  // A name finds a folder on this Mac that is not listed, with its own Add.
+  fx.disk = { health: [{ name: "health", path: "/Users/me/health", repo: false }] };
+  await act(async () => { setValue("health"); });
+  assert.match(text(), /Not listed/);
+  assert.match(text(), /~\/health/);
+  assert.equal(addButtons().length, 1);
+  // Nothing anywhere says so.
+  await act(async () => { setValue("zzqx"); });
+  assert.match(text(), /No folder matching “zzqx”/);
+  assert.equal(addButtons().length, 0);
+  // A ~ path that is not on this Mac can still be added, never refused, even
+  // before anything is listed (home is known only from the listing then).
+  await act(async () => { setValue("~/brand-new"); });
+  assert.match(text(), /Not on this Mac/);
+  await act(async () => { addButtons()[0].click(); });
+  assert.equal(calls.pop(), 'updateSyncSettings:{"sync_projects":["/Users/me/brand-new"]}', "~ expands to the real home");
+  toasts.pop();
+  // A path lists the folders in that directory.
+  fx.dirsIn = { "/Users/me/code": [{ name: "garden", path: "/Users/me/code/garden", repo: true }] };
+  await act(async () => { setValue("~/code/ga"); });
+  assert.match(text(), /~\/code\/garden/);
+  // A folder not made yet can be added beside one its name starts: after the match.
+  assert.equal(addButtons().length, 2);
+  assert.match(text(), /Not on this Mac/);
+  await act(async () => { addButtons()[1].click(); });
+  assert.equal(calls.pop(), 'updateSyncSettings:{"sync_projects":["/Users/me/code/ga"]}');
+  toasts.pop();
+  // The folder's own path is its row alone, not offered twice.
+  await act(async () => { setValue("~/code/garden"); });
+  assert.equal(addButtons().length, 1);
+  assert.ok(!/Not on this Mac/.test(text()));
+  // A trailing "/" browses into the folder, and offers the folder itself first:
+  // it is on this Mac, so it is not labelled otherwise.
+  await act(async () => { setValue("~/code/"); });
+  assert.match(text(), /~\/code\/garden/);
+  assert.ok(!/Not on this Mac/.test(text()), "an existing folder is not called missing");
+  await act(async () => { addButtons()[0].click(); });
+  assert.equal(calls.pop(), 'updateSyncSettings:{"sync_projects":["/Users/me/code"]}', "the browsed folder itself, slash dropped");
+  toasts.pop();
+  // An existing empty folder is offered without a claim it is missing; a missing one says so.
+  fx.dirsIn["/Users/me/code/empty"] = [];
+  await act(async () => { setValue("~/code/empty/"); });
+  assert.equal(addButtons().length, 1);
+  assert.ok(!/Not on this Mac/.test(text()));
+  fx.missing = ["/Users/me/nowhere"];
+  await act(async () => { setValue("~/nowhere/"); });
+  assert.match(text(), /Not on this Mac/);
+  // A doubled slash is written as the folder git and the daemon would name.
+  await act(async () => { setValue("~/code//fresh"); });
+  await act(async () => { addButtons()[0].click(); });
+  assert.equal(calls.pop(), 'updateSyncSettings:{"sync_projects":["/Users/me/code/fresh"]}');
+  toasts.pop();
+  // One Add at a time: each write replaces the whole list, so a second before
+  // the first lands would drop the first.
+  fx.disk = { app: [{ name: "app1", path: "/Users/me/app1", repo: false }, { name: "app2", path: "/Users/me/app2", repo: false }] };
+  await act(async () => { setValue("app"); });
+  let release!: () => void;
+  fx.hold = new Promise<void>((r) => { release = r; });
+  await act(async () => { addButtons()[0].click(); });
+  assert.ok(addButtons().every((b) => b.disabled), "every Add waits while one write is in flight");
+  await act(async () => { addButtons()[1].click(); });
+  await act(async () => { release(); fx.hold = null; await Promise.resolve(); });
+  assert.deepEqual(calls.splice(0), ['updateSyncSettings:{"sync_projects":["/Users/me/app1"]}'], "the second press wrote nothing");
+  toasts.pop();
+  // A failed save keeps the typed text and says so, rather than clearing it.
+  fx.disk = { health: [{ name: "health", path: "/Users/me/health", repo: false }] };
+  await act(async () => { setValue("health"); });
   fx.failNext = true;
-  await act(async () => { byText("Add")!.click(); });
+  await act(async () => { addButtons()[0].click(); });
   calls.pop();
   assert.match(toasts.pop() ?? "", /^err:Could not add health/);
-  assert.equal(input.value, "/Users/me/health/", "the path stays in the field to try again");
-  await act(async () => { byText("Add")!.click(); });
-  assert.equal(calls.pop(), 'updateSyncSettings:{"sync_projects":["/Users/me/health"]}', "the trailing slash is dropped and the path is stored");
+  assert.equal(input.value, "health", "the text stays to try again");
+  await act(async () => { addButtons()[0].click(); });
+  assert.equal(calls.pop(), 'updateSyncSettings:{"sync_projects":["/Users/me/health"]}', "the found folder's full path is stored");
+  assert.equal(input.value, "", "the box clears once it is added");
   assert.match(toasts.pop() ?? "", /^ok:health added/);
 
   // ── the stored path is a row with its own share menu, sessions or none ──
@@ -126,14 +204,39 @@ async function verify() {
   await render();
   assert.match(text(), /Private — only you/);
   assert.match(text(), /no sessions yet/);
-  const menu = buttons().find((b) => b.getAttribute("aria-label") === "Who can open health");
+  const menuOf = () => buttons().find((b) => b.getAttribute("aria-label") === "Who can open health");
+  const menu = menuOf();
   assert.ok(menu, "the typed row carries the share menu");
   assert.match(menu!.textContent ?? "", /Only me/);
   assert.ok(!/Never shared — locked/.test(text()), "no locked group without a lock");
 
+  // ── a worktree folds into its listed checkout: no Add of its own, named on the checkout's row ──
+  fx.disk = { "health-fix": [{ name: "health-fix", path: "/Users/me/health-fix", repo: true, checkout: "/Users/me/health" }] };
+  await act(async () => { setValue("health-fix"); });
+  assert.match(text(), /1 worktree · health-fix/);
+  assert.ok(!/Not listed/.test(text()), "the worktree is covered by its checkout's row");
+  // A worktree whose checkout is not listed is one row for that checkout.
+  fx.disk = { "app-fix": [{ name: "app-fix", path: "/Users/me/app-fix", repo: true, checkout: "/Users/me/code/app" }] };
+  await act(async () => { setValue("app-fix"); });
+  assert.match(text(), /~\/code\/app/);
+  assert.match(text(), /1 worktree · app-fix/);
+  await act(async () => { addButtons()[0].click(); });
+  assert.equal(calls.pop(), 'updateSyncSettings:{"sync_projects":["/Users/me/health","/Users/me/code/app"]}', "Add adds the checkout");
+  // Typing a listed folder's own ~ path, or its name with a stray space, finds
+  // its row rather than claiming no folder matches.
+  fx.disk = {};
+  fx.dirsIn = { "/Users/me": [{ name: "health", path: "/Users/me/health", repo: false }] };
+  await act(async () => { setValue("~/health"); });
+  assert.ok(menuOf(), "the listed row answers its own path");
+  assert.ok(!/No folder matching/.test(text()));
+  await act(async () => { setValue(" health"); });
+  assert.ok(menuOf(), "a leading space still finds it");
+  assert.ok(!/No folder matching/.test(text()));
+  await act(async () => { setValue(""); });
+
   // ── the trigger opens one panel under the row: every choice in one line, nothing repeated per team ──
   assert.equal(document.querySelector("[data-share-panel]"), null, "closed until asked");
-  await act(async () => { menu!.click(); });
+  await act(async () => { menuOf()!.click(); });
   const panel = () => document.querySelector("[data-share-panel]")!;
   assert.ok(panel(), "the panel opens inline");
   const chips = () => [...panel().querySelectorAll("[role=radio]")] as HTMLButtonElement[];

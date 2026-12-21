@@ -13,11 +13,11 @@
 
 import type { EarlierFix } from "./causeHistory";
 import type { EvalResult, EvalSurfaceResult } from "./evalResult";
+import { CHANGE_VERDICTS, optionVerdict, type ChangeVerdict } from "./changeVerdict";
+export { CHANGE_VERDICTS, optionVerdict, taggedVerdict, verdictOfOption, type ChangeVerdict } from "./changeVerdict";
 
-export type ChangeVerdict = "ship" | "revise" | "drop";
 export type RiskClass = "low" | "review" | "plan";
 
-export const CHANGE_VERDICTS: readonly ChangeVerdict[] = ["ship", "revise", "drop"];
 export const RISK_CLASSES: readonly RiskClass[] = ["low", "review", "plan"];
 export const MAX_EXAMPLES = 3;
 const MAX_SENTENCE_CHARS = 360;
@@ -514,24 +514,19 @@ export function verdictLabel(verdict: ChangeVerdict | "" | undefined): string {
 
 export { CARD_GATE_NODE_ID, LINE_END_NODES, cardAnswered, endedFailing, endedUnmerged, isLineRun, lineRunOutcome, mergeLeft, passedUnansweredCard, runEnd, type AnsweredGate, type LineRunEnd, type LineRunStations } from "./lineRunEnd";
 
-/** The verdict a gate option names ("Revise", "[R] Revise", "Drop the change"), or null. */
-export function verdictOfOption(label: string | undefined): ChangeVerdict | null {
-  const word = (label ?? "").replace(/^\[[^\]]*\]\s*/, "").trim().toLowerCase();
-  return CHANGE_VERDICTS.find((v) => word === v || word.startsWith(`${v} `) || word.startsWith(`${v}:`)) ?? null;
-}
 
 // ── the decision a card asks (LE11) ─────────────────────────────────────────
 
 /** The three answers a card's decision offers, in this order, so 1 2 3 read Ship Revise Drop everywhere. */
 export const CARD_DECISION_OPTIONS: ReadonlyArray<{ label: string; description: string }> = [
   { label: "Ship", description: "Merge the change and watch for the problem." },
-  { label: "Revise", description: "Send it back to build with a note." },
-  { label: "Drop", description: "Close it without merging." },
+  { label: "Revise", description: "Tell the builder what to change; nothing ships yet." },
+  { label: "Drop", description: "Close it without merging; things stay as they are." },
 ];
 
-/** Which option index answers each verdict, read from the labels; null when the options are not Ship, Revise and Drop. */
-export function cardVerdictIndexes(options: ReadonlyArray<{ label: string }>): Record<ChangeVerdict, number> | null {
-  const at = (v: ChangeVerdict) => options.findIndex((o) => o.label.replace(/^\[\w\]\s*/, "").trim().toLowerCase().startsWith(v));
+/** Which option index answers each verdict, read by optionVerdict (its route, else its words, so "No" answers drop); null when one is missing. */
+export function cardVerdictIndexes(options: ReadonlyArray<{ label: string; route?: string }>): Record<ChangeVerdict, number> | null {
+  const at = (v: ChangeVerdict) => options.findIndex((o) => optionVerdict(o) === v);
   const out = { ship: at("ship"), revise: at("revise"), drop: at("drop") };
   return out.ship < 0 || out.revise < 0 || out.drop < 0 ? null : out;
 }
@@ -838,3 +833,13 @@ export function assembleChangeCard(input: CardAssemblyInput): ChangeCard {
 /** A gate's doc as a person reads it: without the runner's own `work_state:` line (bookkeeping, never the plan's words).
  *  The runner writes docs through it, and a page reads older docs through it. */
 export const gateDoc = (doc: string): string => doc.replace(/(^|\n)work_state:[^\n]*(?:\n|$)/g, "$1").trim();
+
+/** Everything a decision says about itself, as one markdown body: the short context the asker wrote, then its attached
+ *  document (gateDoc), each once. Every card and page that previews or opens a decision reads it from here, so a
+ *  decision whose words live only in its document never renders as a bare question. */
+export function decisionWords(contextMd: string | undefined | null, docContent: string | undefined | null): string {
+  const context = contextMd?.trim() ?? "";
+  const doc = gateDoc(docContent ?? "");
+  if (!doc || doc === context) return context;
+  return context ? `${context}\n\n${doc}` : doc;
+}

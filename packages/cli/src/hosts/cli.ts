@@ -44,7 +44,7 @@ import { DANGLING_SEED_REFS_SCRIPT } from "../cloud/transfer.js";
 import { FIND_CAST_SH } from "../cloud/ghWrapper.js";
 import { resolveCastInvocation } from "../castInvocation.js";
 import { CLOUD_AUTOSCALE_DEFAULT_SIZE, CLOUD_AUTOSCALE_MAX_EXTRA_CHOICES, CLOUD_HOST_SIZES, cliErrorMessage, cloudSeedLabel } from "@codecast/shared/contracts";
-import { commandGroup } from "../commandGroups.js";
+import { commandGroup } from "../commandGroupLookup.js";
 import { commandTree, unknownCommandNextStep } from "../commandSuggestion.js";
 import { registerHostKeepaliveCommand } from "../cloud/keepalive.js";
 import { checkIdleMinutes, provisionArgv, registerHostCreateCommand } from "./create.js";
@@ -53,6 +53,7 @@ import { registerHostResizeCommand } from "./resize.js";
 import { registerHostTeamCommand } from "./team.js";
 import { registerHostLoginsCommand } from "./logins.js";
 import type { MacDesktop } from "./macLogin.js";
+import type { MacDaemon } from "./provisionMac.js";
 import { remoteExec } from "../browser/remote.js";
 import { SHARED_HOST_MARKER } from "../remote/sharedHostGuard.js";
 
@@ -520,9 +521,11 @@ export function briefError(err: unknown, max = 140): string {
  * desktop needs one. A box running no agent session restarts now (a new host
  * is the ordinary case); a busy one keeps its sessions and is told the cost.
  */
-async function settleMacDesktop(up: CloudHost, remote: RemoteHost, report: { desktop: MacDesktop; previous: string | null }): Promise<void> {
-  const { macDesktop, macMissingGrants, macRunsSessions } = await import("./provisionMac.js");
+async function settleMacDesktop(up: CloudHost, remote: RemoteHost, report: { desktop: MacDesktop; previous: string | null; daemon?: MacDaemon; deviceId?: string }): Promise<void> {
+  const { macDesktop, macMissingGrants, macRunsSessions, waitForMacDaemon } = await import("./provisionMac.js");
   const handover = report.previous ? `, taking the console from ${report.previous}` : "";
+  // The daemon runs in the desktop session (provisionMac.ts), so it starts when the login signs in.
+  const daemonWaits = report.daemon === "at-login";
   const live = () => {
     console.log(`${OK} ${remote.user} is signed into the desktop: a headed browser works there`);
     const missing = macMissingGrants(remote);
@@ -540,8 +543,9 @@ async function settleMacDesktop(up: CloudHost, remote: RemoteHost, report: { des
     live();
   } else if (report.desktop === "password-unknown") {
     console.log(fmt.muted(`  ${remote.user} has a password Codecast does not hold, so it cannot sign in at boot; until it is signed in on the console, cast computer refuses and the browser runs headless`));
+    if (daemonWaits) console.log(fmt.warning(`  No daemon runs on this Mac until ${remote.user} signs in on its console: no session can start there before then`));
   } else if (macRunsSessions(remote)) {
-    console.log(fmt.muted(`  ${remote.user} signs into the desktop at the next boot${handover}; restarting now would end the sessions running there (sudo shutdown -r now on the Mac when that is fine)`));
+    console.log(fmt.muted(`  ${remote.user} signs into the desktop at the next boot${handover}${daemonWaits ? ", and its daemon starts then" : ""}; restarting now would end the sessions running there (sudo shutdown -r now on the Mac when that is fine)`));
   } else {
     console.log(fmt.muted(`  restarting so ${remote.user} signs into the desktop${handover}…`));
     remoteExec(remote, "sudo -n shutdown -r now >/dev/null 2>&1 &", 30_000);
@@ -553,6 +557,7 @@ async function settleMacDesktop(up: CloudHost, remote: RemoteHost, report: { des
       if (Date.now() > deadline) die(`${remote.user} is still not signed into the Mac's desktop after a restart`);
       await new Promise((r) => setTimeout(r, 10_000));
     }
+    if (daemonWaits && report.deviceId) await waitForMacDaemon(report.deviceId, (m) => console.log(fmt.muted(`  ${m}`)));
     live();
   }
 }
@@ -1203,7 +1208,7 @@ export function buildHostsCommand(parent: Command): Command {
         console.log(`${OK} cast ${version} is installed on ${up.id}${platform !== "darwin" ? " and runs there" : ""}`);
         if (!restart) console.log(fmt.muted("  the running daemon is untouched; `cast hosts update` without --no-restart moves it over"));
         else if ("refused" in restart) die(restart.refused);
-        else console.log(`${OK} ${platform === "darwin" ? "Mac service restarted" : `daemon restarted onto ${version} (pid ${restart.pid})`}`);
+        else console.log(`${OK} ${platform === "darwin" ? `daemon restarted onto ${version} in ${remote.user}'s desktop session` : `daemon restarted onto ${version} (pid ${restart.pid})`}`);
       } catch (err) {
         die((err as Error).message);
       }
@@ -1554,7 +1559,8 @@ export function buildHostsCommand(parent: Command): Command {
       const { isCloudMirrorEnabled } = await import("../config/types.js");
       const { listScalewayHosts, remoteHome } = await import("../remote/session-move.js");
       const { readProjectRegistrations } = await import("../cloud/mirror/projectRefresh.js");
-      const { reachableRemoteHosts } = await import("../browser/cloudHost.js");
+      const { reachableCredentialHosts } = await import("../browser/cloudHost.js");
+      const { isCiReservation } = await import("@codecast/shared/contracts");
       const config = (await import("../config/readLocalConfig.js")).readLocalConfig();
       if (!isCloudMirrorEnabled(config) && !o.dryRun) {
         die("the home mirror is off", "`cast config cloud_mirror_enabled true` to turn it on");
@@ -1598,11 +1604,13 @@ export function buildHostsCommand(parent: Command): Command {
       const say = (m: string) => { if (!o.json) console.log(fmt.muted(`  ${m}`)); };
       if (id) {
         const h = pick(id, "no host registered");
+        // A CI machine holds no one's home or credentials; its runs bring only their own per-job secrets.
+        if (isCiReservation({ reserved_for: h.reservedFor })) die(`${h.id} is reserved for CI (${h.reservedFor}) and takes no home mirror`, "sync a host that is not a CI pool machine");
         const up = await ensureUp(h, say);
         const r = await mirrorHomeToHost(dialRemoteHost(up), { onProgress: say, force: true, takeOver: o.takeOver, config }).catch((err) => ({ pushed: false, reason: (err as Error).message, changed: 0, skipped: undefined, result: undefined, hash: undefined }));
         results.push({ host: up.id, outcome: describeOutcome(r), ok: r.pushed || r.skipped === "in step" });
       } else {
-        const reachable = await reachableRemoteHosts(listScalewayHosts());
+        const reachable = await reachableCredentialHosts(listScalewayHosts());
         if (!reachable.length) {
           if (o.json) { console.log("[]"); return; }
           die("no host is reachable right now", "`cast hosts sync <id>` wakes one; a sleeping host gets the mirror on its next wake");

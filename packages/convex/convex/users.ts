@@ -1,11 +1,14 @@
+import { normalizeRemoteAddress } from "@codecast/shared/contracts/remoteUrl";
 import { lineSlotsValidator } from "./lib/lineSlotsValidator";
+import { authoredSessionsPage, startedByAnother } from "./lib/sharingRules";
 import { currentMembershipVisibility } from "./teamVisibility";
 import { heartbeatTailnetPatch, tailnetValidator } from "./lib/heartbeatTailnet";
 import { distributionValidator, selfUpdateBeatPatch, updateRequestFor, updateStatusValidator } from "./lib/deviceUpdate";
 import { getUserOrToken } from "./lib/auth";
+import { highestFloor } from "./lib/systemConfigRead";
 import { getAuthenticatedUserId } from "./pendingMessages";
 import { mutation, query, internalMutation, internalQuery } from "./functions";
-import { scheduleLiveActivityRefresh } from "./lib/liveActivityRefresh";
+import { liveActivityEnabled, scheduleLiveActivityRefresh } from "./lib/liveActivityRefresh";
 import { wakeDevicesFor } from "./cloudWake";
 import { internal } from "./_generated/api";
 import { ConvexError, v } from "convex/values";
@@ -15,10 +18,11 @@ import { paginationOptsValidator } from "convex/server";
 import type { PaginationOptions, PaginationResult, RegisteredQuery } from "convex/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
-import { enqueueStartSession, getDeviceLocalRoots, getOnlineLocalRoots, ownDevice } from "./devices";
+import { getAllDeviceRoots, getDeviceLocalRoots } from "./lib/deviceRoots";
+import { enqueueStartSession, ownDevice } from "./lib/startQueue";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { reissueStrandedCloudSpawns } from "./cloudPlacement";
-import { reissueWaitingMigrations, settleLateResume } from "./sessionMigrations";
+import { reissueWaitingMigrations, settleLateResume } from "./lib/migrationReissue";
 import { fromConvexAgentType, LOCAL_AGENT_CLIENTS, isPinnableAgentId, pinnableAgentIds, findModelOption, CLOUD_SESSION_SOURCES, cloudSessionSyncSettings } from "@codecast/shared/contracts";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { adminChangesZones, recutChangesDays } from "./lib/changesDirty";
@@ -27,34 +31,43 @@ import { startedBefore } from "./pathStats";
 import { isStaff } from "./lib/staff";
 import { recordAuthorityEvent } from "./lib/authorityEvents";
 import { verifyApiToken } from "./apiTokens";
-import { findSessionCommandByRequest, resumeConversationSession } from "./daemonCommandUtils";
-import { resolveTeamForPath, resolveCreationPrivacy, getProfileVisibilityPredicate, isTeamMember, profilePublicSessionVisible, conversationRepository, matchDirectoryMapping, type DirectoryMapping } from "./privacy";
-import { DAEMON_COMMAND_TTL_MS, WORK_STARTING_DAEMON_COMMANDS, isReservedDevice, isUnattendedConversation, isTestArtifactPath, repositoryKeyOfRemote } from "@codecast/shared/contracts";
+import { shareImpactKey } from "@codecast/shared/team";
+import { findSessionCommandByRequest, reissueMissedKills, resumeConversationSession } from "./daemonCommandUtils";
+import { repositoryOfCheckout } from "./lib/checkoutRepository";
+export { repositoryOfCheckout };
+import { PRIVATE_LOCK, resolveTeamForPath, resolveCreationPrivacy, getProfileVisibilityPredicate, isTeamMember, profilePublicSessionVisible, conversationRepository, matchDirectoryMapping, type DirectoryMapping } from "./privacy";
+import { DAEMON_COMMAND_TTL_MS, WORK_STARTING_DAEMON_COMMANDS, isReservedDevice, isUnattendedConversation, isTestArtifactPath, repositoryKeyOfRemote, workspaceFeatureEnabled } from "@codecast/shared/contracts";
 import { activeTeamMembershipFor, canAccessTask, canAccessDoc, workspaceGrantsAccess } from "./lib/access";
 import { patchConversationVisibility } from "./lib/conversationVisibility";
-import { canReleaseCommandClaim, commandVisibleToClaimer, decideCommandClaim } from "./lib/daemonCommandClaim";
+import { canReleaseCommandClaim, commandVisibleToClaimer, decideCommandClaim, usesDeviceClaim } from "./lib/daemonCommandClaim";
+import { stampDeployClaim } from "./lib/deployClaim";
+import { claimBroadcastCommand, heldByOtherDaemons } from "./lib/daemonCommandDeviceClaims";
 import { fetchUserSendDays, isProgramLaunched } from "./lib/userSend";
 import { bucketActivityDays, loadUserActivity } from "./lib/profileActivity";
 import { canSeeMemberSpend, fetchUserUsageDays } from "./lib/usageDaily";
 import { bucketPunchcardRows } from "./lib/activityPunchcard";
-import { ccAccountsValidator } from "./ccAccountsShared";
+import { ccAccountsArgValidator, normalizeCcAccounts } from "./ccAccountsShared";
 import { cloudAgentBlocksValidator, cloudSessionSyncFields, deviceSettingsValidator, modelInventoryValidator } from "./deviceSettingsShared";
 import {
   conversationProjectRoot, foldCheckoutsByRepository, getConversationProjectPath, getPathPrefixUpperBound,
-  getRepoKeyFromRemote, getRepoNameFromPath, knownCheckoutRoots, matchesPathPrefix, pathWithinLocalRoots,
+  getRepoKeyFromRemote, getRepoNameFromPath, knownProjectRoots, matchesPathPrefix, pathWithinLocalRoots,
 } from "./projectPaths";
 import { bucketTs } from "./presenceState";
 import { backlogFieldsPatch } from "./heartbeatBacklog";
 import { activeEnrollmentTeam, heartbeatTeamPolicy } from "./lib/teamPolicyGuard";
 import { agentCommentLevelValidator } from "./threadReads";
-import { gatedSnippetAvailability } from "./teamFeatures";
+import { gatedSnippetAvailability, userTeams } from "./lib/teamFeatureGuard";
 import { startAccountDeletion } from "./accountDelete";
 import { readLocalViewRevision } from "./localFirstCommands";
 import { daemonLastSeenStale } from "./lib/daemonLiveness";
-import { linkTeamHostBeat } from "./teamHosts";
-import { dropLateExportAnswer } from "./folderSync";
+import { linkTeamHostBeat } from "./lib/teamHostBeat";
+import { dropLateExportAnswer } from "./lib/folderExportLate";
 import { scheduleRecoveryOnNewAccount, scheduleSwitchAhead } from "./lib/hostRecovery";
-import { ensurePersonalShares } from "./accountPool";
+import { ensurePersonalShares } from "./lib/personalShares";
+import { releaseDeadParentChildrenLater } from "./lib/deadParentRelease";
+import { provisionalTitle } from "./lib/provisionalTitle";
+import { deviceBeatChanged } from "./lib/deviceBeat";
+import { normalizeUsername } from "./lib/username";
 import {
   CURRENT_USER_GRANT_KEY,
   CURRENT_USER_VIEW_CONTRACT_ID,
@@ -374,44 +387,6 @@ export function deviceLabelWrite(input: {
   return input.isNew ? { label: input.platform } : {};
 }
 
-/**
- * Did a heartbeat field actually change? A device row carries small arrays and
- * records (settings, cc_accounts, local_project_roots, git_plane), so identity
- * alone reports a change on every beat; compare their content instead.
- */
-export function sameHeartbeatValue(a: unknown, b: unknown): boolean {
-  if (a === b) return true;
-  if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
-  return JSON.stringify(a) === JSON.stringify(b);
-}
-
-// last_input_at is `now` minus the idle time the daemon measured a moment
-// earlier, so it drifts by a second or so on every beat even when nobody has
-// touched the machine. Compared exactly it would report a change on every beat
-// and the throttle below would never fire. Input since the last beat moves it by
-// seconds at least, because beats are 30s apart.
-const INPUT_AT_TOLERANCE_MS = 5 * 1000;
-
-/**
- * Does this beat say anything the stored device row does not already say?
- * Ignores the two timestamps the server derives from `now`: last_seen is the
- * value being throttled, and last_input_at is compared with a tolerance that
- * absorbs measurement drift but not real input.
- */
-export function deviceBeatChanged(
-  existing: Record<string, any>,
-  patch: Record<string, unknown>,
-): boolean {
-  return Object.entries(patch).some(([k, val]) => {
-    if (k === "last_seen") return false;
-    if (k === "last_input_at") {
-      const prev = existing.last_input_at;
-      return typeof prev !== "number" || Math.abs((val as number) - prev) >= INPUT_AT_TOLERANCE_MS;
-    }
-    return !sameHeartbeatValue(existing[k], val);
-  });
-}
-
 export const daemonHeartbeat = mutation({
   args: {
     api_token: v.string(),
@@ -475,13 +450,13 @@ export const daemonHeartbeat = mutation({
     // The device's PUBLIC git key — see schema devices.git_pubkey.
     git_pubkey: v.optional(v.string()),
     // CC account inventory (names/emails/tiers, never tokens) for the switcher.
-    cc_accounts: v.optional(ccAccountsValidator),
+    cc_accounts: v.optional(ccAccountsArgValidator),
     // DEPRECATED: old daemons still send the machine-wide Codex snapshot;
     // accepted (and stored as-is) until the fleet is on codex_accounts.
     codex_usage: v.optional(v.any()),
     // Codex account inventory (names/emails/plans + usage, never tokens) —
     // same shape as cc_accounts.
-    codex_accounts: v.optional(ccAccountsValidator),
+    codex_accounts: v.optional(ccAccountsArgValidator),
     // Managed-provider-key metadata (pl-207): device ECDH public key (not secret)
     // + which providers have a key here (ids only, never the keys).
     provider_key_pubkey: v.optional(v.string()),
@@ -511,7 +486,9 @@ export const daemonHeartbeat = mutation({
     // This machine's place on a running tailnet; null when it is on none.
     tailnet: v.optional(v.union(v.null(), tailnetValidator)),
   },
-  handler: async (ctx, args) => {
+  handler: async (ctx, rawArgs) => {
+    // Account inventories may carry null where Claude Code wrote null; store absent.
+    const args = { ...rawArgs, cc_accounts: normalizeCcAccounts(rawArgs.cc_accounts), codex_accounts: normalizeCcAccounts(rawArgs.codex_accounts) };
     // updateLastUsed=true here is the ONLY token-doc refresh: heartbeat is a
     // single call per 30s, so its throttled last_used_at write can't create the
     // cross-session OCC contention that the per-message write path did.
@@ -609,7 +586,7 @@ export const daemonHeartbeat = mutation({
     if (args.local_project_roots !== undefined && ownsMachineFields) {
       // NOTE: a per-user field written by daemons; the owner rule above keeps
       // multi-machine users from flip-flopping it on each heartbeat. Read paths
-      // use the per-device union (getOnlineLocalRoots) instead; this write is
+      // use the per-device rows (getAllDeviceRoots) instead; this write is
       // retained only for rollback safety and can be dropped once nothing depends
       // on it. Write only when the set actually changed — an unconditional
       // rewrite is a needless invalidation of every user-doc reader.
@@ -628,7 +605,7 @@ export const daemonHeartbeat = mutation({
     }
 
     // Per-device row upsert (multi-machine): the stable, non-clobbered source the
-    // read paths consume via getOnlineLocalRoots (union across online devices).
+    // read paths consume via getAllDeviceRoots (union across the machines).
     let deviceRow: any = null;
     // The team this machine is enrolled in through its MDM profile; its policy
     // rides back on this beat (team_policy).
@@ -741,12 +718,18 @@ export const daemonHeartbeat = mutation({
       // schedules it, and it runs as its own mutation (catchUpCameOnline).
       const localDevice = !(args.is_remote_device ?? existingDevice?.is_remote ?? false);
       // The fleet's account may be about to run out (lib/hostRecovery).
-      await scheduleSwitchAhead(ctx, auth.userId, { deviceId: args.device_id, local: localDevice, ccAccounts: args.cc_accounts, previous: existingDevice?.cc_accounts, seenStale });
+      const switchAheadAt = await scheduleSwitchAhead(ctx, auth.userId, { deviceId: args.device_id, local: localDevice, ccAccounts: args.cc_accounts, previous: existingDevice?.cc_accounts, seenStale, bookedAt: existingDevice?.switch_ahead_at, now });
+      // Only a beat whose meters changed books one, and that beat wrote the row already.
+      if (switchAheadAt !== undefined && existingDevice) await ctx.db.patch(existingDevice._id, { switch_ahead_at: switchAheadAt });
       await scheduleRecoveryOnNewAccount(ctx, auth.userId, { ccAccounts: args.cc_accounts, previous: existingDevice?.cc_accounts });
       await ensurePersonalShares(ctx, auth.userId, args.device_id, args.cc_accounts ?? existingDevice?.cc_accounts, existingDevice?.cc_accounts, existingDevice?.last_seen, now);
       if (cameOnline && localDevice) {
         await ctx.scheduler.runAfter(0, internal.users.catchUpCameOnline, { user_id: auth.userId, device_id: args.device_id });
       }
+      // Every machine's return, cloud hosts included, re-sends the kills that expired while it was away (reissueMissedKills).
+      if (cameOnline && existingDevice) await ctx.scheduler.runAfter(0, internal.users.catchUpMissedKills, { user_id: auth.userId, device_id: args.device_id, away_since: existingDevice.last_seen, at: now });
+      // A machine's worker limit changed (or it reported one for the first time): its waiting workers are judged again.
+      if (args.settings && args.settings.subagents_per_machine !== (existingDevice as any)?.settings?.subagents_per_machine) await ctx.scheduler.runAfter(0, internal.subagentFleet.drainAfterLimitChange, { user_id: auth.userId });
     }
 
     const updateRequest = updateRequestFor(deviceRow);
@@ -797,21 +780,9 @@ export const daemonHeartbeat = mutation({
       .withIndex("by_key", (q) => q.eq("key", "capabilities_mode"))
       .unique();
 
-    // Cloud hosts asleep with work waiting (cloudWake.requestRemoteWake). Only a
-    // LOCAL daemon gets the list — it holds the host registry and the SSH key
-    // — and the device's own beat above already cleared its stamp.
-    const wakeDevices = args.is_remote_device
-      ? []
-      : wakeDevicesFor(
-          await ctx.db
-            .query("devices")
-            .withIndex("by_user_id", (q) => q.eq("user_id", auth.userId))
-            .collect(),
-          now,
-        );
+    const teams = await userTeams(ctx, auth.userId);
 
     return {
-      wake_devices: wakeDevices,
       // The device row's open update request (Settings > Daemon's Update).
       update_request: updateRequest,
       sync_mode: user?.sync_mode ?? "all",
@@ -823,7 +794,8 @@ export const daemonHeartbeat = mutation({
       cc_session_tokens: true,
       // Membership-verified: the pointer outlives a lapsed membership.
       team_id: (await activeTeamMembershipFor(ctx, auth.userId))?.teamId,
-      min_cli_version: minVersionConfig?.value ?? undefined,
+      // The global floor raised by the user's teams' floors (systemConfig.effectiveMinCliVersion).
+      min_cli_version: highestFloor([minVersionConfig?.value, ...teams.map((t) => t?.min_cli_version)]) ?? undefined,
       agent_permission_modes: user?.agent_permission_modes ?? undefined,
       // The backend new Claude sessions start on; null = the shipped default.
       claude_backend: user?.claude_backend ?? null,
@@ -837,7 +809,11 @@ export const daemonHeartbeat = mutation({
       // calls). The daemon reconciles its installed snippets to this on every
       // beat, so a team flipping a feature reaches offline machines when they
       // wake — no pushed command to miss.
-      snippet_availability: await gatedSnippetAvailability(ctx, auth.userId),
+      snippet_availability: gatedSnippetAvailability(teams),
+      // Live replies are on for any of the user's teams, so the daemon knows
+      // whether to install the MessageDisplay hook and push at all. Each push
+      // still checks its own conversation's workspace.
+      reply_streaming: workspaceFeatureEnabled(teams, null, "reply_streaming"),
       capability_desired_revision: (user as any)?.capability_revision ?? 0,
       capabilities_mode: (globalCapMode?.value as string | undefined) ?? (user as any)?.capabilities_mode ?? "dry",
       // The managed policy of the team this device is enrolled in (one point
@@ -862,6 +838,14 @@ export const catchUpCameOnline = internalMutation({
     await reissueStrandedCloudSpawns(ctx, user_id, device_id);
     // Migrations planned onto this machine while it was offline run now.
     await reissueWaitingMigrations(ctx, user_id, device_id, Date.now());
+  },
+});
+
+/** Re-sends the kills a machine missed while it was away, on its first beat back. Runs outside the beat, like catchUpCameOnline. */
+export const catchUpMissedKills = internalMutation({
+  args: { user_id: v.id("users"), device_id: v.string(), away_since: v.number(), at: v.number() },
+  handler: async (ctx, { user_id, device_id, away_since, at }) => {
+    await reissueMissedKills(ctx, user_id, device_id, away_since, at);
   },
 });
 
@@ -893,6 +877,10 @@ export const claimDaemonCommand = mutation({
     const claimer = { bootId: args.boot_id, deviceId: args.device_id };
     const now = Date.now();
 
+    if (usesDeviceClaim(command, claimer)) {
+      return await claimBroadcastCommand(ctx, command, { bootId: args.boot_id, deviceId: args.device_id! }, now, !!args.release);
+    }
+
     if (args.release) {
       if (!canReleaseCommandClaim(command, claimer)) {
         return { claimed: false, released: false, reason: "not_holder" };
@@ -915,6 +903,8 @@ export const claimDaemonCommand = mutation({
       claimed_at: now,
       claimed_device: args.device_id,
     });
+    // A line deploy names the machine that took it from here on (ct-112105).
+    await stampDeployClaim(ctx, command, args.device_id, now);
     return { claimed: true };
   },
 });
@@ -1277,7 +1267,6 @@ export const storePushToken = mutation({
           team_session_start: true,
           mention: true,
           permission_request: true,
-          session_idle: true,
           session_error: true,
         },
       }),
@@ -1295,14 +1284,14 @@ export const updateNotificationPreferences = mutation({
       session_idle: v.optional(v.boolean()),
       session_error: v.optional(v.boolean()),
       session_assigned: v.optional(v.boolean()),
+      agent_notice: v.optional(v.boolean()),
       task_activity: v.optional(v.boolean()),
       doc_activity: v.optional(v.boolean()),
       plan_activity: v.optional(v.boolean()),
       artifact_activity: v.optional(v.boolean()),
-      // This list must hold every key the schema holds. A Convex object
-      // validator REJECTS a field it does not declare, so a key the schema has
-      // and this does not can never be written — and, worse, once such a key
-      // reaches a user row by any other route, the settings page echoes the
+      // This list must hold every key the schema holds. A Convex object validator REJECTS a field
+      // it does not declare, so a key the schema has and this does not can never be written — and,
+      // worse, once such a key reaches a user row by any other route, the settings page echoes the
       // stored object back and every toggle on web and mobile fails validation.
       chat_activity: v.optional(v.boolean()),
       email_notifications: v.optional(v.boolean()),
@@ -1311,15 +1300,21 @@ export const updateNotificationPreferences = mutation({
       task_agent_comments: v.optional(agentCommentLevelValidator),
       task_status_changes: v.optional(v.boolean()),
       machine_alerts: v.optional(v.boolean()),
+      decision: v.optional(v.boolean()),
+      decision_areas: v.optional(v.boolean()),
     })),
     muted_members: v.optional(v.array(v.id("users"))),
+    muted_projects: v.optional(v.array(v.id("projects"))),
+    muted_folders: v.optional(v.array(v.string())),
     machine_wide_presence: v.optional(v.boolean()),
+    sessions_read_dms: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) {
       throw new Error("Not authenticated");
     }
+    const prior = await ctx.db.get(userId);
     const updateData: any = {};
     if (args.notifications_enabled !== undefined) {
       updateData.notifications_enabled = args.notifications_enabled;
@@ -1327,25 +1322,28 @@ export const updateNotificationPreferences = mutation({
     if (args.machine_wide_presence !== undefined) {
       updateData.machine_wide_presence = args.machine_wide_presence;
     }
+    if (args.sessions_read_dms !== undefined) {
+      updateData.sessions_read_dms = args.sessions_read_dms;
+    }
     if (args.notification_preferences !== undefined) {
       // MERGE, don't replace. A client that saves one toggle sends the object it
       // holds, and a key it has not learned about yet (a newer app version's, or
       // one this build does not render) would otherwise be wiped on every save.
-      const user = await ctx.db.get(userId);
       updateData.notification_preferences = {
-        ...(user?.notification_preferences ?? {}),
+        ...(prior?.notification_preferences ?? {}),
         ...args.notification_preferences,
       };
     }
     if (args.muted_members !== undefined) {
       updateData.muted_members = args.muted_members;
     }
+    if (args.muted_projects !== undefined) updateData.muted_projects = args.muted_projects;
+    if (args.muted_folders !== undefined) updateData.muted_folders = args.muted_folders;
     await ctx.db.patch(userId, updateData);
-    // Flipping the Lock Screen switch ends the running activity (or starts one
-    // for what is already live) on the next refresh.
-    const before = (await ctx.db.get(userId))?.notification_preferences?.live_activity;
-    const after = updateData.notification_preferences?.live_activity;
-    if (args.notification_preferences !== undefined && before !== after) {
+    // Flipping the master switch or the Lock Screen switch ends the running
+    // activity (or starts one for what is already live) at once. Compared
+    // against the row as it was before this patch.
+    if (liveActivityEnabled(prior) !== liveActivityEnabled(await ctx.db.get(userId))) {
       await scheduleLiveActivityRefresh(ctx, userId, { urgent: true });
     }
   },
@@ -1511,46 +1509,6 @@ export const getUserActivity = query({
 //   3. Sessions appear only because they were explicitly pinned (profile_pinned_at),
 //      which guarantees a share_token — so cards deep-link to the /share viewer.
 // Counts/heatmap are anonymized aggregates (no titles/ids cross the boundary).
-
-// Handles live at the ROOT (/<handle>), sharing the URL namespace with every
-// top-level route. React Router still serves real routes (static beats dynamic),
-// but a handle matching one would be an unreachable, confusing profile — so block
-// them. KEEP IN SYNC with the top-level <Route> paths in web/src/App.tsx; add any
-// new first-segment route here. Plus product nouns we don't want impersonated.
-const RESERVED_USERNAMES = new Set([
-  // Top-level route segments (web/src/App.tsx)
-  "about", "features", "documentation", "privacy", "security", "support", "terms",
-  "login", "signup", "signin", "logout", "forgot-password", "reset-password", "confirm", "auth",
-  "join", "inbox", "feed", "search", "notifications", "conversation", "docs", "plans",
-  "tasks", "projects", "goals", "workflows", "routines", "schedules", "sessions", "resources", "team",
-  "admin", "config", "memory", "dashboard", "explore", "timeline", "windows", "orchestration",
-  "roadmap", "cli", "share", "commit", "pr", "review", "palette", "people", "call-panel", "settings",
-  "pricing", "blog", "a", "simple", "welcome",
-  // A trial project's cards (web /trial, convex lineTrial.ts).
-  "trial",
-  // Hosted mode's page names, which redirect to their pages (web
-  // lib/laneRedirect.ts PAGE_ALIASES), renamed pages' old roots (web
-  // lib/renamedPages.ts), and the pages they name.
-  "approvals", "plan", "mail", "integrations", "initiatives", "questions", "triggers", "assistant",
-  // The Org screen and the company document's old address, which redirects to it.
-  "org", "company",
-  // The non-developer funnel's address (/everyone, the landing's For everyone).
-  "everyone",
-  // Product nouns / safety
-  "u", "api", "teams", "codecast", "help", "status", "me", "you", "new", "null", "undefined",
-]);
-
-// Lowercase, 3–30 chars, alnum + single internal dashes, must start/end alnum.
-// Returns the normalized handle or an error string.
-export function normalizeUsername(raw: string): { username?: string; error?: string } {
-  const username = raw.trim().toLowerCase();
-  if (username.length < 3) return { error: "Username must be at least 3 characters" };
-  if (username.length > 30) return { error: "Username must be at most 30 characters" };
-  if (!/^[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9]))*$/.test(username))
-    return { error: "Use lowercase letters, numbers, and single dashes (no leading/trailing dash)" };
-  if (RESERVED_USERNAMES.has(username)) return { error: "That username is reserved" };
-  return { username };
-}
 
 // Last path segment only — the public profile shows "codecast", never the
 // owner's full "/Users/ashot/src/codecast" home-dir layout.
@@ -2491,7 +2449,7 @@ async function collectRecentProjects(ctx: QueryCtx, userId: Id<"users">, take = 
       existing.first_active = Math.min(existing.first_active, startedAt);
       existing.last_active = Math.max(existing.last_active, conv.updated_at);
       if (!existing.git_remote_url && conv.git_remote_url) {
-        existing.git_remote_url = conv.git_remote_url;
+        existing.git_remote_url = normalizeRemoteAddress(conv.git_remote_url);
       }
       continue;
     }
@@ -2499,7 +2457,7 @@ async function collectRecentProjects(ctx: QueryCtx, userId: Id<"users">, take = 
     projectMap.set(path, {
       path,
       git_root: conv.git_root || null,
-      git_remote_url: conv.git_remote_url,
+      git_remote_url: normalizeRemoteAddress(conv.git_remote_url),
       session_count: 1,
       first_active: startedAt,
       last_active: conv.updated_at,
@@ -2633,23 +2591,6 @@ async function queueRetroactiveResolveConversations(
   });
 }
 
-// The repository a checkout root is a clone of, read off the sessions
-// recorded there: the daemon stamps every session's origin, so the newest
-// session in the folder knows. Undefined for a folder with no remote or no
-// synced session yet; the backfill fills it in once a session lands.
-export async function repositoryOfCheckout(ctx: any, userId: any, root: string): Promise<string | undefined> {
-  const rows = await ctx.db
-    .query("conversations")
-    .withIndex("by_user_git_root", (q: any) => q.eq("user_id", userId).eq("git_root", root))
-    .order("desc")
-    .take(20);
-  for (const row of rows) {
-    const key = conversationRepository(row);
-    if (key) return key;
-  }
-  return undefined;
-}
-
 // One page of the owner's sessions in a repository, for the pass that reaches
 // clones and worktrees no path rule names. Origins differ in form across
 // clones (ssh, https), so the walk is by owner and the match is on the key.
@@ -2680,7 +2621,7 @@ export const backfillDirectoryTeamMappingConversations = internalMutation({
     // wherever they live. Carried explicitly because a removed mapping is
     // gone by the time the pass runs.
     repository: v.optional(v.string()),
-    source: v.optional(v.union(v.literal("git_root"), v.literal("project_path"), v.literal("repository"))),
+    source: v.optional(v.union(v.literal("git_root"), v.literal("project_path"), v.literal("repository"), v.literal("authored"))),
     cursor: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
@@ -2689,18 +2630,15 @@ export const backfillDirectoryTeamMappingConversations = internalMutation({
       .query("directory_team_mappings")
       .withIndex("by_user_id", (q) => q.eq("user_id", args.user_id))
       .collect();
-    const page = source === "repository"
+    const page = source === "authored"
+      ? await authoredSessionsPage(ctx, args.user_id, args.cursor)
+      : source === "repository"
       ? await getRepositoryConversationsPage(ctx, args.user_id, args.repository!, args.cursor)
-      : await getMatchingConversationsPage(
-          ctx,
-          args.user_id,
-          args.path_prefix,
-          source,
-          args.cursor,
-        );
+      : await getMatchingConversationsPage(ctx, args.user_id, args.path_prefix, source, args.cursor);
 
     let updated = 0;
     for (const conv of page.page) {
+      if (source !== "authored" && startedByAnother(conv, args.user_id)) continue;
       const convPath = conv.git_root || conv.project_path;
       if (!convPath && !conversationRepository(conv)) continue;
       // The owner's explicit choices outlive any mapping change, the same
@@ -2726,9 +2664,10 @@ export const backfillDirectoryTeamMappingConversations = internalMutation({
       }
     }
 
-    const next = (source === "git_root")
-      ? "project_path"
-      : (source === "project_path" && args.repository) ? "repository" : null;
+    const next = source === "git_root" ? "project_path"
+      : source === "project_path" ? (args.repository ? "repository" : "authored")
+      : source === "repository" ? "authored"
+      : null;
     if (!page.isDone) {
       await ctx.scheduler.runAfter(0, internal.users.backfillDirectoryTeamMappingConversations, {
         user_id: args.user_id,
@@ -2859,7 +2798,7 @@ export async function upsertDirectoryMapping(
     const conv = await ctx.db.get(id);
     if (!conv || conv.user_id.toString() !== userId.toString()) continue;
     if (conv.team_visibility === "private" && conv.is_private !== false) continue;
-    await patchConversationVisibility(ctx, conv, { is_private: true, team_visibility: "private" });
+    await patchConversationVisibility(ctx, conv, PRIVATE_LOCK);
   }
 
   for (const rule of duplicates) {
@@ -2980,7 +2919,7 @@ async function deleteConversationsForPathInternal(
   const MSG_BATCH = 100;
   const msgs = await ctx.db
     .query("messages")
-    .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conv._id))
+    .withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", conv._id))
     .take(MSG_BATCH);
 
   for (const msg of msgs) {
@@ -2991,6 +2930,7 @@ async function deleteConversationsForPathInternal(
     return { conversationsDeleted: 0, messagesDeleted: msgs.length, hasMore: true };
   }
 
+  await releaseDeadParentChildrenLater(ctx, conv);
   await ctx.db.delete(conv._id);
   const nextConv = await findNextConversationForPath(ctx, userId, pathPrefix);
   return { conversationsDeleted: 1, messagesDeleted: msgs.length, hasMore: !!nextConv };
@@ -3206,7 +3146,7 @@ export const shareImpactForPaths = query({
         .withIndex("by_user_path", (q) => q.eq("user_id", userId).eq("path", prefix))
         .first();
       if (!stats || stats.computed_at === 0) continue;
-      out[prefix] = {
+      out[shareImpactKey(prefix)] = {
         count: stats.count,
         first_started_at: stats.first_started_at ?? null,
         last_started_at: stats.last_started_at ?? null,
@@ -3265,7 +3205,7 @@ export const getRecentProjectsWithGitInfo = query({
         return {
           path: data.path,
           is_git_repo: !!data.git_root,
-          git_remote_url: data.git_remote_url,
+          git_remote_url: normalizeRemoteAddress(data.git_remote_url),
           repository: repository ?? undefined,
           session_count: data.session_count,
           first_active: data.first_active,
@@ -3398,7 +3338,7 @@ export const getSuggestedTeamProjects = query({
 
         return {
           path: project.path,
-          git_remote_url: project.git_remote_url || null,
+          git_remote_url: normalizeRemoteAddress(project.git_remote_url || null),
           session_count: project.session_count,
           last_active: project.last_active,
           matched_member_count,
@@ -3476,26 +3416,27 @@ export async function performGetRecentProjectPaths(
     const windowStart = Date.now() - 30 * 24 * 60 * 60 * 1000;
     const conversations = await scanRecentConversations(ctx, userId, 500, windowStart);
 
-    // Hide paths none of the user's machines can see locally. Read the union of
-    // online devices' roots (NOT the per-user field, which every daemon clobbers
-    // on each heartbeat — that made the list flip-flop between machines). Empty
-    // union (no device online/reporting) → don't filter: showing too much beats
-    // showing nothing.
+    // Hide paths none of the person's machines holds. Unscoped, that is the
+    // union of every machine's roots, sleeping ones and cloud hosts included:
+    // the new-session picker lists one set of projects for the person and
+    // routes each pick to a machine that holds it. (Not the per-user field,
+    // which every daemon clobbers on each heartbeat.) No machine reporting
+    // roots → don't filter: showing too much beats showing nothing.
     //
-    // Scoped to one device, its roots are the whole truth: an empty root list
-    // means that machine reports no checkouts, so filter to nothing rather than
-    // falling back to unfiltered (which would offer dirs it can't open).
+    // Scoped to one device (older clients), its roots are the whole truth: an
+    // empty root list means that machine reports no checkouts, so filter to
+    // nothing rather than falling back to unfiltered.
     const deviceRoots = args.device_id
       ? await getDeviceLocalRoots(ctx, userId, args.device_id)
       : null;
     if (args.device_id && !deviceRoots) return [];
-    const onlineRoots = deviceRoots ?? (await getOnlineLocalRoots(ctx, userId));
-    const localRoots = deviceRoots || onlineRoots.length > 0 ? onlineRoots : null;
+    const machineRoots = deviceRoots ?? (await getAllDeviceRoots(ctx, userId));
+    const localRoots = deviceRoots || machineRoots.length > 0 ? machineRoots : null;
 
     const pathCounts = new Map<string, { count: number; lastActive: number; repository?: string }>();
-    const checkouts = knownCheckoutRoots(conversations);
+    const knownRoots = knownProjectRoots(conversations, machineRoots);
     for (const conv of conversations) {
-      const path = conversationProjectRoot(conv, checkouts);
+      const path = conversationProjectRoot(conv, knownRoots);
       if (!path) continue;
       if (localRoots && !pathWithinLocalRoots(path, localRoots)) continue;
       // Bucket to the minute as the value enters the tally, so both the ranking
@@ -3551,9 +3492,9 @@ export async function performGetRecentProjectPaths(
       }))
       .sort((a, b) => Number(b.count > 0) - Number(a.count > 0) || b.score - a.score)
       .slice(0, limit);
-    const recents: { path: string; count: number; lastActive: number; suggested?: true; repository?: string; team_id?: Id<"teams"> | null; team_name?: string | null }[] = [];
-    for (const { path, count, lastActive, repository } of ranked) {
-      recents.push({ path, count, lastActive, repository, ...(await shareOf(path, repository)) });
+    const recents: { path: string; count: number; lastActive: number; suggested?: true; repository?: string; checkouts?: string[]; team_id?: Id<"teams"> | null; team_name?: string | null }[] = [];
+    for (const { path, count, lastActive, repository, checkouts } of ranked) {
+      recents.push({ path, count, lastActive, repository, ...(checkouts ? { checkouts } : {}), ...(await shareOf(path, repository)) });
     }
 
     // A freshly-picked machine may have almost no history here, so pad with its
@@ -3575,6 +3516,25 @@ export async function performGetRecentProjectPaths(
 export const deleteAccount = mutation({
   args: {},
   handler: async (ctx) => startAccountDeletion(ctx),
+});
+
+// Cloud hosts asleep with work waiting (cloudWake.requestRemoteWake), for a
+// LOCAL daemon's beat: it holds the host registry and the SSH key. The
+// /cli/heartbeat route asks this beside the heartbeat mutation, never inside
+// it: the list reads every device row the user has, and in the mutation's read
+// set each other machine's 45s device write failed that beat with an OCC
+// conflict (about 20 an hour across a fleet of 46 machines).
+export const getWakeDevices = query({
+  args: { api_token: v.string() },
+  handler: async (ctx, args) => {
+    const auth = await verifyApiToken(ctx, args.api_token, false);
+    if (!auth) return [];
+    const devices = await ctx.db
+      .query("devices")
+      .withIndex("by_user_id", (q) => q.eq("user_id", auth.userId))
+      .collect();
+    return wakeDevicesFor(devices, Date.now());
+  },
 });
 
 export const getMyPendingCommands = query({
@@ -3611,8 +3571,16 @@ export const getMyPendingCommands = query({
       .first();
     const reserved = !!self && isReservedDevice(self);
 
+    // A broadcast's hold by another daemon on this machine sits in this
+    // device's claim row, not on the command (claimBroadcastCommand).
+    const deviceHeld =
+      args.boot_id !== undefined && args.device_id !== undefined
+        ? await heldByOtherDaemons(ctx, commands, { bootId: args.boot_id, deviceId: args.device_id }, now, COMMAND_TTL_MS)
+        : new Set<string>();
+
     return commands
       .filter((c) => now - c._creationTime < COMMAND_TTL_MS)
+      .filter((c) => !deviceHeld.has(c._id))
       .filter(
         (c) =>
           // Rollout-safe: a daemon that doesn't identify itself sees everything.
@@ -3661,10 +3629,12 @@ export const startSession = mutation({
     const privacy = await resolveCreationPrivacy(ctx, userId, args.project_path);
 
     const conversationId = await ctx.db.insert("conversations", {
+      runs_in_parent: false,
       user_id: userId,
       agent_type: args.agent_type === "claude" ? "claude_code" : args.agent_type,
       session_id: sessionId,
       project_path: args.project_path,
+      ...provisionalTitle(args.prompt),
       started_at: now,
       updated_at: now,
       message_count: 0,
@@ -3879,6 +3849,7 @@ export const getProjectsWithTeamsForCLI = query({
           team_name: m.team_id ? team?.name ?? "Unknown" : null,
           private: m.private ?? false,
           share_since: m.share_since ?? null,
+          repository: m.repository,
         };
       })
     );
@@ -3911,7 +3882,9 @@ export const getProjectsWithTeamsForCLI = query({
         };
       });
 
-    return { projects };
+    // Every folder rule, whatever the projects window kept: the CLI resolves a directory's team from these by the rule
+    // that stamps a session's (privacy.ts resolveTeamForPath), the repository rule included (cli directoryTeam.ts).
+    return { projects, mappings: mappingsWithTeams.map((m) => ({ path_prefix: m.path_prefix, team_id: m.team_id, private: m.private, ...(m.repository ? { repository: m.repository } : {}) })) };
   },
 });
 
@@ -4066,7 +4039,7 @@ export const sendConfigCommand = mutation({
 export async function enqueueConfigCommand(
   ctx: Pick<MutationCtx, "db">,
   userId: Id<"users">,
-  command: "config_list" | "config_read" | "config_write" | "config_create" | "config_delete" | "line_profile_edit" | "line_graph_edit" | "line_try" | "line_trial_reask" | "line_deploy" | "line_fixloop",
+  command: "config_list" | "config_read" | "config_write" | "config_create" | "config_delete" | "line_profile_edit" | "line_graph_edit" | "line_try" | "line_trial_reask" | "run_reask" | "line_deploy" | "line_fixloop",
   argsJson: string | undefined,
   targetDeviceId?: string,
   requestId?: string,

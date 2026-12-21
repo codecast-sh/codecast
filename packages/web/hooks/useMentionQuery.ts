@@ -5,6 +5,7 @@ import type { MentionItem } from "../lib/mentionItem";
 import { matchHandle, memberHandle } from "@codecast/shared/chat";
 import { isTerminalTaskStatus } from "@codecast/shared/tasks";
 import { useInboxStore, convBucketMap, isConvexId } from "../store/inboxStore";
+import { makeCollectionSig } from "../store/wakeSig";
 import { agentStatusAt, sessionAwakeAt } from "../lib/liveness";
 import type { BucketItem, BucketAssignmentItem } from "../store/inboxStore";
 import type { ChatChannelRow, ChatRailRow } from "../store/chatSlice";
@@ -179,20 +180,34 @@ export function channelMentionItems(s: {
     });
 }
 
+// Structural wake signature for session mention items: ignores ~1s heartbeat
+// churn (last_heartbeat / sub-minute updated_at) so typing @ after a heartbeat
+// reuses the cached 5,000+ item corpus instead of rebuilding and re-sorting it.
+const mentionSessionsSig = makeCollectionSig<any>((sess) =>
+  `${sess.title ?? ""}|${sess.idle_summary ?? ""}|${sess.git_root ?? ""}|${sess.project_path ?? ""}|${sess.agent_type ?? ""}|${sess.model ?? ""}|${sess.agent_status ?? ""}|${sess.status ?? ""}|${sess.is_idle ? 1 : 0}|${sess.is_subagent ? 1 : 0}|${sess.team_id ?? ""}|${sess.user_id ?? ""}|${sess.character_avatar ?? ""}|${sess.character_name ?? ""}|${sess.standing_role_id ?? ""}|${sess.org_role_id ?? ""}|${Math.floor((sess.updated_at ?? 0) / 60_000)}`,
+);
+
+function hasCustomIdentity(id: MentionItem["identity"], prefs: IdentityPrefs): boolean {
+  if (!id) return false;
+  if (prefs.personifyAll) return true;
+  return Boolean((id.standing_role_id && id.role) || id.character_name || id.character_avatar);
+}
+
 // The one predicate every mention surface filters by: a query hits an item
 // through its label, its sublabel (handle, path, project), its short id, or a
 // session's idle summary. Empty query matches everything but closed tasks and workers.
-export function mentionItemMatches(m: MentionItem, query: string): boolean {
+export function mentionItemMatches(m: MentionItem, query: string, prefs?: IdentityPrefs): boolean {
   const q = query.trim().toLowerCase();
   // A closed task is history: it answers only to its short id.
   if (m.type === "task" && isTerminalTaskStatus(m.status)) return !!q && !!m.shortId && m.shortId.toLowerCase().includes(q);
   if (!q) return !m.worker;
   // A personified session answers to its NAME as well as its title: the
   // dropdown shows "Dune", so typing "dune" has to find it (session-characters
-  // .md S3). The name it wears depends on the workspace switch, so this asks
-  // the same resolver the row's own rendering asks.
-  const persona = m.identity
-    ? identityLine(m.identity, m.label, identityPrefsNow()).name
+  // .md S3). Skip identityLine for the common plain-session case so filtering
+  // 5,000 sessions per keystroke doesn't allocate 5,000 identity objects.
+  const effectivePrefs = prefs ?? identityPrefsNow();
+  const persona = hasCustomIdentity(m.identity, effectivePrefs)
+    ? identityLine(m.identity!, m.label, effectivePrefs).name
     : null;
   return (
     (!!persona && matchScore(persona, q) !== Infinity) ||
@@ -224,7 +239,7 @@ export function filterMentionItems(items: MentionItem[], query: string, chat = f
   const previous = mentionFilterCache.get(items);
   const source = previous && previous.personify === personify && previous.chat === chat && previous.query && q.startsWith(previous.query)
     ? previous.result : items;
-  const result = source.filter(item => (!chat || chatMentionOffers(item, q)) && mentionItemMatches(item, q));
+  const result = source.filter(item => (!chat || chatMentionOffers(item, q)) && mentionItemMatches(item, q, personify));
   mentionFilterCache.set(items, { query: q, personify, chat, result });
   return result;
 }
@@ -236,7 +251,7 @@ export function buildMentionItems(s: ReturnType<typeof useInboxStore.getState>, 
   const personify = identityPrefsNow();
   const inputs = [
     scope.kind, scope.kind === "team" ? scope.teamId : scope.kind === "personal" ? scope.userId : "",
-    s.mentionIndex, s.tasks, s.docs, s.plans, s.sessions, teamMembersOf(s), s.chatSlackPeople,
+    s.mentionIndex, s.tasks, s.docs, s.plans, mentionSessionsSig(s.sessions), teamMembersOf(s), s.chatSlackPeople,
     s.buckets, s.bucketAssignments, s.recentVisits, s._lastViewedAt, personify,
   ];
   if (inputs.length === previousMentionInputs.length && inputs.every((value, i) => value === previousMentionInputs[i])) return previousMentionItems;

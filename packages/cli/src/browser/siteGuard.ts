@@ -28,7 +28,8 @@
 import { denyNavigation, loadSitePolicy, type SitePolicy } from "./policy.js";
 import { auditLanding, recordBlocked, type AuditVia } from "./audit.js";
 import { DEFAULT_WEB_URL, webBaseUrl } from "../config/readLocalConfig.js";
-import { readSigninState, unapprovedSignins, type SigninMemory } from "../secrets/signin.js";
+import { readSigninState, resaveSigninCommand, unapprovedSignins, type SigninMemory } from "../secrets/signin.js";
+import type { SecretMeta } from "@codecast/shared/contracts/secrets";
 import { isWebAuthnMethod, WEBAUTHN_REFUSAL } from "./bridge/protocol.js";
 
 export { auditLanding };
@@ -73,9 +74,11 @@ function codecastHosts(): Set<string> {
 /**
  * codecast's Vault page is a person's: from it an agent driving their signed-in
  * browser could reveal an Ask first value, approve its own read or switch Ask
- * first off, and the backend cannot tell those clicks from theirs. The rest of
- * the app stays open for agents to verify, and so does the dev server's Vault
- * page, which shows an agent's tab a sample Vault.
+ * first off, and the backend cannot tell those clicks from theirs. The team's
+ * Vault groups page (Settings, /settings/vault-groups) is a person's too, on every codecast
+ * host: a membership edit gives people restricted secrets. The rest of the app
+ * stays open for agents to verify, and so does the dev server's Vault page,
+ * which shows an agent's tab a sample Vault.
  */
 export function vaultPageRefusal(url: string): { message: string; hint: string } | null {
   let u: URL;
@@ -85,7 +88,15 @@ export function vaultPageRefusal(url: string): { message: string; hint: string }
     return null;
   }
   const host = u.host.toLowerCase();
-  if (!/^\/vault(\/|$)/i.test(u.pathname) || DEV_WEB_HOSTS.has(host) || !codecastHosts().has(host)) return null;
+  if (!codecastHosts().has(host)) return null;
+  // Groups decide who reaches restricted secrets, so a membership edit is an access change. The dev server has no sample of it.
+  if (/^\/settings\/vault-groups(\/|$)/i.test(u.pathname)) {
+    return {
+      message: `refusing to open ${u.origin}/settings/vault-groups: only a person edits the groups that decide who uses restricted secrets`,
+      hint: "A secret your task needs and cannot use is asked for with cast vault request <name> --why; its managers decide.",
+    };
+  }
+  if (!/^\/vault(\/|$)/i.test(u.pathname) || DEV_WEB_HOSTS.has(host)) return null;
   return {
     message: `refusing to open ${u.origin}/vault: only a person uses the Vault page`,
     hint: "Read a secret with cast vault get or run, and ask for a missing one with cast vault request. To check the Vault page itself, open http://localhost:3200/vault: the dev server shows an agent's tab a sample Vault. An old /vault?f= Files link opens as /files.",
@@ -100,7 +111,7 @@ export function vaultPageRefusal(url: string): { message: string; hint: string }
  */
 export function webAuthnRefusal(verb: string, args: readonly string[]): { message: string; hint: string } | null {
   if (![verb, ...args].some(isWebAuthnMethod)) return null;
-  return { message: WEBAUTHN_REFUSAL, hint: "Touch ID confirms a Vault action only from the person; hand them the step." };
+  return { message: WEBAUTHN_REFUSAL, hint: "A passkey confirms a Vault action only from the person; hand them the step." };
 }
 
 /** An argument that reads as a URL: an explicit scheme, or a bare host (`x.com`, `localhost:3200/vault`). */
@@ -214,7 +225,8 @@ export function signInHost(url: string): string | null {
   const host = u.hostname.toLowerCase();
   if (SIGN_IN_HOSTS.includes(host)) return host;
   if (SIGN_IN_LABELS.test(host.split(".")[0]) && host.split(".").length > 2) return host;
-  if (SIGN_IN_PATHS.test(u.pathname)) return host;
+  // A single-page app routes in the hash: Apollo's form is `/#/login?redirectTo=`.
+  if (SIGN_IN_PATHS.test(u.pathname) || SIGN_IN_PATHS.test(u.hash.replace(/^#!?/, ""))) return host;
   return null;
 }
 
@@ -241,6 +253,18 @@ export function signInLandingNote(
     : "your Chrome's cookies for it were carried, so this site keeps its session elsewhere or you are signed out there too";
   const fix = o.realHint ? ` Or ${o.realHint}` : "";
   return `landed on a sign-in page (${host}) — ${why}. ${VAULT_SIGN_IN} Otherwise run \`cast browser login\` yourself now: it brings this tab to the front for the human and waits while they sign in. Report blocked only if it times out.${fix}`;
+}
+
+/**
+ * A login page right after a saved Vault sign-in went in (or was already in
+ * the browser): the saved session itself no longer signs in, so carrying,
+ * restarting or reopening changes nothing. The fix is the person saving it
+ * again from their Chrome, which the save command asks them for as a Yes card.
+ */
+export function savedSigninFailedNote(url: string, signin: Pick<SecretMeta, "name" | "workspace">): string | null {
+  const host = signInHost(url);
+  if (!host) return null;
+  return `landed on a sign-in page (${host}) with vault sign-in ${signin.name} in this browser: the saved session no longer signs in (expired, signed out, or saved without every cookie the site needs). \`${resaveSigninCommand(host, signin)}\` asks your person with a Yes card to save it again from their Chrome; end your turn dormant naming the card, and open the page again when it wakes you. ${VAULT_SIGN_IN} Never copy cookies or type a credential as an argument.`;
 }
 
 /** Signing in from the Vault: the one way an agent types a person's credentials (secretInput.ts). */

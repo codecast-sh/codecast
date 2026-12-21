@@ -13,6 +13,13 @@ The host presents itself as a Chrome DevTools endpoint. The browser engine
 and every `cast browser` verb (snapshot refs, clicks, typing, screenshots)
 work the same way against the real Chrome. Only the transport differs.
 
+Brave and Edge work the same way: both install the extension from the Chrome
+Web Store under the same id. `setup` reads the profiles of every one installed
+(`packages/cli/src/browser/chromiumBrowsers.ts` lists where each keeps them),
+pairs the profile that has the extension, and from then on launches, wakes and
+reads cookies from that browser. A profile outside Chrome is named with its
+browser, as in `brave:Default`, wherever a profile is named.
+
 ## Install (about 3 minutes, nothing to paste)
 
 1. Install [Codecast from the Chrome Web Store](https://chromewebstore.google.com/detail/codecast/odfpgkdaibmjhhnbndgbjlhdbciciifd)

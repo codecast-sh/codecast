@@ -7,12 +7,19 @@ import { MID_TURN_AGENT_STATUSES, type AgentStatus } from "@codecast/shared/cont
 import {
   DEFAULT_HIBERNATE_IDLE_MS,
   DEFAULT_MAX_LIVE_SESSIONS,
+  DEFAULT_SDK_IDLE_PARK_MS,
   HIBERNATE_MAX_PER_PASS,
   HIBERNATE_RESUME_GRACE_MS,
   HIBERNATE_SUBAGENT_QUIET_MS,
+  MACHINE_STRAIN_FRESH_MS,
+  STRAIN_HIBERNATE_IDLE_MS,
   agentForeignDescendants,
   hibernationBlockReason,
+  hibernationPolicyFor,
+  machineStrainReason,
+  requestedParkIdleMs,
   parkTargetsBeyondAgent,
+  sdkHibernationPolicy,
   selectHibernationCandidates,
   type HibernationCandidate,
 } from "./hibernation.js";
@@ -78,13 +85,25 @@ describe("hibernationBlockReason", () => {
     expect(hibernationBlockReason(candidate({ sharedPane: true }))).toBe("shared-pane");
   });
 
-  test("a parent whose subagent is still writing blocks", () => {
+  test("a parent whose subagent wrote inside the quiet window blocks", () => {
     // The child has no pane of its own: it is a process inside this pane's
     // tree, so the teardown would kill it mid-turn.
+    expect(hibernationBlockReason(candidate({ subagentActiveAgoMs: 9 * 60_000 }))).toBe("live-subagents");
     expect(hibernationBlockReason(candidate({ subagentActiveAgoMs: HIBERNATE_SUBAGENT_QUIET_MS - 1 })))
       .toBe("live-subagents");
-    expect(hibernationBlockReason(candidate({ subagentActiveAgoMs: HIBERNATE_SUBAGENT_QUIET_MS }))).toBe("live-subagents");
     expect(hibernationBlockReason(candidate({ subagentActiveAgoMs: 0 }))).toBe("live-subagents");
+  });
+
+  test("a subagent quiet past the window no longer protects its parent", () => {
+    // The regression (2026-11-24): any subagent the daemon ever saw write kept
+    // its parent awake forever, and 14 of 48 live sessions could never park.
+    expect(hibernationBlockReason(candidate({ subagentActiveAgoMs: 11 * 60_000 }))).toBeNull();
+    expect(hibernationBlockReason(candidate({ subagentActiveAgoMs: HIBERNATE_SUBAGENT_QUIET_MS }))).toBeNull();
+    expect(hibernationBlockReason(candidate({ subagentActiveAgoMs: Infinity }))).toBeNull();
+  });
+
+  test("lost subagent coverage blocks: the teardown kills the whole tree", () => {
+    expect(hibernationBlockReason(candidate({ subagentActiveAgoMs: NaN }))).toBe("live-subagents");
   });
 
   test("a resume inside the grace window blocks", () => {
@@ -170,14 +189,21 @@ describe("selectHibernationCandidates: a refused head does not starve the pass",
   test("the first pass picks the longest idle, and the next pass moves past the ones it refused", () => {
     const first = selectHibernationCandidates(fleetPastBar, policy({ idleMs: bar }));
     expect(first.picked.map((c) => c.sessionId)).toEqual(["s00", "s01", "s02", "s03", "s04"]);
-    const refused = new Set(first.picked.map((c) => c.sessionId));
+    const refused = new Map(first.picked.map((c) => [c.sessionId, "open-background-work"]));
     const second = selectHibernationCandidates(fleetPastBar, policy({ idleMs: bar }), refused);
     expect(second.picked.map((c) => c.sessionId)).toEqual(["s05", "s06", "s07", "s08", "s09"]);
-    expect(second.skips.filter((r) => r === "refused-recently")).toHaveLength(5);
+    expect(second.skips.filter((r) => r === "refused-recently(open-background-work)")).toHaveLength(5);
+  });
+
+  test("each backing-off session's skip names the reason it was refused", () => {
+    const refused = new Map([["s00", "pending-question"], ["s01", "pinned"]]);
+    const { skips } = selectHibernationCandidates(fleetPastBar, policy({ idleMs: bar }), refused);
+    expect(skips).toContain("refused-recently(pending-question)");
+    expect(skips).toContain("refused-recently(pinned)");
   });
 
   test("a refused session still counts toward the fleet size for the cap", () => {
-    const refused = new Set(["s00"]);
+    const refused = new Map([["s00", "pinned"]]);
     const { picked } = selectHibernationCandidates(fleetPastBar, policy({ maxLive: 10 }), refused);
     expect(picked.map((c) => c.sessionId)).toEqual(["s01", "s02"]);
   });
@@ -278,6 +304,44 @@ describe("agentForeignDescendants", () => {
   test("an absent agent yields nothing to judge", () => {
     expect(agentForeignDescendants([shell, gmail], AGENT)).toEqual([]);
   });
+
+  describe("Claude Code's git fsmonitor daemon", () => {
+    // The shape `ps -o pid,ppid,pgid,command` showed under live agents on
+    // 2026-12-15 (173 of 214 on one Mac): a stdin-watcher shell leading its
+    // own group, the daemon, and the shell's forked stopper subshell.
+    const gitArgv = "/opt/homebrew/bin/git -c protocol.ext.allow=never -c core.alternateRefsCommand=f() { git --git-dir=\"$1\" for-each-ref --format='%(objectname)'; }; f -c submodule.recurse=false -c gc.auto=0 -c maintenance.auto=false --literal-pathspecs -c core.hooksPath=/dev/null -c core.fsmonitor= -c core.askPass= -c core.quotePath=false -c core.safecrlf=false fsmonitor--daemon run";
+    const wrapperCmd = `/bin/sh -c exec 3<&0; "$@" & watcher=$!; (read -r _ <&3; kill 0) & stopper=$!; wait $watcher; kill $stopper sh ${gitArgv}`;
+    const wrapper = row(22865, AGENT, 22865, wrapperCmd);
+    const daemon = row(22868, 22865, 22865, gitArgv);
+    const stopper = row(22869, 22865, 22865, wrapperCmd);
+
+    test("is the agent's own: an agent with only it may park", () => {
+      expect(agentForeignDescendants([shell, agent, imessage, wrapper, daemon, stopper], AGENT)).toEqual([]);
+    });
+
+    test("does not hide real work beside it: a background bun test still blocks", () => {
+      const bunBash = row(1200, AGENT, 1200, "/bin/zsh -c source snapshot.sh && eval 'bun test ./src/ &'");
+      const bunTest = row(1201, 1200, 1200, "bun test ./src/");
+      expect(agentForeignDescendants([agent, wrapper, daemon, stopper, bunBash, bunTest], AGENT)).toEqual([bunBash, bunTest]);
+    });
+
+    test("anything else inside its group keeps the whole group foreign", () => {
+      const extra = row(22870, 22865, 22865, "node server.js");
+      expect(agentForeignDescendants([agent, wrapper, daemon, stopper, extra], AGENT)).toEqual([wrapper, daemon, stopper, extra]);
+      const underDaemon = row(22871, 22868, 22865, "sleep 999");
+      expect(agentForeignDescendants([agent, wrapper, daemon, underDaemon], AGENT)).toHaveLength(3);
+    });
+
+    test("is recognized by shape, not by being git", () => {
+      // The same wrapper started by a Bash tool shell is not the agent's child.
+      const viaBash = row(22865, 1154, 22865, wrapperCmd);
+      expect(agentForeignDescendants([agent, bash, viaBash, { ...daemon }], AGENT)).toHaveLength(3);
+      // A git daemon of another kind, or a bare fsmonitor without the wrapper.
+      const otherCmd = wrapperCmd.replace("fsmonitor--daemon run", "gc --auto");
+      expect(agentForeignDescendants([agent, row(22865, AGENT, 22865, otherCmd), row(22868, 22865, 22865, gitArgv.replace("fsmonitor--daemon run", "gc --auto"))], AGENT)).toHaveLength(2);
+      expect(agentForeignDescendants([agent, row(22868, AGENT, 22868, gitArgv)], AGENT)).toHaveLength(1);
+    });
+  });
 });
 
 describe("what the park kills", () => {
@@ -375,3 +439,92 @@ describe("what the park kills", () => {
   });
 });
 
+
+// ct-107595: strain turns a bar on by itself, on the transcript clock.
+describe("strain parking policy", () => {
+  const NOW = 1_000_000_000_000;
+  test("elevated or critical memory pressure is strain", () => {
+    expect(machineStrainReason({ pressure: "elevated", onBattery: false, at: NOW }, NOW)).toBe("memory-pressure");
+    expect(machineStrainReason({ pressure: "critical", onBattery: null, at: NOW }, NOW)).toBe("memory-pressure");
+  });
+  test("running on battery is strain", () => {
+    expect(machineStrainReason({ pressure: "normal", onBattery: true, at: NOW }, NOW)).toBe("battery");
+  });
+  test("normal pressure on mains, or a machine that cannot say, is not", () => {
+    expect(machineStrainReason({ pressure: "normal", onBattery: false, at: NOW }, NOW)).toBeNull();
+    expect(machineStrainReason({ pressure: "unknown", onBattery: null, at: NOW }, NOW)).toBeNull();
+    expect(machineStrainReason(null, NOW)).toBeNull();
+  });
+  test("a stale reading is not strain", () => {
+    expect(machineStrainReason({ pressure: "critical", onBattery: true, at: NOW - MACHINE_STRAIN_FRESH_MS }, NOW)).toBeNull();
+  });
+  test("strain turns the bar on with no knob set, and nothing else", () => {
+    expect(hibernationPolicyFor({}, { pressure: "normal", onBattery: true, at: NOW }, NOW)).toEqual({
+      maxLive: DEFAULT_MAX_LIVE_SESSIONS, idleMs: DEFAULT_HIBERNATE_IDLE_MS, maxPerPass: HIBERNATE_MAX_PER_PASS, dryRun: false,
+      strainIdleMs: STRAIN_HIBERNATE_IDLE_MS, strainReason: "battery", sdkIdleMs: DEFAULT_SDK_IDLE_PARK_MS,
+    });
+    expect(hibernationPolicyFor({}, null, NOW).strainIdleMs).toBeUndefined();
+    expect(hibernationPolicyFor({ hibernate_strain_idle_ms: 0 }, { pressure: "critical", onBattery: true, at: NOW }, NOW).strainIdleMs).toBeUndefined();
+  });
+  test("a person's press parks at the strain bar, its default when the bar is off", () => {
+    expect(requestedParkIdleMs({})).toBe(STRAIN_HIBERNATE_IDLE_MS);
+    expect(requestedParkIdleMs({ hibernate_strain_idle_ms: 0 })).toBe(STRAIN_HIBERNATE_IDLE_MS);
+    expect(requestedParkIdleMs({ hibernate_strain_idle_ms: 2 * 3600_000 })).toBe(2 * 3600_000);
+  });
+  test("the transcript clock clears the bar where the awake clock, held by CPU, never does", () => {
+    const strained = { ...policy(), strainIdleMs: STRAIN_HIBERNATE_IDLE_MS };
+    const spinning = candidate({ sessionId: "spin", awakeIdleMs: 0, transcriptIdleMs: 4 * 86_400_000 });
+    const fresh = candidate({ sessionId: "fresh", awakeIdleMs: 0, transcriptIdleMs: 3600_000 });
+    const unknown = candidate({ sessionId: "unknown", awakeIdleMs: 0 });
+    expect(selectHibernationCandidates([fresh, spinning, unknown], strained).picked.map((c) => c.sessionId)).toEqual(["spin"]);
+    expect(selectHibernationCandidates([fresh, spinning, unknown], policy()).picked).toEqual([]);
+  });
+  test("under strain, the longest silent goes first", () => {
+    const strained = { ...policy(), strainIdleMs: STRAIN_HIBERNATE_IDLE_MS, maxPerPass: 1 };
+    const fleet3 = [5, 9, 7].map((d, i) => candidate({ sessionId: `s${i}`, transcriptIdleMs: d * 86_400_000 }));
+    expect(selectHibernationCandidates(fleet3, strained).picked.map((c) => c.sessionId)).toEqual(["s1"]);
+  });
+});
+
+// ct-114263: an SDK host was never parked by anything, so each finished session
+// kept its claude, MCP servers and host resident (128 on one Mac, 22 GB).
+describe("SDK-hosted sessions park on their own bar", () => {
+  const NOW = 1_000_000_000_000;
+  test("the shipping defaults park an SDK session a quarter hour silent, and no pane", () => {
+    const shipped = hibernationPolicyFor({}, null, NOW);
+    expect(shipped.sdkIdleMs).toBe(DEFAULT_SDK_IDLE_PARK_MS);
+    expect(DEFAULT_SDK_IDLE_PARK_MS).toBe(15 * 60_000);
+    const sdk = sdkHibernationPolicy(shipped)!;
+    expect(sdk).toMatchObject({ strainIdleMs: DEFAULT_SDK_IDLE_PARK_MS, strainReason: "sdk-idle", maxLive: 0, idleMs: 0 });
+    const done = candidate({ sessionId: "done", transcriptIdleMs: DEFAULT_SDK_IDLE_PARK_MS });
+    const recent = candidate({ sessionId: "recent", transcriptIdleMs: DEFAULT_SDK_IDLE_PARK_MS - 1 });
+    const unread = candidate({ sessionId: "unread" });
+    expect(selectHibernationCandidates([recent, done, unread], sdk).picked.map((c) => c.sessionId)).toEqual(["done"]);
+    // The pane pass runs the same policy unchanged, so the SDK bar parks no pane.
+    expect(selectHibernationCandidates([recent, done, unread], shipped).picked).toEqual([]);
+  });
+  test("every gate still holds: an SDK session mid-turn, waiting or just resumed is never picked", () => {
+    const sdk = sdkHibernationPolicy(hibernationPolicyFor({}, null, NOW))!;
+    const silent = { transcriptIdleMs: 86_400_000 };
+    const held = [
+      candidate({ sessionId: "working", status: "working", ...silent }),
+      candidate({ sessionId: "asking", status: "permission_blocked", ...silent }),
+      candidate({ sessionId: "waiting", status: "waiting", ...silent }),
+      candidate({ sessionId: "resumed", resumedAgoMs: HIBERNATE_RESUME_GRACE_MS - 1, ...silent }),
+      candidate({ sessionId: "inflight", messagesInFlight: true, ...silent }),
+      candidate({ sessionId: "subagent", subagentActiveAgoMs: 1_000, ...silent }),
+    ];
+    expect(selectHibernationCandidates(held, sdk).picked).toEqual([]);
+  });
+  test("0 turns the SDK bar off; strain or the knobs still park SDK sessions", () => {
+    expect(sdkHibernationPolicy(hibernationPolicyFor({ hibernate_sdk_idle_ms: 0 }, null, NOW))).toBeNull();
+    const strained = hibernationPolicyFor({ hibernate_sdk_idle_ms: 0 }, { pressure: "critical", onBattery: false, at: NOW }, NOW);
+    expect(sdkHibernationPolicy(strained)).toMatchObject({ strainIdleMs: STRAIN_HIBERNATE_IDLE_MS, strainReason: "memory-pressure" });
+    expect(sdkHibernationPolicy(hibernationPolicyFor({ hibernate_sdk_idle_ms: 0, hibernate_idle_ms: 3600_000 }, null, NOW))).toMatchObject({ idleMs: 3600_000, strainIdleMs: 0 });
+  });
+  test("the shorter of the SDK bar and the strain bar rules", () => {
+    const strain = { pressure: "elevated" as const, onBattery: false, at: NOW };
+    expect(sdkHibernationPolicy(hibernationPolicyFor({}, strain, NOW))).toMatchObject({ strainIdleMs: DEFAULT_SDK_IDLE_PARK_MS, strainReason: "sdk-idle" });
+    expect(sdkHibernationPolicy(hibernationPolicyFor({ hibernate_sdk_idle_ms: 5 * 3600_000 }, strain, NOW))).toMatchObject({ strainIdleMs: STRAIN_HIBERNATE_IDLE_MS, strainReason: "memory-pressure" });
+  });
+});

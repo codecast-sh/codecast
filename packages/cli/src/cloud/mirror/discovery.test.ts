@@ -32,6 +32,19 @@ test("agent-managed skills and plugin runtime markers do not travel to another h
   expect(inventory.entries.some((entry) => entry.path === ".claude/plugins/cache/org/a/v1/SKILL.md")).toBe(true);
 });
 
+test("withinRoot never walks or sizes a home folder an instruction file names, so a worktree's copy list cannot trip the upload cap", () => {
+  execFileSync("git", ["-C", root, "init", "-q"]);
+  // Sparse: past the 256 MiB cap, no disk spent.
+  write(".local/share/codecast/evals/snapshots/big.json", "");
+  fs.truncateSync(path.join(home, ".local/share/codecast/evals/snapshots/big.json"), 300 * 1048576);
+  fs.writeFileSync(path.join(root, "CLAUDE.local.md"), "Eval data: ~/.local/share/codecast/evals/ and ~/.local/share/codecast/evals/snapshots/big.json\n");
+  const opts = { root, home, includeTracked: false, includeAncestors: false, tolerateMissing: true };
+  expect(() => collectProjectContext(opts)).toThrow(ContextTooLargeError);
+  const within = collectProjectContext({ ...opts, withinRoot: true });
+  expect(within.files.map((f) => `${f.scope}:${f.relativePath}`)).toEqual(["project:CLAUDE.local.md"]);
+  expect(within.skipped.every((s) => s.reason === "reference outside context roots")).toBe(true);
+});
+
 describe("portable context discovery", () => {
   test("every agent namespace keeps symlinked aliases, plugin assets and memory while runtime data stays out", async () => {
     write(".agents/skills/shared/SKILL.md", "[details](references/details.md)");
@@ -471,27 +484,71 @@ test("a socket named by a home instruction file is skipped by the home walk, not
 
 test("a file behind a tracked linked folder is named once by its real path, in the project or in home, even when a reference reaches it before the walk; an untracked link keeps its own name", async () => {
   execFileSync("git", ["init", "-q", root]);
-  write("src/repo/outreach/.claude/skills/flags/SKILL.md", "untracked skill\n");
-  fs.symlinkSync(".claude", path.join(root, "outreach/.agents"));
-  execFileSync("git", ["-C", root, "add", "outreach/.agents"]);
+  write("src/repo/server/.claude/skills/flags/SKILL.md", "untracked skill\n");
+  fs.symlinkSync(".claude", path.join(root, "server/.agents"));
+  execFileSync("git", ["-C", root, "add", "server/.agents"]);
   // The host has no untracked link, so its receiver can write this name.
-  fs.mkdirSync(path.join(root, "outreach/.gemini"));
-  fs.symlinkSync("../.claude/skills", path.join(root, "outreach/.gemini/skills"));
-  // AGENTS.md sorts before outreach/, so this reference is visited first.
-  write("src/repo/AGENTS.md", "See [flags](outreach/.agents/skills/flags/SKILL.md).\n");
+  fs.mkdirSync(path.join(root, "server/.gemini"));
+  fs.symlinkSync("../.claude/skills", path.join(root, "server/.gemini/skills"));
+  // AGENTS.md sorts before server/, so this reference is visited first.
+  write("src/repo/AGENTS.md", "See [flags](server/.agents/skills/flags/SKILL.md).\n");
   write("shared-agents/skills/team/SKILL.md", "shared skill\n");
-  fs.symlinkSync(path.join(home, "shared-agents"), path.join(root, "outreach/.codex"));
+  fs.symlinkSync(path.join(home, "shared-agents"), path.join(root, "server/.codex"));
   // A tracked link leaving the project: the host's checkout recreates it, so
   // its files go by their home path, never through the link.
-  fs.symlinkSync("../../../shared-agents", path.join(root, "outreach/.cursor"));
-  execFileSync("git", ["-C", root, "add", "outreach/.cursor"]);
+  fs.symlinkSync("../../../shared-agents", path.join(root, "server/.cursor"));
+  execFileSync("git", ["-C", root, "add", "server/.cursor"]);
   const sync = collectProjectContext({ root, home, includeAncestors: false });
   expect(await collectProjectContextAsync({ root, home, includeAncestors: false })).toEqual(sync);
   const project = sync.files.filter((f) => f.scope === "project").map((f) => f.relativePath).sort();
-  expect(project).toEqual(["AGENTS.md", "outreach/.claude/skills/flags/SKILL.md", "outreach/.codex/skills/team/SKILL.md", "outreach/.gemini/skills/flags/SKILL.md"]);
-  expect(sync.files.find((f) => f.relativePath === "outreach/.claude/skills/flags/SKILL.md")?.sourcePath).toBe(path.join(root, "outreach/.claude/skills/flags/SKILL.md"));
+  expect(project).toEqual(["AGENTS.md", "server/.claude/skills/flags/SKILL.md", "server/.codex/skills/team/SKILL.md", "server/.gemini/skills/flags/SKILL.md"]);
+  expect(sync.files.find((f) => f.relativePath === "server/.claude/skills/flags/SKILL.md")?.sourcePath).toBe(path.join(root, "server/.claude/skills/flags/SKILL.md"));
   expect(sync.files.filter((f) => f.scope === "home").map((f) => ({ path: f.relativePath, source: f.sourcePath, link: f.throughLink }))).toEqual([
-    { path: "shared-agents/skills/team/SKILL.md", source: path.join(home, "shared-agents/skills/team/SKILL.md"), link: { path: path.join(root, "outreach/.cursor"), target: "../../../shared-agents", real: path.join(home, "shared-agents") } },
+    { path: "shared-agents/skills/team/SKILL.md", source: path.join(home, "shared-agents/skills/team/SKILL.md"), link: { path: path.join(root, "server/.cursor"), target: "../../../shared-agents", real: path.join(home, "shared-agents") } },
+  ]);
+});
+
+// jx7ax9m2:326: a repo tracked each server/.claude/skills/*/SKILL.md as a link into backend/agent-skills; the
+// laptop named the file by the link, and the host's receiver, which never writes through a link, refused every one.
+test("a tracked link to a file is named by the file it points at, never by the link the host's checkout recreates", async () => {
+  execFileSync("git", ["init", "-q", root]);
+  write("src/repo/backend/agent-skills/quality/SKILL.md", "quality skill\n");
+  fs.mkdirSync(path.join(root, "server/.claude/skills/quality"), { recursive: true });
+  fs.symlinkSync("../../../../backend/agent-skills/quality/SKILL.md", path.join(root, "server/.claude/skills/quality/SKILL.md"));
+  execFileSync("git", ["-C", root, "add", "server/.claude/skills/quality/SKILL.md"]);
+  const sync = collectProjectContext({ root, home, includeAncestors: false });
+  expect(await collectProjectContextAsync({ root, home, includeAncestors: false })).toEqual(sync);
+  const linked = sync.files.filter((f) => f.relativePath.endsWith("quality/SKILL.md"));
+  expect(linked.map((f) => ({ path: f.relativePath, source: f.sourcePath }))).toEqual([
+    { path: "backend/agent-skills/quality/SKILL.md", source: path.join(root, "backend/agent-skills/quality/SKILL.md") },
+  ]);
+});
+
+test("a file behind a tracked file link is judged by the link's name too, even when its real path is reached first", async () => {
+  execFileSync("git", ["init", "-q", root]);
+  write("src/repo/backend/agent-config/settings.json", JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ command: `${home}/.local/bin/tool` }] }] } }));
+  write(".local/bin/tool", "#!/bin/sh\n");
+  fs.mkdirSync(path.join(root, "server/.claude"), { recursive: true });
+  fs.symlinkSync("../../backend/agent-config/settings.json", path.join(root, "server/.claude/settings.json"));
+  execFileSync("git", ["-C", root, "add", "server/.claude/settings.json"]);
+  // AGENTS.md sorts before server/, so the real path is visited first.
+  write("src/repo/AGENTS.md", "Hooks are set in [settings](backend/agent-config/settings.json).\n");
+  const sync = collectProjectContext({ root, home, includeAncestors: false });
+  expect(await collectProjectContextAsync({ root, home, includeAncestors: false })).toEqual(sync);
+  expect(sync.files.filter((f) => f.relativePath.endsWith("settings.json")).map((f) => ({ path: f.relativePath, kind: f.kind }))).toEqual([
+    { path: "backend/agent-config/settings.json", kind: "claude-settings" },
+  ]);
+});
+
+test("a tracked file link leaving the project ships its home file with the link, so the host can check where the link lands", async () => {
+  execFileSync("git", ["init", "-q", root]);
+  write("dotfiles/CLAUDE.md", "shared instructions\n");
+  fs.symlinkSync("../../dotfiles/CLAUDE.md", path.join(root, "CLAUDE.md"));
+  execFileSync("git", ["-C", root, "add", "CLAUDE.md"]);
+  const sync = collectProjectContext({ root, home, includeAncestors: false });
+  expect(await collectProjectContextAsync({ root, home, includeAncestors: false })).toEqual(sync);
+  expect(sync.files.map((f) => ({ path: f.relativePath, scope: f.scope, link: f.throughLink }))).toEqual([
+    { path: "dotfiles/CLAUDE.md", scope: "home", link: { path: path.join(root, "CLAUDE.md"), target: "../../dotfiles/CLAUDE.md", real: path.join(home, "dotfiles/CLAUDE.md") } },
   ]);
 });
 
@@ -541,14 +598,14 @@ test("settings behind a tracked `.claude` link to a folder not named like one st
 
 test("a tracked link behind another tracked link is located at its real path too", async () => {
   execFileSync("git", ["init", "-q", root]);
-  write("src/repo/outreach/.codex/skills/f/SKILL.md", "untracked skill\n");
-  fs.mkdirSync(path.join(root, "outreach/.claude"));
-  fs.symlinkSync("../.codex/skills", path.join(root, "outreach/.claude/skills"));
-  fs.symlinkSync(".claude", path.join(root, "outreach/.agents"));
-  execFileSync("git", ["-C", root, "add", "outreach/.agents", "outreach/.claude/skills"]);
+  write("src/repo/server/.codex/skills/f/SKILL.md", "untracked skill\n");
+  fs.mkdirSync(path.join(root, "server/.claude"));
+  fs.symlinkSync("../.codex/skills", path.join(root, "server/.claude/skills"));
+  fs.symlinkSync(".claude", path.join(root, "server/.agents"));
+  execFileSync("git", ["-C", root, "add", "server/.agents", "server/.claude/skills"]);
   const sync = collectProjectContext({ root, home, includeAncestors: false, includeTracked: false, agentContextOnly: true });
   expect(await collectProjectContextAsync({ root, home, includeAncestors: false, includeTracked: false, agentContextOnly: true })).toEqual(sync);
-  expect(sync.files.map((f) => f.relativePath)).toEqual(["outreach/.codex/skills/f/SKILL.md"]);
+  expect(sync.files.map((f) => f.relativePath)).toEqual(["server/.codex/skills/f/SKILL.md"]);
 });
 
 test("agent context behind a tracked link to a folder outside agent context is left to the folder sync; behind an untracked link it travels by its link name", async () => {

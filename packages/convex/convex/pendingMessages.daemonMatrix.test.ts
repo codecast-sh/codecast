@@ -6,6 +6,7 @@ import {
   collectDeliverableForOwner,
 } from "./pendingMessages";
 import { findEchoedPendingMessage } from "./messages";
+import { SDK_QUESTION_HOLD_REASON } from "@codecast/shared/contracts/deliveryHold";
 
 // ── DAEMON adversarial matrix (docs/architecture/local-first-sync-test-matrix.md, DAEMON section)
 // In-memory fake ctx.db in the style of pendingMessages.teamSend.test.ts: faithful enough to run
@@ -37,7 +38,7 @@ function createDb(seed: Record<string, Rec[]>) {
       Object.assign(row, patch);
     },
     query(table: string) {
-      const constraints: Array<{ field: string; op: "eq" | "gt"; val: any }> = [];
+      const constraints: Array<{ field: string; op: "eq" | "gt" | "lt"; val: any }> = [];
       const q: any = {
         eq(field: string, val: any) {
           constraints.push({ field, op: "eq", val });
@@ -47,13 +48,17 @@ function createDb(seed: Record<string, Rec[]>) {
           constraints.push({ field, op: "gt", val });
           return q;
         },
+        lt(field: string, val: any) {
+          constraints.push({ field, op: "lt", val });
+          return q;
+        },
       };
       const run = () =>
         (tables[table] ?? []).filter((r) =>
           constraints.every((c) =>
             c.op === "eq"
               ? String(r[c.field]) === String(c.val)
-              : (r[c.field] ?? -Infinity) > c.val,
+              : c.op === "gt" ? (r[c.field] ?? -Infinity) > c.val : (r[c.field] ?? Infinity) < c.val,
           ),
         );
       return {
@@ -426,6 +431,21 @@ describe("DOF-01 — backlog ordering", () => {
     });
     const deliverable = await collectDeliverableForOwner({ db } as any, "user_a" as any, "device_live");
     expect(deliverable.map((m: any) => m._id)).toEqual(["pm_old"]);
+  });
+
+  // The daemon holds a machine message while a Claude SDK session waits on the person's answer, and re-pends it at its
+  // place in the queue. The person's reply is what closes the question, so the feed must hand it over ahead of the held row.
+  test("a person's reply reaches the daemon ahead of a machine message held for an open question", async () => {
+    const { db } = createDb({
+      conversations: [{ _id: "conv_1", user_id: "user_a" }],
+      devices: [],
+      pending_messages: [
+        { _id: "pm_wake", conversation_id: "conv_1", from_user_id: "user_a", owner_user_id: "user_a", content: "merged", status: "pending", created_at: NOW - 30_000, retry_count: 0, delivery_disposition_reason: SDK_QUESTION_HOLD_REASON },
+        { _id: "pm_typed", conversation_id: "conv_1", from_user_id: "user_a", owner_user_id: "user_a", content: "later", status: "pending", created_at: NOW - 10_000, retry_count: 0, human: true },
+      ],
+    });
+    const deliverable = await collectDeliverableForOwner({ db } as any, "user_a" as any, "device_live");
+    expect(deliverable.map((m: any) => m._id)).toEqual(["pm_typed"]);
   });
 });
 

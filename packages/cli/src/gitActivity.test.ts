@@ -1,9 +1,9 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { GitActivityTailer, classifyHeadEntry, classifyRemoteEntry, parseReflogLine } from "./gitActivity.js";
+import { GitActivityPass, GitActivityTailer, classifyHeadEntry, classifyRemoteEntry, parseReflogLine } from "./gitActivity.js";
 
 const SHA_A = "a".repeat(40);
 const SHA_B = "b".repeat(40);
@@ -45,10 +45,27 @@ describe("parseReflogLine and classification", () => {
 
 describe("GitActivityTailer", () => {
   let dir: string;
+  const spies: Array<{ mockRestore(): void }> = [];
   const git = (cwd: string, ...args: string[]) =>
     execFileSync("git", ["-C", cwd, "-c", "user.email=t@t", "-c", "user.name=Tess Ter", ...args], { encoding: "utf-8" }).trim();
   beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), "gitactivity-")); });
-  afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); });
+  afterEach(() => {
+    for (const spy of spies.splice(0)) spy.mockRestore();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  /** A checkout with one commit and an empty origin, not yet pushed. */
+  const repoWithOrigin = () => {
+    const remote = path.join(dir, "remote.git");
+    const repo = path.join(dir, "repo");
+    execFileSync("git", ["init", "-q", "--bare", remote]);
+    fs.mkdirSync(repo);
+    git(repo, "init", "-q", "-b", "main");
+    fs.writeFileSync(path.join(repo, "a.txt"), "a\n");
+    git(repo, "add", "a.txt");
+    git(repo, "commit", "-q", "-m", "first");
+    git(repo, "remote", "add", "origin", remote);
+    return repo;
+  };
 
   test("reports only what happens after it starts, with the commit described", async () => {
     const repo = path.join(dir, "repo");
@@ -74,19 +91,75 @@ describe("GitActivityTailer", () => {
   });
 
   test("a push shows up from the remote-tracking log", async () => {
-    const remote = path.join(dir, "remote.git");
-    const repo = path.join(dir, "repo");
-    execFileSync("git", ["init", "-q", "--bare", remote]);
-    fs.mkdirSync(repo);
-    git(repo, "init", "-q", "-b", "main");
-    fs.writeFileSync(path.join(repo, "a.txt"), "a\n");
-    git(repo, "add", "a.txt");
-    git(repo, "commit", "-q", "-m", "first");
-    git(repo, "remote", "add", "origin", remote);
+    const repo = repoWithOrigin();
     const tailer = new GitActivityTailer(repo);
     await tailer.init();
     git(repo, "push", "-q", "-u", "origin", "main");
     const kinds = (await tailer.poll()).map((e) => `${e.kind}:${e.ref ?? ""}`);
     expect(kinds).toEqual(["push:main"]);
+  });
+
+  // Linked worktrees share their repository's remote logs, a file per remote
+  // branch; one machine read them once per checkout, 46 times a pass.
+  test("worktrees of one repository list its remote logs once a pass, and each sees a push", async () => {
+    const repo = repoWithOrigin();
+    git(repo, "push", "-q", "-u", "origin", "main");
+    const trees = [repo, path.join(dir, "one"), path.join(dir, "two")];
+    git(repo, "worktree", "add", "-q", "-b", "one", trees[1]);
+    git(repo, "worktree", "add", "-q", "-b", "two", trees[2]);
+    const readdir = fs.promises.readdir;
+    const reads = spyOn(fs.promises, "readdir");
+    spies.push(reads);
+    const tailers = trees.map((t) => new GitActivityTailer(t));
+    const setup = new GitActivityPass();
+    for (const t of tailers) expect(await t.init(setup)).toBe(true);
+    const shared = tailers[0].watchPaths()[1];
+    expect(tailers.map((t) => t.watchPaths()[1])).toEqual([shared, shared, shared]);
+    const listings = () => reads.mock.calls.filter(([p]) => String(p) === shared).length;
+    expect(listings()).toBe(1);
+    const pushes = (polled: Awaited<ReturnType<GitActivityTailer["poll"]>>[]) => polled.map((events) => events.map((e) => `${e.kind}:${e.ref}`));
+
+    git(trees[1], "push", "-q", "-u", "origin", "one");
+    const pass = new GitActivityPass();
+    expect(pushes(await Promise.all(tailers.map((t) => t.poll(pass))))).toEqual([["push:one"], ["push:one"], ["push:one"]]);
+    expect(listings()).toBe(2);
+
+    // Polls in passes of their own (a watcher each) join the walk already under way.
+    reads.mockImplementation(((p: unknown, ...args: unknown[]) => new Promise((r) => setTimeout(r, 50)).then(() => (readdir as any)(p, ...args))) as any);
+    git(trees[2], "push", "-q", "-u", "origin", "two");
+    expect(pushes(await Promise.all(tailers.map((t) => t.poll(new GitActivityPass()))))).toEqual([["push:two"], ["push:two"], ["push:two"]]);
+    expect(listings()).toBe(3);
+  });
+
+  test("a poll waits on a disk that does not answer only until its deadline, and loses nothing", async () => {
+    const repo = repoWithOrigin();
+    git(repo, "push", "-q", "-u", "origin", "main");
+    const tailer = new GitActivityTailer(repo);
+    expect(await tailer.init()).toBe(true);
+    fs.writeFileSync(path.join(repo, "a.txt"), "a\nb\n");
+    git(repo, "commit", "-q", "-am", "second");
+    git(repo, "push", "-q", "origin", "main");
+    // The remote logs' directory does not answer until released.
+    let release = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const readdir = fs.promises.readdir;
+    spies.push(spyOn(fs.promises, "readdir").mockImplementation(((p: unknown, ...args: unknown[]) => held.then(() => (readdir as any)(p, ...args))) as any));
+    let ticks = 0;
+    const ticker = setInterval(() => ticks++, 5);
+    try {
+      // The checkout's own log is read first, and the loop runs while the poll waits out its deadline.
+      const started = Date.now();
+      const first = await tailer.poll(new GitActivityPass(2_000));
+      expect(Date.now() - started).toBeLessThan(4_000);
+      expect(first.map((e) => e.kind)).toEqual(["commit"]);
+      expect(ticks).toBeGreaterThan(50);
+      // The read carried on; once the disk answers, the push comes back, once.
+      release();
+      expect((await tailer.poll()).map((e) => `${e.kind}:${e.ref}`)).toEqual(["push:main"]);
+      expect(await tailer.poll()).toEqual([]);
+    } finally {
+      clearInterval(ticker);
+      release();
+    }
   });
 });

@@ -15,6 +15,8 @@ import { openLink } from '@/lib/links';
 import { SlackLogo } from '@/components/SlackLogo';
 import { MobileIdentityFace, MobileSessionIdentityLine } from '@/components/identity';
 import type { IdentityRow } from '@codecast/web/lib/sessionIdentity';
+import { serverImageSource } from '@/lib/serverSources';
+import { describeClockSpans, parseHuddleDigestContent } from '@codecast/shared/contracts';
 
 // One chat message on mobile. The same rules as the web row, in RN idiom:
 // a fixed avatar gutter that keeps its width when a message is grouped under
@@ -47,7 +49,7 @@ function AttachmentImage({ storageId, previewUrl, onOpen }: {
       style={[styles.attachment, { width: side, height: side * 0.75 }]}
     >
       {url ? (
-        <Image source={{ uri: url }} style={styles.attachmentImg} resizeMode="cover" />
+        <Image source={serverImageSource(url)} style={styles.attachmentImg} resizeMode="cover" />
       ) : null}
     </TouchableOpacity>
   );
@@ -95,6 +97,8 @@ export type ChatAuthorLite = {
   /** The author is a Slack person or app the bridge relayed (the row carries
    *  `external_author`). An app with no face gets the Slack mark as its tile. */
   slack?: { isBot: boolean; /** Their Slack user id — the grouping identity (shared authorGroupKey). */ userId?: string };
+  /** An agent member's standing session: a tap on its face or name opens it. */
+  standingSessionId?: string;
 };
 
 export type MobileChatMessage = {
@@ -117,9 +121,13 @@ export type MobileChatMessage = {
   threadRootPreview?: string;
   agentStatus?: 'thinking' | 'streaming' | 'done' | 'error';
   agentDeadlineAt?: number;
+  /** A huddle digest: the server's summary of a call, posted under whoever
+   *  started it. It reads as a row about the call, never as their message. */
+  call?: { transcriptId: string };
   pending?: boolean;
   failed?: boolean;
-  reactions?: { emoji: string; count: number; mine: boolean }[];
+  /** `names`: who reacted, shown in the long-press sheet. */
+  reactions?: { emoji: string; count: number; mine: boolean; names?: string[] }[];
   /** Uploaded images, shown as tappable tiles under the text. */
   attachments?: { storage_id: string; name?: string; preview_url?: string; kind: ChatAttachmentKind }[];
   thread?: {
@@ -154,7 +162,7 @@ export function fromChatView(
           isAgent: true,
           session: { id: a.session.id, agentType: a.session.agentType, via: a.session.via, identity: identityFor(a.session.id) ?? null },
         }
-      : { id: a.id, name: a.name, avatarUrl: a.avatarUrl, isAgent: a.isAgent, slack: a.slack as ChatAuthorLite['slack'] },
+      : { id: a.id, name: a.name, avatarUrl: a.avatarUrl, isAgent: a.isAgent, slack: a.slack as ChatAuthorLite['slack'], standingSessionId: a.standingSessionId },
     content: view.content,
     contextSession: view.contextSessionId
       ? { id: view.contextSessionId, title: identityFor(view.contextSessionId)?.title ?? undefined }
@@ -164,11 +172,12 @@ export function fromChatView(
     deletedAt: view.deletedAt,
     mentionsMe: view.mentionsMe,
     threadRootId: view.threadRootId,
+    call: view.call,
     agentStatus: status,
     agentDeadlineAt: (row as any)?.agent_deadline_at,
     pending: view.pending && !view.failed,
     failed: view.failed,
-    reactions: view.reactions?.map((r) => ({ emoji: r.emoji, count: r.count, mine: r.mine })),
+    reactions: view.reactions?.map((r) => ({ emoji: r.emoji, count: r.count, mine: r.mine, names: r.names })),
     attachments: attachments?.length ? attachments : undefined,
     thread: view.replyCount
       ? {
@@ -236,7 +245,7 @@ export function ChatAvatar({ author, size = 26 }: { author: ChatAuthorLite; size
     return <MobileIdentityFace row={author.session?.identity} size={size} fallback={chip} />;
   }
   if (author.avatarUrl) {
-    return <Image source={{ uri: author.avatarUrl }} style={[styles.avatar, { width: size, height: size }]} />;
+    return <Image source={serverImageSource(author.avatarUrl)} style={[styles.avatar, { width: size, height: size }]} />;
   }
   if (author.slack?.isBot) {
     return (
@@ -271,6 +280,7 @@ export const MessageRow = memo(function MessageRow({
   onOpenImage,
   inThread,
   knownMentionHandles,
+  emphasizeAgent,
 }: {
   message: MobileChatMessage;
   grouped?: boolean;
@@ -289,6 +299,9 @@ export const MessageRow = memo(function MessageRow({
    *  unknown @word stays plain text instead of wearing a chip that notifies
    *  nobody — the same gate the web renderer applies. */
   knownMentionHandles?: Set<string>;
+  /** A call's thread: an agent's answer is what someone asked for among a
+   *  stream of spoken words, so it sits on its own tinted card. */
+  emphasizeAgent?: boolean;
 }) {
   const Theme = useTheme();
   const { author, agentStatus } = message;
@@ -297,6 +310,19 @@ export const MessageRow = memo(function MessageRow({
   const elapsed = thinking ? Math.max(0, Math.round((now - message.createdAt) / 1000)) : 0;
   // Chat's sheet has its own actions; a link's Copy link is covered by Copy text.
   const openMenu = useCallback(() => onLongPress?.(message), [onLongPress, message]);
+  // The session that wrote the line, or the agent's standing session.
+  const authorSessionId = author.session?.id ?? author.standingSessionId;
+  const openAuthorSession = authorSessionId ? () => router.push(`/session/${authorSessionId}`) : undefined;
+  // A huddle digest is a system row about the call, not something its author
+  // typed (the same rule as web's ChatMessage): the header names the huddle,
+  // the gutter wears a call badge, and the body is the summary without the
+  // title line the header already shows. Tapping the header opens the call.
+  const call = message.call && !message.deletedAt ? message.call : null;
+  const callHead = call ? parseHuddleDigestContent(message.content) : null;
+  const callTitle = callHead && callHead.title !== 'Huddle' ? callHead.title : null;
+  const openCall = call
+    ? () => router.push({ pathname: '/recording/[id]', params: { id: call.transcriptId } } as never)
+    : undefined;
 
   return (
     <MessageLongPressContext.Provider value={onLongPress ? openMenu : null}>
@@ -313,18 +339,50 @@ export const MessageRow = memo(function MessageRow({
         styles.row,
         !grouped && styles.rowLead,
         message.mentionsMe && styles.rowMentionsMe,
+        emphasizeAgent && author.isAgent && styles.rowAgent,
         message.failed && styles.rowFailed,
         message.pending && !message.failed && styles.rowPending,
       ]}
     >
       <RNView style={styles.gutter}>
-        {!grouped && <ChatAvatar author={author} size={AVATAR} />}
+        {call ? (
+          <RNView style={styles.callBadge} accessibilityElementsHidden importantForAccessibility="no">
+            <FontAwesome name="phone" size={16} color={Theme.green} />
+          </RNView>
+        ) : !grouped && (openAuthorSession ? (
+          <TouchableOpacity onPress={openAuthorSession} onLongPress={openMenu} accessibilityRole="link" accessibilityLabel={`Open ${author.name}'s session`}>
+            <ChatAvatar author={author} size={AVATAR} />
+          </TouchableOpacity>
+        ) : <ChatAvatar author={author} size={AVATAR} />)}
       </RNView>
 
       <RNView style={styles.body}>
-        {!grouped && (
+        {call ? (
+          <TouchableOpacity onPress={openCall} onLongPress={openMenu} accessibilityRole="link" accessibilityLabel="Open the call">
+            <RNView style={styles.head}>
+              <RNText style={styles.callKicker}>HUDDLE</RNText>
+              {callTitle && <RNText style={styles.author}>{callTitle}</RNText>}
+              <RNText style={styles.time}>{clock(message.createdAt)}</RNText>
+            </RNView>
+            {!!callHead?.lead && <RNText style={styles.callLead}>{callHead.lead}</RNText>}
+            {!!callHead?.video?.length && (
+              // The filmed stretches, which the parser lifts out of the body
+              // (web's CallVideoStretchChip): the call screen plays them.
+              <RNView style={styles.callVideo}>
+                <FontAwesome name="video-camera" size={10} color={Theme.red} />
+                <RNText style={styles.callVideoText}>video {describeClockSpans(callHead.video)}</RNText>
+              </RNView>
+            )}
+          </TouchableOpacity>
+        ) : !grouped && (
           <RNView style={styles.head}>
-            <MobileSessionIdentityLine row={author.session?.identity} title={author.name} style={styles.author} />
+            {openAuthorSession ? (
+              <TouchableOpacity onPress={openAuthorSession} onLongPress={openMenu} accessibilityRole="link" style={styles.authorLink}>
+                <MobileSessionIdentityLine row={author.session?.identity} title={author.name} style={styles.author} />
+              </TouchableOpacity>
+            ) : (
+              <MobileSessionIdentityLine row={author.session?.identity} title={author.name} style={styles.author} />
+            )}
             {author.isAgent && (
               <RNView style={styles.agentChip}>
                 <RNText style={styles.agentChipText}>{author.session ? 'SESSION' : 'AGENT'}</RNText>
@@ -394,7 +452,7 @@ export const MessageRow = memo(function MessageRow({
         ) : (
           <RNView>
             <MarkdownContent
-              text={message.content}
+              text={callHead ? callHead.body : message.content}
               baseStyle={styles.mdBase}
               knownMentionHandles={knownMentionHandles}
               // Long-press is the actions gesture in chat; the OS selection
@@ -432,6 +490,7 @@ export const MessageRow = memo(function MessageRow({
                 key={r.emoji}
                 style={[styles.reaction, r.mine && styles.reactionMine]}
                 onPress={() => onToggleReaction?.(message.id, r.emoji)}
+                onLongPress={openMenu}
               >
                 <RNText style={styles.reactionText}>{r.emoji} {r.count}</RNText>
               </TouchableOpacity>
@@ -519,6 +578,12 @@ const styles = themedStyles((Theme, look) => StyleSheet.create({
     borderLeftWidth: 2,
     borderLeftColor: Theme.orange,
   },
+  rowAgent: {
+    backgroundColor: Theme.violet + '1A',
+    borderLeftWidth: 2,
+    borderLeftColor: Theme.violet,
+    paddingVertical: 6,
+  },
   rowFailed: {
     backgroundColor: Theme.red + '12',
     borderLeftWidth: 2,
@@ -526,11 +591,34 @@ const styles = themedStyles((Theme, look) => StyleSheet.create({
   },
   rowPending: { opacity: 0.55 },
   gutter: { width: AVATAR + 10, alignItems: 'flex-start', paddingTop: 2 },
+  callBadge: {
+    width: AVATAR,
+    height: AVATAR,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: Theme.green + '22',
+  },
+  callKicker: { fontSize: 10, fontWeight: '700', letterSpacing: 0.8, color: Theme.green },
+  callLead: { fontSize: 12, color: Theme.textMuted, marginBottom: 4 },
+  callVideo: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 4,
+    borderRadius: 5,
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    marginBottom: 4,
+    backgroundColor: Theme.red + '12',
+  },
+  callVideoText: { fontSize: 11, color: Theme.textMuted },
   body: { flex: 1, minWidth: 0 },
   // Wraps rather than truncates: a long session title keeps its words and the
   // chip, via and time drop to a second line.
   head: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline', columnGap: 6, rowGap: 1, marginBottom: 2 },
   author: { fontSize: 14, fontWeight: '700', color: Theme.text, flexShrink: 1 },
+  authorLink: { flexShrink: 1 },
   agentChip: {
     borderWidth: 1,
     borderColor: Theme.violet + '70',

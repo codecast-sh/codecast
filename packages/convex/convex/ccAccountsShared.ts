@@ -2,12 +2,14 @@
 // the mutations (accountSwitch.ts), and tests. No server/_generated imports.
 
 import { isWorkflowRunLog } from "./lib/runLog";
+import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
 import { hasModelRoom, type ModelPin } from "./lib/modelRoom";
 export { isWorkflowRunLog };
-import { v } from "convex/values";
+import { v, type Infer } from "convex/values";
 import type { Doc } from "./_generated/dataModel";
 import {
   isReservedDevice,
+  isCiReservation,
   blockedKindsForAgent,
   fallbackProfiles,
   isUsageExhausted,
@@ -24,7 +26,6 @@ import {
   type UsageStanding,
   type RecoveryMode,
   type CcUsage,
-  UNREVIVABLE_BANNER_KINDS,
 } from "@codecast/shared/contracts";
 
 // The usage snapshot type and its predicates live in @codecast/shared/contracts
@@ -88,7 +89,7 @@ export const ccUsageValidator = v.object({
 
 // Validator for the daemon-reported account inventory (names/emails/tiers
 // only — never tokens). Stored per device row; consumed by the web switcher.
-export const ccAccountsValidator = v.object({
+const ccAccountsFields = {
   active_email: v.optional(v.string()),
   active_uuid: v.optional(v.string()),
   // When the active account last changed on that machine. A usage snapshot
@@ -111,38 +112,73 @@ export const ccAccountsValidator = v.object({
   // running session keeps the credential it started with, so the parked ones
   // are restarted onto it (cli/ccAccounts.ts "Fleet store").
   fleet_store: v.optional(v.boolean()),
-  profiles: v.array(
-    v.object({
-      name: v.string(),
-      email: v.optional(v.string()),
-      tier: v.optional(v.string()),
-      subscription: v.optional(v.string()),
-      usage: v.optional(ccUsageValidator),
-      // The profile's per-session launch credential (its own Claude Code
-      // credential store, see cli/ccAccounts.ts "Per-profile credential
-      // stores"): when it was provisioned and how long its grant lasts.
-      // Metadata only — never a token. Absent when the profile cannot carry
-      // a session (no store yet, or a login the endpoint refused).
-      token: v.optional(v.object({ stored_at: v.number(), expires_at: v.number() })),
-      // A `claude setup-token` minted for this profile on request (Settings,
-      // "mint a token"): a fixed one-year credential that outranks the store
-      // at launch. Metadata only — never the token.
-      setup_token: v.optional(v.object({ stored_at: v.number(), expires_at: v.number() })),
-      // The daemon's token refresh was refused for this saved login
-      // (invalid_grant): dead until the account signs in again. Never a
-      // switch target (fallbackProfiles); the UI says "login expired".
-      login_expired_at: v.optional(v.number()),
-      // Kept on this machine for one job (`cast accounts reserve <name> --for
-      // reviews`): auto-switch never moves the machine's sessions onto it
-      // (fallbackProfiles), so the job keeps the account's windows.
-      reserved_for: v.optional(v.string()),
-      // A copy of a teammate's account from the team's pool (account_shares):
-      // the share it came from. Its usage is the holder's meter, never this
-      // machine's, so the profile carries none.
-      pool_share_id: v.optional(v.string()),
-    }),
-  ),
+} as const;
+
+const ccProfileFields = {
+  name: v.string(),
+  email: v.optional(v.string()),
+  tier: v.optional(v.string()),
+  subscription: v.optional(v.string()),
+  usage: v.optional(ccUsageValidator),
+  // The profile's per-session launch credential (its own Claude Code
+  // credential store, see cli/ccAccounts.ts "Per-profile credential
+  // stores"): when it was provisioned and how long its grant lasts.
+  // Metadata only — never a token. Absent when the profile cannot carry
+  // a session (no store yet, or a login the endpoint refused).
+  token: v.optional(v.object({ stored_at: v.number(), expires_at: v.number() })),
+  // A `claude setup-token` minted for this profile on request (Settings,
+  // "mint a token"): a fixed one-year credential that outranks the store
+  // at launch. Metadata only — never the token.
+  setup_token: v.optional(v.object({ stored_at: v.number(), expires_at: v.number() })),
+  // The daemon's token refresh was refused for this saved login
+  // (invalid_grant): dead until the account signs in again. Never a
+  // switch target (fallbackProfiles); the UI says "login expired".
+  login_expired_at: v.optional(v.number()),
+  // Kept on this machine for one job (`cast accounts reserve <name> --for
+  // reviews`): auto-switch never moves the machine's sessions onto it
+  // (fallbackProfiles), so the job keeps the account's windows.
+  reserved_for: v.optional(v.string()),
+  // A copy of a teammate's account from the team's pool (account_shares):
+  // the share it came from. Its usage is the holder's meter, never this
+  // machine's, so the profile carries none.
+  pool_share_id: v.optional(v.string()),
+} as const;
+
+export const ccAccountsValidator = v.object({
+  ...ccAccountsFields,
+  profiles: v.array(v.object(ccProfileFields)),
 });
+
+export type CcAccounts = Infer<typeof ccAccountsValidator>;
+
+// What a daemon may SEND. Claude Code writes `"subscriptionType": null` and
+// `"rateLimitTier": null` in the credential of some accounts, and daemons copy
+// those into the profile index and the heartbeat as null. A strict v.string()
+// refused the whole heartbeat for such a device (every beat, so the machine
+// read offline). Accept null on the way in and store it as absent through
+// normalizeCcAccounts, so readers keep seeing string | undefined.
+const nullableString = v.optional(v.union(v.string(), v.null()));
+export const ccAccountsArgValidator = v.object({
+  ...ccAccountsFields,
+  profiles: v.array(v.object({ ...ccProfileFields, email: nullableString, tier: nullableString, subscription: nullableString })),
+});
+
+export type CcAccountsArg = Infer<typeof ccAccountsArgValidator>;
+
+export function normalizeCcAccounts(input: CcAccountsArg): CcAccounts;
+export function normalizeCcAccounts(input: CcAccountsArg | undefined): CcAccounts | undefined;
+export function normalizeCcAccounts(input: CcAccountsArg | undefined): CcAccounts | undefined {
+  if (!input) return input;
+  return {
+    ...input,
+    profiles: input.profiles.map(({ email, tier, subscription, ...rest }) => ({
+      ...rest,
+      ...(email != null ? { email } : {}),
+      ...(tier != null ? { tier } : {}),
+      ...(subscription != null ? { subscription } : {}),
+    })),
+  };
+}
 
 // The setup-token mint round trip (Settings "mint a token" → daemon runs
 // `claude setup-token`, opens the sign-in in the browser, proves the token
@@ -192,6 +228,15 @@ export function profileHasToken(
   return (!!profile?.token && profile.token.expires_at > now) || profileHasSetupToken(profile, now);
 }
 
+type ProfileCredentials = { login_expired_at?: number | null; token?: { expires_at: number }; setup_token?: { expires_at: number } };
+
+/** The profile can still run sessions: its saved login is not refused, and a
+ *  launch credential it reports is not past its lifetime (a live minted token
+ *  covers both). A keychain login that reports no credential counts as live. */
+export function profileCanRun(profile: ProfileCredentials, now: number): boolean {
+  return !profileNeedsSignIn(profile, now) && (!profile.token || profileHasToken(profile, now));
+}
+
 /** The device-local profile name a session should be PINNED to (its
  * `cc_account`): the account resolved on that device, only when that profile
  * has a launch credential there. Undefined = don't pin; the session follows
@@ -201,7 +246,7 @@ export function tokenBackedProfile(
   target: { profile?: string; email?: string },
   now: number,
 ): string | undefined {
-  const name = resolveDeviceProfile(accounts, target);
+  const name = resolveDeviceProfile(accounts, target, now);
   if (!name) return undefined;
   return profileHasToken(accounts?.profiles.find((p) => p.name === name), now) ? name : undefined;
 }
@@ -210,7 +255,7 @@ type FleetAccounts = {
   active_email?: string;
   launch_profile?: string;
   fleet_store?: boolean;
-  profiles: Array<{ name: string; email?: string; token?: { expires_at: number }; setup_token?: { expires_at: number }; usage?: CcUsage | null }>;
+  profiles: Array<{ name: string; email?: string; token?: { expires_at: number }; setup_token?: { expires_at: number }; pool_share_id?: string; usage?: CcUsage | null }>;
 };
 
 /** The account this machine's sessions run on. Normally the keychain login.
@@ -238,6 +283,16 @@ export function fleetAccount(
   return { email: accounts.active_email, viaToken: false };
 }
 
+/** The machine reports its Claude accounts and none of them is one its sessions can launch on (fleetAccount): no
+ *  keychain login, no fleet store, no live launch token. Every Claude session started there stops on an auth error
+ *  (the MacStadium Mac "6962", signed out since Dec 19, killed each run at its first station). A machine that reports
+ *  no accounts at all is not known to be signed out. */
+export function claudeSignedOut(accounts: FleetAccounts | undefined | null, now: number): boolean {
+  if (!accounts) return false;
+  const account = fleetAccount(accounts, now);
+  return !account.email && !account.profile;
+}
+
 /** True when this saved profile is the account the machine's sessions run on
  *  (fleetAccount). Every surface that marks a machine's "current" account (the
  *  header chip, the settings list, the phone, the blocked banner) asks this,
@@ -262,6 +317,23 @@ export function activeTokenProfile(accounts: FleetAccounts | undefined | null, n
   const fleet = fleetAccount(accounts, now);
   if (fleet.profile) return fleet.profile;
   return fleet.email ? tokenBackedProfile(accounts, { email: fleet.email }, now) : undefined;
+}
+
+/** Why `cast spawn --account <name>` cannot launch on a machine with this
+ *  inventory, or null. Says nothing when the inventory cannot settle it (none
+ *  reported, or a pool host); the machine's daemon refuses those itself. */
+export function accountSpawnProblem(accounts: FleetAccounts | undefined | null, name: string, now: number): string | null {
+  if (!accounts || accounts.fleet_store) return null;
+  const profile = accounts.profiles.find((p) => p.name === name);
+  if (!profile) {
+    const byEmail = accounts.profiles.find((p) => p.email?.toLowerCase() === name.toLowerCase());
+    if (byEmail) return `--account takes a profile name, not an email: that account is saved there as "${byEmail.name}"`;
+    const saved = accounts.profiles.map((p) => p.name).join(", ") || "none";
+    return `no saved account named "${name}" (saved there: ${saved}). Sign into it on that machine, then run: cast accounts save <name>`;
+  }
+  if (profile.pool_share_id || profile.token || profileHasSetupToken(profile, now)) return null;
+  if (name === accounts.launch_profile || (profile.email && profile.email === accounts.active_email)) return null;
+  return `account "${name}" has no launch credential there. Sign into it again on that machine from Settings, or run: cast accounts token ${name}`;
 }
 
 type ContinueDevice = {
@@ -748,10 +820,28 @@ export function isAutoContinueEnabled(device: { cc_auto_continue?: boolean | nul
   return device.cc_auto_continue === true;
 }
 
+/** The device flags one recovery mode stands for. setRecoveryMode keeps
+ * ask-first and auto-switch exclusive, and every mode but "off" resumes. */
+export function recoveryFlags(mode: RecoveryMode) {
+  return { cc_recovery_ask: mode === "ask", cc_auto_switch: mode === "auto", cc_auto_continue: mode !== "off" };
+}
+
+/** A machine row carrying its person's recovery mode. The mode belongs to the
+ * person (users.cc_recovery_mode), so every machine they run recovers the same
+ * way; a person who never chose one keeps the flags their machine row holds.
+ * Remote rows pass through: a cloud host's recovery is recoveryFleet's. */
+export function withPersonRecovery<T extends { is_remote?: boolean | null }>(
+  device: T,
+  user: { cc_recovery_mode?: RecoveryMode } | null | undefined,
+): T {
+  if (!user?.cc_recovery_mode || device.is_remote) return device;
+  return { ...device, ...recoveryFlags(user.cc_recovery_mode) };
+}
+
 /** Whether codecast may send a "continue" on the person's behalf at all: a
  * limit resume, an account switch, an error retry, a crash revive. Any mode
- * but "off" on the primary device row (see loadPrimaryForToggle); no primary
- * online means no one chose, so nothing is sent. */
+ * but "off" (withPersonRecovery); no primary online means nothing can be
+ * sent. */
 export function autoRecoveryEnabled(
   primary: { cc_auto_switch?: boolean | null; cc_recovery_ask?: boolean | null; cc_auto_continue?: boolean | null } | undefined | null,
 ): boolean {
@@ -821,13 +911,17 @@ export interface AutoSwitchProfile {
  * undefined when the device does not have the account — the caller must treat
  * that device as unable to switch, not send the foreign name anyway. */
 export function resolveDeviceProfile(
-  accounts: { profiles: Array<{ name: string; email?: string }> } | undefined | null,
+  accounts: { profiles: Array<ProfileCredentials & { name: string; email?: string }> } | undefined | null,
   target: { profile?: string; email?: string },
+  now = Date.now(),
 ): string | undefined {
   const profiles = accounts?.profiles ?? [];
   if (target.email) {
-    const byEmail = profiles.find((p) => p.email && p.email === target.email);
-    if (byEmail) return byEmail.name;
+    // A machine can hold the account twice: its own login, dead, and the
+    // pool's live copy. The one that can still run sessions is the account.
+    const byEmail = profiles.filter((p) => p.email && p.email === target.email);
+    const live = byEmail.find((p) => profileCanRun(p, now)) ?? byEmail[0];
+    if (live) return live.name;
   }
   if (target.profile) {
     const byName = profiles.find((p) => p.name === target.profile);
@@ -1067,11 +1161,20 @@ export async function listOnlineDevices(
     .query("devices")
     .withIndex("by_user_id", (q: any) => q.eq("user_id", userId))
     .collect();
-  const online = devices.filter((d) => isDeviceOnline(d, now));
-  // A machine reserved for one job never takes a revive or a restart on another's behalf.
+  const user = await ctx.db.get(userId);
+  const online = devices.filter((d) => isDeviceOnline(d, now)).map((d) => withPersonRecovery(d, user));
+  // A reservation keeps automatic placement off a machine, so an unreserved
+  // machine is preferred. It does not take away the keychain: when every
+  // local machine is reserved (a person reserving their own laptop against
+  // line work), one of them still runs account switches, the one with a
+  // signed-in account first, while insertSwitchCommands keeps it from
+  // reclaiming an offline machine's sessions. A CI reservation holds no
+  // credentials and never qualifies.
+  const rank = (d: Doc<"devices">) =>
+    (isReservedDevice(d) ? 2 : 0) + ((d.cc_accounts as any)?.active_email ? 0 : 1);
   const primary = online
-    .filter((d) => !d.is_remote && !isReservedDevice(d))
-    .sort((a, b) => b.last_seen - a.last_seen)[0];
+    .filter((d) => !d.is_remote && !isCiReservation(d))
+    .sort((a, b) => rank(a) - rank(b) || b.last_seen - a.last_seen)[0];
   return { online, primary };
 }
 
@@ -1141,14 +1244,16 @@ export function parkedAccountResetAt(
 // blocked kind, for Codex the ones needing no Claude credential. kind "error"
 // (a marked opencode/pi client error) is OUT of the blocked set for everyone.
 // A statusful 5xx banner is kind "fatal": Claude Code writes it only after its
-// own retries are spent. Dismissed is an explicit user "go away" — never
-// auto-revive. A workflow run's log is never blocked: no agent of its own runs
+// own retries are spent. Dismissed is an explicit user "go away", and killed
+// a retired session (a station killed with its run) — never auto-revive.
+// A workflow run's log is never blocked: no agent of its own runs
 // there, so a continue only wakes a fresh one that asks what it is for.
 export function isBlockedConversation(conv: {
   pending_api_error?: boolean;
   pending_api_error_kind?: string | null;
   agent_type?: string;
   inbox_dismissed_at?: number | null;
+  inbox_killed_at?: number | null;
   is_workflow_primary?: boolean;
   session_id?: string | null;
 }): boolean {
@@ -1156,6 +1261,7 @@ export function isBlockedConversation(conv: {
     conv.pending_api_error === true &&
     blockedKindsForAgent(conv.agent_type).has(conv.pending_api_error_kind ?? "") &&
     !conv.inbox_dismissed_at &&
+    !conv.inbox_killed_at &&
     !isWorkflowRunLog(conv)
   );
 }
@@ -1194,54 +1300,28 @@ export function isRemoteAuthBlocked(
   );
 }
 
-// A subagent for REVIVE purposes: spawned by/for another session. These are
-// excluded from the default revive — a worker whose parent moved on is work
-// nobody is waiting for, and resuming it burns the fresh account's window.
-// The narrow REVIVE predicate. The inbox's isSub (waiting chime) is this OR
-// isAgentSpawnedConversation below; worktree_name never marks a subagent — a
-// worktree session is a first-class task of its own.
-// Shared verbatim by the server selection and the web banner so the counts
-// shown always match what the actions touch.
-export function isSubagentConversation(conv: {
-  is_subagent?: boolean;
-  parent_conversation_id?: string | null;
-}): boolean {
-  return conv.is_subagent === true || !!conv.parent_conversation_id;
+// The one patch that takes a conversation out of the blocked set: the
+// permanent "don't restart this" decision, whether the user made it with the
+// dismiss button (acknowledgeBlocked), by leaving workers out of a revive
+// (dismissSkippedWorkers), or the daemon made it by refusing a worker's
+// continue (cancelPendingMessage). Only a NEW banner re-flags a cleared row.
+export const BLOCKED_FLAG_CLEAR = { pending_api_error: false, pending_api_error_kind: undefined, pending_api_error_at: undefined, limit_resets: undefined } as const;
+
+// A worker that runs inside its parent's process (a Task subagent, a workflow
+// agent) and is parked on a limit takes no message of its own once its parent
+// has moved on: the daemon cancels each one as undeliverable. Its park would
+// otherwise stay current for the whole revive window, so every revive that
+// opts workers in queues it another "continue", and each of those sends
+// clears the person's kill or dismiss (wakeHideFields) and puts the dead
+// worker back in Needs You. A cancelled send to such a worker is the decision
+// not to continue it, the same one leaving it out of a revive makes.
+export async function releaseUnreachableWorkerPark(ctx: { db: any }, conversationId: any) {
+  const conversation = await ctx.db.get(conversationId);
+  if (!conversation?.pending_api_error || !runsInParentProcess(conversation)) return;
+  await ctx.db.patch(conversation._id, BLOCKED_FLAG_CLEAR);
 }
 
-// The rows a fleet revive acts on, top-level first. Subagent workers join
-// ONLY on an explicit opt-in — never because they happen to be all that is
-// blocked. A worker runs inside its parent's process, so a "continue" cannot
-// reach it; the delivery rail resumes it as a standalone copy that runs its
-// brief again with nobody collecting the result. Shared by the server
-// selection and the web banner so the acted count is one number.
-export function actedBlockedConversations<T extends {
-  pending_api_error_kind?: string | null;
-  is_subagent?: boolean;
-  parent_conversation_id?: string | null;
-}>(blocked: T[], includeSubagents: boolean): T[] {
-  const recoverable = blocked.filter((c) => !UNREVIVABLE_BANNER_KINDS.has(c.pending_api_error_kind ?? ""));
-  const topLevel = recoverable.filter((c) => !isSubagentConversation(c));
-  return includeSubagents ? [...topLevel, ...recoverable.filter(isSubagentConversation)] : topLevel;
-}
-
-// The complement of the acted set: the workers a revive leaves out when the
-// caller did not opt them in. Leaving a worker out is a DECISION, not a
-// deferral — nobody comes back for it — so the revive dismisses these from
-// the blocked set in the same gesture and the count drops to what was acted
-// on. Safety stops and full context windows never appear here: they wait for
-// a review or a /compact, not a revive.
-// Shared by the server (which clears the flag) and the web banner (which
-// paints the clear and names the count on the button), so both agree on
-// exactly which rows go.
-export function skippedBlockedWorkers<T extends {
-  pending_api_error_kind?: string | null;
-  is_subagent?: boolean;
-  parent_conversation_id?: string | null;
-}>(blocked: T[], includeSubagents: boolean): T[] {
-  if (includeSubagents) return [];
-  return blocked.filter((c) => !UNREVIVABLE_BANNER_KINDS.has(c.pending_api_error_kind ?? "") && isSubagentConversation(c));
-}
+export { actedBlockedConversations, skippedBlockedWorkers } from "./lib/blockedWorkers";
 
 // The one-line cause a blocked FLEET is reported on — the banner headline and
 // the blocked-notification title both read it here, so a push and the banner
@@ -1275,17 +1355,31 @@ export function blockedHeadlineCause<T extends { pending_api_error_kind?: string
   ] as const).reduce((best, cur) => (cur[0] > best[0] ? cur : best))[1];
 }
 
-/** The blocked-incident push: what parked, counted over top-level sessions
- *  only, and the newest park it covers, or null when nothing a person owns is
- *  parked. A subagent worker belongs to the session that started it, which
- *  reads its state and revives or drops it; pushing its park asked the person
- *  to act on work they never started (a Codex reviewer's safety stop read
- *  "1 needs safety review (1 subagent)" on the lock screen). The inbox still
- *  lists parked workers under their parent. */
+/** A child that answers to the session or run it works for (its subagent
+ *  flag or parent link), until a person takes it over (parent_released_at):
+ *  from then on it is theirs, heard like any session they own. Who HEARS a
+ *  child reads this; whether it has a process of its own is
+ *  runsInParentProcess, a separate question. */
+export function answersToParent(conv: {
+  is_subagent?: boolean | null;
+  parent_conversation_id?: unknown;
+  parent_released_at?: number | null;
+}): boolean {
+  return (conv.is_subagent === true || !!conv.parent_conversation_id) && conv.parent_released_at == null;
+}
+
+/** The blocked-incident push: what parked, counted over the sessions the
+ *  person answers for, and the newest park it covers, or null when none is
+ *  parked. A child that answers to a parent or a run (answersToParent: a Task
+ *  subagent, a `cast spawn --subagent` worker, a flow station) belongs to the
+ *  session that started it, which reads its state and revives or drops it;
+ *  pushing its park asked the person to act on work they never started (a
+ *  Codex reviewer's safety stop read "1 needs safety review (1 subagent)" on
+ *  the lock screen). The inbox still lists parked workers under their parent. */
 export function blockedIncidentNotice<
-  T extends { pending_api_error_kind?: string | null; updated_at?: number; is_subagent?: boolean; parent_conversation_id?: string | null },
+  T extends { pending_api_error_kind?: string | null; updated_at?: number; is_subagent?: boolean | null; parent_conversation_id?: unknown; parent_released_at?: number | null },
 >(blocked: T[]): { title: string; message: string; anchor: T; newestPark: number } | null {
-  const owned = blocked.filter((c) => !isSubagentConversation(c));
+  const owned = blocked.filter((c) => !answersToParent(c));
   if (owned.length === 0) return null;
   const of = (kind: string) => owned.filter((c) => c.pending_api_error_kind === kind).length;
   const auth = of("auth");
@@ -1313,9 +1407,8 @@ export function blockedIncidentNotice<
 }
 
 // The parent-link fields every inbox session row MUST carry so the client can
-// tell a subagent from a top-level session and nest it under its parent. The
-// client reads exactly these via isSubagentConversation; without them a row
-// looks top-level. Both inbox emission paths spread this — the top-level scan
+// tell a subagent from a top-level session and nest it under its parent;
+// without them a row looks top-level. Both inbox emission paths spread this — the top-level scan
 // (enrichInboxSessionRow) and the parent's child enumeration — so a subagent
 // self-identifies no matter which path emitted it (the client dedups duplicate
 // _id rows last-wins, and the child enumeration is capped, so the top-level row
@@ -1370,7 +1463,7 @@ export function nestParentIdOf(conv: {
 // Whether a conversation was spawned by an agent rather than started by a
 // human. Gates the teammate "started coding" notification: agent fan-out
 // (Task-tool subagents, workflow subs, agent-team teammates) must never ping
-// the team. Broader than isSubagentConversation on purpose — spawned_by and
+// the team. Broader than a parent link on purpose — spawned_by and
 // agent identity mark sessions that stay first-class in the inbox but are
 // still machine-initiated. The one session with agent identity a human DID
 // start is the team lead (stamped agent_name "team-lead" by linkSpawnedBy).

@@ -15,6 +15,7 @@ import * as path from "node:path";
 import { RUN_ON_LAPTOP, askToRun } from "@codecast/shared/contracts/commandRun";
 import { shellArg } from "@codecast/shared/contracts/shellWords";
 import { apiPost, type PublishDeps } from "../castApi.js";
+import { fmt } from "../colors.js";
 import { OWN_LOGIN_REASON } from "../browser/credentials.js";
 import { refuseNavigation } from "../browser/siteGuard.js";
 import { defaultConfigDir } from "../config/configDir.js";
@@ -140,7 +141,7 @@ export function checkChromeSignin(site: string): CheckedSignin {
 export async function saveSignin(
   deps: PublishDeps,
   site: string,
-  o: { name?: string; where: { team_id: string } | { personal: true }; fromChrome?: boolean },
+  o: { name?: string; where: { team_id: string } | { personal: true }; fromChrome?: boolean; vouch?: string; access?: unknown },
 ): Promise<SavedSignin> {
   const host = o.fromChrome ? chromeHost(site) : signinHost(site);
   const name = o.name ?? signinName(host);
@@ -161,8 +162,8 @@ export async function saveSignin(
   if (target.row && !target.row.sites?.length) await call("/cli/vault/update", { ref: target.row.short_id, sites: [host] });
   const res =
     target.action === "created"
-      ? await call("/cli/vault/create", { name, kind: "signin", payload, sites: [host], ...o.where })
-      : await call(target.action === "filled" ? "/cli/vault/fulfill" : "/cli/vault/rotate", { ref: target.row!.short_id, payload });
+      ? await call("/cli/vault/create", { name, kind: "signin", payload, sites: [host], ...o.where, ...(o.access ? { access: o.access } : {}) })
+      : await call(target.action === "filled" ? "/cli/vault/fulfill" : "/cli/vault/rotate", { ref: target.row!.short_id, payload, ...(o.vouch ? { vouch: o.vouch } : {}), ...(o.access && target.action === "filled" ? { access: o.access } : {}) });
 
   // The agent browser that captured it is signed in with exactly this jar:
   // remember it, so its next `open` writes back newer cookies instead of re-injecting.
@@ -202,11 +203,13 @@ export const CAPTURE_SIGNIN_TIMEOUT_MS = 2 * 60 * 1000;
  * child's last line is the outcome JSON (counts, the account name, or the
  * refusal sentence), never a cookie, and that is what the web reads back.
  */
-export async function handleCaptureSigninCommand(commandArgs: string | undefined, deps: CaptureSigninHandlerDeps, check = false): Promise<{ result?: string; error?: string }> {
+/** `commandId` is the command's own id: the save names it (`--vouch`) so the server counts it as the person's write, once. */
+export async function handleCaptureSigninCommand(commandArgs: string | undefined, deps: CaptureSigninHandlerDeps, check = false, commandId?: string): Promise<{ result?: string; error?: string }> {
   if (deps.isRemoteDevice()) return { error: "This is a cloud host, which has no Chrome of the person's: pick a laptop" };
   let a;
   try {
     a = parseCaptureSigninArgs(commandArgs);
+    if (commandId && !a.vouch) a = { ...a, vouch: commandId };
   } catch (err) {
     return { error: `vault_capture_signin: ${(err as Error).message}` };
   }
@@ -225,4 +228,40 @@ export async function handleCaptureSigninCommand(commandArgs: string | undefined
   const error = typeof parsed?.reason === "string" ? parsed.reason : `Saving the sign-in failed (exit ${res.code})${deps.childErrorDetail(res.stderr, res.stdout) ? `: ${deps.childErrorDetail(res.stderr, res.stdout)}` : ""}`;
   deps.log(`[VAULT-SIGNIN] FAILED for ${a.site}: ${error}`, "warn");
   return { error };
+}
+
+/** `cast vault save-signin`: from an agent, a Yes card for the person; from the person, the capture and the save. */
+export function saveSigninAction(deps: PublishDeps, writeWhere: (deps: PublishDeps, team: string | undefined) => Promise<{ body: { team_id: string } | { personal: true }; label: string }>) {
+  return async (site: string, o: { name?: string; fromChrome?: boolean; check?: boolean; team?: string; personal?: boolean; json?: boolean; vouch?: string; accessJson?: string }) => {
+    if (o.fromChrome && !o.check && chromeReadIsAgents()) {
+      const { askPersonToRun } = await import("../decideCommand.js");
+      const id = await askPersonToRun(deps, chromeSigninAsk(site, o));
+      if (id) {
+        if (o.json) console.log(JSON.stringify({ ok: false, asked: id }));
+        else console.log(`Asked your person in this conversation (${id}): Yes saves ${site} from their Chrome as theirs. Do not paste a command for them: end your turn dormant naming ${id}; the answer wakes you with the result.`);
+        process.exit(3);
+      }
+    }
+    try {
+      if (o.check) {
+        if (!o.fromChrome) throw new SigninRefused("--check reads your own Chrome: pass --from-chrome too");
+        const res = checkChromeSignin(site);
+        return console.log(o.json ? JSON.stringify(res) : res.cookies ? `${res.cookies} cookies for ${res.host}${res.account_hint ? `, signed in as ${res.account_hint}` : ""}` : `Chrome here is not signed in to ${res.host}`);
+      }
+      const where = await writeWhere(deps, o.personal ? "personal" : o.team);
+      let access: unknown;
+      try {
+        access = o.accessJson ? JSON.parse(o.accessJson) : undefined;
+      } catch {
+        throw new SigninRefused("--access-json is not JSON");
+      }
+      const res = await saveSignin(deps, site, { name: o.name, where: where.body, fromChrome: o.fromChrome, vouch: o.vouch, access });
+      // One compact line under --json: the daemon reads the outcome from the last line of stdout.
+      console.log(o.json ? JSON.stringify(res) : `${fmt.success(res.action)} ${fmt.id(res.short_id)} ${res.name} in ${where.label}  ${fmt.muted(`${res.cookies} cookies for ${res.host}${res.account_hint ? `, signed in as ${res.account_hint}` : ""}`)}`);
+    } catch (err) {
+      if (!(err instanceof SigninRefused)) throw err;
+      if (o.json) console.log(JSON.stringify({ ok: false, reason: err.message }));
+      (await import("../externalDataCli.js")).fail(err.message);
+    }
+  };
 }

@@ -3,6 +3,9 @@
 // sorts first), so a polyfill import inside _layout is too late for modules
 // like lib/calls/callManager that touch DOMException at eval time.
 import "./lib/polyfills";
+// Before anything imports the store: its cache file belongs to the server this
+// launch is bound to, and it is opened while the store module evaluates.
+import "./lib/cacheNamespace";
 import { bootMark } from "./lib/bootProfile";
 import { startBootFonts } from "./lib/bootFonts";
 import { installCachePrincipal } from "./lib/cachePrincipal";

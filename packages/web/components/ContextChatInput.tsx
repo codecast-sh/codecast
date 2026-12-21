@@ -10,6 +10,7 @@ import { usePinnedPickerOptions } from "../hooks/usePinnedAgents";
 import { agentAccent } from "../lib/agentColors";
 import { newConversationAgentType } from "../lib/defaultAgent";
 import { startHostedConversation } from "../lib/startHostedConversation";
+import { refuseSignedOutSend } from "../lib/signInToSend";
 import { fromConvexAgentType, isHostedAgentType, type AgentClientId } from "@codecast/shared/contracts";
 import { AskHeldLine, useHostedAskGate } from "./simple/useHostedAskGate";
 
@@ -96,6 +97,7 @@ export function ContextChatInput({
     const convexAgentType = agentOptions.find((a) => a.id === agentKey)?.convexType ?? currentAgent;
     const hosted = isHostedAgentType(convexAgentType);
     if (hosted && hold) return;
+    if (refuseSignedOutSend()) return;
     const body = getContextBody();
     const idAttr = linkedObjectId ? ` id="${escapeContext(linkedObjectId)}"` : "";
     let contextBody = body || "";
@@ -127,7 +129,7 @@ export function ContextChatInput({
     const store = useInboxStore.getState();
     if (conversationId) {
       const clientId = store.addOptimisticMessage(conversationId, fullMessage);
-      store.sendMessage(conversationId, fullMessage, undefined, clientId);
+      store.sendMessage(conversationId, fullMessage, undefined, clientId, undefined, text);
       finish(conversationId);
       return;
     }
@@ -248,14 +250,13 @@ export function ContextChatInput({
                 type="button"
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => setSelectedAgent(agent.id)}
-                title={agent.label}
                 className={`px-2 py-0.5 text-meta font-medium rounded-md border transition-colors flex items-center gap-1 ${
                   agentKey === agent.id
                     ? agentAccent(agent.convexType).chip
                     : "bg-transparent text-sol-text-dim border-transparent hover:text-sol-text-muted"
                 }`}
               >
-                <AgentTypeIcon agentType={agent.convexType} className="w-3 h-3" />
+                <AgentTypeIcon agentType={agent.convexType} labeled={!inline || agentKey === agent.id} className="w-3 h-3" />
                 {/* Inline, the row stays one line: the picked agent says its
                     name, the others are their mark (named on hover). */}
                 {(!inline || agentKey === agent.id) && agent.label}

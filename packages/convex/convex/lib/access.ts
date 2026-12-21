@@ -13,6 +13,7 @@ import { Doc, Id } from "../_generated/dataModel";
 import { findConversationBySessionReference } from "../conversationSessionLookup";
 import { canOwnerOrTeamAccess, isTeamMember, teamVisibleConvTeam } from "../privacy";
 import { forbidden, notFound } from "./auth";
+import { restampPagesLinkedTo } from "./pageWorkspace";
 import {
   accessStampFor,
   accessStampFromDoc,
@@ -54,6 +55,10 @@ async function authorizedForCtx(ctx: AccessCtx, stamp: AccessStamp | null, userI
   const uid = String(userId);
   if (stamp.access_owner === uid) return true;
   if (stamp.access_grants?.includes(uid)) return true;
+  // A team grant (a session everyone on a team owns) reads like a team key.
+  for (const grant of stamp.access_grants ?? []) {
+    if (grant.startsWith("team:") && await workspaceGrantsAccess(ctx, userId, grant)) return true;
+  }
   return await workspaceGrantsAccess(ctx, userId, stamp.access_key);
 }
 
@@ -224,41 +229,47 @@ export async function recomputeWorkspaceForConversation(
 ): Promise<number> {
   const convId = String(conv._id);
   const seen = new Set<string>();
-  const rows: any[] = [];
-  const gather = (batch: any[]) => {
+  const rows: Array<{ table: "tasks" | "plans" | "docs"; row: any }> = [];
+  const gather = (table: "tasks" | "plans" | "docs", batch: any[]) => {
     for (const row of batch) {
       const id = String(row._id);
-      if (!seen.has(id)) { seen.add(id); rows.push(row); }
+      if (!seen.has(id)) { seen.add(id); rows.push({ table, row }); }
     }
   };
 
-  gather(await ctx.db.query("tasks")
+  gather("tasks", await ctx.db.query("tasks")
     .withIndex("by_created_from_conversation", (q: any) => q.eq("created_from_conversation", conv._id))
     .collect());
-  gather(await ctx.db.query("plans")
+  gather("plans", await ctx.db.query("plans")
     .withIndex("by_created_from_conversation_id", (q: any) => q.eq("created_from_conversation_id", conv._id))
     .collect());
-  gather(await ctx.db.query("docs")
+  gather("docs", await ctx.db.query("docs")
     .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conv._id))
     .collect());
-  gather(await ctx.db.query("tasks")
+  gather("tasks", await ctx.db.query("tasks")
     .withIndex("by_first_linked_conversation", (q: any) => q.eq("first_linked_conversation", conv._id))
     .collect());
-  gather(await ctx.db.query("docs")
+  gather("docs", await ctx.db.query("docs")
     .withIndex("by_first_linked_conversation", (q: any) => q.eq("first_linked_conversation", conv._id))
     .collect());
 
   let updated = 0;
   const movedTasks: Id<"tasks">[] = [];
-  for (const row of rows) {
+  const pageLinks = { conversation: conv._id, tasks: [] as Id<"tasks">[], plans: [] as Id<"plans">[] };
+  for (const { table, row } of rows) {
     if (linkedConversationId(row) !== convId) continue;
     const key = computeWorkspaceKey(row, conv);
     if (row.workspace !== key) {
       await ctx.db.patch(row._id, { workspace: key });
       updated++;
       if (/^ct-\d+$/.test(row.short_id ?? "")) movedTasks.push(row._id);
+      if (table === "tasks") pageLinks.tasks.push(row._id);
+      if (table === "plans") pageLinks.plans.push(row._id);
     }
   }
+  // Published pages take their workspace from the task or plan they are
+  // evidence for, else from this session: restamp their stored copy.
+  await restampPagesLinkedTo(ctx, pageLinks);
   // A task that moved may sit on a dependency edge into its old workspace,
   // which readiness cannot read across: the job cuts it and tells the dependent.
   if (movedTasks.length && ctx.scheduler) {

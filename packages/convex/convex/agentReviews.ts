@@ -26,7 +26,7 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { verifyApiToken } from "./apiTokens";
 import { workspaceGrantsAccess } from "./lib/access";
 import { nextShortId } from "./counters";
-import { ownDevice } from "./devices";
+import { ownDevice } from "./lib/startQueue";
 import { scopeArgs } from "./lib/ingestScopeArgs";
 import { scopeOf, sourceByRef, sourceFilingScope } from "./lib/ingestScope";
 import { MOMENTS_30D_ROOT, MOMENTS_KEPT_ROOT, replaysBucketFromEnv } from "./lib/r2";

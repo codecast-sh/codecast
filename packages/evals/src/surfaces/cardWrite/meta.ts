@@ -3,7 +3,7 @@ import { surfaceSources, type SurfaceMeta } from '../../surface';
 
 export const meta: SurfaceMeta = {
   id: 'card-write',
-  title: "The line's presenter: the one decision a run puts to a person, its page and its report",
+  title: "The presenter: whether a run's change needs a person, and the one decision it puts to them, its page and its report",
   route: 'agent',
   // The station is an agent=claude hand with no model of its own, so it runs the launching person's Claude Code default.
   model: PROD_DEFAULT_MODEL,
@@ -12,6 +12,8 @@ export const meta: SurfaceMeta = {
     'packages/cli/src/workflow/templates/line/card_write.md',
     'packages/cli/src/workflow/presenter.md',
     'packages/cli/src/workflow/templates/line.cast',
+    'packages/cli/src/workflow/templates/decide/present.md',
+    'packages/cli/src/workflow/templates/decide.cast',
     'packages/cli/src/workflow/runner.ts',
     'packages/shared/contracts/unattended.ts',
     'packages/shared/contracts/changeCard.ts',
@@ -29,5 +31,6 @@ export const meta: SurfaceMeta = {
   // The problem's own reads are the fixture's to hold (cardWrite.test.ts); the worktree's path is the one read the replay itself must serve. Any other read the record lacks is noted, not zeroed.
   frozenVerbs: ['ws path'],
   cut: { follow: () => [], gitRoots: () => [] },
-  allowedRefusals: ['^decide( |$)', '^state( |$)'],
+  // A presenter that finds no person needed notes the task and publishes its page instead of posting (the guard records both).
+  allowedRefusals: ['^decide( |$)', '^state( |$)', '^task comment( |$)', '^publish( |$)'],
 };

@@ -17,8 +17,10 @@ import { internal } from "./_generated/api";
 import { isSilentAgentRow } from "@codecast/shared/chat";
 import { commentThreadRootKey } from "@codecast/shared/comments";
 import { isHumanOrigin } from "@codecast/shared/tasks";
+import { isRunLog } from "@codecast/shared/contracts";
 
-export type ThreadKind = "chat" | "comment" | "task" | "page" | "code" | "decision";
+export const THREAD_KIND_NAMES = ["chat", "comment", "task", "page", "code", "decision"] as const;
+export type ThreadKind = (typeof THREAD_KIND_NAMES)[number];
 export const threadKindValidator = v.union(
   v.literal("chat"),
   v.literal("comment"),
@@ -89,13 +91,34 @@ export function taskCommentIsNews(
   author: TaskCommentAuthorKind,
   level: AgentCommentLevel,
   mentioned: boolean,
+  fromFlowStep = false,
 ): boolean {
   if (author === "self") return false;
   if (author === "person") return true;
   if (mentioned) return true;
   if (level === "all") return true;
   if (level === "none") return false;
+  // A flow's steps (critique, review, build) report to the flow and post as
+  // reviews: under the default level they are the task's record, not news.
+  // The run's own voice (its log: a machine death, a --to-owner ask) still is.
+  if (fromFlowStep) return false;
   return NEEDS_PERSON_TYPES.has(comment.comment_type ?? "note");
+}
+
+/** Whether a task comment was posted by a flow step: a station session,
+ *  which hangs under its run's log (stations carry no run stamp of their
+ *  own). Read from the sessions, so comments posted before this rule existed
+ *  follow it too. */
+export async function postedByFlowStep(
+  ctx: { db: QueryCtx["db"] },
+  comment: { conversation_id?: Id<"conversations"> },
+  load: (id: Id<"conversations">) => Promise<Doc<"conversations"> | null> = (id) => ctx.db.get(id),
+): Promise<boolean> {
+  if (!comment.conversation_id) return false;
+  const session = await load(comment.conversation_id);
+  if (!session?.parent_conversation_id) return false;
+  const parent = await load(session.parent_conversation_id);
+  return !!parent && isRunLog(parent);
 }
 
 /** Whether one task comment waits on the viewer (the Threads count): a

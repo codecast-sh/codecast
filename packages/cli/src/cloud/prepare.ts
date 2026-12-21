@@ -85,6 +85,7 @@ import {
   type CloudSeed,
 } from "./transfer.js";
 import { ROOT_WORKSPACE_NAME } from "../workspace/lifecycle.js";
+import { fetchHostSessions } from "./hostSessions.js";
 import { otherSessionInCheckout, sharedCheckoutOccupant, type CheckoutOccupantRow, type CloudStartFrom, type CloudWorkspaceMode } from "@codecast/shared/contracts";
 export { refreshRemoteCheckout, type CloudSeed } from "./transfer.js";
 export type { HostGitState } from "./hostGit.js";
@@ -630,6 +631,10 @@ export interface PrepareCloudHostOptions {
  */
 export async function wakeCloudHost(opts: PrepareCloudHostOptions): Promise<PreparedHost> {
   const log = opts.onProgress ?? (() => {});
+  // A cloud host belongs to the default server's account: a folder another server's rule owns is refused here, never sent to it.
+  const { refusalForOtherServer } = await import("../servers/resolve.js");
+  const refused = refusalForOtherServer({ folder: opts.repoRoot }, "cloud hosts") ?? refusalForOtherServer({ folder: opts.seedCwd }, "cloud hosts");
+  if (refused) throw new Error(refused);
   cloudCopyFiles(opts.seedCwd);
   const cloud = opts.hostArg ? resolveCloudHost(opts.hostArg) : await defaultCloudHost();
   opts.onStep?.("wake");
@@ -780,15 +785,15 @@ export async function seedForHost(prepared: PreparedHost, opts: { startFrom: Clo
  */
 export async function fetchRootOccupant(
   client: any,
-  api: any,
+  _api: any,
   token: string,
   deviceId: string,
   repoPath: string,
   excludeId?: string,
   opts: { merging?: boolean } = {},
 ): Promise<RootOccupant | null> {
-  const rows = (await client.query(api.cloud.hostSessions, { api_token: token, device_id: deviceId })) as CheckoutOccupantRow[];
-  const hit = sharedCheckoutOccupant(rows ?? [], { projectPath: repoPath, excludeId, merging: opts.merging });
+  const rows = await fetchHostSessions<CheckoutOccupantRow>((name, args) => client.query(name, args), token, deviceId);
+  const hit = sharedCheckoutOccupant(rows, { projectPath: repoPath, excludeId, merging: opts.merging });
   return hit ? { conversation_id: hit.conversation_id, short_id: hit.short_id ?? hit.conversation_id.slice(0, 7), title: hit.title ?? null } : null;
 }
 
@@ -797,10 +802,10 @@ export async function fetchRootOccupant(
  * no other live session on that device works in it (otherSessionInCheckout),
  * which is what lets the departing session's leftovers be cleared.
  */
-export function checkoutAloneProbe(client: any, api: any, token: string, deviceId: string, conversationId: string): (root: string) => Promise<boolean> {
+export function checkoutAloneProbe(client: any, _api: any, token: string, deviceId: string, conversationId: string): (root: string) => Promise<boolean> {
   return async (root) => {
-    const rows = (await client.query(api.cloud.hostSessions, { api_token: token, device_id: deviceId })) as CheckoutOccupantRow[];
-    return otherSessionInCheckout(rows ?? [], root, conversationId) === null;
+    const rows = await fetchHostSessions<CheckoutOccupantRow>((name, args) => client.query(name, args), token, deviceId);
+    return otherSessionInCheckout(rows, root, conversationId) === null;
   };
 }
 

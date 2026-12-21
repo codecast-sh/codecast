@@ -21,8 +21,9 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { execFileAsync, spawn, type ChildProcess } from "../proc.js";
 import { SESSION_TRAILER_KEY, sessionTrailerValue } from "@codecast/shared/blame";
+import { notifySwept } from "./guardNotify.js";
 import { isCredentialFilePath, liveVendorToken, PRIVATE_KEY_RE } from "../secretPatterns.js";
-import { readSessionLinkCache } from "../localConversationMap.js";
+import type { SessionLinkIO } from "../sessionTrailer.js";
 import { git, gitTry } from "../wipSnapshot.js";
 import { MANIFEST_REL_PATH, parseManifest } from "../workspace/manifest.js";
 import type { ShipDeployStep, ShipSpec } from "../workspace/types.js";
@@ -105,6 +106,17 @@ export async function upstreamRef(root: string): Promise<string> {
 }
 
 /**
+ * A ship, and a merge that runs its before-merge deploys, refuse a [ship] key this cast does not read, where other
+ * readers of the manifest read past it: the key may route the pass or name its deploys (a newer cast's setting, or a
+ * typo of `flow` or `deploy`), and skipping it would push past the flow's review or land a client before its backend.
+ */
+export function shipKeyRefusal(spec: { ignored?: string[] }): string | null {
+  if (!spec.ignored?.length) return null;
+  const keys = spec.ignored.map((k) => `'${k}'`).join(", ");
+  return `.codecast/workspace.toml: [ship] ${keys} ${spec.ignored.length > 1 ? "are not keys" : "is not a key"} this cast reads, so it does not ship: a newer cast's setting? cast update; a typo? fix it`;
+}
+
+/**
  * The checkout's [ship] table. Read from the file alone: detection has nothing to say about shipping. Each step a
  * target of .codecast/deploy.toml names carries that target, so the ship records a deploy of it (deploys.md DP11);
  * a deploy.toml that cannot be read tags nothing and never stops a ship (`cast line deploy targets` reports it).
@@ -122,8 +134,13 @@ export function shipSpec(root: string): ShipSpec {
   return { ...spec, deploy: spec.deploy.map((s) => (targets.has(s.name) ? { ...s, target: targets.get(s.name)! } : s)) };
 }
 
-function credentialReason(rel: string, text: string | null): string | null {
+export function credentialReason(rel: string, text: string | null): string | null {
   if (isCredentialFilePath(rel)) return "named like a credential file";
+  return credentialContentReason(text);
+}
+
+/** Why a file's content is a credential (a private key, a live vendor token), or null. */
+export function credentialContentReason(text: string | null): string | null {
   if (!text) return null;
   if (PRIVATE_KEY_RE.test(text)) return "holds a private key";
   if (liveVendorToken(text)) return "holds an API token";
@@ -196,9 +213,12 @@ function shipSession(s: SessionEdits, roster: Map<string, RosterRow>): ShipSessi
  * from the transcripts, the files held as credentials (with why), and the
  * files that are stale copies of older versions rather than edits
  * (staleCopy.ts). The first half of a ship plan, and what a flow's session
- * freeze reads (workflow/flowChange.ts).
+ * freeze reads (workflow/flowChange.ts). `staleScope` names the only files the
+ * caller can ship: the stale-copy walk reads each file's recent history with
+ * its patches, minutes for a busy checkout's every dirty file, so a session's
+ * change checks just its own (stale is empty for the rest).
  */
-export async function freezeAndAttribute(root: string, upstream: string, log: Log = () => {}): Promise<{ frozen: Frozen; paths: string[]; attribution: Attribution; credentials: Map<string, string>; stale: Map<string, StaleFile> }> {
+export async function freezeAndAttribute(root: string, upstream: string, log: Log = () => {}, opts: { staleScope?: (attribution: Attribution) => ReadonlySet<string> } = {}): Promise<{ frozen: Frozen; paths: string[]; attribution: Attribution; credentials: Map<string, string>; stale: Map<string, StaleFile> }> {
   const frozen = await freezeWorktree(root);
   const paths = frozen.changes.map((c) => c.path);
   log(`froze ${paths.length} changed file(s) at ${frozen.tree.slice(0, 9)}`);
@@ -211,7 +231,8 @@ export async function freezeAndAttribute(root: string, upstream: string, log: Lo
     const reason = credentialReason(change.path, change.blob ? texts.get(change.blob) ?? null : null);
     if (reason) credentials.set(change.path, reason);
   }
-  const stale = await findStaleCopies(root, { base: frozen.base, tree: frozen.tree, upstream, changes: frozen.changes.filter((c) => !credentials.has(c.path)), wroteAt: (p) => attribution.owners.get(p)?.edits.get(p) });
+  const scope = opts.staleScope?.(attribution);
+  const stale = await findStaleCopies(root, { base: frozen.base, tree: frozen.tree, upstream, changes: frozen.changes.filter((c) => !credentials.has(c.path) && (!scope || scope.has(c.path))), wroteAt: (p) => attribution.owners.get(p)?.edits.get(p) });
   if (stale.size) log(`holding ${stale.size} stale cop${stale.size === 1 ? "y" : "ies"} of older versions`);
   return { frozen, paths, attribution, credentials, stale };
 }
@@ -342,6 +363,8 @@ export interface RunOptions {
   /** The repository's lease (land/repoLease.ts), held from the first before-push deploy through the push, so a Merge
    *  station's deploy and merge, on any machine, never land between them; returns its release. */
   lease?: (log: Log) => Promise<() => Promise<void>>;
+  /** The CLI's authenticated call: with it, the roles [[ship.notify]] names hear about each landed commit on their paths. */
+  post?: (route: string, body: Record<string, unknown>) => Promise<any>;
 }
 
 /** What a deploy step's push did to its target, as the step reports it (packages/convex/deploy.sh writes it). */
@@ -401,11 +424,12 @@ export interface ShipOutcome {
   pr?: string;
 }
 
-/** Run a shell command, streaming nothing, capturing the tail of its output. Given `onChild`, the command runs in a
- *  process group of its own, handed over so a caller can stop the whole group (the Merge station on SIGTERM). */
+/** Run a shell command, streaming nothing, capturing the tail of its output. stderr joins stdout inside the shell, so
+ *  the capture keeps the order the command wrote in (two pipes read separately race). Given `onChild`, the command runs
+ *  in a process group of its own, handed over so a caller can stop the whole group (the Merge station on SIGTERM). */
 export function runShell(command: string, cwd: string, log: Log, env: Record<string, string> = {}, onChild?: (child: ChildProcess) => void): Promise<{ code: number; output: string }> {
   return new Promise((resolve) => {
-    const child = spawn("/bin/bash", ["-c", command], { cwd, env: { ...process.env, CAST_SHIP: "1", ...env }, ...(onChild ? { detached: true } : {}) });
+    const child = spawn("/bin/bash", ["-c", `exec 2>&1\n${command}`], { cwd, env: { ...process.env, CAST_SHIP: "1", ...env }, ...(onChild ? { detached: true } : {}) });
     onChild?.(child);
     let output = "";
     const take = (b: Buffer) => { output = (output + b.toString()).slice(-200_000); };
@@ -419,12 +443,37 @@ export function runShell(command: string, cwd: string, log: Log, env: Record<str
 }
 
 /** The Codecast-Session trailer for a group's commit, when its session is team visible; else nothing. */
-export function trailerFor(group: Pick<ShipGroup, "session">): string {
+export async function trailerFor(
+  group: { session: Pick<ShipSession, "conversation_id"> | null },
+  visible: (conversationId: string) => Promise<boolean> = teamVisibleConversation,
+): Promise<string> {
   const conversationId = group.session?.conversation_id;
   if (!conversationId) return "";
-  const links = readSessionLinkCache();
-  const visible = Object.values(links).some((l) => l?.conversation_id === conversationId && l.team_visible);
-  return visible ? `\n\n${SESSION_TRAILER_KEY}: ${sessionTrailerValue(conversationId)}` : "";
+  return (await visible(conversationId)) ? `\n\n${SESSION_TRAILER_KEY}: ${sessionTrailerValue(conversationId)}` : "";
+}
+
+/**
+ * Whether a conversation's team can read it: the session link cache, which the
+ * trailer hook fills when a session runs `git commit`, else the server, asked
+ * through the session the daemon maps to it. A session whose edits only a flow
+ * committed never ran `git commit`, and its change landed with no trailer.
+ */
+export async function teamVisibleConversation(conversationId: string, io?: SessionLinkIO): Promise<boolean> {
+  const [{ sessionLinkIO, sessionLinkLookup }, { readAuthConfig }, { defaultConfigDir }] = await Promise.all([
+    import("../sessionTrailer.js"),
+    import("../config/readAuthConfig.js"),
+    import("../config/configDir.js"),
+  ]);
+  if (!io) {
+    let config: ReturnType<typeof readAuthConfig> = null;
+    try { config = readAuthConfig(defaultConfigDir()); } catch {}
+    io = await sessionLinkIO(config);
+  }
+  const links = Object.values(io.cached()).filter((l) => l?.conversation_id === conversationId);
+  if (links.length) return links.some((l) => l.team_visible);
+  const sessionId = Object.entries(io.local()).find(([, c]) => c === conversationId)?.[0];
+  if (!sessionId) return false;
+  return (await sessionLinkLookup(io).teamVisible(sessionId, conversationId)) === true;
 }
 
 /** Relative imports in a shipped file that resolve only to a file the commit lacks. */
@@ -457,7 +506,7 @@ export function errorsOutsideShip(output: string, unshipped: Set<string>): { our
   return { ours, theirs };
 }
 
-function globMatch(pattern: string, file: string): boolean {
+export function globMatch(pattern: string, file: string): boolean {
   const BunGlob = (globalThis as any).Bun?.Glob;
   if (BunGlob) return new BunGlob(pattern).match(file);
   const re = new RegExp(`^${pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*\*\/?/g, "\u0000").replace(/\*/g, "[^/]*").replace(/\u0000/g, ".*").replace(/\?/g, "[^/]")}$`);
@@ -527,7 +576,7 @@ export async function runPlan(plan: ShipPlan, opts: RunOptions = {}): Promise<Sh
     // 1. Commits from the frozen tree, on the frozen base.
     out.stage = "commit";
     const changes = await freezeChanges(root, plan);
-    const built = await buildCommits(root, { base: plan.base, tree: plan.tree, changes }, shipping.map((g) => ({ message: g.message.trim() + trailerFor(g), paths: g.paths })));
+    const built = await buildCommits(root, { base: plan.base, tree: plan.tree, changes }, await Promise.all(shipping.map(async (g) => ({ message: g.message.trim() + (await trailerFor(g)), paths: g.paths }))));
     built.commits.forEach((sha, i) => { if (sha) out.commits.push({ sha, message: shipping[i].message.split("\n")[0], group: shipping[i].id, files: shipping[i].paths.length }); });
     log(`committed ${out.commits.length} group(s) on ${plan.base.slice(0, 9)}`);
 
@@ -581,7 +630,7 @@ export async function runPlan(plan: ShipPlan, opts: RunOptions = {}): Promise<Sh
       if (gaps.length) { out.import_gaps = gaps; return fail("check", `the shipped commits import files held back:\n${gaps.join("\n")}`); }
     }
 
-    if (spec.mode === "pr") return await shipAsPullRequest(root, plan, tip, upstream, out, log);
+    if (spec.mode === "pr") return await notifySwept({ root, plan, out: await shipAsPullRequest(root, plan, tip, upstream, out, log), from: upstreamSha, tip, upstream, post: opts.post, log });
 
     // 4. Level the checkout onto the tip: the check below reads these files.
     out.stage = "level";
@@ -633,6 +682,7 @@ export async function runPlan(plan: ShipPlan, opts: RunOptions = {}): Promise<Sh
     // 7. Push; when upstream moved, replay onto it and level again.
     out.stage = "push";
     const [remote, branch] = [upstream.split("/")[0], upstream.split("/").slice(1).join("/")];
+    let landedFrom = upstreamSha;  // what this push lands is landedFrom..tip; a push moves the tracking ref, so not read after
     for (let attempt = 0; ; attempt++) {
       const pushed = await gitPush(root, remote, `${tip}:refs/heads/${branch}`);
       if (pushed.ok) break;
@@ -644,6 +694,7 @@ export async function runPlan(plan: ShipPlan, opts: RunOptions = {}): Promise<Sh
       const again = await replayOnto(root, before, tip, upstream);
       if (!again.ok) return fail("push", `upstream moved and conflicts: ${again.reason}`);
       tip = again.tip;
+      landedFrom = now;
       const lv2 = await levelCheckout(root, tip, { rewritten: true });  // the checkout already sits on the shipped content
       if (!lv2.ok) return fail("level", `upstream moved; ${lv2.reason}`);
       log(`upstream moved; replayed onto ${now.slice(0, 9)}`);
@@ -655,6 +706,7 @@ export async function runPlan(plan: ShipPlan, opts: RunOptions = {}): Promise<Sh
     log(`pushed ${tip.slice(0, 9)} to ${upstream}`);
     await leased?.();
     leased = null;
+    await notifySwept({ root, plan, out, from: landedFrom, tip, upstream, post: opts.post, log });
 
     // 8. The rest of the deploys.
     for (const step of steps.filter((s) => s.stage === "after_push")) {
@@ -673,7 +725,8 @@ export async function runPlan(plan: ShipPlan, opts: RunOptions = {}): Promise<Sh
 
 async function gitPush(root: string, remote: string, refspec: string): Promise<{ ok: true } | { ok: false; error: string }> {
   try {
-    await execFileAsync("git", ["-C", root, "push", "--quiet", remote, refspec], { encoding: "utf-8" });
+    // CODECAST_SHIP_PUSH tells the repository's pre-push hook this is the ship's own push, not a hand push.
+    await execFileAsync("git", ["-C", root, "push", "--quiet", remote, refspec], { encoding: "utf-8", env: { ...process.env, CODECAST_SHIP_PUSH: "1" } });
     return { ok: true };
   } catch (err) {
     const text = String((err as { stderr?: string })?.stderr || (err as Error)?.message || err).trim();
