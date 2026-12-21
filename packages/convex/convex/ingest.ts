@@ -26,6 +26,7 @@ import { nextShortId } from "./counters";
 import { resolveWorkspaceProject } from "./lib/projectRef";
 import { withCiRun } from "@codecast/shared/contracts/volumeWatch";
 import { announceDeploy, releaseSha } from "./ingestDeploys";
+import { withoutOptedOut } from "./lib/ingestOptOut";
 import { appSourceIn, refreshAppManifestSoon } from "./lib/appSource";
 import { markConnectionLost } from "./lib/sourceHealth";
 import { linkReplayToGroup, upsertReplayManifest } from "./lib/replayWrites";
@@ -1013,9 +1014,13 @@ export const applyBatch = internalMutation({
     old_key: v.optional(v.boolean()),
   },
   handler: async (ctx, args): Promise<{ accepted: number; dropped: number; transitions: number; folded: number }> => {
-    const items = JSON.parse(args.items_json) as IngestItem[];
+    const sent = JSON.parse(args.items_json) as IngestItem[];
     const source = await ctx.db.get(args.source_id);
-    if (!source || source.status === "paused") return { accepted: 0, dropped: items.length, transitions: 0, folded: 0 };
+    if (!source || source.status === "paused") return { accepted: 0, dropped: sent.length, transitions: 0, folded: 0 };
+    // What a person who opted out of telemetry sent is neither stored nor counted as the source's drops: answered
+    // as accepted, so the SDK that posted it does not retry (lib/ingestOptOut.ts).
+    const items = await withoutOptedOut(ctx, sent);
+    if (!items.length) return { accepted: sent.length, dropped: 0, transitions: 0, folded: 0 };
     const now = Date.now();
     const envelope = { release: args.release, environment: args.environment };
 
@@ -1069,7 +1074,7 @@ export const applyBatch = internalMutation({
       last_event_at: now,
       ...(args.old_key ? { old_key_last_at: now, old_key_events: (s.old_key_events ?? 0) + items.length } : {}),
     }), now);
-    return { accepted: items.length, dropped: 0, transitions, folded };
+    return { accepted: sent.length, dropped: 0, transitions, folded };
   },
 });
 

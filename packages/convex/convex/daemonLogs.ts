@@ -8,6 +8,7 @@ import { getSystemConfig } from "./systemConfig";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { isStaff } from "./lib/staff";
 import { noticeDownAdminDaemons } from "./teamHosts";
+import { rowOptedOut, userOptedOut } from "./lib/telemetryOptOut";
 
 const MAX_LOGS_PER_BATCH = 100;
 const MAX_MESSAGE_LENGTH = 2000;
@@ -60,6 +61,9 @@ export const insertBatch = mutation({
     if (!auth) {
       throw new Error("Unauthorized: invalid API token");
     }
+    // A person who opted out of telemetry (users.telemetry_opt_out) sends nothing the server keeps. Answered as
+    // a success with nothing inserted, so the daemon, which would retry an error, drops the batch and moves on.
+    if (await userOptedOut(ctx, auth.userId)) return { inserted: 0 };
 
     const logs = args.logs
       .slice(0, MAX_LOGS_PER_BATCH)
@@ -389,6 +393,8 @@ export const checkDaemonHealth = internalMutation({
     for (const user of activeUsers) {
       const silenceDuration = now - (user.last_heartbeat ?? 0);
       if (silenceDuration < OFFLINE_THRESHOLD_MS) continue;
+      // An opted-out person's daemon writes no log, and neither does the server on its behalf.
+      if (rowOptedOut(user)) continue;
 
       // Only alert once per offline episode: check if the most recent log for this
       // user is already an offline alert (meaning we already noticed this outage)
