@@ -502,8 +502,10 @@ describe("downloading the builder artifacts", () => {
         put(name, `an older release's ${name}, a different length`);
         artifacts[name] = { sha256: createHash("sha256").update(bytes).digest("hex"), size: bytes.length };
         if (name.startsWith("codecast-darwin-")) {
-          put(`cli/staging/v1.2.4/${name}`, bytes);
-          snapshot.push([name, "staging", `"${createHash("md5").update(bytes).digest("hex")}"`, "2026-12-19T00:00:00Z", bytes.length].join("\t"));
+          // The cut stages the darwin pair zstd-compressed; the download unpacks them and checks the manifest's hash.
+          const packed = Bun.zstdCompressSync(Buffer.from(bytes), { level: 9 });
+          writeFileSync(join(r2, `cli/staging/v1.2.4/${name}.zst`.replaceAll("/", "__")), packed);
+          snapshot.push([`${name}.zst`, "staging", `"${createHash("md5").update(packed).digest("hex")}"`, "2026-12-19T00:00:00Z", packed.length].join("\t"));
         } else {
           writeFileSync(join(root, "cli-build-output", name), bytes, { mode: 0o755 });
         }
@@ -542,6 +544,8 @@ esac
       expect(out + err).not.toContain("changed while the release snapshot was downloading");
       expect(code).toBe(0);
       expect(readFileSync(join(root, "cli-release/codecast-windows-x64.exe"), "utf8")).toBe("new codecast-windows-x64.exe");
+      expect(readFileSync(join(root, "cli-release/codecast-darwin-arm64"), "utf8")).toBe("new codecast-darwin-arm64");
+      expect(existsSync(join(root, "cli-release/codecast-darwin-arm64.zst"))).toBe(false);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
