@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { anthropicBody } from '../../../convex/convex/lib/anthropic';
 import { CALL_MODEL } from '../models';
 import type { SurfaceRequest } from '../surface';
-import { postCall } from './apiCall';
+import { keychainKey, postCall, vaultKey } from './apiCall';
 import { readCallRun } from './dryRun';
 
 const realFetch = globalThis.fetch;
@@ -51,6 +51,8 @@ describe('a call rep posted with the evals key', () => {
     const run = join(mkdtempSync(join(tmpdir(), 'evals-apicall-')), 'run');
     expect(await postCall(req, run, 'sk-test')).toBe(0);
     expect(sent).toHaveLength(2);
+    // The run keeps each try's answer, so a rate limit shows even when the rep succeeded.
+    expect(JSON.parse(readFileSync(join(run, 'out.json'), 'utf8')).attempts.map((a: { status: number }) => a.status)).toEqual([429, 200]);
 
     fakeApi([{ status: 400, body: { error: { message: 'max_tokens too small' } } }]);
     const bad = join(mkdtempSync(join(tmpdir(), 'evals-apicall-')), 'run');
@@ -87,4 +89,36 @@ describe('a call rep posted with the evals key', () => {
     expect(await postCall(req, run, 'sk-test')).toBe(1);
     expect(readCallRun(req, run, 1, 5).harnessFailure).toContain('API error 529');
   }, 60_000);
+});
+
+describe('the evals key from the macOS keychain', () => {
+  const answer = (r: { status: number | null; stdout?: string; error?: Error }) => () => ({ stdout: '', ...r });
+
+  test('reads the key, and an item that is not there is no key', () => {
+    expect(keychainKey(answer({ status: 0, stdout: 'sk-ant-x\n' }))).toBe('sk-ant-x');
+    expect(keychainKey(answer({ status: 44 }))).toBeNull();
+  });
+
+  test('a locked keychain that never answers stops the run with what to do, instead of hanging it or falling back to another request', () => {
+    const timedOut = Object.assign(new Error('spawnSync security ETIMEDOUT'), { code: 'ETIMEDOUT' });
+    expect(() => keychainKey(answer({ status: null, error: timedOut }))).toThrow(/locked; log in on this Mac/);
+  });
+});
+
+describe('the evals key from the vault, off macOS', () => {
+  const answer = (r: { status: number | null; stdout?: string; error?: Error }) => () => ({ stdout: '', ...r });
+
+  test('reads the key from stdout, and a vault without it is no key', () => {
+    let seen: string[] = [];
+    expect(vaultKey((_cmd, args) => ((seen = args), { status: 0, stdout: 'sk-ant-v\n', error: undefined }))).toBe('sk-ant-v');
+    expect(seen.slice(0, 3)).toEqual(['vault', 'get', 'codecast-evals-anthropic-key']);
+    expect(vaultKey(answer({ status: 1 }))).toBeNull();
+    expect(vaultKey(answer({ status: null, error: Object.assign(new Error('spawnSync cast ENOENT'), { code: 'ENOENT' }) }))).toBeNull();
+  });
+
+  test('a read waiting on a person, or one that never answers, stops the run instead of scoring nothing', () => {
+    expect(() => vaultKey(answer({ status: 3 }))).toThrow(/approval/);
+    const timedOut = Object.assign(new Error('spawnSync cast ETIMEDOUT'), { code: 'ETIMEDOUT' });
+    expect(() => vaultKey(answer({ status: null, error: timedOut }))).toThrow(/did not hand over/);
+  });
 });
