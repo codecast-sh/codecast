@@ -92,6 +92,7 @@ import { slackSend } from "./lib/slackSend";
 import { CHEAP_MODEL, postMessages, replyText, type SurfaceRequest } from "./lib/anthropic";
 import { callTranscriptPreamble, type CallSummaryKind } from "./lib/callNotes";
 import { mintRealtimeSecret, type RealtimeSession } from "./lib/realtimeMint";
+import { serverOwns, releaseScribe } from "./callScribe";
 import { vendorRefusalFromDb } from "./lib/vendorGuard";
 import { SEGMENT_WRITE_BATCH, parseTranscriptionSegments, transcribeAudio } from "./lib/recordingTranscription";
 export { parseTranscriptionSegments };
@@ -102,7 +103,7 @@ export { deliveryClientId, type Route };
 import { routeScreen } from "./lib/shareFrames";
 import { unsentScreenEvents } from "./lib/shareFrameRows";
 import { callSpeakerValidator, lineSpeakerNames } from "./lib/callSpeakers";
-import { callFilmed, callTasks, getCallCore, listCallsCore, listPersonalCallsCore, resolveCallRef, routeView, shapeCallRow } from "./callReads";
+import { segmentTime, callFilmed, callTasks, getCallCore, listCallsCore, listPersonalCallsCore, resolveCallRef, routeView, shapeCallRow } from "./callReads";
 import { canReadCall } from "./lib/callReadAccess";
 import { campplusEngine, runSpeechPipeline, scribeWordsSource } from "./lib/speechPipeline";
 import {
@@ -418,6 +419,7 @@ export const start = mutation({
       await ensureOwnRoute(ctx, live, userId);
       const now = Date.now();
       const elapsed_ms = Math.max(0, now - live.started_at);
+      if (await serverOwns(ctx, live._id)) return { transcript_id: live._id, existing: true, role: "observer" };
       // A record a Record press made has an owner but no scribe yet: the
       // presser may be on a phone, which never scribes, so the first client
       // that asks takes the seat, whoever pressed.
@@ -762,6 +764,7 @@ export const appendSegments = mutation({
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
     const t = await requireOwnLiveTranscript(ctx, userId, args.transcript_id);
+    if (await serverOwns(ctx, t._id)) throw new Error("The server is transcribing this call");
     return { last_seq: await writeSegments(ctx, t, args.segments) };
   },
 });
@@ -1145,6 +1148,7 @@ export async function endTranscript(
   endedAt: number = Date.now(),
 ): Promise<void> {
   if (t.status === "ended") return;
+  await releaseScribe(ctx, t._id);
   // The huddle is over, so is its video. Usually already stopped when the
   // room emptied (calls.leaveRoom); this covers the record the orphan sweep
   // or a later join ends.
@@ -2106,7 +2110,7 @@ async function callRefCore(
         text: s.text,
         t0: s.t0,
         t1: s.t1,
-        at: s._creationTime,
+        at: segmentTime(t, s),
       })),
     },
   };

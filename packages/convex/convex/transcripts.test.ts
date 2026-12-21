@@ -1,3 +1,4 @@
+import { segmentTime } from "./callReads";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { getFunctionName } from "convex/server";
 import {
@@ -728,7 +729,8 @@ describe("the orphan sweep dates the end from seats, never from a prewarm", () =
             const eqs: Array<[string, any]> = [];
             builder({ eq(f: string, v: any) { eqs.push([f, v]); return this; } });
             const src = t === "transcripts" ? transcripts : t === "call_members" ? callRows : [];
-            return { collect: async () => src.filter((r: any) => eqs.every(([f, v]) => String(r[f]) === String(v))) };
+            const matches = src.filter((r: any) => eqs.every(([f, v]) => String(r[f]) === String(v)));
+            return { collect: async () => matches, unique: async () => matches[0] ?? null };
           },
         }),
         get: async (id: string) => transcripts.find((r) => r._id === id) ?? null,
@@ -2031,4 +2033,10 @@ describe("call references (cl-N)", () => {
     expect((await c.db.get("a" as any)).short_id).toBe("cl-1");
     expect((await c.db.get("b" as any)).short_id).toBe("cl-2");
   });
+});
+
+test("a backfill shows the time spoken instead of the time of the repair", () => {
+  const call = { started_at: 1000, ended_at: 9000 };
+  expect(segmentTime(call, { _creationTime: 100000, t0: 1300 })).toBe(2300);
+  expect(segmentTime(call, { _creationTime: 4100, t0: 1300 })).toBe(4100);
 });

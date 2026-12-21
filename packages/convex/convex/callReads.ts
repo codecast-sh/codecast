@@ -257,7 +257,7 @@ export async function getCallCore(
       text: s.text,
       t0: s.t0,
       t1: s.t1,
-      at: s._creationTime,
+      at: segmentTime(t, s),
     })),
   };
 }
@@ -342,4 +342,15 @@ export async function fromCallWorkspace(ctx: any, userId: Id<"users">, ref: stri
   if (!ref?.trim()) return undefined;
   const call = await resolveCallRef(ctx, userId, ref);
   return call && (await isOwnerOnlyRoom(ctx, call.room_key)) ? "personal" : undefined;
+}
+
+// Backfilled words can arrive hours after hangup. Preserve the live arrival
+// order for chat interleaving, and put late words on the recording clock.
+export function segmentTime(
+  call: { started_at: number; ended_at?: number },
+  line: { _creationTime: number; t0: number },
+): number {
+  return call.ended_at !== undefined && line._creationTime > call.ended_at
+    ? call.started_at + line.t0
+    : line._creationTime;
 }

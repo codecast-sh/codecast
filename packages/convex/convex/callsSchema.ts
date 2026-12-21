@@ -9,6 +9,14 @@ import { chatAttachmentValidator } from "./lib/chatAttachment";
  * transcripts row (schema.ts).
  */
 export const callTables = {
+  // A short-lived reservation. Its id fences late results after a stop or takeover.
+  call_scribes: defineTable({
+    transcript_id: v.id("transcripts"),
+    expires: v.number(),
+    worker: v.optional(v.string()),
+    last_turn: v.optional(v.number()),
+    roster: v.array(v.object({ id: v.string(), name: v.string(), left: v.optional(v.number()) })),
+  }).index("by_transcript", ["transcript_id"]),
   // A call's video: one row per file LiveKit Egress writes for it, on the
   // call's record (a call IS a transcripts row). The model, the time rule and
   // the vocabulary live in shared/contracts/callRecordings.ts; in short:
