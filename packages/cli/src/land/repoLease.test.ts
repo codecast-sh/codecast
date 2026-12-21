@@ -113,7 +113,7 @@ describe("holdRepoLease", () => {
     expect(told).toHaveLength(1);
     expect(told[0]).toContain("the landing of 11370a36b7 on MacBook-Pro-182.local holds it");
     expect(told[0]).toMatch(/the server last answered a renewal 12m ago/);
-    expect(told[0]).toMatch(/this machine ran none of its renewals for 12m \(frozen/);
+    expect(told[0]).toMatch(/this machine ran none of its renewals for 12m \(asleep or frozen/);
     expect(lines.some((l) => l.startsWith("this machine ran no renewal of the lease on o/r for 12m"))).toBe(true);
     await lease.release();
   });

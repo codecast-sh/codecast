@@ -5,7 +5,10 @@
 // the machine's other watchers, evicting idle ones to make room. The CLI's own pass is a fresh whole-program tsc that
 // nothing budgets: on 2026-12-21 a Land's deploy.sh started one on offload-2 beside five watchers holding 18 GB of its
 // 31 GB, the host swapped for 30 minutes until the OOM killer ran, and the deploy lost the repository's lease.
-// A plain tsc runs only where cast is missing or gives no answer.
+// A plain tsc runs only where cast is missing. When cast is there but has no verdict (a watcher that died or ran out
+// of memory, a queue that stayed full, a pass that outlived the wait: exits 70, 75, 124), the machine is short of the
+// room a typecheck needs, and a fresh tsc there is the load this avoids, so the check is red with cast's reason and
+// the push waits for a later try.
 //
 // As a script it exits 0 green, 1 red (the diagnostics on stdout).
 
@@ -29,7 +32,8 @@ function capture(cmd: string[], cwd: string, timeoutMs: number): Promise<{ code:
   });
 }
 
-/** `cast check` answers for a project as a JSON row; anything else (no cast, no row) leaves the answer to tsc. */
+/** `cast check`'s answer for the convex project: its JSON row, or (no row) a red result naming why it had none. Null only
+ *  when cast is not installed, the one case a plain tsc answers. */
 export function castCheckVerdict(code: number, stdout: string): CheckResult | null {
   if (code === 127) return null;
   try {
@@ -37,7 +41,8 @@ export function castCheckVerdict(code: number, stdout: string): CheckResult | nu
     const row = rows.find((r) => r.project === "convex") ?? rows[0];
     if (row && typeof row.errors === "number") return { errors: row.errors, diagnostics: row.diagnostics ?? "" };
   } catch { /* not an answer */ }
-  return null;
+  const why = stdout.trim().split("\n").slice(-3).join(" ").slice(0, 400);
+  return { errors: 1, diagnostics: `cast check convex gave no verdict (exit ${code}${why ? `: ${why}` : ""}); not running a fresh tsc beside it on a machine short of room, so try again once it has room` };
 }
 
 export async function typecheck(): Promise<CheckResult> {

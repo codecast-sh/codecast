@@ -99,7 +99,7 @@ fi
 # host out of memory for 30 minutes on 2026-12-21).
 echo "typechecking convex (cast check convex)..." >&2
 if ! bun scripts/typecheck.ts; then
-    echo "REFUSING to deploy: the convex typecheck is red." >&2
+    echo "REFUSING to deploy: the convex typecheck is red, or cast check had no room to run it (above)." >&2
     exit 1
 fi
 
