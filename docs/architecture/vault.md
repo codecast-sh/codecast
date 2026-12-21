@@ -232,7 +232,10 @@ restore, edit, the guards, delete and access. Team admins hold no role by
 being admins: they read any restricted secret's activity and can always change
 its access (the override), which takes a passkey, notifies its managers
 (of who gained or lost use or manage) and is recorded, so no secret is left unmanageable. The person who creates a
-secret, and the one who fills a request, keep manage.
+secret, and the one who fills a request, keep manage, and so does a manager
+changing access: a change that leaves them out keeps their Can manage. A
+manager steps down by setting their own grant to Can use, while someone else
+still manages it.
 
 **The judge.** `lib/secretAccess.ts` `vaultAccessFor` reads the caller's
 memberships and groups once and answers a role per row, reading the team off
@@ -244,7 +247,8 @@ team's redaction version.
 **Who changes what.** Once a restricted secret exists, only a person signed in
 changes its value, name, env, sites or access, or deletes it
 (`heldForPerson`); a token sets access only where a value first lands (create,
-request, fill) and may switch a guard on. A widening goes through the
+a first request, fill: `--only` on a repeated request or a renewal is refused)
+and may switch a guard on. A widening goes through the
 consequential confirm, takes a passkey on a secret with Passkey on, and is held in an
 agent-driven tab; a change that would leave nobody able to manage the secret
 is refused. A sign-in saved again from the person's own Chrome at their ask on
@@ -256,20 +260,25 @@ one-line detail, and a notice to the managers of a change they did not make.
 **Exposure.** Every member's daemon held every team value, so restricting an
 existing secret cannot take back the copies out. At a narrowing, the current
 value is marked `exposed_at` when someone losing use is recorded holding it
-(a read, a sign-in, a daemon copy, a reveal), and each live kept version by the
-same test before it was rotated away. Only a rotate or fill storing a value
+(a read, a sign-in, a daemon copy, a reveal) while it was current, and each
+live kept version by the same test. A value's spans as current
+(`valueWindows`) run from when it was written to its rotation, plus the spans
+it was current before a restore brought it back (`earlier_windows`, on the row
+and carried onto its version when it is rotated away again). Only a rotate or fill storing a value
 whose digest differs clears it; versions keep their digest and mark, so a
 restore brings both back. A sign-in has no digest, so any rotate or fill clears
 its mark (the panel says to sign out its other sessions first). The list and
 the Access section show "Old value out" with Rotate.
 
-**The redaction feed** holds a restricted secret's current value for every
-user with use, and for anyone whose agents read the current value, until the
-next value. A person who lost use and held only a daemon copy stops receiving
-it. A kept value goes to someone without use only when it reached them while
-it was current: from when it became current (`current_from`, stamped as it is
-kept, so a purged or restored neighbour never widens it) until its own
-rotation, the window `markExposure` uses too. `recordRedactionSync` judges every
+**The redaction feed** holds a restricted secret's current value and its kept
+values for every user with use, and the current value for anyone whose agents
+read it, until the next value. A person who lost use and held only a daemon
+copy stops receiving it. A kept value goes to someone without use (a session
+give's reader included) only when it reached them while it was current, over
+the same spans `markExposure` uses: from `current_from`, stamped as it is kept
+so a purged or restored neighbour never widens it, to its rotation, and its
+`earlier_windows`. A restored value therefore stays in the feed of whoever it
+reached before. `recordRedactionSync` judges every
 row again before a value leaves.
 
 **Teammates' instructions** (a tripwire, not a boundary). `session_outside_input`
@@ -297,17 +306,19 @@ a role, a policy or a session answering for them, with the `approve` passkey
 on a passkey secret or an override. **Give for this session** writes an
 approval (`via: "give"`) covering that session and the sessions it launches
 under the same account; **Give always** adds a use grant; **Decline** holds the
-asker's asks for that secret for a day. The answer is read from the option's
+asker's asks for that secret for a day. Deleting the secret withdraws its open
+asks' cards. The answer is read from the option's
 label, so the asker's session cannot edit the card or ask its question again
 over it (`vaultFiled`, as for an Ask first card). The Access section lists live
 session gives with their time left and ×. An agent's `cast vault request` card
 for a secret its viewer cannot use rests as a locked line naming who can use
 it, linked to its Vault detail.
 
-**Leaving.** `endMembership` removes the person's grants, group rows and asks
-in the team, settles each restricted secret as a narrowing, and tells the
-admins about any secret left without a manager; a team being deleted skips the
-events and notices.
+**Leaving.** `endMembership` removes the person's group rows in the team
+whether or not it holds a restricted secret yet; when it does, it removes their
+grants, asks (withdrawing their cards) and session gives on each, settles each
+as a narrowing, and tells the admins about any secret left without a manager.
+Rejoining revives nothing. A team being deleted skips all of it.
 
 ## Surfaces
 

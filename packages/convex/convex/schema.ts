@@ -7059,6 +7059,7 @@ export default defineSchema({
     // metadata edit and is for display. Absent on rows written before it;
     // updated_at stands in until the next write.
     value_updated_at: v.optional(v.number()),
+    earlier_windows: v.optional(v.array(v.object({ from: v.number(), before: v.number() }))), // a restored value's spans as current before it was rotated away (lib/secretFeed.ts valueWindows)
     rotated_at: v.optional(v.number()),
     last_used_at: v.optional(v.number()),
     last_used_by_conversation: v.optional(v.id("conversations")),

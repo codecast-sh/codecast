@@ -108,6 +108,10 @@ export async function endMembership(
   // In this transaction, through runMutation so teams.ts does not load the Vault's writes and the decisions they withdraw.
   const vault = vaultWork ? await ctx.runMutation(internal.vaultAccess.leaveSnapshot, { team_id: teamId }) : [];
   for (const row of rows) await ctx.db.delete(row._id);
+  // Their Vault group rows go whether or not the team holds a restricted secret yet, so rejoining revives no group.
+  if (rows.length && !opts.teamDeleted) {
+    for (const m of await ctx.db.query("team_group_members").withIndex("by_team_user", (q: any) => q.eq("team_id", teamId).eq("user_id", userId)).collect()) await ctx.db.delete(m._id);
+  }
   if (vaultWork) await ctx.runMutation(internal.vaultAccess.afterLeave, { user_id: userId, team_id: teamId, snapshot: vault, actor });
   if (rows.length && "scheduler" in ctx) await scheduleSeatSync(ctx as any, teamId, "member_left");
   if (rows.length) {

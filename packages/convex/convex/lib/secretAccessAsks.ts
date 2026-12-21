@@ -232,3 +232,19 @@ export async function closeAsks(ctx: Ctx, secret: SecretRow, users: ReadonlySet<
   }
   return closed;
 }
+
+/**
+ * Drop asks that can no longer be answered, because the secret is going or the
+ * asker left the team: the ask rows go and an open card is withdrawn with
+ * `reason`, so no session waits on a decision whose Give would do nothing.
+ * Without `userId`, every ask on the secret.
+ */
+export async function dropAccessAsks(ctx: Ctx, secretId: Id<"secrets">, userId: Id<"users"> | undefined, reason: string) {
+  const now = Date.now();
+  const asks: Ask[] = await ctx.db.query("secret_access_asks").withIndex("by_secret_user", (q: any) => (userId ? q.eq("secret_id", secretId).eq("user_id", userId) : q.eq("secret_id", secretId))).collect();
+  for (const ask of asks) {
+    await ctx.db.delete(ask._id);
+    const decision = ask.decision_id ? await ctx.db.get(ask.decision_id) : null;
+    if (decision?.status === "pending") await withdrawCore(ctx as any, decision, now, undefined, reason);
+  }
+}

@@ -12,7 +12,8 @@ import { emitNotification } from "../notificationRouter";
 import { withdrawCore } from "../sessionDecisions";
 import { bumpRedaction, joinNames, recordSecretEvent, refreshApprovalDecision } from "./secretApprovals";
 import { peopleWith, teamAdmins, teamOfWorkspace } from "./secretAccess";
-import { closeAsks } from "./secretAccessAsks";
+import { closeAsks, dropAccessAsks } from "./secretAccessAsks";
+import { eventIn, valueWindows, type ValueWindow } from "./secretFeed";
 import { displayName } from "./displayNames";
 import { accessOf, ROLE_LABEL, type SecretAccess } from "@codecast/shared/contracts/secretAccess";
 
@@ -28,18 +29,9 @@ export const usersWithManage = async (ctx: Ctx, row: Pick<SecretRow, "workspace"
 /** Event kinds that put a value in a person's hands: their agents, their browser, their daemon or their screen. */
 const HOLD_KINDS = ["read", "signed_in", "redaction_sync", "revealed"] as const;
 
-/** Whether `userId` is recorded holding a value: an event of theirs at or after `from`, and before `before` when given. */
-async function held(ctx: Ctx, secretId: Id<"secrets">, userId: string, from: number, before?: number): Promise<boolean> {
-  for (const kind of HOLD_KINDS) {
-    const hit = await ctx.db
-      .query("secret_events")
-      .withIndex("by_secret_actor_kind_at", (q: any) => {
-        const at = q.eq("secret_id", secretId).eq("actor_user_id", userId as Id<"users">).eq("kind", kind).gte("at", from);
-        return before === undefined ? at : at.lt("at", before);
-      })
-      .first();
-    if (hit) return true;
-  }
+/** Whether `userId` is recorded holding a value while it was current: an event of theirs inside one of its spans (valueWindows). */
+async function held(ctx: Ctx, secretId: Id<"secrets">, userId: string, windows: ValueWindow[]): Promise<boolean> {
+  for (const w of windows) if (await eventIn(ctx, secretId, userId as Id<"users">, HOLD_KINDS, w)) return true;
   return false;
 }
 
@@ -51,9 +43,8 @@ async function held(ctx: Ctx, secretId: Id<"secrets">, userId: string, from: num
  */
 async function markExposure(ctx: Ctx, row: SecretRow, losers: string[], now: number): Promise<number> {
   if (!losers.length || row.status !== "ready") return 0;
-  const since = row.value_updated_at ?? row.updated_at;
   let holders = 0;
-  for (const u of losers) if (await held(ctx, row._id, u, since)) holders++;
+  for (const u of losers) if (await held(ctx, row._id, u, valueWindows(row))) holders++;
   if (holders && !row.exposed_at) await ctx.db.patch(row._id, { exposed_at: now });
   // Each kept value was current from its stamp until its own rotation; one kept before the stamp takes the rotation before it
   // (or the secret's creation), which only starts earlier, so it marks more, never less.
@@ -62,7 +53,7 @@ async function markExposure(ctx: Ctx, row: SecretRow, losers: string[], now: num
     if (ver.expires_at <= now || ver.exposed_at) continue;
     const from = ver.current_from ?? (i > 0 ? versions[i - 1].rotated_at : row.created_at);
     for (const u of losers) {
-      if (await held(ctx, row._id, u, from, ver.rotated_at)) {
+      if (await held(ctx, row._id, u, [{ from, before: ver.rotated_at }, ...(ver.earlier_windows ?? [])])) {
         await ctx.db.patch(ver._id, { exposed_at: now });
         break;
       }
@@ -209,7 +200,11 @@ export async function vaultAfterLeave(ctx: Ctx, userId: Id<"users">, teamId: Id<
     if (!row) continue;
     const grants = (row.access?.grants ?? []).filter((g) => String(g.to.user ?? "") !== String(userId));
     if (row.access && grants.length !== row.access.grants.length) await ctx.db.patch(row._id, { access: { ...row.access, grants } });
-    for (const a of await ctx.db.query("secret_access_asks").withIndex("by_secret_user", (q: any) => q.eq("secret_id", row._id).eq("user_id", userId)).collect()) await ctx.db.delete(a._id);
+    await dropAccessAsks(ctx, row._id, userId, `${row.name}: the person who asked left the team`);
+    // A Give for one of their sessions goes too: one made for someone without use would outlive their leaving otherwise.
+    for (const a of await ctx.db.query("secret_approvals").withIndex("by_secret_conversation", (q: any) => q.eq("secret_id", row._id)).collect()) {
+      if (a.via === "give" && String((await ctx.db.get(a.conversation_id))?.user_id) === String(userId)) await ctx.db.delete(a._id);
+    }
     if (!snap.use.has(String(userId))) continue;
     const who = displayName(await ctx.db.get(userId));
     await afterAccessChange(ctx, row._id, snap.use, snap.manage, actor, `${who}: left the team`);
