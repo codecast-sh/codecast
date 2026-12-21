@@ -58,7 +58,9 @@ const answered = (over: Record<string, any> = {}) => ({
   installation_id: 4242,
   account_login: "ashot",
   repository: "ashot/codecast",
+  viewer_user_id: USER,
   viewer_github_token: null,
+  viewer_github_gap: "link",
   viewer_github_login: null,
   ...over,
 });
@@ -159,6 +161,7 @@ describe("hostGitCredential — the credential the helper prints", () => {
     const ctx = {
       runQuery: async (_ref: any, a: any) => { calls.push(["query", a]); return resolved; },
       runAction: async (_ref: any, a: any) => { calls.push(["action", a]); return minted; },
+      runMutation: async (_ref: any, a: any) => { calls.push(["mutation", a]); return true; },
     };
     return {
       calls,
@@ -216,7 +219,14 @@ describe("hostGitCredential — the credential the helper prints", () => {
     try {
       // No linked GitHub account: the question cannot be asked, so nothing is minted.
       const unlinked = act(answered({ personal: false }), { token: "ghs_secret", expires_at: 1234, permissions: { contents: "write" } });
-      expect((await unlinked.result).reason).toContain("could not confirm that you may push");
+      const unlinkedReason = (await unlinked.result).reason;
+      expect(unlinkedReason).toContain("could not confirm that you may push");
+      expect(unlinkedReason).toContain("Connect GitHub in Settings > Accounts and retry");
+      // Linked with the profile only: GitHub is connected, so it is repo access that is missing.
+      const profileOnly = act(answered({ personal: false, viewer_github_gap: "connect" }), { token: "ghs_secret", expires_at: 1234, permissions: { contents: "write" } });
+      const profileReason = (await profileOnly.result).reason;
+      expect(profileReason).toContain("Allow repo access in Settings > Accounts and retry");
+      expect(profileReason).not.toContain("Connect GitHub");
       expect(unlinked.calls.filter((c) => c[0] === "action")).toHaveLength(0);
 
       // A linked account whose token GitHub no longer accepts (401) is told to sign in again, since it is already linked.
@@ -224,7 +234,10 @@ describe("hostGitCredential — the credential the helper prints", () => {
       const revoked = act(answered({ personal: false, viewer_github_token: "gho_dead", viewer_github_login: "armen" }), { token: "ghs_secret", expires_at: 1234, permissions: { contents: "write" } });
       const stale: any = await revoked.result;
       expect(stale.reason).toContain("no longer accepts the sign-in codecast holds for you (armen)");
-      expect(stale.reason).toContain("Reconfigure next to GitHub in codecast Settings, Accounts");
+      expect(stale.reason).toContain("Allow repo access in Settings > Accounts, then retry");
+      expect(stale.reason).not.toMatch(/Reconfigure|Disconnect/);
+      // The dead token is forgotten, so the control shows "Allow repo access" straight away.
+      expect(revoked.calls.filter((c) => c[0] === "mutation")).toEqual([["mutation", { user_id: USER, token: "gho_dead" }]]);
       expect(revoked.calls.filter((c) => c[0] === "action")).toHaveLength(0);
 
       globalThis.fetch = (async (url: any) => {

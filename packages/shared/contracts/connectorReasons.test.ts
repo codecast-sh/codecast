@@ -18,6 +18,12 @@ describe("describeConnectorError (an action's reply)", () => {
     }
   });
 
+  test("a person on the wrong GitHub account is not told to connect again from this account", () => {
+    const line = describeConnectorError("github_wrong_account");
+    expect(line).toBe("That GitHub account is not the one linked to this account.");
+    expect(line).not.toContain("Connect again");
+  });
+
   test("a provider's cancel and ours read the same", () => {
     expect(describeConnectorError("access_denied")).toBe(describeConnectorError("denied"));
   });

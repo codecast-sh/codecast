@@ -47,12 +47,16 @@ import { teamDeleteFallback } from "../../../lib/teamDeleteFallback";
 import { clearSettingsAnchor, peekSettingsAnchor } from "../../../lib/settingsSections";
 import { useQueryNoThrow } from "../../../hooks/useQueryNoThrow";
 import { modernPill } from "../../../components/ui/modernLook";
+import { GithubConnectControl } from "../../../components/settings/GithubAccess";
+import { useGithubConnectReturn } from "../../../lib/githubConnectReturn";
+import { githubConnectOffer } from "@codecast/shared/contracts/githubScopes";
 
 export default function TeamPage() {
   const router = useRouter();
   // Store-backed read: a populated cache paints the panel synchronously
   // instead of blanking it for the getCurrentUser round trip.
   const { user } = useCurrentUser();
+  useGithubConnectReturn(toast.error);
   const activeTeamId = useInboxStore((s) => s.clientState.ui?.active_team_id) as Id<"teams"> | undefined;
   const effectiveTeamId = activeTeamId;
   const team = useInboxStore((s) => s.teams.find((t) => t?._id === effectiveTeamId));
@@ -399,6 +403,7 @@ export default function TeamPage() {
           title="GitHub org sync"
           icon={Github}
           description="Import members from a GitHub organization to your team."
+          actions={<GithubConnectControl user={user} need="read:org" returnTo="/settings/team" label="Allow org access" />}
         >
           <SettingsField
             label="Organization"
@@ -427,7 +432,7 @@ export default function TeamPage() {
               />
               <Button
                 onClick={handleSyncGithubOrg}
-                disabled={!githubOrgName.trim() || isSyncingGithub}
+                disabled={!githubOrgName.trim() || isSyncingGithub || githubConnectOffer(user, "read:org") !== null}
                 size="sm"
                 variant="cyan"
               >

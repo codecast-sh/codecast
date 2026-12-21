@@ -1219,9 +1219,11 @@ export const syncGithubOrg = action({
     if (!isAdmin) {
       throw new Error("Only admins can sync GitHub organizations");
     }
-    const githubToken: string | null = await ctx.runQuery(internal.users.githubTokenForCaller, {});
+    // Listing an organization's members needs `read:org`, which sign-in no
+    // longer asks for: Settings > Team offers the connect step before this runs.
+    const githubToken: string | null = await ctx.runQuery(internal.users.githubTokenForCaller, { need: "read:org" });
     if (!githubToken) {
-      throw new Error("GitHub account not connected");
+      throw new Error("GitHub account not connected with organization access");
     }
 
     // GitHub pages this list (30 a page by default): read every page, or an

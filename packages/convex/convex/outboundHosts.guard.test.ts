@@ -19,6 +19,7 @@ const ALLOWED: Record<string, { vendor: Vendor; receives: string }> = {
   "api.elevenlabs.io": { vendor: "elevenlabs", receives: "voice note audio: Scribe words and speakers for teams with voice_speakers (lib/elevenlabs, gated by lib/vendorGuard)" },
   "slack.com": { vendor: "slack", receives: "the team's own Slack workspace (its Slack plan must carry a BAA; ct-87104)" },
   "api.github.com": { vendor: "github", receives: "the team's own GitHub repos: org membership, deploy targets" },
+  "github.com": { vendor: "github", receives: "the GitHub connect step's code exchange: the OAuth code and the app's client secret, no transcript content (lib/githubConnect)" },
   "api.linear.app": { vendor: "linear", receives: "the team's own Linear workspace, issues the team links" },
   "www.googleapis.com": { vendor: "google", receives: "the person's own connected Google Calendar: their OAuth token and a week's time window; reads back event times, titles and meeting links (meetingCalendar)" },
   "exp.host": { vendor: "expo", receives: "push notifications to the team's phones (bodies must carry no transcript text for regulated teams)" },

@@ -6,6 +6,8 @@ import { belongsToSearchRepository, scopedRepoSearch } from "./lib/repoSearch";
 import { extractSessionTrailer } from "@codecast/shared/blame";
 import { isRevokedGithubToken } from "./lib/githubRest";
 import { internalMutation } from "./functions";
+import { getAuthUserId } from "@convex-dev/auth/server";
+import { githubConnectUrl } from "./lib/githubConnect";
 
 const GITHUB_API_BASE = "https://api.github.com";
 
@@ -1735,7 +1737,38 @@ export const forgetRevokedGithubToken = internalMutation({
   handler: async (ctx, args): Promise<boolean> => {
     const user = await ctx.db.get(args.user_id);
     if (!user || user.github_access_token !== args.token) return false;
-    await ctx.db.patch(args.user_id, { github_access_token: undefined });
+    await ctx.db.patch(args.user_id, { github_access_token: undefined, github_scopes: undefined });
     return true;
+  },
+});
+
+/**
+ * The connect step's first half: the URL that sends the signed-in person to GitHub to allow `repo read:org`.
+ * `return_to` is the in-app page the callback lands on (GITHUB_RETURN_PATHS). Refusals are stable codes.
+ */
+export const connectGithubUrl = action({
+  args: { return_to: v.optional(v.string()) },
+  handler: async (ctx, args): Promise<{ ok: boolean; url?: string; error?: string }> => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) return { ok: false, error: "signed_out" };
+    return await githubConnectUrl(String(userId), args.return_to);
+  },
+});
+
+/**
+ * The connect step's second half, called by its callback with a token GitHub just issued. It is stored only when
+ * the GitHub account behind it is the one already linked to this user, so a relayed authorize URL cannot put a
+ * victim's token on someone else's row. The scopes GitHub reports are stored with it (shared/contracts/githubScopes).
+ */
+export const storeGithubGrant = internalMutation({
+  args: { user_id: v.string(), github_id: v.string(), token: v.string(), scopes: v.array(v.string()) },
+  handler: async (ctx, args): Promise<{ ok: boolean; error?: string }> => {
+    const userId = ctx.db.normalizeId("users", args.user_id);
+    const user = userId ? await ctx.db.get(userId) : null;
+    if (!userId || !user) return { ok: false, error: "not_found" };
+    if (!user.github_id) return { ok: false, error: "not_linked" };
+    if (user.github_id !== args.github_id) return { ok: false, error: "github_wrong_account" };
+    await ctx.db.patch(userId, { github_access_token: args.token, github_scopes: args.scopes });
+    return { ok: true };
   },
 });

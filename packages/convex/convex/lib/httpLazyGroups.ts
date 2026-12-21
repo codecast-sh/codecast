@@ -4,6 +4,7 @@
 // fails when this list and what it registers differ.
 import type { HttpRouter } from "convex/server";
 import type { LazyRoute } from "./lazyHttp";
+import { GITHUB_CONNECT_CALLBACK_PATH } from "./httpPaths";
 
 const cli = (path: string): LazyRoute[] => [
   { path, method: "POST" },
@@ -13,7 +14,9 @@ const cli = (path: string): LazyRoute[] => [
 export type LazyRouteGroup = { routes: readonly LazyRoute[]; load: () => Promise<(router: HttpRouter) => void> };
 
 export const LAZY_ROUTE_GROUPS = {
-  // Convex Auth's OpenID discovery, keys and OAuth sign-in (auth.ts).
+  // Convex Auth's OpenID discovery, keys and OAuth sign-in (auth.ts), and the
+  // GitHub connect callback beside it (lib/githubConnect.ts), an exact path the
+  // router tries before the auth library's prefix.
   auth: {
     routes: [
       { path: "/.well-known/openid-configuration", method: "GET" },
@@ -21,10 +24,15 @@ export const LAZY_ROUTE_GROUPS = {
       { pathPrefix: "/api/auth/signin/", method: "GET" },
       { pathPrefix: "/api/auth/callback/", method: "GET" },
       { pathPrefix: "/api/auth/callback/", method: "POST" },
+      { path: GITHUB_CONNECT_CALLBACK_PATH, method: "GET" },
     ],
     load: async () => {
       const { auth } = await import("../auth");
-      return (router) => auth.addHttpRoutes(router);
+      const { githubConnectCallback } = await import("./githubConnect");
+      return (router) => {
+        auth.addHttpRoutes(router);
+        router.route({ path: GITHUB_CONNECT_CALLBACK_PATH, method: "GET", handler: githubConnectCallback });
+      };
     },
   },
   // Self-hosted pushes and Live Activities (lib/pushRelayRoutes.ts).

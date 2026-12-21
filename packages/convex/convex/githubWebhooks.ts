@@ -19,6 +19,7 @@
 import { fitWebhookPayload } from "./lib/webhookPayload";
 import { recordLanded } from "./lib/taskLanded";
 import { v } from "convex/values";
+import { githubTokenFor } from "@codecast/shared/contracts/githubScopes";
 import { scheduleTriggerMatch } from "./lib/triggerMatch";
 import { internalMutation, internalAction, internalQuery } from "./functions";
 import { internal, api } from "./_generated/api";
@@ -1779,7 +1780,7 @@ export const getAuthorTokenForPR = internalQuery({
     for (const sessionId of pr.linked_session_ids) {
       const conversation = await ctx.db.get(sessionId);
       if (conversation && String(conversation.user_id) === String(authorId)) {
-        return (await ctx.db.get(authorId))?.github_access_token ?? null;
+        return githubTokenFor(await ctx.db.get(authorId), "repo");
       }
     }
     return null;
@@ -1988,7 +1989,8 @@ export const postPRCommentIfNeeded = internalMutation({
     }
 
     const user = await ctx.db.get(conversation.user_id);
-    if (!user?.github_access_token) {
+    const commentToken = githubTokenFor(user, "repo");
+    if (!user || !commentToken) {
       return { posted: false, reason: "No GitHub access token available" };
     }
 
@@ -2004,7 +2006,7 @@ export const postPRCommentIfNeeded = internalMutation({
         repository: args.repository,
         pr_number: args.pr_number,
         comment_body: commentBody,
-        github_access_token: user.github_access_token,
+        github_access_token: commentToken,
         user_id: conversation.user_id,
       });
 

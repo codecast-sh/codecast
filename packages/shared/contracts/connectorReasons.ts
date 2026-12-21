@@ -50,6 +50,10 @@ const REASONS: Readonly<Record<string, string>> = {
   bad_token: "That confirmation link doesn't match this connection. Connect again.",
   wrong_account:
     "That connection was started from a different account, so it was discarded and the grant revoked. Connect again from this account.",
+  // The GitHub connect step (convex/lib/githubConnect.ts): the account must already be linked, and the grant is revoked when refused.
+  not_linked: "Link GitHub to this account first.",
+  github_wrong_account: "That GitHub account is not the one linked to this account.",
+  github_exchange_failed: "GitHub didn't finish the connection. Try again.",
   confirm_failed: "The connection couldn't be confirmed. Connect again.",
   exchange_failed: "Google didn't finish the sign-in. Connect again.",
   profile_failed: "Google didn't say which account was connected. Connect again.",

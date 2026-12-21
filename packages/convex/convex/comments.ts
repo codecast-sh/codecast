@@ -1,5 +1,6 @@
 import { mutation, query, internalMutation } from "./functions";
 import { v } from "convex/values";
+import { githubTokenFor } from "@codecast/shared/contracts/githubScopes";
 import { codeAnchorValidator } from "./lib/codeAnchorValidator";
 import type { CodeAnchorText } from "@codecast/shared/comments";
 import { pullRequestsLinkedToConversation } from "./lib/prSessions";
@@ -612,14 +613,15 @@ async function executeCreateComment(
     }
   }
   const githubUser = pullRequest ? await ctx.db.get(userId) : null;
-  if (pullRequest && githubUser?.github_access_token) {
+  const githubToken = pullRequest ? githubTokenFor(githubUser, "repo") : null;
+  if (pullRequest && githubToken) {
     await ctx.scheduler.runAfter(0, internal.githubApi.postCommentToGitHub, {
       repository: pullRequest.repository,
       pr_number: pullRequest.number,
       content: args.content,
       file_path: args.file_path,
       line_number: args.line_number,
-      github_access_token: githubUser.github_access_token,
+      github_access_token: githubToken,
       comment_id: commentId,
     });
   }

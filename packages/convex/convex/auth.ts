@@ -15,6 +15,7 @@ import { convexAuth } from "@convex-dev/auth/server";
 // on the wrapped builder's import graph.
 import { query } from "./_generated/server";
 import { createAuthConfig } from "@platform/auth/convex";
+import { GITHUB_SIGN_IN_SCOPES, parseGithubScopes } from "@codecast/shared/contracts/githubScopes";
 import { internal } from "./_generated/api";
 import { advanceCurrentUserViewRevision } from "./principalViewRevisions";
 import { deliver } from "./emails/send";
@@ -35,8 +36,10 @@ export function codecastAuthConfig() {
     // Basic profile only (openid email profile). Mail and calendar access is
     // a separate, incremental connect (googleOAuth.ts), never part of sign-in.
     ...(googleSignInConfigured() ? { google: {} } : {}),
+    // Basic profile only, like Google above. `repo read:org` come from the
+    // separate connect step (lib/githubConnect.ts) when a feature needs them.
     github: {
-      scope: "read:user user:email repo read:org",
+      scope: GITHUB_SIGN_IN_SCOPES.join(" "),
       profile(profile: any, tokens: any) {
         return {
           id: String(profile.id),
@@ -47,6 +50,8 @@ export function codecastAuthConfig() {
           github_username: profile.login,
           github_avatar_url: profile.avatar_url,
           github_access_token: tokens.access_token,
+          // What GitHub says it granted, stored with the token it belongs to.
+          github_scopes: parseGithubScopes(tokens.scope ?? GITHUB_SIGN_IN_SCOPES.join(" ")),
         };
       },
     },
@@ -78,7 +83,13 @@ export function codecastAuthConfig() {
         await ctx.scheduler.runAfter(0, internal.emails.send.sendWelcome, { email, name });
       }
     },
-    async onUserUpdated(ctx, { userId }) {
+    async onUserUpdated(ctx, { userId, patch }) {
+      // A sign-in only fills fields that are empty. A person who holds a token
+      // from before scopes were recorded keeps it (and its wide grant), so the
+      // basic scopes of this sign-in must not be written beside it.
+      if ("github_scopes" in patch && !("github_access_token" in patch)) {
+        await ctx.db.patch(userId, { github_scopes: undefined });
+      }
       await advanceCurrentUserViewRevision(ctx.db as any, userId as any);
     },
   });

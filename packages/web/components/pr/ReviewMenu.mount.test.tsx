@@ -132,3 +132,18 @@ describe("Review popover: send to session", () => {
     expect(toasts).toEqual([{ kind: "success", text: "2 notes sent to the session and resolved" }]);
   });
 });
+
+describe("Review popover: a refusal for want of GitHub access", () => {
+  test("a profile-only reviewer gets the connect control beside the toast, a person with no link gets a link", async () => {
+    answers["reviews:submitPending"] = () => ({ error: "A review goes out under your own GitHub account. Allow repo access in Settings > Accounts, or review on github.com.", github_gap: "connect" });
+    await press(button("Submit review"));
+    expect(toasts[0].text).toContain("Allow repo access in Settings > Accounts");
+    expect(document.querySelector("[data-pr-github-gap]")?.getAttribute("data-pr-github-gap")).toBe("connect");
+
+    answers["reviews:submitPending"] = () => ({ error: "A review goes out under your own GitHub account. Connect GitHub in Settings > Accounts, or review on github.com.", github_gap: "link" });
+    await press(button("Submit review"));
+    const gap = document.querySelector("[data-pr-github-gap]")!;
+    expect(gap.getAttribute("data-pr-github-gap")).toBe("link");
+    expect(gap.querySelector("a")?.getAttribute("href")).toBe("/settings/accounts");
+  });
+});

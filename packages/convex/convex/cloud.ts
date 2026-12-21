@@ -28,6 +28,7 @@ import { checkoutInUseMessage, CLOUD_AUTOSCALE_MAX_EXTRA_CHOICES, CLOUD_HOST_ACT
 import { resolveConversationRefRanked } from "./conversationSessionLookup";
 import { cloudHostReportValidator, cloudPlacementProgressValidator, hostReadinessValidator, localMirrorFields } from "./lib/cloudHostValidators";
 import { cloudSeedArg, cloudWorkspaceValidator, findSharedCheckoutOccupant } from "./cloudPlacement";
+import { githubAccessAdvice, githubAccessGap, githubTokenFor } from "@codecast/shared/contracts/githubScopes";
 
 // The park/prepare logic moved to cloudPlacement.ts (a leaf every creator can
 // import); re-exported here for older importers.
@@ -655,7 +656,9 @@ export const hostGitInstallation = internalQuery({
     const user = await ctx.db.get(userId);
     return {
       ...resolved,
-      viewer_github_token: user?.github_access_token ?? null,
+      viewer_user_id: userId,
+      viewer_github_token: githubTokenFor(user, "repo"),
+      viewer_github_gap: githubAccessGap(user, "repo"),
       viewer_github_login: user?.github_username ?? null,
     };
   },
@@ -666,7 +669,10 @@ export type HostGitInstallationAnswer = {
   account_login: string;
   personal: boolean;
   repository: string;
+  viewer_user_id: Id<"users">;
   viewer_github_token: string | null;
+  /** Why there is no token: not linked, or linked without repo access. Null when there is one. */
+  viewer_github_gap?: "link" | "connect" | null;
   viewer_github_login: string | null;
 };
 
@@ -743,14 +749,20 @@ export const hostGitCredential = action({
     // own installation needs no second opinion: it is their access already.
     if (!resolved.personal) {
       const allowed = await viewerCanPush(resolved.repository, resolved.viewer_github_token);
+      // GitHub refused the token itself: forget it, so Settings > Accounts offers "Allow repo access" at once.
+      if (allowed === "expired" && resolved.viewer_github_token) {
+        await ctx.runMutation(internal.githubApi.forgetRevokedGithubToken, { user_id: resolved.viewer_user_id, token: resolved.viewer_github_token });
+      }
       if (allowed !== true) {
         const who = resolved.viewer_github_login ? ` (${resolved.viewer_github_login})` : "";
         return {
           reason: allowed === false
             ? `your GitHub account${who} cannot push to ${resolved.repository}, so the ${resolved.account_login} installation will not push for you`
             : allowed === "expired"
-            ? `GitHub no longer accepts the sign-in codecast holds for you${who}, so it cannot confirm you may push to ${resolved.repository}. Press Reconfigure next to GitHub in codecast Settings, Accounts, then retry`
-            : `the ${resolved.account_login} installation covers ${resolved.repository}, but GitHub could not confirm that you may push there. Link your GitHub account in codecast settings and retry`,
+            ? `GitHub no longer accepts the sign-in codecast holds for you${who}, so it cannot confirm you may push to ${resolved.repository}. ${githubAccessAdvice("connect", "repo")}, then retry`
+            : `the ${resolved.account_login} installation covers ${resolved.repository}, but GitHub could not confirm that you may push there. ${
+                resolved.viewer_github_token ? "Retry in a moment" : `${githubAccessAdvice(resolved.viewer_github_gap ?? "link", "repo")} and retry`
+              }`,
         };
       }
     }
