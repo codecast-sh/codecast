@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -7,21 +7,73 @@ import { join } from "node:path";
 // that lacks the scope. A raw read of a user row's `github_access_token` skips
 // that check, so a basic-only token would pass for a wide one. Reads of an
 // action's own `args.github_access_token` or a result's are not user rows.
-const RAW_USER_READ = /(?<!args)(?<!result)\??\.github_access_token\b/g;
+//
+// Three shapes of raw read: `user.github_access_token` (also `user?.`),
+// `user["github_access_token"]`, and a destructure
+// (`const { github_access_token } = user`, renamed or not, from any expression
+// that is not `args` or a `result`). The `?` of an optional chain sits inside
+// each lookbehind, so `args?.github_access_token` is not a user row either.
+const NOT_A_USER_ROW = "(?:args|result)";
+const RAW_USER_READ = new RegExp(
+  [
+    `(?<!${NOT_A_USER_ROW}\\??)\\??\\.github_access_token\\b`,
+    `(?<!${NOT_A_USER_ROW}(?:\\?\\.)?)\\[\\s*["'\`]github_access_token["'\`]\\s*\\]`,
+    `\\{[^{}]*\\bgithub_access_token\\b[^{}]*\\}\\s*=(?![=>])(?!\\s*${NOT_A_USER_ROW}\\b)`,
+  ].join("|"),
+  "g",
+);
+export const rawUserReads = (source: string) => source.match(RAW_USER_READ) ?? [];
 
 // The reads that stay, by file and how many. githubApi: the revoked-token check
-// compares the stored token with the one that failed. githubWebhooks: the team
-// fallback that reads a teammate's token (teamMemberGithubToken) and the
-// session-owner loop beside it in matchPRToConversation, which the change that
-// stops using a teammate's token removes.
-const ALLOWED: Record<string, number> = { "githubApi.ts": 1, "githubWebhooks.ts": 4 };
+// compares the stored token with the one that failed. users: the destructure
+// that strips the token from the row getCurrentUser returns, so no client sees it.
+// githubWebhooks: the team fallback that reads a teammate's token
+// (teamMemberGithubToken) and the session-owner loop beside it in
+// matchPRToConversation. The change that stops using a teammate's token removes
+// them (it is open as #618), so this is "at most": whichever of the two lands
+// second does not turn main red, and the githubWebhooks.ts entry goes then.
+const ALLOWED: Record<string, number> = { "githubApi.ts": 1, "users.ts": 1 };
+const AT_MOST: Record<string, number> = { "githubWebhooks.ts": 4 };
 
 test("every read of a user's GitHub token goes through githubTokenFor", () => {
   const found: Record<string, number> = {};
   for (const file of readdirSync(import.meta.dir, { recursive: true }) as string[]) {
     if (!file.endsWith(".ts") || /\.(test|d)\.ts$/.test(file) || file.startsWith("_generated")) continue;
-    const n = (readFileSync(join(import.meta.dir, file), "utf8").match(RAW_USER_READ) ?? []).length;
+    const n = rawUserReads(readFileSync(join(import.meta.dir, file), "utf8")).length;
     if (n) found[file] = n;
   }
+  for (const [file, cap] of Object.entries(AT_MOST)) {
+    if (found[file] !== undefined) {
+      expect(found[file]).toBeLessThanOrEqual(cap);
+      delete found[file];
+    }
+  }
   expect(found).toEqual(ALLOWED);
+});
+
+describe("the matcher", () => {
+  const hits = (src: string) => rawUserReads(src).length;
+  test("catches the property, optional, destructure and bracket reads of a user row", () => {
+    expect(hits("const t = user.github_access_token;")).toBe(1);
+    expect(hits("const t = user?.github_access_token;")).toBe(1);
+    expect(hits("const { github_access_token } = user;")).toBe(1);
+    expect(hits("const { github_access_token: t } = await ctx.db.get(id);")).toBe(1);
+    expect(hits("const {\n  name,\n  github_access_token: token,\n  ...rest\n} = user;")).toBe(1);
+    expect(hits('const t = user["github_access_token"];')).toBe(1);
+    expect(hits("const t = user?.['github_access_token'];")).toBe(1);
+  });
+  test("leaves an action's own args and a result alone", () => {
+    expect(hits("use(args.github_access_token)")).toBe(0);
+    expect(hits("use(args?.github_access_token)")).toBe(0);
+    expect(hits("use(result.github_access_token)")).toBe(0);
+    expect(hits("use(result?.github_access_token)")).toBe(0);
+    expect(hits('use(args["github_access_token"])')).toBe(0);
+    expect(hits("const { github_access_token } = args;")).toBe(0);
+    expect(hits("const { github_access_token: t } = result;")).toBe(0);
+  });
+  test("does not read a type, a parameter or an object literal as a read", () => {
+    expect(hits("handler: async (ctx, { github_access_token }) => {}")).toBe(0);
+    expect(hits("const x = { github_access_token: token, name };")).toBe(0);
+    expect(hits("args: { github_access_token: v.string() },")).toBe(0);
+  });
 });
