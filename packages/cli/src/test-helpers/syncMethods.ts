@@ -32,7 +32,7 @@ export const KEYED = [
 export const MACHINE = [
   "setUserId", "setApiToken", "reviveRemoteAuthBlocked", "completeLoginFlow", "reportMcpLoginUrl", "reportMcpLoginNotice",
   "completeMcpLogin", "reportLoginFlowUrl", "reportMintFlow", "uploadImage", "uploadBytes", "claimDeviceAccount", "findLocalCheckouts",
-  "getSyncSettings", "getMinCliVersion", "getMinDesktopVersion", "syncLogs", "claimTask", "resolveAgentDefinition",
+  "getSyncSettings", "getMinCliVersion", "getMinDesktopVersion", "claimTask", "resolveAgentDefinition",
   "renewTaskLease", "skipTaskRun", "passTaskPrecheck", "reportCloudHost", "reportRepoIcon", "recordPeerLink",
 ] as const;
 

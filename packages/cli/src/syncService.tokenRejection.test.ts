@@ -80,13 +80,13 @@ describe("isAuthError", () => {
 
 describe("a rejected token stops every loop's calls", () => {
   // One simulated hour of the loops that kept calling on Dec 7, at their
-  // fastest cadence: log upload every 5s, pending-message poll, transcript
+  // fastest cadence: version check every 5s, pending-message poll, transcript
   // ingest and conversation create, all through the daemon's one SyncService.
   async function anHourOfLoops(sync: SyncService): Promise<number> {
     let attempted = 0;
     for (let tick = 0; tick < 720; tick++) {
       attempted += 4;
-      await sync.syncLogs([{ level: "info", message: "beat", timestamp: tick }]);
+      await sync.getMinDesktopVersion();
       await sync.getClient().query("pendingMessages:getPendingMessagesForDaemon" as any, { api_token: "tok", device_id: "d" }).catch(() => {});
       await sync.getClient().query("messages:existingMessageUuids" as any, { api_token: "tok" }).catch(() => {});
       await sync.getClient().mutation("conversations:createConversation" as any, { api_token: "tok" }).catch(() => {});
@@ -121,12 +121,12 @@ describe("a rejected token stops every loop's calls", () => {
     expect(server.calls.length).toBe(5);
   });
 
-  it("a refusal the caller swallows still counts (the log uploader returns null on any error)", async () => {
+  it("a refusal the caller swallows still counts (the version check returns null on any error)", async () => {
     server = refusingServer();
     const sync = makeSync();
     const { state, hooks } = daemonLikeHooks(5);
     sync.setTokenRejectionHooks(hooks);
-    expect(await sync.syncLogs([{ level: "info", message: "x", timestamp: 1 }])).toBeNull();
+    expect(await sync.getMinDesktopVersion()).toBeNull();
     expect(state.failures).toBe(1);
   });
 

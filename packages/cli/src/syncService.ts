@@ -2758,35 +2758,6 @@ export class SyncService {
     }
   }
 
-  async syncLogs(logs: Array<{
-    level: "debug" | "info" | "warn" | "error";
-    message: string;
-    metadata?: {
-      session_id?: string;
-      error_code?: string;
-      stack?: string;
-    };
-    daemon_version?: string;
-    platform?: string;
-    timestamp: number;
-  }>): Promise<{ inserted: number } | null> {
-    if (!this.apiToken || logs.length === 0) {
-      return null;
-    }
-    try {
-      const result = await this.mutate(
-        "daemonLogs:insertBatch" as any,
-        {
-          api_token: this.apiToken,
-          logs,
-        }
-      );
-      return result as { inserted: number };
-    } catch {
-      return null;
-    }
-  }
-
   async createSessionNotification(params: {
     conversation_id: string;
     type: "session_idle" | "permission_request" | "session_error";
