@@ -16,6 +16,7 @@ let prevEnv: string | undefined;
 let prevFetch: typeof fetch;
 let sent: Array<{ url: string; body: Record<string, any> }>;
 
+const src = fs.readFileSync(path.join(import.meta.dir, "daemon.ts"), "utf8");
 const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 const line = (message: string, level: "warn" | "error" = "error") => ({ level, message, timestamp: Date.now() });
 const optOut = (on: boolean) => {
@@ -121,8 +122,54 @@ describe("opting out", () => {
   });
 });
 
+describe("a boot error (review item 2)", () => {
+  test("with uploads on it is queued for the next boot, as on main", () => {
+    enqueue(line("Fatal error: could not take the lock"));
+    expect(queue().map((l) => l.message)).toEqual(["Fatal error: could not take the lock"]);
+  });
+
+  test("main() loads the switch right after the platform check, before the lock, the tmux scrub and the version files", () => {
+    const main = src.slice(src.indexOf("async function main(): Promise<void> {"));
+    const at = (needle: string) => main.indexOf(needle);
+    expect(at("logSwitch = await import(\"./telemetrySwitch.js\")")).toBeGreaterThan(at("daemonSupportedOnPlatform()"));
+    for (const later of ["exitDoNotRestart(\"HOME is not set", "acquireLock()", "scrubTmuxGlobalEnv()", "fs.writeFileSync(VERSION_FILE"]) {
+      expect(at("logSwitch = await import(\"./telemetrySwitch.js\")")).toBeLessThan(at(later));
+    }
+  });
+});
+
+describe("a batch in flight during an opt-out (review item 3)", () => {
+  test.each([
+    ["a server error", () => new Response("no", { status: 500 })],
+    ["a network failure", () => { throw new Error("offline"); }],
+  ])("is not put back after %s", async (_name, fail) => {
+    enqueue(line("in flight"));
+    globalThis.fetch = (async () => {
+      optOut(true);
+      return fail();
+    }) as unknown as typeof fetch;
+    await flush();
+    expect(queue()).toEqual([]);
+    expect(fs.existsSync(queueFile)).toBe(false);
+    optOut(false);
+    globalThis.fetch = (async (url: string, init?: RequestInit) => {
+      sent.push({ url: String(url), body: JSON.parse(String(init?.body)) });
+      return new Response("{}");
+    }) as unknown as typeof fetch;
+    await flush();
+    expect(sent).toEqual([]);
+  });
+
+  test("with uploads still on a failed batch goes back to memory and disk", async () => {
+    enqueue(line("retry me"));
+    globalThis.fetch = (async () => new Response("no", { status: 500 })) as unknown as typeof fetch;
+    await flush();
+    expect(queue().map((l) => l.message)).toEqual(["retry me"]);
+    expect(JSON.parse(fs.readFileSync(queueFile, "utf-8")).map((l: any) => l.message)).toEqual(["retry me"]);
+  });
+});
+
 describe("source", () => {
-  const src = fs.readFileSync(path.join(import.meta.dir, "daemon.ts"), "utf8");
 
   test("the heartbeat reply goes through the switch", () => {
     expect(src).toContain("logSwitch?.noteHeartbeat(data, LOG_QUEUE_FILE)");

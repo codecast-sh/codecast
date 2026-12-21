@@ -1974,14 +1974,17 @@ async function flushRemoteLogsViaHttp(): Promise<void> {
       body: JSON.stringify({ api_token: token, logs: logsWithMeta }),
       signal: AbortSignal.timeout(10_000),
     });
-    if (!response.ok) {
-      remoteLogQueue.unshift(...logsToSend);
-      persistLogQueue();
-    }
+    if (!response.ok) putBack(logsToSend);
   } catch {
-    remoteLogQueue.unshift(...logsToSend);
-    persistLogQueue();
+    putBack(logsToSend);
   }
+}
+
+// A failed batch goes back to memory and disk only while uploads are on: an opt-out that arrived while it was in flight emptied both.
+function putBack(logs: RemoteLog[]): void {
+  if (logsOff()) return;
+  remoteLogQueue.unshift(...logs);
+  persistLogQueue();
 }
 
 function sendLogImmediate(level: LogLevel, message: string, metadata?: RemoteLog["metadata"]): void {
@@ -31551,6 +31554,8 @@ async function main(): Promise<void> {
     console.error(WINDOWS_DAEMON_UNSUPPORTED_MESSAGE);
     process.exit(0);
   }
+  // The log upload switch loads first, so a boot error (lock, tmux scrub, version files) is queued like any other.
+  logSwitch = await import("./telemetrySwitch.js");
 
   // Config error 1: no HOME. CONFIG_DIR is built from it, so an unset HOME sends
   // the pid file, the config and the state file to a relative
@@ -31706,7 +31711,6 @@ async function main(): Promise<void> {
   } catch {}
 
   activeConfig = readConfig();
-  logSwitch = await import("./telemetrySwitch.js");
   loadPersistedLogQueue();
 
   if (harnessRefreshNeeded) {
