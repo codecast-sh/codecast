@@ -18,7 +18,7 @@
 // ct-111127 lost its place 28th in line, and ct-111828 8th, each to a Convex
 // fault whose wording the CLI did not list yet.
 //
-// A holder whose own process is frozen (a machine out of memory, swapping) renews nothing while it is, and the server
+// A holder whose own process is stopped (a laptop asleep, a machine out of memory and swapping) renews nothing while it is, and the server
 // lets the lease lapse to the next in line. Nothing inside the process can renew through that, so the holder says it
 // as it happens: a renewal the timer fires late names how long this machine stopped, a renewal that fails names the
 // fault, and the lease found lost says why (who holds it now, how long since the server last answered), which onLost
@@ -216,7 +216,7 @@ export async function holdRepoLease(post: LeasePost, o: { repository: string; ho
   const markLost = (why: string) => { if (!lost) { lost = true; o.log(`the lease on ${o.repository} is lost: ${why}`); o.onLost?.(why); } };
   const unheard = () => {
     const since = now() - lastHeld;
-    const froze = frozeMs ? `, and this machine ran none of its renewals for ${minutes(frozeMs)} (frozen: out of memory or CPU)` : "";
+    const froze = frozeMs ? `, and this machine ran none of its renewals for ${minutes(frozeMs)} (asleep or frozen)` : "";
     return `the server last answered a renewal ${minutes(since)} ago${froze}`;
   };
   const takenBy = (r: any) => `${r?.holder && r.holder !== "nobody" ? `${r.holder} holds it` : "nobody holds it"}; ${unheard()}, and a lease not renewed for ten minutes goes to the next in line`;
@@ -260,7 +260,7 @@ export async function holdRepoLease(post: LeasePost, o: { repository: string; ho
     lastTick = now();
     if (gap >= 2 * renewMs) {
       frozeMs = Math.max(frozeMs, gap);
-      o.log(`this machine ran no renewal of the lease on ${o.repository} for ${minutes(gap)} (frozen: out of memory or CPU); ${unheard()}`);
+      o.log(`this machine ran no renewal of the lease on ${o.repository} for ${minutes(gap)} (asleep or frozen); ${unheard()}`);
     }
     if (stalled) return;
     await o.progress?.sample().catch(() => {});
