@@ -6,7 +6,7 @@
 // (sessionOwnership, pendingMessages, anything importing ./functions). The
 // grants that read these keys, and the visibility patch that writes them,
 // live in access.ts, which re-exports this file so callers see one layer.
-import { Id } from "../_generated/dataModel";
+import { Doc, Id } from "../_generated/dataModel";
 import { isTeamMember, teamVisibleConvTeam } from "../privacy";
 import { listSessionOwnerIds, listSessionTeamOwnerIds } from "../sessionOwners";
 import { mayBeTeamOwned } from "./viewerTriage";
@@ -241,6 +241,71 @@ export async function workspaceGrantsAccess(
   if (!ws) return false;
   if (ws.type === "personal") return String(ws.userId) === String(userId);
   return await isTeamMember(ctx, userId, ws.teamId);
+}
+
+// A temporary session that something points at becomes permanent (lib/temporarySessions)
+// A temporary session that something outside it now points at becomes
+// permanent: nothing may ever point at a deleted session. These live in this
+// leaf so the write paths that leave such a trace (a commit trailer, a share,
+// a decision) can call them without joining a heavy import cycle or adding a
+// file to a closure that is at its budget.
+//
+// An active session stops its idle clock for good. An expired one, inside its
+// day of grace, comes back too: the trace outlived the hiding, so the hiding
+// ends. Both leave the reason on the row, for the one-line notice.
+type Ctx = { db: any };
+
+/** Why a temporary session stopped being temporary. "kept" is the person's own press, which needs no notice. */
+export type PermanentReason =
+  | "kept"
+  | "subagent"
+  | "child_session"
+  | "task"
+  | "plan"
+  | "doc"
+  | "decision"
+  | "page"
+  | "share"
+  | "commit";
+
+export async function temporaryRowOf(ctx: Ctx, conversationId: unknown): Promise<Doc<"temporary_sessions"> | null> {
+  if (!conversationId) return null;
+  return await ctx.db
+    .query("temporary_sessions")
+    .withIndex("by_conversation", (q: any) => q.eq("conversation_id", conversationId))
+    .first();
+}
+
+/** Make a session permanent. Returns true when it was temporary and now is not; a session that was never temporary, or already permanent, is left alone. */
+export async function makePermanent(ctx: Ctx, conversationId: unknown, reason: PermanentReason): Promise<boolean> {
+  if (typeof ctx.db?.patch !== "function") return false;
+  const row = await temporaryRowOf(ctx, conversationId);
+  if (!row || row.phase === "permanent") return false;
+  const now = Date.now();
+  await ctx.db.patch(row._id, {
+    phase: "permanent",
+    permanent_at: now,
+    permanent_reason: reason,
+    expired_at: undefined,
+    delete_at: undefined,
+    status_before: undefined,
+    // Only a trace the person did not press themselves has a notice to show.
+    ...(reason === "kept" ? { notice_seen_at: now } : {}),
+  });
+  await restoreHidden(ctx, row.conversation_id, row.status_before);
+  return true;
+}
+
+/** Undo what expiry did to the conversation row: unhide it. The agent stays down, as after any close. */
+export async function restoreHidden(ctx: Ctx, conversationId: unknown, statusBefore?: string): Promise<void> {
+  const conv = await ctx.db.get(conversationId);
+  if (!conv || conv.temporary_expired_at === undefined) return;
+  await ctx.db.patch(conv._id, { temporary_expired_at: undefined, inbox_killed_at: undefined, ...(statusBefore ? { status: statusBefore } : {}) });
+}
+
+/** An expired temporary session: hidden everywhere, and no write may bring it back. */
+export function isExpiredTemporary(conv: { temporary_expired_at?: number } | null | undefined): boolean {
+  return conv?.temporary_expired_at !== undefined && conv?.temporary_expired_at !== null;
 }
 
 // Loaded by functions.ts on every entry; keep this file free of function definitions.

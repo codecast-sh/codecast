@@ -39,12 +39,19 @@ export interface InboxRowIdentity {
 // session id is no marker: born wf-<runId>, the daemon can rebind it to a real
 // one. A person's own session that hosts a run carries the run pointer
 // (workflow_run_id) only, never the flag (unmarkRunHosts repaired the old ones).
+//
+// An expired temporary session (temporary_expired_at, set by the server's sweep)
+// is held out of every list the same way, for a day, until its owner keeps it or
+// its rows are deleted. It is the one hiding every list, on the server and in
+// the apps, already asks about; the access check hides it from direct reads.
 export interface RunLogIdentity {
   is_workflow_primary?: boolean | null;
   workflow_run_id?: unknown;
+  temporary_expired_at?: number | null;
 }
 
 export function isRunLog(conv: RunLogIdentity): boolean {
+  if (conv.temporary_expired_at != null) return true;
   return !!conv.is_workflow_primary && !!conv.workflow_run_id;
 }
 

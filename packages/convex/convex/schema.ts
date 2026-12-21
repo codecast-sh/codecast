@@ -7,7 +7,7 @@ import { resourceOffloadIntent } from "./resourceOffloadSchema";
 import { syncOutboxTables } from "./syncOutboxSchema";
 import { pushReceiptTables } from "./pushReceiptsSchema";
 import { projectRepoLinkTables } from "./projectRepoLinksSchema";
-import { conversationPageTables } from "./conversationPagesSchema";
+import { conversationPageTables, temporarySessionTables } from "./conversationPagesSchema";
 import { defineSchema, defineTable } from "convex/server";
 import { authTables } from "@convex-dev/auth/server";
 import { v } from "convex/values";
@@ -1265,6 +1265,8 @@ export default defineSchema({
     // opens or the agent pins (shared isDimmed derives it; a stale stamp is inert).
     inbox_dimmed_at: v.optional(v.number()),
     inbox_killed_at: v.optional(v.number()),
+    // Set when a temporary session expired (temporarySessions): every read hides the row until Keep clears it.
+    temporary_expired_at: v.optional(v.number()),
     // A Close (web/phone): equal to the inbox_dismissed_at it stamped while the
     // row stays closed (shared isClosedSession). Never cleared: an un-hide clears
     // the dismissed stamp, which ends the equality.
@@ -9742,6 +9744,7 @@ export default defineSchema({
   ...pushReceiptTables,
   ...projectRepoLinkTables,
   ...conversationPageTables,
+  ...temporarySessionTables,
   sync_heads: defineTable({
     scope_key: v.string(),
     position: v.number(),
