@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
+import { useCallback, useRef, useSyncExternalStore } from "react";
 import { ownsChatToasts } from "../lib/chatToastWindow";
 import { toast } from "sonner";
 import { useRouter } from "next/navigation";
@@ -18,6 +18,7 @@ import { soundChatMessage } from "../lib/sounds";
 import { channelDisplayName } from "../lib/chatViews";
 import { dmOtherIds, isAgentTurnInFlight } from "@codecast/shared/chat";
 
+import { useMountEffect } from "./useMountEffect";
 import { useWatchEffect } from "./useWatchEffect";
 import { notificationActor } from "../lib/notificationTypes";
 import { memberKind } from "@codecast/shared/team/memberKind";
@@ -118,11 +119,11 @@ export function useChatToasts(): void {
   // one wait that releases them all.
   const heldRef = useRef<Map<string, () => void>>(new Map());
   const cancelHoldRef = useRef<(() => void) | null>(null);
-  useEffect(() => () => {
+  useMountEffect(() => () => {
     cancelHoldRef.current?.();
     cancelHoldRef.current = null;
     heldRef.current.clear();
-  }, []);
+  });
 
   /** Show a card now, or, while the person is writing, once they stop. The
    *  arrival already judged the card; a held one is judged again only on what
