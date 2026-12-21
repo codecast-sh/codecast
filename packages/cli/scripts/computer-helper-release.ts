@@ -30,6 +30,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { COMPUTER_HELPER_BUNDLE_ID, COMPUTER_HELPER_BUNDLE_NAME, buildComputerHelper } from "./build-with-native.js";
+import { machineCacheDir } from "./machine-build-cache.js";
 import { gradeAssessment } from "../src/computer/helperApp.js";
 
 /**
@@ -61,12 +62,17 @@ function run(command: string, argv: string[]): string {
   return output;
 }
 
+/** Where a Mac keeps the helper binaries it compiled (helperBuildKey, machine-build-cache.ts): CODECAST_HELPER_CACHE, else its own cache directory. */
+export function helperCacheDir(env: NodeJS.ProcessEnv): string | null {
+  return machineCacheDir("codecast-computer-helper", env.CODECAST_HELPER_CACHE);
+}
+
 /** Compile and sign the bundle once, into `output`. Returns its sha256. */
 export function buildHelperPayload(output: string): { sha256: string; size: number } {
   fs.mkdirSync(path.dirname(output), { recursive: true });
   const stage = fs.mkdtempSync(path.join(os.tmpdir(), "cast-computer-helper-"));
   try {
-    const size = buildComputerHelper({ stage, output });
+    const size = buildComputerHelper({ stage, output, cacheDir: helperCacheDir(process.env) });
     if (size === 0) throw new Error("swift is not on PATH, so this build would ship a macOS CLI with no cast computer helper. Install the Xcode command line tools, or set CODECAST_SKIP_COMPUTER_HELPER=1 to ship without it.");
     return { sha256: sha256File(output), size };
   } finally {
