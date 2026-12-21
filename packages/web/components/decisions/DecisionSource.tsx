@@ -14,7 +14,7 @@
 // decision's detail row; the step is read from the run the card pauses.
 
 import Link from "next/link";
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { ArrowUpRight, ChevronDown, ChevronUp, GitBranch, MessageSquareQuote, Phone, ListTodo, Bot, User } from "lucide-react";
 import { originByline, originLine, type DecisionOrigin, type DecisionOriginHop, type DecisionOriginRaw } from "@codecast/shared/contracts/decisionOrigin";
 import { entityRoute } from "@codecast/shared/entities";
@@ -25,11 +25,14 @@ import { runHref } from "../../lib/decisionLinks";
 import { openSessionAtMessage, isOnThreadRoute } from "../../lib/openSessionAtMessage";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { FlowContextOf } from "../FlowContext";
-import { OriginTrail } from "../line/widgets/OriginTrail";
 import { MarkdownRenderer } from "../tools/MarkdownRenderer";
 import { useT } from "../../hooks/useI18n";
 
 type Decision = SourceDecision;
+
+// Loaded when a line card shows it: it brings the line's finding readers, and the
+// command palette reaches this file at boot through the entity cards.
+const OriginTrail = lazy(() => import("../line/widgets/OriginTrail").then((m) => ({ default: m.OriginTrail })));
 
 /** The full source and step panel, for the decision's own page. */
 export function DecisionSource({ decision, className = "" }: { decision: Decision; className?: string }) {
@@ -42,7 +45,7 @@ export function DecisionSource({ decision, className = "" }: { decision: Decisio
       <SourceHead label={t("Source")} />
       <div className="px-3 pb-3">
         {fromSignal
-          ? <div className="lw-widget"><OriginTrail decision={decision._id} /></div>
+          ? <div className="lw-widget"><Suspense fallback={<NoRaw origin={undefined} />}><OriginTrail decision={decision._id} /></Suspense></div>
           : origin?.raw ? <RawQuote raw={origin.raw} full /> : <NoRaw origin={origin} />}
         {origin && origin.hops.length > 0 && <OriginPath hops={origin.hops} decision={decision} flowName={flow?.name} className="mt-2.5" />}
       </div>
@@ -70,7 +73,7 @@ export function DecisionSourceLines({ decision, className = "" }: { decision: De
   return (
     <div className={`decision-source-lines space-y-1 text-meta ${className}`} data-decision-source-lines>
       {fromSignal ? (
-        <div className="lw-widget"><OriginTrail decision={decision._id} folded /></div>
+        <div className="lw-widget"><Suspense fallback={<NoRaw origin={undefined} />}><OriginTrail decision={decision._id} folded /></Suspense></div>
       ) : origin?.raw ? (
         <div className="flex items-start gap-1.5 min-w-0">
           <span className="shrink-0 pt-px text-sol-text-dim uppercase tracking-wide text-meta font-semibold w-12">{t("Source")}</span>
