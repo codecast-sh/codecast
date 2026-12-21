@@ -262,10 +262,10 @@ const COMMIT_LINK_CAP = 100;
  * row was attributed to. Only sessions the pull request may show are linked,
  * by the same rule a branch match uses (lib/gitRefs.isConversationLinkable).
  */
-async function linkCommittingSessions(ctx: any, prId: Id<"pull_requests">, shas: string[]): Promise<Id<"conversations">[]> {
+async function linkCommittingSessions(ctx: any, prId: Id<"pull_requests">, shas: string[], authorGithubId?: string): Promise<Id<"conversations">[]> {
   const pr = await ctx.db.get(prId);
   if (!pr) throw new Error(`PR with id ${prId} not found`);
-  const authorId = await resolveActorUserIdForTeam(ctx, pr.team_id, pr.author_github_username);
+  const authorId = await resolveActorUserIdForTeam(ctx, pr.team_id, pr.author_github_username, authorGithubId);
   const found = new Map<string, Id<"conversations">>();
   for (const sha of shas.slice(0, COMMIT_LINK_CAP)) {
     const commit = await ctx.db.query("commits").withIndex("by_sha", (q: any) => q.eq("sha", sha)).first();
@@ -388,6 +388,8 @@ export const updatePRCommits = internalMutation({
   args: {
     pr_id: v.id("pull_requests"),
     commits: v.array(prCommitValidator),
+    // The author's numeric GitHub id from the webhook payload, which the stored login cannot stand in for.
+    author_github_id: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const pr = await ctx.db.get(args.pr_id);
@@ -395,7 +397,7 @@ export const updatePRCommits = internalMutation({
     const strip = await moveRowPartFields(ctx, pr, { commits: args.commits });
     const count = pr.commits_count !== args.commits.length ? { commits_count: args.commits.length } : {};
     if (Object.keys(strip).length || Object.keys(count).length) await ctx.db.patch(args.pr_id, { ...strip, ...count });
-    await linkCommittingSessions(ctx, args.pr_id, args.commits.map((c) => c.sha));
+    await linkCommittingSessions(ctx, args.pr_id, args.commits.map((c) => c.sha), args.author_github_id);
   },
 });
 

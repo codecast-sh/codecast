@@ -437,7 +437,7 @@ export const processPROpenedEvent = internalAction({
             commits_count: filesData.commits_count,
             base_ref: filesData.base_ref,
           });
-          await syncPRCommits(ctx, result.pr_id, repositoryFullName, prNumber, token);
+          await syncPRCommits(ctx, result.pr_id, repositoryFullName, prNumber, token, pr.user?.id != null ? String(pr.user.id) : undefined);
           filesSynced = true;
         } catch (error) {
           console.error("Failed to fetch PR files:", error);
@@ -523,7 +523,7 @@ export const processPRSynchronizeEvent = internalAction({
         commits_count: filesData.commits_count,
         base_ref: filesData.base_ref,
       });
-      await syncPRCommits(ctx, prData._id, repositoryFullName, prNumber, token);
+      await syncPRCommits(ctx, prData._id, repositoryFullName, prNumber, token, pr.user?.id != null ? String(pr.user.id) : undefined);
 
       await ctx.runMutation(internal.githubWebhooks.markEventProcessed, { event_id: args.event_id });
       return { success: true };
