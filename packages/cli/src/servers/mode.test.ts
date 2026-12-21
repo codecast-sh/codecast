@@ -10,6 +10,7 @@ import * as path from "node:path";
 import type { Config } from "../config/types.js";
 import { MANAGED_PREFS_ENV } from "../config/managedPolicy.js";
 import { pointCodecastDir } from "../test-helpers/codecastDir.js";
+import { pollUntil } from "../test-helpers/pollUntil.js";
 import { createDaemonSync, routedSync } from "./boot.js";
 import { commandRefusal, LANE_COMMANDS, startServerLanes, type LaneCommand } from "./lanes.js";
 import { readServerStore, serversPath, updateStoredServer, writeServerStore, type ServerStore } from "./store.js";
@@ -73,7 +74,11 @@ function boot(s: ServerStore) {
 
 const cmd = (id: string, command: string, args: object = {}): LaneCommand => ({ id, command, args: JSON.stringify(args) });
 const deps = (routed: NonNullable<ReturnType<typeof routedSync>>) => ({ routed, rules: () => routed.rules(), home: () => "/home/x" });
+// A lane answers over a heartbeat round trip and a subscription, so a test waits for what it then reads; settle() is
+// only the short grace before asserting that nothing more happened.
 const settle = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 5)); };
+const results = () => sent.filter((s) => s.path === "/cli/command-result");
+const answered = (id: string) => results().some((r) => r.body.command_id === id);
 
 /** One command of each kind a lane may run, each shaped to pass admission for `work` when its mode lets it. */
 const EVERY_KIND: LaneCommand[] = [
@@ -149,20 +154,20 @@ describe("a sync-only lane", () => {
     commandsFor[WORK.url] = [...EVERY_KIND, cmd("k-version", "version")];
     const executed: Array<{ cmds: LaneCommand[]; config: Config }> = [];
     start(routed, executed);
+    await pollUntil(() => executed.length > 0 && results().length >= EVERY_KIND.length && !!pushed.work, "the lane's first beat to be answered");
     await settle();
     expect(executed.map((e) => e.cmds.map((c) => c.id))).toEqual([["k-version"]]);
-    const results = sent.filter((s) => s.path === "/cli/command-result");
-    expect(results.map((r) => r.body.command_id).sort()).toEqual(EVERY_KIND.map((c) => c.id).sort());
-    for (const r of results) {
+    const first = results();
+    expect(first.map((r) => r.body.command_id).sort()).toEqual(EVERY_KIND.map((c) => c.id).sort());
+    for (const r of first) {
       expect([r.origin, r.body.api_token]).toEqual([WORK.url, WORK.token]);
       expect(r.body.error).toContain(LANE_COMMANDS.has(EVERY_KIND.find((c) => c.id === r.body.command_id)!.command) ? "sync-only" : "");
     }
     expect(logs.filter((l) => l.includes("[SERVERS] work:") && l.includes("sync-only")).length).toBe(EVERY_KIND.filter((c) => LANE_COMMANDS.has(c.command)).length);
     // Pushed again by the subscription, the same ids are not answered or logged twice.
-    const answered = results.length;
     pushed.work(EVERY_KIND);
     await settle();
-    expect(sent.filter((s) => s.path === "/cli/command-result").length).toBe(answered);
+    expect(results().length).toBe(first.length);
     // The machine is still registered there, and a session in its folder still syncs to it.
     expect(sent.some((s) => s.origin === WORK.url && s.path === "/cli/heartbeat" && s.body.api_token === WORK.token)).toBe(true);
     sent.length = 0;
@@ -174,28 +179,30 @@ describe("a sync-only lane", () => {
     const { routed } = boot(storeWith("sync-only"));
     const executed: Array<{ cmds: LaneCommand[]; config: Config }> = [];
     start(routed, executed);
+    await pollUntil(() => !!pushed.work && sent.some((s) => s.path === "/cli/heartbeat"), "the lane to beat and subscribe");
     await settle();
     const beats = sent.filter((s) => s.path === "/cli/heartbeat").length;
     pushed.work([cmd("a", "send_keys", { conversation_id: CONV_W })]);
-    await settle();
+    await pollUntil(() => answered("a"), "a to be refused");
     expect(executed).toEqual([]);
 
     writeServerStore(storeWith("full"), dir);
     pushed.work([cmd("b", "send_keys", { conversation_id: CONV_W })]);
-    await settle();
+    await pollUntil(() => executed.length === 1, "b to run");
     expect(executed.map((e) => e.cmds.map((c) => c.id))).toEqual([["b"]]);
 
     writeServerStore(storeWith("sync-only"), dir);
     pushed.work([cmd("c", "send_keys", { conversation_id: CONV_W })]);
-    await settle();
+    await pollUntil(() => answered("c"), "c to be refused");
     expect(executed.length).toBe(1);
 
     // An entry with no mode field is full again.
     writeServerStore(storeWith(), dir);
     pushed.work([cmd("d", "send_keys", { conversation_id: CONV_W })]);
+    await pollUntil(() => executed.length === 2, "d to run");
     await settle();
     expect(executed.map((e) => e.cmds.map((c) => c.id))).toEqual([["b"], ["d"]]);
-    expect(sent.filter((s) => s.path === "/cli/command-result").map((s) => s.body.command_id)).toEqual(["a", "c"]);
+    expect(results().map((s) => s.body.command_id)).toEqual(["a", "c"]);
     // The lane was never restarted: the same subscription, no second beat.
     expect(sent.filter((s) => s.path === "/cli/heartbeat").length).toBe(beats);
     expect(logs.join("\n")).not.toContain("lane stopped");
@@ -206,6 +213,7 @@ describe("a sync-only lane", () => {
     const executed: Array<{ cmds: LaneCommand[]; config: Config }> = [];
     commandsFor[WORK.url] = [cmd("u1", "send_keys", { conversation_id: CONV_W }), cmd("u2", "version")];
     start(routed, executed);
+    await pollUntil(() => executed.length > 0 && answered("u1"), "the lane's first beat to be answered");
     await settle();
     expect(executed.map((e) => e.cmds.map((c) => c.id))).toEqual([["u2"]]);
     expect(sent.find((s) => s.path === "/cli/command-result")?.body.error).toContain("does not know");
@@ -223,6 +231,7 @@ describe("a server never changes its own mode", () => {
       routed, machine: async () => ({ device_id: "dev-1", boot_id: "boot-1" }), defaultConfig: () => ({ convex_url: ME.url, auth_token: ME.token } as Config),
       execute: async () => {}, rules: () => routed.rules(), home: () => "/home/x", defaultUrl: () => ME.url, log: (l) => logs.push(l),
     });
+    await pollUntil(() => readServerStore(dir, ME.url).servers.work?.team_id === "t-new" && results().length >= EVERY_KIND.length, "the lane's first beat to be answered");
     await settle();
     const after = readServerStore(dir, ME.url);
     // The one thing a heartbeat answer writes is the team id.
