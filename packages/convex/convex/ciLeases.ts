@@ -24,6 +24,7 @@ import { kickAutoDeploy, teamKey } from "./deployTargetsCi";
 import { routedTeamFor, runnerMainCiRun } from "./ciVerdicts";
 import { recordCiRun } from "./ingest";
 import { internal } from "./_generated/api";
+import { CI_POOL_REPOSITORY } from "./ciPool";
 
 export { LEASE_TTL_MS, MAX_ATTEMPTS };
 
@@ -124,6 +125,10 @@ async function enqueueCommits(ctx: any, team: Id<"teams">, repository: string, l
     await postLeaseStatus(ctx, id);
     added++;
   }
+  // Codecast's own pool wakes a host now rather than on its next minute tick: a cold run waited 37-40s for the tick
+  // before StartInstances, which put main's verdict past 5 minutes (ct-112575). Extra ticks are safe: the plan is
+  // the same for the same EC2 state, and on-demand usage counts time since the last record.
+  if (added && repository === CI_POOL_REPOSITORY) await ctx.scheduler.runAfter(0, internal.ciPool.tick, {});
   return added;
 }
 

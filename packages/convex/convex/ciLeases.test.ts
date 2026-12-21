@@ -84,6 +84,21 @@ describe("coalescing queued main commits", () => {
   });
 });
 
+describe("waking codecast's own pool", () => {
+  const scheduled = (t: any) => t.run(async (ctx: any) => (await ctx.db.system.query("_scheduled_functions").collect()).map((f: any) => f.name));
+  test("a commit queued for codecast's pool wakes a host now; another repository's pool and a known commit do not", async () => {
+    const { t, as, host, team } = await setup();
+    await t.run((ctx) => ctx.db.insert("github_app_installations", { installation_id: 2, account_login: "codecast-sh", account_type: "Organization", team_id: team } as any));
+    const OWN = "codecast-sh/codecast";
+    for (const repository of [REPO, OWN]) await as(host).mutation(api.ciLeases.registerPool, { repository, branch: "main", lanes: ["linux"], host: "codecast-ci-1" });
+    await as(host).mutation(api.ciLeases.enqueue, { repository: REPO, lane: "linux", commits: [{ sha: SHA }] });
+    expect((await scheduled(t)).filter((n: string) => n.includes("ciPool"))).toEqual([]);
+    await as(host).mutation(api.ciLeases.enqueue, { repository: OWN, lane: "linux", commits: [{ sha: SHA }] });
+    await as(host).mutation(api.ciLeases.enqueue, { repository: OWN, lane: "linux", commits: [{ sha: SHA }] });
+    expect((await scheduled(t)).filter((n: string) => n.includes("ciPool"))).toHaveLength(1);
+  });
+});
+
 describe("a run lost with its host", () => {
   test("a run that ends infra on its own host closes its runner row, and leaves another run's row alone", async () => {
     const { t, as, host, team } = await setup();
