@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -236,8 +237,9 @@ export function computerHelperEntitlements(): string {
  * Xcode both produce a working CLI that reports the feature unavailable. A
  * swift that is present and fails to compile is a hard error.
  */
-export function buildComputerHelper(options: { stage: string; output: string; universal?: boolean; version?: string }): number {
-  if (spawnSync("/usr/bin/env", ["swift", "--version"], { stdio: "ignore" }).status !== 0) {
+export function buildComputerHelper(options: { stage: string; output: string; universal?: boolean; version?: string; cacheDir?: string | null }): number {
+  const swiftVersion = spawnSync("/usr/bin/env", ["swift", "--version"], { encoding: "utf8" });
+  if (swiftVersion.status !== 0) {
     console.error("swift is not on PATH; building without the cast computer helper");
     fs.writeFileSync(options.output, "");
     return 0;
@@ -246,10 +248,15 @@ export function buildComputerHelper(options: { stage: string; output: string; un
   const configuration = options.universal === false ? "debug" : "release";
   const architectures = options.universal === false ? [] : ["--arch", "arm64", "--arch", "x86_64"];
   const swiftArgs = ["swift", "build", "-c", configuration, ...architectures, "--package-path", source, "--scratch-path", path.join(options.stage, "swift")];
-  const binPath = spawnSync("/usr/bin/env", [...swiftArgs, "--show-bin-path"], { encoding: "utf8" });
-  if (binPath.status !== 0) throw new Error(`swift build --show-bin-path failed (${binPath.status})`);
-  run("/usr/bin/env", swiftArgs);
-  const binary = path.join(binPath.stdout.trim(), "codecast-computer");
+  const compile = () => {
+    const binPath = spawnSync("/usr/bin/env", [...swiftArgs, "--show-bin-path"], { encoding: "utf8" });
+    if (binPath.status !== 0) throw new Error(`swift build --show-bin-path failed (${binPath.status})`);
+    run("/usr/bin/env", swiftArgs);
+    return path.join(binPath.stdout.trim(), "codecast-computer");
+  };
+  const binary = options.cacheDir
+    ? reuseOrCompileHelper(options.cacheDir, helperBuildKey(source, `${swiftVersion.stdout}\n${configuration} ${architectures.join(" ")}`), compile)
+    : compile();
 
   const bundle = path.join(options.stage, "bundle", `${COMPUTER_HELPER_BUNDLE_NAME}.app`);
   fs.mkdirSync(path.join(bundle, "Contents/MacOS"), { recursive: true });
@@ -267,6 +274,42 @@ export function buildComputerHelper(options: { stage: string; output: string; un
 
   run("/usr/bin/tar", ["-cf", options.output, "-C", path.dirname(bundle), path.basename(bundle)]);
   return fs.statSync(options.output).size;
+}
+
+/**
+ * The helper's compiled binary depends only on its Swift sources, the Swift toolchain and the build arguments, so the
+ * machine that builds releases keeps it (computer-helper-release.ts passes a cache directory) and skips the compile
+ * when all three match: 17s on an idle Mac, most of two minutes on the loaded signing Mac. The key hashes the files'
+ * contents, so an uncommitted edit builds afresh. The bundle around the binary (this release's version in Info.plist,
+ * the icon, the entitlements) is still made and signed on every build.
+ */
+export function helperBuildKey(source: string, toolchain: string): string {
+  const hash = createHash("sha256").update(toolchain);
+  const walk = (dir: string): string[] => fs.readdirSync(dir, { withFileTypes: true })
+    .filter((e) => e.name !== ".build" && e.name !== ".swiftpm")
+    .flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : e.isFile() ? [path.join(dir, e.name)] : []));
+  for (const file of walk(source).sort()) hash.update(`\0${path.relative(source, file)}\0`).update(fs.readFileSync(file));
+  return hash.digest("hex").slice(0, 32);
+}
+
+/** The cached binary for `key`, else `compile()`'s, kept under `key` (the three newest keys stay). */
+export function reuseOrCompileHelper(cacheDir: string, key: string, compile: () => string): string {
+  const kept = path.join(cacheDir, key, "codecast-computer");
+  if (fs.existsSync(kept)) {
+    console.error(`cast computer helper: reused the binary this machine compiled from the same sources (${key.slice(0, 12)})`);
+    return kept;
+  }
+  const binary = compile();
+  try {
+    fs.mkdirSync(path.dirname(kept), { recursive: true });
+    fs.copyFileSync(binary, `${kept}.partial`);
+    fs.renameSync(`${kept}.partial`, kept);
+    const entries = fs.readdirSync(cacheDir).map((name) => ({ name, at: fs.statSync(path.join(cacheDir, name)).mtimeMs })).sort((a, b) => b.at - a.at);
+    for (const old of entries.slice(3)) fs.rmSync(path.join(cacheDir, old.name), { recursive: true, force: true });
+  } catch (err) {
+    console.error(`cast computer helper: not kept for reuse (${err instanceof Error ? err.message : String(err)})`);
+  }
+  return binary;
 }
 
 /**
