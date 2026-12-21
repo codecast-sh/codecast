@@ -12,13 +12,13 @@
 // Levels, not audio: the log holds no words and could not be played back.
 // An hour is 72,000 hops a track, about 200 KB uploaded beside the audio.
 
+import { dbToLevel, type TrackLevelsFile } from "@codecast/shared/contracts/trackLevels";
+
 export const HOP_MS = 50;
 
-/** dBFS to a byte: 0 is "no sample", 1 is -120 dBFS, 121 is 0 dBFS. */
+/** An RMS amplitude as a level byte (the scale is in the shared contract). */
 export function levelByte(rms: number): number {
-  if (!(rms > 0)) return 1;
-  const db = 20 * Math.log10(rms);
-  return Math.max(1, Math.min(121, Math.round(db + 121)));
+  return rms > 0 ? dbToLevel(20 * Math.log10(rms)) : 1;
 }
 
 export function rmsOf(samples: Float32Array): number {
@@ -26,9 +26,6 @@ export function rmsOf(samples: Float32Array): number {
   for (let i = 0; i < samples.length; i++) sum += samples[i]! * samples[i]!;
   return samples.length ? Math.sqrt(sum / samples.length) : 0;
 }
-
-/** The upload's shape, which the server's parseTrackLevels reads. */
-export type TrackLevelsFile = { v: 1; hop_ms: number; mic: string; system: string | null };
 
 export function encodeTrackLevels(mic: Uint8Array, system: Uint8Array | null): TrackLevelsFile {
   return { v: 1, hop_ms: HOP_MS, mic: toBase64(mic), system: system ? toBase64(system) : null };
