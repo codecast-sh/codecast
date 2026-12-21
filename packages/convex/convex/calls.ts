@@ -5,27 +5,12 @@
 // simply hides call affordances (getCallConfig.enabled === false).
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
-import {
-  action,
-  internalMutation,
-  internalQuery,
-  mutation,
-  query,
-} from "./_generated/server";
+import { action, internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import {
-  authorizeRoom,
-  authorizeRoomInviter,
-  authorizeRoomMembership,
-  clearRoomState,
-  expireRoomGrants,
-  isSeat,
-  liveMembers,
-  readRoomState,
-  upsertRoomState,
-  liveSeat,
-  openRoomDoor,
+  authorizeRoom, authorizeRoomInviter, authorizeRoomMembership, clearRoomState,
+  expireRoomGrants, isSeat, liveMembers, readRoomState, upsertRoomState, liveSeat, openRoomDoor,
 } from "./callRooms";
 import {
   CALL_INVITE_TTL_MS,

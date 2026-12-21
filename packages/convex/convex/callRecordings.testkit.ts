@@ -136,3 +136,20 @@ export function fakeWorld() {
     },
   };
 }
+
+export const scribeRequest = (token: string, turn?: object) => new Request("https://site.test/calls/scribe", {
+  method: "POST",
+  headers: { authorization: "Bearer " + token, "x-worker": "worker",
+    ...(turn ? { "x-turn": JSON.stringify(turn) } : {}) },
+  body: turn ? new Blob([new Uint8Array(48044)], { type: "audio/wav" }) : JSON.stringify({ connected: [], failed: [] }),
+});
+
+export function mockScribeAsr(original: typeof fetch) {
+  let requests = 0;
+  globalThis.fetch = (async (input: any, init: any) => {
+    if (!String(input).endsWith("/v1/audio/transcriptions")) return original(input, init);
+    requests++;
+    return Response.json({ segments: [{ start: 0.1, end: 0.9, text: "A turn" }] });
+  }) as typeof fetch;
+  return () => requests;
+}

@@ -350,26 +350,13 @@ http.route({ path: STRIPE_WEBHOOK_PATH, method: "POST", handler: lazyHttp(async 
 http.route({ path: RECALL_STATUS_PATH, method: "POST", handler: recallStatusWebhook });
 http.route({ path: RECALL_REALTIME_PATH, method: "POST", handler: recallRealtimeWebhook });
 
-// Linear webhooks (issue sync, docs/architecture/issue-sync.md S6). Same shape
-// as the GitHub App route above: verify the raw body, refuse anything we cannot
-// verify, hand the payload to a mutation that dedupes and schedules, answer 200
-// fast. Linear retries a non-2xx and disables an endpoint that keeps failing, so
-// nothing slow or fallible belongs in this handler.
-http.route({
-  path: "/calls/scribe",
-  method: "POST",
-  handler: httpAction(async (ctx, request) => (await import("./callScribe")).handleScribe(ctx, request)),
-});
+// Resolve both call handlers lazily because transcripts imports them indirectly.
+http.route({ path: "/calls/scribe", method: "POST",
+  handler: httpAction(async (ctx, request) => (await import("./callScribe")).handleScribe(ctx, request)) });
+http.route({ path: "/calls/face", method: "POST",
+  handler: httpAction(async (ctx, request) => (await import("./callFace")).handleFaceRequest(ctx, request)) });
 
-// An agent's voice in a call (infra/call-face-worker) reaches its session here.
-http.route({
-  path: "/calls/face",
-  method: "POST",
-  // Read at call time: callFace sits in a cycle with transcripts, so its
-  // binding is not ready while this module loads.
-  handler: httpAction(async (ctx, request) => (await import("./callFace")).handleFaceRequest(ctx, request)),
-});
-
+// Linear retries failures. Verify the signature and schedule work before replying.
 http.route({
   path: "/api/webhooks/linear",
   method: "POST",

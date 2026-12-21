@@ -1,12 +1,4 @@
-// The recording backend driven end to end through convex-test, against a fake
-// LiveKit (Twirp over fetch) and a fake R2 (presigned DELETE, HEAD and list).
-// What it pins: who may press, stop, read and delete; that a press in a room
-// with no call record makes one; the exact egress requests (private bucket,
-// the row's key, a screen at its own size, a live frame); how LiveKit's
-// answers land on the rows; that the room is told every time recording
-// starts or stops, whoever or whatever stopped it; that nothing LiveKit films
-// goes untracked (a late answer, a lost answer, an egress with no row); and
-// that the files a reader gets line up with the transcript's clock.
+// Exercise recording and transcription against fake LiveKit and R2 services.
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { convexTest } from "convex-test";
 import { anyApi } from "convex/server";
@@ -20,7 +12,7 @@ import { stableSigningWindow } from "./lib/r2";
 import { claimShareToken } from "./publicShare";
 import { roomNotice } from "./callGuests";
 import { handleScribe } from "./callScribe";
-import { ENV, fakeWorld, NS } from "./callRecordings.testkit";
+import { ENV, fakeWorld, NS, scribeRequest as request, mockScribeAsr } from "./callRecordings.testkit";
 import { EGRESS_BEGIN_TIMEOUT_MS, EGRESS_FINISHING_SAVE_TIMEOUT_MS, EGRESS_SAVE_TIMEOUT_MS, EGRESS_UNREACHABLE_FAIL_MS, filmedSpan, restampRunShare, roomRecordingState } from "./lib/callRecordingRuns";
 
 // The first test pays for loading the calls module graph.
@@ -192,26 +184,15 @@ describe("pressing Record", () => {
       process.env.OPENAI_API_KEY = "test";
       await as(String(ben)).mutation(api.calls.joinRoom, { room_key: room, deliberate: true });
       const ctx = { runQuery: t.query.bind(t), runMutation: t.mutation.bind(t) } as any;
-      const request = (token: string, turn?: object) => new Request("https://site.test/calls/scribe", {
-        method: "POST",
-        headers: { authorization: "Bearer " + token, "x-worker": "worker",
-          ...(turn ? { "x-turn": JSON.stringify(turn) } : {}) },
-        body: turn ? new Blob([new Uint8Array(48044)], { type: "audio/wav" }) : JSON.stringify({ connected: [], failed: [] }),
-      });
       expect((await handleScribe(ctx, request("wrong"))).status).toBe(401);
       const [job] = await (await handleScribe(ctx, request("test"))).json();
       expect(JSON.parse(Buffer.from(job.token.split(".")[1], "base64url").toString()).video)
         .toMatchObject({ hidden: true, room, canPublish: false, canSubscribe: true });
       const turn = { job: job.job, speaker: String(ana), seq: 1, start: 10 };
-      let requests = 0;
-      globalThis.fetch = (async (input: any, init: any) => {
-        if (!String(input).endsWith("/v1/audio/transcriptions")) return original(input, init);
-        requests++;
-        return Response.json({ segments: [{ start: 0.1, end: 0.9, text: "A turn" }] });
-      }) as typeof fetch;
+      const requests = mockScribeAsr(original);
       expect(await (await handleScribe(ctx, request("test", turn))).json()).toBe(true);
       expect(await (await handleScribe(ctx, request("test", turn))).json()).toBe(false);
-      expect(requests).toBe(1);
+      expect(requests()).toBe(1);
       expect(await t.run(ctx => ctx.db.query("transcript_segments").collect()))
         .toMatchObject([{ speaker_name: "Ana", t0: 110, t1: 910 }]);
       await t.run(ctx => ctx.db.patch(job.job, { expires: Date.now() - 1 }));
