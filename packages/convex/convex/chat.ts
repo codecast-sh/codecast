@@ -3456,6 +3456,8 @@ export const editMessage = mutation({
     await chatRateLimit(ctx, userId, "chat.edit", SEND_LIMIT);
 
     const { refs } = await resolveChatMentions(ctx, channel.team_id, args.content, userId);
+    // A session an edit newly mentions is pointed at, so a temporary one becomes permanent.
+    await makePermanentFromChat(ctx, { mentions: refs });
     // An edit never notifies and never wakes the anchor. Adding a mention by
     // editing would otherwise be a way to page someone repeatedly, or to run
     // another billed agent turn on a teammate's laptop per keystroke saved.

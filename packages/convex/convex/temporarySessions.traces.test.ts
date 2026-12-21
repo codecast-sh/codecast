@@ -133,6 +133,19 @@ describe("what the write paths do at once", () => {
     await permanentAs(w, answered, "chat");
   });
 
+  test("an edited chat line that newly mentions the session", async () => {
+    const w = await setup();
+    const conv = await temporary(w, 60_000, { short_id: "jxtmp01" });
+    const channel = await w.t.run(async (ctx: any) => {
+      await ctx.db.patch(w.team, { features: { chat: true } });
+      return ctx.db.insert("chat_channels", { team_id: w.team, name: "general", created_by: w.me, created_at: 1 } as any);
+    });
+    const sent = await w.as(w.me).mutation(api.chat.sendMessage, { channel_id: channel, content: "plain words" });
+    expect(await phase(w.t, conv)).toBe("active");
+    await w.as(w.me).mutation(api.chat.editMessage, { message_id: sent.message_id, content: "see @jxtmp01" });
+    await permanentAs(w, conv, "chat");
+  });
+
   test("a message share", async () => {
     const w = await setup();
     const conv = await temporary(w, 60_000);
