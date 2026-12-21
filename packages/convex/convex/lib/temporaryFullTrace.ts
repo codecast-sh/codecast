@@ -4,28 +4,48 @@
 // write path that is missed must never cost a pointed-at session: this is the net under both.
 //
 // A pointer can only be created after the session exists, so a table with no useful index is read from the
-// conversation's creation on. Two exceptions point from a row that is older than the session, an array on a plan or a
-// task (addMessage appends the session to any task or plan a message names, whoever owns it, and the session may have
-// been visible before it was marked): those read every row of the owner and of the session's team, from the start.
+// conversation's creation on. A table whose pointer is written when its row is created (a decision, a comment, a share,
+// an update, a chat line) is read only up to the moment the session was marked: its writers call makePermanent from then
+// on, so a later row can only be a pointer the hooks already acted on, and the read does not grow with the deployment's
+// traffic since the mark. Three exceptions point from a row that is older than the session, an array on a plan, a task or
+// a doc (addMessage appends the session to any task or plan a message names, whoever owns it, and a doc takes any session
+// linked into it): those read every row of the owner and of the session's team, from the start. The session's own words
+// can name a task or a plan too (`ct-`, `pl-`), possibly one of someone outside its team: those are read from the messages.
 // Everything resumes from `trace_scan` on the temporary row.
 import type { Doc } from "../_generated/dataModel";
 import type { PermanentReason } from "./accessKeys";
 import type { PurgeBudget } from "./purgeTree";
 import { PAGE, readPage, type Range, type ScanPlace } from "./temporaryScan";
+import { PLAN_MENTION, TASK_MENTION, mentionsOf } from "./workItemMentions";
 import { traceOf } from "./temporaryTraces";
 
 type Ctx = { db: any };
 type Who = { ctx: Ctx; names: (value: unknown) => boolean; budget: PurgeBudget };
 type Hit = (row: any, who: Who) => PermanentReason | null | Promise<PermanentReason | null>;
-type Step = { name: string; range: (conv: Doc<"conversations">) => Range | null; hit: Hit; /** Rows per page, for a hit that reads more than its row. */ page?: number };
+type Step = { name: string; range: (conv: Doc<"conversations">, markedAt: number | undefined) => Range | null; hit: Hit; /** Rows per page, for a hit that reads more than its row. */ page?: number };
 
 const ARMED = new Set(["scheduled", "running", "paused"]);
-const created = (table: string) => (conv: Doc<"conversations">): Range => ({ table, index: "by_creation_time", eqs: [], key: "_creationTime", from: conv._creationTime });
+const created = (table: string) => (conv: Doc<"conversations">, markedAt: number | undefined): Range => ({ table, index: "by_creation_time", eqs: [], key: "_creationTime", from: conv._creationTime, ...(markedAt !== undefined ? { to: markedAt } : {}) });
 const owned = (table: string) => (conv: Doc<"conversations">): Range => ({ table, index: "by_user_id", eqs: [["user_id", conv.user_id]], key: "_creationTime" });
 const ofTeam = (table: string) => (conv: Doc<"conversations">): Range | null => (conv.team_id ? { table, index: "by_team_id", eqs: [["team_id", conv.team_id]], key: "_creationTime" } : null);
 const onPlan = (r: any, w: Who) => (listed(r.session_ids, w.names) || w.names(r.current_session_id) || w.names(r.review_verdict?.by_conversation_id) ? "plan" as const : null);
 const onTask = (r: any, w: Who) => (listed(r.conversation_ids, w.names) || w.names(r.review_verdict?.by_conversation_id) ? "task" as const : null);
+const onDoc = (r: any, w: Who) => (w.names(r.conversation_id) || listed(r.related_conversation_ids, w.names) ? "doc" as const : null);
 const listed = (list: unknown, names: Who["names"]) => Array.isArray(list) && list.some(names);
+
+/** The task or plan a short id in the session's own words names, and whether it lists the session (addMessage appended it). */
+const named = (table: "tasks" | "plans", re: RegExp, list: "conversation_ids" | "session_ids", reason: PermanentReason): Hit => async (r, w) => {
+  if (r.role !== "user" || typeof r.content !== "string") return null;
+  for (const id of mentionsOf(r.content, re).slice(0, 25)) {
+    w.budget.left -= 1;
+    const found = await w.ctx.db.query(table).withIndex("by_short_id", (q: any) => q.eq("short_id", id)).first();
+    if (found && listed(found[list], w.names)) return reason;
+  }
+  return null;
+};
+
+const namedTask = named("tasks", TASK_MENTION, "conversation_ids", "task");
+const namedPlan = named("plans", PLAN_MENTION, "session_ids", "plan");
 
 const STEPS: ReadonlyArray<Step> = [
   { name: "decisions", range: created("decisions"), hit: (r, w) => (w.names(r.conversation_id) || w.names(r.session_id) ? "decision" : null) },
@@ -51,6 +71,10 @@ const STEPS: ReadonlyArray<Step> = [
   { name: "team_plans", range: ofTeam("plans"), hit: onPlan },
   { name: "tasks", range: owned("tasks"), hit: onTask },
   { name: "team_tasks", range: ofTeam("tasks"), hit: onTask },
+  { name: "docs", range: owned("docs"), hit: onDoc },
+  { name: "team_docs", range: ofTeam("docs"), hit: onDoc },
+  // What the session's own person typed: a short id of a task or plan outside their reach still got the session appended.
+  { name: "own_words", range: (c) => ({ table: "messages", index: "by_conversation_role_timestamp", eqs: [["conversation_id", c._id], ["role", "user"]], key: "timestamp" }), page: 25, hit: async (r, w) => (await namedTask(r, w)) ?? (await namedPlan(r, w)) },
   // A schedule that targets the session or last ran in it, whenever it was made: the owner's schedules, all of them.
   { name: "agent_tasks", range: (c) => ({ table: "agent_tasks", index: "by_user_run_at", eqs: [["user_id", c.user_id]], key: "run_at" }), hit: (r, w) => (w.names(r.target_conversation_id) || w.names(r.last_run_conversation_id) ? (ARMED.has(r.status) ? "schedule" : "task") : null) },
   // What anyone wrote in chat since the session began: a mention of it, one that gives context from it, a fork it started, a thread handed to it.
@@ -63,8 +87,9 @@ const STEPS: ReadonlyArray<Step> = [
 
 export type FullCheck = { trace: PermanentReason | null; more: boolean; scan: ScanPlace | undefined };
 
-/** Run the check from `scan` (undefined: the start) until it finds a pointer, finishes, or spends the budget. */
-export async function fullTraceCheck(ctx: Ctx, conv: Doc<"conversations">, ids: ReadonlyArray<string>, budget: PurgeBudget, scan: ScanPlace | undefined): Promise<FullCheck> {
+/** Run the check from `scan` (undefined: the start) until it finds a pointer, finishes, or spends the budget. `markedAt`: when the
+ *  session was marked (absent while marking: everything up to now). */
+export async function fullTraceCheck(ctx: Ctx, conv: Doc<"conversations">, ids: ReadonlyArray<string>, budget: PurgeBudget, scan: ScanPlace | undefined, markedAt?: number): Promise<FullCheck> {
   const wanted = new Set([String(conv._id), ...ids]);
   const who: Who = { ctx, budget, names: (v) => v !== undefined && v !== null && wanted.has(String(v)) };
   if (!scan) {
@@ -77,7 +102,7 @@ export async function fullTraceCheck(ctx: Ctx, conv: Doc<"conversations">, ids: 
   if (at < 0) at = 0;
   for (; at < STEPS.length; at++, after = null) {
     const step = STEPS[at];
-    const range = step.range(conv);
+    const range = step.range(conv, markedAt);
     if (!range) continue;
     for (;;) {
       if (budget.left <= 0) return { trace: null, more: true, scan: { step: step.name, after } };

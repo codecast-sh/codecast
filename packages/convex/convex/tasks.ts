@@ -2573,6 +2573,7 @@ async function deliverCommentToOwner(
     ...(c.imageIds?.length ? { image_storage_ids: c.imageIds as Id<"_storage">[] } : {}),
     human: true,
   });
+  await makePermanent(ctx, owner._id, "task");
   return owner._id;
 }
 
@@ -2641,9 +2642,8 @@ export async function insertTaskComment(
       actorId,
       activityAt: now,
     });
-    // A person's words, not posted from a session: they reach the session
-    // doing the task while it works, so commenting on the task talks to the
-    // work. A bot account's comment is an agent's and never relays.
+    // A person's words, not posted from a session, reach the session doing the task while it works
+    // (and make it permanent: the comment names it). A bot account's comment never relays.
     if (actorId && !fields.conversation_id && !actor?.is_bot) {
       const deliveredTo = await deliverCommentToOwner(ctx, task, { commentId: id, actorId, from: fields.author, text: fields.text, imageIds: fields.image_storage_ids });
       if (deliveredTo) await ctx.db.patch(id, { delivered_to_conversation_id: deliveredTo });
