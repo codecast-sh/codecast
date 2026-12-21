@@ -82,14 +82,18 @@ describe("a file saved while a session's command ran", () => {
 
 describe("a file a session's script wrote is the session's", () => {
   const t = Date.now() - 60_000;
+  let calls = 0;
   /** Other sessions always have a command running in a busy checkout. */
   const busy = () => ["one", "two"].forEach((n) => transcript(n, ran(`b-${n}`, "bun test", t - 20_000, t + 40_000), `conv_${n}`));
   const credited = (command: string, files: string[], output = "ok") => {
     busy();
-    transcript("mine", ran("m1", command, t, t + 5_000, root, {}, output), "conv_mine");
+    // A transcript of its own each time: only what one appended is read again, so a rewritten one keeps its old credits.
+    fs.rmSync(path.join(dir, `mine-${calls}.jsonl`), { force: true });
+    const id = `mine-${++calls}`;
+    transcript(id, ran(id, command, t, t + 5_000, root, {}, output), `conv_${id}`);
     for (const f of files) wrote(f, t + 3_000);
     const a = attributeEdits(root, files, { since: 0 });
-    return files.map((f) => ownerOf(a, f));
+    return files.map((f) => ownerOf(a, f)?.replace(id, "mine"));
   };
 
   test("when the script writes its type beside itself, and only there", () => {
@@ -128,6 +132,21 @@ describe("a file a session's script wrote is the session's", () => {
     const a = attributeEdits(root, ["web/flows.generated.ts", "web/theirs.ts"], { since: 0 });
     expect(ownerOf(a, "web/flows.generated.ts")).toBe("conv_mine");
     expect(ownerOf(a, "web/theirs.ts")).toBeUndefined();
+  });
+
+  test("not when the output says it was not written, would be, or was a dry run", () => {
+    const said = ["error: not written: web/theirs.ts", "would have written web/theirs.ts", "dry run: wrote web/theirs.ts", "Dry run\nwrote web/theirs.ts"];
+    for (const output of said) expect([output, credited("bun scripts/x.ts", ["web/theirs.ts"], output)]).toEqual([output, [undefined]]);
+    expect(credited("bun scripts/x.ts", ["web/mine.ts"], "  ✓ Wrote web/mine.ts")).toEqual(["conv_mine"]);
+  });
+
+  test("not when the script only reads it, or was given it and writes elsewhere", () => {
+    script("scripts/report.ts", `import * as fs from "node:fs";\nconst text = fs.readFileSync("web/theirs.ts", "utf-8");\nfs.writeFileSync("/tmp/report.html", text);\n`);
+    script("scripts/named.ts", `import * as fs from "node:fs";\nconst SRC = "web/theirs.ts";\nconst text = fs.readFileSync(SRC, "utf-8");\nfs.writeFileSync(process.env.OUT + "/r.html", text);\n`);
+    script("scripts/count.py", `import sys\nn = len(open(sys.argv[1]).read())\nopen("/tmp/n", "w").write(str(n))\n`);
+    script("scripts/fix.py", `import sys\np = sys.argv[1]\ns = open(p).read()\nopen(p, "w").write(s)\n`);
+    expect(credited("bun scripts/report.ts; bun scripts/named.ts; python3 scripts/count.py web/theirs.ts", ["web/theirs.ts"])).toEqual([undefined]);
+    expect(credited("python3 scripts/fix.py web/theirs.ts", ["web/theirs.ts"])).toEqual(["conv_mine"]);
   });
 
   test("but not when two sessions' runs of it overlapped, or another session's call names it", () => {

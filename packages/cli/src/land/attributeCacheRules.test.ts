@@ -9,8 +9,8 @@ import * as path from "node:path";
 import { createHash } from "node:crypto";
 import { CACHE_RULES_HASH } from "./attribute";
 
-/** The files whose code decides what a cached line credits: reading a line (attribute.ts) and a command's writes (shellWrites.ts). */
-const RULES = ["attribute.ts", "shellWrites.ts"];
+/** The files whose code decides what a cached line credits: reading a line (attribute.ts), a command's writes (shellWrites.ts) and what its output says it wrote (scriptRuns.ts). */
+const RULES = ["attribute.ts", "shellWrites.ts", "scriptRuns.ts"];
 
 /** A file's code with comments, blank lines and the pin itself left out, so prose and the pin never move the hash. */
 export function rulesText(source: string): string {

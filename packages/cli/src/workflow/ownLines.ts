@@ -122,31 +122,53 @@ export function replayEdits(base: string, ops: WriteOp[]): OwnCut {
   return { ok: true, content };
 }
 
-/**
- * Whether every line `now` adds to or takes from `base` is spelled out in what these calls were given: a python heredoc
- * replacing one line with another holds both. No replay follows such a write, but a diff it accounts for whole holds
- * nobody else's lines, whoever else wrote the file or committed it since.
- */
-export function spelledOut(base: string, now: string, ops: WriteOp[]): boolean {
-  const text = ops.flatMap((op) => ("other" in op ? [op.text ?? ""] : op.edits.flatMap((e) => [e?.old_string ?? "", e?.new_string ?? ""]))).join("\n");
-  const lines = changedLines(base, now);
-  return !!lines?.some((l) => /\w{3}/.test(l)) && lines.every((l) => text.includes(l));
+type Diff = { added: string[]; removed: string[] };
+
+/** The lines a zero-context diff adds and removes, trimmed, blank ones left out. */
+function diffLines(diff: string): Diff {
+  const out: Diff = { added: [], removed: [] };
+  let inHunk = false;
+  for (const l of diff.split("\n")) {
+    if (l.startsWith("diff --git ")) inHunk = false;
+    else if (l.startsWith("@@")) inHunk = true;
+    else if (inHunk && /^[+-]/.test(l) && l.slice(1).trim()) (l[0] === "+" ? out.added : out.removed).push(l.slice(1).trim());
+  }
+  return out;
 }
 
-/** The lines a diff of two texts adds and removes, trimmed, blank ones left out; null when git cannot diff them. */
-function changedLines(base: string, now: string): string[] | null {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cast-own-diff-"));
-  try {
-    const [a, b] = ["base", "now"].map((n) => path.join(dir, n));
-    fs.writeFileSync(a, base);
-    fs.writeFileSync(b, now);
-    const r = spawnSync("git", ["diff", "--no-index", "--no-color", "--no-ext-diff", "-U0", a, b], { encoding: "utf-8", maxBuffer: 64 * 1024 * 1024 });
-    if (r.status !== 1) return null;
-    const body = r.stdout.slice(r.stdout.indexOf("\n@@"));
-    return body.split("\n").filter((l) => /^[+-]/.test(l)).map((l) => l.slice(1).trim()).filter(Boolean);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+/** Whether `text` holds `line` whole: between line ends, quotes or a written-out \n, never as part of a longer line. */
+function holdsLine(text: string, line: string): boolean {
+  for (let at = text.indexOf(line); at >= 0; at = text.indexOf(line, at + 1)) {
+    if (/(?:^|\n|["'`]|\\n)[ \t]*$/.test(text.slice(Math.max(0, at - 200), at)) && /^[ \t]*(?:$|\r?\n|["'`]|\\n)/.test(text.slice(at + line.length, at + line.length + 200))) return true;
   }
+  return false;
+}
+
+/** Whether a diff takes away a line the commits `since` added, or puts back one they removed: somebody undoing what landed. */
+const undoes = (diff: Diff, since: Diff) => diff.removed.some((l) => since.added.includes(l)) || diff.added.some((l) => since.removed.includes(l));
+
+/**
+ * Whether these calls spell out every line of an uncommitted diff: a python heredoc replacing one line with another
+ * holds both, and no replay follows it. An Edit says which way each line went; a shell command does not, so a diff
+ * that undoes a commit made after the calls is ruled out first (undoes).
+ */
+function spelledOut(diff: Diff, ops: WriteOp[]): boolean {
+  if (![...diff.added, ...diff.removed].some((l) => /\w{3}/.test(l))) return false;
+  const given = (way: "old_string" | "new_string") => ops.flatMap((op) => ("other" in op ? [op.text ?? ""] : op.edits.map((e) => e?.[way] ?? "")));
+  const [olds, news] = [given("old_string"), given("new_string")];
+  return diff.removed.every((l) => olds.some((t) => holdsLine(t, l))) && diff.added.every((l) => news.some((t) => holdsLine(t, l)));
+}
+
+/** What `rel` differs by from `base` in the frozen tree, and what the commits made to it since `at` (ms) changed; null when git cannot say. */
+function diffsOf(root: string, frozen: Frozen, rel: string, at: number): { diff: Diff; since: Diff } | null {
+  const run = (...args: string[]) => {
+    const r = spawnSync("git", ["-C", root, ...args, "--no-color", "--no-ext-diff", "--no-renames", "-U0"], { encoding: "utf-8", maxBuffer: 64 * 1024 * 1024 });
+    return r.status === 0 ? r.stdout : null;
+  };
+  const blob = frozen.changes.find((c) => c.path === rel)?.blob;
+  const now = blob ? run("diff", `${frozen.base}:${rel}`, blob) : null;
+  const log = now === null ? null : run("log", "-p", "-m", "--format=", `--since=${Math.floor(at / 1000)}`, `${frozen.base}`, `--`, `:(top,literal)${rel}`);
+  return now === null || log === null ? null : { diff: diffLines(now), since: diffLines(log) };
 }
 
 /** `ours` and `theirs`, two versions of `base`, merged three ways; null when their changes touch the same lines. */
@@ -346,10 +368,13 @@ export async function ownLinesOf(input: { root: string; frozen: Frozen; sessions
   const spelled = new Set<string>();
   const regained = new Set(changed.filter((p) => {
     if (inDiff(mine, p) || !mine.edits.has(p) || !input.eligible(p)) return false;
-    // Every uncommitted line is one the session's own calls spell out: whole and its own, however many commits and
-    // writers came after (ct-116144: a python heredoc's three lines in a file another session changed and committed).
-    const { base: was, now: is } = texts(p);
-    if (typeof was === "string" && typeof is === "string" && spelledOut(was, is, writer(mine, p).writes.ops)) { spelled.add(p); return true; }
+    // Every uncommitted line is one the session's own calls spell out, and nobody wrote the file since its last commit:
+    // whole and its own, however many commits came after (ct-116144: a python heredoc's three lines in a file another
+    // session changed and committed).
+    const { ops } = writer(mine, p).writes;
+    const d = diffsOf(root, frozen, p, ops[0]?.at ?? mine.edits.get(p)!);
+    const undone = !!d && undoes(d.diff, d.since);
+    if (d && !undone && !sessions.some((s) => s !== mine && inDiff(s, p)) && spelledOut(d.diff, ops)) { spelled.add(p); return true; }
     if (!mayHold(mine, p)) return false;
     const own = cutOf(p);
     if (own.ok) return own.content !== texts(p).base;
@@ -357,10 +382,11 @@ export async function ownLinesOf(input: { root: string; frozen: Frozen; sessions
     // A file the session wrote only in ways no replay follows (a script, a codemod, a formatter) cannot be cut, and a
     // commit since cannot tell its lines from the commit's. Still changed with no other session writing it since its
     // earlier commits, what is left uncommitted is the session's: it goes in whole. Before, it dropped out of the change
-    // unsaid (ct-112973: a python heredoc's file, committed around by two other changes before the run).
+    // unsaid (ct-112973: a python heredoc's file, committed around by two other changes before the run). A diff that
+    // undoes one of those commits is a person's, or a command's no transcript names.
     const mineNow = writer(mine, p);
     const unreplayable = !mineNow.writes.ops.length || mineNow.writes.ops.some((op) => "other" in op);
-    if (unreplayable && !othersOf(p).length && typeof base === "string" && typeof now === "string" && now !== base) return true;
+    if (unreplayable && !undone && !othersOf(p).length && typeof base === "string" && typeof now === "string" && now !== base) return true;
     const alone = typeof base === "string" && typeof now === "string" ? replayWriter(base, now, commits.get(p) ?? [], writer(mine, p)) : null;
     if (alone?.ok && alone.content !== base) tangled.set(p, own.why);
     return false;
