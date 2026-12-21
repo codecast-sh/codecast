@@ -41,3 +41,14 @@ export async function installationTokenForPR(
     return null;
   }
 }
+
+/**
+ * The token a comment mirror acts with: the team's installation, else the comment author's own GitHub token. Another
+ * member's token is never a stand-in, and neither is the pull request author's fallback (a read-only convenience).
+ */
+export async function mirrorTokenFor(ctx: ActionCtx, prId: Id<"pull_requests">, authorUserId: Id<"users"> | undefined): Promise<string | null> {
+  const app: string | null = await ctx.runAction(internal.prShepherd.tokenForPR, { pr_id: prId });
+  if (app || !authorUserId) return app;
+  const person: { github_token: string | null } | null = await ctx.runQuery(internal.reviews.reviewerFor, { user_id: authorUserId, pull_request_id: prId });
+  return person?.github_token ?? null;
+}

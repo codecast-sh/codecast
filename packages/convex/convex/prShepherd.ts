@@ -668,7 +668,7 @@ export const refreshMergeState = internalAction({
   handler: async (ctx, args): Promise<MergeStateResult> => {
     const attempt = args.attempt ?? 0;
     const result = await fetchMergeState(ctx, args.pr_id, (pr) =>
-      ctx.runAction(internal.prShepherd.tokenForPR, { pr_id: pr._id }),
+      ctx.runAction(internal.prShepherd.tokenForPR, { pr_id: pr._id, author_fallback: true }),
     );
     if (result.retry && attempt < MAX_MERGE_STATE_ATTEMPTS) {
       await ctx.scheduler.runAfter(mergeStateRetryMs(attempt), internal.prShepherd.refreshMergeState, {
@@ -721,17 +721,17 @@ export const refreshMergeStates = internalAction({
     base: v.optional(sweepBaseValidator),
   },
   handler: async (ctx, args): Promise<void> => {
-    // Every PR in a batch shares a repository, so a token found for one PR
-    // reads the rest of its team's rows. A miss is asked again per PR: the
-    // fallback looks at each PR's own linked sessions.
-    const tokens = new Map<string, Promise<string | null>>();
+    // Every PR in a batch shares a repository, so the team's installation token found for one PR reads the rest.
+    // An author's own token never travels: a miss asks again for each PR, and the fallback answers for that PR's
+    // own author only.
+    const apps = new Map<string, Promise<string | null>>();
     const tokenFor = async (pr: PR): Promise<string | null> => {
-      const key = String(pr.team_id ?? "");
-      const known = await tokens.get(key);
+      const key = `${pr.team_id ?? ""}:${pr.repository}`;
+      const known = await apps.get(key);
       if (known) return known;
       const asked = ctx.runAction(internal.prShepherd.tokenForPR, { pr_id: pr._id });
-      if (!tokens.has(key)) tokens.set(key, asked);
-      return await asked;
+      if (!apps.has(key)) apps.set(key, asked);
+      return (await asked) ?? (await ctx.runAction(internal.prShepherd.tokenForPR, { pr_id: pr._id, author_fallback: true }));
     };
 
     if (args.base && args.attempt === 0 && args.pr_ids.length > 0) {
@@ -764,17 +764,20 @@ export const refreshMergeStates = internalAction({
 });
 
 /**
- * A repository token for this pull request. The App installation is the real
- * credential (lib/prAppAccess records on the row when it cannot serve). The
- * shepherd acts for the sessions linked to the pull request, so their owners'
- * tokens stand in for it, and no other team member's does.
+ * A repository token for this pull request: the team's App installation (lib/prAppAccess records on the row when it
+ * cannot serve). `author_fallback` lets a READ that nobody's account is acting through (the merge state, the
+ * details) fall back to the pull request author's own token when the author owns a linked session
+ * (githubWebhooks.getAuthorTokenForPR), for repositories without the App. No other member's token is ever used, and
+ * a caller that acts for a person leaves it off and brings that person's own token.
  */
 export const tokenForPR = internalAction({
-  args: { pr_id: v.id("pull_requests") },
+  args: { pr_id: v.id("pull_requests"), author_fallback: v.optional(v.boolean()) },
   handler: async (ctx, args): Promise<string | null> => {
     const pr = await ctx.runQuery(internal.prShepherd.getPR, { pr_id: args.pr_id });
     if (!pr) return null;
-    return (await installationTokenForPR(ctx, pr)) ?? (await ctx.runQuery(internal.githubWebhooks.getTokenForPR, { pr_id: args.pr_id }));
+    const app = await installationTokenForPR(ctx, pr);
+    if (app || !args.author_fallback) return app;
+    return await ctx.runQuery(internal.githubWebhooks.getAuthorTokenForPR, { pr_id: args.pr_id });
   },
 });
 

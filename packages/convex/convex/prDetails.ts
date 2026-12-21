@@ -43,7 +43,7 @@ export const refresh = action({
   handler: async (ctx, args): Promise<void> => {
     const pr = await ctx.runQuery(api.pull_requests.webGet, { id: args.pr_id });
     if (!pr) throw new Error("Pull request not found or access denied.");
-    const token = await ctx.runAction(internal.prShepherd.tokenForPR, { pr_id: args.pr_id });
+    const token = await ctx.runAction(internal.prShepherd.tokenForPR, { pr_id: args.pr_id, author_fallback: true });
     if (!token) throw new Error("Connect GitHub for this repository to load pull request details.");
     const started_at = Date.now();
     const request = { repository: pr.repository, github_access_token: token };

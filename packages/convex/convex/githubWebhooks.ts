@@ -1761,26 +1761,27 @@ export const getPRByGithubId = internalQuery({
   },
 });
 
-export const getTokenForPR = internalQuery({
+/**
+ * The pull request author's own GitHub token, for the one fallback a read keeps when no App installation serves:
+ * the author is the codecast user behind `author_github_username` (a member of the team) and owns a session linked
+ * to the pull request. A linked session of anyone else (`isConversationLinkable` admits a teammate's team-visible
+ * one) never lends its owner's token.
+ */
+export const getAuthorTokenForPR = internalQuery({
   args: {
     pr_id: v.id("pull_requests"),
   },
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<string | null> => {
     const pr = await ctx.db.get(args.pr_id);
-    if (!pr || pr.linked_session_ids.length === 0) {
-      return null;
-    }
-
+    if (!pr || pr.linked_session_ids.length === 0) return null;
+    const authorId: Id<"users"> | null = await resolveActorUserIdForTeam(ctx, pr.team_id, pr.author_github_username);
+    if (!authorId) return null;
     for (const sessionId of pr.linked_session_ids) {
       const conversation = await ctx.db.get(sessionId);
-      if (conversation) {
-        const user = await ctx.db.get(conversation.user_id);
-        if (user?.github_access_token) {
-          return user.github_access_token;
-        }
+      if (conversation && String(conversation.user_id) === String(authorId)) {
+        return (await ctx.db.get(authorId))?.github_access_token ?? null;
       }
     }
-
     return null;
   },
 });
