@@ -17,7 +17,7 @@ import { expect, test } from "bun:test";
 import { convexTest } from "convex-test";
 import { anyApi } from "convex/server";
 import schema from "./schema";
-import { ROLE_FAILOVER_QUIET_MS, hostTrouble, performRoleFailoverSweep, pickFailoverHost } from "./roleFailover";
+import { ROLE_FAILOVER_QUIET_MS, hostTrouble, pickFailoverHost } from "./roleFailover";
 import { performReparentSessionToDevice } from "./devices";
 import { moveBackRefusal, roleFailoverLine, roleMoveBackState } from "@codecast/shared/contracts/roleFailover";
 
@@ -72,7 +72,7 @@ async function world(opts: { macQuietMs: number; cloudHost?: boolean; queued?: b
   return { t, now, seed, role, conv, asAshot };
 }
 
-const sweep = (t: any, now: number) => t.run((ctx: any) => performRoleFailoverSweep(ctx, now));
+const sweep = (t: any, now: number) => t.action(anyApi.roleFailover.sweep, { now });
 const notices = (t: any, userId: any) => t.run(async (ctx: any) => (await ctx.db.query("notifications").collect()).filter((n: any) => n.type === "role_moved" && String(n.recipient_user_id) === String(userId)));
 
 test("a host quiet past the threshold with a queued wake moves to the cloud host, and the wake goes with it", async () => {
@@ -141,6 +141,24 @@ test("a stuck line clears once the host serves again", async () => {
 test("a quiet host with nothing queued stays put", async () => {
   const w = await world({ macQuietMs: ROLE_FAILOVER_QUIET_MS + MIN, queued: false });
   expect((await sweep(w.t, w.now)).outcomes).toEqual([]);
+});
+
+// Dec 21: the sweep was one mutation over every role and lost each retry to
+// heartbeats, so no role failed over for 50 minutes. Only a role that needs
+// something may reach a mutation, and that mutation judges it afresh.
+test("the plan names only roles that need something", async () => {
+  const plan = (w: Awaited<ReturnType<typeof world>>) => w.t.query(anyApi.roleFailover.planSweep, { now: w.now });
+  expect(await plan(await world({ macQuietMs: MIN }))).toEqual({ checked: 1, roles: [] });
+  const dead = await world({ macQuietMs: ROLE_FAILOVER_QUIET_MS + MIN });
+  expect(await plan(dead)).toEqual({ checked: 1, roles: [{ id: dead.role._id, handle: "agent-quality", clearLine: false, trouble: true }] });
+});
+
+test("a host that comes back between the plan and the move keeps its session", async () => {
+  const w = await world({ macQuietMs: ROLE_FAILOVER_QUIET_MS + MIN });
+  expect((await w.t.query(anyApi.roleFailover.planSweep, { now: w.now })).roles).toHaveLength(1);
+  await macBack(w);
+  expect(await w.t.mutation(anyApi.roleFailover.failOverRole, { role_id: w.role._id, now: w.now })).toBeNull();
+  expect((await w.t.run((ctx: any) => ctx.db.get(w.conv))).owner_device_id).toBe("jason-mac");
 });
 
 // Move back always moves as the caller (review of ct-93807): a role admin
@@ -234,6 +252,22 @@ test("a move by any path off the failover's host clears the line on the next swe
   await w.t.run((ctx: any) => ctx.db.patch(w.conv, { owner_device_id: "ashot-mac" }));
   await sweep(w.t, w.now + 5 * MIN);
   expect((await w.t.run((ctx: any) => ctx.db.get(w.role._id))).failover).toBeUndefined();
+});
+
+// Review of ct-115962: the move is refused by throwing, which rolls back its
+// whole mutation, so the clear has to have committed before it.
+test("a refused move still clears a false line, and moves nothing", async () => {
+  const w = await world({ macQuietMs: ROLE_FAILOVER_QUIET_MS + MIN });
+  await w.t.run(async (ctx: any) => {
+    await ctx.db.patch(w.role._id, { failover: { at: w.now - 2 * 60 * MIN, reason: "offline", owner_user_id: w.seed.ashot,
+      from: { device_id: "jason-mac", label: "Jason's MacBook", user_id: w.seed.jason }, to: { device_id: "cloud-9", label: "cloud-9", user_id: w.seed.ashot } } });
+    await ctx.db.patch(w.conv, { claude_profile: "work-profile" }); // cloud-1 does not have it, so the move throws
+  });
+  expect((await sweep(w.t, w.now)).outcomes).toEqual([]);
+  const after = await w.t.run(async (ctx: any) => ({ role: await ctx.db.get(w.role._id), conv: await ctx.db.get(w.conv) }));
+  expect(after.role.failover).toBeUndefined();
+  expect(after.conv.owner_device_id).toBe("jason-mac");
+  expect(await notices(w.t, w.seed.ashot)).toEqual([]);
 });
 
 test("roleMoveBackState: only a host the viewer may use, and only once it is back", () => {
