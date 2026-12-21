@@ -18,6 +18,8 @@ export type FlowNodeIn = {
   agent?: string;
   segment?: string;
   segment_label?: string;
+  /** On a segment's entry: its own graph's description, what the segment does. */
+  segment_description?: string;
   segment_flow?: string;
   segment_entry?: boolean;
   segment_exit?: "done" | "stop";

@@ -193,7 +193,7 @@ const HUB_MIN_STAGES = 3;
  * back (Build → Push → Merge → Build). Its passing path is the path up to that step, then its stages in the order it
  * names them, each with the steps it runs before handing back. Null for a flow with no such step.
  */
-function hubOf(passing: FlowStation[], edges: ReadonlyArray<FlowEdgeIn>, byId: Map<string, FlowNodeIn>, stationById: Map<string, FlowStation>, joinOf: Map<string, string>, personal: boolean) {
+export function hubOf(passing: FlowStation[], edges: ReadonlyArray<FlowEdgeIn>, byId: Map<string, FlowNodeIn>, stationById: Map<string, FlowStation>, joinOf: Map<string, string>, personal: boolean) {
   const isEnd = (id: string) => byId.get(id)?.type === "exit" || endsThere(id, edges, byId);
   const outsOf = (id: string) => edges.filter((e) => segmentTopOf(e.from) === (joinOf.get(id) ?? id)).map((e) => ({ e, to: segmentTopOf(e.to) }));
   /** Whether work from `from` comes back to `hub` within a few steps, by any way but an end. */

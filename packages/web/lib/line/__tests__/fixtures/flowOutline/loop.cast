@@ -1,0 +1,14 @@
+digraph loop {
+  graph [kind="line", label="Loop", takes="task,branch"]
+  start [shape=Mdiamond]
+  land [flow="land"]
+  fix [label="Fix findings", backend=subject, max_visits=12, prompt="What the review found:\n\nFix each point here, in this checkout."]
+  fix_conflict [label="Resolve conflict", backend=subject, prompt="Bring the change up to date with main."]
+  exit [shape=Msquare, label="Merged"]
+  start -> land
+  land -> exit [condition="outcome = success"]
+  land -> fix [condition="outcome = failure and land.exit = changes", label="changes asked"]
+  land -> fix_conflict [condition="outcome = failure and land.exit = conflict", label="conflict"]
+  fix -> land
+  fix_conflict -> land
+}

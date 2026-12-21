@@ -77,6 +77,7 @@ export function pushedFlow(row: PushedFlowRow): AppFlow {
       ...(top !== n.id ? { segment: top } : {}),
       ...(exit ? { segment_exit: exit } : {}),
       ...(entry ? { segment_entry: true, ...(written ? {} : { segment_flow: n.id }) } : {}),
+      ...(entry && (n as { segment_description?: string }).segment_description ? { segment_description: (n as { segment_description?: string }).segment_description } : {}),
       ...(written ? { segment_generated: true } : {}),
       ...(top === n.id && slots[n.id] ? { slot: slots[n.id] } : {}),
     };
@@ -128,7 +129,7 @@ function buildPool(pushed: ReadonlyArray<PushedFlowRow>, repo: ReadonlyArray<Rep
   // A cut of a shipped flow is that flow as this checkout runs it: the library's, with the path its start takes.
   const own: AppFlow[] = repo.map((f) => {
     const lib = cutOf(f);
-    return lib ? { ...lib, nodes: f.nodes, edges: f.edges, ...foldFlow(f.nodes, f.edges), where: "shipped" as const, workflowId: null } : { ...f, ...foldFlow(f.nodes, f.edges), where: "repo" as const, workflowId: null };
+    return lib ? { ...lib, nodes: f.nodes, edges: f.edges, ...foldFlow(f.nodes, f.edges), where: "shipped" as const, workflowId: null } : { ...f, ...foldFlow(f.nodes, f.edges), where: "repo" as const, workflowId: null, stationDetails: stationsOfNodes(f.nodes) };
   });
   const ownSlugs = new Set(own.map((f) => f.slug));
   // The shipped template's graph names no label of its own; people read it as the Standard steps.
