@@ -160,6 +160,49 @@ test("trash left under a worktree that is kept goes too (codecast-browser, 2026-
   expect([fs.existsSync(old), fs.existsSync(fresh), fs.existsSync(parent)]).toEqual([false, true, true]);
 });
 
+test("trash under a parent outside .codecast/worktrees goes when the main checkout has no worktrees folder", async () => {
+  const { work, repo } = world();
+  const parent = path.join(repo, ".conductor", "p");
+  git(repo, "worktree", "add", "-q", "-b", "p", parent);
+  const wt = path.join(parent, ".codecast", "worktrees", "a");
+  fs.mkdirSync(wt, { recursive: true });
+  const old = moveToTrash(wt);
+  const past = new Date(Date.now() - TRASH_GRACE_MS - 60_000);
+  fs.utimesSync(old, past, past);
+  expect(fs.existsSync(path.join(repo, ".codecast"))).toBe(false);
+  const r = await sweepHostDisk({ workDir: work, inUsePaths: [], log: () => {} });
+  expect(r).toEqual({ released: [old], kept: [] });
+  expect([fs.existsSync(old), fs.existsSync(parent)]).toEqual([false, true]);
+});
+
+test("a repository with a linked worktree beside it in the work folder has each tree and trash reported once", async () => {
+  const { work, repo } = world();
+  const side = path.join(work, "repo-side");
+  git(repo, "worktree", "add", "-q", "-b", "side", side);
+  git(repo, "update-ref", "refs/remotes/origin/main", "HEAD");
+  // Clean and on origin: this pass releases it, into the root both checkouts reach.
+  const done = path.join(repo, ".codecast", "worktrees", "done");
+  git(repo, "worktree", "add", "-q", "-b", "codecast/done", done);
+  const fresh = [repo, side].map((checkout) => {
+    const wt = path.join(checkout, ".codecast", "worktrees", "gone");
+    fs.mkdirSync(wt, { recursive: true });
+    return moveToTrash(wt);
+  });
+  const PATH = process.env.PATH;
+  // No delete tool that works: the released tree's trash is still there when the trash is swept.
+  const bin = path.join(work, "bin");
+  fs.mkdirSync(bin);
+  for (const tool of ["ionice", "taskpolicy"]) fs.writeFileSync(path.join(bin, tool), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  process.env.PATH = `${bin}:${PATH}`;
+  try {
+    const r = await sweepHostDisk({ workDir: work, inUsePaths: [], log: () => {} });
+    expect(r.released).toEqual([done]);
+    expect(r.kept.map((k) => k.path).sort()).toEqual([...fresh].sort());
+  } finally {
+    process.env.PATH = PATH;
+  }
+});
+
 test("a clean workspace a live session acquired, or a process works in, stays; once both are gone it goes (jx7cs6z:998, 2026-12-10)", async () => {
   const { work } = world();
   const repo = path.join(work, "app");
