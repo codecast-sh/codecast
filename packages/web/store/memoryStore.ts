@@ -90,7 +90,7 @@ export const useMemoryStore = create<MemoryState>()((set, get) => {
   /** Patch the open project in place and keep its row in the list in step. */
   const patchProject = (fn: (p: MemoryProject) => MemoryProject) =>
     set((s) => {
-      if (!s.project) return {};
+      if (!s.project) return s;
       const project = fn(s.project);
       return { project, projects: s.projects.map((row) => (row.id === project.id ? summarize(row, project) : row)) };
     });

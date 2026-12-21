@@ -49,13 +49,15 @@ export function useActiveWorkspaceKey(): WorkspaceKey | null {
 type SigEntry = { table?: WorkspaceScopedTable; sig: string };
 type Digest = { h1: number; h2: number };
 const newDigest = (): Digest => ({ h1: 0xdeadbeef, h2: 0x41c6ce57 });
-function feed(d: Digest, s: string): void {
+function feedLine(d: Digest, s: string): void {
   let { h1, h2 } = d;
   for (let i = 0; i < s.length; i++) {
     const c = s.charCodeAt(i);
     h1 = Math.imul(h1 ^ c, 2654435761);
     h2 = Math.imul(h2 ^ c, 1597334677);
   }
+  h1 = Math.imul(h1 ^ 10, 2654435761);
+  h2 = Math.imul(h2 ^ 10, 1597334677);
   d.h1 = h1;
   d.h2 = h2;
 }
@@ -65,7 +67,23 @@ function finish(d: Digest): string {
   h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
   return `${(h1 >>> 0).toString(36)}.${(h2 >>> 0).toString(36)}`;
 }
-const sigCache = new WeakMap<object, Map<((row: any) => string) | null, Map<WorkspaceKey | null, SigEntry>>>();
+const NULL_FIELD_SIG_KEY = {};
+const sigCache = new WeakMap<object, WeakMap<object, Map<WorkspaceKey | null, SigEntry>>>();
+const rowFieldSigCache = new WeakMap<Function, WeakMap<object, string>>();
+function evalFieldSig(fn: (row: any) => string, row: any): string {
+  if (fn === defaultFieldSig) {
+    const u = row?.updated_at;
+    return u === undefined || u === null ? "" : String(u);
+  }
+  if (!row || typeof row !== "object") return fn(row);
+  let perRow = rowFieldSigCache.get(fn);
+  const hit = perRow?.get(row);
+  if (hit !== undefined) return hit;
+  const computed = fn(row);
+  if (!perRow) { perRow = new WeakMap(); rowFieldSigCache.set(fn, perRow); }
+  perRow.set(row, computed);
+  return computed;
+}
 // `table` names the collection, whose registry `listed` rule (a soft-deleted
 // row stays held but leaves lists) applies here too.
 export function membershipSig(
@@ -74,8 +92,9 @@ export function membershipSig(
   fieldSig: ((row: any) => string) | null = null,
   table?: WorkspaceScopedTable,
 ): string {
+  const fnKey: object = fieldSig ?? NULL_FIELD_SIG_KEY;
   let perFn = sigCache.get(collection);
-  let perKey = perFn?.get(fieldSig);
+  let perKey = perFn?.get(fnKey);
   const hit = perKey?.get(key);
   if (hit && hit.table === table) return hit.sig;
   const listed = table ? collectionRowListed(table) : undefined;
@@ -87,14 +106,14 @@ export function membershipSig(
       const row = collection[id];
       if (!inWorkspace(row, key)) continue;
       if (listed && !listed(row)) continue;
-      feed(ids, id + "\n");
+      feedLine(ids, id);
       n++;
-      if (fieldSig) feed(fields, fieldSig(row) + "\n");
+      if (fieldSig) feedLine(fields, evalFieldSig(fieldSig, row));
     }
   }
   const sig = fieldSig ? `${n}.${finish(ids)}.${finish(fields)}` : `${n}.${finish(ids)}`;
-  if (!perFn) { perFn = new Map(); sigCache.set(collection, perFn); }
-  if (!perKey) { perKey = new Map(); perFn.set(fieldSig, perKey); }
+  if (!perFn) { perFn = new WeakMap(); sigCache.set(collection, perFn); }
+  if (!perKey) { perKey = new Map(); perFn.set(fnKey, perKey); }
   perKey.set(key, { table, sig });
   return sig;
 }
