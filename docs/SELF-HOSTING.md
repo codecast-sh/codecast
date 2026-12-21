@@ -782,6 +782,33 @@ Without it, findings are grouped by word overlap.
 
 ---
 
+## Telemetry: what can leave your machine
+
+A self-hosted build reports to nobody by default. These are every path that can send something out, and how to turn each one off.
+
+| Path | Goes to | Off |
+|------|---------|-----|
+| Web PostHog | The PostHog project in `VITE_POSTHOG_KEY` | Leave `VITE_POSTHOG_KEY` unset when you build. No key is committed. The web server's own funnel events use the same variable. |
+| Web Sentry | The DSN in `VITE_SENTRY_DSN` | Leave `VITE_SENTRY_DSN` unset. The web server sends CSP reports to it only on a Railway deploy. |
+| Web error sink and DOM replay | The ingest door of the backend the build connects to | See below. |
+| Desktop app | Loads the web build of the server it points at, so the three web rows above apply. It has no analytics or error reporting of its own. | Nothing to set. It checks `dl.codecast.sh` for app updates, see Auto-update in Step 5. |
+| Backend PostHog | The project in `POSTHOG_KEY` (or `VITE_POSTHOG_KEY`) in the Convex env, host `POSTHOG_HOST` | Leave both unset, which is the default. `DO_NOT_TRACK=1` or `CODECAST_TELEMETRY_DISABLED=1` in the Convex env also stops it. |
+| Backend model vendors | Anthropic (`ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL`), OpenAI (`OPENAI_API_KEY`), ElevenLabs (`ELEVENLABS_API_KEY`) and OpenRouter (`OPENROUTER_API_KEY`) receive the text of the feature that calls them. OpenRouter is only a fallback: it gets a request again only when Anthropic refuses it and the key is set. | Leave a vendor's key unset and its features stay off. |
+| CLI and daemon | The backend the machine is signed in to, from `convex_url` in `~/.codecast/config.json`. The daemon uploads its warn and error logs to `/cli/log-batch` and `/cli/log`, and the CLI posts most commands it runs, with their arguments, and its errors to `/cli/log`. Nothing goes to codecast.sh unless that is your server. | Sign in to your own server. The CLI has no PostHog or Sentry. Update checks read `dl.codecast.sh`, and `cast update --no-auto` turns automatic updates off. |
+| Phone app | The App Store build has PostHog and Sentry keys baked in, and they stay on after you switch to your server. A build you make yourself reads the same keys from the committed `packages/mobile/.env.production`, so empty `EXPO_PUBLIC_POSTHOG_KEY` and `EXPO_PUBLIC_SENTRY_DSN` there before you build. | Gating the store build on the active server is a later change. |
+
+### Web error sink and replay
+
+The web app reports its own errors to a codecast ingest door, and keeps a sampled DOM replay around an error. The committed `packages/web/codecast.json` carries codecast.sh's key, so this only runs when the build's `VITE_CONVEX_URL` host is `convex.codecast.sh`. A build pointed at your server starts nothing, even though it ships the same file.
+
+`VITE_CODECAST_INGEST_KEY` changes that:
+
+- Set to a key, it starts the sink on any backend and posts to `<your Convex URL>/cli/ingest`.
+- Set to `off`, it stops the sink and the replay even on a codecast.sh build.
+- If the Convex URL can't be read as an http(s) URL, nothing starts.
+
+---
+
 ## Environment Variable Reference
 
 ### Convex Backend (set via `npx convex env set`)
@@ -841,6 +868,7 @@ The Caddy service needs `CONVEX_BACKEND_UPSTREAM` (Step 1b).
 | `VITE_SENTRY_DSN` | No | Error tracking |
 | `VITE_POSTHOG_KEY` | No | Product analytics |
 | `VITE_POSTHOG_HOST` | No | PostHog ingest host |
+| `VITE_CODECAST_INGEST_KEY` | No | Ingest key for the web error sink, or `off` (see Telemetry) |
 | `SENTRY_AUTH_TOKEN` | No | Source map upload (build-time) |
 | `SENTRY_ORG` | No | Sentry org (build-time) |
 | `SENTRY_PROJECT` | No | Sentry project (build-time) |
