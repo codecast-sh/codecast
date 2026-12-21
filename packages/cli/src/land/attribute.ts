@@ -21,16 +21,15 @@
  * (writeLedger.ts), read here beside the transcripts.
  *
  * A shell command is read for what it says it writes, not what it did; the
- * latest write decides. A command that names nothing it writes (a codemod, a
- * generator, a formatter run as `bun scripts/x.ts`) still ran over a span of
- * time from the session's directory in this checkout: a changed file no call
- * names, last modified inside the spans of exactly one session's commands, is
- * that session's. The span cannot tell who saved the file: a person's or a
- * dev server's save inside one session's command (a five-minute test run in
- * the shared checkout) counts as that session's too, and its change takes the
- * file whole. That is the price of crediting script-made files. A save outside
- * every span, or during two sessions' commands at once, comes back
- * unattributed for the caller to place.
+ * latest write decides. A script (a codemod, a generator, a formatter run as
+ * `bun scripts/x.ts`) names nothing it writes, so what it wrote is read from
+ * its output (`wrote <path>`), or, for a changed file no call names that was
+ * last modified while it ran, from the script itself (scriptRuns.ts). That a
+ * file was saved during a session's command is never enough in a shared
+ * checkout: the file comes back unattributed, and `unproven` names the
+ * sessions whose script was running, for the caller to say. It is enough in
+ * two cases: a linked worktree only one session has worked in, and a path the
+ * caller vouches for as the session's (`cast flow run --only <path>`).
  *
  * Transcripts only grow, so each one is read once: the scan keeps the offset
  * and the writes found so far (cache/land-attribution.json) and reads only
@@ -43,7 +42,8 @@ import { defaultConfigDir } from "../config/configDir.js";
 import { claudeProjectDirName } from "../projectPathResolver.js";
 import { getAllSyncRecords } from "../syncLedger.js";
 import { readLocalConversationMap } from "../localConversationMap.js";
-import { shellWritePaths } from "./shellWrites.js";
+import { programRuns, shellWritePaths, type ProgramRun } from "./shellWrites.js";
+import { runWrote, saidWritten } from "./scriptRuns.js";
 import { readSessionWrites } from "./writeLedger.js";
 
 export interface SessionEdits {
@@ -65,6 +65,8 @@ export interface Attribution {
   /** Repo-relative path -> the session that wrote it last. */
   owners: Map<string, SessionEdits>;
   sessions: SessionEdits[];
+  /** A changed file nobody is credited with -> the sessions (conversation, else session id) a script of whose was running when it was saved. */
+  unproven: Map<string, string[]>;
   scanned: number;
   tookMs: number;
   /** The budget ran out before every transcript was read: owners may name an earlier writer than the last. What was read is kept. */
@@ -82,13 +84,14 @@ const TAIL_BYTES = 256 * 1024;
  * reads only what was appended since, so a fix to the reading reaches lines already read only through a new version.
  * 4: only the paths a command writes, each from the cd in effect (shellWrites.ts).
  * 5: the spans of time a session's shell commands in this checkout ran (the header).
+ * 6: the script runs among those commands, and the paths their output says they wrote (scriptRuns.ts).
  */
-export const CACHE_VERSION = 5;
+export const CACHE_VERSION = 6;
 /**
  * The hash of the code that decides what a cached line credits (attributeCacheRules.test.ts). A change that moves it
  * bumps CACHE_VERSION, or, when it cannot change a credit, only this pin.
  */
-export const CACHE_RULES_HASH = "6f880e41478d7a16";
+export const CACHE_RULES_HASH = "a54c0494e5afbe9a";
 
 export function isMidTurn(s: Pick<SessionEdits, "status">): boolean {
   return !!s.status && MID_TURN.has(s.status);
@@ -255,8 +258,12 @@ interface ScanState {
   /** When each shell command run from inside the root started and ended, as flat [start, end, start, end, ...] (ms). */
   spans?: number[];
   /** Shell commands started from inside the root whose result has not been read yet: tool call id -> start (ms). */
-  open?: Record<string, number>;
+  open?: Record<string, OpenCommand>;
+  /** The scripts and formatters those commands ran, each over its command's span. */
+  runs?: ScriptRun[];
 }
+type OpenCommand = { at: number; programs?: ProgramRun[] };
+type ScriptRun = { from: number; to: number; programs: ProgramRun[] };
 
 /** How far a file's mtime may sit outside a command's span and still be its write: transcript stamps are not the process's. */
 const SPAN_SLACK_BEFORE_MS = 1_000;
@@ -286,6 +293,13 @@ export function inSpans(spans: readonly number[] | undefined, at: number): boole
   return false;
 }
 
+/** What a tool result line says command `id` printed. */
+function outputOf(obj: any, id: string): string {
+  const block = Array.isArray(obj?.message?.content) ? obj.message.content.find((b: any) => b?.tool_use_id === id) : null;
+  const out = block ? block.content : obj?.payload?.output;
+  return typeof out === "string" ? out : Array.isArray(out) ? out.map((b: any) => (typeof b?.text === "string" ? b.text : "")).join("\n") : "";
+}
+
 /** Parse the complete lines in `chunk`, updating `state`. */
 export function scanChunk(chunk: string, root: string, state: ScanState): void {
   const note = (rel: string | null, at: number) => {
@@ -293,21 +307,29 @@ export function scanChunk(chunk: string, root: string, state: ScanState): void {
   };
   // A shell command from inside the root opens a span; its result closes it (the header).
   const opened = (id: unknown, command: string, cwd: string, at: number) => {
-    if (typeof id === "string" && at && !MOVES_TREE.test(command) && standsIn(root, cwd)) (state.open ??= {})[id] = at;
+    if (typeof id !== "string" || !at || MOVES_TREE.test(command)) return;
+    const programs = programRuns(command, cwd).filter((r) => standsIn(root, r.dir));
+    if (programs.length || standsIn(root, cwd)) (state.open ??= {})[id] = { at, ...(programs.length ? { programs } : {}) };
   };
-  const closed = (id: string, at: number) => {
-    const start = state.open?.[id];
-    if (start === undefined) return;
+  const closed = (id: string, at: number, output: string) => {
+    const cmd = state.open?.[id];
+    if (cmd === undefined) return;
     delete state.open![id];
-    if (at >= start && at - start <= SPAN_LONGEST_MS) (state.spans ??= []).push(start, at);
+    if (cmd.programs) for (const said of saidWritten(output)) {
+      const abs = cmd.programs.map((r) => path.resolve(r.dir, said)).find((p) => nearRoot(root, p) && checkoutOf(path.dirname(p)) === namesOf(root).real && statOf(p)?.isFile());
+      if (abs) note(relIn(root, abs), at);
+    }
+    if (at < cmd.at || at - cmd.at > SPAN_LONGEST_MS) return;
+    (state.spans ??= []).push(cmd.at, at);
+    if (cmd.programs) (state.runs ??= []).push({ from: cmd.at, to: at, programs: cmd.programs });
   };
   for (const line of chunk.split("\n")) {
     if (!line) continue;
     // A result closing an open command span: its id is read without parsing, and only a match is parsed.
-    if (state.open && (line.includes("\"tool_result\"") || line.includes("function_call_output"))) {
-      const id = /"(?:tool_use_id|call_id)":"([^"]+)"/.exec(line)?.[1];
-      if (id && state.open[id] !== undefined) {
-        try { closed(id, Date.parse(JSON.parse(line)?.timestamp) || 0); } catch {}
+    if (state.open && (line.includes("\"tool_result\"") || line.includes("_call_output"))) {
+      const ids = [...line.matchAll(/"(?:tool_use_id|call_id)":"([^"]+)"/g)].map((m) => m[1]).filter((id) => state.open![id] !== undefined);
+      if (ids.length) {
+        try { const obj = JSON.parse(line); for (const id of ids) closed(id, Date.parse(obj?.timestamp) || 0, outputOf(obj, id)); } catch {}
       }
     }
     // Cheap gates before JSON.parse: most lines are messages, reads and results.
@@ -388,7 +410,7 @@ const CHUNK_BYTES = 8 * 1024 * 1024;
  */
 function scanIncremental(file: string, size: number, root: string, prior: CacheEntry | undefined, deadline = Infinity, clock: () => number = Date.now): CacheEntry {
   const state: CacheEntry = prior && prior.size <= size && prior.offset <= size
-    ? { ...prior, writes: { ...prior.writes }, ...(prior.spans ? { spans: [...prior.spans] } : {}), ...(prior.open ? { open: { ...prior.open } } : {}) }
+    ? { ...prior, writes: { ...prior.writes }, ...(prior.spans ? { spans: [...prior.spans] } : {}), ...(prior.open ? { open: { ...prior.open } } : {}), ...(prior.runs ? { runs: [...prior.runs] } : {}) }
     : { offset: 0, size: 0, cwd: null, writes: {} };
   if (state.offset >= size) return { ...state, size };
   const fd = fs.openSync(file, "r");
@@ -416,9 +438,10 @@ function scanIncremental(file: string, size: number, root: string, prior: CacheE
       const kept: number[] = [];
       for (let i = 0; i + 1 < state.spans.length; i += 2) if (state.spans[i + 1] >= keepFrom) kept.push(state.spans[i], state.spans[i + 1]);
       state.spans = kept;
+      if (state.runs) state.runs = state.runs.filter((r) => r.to >= keepFrom);
     }
     // A command whose result never came (an interrupted turn) is forgotten once its span could no longer be kept.
-    if (state.open) for (const [id, start] of Object.entries(state.open)) if (start < clock() - SPAN_KEEP_MS) delete state.open[id];
+    if (state.open) for (const [id, start] of Object.entries(state.open)) if (start.at < clock() - SPAN_KEEP_MS) delete state.open[id];
     // Read to the last whole line: the entry stands for the file at `size`, or, cut short, at the offset reached.
     const done = state.offset >= size || size - state.offset < CHUNK_BYTES && clock() < deadline;
     return { ...state, size: done ? size : state.offset };
@@ -495,12 +518,15 @@ function subagentTranscripts(root: string, since: number): Array<{ file: string;
   return out;
 }
 
+/** Paths the caller says are one session's own: a save during any of its commands is then enough, unless a call of someone's names the file. */
+export type Vouched = { by: (s: Pick<SessionEdits, "sessionId" | "conversationId">) => boolean; paths: readonly string[] };
+
 /**
  * Attribute `paths` (repo-relative) to the sessions that wrote them. Only
  * transcripts written since `since` are read: a write older than the oldest
  * dirty file cannot be the one that left it dirty.
  */
-export function attributeEdits(root: string, paths: Iterable<string>, opts: { since: number; now?: number; ledger?: string; budgetMs?: number; clock?: () => number }): Attribution {
+export function attributeEdits(root: string, paths: Iterable<string>, opts: { since: number; now?: number; ledger?: string; budgetMs?: number; clock?: () => number; vouched?: Vouched }): Attribution {
   // The budget's clock (tests drive it, so a budget means the same under any load).
   const clock = opts.clock ?? Date.now;
   const started = clock();
@@ -525,7 +551,9 @@ export function attributeEdits(root: string, paths: Iterable<string>, opts: { si
 
   const sessions = new Map<string, SessionEdits>();
   // Each session's command spans, with what its SessionEdits row would need if a span credits it.
-  const spansOf = new Map<string, { src: (typeof sources)[number]; spans: number[]; size: number }>();
+  const spansOf = new Map<string, { src: (typeof sources)[number]; spans: number[]; runs: ScriptRun[]; size: number }>();
+  // Every session that wrote or ran anything in this checkout.
+  const workedHere = new Set<string>();
   const seenFiles = new Set<string>();
   let scanned = 0;
   for (const src of sources) {
@@ -541,10 +569,11 @@ export function attributeEdits(root: string, paths: Iterable<string>, opts: { si
     if (entry.offset !== byFile[src.file]?.offset) scanned++;
     byFile[src.file] = entry;
     const key = src.conversationId ?? src.sessionId;
+    if (entry.spans?.length || Object.keys(entry.writes).length) workedHere.add(key);
     if (entry.spans?.length) {
       const known = spansOf.get(key);
-      if (known) known.spans.push(...entry.spans);
-      else spansOf.set(key, { src, spans: [...entry.spans], size: st.size });
+      if (known) { known.spans.push(...entry.spans); known.runs.push(...(entry.runs ?? [])); }
+      else spansOf.set(key, { src, spans: [...entry.spans], runs: [...(entry.runs ?? [])], size: st.size });
       if (!src.file.includes(`${path.sep}subagents${path.sep}`)) Object.assign(spansOf.get(key)!, { src, size: st.size });
     }
     const hits = Object.entries(entry.writes).filter(([p]) => wanted.has(p));
@@ -581,17 +610,26 @@ export function attributeEdits(root: string, paths: Iterable<string>, opts: { si
   for (const f of Object.keys(byFile)) if (!seenFiles.has(f)) delete byFile[f];
   try { saveCache(cache); } catch {}
 
-  // A changed file no call names, last modified while exactly one session's shell command ran here, is that session's
-  // (the header): a codemod, generator or formatter it ran wrote it.
+  // A changed file no call names is the session's whose script wrote it (the header).
   const named = new Set([...sessions.values()].flatMap((s) => [...s.edits.keys()]));
+  const unproven = new Map<string, string[]>();
+  const alone = workedHere.size === 1 && statOf(path.join(root, ".git"))?.isFile() === true;
   for (const p of wanted) {
     if (named.has(p)) continue;
     let mtime: number;
     try { mtime = fs.lstatSync(path.join(root, p)).mtimeMs; } catch { continue; }
     if (mtime < opts.since) continue;
-    const ran = [...spansOf].filter(([, v]) => inSpans(v.spans, mtime));
-    if (ran.length !== 1) continue;
-    const [key, { src, size }] = ran[0];
+    const during = [...spansOf].filter(([, v]) => inSpans(v.spans, mtime));
+    const ran = during.map(([key, v]) => ({ key, programs: v.runs.filter((r) => inSpans([r.from, r.to], mtime)).flatMap((r) => r.programs) })).filter((r) => r.programs.length);
+    const tied = ran.filter((r) => r.programs.some((prog) => runWrote(root, prog, p)));
+    const vouched = opts.vouched?.paths.includes(p) ? during.find(([, v]) => opts.vouched!.by(v.src)) : undefined;
+    const writer = tied.length === 1 ? tied[0].key : vouched && !tied.length ? vouched[0] : alone && during.length ? during[0][0] : null;
+    if (writer === null) {
+      if (ran.length) unproven.set(p, ran.map((r) => r.key));
+      continue;
+    }
+    const key = writer;
+    const { src, size } = spansOf.get(key)!;
     let s = sessions.get(key);
     if (!s) {
       const parent = !src.file.includes(`${path.sep}subagents${path.sep}`);
@@ -609,5 +647,5 @@ export function attributeEdits(root: string, paths: Iterable<string>, opts: { si
       if (!cur || (cur.edits.get(p) ?? 0) < at) owners.set(p, s);
     }
   }
-  return { owners, sessions: [...sessions.values()], scanned, tookMs: clock() - started, ...(partial ? { partial: true as const } : {}) };
+  return { owners, sessions: [...sessions.values()], unproven, scanned, tookMs: clock() - started, ...(partial ? { partial: true as const } : {}) };
 }

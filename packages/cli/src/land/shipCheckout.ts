@@ -28,7 +28,7 @@ import { git, gitTry } from "../wipSnapshot.js";
 import { MANIFEST_REL_PATH, parseManifest } from "../workspace/manifest.js";
 import type { ShipDeployStep, ShipSpec } from "../workspace/types.js";
 import { readDeployTargetEntries } from "../workspace/deployTargetsFile.js";
-import { attributeEdits, isMidTurn, type Attribution, type SessionEdits } from "./attribute.js";
+import { attributeEdits, isMidTurn, type Attribution, type SessionEdits, type Vouched } from "./attribute.js";
 import { buildCommits, freezeWorktree, frozenChanges, type Frozen } from "./commitGroups.js";
 import { levelCheckout, treeDiff, type LevelResult } from "./level.js";
 import { isAncestor, linearCommits, replayOnto } from "./replay.js";
@@ -218,12 +218,12 @@ function shipSession(s: SessionEdits, roster: Map<string, RosterRow>): ShipSessi
  * its patches, minutes for a busy checkout's every dirty file, so a session's
  * change checks just its own (stale is empty for the rest).
  */
-export async function freezeAndAttribute(root: string, upstream: string, log: Log = () => {}, opts: { staleScope?: (attribution: Attribution) => ReadonlySet<string> } = {}): Promise<{ frozen: Frozen; paths: string[]; attribution: Attribution; credentials: Map<string, string>; stale: Map<string, StaleFile> }> {
+export async function freezeAndAttribute(root: string, upstream: string, log: Log = () => {}, opts: { staleScope?: (attribution: Attribution) => ReadonlySet<string>; vouched?: Vouched } = {}): Promise<{ frozen: Frozen; paths: string[]; attribution: Attribution; credentials: Map<string, string>; stale: Map<string, StaleFile> }> {
   const frozen = await freezeWorktree(root);
   const paths = frozen.changes.map((c) => c.path);
   log(`froze ${paths.length} changed file(s) at ${frozen.tree.slice(0, 9)}`);
   const since = attributionSince(root, paths);
-  const attribution = attributeEdits(root, paths, { since });
+  const attribution = attributeEdits(root, paths, { since, vouched: opts.vouched });
   log(`attributed ${attribution.owners.size}/${paths.length} to ${attribution.sessions.length} session(s) in ${attribution.tookMs}ms`);
   const texts = await readBlobs(root, frozen.changes.map((c) => c.blob ?? ""));
   const credentials = new Map<string, string>();
