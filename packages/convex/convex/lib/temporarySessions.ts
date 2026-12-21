@@ -197,7 +197,7 @@ export async function deleteTemporarySessionRows(ctx: Ctx, row: Doc<"temporary_s
   await foldUsage(ctx, row.conversation_id);
   for (const sessionId of ids) {
     const tombstone = await ctx.db.query("deleted_sessions").withIndex("by_user_session", (q: any) => q.eq("user_id", row.user_id).eq("session_id", sessionId)).first();
-    if (!tombstone) await ctx.db.insert("deleted_sessions", { user_id: row.user_id, session_id: sessionId, conversation_id: String(row.conversation_id), deleted_at: Date.now() });
+    if (!tombstone) await ctx.db.insert("deleted_sessions", { user_id: row.user_id, session_id: sessionId, conversation_id: String(row.conversation_id), deleted_at: Date.now(), temporary: true });
   }
   // The check that ran before the flip to "deleting" can be stale by now: a machine that reports during the delete holds the conversation.
   if (conv && (await agentIsRunning(ctx, conv, Date.now()))) return "busy";

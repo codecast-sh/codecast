@@ -1,0 +1,69 @@
+// Review item 4: temporaryTombstones tells a daemon which local files may go. It lists only temporary sessions: an ordinary
+// delete leaves the transcript on disk today, and a daemon that read it as "erase" would destroy files nobody asked to.
+import { describe, expect, test } from "bun:test";
+import { api } from "./_generated/api";
+import { HOUR, convOf, phase, row, setup, sweep, temporary, due } from "./temporarySessions.testkit";
+
+const list = (w: any, args: Record<string, unknown> = {}) => w.as(w.me).query(api.sessionDelete.temporaryTombstones, args as any);
+const allPages = async (w: any, limit: number) => {
+  const expired: any[] = [], deleted: any[] = [];
+  let cursor: string | null = null;
+  for (let i = 0; i < 50; i++) {
+    const page: any = await list(w, { limit, ...(cursor ? { cursor } : {}) });
+    expired.push(...page.expired); deleted.push(...page.deleted);
+    cursor = page.next;
+    if (!cursor) return { expired, deleted, pages: i + 1 };
+  }
+  throw new Error("never ended");
+};
+
+describe("item 4: only temporary tombstones are listed", () => {
+  test("an ordinary delete does not show up, and a temporary purge does", async () => {
+    const w = await setup();
+    const ordinary = await w.t.run((ctx: any) => ctx.db.insert("conversations", { user_id: w.me, agent_type: "claude_code", session_id: "ordinary-1", started_at: 1, updated_at: 1, message_count: 1, status: "active" }));
+    await w.as(w.me).mutation(api.sessionDelete.deleteSession, { conversation_id: ordinary } as any);
+    expect(await w.t.run((ctx: any) => ctx.db.query("deleted_sessions").collect())).toHaveLength(1);
+    const conv = await temporary(w, 3 * HOUR, { session_id: "temp-1" });
+    await sweep(w.t);
+    await due(w.t);
+    await sweep(w.t);
+    expect(await convOf(w.t, conv)).toBeNull();
+    const out = await allPages(w, 500);
+    expect(out.deleted.map((d) => d.session_id)).toEqual(["temp-1"]);
+  });
+
+  test("an expired session lists its earlier ids too, and so does one whose delete has begun", async () => {
+    const w = await setup();
+    const a = await temporary(w, 3 * HOUR, { session_id: "stub-a" });
+    await w.t.run((ctx: any) => ctx.db.patch(a, { session_id: "real-a" }));
+    const b = await temporary(w, 3 * HOUR, { session_id: "plain-b" });
+    await sweep(w.t);
+    expect(await phase(w.t, a)).toBe("expired");
+    const first = await allPages(w, 500);
+    expect(first.expired.map((e) => e.session_id).sort()).toEqual(["plain-b", "real-a", "stub-a"]);
+    expect(first.expired.every((e) => typeof e.delete_at === "number")).toBe(true);
+    // The delete has begun on b: it is still listed, with the moment it was due.
+    await w.t.run(async (ctx: any) => ctx.db.patch((await ctx.db.query("temporary_sessions").withIndex("by_conversation", (q: any) => q.eq("conversation_id", b)).first())._id, { phase: "deleting" }));
+    const second = await allPages(w, 500);
+    expect(second.expired.map((e) => e.session_id)).toContain("plain-b");
+  });
+
+  test("a list longer than a page is read through the cursor, nothing twice and nothing missed", async () => {
+    const w = await setup();
+    await w.t.run(async (ctx: any) => {
+      for (let i = 0; i < 7; i++) await row(ctx, "deleted_sessions", { user_id: w.me, session_id: `t-${i}`, conversation_id: "x", deleted_at: i, temporary: true });
+      for (let i = 0; i < 4; i++) await row(ctx, "deleted_sessions", { user_id: w.me, session_id: `o-${i}`, conversation_id: "x", deleted_at: i });
+      for (let i = 0; i < 5; i++) await row(ctx, "temporary_sessions", { user_id: w.me, session_id: `e-${i}`, phase: "expired", expired_at: i, delete_at: 10 + i });
+    });
+    const out = await allPages(w, 3);
+    expect(out.pages).toBeGreaterThan(3);
+    expect(out.deleted.map((d) => d.session_id).sort()).toEqual([0, 1, 2, 3, 4, 5, 6].map((i) => `t-${i}`));
+    expect(out.expired.map((d) => d.session_id).sort()).toEqual([0, 1, 2, 3, 4].map((i) => `e-${i}`));
+  });
+
+  test("another person's rows are not listed", async () => {
+    const w = await setup();
+    await w.t.run((ctx: any) => row(ctx, "deleted_sessions", { user_id: w.mate, session_id: "theirs", conversation_id: "x", deleted_at: 1, temporary: true }));
+    expect((await allPages(w, 500)).deleted).toEqual([]);
+  });
+});

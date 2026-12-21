@@ -130,6 +130,7 @@ export const adminDeleteSession = internalMutation({
 // makes it permanent instead.
 
 const SWEEP_PAGE = 50;
+const TOMBSTONE_PAGE = 500;
 const TEMPORARY_PURGE_BUDGET = 1000;
 
 async function ownTemporaryRow(ctx: any, conversationId: Id<"conversations">) {
@@ -253,23 +254,30 @@ export const listRecentlyExpired = query({
   },
 });
 
-/** What the daemon must never sync up or re-scan: the sessions expired or deleted for the person, each with the
- *  moment its local files may go (deleted: now; expired: not before delete_at). A re-sync of either is refused
- *  server side too (isDeletedSession). */
+/** What the daemon must never sync up or re-scan, for the person's temporary sessions only: sessions expired or being
+ *  deleted (every session id each ever held, with the moment its local files may go: not before delete_at) and sessions
+ *  already deleted (`deleted`: the tombstones a temporary purge wrote, marked `temporary`). An ordinary delete is not
+ *  listed: its transcript stays on disk today, and a daemon that erased it would destroy files nobody asked to. A
+ *  re-sync of any of these is refused server side too (isDeletedSession).
+ *  Paged: a call reads one of three sources (expired, then deleting, then deleted) at most `limit` rows, and `next` is
+ *  the cursor of the following call, null once the last source is read. */
 export const temporaryTombstones = query({
-  args: {},
-  handler: async (ctx) => {
+  args: { cursor: v.optional(v.string()), limit: v.optional(v.number()) },
+  handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
-    if (!userId) return { expired: [], deleted: [] as { session_id: string; deleted_at: number }[] };
-    const expired = await ctx.db
-      .query("temporary_sessions")
-      .withIndex("by_user_phase_expired", (q) => q.eq("user_id", userId).eq("phase", "expired"))
-      .take(500);
-    const deleted = await ctx.db.query("deleted_sessions").withIndex("by_user_session", (q) => q.eq("user_id", userId)).take(2000);
-    return {
-      expired: expired.map((r) => ({ session_id: r.session_id, delete_at: r.delete_at })),
-      deleted: deleted.map((r) => ({ session_id: r.session_id, deleted_at: r.deleted_at })),
-    };
+    const none = { expired: [] as { session_id: string; delete_at?: number }[], deleted: [] as { session_id: string; deleted_at: number }[], next: null as string | null };
+    if (!userId) return none;
+    const numItems = Math.max(1, Math.min(args.limit ?? TOMBSTONE_PAGE, TOMBSTONE_PAGE));
+    const at: { source: "expired" | "deleting" | "deleted"; cursor: string | null } = args.cursor ? JSON.parse(args.cursor) : { source: "expired", cursor: null };
+    const after = (source: "deleting" | "deleted" | null, page: { isDone: boolean; continueCursor: string }): string | null =>
+      page.isDone ? (source ? JSON.stringify({ source, cursor: null }) : null) : JSON.stringify({ source: at.source, cursor: page.continueCursor });
+    if (at.source === "deleted") {
+      const page = await ctx.db.query("deleted_sessions").withIndex("by_user_temporary", (q) => q.eq("user_id", userId).eq("temporary", true)).paginate({ cursor: at.cursor, numItems });
+      return { ...none, deleted: page.page.map((r) => ({ session_id: r.session_id, deleted_at: r.deleted_at })), next: after(null, page) };
+    }
+    const page = await ctx.db.query("temporary_sessions").withIndex("by_user_phase_expired", (q) => q.eq("user_id", userId).eq("phase", at.source)).paginate({ cursor: at.cursor, numItems });
+    const expired = page.page.flatMap((r) => [...new Set([r.session_id, ...(r.earlier_session_ids ?? [])])].map((session_id) => ({ session_id, delete_at: r.delete_at })));
+    return { ...none, expired, next: after(at.source === "expired" ? "deleting" : "deleted", page) };
   },
 });
 

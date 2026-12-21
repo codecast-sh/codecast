@@ -74,5 +74,8 @@ export const temporarySessionTables = {
     // Written by a temporary session's purge (lib/temporarySessions). An ordinary delete leaves it absent: its local files
     // stay on disk, so only a temporary tombstone tells a daemon its files may go (temporaryTombstones).
     temporary: v.optional(v.boolean()),
-  }).index("by_user_session", ["user_id", "session_id"]),
+  })
+    .index("by_user_session", ["user_id", "session_id"])
+    // The tombstones of temporary sessions alone, paged by the daemon (sessionDelete.temporaryTombstones).
+    .index("by_user_temporary", ["user_id", "temporary", "deleted_at"]),
 };
