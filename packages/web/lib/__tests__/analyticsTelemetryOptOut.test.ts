@@ -21,18 +21,35 @@ const store = new Map<string, string>();
 const hadWindow = "window" in globalThis;
 if (!hadWindow) (globalThis as any).window = globalThis;
 
-const calls = { phInit: 0, phOptOut: 0, sentryInit: 0, sentryClose: 0, replayStarts: 0, recorderStops: 0 };
+const calls = { phInit: 0, phOptOut: 0, phOptIn: 0, phReset: 0, phSent: 0, phStopRecording: 0, sentryInit: 0, sentryClose: 0, replayStarts: 0, recorderStops: 0 };
+// The vendor's opt-out is state, as in the real posthog-js: reset() (sign out) clears it, and a
+// capture while it is clear is sent. A stub with an empty reset() cannot show that.
+const ph = { optedOut: false };
 mock.module("posthog-js/dist/module.slim.js", () => ({
   default: {
     init: () => void calls.phInit++,
     register() {},
     identify() {},
-    reset() {},
-    capture() {},
-    opt_out_capturing: () => void calls.phOptOut++,
-    stopSessionRecording() {},
-    has_opted_out_capturing: () => false,
-    __loaded: true,
+    reset: () => {
+      calls.phReset++;
+      ph.optedOut = false;
+    },
+    capture: () => {
+      if (!ph.optedOut) calls.phSent++;
+    },
+    opt_out_capturing: () => {
+      calls.phOptOut++;
+      ph.optedOut = true;
+    },
+    opt_in_capturing: () => {
+      calls.phOptIn++;
+      ph.optedOut = false;
+    },
+    stopSessionRecording: () => void calls.phStopRecording++,
+    has_opted_out_capturing: () => ph.optedOut,
+    get __loaded() {
+      return calls.phInit > 0;
+    },
   },
 }));
 mock.module("posthog-js/dist/extension-bundles.js", () => ({ AnalyticsExtensions: {}, SessionReplayExtensions: {} }));
@@ -79,7 +96,8 @@ async function load() {
 beforeEach(() => {
   store.clear();
   fetched.length = 0;
-  Object.assign(calls, { phInit: 0, phOptOut: 0, sentryInit: 0, sentryClose: 0, replayStarts: 0, recorderStops: 0 });
+  Object.assign(calls, { phInit: 0, phOptOut: 0, phOptIn: 0, phReset: 0, phSent: 0, phStopRecording: 0, sentryInit: 0, sentryClose: 0, replayStarts: 0, recorderStops: 0 });
+  ph.optedOut = false;
   runtime._resetRuntimeForTests();
   setSignals({});
 });
@@ -152,6 +170,7 @@ describe("turning it on in a running page", () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(store.get(TELEMETRY_OPT_OUT_KEY)).toBe("1");
     expect(calls.phOptOut).toBe(1);
+    expect(calls.phStopRecording).toBe(1);
     expect(calls.sentryClose).toBe(1);
     expect(calls.recorderStops).toBe(1);
     expect(sink!.pending).toBe(0);
@@ -171,6 +190,58 @@ describe("turning it on in a running page", () => {
     expect(calls.sentryInit).toBe(0);
     expect(sink).not.toBeNull();
     analytics.setRegulatedData(false);
+  });
+});
+
+// posthog.reset() clears PostHog's stored opt-out, and a web sign out is no reload: autocapture and
+// pageviews would resume under an anonymous id. resetUser puts the opt-out back while quiet.
+describe("signing out in a quiet page", () => {
+  test("a mid-session opt-out survives resetUser: PostHog stays opted out and a later capture is dropped", async () => {
+    await load();
+    analytics.setTelemetryOptOut(true);
+    expect(ph.optedOut).toBe(true);
+    analytics.resetUser();
+    expect(calls.phReset).toBe(1);
+    expect(ph.optedOut).toBe(true);
+    runtime.posthog.capture("$pageview");
+    expect(calls.phSent).toBe(0);
+  });
+
+  test("regulated data learned mid-session survives resetUser the same way", async () => {
+    await load();
+    analytics.setRegulatedData(true);
+    analytics.resetUser();
+    expect(ph.optedOut).toBe(true);
+    runtime.posthog.capture("$autocapture");
+    expect(calls.phSent).toBe(0);
+    analytics.setRegulatedData(false);
+  });
+
+  test("a browser that is not quiet signs out as before: reset runs and capture keeps flowing", async () => {
+    await load();
+    analytics.resetUser();
+    expect(calls.phReset).toBe(1);
+    expect(calls.phOptOut).toBe(0);
+    runtime.posthog.capture("$pageview");
+    expect(calls.phSent).toBe(1);
+  });
+
+  test("a privacy signal that kept PostHog from loading is not turned into an opt-out call by sign out", async () => {
+    setSignals({ gpc: true });
+    await load();
+    analytics.resetUser();
+    expect(calls.phInit).toBe(0);
+    expect(calls.phOptOut).toBe(0);
+    expect(calls.phSent).toBe(0);
+  });
+
+  test("turning the opt-out off afterwards still releases PostHog", async () => {
+    await load();
+    analytics.setTelemetryOptOut(true);
+    analytics.resetUser();
+    analytics.setTelemetryOptOut(false);
+    expect(ph.optedOut).toBe(false);
+    expect(calls.phOptIn).toBe(1);
   });
 });
 

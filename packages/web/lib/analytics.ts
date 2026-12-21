@@ -93,8 +93,8 @@ export function initAnalytics(): Promise<void> {
       // telemetry off, or that sends Do Not Track or Global Privacy Control
       // loads neither vendor (setRegulatedData below, one off path for all
       // three); only regulated data leaves codecast's own error sink running.
-      optedOut: regulated || undefined,
-      sentryDsn: regulated ? undefined : META_ENV.VITE_SENTRY_DSN,
+      optedOut: vendorsQuiet || undefined,
+      sentryDsn: vendorsQuiet ? undefined : META_ENV.VITE_SENTRY_DSN,
       environment: META_ENV.DEV ? "development" : "production",
       platform: getPlatform(),
       appName: "codecast",
@@ -134,7 +134,7 @@ export function initAnalytics(): Promise<void> {
       scrubUrl: scrubSecretPaths,
     });
     runtime = analytics;
-    if (!regulated) releaseRegulatedOptOut(analytics);
+    if (!vendorsQuiet) releaseRegulatedOptOut(analytics);
     startReplayOnError(analytics);
     for (const call of queuedCalls.splice(0)) call(analytics);
   });
@@ -152,7 +152,7 @@ export function initAnalytics(): Promise<void> {
 // (docs/architecture/external-data.md X5).
 function startReplayOnError(analytics: AnalyticsRuntime) {
   const sink = analytics.getCodecastSink();
-  if (!sink || regulated || sinkQuiet || typeof window === "undefined") return;
+  if (!sink || vendorsQuiet || sinkQuiet || typeof window === "undefined") return;
   const parsed = parseCodecastConfig(codecastJson);
   const replay = parsed.ok ? parsed.config.replay : undefined;
   void import("@platform/analytics/replay")
@@ -163,7 +163,7 @@ function startReplayOnError(analytics: AnalyticsRuntime) {
       dropStylePreloads();
       const recorder = startReplay({ sink, sampleRate: replay?.sampleRate ?? 0, replayDom: replay?.dom ?? "off" });
       replayRecorder = recorder;
-      if (regulated) recorder.stop();
+      if (vendorsQuiet) recorder.stop();
       else {
         for (const reason of pendingKeeps.splice(0)) recorder.keep(reason);
         // What ran in each long frame, beside the recorder's own `freeze` mark
@@ -191,7 +191,7 @@ const REGULATED_KEY = "codecast.regulated-data";
 let regulatedData = readRegulatedMarker();
 let telemetryOptOut = readTelemetryOptOutMarker();
 /** The vendors (PostHog, Sentry) are quiet: any of the three reasons. */
-let regulated = false;
+let vendorsQuiet = false;
 /** Codecast's own sink and recorder are quiet: the opt-out or a privacy signal. */
 let sinkQuiet = false;
 let replayRecorder: { stop(): void; keep(reason: string): void } | undefined;
@@ -236,7 +236,7 @@ function syncQuiet() {
 
 function deriveQuiet() {
   const privacy = browserPrivacySignal();
-  regulated = regulatedData || telemetryOptOut || privacy;
+  vendorsQuiet = regulatedData || telemetryOptOut || privacy;
   sinkQuiet = telemetryOptOut || privacy;
 }
 
@@ -275,12 +275,12 @@ export function setTelemetryOptOut(on: boolean) {
 }
 
 function applyQuiet() {
-  const wasQuiet = regulated;
+  const wasQuiet = vendorsQuiet;
   const wasSinkQuiet = sinkQuiet;
   deriveQuiet();
   if (!runtime) return;
-  if (regulated && !wasQuiet) shutDownVendors(runtime);
-  else if (!regulated && wasQuiet) releaseRegulatedOptOut(runtime);
+  if (vendorsQuiet && !wasQuiet) shutDownVendors(runtime);
+  else if (!vendorsQuiet && wasQuiet) releaseRegulatedOptOut(runtime);
   if (sinkQuiet && !wasSinkQuiet) {
     replayRecorder?.stop();
     replayRecorder = undefined;
@@ -290,13 +290,21 @@ function applyQuiet() {
 
 function shutDownVendors(analytics: AnalyticsRuntime) {
   try { analytics.posthog.stopSessionRecording(); } catch {}
-  try { analytics.posthog.opt_out_capturing(); } catch {}
+  holdPostHogOptOut(analytics);
   replayRecorder?.stop();
   replayRecorder = undefined;
   // Destructured, not `(sentry) => sentry.close()`: Rollup keeps every export
   // of a namespace handed to a callback, which put Sentry's Replay and
   // Feedback (never enabled) into the boot graph.
   void import("@sentry/react").then(({ close }) => close()).catch(() => {});
+}
+
+// posthog.reset() (what a sign out calls) clears PostHog's stored opt-out, and a
+// sign out here is no reload, so autocapture and pageviews would resume under an
+// anonymous id. The one place the opt-out is written, shared by the shutdown and
+// by resetUser below, so no path can lift it while the vendors are quiet.
+function holdPostHogOptOut(analytics: AnalyticsRuntime) {
+  try { analytics.posthog.opt_out_capturing(); } catch {}
 }
 
 // PostHog persists an opt-out in its own storage, and the only opt-out codecast
@@ -312,7 +320,12 @@ export function identifyUser(userId: string, traits?: Record<string, unknown>) {
 }
 
 export function resetUser() {
-  withAnalytics((analytics) => analytics.resetUser());
+  withAnalytics((analytics) => {
+    analytics.resetUser();
+    // Sign-out must not undo a quiet browser (regulated data, the opt-out or a
+    // privacy signal): put the opt-out back right after the reset cleared it.
+    if (vendorsQuiet && analytics.posthog.__loaded) holdPostHogOptOut(analytics);
+  });
 }
 
 // Only an event the catalog names, with the properties it declares. The runtime
