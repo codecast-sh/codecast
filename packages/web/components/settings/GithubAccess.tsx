@@ -13,7 +13,7 @@ import { githubConnectOffer, type GithubNeed } from "@codecast/shared/contracts/
 import { SwitchReview } from "../consequential/ConsequentialSwitch";
 import { githubConnectLedger } from "../consequential/githubConnectLedger";
 import { useConnectGesture } from "../../lib/integrations";
-import { RETURN_FAILED } from "../../lib/githubConnectReturn";
+import { CONNECTOR_FAILED } from "@codecast/shared/contracts/connectorReasons";
 import { Button } from "../ui/button";
 
 type GithubUser = { github_id?: string | null; github_username?: string | null; github_scopes?: readonly string[] | null };
@@ -37,8 +37,8 @@ export function GithubConnectControl({
   const go = () => {
     setReviewing(false);
     void attempt(
-      () => openMinted(() => getUrl({ return_to: returnTo }), RETURN_FAILED, { sameTab: true }),
-      RETURN_FAILED,
+      () => openMinted(() => getUrl({ return_to: returnTo }), CONNECTOR_FAILED, { sameTab: true }),
+      CONNECTOR_FAILED,
     );
   };
   return (

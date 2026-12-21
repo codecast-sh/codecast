@@ -115,9 +115,9 @@ export const githubConnectCallbackHandler = async (ctx: any, request: Request): 
     token = typeof body?.access_token === "string" ? body.access_token : undefined;
     scopes = parseGithubScopes(body?.scope);
   } catch {
-    return failed("exchange_failed");
+    return failed("github_exchange_failed");
   }
-  if (!token) return failed("exchange_failed");
+  if (!token) return failed("github_exchange_failed");
 
   // From here a token exists at GitHub. Whatever stops it reaching a row, it must not stay live there.
   const issued: string = token;
@@ -136,7 +136,7 @@ export const githubConnectCallbackHandler = async (ctx: any, request: Request): 
   } catch {
     /* handled below */
   }
-  if (!githubId) return refuse("exchange_failed");
+  if (!githubId) return refuse("github_exchange_failed");
 
   let stored: { ok: boolean; error?: string };
   try {
@@ -147,9 +147,9 @@ export const githubConnectCallbackHandler = async (ctx: any, request: Request): 
       scopes,
     });
   } catch {
-    return refuse("exchange_failed");
+    return refuse("github_exchange_failed");
   }
-  return stored.ok ? Response.redirect(`${landing}?github=connected`, 302) : refuse(stored.error ?? "exchange_failed");
+  return stored.ok ? Response.redirect(`${landing}?github=connected`, 302) : refuse(stored.error ?? "github_exchange_failed");
 };
 
 export const githubConnectCallback = httpAction(githubConnectCallbackHandler);

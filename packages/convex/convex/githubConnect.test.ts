@@ -6,6 +6,7 @@ import { convexTest } from "convex-test";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
 import { signStateWith } from "./lib/hmac";
+import { CONNECTOR_FAILED, describeReturnReason } from "@codecast/shared/contracts/connectorReasons";
 import { githubConnectCallbackHandler, githubConnectUrl, githubConnectRedirectUri, revokeGithubToken } from "./lib/githubConnect";
 
 setDefaultTimeout(120_000);
@@ -158,3 +159,10 @@ describe("the callback", () => {
   });
 });
 
+describe("the reason codes it leaves on the return URL", () => {
+  test("each one has a sentence in the shared table, not the generic line", () => {
+    for (const reason of ["denied", "not_linked", "wrong_account", "github_exchange_failed"]) {
+      expect(describeReturnReason(reason)).not.toBe(CONNECTOR_FAILED);
+    }
+  });
+});

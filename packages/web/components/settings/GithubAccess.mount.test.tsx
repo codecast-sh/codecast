@@ -19,7 +19,7 @@ const convex = await import("convex/react");
 mock.module("convex/react", () => ({ ...convex, useAction: () => getUrl }));
 mock.module("next/navigation", () => ({ useRouter: () => ({ replace() {}, push() {} }), useSearchParams: () => new URLSearchParams() }));
 const { GithubConnectControl } = await import("./GithubAccess");
-const { describeGithubReturn } = await import("../../lib/githubConnectReturn");
+const { describeReturnReason, CONNECTOR_FAILED } = await import("@codecast/shared/contracts/connectorReasons");
 
 let root: Root;
 const render = (el: React.ReactElement) => act(async () => root.render(el));
@@ -63,11 +63,12 @@ describe("GithubConnectControl", () => {
   });
 });
 
-describe("describeGithubReturn", () => {
+describe("the callback's reason codes", () => {
   test("a URL never puts its own words on screen", () => {
-    expect(describeGithubReturn("wrong_account")).toBe("That GitHub account is not the one linked to this account.");
-    expect(describeGithubReturn("<b>hi</b>")).toBe("GitHub did not complete the connection. Try again.");
-    expect(describeGithubReturn("toString")).toBe("GitHub did not complete the connection. Try again.");
-    expect(describeGithubReturn(null)).toBe("GitHub did not complete the connection. Try again.");
+    expect(describeReturnReason("wrong_account")).toContain("different account");
+    expect(describeReturnReason("not_linked")).toBe("Link GitHub to this account first.");
+    expect(describeReturnReason("denied")).toBe("You declined the authorization.");
+    expect(describeReturnReason("github_exchange_failed")).toBe("GitHub didn't finish the connection. Try again.");
+    for (const reason of ["<b>hi</b>", "toString", null]) expect(describeReturnReason(reason)).toBe(CONNECTOR_FAILED);
   });
 });
