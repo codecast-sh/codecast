@@ -40,6 +40,18 @@ describe('phoneTelemetryAllowed', () => {
   });
 });
 
+describe('phoneTelemetryAllowed with the person\'s opt-out', () => {
+  test('the opt-out off changes nothing', () => {
+    expect(phoneTelemetryAllowed(boot('https://convex.codecast.sh'), false)).toBe(true);
+    expect(phoneTelemetryAllowed(boot('https://my-own.convex.cloud'), false)).toBe(false);
+  });
+
+  test('the opt-out on starts nothing, even on codecast.sh', () => {
+    expect(phoneTelemetryAllowed(boot('https://convex.codecast.sh'), true)).toBe(false);
+    expect(phoneTelemetryAllowed(boot('https://my-own.convex.cloud'), true)).toBe(false);
+  });
+});
+
 describe('backendHostOf', () => {
   test('lowercases the host and drops port and path', () => {
     expect(backendHostOf(' https://Example.COM:8443/a/b ')).toBe('example.com');

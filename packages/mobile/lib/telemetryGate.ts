@@ -6,6 +6,8 @@
 //
 // Fail closed: a server address that cannot be read or parsed, and a keychain
 // that could not be read (the selection is then only a fallback), start nothing.
+// So does a person who turned telemetry off (users.telemetry_opt_out, kept on
+// this phone by lib/telemetryOptOut for the next cold start).
 //
 // No React Native import, so a unit test loads it alone. The host comes from a
 // regex because `new URL` is a Hermes trap (see lib/convex.ts CONVEX_ORIGIN).
@@ -24,7 +26,10 @@ export function backendHostOf(convexUrl: unknown): string | null {
   return match ? match[1].toLowerCase() : null;
 }
 
-export function phoneTelemetryAllowed(server: { convexUrl?: unknown; readFailed?: unknown } | null | undefined): boolean {
-  if (!server || server.readFailed !== false) return false;
+export function phoneTelemetryAllowed(
+  server: { convexUrl?: unknown; readFailed?: unknown } | null | undefined,
+  optedOut: boolean = false,
+): boolean {
+  if (optedOut || !server || server.readFailed !== false) return false;
   return backendHostOf(server.convexUrl) === CODECAST_BACKEND_HOST;
 }
