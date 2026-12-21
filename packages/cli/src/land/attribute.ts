@@ -91,7 +91,7 @@ export const CACHE_VERSION = 6;
  * The hash of the code that decides what a cached line credits (attributeCacheRules.test.ts). A change that moves it
  * bumps CACHE_VERSION, or, when it cannot change a credit, only this pin.
  */
-export const CACHE_RULES_HASH = "a54c0494e5afbe9a";
+export const CACHE_RULES_HASH = "b5ca69e1a07d80a8";
 
 export function isMidTurn(s: Pick<SessionEdits, "status">): boolean {
   return !!s.status && MID_TURN.has(s.status);
@@ -623,9 +623,9 @@ export function attributeEdits(root: string, paths: Iterable<string>, opts: { si
     const ran = during.map(([key, v]) => ({ key, programs: v.runs.filter((r) => inSpans([r.from, r.to], mtime)).flatMap((r) => r.programs) })).filter((r) => r.programs.length);
     const tied = ran.filter((r) => r.programs.some((prog) => runWrote(root, prog, p)));
     const vouched = opts.vouched?.paths.includes(p) ? during.find(([, v]) => opts.vouched!.by(v.src)) : undefined;
-    const writer = tied.length === 1 ? tied[0].key : vouched && !tied.length ? vouched[0] : alone && during.length ? during[0][0] : null;
+    const writer = tied.length === 1 ? tied[0].key : vouched && (!tied.length || tied.some((r) => r.key === vouched[0])) ? vouched[0] : alone && during.length ? during[0][0] : null;
     if (writer === null) {
-      if (ran.length) unproven.set(p, ran.map((r) => r.key));
+      if (ran.length) unproven.set(p, (tied.length ? tied : ran).map((r) => r.key));
       continue;
     }
     const key = writer;

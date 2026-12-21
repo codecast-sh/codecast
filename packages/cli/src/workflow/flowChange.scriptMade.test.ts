@@ -104,3 +104,51 @@ test("a commit someone undid in the checkout is not the session's edit, though i
   put("web/Fence.tsx", FENCE.replace("'a'", "'b'"), now);
   expect((await previewSessionChange(root, ME, null, { fetch: false })).paths).not.toContain("web/Fence.tsx");
 });
+
+test("--only takes a file two sessions' runs of one generator both may have written", async () => {
+  transcript("conv_third_0", call("t1", "Bash", { command: "bun web/fixtures/gen.ts" }, now - 80 * MIN, now - 80 * MIN + 5_000));
+  const plain = await previewSessionChange(root, ME, null, { fetch: false });
+  expect(plain.leftOut.map((l) => l.path)).toContain("web/fixtures/loop.json");
+  const only = await previewSessionChange(root, ME, ["web/fixtures/loop.json"], { fetch: false });
+  expect([only.paths, only.unmatched]).toEqual([["web/fixtures/loop.json"], []]);
+});
+
+// The session's two edits landed; someone then set one of them back and left that uncommitted. The session's calls
+// hold both lines, but shipping the file would revert its own landed work.
+const CFG = "export const limit = 1;\nexport const mode = 'slow';\nexport const size = 3;\n";
+const EDITS = [["export const limit = 1;", "export const limit = 2;"], ["export const mode = 'slow';", "export const mode = 'fast';"]];
+const LANDED = EDITS.reduce((s, [a, b]) => s.replace(a, b), CFG);
+const kinds: Array<[string, () => object[]]> = [
+  ["Edit calls", () => EDITS.flatMap(([old_string, new_string], k) => call(`e${k}`, "Edit", { file_path: path.join(root, "cfg.ts"), old_string, new_string }, now - 40 * MIN + k * 1_000, now - 40 * MIN + k * 1_000 + 100))],
+  ["a python heredoc", () => call("h1", "Bash", { command: `python3 - <<'EOF'\np='cfg.ts'; s=open(p).read()\n${EDITS.map(([a, b]) => `s=s.replace("${a}","${b}")`).join("\n")}\nopen(p,'w').write(s)\nEOF` }, now - 40 * MIN, now - 40 * MIN + 500)],
+];
+const undo = (id: string, at: number) => call(id, "Edit", { file_path: path.join(root, "cfg.ts"), old_string: EDITS[1][1], new_string: EDITS[1][0] }, at, at + 100);
+for (const [kind, calls] of kinds) for (const [who, rows] of [
+  ["another session", () => undo("u1", now - 20 * MIN)],
+  ["another session before a later commit of the file", () => undo("u1", now - 35 * MIN + 1)],
+  ["nobody a transcript shows", () => []],
+] as Array<[string, () => object[]]>) {
+  test(`a partial undo of what the session landed by ${kind}, made by ${who}, is not its change`, async () => {
+    const commit = (at: number, text: string) => { put("cfg.ts", text, at); git(at, "add", "cfg.ts"); git(at, "commit", "-q", "-m", "cfg", "--", "cfg.ts"); };
+    commit(now - 50 * MIN, CFG);
+    commit(now - 36 * MIN, LANDED);
+    if (who.includes("later commit")) commit(now - 30 * MIN, LANDED.replace("size = 3", "size = 4"));
+    put("cfg.ts", fs.readFileSync(path.join(root, "cfg.ts"), "utf-8").replace(EDITS[1][1], EDITS[1][0]), now - 20 * MIN);
+    put("own.ts", "mine\n", now);
+    transcript(ME, [...calls(), ...call("w1", "Write", { file_path: path.join(root, "own.ts"), content: "mine\n" }, now, now)]);
+    if (rows().length) transcript(OTHER, rows());
+    expect((await previewSessionChange(root, ME, null, { fetch: false })).paths).toEqual(["own.ts"]);
+  });
+}
+
+test("a line of another session's is not this session's because its call holds the same text, whole or in part", async () => {
+  // Uncommitted since the last commit, by another session: never taken unsaid.
+  transcript("conv_third_0", call("t1", "Edit", { file_path: path.join(root, "web/Fence.tsx"), old_string: "a", new_string: "b" }, now - 1_000, now));
+  const theirs = await previewSessionChange(root, ME, null, { fetch: false });
+  expect(theirs.paths).not.toContain("web/Fence.tsx");
+  expect([...theirs.leftOut, ...theirs.held].map((l) => l.path)).toContain("web/Fence.tsx");
+  // No transcript shows the writer, and the line is only part of one the session's command holds.
+  fs.rmSync(path.join(dir, "conv_third_0.jsonl"));
+  put("web/Fence.tsx", `${MINE.replace("'a'", "'b'")}open(p).read()\n`, now);
+  expect((await previewSessionChange(root, ME, null, { fetch: false })).paths).not.toContain("web/Fence.tsx");
+});

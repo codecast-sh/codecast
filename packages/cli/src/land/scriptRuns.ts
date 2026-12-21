@@ -6,7 +6,7 @@
  * other sessions' work, and lost its own generator's output because someone else's command always ran beside it
  * (ct-116144). So the run has to be tied to the file, by any of:
  *
- *   the script's text     it writes files, and it or a module it imports names this one's path
+ *   the script's text     it writes files, and it or a module it imports names this one's path, other than to read it
  *   its own directory     it writes this file's type beside itself (a fixture generator)
  *   its operands          a formatter given the file or its directory, a script that writes given the file
  *
@@ -28,8 +28,45 @@ function read(file: string): string | null {
   } catch { return null; }
 }
 
+type Literal = { value: string; at: number; end: number };
 /** The strings a script holds. */
-const literals = (text: string) => [...text.matchAll(/(["'`])([^"'`\n]{1,300})\1/g)].map((m) => m[2]);
+const literals = (text: string): Literal[] => [...text.matchAll(/(["'`])([^"'`\n]{1,300})\1/g)].map((m) => ({ value: m[2], at: m.index, end: m.index + m[0].length }));
+
+const LIT = String.raw`(["'\x60])([^"'\x60\n]*)\1`;
+const ARG = String.raw`(?:${LIT}|(\w+))\s*[,)]`;
+/** Each way code writes a file, its target caught as a string or a name; a target written any other way is caught as neither. */
+const WRITE_CALLS = [
+  new RegExp(String.raw`(?:\b(?:writeFile|appendFile)(?:Sync)?|\bcreateWriteStream|\bBun\.write)\s*\(\s*(?:${ARG})?`, "g"),
+  new RegExp(String.raw`\b(?:(?:copyFile|rename)(?:Sync)?|cpSync)\s*\((?:[^,\n]+,\s*${ARG})?`, "g"),
+  new RegExp(String.raw`\bopen\s*\(\s*(?:${LIT}|(\w+))?[^)\n]*,\s*(?:mode\s*=\s*)?["'][wax]`, "g"),
+  new RegExp(String.raw`(?:\bPath\(\s*${LIT}\s*\)|\b(\w+))?\.write_(?:text|bytes)\s*\(`, "g"),
+];
+
+/** The paths a script writes when its text gives every one of them outright, or null when any is worked out as it runs. */
+function fixedTargets(text: string): string[] | null {
+  const held = new Map<string, string | null>();
+  for (const m of text.matchAll(new RegExp(String.raw`\b(\w+)\s*=(?![=>])\s*(?:(?:pathlib\.)?Path\(\s*)?(?:(["'\x60])([^"'\x60\n]*)\2\s*\)?\s*(?:[;\n]|$))?`, "g"))) {
+    held.set(m[1], held.has(m[1]) ? null : m[3] ?? null);
+  }
+  const out: string[] = [];
+  for (const re of WRITE_CALLS) for (const m of text.matchAll(re)) {
+    const target = m[2] ?? (m[3] ? held.get(m[3]) : null);
+    if (!target || target.includes("${")) return null;
+    out.push(target);
+  }
+  return out;
+}
+
+const READ_CALL = /(?:\b(?:readFile|exists|stat|lstat|access|readdir)(?:Sync)?|\bBun\.file|\bopen|\brequire|\bimport|\bfrom|\.replace)\s*\(?\s*$/;
+/** Whether a string is only read from: given to a call that reads (or to `replace`, as what to look for), itself or through the name it is held in. */
+function onlyRead(text: string, l: Literal): boolean {
+  const before = text.slice(Math.max(0, l.at - 80), l.at);
+  if (READ_CALL.test(before) || /^\s*\)\s*\.(?:read_|exists|is_file)/.test(text.slice(l.end, l.end + 40))) return true;
+  const name = /\b(\w+)\s*=\s*(?:(?:pathlib\.)?Path\(\s*)?$/.exec(before)?.[1];
+  if (!name) return false;
+  const uses = [...text.matchAll(new RegExp(String.raw`\b${name}\b(?!\s*=(?!=))`, "g"))];
+  return uses.length > 0 && uses.every((u) => READ_CALL.test(text.slice(Math.max(0, u.index - 80), u.index)) || /^\.(?:read_|exists|is_file)/.test(text.slice(u.index + name.length)));
+}
 
 /** The text of the modules a script imports by relative path, one level deep: a generator often keeps its output paths there. */
 function importsOf(file: string, text: string): string[] {
@@ -58,15 +95,20 @@ function scriptWrote(root: string, file: string, dir: string, args: string[], re
   // A shell script's text says which paths it writes; the rest it names it reads or runs.
   if (/\.(?:sh|bash|zsh)$/.test(file)) return shellWritePaths(text, dir).some((w) => path.resolve(w.dir, w.path) === target);
   if (!WRITES.test(text)) return false;
-  if (args.some((a) => path.resolve(dir, a) === target)) return true;
   const dirs = [root, path.dirname(file), dir];
-  if (literals(text).some((l) => names(l, root, rel, dirs))) return true;
-  if (importsOf(file, text).some((t) => literals(t).some((l) => names(l, root, rel, [root])))) return true;
+  // Every path it writes is written out: those, and nothing else it names or is given.
+  const fixed = fixedTargets(text);
+  if (fixed) return fixed.some((t) => dirs.some((d) => path.resolve(d, t) === target));
+  if (args.some((a) => path.resolve(dir, a) === target)) return true;
+  const written = (t: string) => literals(t).filter((l) => !onlyRead(t, l));
+  if (written(text).some((l) => names(l.value, root, rel, dirs))) return true;
+  if (importsOf(file, text).some((t) => written(t).some((l) => names(l.value, root, rel, [root])))) return true;
   if (path.dirname(file) !== path.dirname(target) || !OWN_DIR.test(text)) return false;
   const [base, ext] = [path.basename(rel), path.extname(rel)];
   // The type alone (`.json`, `${name}.json`), on a line that writes: another file's whole name (`cases.json`) is not one.
   const typed = (x: string) => !!ext && (x === ext || x.endsWith(`}${ext}`));
-  return text.split("\n").some((l) => literals(l).some((x) => x === base || x.endsWith(`/${base}`) || (WRITES.test(l) && typed(x))));
+  const lineAt = (at: number) => text.slice(text.lastIndexOf("\n", at) + 1, (text.indexOf("\n", at) + 1 || text.length + 1) - 1);
+  return written(text).some((l) => l.value === base || l.value.endsWith(`/${base}`) || (typed(l.value) && WRITES.test(lineAt(l.at))));
 }
 
 /** Whether `run` is tied to `rel` (the header). The caller has checked that the file was saved while it ran. */
@@ -87,7 +129,11 @@ export function runWrote(root: string, run: ProgramRun, rel: string, depth = 0):
   return false;
 }
 
-/** The paths a run's output says it wrote (`wrote packages/web/x.ts`, `Generated: ./y.json`), as printed. */
+/**
+ * The paths a run's output says it wrote (`wrote packages/web/x.ts`, `✓ Generated: ./y.json`), as printed. Only a line
+ * that states it outright counts: `not written: x` and `would have written x` start otherwise, and a dry run wrote nothing.
+ */
 export function saidWritten(output: string): string[] {
-  return [...output.matchAll(/(?:^|\s)(?:wrote|written|generated|regenerated)(?:\s+to)?:?\s+["'`]?([^\s"'`,;:]*\/[^\s"'`,;:]+)/gim)].map((m) => m[1].replace(/\.$/, ""));
+  if (/\bdry[- ]?run\b/i.test(output)) return [];
+  return [...output.matchAll(/^[ \t]*(?:(?:[-*•>✓✔]|\[[\w-]+\])[ \t]+)?(?:wrote|written|generated|regenerated)(?:[ \t]+to)?:?[ \t]+["'`]?([^\s"'`,;:]*\/[^\s"'`,;:]+)/gim)].map((m) => m[1].replace(/\.$/, ""));
 }
