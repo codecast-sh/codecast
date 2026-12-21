@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -16,6 +16,10 @@ const NAME = "agentwatch-ct-1";
 const BRANCH = `codecast/${NAME}`;
 const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 const tree = () => path.join(repoRoot, ".codecast", "worktrees", NAME);
+
+// Every test's hooks run on that test's timeout, and beforeEach alone spawns nine git processes. On a loaded machine
+// (load 80 on 16 cores) that outlasts bun's 5s default for a test that sets none, and bun kills the hook's `git commit`.
+setDefaultTimeout(60_000);
 
 beforeEach(() => {
   repoRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "run-wt-")));
