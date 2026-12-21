@@ -5,7 +5,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { BACKEND_METHODS } from "@platform/imsg/messages";
-import { buildImsgRelease, verifyImsgRelease } from "../../scripts/imsg-release.js";
+import { buildImsgRelease, imsgRecipeKey, imsgSourceCommit, keepImsgRelease, reuseImsgRelease, verifyImsgRelease, type ImsgRecord } from "../../scripts/imsg-release.js";
 import { imsgPinDefine } from "../../scripts/build-with-native.js";
 
 const mac = process.platform === "darwin";
@@ -67,5 +67,104 @@ describe("the release imsg", () => {
     const pin = '{"version":"1","sha256":"ab","size":3}';
     expect(imsgPinDefine(pin)).toEqual(["--define", `CODECAST_IMSG_PIN=${JSON.stringify(pin)}`]);
     expect(imsgPinDefine("")).toEqual(["--define", 'CODECAST_IMSG_PIN=""']);
+  });
+});
+
+describe("reusing the imsg this machine signed for the same recipe", () => {
+  const identity = "Developer ID Application: Test (TEAM123456)";
+  const env = { CODECAST_SIGN_IDENTITY: identity };
+  const left = (dir: string) => fs.readdirSync(dir).sort();
+  const readRecord = (dir: string): ImsgRecord => JSON.parse(fs.readFileSync(path.join(dir, "imsg.json"), "utf8"));
+  const signedAgain = () => {
+    throw new Error("signed again");
+  };
+
+  /** What a fresh build leaves in outDir: the signed bytes and their record. */
+  function built(bytes = "signed imsg bytes"): { outDir: string; record: ImsgRecord } {
+    const outDir = tmp();
+    const record = { version: "0.2.0+aaaaaaaaaaaa", sha256: createHash("sha256").update(bytes).digest("hex"), size: bytes.length };
+    fs.writeFileSync(path.join(outDir, "imsg"), bytes);
+    fs.writeFileSync(path.join(outDir, "imsg.json"), JSON.stringify(record));
+    return { outDir, record };
+  }
+
+  test("the key covers the source commit, the identity and this repo's recipe", () => {
+    const key = imsgRecipeKey("a".repeat(40), identity);
+    expect(key).toMatch(/^[0-9a-f]{64}$/);
+    expect(imsgRecipeKey("a".repeat(40), identity)).toBe(key);
+    expect(imsgRecipeKey("b".repeat(40), identity)).not.toBe(key);
+    expect(imsgRecipeKey("a".repeat(40), "Developer ID Application: Other (OTHER12345)")).not.toBe(key);
+  });
+
+  test("a kept imsg comes back byte for byte, proved against this release's identity, and the cache holds only the newest few", () => {
+    const cacheDir = tmp();
+    const { outDir, record } = built();
+    const entry = path.join(cacheDir, "c".repeat(64));
+    keepImsgRelease(outDir, cacheDir, entry);
+    expect(left(entry)).toEqual(["imsg", "imsg.json"]);
+
+    const next = tmp();
+    const asked: unknown[] = [];
+    const verify = (dir: string, expectations: unknown) => {
+      asked.push(expectations);
+      return readRecord(dir);
+    };
+    expect(reuseImsgRelease(next, entry, identity, { verify })).toEqual(record);
+    expect(asked).toEqual([{ identity }]);
+    expect(fs.readFileSync(path.join(next, "imsg"), "utf8")).toBe("signed imsg bytes");
+
+    for (const n of [1, 2, 3]) {
+      const older = path.join(cacheDir, String(n).repeat(64));
+      keepImsgRelease(built(`old ${n}`).outDir, cacheDir, older);
+      const past = new Date(Date.now() - n * 60_000);
+      fs.utimesSync(older, past, past);
+    }
+    keepImsgRelease(built("newest").outDir, cacheDir, path.join(cacheDir, "d".repeat(64)));
+    expect(left(cacheDir)).toEqual(["1".repeat(64), "c".repeat(64), "d".repeat(64)]);
+  });
+
+  test("a kept imsg that fails the proof is dropped and leaves nothing behind; a missing one is a miss", () => {
+    const cacheDir = tmp();
+    const entry = path.join(cacheDir, "e".repeat(64));
+    keepImsgRelease(built().outDir, cacheDir, entry);
+    const outDir = tmp();
+    expect(reuseImsgRelease(outDir, entry, identity, { verify: signedAgain })).toBeNull();
+    expect(left(outDir)).toEqual([]);
+    expect(fs.existsSync(entry)).toBe(false);
+    expect(reuseImsgRelease(outDir, entry, identity)).toBeNull();
+    expect(left(outDir)).toEqual([]);
+  });
+
+  function sourceCheckout(): { repo: string; head: string } {
+    const repo = tmp();
+    const git = (...argv: string[]) => spawnSync("git", ["-C", repo, ...argv], { encoding: "utf8" });
+    git("init", "-q");
+    git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "x");
+    return { repo, head: git("rev-parse", "HEAD").stdout.trim() };
+  }
+
+  test("a release build whose recipe this machine signed before takes it without building or signing", () => {
+    const { repo, head } = sourceCheckout();
+    const cacheDir = tmp();
+    const { outDir: first, record } = built();
+    keepImsgRelease(first, cacheDir, path.join(cacheDir, imsgRecipeKey(head, identity)));
+    const outDir = tmp();
+    const options = { env: { ...env, IMSG_SOURCE: repo }, home: tmp(), cacheDir, sign: signedAgain, verify: readRecord };
+    expect(buildImsgRelease(outDir, options)).toEqual(record);
+    expect(left(outDir)).toEqual(["imsg", "imsg.json"]);
+    // No signing identity (an ad hoc build) never takes a kept one: it builds, which fails on this empty source.
+    expect(() => buildImsgRelease(tmp(), { ...options, env: { IMSG_SOURCE: repo, CODECAST_SKIP_SIGN: "1" } })).toThrow();
+  });
+
+  test("only a build from an IMSG_SOURCE checkout has a source commit to reuse", () => {
+    const { repo, head } = sourceCheckout();
+    expect(head).toMatch(/^[0-9a-f]{40}$/);
+    expect(imsgSourceCommit({ IMSG_SOURCE: repo })).toBe(head);
+    expect(imsgSourceCommit({ IMSG_SOURCE: repo, IMSG_BINARY: "/x" })).toBeNull();
+    expect(imsgSourceCommit({ IMSG_SOURCE: repo, IMSG_VERSION: "1" })).toBeNull();
+    expect(imsgSourceCommit({})).toBeNull();
+    // Uncommitted changes, tracked or new, are not the commit's bytes.
+    fs.writeFileSync(path.join(repo, "edit.swift"), "// local edit\n");
+    expect(imsgSourceCommit({ IMSG_SOURCE: repo })).toBeNull();
   });
 });
