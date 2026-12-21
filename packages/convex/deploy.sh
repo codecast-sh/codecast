@@ -93,7 +93,17 @@ if [ -z "$CHANGES" ] || ! ${CONVEX_WITH_KEY[@]+"${CONVEX_WITH_KEY[@]}"} bun scri
     CHANGES=""
 fi
 
-${CONVEX_WITH_KEY[@]+"${CONVEX_WITH_KEY[@]}"} env -u CONVEX_DEPLOYMENT npx convex deploy -y "$@"
+# The whole-program typecheck goes through `cast check convex`, whose watchers
+# share the machine's memory budget, and the CLI's own fresh tsc is skipped
+# (scripts/typecheck.ts says why: a Land's deploy beside five watchers ran a
+# host out of memory for 30 minutes on 2026-12-21).
+echo "typechecking convex (cast check convex)..." >&2
+if ! bun scripts/typecheck.ts; then
+    echo "REFUSING to deploy: the convex typecheck is red." >&2
+    exit 1
+fi
+
+${CONVEX_WITH_KEY[@]+"${CONVEX_WITH_KEY[@]}"} env -u CONVEX_DEPLOYMENT npx convex deploy -y --typecheck disable "$@"
 restore_convex_env
 
 # Tell the Changes page the backend now runs this commit (deploy marker,

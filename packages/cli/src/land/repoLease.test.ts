@@ -91,6 +91,44 @@ describe("holdRepoLease", () => {
     await stale.release();
   });
 
+  test("ct-115373: a holder frozen past the lease says so, and onLost names who holds it now and how long the server went unheard", async () => {
+    // offload-2 ran out of memory 29 minutes into a convex deploy; the station's renewals stopped, the server gave the
+    // lease to the next landing, and the station ended on "the lease was lost" with no reason.
+    let clock = 0;
+    const lines: string[] = [];
+    const told: string[] = [];
+    let froze = false;
+    const post = async (_p: string, body: Record<string, unknown>) => {
+      if (body.op === "release") return { released: false };
+      if (body.op === "take") return { held: true, expires_at: clock + 600_000 };
+      return froze ? { held: false, holder: "the landing of 11370a36b7 on MacBook-Pro-182.local", since: clock, expires_at: clock + 600_000 } : { held: true, expires_at: clock + 600_000 };
+    };
+    const lease = await holdRepoLease(post, { repository: "o/r", holder: "landing A", log: (l) => lines.push(l), renewMs: 20, now: () => clock, onLost: (why) => told.push(why) });
+    clock += 20;
+    await new Promise((r) => setTimeout(r, 30));
+    // The process stops for twelve minutes: its renewal timer fires once, that late.
+    froze = true;
+    clock += 12 * 60_000;
+    await new Promise((r) => setTimeout(r, 60));
+    expect(told).toHaveLength(1);
+    expect(told[0]).toContain("the landing of 11370a36b7 on MacBook-Pro-182.local holds it");
+    expect(told[0]).toMatch(/the server last answered a renewal 12m ago/);
+    expect(told[0]).toMatch(/this machine ran none of its renewals for 12m \(frozen/);
+    expect(lines.some((l) => l.startsWith("this machine ran no renewal of the lease on o/r for 12m"))).toBe(true);
+    await lease.release();
+  });
+
+  test("a renewal the server does not answer is said when it happens, once per fault, and its recovery too", async () => {
+    let clock = 0;
+    const lines: string[] = [];
+    const s = server([{ held: true }, new Error("fetch failed"), new Error("fetch failed"), { held: true }]);
+    const lease = await holdRepoLease(s.post, { repository: "o/r", holder: "landing A", log: (l) => lines.push(l), renewMs: 10, now: () => clock });
+    await new Promise((r) => setTimeout(r, 60));
+    expect(lines.filter((l) => l.startsWith("could not renew the lease on o/r (fetch failed)"))).toHaveLength(1);
+    expect(lines).toContain("renewed the lease on o/r again");
+    await lease.release();
+  });
+
   test("a holder that has not renewed for half the lease (a sleeping laptop) counts it lost without asking", async () => {
     let clock = 0;
     const s = server([{ held: true }]);

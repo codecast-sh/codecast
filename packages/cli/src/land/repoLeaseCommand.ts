@@ -71,8 +71,8 @@ export async function runUnderLease(o: { post: LeasePost; repository: string; ho
   }] as const);
   // A lease lost under the command (this machine slept past it, the server gave it to the next in line) means another
   // merge or deploy may now run beside it: said where the person running it looks, and with --strict the command ends.
-  const onLost = () => {
-    o.log(`!! the lease on ${o.repository} was LOST while \`${o.cmd.join(" ")}\` runs: another merge or deploy may now run beside it${o.strict ? "; ending the command (--strict)" : ""}`);
+  const onLost = (why: string) => {
+    o.log(`!! the lease on ${o.repository} was LOST while \`${o.cmd.join(" ")}\` runs (${why}): another merge or deploy may now run beside it${o.strict ? "; ending the command (--strict)" : ""}`);
     if (o.strict) run.child?.kill("SIGTERM");
   };
   for (const [sig, h] of handlers) signals.on(sig, h);
