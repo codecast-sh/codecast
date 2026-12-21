@@ -129,17 +129,101 @@ export async function postMessages(req: SurfaceRequest, opts: AnthropicAuth & { 
   const apiKey = "apiKey" in opts ? opts.apiKey : process.env.ANTHROPIC_API_KEY;
   if (!apiKey) return null;
   if (await anthropicRefusal(opts)) return null;
-  return sendMessages(req, apiKey, opts.signal);
+  return sendMessages(req, apiKey, "gate" in opts ? opts.gate : null, opts.signal);
 }
 
-/** The fetch itself, for a caller that has already asked the gate. */
-function sendMessages(req: SurfaceRequest, apiKey: string, signal?: AbortSignal): Promise<Response> {
-  return fetch(`${anthropicBaseUrl()}/v1/messages`, {
+/**
+ * The fetch itself, for a caller that has already asked the gate. When
+ * Anthropic refuses for want of credit or capacity and the deployment has
+ * OPENROUTER_API_KEY, the same request goes again through OpenRouter, so
+ * titles, summaries and questions to sessions keep working through an
+ * Anthropic billing lapse. The caller gets an Anthropic-shaped response
+ * either way. Only gated (prod) calls fall over: the evals measure Anthropic
+ * itself.
+ */
+async function sendMessages(req: SurfaceRequest, apiKey: string, gate: VendorGate | null, signal?: AbortSignal): Promise<Response> {
+  const response = await fetch(`${anthropicBaseUrl()}/v1/messages`, {
     method: "POST",
     signal,
     headers: { "Content-Type": "application/json", "x-api-key": apiKey, "anthropic-version": "2023-06-01" },
     body: JSON.stringify(anthropicBody(req)),
   });
+  const fallbackKey = process.env.OPENROUTER_API_KEY;
+  if (response.ok || !gate || !fallbackKey) return response;
+  // Reading the refusal consumes it, so the caller gets a copy.
+  const refusal = await response.text();
+  const kept = () => new Response(refusal, { status: response.status, statusText: response.statusText, headers: response.headers });
+  if (!fallsOver(response.status, refusal)) return kept();
+  const blocked = await vendorRefusalFor(gate.ctx, gate.scope, "openrouter");
+  if (blocked) return kept();
+  console.warn(`Anthropic refused (${response.status}: ${refusal.slice(0, 160)}); retrying through OpenRouter`);
+  try {
+    const fallback = await fetch("https://openrouter.ai/api/v1/messages", {
+      method: "POST",
+      signal,
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${fallbackKey}`, "anthropic-version": "2023-06-01", "X-Title": "Codecast" },
+      body: JSON.stringify(openRouterBody(req)),
+    });
+    const text = await fallback.text();
+    // A fallback that fails, or answers with no readable message, leaves the
+    // caller Anthropic's refusal, which names the real cause.
+    if (!fallback.ok || !isMessageJson(text)) {
+      console.error(`OpenRouter fallback failed (${fallback.status}): ${text.slice(0, 300)}`);
+      return kept();
+    }
+    return new Response(text, { status: fallback.status, headers: { "Content-Type": "application/json" } });
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    console.error("OpenRouter fallback failed:", error);
+    return kept();
+  }
+}
+
+/**
+ * Whether Anthropic's refusal is about the account rather than the request:
+ * out of credit, a billing problem, or overloaded. A bad request stays a bad
+ * request on any provider, so it does not fall over.
+ */
+export function fallsOver(status: number, body: string): boolean {
+  if (status === 529 || status === 402) return true;
+  let type = "";
+  let message = body;
+  try {
+    const parsed = JSON.parse(body);
+    type = String(parsed?.error?.type ?? "");
+    message = String(parsed?.error?.message ?? "");
+  } catch {}
+  if (type === "overloaded_error" || type === "billing_error") return true;
+  return /credit balance|purchase credits|billing/i.test(message);
+}
+
+const isMessageJson = (text: string): boolean => {
+  try {
+    return Array.isArray(JSON.parse(text)?.content);
+  } catch {
+    return false;
+  }
+};
+
+/** OpenRouter's name for an Anthropic model: `claude-haiku-5-5` is `anthropic/claude-haiku-5.5`. */
+export function openRouterModel(model: string): string {
+  if (model.includes("/")) return model;
+  return `anthropic/${model.replace(/-\d{8}$/, "").replace(/-(\d+)-(\d+)$/, "-$1.$2")}`;
+}
+
+/**
+ * The request as OpenRouter's Anthropic-compatible endpoint takes it: the
+ * same body, the model under OpenRouter's name, and the system prompt as a
+ * block marked for the prompt cache, so a fallback call reuses the cached
+ * system prompt the way calls to Anthropic do.
+ */
+export function openRouterBody(req: SurfaceRequest) {
+  const body = anthropicBody(req);
+  return {
+    ...body,
+    model: openRouterModel(body.model),
+    ...(req.system ? { system: [{ type: "text" as const, text: req.system, cache_control: { type: "ephemeral" as const } }] } : {}),
+  };
 }
 
 /** Forward a Messages call byte for byte under the deployment's key: a cast
@@ -257,6 +341,7 @@ export async function callModelMetered(args: CallArgs): Promise<MeteredCall> {
         effort: args.effort,
       },
       apiKey,
+      args.gate,
       abort.signal,
     );
     if (!response.ok) {
