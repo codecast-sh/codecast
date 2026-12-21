@@ -5723,19 +5723,20 @@ at its top runs one \`bun check\` per ask instead (\`cast guide check\`).
   cast check cli web                    two projects by name
   cast check cli --fresh                restart the watcher first (it reports errors not on disk)
   cast check --changed-since origin/main
-  cast check --elsewhere                on a machine with no room, check on a host that has it
+  cast check --elsewhere                with no room here, or a pass that outlives the wait, check on a host
   cast check-status                     the watchers on this machine and their learned sizes
 
 Exit codes: 0 clean, 1 type errors, 2 unknown project. The rest mean the tool failed and the
 code has no verdict yet: 70 a watcher died, ran out of memory or did not start; 75 the queue
-stayed full or the watcher's answer was stale; 124 the pass outlived the wait and keeps running.
+stayed full or the watcher's answer was stale; 124 the pass outlived the wait and keeps running
+(75 with --elsewhere, when no host answered either).
 Whenever a failure has a next action, the last stderr line is "cast: hint: <next action>".`,
   )
   .option("--fresh", "Restart the watcher before asking (the escape hatch for a watcher that lost track)")
   .option("--changed-since <ref>", "Only the projects whose program holds a file changed since <ref> (committed or not)")
   .option("--all", "Every project, whatever this tree changed")
   .option("--json", "Machine-readable: { project, errors, diagnostics } per project")
-  .option("--elsewhere", "When this machine has no room for a project's typecheck, check it on a host that has (cast run hosts) and answer with that verdict; exit 2 names every machine tried when none has")
+  .option("--elsewhere", "When this machine has no room for a project's typecheck, or its pass outlives the wait, check it on a host with room (cast run hosts) and answer with that verdict; with none, exit 2 (no room here) or 75 (queue full or pass still running here) names every machine tried")
   .action(async (projects: string[], o: { fresh?: boolean; json?: boolean; changedSince?: string; all?: boolean; elsewhere?: boolean }) => {
     const { runCheckCommand } = await import("./checkCommand.js");
     await runCheckCommand(projects, o);

@@ -1,7 +1,8 @@
 /**
  * `cast check --elsewhere` (ct-112974): when this machine's admission refuses a
  * project's typecheck (no room for its learned size, or still queued for memory
- * when the queue's wait ran out), the projects it refused are checked on
+ * when the queue's wait ran out), or its pass here outlived the wait, the
+ * projects it gave no verdict are checked on
  * another machine that has the room, through `cast run`, and that machine's
  * verdict is the answer. The change flow's Check asks this way, so a run on a
  * short machine carries on instead of stopping at "Not checked here".
@@ -17,12 +18,16 @@
 
 import type { HostInfoWire } from "./run/hostRunner.js";
 import type { HostRoom } from "./run/cli.js";
-import type { FailureKind } from "./checkOutcome.js";
+import type { FailureKind, GivenUp } from "./checkOutcome.js";
 import { BUILTIN_JOBS } from "./run/client.js";
 import { EXIT_BUSY } from "./infraExit.js";
 
-/** The refusals that are this machine's admission saying no, which another machine may not say. */
-export const REFUSED_HERE: ReadonlySet<FailureKind> = new Set<FailureKind>(["no-room", "busy"]);
+/**
+ * What this machine could not judge and another machine may: its admission saying no, or a pass here that outlived
+ * the wait. Asking again here for a slow pass waited out Verify's hour on a starved or wedged watcher: sim on Ashot
+ * Main Mac never finished in 58 min while web and mobile passed (ct-113748, Dec 21).
+ */
+export const REFUSED_HERE: ReadonlySet<FailureKind> = new Set<FailureKind>(["no-room", "busy", "wait-elapsed"]);
 
 /**
  * What `cast run`'s built-in `cast check` job asks of a host. The host's runner admits the job by it once it has runs
@@ -53,6 +58,8 @@ export interface ElsewhereDeps {
   /** `cast check <projects>` on that host through `cast run`, waiting at most `maxWaitS`; its exit code. */
   run: (host: string, projects: string[], maxWaitS: number) => Promise<number>;
   note: (line: string) => void;
+  /** Stop the watcher this ask gave up on, now that another machine has judged the project (stopGivenUp). */
+  retire: (project: string, gaveUp: GivenUp) => Promise<unknown>;
   /** Seconds since the search began (a clock tests can move). */
   elapsedS?: () => number;
 }
@@ -102,7 +109,7 @@ export async function checkElsewhere(projects: string[], needGb: number, deps: E
     // Every host shares one budget: one left with too little time is named as not tried rather than started.
     const left = Math.floor(budgetS - elapsedS());
     if (left < MIN_HOST_WAIT_S) { tried.push({ machine: id, why: `not tried: the ${Math.round(budgetS / 60)} min for checking elsewhere ran out` }); continue; }
-    deps.note(`checking ${projects.join(" ")} on ${id} (${how}), since this machine has no room for it`);
+    deps.note(`checking ${projects.join(" ")} on ${id} (${how}), since this machine gave it no verdict`);
     const code = await deps.run(id, projects, Math.min(HOST_WAIT_S, left));
     if (code === 0 || code === 1) return { exit: code, machine: id, tried };
     tried.push({ machine: id, why: exitWhy(code) });
@@ -140,14 +147,43 @@ export const realDeps = (root: string, note: (line: string) => void): ElsewhereD
       child.on("close", (code) => resolve(code ?? 70));
     });
   },
+  retire: (project, gaveUp) => stopGivenUp(root, project, gaveUp),
   note,
 });
 
 /**
- * The projects this machine refused, checked elsewhere. On a verdict their outcomes become that machine's
+ * Stop the watcher an ask gave up on, and say whether it was stopped. The host took minutes to answer, so the state is
+ * read again under the lock an ask takes to start or stop one: only the same watcher, still in the same pass, with no
+ * ask since, is stopped. An ask still waiting refreshes askedAt every ASK_HEARTBEAT_MS, so until two of those have
+ * passed its silence proves nothing. A watcher left alone gives itself up once nobody asks (watcherExit).
+ */
+export async function stopGivenUp(root: string, project: string, gaveUp: GivenUp, now: () => number = Date.now): Promise<boolean> {
+  const { ASK_HEARTBEAT_MS, lockFor, logWatcherEvent, readWatchState, stopWatcher, watchDir } = await import("./check.js");
+  const dir = watchDir(root, project);
+  try {
+    const release = await lockFor(`${dir}/start.lock`, { describe: `cast check ${project}` });
+    try {
+      const s = readWatchState(dir);
+      const same = s?.inProgress && s.pid === gaveUp.pid && s.startedAt === gaveUp.startedAt && s.passStartedAt === gaveUp.passStartedAt;
+      if (!same || s.askedAt !== gaveUp.askedAt || now() - gaveUp.at < 2 * ASK_HEARTBEAT_MS) return false;
+      await stopWatcher(dir, s.pid, (pid) => process.kill(pid, "SIGTERM"));
+      logWatcherEvent("stop", { project, root }, "another machine judged it after its pass here outlived the wait");
+      return true;
+    } finally {
+      release();
+    }
+  } catch {
+    // Its lock is held, or it did not stop: the host's verdict stands either way.
+    return false;
+  }
+}
+
+/**
+ * The projects this machine refused, or whose pass here outlived the wait, checked elsewhere. On a verdict their outcomes become that machine's
  * (so `summarize` reads them as checked) and the result is null. With none anywhere, the words naming every
  * machine tried, and the exit: 2 when this machine had no room for a program (asking it again would not help),
- * 75 when its queue only stayed full, so flow-check.sh asks once more and the program may fit here then.
+ * 75 when its queue only stayed full or its pass outlived the wait, so flow-check.sh asks again and the program may
+ * fit, or that pass may have finished, by then.
  * A run with real type errors already has its verdict and goes nowhere.
  */
 export async function checkRefusedElsewhere(
@@ -164,10 +200,19 @@ export async function checkRefusedElsewhere(
   const needGb = Math.max(JOB_NEED_GB, ...learned.map((n) => n / 2 ** 30));
   const result = await checkElsewhere(projects, needGb, deps);
   if (result.exit === 2) {
+    // A pass that outlived the wait keeps running here, and flow-check's next ask may pick it up: 75 asks again.
     const noRoom = refused.some((x) => x.failure.kind === "no-room");
-    return { words: nowhereWords(projects, result.tried, noRoom ? "no room for the typecheck" : "its typecheck queue stayed full"), exit: noRoom ? 2 : EXIT_BUSY };
+    const busy = refused.some((x) => x.failure.kind === "busy");
+    const here = noRoom ? "no room for the typecheck" : busy ? "its typecheck queue stayed full" : "its typecheck pass outlived the wait";
+    return { words: nowhereWords(projects, result.tried, here), exit: noRoom ? 2 : EXIT_BUSY };
   }
   deps.note(`${result.machine} checked ${projects.join(" ")}: ${result.exit === 0 ? "clean" : "type errors (above)"}`);
-  for (const x of refused) outcomes[outcomes.indexOf(x)] = { project: x.project, errors: result.exit };
+  // A pass here that outlived the wait is stopped once another machine has judged it: a starved or wedged watcher
+  // would otherwise hold this machine's memory for an answer nobody waits on any more. A bun run carries no gaveUp:
+  // it ends itself at STUCK_PASS_MS, and another ask may be sharing it.
+  for (const x of refused) {
+    if (x.failure.detail.gaveUp) await deps.retire(x.project, x.failure.detail.gaveUp);
+    outcomes[outcomes.indexOf(x)] = { project: x.project, errors: result.exit };
+  }
   return null;
 }
