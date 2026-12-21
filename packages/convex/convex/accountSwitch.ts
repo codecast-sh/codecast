@@ -1652,7 +1652,7 @@ export async function runningClaudeModels(
   // A profile session's subagents name its provider's models too.
   const profiled = new Set([...sessions.values()].filter((c) => !onClaudeAccount(c)).map((c) => String(c._id)));
   const counted = [...sessions.values()].filter((c) => onClaudeAccount(c) && !profiled.has(String(c.parent_conversation_id)));
-  return fleetModels(counted.flatMap((c) => (c.agent_type !== "codex" && c.model ? [c.model] : [])));
+  return fleetModels(counted.flatMap((c) => ((!c.agent_type || c.agent_type === "claude_code") && c.model ? [c.model] : [])));
 }
 
 export const switchAheadCheck = internalMutation({
@@ -2253,8 +2253,21 @@ export const pinForResume = mutation({
       .query("devices")
       .withIndex("by_user_device", (q: any) => q.eq("user_id", userId).eq("device_id", args.device_id))
       .first();
+    // Overlay pool meters before resumePinFor reads them: a dormant pool copy
+    // reports no meter on its drawer, so without this heldModelPin (and
+    // pinnedSpent) sees undefined usage and drops a model-room pin right back
+    // onto the spent fleet account.
+    const overlaidDevice = device?.cc_accounts
+      ? {
+          ...device,
+          cc_accounts: {
+            ...device.cc_accounts,
+            profiles: await poolUsageOverlay(ctx, userId, device.cc_accounts.profiles),
+          },
+        }
+      : device ?? undefined;
     // A provider profile session has its own credentials, so no Claude account applies to it.
-    const pin = conv.claude_profile ? undefined : resumePinFor(conv, device ?? undefined, Date.now());
+    const pin = conv.claude_profile ? undefined : resumePinFor(conv, overlaidDevice, Date.now());
     // Only the session's runner corrects the stored pin: the pin names an
     // account on the runner's machines, and a teammate who can merely read the
     // session gets the answer for their own device without rewriting it.
