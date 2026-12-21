@@ -474,11 +474,13 @@ jobs:
           # Python disagree about libexpat (packages/cli/scripts/r2-put.ts).
           # Under the version's own staging prefix, so a cut that overlaps the previous release's finalize never
           # writes the keys that finalize reads.
+          # zstd-compressed (.zst, about 43% of the bytes): this Mac's uplink sets the upload's time, and finalize unpacks
+          # them and checks the manifest's sha256 on the unpacked bytes.
           staging="cli/staging/v$RELEASE_VERSION"
           cd packages/web/binaries
-          bun ../../cli/scripts/r2-put.ts "$R2_BUCKET" \
-            "$staging/codecast-darwin-arm64=codecast-darwin-arm64" \
-            "$staging/codecast-darwin-x64=codecast-darwin-x64"
+          bun ../../cli/scripts/r2-put.ts "$R2_BUCKET" --zstd \
+            "$staging/codecast-darwin-arm64.zst=codecast-darwin-arm64" \
+            "$staging/codecast-darwin-x64.zst=codecast-darwin-x64"
           cd ../../cli
           # imsg/<sha256>/imsg, skipped when that key already exists; nothing
           # points at it until finalize publishes the binaries carrying the hash.
