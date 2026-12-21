@@ -761,27 +761,6 @@ function writeConfig(config: Config): void {
   writeStoredConfig(CONFIG_FILE, config);
 }
 
-function logCliCommand(command: string, args?: string): void {
-  const config = readConfig();
-  if (!config?.auth_token || !config?.convex_url) return;
-
-  const siteUrl = config.convex_url.replace(".cloud", ".site");
-  const message = args ? `[CLI] ${command}: ${args}` : `[CLI] ${command}`;
-
-  fetch(`${siteUrl}/cli/log`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      api_token: config.auth_token,
-      level: "info",
-      message,
-      metadata: { command, args },
-      cli_version: getVersion(),
-      platform: process.platform,
-    }),
-  }).catch(() => {});
-}
-
 function logCliError(command: string, error: string): void {
   const LOG_FILE = path.join(CONFIG_DIR, "daemon.log");
   const timestamp = new Date().toISOString();
@@ -23396,7 +23375,7 @@ if (process.argv.length <= 2) {
   process.exit(0);
 }
 
-// Log all CLI commands
+// Before every command: expand `-` to stdin, then start the daemon unless the command is one that must not.
 program.hook('preAction', (thisCommand, actionCommand) => {
   // The '-'-to-stdin convention (sendBody.ts) for every option and positional
   // described with stdinText(): expanded here, once, so no action handler
@@ -23408,7 +23387,7 @@ program.hook('preAction', (thisCommand, actionCommand) => {
     process.exit(1);
   }
   const cmdName = actionCommand.name();
-  // `cast run --env KEY=VALUE` carries values meant for one host, never for the command log.
+  // `cast run --env KEY=VALUE` carries values meant for one host, never for the debug line below.
   const rawArgs: string[] = actionCommand.args ?? [];
   const args = (cmdName === 'run' ? rawArgs.map((a, i) => (rawArgs[i - 1] === '--env' || a.startsWith('--env=') ? a.replace(/^((?:--env=)?[A-Za-z_][A-Za-z0-9_]*)=.*$/s, '$1=…') : a)) : rawArgs).join(' ') || '';
   if (process.env.DEBUG_CLI) {
@@ -23418,10 +23397,7 @@ program.hook('preAction', (thisCommand, actionCommand) => {
   if (actionCommand.parent?.parent?.name() === 'server') return;
   if (cmdName === 'connect' && actionCommand.parent?.name() === 'mcp') return;
   const internalCmds = ['start', 'stop', 'status', 'daemon', 'codecast', '_daemon', '_watchdog', 'auth', 'login', 'update', 'agent-context', 'config', 'register', 'unregister', 'relay'];
-  if (!internalCmds.includes(cmdName)) {
-    logCliCommand(cmdName, args);
-    ensureDaemonRunning();
-  }
+  if (!internalCmds.includes(cmdName)) ensureDaemonRunning();
 });
 
 // Shared-log plans (messagingPolicy.ts): the plan's log entries new to this
