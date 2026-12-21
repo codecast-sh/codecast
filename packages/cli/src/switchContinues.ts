@@ -27,6 +27,7 @@
 //     moves the fleet, and each waiting entry resumes on whatever account the
 //     fleet is on when it goes out. The account gate (accountLifecycleGate)
 //     already makes a switch wait for an in-flight launch to spawn.
+import { trackSwitchQueue, untrackSwitchQueue } from "./switchContinueStatus.js";
 import fs from "node:fs";
 import { roomOf, RESUME_BURST_SPACING_MS, type QueueSample } from "@codecast/shared/contracts";
 import { writeFileAtomic } from "./fsAtomic.js";
@@ -123,11 +124,13 @@ export class SwitchContinueQueue {
   /** Look for room on an interval while anything waits. */
   start(): void {
     if (this.timer) return;
+    trackSwitchQueue(this);
     this.timer = setInterval(() => { if (this.queue.length) void this.drain().catch((err) => this.deps.log(`[SWITCH-CONTINUE] drain failed: ${String(err)}`)); }, SWITCH_DRAIN_INTERVAL_MS);
     this.timer.unref?.();
   }
 
   stop(): void {
+    untrackSwitchQueue(this);
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
   }
