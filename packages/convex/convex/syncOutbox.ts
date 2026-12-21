@@ -1,6 +1,8 @@
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
-import { internalMutation, internalQuery, query } from "./functions";
+import { internal } from "./_generated/api";
+import type { Id } from "./_generated/dataModel";
+import { internalAction, internalMutation, internalQuery, query } from "./functions";
 import { appendSyncAction, isLifecycleEntity, makeSyncAckCollector, syncLogDisabled } from "./syncLog";
 import { heldKeysFor } from "./lib/accessKeys";
 import { pendingJob } from "./lib/pendingJob";
@@ -57,20 +59,52 @@ export const drain = internalMutation({
   handler: async (ctx, { id }) => drainSyncOutbox(ctx, id),
 });
 
-export const recover = internalMutation({
+// Recovery runs in two halves. A query finds the scopes whose pending slots
+// have no drain coming; each then gets one from its own short mutation. One
+// mutation doing both read the head of the pending index, which every save and
+// every drain writes, so under load it lost each retry and up to 13 passes in
+// a row never ran (2026-12-21).
+export const planRecovery = internalQuery({
   args: {},
-  handler: async (ctx) => {
-    if (syncLogDisabled()) return;
+  handler: async (ctx): Promise<Id<"sync_outbox">[]> => {
+    if (syncLogDisabled()) return [];
     const rows = await ctx.db.query("sync_outbox")
       .withIndex("by_pending", (q) => q.eq("pending", true)).take(100);
     // A scope with a drain still waiting needs no other; one runs late when
     // the scheduler is behind, and a new one every minute only adds to that.
-    const waiting = new Set<string>();
-    for (const row of rows) if (await pendingJob(ctx, row.drain_job)) waiting.add(row.scope_key);
+    const covered = new Set<string>();
+    for (const row of rows) if (await pendingJob(ctx, row.drain_job)) covered.add(row.scope_key);
+    const stranded: Id<"sync_outbox">[] = [];
     for (const row of rows) {
-      if (waiting.has(row.scope_key)) continue;
-      waiting.add(row.scope_key);
-      await scheduleDrain(ctx, row._id);
+      if (covered.has(row.scope_key)) continue;
+      covered.add(row.scope_key);
+      stranded.push(row._id);
+    }
+    return stranded;
+  },
+});
+
+/** Give one stranded slot a drain, unless it was delivered or got one since the plan. */
+export const recoverSlot = internalMutation({
+  args: { id: v.id("sync_outbox") },
+  handler: async (ctx, { id }) => {
+    const row = await ctx.db.get(id);
+    if (!row?.pending || (await pendingJob(ctx, row.drain_job))) return;
+    await scheduleDrain(ctx, id);
+  },
+});
+
+export const recover = internalAction({
+  args: {},
+  handler: async (ctx) => {
+    const stranded: Id<"sync_outbox">[] = await ctx.runQuery(internal.syncOutbox.planRecovery, {});
+    for (const id of stranded) {
+      try {
+        await ctx.runMutation(internal.syncOutbox.recoverSlot, { id });
+      } catch (e) {
+        // One busy slot costs only itself; the next pass tries it again.
+        console.error(`[syncOutbox] recover ${id}: ${e instanceof Error ? e.message : String(e)}`);
+      }
     }
   },
 });
