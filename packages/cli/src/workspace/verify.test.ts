@@ -127,6 +127,9 @@ describe("codecast's change-flow Check", () => {
     const again = verify([70, 70, 0]);
     expect([again.exit, again.asks.length]).toEqual([2, 2]);
     expect(again.stderr).toContain("flow-check: cast check exited 70 again with no verdict; exiting 2 (Not checked here)");
+    // The stop repeats what cast check said to do, so the Not checked here card names the fix.
+    const said = { err: "cast: hint: install Node (`brew install node`), then run `cast check web`" };
+    expect(verify([70, 70], { said: [said, said] }).stderr).toContain("cast check exited 70 again with no verdict (install Node (`brew install node`), then run `cast check web`); exiting 2 (Not checked here)");
     // A 70 after a wait for room still gets its one more ask.
     expect(verify([75, 70, 75, 0]).asks.length).toBe(4);
   }, 15_000);
