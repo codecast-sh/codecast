@@ -84,7 +84,8 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
       else { beat?.said(`${project}: ${failure.message}`); console.error(`${fmt.error("✗")} ${project}: ${failure.message}`); }
     }
   }
-  // --elsewhere: what this machine's admission refused goes to a machine with room, and its verdict is the answer.
+  // --elsewhere: what this machine's admission refused, or could not finish inside the wait, goes to a machine with
+  // room, and its verdict is the answer.
   // JSON stays this machine's own answer: another machine's output streams as text.
   let nowhere: { words: string; exit: number } | null = null;
   if (o.elsewhere && !o.json) {
