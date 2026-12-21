@@ -3251,7 +3251,7 @@ registerSessionParkingCommands(program, { post: cliPost, print: text => console.
 // system. See PROVIDER_KEYS / providerKeyLaunch.ts (pl-207).
 
 import { promptHiddenSecret } from "./hiddenSecret.js";
-import { ACCOUNT_COPY_AUTO_WARNING } from "./accountCopyResume.js";
+import { ACCOUNT_COPY_AUTO_WARNING } from "./accountCopyAutoWarning.js";
 import { writeFdSync } from "./syncStdio.js";
 
 const keysCmd = program

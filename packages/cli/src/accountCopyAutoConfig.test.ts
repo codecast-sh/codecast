@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { ACCOUNT_COPY_AUTO_WARNING } from "./accountCopyResume.js";
+import { ACCOUNT_COPY_AUTO_WARNING } from "./accountCopyAutoWarning.js";
 
 const INDEX = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "index.ts"), "utf-8");
 
