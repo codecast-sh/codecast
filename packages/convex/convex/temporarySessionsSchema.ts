@@ -8,9 +8,10 @@ import { v } from "convex/values";
 // is an ordinary one, so there is nothing to migrate.
 //
 // phase "active": the idle clock runs on the conversation's updated_at.
-// phase "expired": the session was idle past its limit. It is hidden everywhere
-//   (conversation.temporary_expired_at) and its rows go at delete_at, a day
-//   later. Keep during that day makes it ordinary again.
+// phase "expired": the session was idle past its limit. conversation.temporary_expired_at
+//   hides it from the access checks (its owner's too), isRunLog and the inbox projection,
+//   and its rows go at delete_at, a day later. A list that reads the conversations table
+//   directly must test isExpiredTemporary itself. Keep during that day makes it ordinary again.
 // phase "deleting": the delete has started (the conversation row and its tombstone
 //   are gone, the derived rows are being purged). Nothing can keep it any more:
 //   a Keep would leave a session whose rows are half gone.

@@ -41,9 +41,11 @@ export interface InboxRowIdentity {
 // (workflow_run_id) only, never the flag (unmarkRunHosts repaired the old ones).
 //
 // An expired temporary session (temporary_expired_at, set by the server's sweep)
-// is held out of every list the same way, for a day, until its owner keeps it or
-// its rows are deleted. It is the one hiding every list, on the server and in
-// the apps, already asks about; the access check hides it from direct reads.
+// is held out the same way for a day, until its owner keeps it or its rows are
+// deleted. A list that asks isRunLog (the inbox projection, shouldShowInInbox, the
+// web working set) leaves it out, and the access checks refuse a direct read of
+// it, its owner's too. A list that reads the conversations table itself and asks
+// neither shows it until its rows are deleted.
 export interface RunLogIdentity {
   is_workflow_primary?: boolean | null;
   workflow_run_id?: unknown;

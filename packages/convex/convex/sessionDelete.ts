@@ -275,9 +275,10 @@ export const temporaryTombstones = query({
       const page = await ctx.db.query("deleted_sessions").withIndex("by_user_temporary", (q) => q.eq("user_id", userId).eq("temporary", true)).paginate({ cursor: at.cursor, numItems });
       return { ...none, deleted: page.page.map((r) => ({ session_id: r.session_id, deleted_at: r.deleted_at })), next: after(null, page) };
     }
-    const page = await ctx.db.query("temporary_sessions").withIndex("by_user_phase_expired", (q) => q.eq("user_id", userId).eq("phase", at.source)).paginate({ cursor: at.cursor, numItems });
+    const phase = at.source;
+    const page = await ctx.db.query("temporary_sessions").withIndex("by_user_phase_expired", (q) => q.eq("user_id", userId).eq("phase", phase)).paginate({ cursor: at.cursor, numItems });
     const expired = page.page.flatMap((r) => [...new Set([r.session_id, ...(r.earlier_session_ids ?? [])])].map((session_id) => ({ session_id, delete_at: r.delete_at })));
-    return { ...none, expired, next: after(at.source === "expired" ? "deleting" : "deleted", page) };
+    return { ...none, expired, next: after(phase === "expired" ? "deleting" : "deleted", page) };
   },
 });
 
