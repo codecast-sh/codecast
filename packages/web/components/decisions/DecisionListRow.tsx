@@ -77,17 +77,17 @@ export const DecisionListRow = memo(function DecisionListRow({ d, state, ctx }: 
   );
 });
 
-/** A flow's card in the list says which step of which flow it is ("Change 7/8 Decide"), read from the run the store
+/** A flow's card in the list says which step of which flow it is ("Change step 7 Decide"), read from the run the store
  *  already holds; a run not cached yet keeps the kind's word. The card itself says the whole of it (DecisionSource). */
-function RowStep({ d, fallback }: { d: Pick<SessionDecisionItem, "_id" | "workflow_run_id" | "gate_node_id">; fallback: string }) {
+function RowStep({ d, fallback }: { d: Pick<SessionDecisionItem, "_id" | "status" | "workflow_run_id" | "gate_node_id">; fallback: string }) {
   const run = useInboxStore((s) => (d.workflow_run_id ? (s.workflowRuns as any)[d.workflow_run_id] : undefined));
   const graph = useInboxStore((s) => (run?.workflow_id ? (s.workflows as any)[run.workflow_id] : undefined));
   const place = useMemo(() => {
     if (!run) return null;
-    const p = flowPlace(flowContext(run, graph, { decisionId: d._id, nodeId: d.gate_node_id }), graph);
+    const p = flowPlace(flowContext(run, graph, { decisionId: d._id, nodeId: d.gate_node_id }), graph, d.status === "pending");
     const name = flowName({ label: graph?.label ?? run.workflow_label, name: graph?.name ?? run.workflow_name }) || "Flow";
     return p ? { name, ...p } : null;
-  }, [run, graph, d._id, d.gate_node_id]);
+  }, [run, graph, d._id, d.gate_node_id, d.status]);
   if (!place) return <span className="px-1.5 rounded border border-sol-border/40">{fallback}</span>;
   return (
     <span className="px-1.5 rounded border border-sol-violet/30 text-sol-text-muted max-w-[14rem] truncate" title={`${place.name} flow, step ${place.step}: ${place.label}`} data-decision-row-step={place.step}>
