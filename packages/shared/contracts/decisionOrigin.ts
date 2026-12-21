@@ -26,7 +26,7 @@ export type DecisionOriginRaw =
 /** One step between the raw thing and the decision, oldest first. */
 export type DecisionOriginHop =
   | { kind: "session"; conversation_id: string; title?: string; /** Started by a program (a spawn, a run): its first words were a brief, not a person. */ launched?: boolean; readable: boolean }
-  | { kind: "call"; call_id: string; title?: string }
+  | { kind: "call"; call_id: string; title?: string; readable: boolean }
   | { kind: "task"; short_id?: string; title: string; source?: string };
 
 export type DecisionOrigin = {

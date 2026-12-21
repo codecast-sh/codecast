@@ -13,7 +13,7 @@ import { useTheme } from '@/constants/Theme';
 import { CollapsibleBody } from '@/components/CollapsibleBody';
 import { mobileRouteForUrl } from '@/lib/linkRoutes';
 import { openAppRoute } from '@/lib/links';
-import { useDecisionFlowPlace, useDecisionOrigin, stepNextWords, type SourceDecision } from '@codecast/web/lib/decisionSource';
+import { useDecisionFlowPlace, useDecisionOrigin, stepNext, type SourceDecision } from '@codecast/web/lib/decisionSource';
 import { formatTimeAgo } from '@codecast/web/lib/messageNavigator';
 import { originByline } from '@codecast/shared/contracts/decisionOrigin';
 
@@ -26,7 +26,7 @@ export function DecisionSource({ decision }: { decision: SourceDecision }) {
   if (!raw && !flow) return null;
   const text = raw ? (raw.kind === 'call' ? raw.summary ?? raw.title ?? '' : raw.text) : '';
   const p = flow?.place ?? null;
-  const next = p ? stepNextWords(p, decision.status === 'pending') : null;
+  const next = p ? stepNext(p) : null;
   // The web's own address for the raw thing, mapped to its native screen (the phone never opens a web page).
   const open = () => {
     if (!raw) return;
@@ -58,7 +58,7 @@ export function DecisionSource({ decision }: { decision: SourceDecision }) {
             {p ? <>{' · step '}{p.step}{': '}<Text style={styles.bold}>{p.label}</Text></> : null}
             <Text style={{ color: p?.state === 'waiting' ? Theme.orange : Theme.textMuted0 }}>{' · '}{decision.status === 'pending' && p?.state === 'waiting' ? 'waiting on this answer' : flow.standing}</Text>
           </Text>
-          {next ? <Text style={[styles.next, { color: Theme.textMuted0 }]}>{next}</Text> : null}
+          {next ? <Text style={[styles.next, { color: Theme.textMuted0 }]}>{next.picks ? 'your answer picks: ' : 'next: '}{next.words}</Text> : null}
         </>
       ) : null}
     </View>
