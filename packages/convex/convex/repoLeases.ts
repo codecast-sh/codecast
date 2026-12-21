@@ -188,18 +188,26 @@ export async function leaseCore(
   const run = args.run_id ? { run_id: args.run_id } : {};
   // A note asked with a kept place replaces the one stored (a landing carried onto a newer main names its new commit).
   const withNote = (w: Waiter): Waiter => (note === undefined ? w : { ...w, note });
-  // A fix for red main goes ahead of the rest (order), from its first ask.
+  // A fix for red main goes ahead of the rest (order), from the first ask after its task was labelled: a waiter already
+  // in line moves up when the label arrives, and back to its first-asked place when the label is taken off.
+  const urgency = (w: Waiter): Waiter => {
+    const next = { ...w };
+    if (urgent) next.urgent = true;
+    else delete next.urgent;
+    return next;
+  };
   const queued = order(placed
-    ? line.map((w) => (w.token === args.token ? withNote({ ...unparked(w), ...run, seen_at: now }) : w))
-    : [...line, withNote({ token: args.token, holder, since: now, seen_at: now, ...run, ...(urgent ? { urgent: true } : {}) })]);
+    ? line.map((w) => (w.token === args.token ? withNote(urgency({ ...unparked(w), ...run, seen_at: now })) : w))
+    : [...line, withNote(urgency({ token: args.token, holder, since: now, seen_at: now, ...run }))]);
   const at = queued.findIndex((w) => w.token === args.token);
   // Only present waiters stand in front: an absent one keeps its place, and is next once it asks again.
   const ahead = presentAhead(queued, at, now);
   if (live || ahead > 0) {
     const position = ahead + (live ? 2 : 1);
     // The waiter's own refresh carries its place to its run, written only when it moved (sameLeasePlace in setRunPlace).
-    // A parked place asked for again is written at once: until then it holds up nobody.
-    if (!placed || placed.parked_until !== undefined || now - placed.seen_at >= WAITER_REFRESH_MS || (note !== undefined && note !== placed.note)) {
+    // A parked place asked for again is written at once: until then it holds up nobody. So is a change of urgency, so
+    // the waiters it passes see their new places on their next ask.
+    if (!placed || placed.parked_until !== undefined || now - placed.seen_at >= WAITER_REFRESH_MS || (note !== undefined && note !== placed.note) || !!placed.urgent !== !!urgent) {
       await ctx.db.patch(row._id, { waiters: queued });
       await setRunPlace(ctx, queued[at].run_id, { holds: false, since: queued[at].since, position });
       await dropStale();
