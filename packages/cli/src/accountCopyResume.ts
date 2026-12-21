@@ -80,11 +80,21 @@ export type AccountCopyLaunch = {
   accountPrefix: string;
 };
 
+const FLEET_STORE_FILE = () => path.join(defaultConfigDir(), "cc-fleet.env");
+
+/** The pane option a launch records when its command sourced the shared store
+ *  (`cc-fleet.env`). A provider profile is stamped with the same account name
+ *  but sources its own file, so the stamp alone says nothing. */
+export const FLEET_STORE_OPTION = "@codecast_cc_fleet_store";
+
+/** The value to record for a launch with this shell prefix. */
+export const fleetStoreStamp = (accountPrefix: string) => (accountPrefix.includes(FLEET_STORE_FILE()) ? "1" : "0");
+
 /** The saved login the launch runs on. A provider profile shares the shared
  *  store's name, so the store counts only when the launch sourced it. */
 function launchedProfile({ account, accountPrefix }: AccountCopyLaunch): string | undefined {
   if (account !== FLEET_GATE_ACCOUNT) return account;
-  return accountPrefix.includes(path.join(defaultConfigDir(), "cc-fleet.env")) ? readFleetState()?.profile : undefined;
+  return accountPrefix.includes(FLEET_STORE_FILE()) ? readFleetState()?.profile : undefined;
 }
 
 /** Whether codecast moved this session between two logins saved on this
@@ -137,7 +147,7 @@ export type AccountCopyDelivery = {
   tmuxExec: (args: string[]) => Promise<{ stdout: string }>;
   press: (target: string, isRow: (line: string) => boolean, dialog: string) => Promise<boolean>;
   findTranscript: (sessionId: string) => Promise<{ path: string } | null>;
-  follow: (filePath: string, sessionId: string, projectPath: string) => Promise<string | undefined>;
+  follow: (filePath: string, sessionId: string, projectPath: string | undefined) => Promise<string | undefined>;
   log: (line: string) => void;
   /** The error that holds the message, showing `reason` to its sender. */
   hold: (reason: string, screen: string) => Error;
@@ -146,7 +156,7 @@ export type AccountCopyDelivery = {
 };
 
 const CAPTURE = (target: string) => ["capture-pane", "-p", "-J", "-t", target, "-S", "-80"];
-const PANE_FACTS = "#{@codecast_session_id}\t#{@codecast_cc_account}\t#{@codecast_project_path}";
+const PANE_FACTS = `#{@codecast_session_id}\t#{@codecast_cc_account}\t#{@codecast_project_path}\t#{${FLEET_STORE_OPTION}}`;
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** A message about to go into a pane that already shows the other-account
@@ -167,7 +177,7 @@ export async function settleAccountCopyDialog(d: AccountCopyDelivery): Promise<v
     d.log(`Delivery to ${short} is held: the pane shows the other-account dialog and claude_account_copy_auto is off`);
     throw d.hold(ACCOUNT_COPY_HOLD_REASON, screen);
   }
-  const [sessionId, account, projectPath] = await facts();
+  const [sessionId, account, projectPath, fleetStore] = await facts();
   const transcript = sessionId ? await d.findTranscript(sessionId) : null;
   if (!sessionId || !transcript) {
     d.log(`Delivery to ${short}: the other-account dialog is up, and the session has no transcript here (a fork or an unknown session), so it is left to be answered by a person`);
@@ -175,7 +185,8 @@ export async function settleAccountCopyDialog(d: AccountCopyDelivery): Promise<v
   }
   const launch: AccountCopyLaunch = {
     enabled: true, sessionId, jsonlPath: transcript.path, account: account || undefined,
-    accountPrefix: account === FLEET_GATE_ACCOUNT ? path.join(defaultConfigDir(), "cc-fleet.env") : "",
+    // Only a launch recorded as having sourced the shared store counts; an unrecorded one presses nothing.
+    accountPrefix: account === FLEET_GATE_ACCOUNT && fleetStore === "1" ? FLEET_STORE_FILE() : "",
   };
   const startedAt = Date.now();
   let pane = screen;
@@ -194,13 +205,13 @@ export async function settleAccountCopyDialog(d: AccountCopyDelivery): Promise<v
   if (isAccountCopyDialog(pane)) throw d.hold(ACCOUNT_COPY_HOLD_REASON, pane);
   const dir = path.dirname(transcript.path);
   for (const until = Date.now() + (d.waitMs ?? 10_000); ; await pause(pollMs)) {
-    if (((await facts())[0] ?? sessionId) !== sessionId) return;
+    if (((await facts())[0] || sessionId) !== sessionId) return;
     const files = await fs.promises.readdir(dir).catch(() => [] as string[]);
     for (const name of files) {
       if (!name.endsWith(".jsonl") || name === `${sessionId}.jsonl`) continue;
       const file = path.join(dir, name);
       if ((await fs.promises.stat(file).catch(() => null))?.mtimeMs! < startedAt - 2_000) continue;
-      if (await d.follow(file, name.slice(0, -".jsonl".length), projectPath || dir)) {
+      if (await d.follow(file, name.slice(0, -".jsonl".length), projectPath || undefined)) {
         d.log(`Delivery to ${short}: followed the copy ${name.slice(0, 8)} of ${sessionId.slice(0, 8)}`);
         return;
       }
@@ -265,6 +276,8 @@ export async function followAccountCopy(filePath: string, sessionId: string, dep
   if (!was || !now || was === now) return undefined;
   const token = await claimedToken(sessionId);
   if (token === undefined ? !copiedHere.has(from) : !token || launchTokenLedger().currentToken(pane) !== token) return undefined;
+  // The awaits above let another caller follow the same copy first.
+  if (deps.paneOf(from) !== pane || deps.conversations[from] !== conversationId) return undefined;
   copiedHere.delete(from);
   deps.rebind(from, conversationId, pane);
   deps.titles[sessionId] = deps.titles[from] ?? "";
