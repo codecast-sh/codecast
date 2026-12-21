@@ -85,3 +85,43 @@ test("the hosted assistant needs no folder", async () => {
   const r = await submitNewSession({ agent_type: "codecast" });
   expect(r.sendDisabled).toBe(false);
 });
+
+// ct-115792: held is not silent. Pressing Enter with no folder picked must say
+// why at the composer itself, in text a person sees (not only the Send
+// button's tooltip): a recording showed Enter pressed five times with nothing
+// on screen, and the person left without a session. Presses repeat here, as
+// people do; the notice is counted against the text the composer drew before.
+test("Enter with no folder shows why it did not send, at the composer", async () => {
+  const stubId = `stubfolder${++run}abcdefghij`;
+  useInboxStore.setState({ sessions: { [stubId]: { _id: stubId, agent_type: "claude_code", message_count: 0 } } } as any);
+  const text = "audit the directories on my computer";
+  const { MessageInput } = await import("../MessageInput");
+  const container = w.document.createElement("div");
+  w.document.body.appendChild(container);
+  const root = createRoot(container);
+  await act(async () => {
+    root.render(
+      <ConvexProvider client={fakeConvex()}>
+        <MessageInput conversationId={stubId} status="active" agentType="claude_code" initialDraft={text} />
+      </ConvexProvider>,
+    );
+  });
+  const folderMentions = () => (w.document.body.textContent ?? "").match(/folder/gi)?.length ?? 0;
+  const before = folderMentions();
+  for (let i = 0; i < 2; i++) {
+    await act(async () => {
+      const ta = container.querySelector("[data-composer-field]") as any;
+      const props = ta[Object.keys(ta).find((k) => k.startsWith("__reactProps$"))!];
+      props.onKeyDown({ key: "Enter", shiftKey: false, metaKey: false, ctrlKey: false, altKey: false, preventDefault() {}, stopPropagation() {}, nativeEvent: { isComposing: false }, currentTarget: ta, target: ta });
+    });
+    await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+  }
+  const after = folderMentions();
+  const left = (container.querySelector("[data-composer-field]") as any)?.value;
+  const pending = (useInboxStore.getState().pendingMessages[stubId] ?? []).length;
+  await act(async () => { root.unmount(); });
+  container.remove();
+  expect(pending).toBe(0);
+  expect(left).toBe(text);
+  expect(after).toBeGreaterThan(before);
+});
