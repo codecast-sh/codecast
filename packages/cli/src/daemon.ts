@@ -1719,6 +1719,9 @@ interface RemoteLog {
 }
 
 let remoteLogQueue: RemoteLog[] = [];
+// Loaded at boot: the log upload switch (opt-out or CODECAST_TELEMETRY_DISABLED). Until it is, nothing uploads.
+let logSwitch: typeof import("./telemetrySwitch.js") | undefined;
+const logsOff = () => !logSwitch || logSwitch.logUploadsOff();
 let syncServiceRef: SyncService | null = null;
 let retryQueueRef: RetryQueue | null = null;
 // The Claude Code cloud poller, when running: delivery and the create path ask
@@ -1804,7 +1807,7 @@ function loadPersistedLogQueue(): void {
     if (fs.existsSync(LOG_QUEUE_FILE)) {
       const data = JSON.parse(fs.readFileSync(LOG_QUEUE_FILE, "utf-8"));
       if (Array.isArray(data) && data.length > 0) {
-        remoteLogQueue = [...data, ...remoteLogQueue].slice(-MAX_LOG_QUEUE_SIZE);
+        remoteLogQueue = [...(logsOff() ? [] : data), ...remoteLogQueue].slice(-MAX_LOG_QUEUE_SIZE);
         fs.unlinkSync(LOG_QUEUE_FILE);
       }
     }
@@ -1947,7 +1950,7 @@ function getAuthToken(): string | null {
 // 2026-12-07. The capped queue keeps the logs on disk, and they go out after
 // `cast auth` clears the flag and the daemon restarts onto the new token.
 function remoteLogToken(): string | null {
-  if (readDaemonState().authExpired) return null;
+  if (readDaemonState().authExpired || logsOff()) return null;
   return getAuthToken();
 }
 
@@ -2000,6 +2003,8 @@ function sendLogImmediate(level: LogLevel, message: string, metadata?: RemoteLog
     signal: AbortSignal.timeout(10_000),
   }) : undefined).catch(() => {});
 }
+export const logUploadForTests = { enqueue: enqueueRemoteLog, flush: flushRemoteLogsViaHttp, sendNow: sendLogImmediate, load: loadPersistedLogQueue, queueFile: LOG_QUEUE_FILE,
+  log, logFile: LOG_FILE, queue: () => remoteLogQueue, arm: async () => { logSwitch = await import("./telemetrySwitch.js"); } };
 
 const IDLE_DEBOUNCE_MS = 5_000;
 // Coalesce a streaming agent's rapid JSONL appends into fewer, fatter addMessages
@@ -3563,7 +3568,7 @@ const HEALTH_REPORT_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
 // [HEARTBEAT] firehose) bloated the server's daemon_logs table, so they stay
 // local-only. The server also drops them on insert; this just avoids the upload.
 function shouldUploadLog(level: LogLevel): boolean {
-  return level === "warn" || level === "error";
+  return (level === "warn" || level === "error") && !logsOff();
 }
 
 function enqueueRemoteLog(entry: RemoteLog): void {
@@ -6103,6 +6108,7 @@ async function sendHeartbeat(): Promise<void> {
     markHarnessChangesSent(harnessChanges);
 
     const data = await response.json();
+    if (logSwitch?.noteHeartbeat(data, LOG_QUEUE_FILE)) remoteLogQueue = [];
     // Live replies (replyStream.ts): on for any of the user's teams. Before
     // the beat's commands, so a session this beat starts gets the hook; saved
     // so a session auto-resumed at the next boot gets it too.
@@ -31700,6 +31706,7 @@ async function main(): Promise<void> {
   } catch {}
 
   activeConfig = readConfig();
+  logSwitch = await import("./telemetrySwitch.js");
   loadPersistedLogQueue();
 
   if (harnessRefreshNeeded) {
@@ -35301,6 +35308,7 @@ export async function runWatchdog(): Promise<void> {
 
   const siteUrl = config.convex_url.replace(".cloud", ".site");
   const version = getVersion();
+  const { postCliLog } = await import("./telemetrySwitch.js");
   // The watchdog's own lines go to its own file, never daemon.log: daemon.log's
   // mtime is the busy-grace evidence that the DAEMON ran JS, and a pass that
   // wrote there refreshed the very stamp its next pass judged by.
@@ -35320,19 +35328,10 @@ export async function runWatchdog(): Promise<void> {
     try {
       const crashes = JSON.parse(fs.readFileSync(CRASH_FILE, "utf-8"));
       if (crashes.count > 3) {
-        await fetch(`${siteUrl}/cli/log`, {
-          method: "POST",
-          signal: AbortSignal.timeout(10_000),
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            api_token: config.auth_token,
-            level: "error",
-            message: `CRASH LOOP: ${crashes.count} crashes since ${new Date(crashes.firstCrash).toISOString()}, watchdog reporting`,
-            metadata: { error_code: "crash_loop" },
-            cli_version: version,
-            platform: process.platform,
-          }),
-        }).catch(() => {});
+        await postCliLog(siteUrl, config.auth_token, "error", `CRASH LOOP: ${crashes.count} crashes since ${new Date(crashes.firstCrash).toISOString()}, watchdog reporting`, {
+          metadata: { error_code: "crash_loop" },
+          cli_version: version,
+        });
       }
     } catch {}
   }
@@ -35352,20 +35351,7 @@ export async function runWatchdog(): Promise<void> {
     }
   }
 
-  const sendWatchdogLog = async (level: string, message: string) => {
-    await fetch(`${siteUrl}/cli/log`, {
-      method: "POST",
-      signal: AbortSignal.timeout(10_000),
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        api_token: config.auth_token,
-        level,
-        message,
-        cli_version: `${version}-watchdog`,
-        platform: process.platform,
-      }),
-    }).catch(() => {});
-  };
+  const sendWatchdogLog = (level: string, message: string) => postCliLog(siteUrl, config.auth_token, level, message, { cli_version: `${version}-watchdog` });
 
   // 2b. If process is alive, check if event loop is actually responsive.
   // The tick freezes during system sleep exactly like a wedged loop, and this

@@ -773,18 +773,7 @@ function logCliError(command: string, error: string): void {
   const config = readConfig();
   if (config?.auth_token && config?.convex_url) {
     const siteUrl = config.convex_url.replace(".cloud", ".site");
-    fetch(`${siteUrl}/cli/log`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        api_token: config.auth_token,
-        level: "error",
-        message: `[CLI] ${command}: ${error}`,
-        metadata: { command, error },
-        cli_version: getVersion(),
-        platform: process.platform,
-      }),
-    }).catch(() => {});
+    void import("./telemetrySwitch.js").then((m) => m.postCliLog(siteUrl, config.auth_token, "error", `[CLI] ${command}: ${error}`, { metadata: { command, error }, cli_version: getVersion() }));
   }
 }
 
