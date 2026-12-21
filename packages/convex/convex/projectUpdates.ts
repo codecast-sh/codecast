@@ -4,7 +4,7 @@ import type { Id } from "./_generated/dataModel";
 import { mutation, query } from "./functions";
 import { verifyApiToken } from "./apiTokens";
 import { getAuthUserId } from "@convex-dev/auth/server";
-import { canAccessProject, canAccessTask, canAccessPlan, canAccessDoc, requireAccessibleProject } from "./lib/access";
+import { canAccessProject, canAccessTask, canAccessPlan, canAccessDoc, requireAccessibleProject, makePermanent } from "./lib/access";
 import { nextShortId } from "./counters";
 
 // Project updates: posts on a project's Updates tab (human status posts and
@@ -53,6 +53,7 @@ async function insertUpdate(
   },
 ) {
   const now = Date.now();
+  if (fields.conversation_id) await makePermanent(ctx, fields.conversation_id, "project");
   const short_id = await nextShortId(ctx.db, "pu");
   const id = await ctx.db.insert("project_updates", {
     project_id: project._id,
@@ -81,6 +82,7 @@ async function insertComment(
   },
 ) {
   const now = Date.now();
+  if (fields.conversation_id) await makePermanent(ctx, fields.conversation_id, "project");
   const id = await ctx.db.insert("project_update_comments", {
     update_id: update._id,
     project_id: update.project_id,

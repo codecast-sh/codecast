@@ -20,7 +20,7 @@ import { postChatMessage } from "./chat";
 import { tellRole } from "./pendingMessages";
 import { spawnSessionCore } from "./spawn";
 import { addConversationToWorkItem } from "./conversationLinks";
-import { workspaceGrantsAccess } from "./lib/access";
+import { makePermanent, workspaceGrantsAccess } from "./lib/access";
 import { takeFromWindow } from "./ipRateLimit";
 import { alertLine, appendDeliveries, type AlertDelivery, type AlertDeliveryKind } from "@codecast/shared/contracts/metricMonitor";
 
@@ -142,6 +142,7 @@ async function startFix(ctx: MutationCtx, watch: Doc<"metric_watches">, source: 
   ].join("\n");
   const { conversationId, shortId } = await spawnSessionCore(ctx, by, { projectPath: path, gitRoot: path, prompt, title: `Fix ${watch.short_id} ${watch.name}`.slice(0, 80) });
   const now = Date.now();
+  await makePermanent(ctx, conversationId, "task");
   await ctx.db.patch(group._id, { fix_conversation_id: conversationId, fix_started_at: now, updated_at: now });
   if (task) await addConversationToWorkItem(ctx, by, "task", task as any, conversationId);
   return { at, kind: "crossed", to: `fix ${shortId}`, ok: true, href: `/conversation/${conversationId}` };

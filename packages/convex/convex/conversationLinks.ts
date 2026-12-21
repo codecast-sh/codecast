@@ -21,6 +21,7 @@ import {
   workspaceForConversation,
   workspaceForResource,
   type AuthorizedWorkspace,
+  makePermanent,
 } from "./lib/access";
 import { notFound } from "./lib/auth";
 import type { Id } from "./_generated/dataModel";
@@ -138,6 +139,7 @@ export async function linkConversationToEntity(
   );
   if (duplicate) return { id: duplicate._id, created: false };
 
+  await makePermanent(ctx, conversation._id, input.entityType === "plan" ? "plan" : "task");
   const id = await ctx.db.insert("entity_conversations", {
     user_id: userId,
     team_id: entityWorkspace.type === "team" ? entityWorkspace.teamId : undefined,
@@ -161,6 +163,8 @@ export async function linkConversationToEntityBestEffort(
   userId: any,
   input: Parameters<typeof linkConversationToEntity>[2],
 ): Promise<void> {
+  // The legacy list the caller writes names the session whether or not the strict association row is allowed.
+  await makePermanent(ctx, input.conversationId, input.entityType === "plan" ? "plan" : "task");
   try {
     await linkConversationToEntity(ctx, userId, input);
   } catch (error) {

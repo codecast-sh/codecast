@@ -32,6 +32,7 @@ import {
   workspaceForConversation,
   workspaceForResource,
   workspacesMatch,
+  makePermanent,
 } from "./lib/access";
 import { notFound } from "./lib/auth";
 import { docSourceForPlanSource } from "@codecast/shared/docs";
@@ -707,6 +708,7 @@ export const associatePlan = mutation({
     const sessionIds = plan.session_ids || [];
     if (!sessionIds.some((sid: any) => sid.toString() === conv._id.toString())) {
       sessionIds.push(conv._id);
+      await makePermanent(ctx, conv._id, "plan");
       await ctx.db.patch(plan._id, { session_ids: sessionIds, updated_at: Date.now() });
     }
 

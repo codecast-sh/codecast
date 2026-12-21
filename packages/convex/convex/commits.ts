@@ -4,9 +4,10 @@ import { githubTokenFor } from "@codecast/shared/contracts/githubScopes";
 import { Id } from "./_generated/dataModel";
 import { internal, api } from "./_generated/api";
 import { getAuthUserId } from "@convex-dev/auth/server";
-import { canAccessConversation, canAccessCommit } from "./lib/access";
+import { canAccessConversation, canAccessCommit, makePermanent } from "./lib/access";
 import { isConversationTeamVisible } from "./privacy";
 import { markCommitDirty } from "./lib/changesDirty";
+import { verifyApiToken } from "./apiTokens";
 import { extractRepoFromRemoteUrl, normalizeRepository } from "@codecast/shared/contracts";
 import { commitCarriesDiffs } from "@codecast/shared/contracts/commitDiffs";
 
@@ -55,6 +56,7 @@ export const addCommit = mutation({
       return existing._id;
     }
 
+    if (args.conversation_id) await makePermanent(ctx, args.conversation_id, "commit");
     const commitId = await ctx.db.insert("commits", {
       conversation_id: args.conversation_id,
       sha: args.sha,
@@ -101,6 +103,22 @@ export const addCommit = mutation({
   },
 });
 
+/** The CLI stamps a Codecast-Session trailer on a commit on the person's own machine, long before a push tells the
+ *  server. It calls this as it stamps, so a temporary session whose id is now written into git history stops being
+ *  temporary at once: nothing may point at a deleted session. A session of anyone else's, or one that does not
+ *  exist, answers the same as one that was never temporary, so the call reveals nothing. */
+export const markSessionCommitted = mutation({
+  args: { conversation_id: v.string(), api_token: v.optional(v.string()) },
+  handler: async (ctx, args): Promise<{ permanent: boolean }> => {
+    const userId = (await getAuthUserId(ctx)) ?? (args.api_token ? (await verifyApiToken(ctx, args.api_token))?.userId : null);
+    if (!userId) throw new Error("Not authenticated");
+    const id = ctx.db.normalizeId("conversations", args.conversation_id);
+    const conv = id ? await ctx.db.get(id) : null;
+    if (!conv || String(conv.user_id) !== String(userId)) return { permanent: false };
+    return { permanent: await makePermanent(ctx, conv._id, "commit") };
+  },
+});
+
 export const linkCommitToSession = mutation({
   args: {
     commit_sha: v.string(),
@@ -131,6 +149,7 @@ export const linkCommitToSession = mutation({
       }
     }
 
+    await makePermanent(ctx, args.conversation_id, "commit");
     await ctx.db.patch(commit._id, {
       conversation_id: args.conversation_id,
     });

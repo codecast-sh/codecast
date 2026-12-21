@@ -7,6 +7,7 @@ import type { Doc, Id } from "../_generated/dataModel";
 import { isHostedAgentType, isChatTriggerEvent, isPageTriggerEvent, projectChannelRefusal } from "@codecast/shared/contracts";
 import type { EventFilter } from "./eventFilterValidator";
 import { canAccessProject } from "./access";
+import { makePermanent } from "./accessKeys";
 import { mainSessionRefusal, mainSessionFor } from "./projectMainSession";
 import { nextShortId } from "../counters";
 import { internal } from "../_generated/api";
@@ -175,6 +176,10 @@ export async function insertTask(ctx: TaskCtx, userId: Id<"users">, args: NewTas
     created_at: now,
     ...(args.display_summary ? { display_summary: args.display_summary, summary_for_person: true } : {}),
   });
+  // A schedule that names a session (it injects into it, or it made the schedule) is something outside the session.
+  for (const named of [args.originating_conversation_id, args.target_conversation_id, args.created_by_conversation_id]) {
+    if (named) await makePermanent(ctx, named, "schedule");
+  }
   if (args.originating_conversation_id && !projectInline) {
     await refreshArmedTriggerKind(ctx, args.originating_conversation_id as Id<"conversations">);
   }

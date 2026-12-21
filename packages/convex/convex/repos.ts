@@ -27,7 +27,7 @@ export { cacheKeyFor };
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { Id } from "./_generated/dataModel";
 import { requireUser } from "./lib/auth";
-import { activeTeamMembershipFor, canAccessCommit, canAccessConversation, canAccessPullRequest, canAccessTask, isTeamMember } from "./lib/access";
+import { activeTeamMembershipFor, makePermanent, canAccessCommit, canAccessConversation, canAccessPullRequest, canAccessTask, isTeamMember } from "./lib/access";
 import { conversationFromSessionTrailer, extractSessionTrailer, isHarnessScratch, normalizeRepository, repositoryOwner } from "./lib/gitRefs";
 import { installationCoversRepo, installationOwner, routingTeamForInstallation } from "./githubApp";
 import { getAuthenticatedUserId } from "./pendingMessages";
@@ -764,6 +764,7 @@ export async function upsertLocalCommit(
     const conv = id ? await ctx.db.get(id) : null;
     if (conv && conv.user_id === args.userId) conversationId = id;
   }
+  if (conversationId) await makePermanent(ctx, conversationId, "commit");
   if (dup) {
     // A row that had no session learns one; a row that had no file list
     // (a push webhook from before file lists were stored) learns the checkout's.

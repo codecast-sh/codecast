@@ -97,6 +97,7 @@ import {
   visibleInTeamList,
   activeTeamMembershipFor,
   accessJudgeFor,
+  makePermanent,
 } from "./lib/access";
 import { forbidden, notFound } from "./lib/auth";
 import { boundSessionsOf, changeSessionOf, claimTaskOwnership, isSessionWorking, type TaskOwnerRef } from "./lib/taskOwner";
@@ -2598,6 +2599,7 @@ export async function insertTaskComment(
     comment_type: fields.comment_type as any,
     created_at: now,
   });
+  if (fields.conversation_id) await makePermanent(ctx, fields.conversation_id, "task");
   // last_comment_at is the replica's refetch trigger for cached comments
   // (sync-log-cargo E7): the log ships task rows only, and a clock-only bump
   // cannot be told apart from any other write once cargo coalesces.
