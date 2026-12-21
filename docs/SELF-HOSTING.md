@@ -291,7 +291,9 @@ Resend is optional. Without `RESEND_API_KEY`, password sign-up and sign-in still
 
 **Note:** The callback URL points to your **Convex** domain (not the web app), because `@convex-dev/auth` handles the OAuth flow via HTTP actions.
 
-**Scopes requested:** `read:user user:email repo read:org` -- the `repo` scope is used to post PR comments on behalf of users who connect their GitHub.
+**Scopes requested at sign-in:** `read:user user:email`, the basic profile. Repo and org access come from a separate connect step that asks for `repo read:org` when a person turns on a feature that needs it (PR comments and reviews as themselves, org sync, clones as themselves). It uses the same OAuth App, and its callback is `https://convex.yourdomain.com/api/auth/callback/github/connect`. GitHub accepts any path under the registered callback URL, so the one URL above is all you register, as long as the connect callback sits under it.
+
+**It must be an OAuth App, not a GitHub App.** A GitHub App's user tokens carry no scopes, and codecast records the scopes GitHub grants with each token to decide what it may do.
 
 ### Apple Sign-In (optional)
 
