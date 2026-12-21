@@ -136,7 +136,7 @@ export const CHECKS: DoctorCheck[] = [
       const skipped = surfaces().filter((s) => s.route === 'call' && sendsThinkingOff(s.model)).map((s) => s.id);
       return evalsApiKey()
         ? { ok: true, detail: 'call reps post straight to the Messages API' }
-        : { ok: false, warn: true, detail: `no key: check skips ${skipped.join(', ') || 'no surface'}`, fix: 'security add-generic-password -s codecast-evals-anthropic-key -a evals -w <key>' };
+        : { ok: false, warn: true, detail: `no key: check skips ${skipped.join(', ') || 'no surface'}`, fix: process.platform === 'darwin' ? 'security add-generic-password -s codecast-evals-anthropic-key -a evals -w <key>' : 'fill codecast-evals-anthropic-key in the Codecast vault (the Vault page)' };
     },
   },
   { name: 'agent snippet', run: () => (snippetInstalled() === 'current' ? { ok: true, detail: 'AGENTS.md carries the current reference' } : { ok: false, warn: true, detail: `AGENTS.md section ${snippetInstalled()}`, fix: './evals snippet install' }) },

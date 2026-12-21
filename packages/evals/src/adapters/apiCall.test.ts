@@ -3,10 +3,12 @@ import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { UsageError } from '@platform/evals/cli';
+
 import { anthropicBody } from '../../../convex/convex/lib/anthropic';
 import { CALL_MODEL } from '../models';
 import type { SurfaceRequest } from '../surface';
-import { postCall } from './apiCall';
+import { type CastRun, postCall, vaultKey } from './apiCall';
 import { readCallRun } from './dryRun';
 
 const realFetch = globalThis.fetch;
@@ -87,4 +89,30 @@ describe('a call rep posted with the evals key', () => {
     expect(await postCall(req, run, 'sk-test')).toBe(1);
     expect(readCallRun(req, run, 1, 5).harnessFailure).toContain('API error 529');
   }, 60_000);
+});
+
+describe('the evals key read from the Codecast vault', () => {
+  const answers = (r: Partial<CastRun>) => () => ({ status: null, stdout: '', stderr: '', ...r });
+
+  test('a filled secret is the key; an unfilled one, or no cast on the machine, is no key', () => {
+    let asked: string[] = [];
+    const key = vaultKey((args) => {
+      asked = args;
+      return { status: 0, stdout: 'sk-test\n', stderr: '' };
+    });
+    expect(key).toBe('sk-test');
+    expect(asked.slice(0, 5)).toEqual(['vault', 'get', 'codecast-evals-anthropic-key', '--team', 'Codecast']);
+    expect(vaultKey(answers({ status: 0, stdout: '\n' }))).toBeNull();
+    expect(vaultKey(answers({ status: 1, stderr: 'Error: codecast-evals-anthropic-key has no value yet' }))).toBeNull();
+    expect(vaultKey(answers({ error: Object.assign(new Error('spawnSync cast ENOENT'), { code: 'ENOENT' }) }))).toBeNull();
+  });
+
+  test('a read that waits on an approval, or times out, stops the run and says why', () => {
+    const waits = () => vaultKey(answers({ status: 3, stderr: 'Ask first:\nsee sd-1\n' }));
+    expect(waits).toThrow(UsageError);
+    expect(waits).toThrow(/approval.*Ask first: see sd-1$/);
+    const slow = () => vaultKey(answers({ error: Object.assign(new Error('spawnSync cast ETIMEDOUT'), { code: 'ETIMEDOUT' }) }));
+    expect(slow).toThrow(UsageError);
+    expect(slow).toThrow(/longer than 30s/);
+  });
 });

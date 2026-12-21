@@ -16,6 +16,8 @@ export interface World {
   home: string;
   pkg: string;
   run(...args: string[]): { code: number; out: string; err: string };
+  /** `run` with these variables over the world's own. */
+  runWith(over: Record<string, string>, ...args: string[]): { code: number; out: string; err: string };
   git(...args: string[]): void;
 }
 
@@ -37,11 +39,12 @@ export function world(): World {
   git('add', '-A');
   git('commit', '-qm', 'scratch');
   const env = { ...process.env, CODECAST_EVALS_HOME: home, CODECAST_EVALS_REPO_ROOT: repo, CODECAST_EVALS_TEST: '1', CODECAST_DIR: mkdtempSync(join(tmpdir(), 'evals-cli-nocast-')), NO_COLOR: '1', FORCE_COLOR: '0' };
-  const run = (...args: string[]) => {
-    const r = Bun.spawnSync(['bun', INDEX, ...args], { env, cwd: repo });
+  const runWith = (over: Record<string, string>, ...args: string[]) => {
+    const r = Bun.spawnSync(['bun', INDEX, ...args], { env: { ...env, ...over }, cwd: repo });
     return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() };
   };
-  return { repo, home, pkg, run, git };
+  const run = (...args: string[]) => runWith({}, ...args);
+  return { repo, home, pkg, run, runWith, git };
 }
 
 export const freezeIdOf = (out: string): string => (JSON.parse(out) as { id: string }).id;

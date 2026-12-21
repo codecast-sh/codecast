@@ -36,7 +36,7 @@ import {
   type ClassifierTask,
 } from '../../convex/convex/lib/priorityClassifier';
 import { ASKS_PER_SESSION } from '../../convex/convex/lib/priorityClassifierHook';
-import { evalsApiKey } from '../src/adapters/apiCall';
+import { evalsApiKey, NO_KEY } from '../src/adapters/apiCall';
 
 export type CasePriority = Parameters<typeof classifierPriorities>[0][number];
 export type CasesFile = {
@@ -121,7 +121,7 @@ async function main() {
   };
   const file: CasesFile = JSON.parse(readFileSync(resolve(arg('cases').replace(/^~/, homedir())), 'utf8'));
   const key = evalsApiKey();
-  if (!key) throw new Error('no evals API key: set CODECAST_EVALS_ANTHROPIC_KEY or the keychain item (./evals doctor)');
+  if (!key) throw new Error(NO_KEY);
   const model = arg('model', PRIORITY_CLASSIFIER_MODEL);
   const { ask, spent } = classifierAsker(key, model);
   const runs: CaseRun[][] = [];

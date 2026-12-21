@@ -7,14 +7,14 @@
 //
 //   bun packages/evals/scripts/stated-goals-measure.ts [--ws union] [--runs 5] [--model <id>] [--out <file>]
 //
-// Calls go out on the evals' API key (CODECAST_EVALS_ANTHROPIC_KEY or the keychain), as prod posts them.
+// Calls go out on the evals' API key (evalsApiKey), as prod posts them.
 
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { postMessages, replyText } from '../../convex/convex/lib/anthropic';
 import { pickStatedGoals, type GoalCandidate } from '../../convex/convex/lib/statedGoals';
-import { evalsApiKey } from '../src/adapters/apiCall';
+import { evalsApiKey, NO_KEY } from '../src/adapters/apiCall';
 import { homePaths } from '../src/paths';
 
 const arg = (name: string, fallback: string) => {
@@ -24,7 +24,7 @@ const arg = (name: string, fallback: string) => {
 const ws = arg('ws', 'union');
 const runs = Number(arg('runs', '5'));
 const key = evalsApiKey();
-if (!key) throw new Error('no evals API key: set CODECAST_EVALS_ANTHROPIC_KEY or the keychain item (./evals doctor)');
+if (!key) throw new Error(NO_KEY);
 
 type Item = GoalCandidate & { direction: boolean };
 const items: Item[] = JSON.parse(readFileSync(join(homePaths().labels, 'stated-goals', `${ws}.json`), 'utf8')).items;

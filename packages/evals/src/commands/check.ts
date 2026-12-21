@@ -215,7 +215,7 @@ async function checkBatch(ids: string[], flags: CheckFlags, sources: EvalSources
   // never sends.
   if (!flags.dry && !evalsApiKey()) {
     const unmatched = metas.filter((m) => m.route === 'call' && m.model && sendsThinkingOff(m.model));
-    for (const m of unmatched) console.log(`skipped ${m.id}: prod posts ${m.model} with thinking off, which a replay through Claude Code cannot send; put the evals' API key in the keychain (codecast-evals-anthropic-key) or CODECAST_EVALS_ANTHROPIC_KEY (./evals doctor prints the command)`);
+    for (const m of unmatched) console.log(`skipped ${m.id}: prod posts ${m.model} with thinking off, which a replay through Claude Code cannot send; put the evals' API key in CODECAST_EVALS_ANTHROPIC_KEY, the Mac's keychain or the Codecast vault (./evals doctor says how)`);
     metas = metas.filter((m) => !unmatched.includes(m));
   }
 
@@ -431,9 +431,9 @@ Reading the verdict: a prompt change is a win only at "separated: better", a one
 Give it 5+ reps a side on a call surface and 8 on an agent surface; fewer print "too few samples to separate".
 A "worse" counts as a regression only when it holds across every surface the check weighed (Holm). Gates are
 decided in code, and one failed gate in any rep fails the variant.
-Call reps post prod's exact request with the evals API key (CODECAST_EVALS_ANTHROPIC_KEY, or the keychain item
-codecast-evals-anthropic-key); ./evals doctor checks it. Agent surfaces run by hand only: --stale and the cadence
-triggers name them and never run them.`,
+Call reps post prod's exact request with the evals API key (CODECAST_EVALS_ANTHROPIC_KEY, or
+codecast-evals-anthropic-key in the Mac's keychain, elsewhere in the Codecast vault); ./evals doctor checks it.
+Agent surfaces run by hand only: --stale and the cadence triggers name them and never run them.`,
     )
     .option('--stale', 'only the surfaces `stale` names; agent surfaces get a manual-run notice instead')
     .option('--route <route>', 'call or agent')

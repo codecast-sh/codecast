@@ -1,5 +1,5 @@
 import { describe, expect, setDefaultTimeout, test } from 'bun:test';
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { writeFixtureRun } from '@platform/evals/fixture';
@@ -56,6 +56,22 @@ describe('./evals', () => {
     expect(readdirSync(join(w.pkg, 'freezes'))).toEqual([`${f.id}.json`]);
     expect(auditPublicTree(w.pkg)).toEqual([]);
     expect(existsSync(join(w.home, 'freezes'))).toBe(false);
+  });
+
+  // A Mac reads the keychain, so the vault is asked only elsewhere.
+  test.skipIf(process.platform === 'darwin')('freeze replay stops before its first rep when the API key waits on an approval', () => {
+    const w = world();
+    const id = freezeIdOf(w.run('freeze', 'create', 'echo@fixture:a', '--json').out);
+    const bin = join(w.home, 'bin');
+    mkdirSync(bin);
+    writeFileSync(join(bin, 'cast'), '#!/bin/sh\nprintf "Ask first:\\nsee sd-1\\n" >&2\nexit 3\n');
+    chmodSync(join(bin, 'cast'), 0o755);
+    // Test mode never reads a key, so this replay runs outside it.
+    const r = w.runWith({ CODECAST_EVALS_TEST: '', CODECAST_EVALS_ANTHROPIC_KEY: '', PATH: `${bin}:${process.env.PATH}` }, 'freeze', 'replay', id, '--reps', '2', '--json');
+    expect(r.code).toBe(1);
+    // The flow's prove step reports the last line of stderr, so that line carries the reason.
+    expect(r.err.trim().split('\n').pop()).toMatch(/waits on a person's approval.*see sd-1$/);
+    expect(runDirs(w)).toEqual([]);
   });
 
   test('an unknown surface errors with every ref form', () => {

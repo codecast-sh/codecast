@@ -42,7 +42,7 @@ import { PRIORITY_PASS_MODEL, PRIORITY_PASS_SYSTEM, type PassLinkedTask, type Pa
 import { PRIORITY_CLASSIFIER_MODEL, asksAgain, classifierPriorities, type ClassifierChoice, type ClassifierTask } from '../../convex/convex/lib/priorityClassifier';
 import type { EvalAsk, EvalSession } from '../../convex/convex/priorityClassifierEval';
 import type { EvalState } from '../../convex/convex/priorityPassEval';
-import { evalsApiKey } from '../src/adapters/apiCall';
+import { evalsApiKey, NO_KEY } from '../src/adapters/apiCall';
 import { REPO_ROOT } from '../src/paths';
 import { classifierAsker } from './priority-classifier-cases';
 
@@ -346,7 +346,7 @@ async function main() {
   if (out === REPO_ROOT || out.startsWith(`${REPO_ROOT}/`)) throw new Error(`--out ${out} is inside the repo; the golden set and results are real content and stay outside it`);
   const classifier = rescore ? !!rescore.args.classifier : process.argv.includes('--classifier');
   const key = evalsApiKey();
-  if (!key && !classifier) throw new Error('no evals API key: set CODECAST_EVALS_ANTHROPIC_KEY or the keychain item (./evals doctor)');
+  if (!key && !classifier) throw new Error(NO_KEY);
 
   const run: PassRun = rescore
     ? {
@@ -574,7 +574,7 @@ function readClassifierFacts(user_id: string, workspace: string, window_start: n
  */
 async function runClassifierLocal(golden: Golden, goldenPath: string, arg: (name: string, fallback?: string) => string): Promise<PassRun> {
   const key = evalsApiKey();
-  if (!key) throw new Error('no evals API key: set CODECAST_EVALS_ANTHROPIC_KEY or the keychain item (./evals doctor)');
+  if (!key) throw new Error(NO_KEY);
   const model = process.argv.includes('--model') ? arg('model') : PRIORITY_CLASSIFIER_MODEL;
   const holdout = Number(arg('holdout', '4'));
   const held = heldOut(golden, holdout);

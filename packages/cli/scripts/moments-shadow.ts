@@ -27,7 +27,7 @@ import { keepOnHost, runExtractor, fileVersion, JUDGES_DIR, MOMENTS_DIR, type Mo
 import { parseExtractorHeader, parseExtractorOutput, type MomentRecord } from "@codecast/shared/contracts/moments";
 import { judgeRequest, narrowBrief, parseJudgeReply, parseJudgeSpec, type ExpectationsBrief } from "@codecast/shared/contracts/judges";
 import { modelCost, postMessages, replyText } from "../../convex/convex/lib/anthropic";
-import { evalsApiKey } from "../../evals/src/adapters/apiCall";
+import { evalsApiKey, NO_KEY } from "../../evals/src/adapters/apiCall";
 
 const { values: a } = parseArgs({
   options: {
@@ -47,7 +47,7 @@ for (const k of ["root", "judge", "team", "source", "events", "out"] as const) i
 const root = path.resolve(a.root!);
 const budget = Number(a.budget);
 const apiKey = evalsApiKey();
-if (!apiKey) throw new Error("No evals API key (keychain codecast-evals-anthropic-key or CODECAST_EVALS_ANTHROPIC_KEY)");
+if (!apiKey) throw new Error(NO_KEY);
 
 const judgeFile = path.join(root, JUDGES_DIR, `${a.judge}.md`);
 const parsedSpec = parseJudgeSpec(a.judge!, fs.readFileSync(judgeFile, "utf8"));

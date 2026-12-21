@@ -5,7 +5,9 @@
 import { Command } from 'commander';
 import { fmt } from '@platform/cli-kit/colors';
 import { registerEvals, runEvalsCli } from '@platform/evals/cli';
+import type { Replayer } from '@platform/evals';
 
+import { evalsApiKey } from './adapters/apiCall';
 import { codecastConvoSource } from './adapters/convo';
 import { codecastFreezeStore } from './adapters/freezes';
 import { codecastReplyJudge } from './adapters/judge';
@@ -68,13 +70,23 @@ ${fmt.cmd('./evals doctor')} says what is missing, docs/architecture/evals.md ha
       },
     });
 
+  // `freeze replay` reads the API key before its first rep, as `check` does: a
+  // read that throws inside a rep is recorded as that rep's crash, and the
+  // command would end as if it had run.
+  const replayer: Replayer = {
+    async replay(f, o) {
+      if (!o.dry) evalsApiKey();
+      return codecastReplayer.replay(f, o);
+    },
+  };
+
   const freezes = codecastFreezeStore({ defaultJudge: defaultJudgeFor });
   const sources = {
     name: './evals',
     convo: lazy(() => codecastConvoSource({ freezes, describeFreeze })),
     freezes,
     freezeResolver: lazy(() => codecastFreezeResolver()),
-    replayer: codecastReplayer,
+    replayer,
     judge: lazy(() => codecastReplyJudge(judgeMomentOfFreeze)),
     productionReply: productionReplyOf,
     runs: codecastRunSource(),
