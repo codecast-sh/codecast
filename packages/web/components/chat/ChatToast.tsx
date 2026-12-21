@@ -104,7 +104,9 @@ export function ChatToast({
       </div>
 
       {(onMuteChannel || onSnooze || onDismiss) && (
-        <div className="ch-toast-actions">
+        // A press here must not take focus: the card unmounts under it, and
+        // focus would fall to the page instead of the box the person was in.
+        <div className="ch-toast-actions" onMouseDown={(e) => e.preventDefault()}>
           {onMuteChannel && (
             <button
               type="button"
