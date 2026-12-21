@@ -1,5 +1,5 @@
 import type { Id } from "./_generated/dataModel";
-import { formatUserMessage, neutralizeFrameTags, restoreFrameTags } from "@codecast/shared/contracts";
+import { cleanFrameLabel, formatUserMessage, neutralizeFrameTags, restoreFrameTags } from "@codecast/shared/contracts";
 import { parseJointMessage } from "@codecast/shared/contracts/jointMessage";
 import type { AccessLevel } from "./privacy";
 
@@ -72,6 +72,17 @@ export function publicPersonName(user: Named): string | null {
   return user?.name?.trim() || user?.github_username || null;
 }
 
+// A name written down as free text (a log entry's author, a transcript wrapper's
+// sender) was the writer's team name at the time, which falls back to the full
+// address. A stranger reads it with the address taken out.
+const ADDRESS = /[^\s@]+@[^\s@]+/;
+
+/** A stored author string as a stranger may read it: an address becomes the neutral label. */
+export function publicStoredAuthor(author: string | undefined | null): string | undefined {
+  if (author === undefined || author === null) return undefined;
+  return ADDRESS.test(author) ? NEUTRAL_PERSON : author;
+}
+
 /** The neutral word a public view uses for a person who has shown no name. */
 export const NEUTRAL_PERSON = "A teammate";
 
@@ -126,20 +137,29 @@ export type TranscriptNames = Map<string, string>;
 
 export function transcriptNamesOf(users: Named[]): TranscriptNames {
   const names: TranscriptNames = new Map();
+  // Addresses compare lowercased: an account stored as Al.B@e.com was sent as al.b@e.com too.
   const add = (key: string, label: string, ambiguousOk: boolean) => {
-    const known = names.get(key);
-    names.set(key, known === undefined || known === label || !ambiguousOk ? label : NEUTRAL_PERSON);
+    const known = names.get(key.toLowerCase());
+    names.set(key.toLowerCase(), known === undefined || known === label || !ambiguousOk ? label : NEUTRAL_PERSON);
   };
   for (const u of users) {
     const email = u?.email?.trim();
     if (!email) continue;
-    const label = publicPersonLabel(u).replace(/"/g, "'");
+    const label = cleanFrameLabel(publicPersonLabel(u));
     add(email, label, false);
     const local = email.split("@")[0];
     if (local) add(local, label, true);
   }
   return names;
 }
+
+// A clipped preview can end inside an opening tag, which FRAME_OPEN_RE cannot
+// match: its name would go out as stored.
+const UNCLOSED_FRAME_TAIL_RE = /<(?:user|session)-message\b[^>]*$/;
+
+/** The text without an opening frame tag the clip left unclosed at its end. */
+export const dropUnclosedFrameTag = <T extends string | null | undefined>(text: T): T =>
+  (typeof text === "string" ? text.replace(UNCLOSED_FRAME_TAIL_RE, "") : text) as T;
 
 function nameValuesIn(text: string | null | undefined, into: Set<string>) {
   if (typeof text !== "string" || !text.includes("-message")) return;
@@ -158,10 +178,14 @@ function nameValuesIn(text: string | null | undefined, into: Set<string>) {
  *  an accepted guest suggestion carries the guest's own. The team and the
  *  owner read the text as written. */
 export function publicTranscriptText<T extends string | null | undefined>(text: T, level: AccessLevel | undefined, names: TranscriptNames): T {
-  if (level === "owner" || level === "team" || typeof text !== "string" || names.size === 0 || !text.includes("-message")) return text;
+  if (level === "owner" || level === "team" || typeof text !== "string" || !text.includes("-message")) return text;
+  // A name no account maps to stays as stored, unless it is an address (a former
+  // member, a guest whose presence has ended): the neutral word, as publicStoredAuthor reads it.
+  // A bare local part of someone no longer in `names` cannot be told from text alone.
+  const shown = (value: string) => names.get(value.toLowerCase()) ?? publicStoredAuthor(value)!;
   return text.replace(FRAME_OPEN_RE, (open: string, tag: string, attrs: string) =>
-    open.replace(attrs, attrs.replace(FRAME_NAME_ATTR_RE, (all: string, lead: string, value: string) =>
-      tag === "session-message" && lead.trim().startsWith("from") ? all : `${lead}${names.get(value) ?? value}"`))) as T;
+    open.replace(attrs, () => attrs.replace(FRAME_NAME_ATTR_RE, (all: string, lead: string, value: string) =>
+      tag === "session-message" && lead.trim().startsWith("from") ? all : `${lead}${shown(value)}"`))) as T;
 }
 
 export type TranscriptRewrite = <T extends string | null | undefined>(text: T) => T;
@@ -216,4 +240,21 @@ export async function publicTranscriptMessages<T extends TranscriptMessage>(
     const content = m.role === "user" && typeof m.content === "string" ? rewrite(m.content) : m.content;
     return content === m.content ? m : { ...m, content };
   });
+}
+
+type Previewed = { _id: Id<"conversations">; user_id: Id<"users">; team_id?: Id<"teams"> | null; first_prompt?: string | null; last_message_preview?: string | null };
+
+/** The conversation's stored first_prompt and last_message_preview as a reader
+ *  of this access level reads them: for a share-link viewer, an unclosed
+ *  opening tag the stored clip left is dropped and sender names are today's
+ *  public labels. Only the fields the row has; nothing for the team and the owner. */
+export async function publicPreviewFields(
+  ctx: { db: any },
+  conversation: Previewed,
+  access: AccessLevel | undefined,
+): Promise<{ first_prompt?: string; last_message_preview?: string }> {
+  if (access === "owner" || access === "team") return {};
+  const keys = (["first_prompt", "last_message_preview"] as const).filter((k) => typeof conversation[k] === "string");
+  const rewrite = await publicTranscriptOf(ctx, conversation, access, keys.map((k) => dropUnclosedFrameTag(conversation[k])));
+  return Object.fromEntries(keys.map((k) => [k, rewrite(dropUnclosedFrameTag(conversation[k]!))]));
 }

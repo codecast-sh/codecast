@@ -11,7 +11,7 @@ import type { Id } from "../_generated/dataModel";
 import type { AccessLevel } from "../privacy";
 import { personNameForAccess, publicPersonLabel, publicTranscriptMessages } from "../sendAttribution";
 
-export { NEUTRAL_PERSON, personNameForAccess, publicPersonLabel, publicPersonName, publicTranscriptMessages, publicTranscriptOf, publicTranscriptText } from "../sendAttribution";
+export { NEUTRAL_PERSON, personNameForAccess, publicPersonLabel, publicPersonName, publicPreviewFields, publicTranscriptMessages, publicTranscriptOf, publicTranscriptText } from "../sendAttribution";
 
 export function generateShareToken(): string {
   return crypto.randomUUID();

@@ -6,6 +6,7 @@
 
 import type { Id } from "../_generated/dataModel";
 import { publicPersonLabel } from "./personLabel";
+import { publicStoredAuthor } from "../sendAttribution";
 
 type CommentLike = { author_name: string; author_user_id?: Id<"users"> };
 
@@ -23,16 +24,7 @@ export async function withPublicAuthorNames<T extends CommentLike>(
   return comments.map((c) => (c.author_user_id ? { ...c, author_name: names.get(c.author_user_id)! } : c));
 }
 
-// A name written down as free text (a log entry's author, a task comment's
-// author) was the writer's team name at the time, which falls back to the full
-// address. A stranger reads it with the address taken out.
-const ADDRESS = /[^\s@]+@[^\s@]+/;
-
-/** A stored author string as a stranger may read it: an address becomes the neutral label. */
-export function publicStoredAuthor(author: string | undefined | null): string | undefined {
-  if (author === undefined || author === null) return undefined;
-  return ADDRESS.test(author) ? publicPersonLabel(null) : author;
-}
+export { publicStoredAuthor };
 
 /** Log entries (a plan's or a doc's) with their stored author made safe to read. */
 export function withPublicEntryAuthors<T extends { author?: string }>(entries: T[] | undefined): T[] | undefined {
