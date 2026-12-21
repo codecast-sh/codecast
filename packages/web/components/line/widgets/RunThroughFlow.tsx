@@ -11,10 +11,10 @@ import Link from "next/link";
 import { Rocket, X } from "lucide-react";
 import { useWorkspaceFeature } from "../../../lib/teamFeatures";
 import { useInboxStore } from "../../../store/inboxStore";
-import { usePoolFlowRows, useSessionFlowRuns, useTeamDefaultFlowSlug } from "../../../hooks/useSyncWorkflows";
+import { useSessionFlowRuns, useTeamDefaultFlowSlug } from "../../../hooks/useSyncWorkflows";
 import { useRunFlow } from "../../../hooks/useFlowObject";
-import { repositoryOfRemote, sessionRemoteOf, sessionRootOf, sessionWorkspaceOf, useRepoFlows } from "../../../hooks/useRepoFlows";
-import { appPool, previewsPersonal, shipPicks, type AppFlow } from "../../../lib/line/flowPool";
+import { useSessionCheckoutPool } from "../../../hooks/useRepoFlows";
+import { previewsPersonal, shipPicks, type AppFlow } from "../../../lib/line/flowPool";
 import { journeyOf, runIsLive, type Journey, type TargetState } from "../../../lib/ship/journey";
 import { changeJourney, changePr, handedTo } from "../../../lib/ship/changePage";
 import { landedSha as mergedSha } from "../../../lib/ship/runRecord";
@@ -243,21 +243,15 @@ function Asks({ flow }: { flow: AppFlow }) {
 }
 
 function PoolPicker({ conversationId, session, onRun }: { conversationId: string; session: string; onRun: (flow: AppFlow) => void }) {
-  // The session's workspace, not the active one: the pool `cast flow run` reads where the session runs.
-  const workspace = useInboxStore((s) => sessionWorkspaceOf(s as any, conversationId));
-  const workflows = usePoolFlowRows(workspace);
+  // The pool `cast flow run` reads where the session runs: its checkout's own flows first, in the session's workspace.
+  const { pool: checkoutPool, workspace, repository } = useSessionCheckoutPool(conversationId);
   const teamSlug = useTeamDefaultFlowSlug(workspace ? (workspace.startsWith("team:") ? workspace.slice(5) : null) : undefined);
-  // The session's checkout's own flows come first, as `cast flow run` takes them there.
-  const remote = useInboxStore((s) => sessionRemoteOf(s as any, conversationId));
-  const root = useInboxStore((s) => sessionRootOf(s as any, conversationId));
-  const repository = repositoryOfRemote(remote);
-  const repoFlows = useRepoFlows(root, repository);
   // A session no team shares ships through the personal Ship, as `cast flow run change` does in its directory.
   // Whether a team of the person's knows the repository: then `cast flow run change` runs the team's flow, and so does
   // the preview, also while the answer loads or if it fails.
   const known = useQueryNoThrow(api.workflows.repositoryKnownToTeams, repository && workspace?.startsWith("user:") ? { repository } : "skip").data;
   const personal = previewsPersonal(workspace, repository, known);
-  const { pool, fallback } = useMemo(() => shipPicks(appPool(workflows, repoFlows), repository, teamSlug, personal), [workflows, repoFlows, repository, teamSlug, personal]);
+  const { pool, fallback } = useMemo(() => shipPicks(checkoutPool, repository, teamSlug, personal), [checkoutPool, repository, teamSlug, personal]);
   const [picked, setPicked] = useState<string | null>(null);
   const flow = pool.find((f) => f.slug === picked) ?? fallback ?? pool[0];
   const journey = useMemo(() => (flow ? journeyOf(flow, null) : null), [flow]);

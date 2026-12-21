@@ -6,6 +6,9 @@ import { repositoryKeyOfRemote } from "@codecast/shared/contracts";
 import type { RepoFlow } from "@codecast/shared/contracts/repoFlows";
 import { useSyncCollection } from "./useSyncCollection";
 import { useCollectionRows } from "./useCollectionRows";
+import { usePoolFlowRows } from "./useSyncWorkflows";
+import { useInboxStore } from "../store/inboxStore";
+import { appPool, type AppFlow } from "../lib/line/flowPool";
 
 const FOR_CHECKOUT = makeFunctionReference<"query">("repoFlows:forCheckout");
 
@@ -53,4 +56,21 @@ export function useRepoFlows(root: string | null, repository: string | null): Re
   const where = useMemo(() => (r: RepoFlowsRow) => !!r.root && (r.root === root || (!!repository && r.repository === repository)), [root, repository]);
   const rows = useCollectionRows<RepoFlowsRow>("repoFlows", { where, sig: rowSig });
   return useMemo(() => checkoutRow(rows, root)?.flows ?? NONE, [rows, root]);
+}
+
+/**
+ * The pool `cast flow run` reads in a session's checkout: the checkout's own flows first, then the session's
+ * workspace's. One lookup for every surface that names a session's flow (the Ship picker, a dry run's card), so they
+ * cannot disagree. A null session reads the active workspace's pool and no checkout. The pool keeps the flows' own
+ * labels; `namedForRepo` with the returned repository names a repository's replacement for a library flow.
+ */
+export function useSessionCheckoutPool(conversationId: string | null, enabled = true): { pool: AppFlow[]; workspace: string | null; repository: string | null } {
+  const id = enabled ? conversationId : null;
+  const workspace = useInboxStore((s) => (id ? sessionWorkspaceOf(s as any, id) : null));
+  const root = useInboxStore((s) => (id ? sessionRootOf(s as any, id) : null));
+  const repository = repositoryOfRemote(useInboxStore((s) => (id ? sessionRemoteOf(s as any, id) : null)));
+  const repoFlows = useRepoFlows(root, repository);
+  const rows = usePoolFlowRows(id ? workspace : undefined, enabled);
+  const pool = useMemo(() => appPool(rows, repoFlows), [rows, repoFlows]);
+  return { pool, workspace, repository };
 }

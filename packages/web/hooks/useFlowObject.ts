@@ -9,11 +9,10 @@
 // flowLibrary.sessionFlows, matched by graph hash and workspace): a graph the
 // library holds as it stands is never collected, so it has no row and no Save.
 import { useMemo } from "react";
-import { usePoolFlowRows, useRunWorkflow, useWorkflowBySlug } from "./useSyncWorkflows";
+import { useRunWorkflow, useWorkflowBySlug } from "./useSyncWorkflows";
 import { useSessionFlows, type SessionFlow } from "./useLiveFlow";
-import { useRepoFlows, repositoryOfRemote, sessionRemoteOf, sessionRootOf, sessionWorkspaceOf } from "./useRepoFlows";
-import { useInboxStore } from "../store/inboxStore";
-import { appPool, flowBySlug, flowOfRun, namedForRepo, pushedFlow, type AppFlow } from "../lib/line/flowPool";
+import { useSessionCheckoutPool } from "./useRepoFlows";
+import { flowBySlug, flowOfRun, namedForRepo, pushedFlow, type AppFlow } from "../lib/line/flowPool";
 
 /** Where a flow stands with the library: savable (its session-flow row), saved under a slug, or the library's own. */
 export type FlowLibraryState =
@@ -25,8 +24,7 @@ export type FlowLibraryState =
 type RunRow = { _id: string; workflow_id?: string | null; graph_version_id?: string | null; flow_versions?: ReadonlyArray<{ version_id: string }> | null; graph_hash?: string | null; workspace?: string | null; workflow_slug?: string | null; workflow_name?: string | null; workflow_label?: string | null };
 
 function usePool(enabled = true): AppFlow[] {
-  const rows = usePoolFlowRows(undefined, enabled);
-  return useMemo(() => appPool(rows), [rows]);
+  return useSessionCheckoutPool(null, enabled).pool;
 }
 
 /** The team's session-flow row for a graph, by its hash, in the workspace the run belongs to. */
@@ -65,13 +63,8 @@ export function useRunFlow(run: RunRow | null | undefined): { flow: AppFlow | nu
  *  `cast flow run` resolves it in that session's checkout: the checkout's own flows first (a repository's `change`
  *  replaces the library's), in the session's workspace's pool; without it, the active workspace's pool. */
 export function useNamedFlow(slug: string | null, conversationId?: string | null): { flow: AppFlow | null | undefined; library: FlowLibraryState } {
-  const session = slug && conversationId ? conversationId : null;
-  const workspace = useInboxStore((s) => (session ? sessionWorkspaceOf(s as any, session) : null));
-  const root = useInboxStore((s) => (session ? sessionRootOf(s as any, session) : null));
-  const repository = repositoryOfRemote(useInboxStore((s) => (session ? sessionRemoteOf(s as any, session) : null)));
-  const repoFlows = useRepoFlows(root, repository);
-  const rows = usePoolFlowRows(session ? workspace : undefined, !!slug);
-  const pool = useMemo(() => (session ? namedForRepo(appPool(rows, repoFlows), repository) : appPool(rows)), [session, rows, repoFlows, repository]);
+  const { pool: checkoutPool, repository } = useSessionCheckoutPool(conversationId ?? null, !!slug);
+  const pool = useMemo(() => (repository ? namedForRepo(checkoutPool, repository) : checkoutPool), [checkoutPool, repository]);
   const inPool = flowBySlug(pool, slug);
   const own = useWorkflowBySlug(inPool || !slug ? null : slug);
   const flow = useMemo(() => inPool ?? (own ? pushedFlow(own) : own === null ? null : undefined), [inPool, own]);
