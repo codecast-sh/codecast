@@ -76,7 +76,7 @@ describe("backfillConversationImages", () => {
   test("a person the session was assigned to may start the sweep, as the page that calls it believes", async () => {
     const { run, scheduled } = setup("assignee");
     await run();
-    expect(scheduled).toEqual([{ conversation_id: "conversation" }]);
+    expect(scheduled).toEqual([{ conversation_id: "conversation", images: true, pages: true }]);
   });
 
   test("someone who does not own the session is refused", async () => {

@@ -10,7 +10,8 @@ import type { GalleryPage } from "../lib/galleryItems";
 
 const api = _typedApi as any;
 
-/** The pages a session published, oldest first: the web header gallery and the
+/** Every published page in a session, oldest first (the pages it published
+ *  and every page its messages link to): the web header gallery and the
  *  phone's Pages chip both read this. The membership (slug, first publish)
  *  lives in conversationPages; the pages themselves live in pageEmbeds, which
  *  each caller feeds for the slugs this returns (web through usePageEmbedFeed,
