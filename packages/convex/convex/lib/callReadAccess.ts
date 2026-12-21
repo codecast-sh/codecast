@@ -25,7 +25,7 @@ export async function canReadCall(
   opts: { liveDoor?: boolean } = {},
 ): Promise<boolean> {
   // A RECORDING IS ITS CREATOR'S and the teammates it identified (its
-  // recorded_people: the Slack huddle it was announced in), and for the
+  // recorded_people: the Slack huddle it was announced in, a voice match), and for the
   // creator no team door and no feature gate — a person recording the meeting in the room around
   // them has not published anything to anybody. `rec_shared` is the creator
   // having said otherwise: the recording was triaged into its team, and

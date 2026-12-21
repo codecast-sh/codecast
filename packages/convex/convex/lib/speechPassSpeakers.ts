@@ -42,17 +42,17 @@ export function voiceReaders(t: PassTranscript, vetted: ReadonlyArray<SpeakerRow
   return out;
 }
 
-/** After a person corrects who a voice is: a teammate a voice match named,
- *  whom no voice names any more and who was not in the recording's Slack
- *  huddle, loses the reading the match gave them. The new readers, or null
- *  when nothing changes. */
+/** After a person corrects who a voice is: a teammate the voice named before
+ *  (a match, or a match someone confirmed), whom no voice names any more and
+ *  who was not in the recording's Slack huddle, loses the reading the match
+ *  gave them. The new readers, or null when nothing changes. */
 export async function readersAfterCorrection(
   ctx: any,
   t: Pick<Doc<"transcripts">, "recorded_people" | "slack_huddle_id" | "speakers">,
   next: ReadonlyArray<SpeakerRow>,
 ): Promise<Id<"users">[] | null> {
   const named = new Set(next.filter((sp) => sp.user_id).map((sp) => String(sp.user_id)));
-  const unnamed = new Set((t.speakers ?? []).filter((sp) => sp.source === "voice" && sp.user_id && !named.has(String(sp.user_id))).map((sp) => String(sp.user_id)));
+  const unnamed = new Set((t.speakers ?? []).filter((sp) => sp.user_id && !named.has(String(sp.user_id))).map((sp) => String(sp.user_id)));
   const readers = t.recorded_people ?? [];
   if (!unnamed.size || !readers.some((id) => unnamed.has(String(id)))) return null;
   const huddle = await huddleMemberIds(ctx, t);
