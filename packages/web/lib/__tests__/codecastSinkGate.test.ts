@@ -1,0 +1,41 @@
+import { describe, expect, test } from "bun:test";
+import { CODECAST_BACKEND_HOST, codecastSinkGate } from "../codecastSinkGate";
+
+const CODECAST = `https://${CODECAST_BACKEND_HOST}`;
+const OWN = "https://convex.selfhost.example";
+const KEY = "cc_ing_testtesttesttesttesttesttesttest";
+
+describe("codecastSinkGate", () => {
+  test("a codecast.sh backend with only the committed file starts the sink", () => {
+    expect(codecastSinkGate({ convexUrl: CODECAST })).toEqual({ start: true });
+    expect(codecastSinkGate({ explicitKey: "", convexUrl: `${CODECAST}/` })).toEqual({ start: true });
+    expect(codecastSinkGate({ explicitKey: undefined, convexUrl: "HTTPS://Convex.CodeCast.sh" })).toEqual({ start: true });
+  });
+
+  test("another backend with only the committed file starts nothing", () => {
+    for (const url of [OWN, "http://127.0.0.1:3210", "https://happy-otter-123.convex.cloud", "https://codecast.sh", "https://convex.codecast.sh.evil.example", "https://evil.example/convex.codecast.sh", "https://convex.codecast.sh@evil.example"]) {
+      expect(codecastSinkGate({ convexUrl: url })).toEqual({ start: false });
+    }
+  });
+
+  test("an explicit key starts on any backend, posting to that backend's own door", () => {
+    expect(codecastSinkGate({ explicitKey: KEY, convexUrl: OWN })).toEqual({ start: true, ingestKey: KEY, endpoint: `${OWN}/cli/ingest` });
+    expect(codecastSinkGate({ explicitKey: ` ${KEY} `, convexUrl: "http://127.0.0.1:3210/x" })).toEqual({ start: true, ingestKey: KEY, endpoint: "http://127.0.0.1:3210/cli/ingest" });
+    expect(codecastSinkGate({ explicitKey: KEY, convexUrl: CODECAST })).toEqual({ start: true, ingestKey: KEY });
+  });
+
+  test("off stops it on codecast.sh and everywhere else", () => {
+    for (const off of ["off", "OFF", " Off "]) {
+      expect(codecastSinkGate({ explicitKey: off, convexUrl: CODECAST })).toEqual({ start: false });
+      expect(codecastSinkGate({ explicitKey: off, convexUrl: OWN })).toEqual({ start: false });
+    }
+  });
+
+  test("a missing or unparseable backend starts nothing, even with an explicit key", () => {
+    for (const url of [undefined, null, "", "   ", "convex.codecast.sh", "not a url", "ws://convex.codecast.sh", "ftp://convex.codecast.sh", 42, {}]) {
+      expect(codecastSinkGate({ convexUrl: url })).toEqual({ start: false });
+      expect(codecastSinkGate({ explicitKey: KEY, convexUrl: url })).toEqual({ start: false });
+    }
+    expect(codecastSinkGate({})).toEqual({ start: false });
+  });
+});

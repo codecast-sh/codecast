@@ -1,0 +1,46 @@
+// Whether this build reports its own errors and replays to a codecast ingest
+// door, decided from the backend the build talks to. The committed
+// packages/web/codecast.json carries codecast.sh's ingest key, so a self-hosted
+// build made from the same tree must not use it: it reports only when its
+// Convex origin is codecast.sh's, or when someone sets
+// VITE_CODECAST_INGEST_KEY on purpose (then to its own backend's door).
+// "off" turns it off on any backend. Anything unreadable starts nothing.
+// A leaf module with no imports, so a unit test loads it alone.
+
+/** The one backend whose builds report with the committed codecast.json. */
+export const CODECAST_BACKEND_HOST = "convex.codecast.sh";
+
+export type SinkGate =
+  | { start: false }
+  | {
+      start: true;
+      /** The explicit key, when one was set; absent means codecast.json's own. */
+      ingestKey?: string;
+      /** The door to post to; absent means the package default (codecast.sh). */
+      endpoint?: string;
+    };
+
+const OFF: SinkGate = { start: false };
+
+function originOf(convexUrl: unknown): URL | null {
+  if (typeof convexUrl !== "string") return null;
+  try {
+    const url = new URL(convexUrl.trim());
+    return url.protocol === "https:" || url.protocol === "http:" ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The sink decision for a build: its explicit VITE_CODECAST_INGEST_KEY and the Convex URL it connects to. */
+export function codecastSinkGate(input: { explicitKey?: unknown; convexUrl?: unknown }): SinkGate {
+  const explicit = typeof input.explicitKey === "string" ? input.explicitKey.trim() : "";
+  if (explicit.toLowerCase() === "off") return OFF;
+  const url = originOf(input.convexUrl);
+  if (!url) return OFF;
+  const onCodecast = url.hostname.toLowerCase() === CODECAST_BACKEND_HOST;
+  if (!explicit) return onCodecast ? { start: true } : OFF;
+  // An explicit key reports to the door of the backend that issued it. On
+  // codecast.sh that is the package default.
+  return onCodecast ? { start: true, ingestKey: explicit } : { start: true, ingestKey: explicit, endpoint: `${url.origin}/cli/ingest` };
+}

@@ -17,6 +17,8 @@ import { CHUNK_LOAD_ERROR_PATTERNS } from "./chunkReloadGuard";
 import { DOC_REWRITTEN_ERROR } from "@codecast/shared/docs";
 import codecastJson from "../codecast.json";
 import { parseCodecastConfig } from "@codecast/shared/contracts/codecastConfig";
+import { codecastSinkGate } from "./codecastSinkGate";
+import { getConvexUrl } from "./convexUrl";
 
 type AnalyticsRuntime = typeof import("@platform/analytics/web-runtime");
 
@@ -79,6 +81,9 @@ export function getPlatform(): AnalyticsPlatform {
 export function initAnalytics(): Promise<void> {
   if (initPromise) return initPromise;
   initPromise = import("@platform/analytics/web-runtime").then((analytics) => {
+    // Codecast's own sink starts only for a build on codecast.sh's backend or
+    // one given its own key (./codecastSinkGate); a self-hosted build starts none.
+    const sinkGate = codecastSinkGate({ explicitKey: META_ENV.VITE_CODECAST_INGEST_KEY, convexUrl: getConvexUrl() });
     analytics.initAnalytics({
       posthogKey: META_ENV.VITE_POSTHOG_KEY,
       posthogHost: META_ENV.VITE_POSTHOG_HOST,
@@ -111,11 +116,14 @@ export function initAnalytics(): Promise<void> {
       // external-data.md X2), alongside Sentry, through the same listeners and
       // dedupe. The key is the committed packages/web/codecast.json's (which
       // `cast sources add` writes; it is write-only, so safe in the bundle),
-      // and VITE_CODECAST_INGEST_KEY overrides it. Off with neither, and in
-      // development like Sentry. The release is the build sha boot.tsx
-      // publishes on window, so an error group knows which deploy it came from.
-      codecastIngestKey: META_ENV.VITE_CODECAST_INGEST_KEY || undefined,
-      codecastConfig: codecastJson,
+      // and VITE_CODECAST_INGEST_KEY overrides it. Only on codecast.sh's
+      // backend or with that key set, and "off" stops it anywhere
+      // (./codecastSinkGate). Off in development like Sentry. The release is
+      // the build sha boot.tsx publishes on window, so an error group knows
+      // which deploy it came from.
+      codecastIngestKey: sinkGate.start ? sinkGate.ingestKey : undefined,
+      codecastEndpoint: sinkGate.start ? sinkGate.endpoint : undefined,
+      codecastConfig: sinkGate.start ? codecastJson : undefined,
       release: (globalThis as { __CODECAST_BUILD?: { sha?: string } }).__CODECAST_BUILD?.sha,
       // Codecast's links that are keys, named by their shape wherever a URL
       // leaves the page (pageviews, referrers, error reports, replays).
