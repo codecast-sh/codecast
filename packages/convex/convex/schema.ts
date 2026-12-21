@@ -4215,6 +4215,8 @@ export default defineSchema({
     base_ref: v.optional(v.string()),
     linked_session_ids: v.array(v.id("conversations")),
     pr_comment_posted: v.optional(v.boolean()),
+    // Why the team's GitHub App could not serve this pull request: "none" (not installed on the repository) or "failing" (installed, no token). Unset when it served.
+    github_app_access: v.optional(v.union(v.literal("none"), v.literal("failing"))),
     // files, commits, checks, behind_by and base_sha live in pull_request_parts
     // (lib/prParts.ts). They stay declared here only for rows not yet moved.
     files: v.optional(v.array(prFileValidator)),

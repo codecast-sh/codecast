@@ -15,6 +15,7 @@ import { syncPullRequestSessions } from "./lib/prSessions";
 import { GITHUB_API_BASE, fetchMergeState, type MergeStateResult } from "./prMergeState";
 import { sweepBaseValidator, type SweepBase } from "./lib/baseSweep";
 import { getPullRequest, moveRowPartFields, splitPrPatch, withPrParts } from "./lib/prParts";
+import { installationTokenForPR } from "./lib/prAppAccess";
 
 const SHEPHERD_MAX_RUNTIME_MS = 30 * 60 * 1000;
 const WAKE_RETRY_MS = 20 * 1000;
@@ -764,31 +765,16 @@ export const refreshMergeStates = internalAction({
 
 /**
  * A repository token for this pull request. The App installation is the real
- * credential; a linked user's token is the fallback for repositories installed
- * before the App existed.
+ * credential (lib/prAppAccess records on the row when it cannot serve). The
+ * shepherd acts for the sessions linked to the pull request, so their owners'
+ * tokens stand in for it, and no other team member's does.
  */
 export const tokenForPR = internalAction({
   args: { pr_id: v.id("pull_requests") },
   handler: async (ctx, args): Promise<string | null> => {
     const pr = await ctx.runQuery(internal.prShepherd.getPR, { pr_id: args.pr_id });
     if (!pr) return null;
-
-    const installation = await ctx.runQuery(internal.githubApp.getInstallationForRepoInTeam, {
-      repository: pr.repository,
-      team_id: pr.team_id,
-    });
-    if (installation) {
-      try {
-        const tokenResult = await ctx.runAction(internal.githubApp.getInstallationToken, {
-          installation_id: installation.installation_id,
-        });
-        return tokenResult.token;
-      } catch (error) {
-        console.error("[prShepherd] installation token failed:", error);
-      }
-    }
-
-    return await ctx.runQuery(internal.githubWebhooks.getTokenForPR, { pr_id: args.pr_id });
+    return (await installationTokenForPR(ctx, pr)) ?? (await ctx.runQuery(internal.githubWebhooks.getTokenForPR, { pr_id: args.pr_id }));
   },
 });
 

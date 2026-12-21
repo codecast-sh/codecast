@@ -128,6 +128,15 @@ export const create = internalMutation({
  * (githubWebhooks.matchPRToConversation) owns those moments. A merge seen here
  * still lands in the feed, since it is the one event a list can prove.
  */
+/** Record whether the team's GitHub App served this pull request (lib/prAppAccess); undefined clears it. */
+export const setGithubAppAccess = internalMutation({
+  args: { pr_id: v.id("pull_requests"), state: v.optional(v.union(v.literal("none"), v.literal("failing"))) },
+  handler: async (ctx, args) => {
+    const pr = await ctx.db.get(args.pr_id);
+    if (pr && pr.github_app_access !== args.state) await ctx.db.patch(args.pr_id, { github_app_access: args.state });
+  },
+});
+
 export const syncPRFromGitHub = internalMutation({
   args: {
     team_id: v.id("teams"),
@@ -184,6 +193,8 @@ export const syncPRFromGitHub = internalMutation({
     };
 
     if (existing) {
+      // This sync ran on an installation token, so the App serves the repository now.
+      if (existing.github_app_access) await ctx.db.patch(existing._id, { github_app_access: undefined });
       // A webhook may have moved the row past what the list says (a merge that
       // landed between the list call and this write); never rewind it.
       if (existing.updated_at > args.updated_at) return { pr_id: existing._id, created: false };
