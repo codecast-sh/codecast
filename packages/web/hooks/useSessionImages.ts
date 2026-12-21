@@ -2,7 +2,7 @@ import { useRef, useMemo } from "react";
 import { useWatchEffect } from "./useWatchEffect";
 import { useQueryNoThrow } from "./useQueryNoThrow";
 import { useStorageImageUrls } from "./useStorageImageUrl";
-import { extractSessionImages, mergeSessionImages, type SessionImageEntry } from "../lib/sessionImages";
+import { extractSessionImages, mergeSessionImages } from "../lib/sessionImages";
 import { isRemoteImageSrc } from "../lib/trustedImageOrigins";
 import { shareTokenArg } from "../lib/shareTokenScope";
 import { useMutation } from "convex/react";
@@ -90,36 +90,22 @@ export function useSessionImages({ deferredQueriesEnabled, conversation }: {
     backfillImagePreview({ conversation_id: cid as Id<"conversations"> }).catch(() => {});
   }, [conversation?._id, conversation?.is_own, conversation?.user_id, myId, sessionImageEntries.length, backfillImagePreview]);
 
-  // Sessions whose images predate conversation_images have nothing to read back,
-  // so ask the server to sweep the history once per opened conversation. The
-  // server owns the decision — it stamps images_backfilled_at and no-ops on
-  // every later call — so this only has to fire when the thread PLAUSIBLY has
-  // images the sweep hasn't seen.
-  //
-  // The evidence is the row's own image_preview_url, not the loaded window. A
-  // long thread keeps its images in the history, not the last 200 messages, so
-  // "the window shows an image the server list lacks" never fires on exactly
-  // the sessions that need the sweep most (verified: a 2354-message thread with
-  // images, zero of them in its window). image_preview_url is stamped whenever
-  // any image lands and is never cleared, so it means "this session has images".
-  // The window check stays as a second trigger for rows that predate it.
+  // Sessions from before conversation_images and conversation_pages have
+  // nothing to read back, so ask the server to sweep the history once per
+  // opened conversation. One pass fills both: the gallery's images and every
+  // published page the thread links to. The server owns the decision: it
+  // stamps images_backfilled_at and pages_backfilled_at and no-ops once both
+  // are set, so the only gate here is ownership (the sweep is owner-only).
   const backfillConversationImages = useMutation(api.messages.backfillConversationImages);
   const imagesBackfilledRef = useRef<string | null>(null);
   useWatchEffect(() => {
     const cid = conversation?._id?.toString();
-    if (!cid || !isConvexId(cid) || !serverSessionImages) return;
+    if (!cid || !isConvexId(cid)) return;
     if (!ownsConversationAccount(conversation, myId)) return;
     if (imagesBackfilledRef.current === cid) return;
-    const known = new Set(serverSessionImages.map((e: SessionImageEntry) => e.key));
-    // data: entries are never materialized — comparing them would re-trigger forever.
-    const windowHasUnknown = windowImageEntries.some(
-      (e) => !e.src?.startsWith("data:") && !known.has(e.key)
-    );
-    const rowHasImages = !!useInboxStore.getState().sessions[cid]?.image_preview_url;
-    if (!windowHasUnknown && !rowHasImages) return;
     imagesBackfilledRef.current = cid;
     backfillConversationImages({ conversation_id: cid as Id<"conversations"> }).catch(() => {});
-  }, [conversation?._id, conversation?.is_own, conversation?.user_id, myId, serverSessionImages, windowImageEntries, backfillConversationImages]);
+  }, [conversation?._id, conversation?.is_own, conversation?.user_id, myId, backfillConversationImages]);
 
   return { sessionGalleryItems };
 }

@@ -7,6 +7,7 @@ import { resourceOffloadIntent } from "./resourceOffloadSchema";
 import { syncOutboxTables } from "./syncOutboxSchema";
 import { pushReceiptTables } from "./pushReceiptsSchema";
 import { projectRepoLinkTables } from "./projectRepoLinksSchema";
+import { conversationPageTables } from "./conversationPagesSchema";
 import { defineSchema, defineTable } from "convex/server";
 import { authTables } from "@convex-dev/auth/server";
 import { v } from "convex/values";
@@ -1403,6 +1404,10 @@ export default defineSchema({
     // this only marks that the pre-feature history was caught up. Set = never
     // sweep this conversation again.
     images_backfilled_at: v.optional(v.number()),
+    // When the conversation's whole history was swept into conversation_pages
+    // (messages.backfillConversationImages, whose one pass over the history
+    // also fills conversation_images). Set = never sweep it again.
+    pages_backfilled_at: v.optional(v.number()),
     // When every message in this conversation carries its nav_prompt flag
     // (backfillNavPrompts). Until then getUserMessages scans the user-role
     // range; after, it reads the prompt index. Set = never sweep again.
@@ -9728,6 +9733,7 @@ export default defineSchema({
   ...syncOutboxTables,
   ...pushReceiptTables,
   ...projectRepoLinkTables,
+  ...conversationPageTables,
   sync_heads: defineTable({
     scope_key: v.string(),
     position: v.number(),
