@@ -35,7 +35,7 @@
 // The source must be on main (the cut refuses any other). CI_WAIT_SECONDS bounds the verdict wait (default 3600).
 
 import { spawn, spawnSync } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { gunzipSync } from "node:zlib";
@@ -93,16 +93,29 @@ const git = (a: string[]) => {
 };
 
 /**
- * What runs a half on a codecast cloud host (`host:<id>`): `cast run` sends this checkout as the working directory and
- * forwards no stdin, so the arguments ride in an env var, and the run gets a fresh clone of the public repository to
- * check out from. The host's own cast runs it, never the snapshot's, which may hold someone's uncommitted work.
+ * What runs a half on a codecast cloud host (`host:<id>`): `cast run` sends a working directory holding only the
+ * release config (hostRunSeed) and forwards no stdin, so the arguments ride in an env var, and the run checks out from
+ * a clone of the public repository. The host's own cast runs it, never anything a machine sent. The clone borrows the
+ * objects of a mirror the host keeps and refreshes under a lock, so it fetches only what is new, not the whole history
+ * (29s on dp-7687).
  */
 const HOST_RUN_SCRIPT = [
   "set -euo pipefail",
   'work=$(mktemp -d /tmp/cli-release.XXXXXX)',
   'trap \'rm -rf "$work"\' EXIT',
   'config="$PWD/$CLI_RELEASE_CONFIG"',
-  'git clone -q --no-checkout "https://github.com/$CLI_RELEASE_REPOSITORY.git" "$work/repo"',
+  'url="https://github.com/$CLI_RELEASE_REPOSITORY.git"',
+  'mirror="$HOME/.cache/cli-release/${CLI_RELEASE_REPOSITORY//\\//_}.git"',
+  'mkdir -p "${mirror%/*}"',
+  // A mirror that cannot be refreshed is left alone (another run may be borrowing its objects); this run clones in full.
+  // Only the lock holder builds the mirror, so it clears what a killed build left (the host runner SIGKILLs on timeout
+  // and cancel); without that, every later run would clone in full. Branches and tags only: GitHub's refs/pull/* are
+  // thousands of refs no release reads.
+  'if ( flock 9; if [[ -d "$mirror" ]]; then git -C "$mirror" fetch -q --prune --tags origin; else rm -rf "$mirror.new" && git clone -q --bare "$url" "$mirror.new" && git -C "$mirror.new" config remote.origin.fetch "+refs/heads/*:refs/heads/*" && mv "$mirror.new" "$mirror"; fi ) 9>"$mirror.lock"; then',
+  '  git clone -q --no-checkout --reference "$mirror" "$url" "$work/repo"',
+  'else',
+  '  git clone -q --no-checkout "$url" "$work/repo"',
+  'fi',
   'mapfile -t args < <(printf \'%s\' "$CLI_RELEASE_ARGS" | base64 -d | jq -r \'.[]\')',
   // The trap deletes the run's directory, so a red run prints its job logs' ends first, or its failure is lost.
   'code=0; cast "${args[@]}" --repo "$work/repo" --config "$config" --unsandboxed --out "$work/out" || code=$?',
@@ -123,6 +136,26 @@ function hostRunArgs(host: string, runArgs: string[], config: string, repository
   ];
 }
 
+/**
+ * The working directory a host run sends: a one-commit repository holding only the release config. `cast run`
+ * snapshots its working directory before it sends, and a snapshot of this checkout took 120s of the release Mac's
+ * time while it was busy (dp-7687), though the run reads nothing from it but the config.
+ */
+function hostRunSeed(config: string): string {
+  const seed = path.join(out, "host-run-seed");
+  rmSync(seed, { recursive: true, force: true });
+  mkdirSync(path.dirname(path.join(seed, config)), { recursive: true });
+  writeFileSync(path.join(seed, config), readFileSync(path.join(repo, config)));
+  const g = (a: string[]) => {
+    const r = spawnSync("git", ["-C", seed, ...a], { encoding: "utf-8" });
+    if (r.status !== 0) throw new Error(`making the host run's seed: git ${a.join(" ")}: ${(r.stderr ?? "").trim()}`);
+  };
+  g(["init", "-q"]);
+  g(["add", "-A"]);
+  g(["-c", "user.name=cli-release", "-c", "user.email=cli-release@codecast.sh", "commit", "-q", "-m", "release config"]);
+  return seed;
+}
+
 /** One `cast ci run --workflow` on a machine, its output streamed with a prefix; resolves to its exit code. */
 function runWorkflow(where: string, label: string, sha: string, workflow: string, config: string, extra: string[], dir: string): Promise<number> {
   const local = where === "local";
@@ -132,7 +165,7 @@ function runWorkflow(where: string, label: string, sha: string, workflow: string
   const child = local
     ? spawn(cast, [...castPre, ...runArgs], { stdio: ["ignore", "pipe", "pipe"] })
     : host
-      ? spawn(cast, [...castPre, ...hostRunArgs(host, runArgs, config)], { cwd: repo, stdio: ["ignore", "pipe", "pipe"] })
+      ? spawn(cast, [...castPre, ...hostRunArgs(host, runArgs, config)], { cwd: hostRunSeed(config), stdio: ["ignore", "pipe", "pipe"] })
       : spawn("ssh", ["-o", "BatchMode=yes", where, `bash -lc ${quoted(["cast", ...runArgs].map(quoted).join(" "))}`], { stdio: ["pipe", "pipe", "pipe"] });
   if (!local && !host) {
     child.stdin!.end(readFileSync(path.join(repo, config)));
