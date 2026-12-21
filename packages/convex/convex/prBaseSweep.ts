@@ -84,7 +84,9 @@ export const sweepBase = internalAction({
       repository: args.repository, branch: args.base.branch, cursor: null, numItems: 1,
     });
     if (!first.prs.length) return 0;
-    const token: string | null = await ctx.runAction(internal.prShepherd.tokenForPR, { pr_id: first.prs[0]._id });
+    // One read of the branch head, for the whole repository: the installation, else that first PR's own author. The
+    // refresh batches it schedules resolve a token for each PR themselves.
+    const token: string | null = await ctx.runAction(internal.prShepherd.tokenForPR, { pr_id: first.prs[0]._id, author_fallback: true });
     if (token && (await basePushedSince(args.repository, args.base, token))) return 0;
     const ids = (await listOpenPRs(ctx, args.repository, args.base.branch)).map((pr) => pr._id);
     await scheduleMergeStateRefreshes(ctx, ids, 0);

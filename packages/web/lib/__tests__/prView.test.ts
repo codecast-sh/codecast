@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import {
+  appAccessMeta,
   formatFailingChecksPrompt,
   buildPrTimeline,
   compareChecks,
@@ -237,5 +238,19 @@ describe("formatFailingChecksPrompt", () => {
     expect(text).toContain("gh run view 991 --repo codecast-sh/codecast --log-failed");
     expect(text).toContain("details: https://vercel.com/x");
     expect(text).toContain("gh pr checks 12 --repo codecast-sh/codecast");
+  });
+});
+
+describe("appAccessMeta", () => {
+  it("says nothing when the App served the pull request", () => {
+    expect(appAccessMeta(undefined)).toBeNull();
+    expect(appAccessMeta(null)).toBeNull();
+    expect(appAccessMeta("something else")).toBeNull();
+  });
+
+  it("names a missing install and a failing one apart", () => {
+    expect(appAccessMeta("none")).toEqual({ words: "The GitHub App isn't installed on this repository", chip: "App not installed", install: "Install" });
+    expect(appAccessMeta("failing")?.words).toBe("The GitHub App can't read this repository");
+    expect(appAccessMeta("failing")?.install).toBe("Reinstall");
   });
 });

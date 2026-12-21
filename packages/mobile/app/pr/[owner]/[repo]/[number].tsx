@@ -5,6 +5,7 @@
 // threads stay on GitHub, one tap away. A merged one also says where it runs
 // in production, target by target (web's components/pr/PRDeploy).
 import { useMemo, useState } from 'react';
+import { useAction } from 'convex/react';
 import { ActivityIndicator, ScrollView, StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
@@ -16,7 +17,7 @@ import { usePRDetails } from '@codecast/web/hooks/usePRDetails';
 import { useQueryNoThrow } from '@codecast/web/hooks/useQueryNoThrow';
 import { accentVar, type ExternalEventAccent } from '@codecast/web/lib/externalEvents';
 import {
-  CHECK_OUTCOME_ACCENT, PR_STATE_META, REVIEW_STATE_ACCENT,
+  CHECK_OUTCOME_ACCENT, PR_STATE_META, appAccessMeta, REVIEW_STATE_ACCENT,
   checkOutcome, compareChecks, foldChecks, mergeStateMeta, prStateKey, reviewDecisionMeta, type PrCheck,
 } from '@codecast/web/lib/prView';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
@@ -35,6 +36,7 @@ import { REACH_LOOK, deployAgo } from '@codecast/web/lib/deploys/deployPill';
 import { prDeployRows, prReachHeadline, prRowLine, prRowParts } from '@codecast/web/lib/deploys/prDeploy';
 import { toneColor } from '@/components/EntityPill';
 import { WebIcon } from '@/components/marks';
+import { openInBrowser } from '@/lib/links';
 import { REACH_ICON } from '@codecast/web/lib/deploys/deployLook';
 
 const color = (accent: ExternalEventAccent | undefined, Theme: Palette) => solColor(accentVar(accent), Theme);
@@ -87,6 +89,7 @@ export default function PullRequestScreen() {
   const state = PR_STATE_META[prStateKey(pr)];
   const merge = mergeStateMeta(pr);
   const decision = reviewDecisionMeta(pr.review_decision);
+  const appAccess = appAccessMeta(pr.github_app_access);
   const checks = [...((pr.checks ?? []) as PrCheck[])].sort(compareChecks);
   const fold = foldChecks(pr.checks);
   // Passing checks say nothing a count can't; they fold so the ones needing
@@ -110,6 +113,7 @@ export default function PullRequestScreen() {
           )}
           {merge && <Chip label={merge.label} color={color(merge.accent, Theme)} />}
           {decision && <Chip label={decision.label} color={color(decision.accent, Theme)} />}
+          {appAccess && <AppAccessChip label={appAccess.chip} color={Theme.yellow} teamId={pr.team_id} />}
         </RNView>
         <RNText style={styles.meta} numberOfLines={2}>
           {pr.author_github_username ? `${pr.author_github_username} · ` : ''}{pr.head_ref} → {pr.base_ref}
@@ -200,6 +204,31 @@ export default function PullRequestScreen() {
         </TouchableOpacity>
       </ScrollView>
     </>
+  );
+}
+
+/**
+ * The App is missing or refused: pressing the chip mints the install URL for the pull request's team and opens it
+ * (GitHub's install page, not a codecast page, so the browser is right here).
+ */
+function AppAccessChip({ label, color, teamId }: { label: string; color: string; teamId: string | undefined }) {
+  const getInstallUrl = useAction(api.githubApp.getInstallUrl);
+  const [busy, setBusy] = useState(false);
+  const press = async () => {
+    setBusy(true);
+    try {
+      const res = await getInstallUrl({ scope: 'team', ...(teamId ? { team_id: teamId as never } : {}) });
+      if (res.ok && res.url) await openInBrowser(res.url);
+    } catch {
+      // The chip stays: a press that could not reach the server can be tried again.
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <TouchableOpacity disabled={busy} onPress={() => void press()} accessibilityRole="button" accessibilityLabel={label}>
+      <Chip label={busy ? `${label}...` : label} color={color} />
+    </TouchableOpacity>
   );
 }
 

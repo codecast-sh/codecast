@@ -137,6 +137,17 @@ export function useConnectGesture() {
   return { busy, error: error && describeConnectorError(error), setError, attempt, settle, openMinted };
 }
 
+/** The GitHub App install for one team: a pull request's, which need not be the team the viewer has active. */
+export function useTeamGithubInstall(teamId: string | undefined) {
+  const getUrl = useAction(api.githubApp.getInstallUrl);
+  const { busy, error, attempt, openMinted } = useConnectGesture();
+  const connect = () => attempt(
+    () => openMinted(() => getUrl({ scope: "team", ...(teamId ? { team_id: teamId } : {}) }), "Couldn't start the GitHub App install"),
+    "Couldn't reach GitHub",
+  );
+  return { connect, busy, error };
+}
+
 /**
  * The connect and disconnect gestures for one app at one scope. Every branch
  * calls a flow that already exists server-side: Slack's getInstallUrl,

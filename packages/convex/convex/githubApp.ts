@@ -276,12 +276,13 @@ export const cacheToken = internalMutation({
  *  CLI reaches this flow, and a second URL builder is the drift that would let
  *  the two disagree about what a callback carries. */
 export const getInstallUrl = action({
-  args: { scope: v.optional(v.string()), api_token: v.optional(v.string()) },
+  args: { scope: v.optional(v.string()), api_token: v.optional(v.string()), team_id: v.optional(v.id("teams")) },
   handler: async (ctx, args): Promise<{ ok: boolean; url?: string; error?: string }> => {
     const scope: AppConnectionScope = isAppConnectionScope(args.scope) ? args.scope : "team";
     const me: any = await ctx.runQuery(internal.oauthConnectors.resolveTeam, { api_token: args.api_token });
     if (!me?.user_id) return { ok: false, error: "not signed in" };
-    if (scope === "team" && !me.team_id) {
+    const teamId = args.team_id ?? me.team_id;
+    if (scope === "team" && !teamId) {
       return { ok: false, error: "Join or create a team first, or install the GitHub App for yourself" };
     }
     const nonce = newGithubAppInstallNonce();
@@ -289,7 +290,7 @@ export const getInstallUrl = action({
       nonce_hash: await sha256Hex(nonce),
       user_id: me.user_id,
       scope,
-      team_id: scope === "team" ? me.team_id : undefined,
+      team_id: scope === "team" ? teamId : undefined,
     });
     if (!intent.ok) return { ok: false, error: intent.error };
     return { ok: true, url: githubAppInstallUrlFor(process.env.GITHUB_APP_SLUG || "codecast-sh", nonce) };
@@ -1017,6 +1018,7 @@ async function ingestPull(
       body: pull.body,
       state: pull.merged_at ? "merged" : pull.state === "open" ? "open" : "closed",
       author_github_username: pull.author_login ?? "unknown",
+      app_served: true,
       author_avatar_url: pull.author_avatar_url,
       head_ref: pull.head_ref,
       base_ref: pull.base_ref,

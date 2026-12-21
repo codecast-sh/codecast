@@ -228,11 +228,12 @@ describe("the webhook lookup is scoped too", () => {
   });
 
   test("its callers go through the team-scoped resolver", async () => {
-    const src = await Bun.file(
-      new URL("./githubWebhooks.ts", import.meta.url).pathname,
-    ).text();
-    const calls = src.match(/internal\.githubApp\.getInstallationForRepoInTeam/g) ?? [];
-    expect(calls.length).toBe(2);
+    // Every webhook and shepherd read now asks through lib/prAppAccess, the one place that mints a PR token.
+    const read = (path: string) => Bun.file(new URL(path, import.meta.url).pathname).text();
+    const count = (src: string) => (src.match(/internal\.githubApp\.getInstallationForRepoInTeam/g) ?? []).length;
+    expect(count(await read("./lib/prAppAccess.ts"))).toBe(1);
+    expect(count(await read("./githubWebhooks.ts"))).toBe(0);
+    expect(count(await read("./prShepherd.ts"))).toBe(0);
   });
 });
 

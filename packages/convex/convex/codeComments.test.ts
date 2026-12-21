@@ -484,7 +484,7 @@ describe("mirroring what changes here", () => {
     const ctx = context(USER, { review_comments: [mirroredRow()] });
     await (remove as any)._handler(ctx, { comment_id: "rc_1" });
     expect(ctx.db._deleted).toEqual(["rc_1"]);
-    expect(ctx._scheduled[0].args).toEqual({ pr_id: PR, github_comment_id: 501, file_path: "src/foo.ts" });
+    expect(ctx._scheduled[0].args).toEqual({ pr_id: PR, github_comment_id: 501, file_path: "src/foo.ts", user_id: USER });
   });
 
   test("a comment written on GitHub is deleted on GitHub, not here", async () => {

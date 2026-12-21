@@ -9,7 +9,9 @@ import { makeFakeDb } from "./testDb";
 const originalFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = originalFetch; });
 
-function harness(overrides: Record<string, unknown> = {}, user: string | null = "member") {
+type Tokens = { app?: string | null; viewer?: string | null; author?: string | null };
+
+function harness(overrides: Record<string, unknown> = {}, user: string | null = "member", tokens: Tokens = { app: "test-token" }) {
   const db = makeFakeDb({
     pull_requests: [{ _id: "pr1", team_id: "team1", repository: "acme/repo", number: 42,
       state: "open", head_sha: "head", linked_session_ids: [], commits_count: 2, ...overrides }],
@@ -20,13 +22,20 @@ function harness(overrides: Record<string, unknown> = {}, user: string | null = 
     db,
     auth: { getUserIdentity: async () => user ? { subject: `${user}|session` } : null },
     runQuery: async (ref: any, args: any) => {
-      expect(getFunctionName(ref)).toBe("pull_requests:webGet");
+      const name = getFunctionName(ref);
+      if (name === "reviews:callerId") return user ?? null;
+      if (name === "reviews:reviewerFor") return { github_token: tokens.viewer ?? null };
+      expect(name).toBe("pull_requests:webGet");
       return structuredClone(await (webGet as any)._handler(ctx, args));
     },
     runAction: async (ref: any, args: any) => {
       const name = getFunctionName(ref);
       calls.push(name);
-      if (name === "prShepherd:tokenForPR") return "test-token";
+      if (name === "prShepherd:tokenForPR") {
+        // The author's token is reachable only through author_fallback: the viewer's refresh must never ask for it.
+        if (args.author_fallback) return tokens.app ?? tokens.author ?? null;
+        return tokens.app ?? null;
+      }
       const handlers: Record<string, any> = { "githubApi:listPRCommits": listPRCommits, "githubApi:listPRChecks": listPRChecks, "githubApi:getPull": getPull };
       const handler = handlers[name];
       if (!handler) throw new Error(`Unexpected action ${name}`);
@@ -89,6 +98,39 @@ describe("PR detail refresh through the authenticated action, GitHub reader and 
       expect(db._patched).toEqual([]);
     });
   }
+
+  describe("whose token the read runs as", () => {
+    const seen = () => {
+      const used: string[] = [];
+      globalThis.fetch = (async (_url: any, options: any) => {
+        used.push(options.headers.Authorization);
+        return Response.json([{ sha: "head", commit: { message: "Second" } }]);
+      }) as typeof fetch;
+      return used;
+    };
+
+    test("a viewer with no token and no installation gets the error, and the author's token is not used", async () => {
+      const { ctx, calls } = harness({}, "member", { app: null, viewer: null, author: "author-token" });
+      const used = seen();
+      await expect((refresh as any)._handler(ctx, { pr_id: "pr1", section: "commits" })).rejects.toThrow("Install the codecast GitHub app for this repository, or connect GitHub in Settings > Accounts");
+      expect(used).toEqual([]);
+      expect(calls).toEqual(["prShepherd:tokenForPR"]);
+    });
+
+    test("a viewer with their own token reads as themselves", async () => {
+      const { ctx } = harness({}, "member", { app: null, viewer: "viewer-token", author: "author-token" });
+      const used = seen();
+      await (refresh as any)._handler(ctx, { pr_id: "pr1", section: "commits" });
+      expect(used).toEqual(["Bearer viewer-token"]);
+    });
+
+    test("the installation wins over the viewer's own token", async () => {
+      const { ctx } = harness({}, "member", { app: "app-token", viewer: "viewer-token", author: "author-token" });
+      const used = seen();
+      await (refresh as any)._handler(ctx, { pr_id: "pr1", section: "commits" });
+      expect(used).toEqual(["Bearer app-token"]);
+    });
+  });
 
   test("a permission error is surfaced and does not erase cached checks", async () => {
     const cached = [{ name: "Tests", status: "completed", conclusion: "success", updated_at: 1 }];

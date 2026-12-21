@@ -20,6 +20,7 @@ const modules = {
   "./githubApp.ts": () => import("./githubApp"),
   "./prShepherd.ts": () => import("./prShepherd"),
   "./prBaseSweep.ts": () => import("./prBaseSweep"),
+  "./pull_requests.ts": () => import("./pull_requests"),
   "./changes.ts": () => import("./changes"),
   "./changesSchedule.ts": () => import("./changesSchedule"),
   "./teamFeatures.ts": () => import("./teamFeatures"),
@@ -48,9 +49,10 @@ async function setup(openOnMain: number) {
   worlds.push(t);
   const ids = await t.run(async (ctx) => {
     const team = await ctx.db.insert("teams", { name: "Acme", created_at: 0, invite_code: "acme" } as any);
-    const ana = await ctx.db.insert("users", { name: "Ana", team_id: team, github_access_token: "tok" } as any);
+    const ana = await ctx.db.insert("users", { name: "Ana", team_id: team, github_username: "ana", github_access_token: "tok" } as any);
+    await ctx.db.insert("team_memberships", { user_id: ana, team_id: team, role: "member", joined_at: 0 } as any);
     // The push handler routes by the App install; the refresh reads with the
-    // linked session's user token (no install token is minted under test).
+    // author's own token, as their linked session's owner (no install token is minted under test).
     await ctx.db.insert("github_app_installations", {
       team_id: team, installation_id: 7, account_login: "acme", account_type: "Organization", account_id: 1, repository_selection: "all",
     } as any);

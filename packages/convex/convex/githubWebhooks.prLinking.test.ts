@@ -46,9 +46,8 @@ describe("pull request session linking", () => {
     const f = setup([strangerPrivate("main")]);
     const result = await f.open("main");
     expect(result.matched_conversation_id).toBeNull();
-    // With no session linked, the token falls back to a member of the pull
-    // request's own team (team_memberships), never the stranger's.
-    expect(result.github_access_token).toBe("tok_author");
+    // No token of anyone, the stranger's or a teammate's, leaves the match.
+    expect(JSON.stringify(result)).not.toContain("tok_");
     expect(f.pr().linked_session_ids).toEqual([]);
     expect(f.pr().team_id).toBe("team_1");
   });
@@ -61,7 +60,7 @@ describe("pull request session linking", () => {
     const result = await f.open("fix-thing");
     expect(f.pr().linked_session_ids).toEqual(["conv_author"]);
     expect(result.matched_conversation_id).toBe("conv_author");
-    expect(result.github_access_token).toBe("tok_author");
+    expect(JSON.stringify(result)).not.toContain("tok_");
   });
 
   test("a teammate's team-visible session links; their private one does not", async () => {

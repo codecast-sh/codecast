@@ -35,6 +35,7 @@ import { codeThreadRootKey } from "@codecast/shared/comments";
 import { codeAnchorValidator } from "./lib/codeAnchorValidator";
 import { isQuoteRow } from "./lib/quoteRows";
 import { isConversationComment, withoutBorrowedRows } from "./lib/conversationCommentRows";
+import { mirrorTokenFor } from "./lib/prAppAccess";
 
 const GITHUB_API_BASE = "https://api.github.com";
 // The feed row clips a long summary and expands it on click, so keep the whole
@@ -516,7 +517,7 @@ export const mirrorToGitHub = internalAction({
       return { ok: false, reason: "parent_pending" };
     }
 
-    const token: string | null = await ctx.runAction(internal.prShepherd.tokenForPR, { pr_id: args.pr_id });
+    const token = await mirrorTokenFor(ctx, args.pr_id, comment.author_user_id);
     if (!token) return { ok: false, reason: "no_token" };
 
     const [owner, repo] = pr.repository.split("/");
@@ -604,7 +605,7 @@ export const mirrorEditToGitHub = internalAction({
     if (!comment?.github_comment_id || !comment.pull_request_id) return { ok: false, reason: "not_mirrored" };
     const pr = await ctx.runQuery(internal.prShepherd.getPR, { pr_id: comment.pull_request_id });
     if (!pr) return { ok: false, reason: "not_found" };
-    const token: string | null = await ctx.runAction(internal.prShepherd.tokenForPR, { pr_id: pr._id });
+    const token = await mirrorTokenFor(ctx, pr._id, comment.author_user_id);
     if (!token) return { ok: false, reason: "no_token" };
 
     const response = await fetch(githubCommentUrl(pr.repository, comment as any), {
@@ -629,11 +630,13 @@ export const mirrorDeleteToGitHub = internalAction({
     pr_id: v.id("pull_requests"),
     github_comment_id: v.number(),
     file_path: v.optional(v.string()),
+    // The comment's author: the row is gone, and their own token is the one a delete may use without the App.
+    user_id: v.optional(v.id("users")),
   },
   handler: async (ctx, args): Promise<{ ok: boolean; reason?: string }> => {
     const pr = await ctx.runQuery(internal.prShepherd.getPR, { pr_id: args.pr_id });
     if (!pr) return { ok: false, reason: "not_found" };
-    const token: string | null = await ctx.runAction(internal.prShepherd.tokenForPR, { pr_id: pr._id });
+    const token = await mirrorTokenFor(ctx, pr._id, args.user_id);
     if (!token) return { ok: false, reason: "no_token" };
 
     const response = await fetch(githubCommentUrl(pr.repository, args), {
@@ -1030,6 +1033,7 @@ export const remove = mutation({
         pr_id: comment.pull_request_id,
         github_comment_id: comment.github_comment_id,
         file_path: comment.file_path,
+        user_id: comment.author_user_id ?? userId,
       });
     }
     return { ok: true };

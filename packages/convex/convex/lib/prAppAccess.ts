@@ -1,0 +1,54 @@
+// The token a webhook (or the shepherd) reads a team's pull request with: the
+// team's GitHub App installation, and nothing else. A teammate's personal token
+// is never a stand-in for it, so a pull request nobody started cannot make
+// calls as someone who never asked. When the App cannot serve, the pull request
+// row says why (github_app_access) and its page shows the install prompt.
+
+import { internal } from "../_generated/api";
+import type { Id } from "../_generated/dataModel";
+
+export type PrAppAccess = "none" | "failing";
+
+type ActionCtx = { runQuery: (ref: any, args: any) => Promise<any>; runMutation: (ref: any, args: any) => Promise<any>; runAction: (ref: any, args: any) => Promise<any> };
+
+/** An installation token for the pull request's repository, or null with the reason recorded on the row. `current` is the row's present state: the write is skipped when it already says so. */
+export async function installationTokenForPR(
+  ctx: ActionCtx,
+  pr: { _id: Id<"pull_requests">; repository: string; team_id: Id<"teams">; github_app_access?: PrAppAccess },
+  current: PrAppAccess | undefined = pr.github_app_access,
+): Promise<string | null> {
+  const record = async (state: PrAppAccess | undefined) => {
+    if (state === current) return;
+    // The note is for the page: failing to write it must not cost the read it describes.
+    try {
+      await ctx.runMutation(internal.pull_requests.setGithubAppAccess, { pr_id: pr._id, state });
+    } catch (error) {
+      console.error("Failed to record GitHub App access:", error);
+    }
+  };
+  const installation = await ctx.runQuery(internal.githubApp.getInstallationForRepoInTeam, { repository: pr.repository, team_id: pr.team_id });
+  if (!installation) {
+    await record("none");
+    return null;
+  }
+  try {
+    const { token }: { token: string } = await ctx.runAction(internal.githubApp.getInstallationToken, { installation_id: installation.installation_id });
+    await record(undefined);
+    return token;
+  } catch (error) {
+    console.error("Failed to get installation token:", error);
+    await record("failing");
+    return null;
+  }
+}
+
+/**
+ * The token a comment mirror acts with: the team's installation, else the comment author's own GitHub token. Another
+ * member's token is never a stand-in, and neither is the pull request author's fallback (a read-only convenience).
+ */
+export async function mirrorTokenFor(ctx: ActionCtx, prId: Id<"pull_requests">, authorUserId: Id<"users"> | undefined): Promise<string | null> {
+  const app: string | null = await ctx.runAction(internal.prShepherd.tokenForPR, { pr_id: prId });
+  if (app || !authorUserId) return app;
+  const person: { github_token: string | null } | null = await ctx.runQuery(internal.reviews.reviewerFor, { user_id: authorUserId, pull_request_id: prId });
+  return person?.github_token ?? null;
+}

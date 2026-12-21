@@ -160,6 +160,7 @@ function actorFrom(payload: any): { actor_login?: string; actor_avatar_url?: str
 
 import { resolveTeamForRepository } from "./lib/repoTeam";
 import { syncPRCommits } from "./lib/prCommitsSync";
+import { installationTokenForPR } from "./lib/prAppAccess";
 export { resolveTeamForRepository };
 
 /**
@@ -413,23 +414,9 @@ export const processPROpenedEvent = internalAction({
 
     let filesSynced = false;
     if (result.pr_id) {
-      let token = result.github_access_token;
-
-      const installation = result.team_id ? await ctx.runQuery(internal.githubApp.getInstallationForRepoInTeam, {
-        repository: repositoryFullName,
-        team_id: result.team_id,
-      }) : null;
-
-      if (installation) {
-        try {
-          const tokenResult = await ctx.runAction(internal.githubApp.getInstallationToken, {
-            installation_id: installation.installation_id,
-          });
-          token = tokenResult.token;
-        } catch (error) {
-          console.error("Failed to get installation token, falling back to user token:", error);
-        }
-      }
+      const row = await ctx.runQuery(internal.githubWebhooks.getPRByGithubId, { github_pr_id: pr.id });
+      // The team's installation only: the session owners' token in `result` is for what their sessions post.
+      const token = row ? await installationTokenForPR(ctx, row) : null;
 
       if (token) {
         try {
@@ -511,33 +498,11 @@ export const processPRSynchronizeEvent = internalAction({
     });
     await postApprovalFromAction(ctx, repositoryFullName, prNumber);
 
-    let token: string | null = null;
-
-    const installation = await ctx.runQuery(internal.githubApp.getInstallationForRepoInTeam, {
-      repository: repositoryFullName,
-      team_id: prData.team_id as Id<"teams">,
-    });
-
-    if (installation) {
-      try {
-        const tokenResult = await ctx.runAction(internal.githubApp.getInstallationToken, {
-          installation_id: installation.installation_id,
-        });
-        token = tokenResult.token;
-      } catch (error) {
-        console.error("Failed to get installation token:", error);
-      }
-    }
-
-    if (!token) {
-      token = await ctx.runQuery(internal.githubWebhooks.getTokenForPR, {
-        pr_id: prData._id,
-      });
-    }
+    const token = await installationTokenForPR(ctx, prData);
 
     if (!token) {
       await ctx.runMutation(internal.githubWebhooks.markEventProcessed, { event_id: args.event_id });
-      return { success: false, reason: "No GitHub token available" };
+      return { success: false, reason: "GitHub App not available for this repository" };
     }
 
     try {
@@ -1796,27 +1761,28 @@ export const getPRByGithubId = internalQuery({
   },
 });
 
-export const getTokenForPR = internalQuery({
+/**
+ * The pull request author's own GitHub token, for the one fallback a read keeps when no App installation serves:
+ * the author is the codecast user behind `author_github_username` (a member of the team) and owns a session linked
+ * to the pull request. A linked session of anyone else (`isConversationLinkable` admits a teammate's team-visible
+ * one) never lends its owner's token.
+ */
+export const getAuthorTokenForPR = internalQuery({
   args: {
     pr_id: v.id("pull_requests"),
   },
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<string | null> => {
     const pr = await ctx.db.get(args.pr_id);
-    if (!pr || pr.linked_session_ids.length === 0) {
-      return null;
-    }
-
+    if (!pr || pr.linked_session_ids.length === 0) return null;
+    const authorId: Id<"users"> | null = await resolveActorUserIdForTeam(ctx, pr.team_id, pr.author_github_username);
+    if (!authorId) return null;
     for (const sessionId of pr.linked_session_ids) {
       const conversation = await ctx.db.get(sessionId);
-      if (conversation) {
-        const user = await ctx.db.get(conversation.user_id);
-        if (user?.github_access_token) {
-          return user.github_access_token;
-        }
+      if (conversation && String(conversation.user_id) === String(authorId)) {
+        return (await ctx.db.get(authorId))?.github_access_token ?? null;
       }
     }
-
-    return await teamMemberGithubToken(ctx, pr.team_id);
+    return null;
   },
 });
 
@@ -1893,7 +1859,7 @@ export const matchPRToConversation = internalMutation({
     const teamId = await resolveTeamForRepository(ctx, args.repository);
     if (!teamId) {
       await ctx.db.patch(args.event_id, { processed: true });
-      return { matched_conversation_id: null, pr_id: null, github_access_token: null, team_id: null };
+      return { matched_conversation_id: null, pr_id: null, team_id: null };
     }
 
     // Only sessions the author owns or the team may read. Linked sessions are
@@ -1901,17 +1867,6 @@ export const matchPRToConversation = internalMutation({
     // posted with its owner's token.
     const authorId = await resolveActorUserIdForTeam(ctx, teamId, args.author_username);
     const conversations = await linkableSessionsOnBranch(ctx, args.head_ref, { userId: authorId, teamId }, 50);
-
-    let githubAccessToken: string | null = null;
-    for (const conversation of conversations) {
-      const user = await ctx.db.get(conversation.user_id);
-      if (user?.github_access_token) {
-        githubAccessToken = user.github_access_token;
-        break;
-      }
-    }
-
-    if (!githubAccessToken) githubAccessToken = await teamMemberGithubToken(ctx, teamId);
 
     // GitHub redelivers, and a reopened pull request arrives as `opened` again.
     const existing = await ctx.db
@@ -2009,7 +1964,6 @@ export const matchPRToConversation = internalMutation({
     return {
       matched_conversation_id: shepherd?._id ?? null,
       pr_id: prId,
-      github_access_token: githubAccessToken,
       team_id: teamId,
     };
   },
@@ -2294,22 +2248,3 @@ export const pruneWebhookEvents = internalMutation({
     return old.length;
   },
 });
-
-/**
- * A GitHub token of someone who is in the team today, or null. Read from the
- * team's membership rows: `users.team_id` is a person's home-team pointer, so
- * filtering the users table on it scanned every user and missed members whose
- * home is another team while admitting people who had left.
- */
-export async function teamMemberGithubToken(ctx: { db: any }, teamId: Id<"teams"> | undefined): Promise<string | null> {
-  if (!teamId) return null;
-  const memberships = await ctx.db
-    .query("team_memberships")
-    .withIndex("by_team_id", (q: any) => q.eq("team_id", teamId))
-    .collect();
-  for (const membership of memberships) {
-    const member = await ctx.db.get(membership.user_id);
-    if (member?.github_access_token) return member.github_access_token;
-  }
-  return null;
-}
