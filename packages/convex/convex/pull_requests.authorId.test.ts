@@ -87,6 +87,43 @@ describe("resolveActorUserIdForTeam by login alone", () => {
   });
 });
 
+describe("one person with two rows", () => {
+  // GitHub org sync makes a placeholder row for a person (no email, owns no sessions). When they sign in later
+  // the account row holds the same login and the same github_id.
+  const placeholder = { _id: "placeholder", github_username: "ana", github_id: "100" };
+  const account = { _id: "account", github_username: "ana", github_id: "100", email: "ana@example.com" };
+  const both = [member("1", "placeholder"), member("2", "account")];
+
+  test("by login alone, rows that share a github_id are one person and the row with an email wins", async () => {
+    expect(await resolve([placeholder, account], both, "ana")).toBe("account");
+    expect(await resolve([account, placeholder], [member("2", "account"), member("1", "placeholder")], "ana")).toBe("account");
+  });
+
+  test("by login alone, rows that all lack a github_id are one person and the row with an email wins", async () => {
+    const bare = [{ _id: "placeholder", github_username: "ana" }, { _id: "account", github_username: "ana", email: "ana@example.com" }];
+    expect(await resolve(bare, both, "ana")).toBe("account");
+  });
+
+  test("by login alone, one row with a github_id and one without are not provably one person", async () => {
+    const mixed = [{ _id: "placeholder", github_username: "ana" }, account];
+    expect(await resolve(mixed, both, "ana")).toBeNull();
+  });
+
+  test("by id, the row with an email wins over the placeholder listed first", async () => {
+    expect(await resolve([placeholder, account], both, "ana", 100)).toBe("account");
+    expect(await resolve([placeholder, account], both, "someone-else", "100")).toBe("account");
+  });
+
+  test("by id, a placeholder alone still resolves", async () => {
+    expect(await resolve([placeholder], [member("1", "placeholder")], "ana", 100)).toBe("placeholder");
+  });
+
+  test("two rows with the same login and different github_ids stay null even when one has an email", async () => {
+    const users = [{ _id: "a", github_username: "ana", github_id: "100", email: "a@example.com" }, { _id: "b", github_username: "ana", github_id: "200" }];
+    expect(await resolve(users, [member("1", "a"), member("2", "b")], "ana")).toBeNull();
+  });
+});
+
 describe("the payload id reaches the resolver", () => {
   test("a merge records the activity for the id's person, not the old login's", async () => {
     const users = [

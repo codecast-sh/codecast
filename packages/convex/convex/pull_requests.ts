@@ -74,7 +74,9 @@ const LOGIN_MATCH_CAP = 10;
  * (a webhook payload carries it) the person is the team member whose `github_id` equals it, and a row with that
  * login but a different stored id is never them. A row with the login and no stored id (an older account) counts
  * only when no row anywhere holds the id. Without an id (a stored pull request keeps only the login) every row
- * with the login is considered, and when more than one team member has it the answer is null, not a guess.
+ * with the login is considered, and when team members with different `github_id`s share it the answer is null, not
+ * a guess. Rows that agree on the id (or all lack one) are one person, such as the placeholder GitHub org sync makes
+ * and the row they later sign in with: the one with an email wins, since it is the one that owns sessions.
  */
 export async function resolveActorUserIdForTeam(
   ctx: any,
@@ -94,7 +96,9 @@ export async function resolveActorUserIdForTeam(
       .query("users")
       .withIndex("by_github_id", (q: any) => q.eq("github_id", id))
       .take(LOGIN_MATCH_CAP);
-    for (const user of byId) if (await inTeam(user._id)) return user._id;
+    const idMembers: any[] = [];
+    for (const user of byId) if (await inTeam(user._id)) idMembers.push(user);
+    if (idMembers.length > 0) return (idMembers.find((u) => u.email) ?? idMembers[0])._id;
     if (byId.length > 0) return null;
   }
 
@@ -107,7 +111,9 @@ export async function resolveActorUserIdForTeam(
     if (id && user.github_id) continue;
     if (await inTeam(user._id)) members.push(user);
   }
-  return members.length === 1 ? members[0]._id : null;
+  if (members.length === 0) return null;
+  if (new Set(members.map((u) => String(u.github_id ?? ""))).size > 1) return null;
+  return (members.find((u) => u.email) ?? members[0])._id;
 }
 
 export const create = internalMutation({
