@@ -77,7 +77,7 @@ export function explainAskFailure(message: string, shortId: string): string {
   }
   if (/asked a lot this hour/i.test(message)) return `${message}. Meanwhile ${read}`;
   if (/credit balance|billing/i.test(message)) {
-    return `${message}. This is the codecast server's model account, not yours or your team's, and the maintainers have been told. It needs the server fixed; try again later. Meanwhile ${read}`;
+    return `${message}. This is the model account of the codecast server you are signed in to, not your own Claude login; whoever runs that server needs to add credit. Try again later. Meanwhile ${read}`;
   }
   const permanent = /answered 40[0-4]\b|invalid.*api.?key|authenticat|permission|not allowed|refus|prompt is too long|BAA|no model key/i;
   if (permanent.test(message)) return `${message}. Retrying will not help; ${read}`;

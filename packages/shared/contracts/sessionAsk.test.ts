@@ -12,16 +12,13 @@ describe("explainAskFailure", () => {
     expect(out).toContain("cast read jx7abcd -n 20");
   });
 
-  test("a billing refusal says it is the server's model account and to try later", () => {
+  test("a billing refusal says it is the signed-in server's model account and to try later", () => {
     const out = explainAskFailure("The model did not answer (the model API answered 400: Your credit balance is too low)", "jx7abcd");
-    expect(out).toContain("codecast server's model account");
-    expect(out).toContain("maintainers have been told");
-    expect(out).toContain("needs the server fixed; try again later");
+    expect(out).toContain("This is the model account of the codecast server you are signed in to, not your own Claude login; whoever runs that server needs to add credit. Try again later.");
     expect(out).toContain("cast read jx7abcd -n 20");
     expect(out).toContain('cast read jx7abcd --grep "<text>"');
     expect(out).not.toContain("Retrying will not help");
     expect(out).not.toContain("retry in about");
-    expect(out).toContain("not yours or your team's");
   });
 
   test("other permanent failures still say retrying will not help", () => {
