@@ -33,6 +33,10 @@ function copyStep(pane: string): { row: RegExp; dialog: string } | null {
   return { row, dialog: refused ? "the other-account dialog" : "the copy-session dialog" };
 }
 
+/** Printed when `cast config set claude_account_copy_auto true` turns the setting on. */
+export const ACCOUNT_COPY_AUTO_WARNING =
+  "Note: a copied session shares its history with the account now signed in, including across organizations.";
+
 export function isAccountCopyDialog(pane: string): boolean {
   return copyStep(pane) !== null;
 }
