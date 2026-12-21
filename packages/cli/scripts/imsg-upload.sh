@@ -28,3 +28,15 @@ actual=$(shasum -a 256 "$dir/imsg" | awk '{print $1}')
 key="imsg/$sha/imsg"
 bun "$(dirname "$0")/r2-put.ts" "$R2_BUCKET" "$key=$dir/imsg" --if-absent | sed 's/^/imsg: /'
 echo "imsg: https://dl.codecast.sh/$key"
+
+# Index it by the source commit it was built from (imsg.source), so the next
+# release from the same commit takes these signed bytes instead of signing a
+# new copy with a new hash (imsg-release.ts reuseImsgRelease).
+if [[ -f "$dir/imsg.source" ]]; then
+  source_commit=$(tr -d '[:space:]' < "$dir/imsg.source")
+  [[ "$source_commit" =~ ^[0-9a-f]{40}$ ]] || { echo "imsg.source is not a commit: $source_commit" >&2; exit 1; }
+  index=$(mktemp)
+  jq -c '{version, sha256, size}' "$dir/imsg.json" > "$index"
+  bun "$(dirname "$0")/r2-put.ts" "$R2_BUCKET" "imsg/source/$source_commit.json=$index" | sed 's/^/imsg: /'
+  rm -f "$index"
+fi
