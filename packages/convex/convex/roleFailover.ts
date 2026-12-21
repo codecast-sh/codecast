@@ -12,7 +12,8 @@
 // back. With no host to move to, the owner gets the line once and nothing
 // moves.
 import { v } from "convex/values";
-import { internalMutation, mutation } from "./functions";
+import { internal } from "./_generated/api";
+import { internalAction, internalMutation, internalQuery, mutation } from "./functions";
 import type { Id } from "./_generated/dataModel";
 import { getAuthenticatedUserId } from "./pendingMessages";
 import { isBelowMinimum } from "@platform/flags";
@@ -142,21 +143,27 @@ async function tellOwner(ctx: any, role: any, anchor: any, ownerId: Id<"users">,
 
 export type FailoverOutcome = { role_id: Id<"org_roles">; handle: string; reason: RoleFailoverReason; moved: boolean; to?: string };
 
-/** Judge one role's standing session and act. Returns what it did, or null
- *  when the host serves, nothing waits, or the role moved recently. */
-export async function performRoleFailover(ctx: any, role: any, now: number, minCliVersion: string | null): Promise<FailoverOutcome | null> {
-  if (role.status !== "active") return null;
+type Trouble = { conv: any; device: Probe | null; reason: RoleFailoverReason; last: RoleFailover | undefined };
+type Verdict = { clearLine: boolean; trouble: Trouble | null };
+
+/**
+ * What one role needs, read only: `clearLine` when its failover line is no
+ * longer true, `trouble` when its host cannot serve while work waits.
+ */
+async function judgeRole(ctx: any, role: any, now: number, minCliVersion: string | null): Promise<Verdict> {
+  if (role.status !== "active") return { clearLine: false, trouble: null };
   let last: RoleFailover | undefined = role.failover;
+  let clearLine = false;
   const conv = await standingConversationOf(ctx, role);
   // A move's line says where the standing session sits. Once the session sits
   // anywhere else (moved by hand, back from a cloud host, by any path) the
   // line is false and its Move back points at the wrong place, so it goes.
   if (last?.to && conv && conv.owner_device_id !== last.to.device_id) {
-    await ctx.db.patch(role._id, { failover: undefined });
+    clearLine = true;
     last = undefined;
   }
-  if (last?.to && now - last.at < ROLE_FAILOVER_COOLDOWN_MS) return null;
-  if (!conv?.owner_device_id || conv.register_only || conv.status !== "active") return null;
+  if (last?.to && now - last.at < ROLE_FAILOVER_COOLDOWN_MS) return { clearLine, trouble: null };
+  if (!conv?.owner_device_id || conv.register_only || conv.status !== "active") return { clearLine, trouble: null };
   const roster: Probe[] = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", conv.user_id)).collect();
   const device = roster.find((d) => d.device_id === conv.owner_device_id) ?? null;
   const reason = hostTrouble(device, conv, { now, roster, minCliVersion, lastFailoverAt: last?.at ?? 0 });
@@ -164,10 +171,19 @@ export async function performRoleFailover(ctx: any, role: any, now: number, minC
     // A stuck line is about the host as it was; once the session's host
     // serves again the role is no longer stuck. A move (with `to`) stays, for
     // its move-back.
-    if (last && !last.to) await ctx.db.patch(role._id, { failover: undefined });
-    return null;
+    return { clearLine: clearLine || (!!last && !last.to), trouble: null };
   }
-  if ((await queuedCount(ctx, conv._id)) === 0) return null;
+  if ((await queuedCount(ctx, conv._id)) === 0) return { clearLine, trouble: null };
+  return { clearLine, trouble: { conv, device, reason, last } };
+}
+
+/** Judge one role's standing session and move it off a host in trouble.
+ *  Returns what it did, or null when the host serves, nothing waits, or the
+ *  role moved recently. A false line is clearFalseLine's to clear. */
+async function performRoleFailover(ctx: any, role: any, now: number, minCliVersion: string | null): Promise<FailoverOutcome | null> {
+  const { trouble } = await judgeRole(ctx, role, now, minCliVersion);
+  if (!trouble) return null;
+  const { conv, device, reason, last } = trouble;
 
   const ownerId = await roleOwnerOf(ctx, role);
   const mayMove = (await userCanAdminRole(ctx, ownerId, role)) && !!(await findPullableConversation(ctx, ownerId, String(conv._id)));
@@ -194,26 +210,65 @@ const asFailover = (row: any): RoleFailover => ({
   ...(row.to ? { to: { ...row.to, user_id: String(row.to.user_id) } } : {}),
 });
 
-export async function performRoleFailoverSweep(ctx: any, now = Date.now()): Promise<{ checked: number; outcomes: FailoverOutcome[] }> {
-  const roles: any[] = await ctx.db.query("org_roles").filter((q: any) => q.eq(q.field("status"), "active")).take(SWEEP_ROLES_CAP);
-  const minCliVersion = await getSystemConfig(ctx, "min_cli_version");
-  const outcomes: FailoverOutcome[] = [];
-  for (const role of roles) {
-    try {
-      const out = await performRoleFailover(ctx, role, now, minCliVersion);
-      if (out) outcomes.push(out);
-    } catch (e) {
-      // The move refuses before it writes (authorization, an unknown device),
-      // so one role's refusal leaves nothing half done and the rest still run.
-      console.error(`[roleFailover] @${role.handle}: ${e instanceof Error ? e.message : String(e)}`);
-    }
-  }
-  return { checked: roles.length, outcomes };
-}
+// The sweep runs in two halves. A query judges every role and names the ones
+// that need something; then each of those is judged again and settled in its
+// own short mutations: clearing a false line commits apart from the move, so
+// a refused move cannot bring the line back. One mutation doing both read every role's session and
+// every machine of its owner, which heartbeats and messages write all the
+// time, so under load it lost each retry and nothing failed over for 50
+// minutes at a stretch (2026-12-21 17:03 to 17:56 UTC).
+type PlannedRole = { id: Id<"org_roles">; handle: string; clearLine: boolean; trouble: boolean };
 
-export const sweep = internalMutation({
-  args: {},
-  handler: async (ctx) => performRoleFailoverSweep(ctx),
+export const planSweep = internalQuery({
+  args: { now: v.number() },
+  handler: async (ctx, { now }): Promise<{ checked: number; roles: PlannedRole[] }> => {
+    const active: any[] = await ctx.db.query("org_roles").filter((q: any) => q.eq(q.field("status"), "active")).take(SWEEP_ROLES_CAP);
+    const minCliVersion = await getSystemConfig(ctx, "min_cli_version");
+    const roles: PlannedRole[] = [];
+    for (const role of active) {
+      const { clearLine, trouble } = await judgeRole(ctx, role, now, minCliVersion);
+      if (clearLine || trouble) roles.push({ id: role._id, handle: role.handle, clearLine, trouble: !!trouble });
+    }
+    return { checked: active.length, roles };
+  },
+});
+
+export const clearFalseLine = internalMutation({
+  args: { role_id: v.id("org_roles"), now: v.number() },
+  handler: async (ctx, { role_id, now }): Promise<void> => {
+    const role = await ctx.db.get(role_id);
+    if (role && (await judgeRole(ctx, role, now, await getSystemConfig(ctx, "min_cli_version"))).clearLine) await ctx.db.patch(role_id, { failover: undefined });
+  },
+});
+
+export const failOverRole = internalMutation({
+  args: { role_id: v.id("org_roles"), now: v.number() },
+  handler: async (ctx, { role_id, now }): Promise<FailoverOutcome | null> => {
+    const role = await ctx.db.get(role_id);
+    return role ? performRoleFailover(ctx, role, now, await getSystemConfig(ctx, "min_cli_version")) : null;
+  },
+});
+
+export const sweep = internalAction({
+  args: { now: v.optional(v.number()) },
+  handler: async (ctx, args): Promise<{ checked: number; outcomes: FailoverOutcome[] }> => {
+    const now = args.now ?? Date.now();
+    const plan: { checked: number; roles: PlannedRole[] } = await ctx.runQuery(internal.roleFailover.planSweep, { now });
+    const outcomes: FailoverOutcome[] = [];
+    for (const { id, handle, clearLine, trouble } of plan.roles) {
+      try {
+        if (clearLine) await ctx.runMutation(internal.roleFailover.clearFalseLine, { role_id: id, now });
+        if (!trouble) continue;
+        const out: FailoverOutcome | null = await ctx.runMutation(internal.roleFailover.failOverRole, { role_id: id, now });
+        if (out) outcomes.push(out);
+      } catch (e) {
+        // One role's refusal or lost retries roll back that role alone; the
+        // next pass tries it again.
+        console.error(`[roleFailover] @${handle}: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+    return { checked: plan.checked, outcomes };
+  },
 });
 
 /**

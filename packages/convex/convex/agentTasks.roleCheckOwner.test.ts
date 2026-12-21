@@ -23,7 +23,7 @@ import { anyApi } from "convex/server";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
 import { hashToken } from "./apiTokens";
-import { ROLE_FAILOVER_QUIET_MS, performRoleFailoverSweep } from "./roleFailover";
+import { ROLE_FAILOVER_QUIET_MS } from "./roleFailover";
 import { ensureRoleRoutine } from "./orgRoles";
 import { applyReactivate } from "./lib/agentTaskRows";
 
@@ -88,7 +88,7 @@ async function fireAs(t: any, token: string, taskId: any, convId: any): Promise<
 
 test("a standing session moved to another account takes its role check along, and the new runner's daemon injects it", async () => {
   const w = await world();
-  const out = await w.t.run((ctx: any) => performRoleFailoverSweep(ctx, w.now));
+  const out = await w.t.action(anyApi.roleFailover.sweep, { now: w.now });
   expect(out.outcomes).toEqual([expect.objectContaining({ handle: "agent-quality", moved: true, to: "ashot-cloud" })]);
   expect(String((await w.t.run((ctx: any) => ctx.db.get(w.conv))).user_id)).toBe(String(w.seed.ashot));
 
