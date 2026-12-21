@@ -28,6 +28,7 @@ import {
 } from "../../../components/settings/ui";
 import { RecapDefaultRow } from "../../../components/settings/RecapDefaultRow";
 import { ClearOnPrRows } from "../../../components/settings/ClearOnPrRows";
+import { TelemetryOptOutSection } from "../../../components/settings/TelemetryOptOutSection";
 
 export default function ProfilePage() {
   const { user } = useCurrentUser();
@@ -37,6 +38,7 @@ export default function ProfilePage() {
       <ProfileSection key={user._id} user={user} />
       <AppearanceSection />
       <InterfaceSection />
+      <TelemetryOptOutSection />
       <DaemonSection user={user} />
       <PublicProfileSection user={user} />
     </SettingsPanel>
