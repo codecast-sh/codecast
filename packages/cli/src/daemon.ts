@@ -35351,7 +35351,7 @@ export async function runWatchdog(): Promise<void> {
     }
   }
 
-  const sendWatchdogLog = (level: string, message: string) => postCliLog(siteUrl, config.auth_token, level, message, { cli_version: `${version}-watchdog` });
+  const sendWatchdogLog = (level: string, message: string) => postCliLog(siteUrl, config.auth_token!, level, message, { cli_version: `${version}-watchdog` });
 
   // 2b. If process is alive, check if event loop is actually responsive.
   // The tick freezes during system sleep exactly like a wedged loop, and this
