@@ -10,6 +10,7 @@ import { ATOMIC_INSERT } from "../humanInput.js";
 import { freePort } from "../instance.js";
 import { startBridgeHost, type RunningHost } from "./host.js";
 import { FakeExtension, TEST_TOKEN as TOKEN } from "./host.testutil.js";
+import { followExpression } from "./linkFollow.js";
 import { targetIdOfTab } from "./protocol.js";
 
 let host: RunningHost | null = null;
@@ -62,17 +63,17 @@ describe("bridge host input to the human's Chrome", () => {
     let unreachable: string | undefined;
     ext.cdpResult = (method, params) => {
       if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "F", loaderId: loader, url: "https://shop.example.net/a", ...(unreachable ? { unreachableUrl: unreachable } : {}) } } };
-      if (method === "Runtime.evaluate" && String(params?.expression).startsWith("location.assign(")) {
+      if (method === "Runtime.evaluate" && String(params?.expression).includes("location.assign(")) {
         setTimeout(() => (loader = `L${Number(loader.slice(1)) + 1}`), 30);
-        return { result: { type: "undefined" } };
+        return { result: { type: "string", value: "loading" } };
       }
       return undefined;
     };
     const { conn, sessionId } = await attach(h.port, 7);
 
     expect(await conn.send("Page.navigate", { url: "https://shop.example.net/s?k=milk" }, sessionId)).toEqual({ frameId: "F", loaderId: "L2" });
-    const assign = ext.seen.find((m) => m.op === "cdp" && m.method === "Runtime.evaluate" && String(m.params.expression).startsWith("location.assign("))!;
-    expect(assign.params).toMatchObject({ expression: 'location.assign("https://shop.example.net/s?k=milk")', userGesture: true });
+    const assign = ext.seen.find((m) => m.op === "cdp" && m.method === "Runtime.evaluate" && String(m.params.expression).includes("location.assign("))!;
+    expect(assign.params).toMatchObject({ expression: followExpression("https://shop.example.net/s?k=milk"), userGesture: true });
 
     unreachable = "https://shop.example.net/down";
     expect(await conn.send("Page.navigate", { url: "https://shop.example.net/down" }, sessionId)).toEqual({ frameId: "F", loaderId: "L3", errorText: "net::ERR_FAILED" });
