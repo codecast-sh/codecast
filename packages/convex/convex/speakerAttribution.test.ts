@@ -55,6 +55,27 @@ describe("who reads a recording (sd-7532)", () => {
     expect(await reads(t, ids, ids.mate)).toBe(false);
   });
 
+  test("confirming a wrong match and then correcting it takes the reading back too", async () => {
+    const { t, ids, as } = await world();
+    await t.run((ctx) => ctx.db.patch(ids.rec, { recorded_people: [ids.mate] }));
+    await as(ids.owner).mutation(api.transcripts.confirmSpeaker, { transcript_id: ids.rec, key: "spk:1" });
+    expect(await reads(t, ids, ids.mate)).toBe(true);
+    await as(ids.owner).mutation(api.transcripts.assignSpeaker, { transcript_id: ids.rec, key: "spk:1", clear: true });
+    expect(await reads(t, ids, ids.mate)).toBe(false);
+  });
+
+  test("an identified teammate reads a recording but cannot open its public link; its recorder can", async () => {
+    const { t, ids } = await world();
+    await t.run((ctx) => ctx.db.patch(ids.rec, { recorded_people: [ids.mate] }));
+    const { writeObjectShareLink } = await import("./publicShare");
+    const link = (who: any) => t.run((ctx) => writeObjectShareLink(ctx as any, who, "call", String(ids.rec), "3f2b6c1e-8a4d-4e2b-9c1a-7d5e4f3a2b10"));
+    expect(await reads(t, ids, ids.mate)).toBe(true);
+    await expect(link(ids.mate)).rejects.toThrow(/Only the person who recorded this/);
+    expect((await t.run((ctx) => ctx.db.get(ids.rec)))!.share_token).toBeUndefined();
+    await link(ids.owner);
+    expect((await t.run((ctx) => ctx.db.get(ids.rec)))!.share_token).toBeTruthy();
+  });
+
   test("a teammate who was in the recording's Slack huddle keeps reading it after a correction", async () => {
     const { t, ids, as } = await world();
     await t.run(async (ctx) => {
