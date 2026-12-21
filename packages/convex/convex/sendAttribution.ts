@@ -23,12 +23,17 @@ async function freshComposerDrafts(ctx: { db: any }, conversationId: Id<"convers
     .query("doc_presence")
     .withIndex("by_doc", (q: any) => q.eq("doc_id", `compose:${conversationId}`))
     .collect();
-  return drafts.filter((p: any) => p.updated_at > Date.now() - 30_000);
+  const live = drafts.filter((p: any) => p.updated_at > Date.now() - 30_000);
+  return Promise.all(live.map(async (p: any) => ({ ...p, public_name: publicPersonLabel(await ctx.db.get(p.user_id)) })));
 }
 
+// A part names its author the way the composer showed them. A share-link
+// guest's presence row reads as their public label (docSync.listPresence), so
+// that label (public_name) vouches as well as the name stored on the row; the
+// draft text must match either way.
 const partVouched = (fresh: any[], senderName: string | undefined, part: { from: string; body: string }): boolean =>
   part.from === senderName
-    || fresh.some((p: any) => p.user_name === part.from && (p.draft_text ?? "").trim() === part.body);
+    || fresh.some((p: any) => (p.user_name === part.from || p.public_name === part.from) && (p.draft_text ?? "").trim() === part.body);
 
 const USER_PART_RE = /<user-message\s+from="([^"]*)"[^>]*>([\s\S]*?)<\/user-message>/g;
 
