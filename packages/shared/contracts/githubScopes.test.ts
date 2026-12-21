@@ -64,6 +64,14 @@ describe("a token stored before scopes were recorded", () => {
     expect(githubConnectOffer({ github_id: "1", github_scopes: githubGrantedScopes(legacy) }, "repo")).toBeNull();
     expect(githubConnectOffer({ github_id: "1", github_scopes: githubGrantedScopes(legacy) }, "read:org")).toBeNull();
   });
+  test("a user row cached before the field existed offers nothing until the live row arrives", () => {
+    // No github_scopes key at all: the app's IndexedDB copy from before this change.
+    expect(githubConnectOffer({ github_id: "1" }, "repo")).toBeNull();
+    expect(githubConnectOffer({ github_id: "1", github_scopes: null }, "read:org")).toBeNull();
+    // The server always says: an explicit basic list is basic, an explicit empty list is no token.
+    expect(githubConnectOffer({ github_id: "1", github_scopes: ["read:user", "user:email"] }, "repo")).toBe("connect");
+    expect(githubConnectOffer({ github_id: "1", github_scopes: [] }, "repo")).toBe("connect");
+  });
   test("no token holds no scopes, whatever is recorded beside it", () => {
     expect(githubGrantedScopes({})).toEqual([]);
     expect(githubGrantedScopes({ github_scopes: ["repo"] })).toEqual([]);

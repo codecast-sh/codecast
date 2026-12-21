@@ -75,14 +75,18 @@ export function githubTokenFor(user: GithubTokenHolder, need: GithubNeed): strin
  * and linking first when it is not linked. `user` is the signed-in row as the
  * app reads it, whose `github_scopes` already holds the effective scopes
  * (users.getCurrentUser), so a token from before scopes were recorded reads as
- * the wide grant it is.
+ * the wide grant it is. A row with no `github_scopes` field at all is one the
+ * app cached before that field existed: it reads as the same legacy wide grant
+ * the server gives it, until the live query replaces it, so it never shows a
+ * legacy user "profile only" for a moment. The server always sends the field
+ * (an empty list for no token), so a basic-only person says so explicitly.
  */
 export function githubConnectOffer(
   user: { github_id?: string | null; github_scopes?: readonly string[] | null } | null | undefined,
   need: GithubNeed,
 ): "link" | "connect" | null {
   if (!user?.github_id) return "link";
-  return githubScopeGranted(user.github_scopes ?? [], need) ? null : "connect";
+  return githubScopeGranted(user.github_scopes ?? GITHUB_LEGACY_SCOPES, need) ? null : "connect";
 }
 
 /** The fields of a user row (as stored) the refusal wording reads. */
