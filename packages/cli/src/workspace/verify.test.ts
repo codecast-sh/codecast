@@ -26,10 +26,11 @@ afterAll(() => fs.rmSync(fakeDir, { recursive: true, force: true }));
 // A `cast` that logs each call's arguments and exits with the next code from the list. Its help names --elsewhere only
 // when FAKE_CAST_ELSEWHERE is set, as a cast from before ct-112974 does not, and a help call is not an ask. An ask
 // writes a line to stdout and FAKE_CAST_STDERR (when set) to stderr, then the n-th ask's own stdout and stderr when
-// the case gives them (`said`).
+// the case gives them (`said`). An ask run with NODE_OPTIONS logs them after its arguments. The ask's number is
+// arithmetic, since macOS's wc pads its count with spaces and the n-th files were never found there.
 fs.writeFileSync(
   path.join(fakeDir, "cast"),
-  '#!/usr/bin/env bash\nif [ "$2" = "--help" ]; then [ -n "$FAKE_CAST_ELSEWHERE" ] && echo "  --elsewhere  check on a host with room"; exit 0; fi\necho "$*" >> "$FAKE_CAST_LOG"\necho "asked: $*"\nn=$(wc -l < "$FAKE_CAST_LOG")\n[ -n "$FAKE_CAST_SLEEP" ] && [ "$n" -ge "${FAKE_CAST_SLEEP_FROM:-1}" ] && sleep "$FAKE_CAST_SLEEP"\n[ -n "$FAKE_CAST_STDERR" ] && echo "$FAKE_CAST_STDERR" >&2\n[ -f "$FAKE_CAST_EXITS.out$n" ] && cat "$FAKE_CAST_EXITS.out$n"\n[ -f "$FAKE_CAST_EXITS.err$n" ] && cat "$FAKE_CAST_EXITS.err$n" >&2\nexit "$(sed -n "${n}p" "$FAKE_CAST_EXITS")"\n',
+  '#!/usr/bin/env bash\nif [ "$2" = "--help" ]; then [ -n "$FAKE_CAST_ELSEWHERE" ] && echo "  --elsewhere  check on a host with room"; exit 0; fi\necho "$*${NODE_OPTIONS:+ NODE_OPTIONS=$NODE_OPTIONS}" >> "$FAKE_CAST_LOG"\necho "asked: $*"\nn=$(($(wc -l < "$FAKE_CAST_LOG")))\n[ -n "$FAKE_CAST_SLEEP" ] && [ "$n" -ge "${FAKE_CAST_SLEEP_FROM:-1}" ] && sleep "$FAKE_CAST_SLEEP"\n[ -n "$FAKE_CAST_STDERR" ] && echo "$FAKE_CAST_STDERR" >&2\n[ -f "$FAKE_CAST_EXITS.out$n" ] && cat "$FAKE_CAST_EXITS.out$n"\n[ -f "$FAKE_CAST_EXITS.err$n" ] && cat "$FAKE_CAST_EXITS.err$n" >&2\nexit "$(sed -n "${n}p" "$FAKE_CAST_EXITS")"\n',
   { mode: 0o755 },
 );
 
@@ -46,7 +47,7 @@ function verify(exits: number[], opts: { elsewhere?: boolean; stderr?: string; e
   const r = spawnSync("bash", ["-c", readVerifyCommand(REPO)!], {
     cwd: REPO,
     encoding: "utf-8",
-    env: { ...process.env, PATH: `${fakeDir}:${process.env.PATH}`, FAKE_CAST_LOG: log, FAKE_CAST_EXITS: exitsFile, FAKE_CAST_ELSEWHERE: opts.elsewhere ? "1" : "", FAKE_CAST_STDERR: opts.stderr ?? "", FLOW_CHECK_PAUSE_S: "0", ...opts.env },
+    env: { ...process.env, PATH: `${fakeDir}:${process.env.PATH}`, FAKE_CAST_LOG: log, FAKE_CAST_EXITS: exitsFile, FAKE_CAST_ELSEWHERE: opts.elsewhere ? "1" : "", FAKE_CAST_STDERR: opts.stderr ?? "", FLOW_CHECK_PAUSE_S: "0", NODE_OPTIONS: "", ...opts.env },
   });
   const asks = fs.existsSync(log) ? fs.readFileSync(log, "utf-8").trim().split("\n") : [];
   return { exit: r.status, asks, stderr: r.stderr, stdout: r.stdout };
@@ -128,6 +129,20 @@ describe("codecast's change-flow Check", () => {
     expect(again.stderr).toContain("flow-check: cast check exited 70 again with no verdict; exiting 2 (Not checked here)");
     // A 70 after a wait for room still gets its one more ask.
     expect(verify([75, 70, 75, 0]).asks.length).toBe(4);
+  }, 15_000);
+
+  test("a watcher that ran out of heap is asked once more as its hint says: a raised cap, from the files alone", () => {
+    // cast check's words when web's watcher died at its 8 GB cap (checkHeap.ts heapDeath), as two Ship runs stopped on Dec 20.
+    const heap = "✗ web: the web typecheck watcher went away: tsc ran out of memory on web at its 8 GB heap cap (FATAL ERROR: heap out of memory). Asking again starts a new watcher from the last finished pass; if it hits the cap again, raise it for this project: NODE_OPTIONS=--max-old-space-size=12288 cast check --fresh web (this machine has 31.3 GB)\ncast: unjudged: web";
+    const r = verify([70, 75, 0], { said: [{ out: "✓ cli: 0 errors", err: heap }, { err: "cast: unjudged: web" }] });
+    // --fresh for the one ask after the death only; the raised cap stays for the asks after it.
+    expect([r.exit, r.asks]).toEqual([0, ["check", "check --fresh web NODE_OPTIONS=--max-old-space-size=12288", "check web NODE_OPTIONS=--max-old-space-size=12288"]]);
+    expect(r.stderr).toContain("a watcher ran out of heap; asking once more with --max-old-space-size=12288 --fresh");
+    // Still one more ask only: a second 70 stops as Not checked here.
+    const again = verify([70, 70, 0], { said: [{ err: heap }] });
+    expect([again.exit, again.asks.length]).toEqual([2, 2]);
+    // A 70 that is not a full heap is asked again as it was.
+    expect(verify([70, 0], { said: [{ err: "✗ web: the web typecheck watcher went away: it logged no reason\ncast: unjudged: web" }] }).asks).toEqual(["check", "check web"]);
   }, 15_000);
 
   test("a 2 naming every machine tried waits for room too; a 2 that is not about room passes through unasked", () => {
