@@ -288,7 +288,7 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
   "lib/settingsSections.ts:pendingAnchor": { shared: "the fragment a clicked settings link carried, read once by the panel that opens; the sim clicks no links" },
   "lib/analytics.ts:runtime": ANALYTICS,
   "lib/analytics.ts:initPromise": ANALYTICS,
-  "lib/analytics.ts:regulated": ANALYTICS,
+  "lib/analytics.ts:vendorsQuiet": ANALYTICS,
   "lib/analytics.ts:regulatedData": ANALYTICS,
   "lib/analytics.ts:telemetryOptOut": ANALYTICS,
   "lib/analytics.ts:sinkQuiet": ANALYTICS,
