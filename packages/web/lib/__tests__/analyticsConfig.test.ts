@@ -312,6 +312,11 @@ describe("codecast's own sink follows the build's backend", () => {
     expect(sink?.endpoint).toBe("https://convex.selfhost.example/cli/ingest");
   });
 
+  test("an explicit key on a raw *.convex.cloud backend posts to its *.convex.site door", async () => {
+    const sink = await sinkFor({ convexUrl: "https://happy-otter-123.convex.cloud", key: "cc_ing_gategategategategategategategate" });
+    expect(sink?.endpoint).toBe("https://happy-otter-123.convex.site/cli/ingest");
+  });
+
   test("off stops the sink even on codecast.sh's backend", async () => {
     expect(await sinkFor({ convexUrl: "https://convex.codecast.sh", key: "off" })).toBeNull();
   });

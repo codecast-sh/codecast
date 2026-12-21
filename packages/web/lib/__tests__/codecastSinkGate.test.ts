@@ -24,6 +24,13 @@ describe("codecastSinkGate", () => {
     expect(codecastSinkGate({ explicitKey: KEY, convexUrl: CODECAST })).toEqual({ start: true, ingestKey: KEY });
   });
 
+  test("an explicit key on a raw *.convex.cloud backend posts to its *.convex.site origin, where HTTP actions are served", () => {
+    expect(codecastSinkGate({ explicitKey: KEY, convexUrl: "https://happy-otter-123.convex.cloud" })).toEqual({ start: true, ingestKey: KEY, endpoint: "https://happy-otter-123.convex.site/cli/ingest" });
+    expect(codecastSinkGate({ explicitKey: KEY, convexUrl: "https://happy-otter-123.convex.cloud/" })).toEqual({ start: true, ingestKey: KEY, endpoint: "https://happy-otter-123.convex.site/cli/ingest" });
+    // A look-alike host is not a Convex deployment and keeps its own origin.
+    expect(codecastSinkGate({ explicitKey: KEY, convexUrl: "https://acme.cloudfront.net" })).toEqual({ start: true, ingestKey: KEY, endpoint: "https://acme.cloudfront.net/cli/ingest" });
+  });
+
   test("off stops it on codecast.sh and everywhere else", () => {
     for (const off of ["off", "OFF", " Off "]) {
       expect(codecastSinkGate({ explicitKey: off, convexUrl: CODECAST })).toEqual({ start: false });
