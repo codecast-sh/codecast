@@ -9,6 +9,7 @@ import { capForeignText, escapeForeignControlChars, fenceForeignText, FOREIGN_TE
 import type { ReplayEvent } from "@codecast/shared/contracts/replay";
 import type { OpsEvent, OpsGroup, OpsReplay } from "./opsTypes";
 import { formatCallTime } from "@codecast/shared/entities";
+import { ingestEndpoint } from "@codecast/shared/contracts/ingestEndpoint";
 import { formatCodecastConfig, mergeCodecastConfig } from "@codecast/shared/contracts/codecastConfig";
 
 export { bucketSeries };
@@ -326,10 +327,9 @@ export function topInAppFrame(stack: string | undefined): string | null {
 
 // ── SDK source setup ──
 
-/** Where a keyed source posts: the door under the Convex origin. */
-export function ingestEndpoint(convexUrl: string): string {
-  return `${convexUrl.replace(/\/+$/, "")}/cli/ingest`;
-}
+// Where a keyed source posts, `ingestEndpoint`, lives in a shared leaf the
+// analytics boot path also imports.
+export { ingestEndpoint };
 
 /** A source as codecast.json records it. */
 export type ConfigSource = { name: string; id: string; workspace: string };
