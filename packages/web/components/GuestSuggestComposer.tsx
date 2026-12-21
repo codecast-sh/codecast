@@ -35,7 +35,7 @@ const SHOWN = 4;
 
 export function GuestSuggestComposer({ conversation, shareToken }: { conversation: ConversationData; shareToken: string }) {
   const conversationId = conversation._id.toString();
-  const owner = conversation.user?.name || conversation.user?.email?.split("@")[0] || "the owner";
+  const owner = conversation.user?.name || "the owner";
   const [pass, setPass] = useState<GuestPass | null>(() => readPass(conversationId));
   const state = useQueryNoThrow(api.sessionGuests.guestState, {
     conversation_id: conversationId,
