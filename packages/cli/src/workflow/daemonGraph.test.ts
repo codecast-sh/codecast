@@ -3,6 +3,9 @@
 // template by the run's name.
 import { describe, expect, test } from "bun:test";
 import { daemonRunGraph, graphForDaemonRun, publishDaemonGraph } from "./daemonGraph";
+import { graphEdgesPayload, graphNodesPayload } from "./graphPayload";
+import { parseWorkflowSource } from "./parser";
+import { BUILTIN_WORKFLOW_TEMPLATES } from "./templates";
 
 const EMPTY = { name: "workflow", goal: "Ship the thing", nodes: [], edges: [] };
 
@@ -22,6 +25,33 @@ describe("graphForDaemonRun", () => {
     expect(graph!.goal).toBe("g");
     expect([...graph!.nodes.keys()]).toEqual(["start", "exit"]);
     expect(graph!.edges).toEqual(wf.edges);
+  });
+
+  test("a graph read from its stored node copy ends a stop exit as the source does: failed, with its words", () => {
+    // ct-102797 ran from this copy, which kept no stop, and ended completed at Deploy failed under a green dot.
+    const src = parseWorkflowSource(`digraph g {
+      start [shape=Mdiamond]
+      exit [shape=Msquare]
+      failed [shape=Msquare, stop="The deploy failed", machine=true, whole_stop=true, keep_subject=true]
+      start -> exit
+      start -> failed [condition="outcome = failure"]
+    }`);
+    const wf = { name: "g", nodes: graphNodesPayload(src), edges: graphEdgesPayload(src) };
+    const failed = graphForDaemonRun({ workflow_name: "g", goal_override: null, project_path: null }, wf)!.nodes.get("failed")!;
+    expect(failed).toMatchObject({ stop: "The deploy failed", machine: true, whole_stop: true, keep_subject: true });
+  });
+
+  test("every attribute a shipped flow sets on a station or route survives the stored copy, but the ones only drawings read", () => {
+    // Drawing and editing only (rawGraph, pipeline, flowEdit): a run never reads them.
+    const DRAWN = new Set(["asks_if", "segment_flow", "segment_entry"]);
+    const lost: string[] = [];
+    for (const [name, source] of Object.entries(BUILTIN_WORKFLOW_TEMPLATES)) {
+      const g = parseWorkflowSource(source);
+      const read = graphForDaemonRun({ workflow_name: name, goal_override: null, project_path: null }, { name, nodes: graphNodesPayload(g), edges: graphEdgesPayload(g) })!;
+      for (const n of g.nodes.values()) for (const [k, v] of Object.entries(n)) if (v !== undefined && !DRAWN.has(k) && (read.nodes.get(n.id) as any)?.[k] === undefined) lost.push(`${name} ${n.id}.${k}`);
+      g.edges.forEach((e, i) => { for (const [k, v] of Object.entries(e)) if (v !== undefined && (read.edges[i] as any)?.[k] === undefined) lost.push(`${name} ${e.from}->${e.to}.${k}`); });
+    }
+    expect(lost).toEqual([]);
   });
 
   test("the graph stack (the-line.md L4) comes from the row, else from the stored source", () => {
@@ -87,6 +117,31 @@ describe("graphForDaemonRun", () => {
     fs.rmSync(cache, { recursive: true, force: true });
   });
 
+  test("a version saved from outside a checkout writes every station's text where its @file points, not only the files an older push recorded (ct-110385)", () => {
+    const fs = require("node:fs");
+    const os = require("node:os");
+    const path = require("node:path");
+    const cache = fs.mkdtempSync(path.join(os.tmpdir(), "daemongraph-origin-"));
+    // The row kept an earlier push's file list (no recheck): an origin-less push never replaces it.
+    const source = `digraph g { start [shape=Mdiamond]; build [prompt="@g/build.md"]; recheck [prompt="@g/recheck.md"]; exit [shape=Msquare]; start -> recheck -> build -> exit }`;
+    const version = { workflow_id: "w1", version_id: "v53", snapshot: { name: "g", source, nodes: [{ id: "build", prompt: "Build it." }, { id: "recheck", prompt: "Check it still happens." }], file: "flows/g.cast", files: [{ node: "build", prompt: "flows/g/build.md" }] } };
+    const { materializeLibraryRun, parseLibraryRun } = require("./daemonGraph");
+    const entry = materializeLibraryRun([version], cache);
+    expect(fs.readFileSync(path.join(path.dirname(entry), "g/recheck.md"), "utf-8")).toBe("Check it still happens.");
+    const graph = parseLibraryRun([version], cache);
+    expect(graph.nodes.get("recheck")!.prompt).toBe("Check it still happens.");
+    expect(graph.nodes.get("build")!.prompt).toBe("Build it.");
+    fs.rmSync(cache, { recursive: true, force: true });
+  });
+
+  test("a station whose brief is an @file nothing holds fails validation naming the file, so no agent starts on the reference (ct-110385)", () => {
+    const { validateWorkflow } = require("./parser");
+    const os = require("node:os");
+    const graph = parseWorkflowSource(`digraph g { start [shape=Mdiamond]; recheck [prompt="@g/recheck.md"]; exit [shape=Msquare]; start -> recheck -> exit }`, os.tmpdir());
+    expect(graph.nodes.get("recheck")!.prompt).toBe("@g/recheck.md");
+    expect(validateWorkflow(graph).join("\n")).toContain("g/recheck.md");
+  });
+
   test("a segment the run recorded a version of reads that version, whatever this machine's index and checkouts hold; a run that recorded none resolves it here, as before", () => {
     const fs = require("node:fs");
     const os = require("node:os");
@@ -103,7 +158,7 @@ describe("graphForDaemonRun", () => {
       const checkout = path.join(home, "repo");
       fs.mkdirSync(path.join(checkout, ".codecast", "flows"), { recursive: true });
       fs.writeFileSync(path.join(checkout, ".codecast", "flows", "land.cast"), land("The checkout's land."));
-      const onefix = { workflow_id: "w1", version_id: "v30", slug: "onefix", snapshot: { name: "onefix", source: `digraph onefix { start [shape=Mdiamond]; fix [prompt="Fix."]; land [flow="land"]; exit [shape=Msquare]; start -> fix -> land -> exit }`, nodes: [], file: "outreach/line/onefix.cast", files: [] } };
+      const onefix = { workflow_id: "w1", version_id: "v30", slug: "onefix", snapshot: { name: "onefix", source: `digraph onefix { start [shape=Mdiamond]; fix [prompt="Fix."]; land [flow="land"]; exit [shape=Msquare]; start -> fix -> land -> exit }`, nodes: [], file: "server/line/onefix.cast", files: [] } };
       const recorded = { workflow_id: "w9", version_id: "v4", slug: "land", snapshot: { name: "land", source: land("The recorded land."), nodes: [], file: ".codecast/flows/land.cast", files: [] } };
       const run = { workflow_name: "onefix", project_path: checkout };
       const merge = (versions: any[]) => daemonRunGraph(run, { name: "onefix", nodes: [], edges: [], library: { versions } }, checkout, "dev-b").graph!.nodes.get("land__merge")!.prompt;
@@ -163,7 +218,7 @@ describe("graphForDaemonRun", () => {
       return root;
     };
     // Team A's checkout names its own `change`; team B's has none, so the shipped one is B's.
-    const teamA = checkout(`digraph change { start [shape=Mdiamond]; a_pr [script="bun outreach/backend/scripts/line.ts pr"]; review [prompt="A's review"]; exit [shape=Msquare]; start -> a_pr -> review -> exit }`);
+    const teamA = checkout(`digraph change { start [shape=Mdiamond]; a_pr [script="bun server/backend/scripts/line.ts pr"]; review [prompt="A's review"]; exit [shape=Msquare]; start -> a_pr -> review -> exit }`);
     const teamB = checkout();
     const aRow = { origin: { device_id: "dev-a", root: teamA, file: ".codecast/flows/change.cast" } };
     const run = { workflow_name: "change", project_path: teamB, goal_override: "B's change" };

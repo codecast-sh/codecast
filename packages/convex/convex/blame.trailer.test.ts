@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { resolveCommitSessions } from "./blame";
+import { resolveCommitSessions } from "./lib/commitSessions";
 import { makeFakeDb } from "./testDb";
 
 // A commit's Codecast-Session trailer is the surest attribution blame has: it

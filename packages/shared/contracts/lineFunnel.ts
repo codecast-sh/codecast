@@ -10,6 +10,7 @@
 import { quietWatchEnd } from "./flowMap";
 import { segmentTopOf } from "./flowPool";
 import { clearsBar, type FlowBar } from "./linePriority";
+import { readyWithGoal } from "./goalsBrief";
 import { endedFailing, mergeLeft, runEnd, type AnsweredGate, type LineRunStations } from "./lineRunEnd";
 
 export const DAY = 86_400_000;
@@ -150,7 +151,7 @@ export type FunnelTask = Parameters<typeof clearsBar>[0] & {
   status: string;
   created_at: number;
   readiness?: string | null;
-  /** The goal grounding named (orgLine.isReadyCause): a ready problem without one never reaches the live queue. */
+  /** The goal grounding named (orgLine.isReadyCause): a ready problem without one, or serving none, never reaches the live queue. */
   goal_ref?: string | null;
   waiting_since?: number | null;
   watch_until?: number | null;
@@ -230,7 +231,7 @@ function reasonOf(o: { task: FunnelTask; run: FunnelRun | null | undefined; leve
   if (!run) {
     if (task.status === "dropped") return "dropped";
     if (task.status === "done") return "closed";
-    if (task.readiness !== "ready" || !task.goal_ref?.trim() || !clearsBar(task, o.bar)) return "held";
+    if (!readyWithGoal(task) || !clearsBar(task, o.bar)) return "held";
     if (o.sourceTaken === false) return "offsource";
     return o.owned === false ? "unowned" : "unstarted";
   }

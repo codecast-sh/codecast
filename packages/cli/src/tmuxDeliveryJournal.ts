@@ -32,6 +32,15 @@ export class TmuxDeliveryUncertainError extends Error {
   }
 }
 
+// The pane is owned by a write that is still waiting on the agent (an earlier
+// message's receipt, or this message's own unacknowledged submit): every
+// message to that pane is refused until the agent takes it. A condition of the
+// conversation, not of one message, so the daemon holds the conversation and
+// re-drives when the turn settles. Retrying each message on a 5 s timer instead
+// cost two full pending_messages writes per message every ~6.5 s: 30 messages
+// behind one busy pane, 288k cycles in 3.5 days on one daemon (ct-101300).
+export class TmuxPaneHeldError extends TmuxDeliveryUncertainError {}
+
 // How many times one message may be written into a pane before the daemon
 // stops and says so. Every write past the first is a re-write after a receipt
 // settled with no echo, or into a pane that replaced the one written to. The
@@ -110,7 +119,7 @@ export class TmuxDeliveryJournal {
         if (prior.terminalExited && prior.phase !== "verified") throw new TmuxDeliveryUncertainError("the exited terminal must be replaced before retrying");
         return { receipt: prior, fresh: false };
       }
-      if (this.pending(generation)) throw new TmuxDeliveryUncertainError("an earlier message still owns the terminal input");
+      if (this.pending(generation)) throw new TmuxPaneHeldError("an earlier message still owns the terminal input");
       let writes = this.writesOf(identity.messageId);
       if (!opts.atPrompt) {
         if (writes >= TMUX_PASTE_WRITE_CAP) throw new TmuxDeliveryExhaustedError(identity.messageId, writes, this.submittedOnce(identity.messageId));
@@ -219,13 +228,17 @@ export async function pendingMessageOutcome(
   }
 }
 
-async function generationFor(target: string, exec: TmuxQuery, server: string[] = []): Promise<string> {
-  const { stdout } = await exec([...server, "display-message", "-p", "-t", target, "#{pid}|#{socket_path}|#{pane_id}|#{pane_pid}|#{session_created}"]);
+// null for a dead pane: tmux 3.8 blanks #{pane_pid} once the pane's process
+// exits, so a dead pane has no generation to compare.
+async function generationFor(target: string, exec: TmuxQuery, server: string[] = []): Promise<string | null> {
+  const { stdout } = await exec([...server, "display-message", "-p", "-t", target, "#{pid}|#{socket_path}|#{pane_id}|#{pane_pid}|#{session_created}|#{pane_dead}"]);
   const parts = stdout.trim().split("|");
-  if (parts.length !== 5 || !parts.every(Boolean) || !/^%\d+$/.test(parts[2])) {
+  if (parts[5] === "1") return null;
+  const identity = parts.slice(0, 5);
+  if (parts.length !== 6 || !identity.every(Boolean) || !/^%\d+$/.test(identity[2])) {
     throw new TmuxDeliveryUncertainError("terminal identity could not be verified");
   }
-  return JSON.stringify(parts);
+  return JSON.stringify(identity);
 }
 
 export async function prepareTmuxDelivery(
@@ -254,6 +267,7 @@ async function prepareDelivery(
   submitSpent?: () => Promise<boolean>,
 ): Promise<TmuxDeliveryPreparation> {
   const generation = await generationFor(target, exec);
+  if (generation === null) throw new TmuxDeliveryUncertainError("the exited terminal must be replaced before retrying");
   const pending = journal.pending(generation);
   if (pending && pending.messageId !== identity.messageId) {
     if (await isDelivered(pending.messageId)) journal.advance(pending.messageId, "verified");
@@ -269,7 +283,7 @@ async function prepareDelivery(
     // holding the pane for it refused every later message for hours
     // (jx742pa, 2026-11-11). Its own row stays with the server's healer.
     else if (pending.phase === "submit" && receiptSettled(pending, settleMs) && await submitSpent?.()) journal.release(pending.messageId);
-    else throw new TmuxDeliveryUncertainError("an earlier message still owns the terminal input");
+    else throw new TmuxPaneHeldError("an earlier message still owns the terminal input");
   }
   let prior = journal.get(identity.messageId);
   let unacknowledged = false;

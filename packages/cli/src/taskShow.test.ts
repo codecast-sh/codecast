@@ -10,6 +10,7 @@ import {
   formatTaskEvidence,
   formatTaskRuns,
   isHolding,
+  runFlow,
   type RunRow,
   type TaskEvidence,
 } from "./taskShow";
@@ -95,9 +96,9 @@ describe("cast task show: runs", () => {
   });
 
   test("a flow with a label reads by it, in the run line and the runs table, while its name stays the key", () => {
-    const labelled = run({ status: "failed", workflow_name: "agentwatch_system", workflow_label: "Union fix flow for system findings", current_node_label: "Build", gate_decision_short_id: undefined });
-    expect(formatTaskRuns([labelled], now).join("\n")).toContain("failed  Union fix flow for system findings  at Build");
-    expect(formatRunsTable([labelled], now)).toContain("Union fix flow for system findings");
+    const labelled = run({ status: "failed", workflow_name: "agentwatch_system", workflow_label: "Acme fix flow for system findings", current_node_label: "Build", gate_decision_short_id: undefined });
+    expect(formatTaskRuns([labelled], now).join("\n")).toContain("failed  Acme fix flow for system findings  at Build");
+    expect(formatRunsTable([labelled], now)).toContain("Acme fix flow for system findings");
     expect(formatRunsTable([labelled], now)).not.toContain("agentwatch_system");
   });
 
@@ -108,6 +109,10 @@ describe("cast task show: runs", () => {
     expect(table).not.toContain("stack");
     expect(table).not.toContain("run123");
     expect(formatRunsTable([failed], now, { long: true })).toMatch(/dev-abc\s+run123/);
+    // The machine by its name when the server knows it, never its hex id.
+    const named = formatRunsTable([{ ...failed, runner_device: "4f9a2c81d0e3b7aa", runner_device_name: "jb-m5-max" }], now, { long: true });
+    expect(named).toMatch(/jb-m5-max\s+run123/);
+    expect(named).not.toContain("4f9a2c81d0e3");
   });
 });
 
@@ -144,6 +149,19 @@ describe("cast task show: evidence", () => {
 });
 
 describe("cast workflow runs", () => {
+  test("a flow's label names it beside the slug cast flow ls lists it by; a flow with no label reads its name in words", () => {
+    expect(runFlow({ workflow_label: "Ship", workflow_name: "change", workflow_slug: "change" })).toBe("Ship (change)");
+    expect(runFlow({ workflow_label: "Change", workflow_name: "change", workflow_slug: "change" })).toBe("Change");
+    expect(runFlow({ workflow_name: "line_deploy", workflow_slug: "line-deploy" })).toBe("line deploy");
+    expect(runFlow({})).toBe("run");
+  });
+
+  test("a stop that quotes a station's session state says it in words", () => {
+    const failed = run({ status: "failed", fail_reason: "Stopped: The reviewer left no verdict, so the change is not judged. work_state: needs_input", gate_decision_short_id: undefined });
+    expect(formatRunsTable([failed], now)).toContain("not judged. Its session stopped, waiting for input.");
+    expect(formatRunsTable([failed], now)).not.toContain("work_state");
+  });
+
   test("one table: age, status, workflow, task, node, gate", () => {
     const out = formatRunsTable([run(), run({ _id: "r2", status: "running", task_short_id: undefined, plan_short_id: "pl-682", current_node_label: "Implement", gate_decision_short_id: undefined, updated_at: now - 60_000 })], now);
     const lines = out.split("\n");

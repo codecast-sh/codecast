@@ -18,11 +18,13 @@
  * it last judged, so a quiet page costs nothing.
  */
 
+import { shellWords } from "../bunIsolation.js";
 import { createHash } from "node:crypto";
 import * as path from "node:path";
 import type { Command } from "commander";
 import {
   check,
+  currentSession,
   readSubscriptions,
   subscribe,
   unsubscribe,
@@ -204,7 +206,7 @@ export function browserWakePrompt(sub: Subscription, until: string): string {
  */
 export function browserCli(): string {
   const { cmd, prefixArgs } = resolveCastInvocation();
-  return prefixArgs.length ? [cmd, ...prefixArgs, "browser"].map((a) => JSON.stringify(a)).join(" ") : "cast browser";
+  return prefixArgs.length ? shellWords([cmd, ...prefixArgs, "browser"]) : "cast browser";
 }
 
 export type BrowserSubDeps = {
@@ -278,6 +280,16 @@ export type SubscribeFlags = {
   url?: string; text?: string; selector?: string; fn?: string; signedIn?: boolean; change?: boolean;
   note?: string; each?: boolean; every: string; for: string; json?: boolean;
 };
+
+/**
+ * The session a browser subscription or handoff wakes. Claude Code and Codex
+ * export their own session id (CLAUDE_CODE_SESSION_ID, CODEX_SESSION_ID), not
+ * CODECAST_CONVERSATION_ID, so reading that one alone told every Claude agent
+ * it was not in a session. `cast trigger add --for` takes either form.
+ */
+export function subscriptionSession(detect: () => string | null, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  return currentSession(env) || detect() || undefined;
+}
 
 export function conditionFrom(described: string[] | undefined, o: SubscribeFlags): PageCondition {
   const c: PageCondition = {};

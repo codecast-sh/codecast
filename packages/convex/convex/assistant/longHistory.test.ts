@@ -52,9 +52,22 @@ beforeEach(() => {
     return answered({ text: `A stretch of the conversation.${keep}`, usage: { input_tokens: 400, output_tokens: 60 }, stop_reason: "end_turn" });
   };
 });
-afterEach(() => {
+// Each test's sessions leave idle-summary jobs pending; cancel them, or they
+// fire minutes later into another file's stubbed model in the same CI shard.
+const worlds: any[] = [];
+const world = () => {
+  const t = convexTest(schema, modules);
+  worlds.push(t);
+  return t;
+};
+afterEach(async () => {
   Object.assign(turnDeps, savedTurn);
   Object.assign(historyDeps, savedHistory);
+  for (const t of worlds.splice(0)) {
+    await t.run(async (ctx: any) => {
+      for (const job of await ctx.db.system.query("_scheduled_functions").collect()) if (job.state.kind === "pending") await ctx.scheduler.cancel(job._id);
+    });
+  }
 });
 
 const reply = (text: string) => pi.fauxAssistantMessage(text);
@@ -119,7 +132,7 @@ const firstBlockHandle = (text: string): string | null => text.match(/\[block:(\
 
 describe("tidemark store contract on this deployment", () => {
   for (const c of storeContract(async () => {
-    const t = convexTest(schema, modules);
+    const t = world();
     const store = actionStore({ runQuery: (ref, args) => t.query(ref, args), runMutation: (ref, args) => t.mutation(ref, args) });
     return { store, addLegacyLeaf: async (...a: Parameters<typeof store.addLegacyLeaf>) => void (await store.addLegacyLeaf(...a)) };
   })) {
@@ -129,7 +142,7 @@ describe("tidemark store contract on this deployment", () => {
 
 describe("a conversation longer than the replayed window", () => {
   test("keeps its beginning in context, raw and then summarized, and read_history opens it down to the first message", async () => {
-    const t = convexTest(schema, modules);
+    const t = world();
     const { user, conversationId } = await longConversation(t, HISTORY_MAX_ROWS + 200);
 
     // Turn 1: nothing summarized yet. The 200 rows before the window are logged
@@ -192,7 +205,7 @@ describe("a conversation longer than the replayed window", () => {
   });
 
   test("one conversation's history cannot be opened from another conversation's turn, the same person's or another's", async () => {
-    const t = convexTest(schema, modules);
+    const t = world();
     const a = await longConversation(t, HISTORY_MAX_ROWS + 120);
     const b = await longConversation(t, HISTORY_MAX_ROWS + 120);
     // The same person's other conversation.
@@ -233,7 +246,7 @@ describe("a conversation longer than the replayed window", () => {
   });
 
   test("a conversation whose earlier rows read outside content keeps counting as tainted after they leave the window", async () => {
-    const t = convexTest(schema, modules);
+    const t = world();
     const { user, conversationId } = await longConversation(t, HISTORY_MAX_ROWS + 60);
     await t.run(async (ctx: any) => {
       const second = (await ctx.db.query("messages").withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", conversationId)).take(2))[1];
@@ -261,7 +274,7 @@ describe("the summary pass", () => {
   }
 
   test("spends nothing once the day's cap is reached", async () => {
-    const t = convexTest(schema, modules);
+    const t = world();
     await backlog(t);
     const day = new Date().toISOString().slice(0, 10);
     await t.mutation(internal.assistant.longHistory.recordSpend, { day, usd: historyDeps.dayCapUsd, failed: false });
@@ -272,7 +285,7 @@ describe("the summary pass", () => {
   });
 
   test("stops at its own spend cap", async () => {
-    const t = convexTest(schema, modules);
+    const t = world();
     await backlog(t);
     historyDeps.passCapUsd = 0.000001;
     historyDeps.dayCapUsd = 1000;
@@ -283,7 +296,7 @@ describe("the summary pass", () => {
   });
 
   test("a failing model writes nothing, is recorded, and stops the pass after failures in a row; the next pass recovers", async () => {
-    const t = convexTest(schema, modules);
+    const t = world();
     const { user, conversationId } = await backlog(t);
     await moreConversations(t, 7);
     const working = historyDeps.call;
@@ -315,7 +328,7 @@ describe("the summary pass", () => {
   });
 
   test("a person past their own day's cap waits while everyone else is summarized", async () => {
-    const t = convexTest(schema, modules);
+    const t = world();
     const heavy = await backlog(t);
     const light = await longConversation(t, HISTORY_MAX_ROWS + 60);
     await turn(t, light.conversationId, light.user, [() => reply("ok")]);
@@ -328,7 +341,7 @@ describe("the summary pass", () => {
   });
 
   test("a refusal is billed and recorded as a failure, and writes no summary", async () => {
-    const t = convexTest(schema, modules);
+    const t = world();
     await backlog(t);
     historyDeps.call = async (args: { prompt: string }) => {
       summaryCalls.push(args.prompt);
@@ -343,7 +356,7 @@ describe("the summary pass", () => {
   });
 
   test("a summary cut off at its token limit is billed, writes nothing, counts toward the breaker, and is retried", async () => {
-    const t = convexTest(schema, modules);
+    const t = world();
     const { user, conversationId } = await backlog(t);
     await moreConversations(t, 4);
     const working = historyDeps.call;
@@ -365,7 +378,7 @@ describe("the summary pass", () => {
   });
 
   test("a failed call bills the usage the API reported, else an estimate from its prompt, and the caps see it", async () => {
-    const t = convexTest(schema, modules);
+    const t = world();
     await backlog(t);
     await moreConversations(t, 7);
     const reported = { input_tokens: 5000, output_tokens: 0 };
@@ -401,7 +414,7 @@ describe("the summary pass", () => {
   });
 
   test("with summaries at their longest, the cover still holds the conversation's first block", async () => {
-    const t = convexTest(schema, modules);
+    const t = world();
     const { user, conversationId } = await longConversation(t, HISTORY_MAX_ROWS + 800);
     await turn(t, conversationId, user, [() => reply("ok")]);
     // Every summary as long as summaryMaxTokens allows.
@@ -420,7 +433,7 @@ describe("the summary pass", () => {
   });
 
   test("once outside content reached the conversation, the earlier part is fenced as outside text", async () => {
-    const t = convexTest(schema, modules);
+    const t = world();
     const { user, conversationId } = await longConversation(t, HISTORY_MAX_ROWS + 60);
     await t.run(async (ctx: any) => {
       const second = (await ctx.db.query("messages").withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", conversationId)).take(2))[1];
@@ -434,7 +447,7 @@ describe("the summary pass", () => {
   });
 
   test("a failure to read the long history runs the turn without it", async () => {
-    const t = convexTest(schema, modules);
+    const t = world();
     const { user, conversationId } = await backlog(t);
     historyDeps.store = () => {
       throw new Error("the store is down");
@@ -449,7 +462,7 @@ describe("the summary pass", () => {
   });
 
   test("a failure to log what left the window keeps the turn going on what was logged before", async () => {
-    const t = convexTest(schema, modules);
+    const t = world();
     const { conversationId } = await backlog(t);
     const state = (await t.run((ctx: any) => ctx.db.query("assistant_history").collect()))[0];
     const ctx = {
@@ -464,7 +477,7 @@ describe("the summary pass", () => {
   });
 
   test("when raw lines overflow the cover's budget, the cover says so and points at read_history", async () => {
-    const t = convexTest(schema, modules);
+    const t = world();
     const { user, conversationId } = await longConversation(t, HISTORY_MAX_ROWS + 200, { line: (i) => `message ${i} ${"words ".repeat(120)}` });
     // The first turn logs a batch and the rest follows; the second reads all of it.
     await turn(t, conversationId, user, [() => reply("ok")]);
@@ -474,7 +487,7 @@ describe("the summary pass", () => {
   });
 
   test("a deleted conversation is never summarized and its log, summaries and history row are deleted", async () => {
-    const t = convexTest(schema, modules);
+    const t = world();
     const { user, conversationId } = await backlog(t);
     const kept = await longConversation(t, HISTORY_MAX_ROWS + 60);
     await turn(t, kept.conversationId, kept.user, [() => reply("ok")]);
@@ -492,7 +505,7 @@ describe("the summary pass", () => {
   });
 
   test("a deleted conversation with nothing left to summarize is found by the sweep", async () => {
-    const t = convexTest(schema, modules);
+    const t = world();
     const { user, conversationId } = await backlog(t);
     await t.action(internal.assistant.longHistory.compress, {});
     await settle(t);
@@ -507,7 +520,7 @@ describe("the summary pass", () => {
   });
 
   test("the log is partitioned by person", async () => {
-    const t = convexTest(schema, modules);
+    const t = world();
     const { user, conversationId } = await backlog(t);
     const store = actionStore({ runQuery: (ref, args) => t.query(ref, args), runMutation: (ref, args) => t.mutation(ref, args) });
     const mine = await store.activities({ select: { scope: scopeOf(conversationId) }, partition: partitionOf(user), order: "asc", limit: 5 });

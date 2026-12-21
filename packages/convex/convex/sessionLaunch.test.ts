@@ -2,10 +2,11 @@ import { describe, expect, test } from "bun:test";
 import { makeFakeDb } from "./testDb";
 import { dispatch } from "./dispatch";
 import { createSessionFromCli } from "./spawn";
-import { getDeviceLocalRoots, listAgentBoxes, listDevices, performReassignToDevice, performRemoveDevices, performSetDeviceShares, resolveReachableRunnerDevice } from "./devices";
+import { listAgentBoxes, listDevices, performReassignToDevice, performRemoveDevices, performSetDeviceShares, resolveReachableRunnerDevice } from "./devices";
+import { getDeviceLocalRoots } from "./lib/deviceRoots";
 import { reconfigureSession } from "./conversations";
 import { canAccessConversation } from "./lib/access";
-import { listTeamMachines, sessionLaunchRunner } from "./sessionLaunch";
+import { listTeamMachines, orList, sessionLaunchRunner } from "./sessionLaunch";
 
 const ME = "users_creator";
 const BOT = "users_bot";
@@ -371,5 +372,13 @@ describe("moving a session onto a team machine", () => {
       await expect(performReassignToDevice({ db }, ME as any, { conversation_id: "conv_move" as any, device_id })).rejects.toThrow("Unknown device");
       expect(await db.get("conv_move" as any)).toMatchObject({ user_id: ME, owner_device_id: "laptop" });
     }
+  });
+});
+
+describe("orList", () => {
+  test("one name stands alone, two take an or, more take commas and a final or", () => {
+    expect(orList(["Claude"])).toBe("Claude");
+    expect(orList(["Claude", "Codex"])).toBe("Claude or Codex");
+    expect(orList(["Claude", "Codex", "OpenCode"])).toBe("Claude, Codex or OpenCode");
   });
 });

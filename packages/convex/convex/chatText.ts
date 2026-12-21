@@ -10,6 +10,10 @@ import { titleLine } from "@codecast/shared/contracts";
 // one of their devices, so the content cap is much tighter than the search
 // mirror's 32k: one enormous message would degrade the whole team's client.
 export const MAX_CHAT_CONTENT = 8_000;
+// The most of a line typed into a call's thread that callChat.post keeps: it
+// cuts a longer one there, without a word. The phone's call thread holds a
+// longer line rather than send it; web's still sends it and loses the rest.
+export const MAX_CALL_CHAT_TEXT = 4_000;
 export const MAX_CHANNEL_NAME = 64;
 export const MAX_CHANNEL_TOPIC = 200;
 export const MAX_ATTACHMENTS = 10;

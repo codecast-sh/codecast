@@ -4,12 +4,17 @@ import { internal } from "./_generated/api";
 import { Doc, Id } from "./_generated/dataModel";
 import { requireUser } from "./lib/auth";
 import { canAccessConversation, canAccessPullRequest } from "./lib/access";
-import { insertTask, patchTask } from "./agentTasks";
+import { patchTask } from "./agentTasks";
+import { insertTask } from "./lib/triggerInsert";
+import { moveShepherdTask, triggerSpent } from "./lib/agentTaskRows";
 import { scheduleTriggerMatch } from "./lib/triggerMatch";
 import { recordExternalEvent } from "./externalEvents";
 import { foldChecksState, foldShepherdState, isTaskLinkable, prUrl } from "./lib/gitRefs";
 import { QUIET_REASONS, TERMINAL_REASONS, buildWakePrompt, isCurrentWakeReason, pickWakeReason, type CommentLine } from "./lib/prWakePrompt";
 import { syncPullRequestSessions } from "./lib/prSessions";
+import { GITHUB_API_BASE, fetchMergeState, type MergeStateResult } from "./prMergeState";
+import { sweepBaseValidator, type SweepBase } from "./lib/baseSweep";
+import { getPullRequest, moveRowPartFields, splitPrPatch, withPrParts } from "./lib/prParts";
 
 const SHEPHERD_MAX_RUNTIME_MS = 30 * 60 * 1000;
 const WAKE_RETRY_MS = 20 * 1000;
@@ -21,8 +26,6 @@ const mergeStateRetryMs = (attempt: number) => 15_000 * 2 ** attempt;
 const MAX_MERGE_STATE_ATTEMPTS = 4;
 const RETIRE_RETRY_MS = 5 * 60 * 1000;
 const MAX_RETIRE_ATTEMPTS = 12;
-
-const GITHUB_API_BASE = "https://api.github.com";
 
 type Ctx = { db: any; scheduler?: any };
 type PR = Doc<"pull_requests">;
@@ -65,8 +68,9 @@ export async function patchPullRequest(
   prId: Id<"pull_requests">,
   updates: Record<string, any>,
 ): Promise<{ pr: PR; previousState: string | undefined; stateChanged: boolean } | null> {
-  const before = await ctx.db.get(prId);
-  if (!before) return null;
+  const row = await ctx.db.get(prId);
+  if (!row) return null;
+  const before = await withPrParts(ctx, row);
 
   const patch: Record<string, any> = { ...updates };
   const merged: any = { ...before, ...patch };
@@ -81,20 +85,17 @@ export async function patchPullRequest(
     patch.shepherd_state = state;
     patch.shepherd_state_at = Date.now();
   }
-  // Write only what changed, and nothing when nothing did. A pull request row
-  // carries its files, commits and checks (about 110 KB), every patch stores a
-  // whole new version of it, and the merge-state poll and the CI drain mostly
-  // re-send what GitHub already told us: rewriting unchanged rows was 9 GB a
-  // day of Postgres growth on 2026-10-22 (ct-60898). The reads below still run,
-  // so a caller relying on their re-sync sees the same behavior either way.
+  // Write only what changed: the merge-state poll and the CI drain mostly re-send what GitHub told us (ct-60898).
   for (const key of Object.keys(patch)) {
     if (JSON.stringify(patch[key]) === JSON.stringify((before as any)[key])) delete patch[key];
   }
-  if (Object.keys(patch).length > 0) {
-    patch.updated_at = patch.updated_at ?? Date.now();
-    await ctx.db.patch(prId, patch);
-  }
-  const after = (await ctx.db.get(prId)) as PR;
+  // Part fields go to their own rows (lib/prParts.ts, ct-101301); the row is patched only when its own fields
+  // moved (updated_at alone is not a move), and a row still carrying part fields sheds them here, once.
+  const { main, side } = splitPrPatch(patch);
+  const strip = await moveRowPartFields(ctx, row, side);
+  const rowMoved = Object.keys(main).some((key) => key !== "updated_at");
+  if (rowMoved || Object.keys(strip).length) await ctx.db.patch(prId, rowMoved ? { ...main, ...strip, updated_at: main.updated_at ?? Date.now() } : strip);
+  const after = (await getPullRequest(ctx, prId)) as PR;
   await syncPullRequestSessions(ctx, after);
 
   if (after.shepherd_conversation_id) {
@@ -203,7 +204,9 @@ export async function ensureShepherdTask(ctx: Ctx, pr: PR): Promise<Id<"agent_ta
   if (pr.shepherd_task_id) {
     const existing = await ctx.db.get(pr.shepherd_task_id);
     if (existing) {
-      return existing.status === "scheduled" || existing.status === "running" ? pr.shepherd_task_id : null;
+      if (existing.status !== "scheduled" && existing.status !== "running") return null;
+      await moveShepherdTask(ctx, existing, pr.shepherd_conversation_id);
+      return pr.shepherd_task_id;
     }
   }
 
@@ -212,7 +215,7 @@ export async function ensureShepherdTask(ctx: Ctx, pr: PR): Promise<Id<"agent_ta
 
   const { id } = await insertTask(ctx as any, conversation.user_id, {
     title: `Shepherd PR #${pr.number}`,
-    prompt: buildWakePrompt({ pr, reason: "bound" }),
+    prompt: buildWakePrompt({ pr: await withPrParts(ctx, pr, ["merge", "checks"]), reason: "bound" }),
     originating_conversation_id: String(pr.shepherd_conversation_id),
     project_path: conversation.project_path,
     schedule_type: "event",
@@ -229,6 +232,8 @@ export async function ensureShepherdTask(ctx: Ctx, pr: PR): Promise<Id<"agent_ta
 export async function retireShepherdTask(ctx: Ctx, pr: PR, summary?: string): Promise<void> {
   if (!pr.shepherd_task_id) return;
   const task = await ctx.db.get(pr.shepherd_task_id);
+  // Standing down a trigger a kill had cancelled: restoring that session must not re-arm it.
+  if (task?.canceled_on_kill_at) await patchTask(ctx, task, { canceled_on_kill_at: undefined });
   if (!task || task.status === "completed" || task.status === "cancelled") return;
   await patchTask(ctx, task, {
     status: "completed", run_at: undefined, lease_holder: undefined, lease_expires_at: undefined,
@@ -353,7 +358,12 @@ export async function wakeShepherd(
   if (QUIET_REASONS.has(reason) || TERMINAL_REASONS.has(reason)) return { woken: false, reason: "not_actionable" };
 
   const taskId = await ensureShepherdTask(ctx, pr);
-  if (!taskId) return { woken: false, reason: "no_task" };
+  if (!taskId) {
+    // Finished without the pull request hearing of it: stop showing it as watched.
+    const spent = pr.shepherd_task_id ? await ctx.db.get(pr.shepherd_task_id) : null;
+    if (spent && triggerSpent(spent.status)) await ctx.db.patch(prId, { shepherd_enabled: false });
+    return { woken: false, reason: "no_task" };
+  }
 
   const task = await ctx.db.get(taskId);
   if (!task) return { woken: false, reason: "no_task" };
@@ -385,7 +395,7 @@ export async function wakeShepherd(
   // Re-read immediately before building. Everything above may have written to
   // the row, and a prompt that describes a head commit the branch has already
   // moved past sends the shepherd after the wrong commit.
-  const fresh = ((await ctx.db.get(prId)) as PR | null) ?? pr;
+  const fresh = ((await getPullRequest(ctx, prId, ["merge", "checks"])) as PR | null) ?? pr;
   const context = await gatherWakeContext(ctx, fresh);
   const prompt = buildWakePrompt({
     pr: fresh,
@@ -479,7 +489,10 @@ export async function bindShepherd(
   const patch: Record<string, any> = { shepherd_enabled: enabled && pr.state === "open", shepherd_pending_reasons: [] };
   if (enabled && pr.shepherd_task_id) {
     const task = await ctx.db.get(pr.shepherd_task_id);
-    if (task && task.status !== "scheduled" && task.status !== "running") patch.shepherd_task_id = undefined;
+    if (task && task.status !== "scheduled" && task.status !== "running") {
+      await retireShepherdTask(ctx, pr);
+      patch.shepherd_task_id = undefined;
+    }
   }
   if (conversationId) patch.shepherd_conversation_id = conversationId;
   await ctx.db.patch(pr._id, patch);
@@ -646,61 +659,6 @@ export const applyMergeState = internalMutation({
   },
 });
 
-type MergeStateResult = { ok: boolean; reason?: string; retry?: boolean };
-
-/** Ask GitHub for one pull request's merge state and write it down. */
-async function fetchMergeState(
-  ctx: any,
-  prId: Id<"pull_requests">,
-  tokenFor: (pr: PR) => Promise<string | null>,
-): Promise<MergeStateResult> {
-  const pr: PR | null = await ctx.runQuery(internal.prShepherd.getPR, { pr_id: prId });
-  if (!pr) return { ok: false, reason: "no_pr" };
-  if (pr.state !== "open") return { ok: false, reason: "not_open" };
-
-  const token = await tokenFor(pr);
-  if (!token) return { ok: false, reason: "no_token" };
-
-  const [owner, repo] = pr.repository.split("/");
-  const headers = {
-    Authorization: `Bearer ${token}`,
-    Accept: "application/vnd.github+json",
-    "X-GitHub-Api-Version": "2022-11-28",
-  };
-
-  const response = await fetch(`${GITHUB_API_BASE}/repos/${owner}/${repo}/pulls/${pr.number}`, { headers });
-  if (!response.ok) {
-    return { ok: false, reason: `github ${response.status}` };
-  }
-  const data = await response.json();
-
-  let behindBy: number | undefined;
-  const baseRef = data.base?.ref;
-  const headRef = data.head?.ref;
-  if (baseRef && headRef) {
-    const compare = await fetch(
-      `${GITHUB_API_BASE}/repos/${owner}/${repo}/compare/${encodeURIComponent(baseRef)}...${encodeURIComponent(headRef)}`,
-      { headers },
-    );
-    if (compare.ok) {
-      const compareData = await compare.json();
-      behindBy = compareData.behind_by;
-    }
-  }
-
-  const result = await ctx.runMutation(internal.prShepherd.applyMergeState, {
-    pr_id: prId,
-    mergeable: data.mergeable ?? null,
-    mergeable_state: data.mergeable_state,
-    head_sha: data.head?.sha,
-    base_sha: data.base?.sha,
-    draft: !!data.draft,
-    requested_reviewers: (data.requested_reviewers ?? []).map((r: any) => r.login),
-    behind_by: behindBy,
-  });
-  return { ok: true, retry: result.retry };
-}
-
 export const refreshMergeState = internalAction({
   args: {
     pr_id: v.id("pull_requests"),
@@ -734,19 +692,32 @@ export async function scheduleMergeStateRefreshes(
   ctx: { scheduler: any },
   prIds: Id<"pull_requests">[],
   delayMs: number,
+  base?: SweepBase,
 ): Promise<void> {
   for (let i = 0; i < prIds.length; i += MERGE_STATE_BATCH_SIZE) {
     await ctx.scheduler.runAfter(delayMs, internal.prShepherd.refreshMergeStates, {
       pr_ids: prIds.slice(i, i + MERGE_STATE_BATCH_SIZE),
       attempt: 0,
+      ...(base ? { base } : {}),
     });
   }
+}
+
+/** True when GitHub's head of `base.branch` is a later commit than the push this sweep was scheduled for. */
+export async function basePushedSince(repository: string, base: SweepBase, token: string): Promise<boolean> {
+  const response = await fetch(`${GITHUB_API_BASE}/repos/${repository}/branches/${encodeURIComponent(base.branch)}`, {
+    headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" },
+  }).catch(() => null);
+  if (!response?.ok) return false;
+  const head = (await response.json().catch(() => null))?.commit?.sha;
+  return typeof head === "string" && head !== base.sha;
 }
 
 export const refreshMergeStates = internalAction({
   args: {
     pr_ids: v.array(v.id("pull_requests")),
     attempt: v.number(),
+    base: v.optional(sweepBaseValidator),
   },
   handler: async (ctx, args): Promise<void> => {
     // Every PR in a batch shares a repository, so a token found for one PR
@@ -761,6 +732,12 @@ export const refreshMergeStates = internalAction({
       if (!tokens.has(key)) tokens.set(key, asked);
       return await asked;
     };
+
+    if (args.base && args.attempt === 0 && args.pr_ids.length > 0) {
+      const first: PR | null = await ctx.runQuery(internal.prShepherd.getPR, { pr_id: args.pr_ids[0] });
+      const token = first ? await tokenFor(first) : null;
+      if (first && token && (await basePushedSince(first.repository, args.base, token))) return;
+    }
 
     const queue = [...args.pr_ids];
     const unanswered: Id<"pull_requests">[] = [];

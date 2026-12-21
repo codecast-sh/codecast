@@ -7,12 +7,14 @@ import { isTerminalTaskStatus, isUnblocked } from "@codecast/shared/tasks";
 import { readinessLookups } from "./lib/taskGraph";
 import type { Id } from "./_generated/dataModel";
 import { resolveScope } from "./org";
-import { capsFor, countersFor, utcDay } from "./lib/orgCaps";
+import { capsFor, countersFor, roleHandsToday, utcDay, withHandsToday } from "./lib/orgCaps";
 import { flowAdmits, flowHands, liveFlowFor, planLiveFlow } from "./liveFlows";
 import { atCap } from "@codecast/shared/contracts/orgCapacity";
 import { recordHandStart } from "./spawn";
+import { ownersModelOn } from "./sessionOwners";
 import { retainSessionCreator } from "./sessionLaunch";
 import { insertTaskComment, moveTaskStatus } from "./tasks";
+import { RUN_RELEASED } from "./lib/runHold";
 import { createRunCore, isLiveRunStatus, queueRunOnDaemon } from "./workflow_runs";
 import { resumeQueuedRun } from "./failedRunResume";
 import { verifyApiToken } from "./apiTokens";
@@ -25,12 +27,14 @@ import { taskWork } from "./lib/orgOwnership";
 import { ownerOf, projectLeadOf } from "@codecast/shared/contracts/orgLead";
 import { chainHeadOf } from "@codecast/shared/contracts/orgAssignee";
 import { CARD_GATE_NODE_ID } from "@codecast/shared/contracts/changeCard";
+import { readyWithGoal } from "@codecast/shared/contracts/goalsBrief";
 import { retiredFlowLine } from "@codecast/shared/contracts/flowPool";
 import { byStartOrder, startValue } from "./lib/linePriority";
 import { getAuthenticatedUserId } from "./pendingMessages";
 import { accessJudgeFor, canAccessTask } from "./lib/access";
 import { trialProjectOf } from "./lineTrial";
 import { workspaceHasFeature } from "./lib/teamFeatureGuard";
+import { holdsFlowStop } from "@codecast/shared/contracts/signalFingerprint";
 
 // The line (docs/architecture/the-line.md L2, L9). A scope owns one workflow,
 // named by `org_roles.line_workflow_slug`; the sweep below starts that
@@ -79,7 +83,8 @@ export async function rankedCandidates(ctx: Ctx, role: any, limit = Infinity): P
   for (const task of await linePool(ctx, role, assignees)) {
     if (seen.has(String(task._id))) continue;
     seen.add(String(task._id));
-    if (task.status !== "open" || task.workflow_run_id || task.ephemeral) continue;
+    // A run-stop incident handed to the role is @release's to clear, never a hand's fix work (flowStops.ts).
+    if (task.status !== "open" || task.workflow_run_id || task.ephemeral || holdsFlowStop(task.cause?.fingerprints)) continue;
     if (!assignees.has(task.assignee) && !(isReadyCause(task) && !task.assignee)) continue;
     ranked.push({ task, priority: startValue(task) });
   }
@@ -131,10 +136,10 @@ async function lineOwns(ctx: Ctx, role: any, task: any, roles: any[]): Promise<b
   return String((await lineOwnerOf(ctx, task, roles))?._id) === String(role._id);
 }
 
-// LE5: a cause reaches the line once ground marked it ready and named the
-// goal it threatens ("none" included).
+// LE5: a cause reaches the line once ground marked it ready and named a goal it
+// threatens. One that serves none stays parked, since ground would park it again.
 export function isReadyCause(task: any): boolean {
-  return task.source === "signal" && task.readiness === "ready" && !!task.goal_ref?.trim();
+  return task.source === "signal" && readyWithGoal(task);
 }
 
 // How many open, ready causes one pass reads per scope project (or per
@@ -316,9 +321,9 @@ export async function admitRoleRun(ctx: Ctx, role: any, now: number, loads: Line
  */
 export async function requeueForSweep(ctx: Ctx, role: any, task: any, actor: Id<"users">, now: number, why?: string): Promise<string> {
   const fresh = await ctx.db.get(task._id);
-  await moveTaskStatus(ctx, fresh, "open", { actorUserId: actor, now, extra: { workflow_run_id: undefined, execution_status: undefined, execution_concerns: undefined } });
+  await moveTaskStatus(ctx, fresh, "open", { actorUserId: actor, now, extra: RUN_RELEASED });
   const flow = await liveFlowFor(ctx, role.team_id);
-  const starts = flow ? flow.on : roleMayStartHands(role, now);
+  const starts = flow ? flow.on : roleMayStartHands(await withHandsToday(ctx, role, now), now);
   const line = flow ? "the team's live flow" : `@${role.handle}'s line`;
   const when = starts ? `${flow ? "the live flow" : `@${role.handle}'s sweep`} starts it in rank order${why ? " when a run finishes" : ""}` : `${line} starts nothing now, so it waits until it is on`;
   return `${why ? `${why}, so ` : ""}${task.short_id} is back in the line's queue; ${when}.`;
@@ -436,7 +441,8 @@ export async function startRoleRun(ctx: Ctx, role: any, o: { slug: string; task?
     now,
   });
 
-  await retainSessionCreator(ctx, primaryConvId, seatId, hostId);
+  // Under the session_owners feature the role started it, so no person owns it: it is the role's.
+  if (!(await ownersModelOn(ctx, await ctx.db.get(primaryConvId)))) await retainSessionCreator(ctx, primaryConvId, seatId, hostId);
   // A placed run names its machine from the start, so the pool counts it
   // there before a runner claims it.
   if (o.place) await ctx.db.patch(runId, { runner_device: o.place.device });
@@ -444,7 +450,7 @@ export async function startRoleRun(ctx: Ctx, role: any, o: { slug: string; task?
 
   // The run's primary session is a hand of the role: it counts against
   // caps.hands_per_day and carries org_role_id, the same as a spawn.
-  await recordHandStart(ctx, role, primaryConvId);
+  await recordHandStart(ctx, role, primaryConvId, true);
   return { runId, primaryConvId };
 }
 
@@ -511,9 +517,10 @@ export async function planSweep(ctx: Ctx, now = Date.now(), o: { loads?: boolean
     result.started.push(...planned.starts.map((st) => ({ ...st, run_id: "planned" })));
     if (planned.waiting) (planned.waiting.includes("working on") ? result.skipped_busy : result.skipped_capped).push(`live:${flow._id}`);
   }
-  for (const role of roles) {
+  for (const listed of roles) {
     if (result.started.length >= MAX_STARTS_PER_SWEEP) break;
-    if (role.status !== "active" || !lineStartsOn(role) || retiredFlowLine(lineSlugOf(role))) continue;
+    if (listed.status !== "active" || !lineStartsOn(listed) || retiredFlowLine(lineSlugOf(listed))) continue;
+    const role = await withHandsToday(ctx, listed, now);
     if (role.team_id && flowTeams.has(String(role.team_id))) continue;
     if (!(await linesRunIn(ctx, role, featureOn))) continue;
     const before = loads.size;
@@ -546,9 +553,10 @@ const QUEUED_RESUMES_READ = 200;
  * Failed runs queued to resume (cast workflow resume --queue), oldest first, each on its own machine while that
  * machine has a free slot. They plan before any new start in the pass and take its slots: finishing work comes before
  * starting it. A team whose live flow is off resumes nothing, as it starts nothing; a hold is for the flow's new runs, so
- * work queued to resume goes on through one. Only a machine that offers the line's checkout (a pool slot) takes a
- * queued resume. A run a person started by hand, outside any role's line, resumes on its own machine all the same,
- * counted from that machine's slot (queuedPlace).
+ * work queued to resume goes on through one. Flows or Org off (linesRunIn) holds every line's queued resume until both
+ * are on again. Only a machine that offers the line's checkout (a pool slot) takes a queued resume. A run a person
+ * started by hand on a machine with a line slot resumes there, counted from that machine's slot (queuedPlace); one
+ * outside any line resumes at once.
  */
 async function planQueuedResumes(ctx: Ctx, now: number, roles: any[], loads: LineLoads, featureOn: Map<string, boolean>, flowsByTeam: Map<string, any>): Promise<Array<{ run_id: string; device: string }>> {
   const queued: any[] = await ctx.db.query("workflow_runs").withIndex("by_resume_queued", (q: any) => q.gt("resume_queued.since", 0)).take(QUEUED_RESUMES_READ);
@@ -557,10 +565,17 @@ async function planQueuedResumes(ctx: Ctx, now: number, roles: any[], loads: Lin
     if (out.length >= MAX_STARTS_PER_SWEEP) break;
     if (!run.runner_device) continue;
     const role = run.org_role_id ? roles.find((r) => String(r._id) === String(run.org_role_id)) : null;
+    // Outside any line (a person's Ship): it resumes now, on its own machine, as `cast workflow resume` would, and
+    // never stands in the queue ahead of runs a line carries out.
+    if (!(await inLineScope(ctx, run, role))) {
+      out.push({ run_id: String(run._id), device: run.runner_device });
+      continue;
+    }
+    // A line's run waits while Flows or Org is off, as the line's starts do, and resumes from the queue once both are on.
+    if (!(await linesRunIn(ctx, queuedScope(run, role), featureOn))) continue;
     if (run.org_role_id && role?.status !== "active") continue;
     const flow = flowsByTeam.get(String((role ?? run).team_id ?? ""));
     if (flow && !flow.on) continue;
-    if (!(await linesRunIn(ctx, role ?? { team_id: run.team_id, scope_user_id: run.team_id ? undefined : run.user_id }, featureOn))) continue;
     if (!role) {
       if (!out.some((o) => o.device === run.runner_device) && (await slotStillFree(ctx, null, queuedPlace(run)))) out.push({ run_id: String(run._id), device: run.runner_device });
       continue;
@@ -574,14 +589,26 @@ async function planQueuedResumes(ctx: Ctx, now: number, roles: any[], loads: Lin
   return out;
 }
 
+/** Where a queued run's lines would run: its role's workspace, else its own. */
+const queuedScope = (run: any, role: any) => role ?? { team_id: run.team_id, scope_user_id: run.team_id ? undefined : run.user_id };
+
+/** Whether a run's queued resume is a line's to carry out, whether or not lines run now: its role still exists or, for
+ *  a run no role started, its machine offers a line slot for its checkout. */
+async function inLineScope(ctx: Ctx, run: any, role: any): Promise<boolean> {
+  return run.org_role_id ? !!role : !!(await lineSlotOf(ctx, null, queuedPlace(run)));
+}
+
 /** A queued run's own machine and checkout; with no role to seat it, counted for the run's owner. */
 const queuedPlace = (run: any): RunPlace => ({ device: run.runner_device, ...(run.org_role_id ? {} : { user: String(run.user_id) }), project_path: run.project_path ?? "" });
 
-/** One planned resume, checked again: still queued, and its machine's slot still free (slotStillFree). */
+/** One planned resume, checked again: still queued, and, for a line's run, lines still on and its machine's slot still
+ *  free (slotStillFree); a run outside any line counts no slot (planQueuedResumes). */
 export async function resumePlanned(ctx: Ctx, runId: string, now = Date.now()): Promise<string | null> {
   const run = await ctx.db.get(runId);
   const role = run?.org_role_id ? await ctx.db.get(run.org_role_id) : null;
-  if (!run?.resume_queued || !run.runner_device || (run.org_role_id && !role)) return null;
+  if (!run?.resume_queued || !run.runner_device) return null;
+  if (!(await inLineScope(ctx, run, role))) return resumeQueuedRun(ctx, run._id, now);
+  if (!(await linesRunIn(ctx, queuedScope(run, role), new Map()))) return null;
   if (!(await slotStillFree(ctx, role, queuedPlace(run)))) return null;
   return resumeQueuedRun(ctx, run._id, now);
 }
@@ -593,8 +620,9 @@ export async function resumePlanned(ctx: Ctx, runId: string, now = Date.now()): 
  * the next pass plans again.
  */
 export async function startPlanned(ctx: Ctx, p: { role_id: string; task_id: string; place?: RunPlace; live_flow_id?: string }, now = Date.now()): Promise<string | null> {
-  const role = await ctx.db.get(p.role_id);
-  if (!role) return null;
+  const stored = await ctx.db.get(p.role_id);
+  if (!stored) return null;
+  const role = p.live_flow_id ? stored : await withHandsToday(ctx, stored, now);
   // A live flow's start answers to the flow's switch and hands; the lead's own
   // line switch no longer decides (its lead is a watcher).
   const flow = p.live_flow_id ? await ctx.db.get(p.live_flow_id) : null;
@@ -610,13 +638,19 @@ export async function startPlanned(ctx: Ctx, p: { role_id: string; task_id: stri
   return runId;
 }
 
-// The planned machine's slot, counted from the runs on that machine alone.
-async function slotStillFree(ctx: Ctx, role: any, place: RunPlace): Promise<boolean> {
+// The line slot the planned machine offers for the place's checkout, if it offers one.
+async function lineSlotOf(ctx: Ctx, role: any, place: RunPlace): Promise<{ user: any; device: any; slot: any } | null> {
   const user = place.user ?? (await seatOf(ctx, role)).runner;
   const device = await ctx.db.query("devices").withIndex("by_user_device", (q: any) => q.eq("user_id", user).eq("device_id", place.device)).first();
   const slot = (device?.line_slots ?? []).find((s: any) => place.project_path === s.root || place.project_path.startsWith(`${s.root.replace(/\/+$/, "")}/`));
-  if (!slot) return false;
-  return (await deviceWorking(ctx, place.device, await runsWaitingOnAPerson(ctx, user))) < slotRuns(device, slot);
+  return slot ? { user, device, slot } : null;
+}
+
+// The planned machine's slot, counted from the runs on that machine alone.
+async function slotStillFree(ctx: Ctx, role: any, place: RunPlace): Promise<boolean> {
+  const at = await lineSlotOf(ctx, role, place);
+  if (!at) return false;
+  return (await deviceWorking(ctx, place.device, await runsWaitingOnAPerson(ctx, at.user))) < slotRuns(at.device, at.slot);
 }
 
 /** The pass in one transaction, as the tests drive it; `dry` plans only (orgLine.explain). */
@@ -711,9 +745,9 @@ export async function lineQueueFor(ctx: Ctx, role: any, now = Date.now()): Promi
   const load = await lineLoadFor(ctx, role, now);
   const { cap: runsCap, pool } = load;
   const working = loadWorking(load);
-  const wait = admissionWait(role, working, now, runsCap);
+  const hands = await roleHandsToday(ctx, role, now);
+  const wait = admissionWait({ ...role, counters: { ...countersFor(role, now), hands } }, working, now, runsCap);
   const waiting = wait ? admissionWaitWords(wait, working, !!pool) : null;
-  const hands = countersFor(role, now).hands;
   const handsCap = capsFor(role).hands_per_day ?? null;
   // The sweep checks hands before runs, so when both run out at once the
   // hands cap is the reason.

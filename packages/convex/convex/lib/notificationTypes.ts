@@ -37,7 +37,9 @@ export const ENTITY_TYPE = v.union(
   // A metric watch, by its short id (metricAlerts.ts). Direct recipients only.
   v.literal("metric_watch"),
   // A deploy, by its short id (deploys.noticeDroppedWork). Direct recipients only.
-  v.literal("deploy")
+  v.literal("deploy"),
+  // A priority, by its short id (priorityHandoff: one passed to you). Direct recipients only.
+  v.literal("priority")
 );
 
 export const NOTIFICATION_TYPE = v.union(
@@ -73,11 +75,15 @@ export const NOTIFICATION_TYPE = v.union(
   v.literal("daemon_overloaded"),
   // A laptop has been under sustained CPU or memory pressure (machineResources).
   v.literal("machine_overloaded"),
+  // A team machine's admin daemon has been down an hour; joins and removals wait for it.
+  v.literal("daemon_down"),
   // A role tells a person who reports to it that a high priority goal has
   // stalled (org-roles-run-work.md R6): one line, once a day at most.
   v.literal("goal_stall"),
   // The hourly fold-up of "sessions are waiting for you" (notifications.ts).
   v.literal("sessions_need_input"),
+  // New messages in a session the recipient subscribed to every message of.
+  v.literal("session_activity"),
   // A teammate shared a machine with a team the recipient is on.
   v.literal("device_shared"),
   // The line (the-line-end-to-end.md LE16): a change card waits on the
@@ -87,10 +93,16 @@ export const NOTIFICATION_TYPE = v.union(
   v.literal("cause_reopened"),
   // A deploy took off what the recipient's uncommitted push put on its target.
   v.literal("deploy_dropped_work"),
+  // A deploy that went out by itself (policy auto) failed: its commit is held until someone deploys again.
+  v.literal("auto_deploy_failed"),
+  // Production is still paused and the recipient lifts it.
+  v.literal("production_paused"),
   // A task assigned to the recipient is unblocked and no session owns it.
   v.literal("task_unblocked"),
   // Someone outside a decision's people answered it for them.
   v.literal("decision_answered_for_you"),
+  // A teammate passed the recipient one of their priorities (priorityHandoff.ts).
+  v.literal("priority_passed"),
   // A decision passed or escalated to the recipient, with the sender's note.
   v.literal("decision_passed"),
   v.literal("decision_escalated"),
@@ -113,5 +125,7 @@ export const NOTIFICATION_TYPE = v.union(
   // it, or recovered (metricAlerts.ts).
   v.literal("metric_alert"),
   // A role's standing session moved off a quiet host, or could not (roleFailover.ts).
-  v.literal("role_moved")
+  v.literal("role_moved"),
+  // An agent's `cast alert` to the person who owns its session (notificationRouter.agentNoticeCore).
+  v.literal("agent_notice")
 );

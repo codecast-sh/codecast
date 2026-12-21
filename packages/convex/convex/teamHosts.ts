@@ -10,15 +10,19 @@
 import { v } from "convex/values";
 import { mintSetupToken, splitPresentedToken } from "@platform/auth/convex";
 import { cpuBusy, type MachineResourceSnapshot } from "@codecast/shared/contracts";
-import { TEAM_HOST_JOIN_STALE_MS, isLinuxUserName, pickLinuxUser } from "@codecast/shared/contracts/teamHosts";
+import { TEAM_HOST_ADMIN_DOWN_MS, TEAM_HOST_JOIN_STALE_MS, isLinuxUserName, pickLinuxUser } from "@codecast/shared/contracts/teamHosts";
 import { mutation, query } from "./functions";
 import { requireUserOrToken } from "./lib/auth";
 import { verifyApiToken } from "./apiTokens";
 import { isTeamAdmin, isTeamMember } from "./privacy";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
+import { fleetAccount, profileHasSetupToken } from "./ccAccountsShared";
+import { deviceMayHold, mayDraw } from "./accountPool";
+import { emitNotification } from "./notificationRouter";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
+import { isHostKey, membersOf } from "./lib/teamHostBeat";
 
 type Ctx = { db: any };
 
@@ -28,11 +32,6 @@ function cleanName(name: string): string {
   const n = name.trim().replace(/\s+/g, " ").slice(0, NAME_MAX);
   if (!n) throw new Error("A team machine needs a name");
   return n;
-}
-
-/** A host key is the box's own random id: hex, long enough to be unguessable. */
-function isHostKey(key: string): boolean {
-  return /^[a-f0-9]{32,64}$/.test(key);
 }
 
 function randomHex(bytes: number): string {
@@ -45,10 +44,6 @@ async function hostOrThrow(ctx: Ctx, hostId: Id<"team_hosts">): Promise<Doc<"tea
   const host = await ctx.db.get(hostId);
   if (!host) throw new Error("That team machine no longer exists");
   return host;
-}
-
-async function membersOf(ctx: Ctx, hostId: Id<"team_hosts">): Promise<Doc<"team_host_members">[]> {
-  return ctx.db.query("team_host_members").withIndex("by_host", (q: any) => q.eq("host_id", hostId)).collect();
 }
 
 /** May this person change the machine for everyone (rename, remove members)? Its admin, or an admin of its team. */
@@ -246,6 +241,22 @@ export const unregister = mutation({
   handler: async (ctx, args) => performUnregisterTeamHost(ctx, await requireUserOrToken(ctx, args.api_token), args.host_id),
 });
 
+/**
+ * The name and email a member commits under on a team machine: the join
+ * writes it on a fresh user (claimMember), and a member's own daemon writes it
+ * where their user has none (cli hosts/memberGit.ts), so either way they
+ * commit as themselves, never the placeholder.
+ */
+function accountGitIdentity(user: Doc<"users"> | null): { name?: string; email?: string } {
+  const email = user?.email ?? undefined;
+  return { name: user?.name || user?.github_username || email?.split("@")[0] || undefined, email };
+}
+
+export const memberGitIdentity = query({
+  args: { api_token: v.optional(v.string()) },
+  handler: async (ctx, args) => accountGitIdentity(await ctx.db.get(await requireUserOrToken(ctx, args.api_token))),
+});
+
 // ---------------------------------------------------------------------------
 // The admin daemon's side of a join or removal
 // ---------------------------------------------------------------------------
@@ -271,11 +282,13 @@ export const claimMember = mutation({
     await requireAdminDaemon(ctx, args.api_token, host);
     const user = await ctx.db.get(member.user_id);
     const base = { linux_user: member.linux_user, user_id: member.user_id, github: user?.github_username ?? undefined, ssh_pubkey: member.ssh_pubkey };
+    // Their git identity on the box, so commits made there carry their name.
+    const identity = accountGitIdentity(user);
     if (member.status === "removing") return { action: "remove" as const, ...base };
     if (member.status !== "joining") return { action: "done" as const };
     if (!member.voucher) return { action: "claimed" as const };
     await ctx.db.patch(member._id, { voucher: undefined, step: "user" });
-    return { action: "add" as const, voucher: member.voucher, ...base };
+    return { action: "add" as const, voucher: member.voucher, ...base, ...identity };
   },
 });
 
@@ -310,45 +323,46 @@ async function revokeDeviceLogins(ctx: MutationCtx, userId: Id<"users">, deviceI
   await ctx.scheduler.runAfter(0, internal.capabilityState.deleteDeviceState, { user_id: userId, device_id: deviceId });
 }
 
-// ---------------------------------------------------------------------------
-// Every daemon on the box: the heartbeat link
-// ---------------------------------------------------------------------------
-
 /**
- * A daemon beat from a team machine (its marker's key, the Linux user it runs
- * as). The one way a member becomes ready: a joined member's new daemon and a
- * hand-made one on an older box converge on the same row. Returns the
- * machine's name, which the device takes as its label, or null when the key
- * names no machine or the person is not on its team. Writes only on change.
+ * The admin daemon's half of the heartbeat: a machine whose admin device has
+ * not beaten for TEAM_HOST_ADMIN_DOWN_MS tells its admin once per outage, since
+ * every join and removal waits for that daemon and nothing else on the box
+ * says so (union-team-armen sat 8 days with its unit failing every start).
+ * Runs on its own 5 minute cron (daemonLogs.checkTeamHostAdminDaemons); the stamp on the host row is
+ * the once, cleared when the daemon beats again. Returns how many were told.
  */
-export async function linkTeamHostBeat(
-  ctx: MutationCtx,
-  userId: Id<"users">,
-  deviceId: string,
-  beat: { key: string; linux_user: string },
-): Promise<{ name: string } | null> {
-  if (!isHostKey(beat.key) || !isLinuxUserName(beat.linux_user)) return null;
-  const host = await ctx.db.query("team_hosts").withIndex("by_host_key", (q: any) => q.eq("host_key", beat.key)).first();
-  if (!host || !(await isTeamMember(ctx, userId, host.team_id))) return null;
-  const now = Date.now();
-  if (host.admin_user_id === userId && host.admin_linux_user === beat.linux_user && host.admin_device_id !== deviceId) {
-    await ctx.db.patch(host._id, { admin_device_id: deviceId });
-  }
-  const members = await membersOf(ctx, host._id);
-  const mine = members.find((m) => m.user_id === userId);
-  if (!mine) {
-    if (members.some((m) => m.linux_user === beat.linux_user)) return null;
-    await ctx.db.insert("team_host_members", {
-      host_id: host._id, user_id: userId, linux_user: beat.linux_user, device_id: deviceId,
-      status: "ready", requested_at: now, ready_at: now,
+export async function noticeDownAdminDaemons(ctx: MutationCtx, now: number): Promise<number> {
+  let notified = 0;
+  for (const host of await ctx.db.query("team_hosts").collect()) {
+    const device = await ctx.db.query("devices")
+      .withIndex("by_user_device", (q: any) => q.eq("user_id", host.admin_user_id).eq("device_id", host.admin_device_id)).first();
+    if (!device) continue;
+    if (now - device.last_seen < TEAM_HOST_ADMIN_DOWN_MS) {
+      if (host.admin_down_notified_at !== undefined) await ctx.db.patch(host._id, { admin_down_notified_at: undefined });
+      continue;
+    }
+    if (host.admin_down_notified_at !== undefined) continue;
+    // Stamped before delivering, so a racing tick cannot tell twice; a muted
+    // preference has been told as far as this outage is concerned.
+    await ctx.db.patch(host._id, { admin_down_notified_at: now });
+    const waiting = (await membersOf(ctx, host._id)).filter((m) => m.status === "joining" || m.status === "removing").length;
+    const hours = Math.floor((now - device.last_seen) / 3_600_000);
+    const since = hours >= 48 ? `${Math.floor(hours / 24)} days` : `${hours} ${hours === 1 ? "hour" : "hours"}`;
+    const queued = waiting ? `${waiting} ${waiting === 1 ? "join or removal waits" : "joins and removals wait"} for it` : "Joins and removals wait for it";
+    const res = await emitNotification(ctx, {
+      event_type: "daemon_down",
+      // The devices page lists team machines with the admin daemon's state.
+      entity_type: "device",
+      entity_id: device._id,
+      direct_recipient_id: host.admin_user_id,
+      actor_name: host.name,
+      message: `The admin daemon on ${host.name} has been down for ${since}. ${queued}. Check codecast-daemon.service on the box (${host.admin_linux_user}'s daemon).`,
+      push_subtitle: `Admin daemon down for ${since}`,
+      push_body: `${queued}.`,
     });
-  } else if (mine.status !== "removing" && (mine.status !== "ready" || mine.device_id !== deviceId || mine.linux_user !== beat.linux_user)) {
-    await ctx.db.patch(mine._id, {
-      status: "ready", device_id: deviceId, linux_user: beat.linux_user,
-      step: undefined, error: undefined, voucher: undefined, ready_at: mine.ready_at ?? now,
-    });
+    notified += res?.notified ?? 0;
   }
-  return { name: host.name };
+  return notified;
 }
 
 // ---------------------------------------------------------------------------
@@ -413,6 +427,7 @@ export async function listTeamHostsFor(ctx: QueryCtx, userId: Id<"users">) {
           : null;
         if (report) reports.push(report as any);
         const online = !!device && now - device.last_seen < DEVICE_ONLINE_MS;
+        const fleet = fleetAccount(device?.cc_accounts, now);
         rows.push({
           _id: m._id,
           user_id: m.user_id,
@@ -428,8 +443,15 @@ export async function listTeamHostsFor(ctx: QueryCtx, userId: Id<"users">) {
           online,
           // Whether their own Claude login is on the box yet (the browser sign-in
           // finishes a join); the account itself only to its owner.
-          claude_signed_in: !!device?.cc_accounts?.active_email,
-          claude_email: m.user_id === userId ? device?.cc_accounts?.active_email ?? undefined : undefined,
+          // The account its sessions run on (fleetAccount): a pooled copy on
+          // the fleet store counts the same as a login of its own.
+          claude_signed_in: !!fleet.email,
+          claude_email: m.user_id === userId ? fleet.email : undefined,
+          // The pooled accounts the viewer's user there holds and can switch onto.
+          pool_accounts: m.user_id === userId ? poolAccountsOf(device, now) : undefined,
+          // Whether any pooled account can reach the viewer's user there (a
+          // team share, or one of their own), so a join knows to wait for it.
+          pool_expected: m.user_id === userId ? await poolExpected(ctx, userId, host.team_id, device) : undefined,
           // The viewer's own Claude sign-in on the box, while one runs: the
           // code-paste page to open and the flow to answer (submitLoginCode).
           login_flow: m.user_id === userId && device?.cc_login_flow
@@ -469,3 +491,25 @@ export const list = query({
     return userId ? listTeamHostsFor(ctx, userId) : [];
   },
 });
+
+/** The pooled copies a device holds that can carry a session now, by email. */
+function poolAccountsOf(device: Doc<"devices"> | null, now: number): string[] {
+  const emails = (device?.cc_accounts?.profiles ?? [])
+    .filter((p) => p.pool_share_id && p.email && !p.login_expired_at && (profileHasSetupToken(p, now) || (p.token?.expires_at ?? 0) > now))
+    .map((p) => p.email!);
+  return [...new Set(emails)].sort();
+}
+
+/** Some pooled account would reach this member's device on the team's
+ *  machine: a teammate's share the device may hold while both are on the team
+ *  (accountPool's deviceMayHold and mayDraw), or one of the member's own that
+ *  serves the device. */
+async function poolExpected(ctx: QueryCtx, userId: Id<"users">, teamId: Id<"teams">, device: Doc<"devices"> | null): Promise<boolean> {
+  if (!device) return false;
+  const team = await ctx.db.query("account_shares").withIndex("by_team", (q: any) => q.eq("team_id", teamId)).collect();
+  for (const share of team) {
+    if (String(share.user_id) !== String(userId) && deviceMayHold(share, device) && (await mayDraw(ctx, share, userId))) return true;
+  }
+  const own = await ctx.db.query("account_shares").withIndex("by_user_email", (q: any) => q.eq("user_id", userId)).collect();
+  return own.some((share) => deviceMayHold(share, device, own.filter((r) => r.email === share.email)));
+}

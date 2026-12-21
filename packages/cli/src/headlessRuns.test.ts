@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { headlessRunStaysOutOfInbox, inheritedConversationOfHeadless, repairLeakedHeadlessCodexRuns } from "./headlessRuns.js";
+import { headlessRunStaysOutOfInbox, inheritedConversationOfHeadless, leakedHeadlessClaudeRun, repairLeakedHeadlessCodexRuns, repairLeakedHeadlessRuns } from "./headlessRuns.js";
 
 describe("inheritedConversationOfHeadless", () => {
   test("reads the conversation a codex exec run inherited", () => {
@@ -97,4 +97,45 @@ test("a mark the server refuses for good stops the repair after three starts", a
   expect(asked).toBe(3);
   await run();
   expect(asked).toBe(3);
+});
+
+// ct-106659: daemons that read the SessionStart hook's attachment as a fork
+// point left every loose `claude -p` run as an inbox card.
+describe("leakedHeadlessClaudeRun", () => {
+  const line = (o: Record<string, unknown>) => JSON.stringify(o);
+  const hook = line({ type: "attachment", uuid: "h1", parentUuid: null, attachment: { type: "hook_success" } });
+  const prompt = (o: Record<string, unknown> = {}) => line({ type: "user", uuid: "u1", parentUuid: "h1", entrypoint: "sdk-cli", sessionId: "run-1", message: { role: "user", content: "ok" }, ...o });
+  const reply = line({ type: "assistant", uuid: "a1", parentUuid: "u1", message: { role: "assistant", content: "ok" } });
+
+  test("names a fresh program run nobody spoke in", () => {
+    expect(leakedHeadlessClaudeRun([hook, prompt(), reply].join("\n"))).toBe("run-1");
+  });
+
+  test("leaves a run a person replied in, a resume, a teammate, a subagent and an interactive session", () => {
+    const personTurn = line({ type: "user", uuid: "u2", parentUuid: "a1", entrypoint: "cli", sessionId: "run-1", message: { role: "user", content: "and now?" } });
+    expect(leakedHeadlessClaudeRun([hook, prompt(), reply, personTurn].join("\n"))).toBeNull();
+    expect(leakedHeadlessClaudeRun([line({ type: "attachment", uuid: "h1", parentUuid: "elsewhere" }), prompt(), reply].join("\n"))).toBeNull();
+    expect(leakedHeadlessClaudeRun([hook, prompt({ teamName: "t", agentName: "x" })].join("\n"))).toBeNull();
+    expect(leakedHeadlessClaudeRun([hook, prompt({ isSidechain: true })].join("\n"))).toBeNull();
+    expect(leakedHeadlessClaudeRun([hook, prompt({ entrypoint: "cli" })].join("\n"))).toBeNull();
+  });
+
+  test("the repair marks only such runs this machine has a conversation for, once", async () => {
+    const sessionsDir = path.join(root, "claude", "projects");
+    const markerFile = path.join(root, "claude", "repairs", "marker.json");
+    fs.mkdirSync(path.join(sessionsDir, "-tmp"), { recursive: true });
+    fs.writeFileSync(path.join(sessionsDir, "-tmp", "run-1.jsonl"), [hook, prompt(), reply].join("\n"));
+    fs.writeFileSync(path.join(sessionsDir, "-tmp", "run-2.jsonl"), [hook, prompt({ sessionId: "run-2" }), reply].join("\n"));
+    fs.writeFileSync(path.join(sessionsDir, "-tmp", "chat.jsonl"), [hook, prompt({ sessionId: "chat", entrypoint: "cli" })].join("\n"));
+    const marked: string[] = [];
+    const opts = {
+      sessionsDir, markerFile,
+      conversations: { "run-1": "jx7a", chat: "jx7b" },
+      leakedRunId: (file: string) => leakedHeadlessClaudeRun(fs.readFileSync(file, "utf8")),
+      mark: async (id: string) => { marked.push(id); },
+    };
+    expect(await repairLeakedHeadlessRuns(opts)).toBe(1);
+    expect(await repairLeakedHeadlessRuns(opts)).toBe(0);
+    expect(marked).toEqual(["run-1"]);
+  });
 });

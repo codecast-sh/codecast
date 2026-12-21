@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { makeFakeDb } from "../testDb";
-import { spendCapUntil, spendCapsOf, weeklyLimitUntil, withSpendCap } from "./spendCaps";
+import { limitResetsPatch, spendCapUntil, spendCapsOf, weeklyLimitUntil, withSpendCap } from "./spendCaps";
 
 describe("spendCapUntil — a spend-limit park names the week that lifts it", () => {
   const ts = Date.UTC(2026, 10, 12, 23, 44);
@@ -88,5 +88,46 @@ describe("spendCapsOf — an earlier weekly banner still blocks after a later ho
       ],
     });
     expect(await spendCapsOf({ db }, "users_a" as any, now)).toEqual([Date.UTC(2026, 10, 19, 19)]);
+  });
+});
+
+describe("limit_resets — the park stores its resets so the readers skip the transcript", () => {
+  const now = Date.UTC(2026, 10, 13, 0, 50);
+  const weekly = "You've hit your weekly limit · resets Nov 19, 7pm (UTC)";
+  const session = "You've hit your 5-hour limit · resets 5:50am (UTC)";
+  const banner = (content: string, timestamp: number) => ({ role: "assistant", content, timestamp });
+  const reset = Date.UTC(2026, 10, 19, 19);
+
+  test("a fresh park starts the list from its banner, and a later hop keeps it", () => {
+    const first = limitResetsPatch({}, [banner(weekly, now - 30 * 60_000)], { pending: true, liftedAt: 0, now });
+    expect(first).toEqual({ limit_resets: [reset] });
+    const hop = limitResetsPatch({ pending_api_error: true, limit_resets: [reset] }, [banner(session, now - 60_000)], { pending: true, liftedAt: 0, now });
+    expect(hop).toBeNull();
+  });
+
+  test("a fresh park with no dated banner still writes an empty list", () => {
+    expect(limitResetsPatch({}, [banner(session, now)], { pending: true, liftedAt: 0, now })).toEqual({ limit_resets: [] });
+  });
+
+  test("a lifted park clears the list; a real turn restarts it", () => {
+    expect(limitResetsPatch({ pending_api_error: true, limit_resets: [reset] }, [], { pending: false, liftedAt: now, now })).toEqual({ limit_resets: undefined });
+    const reopened = limitResetsPatch(
+      { pending_api_error: true, limit_resets: [reset] },
+      [banner(weekly, now - 120_000), { role: "user", content: "go on", timestamp: now - 60_000 }, banner(session, now)],
+      { pending: true, liftedAt: now - 60_000, now },
+    );
+    expect(reopened).toEqual({ limit_resets: [] });
+  });
+
+  test("a park stamped before the field existed keeps scanning its tail", () => {
+    expect(limitResetsPatch({ pending_api_error: true }, [banner(weekly, now)], { pending: true, liftedAt: 0, now })).toBeNull();
+  });
+
+  test("spendCapsOf reads the stored list without touching messages", async () => {
+    const db = makeFakeDb({
+      conversations: [{ _id: "c1", user_id: "users_a", pending_api_error: true, pending_api_error_kind: "limit", limit_resets: [reset, now - 1] }],
+      messages: [{ _id: "m1", conversation_id: "c1", role: "assistant", content: "You've hit your weekly limit · resets Nov 20, 7pm (UTC)", timestamp: now - 60_000 }],
+    });
+    expect(await spendCapsOf({ db }, "users_a" as any, now)).toEqual([reset]);
   });
 });

@@ -23,6 +23,7 @@ import { insertTaskComment } from "./tasks";
 import { causeBrief } from "./goals";
 export { causeBrief };
 import { isPlaced } from "./lib/signalPlacement";
+import { holdsFlowStop } from "@codecast/shared/contracts/signalFingerprint";
 import {
   briefGoalRefs,
   briefReadTargets,
@@ -54,9 +55,9 @@ export function groundRequest(cause: GroundCauseInput, brief: GoalsBrief, now: n
   return { model: STRONG_MODEL, system, prompt, max_tokens: GROUND_MAX_TOKENS, output_schema: groundOutputSchema(groundPlacingProjects(cause, brief), [...briefGoalRefs(brief)]) };
 }
 
-/** An open cause no one has grounded and no run holds. */
+/** An open cause no one has grounded and no run holds. A run-stop incident is @release's, never grounded (flowStops.ts). */
 export function isUngroundedCause(task: Doc<"tasks"> | null): task is Doc<"tasks"> {
-  return !!task && task.source === "signal" && task.status === "open" && !task.readiness && !task.workflow_run_id;
+  return !!task && task.source === "signal" && task.status === "open" && !task.readiness && !task.workflow_run_id && !holdsFlowStop(task.cause?.fingerprints);
 }
 
 /** How far past `limit` a pass reads for causes it can pay for. */
@@ -190,6 +191,9 @@ function placedWords({ to, from }: Placed): string {
   return to ? `Placed in ${to.title}${moved}.` : `Belongs in no project${moved}.`;
 }
 
+/** The ground fields a problem drops to be grounded again: the next ground pass reads it as it stands then. */
+export const UNGROUNDED = { goal_ref: undefined, category: undefined, risk: undefined, readiness: undefined, readiness_note: undefined } as const;
+
 /**
  * A grounded problem whose findings doubled or halved since its note was
  * written is grounded again: the note speaks of the findings it read ("All 3
@@ -204,7 +208,7 @@ export async function regroundWhenRegrouped(ctx: { db: any }, taskId: Id<"tasks"
   const was = Math.max(1, task.cause.grounded_count ?? 1);
   const held = task.cause.signal_count;
   if (held === 0 || (held < was * 2 && held * 2 > was)) return false;
-  await patchTask(ctx, task, { goal_ref: undefined, category: undefined, risk: undefined, readiness: undefined, readiness_note: undefined, updated_at: now });
+  await patchTask(ctx, task, { ...UNGROUNDED, updated_at: now });
   return true;
 }
 

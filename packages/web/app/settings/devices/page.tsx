@@ -24,6 +24,7 @@ import { DeviceShareControl } from "../../../components/settings/DeviceShareCont
 import { DeviceReservationControl } from "../../../components/settings/DeviceReservationControl";
 import { ManagedDevicePill } from "../../../components/settings/ManagedDevicePill";
 import { useSharedWithLabel } from "../../../hooks/useDeviceSharing";
+import { AgentProfileLooks, ClaudeProfileLooks } from "../../../components/settings/ClaudeProfileLooks";
 import { CloudHostPanel } from "../../../components/settings/CloudHostPanel";
 import { TeamMachineCard } from "../../../components/settings/TeamMachineCard";
 import { MachineTailnet } from "../../../components/settings/MachineTailnet";
@@ -448,6 +449,9 @@ function DeviceDetails({ d }: { d: Device }) {
     <>
       <div className="mt-1 text-meta text-sol-text-dim font-mono truncate">{d.label}</div>
       <DeviceAppearance d={d} />
+      <ClaudeProfileLooks d={d} />
+      <AgentProfileLooks d={d} agent="codex" />
+      <AgentProfileLooks d={d} agent="opencode" />
       <div className="mt-2 flex items-center gap-4 text-meta text-sol-text-dim">
         <span>{d.platform}</span>
         <span>

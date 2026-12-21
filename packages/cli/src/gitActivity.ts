@@ -18,6 +18,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { walkFiles } from "./fsWalk.js";
 import { describeCommit, runGit, type GitRunner, type MirrorCommit } from "./repoMirror.js";
 
 export interface ReflogEntry {
@@ -121,6 +122,61 @@ async function gitPath(run: GitRunner, root: string, name: string): Promise<stri
   }
 }
 
+/** How long a pass waits on the disk. A read still going then carries on, and the next poll hands back what it found. */
+export const GIT_ACTIVITY_WAIT_MS = 20_000;
+
+/**
+ * One round of reading many checkouts' reflogs. Every linked worktree of a
+ * repository shares its remote-tracking logs, a file per remote branch (1,714
+ * in one clone), so a pass lists each such directory once for all of them and
+ * joins a listing another pass already has under way. Every read goes through
+ * fs.promises: a Mac with 46 checkouts read them all on the event loop, and
+ * those reads froze its daemon for 300 s an hour (2026-12-08). The daemon's
+ * maintenance awaits a pass, so a pass never waits on the disk past its
+ * deadline.
+ */
+export class GitActivityPass {
+  private readonly listings = new Map<string, Promise<Map<string, number>>>();
+  private readonly until: number;
+
+  constructor(waitMs = GIT_ACTIVITY_WAIT_MS) {
+    this.until = Date.now() + waitMs;
+  }
+
+  /** Every log file under `dir`, with its size. */
+  remoteLogs(dir: string): Promise<Map<string, number>> {
+    let listing = this.listings.get(dir);
+    if (!listing) this.listings.set(dir, (listing = listRemoteLogs(dir)));
+    return listing;
+  }
+
+  /** What `work` gives, or undefined when the deadline comes first. */
+  async wait<T>(work: Promise<T>): Promise<T | undefined> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), Math.max(0, this.until - Date.now())); });
+    try {
+      return await Promise.race([work, deadline]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+}
+
+/** Listings under way, by directory: a watcher's poll that lands inside another pass joins its walk. */
+const listingsUnderWay = new Map<string, Promise<Map<string, number>>>();
+
+function listRemoteLogs(dir: string): Promise<Map<string, number>> {
+  let listing = listingsUnderWay.get(dir);
+  if (!listing) {
+    const sizes = new Map<string, number>();
+    listing = walkFiles(dir, {}, (f) => { sizes.set(f.path, f.stat.size); })
+      .then(() => sizes)
+      .finally(() => listingsUnderWay.delete(dir));
+    listingsUnderWay.set(dir, listing);
+  }
+  return listing;
+}
+
 /**
  * One checkout's reflogs, read incrementally. `init` seats every offset at the
  * current end so only what happens from now on is reported; `poll` returns the
@@ -131,6 +187,10 @@ export class GitActivityTailer {
   private headLog: string | null = null;
   private remoteDir: string | null = null;
   private offsets = new Map<string, number>();
+  /** The read under way. One at a time, so reads stay in order and never pile up behind a slow disk. */
+  private reading: Promise<void> | null = null;
+  /** Events a read found that no poll has handed back yet. */
+  private found: GitActivityEvent[] = [];
 
   constructor(
     readonly root: string,
@@ -142,75 +202,78 @@ export class GitActivityTailer {
     return [this.headLog, this.remoteDir].filter((p): p is string => !!p);
   }
 
-  async init(): Promise<boolean> {
+  /** False for a folder with no HEAD log, or when its logs could not be read before the pass's deadline (the next sweep tries again). */
+  async init(pass = new GitActivityPass()): Promise<boolean> {
     this.headLog = await gitPath(this.run, this.root, "logs/HEAD");
     this.remoteDir = await gitPath(this.run, this.root, "logs/refs/remotes/origin");
     if (!this.headLog) return false;
-    for (const file of this.files()) this.offsets.set(file, sizeOf(file));
-    return true;
+    const seated = await pass.wait(this.eachLog(pass, (file, size) => void this.offsets.set(file, size)).then(() => true));
+    return seated === true;
   }
 
-  private files(): string[] {
-    const out: string[] = [];
-    if (this.headLog && fs.existsSync(this.headLog)) out.push(this.headLog);
-    if (this.remoteDir && fs.existsSync(this.remoteDir)) {
-      const walk = (dir: string) => {
-        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-          const full = path.join(dir, entry.name);
-          if (entry.isDirectory()) walk(full);
-          else if (entry.isFile()) out.push(full);
-        }
-      };
-      walk(this.remoteDir);
+  /**
+   * This checkout's HEAD log, then the remote logs it shares with its
+   * repository's other worktrees, each with its size. A visit that has
+   * nothing to wait for returns nothing, so the thousands of logs that did
+   * not change cost one lookup each and no turn of the event loop.
+   */
+  private async eachLog(pass: GitActivityPass, visit: (file: string, size: number) => Promise<void> | undefined): Promise<void> {
+    const head = await sizeOf(this.headLog!);
+    if (head !== null) await visit(this.headLog!, head);
+    if (!this.remoteDir) return;
+    for (const [file, size] of await pass.remoteLogs(this.remoteDir)) {
+      const reading = visit(file, size);
+      if (reading) await reading;
     }
-    return out;
   }
 
-  /** New lines in one file since the last poll, and the offset moved past them. */
-  private readNew(file: string): string[] {
-    const size = sizeOf(file);
+  /** The events since the last call. It waits for the read only until the pass's deadline; what the read finds after that comes back from the next poll. */
+  async poll(pass = new GitActivityPass()): Promise<GitActivityEvent[]> {
+    if (!this.headLog) return [];
+    this.reading ??= this.eachLog(pass, (file, size) => this.take(file, size)).finally(() => { this.reading = null; });
+    await pass.wait(this.reading);
+    return this.found.splice(0);
+  }
+
+  /** Moves one log's offset to its end, and reads the lines it passed, if any. */
+  private take(file: string, size: number): Promise<void> | undefined {
     const seen = this.offsets.get(file);
     // A file this tailer has never seen (a remote branch pushed for the first
     // time) starts at zero: its whole content is new. A file that shrank was
     // rewritten by gc; nothing in it is news.
     const from = seen === undefined ? 0 : size < seen ? size : seen;
     this.offsets.set(file, size);
-    if (size <= from) return [];
-    const fd = fs.openSync(file, "r");
-    try {
-      const buf = Buffer.alloc(size - from);
-      fs.readSync(fd, buf, 0, buf.length, from);
-      return buf.toString("utf-8").split("\n").filter(Boolean);
-    } finally {
-      fs.closeSync(fd);
-    }
+    return size > from ? this.report(file, from, size) : undefined;
   }
 
-  async poll(): Promise<GitActivityEvent[]> {
-    if (!this.headLog) return [];
-    const events: GitActivityEvent[] = [];
-    for (const file of this.files()) {
-      const lines = this.readNew(file);
-      if (!lines.length) continue;
-      const isHead = file === this.headLog;
-      const branch = isHead ? "" : path.relative(this.remoteDir!, file).split(path.sep).join("/");
-      for (const line of lines) {
-        const entry = parseReflogLine(line);
-        if (!entry || entry.new_sha === NULL_SHA) continue;
-        const classified = isHead ? classifyHeadEntry(entry) : classifyRemoteEntry(entry, branch);
-        if (!classified) continue;
-        const commit = producesCommit(classified.kind) ? (await describeCommit(this.run, this.root, classified.new_sha)) ?? undefined : undefined;
-        events.push({ ...classified, ...(commit ? { commit } : {}) });
-      }
+  /** The events in the bytes of one log between two offsets. */
+  private async report(file: string, from: number, size: number): Promise<void> {
+    const handle = await fs.promises.open(file, "r");
+    let lines: string[];
+    try {
+      const buf = Buffer.alloc(size - from);
+      await handle.read(buf, 0, buf.length, from);
+      lines = buf.toString("utf-8").split("\n").filter(Boolean);
+    } finally {
+      await handle.close();
     }
-    return events;
+    const isHead = file === this.headLog;
+    const branch = isHead ? "" : path.relative(this.remoteDir!, file).split(path.sep).join("/");
+    for (const line of lines) {
+      const entry = parseReflogLine(line);
+      if (!entry || entry.new_sha === NULL_SHA) continue;
+      const classified = isHead ? classifyHeadEntry(entry) : classifyRemoteEntry(entry, branch);
+      if (!classified) continue;
+      const commit = producesCommit(classified.kind) ? (await describeCommit(this.run, this.root, classified.new_sha)) ?? undefined : undefined;
+      this.found.push({ ...classified, ...(commit ? { commit } : {}) });
+    }
   }
 }
 
-function sizeOf(file: string): number {
+async function sizeOf(file: string): Promise<number | null> {
   try {
-    return fs.statSync(file).size;
+    return (await fs.promises.stat(file)).size;
   } catch {
-    return 0;
+    return null;
   }
 }

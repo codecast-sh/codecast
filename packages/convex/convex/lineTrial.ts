@@ -34,7 +34,7 @@ import { projectModelSpend } from "./lib/modelSpend";
 import { newSessionPrice, priceRun, type SessionPrice } from "./lib/sessionCost";
 import { fleetAccount } from "./ccAccountsShared";
 import { formatCountdown, labeledUsageWindows, livePercent, nextPressuredReset, USAGE_WARN_PERCENT, worstUsagePercent } from "@codecast/shared/contracts";
-import { BASE_CHECK, CARD_GATE_NODE_ID, validateChangeCard, verdictOfOption, type ChangeCard } from "@codecast/shared/contracts/changeCard";
+import { BASE_CHECK, CARD_GATE_NODE_ID, validateChangeCard, optionVerdict, type ChangeCard } from "@codecast/shared/contracts/changeCard";
 import { findingConversation } from "@codecast/shared/contracts/judges";
 import { proposalOptions, sameCode, sameFile, validateProposalCard, whereParts, type ProposalCard } from "@codecast/shared/contracts/proposalCard";
 export { sameCode };
@@ -85,7 +85,7 @@ export async function askTrialGate(
   const open: Doc<"trial_cards">[] = await ctx.db.query("trial_cards").withIndex("by_run", (q: any) => q.eq("run_id", run._id)).collect();
   for (const row of open) if (row.status === "waiting" && !(await proposalHolds(ctx, row.decision_id))) await ctx.db.patch(row._id, { status: "closed", updated_at: now });
 
-  const station = await stationSession(ctx, args.asker_session_id, run._id);
+  const station = await stationSession(ctx, args.asker_session_id, run);
   const own = station ? await openDecisionOf(ctx, station._id) : null;
   let decision: { _id: Id<"session_decisions">; short_id?: string };
   if (own) {
@@ -292,7 +292,7 @@ export async function cardBranch(ctx: Ctx, run: Doc<"workflow_runs"> | null, sou
   const nodes = [...run.node_statuses].reverse().filter((n) => n.session_id);
   let slug: string | null = null;
   for (const n of [...nodes.filter((x) => BRANCH_STATIONS.has(x.node_id)), ...nodes.filter((x) => !BRANCH_STATIONS.has(x.node_id))].slice(0, 3)) {
-    const conv = await stationSession(ctx, n.session_id, run._id);
+    const conv = await stationSession(ctx, n.session_id, run);
     const hit = conv?.project_path ? WORKTREE_PATH.exec(conv.project_path) : null;
     if (hit) { slug = hit[1]; break; }
   }
@@ -509,7 +509,7 @@ const VERDICT_KEY: Record<string, string> = { ship: "S", revise: "R", drop: "D" 
  * asking of a card, whatever order its author listed them in, else its number.
  */
 function optionKeys(d: Pick<Doc<"session_decisions">, "options">, gateChoices: Array<{ key: string }> | null | undefined): string[] {
-  const letters = d.options.map((o) => VERDICT_KEY[verdictOfOption(o.label) ?? ""] ?? "");
+  const letters = d.options.map((o) => VERDICT_KEY[optionVerdict(o) ?? ""] ?? "");
   return d.options.map((_, i) => gateChoices?.[i]?.key || (letters[i] && letters.indexOf(letters[i]) === i ? letters[i] : String(i + 1)));
 }
 
@@ -927,11 +927,6 @@ export const spendDrift = internalQuery({
       await priceRun(ctx, run, seen, live);
       alone += (await priceRun(ctx, run, new Set(), newSessionPrice())).sessions;
     }
-    let walked = 0;
-    for (const t of (await ctx.db.query("tasks").withIndex("by_project_id", (q: any) => q.eq("project_id", project._id)).collect()) as Doc<"tasks">[]) {
-      const run = t.workflow_run_id ? await ctx.db.get(t.workflow_run_id) : null;
-      if (run?.status === "running" || run?.status === "pending") walked++;
-    }
     const round = (n: number) => Math.round(n * 100) / 100;
     return {
       runs: runs.length,
@@ -944,7 +939,7 @@ export const spendDrift = internalQuery({
       accounts: await sessionAccounts(ctx, runs),
       /** Sessions counted by more than one run when each run is priced alone. */
       shared_sessions: alone - live.sessions,
-      running: { by_status: await runningIn(ctx, project), by_tasks: walked },
+      running: await runningIn(ctx, project),
     };
   },
 });
@@ -1060,13 +1055,12 @@ export function routeOf(task: Pick<Doc<"tasks">, "cause">): "judge" | "product" 
 
 /** How many of a trial project's runs hold a machine now (a paused run waits on a card and holds none). */
 async function runningIn(ctx: Ctx, project: Doc<"projects">): Promise<number> {
-  // From the live runs, not the project's problems: a rerun reads a handful of runs, never every task.
+  // From the project's problems, each run read by key: every account's live runs together are thousands (a line
+  // parks them at its queue for weeks), too many to read for one project.
   let running = 0;
-  for (const status of ["running", "pending"] as const) {
-    for (const run of (await ctx.db.query("workflow_runs").withIndex("by_status", (q: any) => q.eq("status", status)).collect()) as Doc<"workflow_runs">[]) {
-      const task: Doc<"tasks"> | null = run.task_id ? await ctx.db.get(run.task_id) : null;
-      if (task?.project_id === project._id && task.workflow_run_id === run._id) running++;
-    }
+  for (const task of (await ctx.db.query("tasks").withIndex("by_project_id", (q: any) => q.eq("project_id", project._id)).collect()) as Doc<"tasks">[]) {
+    const run: Doc<"workflow_runs"> | null = task.workflow_run_id ? await ctx.db.get(task.workflow_run_id) : null;
+    if ((run?.status === "running" || run?.status === "pending") && run.task_id === task._id) running++;
   }
   return running;
 }
@@ -1659,6 +1653,7 @@ async function queueTrialRun(ctx: Ctx, userId: Id<"users">, task: Doc<"tasks">, 
     goal_override: task.title,
     ...(like.project_path ? { project_path: like.project_path } : {}),
     ...(like.spawner_conversation_id ? { spawner_conversation_id: like.spawner_conversation_id } : {}),
+    ...(like.spawner_stand_in ? { spawner_stand_in: true } : {}),
     now,
   });
   await ctx.db.patch(run_id, { fresh_branch: true });

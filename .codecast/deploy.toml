@@ -1,20 +1,42 @@
 # This repository's deploy targets (docs/architecture/deploys.md DP10): the places
 # its code goes live. The Deploys page shows what runs on each and the commits on
 # main waiting for it (those touching its `when` paths), and Deploy sends it from
-# this checkout.
+# this checkout. A change's Ship run sends every target its files touch, by each
+# target's policy below (DP15).
 #
-#   ship      the [[ship.deploy]] step in workspace.toml that sends it at a ship;
+#   ship      the [[ship.deploy]] step in workspace.toml that sends it with a change:
+#             a before_push step goes out at the change flow's Land, before the push;
 #             the target takes that step's run and when
 #   run       the command that sends it, from the checkout root ($sha, $deploy, $actor)
+#   when      the paths it ships; the first, when a whole package (packages/electron/**), is its own:
+#             a release's bump of that package.json carries nothing past the version live there
+#   unless    paths under its `when` that ship nothing there (tests, fixtures): a change
+#             whose files under `when` are all among them sends no deploy of it, and goes
+#             out with its next deploy. Never a path a shipped file reads: `cast bench`
+#             runs cli's test-helpers/ and bench/fixtures/ (deployExempt.guard.test.ts)
 #   runs      here (this checkout runs `run`, the default) or push (it deploys
 #             itself when main moves)
+#   machine   the device id (`cast machines`) of the one machine that runs a here
+#             target; a publish from any other checkout leaves it where it is
+#   fallback_workflow  the GitHub workflow the server dispatches instead when that machine is
+#             offline, has not picked the send up in 4 minutes, took it and went offline, or
+#             stopped it for want of room before the command ran; it builds main's head
 #   live      how codecast reads what runs there: marker (the deploy path records
 #             it), github-status:<context>, or json:<url>#<sha field>[,<version field>]
 #   rollback  the command that puts the previous version back
 #   policy    press (a person sends it by name, the default), release (it also goes out
 #             with every release: `cast deploy`, and a change flow's Deploy stage when
 #             the change touches it) or auto (the server sends it when CI on main is green)
+#   start     merge: an auto target is sent when its commit lands on main, while CI still runs (its send
+#             waits for the verdict before it publishes). Absent (or verdict), it is sent once CI on main
+#             passed. One send at a time either way
 #   after     targets that must be live with the same commit first
+#   ci_workflow  the CI whose pass on main makes a commit green for this target: our own
+#             pool's verdict (runner:codecast-ci, `cast ci show`), not GitHub Actions. While
+#             GitHub's CI still runs, a commit the pool has not judged 10 minutes after its
+#             push is decided by GitHub's ci.yml run instead, for every target and the CLI
+#             release gate alike (shared/contracts/deployTargets.ts runnerOrFallback); an
+#             auto target is checked again at that moment once GitHub's run has finished
 #   ci        before the send: the deploy sha's CI verdict
 #   gate      after the send: the gate's verdict on what went out
 #   rollout   after the gate: the rollout finishing (a run's jobs: cast line deploy follow --jobs <names>)
@@ -22,13 +44,19 @@
 #   deadline  how long a change flow's Deploy stage waits for it to go live, from when it
 #             can first go out, before it calls the deploy stuck (30m, 1h30m; at most 24h).
 #             Default a day for a press target or the line's own, which the run only waits
-#             on, 60m for a release target it sends, 30m for a push or auto target
+#             on, 60m for a release target it sends, 30m for a push or auto target, 10m
+#             for one Merge sends (a before_push ship step), which it only waits on
 #
 # These live apart from workspace.toml because every released CLI validates that
 # file strictly and refuses keys it does not know.
 
+# Convex goes out before the push (workspace.toml's convex step, run by Land from the
+# change rebased onto main), because web rebuilds the moment main moves. Deploy only waits
+# for that recorded deploy and never sends it itself: a send from here would deploy this
+# checkout's working tree. With no deploy carrying the merged commit it stops stuck.
 [[target]]
 name = "backend"
+ci_workflow = "runner:codecast-ci"
 ship = "convex"
 live = "marker"                       # deploy.sh and the ship record each deploy
 policy = "release"
@@ -36,31 +64,72 @@ policy = "release"
 # Railway builds every push to main and posts a commit status per deploy.
 [[target]]
 name = "web"
+ci_workflow = "runner:codecast-ci"
 runs = "push"
 when = ["packages/web/**", "packages/shared/**", "platform/**"]
 live = "github-status:codecast - web"
 
-# Cut in CI once CI on the commit is green; live once dl.codecast.sh/latest.json names
-# the commit (CLAUDE.md, CLI releases). Then every machine is made to update to it.
+# Sent by the server the moment a CLI commit lands on main (auto, start = "merge"), so every change that
+# reaches main goes out without anyone pressing: the cut runs while CI runs, and finalize publishes nothing
+# until codecast's CI verdict on the commit it built is green. Live once
+# dl.codecast.sh/latest.json names the commit (CLAUDE.md, CLI releases). Then, only when
+# the daemon build id changed since the release the team's floor names, the team's machines
+# are made to update to it, and the deploy records which of them took it (releaseFinish.ts).
 [[target]]
 name = "cli"
+ci_workflow = "runner:codecast-ci"
 when = ["packages/cli/**", "packages/shared/**", "platform/**"]
-run = "scripts/cut-cli-release.sh"
+unless = ["**/*.test.ts", "**/*.test.tsx", "**/*.test.js", "**/*.test.cjs", "**/*.test.mjs", "**/__tests__/**", "**/__fixtures__/**", "**/*.testkit.ts", "**/Tests/**"]
+# Codecast's own machines cut it, with no GitHub Actions in it (scripts/cli-release-codecast.ts): the release cuts the
+# commit it is sent at once, builds and signs on Ashot's Main Mac with the Developer ID
+# identity in its login keychain (sd-5228: the certificate never leaves it; GitHub's cut below stands in when it is
+# off), and finalizes on the codecast Linux offload host with the vault's R2 and latest.json keys. `machine` keeps the
+# send on that Mac whichever checkout publishes the targets. `scripts/cut-cli-release.sh` alone is GitHub's path.
+# The send names its commit ($sha): the newest waiting commit whose CI is running or passed (ct-112573).
+run = "scripts/cut-cli-release.sh --runner codecast --mac local --linux host:i-06f5c4ea313ff3584 --deploy-sha $sha"
+start = "merge"
+machine = "76e7d3d6801fca2b"
+# When that Mac is offline as the send is asked for, or has not picked it up in four minutes, the server dispatches
+# GitHub's cut instead through codecast's GitHub app (deploySenders.ts): it builds main's head, which holds the deploy's
+# commit, signs with the repo secrets and starts finalize itself. The deploy still goes live only once latest.json names
+# the release (DP13).
+fallback_workflow = "cut-cli-release.yml"
 live = "json:https://dl.codecast.sh/latest.json#sourceCommit,version"
-policy = "release"
-ci = "cast line deploy ci --workflow ci.yml"
-finish = "cast force-update $version"
+policy = "auto"
+# A send waits for the cut in flight on the Mac, then up to an hour for CI on its commit before finalize.
+deadline = "4h"
+# No finish: a release is forced only once it has been live 8h with no rollback (sd-4745), by the
+# Release Captain running `cast force-update <version> --deploy dp-N` (deploys.md DP20).
 
-# An OTA update to every channel, after the backend it calls is live. The app bundles
-# shared and web code too, so those paths ship it.
+# An OTA update to every channel, sent by the server once CI on main is green (auto). Land
+# deploys the backend before main moves, so the backend it calls is live first. The app
+# bundles shared and web code too, so those paths ship it.
 [[target]]
 name = "mobile"
+ci_workflow = "runner:codecast-ci"
 when = ["packages/mobile/**", "packages/shared/**", "packages/web/**", "platform/**"]
+# Not web's or shared's __tests__/ and __fixtures__/: web code imports some (evals views, previews), and those
+# reach shared's exported fixtures.
+unless = ["**/*.test.ts", "**/*.test.tsx", "**/*.test.js", "**/*.test.cjs", "**/*.test.mjs", "packages/mobile/**/__tests__/**", "packages/mobile/**/__fixtures__/**", "**/*.testkit.ts", "**/Tests/**"]
 run = "packages/mobile/scripts/ota.sh $sha"
-policy = "release"
+policy = "auto"
 after = ["backend"]
 
+# Sent by the server once CI on main is green (auto). The send cuts the release in CI
+# (scripts/cut-desktop-release.sh dispatches cut-desktop-release.yml), which builds, signs and
+# notarizes the commit it is sent on a macOS runner and commits the version bump, so any machine can
+# send it. Live once dl.codecast.sh/desktop/release.json names the commit. release.sh stays
+# the laptop fallback for a machine holding the Developer ID identity.
 [[target]]
 name = "desktop"
+ci_workflow = "runner:codecast-ci"
+unless = ["**/*.test.ts", "**/*.test.tsx", "**/*.test.js", "**/*.test.cjs", "**/*.test.mjs", "**/__tests__/**", "**/__fixtures__/**", "**/*.testkit.ts", "**/Tests/**"]
 when = ["packages/electron/**"]
-run = "packages/electron/scripts/release.sh patch --no-floor"
+# It cuts the commit it is sent ($sha), the one CI passed, so the server can send the newest green main commit
+# rather than wait for main's newest electron commit to pass (ct-112399).
+run = "scripts/cut-desktop-release.sh $sha"
+live = "json:https://dl.codecast.sh/desktop/release.json#sourceCommit,version"
+policy = "auto"
+# A send can wait up to 90 min for a cut in flight (scripts/cut-desktop-release.sh), then
+# builds and notarizes for 10 to 30 min.
+deadline = "3h"

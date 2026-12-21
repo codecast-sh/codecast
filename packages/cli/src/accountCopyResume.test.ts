@@ -1,0 +1,284 @@
+// Claude Code refuses to continue a session on another account than it started
+// on, and offers a copy. Two things follow for codecast: the copy may be taken
+// by itself only where the person asked for that and both logins are saved
+// here, and a copy taken in codecast's own pane is the same thread under a new
+// session id, not a new conversation.
+
+import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { answerAccountCopyDialog, isAccountCopyDialog, isCopyTitle, sessionOwner, type AccountCopyLaunch } from "./accountCopyResume.js";
+import { writeProfileIndex } from "./ccAccounts.js";
+import { fleetStatePath } from "./ccFleetState.js";
+import { defaultConfigDir } from "./config/configDir.js";
+import { isSessionPaneTracked, processSessionFile, registerManagedStartedSession, TEST_SCRATCH_DIRNAME } from "./daemon.js";
+import { launchTokenLedger } from "./launchToken.js";
+import type { RetryQueue } from "./retryQueue.js";
+import type { SyncService } from "./syncService.js";
+import { isolateCodecastDir } from "./test-helpers/codecastDir.js";
+import { blockAt, functionBlock } from "./test-helpers/sourceRegion.js";
+import { strictStub } from "./test-helpers/strictStub.js";
+
+const pane = (name: string) => fs.readFileSync(new URL(`./__fixtures__/claude-panes/${name}.txt`, import.meta.url), "utf8");
+const REFUSED = pane("resume-other-account");
+const CONFIRM = pane("resume-other-account-copy");
+
+const isolated = isolateCodecastDir("account-copy-");
+const base = fs.mkdtempSync(path.join(os.tmpdir(), TEST_SCRATCH_DIRNAME + "-account-copy-"));
+afterAll(() => {
+  isolated.restore();
+  fs.rmSync(base, { recursive: true, force: true });
+});
+
+const FIRST = "11111111-0000-4000-8000-000000000001";
+const SECOND = "22222222-0000-4000-8000-000000000002";
+const ownerRow = (sessionId: string, accountUuid: string) =>
+  ({ type: "session-owner", accountUuid, organizationUuid: `org-${accountUuid}`, via: "login", sessionId });
+
+let seq = 0;
+function transcript(rows: (sessionId: string) => object[], dir = fs.mkdtempSync(path.join(base, "proj-"))) {
+  const sessionId = `33333333-0000-4000-8000-${String(++seq).padStart(12, "0")}`;
+  const file = path.join(dir, `${sessionId}.jsonl`);
+  fs.writeFileSync(file, rows(sessionId).map((row) => JSON.stringify(row)).join("\n") + "\n");
+  return { sessionId, file, dir };
+}
+
+beforeEach(() => writeProfileIndex({ profiles: { first: { uuid: FIRST }, second: { uuid: SECOND } } }));
+
+describe("which screen is up", () => {
+  test("both screens, and neither once something else is painted below", () => {
+    expect(isAccountCopyDialog(REFUSED)).toBe(true);
+    expect(isAccountCopyDialog(CONFIRM)).toBe(true);
+    expect(isAccountCopyDialog(`${REFUSED}\n❯ \n`)).toBe(false);
+    expect(isAccountCopyDialog("❯ This session belongs to another account\n\n● ok\n\n❯ ")).toBe(false);
+  });
+});
+
+describe("the owner a transcript records", () => {
+  test("the last row wins, wherever it sits in a large file", async () => {
+    const filler = { type: "user", message: { role: "user", content: "é".repeat(700_000) } };
+    const { file } = transcript((id) => [ownerRow(id, FIRST), filler, ownerRow(id, SECOND), filler, filler]);
+    expect(await sessionOwner(file)).toBe(SECOND);
+  });
+
+  test("words about an owner are not an owner", async () => {
+    const { file } = transcript(() => [{ type: "user", message: { role: "user", content: '{"type":"session-owner","accountUuid":"x"}' } }]);
+    expect(await sessionOwner(file)).toBeUndefined();
+  });
+});
+
+describe("answering by itself", () => {
+  const launch = (over: Partial<AccountCopyLaunch> = {}): AccountCopyLaunch => {
+    const { sessionId, file } = transcript((id) => [ownerRow(id, FIRST)]);
+    return { enabled: true, sessionId, jsonlPath: file, account: "second", accountPrefix: "", ...over };
+  };
+  async function rowsPressed(screen: string, over: Partial<AccountCopyLaunch> = {}) {
+    const pressed: string[] = [];
+    const answered = await answerAccountCopyDialog(screen, launch(over), async (isRow) => {
+      pressed.push(...screen.split("\n").filter(isRow).map((row) => row.replace(/^\s*❯?\s*/, "")));
+      return true;
+    });
+    expect(answered).toBe(pressed.length > 0);
+    return pressed;
+  }
+
+  test("takes the copy, then confirms it", async () => {
+    expect(await rowsPressed(REFUSED)).toEqual(["Copy to your current account and continue"]);
+    expect(await rowsPressed(CONFIRM)).toEqual(["Continue"]);
+    expect(await rowsPressed(REFUSED.replace("Copy to your current account", "Copy to a@example.com"))).toEqual(["Copy to a@example.com and continue"]);
+  });
+
+  test.each<[string, Partial<AccountCopyLaunch>]>([
+    ["the setting is off", { enabled: false }],
+    ["the launch used the machine's own login", { account: undefined }],
+    ["the launch account is not saved here", { account: "gone" }],
+    ["the launch was a provider profile", { account: "+fleet", accountPrefix: ". /x/claude-profile-a.sh && " }],
+    ["the session already belongs to the launch account", { account: "first" }],
+    ["the transcript cannot be read", { jsonlPath: path.join(base, "missing.jsonl") }],
+  ])("presses nothing when %s", async (_why, over) => {
+    expect(await rowsPressed(REFUSED, over)).toEqual([]);
+    expect(await rowsPressed(CONFIRM, over)).toEqual([]);
+  });
+
+  test("presses nothing for an owner that is not a saved login", async () => {
+    const { file } = transcript((id) => [ownerRow(id, "99999999-0000-4000-8000-000000000009")]);
+    expect(await rowsPressed(REFUSED, { jsonlPath: file })).toEqual([]);
+  });
+
+  test("presses nothing when either login was lent from an account pool", async () => {
+    writeProfileIndex({ profiles: { first: { uuid: FIRST, pool_share_id: "s" }, second: { uuid: SECOND } } });
+    expect(await rowsPressed(REFUSED)).toEqual([]);
+    writeProfileIndex({ profiles: { first: { uuid: FIRST }, second: { uuid: SECOND, pool_share_id: "s" } } });
+    expect(await rowsPressed(REFUSED)).toEqual([]);
+  });
+
+  test("a launch on the shared store is the account that store carries", async () => {
+    const accountPrefix = `. '${path.join(defaultConfigDir(), "cc-fleet.env")}'; `;
+    const state = fleetStatePath();
+    fs.mkdirSync(path.dirname(state), { recursive: true });
+    fs.writeFileSync(state, JSON.stringify({ profile: "second", via: "token", expires_at: Date.now() + 1e7, written_at: 0 }));
+    expect(await rowsPressed(REFUSED, { account: "+fleet", accountPrefix })).toHaveLength(1);
+    fs.rmSync(state);
+    expect(await rowsPressed(REFUSED, { account: "+fleet", accountPrefix })).toEqual([]);
+  });
+});
+
+describe("the resume loop", () => {
+  const daemon = fs.readFileSync(new URL("./daemon.ts", import.meta.url), "utf8");
+  const resume = functionBlock(daemon, "autoResumeSessionInner").text;
+  const loop = blockAt(resume, resume.indexOf("    while (Date.now() - startTime < maxPollMs)")).text;
+
+  async function poll(enabled: boolean, over: Record<string, unknown> = {}) {
+    const asked: boolean[] = [];
+    const deps: Record<string, unknown> = {
+      tmuxSession: "target", agentType: "claude", shortId: "sid", sessionId: "sid", content: "hello", fatalErrors: [], promptPattern: /[❯›]/,
+      jsonlPath: "/t.jsonl", resumeAccount: "second", resumeAccountPrefix: "", forkFromSessionId: undefined,
+      readConfig: () => ({ claude_account_copy_auto: enabled }),
+      tmuxExec: async () => ({ stdout: REFUSED }), selectHighlightedOption: async () => true,
+      isAccountCopyDialog,
+      answerAccountCopyDialog: async (_pane: string, l: AccountCopyLaunch) => { asked.push(l.enabled); return l.enabled && asked.length < 2; },
+      isClaudeBypassWarning: () => false, parseInteractivePrompt: () => ({ options: [] }),
+      InputBlockedError: class extends Error {}, isCodexUpdateDialog: () => false, isMachineDeliveredMessage: () => false,
+      isClaudeIdleResumeDialog: () => false, isDeliveryVerdict: () => true, parsePollMessage: () => null, isAgentLoginScreen: () => false, isClaudeOnboardingScreen: () => false, logDelivery: () => {},
+      ...over,
+    };
+    const js = new Bun.Transpiler({ loader: "ts" }).transformSync(`async function run() { const startTime = Date.now(), maxPollMs = 2000; let ready = false; ${loop} }`);
+    const run = new Function(...Object.keys(deps), `${js}; return run;`)(...Object.values(deps));
+    await expect(run()).rejects.toThrow("human answer");
+    return asked;
+  }
+
+  test("reads again after an answer, and asks the person when there is none", async () => {
+    expect(await poll(true)).toEqual([true, true]);
+    expect(await poll(false)).toEqual([false]);
+  });
+
+  test("leaves a fork and a person's own answer alone", async () => {
+    expect(await poll(true, { forkFromSessionId: "parent" })).toEqual([]);
+  });
+});
+
+describe("following the copy", () => {
+  const TMUX = "cc-claude-accountcopy";
+  const CONV = "convOriginal";
+  const turn = (sessionId: string, uuid: string, forkedFrom?: string) => ({
+    parentUuid: null, isSidechain: false, type: "user", cwd: base, sessionId, uuid, timestamp: "2026-12-01T10:00:00.000Z",
+    message: { role: "user", content: "hello from a scratch test" },
+    ...(forkedFrom ? { forkedFrom: { sessionId: forkedFrom, messageUuid: uuid } } : {}),
+  });
+
+  function copied(copyOwner = SECOND) {
+    const original = transcript((id) => [ownerRow(id, FIRST), turn(id, "u1")]);
+    const copy = transcript((id) => [
+      ownerRow(id, copyOwner),
+      { type: "api-request-route", provider: "firstParty", sessionId: id },
+      turn(id, "u1", original.sessionId),
+      { type: "custom-title", customTitle: "Fix the parser (Branch)", sessionId: id },
+    ], original.dir);
+    registerManagedStartedSession(CONV, original.sessionId, TMUX);
+    const token = launchTokenLedger().issue(TMUX, original.sessionId);
+    return { original, copy, token };
+  }
+  // The original's messages were written by hand; Claude Code 2.1.348 wrote the copy. Ids and paths are replaced.
+  function recorded() {
+    const dir = fs.mkdtempSync(path.join(base, "proj-"));
+    const [original, copy] = ["original", "copy"].map((name) => {
+      const text = fs.readFileSync(new URL(`./__fixtures__/claude-account-copy/${name}.jsonl`, import.meta.url), "utf8");
+      const { sessionId } = JSON.parse(text.slice(0, text.indexOf("\n"))) as { sessionId: string };
+      const file = path.join(dir, `${sessionId}.jsonl`);
+      fs.writeFileSync(file, text);
+      return { sessionId, file, dir };
+    });
+    registerManagedStartedSession(CONV, original.sessionId, TMUX);
+    return { original, copy, token: launchTokenLedger().issue(TMUX, original.sessionId) };
+  }
+  const claimFile = (sessionId: string) => {
+    const dir = path.join(defaultConfigDir(), "session-registry");
+    fs.mkdirSync(dir, { recursive: true });
+    return path.join(dir, `${sessionId}.json`);
+  };
+  function claim(sessionId: string, launch_token: string) {
+    fs.writeFileSync(claimFile(sessionId), JSON.stringify({ pid: 1, ts: Date.now() / 1000, launch_token }));
+  }
+  /** The claim as the SessionStart hook writes it: from its own process, which a busy daemon's event loop cannot hold back. */
+  function claimLater(sessionId: string, launch_token: string, seconds: number) {
+    const file = claimFile(sessionId);
+    const body = JSON.stringify({ pid: 1, ts: Date.now() / 1000 + seconds, launch_token });
+    return Bun.spawn(["sh", "-c", 'sleep "$1" && printf %s "$2" > "$3.tmp" && mv "$3.tmp" "$3"', "sh", String(seconds), body, file]).exited;
+  }
+
+  async function pass(copy: { file: string; sessionId: string; dir: string }, originalId: string) {
+    const created: unknown[] = [];
+    const titles: string[] = [];
+    const sentTo = new Set<string>();
+    const ids = new Set<string | undefined>();
+    const cache: Record<string, string> = { [originalId]: CONV };
+    const titleCache: Record<string, string> = { [originalId]: "Fix the parser" };
+    const sync = strictStub<SyncService>("SyncService", {
+      createConversation: async (params) => { created.push(params); return "convNew"; },
+      offloadImages: async () => {},
+      noteFolderDrift: () => {},
+      markInteractive: async () => {},
+      updateAgentTitle: async (_id: string, title: string) => { titles.push(title); },
+      addMessages: (async (params: { conversationId: string; messages: { messageUuid?: string }[] }) => {
+        sentTo.add(params.conversationId);
+        for (const message of params.messages) ids.add(message.messageUuid);
+        return { inserted: params.messages.length, ids: [] };
+      }) as unknown as SyncService["addMessages"],
+    });
+    const queue = strictStub<RetryQueue>("RetryQueue", { getPendingOperations: () => [], hasPendingConversation: () => false, add: (() => "op") as RetryQueue["add"] });
+    const run = () => processSessionFile(copy.file, copy.sessionId, copy.dir, sync, "user123", undefined, cache, queue, {}, titleCache, () => {});
+    await run();
+    fs.appendFileSync(copy.file, JSON.stringify({ ...turn(copy.sessionId, "u2"), message: { role: "user", content: "next" } }) + "\n");
+    await run();
+    return { created, titles, sentTo: [...sentTo], ids: [...ids], conversation: cache[copy.sessionId], title: titleCache[copy.sessionId] };
+  }
+
+  afterEach(() => launchTokenLedger().retirePane(TMUX));
+
+  test("a copy taken in codecast's pane is the same conversation, pane and title", async () => {
+    const { original, copy, token } = copied();
+    claim(copy.sessionId, token);
+    const seen = await pass(copy, original.sessionId);
+    expect(seen).toEqual({ created: [], titles: [], sentTo: [CONV], ids: ["u1", "u2"], conversation: CONV, title: "Fix the parser" });
+    expect(isSessionPaneTracked(copy.sessionId)).toBe(true);
+    expect(isSessionPaneTracked(original.sessionId)).toBe(false);
+  }, 90_000);
+
+  test("a copy Claude Code wrote sends its messages under the ids the thread already has", async () => {
+    const { original, copy, token } = recorded();
+    const before = await pass(original, original.sessionId);
+    expect(before.ids).toHaveLength(9);
+    claim(copy.sessionId, token);
+    const after = await pass(copy, original.sessionId);
+    expect(after).toMatchObject({ created: [], sentTo: [CONV], ids: before.ids });
+  }, 90_000);
+
+  test("a claim that lands after the transcript is waited for", async () => {
+    const { original, copy, token } = copied();
+    const claimed = claimLater(copy.sessionId, token, 1);
+    expect((await pass(copy, original.sessionId)).conversation).toBe(CONV);
+    expect(await claimed).toBe(0);
+  }, 90_000);
+
+  test.each([
+    ["a copy taken in someone's own terminal", SECOND, ""],
+    ["a /branch, which stays on the same account", FIRST, "pane"],
+  ])("%s is a new conversation", async (_what, owner, who) => {
+    const { original, copy, token } = copied(owner);
+    claim(copy.sessionId, who && token);
+    const seen = await pass(copy, original.sessionId);
+    expect(seen.created).toHaveLength(1);
+    expect(seen.conversation).not.toBe(CONV);
+    expect(isSessionPaneTracked(original.sessionId)).toBe(true);
+  }, 90_000);
+});
+
+test("only the copy's own suffix on the same title is ignored", () => {
+  expect(isCopyTitle("Fix the parser", "Fix the parser (Branch)")).toBe(true);
+  expect(isCopyTitle("Fix the parser (Branch)", "Fix the parser (Branch 2)")).toBe(true);
+  expect(isCopyTitle("", "Anything (Branch)")).toBe(true);
+  expect(isCopyTitle("Fix the parser", "Ship the parser")).toBe(false);
+  expect(isCopyTitle(undefined, "Fix the parser (Branch)")).toBe(false);
+});

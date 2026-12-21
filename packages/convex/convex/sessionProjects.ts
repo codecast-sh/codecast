@@ -9,7 +9,7 @@ import { mutation, type MutationCtx, type QueryCtx } from "./functions";
 import { canOwnerOrTeamAccess } from "./privacy";
 import { canAccessProject } from "./lib/access";
 import { getAuthenticatedUserId } from "./pendingMessages";
-import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
+import { callerFirst, findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import {
   SESSION_PROJECT_MAX_DEPTH,
   projectParentIdOf,
@@ -44,7 +44,7 @@ export async function effectiveSessionProjectId(ctx: Ctx, conv: Doc<"conversatio
   while (cur && !seen.has(cur._id.toString()) && seen.size < SESSION_PROJECT_MAX_DEPTH) {
     seen.add(cur._id.toString());
     sessions.set(cur._id.toString(), cur);
-    if (cur.project_id) break;
+    if (cur.project_id && !cur.project_via_link) break;
     if (cur.active_task_id && !taskProjects.has(cur.active_task_id.toString())) {
       const task = await ctx.db.get(cur.active_task_id);
       taskProjects.set(cur.active_task_id.toString(), task?.project_id?.toString() ?? null);
@@ -110,18 +110,20 @@ export const setSessionProject = mutation({
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!userId) throw new Error("Authentication failed: invalid token or session");
     const conversation = (await findConversationByAnyRefWhere(ctx as any, args.session, (c) =>
-      canOwnerOrTeamAccess(ctx, userId, c as any))) as Doc<"conversations"> | null;
+      canOwnerOrTeamAccess(ctx, userId, c as any), callerFirst(userId))) as Doc<"conversations"> | null;
     if (!conversation) throw new Error("Session not found");
     if (args.project_id) {
       const project = await ctx.db.get(args.project_id);
       if (!project || !(await canAccessProject(ctx, userId, project))) throw new Error("Project not found");
     }
     const next = args.project_id ?? undefined;
-    if (conversation.project_id !== next) await ctx.db.patch(conversation._id, { project_id: next });
+    // Taking a session out of every project is a choice too: "none" keeps a repo link from placing it later in its first hour.
+    const via = next ? undefined : "none";
+    if (conversation.project_id !== next || conversation.project_via_link !== via) await ctx.db.patch(conversation._id, { project_id: next, project_via_link: via });
     return {
       conversation_id: conversation._id,
       short_id: conversation.short_id ?? null,
-      project_id: await effectiveSessionProjectId(ctx, { ...conversation, project_id: next }),
+      project_id: await effectiveSessionProjectId(ctx, { ...conversation, project_id: next, project_via_link: via }),
     };
   },
 });

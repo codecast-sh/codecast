@@ -6,18 +6,18 @@ What the agent sees comes back to the conversation. Screenshots appear inline, a
 
 ## Turn it on
 
-You need desktop Chrome and codecast running on the same computer as your agents ([Getting started](/documentation#getting-started) covers connecting a computer).
+You need desktop Chrome, Brave or Edge and codecast running on the same computer as your agents ([Getting started](/documentation#getting-started) covers connecting a computer). Brave and Edge install the same extension from the Chrome Web Store and work the same way; on Windows through WSL, only Chrome is supported today.
 
 1. Open **Settings** and choose **Agent Features** under *Machines*. The page shows one computer at a time; pick the one your agents run on.
 2. Find **Browser** under *Hands on the machine*, switch it on, and confirm with **Turn on Browser**.
-3. The card lists the two steps left. **Add to Chrome** installs Codecast from the Chrome Web Store, in the Chrome profile you want agents to use. **Pair** opens the extension in Chrome, where you click **Pair** once more.
+3. The card lists the two steps left. **Chrome Web Store** opens Codecast's store page; install it in the browser profile you want agents to use. **Pair** opens the extension in that browser, where you click **Pair** once more.
 4. The card's footer turns green and reads *Chrome connected*.
 
 ![The Hands on the machine section of Agent features, with Browser switched on and Chrome connected](/documentation/browser/agent-features.webp "Browser and Computer live under Hands on the machine, one computer at a time.")
 
 Repeat this on each computer you use. If an agent reaches for the browser before setup is done, the same steps appear as a card under its step in the conversation, with a **Tell the agent to continue** button once Chrome is connected, so you can finish setup without leaving the conversation.
 
-![The browser setup card under an agent's step, with Add to Chrome and Pair](/documentation/browser/setup-card.webp "Setup can finish right in the conversation.")
+![The browser setup card under an agent's step, with the store link and Pair](/documentation/browser/setup-card.webp "Setup can finish right in the conversation.")
 
 Click **How it works** on the card to see what the feature adds and a request to try.
 

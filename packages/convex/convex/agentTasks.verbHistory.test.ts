@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { applyCancel, insertTask, logVerb } from "./agentTasks";
+import { applyCancel, logVerb } from "./agentTasks";
+import { insertTask } from "./lib/triggerInsert";
 import { makeFakeDb } from "./testDb";
 
 // A verb that moves a trigger's status leaves a history row naming who did it

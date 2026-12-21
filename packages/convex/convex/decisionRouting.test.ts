@@ -4,15 +4,17 @@
 // tie-break, the members skipped (away, not taking decisions, bots), the
 // chain every other ask keeps, the admins' areas card, and Share out's
 // preview matching what it applies.
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { makeFakeDb } from "./testDb";
-import { askCore, finalizeAnswer, reroutePendingDecisionsForConversation, rerouteChartedDecisionsCore } from "./sessionDecisions";
-import { passCore } from "./decisionHandoff";
+import { askCore, finalizeAnswer, handUpLapsedCore, rehearSilentCore, reroutePendingDecisionsForConversation, rerouteAreaGivenDecisionsCore, LEAD_ACT_DEADLINE_MS } from "./sessionDecisions";
+import { escalateCore, passCore } from "./decisionHandoff";
+import { readVerdictCore, registerReadersCore } from "./decisionReaders";
 import { shareOutCore, shareOutPreviewCore } from "./decisionShareOut";
-import { AREAS_RECHECK_MS, askForAreas } from "./decisionAreas";
+import { AREAS_RECHECK_MS, askForAreas, parseDaysArg, setWorkingDaysCore } from "./decisionAreas";
+import { workspaceFallbackCardsCore } from "./decisionFallbackAudit";
 import { AREAS_CARD_QUESTION } from "@codecast/shared/contracts/decisionAreas";
 
-const HOST = "users_host" as any; // admin, owns the asking session, covers nothing
+const HOST = "users_host" as any; // admin, covers nothing; the chain's person for agent-run sessions
 const SAM = "users_sam" as any;
 const JAS = "users_jas" as any;
 const KIM = "users_kim" as any;
@@ -54,9 +56,11 @@ function seed(o: Seed = {}) {
       scope: { project_ids: [DESK], plan_ids: [] }, reports_to: { kind: "user", user_id: HOST }, status: "active", created_by: HOST, created_at: NOW, updated_at: NOW,
     }],
     conversations: o.conversations ?? [
-      { _id: "conversations_ask", session_id: "sess-ask", user_id: HOST, owner_user_id: HOST, team_id: TEAM, message_count: 1 },
-      { _id: "conversations_private", session_id: "sess-private", user_id: HOST, owner_user_id: HOST, team_id: TEAM, is_private: true, message_count: 1 },
-      { _id: "conversations_desk", session_id: "sess-desk", user_id: HOST, owner_user_id: HOST, team_id: TEAM, message_count: 1, active_task_id: "tasks_desk" },
+      // Agent-run sessions no person owns: the questions area sharing is for.
+      { _id: "conversations_ask", session_id: "sess-ask", user_id: BOT, team_id: TEAM, message_count: 1 },
+      { _id: "conversations_private", session_id: "sess-private", user_id: BOT, team_id: TEAM, is_private: true, message_count: 1 },
+      { _id: "conversations_desk", session_id: "sess-desk", user_id: BOT, team_id: TEAM, message_count: 1, active_task_id: "tasks_desk" },
+      { _id: "conversations_mine", session_id: "sess-mine", user_id: HOST, owner_user_id: HOST, team_id: TEAM, message_count: 1 },
       { _id: "conversations_role", session_id: "sess-role", user_id: HOST, team_id: TEAM, message_count: 1, standing_role_id: undefined, org_role_id: "org_roles_desk" },
     ],
     session_owners: [],
@@ -86,7 +90,9 @@ function seed(o: Seed = {}) {
 const options = [{ label: "Yes" }, { label: "No" }];
 let n = 0;
 async function ask(ctx: any, over: Record<string, any> = {}) {
-  const r = await askCore(ctx, { userId: HOST }, { session_id: "sess-ask", question: `Question ${++n}?`, options, context_md: "Why.", category: "approach", ...over });
+  const session = over.session_id ?? "sess-ask";
+  const runner = (await ctx.db.query("conversations").collect()).find((c: any) => c.session_id === session)?.user_id;
+  const r = await askCore(ctx, { userId: runner }, { session_id: "sess-ask", question: `Question ${++n}?`, options, context_md: "Why.", category: "approach", ...over });
   expect(r.error).toBeUndefined();
   return r;
 }
@@ -135,7 +141,7 @@ describe("ask time: the project picks its members", () => {
     }
     tables.team_memberships.find((m: any) => m._id === "m_jas").takes_decisions = false;
     const none = await ask(ctx, { task: "ct-1" });
-    // Nobody left but the bot: the chain's people (the session's owner), never the bot.
+    // Nobody left but the bot: the chain's people (with no person owning the session, its admins), never the bot.
     expect(askedOf(tables, none.id)).toEqual([HOST]);
   });
 
@@ -143,6 +149,24 @@ describe("ask time: the project picks its members", () => {
     const { ctx, tables } = seed();
     const bySession = await ask(ctx, { session_id: "sess-desk" });
     expect(askedOf(tables, bySession.id)).toEqual([KIM]);
+  });
+
+  test("a person's own session asks that person, whoever covers its project", async () => {
+    const { ctx, tables } = seed();
+    for (const task of [undefined, "ct-1", "ct-3"]) {
+      const r = await ask(ctx, { session_id: "sess-mine", ...(task ? { task } : {}) });
+      expect(askedOf(tables, r.id)).toEqual([HOST]);
+    }
+    expect(tables.notifications.filter((x: any) => x.type === "decision_assigned")).toEqual([]);
+  });
+
+  test("a person's own session is shared out while they are away or take no decisions", async () => {
+    const { ctx, tables } = seed();
+    tables.users.find((u: any) => u._id === HOST).status = "away";
+    expect(askedOf(tables, (await ask(ctx, { session_id: "sess-mine", task: "ct-1" })).id)).toEqual([JAS]);
+    delete tables.users.find((u: any) => u._id === HOST).status;
+    tables.team_memberships.find((m: any) => m._id === "m_host").takes_decisions = false;
+    expect(askedOf(tables, (await ask(ctx, { session_id: "sess-mine", task: "ct-1" })).id)).toEqual([SAM]);
   });
 
   test("a session under a role follows the org chart, never an area", async () => {
@@ -169,7 +193,7 @@ describe("ask time: the project picks its members", () => {
     expect(tables.notifications.filter((x: any) => x.type === "decision_assigned")).toEqual([]);
   });
 
-  test("the repair moves an open decision areas gave away back onto the org chart, and nothing else", async () => {
+  test("the repair moves an open decision areas gave away back onto the org chart or its own person, and nothing else", async () => {
     const { ctx, tables } = seed();
     const pending = (id: string, conversation: string, session: string, asked: any[], over: any = {}) => ({
       _id: id, short_id: id, conversation_id: conversation, session_id: session, user_id: HOST, question: id, options, status: "pending", category: "approach",
@@ -181,34 +205,48 @@ describe("ask time: the project picks its members", () => {
       // Already where the org chart puts it.
       pending("sd-right", "conversations_role", "sess-role", [HOST]),
       // Off the chart: an area owner is the right answer there.
-      pending("sd-offchart", "conversations_desk", "sess-desk", [KIM]),
+      pending("sd-offchart", "conversations_ask", "sess-ask", [SAM], { task_id: "tasks_deals" }),
       // A person passed it to Kim: it stays with her.
       pending("sd-passed", "conversations_role", "sess-role", [KIM], { passed_to: { kind: "user", id: KIM } }),
+      // Asked in HOST's own session, given to Samvit by his area before this change.
+      pending("sd-mine", "conversations_mine", "sess-mine", [SAM], { task_id: "tasks_deals" }),
     );
-    const dry = await rerouteChartedDecisionsCore(ctx, true, NOW);
-    expect(dry.moved).toEqual(["sd-misrouted"]);
+    const dry = await rerouteAreaGivenDecisionsCore(ctx, true, NOW);
+    expect(dry.moved.sort()).toEqual(["sd-mine", "sd-misrouted"]);
     expect(askedOf(tables, "sd-misrouted")).toEqual([KIM]);
-    const run = await rerouteChartedDecisionsCore(ctx, false, NOW);
-    expect(run.moved).toEqual(["sd-misrouted"]);
+    const run = await rerouteAreaGivenDecisionsCore(ctx, false, NOW);
+    expect(run.moved.sort()).toEqual(["sd-mine", "sd-misrouted"]);
     expect(askedOf(tables, "sd-misrouted")).toEqual([HOST]);
+    expect(askedOf(tables, "sd-mine")).toEqual([HOST]);
     expect(row(tables, "sd-misrouted").holder).toEqual({ kind: "user", id: HOST });
-    for (const [id, who] of [["sd-right", HOST], ["sd-offchart", KIM], ["sd-passed", KIM]]) expect(askedOf(tables, id)).toEqual([who]);
-    expect((await rerouteChartedDecisionsCore(ctx, true, NOW)).moved).toEqual([]);
+    for (const [id, who] of [["sd-right", HOST], ["sd-offchart", SAM], ["sd-passed", KIM]]) expect(askedOf(tables, id)).toEqual([who]);
+    expect((await rerouteAreaGivenDecisionsCore(ctx, true, NOW)).moved).toEqual([]);
   });
 
   test("the area owner is told, once, and the asker never", async () => {
     const { ctx, tables } = seed();
-    const r = await ask(ctx, { task: "ct-2" });
+    const r = await ask(ctx, { task: "ct-1" });
     const notes = tables.notifications.filter((x: any) => x.type === "decision_assigned");
-    expect(notes.map((x: any) => String(x.recipient_user_id))).toEqual([KIM]);
+    expect(notes.map((x: any) => String(x.recipient_user_id))).toEqual([JAS]);
     expect(notes[0].link).toBe(`/decisions/${r.short_id}`);
+    // It names the area it came through, so the person knows why it is theirs.
+    expect(notes[0].message).toContain(", in Deal flow, one of your areas");
+  });
+
+  test("the owner's area-decisions switch silences the notice, not the decision", async () => {
+    const { ctx, tables } = seed();
+    const jas = tables.users.find((u: any) => u._id === JAS);
+    jas.notification_preferences = { decision: true, decision_areas: false };
+    const r = await ask(ctx, { task: "ct-1" });
+    expect(askedOf(tables, r.id)).toEqual([JAS]);
+    expect(tables.notifications.filter((x: any) => x.type === "decision_assigned")).toEqual([]);
   });
 
   test("a re-ask keeps its owner", async () => {
     const { ctx, tables } = seed();
     const first = await ask(ctx, { task: "ct-1", question: "Same?" });
     const owner = askedOf(tables, first.id)[0];
-    const again = await askCore(ctx, { userId: HOST }, { session_id: "sess-ask", question: "Same?", options, category: "approach", task: "ct-1" });
+    const again = await askCore(ctx, { userId: BOT }, { session_id: "sess-ask", question: "Same?", options, category: "approach", task: "ct-1" });
     expect(again.updated).toBe(true);
     expect(askedOf(tables, first.id)).toEqual([owner]);
   });
@@ -217,12 +255,63 @@ describe("ask time: the project picks its members", () => {
 describe("an ownership change", () => {
   test("keeps a decision with its area owner", async () => {
     const { ctx, tables } = seed();
-    const r = await ask(ctx, { task: "ct-2" });
-    expect(askedOf(tables, r.id)).toEqual([KIM]);
-    tables.session_owners.push({ _id: "so_new", conversation_id: "conversations_ask", user_id: SAM, added_by: HOST, added_at: NOW });
+    const r = await ask(ctx, { task: "ct-1" });
+    expect(askedOf(tables, r.id)).toEqual([JAS]);
+    // Jason is busier now; a fresh pick would be Samvit.
+    tables.decision_inbox.push({ _id: "decision_inbox_busy", decision_id: "session_decisions_x", user_id: JAS, status: "pending", created_at: NOW });
+    await reroutePendingDecisionsForConversation(ctx, "conversations_ask" as any, NOW);
+    expect(askedOf(tables, r.id)).toEqual([JAS]);
+    expect(row(tables, r.id).holder).toEqual({ kind: "user", id: JAS });
+  });
+
+  test("a person who takes the session over takes its shared-out question", async () => {
+    const { ctx, tables } = seed();
+    const r = await ask(ctx, { task: "ct-1" });
+    expect(askedOf(tables, r.id)).toEqual([JAS]);
+    tables.session_owners.push({ _id: "so_new", conversation_id: "conversations_ask", user_id: KIM, added_by: HOST, added_at: NOW });
     await reroutePendingDecisionsForConversation(ctx, "conversations_ask" as any, NOW);
     expect(askedOf(tables, r.id)).toEqual([KIM]);
-    expect(row(tables, r.id).holder).toEqual({ kind: "user", id: KIM });
+  });
+
+  test("a decision rerouted to a new area owner is told under their area switch, never the Decisions one", async () => {
+    for (const [prefs, notices] of [[undefined, ["decision_assigned"]], [{ decision: true, decision_areas: false }, []]] as const) {
+      const { ctx, tables } = seed();
+      const r = await ask(ctx, { task: "ct-3" });
+      expect(askedOf(tables, r.id)).toEqual([HOST]);
+      tables.team_memberships.find((m: any) => m.user_id === KIM).focus_project_ids = [DESK, LOOSE];
+      tables.users.find((u: any) => u._id === KIM).notification_preferences = prefs;
+      tables.users.find((u: any) => u._id === KIM).push_token = "tok";
+      tables.push_outbox = [];
+      await reroutePendingDecisionsForConversation(ctx, "conversations_ask" as any, NOW);
+      expect(askedOf(tables, r.id)).toEqual([KIM]);
+      const toKim = (rows: any[]) => rows.filter((x: any) => String(x.recipient_user_id ?? x.user_id) === KIM).map((x: any) => x.type);
+      expect(toKim(tables.notifications)).toEqual([...notices]);
+      expect(toKim(tables.push_outbox).filter((t: string) => t !== "decision_assigned")).toEqual([]);
+    }
+  });
+
+  test("a re-ask that reaches a new area owner is told under their area switch, read first or not", async () => {
+    const readers = [1, 2].flatMap((v) => ["cold", "record"].map((a) => ({ _id: `conversations_${a}${v}`, session_id: `sess-${a}${v}`, user_id: HOST, message_count: 1, parent_conversation_id: "conversations_ask" })));
+    const passRead = async (ctx: any, id: string, v: number) => {
+      await registerReadersCore(ctx, { userId: BOT }, { decision_id: id, session_id: "sess-ask", version: v, readers: [{ angle: "cold", session: `sess-cold${v}` }, { angle: "record", session: `sess-record${v}` }] });
+      for (const a of ["cold", "record"]) await readVerdictCore(ctx, { userId: HOST }, { decision_id: id, session_id: `sess-${a}${v}`, verdict: "pass", findings: "" });
+    };
+    for (const checked of [false, true]) {
+      for (const [prefs, notices] of [[undefined, ["decision_assigned"]], [{ decision: true, decision_areas: false }, []]] as const) {
+        const { ctx, tables } = seed({ extra: { pending_messages: [] } });
+        tables.conversations.push(...readers.map((c) => ({ ...c })));
+        const read = checked ? { check: true, report_slug: "PageSlug01" } : {};
+        const first = await ask(ctx, { task: "ct-3", question: "Same?", ...read });
+        if (checked) await passRead(ctx, first.id, 1);
+        expect(askedOf(tables, first.id)).toEqual([HOST]);
+        tables.team_memberships.find((m: any) => m.user_id === KIM).focus_project_ids = [DESK, LOOSE];
+        tables.users.find((u: any) => u._id === KIM).notification_preferences = prefs;
+        await askCore(ctx, { userId: BOT }, { session_id: "sess-ask", question: "Same?", options, context_md: "Why.", category: "approach", task: "ct-3", ...read });
+        if (checked) await passRead(ctx, first.id, 2);
+        expect(askedOf(tables, first.id)).toEqual([KIM]);
+        expect(tables.notifications.filter((x: any) => String(x.recipient_user_id) === KIM).map((x: any) => x.type)).toEqual([...notices]);
+      }
+    }
   });
 
   test("a decision nobody covers still follows the session's new owner", async () => {
@@ -249,6 +338,19 @@ describe("ask time: what keeps today's rules", () => {
     expect(row(tables, r.id).addressed).toBe(true);
   });
 
+  test("--to: a person's @handle is their GitHub login, as cast org prints it", async () => {
+    const users = [
+      { _id: HOST, name: "Host" },
+      { _id: SAM, name: "Samvit Ramadurgam", email: "s.ramadurgam@acme.dev", github_username: "Samvit" },
+      { _id: JAS, name: "Jason" },
+      { _id: KIM, name: "Kim" },
+      { _id: BOT, name: "Mr Bot", is_bot: true },
+    ];
+    const { ctx, tables } = seed({ users });
+    const r = await ask(ctx, { task: "ct-1", to: ["@samvit"] });
+    expect(askedOf(tables, r.id)).toEqual([SAM]);
+  });
+
   test("a protected category keeps the chain", async () => {
     const { ctx, tables } = seed();
     const r = await ask(ctx, { task: "ct-1", question: "Deploy the migration to production now?", category: "production" });
@@ -260,6 +362,287 @@ describe("ask time: what keeps today's rules", () => {
     const { ctx, tables } = seed();
     const r = await ask(ctx, { session_id: "sess-private", task: "ct-1" });
     expect(askedOf(tables, r.id)).toEqual([HOST]);
+  });
+});
+
+describe("the whole workspace role on another area's decision", () => {
+  const HEAD = "org_roles_head";
+  const DESK_ROLE = "org_roles_desk";
+  function withHead() {
+    const s = seed();
+    const t = s.tables;
+    t.teams[0].features = { org: true };
+    t.org_roles.push({
+      _id: HEAD, short_id: "or-2", scope_type: "team", team_id: TEAM, host_user_id: HOST, name: "Head of People", handle: "head-of-people",
+      reports_to: { kind: "user", user_id: HOST }, status: "active", anchor_id: "anchors_head", created_by: HOST, created_at: NOW, updated_at: NOW,
+    });
+    t.org_roles.find((r: any) => r._id === DESK_ROLE).anchor_id = "anchors_desk";
+    t.anchors.push(
+      { _id: "anchors_head", team_id: TEAM, scope_type: "team", org_role_id: HEAD, conversation_id: "conversations_head", status: "active" },
+      { _id: "anchors_desk", team_id: TEAM, scope_type: "team", org_role_id: DESK_ROLE, conversation_id: "conversations_deskstand", status: "active" },
+    );
+    t.conversations.push(
+      { _id: "conversations_head", short_id: "jxhead1", session_id: "sess-head", user_id: HOST, team_id: TEAM, standing_role_id: HEAD, message_count: 1 },
+      { _id: "conversations_deskstand", short_id: "jxdesk1", session_id: "sess-deskstand", user_id: HOST, team_id: TEAM, standing_role_id: DESK_ROLE, message_count: 1 },
+      { _id: "conversations_agent", short_id: "jxagent", session_id: "sess-agent", user_id: BOT, team_id: TEAM, message_count: 1 },
+      { _id: "conversations_agent_desk", short_id: "jxagdsk", session_id: "sess-agent-desk", user_id: BOT, team_id: TEAM, org_role_id: DESK_ROLE, message_count: 1 },
+      { _id: "conversations_agent_head", short_id: "jxaghed", session_id: "sess-agent-head", user_id: BOT, team_id: TEAM, org_role_id: HEAD, message_count: 1 },
+    );
+    return s;
+  }
+  async function agentAsk(ctx: any, session_id: string, task: string) {
+    const r = await askCore(ctx, { userId: BOT }, { session_id, question: `Agent question ${++n}?`, options, context_md: "Why.", category: "approach", task });
+    expect(r.error).toBeUndefined();
+    return r;
+  }
+  const hopsOf = (tables: any, id: string) => (row(tables, id).hops ?? []).map((h: any) => String(h.role_id));
+  const toldRoles = (tables: any) => tables.pending_messages.map((m: any) => String(m.conversation_id));
+
+  test("an unowned agent session on a project only it covers goes to the area owner, unheard by it", async () => {
+    const { ctx, tables } = withHead();
+    const r = await agentAsk(ctx, "sess-agent", "ct-1");
+    expect(hopsOf(tables, r.id)).not.toContain(HEAD);
+    expect(hopsOf(tables, r.id)).toEqual([]);
+    expect([SAM, JAS]).toContain(askedOf(tables, r.id)[0]);
+    expect(askedOf(tables, r.id)).toHaveLength(1);
+    expect(toldRoles(tables)).not.toContain("conversations_head");
+    expect(row(tables, r.id).holder).toEqual({ kind: "user", id: askedOf(tables, r.id)[0] });
+  });
+
+  test("with no area covering it, the admins are asked", async () => {
+    const { ctx, tables } = withHead();
+    const r = await agentAsk(ctx, "sess-agent", "ct-3");
+    expect(hopsOf(tables, r.id)).toEqual([]);
+    expect(askedOf(tables, r.id)).toEqual([HOST]);
+    expect(toldRoles(tables)).not.toContain("conversations_head");
+  });
+
+  test("a rerouted card climbs no head of people line", async () => {
+    const { ctx, tables } = withHead();
+    tables.session_decisions.push({ _id: "session_decisions_old", short_id: "sd-9", conversation_id: "conversations_agent", session_id: "sess-agent", user_id: BOT, question: "Old?", options, kind: "single", category: "approach", status: "pending", task_id: "tasks_loose", team_id: TEAM, asked_user_ids: [BOT], hops: [], holder: { kind: "user", id: BOT }, created_at: NOW });
+    await reroutePendingDecisionsForConversation(ctx, "conversations_agent" as any, NOW);
+    expect(hopsOf(tables, "session_decisions_old")).toEqual([]);
+    expect(askedOf(tables, "session_decisions_old")).toEqual([HOST]);
+    expect(toldRoles(tables)).not.toContain("conversations_head");
+  });
+
+  test("a project whose named owner is the whole workspace role still climbs its line", async () => {
+    const { ctx, tables } = withHead();
+    tables.projects.find((p: any) => p._id === LOOSE).owner_role_id = HEAD;
+    const r = await agentAsk(ctx, "sess-agent", "ct-3");
+    expect(hopsOf(tables, r.id)).toEqual([HEAD]);
+    expect(toldRoles(tables)).toContain("conversations_head");
+  });
+
+  test("a lead silent on another area's card: its people hold it, the head of people never hears", async () => {
+    const { ctx, tables } = withHead();
+    const r = await agentAsk(ctx, "sess-agent-desk", "ct-3");
+    expect(toldRoles(tables)).toEqual(["conversations_deskstand"]);
+    expect(await rehearSilentCore(ctx, r.id, DESK_ROLE as any, NOW + LEAD_ACT_DEADLINE_MS)).toBeNull();
+    expect(toldRoles(tables)).not.toContain("conversations_head");
+    expect(hopsOf(tables, r.id)).toEqual([DESK_ROLE]);
+    expect(tables.decision_inbox.filter((i: any) => String(i.decision_id) === String(r.id)).map((i: any) => String(i.user_id))).toEqual([HOST]);
+  });
+
+  test("a lead silent on a card a role holds through a live grant: it stays with the role, in nobody's queue", async () => {
+    const { ctx, tables } = withHead();
+    const r = await agentAsk(ctx, "sess-agent-desk", "ct-3");
+    const row = tables.session_decisions.find((d: any) => String(d._id) === String(r.id));
+    Object.assign(row, { holder: { kind: "role", id: DESK_ROLE }, holder_key: `role:${DESK_ROLE}` });
+    expect(await rehearSilentCore(ctx, r.id, DESK_ROLE as any, NOW + LEAD_ACT_DEADLINE_MS)).toBeNull();
+    expect(tables.decision_inbox.filter((i: any) => String(i.decision_id) === String(r.id))).toEqual([]);
+  });
+
+  test("a lead silent on a card in the head of people's own area: the head of people hears it next", async () => {
+    const { ctx, tables } = withHead();
+    tables.projects.find((p: any) => p._id === LOOSE).owner_role_id = HEAD;
+    const r = await agentAsk(ctx, "sess-agent-desk", "ct-3");
+    expect(await rehearSilentCore(ctx, r.id, DESK_ROLE as any, NOW + LEAD_ACT_DEADLINE_MS)).toBe(HEAD);
+    expect(toldRoles(tables)).toContain("conversations_head");
+    expect(hopsOf(tables, r.id)).toEqual([DESK_ROLE, HEAD]);
+  });
+
+  test("a session filed under a role climbs that role's line", async () => {
+    const { ctx, tables } = withHead();
+    const desk = await agentAsk(ctx, "sess-agent-desk", "ct-3");
+    expect(hopsOf(tables, desk.id)).toEqual([DESK_ROLE]);
+    expect(toldRoles(tables)).toContain("conversations_deskstand");
+    const head = await agentAsk(ctx, "sess-agent-head", "ct-3");
+    expect(hopsOf(tables, head.id)).toEqual([HEAD]);
+    expect(toldRoles(tables)).toContain("conversations_head");
+  });
+
+  test("the dry run lists open cards the fallback put on its ladder and where each goes now", async () => {
+    const { ctx, tables } = withHead();
+    const card = (id: string, conversation_id: string, task_id: string, hops: string[]) => ({
+      _id: id, short_id: id.replace("session_decisions_", "sd-"), conversation_id, session_id: "s", user_id: BOT, question: `${id}?\nmore`, options, kind: "single", category: "approach",
+      status: "pending", task_id, team_id: TEAM, asked_user_ids: [HOST], hops: hops.map((role_id) => ({ role_id, at: NOW - 1 })), holder: { kind: "role", id: HEAD }, created_at: NOW - 1,
+    });
+    tables.session_decisions.push(
+      card("session_decisions_1", "conversations_agent", "tasks_deals", [HEAD]),
+      card("session_decisions_2", "conversations_agent", "tasks_loose", [HEAD]),
+      card("session_decisions_3", "conversations_agent_head", "tasks_loose", [HEAD]),
+      card("session_decisions_4", "conversations_agent_desk", "tasks_loose", [DESK_ROLE, HEAD]),
+    );
+    const before = JSON.stringify(tables);
+    const { cards } = await workspaceFallbackCardsCore(ctx, { team_id: TEAM, now: NOW });
+    expect(JSON.stringify(tables)).toBe(before);
+    expect(cards.map((c) => c.short_id).sort()).toEqual(["sd-1", "sd-2"]);
+    const one = cards.find((c) => c.short_id === "sd-1")!;
+    expect(one).toMatchObject({ heard_by: "@head-of-people", goes_to: "area", ladder: [], hears: null, asked_now: ["Host"], question: "session_decisions_1?" });
+    expect(["Samvit", "Jason"]).toContain(one.people[0]);
+    expect(cards.find((c) => c.short_id === "sd-2")).toMatchObject({ goes_to: "admins", people: ["Host"], ladder: [], hears: null });
+  });
+});
+
+describe("cover for a person who is unavailable", () => {
+  const MON = Date.UTC(2026, 10, 16, 15);
+  const WED = Date.UTC(2026, 10, 18, 15);
+  afterEach(() => setSystemTime());
+  function jasonPartTime(over: { manager?: string } = {}) {
+    const s = seed();
+    const jas = s.tables.team_memberships.find((m: any) => m._id === "m_jas");
+    jas.working_days = [1, 2];
+    jas.reports_to_user_id = over.manager ?? HOST;
+    s.tables.conversations.push({ _id: "conversations_jas", session_id: "sess-jas", user_id: JAS, owner_user_id: JAS, team_id: TEAM, message_count: 1 });
+    return s;
+  }
+  async function jasonAsks(ctx: any, at: number, over: Record<string, any> = {}) {
+    setSystemTime(new Date(at));
+    const r = await askCore(ctx, { userId: JAS }, { session_id: "sess-jas", question: `Jason's question ${++n}?`, options, context_md: "Why.", category: "approach", task: "ct-3", ...over });
+    expect(r.error).toBeUndefined();
+    return r;
+  }
+  const queued = (tables: any, id: string) => tables.decision_inbox.filter((i: any) => String(i.decision_id) === String(id)).map((i: any) => String(i.user_id));
+
+  test("asked on a Wednesday his manager owns it, covering for him, and he stays asked; on a Monday it is his", async () => {
+    const { ctx, tables } = jasonPartTime();
+    const wed = await jasonAsks(ctx, WED);
+    expect(askedOf(tables, wed.id)).toEqual([HOST, JAS]);
+    expect(row(tables, wed.id).holder).toEqual({ kind: "user", id: HOST });
+    expect(String(row(tables, wed.id).covering_for)).toBe(JAS);
+    expect(new Set(queued(tables, wed.id))).toEqual(new Set([HOST, JAS]));
+    const mon = await jasonAsks(ctx, MON);
+    expect(askedOf(tables, mon.id)).toEqual([JAS]);
+    expect(row(tables, mon.id).covering_for).toBeUndefined();
+  });
+
+  test("a re-ask on his working day goes back to him and drops the cover", async () => {
+    const { ctx, tables } = jasonPartTime();
+    const wed = await jasonAsks(ctx, WED, { question: "Same question?" });
+    const mon = await jasonAsks(ctx, MON, { question: "Same question?" });
+    expect(mon.id).toBe(wed.id);
+    expect(askedOf(tables, mon.id)).toEqual([JAS]);
+    expect(row(tables, mon.id).covering_for).toBeUndefined();
+  });
+
+  test("away still means cover, on any day", async () => {
+    const { ctx, tables } = jasonPartTime();
+    tables.users.find((u: any) => u._id === JAS).status = "away";
+    const r = await jasonAsks(ctx, MON);
+    expect(askedOf(tables, r.id)).toEqual([HOST, JAS]);
+    expect(String(row(tables, r.id).covering_for)).toBe(JAS);
+  });
+
+  test("a bot is never cover: a bot manager falls to the admins", async () => {
+    const { ctx, tables } = jasonPartTime({ manager: BOT });
+    const r = await jasonAsks(ctx, WED);
+    expect(askedOf(tables, r.id)).toEqual([HOST, JAS]);
+  });
+
+  test("a private session's card stays with him on his day off: cover never widens who reads it", async () => {
+    const { ctx, tables } = jasonPartTime();
+    tables.conversations.find((c: any) => c._id === "conversations_jas").is_private = true;
+    const r = await jasonAsks(ctx, WED);
+    expect(askedOf(tables, r.id)).toEqual([JAS]);
+    expect(row(tables, r.id).covering_for).toBeUndefined();
+    expect(queued(tables, r.id)).toEqual([JAS]);
+  });
+
+  test("a card a lead heard on Tuesday night lapses on Wednesday to his cover, and back to him on Monday", async () => {
+    const { ctx, tables } = jasonPartTime();
+    tables.teams[0].features = { org: true };
+    tables.org_roles.push({
+      _id: "org_roles_aq", short_id: "or-9", scope_type: "team", team_id: TEAM, host_user_id: HOST, name: "Agent Quality", handle: "agent-quality",
+      reports_to: { kind: "user", user_id: JAS }, status: "active", anchor_id: "anchors_aq", created_by: HOST, created_at: NOW, updated_at: NOW,
+    });
+    tables.anchors.push({ _id: "anchors_aq", team_id: TEAM, scope_type: "team", org_role_id: "org_roles_aq", conversation_id: "conversations_aqstand", status: "active" });
+    tables.conversations.push(
+      { _id: "conversations_aqstand", short_id: "jxaqstd", session_id: "sess-aqstand", user_id: HOST, team_id: TEAM, standing_role_id: "org_roles_aq", message_count: 1 },
+      { _id: "conversations_aqfix", short_id: "jxaqfix", session_id: "sess-aqfix", user_id: BOT, team_id: TEAM, org_role_id: "org_roles_aq", message_count: 1 },
+    );
+    const TUE_NIGHT = Date.UTC(2026, 10, 17, 23);
+    setSystemTime(new Date(TUE_NIGHT));
+    const r = await askCore(ctx, { userId: BOT }, { session_id: "sess-aqfix", question: "Ship the fix?", options, context_md: "Why.", category: "approach", task: "ct-3" });
+    expect(r.error).toBeUndefined();
+    expect(askedOf(tables, r.id)).toEqual([JAS]);
+    expect(queued(tables, r.id)).toEqual([]);
+    await handUpLapsedCore(ctx, r.id, WED);
+    expect(askedOf(tables, r.id)).toEqual([HOST, JAS]);
+    expect(String(row(tables, r.id).covering_for)).toBe(JAS);
+    expect(row(tables, r.id).holder).toEqual({ kind: "user", id: HOST });
+    expect(new Set(queued(tables, r.id))).toEqual(new Set([HOST, JAS]));
+    await handUpLapsedCore(ctx, r.id, MON);
+    expect(askedOf(tables, r.id)).toEqual([JAS, HOST]);
+    expect(row(tables, r.id).covering_for).toBeUndefined();
+    expect(row(tables, r.id).holder).toEqual({ kind: "user", id: JAS });
+  });
+
+  test("with no zone of his own, his days read in the team's zone", async () => {
+    const { ctx, tables } = jasonPartTime();
+    tables.teams[0].timezone = "America/Los_Angeles";
+    const r = await jasonAsks(ctx, Date.UTC(2026, 10, 18, 5));
+    expect(askedOf(tables, r.id)).toEqual([JAS]);
+    tables.users.find((u: any) => u._id === JAS).timezone = "UTC";
+    const utc = await jasonAsks(ctx, Date.UTC(2026, 10, 18, 5));
+    expect(askedOf(tables, utc.id)).toEqual([HOST, JAS]);
+  });
+
+  test("passing or escalating a covered card drops the covering-for name", async () => {
+    const { ctx, tables } = jasonPartTime();
+    const passed = await jasonAsks(ctx, WED);
+    expect((await passCore(ctx, HOST, passed.id, { kind: "user", id: String(SAM) })).error).toBeUndefined();
+    expect(row(tables, passed.id).covering_for).toBeUndefined();
+    tables.team_memberships.find((m: any) => m._id === "m_host").reports_to_user_id = SAM;
+    const up = await jasonAsks(ctx, WED);
+    expect((await escalateCore(ctx, HOST, up.id, "Needs a call")).error).toBeUndefined();
+    expect(row(tables, up.id).covering_for).toBeUndefined();
+  });
+
+  test("--to keeps the named person, off or not", async () => {
+    const { ctx, tables } = jasonPartTime();
+    const r = await jasonAsks(ctx, WED, { to: ["Jason"] });
+    expect(askedOf(tables, r.id)).toEqual([JAS]);
+    expect(row(tables, r.id).covering_for).toBeUndefined();
+  });
+
+  test("an admin sets anyone's days, a member only their own; every day is stored as nothing", async () => {
+    const { ctx, tables } = seed();
+    const jas = () => tables.team_memberships.find((m: any) => m._id === "m_jas");
+    expect(await setWorkingDaysCore(ctx, HOST, TEAM, JAS, [2, 1, 1])).toEqual({ working_days: [1, 2] });
+    expect(jas().working_days).toEqual([1, 2]);
+    expect(await setWorkingDaysCore(ctx, SAM, TEAM, JAS, [3])).toEqual({ error: "Only a team admin sets a teammate's working days" });
+    expect(jas().working_days).toEqual([1, 2]);
+    expect(await setWorkingDaysCore(ctx, JAS, TEAM, JAS, [0, 1, 2, 3, 4, 5, 6])).toEqual({ working_days: null });
+    expect(jas().working_days).toBeUndefined();
+  });
+
+  test("--days names a member by first name, handle or email and the days in words", () => {
+    const members = [{ user_id: "u_j", name: "Jason Benn", email: "jason@acme.co" }, { user_id: "u_s", name: "Samvit" }];
+    expect(parseDaysArg("Jason=mon,tue", members)).toEqual({ user_id: "u_j", days: [1, 2] });
+    expect(parseDaysArg("@jason=mon-wed", members)).toEqual({ user_id: "u_j", days: [1, 2, 3] });
+    expect(parseDaysArg("jason@acme.co=every day", members)).toEqual({ user_id: "u_j", days: [0, 1, 2, 3, 4, 5, 6] });
+    expect(parseDaysArg("Kim=mon", members)).toEqual({ error: 'No member named "kim"' });
+    expect("error" in parseDaysArg("Jason=someday", members)).toBe(true);
+    expect("error" in parseDaysArg("mon,tue", members)).toBe(true);
+  });
+
+  test("the area rotation skips him on his day off and counts him on his working day", async () => {
+    const { ctx, tables } = jasonPartTime();
+    setSystemTime(new Date(WED));
+    for (let i = 0; i < 3; i++) expect(askedOf(tables, (await ask(ctx, { task: "ct-1" })).id)).toEqual([SAM]);
+    setSystemTime(new Date(MON));
+    expect(askedOf(tables, (await ask(ctx, { task: "ct-1" })).id)).toEqual([JAS]);
   });
 });
 
@@ -280,7 +663,7 @@ describe("the admins' areas card", () => {
   test("a workspace with no areas asks its admins once, proposing a split", async () => {
     const { ctx, tables, scheduled } = noAreas();
     const r = await ask(ctx, { task: "ct-1" });
-    expect(askedOf(tables, r.id)).toEqual([HOST]);
+    expect(askedOf(tables, r.id).sort()).toEqual([HOST, SAM].sort());
     // The ask schedules the card; its own write holds only its question.
     expect(scheduled.map((s) => s.args)).toContainEqual({ team_id: TEAM, conversation_id: "conversations_ask" });
     expect(tables.session_decisions.filter((d: any) => d.question === AREAS_CARD_QUESTION)).toEqual([]);
@@ -357,6 +740,8 @@ describe("Share out", () => {
       open("session_decisions_charted", { hops: [{ role_id: "org_roles_desk", at: NOW - 100 }] }),
       // The Desk lead's own seat reports to HOST: no ladder, still the org chart's.
       open("session_decisions_seat", { conversation_id: "conversations_seat", session_id: "sess-seat", task_id: "tasks_desk", hops: [] }),
+      // A person's own session: its question stays with them.
+      open("session_decisions_mine", { conversation_id: "conversations_mine", session_id: "sess-mine" }),
     );
     s.tables.conversations.push({ _id: "conversations_seat", session_id: "sess-seat", user_id: HOST, team_id: TEAM, message_count: 1, standing_role_id: "org_roles_desk" });
     return s;
@@ -382,7 +767,7 @@ describe("Share out", () => {
       expect(askedOf(tables, m.decision_id)).toEqual([m.to]);
       expect(row(tables, m.decision_id).holder_key).toBe(`user:${m.to}`);
     }
-    for (const kept of ["session_decisions_loose", "session_decisions_named", "session_decisions_prod", "session_decisions_charted", "session_decisions_seat"]) expect(askedOf(tables, kept)).toEqual([HOST]);
+    for (const kept of ["session_decisions_loose", "session_decisions_named", "session_decisions_prod", "session_decisions_charted", "session_decisions_seat", "session_decisions_mine"]) expect(askedOf(tables, kept)).toEqual([HOST]);
     // One notice per person.
     const notes = tables.notifications.filter((x: any) => x.type === "decision_assigned");
     expect(notes.map((x: any) => String(x.recipient_user_id)).sort()).toEqual([JAS, KIM, SAM].sort());

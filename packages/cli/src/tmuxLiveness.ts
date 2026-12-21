@@ -15,11 +15,28 @@ export interface TmuxLivenessFacts {
   pane: string | null;
 }
 
-/** A pane that shows the agent has exited, whatever the process tree says. */
+// The input line of a live agent's composer (Claude's ❯, Codex's ›).
+const COMPOSER_PROMPT_LINE = /^\s*(?:│\s*)?[❯›](?:\s|$)/;
+
+/**
+ * A pane that shows the agent has exited, whatever the process tree says.
+ * Only what sits below the agent's last composer line counts: everything above
+ * it is the agent's own transcript, and its prose says "exited with", "panic:"
+ * or "core dumped" as often as a crash does. Reading that prose as an exit
+ * marked a live agent dead (jx7bsxm9arek wrote "runs exited within seconds"),
+ * and the resume that followed was refused because the agent was still there,
+ * so the message was held on every retry.
+ */
 export function paneShowsAgentExited(pane: string): boolean {
-  return /Resume this session with:/i.test(pane)
-    || /Segmentation fault|panic:|SIGABRT|core dumped|exited with/.test(pane)
-    || /-(?:ba)?sh:.*(?:No such file|command not found)/.test(pane);
+  const lines = pane.split("\n");
+  let start = 0;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (COMPOSER_PROMPT_LINE.test(lines[i]!)) { start = i + 1; break; }
+  }
+  const below = lines.slice(start).join("\n");
+  return /Resume this session with:/i.test(below)
+    || /Segmentation fault|\bpanic:|SIGABRT|core dumped|\bexited with\b/.test(below)
+    || /-(?:ba)?sh:.*(?:No such file|command not found)/.test(below);
 }
 
 export function classifyTmuxLiveness(f: TmuxLivenessFacts): boolean | null {

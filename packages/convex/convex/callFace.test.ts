@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { getFunctionName } from "convex/server";
 import { mirrorAgentTurn } from "./callChat";
 import { syncAgentFeeds } from "./transcripts";
-import { ask, brief, dispatchFace, ensureFaces, FACE_HOST_AGENT, FACE_IDS, STYLIZED_FACES, FACE_TOPIC, faceForAvatar, handleFaceRequest, join, leave, removeAgent, said, tell } from "./callFace";
+import { ask, brief, dispatchFace, ensureFaces, FACE_HOST_AGENT, FACE_IDS, STYLIZED_FACES, FACE_TOPIC, faceForAvatar, fedNow, handleFaceRequest, join, leave, removeAgent, said, sendMute, setAgentMuted, tell } from "./callFace";
 import { makeFakeDb } from "./testDb";
 import { huddleVoiceAskHeader, ownRoomChunkHeader } from "@codecast/shared/contracts";
 
@@ -146,6 +146,84 @@ describe("an agent added without its video avatar", () => {
     await syncAgentFeeds(ctx, transcript() as any);
     expect(ctx.db._tables.call_agent_feeds[0].face).toBeUndefined();
     expect(faceCalls(ctx)).toEqual([{ name: "callFace:join", args: { feed_id: "f1", realtime: true } }]);
+  });
+});
+
+describe("the avatar switched off mid-call", () => {
+  // cl-240:678-679: "Turn off Clover's video avatar... Doesn't turn off." The
+  // feed stays (face false), and the leave it scheduled must not read that
+  // as the next call's face.
+  test("a feed whose face is off is not fed for the leave", async () => {
+    const off = ctxWith({ call_agent_feeds: [feed({ face: false })] });
+    expect(await call(fedNow, off, { room_key: "session:conv1", conversation_id: "conv1" })).toBe(false);
+    const on = ctxWith({ call_agent_feeds: [feed()] });
+    expect(await call(fedNow, on, { room_key: "session:conv1", conversation_id: "conv1" })).toBe(true);
+  });
+});
+
+describe("muting an agent", () => {
+  const asUser = (ctx: any, user = "ua") => ({ ...ctx, auth: { getUserIdentity: async () => ({ subject: `${user}|s1`, tokenIdentifier: "t" }) } });
+  const withMute = (on: boolean) => ({ _id: "team1", name: "Team", features: { calls: true, agent_faces: true, agent_realtime: true, agent_mute: on } });
+  const room = (on: boolean, feeds: any[]) => ({
+    teams: [withMute(on)],
+    users: [{ _id: "ua", name: "Ada", email: "ada@x.org" }],
+    team_members: [{ team_id: "team1", user_id: "ua" }],
+    team_memberships: [{ team_id: "team1", user_id: "ua" }],
+    call_members: [],
+    call_rooms: [],
+    call_room_state: [],
+    call_invites: [],
+    transcripts: [transcript()],
+    conversations: [{ ...conversation, team_id: "team1", is_private: true }],
+    call_agent_feeds: feeds,
+  });
+
+  test("mute holds on the feed and tells the worker at once; unmute lifts it", async () => {
+    const ctx = asUser(ctxWith(room(true, [feed()])));
+    await call(setAgentMuted, ctx, { room_key: "session:conv1", conversation_id: "conv1", muted: true });
+    expect(ctx.db._tables.call_agent_feeds[0].muted).toBe(true);
+    expect(faceCalls(ctx)).toEqual([{ name: "callFace:sendMute", args: { room_key: "session:conv1", conversation_id: "conv1", muted: true } }]);
+    ctx._scheduled.length = 0;
+    await call(setAgentMuted, ctx, { room_key: "session:conv1", conversation_id: "conv1", muted: true });
+    expect(faceCalls(ctx)).toEqual([]);
+    await call(setAgentMuted, ctx, { room_key: "session:conv1", conversation_id: "conv1", muted: false });
+    expect(ctx.db._tables.call_agent_feeds[0].muted).toBeUndefined();
+    expect(faceCalls(ctx)).toEqual([{ name: "callFace:sendMute", args: { room_key: "session:conv1", conversation_id: "conv1", muted: false } }]);
+  });
+
+  test("off for the team, a mute is refused and nothing changes", async () => {
+    const ctx = asUser(ctxWith(room(false, [feed()])));
+    await expect(call(setAgentMuted, ctx, { room_key: "session:conv1", conversation_id: "conv1", muted: true })).rejects.toThrow("not on for this team");
+    expect(ctx.db._tables.call_agent_feeds[0].muted).toBeUndefined();
+    expect(faceCalls(ctx)).toEqual([]);
+  });
+
+  test("someone outside the room cannot mute its agent", async () => {
+    const ctx = asUser(ctxWith(room(true, [feed()])), "uz");
+    await expect(call(setAgentMuted, ctx, { room_key: "session:conv1", conversation_id: "conv1", muted: true })).rejects.toThrow("Not in this room");
+    expect(ctx.db._tables.call_agent_feeds[0].muted).toBeUndefined();
+  });
+
+  test("an agent already out of the call is nothing to mute", async () => {
+    const ctx = asUser(ctxWith(room(true, [])));
+    await call(setAgentMuted, ctx, { room_key: "session:conv1", conversation_id: "conv1", muted: true });
+    expect(faceCalls(ctx)).toEqual([]);
+  });
+
+  test("a muted agent's replies are never told", async () => {
+    const ctx = ctxWith({ transcripts: [transcript()], conversations: [conversation], call_agent_feeds: [feed({ muted: true, addressed_at: 5 })], messages: [] });
+    const { scheduleFaceTell } = await import("./callFace");
+    await scheduleFaceTell(ctx, feed({ muted: true }) as any, ["Done."]);
+    expect(faceCalls(ctx)).toEqual([]);
+  });
+
+  test("the worker hears mute and unmute on the voice's topic", async () => {
+    for (const muted of [true, false]) {
+      const sent = recordFetch();
+      await call(sendMute, {}, { room_key: "session:conv1", conversation_id: "conv1", muted });
+      expect(sent[0].body).toMatchObject({ room: "session:conv1", topic: FACE_TOPIC });
+      expect(JSON.parse(atob(sent[0].body.data))).toEqual({ conversation_id: "conv1", kind: muted ? "mute" : "unmute" });
+    }
   });
 });
 
@@ -416,7 +494,7 @@ describe("the wire", () => {
     expect(sent[1].body).toEqual({
       room: "session:conv1",
       agentName: FACE_HOST_AGENT,
-      metadata: JSON.stringify({ conversation_id: "conv1", name: "Ember", ...faceForAvatar("fox"), realtime: true }),
+      metadata: JSON.stringify({ conversation_id: "conv1", name: "Ember", ...faceForAvatar("fox"), realtime: true, muted: false }),
     });
   });
 

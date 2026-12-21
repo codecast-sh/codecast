@@ -3,6 +3,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { fileURLToPath } from "url";
 import {
+  verdictOfOption,
   CARD_DECISION_OPTIONS,
   cardVerdictIndexes,
   assembleChangeCard,
@@ -344,6 +345,10 @@ describe("cardVerdictIndexes", () => {
     expect(cardVerdictIndexes(CARD_DECISION_OPTIONS)).toEqual({ ship: 0, revise: 1, drop: 2 });
     expect(cardVerdictIndexes([{ label: "[D] drop it" }, { label: "[S] Ship" }, { label: "Revise with a note" }])).toEqual({ ship: 1, revise: 2, drop: 0 });
   });
+  test("maps a Ship, No, Revise card with customized clauses", () => {
+    expect(cardVerdictIndexes([{ label: "Ship: finals stop saying it is the last note" }, { label: "No: finals keep the line" }, { label: "Revise: tell the builder what to change" }])).toEqual({ ship: 0, revise: 2, drop: 1 });
+    expect(cardVerdictIndexes([{ label: "Agents may answer them, as built", route: "ship" }, { label: "Keep it as it is", route: "drop" }, { label: "Ask me first", route: "revise" }])).toEqual({ ship: 0, revise: 2, drop: 1 });
+  });
   test("null when any verdict has no option", () => {
     expect(cardVerdictIndexes([{ label: "Ship" }, { label: "Wait" }])).toBeNull();
   });
@@ -469,5 +474,23 @@ describe("an earlier call the change reverses", () => {
     const bad = validateChangeCard({ ...sample(), overturns: { ref: "Cameron's ruling", by: "", what: "x" } });
     expect(bad.ok).toBe(false);
     if (!bad.ok) expect(bad.errors.join("\n")).toContain("overturns.ref");
+  });
+});
+
+describe("verdictOfOption", () => {
+  test("reads a verdict an option leads with, or one it is tagged with at its end, the tag first", () => {
+    expect(verdictOfOption("[R] Revise")).toBe("revise");
+    expect(verdictOfOption("Drop the change")).toBe("drop");
+    expect(verdictOfOption("Agents may answer them, as built (Ship)")).toBe("ship");
+    expect(verdictOfOption("Drop the floor, answer from 0.4 (Revise)")).toBe("revise");
+    expect(verdictOfOption("Ask Jason first")).toBeNull();
+  });
+  test("a card's No answer is a drop; words that only start with no are not", () => {
+    expect(verdictOfOption("No: keep the last-note line")).toBe("drop");
+    expect(verdictOfOption("No, leave it as it is")).toBe("drop");
+    expect(verdictOfOption("No")).toBe("drop");
+    expect(verdictOfOption("Not now")).toBeNull();
+    expect(verdictOfOption("Nothing ships yet")).toBeNull();
+    expect(verdictOfOption("Shipping later")).toBeNull();
   });
 });

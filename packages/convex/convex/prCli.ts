@@ -16,7 +16,7 @@
 // session binding is stricter: you may bind only a session you own, so nobody
 // can point somebody else's agent at their pull request.
 
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import { action, internalQuery, mutation, query } from "./functions";
 import { Doc, Id } from "./_generated/dataModel";
 import { api, internal } from "./_generated/api";
@@ -27,9 +27,11 @@ import { bindShepherd } from "./prShepherd";
 import { submitReviewWithNotes } from "./reviews";
 import { withoutOthersPending } from "./codeComments";
 import { foldShepherdState, normalizeRepository, prUrl, PASSING_CONCLUSIONS, type CheckEntry } from "./lib/gitRefs";
+import { withPrParts } from "./lib/prParts";
 import { parsePrRef, codecastPrUrl } from "@codecast/shared/contracts";
 import { pullRequestsLinkedToConversation } from "./lib/prSessions";
 import { canAccessConversation, canAccessTask } from "./lib/access";
+import { teamRepositories } from "./lib/teamRepositories";
 
 const EVENT_LIMIT = 10;
 const LIST_LIMIT = 20;
@@ -79,22 +81,44 @@ async function callerTeams(ctx: any, userId: Id<"users">): Promise<Id<"teams">[]
   return memberships.map((m: any) => m.team_id);
 }
 
-/** Every pull request in the caller's teams. */
 /**
  * The caller's teams' pull requests that `keep` accepts, each team's newest
  * change first, at most `take` per team. Rows stream through the index and
  * only the kept ones are held: collecting every pull request a team ever had
  * ran out of the function's 64 MB heap on a long-lived team (cast pr ls,
  * 2026-11-08).
+ *
+ * `openOnly` reads open pull requests through by_repository_state, one
+ * repository of the team at a time. The team walk cannot stop early for
+ * them: a team with fewer open pull requests than `take` streamed every row
+ * it ever had, and at ~80 KB a row (files, commits and checks ride on it)
+ * `cast pr ls`, whose default is open, passed the 100 MB read limit on a team
+ * with 1,351 (2026-12-11).
  */
 async function pullRequestsForCaller(
   ctx: any,
   teams: Id<"teams">[],
   keep: (pr: PR) => boolean = () => true,
   take: number = Infinity,
+  openOnly?: { repository?: string | null },
 ): Promise<PR[]> {
   const rows: PR[] = [];
   for (const team of teams) {
+    if (openOnly) {
+      const repositories = openOnly.repository
+        ? [openOnly.repository]
+        : await teamRepositories(ctx, "pull_requests", team);
+      const open: PR[] = [];
+      for (const repository of repositories) {
+        for await (const pr of ctx.db
+          .query("pull_requests")
+          .withIndex("by_repository_state", (q: any) => q.eq("repository", repository).eq("state", "open"))) {
+          if (String(pr.team_id) === String(team) && keep(pr)) open.push(pr);
+        }
+      }
+      rows.push(...open.sort(newestFirst).slice(0, take));
+      continue;
+    }
     let kept = 0;
     for await (const pr of ctx.db
       .query("pull_requests")
@@ -119,10 +143,11 @@ const openFirst = (a: PR, b: PR) => {
 /**
  * Which pull request the caller meant.
  *
- * A number wins outright. Without one, the session's binding answers, and
- * failing that the branch the caller is standing on. Every branch of this
- * filters to the caller's teams before it picks, so an unresolved caller
- * matches nothing rather than everything.
+ * A number wins outright; one that several repositories share is refused with
+ * their names, because the caller may be about to write. Without one, the
+ * session's binding answers, and failing that the branch the caller is standing
+ * on. Every branch of this filters to the caller's teams before it picks, so an
+ * unresolved caller matches nothing rather than everything.
  */
 export async function resolvePullRequest(
   ctx: any,
@@ -148,8 +173,20 @@ export async function resolvePullRequest(
   }
 
   if (number != null) {
-    const matches = await pullRequestsForCaller(ctx, teams, (pr) => pr.number === number);
-    return matches.sort(openFirst)[0] ?? null;
+    const perTeam: PR[][] = await Promise.all(teams.map((team) =>
+      ctx.db
+        .query("pull_requests")
+        .withIndex("by_team_number", (q: any) => q.eq("team_id", team).eq("number", number))
+        .collect()));
+    const matches = perTeam.flat().sort(openFirst);
+    const names = [...new Set(matches.map((pr) => `${pr.repository}#${pr.number}`))];
+    if (names.length > 1) {
+      throw new ConvexError({
+        code: "INVALID",
+        message: `#${number} is a pull request in ${names.length} repositories: ${names.join(", ")}. Pass one of those, or --repo <owner/name>.`,
+      });
+    }
+    return matches[0] ?? null;
   }
 
   if (locator.session) {
@@ -224,7 +261,8 @@ const shepherdSessionFor = async (ctx: any, pr: PR) =>
  * The compact row `ls` and `watch` return. `session` is the already loaded
  * shepherd session, so `fullRow` does not read the same document twice.
  */
-async function compactRow(ctx: any, pr: PR, session?: any) {
+async function compactRow(ctx: any, row: PR, session?: any) {
+  const pr = await withPrParts(ctx, row, ["merge", "checks"]);
   const counts = countChecks(pr.checks);
   const shepherdSession = session !== undefined ? session : await shepherdSessionFor(ctx, pr);
   return {
@@ -254,7 +292,8 @@ async function compactRow(ctx: any, pr: PR, session?: any) {
 }
 
 /** Everything `show` prints, in one shape. */
-async function fullRow(ctx: any, pr: PR) {
+async function fullRow(ctx: any, row: PR) {
+  const pr = await withPrParts(ctx, row, ["merge", "checks"]);
   const shepherdSession = await shepherdSessionFor(ctx, pr);
   const compact = await compactRow(ctx, pr, shepherdSession);
   const trigger = pr.shepherd_task_id ? await ctx.db.get(pr.shepherd_task_id) : null;
@@ -326,7 +365,7 @@ export const ls = query({
       if (args.mine && pr.author_github_username !== user?.github_username) return false;
       if (args.shepherded && !pr.shepherd_conversation_id) return false;
       return true;
-    }, limit);
+    }, limit, args.state === "open" ? { repository } : undefined);
 
     wanted.sort(newestFirst);
     const page = wanted.slice(0, limit);
@@ -452,6 +491,8 @@ export const watchPRs = query({
       // Without an explicit set, a closed pull request has nothing left to
       // report, and leaving it in makes every watcher carry dead rows forever.
       return pr.state === "open";
+    }, Infinity, wantedIds ? undefined : {
+      repository: args.repository ? normalizeRepository(args.repository) : null,
     });
     watched.sort(newestFirst);
 
@@ -461,15 +502,17 @@ export const watchPRs = query({
 
 // ── the shepherd binding ─────────────────────────────────────────────────────
 
+const shepherdArgs = {
+  api_token: v.optional(v.string()),
+  ...locatorArgs,
+  action: v.union(v.literal("on"), v.literal("off"), v.literal("status")),
+  // The session to bind. A caller may point only their own agent at a pull
+  // request, never somebody else's.
+  bind_session: v.optional(v.string()),
+};
+
 export const shepherd = mutation({
-  args: {
-    api_token: v.optional(v.string()),
-    ...locatorArgs,
-    action: v.union(v.literal("on"), v.literal("off"), v.literal("status")),
-    // The session to bind. A caller may point only their own agent at a pull
-    // request, never somebody else's.
-    bind_session: v.optional(v.string()),
-  },
+  args: shepherdArgs,
   handler: async (ctx, args) => {
     const userId = await requireCaller(ctx, args.api_token);
     const pr = await resolvePullRequest(ctx, userId, args);
@@ -498,6 +541,22 @@ export const shepherd = mutation({
     }
 
     return { pull_request: await fullRow(ctx, (await ctx.db.get(pr._id)) as PR), changed: true };
+  },
+});
+
+// A pull request opened a moment ago has no row until its webhook lands, so
+// `on` reads that one from GitHub and tries once more.
+export const shepherdOn = action({
+  args: shepherdArgs,
+  handler: async (ctx, args): Promise<{ pull_request: Awaited<ReturnType<typeof fullRow>> | null; changed?: boolean }> => {
+    const result = await ctx.runMutation(api.prCli.shepherd, args);
+    const { api_token, repository, number } = args;
+    if (result.pull_request || args.action !== "on" || !repository || number == null) return result;
+    const fetched = await ctx.runAction(api.githubApp.fetchPull, { api_token, repository, number }).catch((error: unknown) => {
+      console.error(`Reading ${repository}#${number} for its shepherd failed:`, error);
+      return { ok: false };
+    });
+    return fetched.ok ? ctx.runMutation(api.prCli.shepherd, args) : result;
   },
 });
 
@@ -769,8 +828,12 @@ export const merge = action({
     method: mergeMethod,
     delete_branch: v.optional(v.boolean()),
     bypass: v.optional(v.boolean()),
+    // Merge as codecast's GitHub app, only once codecast's own approval rule holds (changeApprovals.mergeAsApp).
+    as_app: v.optional(v.boolean()),
+    commit_title: v.optional(v.string()),
+    commit_message: v.optional(v.string()),
   },
-  handler: async (ctx, args): Promise<any> =>
+  handler: async (ctx, args): Promise<any> => args.as_app ? mergeAsApp(ctx, args) :
     pullRequestVerb(ctx, args, { requireState: "open" }, async (actor, acting) => {
       const access: any = await ctx.runAction(internal.githubApi.pullRequestMergeability, {
         repository: actor.pr.repository,
@@ -790,6 +853,8 @@ export const merge = action({
         head_ref: actor.pr.head_ref ?? undefined,
         expected_head_sha: args.expected_head_sha,
         bypass_node_id: held ? access.id : undefined,
+        ...(args.commit_title !== undefined ? { commit_title: args.commit_title } : {}),
+        ...(args.commit_message !== undefined ? { commit_message: args.commit_message } : {}),
       });
       return {
         merged: result.merged,
@@ -800,6 +865,38 @@ export const merge = action({
       };
     }),
 });
+
+/**
+ * `cast pr merge --as-app`: the caller (signed in, in the pull request's team) asks codecast's app to merge. The app's
+ * installation token is the only credential, never the caller's, and never a bypass; the merge goes ahead only when
+ * codecast's approval rule holds on the head the caller named (changeApprovals.mergeAsApp).
+ */
+async function mergeAsApp(ctx: any, args: Locator & { api_token?: string; expected_head_sha?: string; method?: "merge" | "squash" | "rebase"; delete_branch?: boolean; bypass?: boolean; commit_title?: string; commit_message?: string }): Promise<any> {
+  if (args.bypass) return { error: "A merge as codecast's app never bypasses branch protection: drop --admin." };
+  if (!args.expected_head_sha) return { error: "A merge as codecast's app merges only the head you looked at: pass --head <sha>." };
+  const actor: any = await ctx.runQuery(internal.prCli.actorFor, {
+    api_token: args.api_token, ref: args.ref, repository: args.repository, number: args.number, session: args.session, branch: args.branch,
+  });
+  if (!actor) return { error: NO_MATCH };
+  if (actor.pr.state !== "open") return { error: `${actor.pr.repository}#${actor.pr.number} is ${actor.pr.state}, not open.` };
+  const where = { repository: actor.pr.repository, number: actor.pr.number, as: "the codecast app" };
+  try {
+    const result: any = await ctx.runAction(internal.changeApprovals.mergeAsApp, {
+      repository: actor.pr.repository,
+      pr_number: actor.pr.number,
+      expected_head_sha: args.expected_head_sha,
+      method: args.method,
+      delete_branch: args.delete_branch,
+      head_ref: actor.pr.head_ref ?? undefined,
+      ...(args.commit_title !== undefined ? { commit_title: args.commit_title } : {}),
+      ...(args.commit_message !== undefined ? { commit_message: args.commit_message } : {}),
+    });
+    if (result.error) return { ...where, error: result.error };
+    return { ...where, merged: result.merged, sha: result.sha, branch_deleted: result.branch_deleted, head_ref: actor.pr.head_ref, bypassed: false };
+  } catch (error) {
+    return { ...where, error: failureText(error) };
+  }
+}
 
 /**
  * Whether this caller could merge the pull request now, as GitHub answers for

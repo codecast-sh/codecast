@@ -135,7 +135,7 @@ describe("autoSwitchCheck: a park on one model's week the fleet does not run", (
     expect(dev.cc_accounts.active_email).toBe("studiomgmt@example.com");
     expect(dev.cc_auto_switch_state?.last_action).toBeUndefined();
     // The daemon's resume sources the pin the recovery placed, and keeps it.
-    expect(await w.resume(w.ids.fable)).toEqual({ cc_account: "adanovagreen" });
+    expect(await w.resume(w.ids.fable)).toEqual({ cc_account: "adanovagreen", cc_account_auto: true });
     expect((await w.row(w.ids.fable)).cc_account).toBe("adanovagreen");
     // A second pass before the restart lands does not send another.
     await w.check();
@@ -164,8 +164,9 @@ describe("autoSwitchCheck: a park on one model's week the fleet does not run", (
     });
     expect(await w.check()).toMatchObject({ acted: "nothing_blocked" });
     expect(await w.commands()).toHaveLength(1);
-    // A resume now follows the machine's account, not the pin that re-parked.
-    expect(await w.resume(w.ids.fable)).toEqual({ cc_account: "studiomgmt" });
+    // A resume now follows the machine's account, not the pin that re-parked;
+    // the machine chose it, so a launch may still leave it when spent.
+    expect(await w.resume(w.ids.fable)).toEqual({ cc_account: "studiomgmt", cc_account_auto: true });
     // With the pin released, the same account is still not picked again this week.
     expect((await w.check()).pinned).toBeUndefined();
     expect(await w.commands()).toHaveLength(1);

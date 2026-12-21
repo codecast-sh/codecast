@@ -4,7 +4,9 @@
 // and reads the stored Convex Auth token straight from the keychain.
 import * as SecureStore from 'expo-secure-store';
 import { setCachePrincipalSource } from '@codecast/web/store/idbCache';
-import { CONVEX_URL } from './convex';
+import { BOOT_SERVER } from './serverConfig';
+import { currentAuthItemKey } from './authStorage';
+import { authStorageKeyFor } from './serverList';
 
 export type AccessIdentity = { principalId: string; subject: string };
 
@@ -30,17 +32,24 @@ export function parseAccessIdentity(token: string | null): AccessIdentity | null
   }
 }
 
-/** The keychain key @convex-dev/auth stores `key` under for this deployment
- *  (`<key>_<namespace without punctuation>`, the namespace being the URL). */
+/** The keychain key @convex-dev/auth stores `key` under for this run's server:
+ *  the namespace ConvexAuthProvider is configured with (BOOT_SERVER.authNamespace). */
 export function convexAuthStorageKey(key: string): string {
-  return `${key}_${CONVEX_URL.replace(/[^a-zA-Z0-9]/g, '')}`;
+  return authStorageKeyFor(BOOT_SERVER.authNamespace, key);
 }
 
 export function installCachePrincipal(): void {
   setCachePrincipalSource(() => {
+    // The server selection fell back to the default only because its keychain
+    // read failed. Token keys for that fallback say nothing about the selected
+    // server's cache: keep ownership unreadable until the recovery reload.
+    if (BOOT_SERVER.readFailed) return { principal: null, tokenState: 'unreadable' };
     // A throw (keychain locked before first unlock, on a background launch)
     // is caught by the cache as "unreadable": it serves nothing and purges nothing.
-    const token = SecureStore.getItem(convexAuthStorageKey('__convexAuthJWT'));
+    // The store moves the token to its current item (lib/authStorage); a phone
+    // not launched since then still holds it under the old one.
+    const key = convexAuthStorageKey('__convexAuthJWT');
+    const token = SecureStore.getItem(currentAuthItemKey(key)) ?? SecureStore.getItem(key);
     if (token == null) return { principal: null, tokenState: 'absent' };
     const identity = parseAccessIdentity(token);
     return identity

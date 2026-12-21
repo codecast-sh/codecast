@@ -19,9 +19,9 @@ import {
 } from "@codecast/shared/contracts";
 import { formatFeedResults } from "./formatter.js";
 import type { PushedPoolRow } from "./workflow/flowPool.js";
-import { fetchMappedProjects, teamForDirectory } from "./directoryTeam.js";
 import { orgContextBlock, type OrgWhere } from "@codecast/shared/contracts/orgWhere";
 import { fitProjectContextBlock } from "@codecast/shared/contracts/projectContext";
+import { PRIORITIES_CONTEXT } from "@codecast/shared/contracts/prioritiesContextText";
 import { restoresTaskContext } from "@codecast/shared/tasks/resumeSources";
 import { formatModGuide } from "./mods/guide.js";
 import { defaultConfigDir } from "./config/configDir.js";
@@ -41,9 +41,12 @@ function stripAnsi(text: string): string {
 export interface StableContextConfig {
   auth_token?: string;
   convex_url?: string;
+  site_url?: string;
   stable_mode?: StableMode;
   stable_global?: boolean;
 }
+
+const servesFolder = async (c: StableContextConfig, o: BuildStableContextOptions) => !o.cwd || (await import("./servers/resolve.js")).addressServesFolder(c.convex_url, o.cwd);
 
 export interface BuildStableContextOptions {
   mode: StableFeedMode;
@@ -55,8 +58,10 @@ export interface BuildStableContextOptions {
   session?: string;
   /** Session start. A warm cache for this scope is rendered with no network
    *  wait at all; a cold one waits at most `budgetMs` for each live read and
-   *  renders whatever arrived. Absent: wait for every live read. */
-  start?: { budgetMs: number; source?: string };
+   *  renders whatever arrived. Absent: wait for every live read. `launched`:
+   *  the daemon started it, for whoever owns it, so the folder's cached read
+   *  (the caller's own) does not speak for it. */
+  start?: { budgetMs: number; source?: string; launched?: boolean };
   /** Where the reads are cached (tests). */
   cacheDir?: string;
 }
@@ -72,7 +77,7 @@ export interface BuiltStableContext {
 interface StableReads {
   feed: any | null;
   mods: string | null;
-  pool: { rows: PushedPoolRow[]; flowsOn?: boolean; defaultFlow?: string | null } | null;
+  pool: { rows: PushedPoolRow[]; flowsOn?: boolean; defaultFlow?: string | null; retired?: string[]; undecided?: boolean } | null;
   /** Where a session in this scope sits in the org; its session fields are filled per start. */
   where: OrgWhere | null;
 }
@@ -89,8 +94,8 @@ export function stableCacheDir(): string {
   return path.join(defaultConfigDir(), "stable-cache");
 }
 
-function stableScope(config: { auth_token: string; convex_url: string }, opts: BuildStableContextOptions) {
-  const siteUrl = config.convex_url.replace(".cloud", ".site");
+function stableScope(config: { auth_token: string; convex_url: string; site_url?: string }, opts: BuildStableContextOptions) {
+  const siteUrl = config.site_url ?? config.convex_url.replace(".cloud", ".site");
   const projectPath = opts.global ? undefined : opts.cwd;
   const key = crypto.createHash("sha256")
     .update(JSON.stringify({ siteUrl, token: crypto.createHash("sha256").update(config.auth_token).digest("hex"), mode: opts.mode, projectPath: projectPath ?? null, cwd: opts.cwd ?? null }))
@@ -128,6 +133,10 @@ function within<T>(p: Promise<T | null>, ms?: number): Promise<T | null> {
   });
 }
 
+/** The <priorities> text session start injects: the server's, built for the session's owner, else (a server from before it) today's compiled text where priorities are on. */
+export const prioritiesContextOf = (where: OrgWhere | null | undefined): string =>
+  where?.priorities_context ?? (where?.priorities ? PRIORITIES_CONTEXT : "");
+
 /** A per-session org read is the session's own only while it is fresh: a binding moves. */
 const SESSION_WHERE_MAX_AGE_MS = 10 * 60_000;
 
@@ -136,7 +145,7 @@ const SESSION_WHERE_MAX_AGE_MS = 10 * 60_000;
  * another session in the same scope: the workspace, its roles and people are
  * shared; the session is new, so it has no title, lead, binding or seat yet.
  */
-export function whereForNewSession(base: OrgWhere, session?: string): OrgWhere {
+export function whereForNewSession(base: OrgWhere, session?: string, callerOwns = false): OrgWhere {
   const shortId = session && /^[a-z0-9]{12,}$/.test(session) ? session.slice(0, 7) : null;
   return {
     ...base,
@@ -147,12 +156,15 @@ export function whereForNewSession(base: OrgWhere, session?: string): OrgWhere {
     chain: [],
     roles: base.roles.map((r) => ({ ...r, seat: false })),
     project_context: null,
+    // The cached text lists the priorities of whoever the read was for: only the caller's own terminal start
+    // reuses it; a daemon launch or a resume (perhaps a teammate's session) gets today's text until its own read.
+    ...(!callerOwns || base.priorities_context_for_other ? { priorities_context: undefined, priorities_context_for_other: undefined } : {}),
   };
 }
 
 /** Read everything live, each read on its own clock. */
 async function liveStableReads(
-  config: { auth_token: string; convex_url: string },
+  config: { auth_token: string; convex_url: string; site_url?: string },
   opts: BuildStableContextOptions,
   budgetMs?: number,
 ): Promise<StableReads> {
@@ -183,22 +195,17 @@ async function liveStableReads(
     within(feed, budgetMs),
     within(fetchModsGuide(siteUrl, config.auth_token, opts.cwd), budgetMs),
     within(fetchDirectoryPool(siteUrl, config.auth_token, opts.cwd), budgetMs),
-    within(fetchOrgWhere(siteUrl, config.auth_token, opts.session), budgetMs),
+    within(fetchOrgWhere(siteUrl, config.auth_token, opts.session, opts.cwd), budgetMs),
     // Nothing read back: this checkout's own flows go up when they changed, for the web's Ship picker.
     within(sendRepoFlows(siteUrl, config.auth_token, opts.cwd), budgetMs),
   ]);
   return { feed: feedResult, mods, pool, where };
 }
 
-/**
- * Read the scope live and keep what arrived for the next start: each read
- * replaces its cached copy only when it succeeded, and the org read is also
- * kept as this session's own. Used after a start, by the daemon when a session
- * is about to start, and by the daemon's warmer.
- */
+/** Read the scope live and keep what arrived for the next start (a failed read keeps its cached copy, the org read is also this session's own). Run after a start and by the daemon's warmer. */
 export async function refreshStableCache(config: StableContextConfig | null, opts: BuildStableContextOptions): Promise<StableReads | null> {
-  if (!config?.auth_token || !config?.convex_url) return null;
-  const auth = { auth_token: config.auth_token, convex_url: config.convex_url };
+  if (!config?.auth_token || !config?.convex_url || !(await servesFolder(config, opts))) return null;
+  const auth = { auth_token: config.auth_token, convex_url: config.convex_url, site_url: config.site_url };
   const scope = stableScope(auth, opts);
   const live = await liveStableReads(auth, opts);
   const prev = readJson<StableCacheFile>(scope.file)?.reads ?? NO_READS;
@@ -283,8 +290,16 @@ export async function runStableContextServed(config: StableContextConfig | null,
   ]);
 }
 
-/** Caches used within this window are kept warm by the daemon. */
+/** A cache unused for this long is deleted. */
 const STABLE_WARM_USED_WITHIN_MS = 3 * 24 * 60 * 60_000;
+/**
+ * Only caches used within this window are refreshed. Each refresh is about six
+ * HTTP actions, and every HTTP action makes prod's module cache look up every
+ * deployment module, so warming each folder of the last three days on every
+ * machine cost prod ~20 calls/s at the Dec 19 peak (ct-114283). An older cache
+ * still serves its next start, which refreshes it.
+ */
+const STABLE_WARM_ACTIVE_MS = 6 * 60 * 60_000;
 /** The daemon re-reads a cache once it is older than this. */
 export const STABLE_WARM_EVERY_MS = 10 * 60_000;
 
@@ -304,8 +319,10 @@ export async function warmStableCaches(config: StableContextConfig | null, dir =
     const cached = readJson<StableCacheFile>(file);
     if (!cached?.opts) continue;
     // Old org reads for single sessions are never read again.
-    if (now - usedAt > STABLE_WARM_USED_WITHIN_MS) { fs.rmSync(file, { force: true }); continue; }
-    if (now - cached.at < STABLE_WARM_EVERY_MS) continue;
+    // A removed worktree never starts a session again.
+    const gone = !!cached.opts.cwd && !fs.existsSync(cached.opts.cwd);
+    if (gone || now - usedAt > STABLE_WARM_USED_WITHIN_MS) { fs.rmSync(file, { force: true }); continue; }
+    if (now - usedAt > STABLE_WARM_ACTIVE_MS || now - cached.at < STABLE_WARM_EVERY_MS) continue;
     await refreshStableCache(config, { ...cached.opts, cacheDir: dir });
     // A refresh is not a use: keep the use time the window is judged by.
     try { fs.utimesSync(file, new Date(usedAt), new Date(usedAt)); } catch {}
@@ -337,14 +354,14 @@ const LAUNCH_ORG_BUDGET_MS = 3_000;
  * when it is not, the hook builds the block itself.
  */
 export async function prepareLaunchStableContext(config: StableContextConfig | null, opts: BuildStableContextOptions & { session: string }): Promise<void> {
-  if (!config?.auth_token || !config?.convex_url) return;
+  if (!config?.auth_token || !config?.convex_url || !(await servesFolder(config, opts))) return;
   const file = renderedStableFile(opts.session, opts.cacheDir);
   if (!file) return;
-  const auth = { auth_token: config.auth_token, convex_url: config.convex_url };
+  const auth = { auth_token: config.auth_token, convex_url: config.convex_url, site_url: config.site_url };
   const scope = stableScope(auth, opts);
-  const own = await within(fetchOrgWhere(scope.siteUrl, auth.auth_token, opts.session), LAUNCH_ORG_BUDGET_MS);
+  const own = await within(fetchOrgWhere(scope.siteUrl, auth.auth_token, opts.session, opts.cwd), LAUNCH_ORG_BUDGET_MS);
   if (own) writeJson(scope.sessionFile(opts.session), { at: Date.now(), where: own });
-  const built = await buildStableContext(config, { ...opts, start: { budgetMs: LAUNCH_ORG_BUDGET_MS, source: "startup" } });
+  const built = await buildStableContext(config, { ...opts, start: { budgetMs: LAUNCH_ORG_BUDGET_MS, source: "startup", launched: true } });
   if (!built) return;
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
@@ -381,8 +398,8 @@ export async function buildStableContext(
   config: StableContextConfig | null,
   opts: BuildStableContextOptions,
 ): Promise<BuiltStableContext | undefined> {
-  if (!config?.auth_token || !config?.convex_url) return undefined;
-  const auth = { auth_token: config.auth_token, convex_url: config.convex_url };
+  if (!config?.auth_token || !config?.convex_url || !(await servesFolder(config, opts))) return undefined;
+  const auth = { auth_token: config.auth_token, convex_url: config.convex_url, site_url: config.site_url };
   const scope = stableScope(auth, opts);
   const { projectPath } = scope;
   const limit = opts.mode === "team" ? 15 : 10;
@@ -400,9 +417,9 @@ export async function buildStableContext(
     if (own && Date.now() - own.at <= SESSION_WHERE_MAX_AGE_MS) reads.where = own.where;
     else if (opts.start?.source && opts.start.source !== "startup") {
       // A resumed session has a title, a binding and perhaps a lead of its own: ask, briefly.
-      reads.where = (await within(fetchOrgWhere(scope.siteUrl, auth.auth_token, opts.session), opts.start.budgetMs))
+      reads.where = (await within(fetchOrgWhere(scope.siteUrl, auth.auth_token, opts.session, opts.cwd), opts.start.budgetMs))
         ?? (reads.where && whereForNewSession(reads.where, opts.session));
-    } else reads.where = reads.where && whereForNewSession(reads.where, opts.session);
+    } else reads.where = reads.where && whereForNewSession(reads.where, opts.session, !opts.start?.launched);
   } else {
     reads = await liveStableReads(auth, opts, opts.start?.budgetMs);
     stale = !!opts.start && (!reads.feed || !reads.mods || !reads.pool || !reads.where);
@@ -410,15 +427,17 @@ export async function buildStableContext(
   }
 
   try {
-    // What agents must act on (the org, the mods' objects and blocks) leads;
+    // What agents must act on (the org, the person's priorities, the mods' objects and blocks) leads;
     // the feed is background and gives up its oldest conversations to fit.
-    const orgBlock = reads.where?.roles?.length ? `\n\n${orgContextBlock(reads.where)}` : "";
+    const prioritiesBlock = prioritiesContextOf(reads.where);
+    const orgBlock = `${reads.where?.roles?.length ? `\n\n${orgContextBlock(reads.where)}` : ""}${prioritiesBlock ? `\n\n${prioritiesBlock}` : ""}`;
+    if (prioritiesBlock) (await import("./prioritiesOn.js")).notePrioritiesOn();
     // The session's project (session-projects.md SP6). After compaction or a
     // resume the task context hook brings it back, so it is not printed twice.
     // Its instructions give way to fit the budget beside the org, mods and
     // flows; the whole text stays one command away (cast project show).
     const project = reads.where?.project_context;
-    const rest = `${reads.mods ?? ""}${!reads.pool || reads.pool.flowsOn === false ? "" : await flowsLine(opts.cwd, reads.pool.rows, reads.pool.defaultFlow)}`;
+    const rest = `${reads.mods ?? ""}${!reads.pool || reads.pool.flowsOn === false ? "" : await flowsLine(opts.cwd, reads.pool.rows, reads.pool.defaultFlow, !!reads.pool.undecided, reads.pool.retired)}`;
     let projectBlock = "";
     if (project && !restoresTaskContext(opts.start?.source)) {
       projectBlock = `\n\n${fitProjectContextBlock(project, STABLE_CONTEXT_BUDGET - PROJECT_FEED_RESERVE - Buffer.byteLength(orgBlock + rest))}`;
@@ -464,7 +483,7 @@ export async function buildStableContext(
 
     return {
       text,
-      data: { mode: opts.mode, global: opts.global, injected_at: Date.now(), items },
+      data: { mode: opts.mode, global: opts.global, injected_at: Date.now(), items, org: text.includes("<org-context"), bytes: Buffer.byteLength(text) },
       ...(stale ? { stale: true } : {}),
     };
   } catch {
@@ -472,12 +491,15 @@ export async function buildStableContext(
   }
 }
 
-/** Where the session sits in the org (shared/contracts/orgWhere), or null when the read fails. */
-async function fetchOrgWhere(siteUrl: string, apiToken: string, session?: string): Promise<OrgWhere | null> {
+/**
+ * Where the session sits in the org (shared/contracts/orgWhere), or null when the read fails. `cwd` is the session's
+ * folder: before its row has synced, the folder's rules say which org it is in, never the person's active team.
+ */
+async function fetchOrgWhere(siteUrl: string, apiToken: string, session?: string, cwd?: string): Promise<OrgWhere | null> {
   const response = await fetch(`${siteUrl}/cli/org/where`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ api_token: apiToken, session }),
+    body: JSON.stringify({ api_token: apiToken, session, ...(cwd ? { cwd } : {}) }),
     signal: AbortSignal.timeout(15_000),
   });
   if (!response.ok) return null;
@@ -489,22 +511,26 @@ async function fetchOrgWhere(siteUrl: string, apiToken: string, session?: string
  * One line naming the flows a change made here can run through (docs/architecture/flows.md FL7), read from this
  * checkout's pool with no network. Kept to one line: it rides the same 9000-byte budget the feed gives way to.
  */
-export async function flowsLine(cwd?: string, pushed: ReadonlyArray<PushedPoolRow> = [], defaultFlow?: string | null): Promise<string> {
+export async function flowsLine(cwd?: string, pushed: ReadonlyArray<PushedPoolRow> = [], defaultFlow?: string | null, undecided = false, retired: ReadonlyArray<string> = []): Promise<string> {
   try {
     // The pool's parser and templates load only here, so the CLI and the daemon don't carry them on every start.
-    const [{ poolFlows, workspaceDefaultFlow }, { flowPathWords }] = await Promise.all([import("./workflow/flowPool.js"), import("@codecast/shared/contracts/flowPool")]);
-    const pool = poolFlows(cwd ?? process.cwd(), null, pushed).filter((f) => f.takes.includes("branch") && !f.errors.length);
+    const [{ poolFlows, unretired, workspaceDefaultFlow }, { CHANGE_FLOW_SLUG, flowPathWords, workspacePool }] = await Promise.all([import("./workflow/flowPool.js"), import("@codecast/shared/contracts/flowPool")]);
+    // The team's pool: the personal Ship is never named here (the run decides it, directoryTeam.ts).
+    const pool = workspacePool(unretired(poolFlows(cwd ?? process.cwd(), null, pushed), retired), false).filter((f) => f.takes.includes("branch") && !f.errors.length);
     // The flow a nameless `cast flow run` runs, by the same rule.
     const lead = workspaceDefaultFlow(pool, defaultFlow);
     if (!lead) return "";
     const segments = pool.filter((f) => f !== lead && f.kind === "segment").map((f) => f.slug);
     const lines = pool.filter((f) => f !== lead && f.kind === "line").map((f) => f.slug);
     const parts = [
-      `the default is ${lead.slug} (${flowPathWords(lead).path})`,
+      // A checkout no team rule reads as the team's: the run decides how its change ships, so the line does not say.
+      undecided && lead.slug === CHANGE_FLOW_SLUG && lead.where === "shipped"
+        ? "the default is change (Ship: `cast flow run change` decides when it runs how this checkout's change ships)"
+        : `the default is ${lead.slug} (${flowPathWords(lead).path})`,
       ...(segments.length ? [`the segments ${segments.join(", ")} each run one part of a change`] : []),
       ...(lines.length ? [`${lines.join(", ")} ${lines.length === 1 ? "is another whole line" : "are other whole lines"}`] : []),
     ];
-    return `\n\n<flows>A finished change goes through a flow from the pool before it ships: ${parts.join("; ")}. \`cast flow run\` sends this session's own edits through the default (\`--task ct-N\` a task's branch), \`cast flow run <flow>\` through another, and \`cast flow show <flow>\` says what each step does.</flows>`;
+    return `\n\n<flows>A finished change goes through a flow from the pool before it ships: ${parts.join("; ")}. \`cast flow run\` sends this session's own edits through the default (\`--task ct-N\` a task's branch), \`cast flow run <flow>\` through another, and \`cast flow show <flow>\` says what each step does. When this session owns its change, the flow it ships through is part of the work: if a step missed what it should have caught, made you wait or redo work for nothing, or a check that does not exist would have caught a problem you hit, say what you would change, and make the change with \`cast flow edit\` when it is small and clearly right (it ships through the flow like any change). When nothing got in the way, say nothing about the flow; a session whose brief gives it a fixed job, such as a station or a review, keeps to that job.</flows>`;
   } catch {
     return "";
   }
@@ -529,18 +555,21 @@ async function sendRepoFlows(siteUrl: string, apiToken: string, cwd?: string): P
 
 /** The team pool's published flows for a directory: its mapped team's, else none (session start reads no other
  *  team's). `flowsOn` says whether that workspace has the Flows feature on; undefined when the read failed or the
- *  server predates the flag, which leaves the line as it was. `defaultFlow` is the default flow that team set. */
-async function fetchDirectoryPool(siteUrl: string, apiToken: string, cwd?: string): Promise<{ rows: PushedPoolRow[]; flowsOn?: boolean; defaultFlow?: string | null } | null> {
-  const team = teamForDirectory(await fetchMappedProjects(siteUrl, apiToken), cwd ?? process.cwd());
+ *  server predates the flag, which leaves the line as it was. `defaultFlow` is the default flow that team set.
+ *  `undecided` says the directory may ship through the personal Ship, which only the run itself decides (directoryTeam.ts). */
+async function fetchDirectoryPool(siteUrl: string, apiToken: string, cwd?: string): Promise<{ rows: PushedPoolRow[]; flowsOn?: boolean; defaultFlow?: string | null; retired: string[]; undecided: boolean } | null> {
+  // Loaded here, off the boot graph.
+  const where = await (await import("./directoryTeam.js")).sessionStartWorkspace(siteUrl, apiToken, cwd ?? process.cwd());
+  const team = where?.ownsDefault && where.ws.kind === "team" ? where.ws.teamId : null;
   const response = await fetch(`${siteUrl}/cli/workflows/pool`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ api_token: apiToken, ...(team ? { team_id: team } : {}) }),
     signal: AbortSignal.timeout(10_000),
   });
-  const data = (await response.json()) as { flows?: PushedPoolRow[]; flows_on?: boolean; default_flow?: string | null };
+  const data = (await response.json()) as { flows?: PushedPoolRow[]; flows_on?: boolean; default_flow?: string | null; retired_flows?: string[] };
   if (!response.ok) return null;
-  return { rows: team ? data.flows ?? [] : [], flowsOn: typeof data.flows_on === "boolean" ? data.flows_on : undefined, defaultFlow: team ? data.default_flow ?? null : null };
+  return { rows: team ? data.flows ?? [] : [], flowsOn: typeof data.flows_on === "boolean" ? data.flows_on : undefined, defaultFlow: team ? data.default_flow ?? null : null, retired: team ? data.retired_flows ?? [] : [], undecided: !!where?.personal };
 }
 
 /**
@@ -562,18 +591,14 @@ async function fetchModsGuide(siteUrl: string, apiToken: string, cwd?: string): 
   return text ? `\n\n<mods>\nMods running for you add these to codecast. Use them where they fit.\n\n${text}\n</mods>` : "";
 }
 
-/** Report what was injected so the web can render it as cards at the top of
- * the conversation. Keyed by conversation_id when the daemon exported it
- * (web-started sessions), else by the agent session id — the server spools
- * records that arrive before the conversation row exists. Fire-and-forget
- * with a short cap so a slow network never delays session start. */
+/** Report what was injected so the web can render it as cards. Keyed by conversation_id when the daemon exported it, else by the agent session id (the server spools records that arrive first). Fire-and-forget. */
 export async function recordStableContext(
   config: StableContextConfig | null,
   payload: { session_id?: string; conversation_id?: string; data: StableContextData },
 ): Promise<void> {
   if (!config?.auth_token || !config?.convex_url) return;
   if (!payload.session_id && !payload.conversation_id) return;
-  const siteUrl = config.convex_url.replace(".cloud", ".site");
+  const siteUrl = config.site_url ?? config.convex_url.replace(".cloud", ".site");
   try {
     await fetch(`${siteUrl}/cli/stable-context`, {
       method: "POST",
@@ -633,7 +658,7 @@ export async function runStableContextHook(
     cwd: payload.cwd || workspaceRoot || process.cwd(),
     session: launch.conversationId || payload.session_id,
   };
-  const built = await buildStableContext(config, { ...buildOpts, start: { budgetMs: STABLE_COLD_BUDGET_MS, source: payload.source } });
+  const built = await buildStableContext(config, { ...buildOpts, start: { budgetMs: STABLE_COLD_BUDGET_MS, source: payload.source, launched: !!launch.conversationId } });
   if (!built) return;
 
   await new Promise<void>((resolve) => process.stdout.write(wrapForClient(client, built.text), () => resolve()));

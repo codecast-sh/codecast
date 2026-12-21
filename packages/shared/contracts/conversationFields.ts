@@ -51,6 +51,13 @@ export const CONVERSATION_FIELDS = {
   inbox_dismissed_at: { send: true, dispatch: true, patch: true, triage: true, visibility: true },
   inbox_stashed_at: { send: true, dispatch: true, triage: true, visibility: true },
   inbox_stash_hidden: { send: true, dispatch: true, visibility: true },
+  // Started fire and forget (fireAndForget.ts): with the birth hide, in no
+  // list. Written by the server at the start, never by a client.
+  fire_and_forget: { send: true, visibility: true },
+  // Dim (inboxProjection isDimmed): the row stays where it is, quieted until
+  // its next turn or pin. Not a hide, so it is no triage stamp: placement
+  // never moves on it.
+  inbox_dimmed_at: { send: true, dispatch: true, patch: true, visibility: true },
   // A Close (closedSession.ts): written with the dismissed stamp it equals, so a
   // close is a close on any rail (a stub re-key flush, a deferred batch).
   inbox_closed_at: { send: true, dispatch: true, triage: true },
@@ -63,6 +70,9 @@ export const CONVERSATION_FIELDS = {
   // The person talked to a nested session (a flow station), so it stands
   // alone in their inbox (inboxProjection isAdoptedChild).
   inbox_adopted_at: { send: true, dispatch: true, patch: true, triage: true, visibility: true },
+  // A child its lead's stash took down: the lead's stash stamp, which it rides
+  // while the lead holds that stash (shared stashRideLeadOf).
+  inbox_stash_ride: { send: true, dispatch: true, triage: true, visibility: true },
   // Defer is the one stamp the client learns only through its twin: the row
   // carries is_deferred, currency-filtered by the server, and the raw stamp
   // stays behind. The rest verdict below deliberately does the opposite.
@@ -95,6 +105,10 @@ export const CONVERSATION_FIELDS = {
   agent_type: { send: true, patch: true },
   // A staged "Rewind to here" in the session's checkout, reported by its daemon (treeSnapshots.reportRewindStaged).
   rewind_staged: { send: true },
+  // The priority this session serves, as the pass or the person mapped it (convex/priorityPassRun). The inbox's Priorities order reads it.
+  priority_id: { send: true },
+  // What a dormant pin waits on (`cast state --on`, contracts/waitingOn): server-written, read by the rows' under-lines.
+  waiting_on: { send: true },
 } as const satisfies Record<string, ConversationFieldSpec>;
 
 export type ConversationField = keyof typeof CONVERSATION_FIELDS;

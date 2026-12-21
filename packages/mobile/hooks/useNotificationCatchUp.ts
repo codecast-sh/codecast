@@ -14,8 +14,11 @@ import {
   planCatchUp,
   readPushStamp,
   recordDelivered,
+  replayedData,
   saveWatermark,
 } from '@/lib/notificationCatchUp';
+import { BOOT_SERVER, DEFAULT_CONVEX_URL, readServerList } from '@/lib/serverConfig';
+import { activeStamp } from '@/lib/pushServer';
 
 // Recovers the pushes that arrived while this phone was unreachable (ct-49553).
 // A push is not a message queue: the server ships it once and forgets it, so a
@@ -69,14 +72,9 @@ async function presentMissed(entry: MissedNotification): Promise<void> {
         title: entry.title,
         subtitle: entry.subtitle,
         body: entry.body,
-        // The stamp rides the replayed copy too, so tapping it routes exactly
-        // like the live push would have, and the live path recognises it.
-        data: {
-          ...((entry.data as Record<string, unknown>) ?? {}),
-          notificationKey: entry.key,
-          notificationSeq: entry.seq,
-          notificationEpoch: entry.epoch,
-        },
+        // The server's stamp rides the replayed copy too, so tapping it routes
+        // exactly like the live push would have, on the server it came from.
+        data: replayedData(entry, activeStamp(readServerList(), DEFAULT_CONVEX_URL, BOOT_SERVER.convexUrl)),
         // Silent on purpose: this is something that already happened. The
         // banner is the catch-up; a burst of alert sounds minutes late is not.
         sound: false,

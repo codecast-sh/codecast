@@ -3,14 +3,15 @@
 // server's own read of the row, so a close the client guessed wrong never cuts
 // a turn off or drops a wake. Both sides only gather facts and ask the shared
 // closeInFlightReason. Pure reads, no writes.
-import { cascadeTakesDownRow, closeInFlightReason, deriveLiveAt, HEARTBEAT_ALIVE_MS, isLoopFresh, openTasksVouchForWaiting, rowHeartbeatAliveAt, type InFlightFacts } from "@codecast/shared/contracts";
+import { closeInFlightReason, deriveLiveAt, HEARTBEAT_ALIVE_MS, isLoopFresh, openTasksHoldingClose, openTasksVouchForWaiting, rowHeartbeatAliveAt, type InFlightFacts } from "@codecast/shared/contracts";
+import { cascadeTakesDownRow, NESTED_GROUP_SCAN, parkDeclaredByRow, type HoldFacts } from "@codecast/shared/contracts/closeCascade";
 import { isBlockedConversation, isCurrentBlock, nestParentIdOf } from "../ccAccountsShared";
+import { closeInFlightOf, nestedInFlightFrom, type CloseFacts, type NestedInFlight } from "@codecast/shared/contracts/closeKind";
 
 // The nested group a hide of `lead` takes down with it (cleanup.ts
 // cascadeHideToNestedChildren reads exactly this): Task subagents and
 // agent-team teammates, newest first, the same bound on each index. The aside
 // check reads the same list, so the two can never see different children.
-export const NESTED_GROUP_SCAN = 200;
 export async function nestedGroupOf(ctx: { db: any }, lead: any): Promise<any[]> {
   const leadId = String(lead._id);
   const [taskSubs, spawned] = await Promise.all([
@@ -29,9 +30,11 @@ export async function nestedGroupOf(ctx: { db: any }, lead: any): Promise<any[]>
 }
 
 /** Whether a hide of a lead takes this member of its nested group down (the
- *  cascade's own per-child rule, cleanup.ts cascadeHideToNestedChildren). The
- *  aside check scans exactly the members this admits, so a close is set aside
- *  for precisely the children it would otherwise stop. */
+ *  cascade's own per-child rule, cleanup.ts cascadeHideToNestedChildren). A
+ *  close runs both with forceKill (dispatch: every close, whichever rail it
+ *  arrives on, is a forced close), so the aside check scans exactly the
+ *  members the close's cascade stops: a close is set aside for precisely the
+ *  children it would otherwise stop. */
 export function cascadeTakesDown(
   child: any,
   field: "inbox_dismissed_at" | "inbox_stashed_at",
@@ -40,24 +43,51 @@ export function cascadeTakesDown(
   return cascadeTakesDownRow(child, field, { ...opts, queued: !!child.has_pending_messages });
 }
 
-/** Why a close must set this conversation aside (stash) instead of stopping
- *  it: itself in flight, or "nested" when a member of its nested group the
- *  close would take down is. Null when stopping it and its group loses nothing.
- *  It runs inside the gesture's mutation, so a member is judged by what its
- *  row says before anything is read for it, and one that has finished costs no
- *  reads (a lead with hundreds of finished subagents once timed this out). */
-export async function closeSetsAsideOnServer(ctx: { db: any }, conv: any, now: number, opts?: { forceKill?: boolean }): Promise<string | null> {
-  const own = closeInFlightReason(await inFlightFactsOnServer(ctx, conv, now));
-  if (own) return own;
-  for (const child of await nestedGroupOf(ctx, conv)) {
-    if (!cascadeTakesDown(child, "inbox_dismissed_at", { forceKill: opts?.forceKill, close: true })) continue;
+/** Whether a close must set this conversation aside (stash) instead of
+ *  stopping it: itself in flight, or a member of its nested group the close
+ *  would take down. The gesture's own question, asked inside its mutation, so
+ *  it stops at the first answer: a lead in flight reads none of its group, a
+ *  member is judged by what its row says before anything is read for it, and
+ *  one that has finished costs no reads (a lead with hundreds of finished
+ *  subagents once timed this out). */
+export async function closeSetsAsideOnServer(ctx: { db: any }, conv: any, now: number): Promise<boolean> {
+  if (closeInFlightReason(await inFlightFactsOnServer(ctx, conv, now))) return true;
+  return (await scanGroup(ctx, await nestedGroupOf(ctx, conv), now, true)) !== null;
+}
+
+/** Why a close would set this conversation aside: itself in flight, or
+ *  through a member of its nested group ("nested_awaiting" when that member
+ *  waits on the person, which outranks every reason but its own question;
+ *  "nested" otherwise). Null when stopping it and its group loses nothing.
+ *  Close advice's question, not the gesture's: it reads past a busy member to
+ *  find a waiting one, so it costs what a group with none in flight costs.
+ *  `group`: the nested group it read, for a caller that shows it. */
+export async function closeInFlightOnServer(ctx: { db: any }, conv: any, now: number): Promise<{ inFlight: CloseFacts["inFlight"]; group: any[] }> {
+  const [facts, group] = await Promise.all([inFlightFactsOnServer(ctx, conv, now), nestedGroupOf(ctx, conv)]);
+  const own = closeInFlightReason(facts);
+  const nested = own === "awaiting" ? null : await scanGroup(ctx, group, now, false);
+  return { inFlight: closeInFlightOf(own, nested), group };
+}
+
+// The members a close takes down (cascadeTakesDown, as a forced close), in
+// flight. `firstOnly`: the first answer will do (the gesture); otherwise a
+// member waiting on the person is looked for past a busy one.
+async function scanGroup(ctx: { db: any }, group: any[], now: number, firstOnly: boolean): Promise<NestedInFlight> {
+  let nested: NestedInFlight = null;
+  for (const child of group) {
+    if (!cascadeTakesDown(child, "inbox_dismissed_at", { forceKill: true, close: true })) continue;
     const row = rowInFlightFacts(child, now);
-    if (row.queued || row.loopFresh || row.limitParked || row.fleetQueued) return "nested";
-    // Finished, nothing queued, no loop: no process, no wake, nothing to read.
-    if (child.status === "completed") continue;
-    if (closeInFlightReason(await inFlightFactsOnServer(ctx, child, now))) return "nested";
+    const flagged = row.queued || row.loopFresh || row.limitParked || row.fleetQueued;
+    if (flagged && firstOnly) return "nested";
+    // Finished: no process to ask anything, so its row's flags are the whole answer.
+    if (child.status === "completed") {
+      if (flagged) nested = "nested";
+      continue;
+    }
+    nested = nestedInFlightFrom(closeInFlightReason(await inFlightFactsOnServer(ctx, child, now))) ?? nested;
+    if (nested === "nested_awaiting" || (nested && firstOnly)) break;
   }
-  return null;
+  return nested;
 }
 
 // The facts a row carries itself: no reads.
@@ -81,8 +111,34 @@ export async function hasDeliverableMessage(ctx: { db: any }, convId: any): Prom
   return false;
 }
 
-/** The shared in-flight facts of one conversation, from the database. */
-export async function inFlightFactsOnServer(ctx: { db: any }, conv: any, now: number): Promise<InFlightFacts> {
+/** What a child its lead's close leaves up still holds (shared HoldFacts),
+ *  from the database: its in-flight facts, its armed trigger and a park it
+ *  declared. The web reads the same off the row (holdFactsOfRow).
+ *  A finished child (completed) whose row says nothing waits for it costs no
+ *  reads: the daemon marked its process gone, as closeSetsAsideOnServer assumes. */
+export async function holdFactsOnServer(ctx: { db: any }, conv: any, now: number): Promise<HoldFacts> {
+  const row = rowInFlightFacts(conv, now);
+  const triggerArmed = (conv.armed_trigger_kind ?? "none") !== "none";
+  const parkDeclared = parkDeclaredByRow(conv);
+  if (finishedByRow(conv, now)) {
+    return { ...row, inProcessRun: false, turnLive: false, awaitingInput: false, openBackgroundWork: false, triggerArmed, parkDeclared };
+  }
+  return { ...(await inFlightFactsOnServer(ctx, conv, now)), triggerArmed, parkDeclared };
+}
+
+/** A finished child whose row says nothing waits for it: it holds nothing,
+ *  and telling so costs no reads (holdFactsOnServer). */
+export function finishedByRow(conv: any, now: number): boolean {
+  const row = rowInFlightFacts(conv, now);
+  return conv.status === "completed" && (conv.armed_trigger_kind ?? "none") === "none" && !parkDeclaredByRow(conv) && !row.queued && !row.loopFresh && !row.limitParked && !row.fleetQueued;
+}
+
+const managedOf = (ctx: { db: any }, conv: any) =>
+  ctx.db.query("managed_sessions").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conv._id)).first();
+
+/** The shared in-flight facts of one conversation, from the database.
+ *  `preloaded`: its managed session, when the caller has read it already. */
+export async function inFlightFactsOnServer(ctx: { db: any }, conv: any, now: number, preloaded?: any): Promise<InFlightFacts> {
   const { queued: flagged, loopFresh, limitParked, fleetQueued } = rowInFlightFacts(conv, now);
   const queued = flagged || await hasDeliverableMessage(ctx, conv._id);
   let inProcessRun = false;
@@ -93,9 +149,7 @@ export async function inFlightFactsOnServer(ctx: { db: any }, conv: any, now: nu
   let turnLive = false;
   let awaitingInput = false;
   let openBackgroundWork = false;
-  const managed = conv.message_count
-    ? await ctx.db.query("managed_sessions").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conv._id)).first()
-    : null;
+  const managed = preloaded !== undefined ? preloaded : conv.message_count ? await managedOf(ctx, conv) : null;
   // No process behind it: nothing to cut off mid-turn.
   if (managed) {
     const live = deriveLiveAt({
@@ -113,7 +167,7 @@ export async function inFlightFactsOnServer(ctx: { db: any }, conv: any, now: nu
       open_tasks_at: managed.open_tasks_at ?? null,
     }, now);
     turnLive = !live.is_idle;
-    openBackgroundWork = openTasksVouchForWaiting(managed.open_tasks_at, managed.open_tasks?.length ?? 0, rowHeartbeatAliveAt(managed, now));
+    openBackgroundWork = openTasksVouchForWaiting(managed.open_tasks_at, openTasksHoldingClose(managed.open_tasks, conv).length, rowHeartbeatAliveAt(managed, now));
     awaitingInput = live.awaiting_input || managed.agent_status === "permission_blocked";
     if (!turnLive && !awaitingInput) {
       const newest = await ctx.db

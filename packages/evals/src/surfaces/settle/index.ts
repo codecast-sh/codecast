@@ -19,7 +19,8 @@ export interface SettleSnap {
 }
 
 export interface SettleLabel {
-  verdict: SettleVerdict;
+  /** Several when each places the moment the same way (done with an armed trigger, or machine_wait behind it). */
+  verdict: SettleVerdict | SettleVerdict[];
 }
 
 const REF_FORMS = `settle@ takes a fixture or a session line, like settle@fixture:<case> or settle@jx7c6zk:142 (${SESSION_LINE_FORMS})`;
@@ -66,7 +67,10 @@ const settle: SurfaceImpl = {
   gates(_snap: SettleSnap, out, label?: SettleLabel) {
     const verdict = (out.parsed as ReturnType<typeof parseSettleReply> | undefined)?.verdict ?? null;
     const gates = [gate('parse', verdict !== null, verdict ? `VERDICT: ${verdict}` : `no VERDICT line parsed from: ${out.reply.slice(0, 120)}`)];
-    if (label?.verdict) gates.push(gate('label-match', verdict === label.verdict, `expected ${label.verdict}, got ${verdict ?? 'nothing'}`));
+    if (label?.verdict) {
+      const accepted = [label.verdict].flat();
+      gates.push(gate('label-match', !!verdict && accepted.includes(verdict), `expected ${accepted.join(' or ')}, got ${verdict ?? 'nothing'}`));
+    }
     return gates;
   },
 

@@ -29,6 +29,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import { codecastPath } from "./codecastDir.js";
+import { AtomicFileWriter } from "./fsAtomic.js";
 
 export type LoadLevel = "calm" | "busy" | "over";
 
@@ -245,19 +246,25 @@ export const GOVERNOR_STATE_STALE_MS = 60_000;
 
 export const governorStateFile = () => codecastPath("load-governor.json");
 
-let lastWritten = "";
-let lastWrittenAt = 0;
-export function writeGovernorState(unattended: readonly string[], now = Date.now()): void {
-  const body = JSON.stringify({ level: governor.level, unattended: [...unattended].sort() });
+let lastAsked = "";
+let lastAskedAt = 0;
+let stateText = "";
+let stateWriter: AtomicFileWriter | null = null;
+/** Off the event loop (AtomicFileWriter), since the daemon calls it every sample. Settles once the write lands or fails. */
+export function writeGovernorState(unattended: readonly string[], now = Date.now()): Promise<void> {
+  const sorted = [...unattended].sort();
+  const body = JSON.stringify({ level: governor.level, unattended: sorted });
   // Rewritten on a change, and every half of the stale window so readers can trust it.
-  if (body === lastWritten && now - lastWrittenAt < GOVERNOR_STATE_STALE_MS / 2) return;
-  const tmp = `${governorStateFile()}.${process.pid}.tmp`;
-  try {
-    fs.writeFileSync(tmp, JSON.stringify({ at: now, level: governor.level, unattended: [...unattended].sort() } satisfies GovernorState));
-    fs.renameSync(tmp, governorStateFile());
-    lastWritten = body;
-    lastWrittenAt = now;
-  } catch {}
+  if (body === lastAsked && now - lastAskedAt < GOVERNOR_STATE_STALE_MS / 2) return Promise.resolve();
+  lastAsked = body;
+  lastAskedAt = now;
+  const file = governorStateFile();
+  if (stateWriter?.file !== file) stateWriter = new AtomicFileWriter(file, () => stateText, 0o644);
+  stateText = JSON.stringify({ at: now, level: governor.level, unattended: sorted } satisfies GovernorState);
+  // A write that failed is asked again at the next sample.
+  return stateWriter.write().catch(() => {
+    if (lastAsked === body) lastAsked = "";
+  });
 }
 
 export function readGovernorState(): GovernorState | null {

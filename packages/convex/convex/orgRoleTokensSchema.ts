@@ -14,4 +14,16 @@ export const orgRoleTokenTables = {
   })
     .index("by_conversation_day", ["conversation_id", "day"])
     .index("by_role_day", ["role_id", "day"]),
+  // One row per hand a role started (spawn.recordHandStart), insert-only:
+  // concurrent spawns under one role each add their own row instead of
+  // rewriting the role's counter, so a burst of spawns never conflicts on it.
+  // Today's count is read only where a cap or a surface needs it
+  // (lib/orgCaps roleHandsToday).
+  org_role_hands: defineTable({
+    role_id: v.id("org_roles"),
+    conversation_id: v.id("conversations"),
+    day: v.string(),
+  })
+    .index("by_conversation", ["conversation_id"])
+    .index("by_role_day", ["role_id", "day"]),
 };

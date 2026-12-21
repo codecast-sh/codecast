@@ -6,12 +6,14 @@
 // PURE isomorphic code: no Node or DOM APIs, no BigInt, so the Convex runtime,
 // the daemon, the browser and React Native all run the same bytes.
 import { ACTIVE_AGENT_STATUSES, AGENT_IDLE_GRACE_MS, HEARTBEAT_ALIVE_MS, trustedAgentStatus } from "./agentStatus";
-import { isMachineDeliveredMessage } from "./machineMessages";
+import { isMachineDeliveredMessage, isSessionMessage } from "./machineMessages";
+import { isRecoveryContinueClientId } from "./apiErrorBanner";
 import type { LoopState } from "./loopState";
 import { openTasksVouchForWaiting } from "./openTasks";
 import { isHostedAgentType } from "./agentClients";
-import type { WorkState } from "./workState";
-import { isNoiseTitle, type InboxRowIdentity, type RunLogIdentity, isRunLog, isNestedIdentity, isOrphanOrSubagent, type RollupRow, rollupParentIdOf } from "./inboxMembership";
+import { closeHeldByAsk, closeWakeFields, type ClosedFields } from "./closedSession";
+import { doneClaimRefuted, type WorkState } from "./workState";
+import { isNoiseTitle, type InboxRowIdentity, type RunLogIdentity, isRunLog, isNestedIdentity, isOrphanOrSubagent, type RollupRow, rollupParentIdOf, stashRideLeadOf, asksOffStashRide, underOwnersModel, type OwnersModelRow, waitReachedPeople, agentAnswersRow } from "./inboxMembership";
 // Field ownership (design C1): which channel writes which row field.
 export * from "./inboxFields";
 // Membership identity (subagents, rollups, stacked asks).
@@ -56,9 +58,11 @@ export const INBOX_TRUNCATION_KINDS = [
   "stashed",
   "owned",
   "adopted",
+  "nested",
+  "escalated",
   "members",
   "member_rows",
-  "foreign_scan",
+  "foreign_scan", "live_pool", "child_probe",
 ] as const;
 
 export type InboxTruncation = (typeof INBOX_TRUNCATION_KINDS)[number];
@@ -134,11 +138,22 @@ export type InboxTruncation = (typeof INBOX_TRUNCATION_KINDS)[number];
 // v28: the first row past the fold's gap folds with everything older. It used
 // to stay shown, so filing the oldest shown row surfaced the next older one.
 // v29: a server-seen wake (parked_wake_kind: a task blocker, exact; a wait,
-// for PARKED_WAKE_TTL_MS of quiet; a run, while its daemon's heartbeat lives)
+// for PARKED_WAKE_TTL_MS of quiet; a run, likewise since v41)
 // is a verified wake, and a pinned dormant with no daemon status parks while
 // one stands, unless a turn opened after the pin; a fresh pin speaks over a
 // settled idle.
-export const INBOX_PROJECTION_VERSION = 29 as const;
+// v30: the owners model (team feature session_owners), on a row the server
+// stamps with owners_model (underOwnersModel). Such a row is a member of exactly
+// its owners' inboxes, a nested one included, and rides nothing: no role
+// riding, no child_live lift, no teammate ride, no child ask lifting its
+// parent. A wait its agent owner answers (agentAnswersRow: its role, or the
+// session it works for, until the wait reaches its people) files as
+// working, "With <owner>" (dormant since v33). A row without owners_model places exactly as v29.
+// v31: a pinned block holds through hibernation (declaredBlockHolds).
+// v32: a classifier machine_wait files dormant behind a verified wake, else needs_input.
+// v33: a refuted done claim needs input (doneClaimRefuted); an agent-held wait files dormant, a handed one done.
+// v34: a pinned block holds over the daemon's waiting (open background work), as over every structural park.
+export const INBOX_PROJECTION_VERSION = 42 as const; // v36: a pinned standing session files under pinned (ct-111003). v37: a fleet worker holding its slot is a wake ("worker"). v38: a machine-opened turn keeps the dormant or done pin before it unless its settle verdict asks (rowPinCarried, ct-112385). v39: the carry no longer compares the pin's server time with the machine-opened turn's machine time (ct-112915). v40: a priority's own session its priority holds asleep is a wake ("priority", exact; ct-112911). v41: a run stamp counts for PARKED_WAKE_TTL_MS of quiet whether or not its session's pane still beats (ct-112910). v42: a priority's sleep files its session dormant over every soft verdict, like a snooze (prioritySleep, ct-113547); an armed --spawn trigger the session created is an exact wake ("spawn"), and a worker pinned dormant on its own wake counts as "worker" (ct-113548).
 
 export type InboxProjection = {
   v: typeof INBOX_PROJECTION_VERSION;
@@ -186,27 +201,32 @@ export interface WorkStateInput {
   armedTriggerHome?: boolean;
   /** The session sleeps on a live harness /loop wakeup (loop_state armed, not overdue — see dormancy.isArmedLoopHome). Same standing strength as armedTriggerHome: the machine owns the next move. */
   armedLoopHome?: boolean;
-  /** A subagent child of this session is still producing (producing_until ahead): a background workflow's workers, a background Agent. Their result is the next turn, so a settled session is parked on them. Same standing strength as armedLoopHome. */
+  /** A subagent child of this session is still producing (producing_until ahead): a background Agent, a Workflow's agents. A settled session coordinating them files as working. */
   childProducing?: boolean;
   /** The home of an armed ONCE inject trigger. Weaker than a standing loop: it only demotes a `done` rest to dormant, never needs_input (see dormancy.ArmedTriggerHomes). */
   armedOnceTriggerHome?: boolean;
-  /** The settle classifier's verdict for THIS settle (settle_verdict, current per isSettleVerdictCurrent), when no declaration exists. Only "done" carries weight. */
+  /** A park the server sees is live (rowParkedWakeLive): a routine run this session started (a ship flow waiting on CI), an open blocker on the task it holds, or a wait. Like armedOnceTriggerHome it only demotes a `done` rest to dormant: the run's end wakes the session, so nothing waits on the person yet. Computed by rowWakeInputs. */
+  parkedWakeLive?: boolean;
+  prioritySleep?: boolean; // its priority holds it asleep (parked_wake_kind "priority") and a machine delivered the last turn: the person's own snooze, so a settled row files dormant whatever its soft verdict, and only a hard or pinned block surfaces it (rowWakeInputs)
+  /** The settle classifier's verdict for THIS settle (settle_verdict, current per isSettleVerdictCurrent). With no declaration, "done" files the rest as done; "machine_wait" parks it dormant only behind a verifiedWake, since prose cannot supply a wake (idleSummary.SETTLE_VERDICTS); anything else is needs_input. Over a declared `done` it is the check on the claim: "needs_input" (the final words ask, offer or hand the person an item) overrules it (doneClaimRefuted). */
   settleVerdict?: string | null;
   /** conversations.thread_state_status — the agent's declaration ON THE ROW, for rows with no daemon status at all (see the fallback in classifyWorkState). */
   declaredStatus?: string | null;
-  /** A wake the system can stand behind will reach the session: an armed trigger into it (any kind, whoever spoke last; not a hosted conversation's routine), a fresh /loop wakeup, a child still producing, daemon-checked open work, or a server-seen park (rowParkedWakeLive: a blocker task, a wait within PARKED_WAKE_TTL_MS, a run within it while its session's daemon reports). It keeps a live daemon's declared `dormant` from expiring, and parks a pinned `dormant` with no daemon status or a dead process. Computed by rowWakeInputs. */
+  /** A wake the system can stand behind will reach the session: an armed trigger into it (any kind, whoever spoke last; not a hosted conversation's routine), a fresh /loop wakeup, a child still producing, daemon-checked open work, or a server-seen park (rowParkedWakeLive: a blocker task, a wait or a run within PARKED_WAKE_TTL_MS of quiet). It keeps a live daemon's declared `dormant` from expiring, and parks a pinned `dormant` with no daemon status or a dead process. Computed by rowWakeInputs. */
   verifiedWake?: boolean;
-  /** A turn opened after the row's pin was written (rowPinPredatesTurn): the pin is not the agent's word on that turn, so it carries no verdict. */
+  /** A turn opened after the row's pin was written and the pin did not carry over it (rowPinStale): the pin is not the agent's word on that turn, so it carries no verdict. A machine-opened turn that ended with no new pin carries a dormant or done pin unless its settle verdict is needs_input (rowPinCarried). */
   pinPredatesTurn?: boolean;
-  /** The pin carries the verdict over a decayed `idle` (rowWakeInputs): the daemon's RAW status is "working", the trusted status decayed it to "idle", and the pin answers the latest turn (last_turn_at set, the pin not older). That is the one case it covers: the daemon's pane reconciler wrote `working` over a declared pin. A daemon-reported "idle" always wins, since the daemon judges turns from the transcript on its own clock. */
+  /** The pin carries the verdict over a decayed `idle` (rowWakeInputs): the daemon's RAW status is "working", the trusted status decayed it to "idle", and the pin answers the latest turn (last_turn_at set, the pin not older). It covers the daemon's pane reconciler writing `working` over a declared pin, and a pin carried over a machine-opened turn (rowPinCarried), where the daemon's idle only says the agent did not re-pin. Any other daemon-reported "idle" wins, since the daemon judges turns from the transcript on its own clock. */
   pinSpeaks?: boolean;
   /** A declared `dormant` with no verifiedWake, quiet past DORMANT_CLAIM_TTL_MS. The claim outlived its trust: the row files needs_input and the inbox shows it as an unverified claim. Computed in placeProjectableRow. */
   dormantClaimExpired?: boolean;
   /** The settled status is a SESSION BOUNDARY — a resume, a clear, or a manual /compact landing at an idle prompt (statusHook's SessionStart / PostCompact, carried as managed_sessions.agent_status_boundary). No turn ended, so the status is evidence that the agent is quiet and never a verdict about work: the row keeps its own declaration instead of the boundary consuming it, and every completion-reactive consumer (the needs-input push, unread) ignores it. */
   sessionBoundary?: boolean;
+  ownerHanded?: boolean; // its agent owner (agentAnswersRow) was handed this settle (ownerToldThisEpisode): what is left is the owner's, so done; a declared block holds
   /** conversations.pending_api_error — the latest turn is an unresolved auth / API-error banner; the CLI is parked on the user (or a limit reset). */
   pendingApiError?: boolean;
   sessionError?: boolean;
+  startQueued?: boolean;
 }
 
 // A single, coarse "who acts next on this session" label for CLI discovery,
@@ -214,7 +234,10 @@ export interface WorkStateInput {
 // inbox's many derived flags into the WORK_STATES buckets (see workState.ts
 // for the meaning of each):
 //   - "working":     the agent is actively producing, has deliverable queued
-//                    work, or the user just sent a message it hasn't picked up.
+//                    work, the user just sent a message it hasn't picked up,
+//                    or a subagent child (a background Agent, a Workflow's
+//                    agents) is producing on its behalf: a lead coordinating
+//                    them is in motion, not asleep.
 //   - "needs_input": the ball is in the user's court to UNBLOCK — an open
 //                    question / permission prompt, an unresolved API-error
 //                    banner, a dead session with output, or a settled turn
@@ -222,9 +245,8 @@ export interface WorkStateInput {
 //   - "done":        settled, and the agent (or the settle classifier) says the
 //                    task is delivered.
 //   - "dormant":     settled, and a machine wake owns the next move — the agent
-//                    declared it, an open background task implies it, a
-//                    subagent child is still producing, the home of an armed
-//                    inject trigger, a live workflow run, task blocker or wait
+//                    declared it, an open background task implies it, the
+//                    home of an armed inject trigger, a live workflow run, task blocker or wait
 //                    the server sees (parked_wake_kind), or the user parked it. A
 //                    bare declaration (no wake the system can verify) holds
 //                    for DORMANT_CLAIM_TTL_MS of quiet, then reads
@@ -247,7 +269,7 @@ export interface WorkStateInput {
 // needs_input. A declared BLOCK (the pin's `--status blocked`) sits with the
 // hard blocks, above every structural park: a standing trigger or loop into
 // the session keeps firing, but the agent said a human must act, and the card
-// must say so where the human looks (isDeclaredBlocked).
+// must say so where the human looks (declaredBlockHolds).
 export function classifyWorkState(input: WorkStateInput): WorkState {
   const { agentStatus, isIdle, awaitingInput, hasPending, isUnresponsive, messageCount, killed } = input;
   const dead = !!agentStatus && DEAD_AGENT_STATUSES.has(agentStatus);
@@ -256,8 +278,8 @@ export function classifyWorkState(input: WorkStateInput): WorkState {
   // The rest verdicts, resolved once so both settled arms below agree. Sources
   // in trust order: the agent's own declaration (carried as the settle status),
   // structure (an open background task, an armed inject trigger), the user's
-  // park gesture, and last the settle classifier — which only speaks when no
-  // declaration exists, and only for THIS settle.
+  // park gesture, and last the settle classifier — which speaks when no
+  // declaration exists or to check a done claim, and only for THIS settle.
   // A declared dormant is a promise about a wake. Verified wakes (an armed
   // trigger or loop, checked open work, a server-seen run, blocker or wait) park in
   // their own right below; a bare promise parks only until
@@ -293,39 +315,44 @@ export function classifyWorkState(input: WorkStateInput): WorkState {
   // thread_state_status is the best remaining evidence. A `done` there was
   // the agent's last word and nothing can have moved since without a daemon.
   // A pinned `dormant` parks only while a verified wake stands (a trigger, a
-  // loop, a blocker or wait; a run only while its session's daemon reports,
-  // since only that daemon resumes its runner); a bare one
+  // loop, a blocker, or a wait or run within PARKED_WAKE_TTL_MS); a bare one
   // has no one to deliver its wake, so it stays needs_input (a human must
   // look). The wake counts raw, not through the last-turn park rule: a
   // person's last turn is one the agent answered by pinning dormant. A pin
-  // older than the latest turn (a session message, a trigger inject, a wait's
-  // wake) is not the agent's word on that turn, which may have ended asking,
-  // so it parks nothing.
+  // older than the latest turn is not the agent's word on that turn, so it
+  // parks nothing, unless a machine opened that turn and its settle verdict
+  // does not ask the person (rowPinCarried).
   const declaredDormant =
     (verdictStatus === "dormant" && !input.dormantClaimExpired) ||
     verdictStatus === "waiting" ||
     (!verdictStatus && input.declaredStatus === "dormant" && !!input.verifiedWake && !input.pinPredatesTurn);
   // The same freshness holds for a pinned `done`: one older than the latest
-  // turn answered an earlier turn, not the one that ran since.
-  const declaredDone = verdictStatus === "done" || (!verdictStatus && input.declaredStatus === "done" && !input.pinPredatesTurn);
+  // turn answered an earlier turn, not the one that ran since; doneClaimRefuted checks the claim.
+  const declaredDone = (verdictStatus === "done" || (!verdictStatus && input.declaredStatus === "done" && !input.pinPredatesTurn)) && !doneClaimRefuted(input);
   // A `done` rest with an armed once trigger into the session parks instead:
   // the follow-up names the next actor (the machine fires in N days), and
   // nothing is left for the human to unblock. Only `done` demotes — a once
   // trigger on a needs_input session is a reminder, and a reminder must never
   // hide an open ask.
-  const doneRest = (): WorkState => (input.armedOnceTriggerHome ? "dormant" : "done");
+  // So does a done rest while a park the server sees is live: a session that
+  // shipped through a flow waits on that run's CI, and the run's end wakes it
+  // (jx70vnz filed Done while its ship run sat in CI).
+  const doneRest = (): WorkState => (input.armedOnceTriggerHome || input.parkedWakeLive ? "dormant" : "done");
   const restState = (): WorkState => {
     // A blocked PIN is the agent's explicit claim on the human — the same
     // claim that un-stashes (setThreadState) — so neither the classifier's
     // soft verdict nor a structural park (a standing trigger or loop that
     // keeps injecting into the session) overrides it. Cleared by the agent's
     // own next declaration, never by a model.
-    if (isDeclaredBlocked(input)) return "needs_input";
-    if (declaredDormant || input.armedTriggerHome || input.armedLoopHome || input.childProducing) return "dormant";
+    if (declaredBlockHolds(input)) return "needs_input";
+    // Its workers are producing: the agent's own process is settled, and its
+    // pin may well say dormant, but the work it coordinates is happening now.
+    if (input.childProducing) return "working";
+    if (input.prioritySleep || declaredDormant || input.armedTriggerHome || input.armedLoopHome) return "dormant";
     if (declaredDone) return doneRest();
-    // The classifier only ever files DONE: dormancy needs a wake the system
-    // can verify, and prose cannot supply one (see idleSummary.SETTLE_VERDICTS).
     if ((verdictStatus === "idle" || !verdictStatus) && input.settleVerdict === "done") return doneRest();
+    if ((verdictStatus === "idle" || !verdictStatus) && input.settleVerdict === "machine_wait" && input.verifiedWake) return "dormant";
+    if (input.ownerHanded) return doneRest();
     return "needs_input";
   };
 
@@ -340,7 +367,7 @@ export function classifyWorkState(input: WorkStateInput): WorkState {
   // alone deliberately does NOT qualify — an ordinary finished session with a
   // queued message really is about to work on it.
   if (killed) return "idle";
-  if (input.snoozed) return "dormant";
+  if (input.snoozed || input.startQueued) return "dormant"; // startQueued: waiting in the work queue, whose drain starts it
   if (input.snoozeDue) return "needs_input";
   // The user filed this row themselves (setSessionRest / a drag between the
   // status sections). Their verdict outranks every signal below, hard blocks
@@ -348,7 +375,6 @@ export function classifyWorkState(input: WorkStateInput): WorkState {
   // happens to it. The stamp expires on the next activity (userRestOf), so
   // nothing here can hide a NEW ask — only the one the user already saw.
   if (input.userRest) return input.userRest;
-
   // An unresolved API-error banner ("Please run /login", a usage limit) parks
   // the CLI on the user or on a reset: the agent cannot proceed, whatever its
   // daemon status claims. Rule the web inbox had and the server lacked.
@@ -397,23 +423,26 @@ export interface InboxPlacementInput extends WorkStateInput {
   stashed: boolean;
   /** inbox_pinned_at set. */
   pinned: boolean;
+  /** The hide is a Close (closedSession isClosedRow). */
+  closed?: boolean;
   /** The row is an anchor (a standing agent member); hidden unless hard blocked. */
   isAnchor: boolean;
   /** A person started the latest turn (conversations.last_turn_origin). */
   personTurn?: boolean;
   /** Own open ask or permission prompt, a pending `cast decide`, or a child's open ask. */
   asking: boolean;
+  /** An agent owner answers its waits (agentAnswersRow): a settled wait files as dormant ("With <owner>"). Its `asking` then counts only a question that reached the viewer. */
+  agentAnswers?: boolean;
 }
 
 export type InboxPlacement = { bucket: InboxBucket; work_state: WorkState };
 
-// The agent's own `cast state --status blocked`, read off the row, while the
-// daemon reports the turn settled (idle) or reports nothing at all (the managed
-// row aged out, the machine is gone). A live status that is NOT idle is a
-// fresher signal than the pin: working means the agent moved on, and
-// dormant / done / waiting are the daemon carrying a newer declaration.
-export function isDeclaredBlocked(input: Pick<WorkStateInput, "agentStatus" | "declaredStatus">): boolean {
-  return input.declaredStatus === "blocked" && (input.agentStatus === "idle" || !input.agentStatus);
+// A pinned `blocked` holds the row in needs_input over every wake until a newer word speaks (working, dormant, done):
+// idle, waiting (open background work, a park and never a word: jx78b43), hibernated, absent or dead hold it. Read raw.
+export function declaredBlockHolds(input: Pick<WorkStateInput, "agentStatus" | "declaredStatus">): boolean {
+  if (input.declaredStatus !== "blocked") return false;
+  const s = input.agentStatus;
+  return !s || s === "idle" || s === "waiting" || s === "hibernated" || DEAD_AGENT_STATUSES.has(s);
 }
 
 // The process exited AFTER the agent declared the work delivered, with nothing
@@ -423,12 +452,12 @@ export function isDeclaredBlocked(input: Pick<WorkStateInput, "agentStatus" | "d
 // The declaration is read off the row because the daemon's "stopped" replaced
 // the settle status that carried it. Queued work or a hanging message on a
 // dead agent still needs a restart, so those keep the dead arm.
-export function isExitAfterDone(input: Pick<WorkStateInput, "agentStatus" | "declaredStatus" | "hasPending" | "isUnresponsive" | "pinPredatesTurn">): boolean {
+export function isExitAfterDone(input: Pick<WorkStateInput, "agentStatus" | "declaredStatus" | "hasPending" | "isUnresponsive" | "pinPredatesTurn" | "settleVerdict">): boolean {
   return (
     !!input.agentStatus &&
     DEAD_AGENT_STATUSES.has(input.agentStatus) &&
     input.declaredStatus === "done" &&
-    !input.pinPredatesTurn &&
+    !input.pinPredatesTurn && !doneClaimRefuted(input) &&
     !input.hasPending &&
     !input.isUnresponsive
   );
@@ -449,7 +478,7 @@ export function isExitBeforeArmedWake(input: Pick<WorkStateInput, "agentStatus" 
     !!input.agentStatus &&
     DEAD_AGENT_STATUSES.has(input.agentStatus) &&
     !!(input.armedTriggerHome || input.armedLoopHome || pinnedPark) &&
-    input.declaredStatus !== "blocked" &&
+    !declaredBlockHolds(input) &&
     !input.hasPending &&
     !input.isUnresponsive
   );
@@ -466,7 +495,7 @@ export function isHardBlocked(input: Pick<WorkStateInput, "awaitingInput" | "pen
   if (input.pendingApiError && hasMsgs) return true;
   if (input.agentStatus === "permission_blocked") return true;
   if (!!input.agentStatus && DEAD_AGENT_STATUSES.has(input.agentStatus) && hasMsgs && !isExitAfterDone(input) && !isExitBeforeArmedWake(input)) return true;
-  if (isDeclaredBlocked(input) && hasMsgs) return true;
+  if (declaredBlockHolds(input) && hasMsgs) return true;
   return input.isUnresponsive;
 }
 
@@ -475,16 +504,19 @@ export function isHardBlocked(input: Pick<WorkStateInput, "awaitingInput" | "pen
 // `pinned` and `live` tallies sit next to unchanged work figures.
 export function placeInboxRow(input: InboxPlacementInput): InboxPlacement {
   const work_state = classifyWorkState(input);
+  // A Close hides a session until it needs you, and one whose agent waits on
+  // a prompt needs you now: it files by its own facts while the ask stands.
+  const hides = !(input.closed && closeHeldByAsk(input));
   let bucket: InboxBucket;
-  if (input.dismissed) bucket = "dismissed";
-  else if (input.stashed) bucket = "stashed";
+  if (input.dismissed && hides) bucket = "dismissed";
+  else if (input.stashed && hides) bucket = "stashed";
   else if (input.snoozed) bucket = "snoozed";
   else if (input.snoozeDue && !input.killed) bucket = "needs_input";
   // A standing session is hidden while it runs its own machine-driven turns,
   // and surfaces when it needs a person: hard blocked, asking (a `cast decide`
   // in its own thread is how a lead raises a choice, org-staffing.md S28), or
-  // answering a turn a person started, whose reply is theirs to read.
-  else if (input.isAnchor && !isHardBlocked(input) && !input.asking && !input.personTurn) bucket = "hidden";
+  // answering a turn a person started, whose reply is theirs to read. Pinned, it files under pinned.
+  else if (input.isAnchor && !input.pinned && !isHardBlocked(input) && !input.asking && !input.personTurn) bucket = "hidden";
   // A killed row is triaged: its prompt or pending decide has nobody to answer
   // it, so it never files as a question (the replica's asking derivation and
   // the web decision queue already skip killed rows; the two-replica
@@ -495,7 +527,10 @@ export function placeInboxRow(input: InboxPlacementInput): InboxPlacement {
   // the ask surfaces again.
   else if (input.asking && !input.killed && !input.userRest) bucket = "questions";
   else if (input.pinned) bucket = "pinned";
-  else if (input.messageCount === 0) bucket = "new";
+  else if (input.messageCount === 0 && !input.startQueued) bucket = "new"; // a queued row files as dormant, its card in every window
+  // A wait an agent owner answers is the agent's: it files under dormant (nothing
+  // produces), "With <owner>", keeping its work state. The person's filing wins.
+  else if (input.agentAnswers && work_state === "needs_input" && !input.userRest) bucket = "dormant";
   else bucket = work_state;
   return { bucket, work_state };
 }
@@ -750,7 +785,7 @@ export function settleRiders(
     if (settled.has(id)) return true;
     if (trail.has(id)) return false;
     const row = rowOf(id);
-    const leadId = row && !keepsOwn(id) ? rollupParentIdOf(row) ?? (isUnderRole(row) ? roleLeads.get(String(row.org_role_id)) ?? null : null) : null;
+    const leadId = row && !keepsOwn(id) ? rollupParentIdOf(row) ?? stashRideLeadOf(row, rowOf) ?? (isUnderRole(row) ? roleLeads.get(String(row.org_role_id)) ?? null : null) : null;
     if (leadId && leadId !== id && rowOf(leadId)) {
       trail.add(id);
       const acyclic = settle(leadId, trail);
@@ -782,7 +817,7 @@ export function settleRiders(
 // child's open ask lifts its parent into QUESTIONS, and a role's session
 // asking a question must not reach the person until the role says so.
 export function isUnderRole(row: RollupRow): boolean {
-  return !!row.org_role_id;
+  return !!row.org_role_id && !underOwnersModel(row);
 }
 
 // role id → the id of the row that is that role's standing session, over the
@@ -816,7 +851,7 @@ export function rideLeadPlacements<P extends { bucket: InboxBucket }>(
   // one. A workspace anchor (no role) stays in its own space.
   for (const [id, lead] of placements) {
     const row = rowOf(id);
-    if (lead.bucket !== "hidden" || !row?.child_live || !row.standing_role_id) continue;
+    if (lead.bucket !== "hidden" || !row?.child_live || !row.standing_role_id || underOwnersModel(row)) continue;
     const state = (lead as { work_state?: WorkState }).work_state;
     if (state && state !== "idle") lead.bucket = state;
   }
@@ -841,7 +876,7 @@ export function rideLeadPlacements<P extends { bucket: InboxBucket }>(
       rider.bucket = lead.bucket;
       copy(rider, lead);
     },
-    (id) => RIDE_KEEPS_OWN.has(placements.get(id)!.bucket),
+    (id) => RIDE_KEEPS_OWN.has(placements.get(id)!.bucket) || (placements.get(id)!.bucket === "questions" && asksOffStashRide(rowOf(id))),
   );
 }
 
@@ -853,16 +888,46 @@ export interface InboxVisibilityRow extends InboxRowIdentity, RunLogIdentity {
   inbox_pinned_at?: number | null;
 }
 
-// A stash that survives machine wakes ("stash and hide"). A plain stash is
-// cleared by any send into the session, a trigger wake included — the user
-// wants to see the row when something happens to it. A hidden stash keeps the
-// agent working out of sight; only an ask (blocked declaration, needs-attention
-// run, a stall) brings it back. The flag is honored only while the stash stamp
-// is set, so a stale `true` on an unstashed row means nothing.
+// A stash that survives machine wakes: only an ask (blocked declaration,
+// needs-attention run, a stall) or a person's own send brings it back. Every
+// stash today writes it; a stash without it predates that and any send clears
+// it. Honored only while the stash stamp is set.
 export function isStashHidden(
   row: { inbox_stashed_at?: number | null; inbox_stash_hidden?: boolean | null },
 ): boolean {
   return !!row.inbox_stashed_at && !!row.inbox_stash_hidden;
+}
+
+/** A send that wakes a session unwatched: a trigger firing, a quiet handover, another session's
+ *  message no person typed (`cast send`, a session-wrapper notice), or account recovery's
+ *  "continue" after a switch. Every other send counts as someone acting and shows the session. */
+export function isMachineWake(m: { origin?: string | null; quiet?: boolean | null; human?: boolean | null; content?: string | null; client_id?: string | null }): boolean {
+  return m.origin === "scheduler" || !!m.quiet || (m.human !== true && isSessionMessage(m.content)) || isRecoveryContinueClientId(m.client_id);
+}
+
+/** The hide fields a send into a session writes (pendingMessages enqueuePendingMessage
+ *  and its risk-resend twin in executionBindings). A dismissal and a kill always clear.
+ *  A plain stash clears; a hidden one, and a ride on a lead's stash, survive a machine
+ *  wake (isMachineWake). A closed session becomes a hidden stash on such a wake, stamped
+ *  with its close (isClosedHidden): the agent runs out of sight until its turn pins blocked,
+ *  or done when it is an ordinary session (closeReturnsOnDone; conversations performSetThreadState). */
+export function wakeHideFields(
+  row: ClosedFields & { inbox_stashed_at?: number | null; inbox_stash_hidden?: boolean | null; inbox_stash_ride?: number | null },
+  wake: { machine: boolean },
+): { inbox_dismissed_at?: undefined; inbox_killed_at?: undefined; inbox_stashed_at?: number | undefined; inbox_stash_hidden?: true | undefined; inbox_stash_ride?: undefined } {
+  const out: ReturnType<typeof wakeHideFields> = {};
+  if (row.inbox_dismissed_at) out.inbox_dismissed_at = undefined;
+  if (row.inbox_killed_at) out.inbox_killed_at = undefined;
+  if (row.inbox_stash_ride != null && !wake.machine) out.inbox_stash_ride = undefined;
+  const closed = wake.machine ? closeWakeFields(row) : null;
+  if (closed) {
+    out.inbox_stashed_at = closed.inbox_stashed_at;
+    out.inbox_stash_hidden = true;
+  } else if (row.inbox_stashed_at && !(wake.machine && isStashHidden(row))) {
+    out.inbox_stashed_at = undefined;
+    if (row.inbox_stash_hidden) out.inbox_stash_hidden = undefined;
+  }
+  return out;
 }
 
 // THE COMMAND RULE: who may send a session's daemon commands (its runner or
@@ -912,6 +977,30 @@ export function isAssignedAwayFromViewer(
   const owner = row.owner_user_id;
   if (owner == null || owner === "") return false;
   return isAssignedAwayFromOwnerSet([owner], viewerId);
+}
+
+// The state a person reads for a placed row: its work state, except a wait an
+// agent owner answers, which reads dormant whatever section holds it (a pin
+// too); the work state stays raw for agents. A question that reached the
+// person, and the person's own filing, stay theirs. Every person-facing
+// surface reads this: the card, counts, plan groups, the palette, the chime.
+export function personWorkState(
+  row: OwnersModelRow & { inbox_rest?: string | null; inbox_rest_at?: number | null; updated_at?: number },
+  placement: { bucket: InboxBucket; work_state: WorkState },
+): WorkState {
+  return personStateOf(row, placement.bucket, placement.work_state);
+}
+
+/** personWorkState with the placement's parts as arguments, for render code,
+ *  which never names a projection stamp field (inboxProjectionGuards). */
+export function personStateOf(
+  row: OwnersModelRow & { inbox_rest?: string | null; inbox_rest_at?: number | null; updated_at?: number },
+  bucket: InboxBucket,
+  state: WorkState,
+): WorkState {
+  if (state !== "needs_input" || bucket === "questions" || !agentAnswersRow(row)) return state;
+  const ownRest = row.user_rest ?? (row.inbox_rest ? userRestOf({ ...row, updated_at: row.updated_at ?? 0 }) : null);
+  return ownRest ? state : "dormant";
 }
 
 // `inbox_dismissed_at` is an absolute flag: a truthy value means dismissed until
@@ -986,6 +1075,13 @@ export const INBOX_WINDOW_CAPS = {
   snoozed: 200,
   owned: 200,
   adopted: 100,
+  // The owners model's two windows. Each reads only rows that are the
+  // viewer's (nestedSeat, escalatedSeat), so a cap counts members. A nested
+  // row pays the scan's full enrichment, and the flag-on CLI read sits
+  // closest to Convex's budget (conversations.inboxReadBudget.test.ts), so
+  // its window is small; an escalated row costs the scan no reads.
+  nested: 25,
+  escalated: 200,
 } as const;
 
 export type WorkingSetWindow = keyof typeof INBOX_WINDOW_CAPS;
@@ -1026,6 +1122,14 @@ export interface WorkingSetRow extends InboxVisibilityRow, RollupRow {
   has_pending_messages?: boolean | null;
   /** Membership in the viewer's session_owners set, stamped by the caller. */
   owned_by_me?: boolean | null;
+  /** The account that runs it. */
+  user_id?: string | { toString(): string } | null;
+  /** Under the owners model: when a person released it from its parent (the nested seat). */
+  parent_released_at?: number | null;
+  implicit_owner?: string | null;
+  wait_up_at?: number | null;
+  wait_up_count?: number | null;
+  wait_up_person?: string | null;
   /** Arrived from history (HISTORY_IMPORT_INBOX_MS). */
   history_import?: boolean | null;
 }
@@ -1043,7 +1147,9 @@ export function isFiled(row: Pick<WorkingSetRow, "inbox_pinned_at" | "inbox_dism
 
 // Window eligibility BEFORE caps ([] = nonmember). Top-level rows only, after
 // shouldShowInInbox — both checks live here so a caller cannot forget them.
-export function inWorkingSet(row: WorkingSetRow, epoch: number): WorkingSetWindow[] {
+// `viewer` is the person whose inbox this is: the owners model's two seats
+// are theirs alone (nestedSeat, escalatedSeat).
+export function inWorkingSet(row: WorkingSetRow, epoch: number, viewer?: ViewerRef): WorkingSetWindow[] {
   if (!shouldShowInInbox(row)) return [];
   const windows: WorkingSetWindow[] = [];
   const horizon = epoch - WORKING_SET_RECENCY_MS;
@@ -1053,13 +1159,23 @@ export function inWorkingSet(row: WorkingSetRow, epoch: number): WorkingSetWindo
   // stamps on filed rows would crowd the plain rows out of the recent cap.
   const recentEligible =
     !isFiled(row) && (row.status === "active" || row.status === "completed") && row.updated_at >= horizon && !isStaleHistoryImport(row, epoch);
-  if (recentEligible) windows.push("recent");
+  // Under the owners model a subagent takes no recent seat (the server's
+  // recent index reads top-level rows only, and a busy account's subagents
+  // must not crowd its sessions out of the recent cap). One the viewer
+  // released and owns takes the nested seat instead.
+  if (recentEligible) {
+    if (!(underOwnersModel(row) && row.is_subagent === true)) windows.push("recent");
+    else if (nestedSeat(row, viewer)) windows.push("nested");
+  }
   if (row.inbox_pinned_at) windows.push("pinned");
   if (row.inbox_adopted_at && row.inbox_adopted_at >= horizon) windows.push("adopted");
   // The server reads the hide windows over top-level rows only (is_subagent
   // pinned at the index), so an adopted child holds its seat through the
   // adopted window alone and files under its hide stamp by placement.
-  if (!row.inbox_killed_at && !isNestedIdentity(row)) {
+  // Under the owners model a nested row the viewer owns is a member like any
+  // other, and the server's hide windows read every row but a subagent.
+  const topLevel = underOwnersModel(row) ? row.is_subagent !== true : !isNestedIdentity(row);
+  if (!row.inbox_killed_at && topLevel) {
     if (row.inbox_dismissed_at && row.inbox_dismissed_at >= horizon) windows.push("dismissed");
     if (row.inbox_stashed_at && row.inbox_stashed_at >= horizon) windows.push("stashed");
     if (row.inbox_snoozed_until) windows.push("snoozed");
@@ -1068,6 +1184,9 @@ export function inWorkingSet(row: WorkingSetRow, epoch: number): WorkingSetWindo
   // session is in that person's inbox until they act on it, whatever state it
   // is in (the server scan admits owned rows on the same terms).
   if (row.owned_by_me) windows.push("owned");
+  // The escalated seat: a wait that reached the viewer holds its place while
+  // it stands, whoever runs the session, like an owner seat.
+  if (escalatedSeat(row, viewer, epoch)) windows.push("escalated");
   return windows;
 }
 
@@ -1078,6 +1197,10 @@ const WINDOW_SORT_KEY: Record<Exclude<WorkingSetWindow, "owned">, (row: WorkingS
   stashed: (r) => r.inbox_stashed_at ?? 0,
   snoozed: (r) => r.inbox_snoozed_until ?? 0,
   adopted: (r) => r.inbox_adopted_at ?? 0,
+  // The server's by_user_subagent_released index reads newest release first.
+  nested: (r) => r.parent_released_at ?? 0,
+  // The server's by_wait_up_person index reads newest escalation first.
+  escalated: (r) => r.wait_up_at ?? 0,
 };
 
 export type WorkingSetMember<Row extends WorkingSetRow = WorkingSetRow> = {
@@ -1094,10 +1217,11 @@ export type WorkingSetMember<Row extends WorkingSetRow = WorkingSetRow> = {
 export function selectWorkingSet<Row extends WorkingSetRow>(
   rows: Iterable<Row>,
   epoch: number,
+  viewer?: ViewerRef,
 ): { members: Map<string, WorkingSetMember<Row>>; truncated: InboxTruncation[] } {
   const eligible: Array<{ id: string; member: WorkingSetMember<Row> }> = [];
   for (const row of rows) {
-    const windows = inWorkingSet(row, epoch);
+    const windows = inWorkingSet(row, epoch, viewer);
     if (windows.length === 0) continue;
     eligible.push({ id: String(row._id), member: { row, windows } });
   }
@@ -1128,8 +1252,36 @@ export function selectWorkingSet<Row extends WorkingSetRow>(
 // (convex belowFoldFor); a parallel predicate keyed on window membership
 // instead of the stamp diverged exactly at the 30-day stamp horizon (found by
 // the generated-world property test, 2026-09-01).
-export function isFoldExempt(row: WorkingSetRow): boolean {
-  return isFiled(row) || !!row.owned_by_me;
+export function isFoldExempt(row: WorkingSetRow, viewer?: ViewerRef): boolean {
+  return isFiled(row) || !!row.owned_by_me || escalatedToViewer(row, viewer);
+}
+
+/** The person a selection is for: the viewer's user id, or null for none. */
+export type ViewerRef = string | { toString(): string } | null | undefined;
+
+/** The viewer is the person a standing wait reached whom no owner row names
+ *  (wait_up_person), and no message has followed. Read off the row, so the
+ *  next message or a hand-on ends it at once on every replica. */
+export function escalatedToViewer(row: Pick<WorkingSetRow, "owners_model" | "wait_up_person" | "wait_up_count" | "message_count">, viewer: ViewerRef): boolean {
+  return !!viewer && underOwnersModel(row) && String(row.wait_up_person ?? "") === viewer.toString() && waitReachedPeople(row);
+}
+
+/** The escalated window's seat: a wait that reached the viewer
+ *  (escalatedToViewer) inside the same 30 days the server's
+ *  by_wait_up_person range reads. */
+export function escalatedSeat(row: WorkingSetRow, viewer: ViewerRef, epoch: number): boolean {
+  return escalatedToViewer(row, viewer) && (row.wait_up_at ?? 0) >= epoch - WORKING_SET_RECENCY_MS;
+}
+
+/** The nested window's seat: a subagent the viewer runs, released from its
+ *  parent (parent_released_at, which only a person's release writes), that
+ *  they own as its implicit starter. The server's by_user_subagent_released
+ *  range reads exactly these. A child whose parent died has no seat: its
+ *  wait escalates to its person instead. */
+export function nestedSeat(row: WorkingSetRow, viewer: ViewerRef): boolean {
+  if (!viewer || !underOwnersModel(row) || row.is_subagent !== true || row.parent_released_at == null) return false;
+  const me = viewer.toString();
+  return String(row.user_id ?? "") === me && String(row.implicit_owner ?? "") === me;
 }
 
 // The per-row half of the fold, given the cut: exempt rows never fold, queued
@@ -1138,9 +1290,9 @@ export function isFoldExempt(row: WorkingSetRow): boolean {
 // activity on the old side of the gap. A cutoff of 0 means no fold. The
 // shared loop below and the server's per-row flag (convex belowFoldFor) both
 // call this, so the two cannot diverge.
-export function isBelowFoldAt(row: WorkingSetRow, cutoff: number): boolean {
+export function isBelowFoldAt(row: WorkingSetRow, cutoff: number, viewer?: ViewerRef): boolean {
   if (cutoff <= 0) return false;
-  if (isFoldExempt(row)) return false;
+  if (isFoldExempt(row, viewer)) return false;
   if (row.has_pending_messages) return false;
   return row.updated_at <= cutoff;
 }
@@ -1155,10 +1307,11 @@ export function isBelowFoldAt(row: WorkingSetRow, cutoff: number): boolean {
 // the tally and the default rendering.
 export function computeFold(
   members: ReadonlyMap<string, WorkingSetMember>,
+  viewer?: ViewerRef,
 ): { belowFold: Set<string>; cutoff: number } {
   const candidates: Array<{ id: string; row: WorkingSetRow }> = [];
   for (const [id, m] of members) {
-    if (isFoldExempt(m.row)) continue;
+    if (isFoldExempt(m.row, viewer)) continue;
     candidates.push({ id, row: m.row });
   }
   candidates.sort((a, b) => b.row.updated_at - a.row.updated_at);
@@ -1171,7 +1324,7 @@ export function computeFold(
   }
   const belowFold = new Set<string>();
   for (const c of candidates) {
-    if (isBelowFoldAt(c.row, cutoff)) belowFold.add(c.id);
+    if (isBelowFoldAt(c.row, cutoff, viewer)) belowFold.add(c.id);
   }
   // A candidate folds with its present lead (see settleRiders): a finished
   // teammate older than the cut stays visible under a lead above it, and one
@@ -1195,16 +1348,20 @@ export function computeFold(
 // Everything projectInbox needs on a row: the conversation's own semantic
 // fields plus the overlay-owned facts. All optional except updated_at — a
 // classifier must read an absent fact as unknown and fall back honestly.
-export interface ProjectableInboxRow extends WorkingSetRow {
+export interface ProjectableInboxRow extends WorkingSetRow, Omit<OwnersModelRow, "updated_at"> {
   inbox_rest?: string | null;
   inbox_rest_at?: number | null;
+  /** The Close marker (closedSession isClosedRow). */
+  inbox_closed_at?: number | null;
+  inbox_stash_hidden?: boolean | null;
+  inbox_dimmed_at?: number | null; // Dim (inboxDim isDimmed)
   /** Legacy dormant-only stamp; userRestOf still honors it. */
   inbox_dormant_at?: number | null;
   anchor_id?: unknown;
   /** conversations.last_turn_origin: who started the latest turn. */
   last_turn_origin?: "person" | "machine" | null;
   armed_trigger_kind?: string | null;
-  /** conversations.parked_wake_kind: a wake the server sees for this session — "run" (a live workflow run it spawned on its own machine), "blocker" (an open task on the held task's blocked_by) or "wait" (only waits stand: on the held task, or set elsewhere and still owed); "none" or absent otherwise. */
+  /** conversations.parked_wake_kind: a wake the server sees for this session — "run" (a live workflow run it spawned on its own machine), "blocker" (an open task on the held task's blocked_by), "worker" (a fleet worker it launched still holds its slot), "priority" (a priority's own session its priority holds asleep), "spawn" (an armed --spawn trigger it created) or "wait" (only waits stand: on the held task, or set elsewhere and still owed); "none" or absent otherwise. */
   parked_wake_kind?: string | null;
   /** The daemon's own status before any trust rule, when the row's agent_status carries the trusted one (the server's placeConversationRow, the web replica). Absent: agent_status is the raw status too. Read only by the pin backstop (WorkStateInput.pinSpeaks). */
   raw_agent_status?: string | null;
@@ -1230,6 +1387,7 @@ export interface ProjectableInboxRow extends WorkingSetRow {
   settle_verdict?: string | null;
   settle_verdict_at?: number | null;
   thread_state_status?: string | null;
+  owner_told?: boolean | null; // the settle reached its lead (ownerToldThisEpisode), answered by the server
   pending_api_error?: boolean | null;
   session_error?: string | null;
   /** conversations.started_at — when the session was created. The creation grace in inboxSortTimeOfRow is its only reader. */

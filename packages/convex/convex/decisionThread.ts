@@ -22,7 +22,7 @@
 // who may read the decision, never the author. A person whose thread is
 // already unread is not notified again: one notice per batch of news.
 
-import { mutation, query } from "./functions";
+import { internalMutation, mutation, query } from "./functions";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -30,6 +30,7 @@ import type { MutationCtx } from "./_generated/server";
 import { findDecision, userMayRead } from "./lib/decisionAccess";
 import { canAccessConversation, computeWorkspaceKey } from "./lib/access";
 import { verifyApiToken } from "./apiTokens";
+import { conversationOfSessionRef } from "./conversationSessionLookup";
 import { decisionOwner, ownerName, DISCUSSION_MAX_CHARS } from "./decisionDiscussion";
 import { canSendProductMessage, enqueuePendingMessage, reachableRole } from "./pendingMessages";
 import { emitNotification } from "./notificationRouter";
@@ -135,6 +136,10 @@ async function fanOut(ctx: Ctx, row: DecisionRow, comment: CommentRow, actorId: 
   });
   const question = row.question.length > 100 ? `${row.question.slice(0, 97)}...` : row.question;
   const words = comment.content.length > 140 ? `${comment.content.slice(0, 137)}...` : comment.content;
+  // The notice carries the words and opens the session that answers for the decision, where the person talks it over;
+  // no screen draws a decision's thread.
+  const owner = await decisionOwner(ctx, row);
+  const talkTo = owner?.conversation._id ?? row.conversation_id;
   for (const id of readers) {
     const mention = mentionSet.has(String(id));
     if (!mention && alreadyUnread.has(String(id))) continue;
@@ -142,10 +147,10 @@ async function fanOut(ctx: Ctx, row: DecisionRow, comment: CommentRow, actorId: 
       event_type: mention ? "mention" : "decision_comment",
       ...(actorId ? { actor_user_id: actorId } : { actor_name: actorName }),
       entity_type: "conversation",
-      entity_id: String(row.conversation_id),
-      conversation_id: row.conversation_id,
+      entity_id: String(talkTo),
+      conversation_id: talkTo,
       message: `on "${question}": ${words}`,
-      ...(row.short_id ? { link: `/decisions/${row.short_id}` } : {}),
+      link: `/conversation/${talkTo}`,
       recipient_ids: [id],
     });
   }
@@ -216,7 +221,7 @@ async function mentionsIn(ctx: Ctx, row: DecisionRow, userId: Id<"users">, conte
   const named = teamId ? await resolveChatMentions(ctx as any, teamId, content, userId) : { users: [], roles: [], sessions: [] };
   const sessions = new Map<string, Doc<"conversations">>();
   for (const c of named.sessions) sessions.set(String(c._id), c);
-  for (const c of await resolveSessionMentions(ctx as any, content, (conv) => canSendProductMessage(ctx, userId, conv))) sessions.set(String(c._id), c);
+  for (const c of await resolveSessionMentions(ctx as any, content, (conv) => canSendProductMessage(ctx, userId, conv), userId)) sessions.set(String(c._id), c);
   // A role is asked through its standing session.
   for (const role of named.roles) {
     const standing = (await reachableRole(ctx, role._id))?.standing;
@@ -410,6 +415,15 @@ export async function relayDecisionReply(
   }
 }
 
+/** relayDecisionReply behind an internal ref, for lib/decisionReplyRelay. */
+export const relayDecisionReplyFor = internalMutation({
+  args: { conversation_id: v.id("conversations"), message: v.object({ _id: v.id("messages"), content: v.optional(v.string()), timestamp: v.number() }) },
+  handler: async (ctx, args): Promise<null> => {
+    await relayDecisionReply(ctx, args.conversation_id, args.message);
+    return null;
+  },
+});
+
 // ── Hand-offs ────────────────────────────────────────────────────────────────
 
 /** A pass or an escalation, as an entry in the thread: who handed it to whom, with the note. */
@@ -505,15 +519,25 @@ export function unreadIn(rows: Pick<CommentRow, "created_at" | "author_user_id" 
   return rows.filter((c) => c.created_at > lastReadAt && (c.author_kind === "agent" || String(c.author_user_id ?? "") !== String(userId))).length;
 }
 
+/** Whether the decision still waits, and whether its thread holds a person's
+ *  own words (a pass or escalate entry is a hand-off record, not talk). */
+export function decisionThreadFacts(row: DecisionRow, comments: CommentRow[]) {
+  return {
+    decision_open: row.status === "pending",
+    has_talk: comments.some((c) => c.author_kind !== "agent" && !c.decision_event && !!c.content?.trim()),
+  };
+}
+
 /** The viewer's thread_reads row as a Threads entry (convex threads.ts ThreadInboxEntry). */
-export function decisionInboxEntry(read: Doc<"thread_reads">, unread: number, title: string) {
+export function decisionInboxEntry(read: Doc<"thread_reads">, unread: number, row: DecisionRow, comments: CommentRow[]) {
   return {
     _id: `decision:${read.root_key}`,
     kind: "decision" as const,
     root_key: read.root_key,
     team_id: read.team_id,
     decision_id: read.decision_id,
-    title,
+    title: row.question,
+    ...decisionThreadFacts(row, comments),
     last_activity_at: read.last_activity_at,
     last_read_at: read.last_read_at,
     updated_at: read.updated_at,
@@ -546,7 +570,29 @@ export const thread = query({
         ? { conversation_id: owner.conversation._id, short_id: owner.conversation.short_id, name: await ownerName(ctx, owner.conversation), via: owner.via }
         : null,
       comments: await decisionCommentViews(ctx, rows),
-      read: read ? decisionInboxEntry(read, unreadIn(rows, userId, read.last_read_at), row.question) : null,
+      read: read ? decisionInboxEntry(read, unreadIn(rows, userId, read.last_read_at), row, rows) : null,
+    };
+  },
+});
+
+/**
+ * Who a decision's talk goes to (decisionOwner), without its thread: what a
+ * decision's "Open <session>" link reads. Null when the viewer may not read it.
+ */
+export const owner = query({
+  args: { decision_id: v.string() },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) return null;
+    const row: DecisionRow | null = await findDecision(ctx, args.decision_id);
+    if (!row || !(await userMayRead(ctx, userId, row))) return null;
+    const found = await decisionOwner(ctx, row);
+    return {
+      _id: row._id,
+      decision_short_id: row.short_id,
+      owner: found
+        ? { conversation_id: found.conversation._id, short_id: found.conversation.short_id, name: await ownerName(ctx, found.conversation), via: found.via }
+        : null,
     };
   },
 });
@@ -572,8 +618,12 @@ export const myThreads = query({
     for (const read of reads.slice(0, MY_THREADS)) {
       const row: DecisionRow | null = read.decision_id ? await ctx.db.get(read.decision_id) : null;
       if (!row || !(await userMayRead(ctx, userId, row))) continue;
-      const unread = read.last_activity_at > read.last_read_at ? unreadIn(await decisionThreadRows(ctx, row._id), userId, read.last_read_at) : 0;
-      out.push(decisionInboxEntry(read, unread, row.question));
+      // The thread is read only when it has news or Threads may show it (a
+      // settled decision); an open one with nothing new needs neither.
+      const news = read.last_activity_at > read.last_read_at;
+      const comments = news || row.status !== "pending" ? await decisionThreadRows(ctx, row._id) : [];
+      const unread = news ? unreadIn(comments, userId, read.last_read_at) : 0;
+      out.push(decisionInboxEntry(read, unread, row, comments));
     }
     return out;
   },
@@ -586,10 +636,8 @@ export const commentForCli = mutation({
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token);
     if (!auth) return { error: "Unauthorized" };
-    // The CLI names its session by the agent's session id.
-    const session = args.session_id
-      ? ctx.db.normalizeId("conversations", args.session_id) ?? (await ctx.db.query("conversations").withIndex("by_session_id", (q: any) => q.eq("session_id", args.session_id)).first())?._id
-      : undefined;
+    // The CLI names its session by the agent's session id; a person may pass its short id or conversation id.
+    const session = args.session_id ? (await conversationOfSessionRef(ctx, args.session_id, auth.userId))?._id : undefined;
     return commentCore(ctx, auth.userId, {
       decision: args.decision_id,
       text: args.text,
@@ -648,4 +696,22 @@ export const decisionThreadKind = {
   async title(ctx: Ctx, read: ThreadReadRow, cache: object) {
     return (await threadOf(ctx, read, cache)).row?.question;
   },
+  async facts(ctx: Ctx, read: ThreadReadRow, cache: object) {
+    const { row, comments } = await threadOf(ctx, read, cache);
+    return row ? decisionThreadFacts(row, comments) : {};
+  },
+};
+
+// The thread's outbox sends (dispatch.ts spreads these): comment, ask its session, edit or delete your own, resolve.
+// A refusal is returned, not thrown: the outbox would redrive a throw forever.
+export const DECISION_THREAD_SIDE_EFFECTS: Record<string, (ctx: Ctx, userId: Id<"users">, args: any) => Promise<unknown>> = {
+  askDecisionSession: async (ctx, userId, [decisionId, clientId]: [string, string]) => askCore(ctx, userId, { decision: decisionId, client_id: clientId }),
+  editDecisionComment: async (ctx, userId, [commentId, text]: [string, string]) => editCore(ctx, userId, { comment_id: commentId, text }),
+  deleteDecisionComment: async (ctx, userId, [commentId]: [string]) => deleteCore(ctx, userId, { comment_id: commentId }),
+  resolveDecisionThread: async (ctx, userId, [decisionId, resolved]: [string, boolean]) => resolveCore(ctx, userId, { decision: decisionId, resolved }),
+  commentOnDecision: async (ctx, userId, [decisionId, text, clientId, parentId]: [string, string, string, string | undefined]) =>
+    commentCore(ctx, userId, { decision: decisionId, text, client_id: clientId, ...(parentId ? { parent_id: parentId } : {}) }),
+  // The name bundles from before the thread send under.
+  discussDecision: async (ctx, userId, [decisionId, text, clientId]: [string, string, string]) =>
+    commentCore(ctx, userId, { decision: decisionId, text, client_id: clientId }),
 };

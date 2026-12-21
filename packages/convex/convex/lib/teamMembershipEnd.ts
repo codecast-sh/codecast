@@ -1,6 +1,7 @@
 // Ending a team membership (endMembership) and the session owner rows that
 // end with it. teams.ts calls this from every path that removes someone.
 
+import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import { recordAuthorityEvent } from "./authorityEvents";
 import { isTeamMember } from "../privacy";
@@ -8,9 +9,10 @@ import { isTeamMachineFor } from "../sessionLaunch";
 import { runnerDeviceOf } from "./runnerDevice";
 import { syncPrimaryOwnerCache } from "../sessionOwners";
 import { withdrawMember } from "./changesDirty";
-import { purgeChatMembership } from "../chat";
+import { purgeChatMembership } from "./chatMembershipPurge";
 import { removeFromTeamHosts } from "../teamHosts";
 import { scheduleSeatSync } from "./teamSeats";
+import { rerouteEscalatedWait } from "./inboxOwners";
 
 // An owner row on a session another account runs steers that account's
 // daemon, and it was granted inside one team: starting the session on a
@@ -61,6 +63,23 @@ async function releaseStrandedSessionOwnership(ctx: { db: any }, userId: Id<"use
   }
 }
 
+// A wait in this team that escalated to the leaver (wait_up_person) goes on
+// to the next person its audience names (shared waitAudience), never back to
+// them, and the needs-input check rings that person: one who left can neither
+// see the session nor act on it, and they were its whole audience.
+export async function handOnEscalatedWaits(ctx: { db: any }, userId: Id<"users">, teamId: Id<"teams">): Promise<void> {
+  const rows = await ctx.db
+    .query("conversations")
+    .withIndex("by_wait_up_person", (q: any) => q.eq("wait_up_person", userId))
+    .order("desc")
+    // This team's live waits, newest first: a killed session waits on nobody.
+    .filter((q: any) => q.eq(q.field("team_id"), teamId))
+    .filter((q: any) => q.eq(q.field("inbox_killed_at"), undefined))
+    .take(ESCALATIONS_PER_LEAVE);
+  for (const conv of rows) await rerouteEscalatedWait(ctx, conv, { exclude: [String(userId)] });
+}
+const ESCALATIONS_PER_LEAVE = 200;
+
 // End one user's membership in one team, and everything that rides on it:
 // the roster row, chat state (reads, follows, room seats, queued pushes), the
 // directory mappings that would keep stamping new conversations with the team,
@@ -71,16 +90,25 @@ async function releaseStrandedSessionOwnership(ctx: { db: any }, userId: Id<"use
 // team deletion and test cleanup, so none of them can diverge on what "gone"
 // means.
 export async function endMembership(
-  ctx: { db: any },
+  ctx: { db: any; runMutation: any },
   userId: Id<"users">,
   teamId: Id<"teams">,
   actor: Id<"users"> = userId,
+  // The whole team is going: the Vault records no per-secret change and tells nobody (vault.md, Leaving and rejoining).
+  opts: { teamDeleted?: boolean } = {},
 ): Promise<void> {
   const rows = await ctx.db
     .query("team_memberships")
     .withIndex("by_user_team", (q: any) => q.eq("user_id", userId).eq("team_id", teamId))
     .collect();
+  // A team being deleted takes its secrets, groups and asks with it (lib/deletionPlans.ts): no per-member Vault work.
+  // Only a restricted secret has anyone to narrow; a team with none skips the Vault.
+  const vaultWork = rows.length > 0 && !opts.teamDeleted && (await ctx.db.query("secrets").withIndex("by_workspace", (q: any) => q.eq("workspace", `team:${String(teamId)}`)).collect())
+    .some((r: any) => !r.managed_by && r.access && r.access.team !== "manage");
+  // In this transaction, through runMutation so teams.ts does not load the Vault's writes and the decisions they withdraw.
+  const vault = vaultWork ? await ctx.runMutation(internal.vaultAccess.leaveSnapshot, { team_id: teamId }) : [];
   for (const row of rows) await ctx.db.delete(row._id);
+  if (vaultWork) await ctx.runMutation(internal.vaultAccess.afterLeave, { user_id: userId, team_id: teamId, snapshot: vault, actor });
   if (rows.length && "scheduler" in ctx) await scheduleSeatSync(ctx as any, teamId, "member_left");
   if (rows.length) {
     await recordAuthorityEvent(ctx, {
@@ -98,6 +126,7 @@ export async function endMembership(
   for (const dm of mappings) await ctx.db.delete(dm._id);
   await withdrawMember(ctx, userId, teamId);
   await releaseStrandedSessionOwnership(ctx, userId, teamId);
+  await handOnEscalatedWaits(ctx, userId, teamId);
 
   const user = await ctx.db.get(userId);
   if (!user) return;

@@ -14,9 +14,9 @@
 // and the recap read as one thread (components/calls/RoomThread.tsx).
 
 import { useRecordCallRecordingOpen } from "../../lib/accessLogOpen";
-import { isCallLive } from "../../lib/calls/callStatus";
 import { DeleteCallButton } from "../../components/calls/DeleteCallButton";
-import { useTeamFeature } from "../../lib/teamFeatures";
+import { useWorkspaceCallsOn } from "../../lib/teamFeatures";
+import { callOnlyMine, personalViewerOf } from "../../lib/calls/personalCalls";
 import { useContext, useMemo, useRef, useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
@@ -24,7 +24,9 @@ import { DocTypeMark } from "../../components/docs/DocTypeMark";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { ShareControl } from "../../components/ShareControl";
 import { KeyCap } from "../../components/KeyCap";
-import { policyTeamOf } from "@codecast/shared/contracts";
+import { hasVoiceSpeakers, isCallLive, policyTeamOf } from "@codecast/shared/contracts";
+import { SpeakerAttribution, SpeakerStrip } from "../../components/calls/SpeakerAttribution";
+import { useNamedSegments } from "../../components/calls/speakerRoster";
 import { GuestInvite } from "../../components/calls/GuestDoor";
 import { GuestTag, ParticipantTag } from "../../components/calls/GuestTag";
 import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
@@ -38,13 +40,14 @@ import { joinCall } from "../../lib/calls/callManager";
 import { callTitle, type CallPlace } from "../../lib/calls/roomLabels";
 import { isConvexId, useInboxStore, useMyUserId } from "../../store/inboxStore";
 import { RevealInBandCtx } from "../../lib/revealHost";
+import { DetailListCtx } from "../../lib/detailSplitContext";
 import { RoomThread } from "../../components/calls/RoomThread";
 import { CallSearchField, CallSearchHits } from "../../components/calls/CallSearch";
 import { termsOf, useCallSearch } from "../../hooks/useCallSearch";
 import { usePaneShortcutAction } from "../../shortcuts/ShortcutProvider";
 import type { ClickedLine } from "../../components/calls/TranscriptTurns";
 import type { CallMoment } from "../../components/calls/RoomThreadRows";
-import { buildPassages, flatTurns, type ThreadRow } from "../../components/calls/roomThreadModel";
+import { buildPassages, flatTurns, type ThreadRow, type TranscriptSegment } from "../../components/calls/roomThreadModel";
 import { turnsAnchor } from "../../components/calls/transcriptTurnModel";
 import { copyCallFrameLink, copyCallLink } from "../../lib/calls/callLinks";
 import { copyText } from "../../lib/copyText";
@@ -61,8 +64,7 @@ import {
 } from "../../lib/calls/callVideo";
 import { deleteRecordingRun, toVideoFile, useCallRecordings, useRoomRecordingOn } from "../../hooks/useRoomRecording";
 import { LiveNowSection, RecordMeetingButton, SeatedHuddleRecord } from "../../components/calls/CallsPageAside";
-import { MeetingBotField } from "../../components/calls/MeetingBotField";
-import { MeetingCalendarList } from "../../components/calls/MeetingCalendarList";
+import { MeetingBotsSection } from "../../components/calls/MeetingBotField";
 import {
   CallVideoNoticeLine,
   CallVideoPlaceholder,
@@ -121,7 +123,7 @@ import "../../components/calls/callMedia.css";
 import { useMountEffect } from "../../hooks/useMountEffect";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { useMediaMoment } from "../../hooks/useMediaMoment";
-import { useCoarsePointer } from "../../hooks/useIsPhone";
+import { useCoarsePointer } from "../../hooks/useCoarsePointer";
 import { callLineEl, seekCallMedia, showCallLine, useCallMomentLanding, type CallMediaTarget } from "../../hooks/useCallMomentLanding";
 import { RecordingMark } from "../../components/calls/RecordingMark";
 import { RecorderMic } from "../../components/calls/RecorderMic";
@@ -219,7 +221,7 @@ function CallListRow({ call, selected, place, below }: { call: any; selected: bo
         </span>
         {filmingNow && <RecordingMark size="dot" className="h-[18px]" />}
         <span className={`shrink-0 text-meta leading-[18px] ${live ? "text-sol-green" : "text-sol-text-dim"}`}>
-          {fmtCallLength(call.started_at, call.ended_at)}
+          {fmtCallLength(call)}
         </span>
       </div>
       <div className="mt-1 flex items-center gap-2 pl-4">
@@ -335,14 +337,14 @@ function CallDetailSkeleton({ preview, lead }: { preview?: any; lead?: React.Rea
   const meta = preview?.started_at ? (
     <>
       <span>{fmtWhen(preview.started_at)}</span>
-      <span>{fmtCallLength(preview.started_at, preview.ended_at)}</span>
+      <span>{fmtCallLength(preview)}</span>
     </>
   ) : (
     <div className={`${bar} h-3.5 w-40`} />
   );
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col" aria-busy="true">
-      <PageHeader legacy={<CallSkeletonLegacyHead lead={lead} title={preview?.title} bar={bar} meta={meta} />} title={preview?.title || "Call"} crumbs={callCrumbs(lead)}>
+      <PageHeader legacy={<CallSkeletonLegacyHead lead={lead} title={preview?.title} bar={bar} meta={meta} />} title={preview?.title || "Call"} {...callPlace(lead)}>
         <div className="flex items-center gap-3 text-meta text-sol-text-dim">{meta}</div>
       </PageHeader>
       <div className="space-y-4 px-6 pt-5" aria-hidden="true">
@@ -360,8 +362,10 @@ function CallDetailSkeleton({ preview, lead }: { preview?: any; lead?: React.Rea
   );
 }
 
-/** Modern: with the list folded away, a call's header leads with the way back to it. */
-const callCrumbs = (lead?: React.ReactNode) => (lead ? <>{lead}<Link href="/calls" className="hover:text-sol-text">Calls</Link></> : undefined);
+/** Modern: with the list folded away, the press that unfolds it stands before
+ *  the call's name. The back control already names Calls, so no crumb repeats it. */
+const callPlace = (lead: React.ReactNode | undefined, recording = false) =>
+  lead ? { crumbs: null, glyph: <span className="flex items-center gap-1.5">{lead}{recording && <Mic className="size-4 text-sol-text-muted" aria-hidden />}</span> } : { crumbs: undefined };
 
 function CallDetail({ id, preview, lead }: { id: string; preview?: any; lead?: React.ReactNode }) {
   // A live call's transcript streams into this subscription in real time
@@ -386,7 +390,8 @@ function CallDetail({ id, preview, lead }: { id: string; preview?: any; lead?: R
   // copied); a recording has neither.
   const roomless = isRoomlessKey(call?.room_key);
   const sendExcerpt = useSendExcerpt();
-  const isLive = call?.status === "live";
+  // Over the moment the room empties, though the record waits out its grace.
+  const isLive = !!call && isCallLive(call);
   // This huddle's thread: what was typed and what the agents answered. Read
   // here, not in the thread, because the passages the thread folds the words
   // into break on these lines, and the selection below indexes those same
@@ -447,9 +452,17 @@ function CallDetail({ id, preview, lead }: { id: string; preview?: any; lead?: R
   // The passages are the thread's model of the words, so the flat turn list
   // the selection indexes is exactly what the thread renders, in order.
   const segments = call?.segments;
+  // A voice note whose lines carry voice keys: turns by speaker, a speaker
+  // row under the audio, and every name one press from the picker. The
+  // thread decides the same way (RoomThread), so the turn indices agree.
+  const voices = recording && hasVoiceSpeakers(segments);
+  // Each line named as its voice is now: the turns, the thread's previews and
+  // aria labels, and an excerpt sent to an agent all read these.
+  const named = useNamedSegments<TranscriptSegment>(call, segments, voices);
+  const threadCall = useMemo(() => (call && named !== segments ? { ...call, segments: named } : call), [call, named, segments]);
   const turns = useMemo(
-    () => flatTurns(buildPassages(segments ?? [], (rows ?? []).map((r) => r.at), { recording })),
-    [segments, rows, recording],
+    () => flatTurns(buildPassages(named ?? [], (rows ?? []).map((r) => r.at), { recording: recording && !voices })),
+    [named, rows, recording, voices],
   );
   // Where the call's media is (ms since the call started) and whether it is
   // playing: the audio of a recording, or the video of a recorded huddle.
@@ -469,7 +482,8 @@ function CallDetail({ id, preview, lead }: { id: string; preview?: any; lead?: R
 
   useMountEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") clearSelection();
+      // An Esc a popover or menu already took (the speaker picker) is theirs.
+      if (e.key === "Escape" && !e.defaultPrevented) clearSelection();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -615,7 +629,7 @@ function CallDetail({ id, preview, lead }: { id: string; preview?: any; lead?: R
     const chosen =
       which === "selection" && selLo !== null
         ? turns.slice(selLo, (selHi as number) + 1).flatMap((t) => t.segments)
-        : (call.segments ?? []);
+        : (named ?? []);
     return {
       segments: chosen,
       transcriptId: String(call._id),
@@ -711,7 +725,7 @@ function CallDetail({ id, preview, lead }: { id: string; preview?: any; lead?: R
   const meta = (
     <>
           <span>{fmtWhen(call.started_at)}</span>
-          <span>{fmtCallLength(call.started_at, call.ended_at)}</span>
+          <span>{fmtCallLength(call)}</span>
           {/* Which part of the call has video, in the call's own clock: the
               player sits under the whole call, and only these stretches of
               it play. */}
@@ -808,12 +822,13 @@ function CallDetail({ id, preview, lead }: { id: string; preview?: any; lead?: R
   const onSend = turns.length > 0 ? () => openFeedTargetPicker({ title: "Send the whole call to…", gesture: "send", withNote: true, onPick: onPick("all") }) : null;
 
   return (
+    <SpeakerAttribution call={call} enabled={voices}>
     <div ref={detailRef} className="flex h-full min-h-0 min-w-0 flex-col">
       {/* Header: what this call was, who spoke, the ways in. */}
       <PageHeader
         legacy={<CallLegacyHeader lead={lead} recording={recording} title={title} marks={marks} meta={meta} del={del} share={share} guestRoom={guestRoom} onJoin={onJoin} onSend={onSend} />}
         title={title}
-        crumbs={callCrumbs(lead)}
+        {...callPlace(lead, recording)}
         icon={recording ? Mic : undefined}
         actions={<>
           {marks}
@@ -924,6 +939,11 @@ function CallDetail({ id, preview, lead }: { id: string; preview?: any; lead?: R
             onTimeUpdate={(e) => media.onTime(e.currentTarget.currentTime * 1000, !e.currentTarget.paused)}
             onPause={(e) => media.onTime(e.currentTarget.currentTime * 1000, false)}
           />
+          {voices && (
+            <div className="mt-2.5">
+              <SpeakerStrip segments={segments} />
+            </div>
+          )}
         </div>
       )}
       </div>
@@ -935,7 +955,7 @@ function CallDetail({ id, preview, lead }: { id: string; preview?: any; lead?: R
       <div ref={threadRef} className="call-media-thread">
       <RoomThread
         roomKey={call.room_key}
-        call={call}
+        call={threadCall}
         rows={rows}
         liveTranscriptId={live ? id : null}
         surface="page"
@@ -1038,6 +1058,7 @@ function CallDetail({ id, preview, lead }: { id: string; preview?: any; lead?: R
         </div>
       )}
     </div>
+    </SpeakerAttribution>
   );
 }
 
@@ -1049,7 +1070,7 @@ export default function CallsPage() {
   // reads it as it is and never rewrites the bar: the cached list answers it
   // on the first frame, the server for a call older than the cached page.
   const shortRef = selectedId && /^cl-\d+$/i.test(selectedId) ? selectedId.toLowerCase() : null;
-  const callsOn = useTeamFeature("calls");
+  const callsOn = useWorkspaceCallsOn();
   // Always asked, whatever the ACTIVE team's calls feature says: recordings
   // are personal — they land here from every team and from none — and the
   // server already answers with exactly what this viewer may read (a huddle
@@ -1059,9 +1080,18 @@ export default function CallsPage() {
   // Local first: the history paints from the cached list on the first frame
   // and the live answer only keeps it current. A skeleton is honest only
   // while nothing is cached and nothing has answered.
-  const { calls, ready: callsReady, error: callsError, retry: retryCalls } = useCallList(100);
+  // Personal lists only the calls nobody else can read (callOnlyMine), its
+  // page walked from the viewer's own calls; a team workspace lists
+  // everything the viewer may read. A link to any readable call still opens,
+  // whichever list it is in.
+  const personalViewer = useInboxStore(personalViewerOf);
+  const { calls: readable, ready: callsReady, error: callsError, retry: retryCalls } = useCallList(100, personalViewer);
+  const calls = useMemo(
+    () => (personalViewer === null ? readable : readable.filter((r) => callOnlyMine(r, personalViewer))),
+    [readable, personalViewer],
+  );
   const places = useCallPlaces(calls);
-  const cachedShort = shortRef ? calls.find((r) => r.short_id === shortRef)?._id : undefined;
+  const cachedShort = shortRef ? readable.find((r) => r.short_id === shortRef)?._id : undefined;
   const byShort = useQueryNoThrow(
     api.transcripts.webGetCallRef,
     shortRef && !cachedShort ? { ref: shortRef } : "skip",
@@ -1129,13 +1159,17 @@ export default function CallsPage() {
   const hideList = selectedId ? () => setListOpen(false) : undefined;
   // What a voice note is and who sees it is on the button's title and the
   // row's privacy chip, not in a paragraph here.
-  const records = <><SeatedHuddleRecord /><RecordMeetingButton />{callsOn && <><MeetingBotField /><MeetingCalendarList /></>}</>;
+  const records = <><SeatedHuddleRecord /><RecordMeetingButton />{callsOn && <MeetingBotsSection />}</>;
   // Huddles off: a state with its way to act, Settings › Team.
   const huddlesOff = !callsOn && (
     <button
       type="button"
       onClick={() => useInboxStore.getState().openSettingsModal("team")}
-      title="Huddles are off for this team. A team admin turns them on in Settings › Team. Your voice notes stay here either way."
+      title={
+        personalViewer === null
+          ? "Huddles are off for this team. A team admin turns them on in Settings › Team. Your voice notes stay here either way."
+          : "Huddles are off in every team of yours, and Personal borrows them from one. A team admin turns them on in Settings › Team. Your voice notes stay here either way."
+      }
       className="mt-2 inline-flex items-center gap-1.5 rounded-full border border-sol-yellow/40 px-2 py-0.5 text-meta text-sol-yellow transition-colors hover:bg-sol-yellow/10"
     >
       Huddles off · Settings
@@ -1151,6 +1185,10 @@ export default function CallsPage() {
             opened on a phone lands on a page the width of the phone. */}
         <div className="flex h-full min-h-0">
           <div className={`${!showList ? "hidden" : selectedId ? "hidden md:flex" : "flex"} w-full shrink-0 flex-col border-r border-sol-border/20 md:w-72`}>
+            {/* With a call open, the call's header heads the pane: the list's
+                keeps its own row (and no back control) rather than moving
+                into the pane strip beside it, even while the list is hidden. */}
+            <DetailListCtx.Provider value={!!selectedId}>
             <PageHeader
               legacy={<CallsListLegacyHead onHide={hideList} records={records} huddlesOff={huddlesOff} />}
               title="Calls"
@@ -1165,6 +1203,7 @@ export default function CallsPage() {
               <div className="-mt-2.5 w-full">{records}</div>
               {huddlesOff}
             </PageHeader>
+            </DetailListCtx.Provider>
             {calls.length > 0 && (
               <div className="shrink-0 px-3 pb-2">
                 <CallSearchField value={query} onChange={setQuery} inputRef={searchRef} />
@@ -1262,7 +1301,7 @@ export default function CallsPage() {
             )}
             <div className="relative min-h-0 flex-1">
               {callId ? (
-                <CallDetail id={callId} preview={calls.find((r) => String(r._id) === callId)} lead={listToggle} />
+                <CallDetail id={callId} preview={readable.find((r) => String(r._id) === callId)} lead={listToggle} />
               ) : callId === undefined ? (
                 <CallDetailSkeleton lead={listToggle} />
               ) : selectedId ? (

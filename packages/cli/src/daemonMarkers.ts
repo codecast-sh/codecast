@@ -1,5 +1,5 @@
-// Two small files the daemon leaves in ~/.codecast for the next boot and for its
-// supervisor. Both exist because the interesting failures erase their own
+// Small files the daemon leaves in ~/.codecast for the next boot and for its
+// supervisor. They exist because the interesting failures erase their own
 // evidence: a wedged event loop runs no JS and logs nothing, and a daemon that
 // exits for a reason a restart cannot fix looks exactly like a crashed one to a
 // watchdog that only sees "the process is gone".
@@ -11,9 +11,12 @@
 //  - the NO-RESTART STAMP records an exit the daemon declared terminal (exit
 //    code EXIT_DO_NOT_RESTART), so both watchdog forms stop reviving it every
 //    minute into the same failure.
+//  - the HELD CLAIMS record lists the commands a daemon leased and has not
+//    finished, so the next boot hands them back, or closes them as failed when
+//    that daemon froze holding them.
 //
 // Reads never throw: a missing, truncated or half-written file reads as "nothing
-// recorded". Neither file is authority for anything — they are breadcrumbs.
+// recorded". None of them is authority for anything; they are breadcrumbs.
 import * as fs from "node:fs";
 import * as path from "node:path";
 import {
@@ -271,6 +274,41 @@ export function writeWatchdogKillMarker(
   };
   writeHangMarker(marker, dir);
   return marker;
+}
+
+/** A daemon's unfinished command leases, kept under its boot id (daemon.ts persistHeldClaims). */
+export const HELD_CLAIMS_FILE_RE = /^daemon\.claims\.([0-9a-f]+)\.json$/;
+
+export interface StrandedClaims {
+  bootId: string;
+  ids: string[];
+  /** The daemon froze holding them: `frozen`, the hang marker this boot consumed, names its pid and no recovery. */
+  froze: boolean;
+}
+
+/** The leases dead daemons left in `dir`, every record but `currentBootId`'s.
+ *  Each is read once and removed: a second boot must not hand back commands the
+ *  fleet has moved on from, and an unreadable record never becomes readable.
+ *  The boot id comes from the file NAME, which the writer could not get wrong. */
+export function takeStrandedClaims(dir: string, currentBootId: string, frozen: HangMarker | null): StrandedClaims[] {
+  let entries: string[] = [];
+  try {
+    entries = fs.readdirSync(dir);
+  } catch {
+    return [];
+  }
+  const out: StrandedClaims[] = [];
+  for (const name of entries) {
+    const bootId = name.match(HELD_CLAIMS_FILE_RE)?.[1];
+    if (!bootId || bootId === currentBootId) continue;
+    const file = path.join(dir, name);
+    const record = readJson(file) as { ids?: unknown; pid?: unknown } | null;
+    removeQuietly(file);
+    const ids = Array.isArray(record?.ids) ? record.ids.filter((id): id is string => typeof id === "string") : [];
+    const froze = !!frozen && !frozen.self_recovered && typeof record?.pid === "number" && record.pid === frozen.pid;
+    if (ids.length > 0) out.push({ bootId, ids, froze });
+  }
+  return out;
 }
 
 export function writeDaemonExitStamp(reason: string, dir: string = codecastDir()): void {

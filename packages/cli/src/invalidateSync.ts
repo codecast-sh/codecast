@@ -80,6 +80,8 @@ export interface InvalidateSyncOptions {
   onGiveUp?: (error: unknown) => void;
   // Ends the burst on the first failure it rejects (see BackoffOptions.retryable).
   retryable?: (error: unknown) => boolean;
+  // Called with each failed attempt's error; console.warn (the whole stack) when unset.
+  onError?: (error: unknown) => void;
 }
 
 // A persistently-failing sync (e.g. a bug, an un-retryable server rejection) used to
@@ -107,9 +109,9 @@ export class InvalidateSync {
     this._maxWaitMs = options.maxWaitMs ?? 0;
     this._onGiveUp = options.onGiveUp;
     this._backoff = createBackoff({
-      onError: (e) => {
+      onError: options.onError ?? ((e) => {
         console.warn(e);
-      },
+      }),
       maxRetries: options.maxRetries ?? DEFAULT_MAX_RETRIES,
       retryable: options.retryable,
     });

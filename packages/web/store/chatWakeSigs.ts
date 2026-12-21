@@ -36,8 +36,8 @@ function hash(s: string): number {
  *  words" — the whole point of the state — is unreachable on the screen that
  *  needs it most. Verified live: the flag reached the store and the bubble
  *  still read "no words" until the words themselves landed. */
-export const messagesSig = makeCollectionSig<ChatMessageRow>(
-  (m) =>
+function messageRowSig(m: ChatMessageRow): string {
+  return (
     `${m._id}|${m.channel_id}|${m.thread_root_id ?? ""}|${m.user_id}|${m.author_kind ?? ""}` +
     `|${m.created_at}|${m.edited_at ?? 0}|${m.deleted_at ?? 0}|${m.agent_status ?? ""}` +
     // Each mention by its key: a role or session entry is an object, and a
@@ -51,8 +51,11 @@ export const messagesSig = makeCollectionSig<ChatMessageRow>(
     // patch, so they must wake the row that shows them.
     `|${m.external ? `${m.external.direction}:${m.external.ts}:${m.external.permalink ? 1 : 0}` : ""}` +
     `|${m.sync_local_only ? 1 : 0}|${m.external_author?.name ?? ""}:${m.external_author?.avatar_url ?? ""}` +
-    `|${m.bound_session_id ?? ""}`,
-);
+    `|${m.bound_session_id ?? ""}`
+  );
+}
+
+export const messagesSig = makeCollectionSig<ChatMessageRow>(messageRowSig);
 
 /** What the RAIL counts, and nothing else.
  *
@@ -110,9 +113,176 @@ export const readsSig = makeCollectionSig<ChatReadRow>(
   (r) => `${r._id}|${r.channel_id}|${r.last_read_at}|${r.notify_level}|${r.joined_at ?? 0}`,
 );
 
-export const reactionsSig = makeCollectionSig<ChatReactionRow>(
-  (r) => `${r._id}|${r.message_id}|${r.user_id}|${r.emoji}`,
-);
+function reactionRowSig(r: ChatReactionRow): string {
+  return `${r._id}|${r.message_id}|${r.user_id}|${r.emoji}`;
+}
+
+export const reactionsSig = makeCollectionSig<ChatReactionRow>(reactionRowSig);
+
+// Per-channel and per-thread scoped wake signatures so chatter in background
+// channels or closed thread panels wakes 0 subscribers on the open timeline.
+function mixSig(parts: string[]): string {
+  if (parts.length === 0) return "0";
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let p = 0; p < parts.length; p++) {
+    const s = parts[p];
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      h1 = Math.imul(h1 ^ c, 2654435761);
+      h2 = Math.imul(h2 ^ c, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ 10, 2654435761);
+    h2 = Math.imul(h2 ^ 10, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return `${parts.length}.${(h1 >>> 0).toString(36)}.${(h2 >>> 0).toString(36)}`;
+}
+
+const msgRowSigCache = new WeakMap<object, string>();
+function cachedMsgRowSig(m: ChatMessageRow): string {
+  let s = msgRowSigCache.get(m);
+  if (s === undefined) {
+    s = messageRowSig(m);
+    msgRowSigCache.set(m, s);
+  }
+  return s;
+}
+
+const byChannelMsgSigCache = new WeakMap<object, Map<string, string>>();
+export function channelMessagesSig(
+  messages: Record<string, ChatMessageRow> | undefined,
+  channelId: string | undefined,
+): string {
+  if (!channelId || !messages) return "";
+  let map = byChannelMsgSigCache.get(messages);
+  if (!map) {
+    const buckets = new Map<string, string[]>();
+    for (const id in messages) {
+      if (!Object.hasOwn(messages, id)) continue;
+      const m = messages[id];
+      if (!m?.channel_id) continue;
+      let list = buckets.get(m.channel_id);
+      if (!list) { list = []; buckets.set(m.channel_id, list); }
+      list.push(cachedMsgRowSig(m));
+    }
+    map = new Map();
+    for (const [cid, list] of buckets) map.set(cid, mixSig(list));
+    byChannelMsgSigCache.set(messages, map);
+  }
+  return map.get(channelId) ?? "0";
+}
+
+const byChannelReactSigCache = new WeakMap<object, WeakMap<object, Map<string, string>>>();
+export function channelReactionsSig(
+  reactions: Record<string, ChatReactionRow> | undefined,
+  messages: Record<string, ChatMessageRow> | undefined,
+  channelId: string | undefined,
+): string {
+  if (!channelId || !reactions || !messages) return "";
+  let perMsg = byChannelReactSigCache.get(reactions);
+  let map = perMsg?.get(messages);
+  if (!map) {
+    const buckets = new Map<string, string[]>();
+    for (const id in reactions) {
+      if (!Object.hasOwn(reactions, id)) continue;
+      const r = reactions[id];
+      const cid = r ? messages[r.message_id]?.channel_id : undefined;
+      if (!cid) continue;
+      let list = buckets.get(cid);
+      if (!list) { list = []; buckets.set(cid, list); }
+      list.push(reactionRowSig(r));
+    }
+    map = new Map();
+    for (const [cid, list] of buckets) map.set(cid, mixSig(list));
+    if (!perMsg) { perMsg = new WeakMap(); byChannelReactSigCache.set(reactions, perMsg); }
+    perMsg.set(messages, map);
+  }
+  return map.get(channelId) ?? "0";
+}
+
+const byChannelSummarySigCache = new WeakMap<object, WeakMap<object, Map<string, string>>>();
+export function channelThreadSummariesSig(
+  summaries: Record<string, any> | undefined,
+  messages: Record<string, ChatMessageRow> | undefined,
+  channelId: string | undefined,
+): string {
+  if (!channelId || !summaries || !messages) return "";
+  let perMsg = byChannelSummarySigCache.get(summaries);
+  let map = perMsg?.get(messages);
+  if (!map) {
+    const buckets = new Map<string, string[]>();
+    for (const rootId in summaries) {
+      if (!Object.hasOwn(summaries, rootId)) continue;
+      const s = summaries[rootId];
+      const cid = messages[rootId]?.channel_id;
+      if (!cid || !s) continue;
+      let list = buckets.get(cid);
+      if (!list) { list = []; buckets.set(cid, list); }
+      list.push(`${rootId}|${s.reply_count ?? 0}|${s.last_reply_at ?? 0}|${s.agent_status ?? ""}|${(s.reply_user_ids ?? []).join(",")}`);
+    }
+    map = new Map();
+    for (const [cid, list] of buckets) map.set(cid, mixSig(list));
+    if (!perMsg) { perMsg = new WeakMap(); byChannelSummarySigCache.set(summaries, perMsg); }
+    perMsg.set(messages, map);
+  }
+  return map.get(channelId) ?? "0";
+}
+
+const byThreadMsgSigCache = new WeakMap<object, Map<string, string>>();
+export function threadMessagesSig(
+  messages: Record<string, ChatMessageRow> | undefined,
+  rootId: string | undefined,
+): string {
+  if (!rootId || !messages) return "";
+  let map = byThreadMsgSigCache.get(messages);
+  if (!map) { map = new Map(); byThreadMsgSigCache.set(messages, map); }
+  const hit = map.get(rootId);
+  if (hit !== undefined) return hit;
+  const parts: string[] = [];
+  const root = messages[rootId];
+  if (root) parts.push(cachedMsgRowSig(root));
+  for (const id in messages) {
+    if (!Object.hasOwn(messages, id)) continue;
+    const m = messages[id];
+    if (m && m.thread_root_id === rootId) parts.push(cachedMsgRowSig(m));
+  }
+  const sig = mixSig(parts);
+  map.set(rootId, sig);
+  return sig;
+}
+
+const byThreadReactSigCache = new WeakMap<object, WeakMap<object, Map<string, string>>>();
+export function threadReactionsSig(
+  reactions: Record<string, ChatReactionRow> | undefined,
+  messages: Record<string, ChatMessageRow> | undefined,
+  rootId: string | undefined,
+): string {
+  if (!rootId || !reactions || !messages) return "";
+  let perMsg = byThreadReactSigCache.get(reactions);
+  let map = perMsg?.get(messages);
+  if (!map) {
+    map = new Map();
+    if (!perMsg) { perMsg = new WeakMap(); byThreadReactSigCache.set(reactions, perMsg); }
+    perMsg.set(messages, map);
+  }
+  const hit = map.get(rootId);
+  if (hit !== undefined) return hit;
+  const parts: string[] = [];
+  for (const id in reactions) {
+    if (!Object.hasOwn(reactions, id)) continue;
+    const r = reactions[id];
+    if (!r) continue;
+    const m = messages[r.message_id];
+    if (r.message_id === rootId || m?.thread_root_id === rootId) {
+      parts.push(reactionRowSig(r));
+    }
+  }
+  const sig = mixSig(parts);
+  map.set(rootId, sig);
+  return sig;
+}
 
 export function railSig(rail: ChatRailRow[]): string {
   let out = "";

@@ -81,7 +81,8 @@ answers `parked` when the caller is the setter of a wait that can still wake it,
 and then adds the task to the caller's `conversations.parked_on_task_ids`
 (newest last, at most ten), so while any wait on a listed task still owes it
 a wake the session carries `parked_wake_kind` "wait", which files it Dormant
-under a dormant pin or claim. A setter whose held task lists the task in
+under a dormant pin or claim, and under a done pin while the machine
+delivered its last turn. A setter whose held task lists the task in
 `blocked_by` gets `parked: "close"` and `owns` (whether it is that task's
 owning session, which its unblocking wakes). A caller that is not the setter
 (it joins a wait another session set) but whose held task lists the task gets
@@ -342,7 +343,12 @@ Tasks keep `model` and gain `effort` (`low | medium | high | xhigh | max`).
 fixed at launch, so every spawn for a task reads them: `cast plan orchestrate`
 and `autopilot` through `resolveTaskModel`, and the server's
 `spawnSessionForTask` (`cast task start --spawn`, the board's assign to agent,
-issue sync) on the start it queues for the daemon. `--spawn` also takes
+issue sync) on the start it queues for the daemon, and a create from the
+new-session composer opened on a task (`dispatch` `createSession` with
+`task_start`: a task's Start caret, the palette's Start agent run, a compose
+link), where a model or effort the person picked wins. That create also gets
+the task's brief on its first message and the note on its issue; a session
+only linked to a task (its page's chat box) gets none of the three. `--spawn` also takes
 `--isolated`, `--worktree <name>`, `--device <name>` and `--as <definition>`,
 sent only when given (issue-sync.md S7.2).
 

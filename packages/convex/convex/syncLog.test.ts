@@ -584,6 +584,13 @@ describe("buildCargo", () => {
     expect(c.partial).toBeUndefined();
     expect(c.omitted!.sort()).toEqual(["content", "team_id"]);
   });
+  test("cli_flags never rides; its program-launch verdict does (headless_launch)", () => {
+    const c = buildCargo("conversations", { cli_flags: "--print", title: "t" }, { full: false });
+    expect(c.patch).toEqual({ title: "t", headless_launch: true });
+    expect(c.omitted).toEqual(["cli_flags"]);
+    expect(buildCargo("conversations", { cli_flags: "--interactive" }, { full: false }).patch).toEqual({ headless_launch: false });
+    expect(buildCargo("conversations", { title: "t" }, { full: false }).patch).toEqual({ title: "t" });
+  });
   test("churn-exempt fields never ride cargo, even inside a semantic patch", () => {
     const c = buildCargo("conversations", { pending_api_error: true, last_message_preview: "A", model: "x" }, { full: false });
     expect(c.patch).toEqual({ pending_api_error: true });
@@ -804,6 +811,19 @@ describe("review: stamps, tombstones, moves", () => {
     expect(actions(userScopeKey("users:7")).map((r) => r.op)).toEqual(["delete"]);
     expect(actions(userScopeKey("users:8")).map((r) => r.op)).toEqual(["upsert"]);
     expect(actions(userScopeKey("users:8"))[0].access_grants).toEqual(["users:8"]);
+  });
+
+  test("a doc's readers are grants: granting one reaches their scope, and they may read the cargo", async () => {
+    const { db, actions } = makeFakeDb();
+    const id = await makeChangeTrackedDb(db, makeSyncAckCollector())
+      .insert("docs", { user_id: "users:1", workspace: "user:users:1", title: "board" });
+    expect(actions(userScopeKey("users:2"))).toEqual([]);
+    await makeChangeTrackedDb(db, makeSyncAckCollector()).patch(id, { readers: ["users:2"] });
+    const row = actions(userScopeKey("users:2"))[0];
+    expect(row.op).toBe("upsert");
+    expect(row.access_grants).toEqual(["users:2"]);
+    expect(authorizedFor(row, "users:2", new Set(["user:users:2"]))).toBe(true);
+    expect(authorizedFor(row, "users:3", new Set(["user:users:3"]))).toBe(false);
   });
 
   test("kill switch window: rows written with cargo off are partial and self-heal to full on the next write", async () => {

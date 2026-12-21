@@ -9,6 +9,7 @@ import { killSessionsLedger } from "../../components/consequential/ledgers";
 import { useQuery, useMutation } from "convex/react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { useInboxStore } from "../../store/inboxStore";
+import { dormantActivityOf } from "../../lib/railActivity";
 import { useTriggerKillNotice } from "../../hooks/useTriggerKillNotice";
 import { useAggregateMetrics, useManagedSessions } from "../../hooks/useSyncManagedSessions";
 import { AuthGuard } from "../../components/AuthGuard";
@@ -17,7 +18,7 @@ import type { FunctionReturnType } from "convex/server";
 // Reuse the inbox's canonical state predicates so /sessions and /inbox never
 // disagree about what "needs input" / "idle" means.
 import {
-  classifySession,
+  personSessionWorkState,
   type InboxSession,
 } from "../../store/inboxStore";
 import { deriveTriageFlags } from "./triageFlags";
@@ -98,7 +99,7 @@ const WORK_STATE_STYLES: Record<WorkState, { label: string; cls: string }> = {
   needs_input: { label: "needs you", cls: "text-sol-yellow bg-sol-yellow/15 border-sol-yellow/30" },
   done:        { label: "done",        cls: "text-sol-cyan bg-sol-cyan/10 border-sol-cyan/30" },
   working:     { label: "working",     cls: "text-sol-green bg-sol-green/10 border-sol-green/30" },
-  dormant:     { label: "dormant",     cls: "text-sol-blue bg-sol-blue/10 border-sol-blue/30" },
+  dormant:     { label: "sleeping",    cls: "text-sol-blue bg-sol-blue/10 border-sol-blue/30" },
   idle:        { label: "idle",        cls: "text-sol-text-muted bg-sol-bg-highlight/50 border-sol-border/40" },
 };
 
@@ -406,9 +407,12 @@ export function SessionsView() {
         // Authoritative: reuse the inbox's own predicates verbatim. A settled
         // row's `rest` verdict picks needs_input / done / dormant, exactly as
         // the inbox sections do.
-        const c = classifySession(inbox, now);
-        needsInput = c.waiting && c.rest === "needs_input";
-        workState = c.waiting ? c.rest : c.idle ? "idle" : "working";
+        // As a person reads it: a wait its agent owner answers is working.
+        workState = personSessionWorkState(inbox, now);
+        // A Dormant row whose own work runs reads Working, as its row's word
+        // does (lib/railActivity, the rail's split), so the Working tab holds it.
+        if (workState === "dormant" && dormantActivityOf(useInboxStore.getState(), inbox, "dormant", now) === "working") workState = "working";
+        needsInput = workState === "needs_input";
       } else if (s.agent_status) {
         // Fallback for rows with no inbox join (tmux-only / not in recent set).
         needsInput = s.agent_status === "permission_blocked";

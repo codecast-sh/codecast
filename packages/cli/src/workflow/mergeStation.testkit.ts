@@ -3,7 +3,7 @@
 // the PR head onto main, refusing a head that is not the one named), and a
 // scripted server.
 import { spawnSync } from "../proc.js";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { defaultExec, type Exec } from "../lineMerge";
@@ -138,6 +138,14 @@ export function setup(opts: { lie?: boolean; advance?: { file: string; text: str
   writeFileSync(join(root, "fake-gh.js"), FAKE_GH);
   writeFileSync(join(bin, "gh"), `#!/bin/bash\nexec bun ${JSON.stringify(join(root, "fake-gh.js"))} ${JSON.stringify(stateFile)} ${JSON.stringify(origin)} "$@"\n`);
   chmodSync(join(bin, "gh"), 0o755);
+  // `cast task …` (a red verdict's blocker comment) is recorded, never sent to a real task; anything else goes on to
+  // the cast on PATH, as it did before.
+  const castLog = join(root, "cast-calls.log");
+  const realCast = spawnSync("bash", ["-c", "command -v cast"], { encoding: "utf-8" }).stdout.trim();
+  writeFileSync(join(bin, "cast"), `#!/bin/bash\nif [ "$1" = task ]; then printf '%s\\x1f' "$@" >> ${JSON.stringify(castLog)}; printf '\\x1e' >> ${JSON.stringify(castLog)}; exit 0; fi\n${realCast ? `exec ${JSON.stringify(realCast)} "$@"` : "exit 127"}\n`);
+  chmodSync(join(bin, "cast"), 0o755);
+  /** The `cast task …` calls the station made, each as its arguments. */
+  const casts = () => (existsSync(castLog) ? readFileSync(castLog, "utf-8").split("\x1e").filter(Boolean).map((l) => l.split("\x1f").slice(0, -1)) : []);
   const exec: Exec = (cmd, args, cwd, env) => defaultExec(cmd, args, cwd, { ...env, PATH: `${bin}:${process.env.PATH}` });
   const gh = () => JSON.parse(readFileSync(stateFile, "utf-8")) as { calls: string[][]; state: string; mergeCommit?: string };
 
@@ -171,6 +179,8 @@ export function setup(opts: { lie?: boolean; advance?: { file: string; text: str
     "/cli/workflow-runs/rebase": (body) => { proof.rebases.push({ from: body.from, to: body.to }); return { attempt: 1 }; },
     "/cli/workflow-runs/merge-proof": () => structuredClone(proof),
     "/cli/model/call": () => { throw new Error("no model in this test"); },
+    // The repository's landing gate (landingCi.ts), off unless a test switches it on.
+    "/cli/ci/gate": () => ({ on: false, name: null }),
   };
   const post = async (path: string, body: any) => { posts.push({ path, body: structuredClone(body) }); return answers[path](body); };
   const logged: string[] = [];
@@ -184,6 +194,16 @@ export function setup(opts: { lie?: boolean; advance?: { file: string; text: str
     ".codecast/workspace.toml": `[[ship.deploy]]\nname = "${name}"\nwhen = ["api/**"]\nrun = ${JSON.stringify(run)}\nstage = "before_push"\n`,
     ".codecast/deploy.toml": `[[target]]\nname = "backend"\nship = "${name}"\nlive = "marker"\npolicy = "release"\n`,
   });
-  return { root, work, runDir, origin, git, write, commit, numbered, branch, advanceMain, onMain, profile, ci, proof, answers, posts, logged, run, gh, merged, originMain, originBranch, trees, exec,
+  /** Whether `landed` is `head` with the run's Codecast-Run trailer on its message (landBatch.ts withRunTrailer): the
+   *  same tree on the same parent, which is how a direct landing of an unmoved head reaches main. */
+  const marked = (landed: string, head: string, runId = "run_1") => {
+    git(work, "fetch", "-q", "origin");
+    const at = (rev: string) => git(work, "rev-parse", rev);
+    return landed !== head && at(`${landed}^{tree}`) === at(`${head}^{tree}`) && at(`${landed}^`) === at(`${head}^`)
+      && git(work, "log", "-1", "--format=%B", landed) === `${git(work, "log", "-1", "--format=%B", head)}\n\nCodecast-Run: ${runId}`;
+  };
+  /** The station with no pull request: `cast ship land` landing `head` straight onto main. */
+  const land = (head: string, extra: Partial<MergeStationArgs> = {}) => run({ pr: null, head, ...extra });
+  return { root, work, runDir, origin, casts, git, write, commit, numbered, branch, advanceMain, onMain, profile, ci, proof, answers, posts, logged, run, land, marked, gh, merged, originMain, originBranch, trees, scratch, exec,
     main: () => mainSha, done: () => rmSync(root, { recursive: true, force: true }) };
 }

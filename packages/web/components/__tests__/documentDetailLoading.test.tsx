@@ -18,7 +18,7 @@ mock.module("next/link", () => ({
 }));
 mock.module("next/navigation", () => ({
   useRouter: () => ({ push: () => {}, replace: () => {} }),
-  usePathname: () => "/docs/doc1",
+  usePathname: () => "/docs/doc1", useShellPathname: () => "/docs/doc1",
   useSearchParams: () => new URLSearchParams(),
   useParams: () => ({}),
 }));

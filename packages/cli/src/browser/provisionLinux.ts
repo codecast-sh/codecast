@@ -35,6 +35,7 @@ import { readInstalledClientVersions } from "../remote/agentAuth.js";
 import { cwdGitRoot } from "../cloud/hostGit.js";
 import { REMOTE_DEVICE_MARKER_REL } from "../remote/device.js";
 import { REMOTE_BUNDLE_DIR } from "./castBundle.js";
+import { bunWrapperScript } from "../bunIsolation.js";
 import { addUserRootScript, addUserSelfScript, enableUserDaemonScript, isLinuxUserName, sharedHostMarkScript, sharedHostSetupScript, teammateSteps, USER_DAEMON_UNIT, userToolPath } from "./sharedHost.js";
 import { summarizeHostTools } from "../cloud/hostTools.js";
 import { agentCliInstallScript, parseAgentCliReport } from "./provisionAgents.js";
@@ -529,7 +530,7 @@ export function uploadLinuxCast(host: RemoteHost, distDir: string): void {
           `sudo cp -R ${stagedDist}/. /usr/local/lib/codecast/ && ` +
           "sudo install -m 644 /usr/local/lib/codecast/main.js /usr/local/lib/codecast/index.js && " +
           // A new file renamed over the wrapper: the daemon runs it, and writing into a running script fails "Text file busy".
-          `printf '#!/usr/bin/env bash\\nexec /home/${host.user}/.bun/bin/bun /usr/local/lib/codecast/index.js "$@"\\n' > ${shq(`${remoteStage}/cast`)} && ` +
+          `printf %s ${shq(bunWrapperScript(shq(`/home/${host.user}/.bun/bin/bun`), `${REMOTE_BUNDLE_DIR}/index.js`))} > ${shq(`${remoteStage}/cast`)} && ` +
           `sudo install -m 755 ${shq(`${remoteStage}/cast`)} /usr/local/bin/cast.new && sudo mv -f /usr/local/bin/cast.new /usr/local/bin/cast && ` +
           // ~/.local/bin comes first on every agent's PATH, and a release install
           // (installRelease.ts) leaves its own binary there; point it at this one

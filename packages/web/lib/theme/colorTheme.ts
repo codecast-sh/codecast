@@ -49,13 +49,23 @@ export function availableThemes(rows: readonly ModRow[], installed: readonly str
 /** Puts `vars` on the root and takes off whatever the last call (or index.html) put there. */
 export function applyThemeVars(vars: Record<string, string>): void {
   const root = document.documentElement;
-  for (const name of (root.getAttribute(APPLIED_ATTR) ?? "").split(" ")) {
+  const prevAttr = root.getAttribute(APPLIED_ATTR) ?? "";
+  for (const name of prevAttr.split(" ")) {
     if (name && !(name in vars)) root.style.removeProperty(name);
   }
-  for (const [name, value] of Object.entries(vars)) root.style.setProperty(name, value);
   const names = Object.keys(vars);
-  if (names.length) root.setAttribute(APPLIED_ATTR, names.join(" "));
-  else root.removeAttribute(APPLIED_ATTR);
+  for (let i = 0; i < names.length; i++) {
+    const name = names[i];
+    const value = vars[name];
+    if (root.style.getPropertyValue(name) !== value) {
+      root.style.setProperty(name, value);
+    }
+  }
+  const nextAttr = names.join(" ");
+  if (nextAttr !== prevAttr) {
+    if (nextAttr) root.setAttribute(APPLIED_ATTR, nextAttr);
+    else root.removeAttribute(APPLIED_ATTR);
+  }
 }
 
 export function cacheThemeVars(byMode: Record<ThemeMode, Record<string, string>>): void {

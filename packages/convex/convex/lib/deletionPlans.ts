@@ -9,6 +9,7 @@
 import { CONVERSATION_ROW_TABLES, conversationRowEffects } from "./conversationRows";
 import { addCount, deleteStored, type PurgeNode } from "./purgeTree";
 import { purgeCallRecordings, deleteCallFrameShares } from "./callRecordingRuns";
+import { deleteShareFrames } from "./shareFrameRows";
 import { purgeThread } from "../threadReads";
 import { killConversation } from "../conversations";
 
@@ -84,8 +85,8 @@ function plans() {
     },
   };
   const conversationRows: PurgeNode[] = [
-    ...CONVERSATION_ROW_TABLES.map(([table, index]): PurgeNode =>
-      under(table, index, "conversation_id", {
+    ...CONVERSATION_ROW_TABLES.map(([table, index, field = "conversation_id"]): PurgeNode =>
+      under(table, index, field, {
         ...(HEAVY_TABLES.has(table) ? HEAVY : {}),
         ...(table === "messages" ? message : {}),
         before: async (ctx, row, counts) => {
@@ -98,6 +99,7 @@ function plans() {
     under("tree_snapshots", "by_conversation_taken", "conversation_id", HEAVY),
     under("conversation_events", "by_conversation_ts", "conversation_id"),
     under("session_starts", "by_conversation", "conversation_id"),
+    under("session_outside_input", "by_conversation_user", "conversation_id"),
     under("plan_log_reads", "by_conversation_plan", "conversation_id"),
     under("session_guests", "by_conversation_created", "conversation_id"),
     under("guest_suggestions", "by_conversation_status", "conversation_id"),
@@ -106,10 +108,15 @@ function plans() {
     under("assistant_history", "by_conversation", "conversation_id"),
     under("ship_runs", "by_conversation", "conversation_id"),
     under("org_role_tokens", "by_conversation_day", "conversation_id"),
+    under("org_role_hands", "by_conversation", "conversation_id"),
     under("change_story_inputs", "by_conversation", "conversation_id"),
     under("chat_channel_agents", "by_conversation", "conversation_id"),
     under("chat_session_rooms", "by_conversation_channel", "conversation_id"),
     under("authority_events", "by_conversation_created", "conversation_id"),
+    // A Ship press names its session and the files it approved (changeApprovals.ts).
+    under("change_approvals", "by_conversation", "conversation_id"),
+    // The browser tabs a session has open name their titles and URLs (browserTabs.ts).
+    under("session_browser_tabs", "by_conversation", "conversation_id"),
     // Pages published from the session carry its content.
     { ...artifactBase, table: "artifacts", index: "by_session_conversation", field: "session_conversation_id", value: idOf },
   ];
@@ -141,6 +148,10 @@ function plans() {
       under("call_chat_messages", "by_transcript", "transcript_id"),
       under("call_agent_feeds", "by_transcript", "transcript_id"),
       under("call_session_links", "by_transcript", "transcript_id"),
+      // A listener note copies the call's lines, other speakers' included (priorityListener).
+      under("priority_notes", "by_source_transcript", "source_transcript_id"),
+      // A listener run's drop reasons can quote what the model drew from the call (priorityListener).
+      under("priority_pass_runs", "by_transcript_user", "transcript_id"),
     ],
     before: async (ctx: any, row: any, counts: any) => {
       // Rows, loops and the call's whole prefix in the recordings bucket;
@@ -149,6 +160,7 @@ function plans() {
       if (recordings === null) return "wait" as const;
       addCount(counts, "call_recordings", recordings);
       addCount(counts, "call_frame_shares", await deleteCallFrameShares(ctx, row._id));
+      addCount(counts, "call_share_frames", await deleteShareFrames(ctx, { transcriptId: row._id }));
       await deleteStored(ctx, counts, row.recording_storage_id);
     },
   };
@@ -197,6 +209,7 @@ function plans() {
     under("secret_values", "by_secret", "secret_id"),
     under("secret_events", "by_secret_at", "secret_id"),
     under("secret_approvals", "by_secret_conversation", "secret_id"),
+    under("secret_access_asks", "by_secret_user", "secret_id"),
   ];
 
   const teamSteps: PurgeNode[] = [
@@ -227,7 +240,7 @@ function plans() {
     }),
     byTeam("decision_stacks", "by_team"),
     byTeam("commits", "by_team_timestamp"),
-    byTeam("pull_requests", "by_team_id"),
+    byTeam("pull_requests", "by_team_id", { children: [under("pull_request_parts", "by_pr_part", "pr_id")] }),
     byTeam("pr_guides", "by_team_created"),
     byTeam("team_activity_events", "by_team_id"),
     byTeam("chat_channels", "by_team_name", { children: channelRows }),
@@ -249,6 +262,9 @@ function plans() {
     byWorkspace("agent_chains", "by_workspace"),
     byTeam("issue_sync_sources", "by_team_id"),
     byWorkspace("issue_sync_sources", "by_workspace"),
+    // A shared MCP server holds its full address; its tools hold the server's own text. The key entry goes with `secrets` below.
+    byWorkspace("mcp_servers", "by_workspace", { children: [under("mcp_server_tools", "by_server", "server_id"), under("mcp_tool_details", "by_server", "server_id")] }),
+    byWorkspace("mcp_calls", "by_workspace_status_created"),
     byTeam("org_roles", "by_team", { children: [under("org_role_history", "by_role", "role_id")] }),
     byTeam("org_proposals", "by_team", { children: [under("org_proposal_changes", "by_proposal", "proposal_id")] }),
     byWorkspace("org_change_batches", "by_workspace"),
@@ -261,6 +277,9 @@ function plans() {
     byWorkspace("live_flows", "by_workspace"),
     byWorkspace("flow_map_rollups", "by_workspace"),
     byWorkspace("session_flows", "by_workspace_hash"),
+    byWorkspace("priorities", "by_workspace_status", { children: [under("priority_notes", "by_priority_created", "priority_id"), under("priority_progress", "by_priority_created", "priority_id")] }),
+    byWorkspace("priority_corrections", "by_workspace"),
+    byWorkspace("priority_rechecks", "by_workspace"),
     byWorkspace("landed_changes", "by_workspace_landed"),
     byWorkspace("project_memory", "by_workspace_project"),
     byWorkspace("project_expectations", "by_workspace_prefix"),
@@ -286,10 +305,13 @@ function plans() {
     byWorkspace("deploy_targets", "by_workspace_repository"),
     byWorkspace("pipelines", "by_workspace_repository"),
     byWorkspace("checkouts", "by_workspace_repository"),
+    byWorkspace("repo_icons", "by_workspace_repository"),
     byWorkspace("deploys", "by_workspace_created"),
     byWorkspace("dev_pushes", "by_workspace_target_live"),
     byWorkspace("ship_passes", "by_workspace_finished"),
     byWorkspace("repo_leases", "by_workspace_repository"),
+    byWorkspace("repo_lease_grants", "by_workspace_granted"),
+    byWorkspace("deploy_pauses", "by_workspace_repository_lifted"),
     byWorkspace("main_ci_runs", "by_scope_seq"),
     byWorkspace("main_reds", "by_scope_status_created"),
     byWorkspace("trial_cards", "by_workspace_created"),
@@ -299,6 +321,7 @@ function plans() {
     byTeam("team_invites", "by_team_email"),
     byTeam("team_join_requests", "by_team_status"),
     byTeam("team_memberships", "by_team_id"),
+    byTeam("team_groups", "by_team", { children: [under("team_group_members", "by_group", "group_id")] }),
     byTeam("directory_team_mappings", "by_team_id"),
     byTeam("call_members", "by_team"),
     byTeam("device_shares", "by_team"),
@@ -342,6 +365,8 @@ export const LEFT_OUT: Record<string, string> = {
   // Reached through a plan's `before` work rather than a node of their own.
   call_recordings: "deleted by purgeCallRecordings in the call plan",
   call_frame_shares: "deleted by purgeCallRecordings and deleteCallFrameShares in the call plan",
+  call_share_frames: "deleted with their pictures by deleteShareFrames in the call plan",
+  call_share_feeds: "deleted by deleteShareFrames in the call plan",
   // Kept on purpose.
   data_deletions: "the record of each delete; it must outlive the data",
   access_log: "the audit log; it must outlive the data",
@@ -349,16 +374,22 @@ export const LEFT_OUT: Record<string, string> = {
   users: "accounts belong to people, not to the team; retireTeam repoints their team",
   team_subscriptions: "billing records",
   user_send_daily: "per-person counts, no content",
+  permission_rules: "a person's saved approval or deny pattern, kept by person; source_conversation_id only records which session saved it",
+  channel_messages: "a person's own texts with codecast's line, kept by person and number like their phone's history; conversation_id only records which session a text went to",
   user_usage_daily: "per-person counts, no content",
   user_activity_daily: "per-person counts, no content",
   project_task_counts: "counts, no content",
   ci_workflows: "which workflow files of a repository are CI, read from GitHub: paths, no content",
+  ci_leases: "which pool host runs CI for a repository's sha: repository, sha, host and status, no content; indexed by repository first",
+  ci_pools: "a repository's CI pool: its branch, lanes and last host, no content; indexed by repository first",
+  priority_pass_schedules: "when a person's next pass runs, no content; indexed by person first",
   // Per-person pointers, indexed by person first: no index reaches them from the conversation.
   inbox_hides: "per-person pointer, no conversation-leading index",
   bookmarks: "per-person pointer, no conversation-leading index",
   bucket_assignments: "per-person pointer, no conversation-leading index",
   session_reads: "per-person pointer, no conversation-leading index",
   view_states: "per-person pointer, no conversation-leading index",
+  session_views: "a person's own log of when they had a session open: ids and times, no content; indexed by person first and pruned at 120 days",
   notifications: "indexed by recipient first; may hold a preview line (open follow-up: needs a conversation index)",
   chat_reads: "per-person read marker",
   decision_grants: "per-person grant",

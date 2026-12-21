@@ -89,7 +89,7 @@ export function registerLineTrialCommands(line: Command, deps: PublishDeps): voi
         if (superseded) console.log(`  ${superseded} superseded card${superseded === 1 ? "" : "s"} hidden (--all shows them)`);
         if (!cards.length) { console.log("  No cards yet."); continue; }
         for (const c of cards) {
-          const state = c.superseded ? `replaced: ${SUPERSEDED_WORDS[c.superseded.why as SupersededWhy]}` : c.status === "answered" ? `${c.answer.label}${c.answer.stand_in ? " (stand-in)" : ""}` : c.status;
+          const state = c.superseded ? `${c.superseded.by ? "replaced" : "outdated"}: ${SUPERSEDED_WORDS[c.superseded.why as SupersededWhy]}` : c.status === "answered" ? `${c.answer.label}${c.answer.stand_in ? " (stand-in)" : ""}` : c.status;
           console.log(`  ${c.short_id}  ${c.kind === "card" ? "card    " : "proposal"}  ${state.padEnd(10)}  ${age(c.created_at).padEnd(8)}  ${c.task_short_id}  ${c.task_title.slice(0, 80)}`);
         }
       }
@@ -265,7 +265,8 @@ export function registerLineTrialCommands(line: Command, deps: PublishDeps): voi
         let row: { task: string; run_id: string } | undefined;
         for (const p of projects) row ??= ((await post("/cli/line/trial/runs", { project: p.title }, true)) as Array<{ task: string; run_id: string }>).find((r) => r.task === task);
         if (!row) fail(`${task} has no trial run`);
-        const { prepareReask, stopRunner } = await import("./workflow/reask.js");
+        const { prepareReask } = await import("./workflow/reask.js");
+        const { stopRunner } = await import("./workflow/runResume.js");
         // A gate its station asks (`asker=`) is asked again by that station, on the graph as it is now.
         if (opts.reask) {
           const plan = await prepareReask(deps, row.run_id, task, opts.at).catch((e) => fail(e.message));
@@ -304,7 +305,7 @@ export function registerLineTrialCommands(line: Command, deps: PublishDeps): voi
     .option("--json", "Machine-readable output")
     .action(async (tasks: string[], opts: { project?: string; all?: boolean; dry?: boolean; json?: boolean }) => {
       const waiting: Array<{ task: string; run_id: string; status: string; node: string | null }> = (await post("/cli/line/trial/runs", { project: projectOf(opts) }, true)).filter((r: any) => r.status === "paused" && (!tasks.length || tasks.includes(r.task)));
-      const { liveRunnerPid, runnerPidFile, runnerCodeFiles } = await import("./workflow/runResume.js");
+      const { liveRunnerPid, runnerPidFile, runnerCodeFiles, stopRunner } = await import("./workflow/runResume.js");
       const { graphForDaemonRun } = await import("./workflow/daemonGraph.js");
       const { deviceId } = await import("./remote/device.js");
       const newest = (files: string[]) => Math.max(0, ...files.map((f) => { try { return fs.statSync(f).mtimeMs; } catch { return 0; } }));
@@ -319,10 +320,7 @@ export function registerLineTrialCommands(line: Command, deps: PublishDeps): voi
         const changed = Math.max(code, newest(graph?.sources ?? []));
         const stale = !!pid && (opts.all || !started || changed > started);
         const why = !pid ? "no runner on this machine" : stale ? (opts.all ? "restart asked" : "changed since it started") : "current";
-        if (stale && !opts.dry) {
-          process.kill(pid!, "SIGTERM");
-          for (let i = 0; i < 50 && liveRunnerPid(runId); i++) await new Promise((r) => setTimeout(r, 100));
-        }
+        if (stale && !opts.dry) await stopRunner(runId, task).catch(() => {});
         out.push({ task, node, run_id: runId, pid, started, changed, restarted: stale && !opts.dry && !liveRunnerPid(runId), why });
       }
       if (jsonOf(opts)) return console.log(JSON.stringify(out, null, 2));
@@ -361,18 +359,14 @@ export function registerLineTrialCommands(line: Command, deps: PublishDeps): voi
     .action(async (only: string[], opts: { project?: string; dry?: boolean; json?: boolean }) => {
       const r: { project: string; ended: string[]; cards_closed?: string[]; closed: Array<{ task: string; status: string; run_id: string; run_status: string; workflow_name: string; project_path: string | null; runner_device: string | null }> } =
         await post("/cli/line/trial/sweep", { project: projectOf(opts), ...(opts.dry ? { dry: true } : {}), ...(only.length ? { only } : {}) });
-      const [{ liveRunnerPid }, { releaseRunWorktree, runHandsVia }, { deviceId }] = await Promise.all([import("./workflow/runResume.js"), import("./lineTrialBranch.js"), import("./remote/device.js")]);
+      const [{ stopRunner }, { releaseRunWorktree, runHandsVia }, { deviceId }] = await Promise.all([import("./workflow/runResume.js"), import("./lineTrialBranch.js"), import("./remote/device.js")]);
       const released: Array<{ task: string; slug: string; committed: boolean }> = [];
       for (const c of r.closed) {
         const here = c.runner_device === deviceId() && !!c.project_path && fs.existsSync(c.project_path);
         const over = c.run_status === "failed" || c.run_status === "completed" || (opts.dry && r.ended.includes(c.task));
         if (!here || !over || (only.length && !only.includes(c.task))) continue;
         // A runner that still holds the run (it has not read the cancel yet) is stopped before its worktree goes.
-        const pid = liveRunnerPid(c.run_id);
-        if (pid && !opts.dry) {
-          process.kill(pid, "SIGTERM");
-          for (let i = 0; i < 50 && liveRunnerPid(c.run_id); i++) await new Promise((res) => setTimeout(res, 100));
-        }
+        if (!opts.dry) await stopRunner(c.run_id, c.task).catch(() => {});
         const done = await releaseRunWorktree(c.project_path!, { name: c.workflow_name }, c.task, !!opts.dry, runHandsVia(post))
           .catch((e) => { console.error(`${c.task}: ${e.message}`); return null; });
         if (done) released.push({ task: c.task, ...done });
@@ -399,13 +393,8 @@ export function registerLineTrialCommands(line: Command, deps: PublishDeps): voi
         runId = cards.find((c) => c.short_id === card)?.run_id ?? runId;
       }
       if (!runId) fail(`No trial card ${card}`);
-      const { liveRunnerPid } = await import("./workflow/runResume.js");
-      const pid = liveRunnerPid(runId);
-      if (pid) {
-        process.kill(pid, "SIGTERM");
-        for (let i = 0; i < 50 && liveRunnerPid(runId); i++) await new Promise((r) => setTimeout(r, 100));
-        if (liveRunnerPid(runId)) fail(`The runner waiting on ${card} (pid ${pid}) did not stop`);
-      }
+      const { stopRunner } = await import("./workflow/runResume.js");
+      const pid = await stopRunner(runId, card).catch((e: Error) => fail(e.message));
       const result = await post("/cli/line/trial/rebuild", { card, ...(options.from ? { from: options.from } : {}) });
       if (options.json) return console.log(JSON.stringify({ ...result, stopped_runner: pid ?? null }, null, 2));
       console.log(`${result.short_id}: rebuilding on main (${result.stale}). Its run resumes at Up to date on its machine.`);

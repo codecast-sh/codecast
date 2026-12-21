@@ -110,6 +110,33 @@ export function expandCommandStdinDashes(cmd: Command, readStdin: () => string =
     return at < 0 ? Infinity : at;
   };
   const options = cmd.options.filter((opt) => takesStdinDash(opt.description)).sort((a, b) => written(a) - written(b));
+
+  // Commander keeps a positional past the declared ones and drops it, so a
+  // `- <<'EOF'` written after `cast trigger update <id>` reported success
+  // while the heredoc went nowhere. A command that reads stdin through named
+  // options says which one to use instead.
+  const declared = cmd.registeredArguments;
+  const takesRest = declared.length > 0 && declared[declared.length - 1].variadic;
+  if (!takesRest && options.length > 0 && cmd.args.slice(declared.length).includes("-")) {
+    const flags = options.map((opt) => `${opt.long ?? opt.short} -`).join(", ");
+    // `cast trigger add "Title" - <<EOF` puts the title where the prompt goes and means the prompt from stdin. When a
+    // positional that takes '-' holds text and the command has a --title option for it, say so, since naming only
+    // the stdin options sent agents to `--title -`, which reads the wrong field. A positional that is itself the
+    // title (`task create "Title" -`) keeps the option-first message: its body goes through an option.
+    // The positional just before the stray '-' is the one it was meant for (`project remember pj-x "Title" -` means
+    // <fact>, not <project-or-fact>), so take the last filled one that takes '-'.
+    let stdinArg = -1;
+    declared.forEach((arg, i) => { if (takesStdinDash(arg.description) && cmd.args[i] !== undefined) stdinArg = i; });
+    const titleOpt = cmd.options.find((opt) => opt.attributeName() === "title");
+    if (stdinArg >= 0 && cmd.args[stdinArg] !== "-" && titleOpt && declared[stdinArg].name() !== "title") {
+      const name = `<${declared[stdinArg].name()}>`;
+      // Whole, never cut: the agent copies the suggested --title value as it stands.
+      const text = JSON.stringify(String(cmd.args[stdinArg]));
+      throw new Error(`error: a lone '-' here is an extra argument, and \`${cmd.name()}\` would ignore it. ${name} already holds ${text}. If that is the title, pass it as ${titleOpt.long} ${text} and write '-' in place of ${name} to read ${name} from stdin; to read an option from stdin: ${flags}`);
+    }
+    throw new Error(`error: a lone '-' here is an extra argument, and \`${cmd.name()}\` would ignore it. To read stdin, pass it to the option: ${flags}`);
+  }
+
   for (const opt of options) {
     const key = opt.attributeName();
     slots.push({ get: () => cmd.getOptionValue(key), set: (v) => cmd.setOptionValue(key, v), label: opt.long ?? opt.short });

@@ -101,10 +101,23 @@ describe("every catalog snippet is wired into the CLI", () => {
     // Two mechanisms keep an installed section current, and a snippet needs
     // only one: refreshEnabledSnippets() reinstalls every enabled section on
     // `cast update`, and some snippets additionally carry a version-gated
-    // re-check. Browser has both. (Not asserted for the whole catalog — forks,
-    // for one, relies on the refresh path alone and never writes its version
-    // key, so a blanket rule here would encode an invariant that is not real.)
+    // re-check. Browser has both. The section snippets get both from the
+    // SECTION_SNIPPET_VERSIONS table (snippets.sections.test.ts pins it).
     expect(indexSource).toContain("config.browser_enabled && config.browser_version");
     expect(indexSource).toContain("if (config.browser_enabled) installBrowserSnippet(true)");
+  });
+
+  test("every enabled snippet is refreshed when the binary updates", () => {
+    // `cast update` and the daemon's automatic update both run
+    // refreshEnabledSnippets(); setup's stale check runs only on `cast setup`.
+    // A snippet missing from the refresh keeps the text it was first installed
+    // with: decide and state sat on their August bodies for months this way.
+    const start = indexSource.indexOf("async function refreshEnabledSnippets(");
+    const refresh = indexSource.slice(start, indexSource.indexOf("\n}\n", start));
+    const sectionTable = indexSource.slice(indexSource.indexOf("const SECTION_SNIPPET_VERSIONS"), indexSource.indexOf("};", indexSource.indexOf("const SECTION_SNIPPET_VERSIONS")));
+    const missing = SNIPPET_CATALOG.filter(
+      (s) => !refresh.includes(`config.${s.enabledKey}`) && !sectionTable.includes(`  ${s.slug}:`),
+    ).map((s) => s.slug);
+    expect(missing).toEqual([]);
   });
 });

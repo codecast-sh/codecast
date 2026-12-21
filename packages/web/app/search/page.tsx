@@ -29,6 +29,7 @@ import { lineAuthorFor } from "../../lib/chatViews";
 import { ChatAuthorFace } from "../../components/chat/ChatAuthorFace";
 import { useChatAuthorLookups } from "../../hooks/useChatSync";
 import { teamMembersOf } from "../../lib/activeTeam";
+import { pageOpenUrl } from "../../lib/publishedPageUrls";
 
 // Right-click payloads: a session header row or one message match inside it.
 type SearchCtxPayload =
@@ -171,7 +172,7 @@ export default function SearchPage() {
   const cap = tab === "all" ? ALL_CAP : SEARCH_KIND_CAP;
   const chatCap = tab === "all" ? ALL_CAP : chatHits.length;
   const nav: Array<{ key: string; href: string; external?: boolean; session?: SessionHitRow }> = [
-    ...showObjects.flatMap((g) => g.hits.slice(0, cap).map((h) => ({ key: `${g.kind}:${h.key}`, href: h.href, external: h.external }))),
+    ...showObjects.flatMap((g) => g.hits.slice(0, cap).map((h) => ({ key: `${g.kind}:${h.key}`, href: h.kind === "page" ? pageOpenUrl(h.key, h.href) : h.href, external: h.external }))),
     ...(showChat ? chatHits.slice(0, chatCap).map((h) => ({ key: `chat:${h._id}`, href: h.permalink })) : []),
     ...(showSessions ? sessionRows.map((r) => ({ key: `session:${r.conversationId}`, href: hrefFor(r, r.matches?.[0]?.messageId), session: r })) : []),
   ];

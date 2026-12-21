@@ -14,6 +14,15 @@ export function parsePollMessage(content: string): PollMessage | null {
   return null;
 }
 
+export function selectDialogOption(options: ReadonlyArray<{ label: string }>, key: string, display?: string) {
+  if (display === undefined) return options[Number(key) - 1];
+  if (typeof display !== "string") return undefined;
+  const cleanLabel = (label: string) => label.trim().replace(/ \(Recommended\)$/, "").trimEnd();
+  const wanted = cleanLabel(display);
+  const matches = options.filter(option => cleanLabel(option.label) === wanted);
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
 // A free-text answer to an AskUserQuestion menu. Claude Code's question menu has no
 // inline text slot, so the only way to enter free text is to decline the whole menu
 // (Escape) and type the answer at the prompt — which discards every menu selection. The

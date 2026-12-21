@@ -1,4 +1,4 @@
-// /confirm, where the desktop app and the phone send a Touch ID confirmation:
+// /confirm, where the desktop app and the phone send a passkey confirmation:
 // with no codecast session it reads the challenge by id, runs the passkey
 // ceremony the challenge asks for (an assertion, or a first passkey) and
 // finishes it; a used or expired challenge says so; an agent's tab gets a
@@ -29,6 +29,7 @@ const restoreGlobals = replaceGlobals({
 });
 
 let challenge: any;
+let reply: any = { granted: true };
 const actions: { name: string; args: any }[] = [];
 const convex = await import("convex/react");
 mock.module("convex/react", () => ({
@@ -37,7 +38,7 @@ mock.module("convex/react", () => ({
   useConvex: () => ({
     action: async (ref: any, args: any) => {
       actions.push({ name: getFunctionName(ref), args });
-      return { granted: true };
+      return reply;
     },
   }),
 }));
@@ -74,6 +75,7 @@ async function mount() {
 }
 
 beforeEach(() => {
+  reply = { granted: true };
   actions.length = 0;
   ceremonies.length = 0;
   sessionStorage.clear();
@@ -95,7 +97,7 @@ describe("/confirm", () => {
   test("an enrollment challenge creates the passkey and stores it", async () => {
     challenge = { ...PENDING, purpose: "register", action: undefined, label: undefined, options: { challenge: "Y2g", rp: { id: "codecast.sh", name: "Codecast" }, user: { id: "dQ", name: "a", displayName: "a" }, pubKeyCredParams: [{ type: "public-key", alg: -7 }] } };
     const m = await mount();
-    expect(m.container.querySelector("h1")!.textContent).toBe("Set up Touch ID");
+    expect(m.container.querySelector("h1")!.textContent).toBe("Add a passkey");
     await act(async () => (m.container.querySelector("[data-confirm-run]") as HTMLButtonElement).click());
     expect(ceremonies).toEqual(["create"]);
     expect(actions.map((a) => a.name)).toEqual(["passkeys:registrationFinish"]);
@@ -126,5 +128,52 @@ describe("/confirm", () => {
     await act(async () => window.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter" })));
     expect(ceremonies).toEqual([]);
     await m.unmount();
+  });
+
+  // ct-112226: the query answers "pending" until its row changes, so the page must read expires_at itself.
+  test("a challenge still reported pending but past its expires_at shows expired at once and runs nothing", async () => {
+    challenge = { ...PENDING, expires_at: Date.now() - 1000 };
+    const m = await mount();
+    expect(m.container.querySelector("h1")!.textContent).toBe("This confirmation expired");
+    expect(m.container.querySelector("[data-confirm-run]")).toBeNull();
+    await act(async () => window.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter" })));
+    expect(ceremonies).toEqual([]);
+    expect(actions).toEqual([]);
+    await m.unmount();
+  });
+
+  test("a page left open switches to expired on its own once expires_at passes", async () => {
+    challenge = { ...PENDING, expires_at: Date.now() + 80 };
+    const m = await mount();
+    expect(m.container.querySelector("[data-confirm-run]")).not.toBeNull();
+    await act(() => new Promise((r) => setTimeout(r, 250)));
+    expect(m.container.querySelector("h1")!.textContent).toBe("This confirmation expired");
+    expect(m.container.querySelector("[data-confirm-run]")).toBeNull();
+    await act(async () => window.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter" })));
+    expect(ceremonies).toEqual([]);
+    expect(actions).toEqual([]);
+    await m.unmount();
+  });
+
+  test("a refused press keeps its reason on the card and leaves the pending state", async () => {
+    challenge = PENDING;
+    reply = { error: "This confirmation expired: start again" };
+    const m = await mount();
+    await act(async () => (m.container.querySelector("[data-confirm-run]") as HTMLButtonElement).click());
+    expect(actions.map((a) => a.name)).toEqual(["passkeys:presenceFinish"]);
+    expect(m.container.textContent).toContain("This confirmation expired: start again");
+    expect(m.container.querySelector("[data-confirm-run]")).toBeNull();
+    await m.unmount();
+  });
+
+  test("expired and nothing-to-confirm each offer a control back into Codecast", async () => {
+    for (const c of [{ purpose: "presence", status: "expired", action: "approve", expires_at: 0 }, null]) {
+      challenge = c;
+      const m = await mount();
+      const link = m.container.querySelector("a[href]") as HTMLAnchorElement | null;
+      expect(link).not.toBeNull();
+      expect(new URL(link!.href).origin).toBe("https://codecast.sh");
+      await m.unmount();
+    }
   });
 });

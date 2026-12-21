@@ -31,7 +31,7 @@ export async function isRunnerOrOwner(ctx: Ctx, conv: any, userId: Id<"users">):
   const me = userId.toString();
   if (conv.user_id?.toString() === me) return true;
   if (conv.owner_user_id?.toString() === me) return true;
-  return await isSessionOwner(ctx, conv._id, userId);
+  return await isSessionOwner(ctx, conv._id, userId, conv);
 }
 
 async function findHide(ctx: Ctx, userId: Id<"users">, conversationId: Id<"conversations">) {
@@ -39,6 +39,11 @@ async function findHide(ctx: Ctx, userId: Id<"users">, conversationId: Id<"conve
     .query("inbox_hides")
     .withIndex("by_user_conversation", (q: any) => q.eq("user_id", userId).eq("conversation_id", conversationId))
     .first();
+}
+
+/** Whether hideConversationForViewer would hide `conv` for `userId`: a session they can see and neither run nor own. */
+export async function mayHideForViewer(ctx: Ctx, userId: Id<"users">, conv: any): Promise<boolean> {
+  return !!conv && !(await isRunnerOrOwner(ctx, conv, userId)) && (await canAccessConversation(ctx, userId, conv));
 }
 
 /**
@@ -53,8 +58,7 @@ export async function hideConversationForViewer(
   kind: ViewerHideKind,
   at: number = Date.now(),
 ): Promise<boolean> {
-  if (!conv || (await isRunnerOrOwner(ctx, conv, userId))) return false;
-  if (!(await canAccessConversation(ctx, userId, conv))) return false;
+  if (!(await mayHideForViewer(ctx, userId, conv))) return false;
   const existing = await findHide(ctx, userId, conv._id);
   if (existing) await ctx.db.patch(existing._id, { kind, at });
   else await ctx.db.insert("inbox_hides", { user_id: userId, conversation_id: conv._id, kind, at });

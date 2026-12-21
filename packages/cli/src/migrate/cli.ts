@@ -8,6 +8,8 @@
  *                                                 of your laptops and resume it in
  *                                                 its checkout there (the web's Run
  *                                                 on this device)
+ *   cast migrate move [session] --dir <path>      move a session into another folder, and
+ *                                                 so its workspace (convex folderMove.ts)
  *   cast migrate ls                               recent batches
  *   cast migrate show <batch>                     one batch, row by row
  *   cast migrate cancel <batch>                   cancel its queued rows
@@ -20,15 +22,17 @@
  */
 
 import type { Command } from "commander";
-import { commandGroup } from "../commandGroups.js";
+import { commandGroup } from "../commandGroupLookup.js";
 import { deviceId as localDeviceId } from "../remote/device.js";
 import { convexClient } from "../remote/cli.js";
 import { randomUUID } from "node:crypto";
+import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { MoveRehearsal } from "@codecast/shared/contracts/moveRehearsal";
 import type { BroughtPath } from "../remote/session-move.js";
 import { bringsByDefault } from "@codecast/shared/contracts/moveRehearsal";
+import { DAEMON_COMMAND_TTL_MS } from "@codecast/shared/contracts";
 import { humanizeConvexError } from "@codecast/shared/contracts/convexErrors";
 import { createRunnerIo } from "./io.js";
 import { hostResolver } from "./hosts.js";
@@ -37,6 +41,8 @@ import { exitIfPolicyBlocks } from "../config/managedPolicy.js";
 import { formatBytes, rehearseMove, unreachableRehearsal } from "./rehearse.js";
 import { awaitCommand, runBatch } from "./runner.js";
 import { exitNotFound, wrongKindIdError } from "../argChecks.js";
+import { getGitLocation } from "../gitLocation.js";
+import { sessionIdFromEnv } from "../sessionIdentity.js";
 
 
 /** The team's machines, read only when a --to/--from names none of yours. */
@@ -58,8 +64,37 @@ function deviceName(devices: any[], id: string | null | undefined): string {
 }
 
 /** The one device `needle` names; otherwise say why not, list the candidates, and exit. */
-// How long `move` waits for an online destination to answer its resume.
+// How long `move` waits for an online destination to answer its resume, unless --wait says otherwise.
 const MOVE_ANSWER_MS = 60_000;
+
+/** Where a `move --to` stands when the command stops waiting. */
+export type MoveState = "resumed" | "failed" | "starting" | "queued";
+
+export function moveState(status: { executed_at: number | null; claimed_at: number | null; error: string | null } | null): MoveState {
+  if (status?.executed_at) return status.error ? "failed" : "resumed";
+  return status?.claimed_at ? "starting" : "queued";
+}
+
+/**
+ * What `move --to` says about its outcome. A move the destination has not run
+ * yet is queued, not failed: its resume waits there for DAEMON_COMMAND_TTL_MS,
+ * and after that the next message sent to the session starts it there.
+ */
+export function moveOutcomeLines(session: string, name: string, state: MoveState, opts: { online: boolean; error?: string | null }): string[] {
+  const ttl = `${DAEMON_COMMAND_TTL_MS / 60_000} min`;
+  const check = `  check: cast sessions ${session}`;
+  switch (state) {
+    case "resumed": return [`${session} → resumed on ${name}`];
+    case "failed": return [`${session} → moved, but ${name} could not resume it: ${opts.error}`];
+    case "starting": return [`${session} → moving: ${name} picked it up and is still starting it`, check];
+    case "queued": return [
+      opts.online
+        ? `${session} → queued on ${name}: it has not picked the move up yet. The session starts there once it does, or, if ${ttl} pass first, with the next message sent to it`
+        : `${session} → queued on ${name}, which is offline: the session starts there if ${name} is back within ${ttl}, else with the next message sent to it`,
+      check,
+    ];
+  }
+}
 
 
 function printBatch(b: any, devices: any[]): void {
@@ -83,6 +118,55 @@ export function printRehearsal(r: MoveRehearsal, title: string): void {
   if (absent.length) console.log(`  host lacks ${absent.join(", ")}`);
   for (const m of r.machine) console.log(`  machine    ${m}`);
   if (!r.blockers.length && !r.missing.length && !absent.length && !r.machine.length && !r.services.some((s) => s.running)) console.log("  nothing missing on the host");
+}
+
+/**
+ * `move`'s arguments: exactly one of --to/--dir. --to names its session;
+ * --dir defaults to the session this shell runs in, takes no --take, and must
+ * be a folder on this machine (`~/` expanded, symlinks resolved, so another
+ * spelling of the session's own folder is refused as that folder).
+ */
+export function moveArgs(
+  session: string | undefined,
+  opts: { to?: string; dir?: string; take?: boolean },
+  cwd: string,
+  env: NodeJS.ProcessEnv = process.env,
+): { session: string; to: string } | { session: string; dir: string } | { error: string } {
+  if (!!opts.to === !!opts.dir) return { error: "name exactly one destination: --to <device> or --dir <path>" };
+  if (opts.to) return session ? { session, to: opts.to } : { error: "name the session to move to --to (its short id)" };
+  if (opts.take) return { error: "--take moves a session onto another account's machine; it goes with --to, not --dir" };
+  const ref = session || sessionIdFromEnv(env);
+  if (!ref) return { error: "name the session to move (its short id): this shell is not inside a session" };
+  const raw = opts.dir!;
+  const home = env.HOME || os.homedir();
+  let dir = path.resolve(cwd, raw === "~" ? home : raw.startsWith("~/") ? path.join(home, raw.slice(2)) : raw);
+  try {
+    dir = fs.realpathSync(dir);
+    if (!fs.statSync(dir).isDirectory()) return { error: `${dir}: no folder there` };
+  } catch {
+    return { error: `${dir}: no folder there` };
+  }
+  return { session: ref, dir };
+}
+
+/** `move --dir`: the server moves the session (convex folderMove.moveToFolder), now or once its card is answered. */
+async function moveToFolder(session: string, dir: string, json: boolean): Promise<void> {
+  const location = await getGitLocation(dir);
+  const { client, token, api } = await convexClient();
+  let res: any;
+  try {
+    res = await client.mutation(api.folderMove.moveToFolder, { api_token: token, session, dir, git_root: location?.root, git_remote_url: location?.remoteUrl });
+  } catch (err) {
+    console.error(`${session}: ${humanizeConvexError(err)}`);
+    process.exit(1);
+  }
+  if (json) { console.log(JSON.stringify(res, null, 2)); return; }
+  const card = res.card ? ` (${res.card.short_id ?? res.card.id})` : "";
+  if (res.moved) {
+    console.log(`moved to ${res.dir}, in ${res.workspace}: the agent restarts there${res.card ? `; the card${card} offers to move it back` : ""}`);
+  } else {
+    console.log(`waiting on ${res.waiting_on}'s answer on the card${card} to move it to ${res.workspace}; end your turn`);
+  }
 }
 
 export function registerMigrateCommand(program: Command): void {
@@ -110,8 +194,9 @@ export function registerMigrateCommand(program: Command): void {
     .option("--wait <minutes>", "How long to wait for a mid-turn session to finish before interrupting it", "10")
     .option("--concurrency <n>", "Sessions transferred in parallel", "2")
     .option("--bring <path...>", "Also bring these repositories or folders to the host (cast migrate rehearse names the ones a session works in)")
+    .option("--leave-files", "Back from a cloud host: bring the conversation and leave the host checkout's files there, for a checkout other sessions also change")
     .option("--json", "Machine-readable")
-    .action(async (sessions: string[], opts: { to: string; label?: string; from?: string; project?: string; all?: boolean; dryRun?: boolean; wait: string; concurrency: string; bring?: string[]; json?: boolean }) => {
+    .action(async (sessions: string[], opts: { to: string; label?: string; from?: string; project?: string; all?: boolean; dryRun?: boolean; wait: string; concurrency: string; bring?: string[]; leaveFiles?: boolean; json?: boolean }) => {
       const { client, token, api } = await convexClient();
       const devices: any[] = await client.query(api.devices.listDevices, { api_token: token });
       const to = await pickOwnDevice(devices, opts.to, "--to", teamMachines(client, api, token));
@@ -132,6 +217,7 @@ export function registerMigrateCommand(program: Command): void {
         wait_for_idle_ms: Math.max(0, Number(opts.wait) || 0) * 60_000,
         concurrency: Number(opts.concurrency) || 2,
         ...(opts.bring?.length ? { bring_paths: opts.bring.map((p) => path.resolve(p)) } : {}),
+        ...(opts.leaveFiles ? { leave_files: true } : {}),
         dry_run: !!opts.dryRun,
       });
       if (opts.json) { console.log(JSON.stringify(res, null, 2)); if (!res.batch_id && !res.dry_run) process.exit(1); return; }
@@ -161,15 +247,28 @@ export function registerMigrateCommand(program: Command): void {
     });
 
   migrate
-    .command("move <session>")
-    .description("Re-home one session onto another of your laptops and resume it there in its checkout of the same repo (the web's Run on this device). Interrupts a turn in progress; for a cloud host use `start`")
-    .requiredOption("--to <device>", "Destination: a device id (prefix) or label substring (cast remote hosts lists the cloud hosts)")
-    .option("--take", "Also move a session another account runs, or onto a team machine: it then runs and bills under the destination's account")
+    .command("move [session]")
+    .description("Move a session: onto another of your laptops (--to), resuming it there in its checkout of the same repo (the web's Run on this device), or into another folder (--dir), and so the workspace that folder belongs to. With --dir the session defaults to this one. Interrupts a turn in progress; for a cloud host use `start`")
+    .option("--to <device>", "Destination: a device id (prefix) or label substring (cast remote hosts lists the cloud hosts)")
+    .option("--dir <path>", "Destination folder on this machine: the session restarts there, in the workspace the folder maps to (into a team waits on your card)")
+    .option("--take", "With --to: also move a session another account runs, or onto a team machine: it then runs and bills under the destination's account")
+    .option("--wait <seconds>", `With --to: how long to wait for the destination to start the session (default ${MOVE_ANSWER_MS / 1000}, 0 when it is offline; at most ${DAEMON_COMMAND_TTL_MS / 1000}). A move it has not started by then is queued, not failed`)
     .option("--json", "Machine-readable")
-    .action(async (session: string, opts: { to: string; take?: boolean; json?: boolean }) => {
+    .addHelpText("after", "\nExamples:\n  cast migrate move jx7c6zk --to macbook\n  cast migrate move --dir ~/code/sit        # this session, into the folder its work belongs in")
+    .action(async (sessionArg: string | undefined, opts: { to?: string; dir?: string; take?: boolean; wait?: string; json?: boolean }) => {
+      const args = moveArgs(sessionArg, opts, process.cwd());
+      if ("error" in args) {
+        console.error(args.error);
+        process.exit(1);
+      }
+      const session = args.session;
+      if ("dir" in args) {
+        await moveToFolder(session, args.dir, opts.json === true);
+        return;
+      }
       const { client, token, api } = await convexClient();
       const devices: any[] = await client.query(api.devices.listDevices, { api_token: token });
-      const to = await pickOwnDevice(devices, opts.to, "--to", teamMachines(client, api, token));
+      const to = await pickOwnDevice(devices, args.to, "--to", teamMachines(client, api, token));
       if (to.is_remote) exitIfPolicyBlocks("cloud_hosts_disabled");
       const name = deviceName(devices, to.device_id);
       if (to.is_remote) {
@@ -184,26 +283,21 @@ export function registerMigrateCommand(program: Command): void {
         console.error(`${session}: ${message}${/another account|team machine/.test(message) ? " (pass --take to move it anyway)" : ""}`);
         process.exit(1);
       }
-      // The destination answers the resume when it runs it; an offline one
-      // runs it when it comes back.
-      const outcome = to.online
-        ? await awaitCommand({
-            commandStatus: (id) => client.query(api.sessionMigrations.commandStatus, { api_token: token, command_id: id }),
-            now: () => Date.now(),
-            sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
-          }, moved.command_id, MOVE_ANSWER_MS)
+      // The destination answers the resume when it runs it. An offline one is
+      // not waited on unless --wait asks.
+      const commandStatus = (id: string) => client.query(api.sessionMigrations.commandStatus, { api_token: token, command_id: id });
+      const waitMs = opts.wait !== undefined ? Math.min(Math.max(0, Number(opts.wait) || 0) * 1000, DAEMON_COMMAND_TTL_MS) : to.online ? MOVE_ANSWER_MS : 0;
+      const outcome = waitMs > 0
+        ? await awaitCommand({ commandStatus, now: () => Date.now(), sleep: (ms) => new Promise((r) => setTimeout(r, ms)) }, moved.command_id, waitMs)
         : null;
-      const state = !to.online ? "queued" : !outcome ? "sent" : outcome.error ? "failed" : "resumed";
+      const status = outcome ?? await commandStatus(moved.command_id);
+      const state = moveState(status);
       if (opts.json) {
-        console.log(JSON.stringify({ ...moved, device_id: to.device_id, state, ...(outcome?.error ? { error: outcome.error } : {}) }, null, 2));
+        console.log(JSON.stringify({ ...moved, device_id: to.device_id, device_online: !!to.online, state, ...(status?.error ? { error: status.error } : {}) }, null, 2));
       } else {
-        const tail = {
-          queued: `queued: ${name} is offline and resumes it when it comes back`,
-          sent: `${name} has not answered within ${MOVE_ANSWER_MS / 1000}s`,
-          failed: `moved, but ${name} could not resume it: ${outcome?.error}`,
-          resumed: `resumed on ${name}`,
-        }[state];
-        console.log(`${session} → ${tail}${moved.cross_user ? " (now runs under the destination's account)" : ""}`);
+        const [first, ...rest] = moveOutcomeLines(session, name, state, { online: !!to.online, error: status?.error });
+        console.log(`${first}${moved.cross_user ? " (now runs under the destination's account)" : ""}`);
+        for (const line of rest) console.log(line);
       }
       if (state === "failed") process.exit(1);
     });

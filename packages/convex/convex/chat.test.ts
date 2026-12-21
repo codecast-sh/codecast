@@ -1,6 +1,7 @@
 import { describe, expect, setSystemTime, test } from "bun:test";
 import { getFunctionName } from "convex/server";
 import { makeFakeDb, schemaIndexes, type FakeDbOptions } from "./testDb";
+import { purgeChatMembership } from "./lib/chatMembershipPurge";
 import {
   addChannelMembers,
   appendVoiceTranscript,
@@ -30,7 +31,6 @@ import {
   removeChannelMember,
   patchChat,
   postCallDigest,
-  purgeChatMembership,
   replyAsAnchor,
   repairMissingOriginSession,
   searchMessages,
@@ -45,7 +45,8 @@ import {
 import schema from "./schema";
 import { dmKeyFor, dmOtherIds } from "@codecast/shared/chat";
 import { isMachineDeliveredMessage } from "@codecast/shared/contracts";
-import { listMine, markAllRead, markRead as markThreadReadMine, unreadCount } from "./threads";
+import { listMine, markAllRead, markRead as markThreadReadMine } from "./threads";
+import { forYouCount } from "./testThreads";
 import { backfillThreadReads } from "./threadReads";
 import { PREFERENCE_MAP } from "./notificationRouter";
 import { ENTITY_TYPE, NOTIFICATION_TYPE } from "./lib/notificationTypes";
@@ -930,6 +931,33 @@ describe("searchMessages", () => {
     const [hit] = (await call(searchMessages, ctx, { team_id: TEAM, q: "revival" })).results;
     expect(hit.external_author?.name).toBe("Faith Woods");
     expect(hit.external?.user).toBe("U123");
+  });
+
+  test("cast chat read --since names the person behind a Slack line, not the bridge bot", async () => {
+    const BRIDGE = "user-bridge" as any;
+    const slack = { provider: "slack", direction: "inbound", workspace: "T1", channel: "C1" };
+    const line = (id: string, at: number, extra: Record<string, unknown>) => ({
+      _id: id, team_id: TEAM, channel_id: CHANNEL, user_id: BRIDGE, content: id, created_at: at, updated_at: at, ...extra,
+    });
+    const ctx = context(ALICE, {
+      users: [...users(), { _id: BRIDGE, name: "Acme (Slack)", is_bot: true, bot_kind: "slack" }],
+      chat_messages: [
+        line("memex", 10, { external: { ...slack, ts: "1", user: "U1" }, external_author: { name: "Alex Green" } }),
+        line("deals", 11, { external: { ...slack, ts: "2", user: "U2" }, external_author: { name: "Deal Bot", is_bot: true } }),
+        line("mapped", 12, { user_id: ALICE, external: { ...slack, ts: "3", user: "U3" } }),
+        line("typed", 13, { user_id: ALICE }),
+        // Typed in codecast and posted out to Slack: stamped, but not from Slack.
+        line("sent out", 14, { user_id: ALICE, external: { ...slack, direction: "outbound", ts: "4" } }),
+      ],
+    });
+    const { lines } = await collectLinesSince(ctx, ALICE, [CHANNEL], 0, 20);
+    expect(lines.map((l) => [l.text, l.author_name, l.is_bot, l.is_agent, l.via])).toEqual([
+      ["memex", "Alex Green", false, false, "slack"],
+      ["deals", "Deal Bot", true, true, "slack"],
+      ["mapped", "Alice", false, false, "slack"],
+      ["typed", "Alice", false, false, undefined],
+      ["sent out", "Alice", false, false, undefined],
+    ]);
   });
 
   test("a caller outside the team searches nothing", async () => {
@@ -2676,12 +2704,12 @@ describe("the Threads inbox", () => {
     const ctx = context(ALICE);
     const root = await call(sendMessage, ctx, { channel_id: CHANNEL, content: "question" });
     // A root with no replies is not a thread: nobody's inbox holds it yet.
-    expect((await listThreads(ctx, { team_id: TEAM })).entries).toEqual([]);
+    expect((await listThreads(ctx, {})).entries).toEqual([]);
 
     const bob = as(ctx, BOB);
     await reply(bob, root.message_id);
 
-    const alice = await listThreads(ctx, { team_id: TEAM });
+    const alice = await listThreads(ctx, {});
     expect(alice.entries.length).toBe(1);
     expect(alice.entries[0].unread).toBe(1);
     expect(String(alice.entries[0].root_id)).toBe(String(root.message_id));
@@ -2691,7 +2719,7 @@ describe("the Threads inbox", () => {
     expect(alice.entries[0].last_reply.preview).toBe("a reply");
 
     // Bob wrote the reply: his copy is filed AND read.
-    const bobs = await listThreads(bob, { team_id: TEAM });
+    const bobs = await listThreads(bob, {});
     expect(bobs.entries.length).toBe(1);
     expect(bobs.entries[0].unread).toBe(0);
   });
@@ -2702,16 +2730,16 @@ describe("the Threads inbox", () => {
     const bob = as(ctx, BOB);
     await reply(bob, root.message_id);
 
-    expect((await call(unreadCount, ctx, { team_id: TEAM }))).toBe(1);
+    expect((await forYouCount(ctx))).toBe(1);
     await call(markThreadReadMine, ctx, { kind: "chat", root_key: root.message_id });
-    expect((await call(unreadCount, ctx, { team_id: TEAM }))).toBe(0);
-    expect((await listThreads(ctx, { team_id: TEAM })).entries[0].unread).toBe(0);
+    expect((await forYouCount(ctx))).toBe(0);
+    expect((await listThreads(ctx, {})).entries[0].unread).toBe(0);
 
     await reply(bob, root.message_id, "more");
-    expect((await call(unreadCount, ctx, { team_id: TEAM }))).toBe(1);
+    expect((await forYouCount(ctx))).toBe(1);
     // One sweep clears everything.
     await call(markAllRead, ctx, { team_id: TEAM });
-    expect((await call(unreadCount, ctx, { team_id: TEAM }))).toBe(0);
+    expect((await forYouCount(ctx))).toBe(0);
   });
 
   test("being mentioned in a reply starts following the thread", async () => {
@@ -2721,7 +2749,7 @@ describe("the Threads inbox", () => {
     await reply(bob, root.message_id, "ask @carol");
 
     const carol = as(ctx, CAROL);
-    const view = await listThreads(carol, { team_id: TEAM });
+    const view = await listThreads(carol, {});
     expect(view.entries.length).toBe(1);
     // Carol never spoke: the whole thread is news to her.
     expect(view.entries[0].unread).toBe(1);
@@ -2733,7 +2761,7 @@ describe("the Threads inbox", () => {
     const bob = as(ctx, BOB);
     await reply(bob, root.message_id, "one");
     await reply(ctx, root.message_id, "two (mine)");
-    const view = await listThreads(ctx, { team_id: TEAM });
+    const view = await listThreads(ctx, {});
     // Replying marked the thread read; the only rows after the mark are Alice's own.
     expect(view.entries[0].unread).toBe(0);
   });
@@ -2745,12 +2773,12 @@ describe("the Threads inbox", () => {
     const second = await call(sendMessage, ctx, { channel_id: CHANNEL, content: "second" });
     await reply(bob, first.message_id);
     await reply(bob, second.message_id);
-    let view = await listThreads(ctx, { team_id: TEAM });
+    let view = await listThreads(ctx, {});
     expect(view.entries.map((e: any) => String(e.root_id)))
       .toEqual([String(second.message_id), String(first.message_id)]);
     // New activity on the older thread moves it back to the top.
     await reply(bob, first.message_id, "bump");
-    view = await listThreads(ctx, { team_id: TEAM });
+    view = await listThreads(ctx, {});
     expect(String(view.entries[0].root_id)).toBe(String(first.message_id));
   });
 
@@ -2774,13 +2802,13 @@ describe("the Threads inbox", () => {
     const bob = as(ctx, BOB);
     const root = await call(sendMessage, bob, { channel_id: PRIV, content: "question" });
     await call(sendMessage, ctx, { channel_id: PRIV, content: "reply", thread_root_id: root.message_id });
-    expect((await listThreads(bob, { team_id: TEAM })).entries.length).toBe(1);
-    expect((await call(unreadCount, bob, { team_id: TEAM }))).toBe(1);
+    expect((await listThreads(bob, {})).entries.length).toBe(1);
+    expect((await forYouCount(bob))).toBe(1);
 
     // Bob leaves the room: the follow rows go with the read row.
     await call(removeChannelMember, bob, { channel_id: PRIV, user_id: BOB });
-    expect((await listThreads(bob, { team_id: TEAM })).entries).toEqual([]);
-    expect((await call(unreadCount, bob, { team_id: TEAM }))).toBe(0);
+    expect((await listThreads(bob, {})).entries).toEqual([]);
+    expect((await forYouCount(bob))).toBe(0);
   });
 
   test("leaving the team purges every follow row", async () => {
@@ -2815,10 +2843,10 @@ describe("the Threads inbox", () => {
       created_at: last.created_at + 1,
       updated_at: last.created_at + 1,
     });
-    let view = await listThreads(ctx, { team_id: TEAM });
+    let view = await listThreads(ctx, {});
     expect(view.entries[0].unread).toBe(2);
     await call(markThreadReadMine, ctx, { kind: "chat", root_key: root.message_id });
-    view = await listThreads(ctx, { team_id: TEAM });
+    view = await listThreads(ctx, {});
     expect(view.entries[0].unread).toBe(0);
     // The sweep survives the same shape: a second error row after the mark.
     messagesIn(ctx).push({
@@ -2833,9 +2861,9 @@ describe("the Threads inbox", () => {
       created_at: last.created_at + 2,
       updated_at: last.created_at + 2,
     });
-    expect((await listThreads(ctx, { team_id: TEAM })).entries[0].unread).toBe(1);
+    expect((await listThreads(ctx, {})).entries[0].unread).toBe(1);
     await call(markAllRead, ctx, { team_id: TEAM });
-    expect((await listThreads(ctx, { team_id: TEAM })).entries[0].unread).toBe(0);
+    expect((await listThreads(ctx, {})).entries[0].unread).toBe(0);
   });
 
   test("the backfill seeds existing threads as READ and reschedules until done", async () => {
@@ -2847,11 +2875,11 @@ describe("the Threads inbox", () => {
     ctx.db._tables.thread_reads.length = 0;
 
     await call(backfillThreadReads, ctx, { kind: "chat" });
-    const view = await listThreads(ctx, { team_id: TEAM });
+    const view = await listThreads(ctx, {});
     expect(view.entries.length).toBe(1);
     // Months of history must not arrive as phantom unread.
     expect(view.entries[0].unread).toBe(0);
-    expect((await call(unreadCount, ctx, { team_id: TEAM }))).toBe(0);
+    expect((await forYouCount(ctx))).toBe(0);
   });
 
   // The deploy-window shims in chat.ts. A web bundle built before threads.ts
@@ -2864,7 +2892,7 @@ describe("the Threads inbox", () => {
       await reply(as(ctx, BOB), root.message_id);
 
       const legacy = await call(listMyThreads, ctx, { team_id: TEAM });
-      const direct = await listThreads(ctx, { team_id: TEAM });
+      const direct = await listThreads(ctx, {});
       expect(legacy.entries.length).toBe(1);
       expect(String(legacy.entries[0].root_id)).toBe(String(root.message_id));
       expect(String(legacy.entries[0]._id)).toBe(String(root.message_id));
@@ -2887,18 +2915,18 @@ describe("the Threads inbox", () => {
       const root = await call(sendMessage, ctx, { channel_id: CHANNEL, content: "question" });
       const bob = as(ctx, BOB);
       await reply(bob, root.message_id);
-      expect((await call(unreadCount, ctx, { team_id: TEAM }))).toBe(1);
+      expect((await forYouCount(ctx))).toBe(1);
 
       const marked = await call(markThreadRead, ctx, { root_id: root.message_id });
       expect(String(marked.root_id)).toBe(String(root.message_id));
       expect(typeof marked.last_read_at).toBe("number");
-      expect((await call(unreadCount, ctx, { team_id: TEAM }))).toBe(0);
+      expect((await forYouCount(ctx))).toBe(0);
 
       await reply(bob, root.message_id, "more");
-      expect((await call(unreadCount, ctx, { team_id: TEAM }))).toBe(1);
+      expect((await forYouCount(ctx))).toBe(1);
       const swept = await call(markAllThreadsRead, ctx, { team_id: TEAM });
       expect(swept.marked).toBe(1);
-      expect((await call(unreadCount, ctx, { team_id: TEAM }))).toBe(0);
+      expect((await forYouCount(ctx))).toBe(0);
     });
   });
 });
@@ -4627,6 +4655,26 @@ describe("session thinking rows", () => {
     // In a channel the hand is still its host, so an @role line reaches the role.
     const line = await call(sendMessage, ctx, { channel_id: CHANNEL, content: "filed", ...asHand });
     expect(messagesIn(ctx).find((m: any) => m._id === line.message_id)).toMatchObject({ user_id: BOB, author_kind: "user" });
+  });
+
+  test("a role's DM lives in the role's team, not the team its host is looking at", async () => {
+    const ctx = context(BOB, seed({
+      conversations: [
+        ...seed().conversations,
+        { _id: "conv-hand", user_id: BOB, session_id: "sess-hand", org_role_id: ROLE, title: "Build · ct-1", status: "active", updated_at: 1, team_id: TEAM, is_private: false },
+      ],
+      session_owners: [...seed().session_owners, { _id: "so-h", conversation_id: "conv-hand", user_id: BOB, added_at: 1 }],
+      team_memberships: [...memberships(), { _id: "m-bob-other", user_id: BOB, team_id: OTHER_TEAM, role: "member" }],
+    }));
+    ctx.db._tables.users.find((u: any) => u._id === BOB).active_team_id = OTHER_TEAM;
+    const asHand = { origin: "agent" as const, origin_session_id: "sess-hand" };
+
+    for (const args of [{ handles: ["alice"] }, { team_id: OTHER_TEAM, handles: ["alice"] }]) {
+      const dm = await call(openDm, ctx, { ...args, ...asHand });
+      expect(dm.team_id).toBe(TEAM);
+      const room = ctx.db._tables.chat_channels.find((c: any) => String(c._id) === String(dm.channel_id));
+      expect(room.team_id).toBe(TEAM);
+    }
   });
 
   test("a room member thinks at channel level; its turn ending closes the row only once it read the line", async () => {

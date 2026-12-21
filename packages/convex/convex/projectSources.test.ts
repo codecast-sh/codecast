@@ -33,11 +33,19 @@ async function seed(opts: { mainSession?: boolean } = {}) {
 const pendingIn = (t: any, conversation: any) =>
   t.run(async (ctx: any) => (await ctx.db.query("pending_messages").collect()).filter((m: any) => String(m.conversation_id) === String(conversation)));
 
-// A line, and the trigger match it schedules (runAfter 0).
+// A line, and the trigger match it schedules (runAfter 0). That job runs on
+// convex-test's real timers, and on a loaded machine it had not started 5 ms
+// later, so the line's run was missing when the test looked: wait until no
+// job scheduled to run at once is still waiting.
 async function say(as: any, channel: any, content: string, extra: Record<string, unknown> = {}) {
   await as.mutation(api.chat.sendMessage, { channel_id: channel, content, ...extra });
-  await new Promise((r) => setTimeout(r, 5));
-  await as.finishInProgressScheduledFunctions();
+  for (let i = 0; i < 1000; i++) {
+    await new Promise((r) => setTimeout(r, 5));
+    await as.finishInProgressScheduledFunctions();
+    const waiting = await as.run(async (ctx: any) => (await ctx.db.system.query("_scheduled_functions").collect())
+      .some((j: any) => j.state.kind === "pending" && j.scheduledTime - j._creationTime < 1000));
+    if (!waiting) return;
+  }
 }
 
 /** Past the coalescing window, the firing the first line scheduled. */
@@ -183,6 +191,32 @@ describe("project sources", () => {
     const task = await t.run((ctx) => ctx.db.get(id));
     expect(task!.status).toBe("paused");
     expect(String(task!.paused_by_project_id)).toBe(String(project));
+  });
+
+  test("a precheck on a project's scheduled trigger has no machine to run on, so the firing is refused and recorded, never run", async () => {
+    const { t, user, project, main } = await seed();
+    const trigger = (precheck?: string) => t.run((ctx) => ctx.db.insert("agent_tasks", {
+      user_id: user, project_id: project, title: "Hourly check", prompt: "Check the intake.", schedule_type: "recurring",
+      interval_ms: 3_600_000, status: "scheduled", run_at: Date.now() - 1, run_count: 0, retry_count: 0, mode: "apply",
+      created_at: Date.now(), ...(precheck ? { precheck } : {}),
+    } as any));
+    // A gate that would pass is refused all the same: it never ran.
+    const gated = await trigger("exit 0");
+    expect(await t.mutation(internal.projectSources.fireProjectTrigger, { task_id: gated })).toBeNull();
+    expect(await pendingIn(t, main)).toHaveLength(0);
+    const { task, skips } = await t.run(async (ctx) => ({
+      task: await ctx.db.get(gated),
+      skips: await ctx.db.query("agent_task_precheck_skips").collect(),
+    }));
+    const reason = "precheck could not run: a project's trigger fires from the server, which has no machine to run it on";
+    expect(skips).toHaveLength(1);
+    expect(skips[0]).toMatchObject({ task_id: gated, command: "exit 0", reason, source: "recurring" });
+    expect(task).toMatchObject({ status: "scheduled", run_count: 0, last_precheck_skip_reason: reason });
+    expect(task!.run_at).toBeGreaterThan(Date.now());
+
+    const plain = await trigger();
+    expect(String(await t.mutation(internal.projectSources.fireProjectTrigger, { task_id: plain }))).toBe(String(main));
+    expect(await pendingIn(t, main)).toHaveLength(1);
   });
 
   test("a line landing after the window's end but before its late firing joins that run", async () => {

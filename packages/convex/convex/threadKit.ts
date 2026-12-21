@@ -1,7 +1,7 @@
 // The kit every Threads kind resolver shares (threads.ts, threadPageCodeKinds.ts):
 // the per-request page cache, the resolver contract, and the Threads badge rule.
 
-import type { ListMinePayload, ThreadLastReply, ThreadRead } from "./threadsTypes";
+import type { ListMinePayload, ThreadInboxEntry, ThreadLastReply, ThreadRead } from "./threadsTypes";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { extractMentionHandles } from "@codecast/shared/chat";
@@ -84,6 +84,8 @@ export type ThreadKindResolver = {
    *  activity. A kind without it never counts (a decision's thread is the
    *  Decisions badge's). */
   forYou?(ctx: ReadCtx, userId: Id<"users">, row: ThreadRead, cache: PageCache): Promise<boolean>;
+  /** Kind-specific fields the entry carries beside the shared ones. */
+  facts?(ctx: ReadCtx, row: ThreadRead, cache: PageCache): Promise<Partial<ThreadInboxEntry>>;
 };
 
 /** Does this text @-name the viewer? */

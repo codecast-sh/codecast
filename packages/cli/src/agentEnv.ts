@@ -110,6 +110,7 @@ export function scrubAgentEnv<T extends Record<string, string | undefined>>(env:
   for (const v of AGENT_SCRUBBED_ENV_VARS) delete env[v];
   delete env[SDK_SESSION_ENV];
   delete env.PASEO_AGENT_ID;
+  delete env.CODECAST_SERVER;
   for (const v of Object.keys(env)) if (v.startsWith("HERDR_")) delete env[v];
   return env;
 }

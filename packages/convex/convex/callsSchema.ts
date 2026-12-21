@@ -148,6 +148,52 @@ export const callTables = {
     nudged_at: v.optional(v.number()),
   }).index("by_run", ["run_id"]),
 
+  // The loop that shows a live huddle's fed agents its shared screen
+  // (callShareFeed.ts), one row per room. `gen` is the current loop, as in
+  // call_recording_loops. `sharing` is who the feed last said was sharing,
+  // so a start or a stop is said once. `kept_thumb` is the last kept frame's
+  // change-test picture (lib/shareFrames.thumbnail, 64x36 luma), `kept_at`
+  // when frames were kept in the last minute (the cap), and `start_pending`
+  // asks the next look for a frame whatever changed (a share began, or an
+  // agent joined mid-share).
+  call_share_feeds: defineTable({
+    room_key: v.string(),
+    transcript_id: v.id("transcripts"),
+    gen: v.number(),
+    looping: v.boolean(),
+    looked_at: v.number(),
+    sharing: v.array(v.string()),
+    start_pending: v.optional(v.boolean()),
+    kept_thumb: v.optional(v.bytes()),
+    kept_at: v.optional(v.array(v.number())),
+    // Fed sessions that take no pictures (a hosted assistant), found once per
+    // call so a share's every look does not ask again.
+    no_frames: v.optional(v.array(v.string())),
+  })
+    .index("by_room", ["room_key"])
+    .index("by_transcript", ["transcript_id"]),
+
+  // What a live huddle's fed agents are told about its shared screen: a share
+  // starting or stopping, and the frames kept of it (a storage object each,
+  // the recording's live picture at `at`). deliverRoutes places each among
+  // the transcript lines it was said beside, the frames as images. A frame
+  // belongs to the recording run it was taken from, so deleting the run
+  // (deleteRecordingRun) or the call deletes its pictures too.
+  call_share_frames: defineTable({
+    transcript_id: v.id("transcripts"),
+    run_id: v.optional(v.id("call_recordings")),
+    at: v.number(),
+    kind: v.union(v.literal("start"), v.literal("frame"), v.literal("stop")),
+    names: v.string(),
+    reason: v.optional(v.union(v.literal("ended"), v.literal("unfilmed"))),
+    storage_id: v.optional(v.id("_storage")),
+    width: v.optional(v.number()),
+    height: v.optional(v.number()),
+    bytes: v.optional(v.number()),
+  })
+    .index("by_transcript_at", ["transcript_id", "at"])
+    .index("by_run", ["run_id"]),
+
   // Text chat alongside a huddle: one thread per room, visible on the call
   // stage and the call page. Keyed by room so the chat works before the
   // huddle has a record; `transcript_id` says which huddle a line belongs to.
@@ -240,13 +286,17 @@ export const callTables = {
     last_mirrored_message_id: v.optional(v.id("messages")),
     // The route's choice, copied: false seats no face or voice for this agent.
     face: v.optional(v.boolean()),
+    // Muted by someone in the call (callFace.setAgentMuted): its voice says
+    // nothing, named or not, and keeps hearing the room. Dies with the feed.
+    muted: v.optional(v.boolean()),
     // When someone last asked this agent for something (a line naming it, or
     // its voice handing it work). Only a reply to such a turn is said aloud;
     // the rest stays in the call's chat (callChat.mirrorAgentTurn).
     addressed_at: v.optional(v.number()),
   })
     .index("by_conversation", ["conversation_id"])
-    .index("by_transcript", ["transcript_id"]),
+    .index("by_transcript", ["transcript_id"])
+    .index("by_room", ["room_key"]),
 
   // A Recall.ai bot sent to a meeting on another platform (meetingBots.ts).
   // The bot's meeting becomes an ordinary call once it is in and recording:
@@ -301,12 +351,24 @@ export const callTables = {
     // bot attends for all of them, and each can read its call (their ids go
     // onto the call's recorded_people when it begins).
     also_for: v.optional(v.array(v.id("users"))),
+    // When the bot told the meeting's chat it is recording, once per bot on
+    // its first in-call status (meetingBotsPresence.announce): outside attendees in
+    // two-party-consent states must hear they are recorded.
+    announced_at: v.optional(v.number()),
+    // When the recovery sweep last read this bot back from Recall
+    // (meetingBots.sweep), so a bot that is quietly in a long meeting is
+    // read once a sweep interval rather than on every pass.
+    checked_at: v.optional(v.number()),
     created_at: v.number(),
     updated_at: v.number(),
   })
     .index("by_meet_id", ["meet_id"])
     .index("by_bot_id", ["bot_id"])
     .index("by_user_created", ["user_id", "created_at"])
+    // A team's bots in the last day, for its daily cap.
+    .index("by_team_created", ["team_id", "created_at"])
+    // The bots not yet finished, for the recovery sweep.
+    .index("by_status_updated", ["status", "updated_at"])
     // A teammate's calendar asking for a meeting another bot already attends.
     .index("by_url", ["meeting_url"]),
 
@@ -357,7 +419,11 @@ export const callTables = {
       to_seq: v.number(),
       at: v.number(),
     }))),
+    // Scribe was told the call ended: one fold out of the inbox is owed once
+    // the turn answering it settles cleanly (callChat.foldScribe clears it).
+    scribe_end_at: v.optional(v.number()),
   })
     .index("by_transcript", ["transcript_id"])
-    .index("by_conversation", ["conversation_id"]),
+    .index("by_conversation", ["conversation_id"])
+    .index("by_conversation_scribe_end", ["conversation_id", "scribe_end_at"]),
 };

@@ -654,9 +654,11 @@ describe("pull request references", () => {
   test("#N in a repository bound conversation reads as the title once the row is in hand", () => {
     const html = renderIn("codecast-sh/codecast", "landed PR #482 this morning");
     expect(pillText(html)).toBe("#482 Fix the auth race");
-    // An open pull request says where it stands as its change, the track and word the Branches page gives it.
-    expect(html).toMatch(/<span class="chg-seg" data-tone="muted" data-change-segment="check">/);
-    expect(html).toContain('<span class="chg-word">not checked');
+    // An open pull request waiting on nothing wears its life's glyph alone: no track, no word on the line, its state in the label.
+    expect(html).toContain("lucide-git-pull-request ");
+    expect(html).not.toContain("chg-seg");
+    expect(html).not.toContain("data-pr-state");
+    expect(html).toContain('aria-label="#482 Fix the auth race · open"');
     expect(html).toContain('href="/pr/codecast-sh/codecast/482"');
   });
 

@@ -1,5 +1,6 @@
 import { StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
+import { isClosedHidden, ranSinceStashWords } from '@codecast/shared/contracts';
 import { Text as RNText } from '@/components/Themed';
 import { Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import {
@@ -21,24 +22,29 @@ export function HiddenSessionRow({ session, variant, onPress, onRestore, onKill,
   const Theme = useTheme();
   const project = projectName(session);
   const agent = agentLabel(session.agent_type ?? "");
+  // A Close a machine woke files under Stashed but is still the person's Close.
+  const closed = variant === "closed" || isClosedHidden(session);
 
   return (
     <TouchableOpacity onPress={onPress} style={[styles.dismissedItem, held && styles.heldKill]} disabled={held} activeOpacity={0.6}>
       <RNView style={sessionStyles.conversationHeader}>
         <RNView style={sessionStyles.titleRow}>
           <FontAwesome
-            name={variant === "stashed" ? "archive" : "times-circle"}
+            name={closed ? "times-circle" : "archive"}
+            accessibilityLabel={closed ? "Closed" : "Stashed"}
             size={10}
             color={Theme.textMuted0}
             style={{ marginRight: 6 }}
           />
-          {variant === "stashed" && session.inbox_stashed_at && session.inbox_stash_hidden ? (
-            // Stash and hide: trigger wakes don't bring it back (web's EyeOff mark).
-            <FontAwesome name="eye-slash" size={10} color={Theme.textMuted0} style={{ marginRight: 6 }} />
-          ) : null}
           <RNText style={styles.dismissedTitle} numberOfLines={1}>
             {sessionTitle(session)}
           </RNText>
+          {/* A stash a wake ran since: it works out of sight; restore brings it back. */}
+          {!closed && ranSinceStashWords(session as any, Date.now()) ? (
+            <RNText style={{ fontSize: 11, color: Theme.textMuted0, marginLeft: 6 }} numberOfLines={1}>
+              {ranSinceStashWords(session as any, Date.now())}
+            </RNText>
+          ) : null}
         </RNView>
         <RNView style={styles.hiddenRowActions}>
           <TouchableOpacity onPress={onRestore} hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }} activeOpacity={0.6}>

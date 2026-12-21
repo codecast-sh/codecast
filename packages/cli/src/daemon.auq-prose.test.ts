@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
-import { extractAssistantProseAbovePrompt, sidecarMatchesScrape, resolveInteractiveQuestions, parseInteractivePrompt, jsonlHasAssistantProse } from "./daemon.js";
+import { extractAssistantProseAbovePrompt, parseInteractivePrompt, jsonlHasAssistantProse } from "./daemon.js";
+import { sidecarMatchesScrape, resolveInteractiveQuestions } from "./interactivePrompt.js";
 
 // A turn that ends in AskUserQuestion is buffered out of the JSONL until answered, so the
 // reasoning that motivates the question lives ONLY in the rendered pane while it waits.
@@ -164,6 +165,18 @@ describe("resolveInteractiveQuestions", () => {
     const out = resolveInteractiveQuestions(prompt, null);
     expect(out[0].question).toBe(prompt.question);
     expect(out[0].options).toBe(prompt.options);
+  });
+
+  test("marks the terminal's own dialog, never the agent's question menu, as taking no typed words", () => {
+    // This question menu draws side previews, so its "Chat about this" row
+    // sits below a rule rather than among the numbered options.
+    const menu = parseInteractivePrompt(pane)!;
+    expect(menu.askUserQuestion).toBe(true);
+    expect(resolveInteractiveQuestions(menu, null)[0].terminalDialog).toBeUndefined();
+    const trust = { question: "Do you trust the files in this folder?", options: [{ label: "Yes, proceed" }, { label: "No, exit" }] };
+    expect(resolveInteractiveQuestions(trust as any, null)[0].terminalDialog).toBe(true);
+    const confirm = { question: "This session belongs to another account", options: [{ label: "Continue" }, { label: "Cancel (exit)" }], isConfirmation: true };
+    expect(resolveInteractiveQuestions(confirm as any, null)[0].terminalDialog).toBe(true);
   });
 
   test("falls back to the scrape when the sidecar is for a different (stale) question", () => {

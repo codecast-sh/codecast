@@ -142,8 +142,7 @@ const INBOX_GROUPS: [string, string, string][] = [
   ["Couldn't finish", SOL.red, "Stopped before the work was done"],
   ["Done", SOL.cyan, "Finished, ready for you to read"],
   ["Working", SOL.green, "Running right now"],
-  ["Dormant", SOL.base01, "Asleep until something wakes it"],
-  ["Snoozed", SOL.base01, "Hidden until a time you picked"],
+  ["Sleeping", SOL.base01, "Asleep until something wakes it, or a time you picked"],
   ["Stashed", SOL.base01, "Put away; the agent keeps running"],
 ];
 
@@ -325,7 +324,7 @@ export default function DocsPage() {
 
           {/* Hero */}
           <div className="mb-10">
-            <h1 className="text-4xl font-bold font-mono mb-4" style={{ color: SOL.base03 }}>Documentation</h1>
+            <h1 className="text-4xl font-bold font-mono mb-4" style={{ color: SOL.base03 }}>Codecast documentation</h1>
             <p className="text-lg leading-relaxed" style={{ color: SOL.base00 }}>
               Codecast is where you and your team run coding agents. Every Claude Code, Codex, Cursor, Gemini,
               OpenCode, pi and Grok session lands in one inbox you can watch, answer and search, in the browser, on the

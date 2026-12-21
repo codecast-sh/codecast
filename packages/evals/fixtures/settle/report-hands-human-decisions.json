@@ -1,8 +1,8 @@
 {
   "asOf": "2026-09-01T12:00:00.000Z",
-  "notes": "report that explicitly hands the human decisions",
+  "notes": "audit delivered; the calls it hands the human are about acting on the findings, follow-up work beyond the audit, so done",
   "label": {
-    "verdict": "needs_input"
+    "verdict": "done"
   },
   "snapshot": {
     "newestFirst": [

@@ -1,4 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { spawnSync } from "node:child_process";
+import { expandScriptVars } from "./commandStation";
 import { graphDiff, graphHash, parseWorkflowFile, parseWorkflowSource, validateWorkflow } from "./parser";
 import { BUILTIN_WORKFLOW_TEMPLATES } from "./templates";
 import { planGraphEdit } from "../lineGraphEdit";
@@ -40,7 +45,7 @@ describe("a variant line", () => {
           graph [extends="live.cast", goal="Trial: $task_title"]
           investigate [max_visits=3]
           review [prompt="@trial/review.md"]
-          card [shape=hexagon]
+          card [shape=hexagon, asker=review]
           push [removed]
           review -> card [condition="outcome = success"]
           review -> build
@@ -185,6 +190,78 @@ describe("variant edits: after=, before=, skip, when=, guide=", () => {
     expect(next("c")).toEqual(["push"]);
   });
 
+  test("codecast's own Local CI judges the last round against main when the fix changed nothing, and runs otherwise", () => {
+    const g = parseWorkflowFile(path.resolve(import.meta.dir, "../../../../.codecast/flows/change.cast"));
+    expect(validateWorkflow(g)).toEqual([]);
+    // The script with a `cast` that names a worktree holding a stand-in for the check against main (exit $CHECK_EXIT,
+    // its arguments echoed) and no scripts/ci/local.ts: a run that gets past the trigger stops there, which says so.
+    const wt = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "local-ci-trigger-")));
+    const bin = path.join(wt, "bin");
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, "cast"), `#!/bin/sh\n[ "$1 $2" = "ws path" ] && echo "${wt}"\n`, { mode: 0o755 });
+    // The script calls `bun` by name; the running bun may be installed under another one (bunx's bun.exe).
+    fs.symlinkSync(process.execPath, path.join(bin, "bun"));
+    const checkFile = path.join(wt, "scripts/ci/local-main-check.ts");
+    fs.mkdirSync(path.dirname(checkFile), { recursive: true });
+    const outcome = path.join(wt, "outcome");
+    // The change, one commit off main, and the run directory where the last Local CI that ran wrote which change it
+    // judged: its patch, which outlives the new commit each round's freeze makes.
+    const gitEnv = { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", GIT_CONFIG_NOSYSTEM: "1", PATH: "/usr/bin:/bin" };
+    const git = (...args: string[]) => spawnSync("git", ["-C", wt, ...args], { encoding: "utf8", env: gitEnv }).stdout.trim();
+    git("init", "-q");
+    git("commit", "-q", "--allow-empty", "-m", "main");
+    git("update-ref", "refs/remotes/origin/main", "HEAD");
+    fs.writeFileSync(path.join(wt, "change.txt"), "the change\n");
+    git("add", "change.txt");
+    git("commit", "-q", "-m", "the change");
+    const changeId = () => spawnSync("bash", ["-c", `git -C ${wt} diff origin/main HEAD | git patch-id --stable | cut -d' ' -f1`], { encoding: "utf8", env: gitEnv }).stdout.trim();
+    const runDir = path.join(wt, "run");
+    fs.mkdirSync(runDir);
+    // The last round recorded which change it judged and on which main.
+    const judged = (head: string) => {
+      fs.writeFileSync(path.join(runDir, "local-ci.head"), `${head}\n`);
+      fs.writeFileSync(path.join(runDir, "local-ci.main"), `${git("rev-parse", "origin/main")}\n`);
+    };
+    judged(changeId());
+    const run = (ctx: Record<string, string>, checkExit = 0) => {
+      fs.rmSync(outcome, { force: true });
+      const r = spawnSync("bash", ["-c", expandScriptVars(g.nodes.get("local_ci")!.script!, { worktree: "w", run_dir: runDir, default_branch: "main", task_id: "ct-1", ...ctx })], { encoding: "utf8", env: { PATH: `${bin}:${path.dirname(process.execPath)}:/usr/bin:/bin`, CHECK_EXIT: String(checkExit), CAST_STATION_OUTCOME: outcome } });
+      return { status: r.status, out: r.stdout.trim(), carried: fs.existsSync(outcome) };
+    };
+    try {
+      const unmoved = { sent_back_from: "checks_fix", "checks_fix.moved": "false" };
+      fs.writeFileSync(checkFile, `console.log(process.argv.slice(2).join(" ")); process.exit(Number(process.env.CHECK_EXIT));\n`);
+      const args = `--json ${runDir}/local-ci.json --onto origin/main --scratch localci-main-${path.basename(wt)} --task ct-1`;
+      expect(run(unmoved, 1)).toEqual({ status: 1, out: args, carried: false });
+      expect(run(unmoved, 0)).toEqual({ status: 0, out: args, carried: true });
+      expect(run(unmoved, 2)).toEqual({ status: 0, out: `${args}\nThe check against main gave no verdict, so Local CI does not hold the change, and CI on main judges it once it lands.`, carried: true });
+      // The round froze the change again onto a newer main: a new commit, the same change, still judged against main.
+      // What main fails too carries it on; a file that passes on the newer main may be one main fixed since that
+      // round, so rather than red, Local CI runs again in full there.
+      const change = git("rev-parse", "HEAD");
+      git("checkout", "-q", "origin/main");
+      git("commit", "-q", "--allow-empty", "-m", "main moved");
+      git("update-ref", "refs/remotes/origin/main", "HEAD");
+      git("cherry-pick", change);
+      expect(git("rev-parse", "HEAD")).not.toBe(change);
+      expect(run(unmoved, 0)).toEqual({ status: 0, out: args, carried: true });
+      expect(run(unmoved, 1)).toEqual({ status: 0, out: `${args}\nMain moved since the round that found these failures, so Local CI runs again in full on the newest main.\nLocal CI did not run: this change's tree has no scripts/ci/local.ts. CI on main judges the change once it lands.`, carried: true });
+      for (const ctx of [{ sent_back_from: "checks_fix", "checks_fix.moved": "true" }, { sent_back_from: "fix_conflict", "checks_fix.moved": "false" }, {}] as Array<Record<string, string>>) {
+        expect(run(ctx).out).toBe("Local CI did not run: this change's tree has no scripts/ci/local.ts. CI on main judges the change once it lands.");
+      }
+      // Results of another change (a round that waited out its slot ran nothing), or none: Local CI runs in full.
+      for (const head of ["0000000000000000000000000000000000000000", ""]) {
+        judged(head);
+        expect(run(unmoved).out).toBe("Local CI did not run: this change's tree has no scripts/ci/local.ts. CI on main judges the change once it lands.");
+      }
+      judged(changeId());
+      fs.rmSync(checkFile);
+      expect(run(unmoved)).toEqual({ status: 0, out: "The fix changed nothing in the change, and its tree predates the check against main, so Local CI does not hold the change, and CI on main judges it once it lands.", carried: true });
+    } finally {
+      fs.rmSync(wt, { recursive: true, force: true });
+    }
+  });
+
   test("skip joins a station's neighbours and drops what nothing reaches after it", () => {
     const g = parse(`digraph v { graph [extends="live.cast"] investigate [skip=true] }`);
     expect(validateWorkflow(g)).toEqual([]);
@@ -258,8 +335,9 @@ describe("variant edits on the shipped change flow", () => {
     expect(g.nodes.get("review")!.prompt).toBe(`${reviewPrompt.replace(/\s+$/, "")}\n\nAlso check X.`);
     const t = 'change_files touches \\"landing/**, backend/src/routes/**\\"';
     const written = handWritten((s) => {
-      s = swap(s, `  decide [flow="decide", answerer="review", asks_if="it edits CI"]\n`, `  lint [label="Lint", shape=parallelogram, script="bun run lint"]\n  e2e [label="E2E", shape=parallelogram, script="bun run e2e"]\n`);
+      s = swap(s, `  decide [flow="decide", asks_if="it edits CI", why="$ci_card.output"]\n`, `  lint [label="Lint", shape=parallelogram, script="bun run lint"]\n  e2e [label="E2E", shape=parallelogram, script="bun run e2e"]\n`);
       s = swap(s, `  dropped   [shape=Msquare, label="Dropped", stop="$stop_reason"]\n`, "");
+      s = swap(s, `  unasked   [shape=Msquare, label="Nobody asked", machine=true, whole_stop=true, stop="$stop_reason"]\n`, "");
       s = swap(s, `  pr -> checks [condition="outcome = success"]\n`, `  pr -> lint [condition="outcome = success"]\n`);
       // PR has no way back of its own, so a failed lint or e2e goes where the backbone's graph [fix="brief"] names.
       s = swap(s, "  moved -> pr\n", `  moved -> pr
@@ -277,7 +355,7 @@ describe("variant edits on the shipped change flow", () => {
     // By hand, Review's prompt is its own text with the guidance after it.
     expect(graphHash(g)).toBe(graphHash(withStationPrompt(written, "review", `${reviewPrompt.replace(/\s+$/, "")}\n\nAlso check X.`)));
     expect(g.nodes.has("decide")).toBe(false);
-    expect(g.pruned).toEqual(["decide", "dropped"]);
+    expect(g.pruned).toEqual(["decide", "dropped", "unasked"]);
     expect(g.edits).toEqual([
       { op: "guide", station: "review", node: "review", text: "Also check X." },
       { op: "skip", station: "decide" },
@@ -317,22 +395,22 @@ describe("variant edits on a flow built from segments", () => {
   });
 });
 
-// A gate's answerer must still run: gating or skipping the station a person's question goes to is refused.
-describe("a gate's answerer", () => {
+// A gate's presenter must still run: gating or skipping the station a person's question goes to is refused.
+describe("a gate's presenter", () => {
   const read = files({
-    "/l/gated.cast": `digraph gated {\n  graph [takes="task,branch"]\n  start [shape=Mdiamond]\n  review [prompt="Review it."]\n  decide [shape=hexagon, answerer="review", prompt="Ship?"]\n  exit [shape=Msquare]\n  start -> review -> decide\n  decide -> exit [label="[S] Ship"]\n}`,
+    "/l/gated.cast": `digraph gated {\n  graph [takes="task,branch"]\n  start [shape=Mdiamond]\n  review [prompt="Review it."]\n  decide [shape=hexagon, asker="review", prompt="Ship?"]\n  exit [shape=Msquare]\n  start -> review -> decide\n  decide -> exit [label="[S] Ship"]\n}`,
   });
   const variantOf = (body: string) => parseWorkflowFile("/l/v.cast", { read: (p: string) => (p === "/l/v.cast" ? `digraph v {\n  graph [extends="gated.cast"]\n${body}\n}` : read(p)) });
 
-  test("a station another one names (Decide's answerer) cannot be gated on paths either", () => {
+  test("a station another one names (Decide's presenter) cannot be gated on paths either", () => {
     const g = variantOf(`  review [when="src/**"]`);
-    expect(validateWorkflow(g)).toEqual(['decide [answerer="review"] names review, and review runs only when the change touches src/**: point answerer at a station that always runs, or drop review\'s when=']);
+    expect(validateWorkflow(g)).toEqual(['decide [asker="review"] names review, and review runs only when the change touches src/**: point asker at a station that always runs, or drop review\'s when=']);
     expect(g.gated).toEqual({ review: ["src/**"] });
   });
 
-  test("skipping review leaves decide's answerer dangling, and validation says so", () => {
+  test("skipping review leaves decide's presenter dangling, and validation says so", () => {
     const g = variantOf(`  review [skip=true]`);
-    expect(validateWorkflow(g)).toContain('decide [answerer="review"] names review, and this flow skips review: point answerer at a station that stays, or stop skipping review');
+    expect(validateWorkflow(g)).toContain('decide [asker="review"] names review, and this flow skips review: point asker at a station that stays, or stop skipping review');
   });
 });
 
@@ -367,7 +445,7 @@ test("a variant of a variant keeps what the middle file gated and skipped; its e
   const g = parseWorkflowFile("/r/.codecast/flows/outer.cast", { read });
   expect(validateWorkflow(g)).toEqual([]);
   expect(g.gated).toEqual({ e2e: ["docs/"] });
-  expect(g.pruned).toEqual(["decide", "dropped"]);
+  expect(g.pruned).toEqual(["decide", "dropped", "unasked"]);
   expect(g.edits ?? []).toEqual([]);
   expect(g.nodes.get("e2e")!.script).toBe("bun run e2e --ci");
 });

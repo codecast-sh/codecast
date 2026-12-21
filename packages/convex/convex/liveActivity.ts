@@ -1,5 +1,5 @@
 // The Lock Screen Live Activity: one merged strip per phone showing every live
-// session's work state, pushed from here through APNs.
+// session's work state, pushed from here through APNs or the self-hosted relay.
 //
 // Why a server-side merge: each daemon reports only its own sessions, and the
 // phone shows ONE activity (several would fight for Lock Screen space and hit
@@ -32,20 +32,39 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { listLiveManagedSessions } from "./lib/liveSessions";
-import { coalesceLiveActivityRefresh, scheduleLiveActivityRefresh } from "./lib/liveActivityRefresh";
-import { deriveConversationVerdict, auqQuestionPreview, notifPreview } from "./notifications";
+import {
+  LIVE_ACTIVITY_MAX_SEND_ATTEMPTS,
+  LIVE_ACTIVITY_END_LEASE_MS,
+  coalesceLiveActivityRefresh,
+  endLeaseLeftMs,
+  liveActivityAttempts,
+  liveActivityEnabled,
+  recordRefusedLiveActivitySend,
+  scheduleLiveActivityRefresh,
+  settleLiveActivitySend,
+} from "./lib/liveActivityRefresh";
+import { auqQuestionPreview, notifPreview } from "./notifications";
+import { deriveConversationVerdict } from "./lib/conversationVerdict";
 import { needsInputKind, HEARTBEAT_ALIVE_MS } from "./inboxFilters";
 import { isAgentSpawnedConversation } from "./ccAccountsShared";
-import { APNS_BUNDLE_ID, apnsTokenIsDead, sendApns, type ApnsEnvironment } from "./apns";
+import { APNS_LIVE_ACTIVITY_TOPIC, apnsTokenIsDead, sendApns, type ApnsEnvironment, type ApnsSendResult } from "./apns";
+import {
+  buildLiveActivityPayload,
+  buildRelayLiveActivityPayload,
+  liveActivityStrapline,
+  pushRelayConfig,
+  sendLiveActivityThroughRelay,
+  stripLiveActivityContentState,
+  stripLiveActivitySession,
+} from "./lib/pushRelay";
 import { readPresence } from "./pushRouter";
 import { pushesStrippedFor } from "./lib/pushPrivacy";
+import { focusHolds } from "./lib/priorityFocus";
+import { groupMemo } from "./lib/priorityGroup";
 import {
-  LIVE_ACTIVITY_ATTRIBUTES_TYPE,
   LIVE_ACTIVITY_DETAIL_LIMIT,
-  LIVE_ACTIVITY_DISMISS_AFTER_MS,
   LIVE_ACTIVITY_FAILED_LINGER_MS,
   LIVE_ACTIVITY_PUSH_INTERVAL_MS,
-  LIVE_ACTIVITY_STALE_MS,
   LIVE_ACTIVITY_START_GRACE_MS,
   LIVE_ACTIVITY_SWEEP_INTERVAL_MS,
   clipLiveActivityText,
@@ -55,11 +74,11 @@ import {
   liveActivityStatusKey,
   liveActivityStatusOf,
   nextLiveActivityExpiry,
-  type LiveActivityContentState,
   type LiveActivitySessionInput,
 } from "@codecast/shared/contracts";
 
-export { scheduleLiveActivityRefresh } from "./lib/liveActivityRefresh";
+export { LIVE_ACTIVITY_MAX_SEND_ATTEMPTS, scheduleLiveActivityRefresh } from "./lib/liveActivityRefresh";
+export { buildLiveActivityPayload, stripLiveActivityContentState, stripLiveActivitySession } from "./lib/pushRelay";
 
 const ENVIRONMENT = v.union(v.literal("production"), v.literal("sandbox"));
 
@@ -121,12 +140,27 @@ export const reportActivity = mutation({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
+    const row = await rowFor(ctx, userId);
+    const ending = !!row?.pending_end && row.pending_end.activity_id === args.activity_id;
+    // The activity being ended, reported after another replaced it (the app
+    // adopts every one still running): keep ending it, at its current token.
+    if (ending && (row.activity_id || row.start_sent_at)) {
+      const token = args.token.toLowerCase();
+      if (row.pending_end!.token !== token) {
+        // An end in flight to the old token can no longer answer for the marker.
+        await ctx.db.patch(row._id, { pending_end: { ...row.pending_end!, token, in_flight_at: undefined } });
+        await scheduleLiveActivityRefresh(ctx, userId, { urgent: true });
+      }
+      return { ok: true };
+    }
     await upsertRow(ctx, userId, {
       activity_id: args.activity_id,
       activity_token: args.token.toLowerCase(),
       environment: args.environment,
       start_sent_at: undefined,
       dismissed_status_key: undefined,
+      // Bound again, so the usual decision ends it if it should end.
+      ...(ending ? { pending_end: undefined } : {}),
     });
     await scheduleLiveActivityRefresh(ctx, userId, { urgent: true });
     return { ok: true };
@@ -144,6 +178,8 @@ export const reportActivityEnded = mutation({
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
     const row = await rowFor(ctx, userId);
+    // Gone from the phone already: its refused end has nothing left to do.
+    if (row?.pending_end?.activity_id === args.activity_id) await ctx.db.patch(row._id, { pending_end: undefined });
     if (!row || row.activity_id !== args.activity_id) return { ok: true, cleared: false };
     await ctx.db.patch(row._id, {
       activity_id: undefined,
@@ -165,7 +201,7 @@ export const currentState = query({
     const userId = await getAuthUserId(ctx);
     if (!userId) return null;
     const user = await ctx.db.get(userId);
-    const enabled = user?.notification_preferences?.live_activity !== false;
+    const enabled = liveActivityEnabled(user);
     const now = Date.now();
     const sessions = enabled ? await collectLiveActivitySessions(ctx, userId, now) : [];
     const state = deriveLiveActivityState(sessions, now);
@@ -241,7 +277,7 @@ export function liveActivitySessionOf(
 
   const title =
     firstLine(conv.thread_state) ??
-    conv.title?.trim() ??
+    (conv.title?.trim() || undefined) ??
     basename(conv.project_path) ??
     "Session";
   let detail: string | null = null;
@@ -274,13 +310,6 @@ export function liveActivitySessionOf(
   };
 }
 
-// A strip row with its words taken out: the project as its title, and a
-// detail only the status implies.
-export function stripLiveActivitySession(row: LiveActivitySessionInput): LiveActivitySessionInput {
-  const detail = row.status === "waiting" ? "Waiting for your input" : row.status === "failed" ? "The agent stopped" : null;
-  return { ...row, title: row.project ?? "Session", detail };
-}
-
 // Every session that belongs on the user's strip right now. Managed rows are
 // read back far enough to catch a failure still inside its linger; the
 // derivation drops what has expired.
@@ -298,6 +327,10 @@ export async function collectLiveActivitySessions(
   // The strip's state rides every APNs push: a regulated recipient's names
   // the project and the status, never the session's words (pushPrivacy.ts).
   const strip = managed.length > 0 && (await pushesStrippedFor(ctx, userId));
+  // "Only my top priorities": the strip shows only the sessions that may
+  // interrupt, so a held one can neither start it nor say "An agent needs you".
+  const user = managed.length > 0 ? await ctx.db.get(userId) : null;
+  const readGroup = groupMemo();
   for (const session of managed) {
     if (!session.conversation_id) continue;
     const key = session.conversation_id.toString();
@@ -305,6 +338,7 @@ export async function collectLiveActivitySessions(
     seen.add(key);
     const conv = await ctx.db.get(session.conversation_id);
     if (!isStripCandidate(conv)) continue;
+    if (user && (await focusHolds(ctx, user, conv, readGroup))) continue;
     const verdict = await deriveConversationVerdict(ctx, conv, session, now);
     const row = liveActivitySessionOf(conv, verdict, session.agent_status_updated_at ?? conv.updated_at);
     if (row) out.push(strip ? stripLiveActivitySession(row) : row);
@@ -337,6 +371,9 @@ export interface LiveActivityConditions {
   // holds ordinary pushes). A start is the one push that alerts, and the
   // likeliest cause of one is the person's own message starting a session.
   present: boolean;
+  // Relay traffic holds even a status change until the interval. The scheduled
+  // refresh re-derives the latest state, and an end still bypasses the wait.
+  coalesceUrgent?: boolean;
 }
 
 // Pure. Tested directly; performLiveActivityRefresh only executes it.
@@ -353,7 +390,7 @@ export function resolveLiveActivityPush(c: LiveActivityConditions): LiveActivity
     if (c.lastStateKey === c.stateKey) return { action: "none" };
     const urgent = c.lastStatusKey !== null && c.lastStatusKey !== c.statusKey;
     const ready = (c.lastPushAt ?? 0) + LIVE_ACTIVITY_PUSH_INTERVAL_MS;
-    if (!urgent && c.now < ready) return { action: "wait", at: ready };
+    if ((!urgent || c.coalesceUrgent) && c.now < ready) return { action: "wait", at: ready };
     return { action: "update", urgent };
   }
   if (startPending) return { action: "wait", at: c.startSentAt! + LIVE_ACTIVITY_START_GRACE_MS };
@@ -375,12 +412,32 @@ export async function performLiveActivityRefresh(
   const row = await rowFor(ctx, userId);
   if (!row) return { action: "none", reason: "no_row" };
   if (due !== undefined && row.refresh_due_at !== due) return { action: "none", reason: "superseded" };
-  if (row.refresh_due_at !== undefined) await ctx.db.patch(row._id, { refresh_due_at: undefined });
+  // The fire that owns the stamp clears it. A look without a due (an early look
+  // inside a relay hold) leaves a pending fire to come, and the re-arms below
+  // yield to it, so a look that finds nothing to send writes nothing. An
+  // overdue stamp is cleared by anyone: its fire was lost or is late.
+  const pendingDue = row.refresh_due_at;
+  if (pendingDue !== undefined && (due !== undefined || pendingDue <= Date.now())) {
+    await ctx.db.patch(row._id, { refresh_due_at: undefined });
+  }
 
   const now = Date.now();
   const user = await ctx.db.get(userId);
-  const enabled = !!user && user.notification_preferences?.live_activity !== false;
-  const sessions = enabled ? await collectLiveActivitySessions(ctx, userId, now) : [];
+  const enabled = liveActivityEnabled(user);
+  const relay = pushRelayConfig();
+  // The relay sends to production only, so under it a sandbox row has no token
+  // to address: nothing is derived, sent or written beyond saying so once.
+  if (relay && row.environment !== "production") {
+    if (!row.relay_skip_logged) {
+      console.error(`Live Activity relay skips a ${row.environment} phone; only production is supported`);
+      await ctx.db.patch(row._id, { relay_skip_logged: true });
+    }
+    return { action: "none", reason: "relay_sandbox" };
+  }
+  const collected = enabled ? await collectLiveActivitySessions(ctx, userId, now) : [];
+  // Strip before deriving so the state key, alert and payload all describe the
+  // same relay-safe picture. The app's own currentState remains unchanged.
+  const sessions = relay && !relay.liveActivityFullContent ? collected.map(stripLiveActivitySession) : collected;
   const state = deriveLiveActivityState(sessions, now);
   const quiet = isLiveActivityQuiet(state);
   const stateKey = liveActivityStateKey(state);
@@ -405,6 +462,7 @@ export async function performLiveActivityRefresh(
     lastStatusKey: row.last_status_key ?? null,
     dismissedStatusKey: row.dismissed_status_key ?? null,
     present,
+    coalesceUrgent: relay !== null,
   });
 
   // Captured before the patches below: a row read is a snapshot in Convex,
@@ -413,8 +471,48 @@ export async function performLiveActivityRefresh(
   const startToken = row.push_to_start_token;
   const activityToken = row.activity_token;
   const activityId = row.activity_id;
+  const previousStatusKey = row.last_status_key;
 
-  switch (decision.action) {
+  // A refused end keeps its marker until it lands, whatever has happened since:
+  // it names an activity the row has let go of, which stays on the phone beside
+  // any newer one until it is ended. Only the relay leaves markers.
+  const marker = row.pending_end;
+  const leaseLeft = relay ? endLeaseLeftMs(marker, now) : 0;
+  const endDue = !!relay && !!marker && leaseLeft === 0;
+  // A refused send holds every send until its retry time.
+  const holdMs = relay ? (row.retry_after_at ?? 0) - now : 0;
+  const sends = decision.action === "start" || decision.action === "update" || decision.action === "end";
+  if (holdMs > 0 && (sends || endDue)) {
+    await coalesceLiveActivityRefresh(ctx, userId, { delayMs: holdMs });
+    return { action: "wait" };
+  }
+  if (marker && !relay) await ctx.db.patch(row._id, { pending_end: undefined, updated_at: now });
+  // A quiet strip has no sweep: this wake-up is what finds a lost end.
+  if (marker && leaseLeft > 0) await coalesceLiveActivityRefresh(ctx, userId, { delayMs: leaseLeft });
+  // Queued ahead of whatever the decision sends.
+  if (endDue) {
+    await ctx.db.patch(row._id, { pending_end: { ...marker!, in_flight_at: now }, updated_at: now });
+    await coalesceLiveActivityRefresh(ctx, userId, { delayMs: LIVE_ACTIVITY_END_LEASE_MS });
+    await ctx.scheduler.runAfter(0, internal.liveActivity.push, {
+      user_id: userId,
+      event: "end",
+      token: marker!.token,
+      activity_id: marker!.activity_id,
+      environment: marker!.environment,
+      content_state: { ...marker!.content_state, updatedAt: new Date(now).toISOString() },
+      urgent: true,
+      now,
+    });
+  }
+
+  const sendToken = decision.action === "start" ? startToken : decision.action === "update" ? activityToken : undefined;
+  const attempts = relay && sendToken ? await liveActivityAttempts(row, decision.action, sendToken, stateKey) : undefined;
+  // Refused too often: nothing is sent until the picture changes.
+  const spent = (attempts?.retry_count ?? 0) >= LIVE_ACTIVITY_MAX_SEND_ATTEMPTS;
+
+  const next: LiveActivityDecision = spent ? { action: "none" } : decision;
+  let deferredEnd = false;
+  switch (next.action) {
     case "start": {
       await ctx.db.patch(row._id, {
         start_sent_at: now,
@@ -422,6 +520,7 @@ export async function performLiveActivityRefresh(
         last_state_key: stateKey,
         last_status_key: statusKey,
         dismissed_status_key: undefined,
+        ...attempts,
         updated_at: now,
       });
       await ctx.scheduler.runAfter(0, internal.liveActivity.push, {
@@ -430,7 +529,9 @@ export async function performLiveActivityRefresh(
         token: startToken!,
         environment: row.environment,
         content_state: state,
-        alert: { title: state.headline, body: state.detail ?? strapline(state) },
+        alert: { title: state.headline, body: state.detail ?? liveActivityStrapline(state) },
+        state_key: stateKey,
+        retry_count: attempts?.retry_count,
         urgent: true,
         now,
       });
@@ -441,6 +542,7 @@ export async function performLiveActivityRefresh(
         last_push_at: now,
         last_state_key: stateKey,
         last_status_key: statusKey,
+        ...attempts,
         updated_at: now,
       });
       await ctx.scheduler.runAfter(0, internal.liveActivity.push, {
@@ -450,12 +552,22 @@ export async function performLiveActivityRefresh(
         activity_id: activityId!,
         environment: row.environment,
         content_state: state,
-        urgent: decision.urgent,
+        state_key: stateKey,
+        prev_status_key: previousStatusKey,
+        retry_count: attempts?.retry_count,
+        urgent: next.urgent,
         now,
       });
       break;
     }
     case "end": {
+      // One marker per row: a second end would overwrite the first, and a
+      // refusal of that one could no longer be told from a stale send. The
+      // lease or retry wake-up brings the next refresh, which decides again.
+      if (relay && marker) {
+        deferredEnd = true;
+        break;
+      }
       await ctx.db.patch(row._id, {
         activity_id: undefined,
         activity_token: undefined,
@@ -463,8 +575,14 @@ export async function performLiveActivityRefresh(
         last_push_at: now,
         last_state_key: undefined,
         last_status_key: undefined,
+        ...(relay
+          ? {
+              pending_end: { token: activityToken!, activity_id: activityId!, environment: row.environment, content_state: state, attempts: 0, in_flight_at: now },
+            }
+          : {}),
         updated_at: now,
       });
+      if (relay) await coalesceLiveActivityRefresh(ctx, userId, { delayMs: LIVE_ACTIVITY_END_LEASE_MS });
       await ctx.scheduler.runAfter(0, internal.liveActivity.push, {
         user_id: userId,
         event: "end",
@@ -474,11 +592,12 @@ export async function performLiveActivityRefresh(
         content_state: state,
         urgent: true,
         now,
+        ...(enabled ? {} : { dismiss_now: true }),
       });
       break;
     }
     case "wait": {
-      await coalesceLiveActivityRefresh(ctx, userId, { delayMs: decision.at - now });
+      await coalesceLiveActivityRefresh(ctx, userId, { delayMs: next.at - now });
       return { action: "wait" };
     }
     case "none":
@@ -494,15 +613,9 @@ export async function performLiveActivityRefresh(
     const at = Math.min(expiry ?? Infinity, now + LIVE_ACTIVITY_SWEEP_INTERVAL_MS);
     await coalesceLiveActivityRefresh(ctx, userId, { delayMs: at - now });
   }
-  return { action: decision.action };
-}
-
-// The alert body when the strip has no detail: iOS requires an alert on a
-// push-to-start, and a banner that just repeats the headline reads as a bug.
-function strapline(state: LiveActivityContentState): string {
-  if (state.waiting > 0) return "An agent needs you";
-  if (state.live > 1) return `${state.live} sessions on your Lock Screen`;
-  return "Now on your Lock Screen";
+  if (spent) return { action: "none", reason: "retry_exhausted" };
+  if (deferredEnd) return { action: endDue ? "end" : "wait" };
+  return { action: endDue && decision.action === "none" ? "end" : decision.action };
 }
 
 export const requestRefresh = internalMutation({
@@ -515,41 +628,7 @@ export const refresh = internalMutation({
   handler: (ctx, args) => performLiveActivityRefresh(ctx, args.user_id, args.due),
 });
 
-// ── The APNs send ────────────────────────────────────────────────────────────
-
-const LIVE_ACTIVITY_TOPIC = `${APNS_BUNDLE_ID}.push-type.liveactivity`;
-
-export interface LiveActivityPushArgs {
-  event: "start" | "update" | "end";
-  content_state: LiveActivityContentState;
-  alert?: { title: string; body: string };
-  urgent: boolean;
-  now: number;
-}
-
-// Apple's Live Activity payload. `attributes-type` names the Swift struct and
-// `attributes` its non-state fields (none); both only on a start. `stale-date`
-// always, so a dead server greys the strip out instead of lying. The end
-// carries the final picture and a dismissal date so "All clear" lingers.
-export function buildLiveActivityPayload(args: LiveActivityPushArgs): Record<string, unknown> {
-  const seconds = Math.floor(args.now / 1000);
-  const aps: Record<string, unknown> = {
-    timestamp: seconds,
-    event: args.event,
-    "content-state": args.content_state,
-    "stale-date": Math.floor((args.now + LIVE_ACTIVITY_STALE_MS) / 1000),
-    "relevance-score": args.content_state.waiting > 0 ? 100 : args.content_state.live > 0 ? 50 : 10,
-  };
-  if (args.event === "start") {
-    aps["attributes-type"] = LIVE_ACTIVITY_ATTRIBUTES_TYPE;
-    aps.attributes = {};
-    aps.alert = args.alert ?? { title: args.content_state.headline, body: strapline(args.content_state) };
-  }
-  if (args.event === "end") {
-    aps["dismissal-date"] = Math.floor((args.now + LIVE_ACTIVITY_DISMISS_AFTER_MS) / 1000);
-  }
-  return { aps };
-}
+// ── The send ─────────────────────────────────────────────────────────────────
 
 export const push = internalAction({
   args: {
@@ -560,21 +639,52 @@ export const push = internalAction({
     environment: ENVIRONMENT,
     content_state: v.any(),
     alert: v.optional(v.object({ title: v.string(), body: v.string() })),
+    state_key: v.optional(v.string()),
+    prev_status_key: v.optional(v.string()),
+    retry_count: v.optional(v.number()),
     urgent: v.boolean(),
     now: v.number(),
+    dismiss_now: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
-    const res = await sendApns(ctx, {
+    // A start must go at 10 (Apple ignores power-considerate starts); a routine
+    // update rides at 5 so a quiet phone is not woken for it.
+    const priority = args.urgent || args.event !== "update" ? 10 : 5;
+    const relay = pushRelayConfig();
+    if (relay && args.environment !== "production") {
+      console.error(`Live Activity relay skipped a ${args.environment} token; only production is supported`);
+      return { ok: false, status: 0, reason: "Live Activity relay supports production tokens only" };
+    }
+    const contentState = relay && !relay.liveActivityFullContent ? stripLiveActivityContentState(args.content_state) : args.content_state;
+    const alert = relay && !relay.liveActivityFullContent && args.event === "start"
+      ? { title: contentState.headline, body: contentState.detail ?? liveActivityStrapline(contentState) }
+      : args.alert;
+    const build = relay ? buildRelayLiveActivityPayload : buildLiveActivityPayload;
+    const payload = build({ ...args, content_state: contentState, alert });
+    const res: ApnsSendResult & { retryAfterMs?: number; final?: boolean } = relay
+      ? await sendLiveActivityThroughRelay(relay, { token: args.token, priority, payload })
+      : await sendApns(ctx, {
+          token: args.token,
+          topic: APNS_LIVE_ACTIVITY_TOPIC,
+          pushType: "liveactivity",
+          priority,
+          environment: args.environment as ApnsEnvironment,
+          payload,
+        });
+    const send = {
+      user_id: args.user_id,
+      event: args.event,
       token: args.token,
-      topic: LIVE_ACTIVITY_TOPIC,
-      pushType: "liveactivity",
-      // A start must go at 10 (Apple ignores power-considerate starts); a
-      // routine update rides at 5 so a quiet phone is not woken for it.
-      priority: args.urgent || args.event !== "update" ? 10 : 5,
-      environment: args.environment as ApnsEnvironment,
-      payload: buildLiveActivityPayload(args),
-    });
-    if (res.ok) return res;
+      activity_id: args.activity_id,
+      state_key: args.state_key,
+      prev_status_key: args.prev_status_key,
+      retry_count: args.retry_count,
+    };
+    if (res.ok) {
+      // A first send that landed left nothing to clean up, unless it was an end.
+      if (relay && (args.event === "end" || args.retry_count)) await ctx.runMutation(internal.liveActivity.finishLiveActivitySend, send);
+      return res;
+    }
     if (apnsTokenIsDead(res)) {
       await ctx.runMutation(internal.liveActivity.clearDeadToken, {
         user_id: args.user_id,
@@ -582,10 +692,32 @@ export const push = internalAction({
         token: args.token,
         activity_id: args.activity_id,
       });
+    } else if (relay) {
+      await ctx.runMutation(internal.liveActivity.recordLiveActivityFailure, { ...send, retry_after_ms: res.retryAfterMs, final: res.final });
     }
     console.error(`APNs live activity ${args.event} failed:`, res.status, res.reason);
     return res;
   },
+});
+
+const SEND_RECORD = {
+  user_id: v.id("users"),
+  event: v.union(v.literal("start"), v.literal("update"), v.literal("end")),
+  token: v.string(),
+  activity_id: v.optional(v.string()),
+  state_key: v.optional(v.string()),
+  prev_status_key: v.optional(v.string()),
+  retry_count: v.optional(v.number()),
+};
+
+export const finishLiveActivitySend = internalMutation({
+  args: SEND_RECORD,
+  handler: (ctx, args) => settleLiveActivitySend(ctx, args),
+});
+
+export const recordLiveActivityFailure = internalMutation({
+  args: { ...SEND_RECORD, retry_after_ms: v.optional(v.number()), final: v.optional(v.boolean()) },
+  handler: (ctx, args) => recordRefusedLiveActivitySend(ctx, args),
 });
 
 // The token APNs declared dead — cleared only if the row still carries THAT
@@ -608,10 +740,15 @@ export const clearDeadToken = internalMutation({
           start_sent_at: undefined,
           last_state_key: undefined,
           last_status_key: undefined,
+          retry_key: undefined,
+          retry_count: undefined,
           updated_at: Date.now(),
         });
       }
       return;
+    }
+    if (row.pending_end?.token === args.token) {
+      await ctx.db.patch(row._id, { pending_end: undefined, updated_at: Date.now() });
     }
     if (row.activity_token === args.token) {
       await ctx.db.patch(row._id, {
@@ -619,6 +756,8 @@ export const clearDeadToken = internalMutation({
         activity_token: undefined,
         last_state_key: undefined,
         last_status_key: undefined,
+        retry_key: undefined,
+        retry_count: undefined,
         updated_at: Date.now(),
       });
     }
@@ -636,7 +775,7 @@ export const probeLiveActivityConfig = internalAction({
     const state = deriveLiveActivityState([], now);
     const res = await sendApns(ctx, {
       token: "00".repeat(32),
-      topic: LIVE_ACTIVITY_TOPIC,
+      topic: APNS_LIVE_ACTIVITY_TOPIC,
       pushType: "liveactivity",
       priority: 10,
       environment: args.environment,

@@ -158,9 +158,9 @@ export const FEATURE_EXPLAINERS: Record<string, FeatureExplainer> = {
     surface: { label: "Workflows", path: "/workflows" },
   },
   orchestration: {
-    pitch: "Hand an agent a whole plan and it runs the team: implementers, reviewers and a final critic.",
+    pitch: "Hand an agent a whole plan and it runs the team: implementers working in parallel, a reviewer where a change needs one, and a check of the whole against the plan.",
     youSee: [
-      "A plan advancing in waves, each task built in its own worktree and reviewed before it lands.",
+      "A plan advancing in waves: sizeable tasks built in their own worktree, small ones done by the lead agent, each checked before it lands.",
     ],
     agentsUse: [
       "Only when you say \"orchestrate this plan\".",

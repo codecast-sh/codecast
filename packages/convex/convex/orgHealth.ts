@@ -20,9 +20,11 @@ import { computeReportingPeople } from "./orgGoals";
 import { extractRepoFromRemoteUrl } from "@codecast/shared/contracts";
 import { activityPlanOf, computeStale, type ActivityCommit, type ActivitySession } from "./lib/orgActivity";
 import { isActiveTask } from "@codecast/shared/tasks";
-import { approxMessageBytes, isNavigableUserMessage } from "./userMessagesFilter";
+import { approxMessageBytes, isNavigableUserMessage, MESSAGE_SCAN_BYTE_LIMIT } from "./userMessagesFilter";
 import { roleCharterOf } from "./lib/roleCharter";
 import { teamRooms } from "./chatAccess";
+import { roleReportsOf } from "./orgPeople";
+import { isPriorityCard } from "@codecast/shared/contracts/priorityCard";
 
 // org.health (docs/architecture/org-staffing.md S3): the flow signals the
 // capacity model needs, per role, per person and for the company, with the
@@ -165,7 +167,7 @@ export const NAV_PROMPT_LIVE_SINCE = Date.UTC(2026, 10, 5, 12);
 /** The unflagged walk's ceilings: tool results dominate the user range, so the
  *  walk is bounded by documents and by bytes deserialized, not by wakes found. */
 export const TURNS_SCAN_DOC_LIMIT = 3000;
-export const TURNS_SCAN_BYTE_LIMIT = 1_500_000;
+export const TURNS_SCAN_BYTE_LIMIT = MESSAGE_SCAN_BYTE_LIMIT;
 export async function readTurnsSince(ctx: Ctx, role: any, since: number): Promise<number[]> {
   const anchor = role.anchor_id ? await ctx.db.get(role.anchor_id) : null;
   if (!anchor?.conversation_id) return [];
@@ -396,11 +398,15 @@ export async function readHealthDecisions(ctx: Ctx, teamId: Id<"teams"> | undefi
   for (const uid of memberIds) {
     const inbox: any[] = await ctx.db.query("decision_inbox").withIndex("by_user_status", (q: any) => q.eq("user_id", uid).eq("status", "pending")).take(HEALTH_CAPS.inbox_per_person);
     let oldest: number | null = null;
+    let n = 0;
     for (const row of inbox) {
       const d = await ctx.db.get(row.decision_id);
+      // A priority card is its person's alone (isPriorityCard): it is not a wait others see.
+      if (d && isPriorityCard(d)) continue;
+      n++;
       if (d?.status === "pending") oldest = oldest === null ? d.created_at : Math.min(oldest, d.created_at);
     }
-    peopleWaiting[String(uid)] = { n: inbox.length, oldest_min: oldest === null ? null : Math.floor((now - oldest) / 60_000) };
+    peopleWaiting[String(uid)] = { n, oldest_min: oldest === null ? null : Math.floor((now - oldest) / 60_000) };
   }
   return { decisionsOf, decisionsByDay, latency, decisionsTruncated, peopleWaiting };
 }
@@ -658,6 +664,12 @@ export async function computeOrgHealth(ctx: Ctx, userId: Id<"users">, teamId: Id
     const briefDoc = role.brief_doc_id ? await ctx.db.get(role.brief_doc_id) : null;
     const people = await computeReportingPeople(ctx, userId, role, briefDoc ? { content: briefDoc.content ?? "", updated_at: briefDoc.updated_at ?? briefDoc._creationTime ?? 0 } : null, null, now, now);
     const goalStalls = people.reduce((n, p) => n + p.goals.filter((g) => g.stalled || g.unmatched).length, 0);
+    // What of the area is stuck on the people who report to it (org-people.md
+    // P2): a decision in their queue past a day, a task of theirs in review
+    // past a day. Read with the caller's grants, like every row here.
+    const peopleWaiting = (await roleReportsOf(ctx, role, userId, now, { memberships: scan.memberships, roles }))
+      .filter((p) => p.waits.decisions_over_day > 0 || p.waits.review_over_day > 0)
+      .map((p) => ({ name: p.name, decisions: p.waits.decisions_over_day, review_stalls: p.waits.review_over_day }));
     const load: RoleLoad = {
       items_per_day: activity.wakes_7d.total / 7,
       decisions_per_day: decisions7 / 7,
@@ -761,6 +773,7 @@ export async function computeOrgHealth(ctx: Ctx, userId: Id<"users">, teamId: Id
       age_days: activity.age_days,
       idle: activity.idle,
       program_ended: programEnded,
+      ...(peopleWaiting.length ? { people_waiting: peopleWaiting } : {}),
     };
     const areaStatus = areaStatusOf(areaInput);
     const area: RoleArea = {

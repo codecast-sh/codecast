@@ -11,6 +11,8 @@ import { internalAction, internalMutation, internalQuery } from "./functions";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { sha256Hex } from "./lib/hash";
+import { expoPushHeaders, pushRelayConfig, pushRelayHeaders } from "./lib/pushRelay";
+import { verifyApiToken } from "./apiTokens";
 
 /** Expo keeps receipts for a day and suggests reading them after about 15 minutes. */
 export const RECEIPT_READY_MS = 15 * 60_000;
@@ -55,6 +57,71 @@ export const recordTicket = internalMutation({
   args: { ticket_id: v.string(), push_token: v.string(), user_id: v.optional(v.id("users")) },
   handler: async (ctx, args) => {
     await ctx.db.insert("push_tickets", { ...args, sent_at: Date.now() });
+  },
+});
+
+/** Staff/internal opt-in for the codecast.sh relay. There is no public writer. */
+export const setPushRelayEnabled = internalMutation({
+  args: { user_id: v.id("users"), enabled: v.boolean() },
+  handler: async (ctx, args) => {
+    await ctx.db.patch(args.user_id, { push_relay_enabled: args.enabled ? true : undefined });
+  },
+});
+
+/** Tickets Expo accepted for one relay caller; error results are never recorded. */
+export const recordRelayTickets = internalMutation({
+  args: { owner_id: v.id("users"), ticket_ids: v.array(v.string()) },
+  handler: async (ctx, args) => {
+    const sent_at = Date.now();
+    for (const ticket_id of args.ticket_ids) {
+      await ctx.db.insert("push_relay_tickets", { ticket_id, owner_id: args.owner_id, sent_at });
+    }
+  },
+});
+
+/** A relayed Live Activity attempt, keyed by owner and a one-way token hash. */
+export const recordLiveActivityRelaySend = internalMutation({
+  args: {
+    owner_id: v.id("users"),
+    token_hash: v.string(),
+    event: v.union(v.literal("start"), v.literal("update"), v.literal("end")),
+    apns_status: v.number(),
+    apns_id: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    await ctx.db.insert("live_activity_relay_sends", { ...args, sent_at: Date.now() });
+  },
+});
+
+/** The caller's own unexpired ticket ids, in request order and without duplicates. */
+export const ownedRelayTickets = internalQuery({
+  args: { owner_id: v.id("users"), ids: v.array(v.string()) },
+  handler: async (ctx, args): Promise<string[]> => {
+    const cutoff = Date.now() - RECEIPT_EXPIRES_MS;
+    const owned: string[] = [];
+    for (const id of new Set(args.ids)) {
+      const rows = await ctx.db.query("push_relay_tickets").withIndex("by_ticket_id", (q) => q.eq("ticket_id", id)).collect();
+      if (rows.some((row) => row.owner_id === args.owner_id && row.sent_at > cutoff)) owned.push(id);
+    }
+    return owned;
+  },
+});
+
+/** Relay audit rows share Expo's 24-hour receipt retention. */
+export const pruneRelayTickets = internalMutation({
+  args: { limit: v.optional(v.number()) },
+  handler: async (ctx, args) => {
+    const limit = Math.max(1, Math.min(Math.floor(args.limit ?? 5000), 5000));
+    const cutoff = Date.now() - RECEIPT_EXPIRES_MS;
+    let deleted = 0;
+    for (const table of ["push_relay_tickets", "live_activity_relay_sends"] as const) {
+      if (deleted === limit) break;
+      const rows = await ctx.db.query(table).withIndex("by_sent_at", (q) => q.lt("sent_at", cutoff)).take(limit - deleted);
+      for (const row of rows) await ctx.db.delete(row._id);
+      deleted += rows.length;
+    }
+    if (deleted === limit) await ctx.scheduler.runAfter(0, internal.pushReceipts.pruneRelayTickets, { limit });
+    return { deleted };
   },
 });
 
@@ -124,14 +191,15 @@ export const sweep = internalAction({
     const now = Date.now();
     const failures: PushFailure[] = [];
     let checked = 0;
+    // A deployment that sends through the codecast.sh relay reads its receipts there too (lib/pushRelay.ts).
+    const relay = pushRelayConfig();
     for (let batch = 0; batch < SWEEP_BATCHES; batch++) {
       const tickets: Ticket[] = await ctx.runQuery(internal.pushReceipts.readyTickets, { before: now - RECEIPT_READY_MS, limit: RECEIPT_BATCH });
       if (!tickets.length) break;
-      const res = await fetch("https://exp.host/--/api/v2/push/getReceipts", {
-        method: "POST",
-        headers: { Accept: "application/json", "Content-Type": "application/json" },
-        body: JSON.stringify({ ids: tickets.map((t) => t.ticket_id) }),
-      });
+      const body = JSON.stringify({ ids: tickets.map((t) => t.ticket_id) });
+      const res = relay
+        ? await fetch(relay.receiptsUrl, { method: "POST", headers: pushRelayHeaders(relay), body })
+        : await fetch("https://exp.host/--/api/v2/push/getReceipts", { method: "POST", headers: expoPushHeaders(), body });
       if (!res.ok) {
         console.error(`expo getReceipts ${res.status}: ${await res.text()}`);
         break;
@@ -151,5 +219,18 @@ export const sweep = internalAction({
     }
     await reportPushFailures(ctx, [...byCode.values()]);
     return { checked, failures: [...byCode.values()] };
+  },
+});
+
+// Whose codecast.sh account a push relay request comes from (lib/pushRelayRoutes.ts):
+// the same token check every `cast` route makes, device binding included.
+export const pushRelayCaller = internalQuery({
+  args: { api_token: v.string() },
+  handler: async (ctx, args): Promise<{ user_id: Id<"users">; push_relay_enabled: boolean } | null> => {
+    const result = await verifyApiToken(ctx, args.api_token);
+    if (!result) return null;
+    const user_id = result.userId as Id<"users">;
+    const user = await ctx.db.get(user_id);
+    return { user_id, push_relay_enabled: user?.push_relay_enabled === true };
   },
 });

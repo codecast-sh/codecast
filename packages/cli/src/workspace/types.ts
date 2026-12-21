@@ -204,6 +204,23 @@ export interface ShipSpec {
    * Set, `cast ship checkout` pushes nothing itself: the flow's stages check, land and deploy the pass.
    */
   flow?: string;
+  /** Roles told about each landed commit that touches paths they guard ([[ship.notify]], land/guardNotify.ts). */
+  notify?: ShipNotifyRule[];
+  /** Keys of [ship] this cast does not know (a newer cast's), read past and named rather than refused. */
+  ignored?: string[];
+}
+
+/**
+ * A role that hears about every commit a ship lands on paths it guards: one message per commit naming the sha, the
+ * guarded files and the sessions whose edits they were. It never holds a ship back.
+ */
+export interface ShipNotifyRule {
+  /** The role's handle in the workspace the checkout's folder maps to (`prompting` or `@prompting`). */
+  role: string;
+  /** Repo paths: a file, a directory with a trailing slash, or a glob. */
+  paths: string[];
+  /** A command run at the repository root that prints more such paths, one per line (a list the repo already keeps). */
+  command?: string;
 }
 
 export interface ShipDeployStep {
@@ -336,16 +353,17 @@ export interface Workspace {
   purpose?: WorkspacePurpose;
 }
 
-/** A tool's own workspace (the Merge station's scratch tree): the process that made it and when. A workspace without
- *  one is a person's, whatever its name. */
+/** A tool's own workspace (the Merge station's scratch tree, a deploy target's kept tree): the process that made it and
+ *  when. A workspace without one is a person's, whatever its name. */
 export interface WorkspacePurpose {
-  kind: "merge-scratch";
+  kind: "merge-scratch" | "deploy-tree";
   pid: number;
   started_at: number;
 }
 
 /** Options accepted by acquire(). */
 export interface AcquireOptions {
+  /** True takes no port; false takes them, also for a record made without; unset keeps what the record chose. */
   noPorts?: boolean;
   inputRoot?: string;
   /** Override branch name (default: `codecast/<name>`). */
@@ -373,6 +391,17 @@ export interface AcquireOptions {
    * want to force fresh setup for whatever reason.
    */
   skipPool?: boolean;
+  /**
+   * Allocate from reservations alone, without checking which ports are bound on
+   * this machine. For tests, whose expected ports must not move with whatever
+   * else the host happens to be running.
+   */
+  noPortProbe?: boolean;
+  /**
+   * Told what acquire starts next, at each part that can take long (a hook, the git worktree add, each setup command
+   * with its log). `cast ws acquire` prints these on stderr, so a caller bounding its wait can say what it waited on.
+   */
+  onStep?: (step: string) => void;
 }
 
 /**

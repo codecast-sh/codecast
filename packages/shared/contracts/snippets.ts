@@ -22,7 +22,7 @@
 // PURE isomorphic data — no Node or DOM APIs — so the Convex runtime, the Node
 // daemon, and the browser can all import it.
 
-import { CHECK_REFERENCE, CHECK_SNIPPET, CHECK_SNIPPET_END, WORKFLOW_REFERENCE, WORKFLOW_SNIPPET, WORKFLOW_SNIPPET_END } from "./snippetsWorkflow";
+import { CHECK_REFERENCE, CHECK_SECTION, CHECK_SNIPPET, DECIDE_REFERENCE, DECIDE_SECTION, DECIDE_SNIPPET, PR_REFERENCE, PR_SECTION, PR_SNIPPET, WORKFLOW_REFERENCE, WORKFLOW_SNIPPET, WORKFLOW_SNIPPET_END } from "./snippetsWorkflow";
 import { manifestHash } from "./capabilities";
 import { ASSIGNEE_MEANS } from "./orgAssignee";
 import { agentSetupPageUrl } from "./agentToolSetup";
@@ -320,7 +320,7 @@ A human tracks your work through a dashboard: report status through tasks and pl
 If bound to a plan, post progress and directional decisions there (\`cast plan comment <plan_id> "…"\`, \`-d -r "why"\` for a decision). If blocked, say so: **BLOCKED: <reason>** (needs a human), **NEEDS_CONTEXT: <what>** (escalates to the user), **DONE_WITH_CONCERNS: <concern>** (finished, flagged for review). After compaction, reground with \`cast task context --current\` / \`cast plan context --current\`, not memory.
 
 \`\`\`bash
-cast task create "Title" -p high               # --blocked-by "#42", --parent, --plan, --project, --human
+cast task create "Title"                       # --blocked-by "#42", --parent, --plan, --project, --human
 cast task start <id> | done <id> -m "what you verified"
 cast task comment <id> "…" -t progress
 cast task update <id> -t "…" -d "…" -s <status>
@@ -353,7 +353,7 @@ cast task show ct-1 ct-2 --json             # several ids; .sessions = linked se
 cast task context <id>                      # full context (--current for this session's task)
 cast task start|done|comment <id>           # lifecycle
 cast task start <id> --spawn                # claim it AND hand it to a fresh agent session
-cast task create "Title" -t bug -p high     # -t task|feature|bug|chore; also --blocked-by <refs>, --human, --plan, --parent, --project, --from-meeting
+cast task create "Title" -t bug             # -t task|feature|bug|chore; -p urgent|high|medium|low (default medium); also --blocked-by <refs>, --human, --plan, --parent, --project, --from-meeting
 cast task create "Title" --from-call cl-42  # decided on that call: links the task to it, so it shows on the call's page
 cast task create --parent <task_id> - <<'EOF'   # bulk subtasks, one per line
 First step
@@ -384,13 +384,13 @@ cast doc delete <id> --yes                  # permanent; only docs you created
 A task can be backed by a Linear or GitHub issue: \`cast task show\` prints its identifier (\`LIN-123\`, \`owner/repo#482\`) and link, \`cast task ls\` shows the identifier beside the title, and the sync runs both ways (\`cast task comment\` posts to the issue, \`cast task done\` closes it).
 `;
 
-export { CHECK_REFERENCE, CHECK_SNIPPET, CHECK_SNIPPET_END, WORKFLOW_REFERENCE, WORKFLOW_SNIPPET, WORKFLOW_SNIPPET_END } from "./snippetsWorkflow";
+export { CHECK_REFERENCE, CHECK_SECTION, CHECK_SNIPPET, CHECK_SNIPPET_END, DECIDE_REFERENCE, DECIDE_SECTION, DECIDE_SNIPPET, DECIDE_SNIPPET_END, PR_REFERENCE, PR_SECTION, PR_SNIPPET, PR_SNIPPET_END, WORKFLOW_REFERENCE, WORKFLOW_SNIPPET, WORKFLOW_SNIPPET_END } from "./snippetsWorkflow";
 
 export const VISUAL_SNIPPET_END = "<!-- /codecast-visual -->";
 export const VISUAL_SNIPPET = `
 ## Visual Canvas
 
-When structure or magnitude carries the meaning (comparisons, flows, timelines, metrics, dashboards), make a \`cast-canvas\` block of self-contained HTML/CSS/SVG the centerpiece of the reply, or of a \`cast decide\` context. Codecast renders it inline, themed, expandable to fullscreen. Keep markdown for ordinary prose, and let the prose around a visual add only what the picture does not say.
+When structure or magnitude carries the meaning (comparisons, flows, timelines, metrics, dashboards), make a \`cast-canvas\` block of self-contained HTML/CSS/SVG the centerpiece of the reply, or of a \`cast decide\` card when the picture shows the choices of a question you are asking. Codecast renders it inline, themed, expandable to fullscreen. Keep markdown for ordinary prose, and let the prose around a visual add only what the picture does not say.
 
 \`\`\`cast-canvas
 <div data-canvas-title="Shown in the header"> … </div>
@@ -408,6 +408,8 @@ ${VISUAL_SNIPPET_END}
 
 /** What `cast guide visual` prints after the body: the detail an install leaves out of CLAUDE.md. */
 export const VISUAL_REFERENCE = `
+A canvas is a snapshot of the numbers you put in it. A product number codecast already watches stays live as its ID alone on a line (\`mw-12\` draws the metric's chart, \`eg-2242\` the issue's count and last 72 hours), so build a dashboard of those cards and keep the canvas for what only you can compute.
+
 Full CSS and SVG work: grid/flex, gradients, \`<defs>\`+\`<use>\`, animations, hover states, \`<details>\`. \`data-canvas-size="wide"\` on the root uses the full screen width. \`data:\` URIs work in a canvas but bloat the message.
 
 \`\`\`bash
@@ -449,6 +451,8 @@ Multi-line prompts go through \`-\` and a heredoc, never \`"$(cat file)"\`, whic
 **Forks** branch this conversation just before the latest user message. With several directions you take the first in place and each other becomes a branch, so issue one \`cast fork\` with all of them and carry on with the first. When forking is your own idea, pass \`--tip\`. A branch receives its direction as its human's next message and reports to nobody: never message, monitor or coordinate branches.
 
 \`--cloud\` on \`spawn\` or \`fork\` runs the session on the person's cloud host, starting from this checkout as it stands, and \`cast migrate\` moves sessions between machines when the human asks. \`cast guide forks\` covers cloud hosts, folder sync, labels and migration.
+
+Keep scratch files out of project roots and checkouts: every folder under \`~/src\`, \`~/work\` or \`$HOME\` shows up in the person's app as a project. Output you can lose goes in \`$TMPDIR\`. A patch or backup you keep goes in \`$(git rev-parse --git-common-dir)/codecast/\` or on a branch, and your reply says where; a copy of the repo is a \`cast ws acquire\` worktree.
 ${FORKS_SNIPPET_END}
 `;
 
@@ -469,7 +473,7 @@ EOF
 
 **Cloud hosts.** \`--cloud\` on \`cast spawn\` or \`cast fork\` runs the session on the person's cloud host, starting from this checkout as it stands: uncommitted and gitignored files travel, dependency and build folders are rebuilt there. The host carries their agent config, shell, logins and CLIs; on it \`$CODECAST_CLOUD\` is \`1\`. A cloud session's folder can be kept in step with a copy on the laptop, both ways (\`cast sync start <session>\` from the laptop). When something you expect is missing on the host, \`cast sync status\` says why, and \`cast sync pull <path>\` fetches it from the laptop (a file that stayed there, one outside the repo, or \`--ref <branch>\` for a branch only the laptop has) rather than recreating it; \`cast sync push\` sends your changes to the laptop copy. A laptop folder the person approved with \`cast hosts reach\` is mounted on the host at its laptop path and has no copy: read and edit it there in place, and when it holds only a \`.cast-reach\` note the laptop is offline. What a repo needs on a host (system packages, services, setup commands) belongs in the \`[host]\` table of \`.codecast/workspace.toml\`, and what should or should not travel in its \`[sync]\` table.
 
-Labels: a fork inherits the parent's label; \`--label <name>\` overrides it, or labels a spawn, and is created if new: \`cast spawn --subagent --label rollout "<task>" "<task>"\`. A label groups work without changing inbox visibility: \`cast sessions --label rollout\` lists independent sessions, while nested workers are watched by ID.
+**Labels** are the human's own filing, so add one only when the human asks, or to group two or more independent inbox sessions the human will watch together (a bakeoff's branches): \`cast fork --all-branches --label bakeoff-auth "<a>" "<b>"\` (without \`--all-branches\` this thread takes the first direction and only the rest are labeled), then \`cast sessions --label bakeoff-auth\`. Never label a single session or \`--subagent\` workers: workers already nest under you and are watched by ID, and a label holding none or one session is clutter the human clears by hand. A fork inherits its parent's label without a flag; \`--label\` creates the label if it is new.
 
 **\`cast exec\`** runs a prompt on any harness, prints the result and exits; the process is the session, with no inbox card. Use it for a result you need now, and \`spawn --subagent\` for a worker you manage across turns.
 
@@ -511,10 +515,10 @@ export const STATE_SNIPPET = `
 
 Pin a short state on this session saying where the work stands. The human sees it above the composer and on the inbox card, so they learn the situation without reading back.
 
-**End every turn by declaring who acts next** with \`--status\`. It decides where the session files in the human's inbox, and it is how you keep from becoming noise:
+**End every turn by declaring who acts next** with \`--status\`. It decides where the session files in the human's inbox:
 
-- \`blocked\`: a human must act first (answer, grant, decide). Files under **Needs You** and claims their eyes, so declare it only when true.
-- \`done\`: delivered, nothing stalled; read at leisure.
+- \`blocked\`: the work you were asked for is not finished and needs a human to go on (a choice, an answer, access, a step only they can take). Files under **Needs You**.
+- \`done\`: the work you were asked for is delivered. Follow-ups or polish beyond it that you offer or suggest leave it done; read at leisure.
 - \`dormant\`: a machine wakes you (a trigger you armed, a background task, another session's reply, a blocker on the task you hold: a PR, a decision, a time, or a wait you set on another task while holding yours). Only when you can **name the wake** in the text; if you can't say what resumes you, you are \`blocked\`.
 - \`working\` (the default): still moving.
 
@@ -590,12 +594,26 @@ EOF
 cast send <session_id> --done "<final result>"   # closes the exchange: no reply
 cast send <session_id> --status                  # your recent sends there: typed in, delivered
 cast stash [session_id]        # out of the inbox; the agent KEEPS RUNNING. No ID = this session
-cast stash --hide [session_id] # stash and stay hidden through trigger wakes
+cast stash --hide [session_id] # stash and stay hidden through trigger wakes and session messages
 cast restore [session_id]      # back into the inbox (stashed or killed)
 cast kill <session_id>         # tear down, mark completed, cancel its triggers; transcript stays, restartable.
 \`\`\`
 
-A plain stash returns to the inbox when a trigger fires into it. \`--hide\` resurfaces it only for asks: a \`--status blocked\`, a run completing \`--needs-attention\`, or a stall (permission prompt, open question, dead process). Use it for a loop the human has reviewed and wants quiet.
+A plain stash returns to the inbox when a trigger fires into it or another session writes to it. \`--hide\` resurfaces it only for asks: a \`--status blocked\`, a run completing \`--needs-attention\`, or a stall (permission prompt, open question, dead process). Use it for a loop the human has reviewed and wants quiet.
+
+### Texting people
+
+\`cast text\` reaches a person who paired a phone in codecast (Settings > Phone), from codecast's one iMessage number. Each text opens with whose agent sent it and the session's title. The person's reply comes back into the session that texted as a message, whether they reply to the text itself or text again within 30 minutes; anything else they text goes to their personal agent. A teammate can turn off texts from teammates' agents, and a person gets at most 20 agent texts an hour, 6 of them from one teammate's agents. Every person shares the line's daily volume, so text what the person must see now (a question only they can answer, a blocker) and keep progress in the session, where \`cast state\` and the inbox carry it.
+
+A choice is a decision, not a text: \`cast decide\` already texts a paired person its question with numbered options and takes a reply of "2" as the answer. Text words a person must read or answer in their own words.
+
+\`\`\`bash
+cast text me "Which customer reported the export bug? I need a name to find their workspace."
+cast text @jason "Your PR's checks are red on main. Fix or revert?"
+cast text me - <<'EOF'
+…one screen at most…
+EOF
+\`\`\`
 
 ### Plans with a shared log
 
@@ -671,6 +689,7 @@ Without \`workspace\`, the publishing session's workspace is used; the publish o
 - \`metric\` watch mw-N: its recorded points
 - \`hogql\` source (a PostHog source), query: any HogQL, rows as PostHog returns them
 - \`connector\` source, reader, args: an app connector reader, called as you and audited
+- \`waiting\` what waits on you: your sessions the inbox files under Needs input (active in the last days, default 7, up to 30), open decisions asked of you, and tasks assigned to you in review or blocked; columns kind, ref, title, detail, since, url (a team page leaves out private sessions)
 
 In the page, \`<cast-stat query="spend" field="spend" agg="sum" format="usd" label="Spend, 30 days">\` shows one number (agg last | sum | avg | min | max | count; format number | usd | percent), and \`<cast-chart query="done" type="line" x="day" y="done" title="Done per day">\` draws a chart (type line | area | bar | table; series="<col>" splits it; height in px). Both carry an "Updated" time and a Query toggle showing what ran (the reader, its args and the workspace, re-runnable with \`cast publish data\`), follow the page theme, and update themselves. A rollback brings back the queries that version declared. Scripts read the same results with \`cast.data(id)\` and \`cast.subscribe(id, cb)\`.
 
@@ -712,6 +731,69 @@ cast publish unwatch <target>                 # stop
 \`\`\`
 
 Each burst of writes is one turn listing what changed (who, which row, the value), so a small row needs no read. Answer with \`cast publish state\`: the row shows in every open copy at once, marked as the session's, and a session's own writes never wake it. A watch is an event trigger (\`--on page_state --page <target>\` on \`cast trigger add\`), listed in \`cast trigger ls\`. Any session whose person can read the page may watch it, and writes what that person could write there. Give a page \`<cast-agent></cast-agent>\` to show viewers that an agent is watching and when it is working on their change; \`cast.agents(({watching, working}) => …)\` is the same signal for a page's own UI.
+
+### Pages as desktop apps
+
+Any page installs as an app on the person's Mac or Windows PC, from its Share menu (Install as app): its own name and icon in the Dock or taskbar, Launchpad and Spotlight or the Start menu, its own window, and live updates on every republish. Declare how it installs with an \`"app"\` block beside \`queries\` and \`state\` (a declaration may hold only \`app\`). Every field is optional:
+
+\`\`\`json
+{ "app": { "name": "Vitals", "icon": "icon.png",
+    "window": { "width": 420, "height": 640, "minWidth": 320, "minHeight": 400, "resizable": true, "titleBar": "default" },
+    "tray": { "icon": "tray.png", "width": 360, "height": 480, "tooltip": "Vitals" },
+    "permissions": ["notifications", "menu-bar"] } }
+\`\`\`
+
+\`icon\` is a square PNG of at least 512 px in the bundle (without one, a monogram tile is drawn); \`tray.icon\` a monochrome PNG; \`titleBar: "hidden"\` lets the page draw its own, with drag regions marked \`-webkit-app-region: drag\`. Publishing refuses an unknown field or permission with the reason. A page with an app block gets an \`app:\` line in the publish output naming the install command and what it asks for.
+
+What an app may do comes in three tiers. Every app gets what a browser tab gets plus \`cast.app.window.*\`, \`badge\`, \`info\`, \`permissions.*\` and \`on\`. App permissions are granted one at a time: \`notifications\`, \`menu-bar\` (a menu bar or tray item with a popover), \`shortcuts\` (global, two modifiers or more), \`overlay\` (always on top, every workspace, click-through), \`agent\` (ask the person's agent; runs as them and counts toward their usage), \`login\` (open at login). \`full-access\` adds files, programs and \`shell.open\`, and is offered only for the person's own pages or their team's, when the team allows it. Consent belongs to a version: after a republish, every non-default call answers \`needs-consent\` until the person approves again, in one tap when nothing new is asked.
+
+\`window.cast.app\` exists only inside an installed app; check for it, so the page still works in a tab or on the phone:
+
+\`\`\`js
+cast.app.info()                                   // {slug, name, version, surface: "window"|"tray", platform, grants, requested}
+cast.app.permissions.request(["notifications"])   // the person's consent sheet; resolves to the new grants
+cast.app.notify({title, body, tag})               // click fires on("notification-click", {tag})
+cast.app.tray.set({title, tooltip, badge})        // the popover shows this page at surface "tray"; tray.remove()
+cast.app.shortcuts.register("CmdOrCtrl+Shift+K")  // fires on("shortcut", {accelerator})
+cast.app.window.setAlwaysOnTop(true)              // overlay; setSize, setTitle, focus, minimize, close need no grant
+cast.app.badge(3)                                 // 0 clears it
+cast.app.agent.ask(prompt)                        // {answer}
+cast.app.login.set(true)
+cast.app.fs.readText(path) / writeText / list / stat / remove / watch(path, cb)   // full access; absolute or ~/ paths
+cast.app.process.run(cmd, args, {cwd, env, timeoutMs})  // full access; no shell; {code, stdout, stderr, timedOut}
+cast.app.shell.open(pathOrUrl)                    // full access
+cast.app.on(event, cb)                            // notification-click, shortcut, tray-click, surface, version, grants, fs-change
+\`\`\`
+
+A refused call rejects with an Error whose \`.code\` says why (\`needs-consent\`, \`denied\`, \`not-allowed-by-team\`, \`not-your-page\`, \`mixed-version\`, \`bad-args\`, \`failed\`): show it. Inside an app the page carries no publish bar, its user agent ends in \` CodecastApp/<version> (<slug>)\`, and \`localStorage\`, IndexedDB and cookies work and persist, kept apart for each install.
+
+Installing is the person's act. \`cast publish install\` opens Codecast's install sheet on this computer, where they choose the permissions and confirm; nothing is installed or granted until they do.
+
+\`\`\`bash
+cast publish install <target>     # open the install sheet in the desktop app (a URL's ?k= / ?m= keys go along)
+cast publish uninstall <target>   # ask Codecast to remove it; the person confirms
+cast publish apps                 # what is installed here, each with its granted version and permissions
+\`\`\`
+
+A menu bar app, as one file:
+
+\`\`\`html
+<title>Builds</title>
+<script type="application/cast-data+json">
+{ "app": { "name": "Builds", "tray": { "width": 320, "height": 400 }, "permissions": ["menu-bar"] } }
+</script>
+<main id="list">Open builds…</main>
+<script type="module">
+const app = window.cast?.app;
+const info = app && (await app.info());
+if (info?.surface === "window") {
+  try {
+    if (!info.grants.includes("menu-bar")) await app.permissions.request(["menu-bar"]);
+    await app.tray.set({ title: "3 ✓", tooltip: "Builds" });
+  } catch (e) { list.textContent = \`Menu bar off: \${e.code}\`; }
+}
+</script>
+\`\`\`
 `;
 
 export const BROWSER_SNIPPET_END = "<!-- /codecast-browser -->";
@@ -749,7 +831,7 @@ click
 EOF
 \`\`\`
 
-\`cast preview <url>\` shows the page to the human beside this session, from whichever machine serves it. The dev server command comes from \`[services.*]\` in \`.codecast/workspace.toml\` or is detected from the app's \`dev\` script; when neither works, declare it there. \`cast dev logs\` shows its output, \`cast dev stop\` ends it.
+\`cast preview <url>\` shows the page to the human beside this session, from whichever machine serves it. The dev server command comes from \`[services.*]\` in \`.codecast/workspace.toml\` or is detected from the app's \`dev\` script; when neither works, declare it there. \`cast dev logs\` shows its output, \`cast dev stop\` ends it. The daemon stops one nobody has connected to for 2 hours; \`cast dev\` starts it again.
 
 A flow stops at the first failing step and reports what ran and what never did (\`--keep-going\` continues past it). Scope reads on big apps (\`snapshot -i -s\`, \`get text <sel>\`, \`text <sel>\`); \`diff snapshot\` prints only what changed since your last one. \`cast browser help <cmd>\` prints a verb's flags.
 
@@ -760,7 +842,7 @@ A flow stops at the first failing step and reports what ran and what never did (
 - **Pages Chrome walls off from extensions** cannot be driven: \`chrome://\`, \`chrome-extension://\`, and the Chrome Web Store and its developer dashboard (\`chrome.google.com/webstore/...\`, \`chromewebstore.google.com\`); \`cast browser open\` says so before trying. Hand the human the URL and exact steps and carry on with everything around them. Don't move to the agent browser for these unless the human asks.
 - **Showing the human a page.** \`cast browser show\` (like the web's "open tab" link, which is theirs to click) brings this session's tab to the front of their screen, in whichever browser holds it. Run it only when they asked to see the page: never to check your own work, never on a loop, never while they type elsewhere. One raise, then wait.
 - **A step only the human can do.** \`cast browser handoff "<step>"\` (a sign-in, a code, a captcha, a permission prompt) puts a card with Continue on this session's tab and wakes this session when they press it; \`--show\` also raises the tab. \`cast browser subscribe --signed-in\` wakes it when the tab leaves its sign-in page. Both return at once: end your turn and let the wake resume you.
-- **Sign-in pages.** When the Vault holds a login for the site (\`cast vault ls <site> --kind login\`), sign in with it: \`cast browser fill <user field> --vault <name>/username\`, then \`cast browser fill <password field> --vault <name> --submit\`. The value goes from the Vault straight into the field, only on a site the secret names, and is never printed. A 2FA code goes in with \`--vault <name>/otp\`; a texted code you read with \`imsg\` and type. Any other secret value comes through \`--stdin\` (\`cast vault get <name> | cast browser fill <field> --stdin\`), never as the text argument. With no Vault login, hand them the sign-in with \`handoff\` and continue in the same tab when it wakes you. Never copy profiles, sync cookies or launch another browser. A cloud host has no Chrome of theirs: there \`cast browser sync <site>\` carries the login over from the laptop via SSH (Google excepted), and its datacenter IP may get Google and DuckDuckGo bot-blocked anyway; Bing works.
+- **Sign-in pages.** When the Vault holds a login for the site (\`cast vault ls <site> --kind login\`), sign in with it: \`cast browser fill <user field> --vault <name>/username\`, then \`cast browser fill <password field> --vault <name> --submit\`. The value goes from the Vault straight into the field on any https page (its Sites bind it only under \`cast config vault_sites strict\`), and is never printed. A 2FA code goes in with \`--vault <name>/otp\`; a texted code you read with \`imsg\` and type. Any other secret value comes through \`--stdin\` (\`cast vault get <name> | cast browser fill <field> --stdin\`), never as the text argument. With no Vault login, hand them the sign-in with \`handoff\` and continue in the same tab when it wakes you. Never copy profiles, sync cookies or launch another browser. A cloud host has no Chrome of theirs: there \`cast browser sync <site>\` carries the login over from the laptop via SSH (Google excepted), and its datacenter IP may get Google and DuckDuckGo bot-blocked anyway; Bing works.
 - **Web-app surfaces.** \`eval\` awaits promises and takes top-level \`await\`; multi-line scripts come from \`--stdin\` or \`--file\`. A string result prints as itself (no \`JSON.stringify\` needed); \`--json\` gives the exact encoding. Camera, microphone and clipboard prompts are the human's to approve. \`find\` ranks visible elements above hidden ones, namesakes are numbered (\`find "Delete (3rd)"\` picks the third visible match), and stale refs are re-found at the same position after a refresh.
 `;
 
@@ -773,13 +855,13 @@ export const VAULT_SNIPPET_END = "<!-- /codecast-vault -->";
 export const VAULT_SNIPPET = `
 ## Vault
 
-Credentials: \`cast guide vault\`. Never print one or put it in argv.
+Credentials: \`cast guide vault\`. Never print one or put it in argv. One you lack comes from \`cast vault request\`, whose card a person fills; a new account's password is yours to generate.
 ${VAULT_SNIPPET_END}
 `;
 
 /** What `cast guide vault` prints after the body: the detail an install leaves out of CLAUDE.md. */
 export const VAULT_REFERENCE = `
-Take credentials from the team's Vault; never ask a person to paste one. Hand a value to the command, never your context: \`cast vault run [names] -- <cmd>\`, \`vault://<name>\` in an \`--env-file\`, or stdin via \`< <(cast vault get <name>)\`. Never put one in an argument (\`$(…)\` included: \`ps\` shows arguments to every local user), print it, or write it to a tracked file. Missing one: \`cast vault request <name> --why "…"\`; a read that exits 3 names the decision it waits on. Either way, end the turn dormant naming it.
+Take credentials from the team's Vault; never ask a person to paste one. Hand a value to the command, never your context: \`cast vault run [names] -- <cmd>\`, \`vault://<name>\` in an \`--env-file\`, or stdin via \`< <(cast vault get <name>)\`. Never put one in an argument (\`$(…)\` included: \`ps\` shows arguments to every local user), print it, or write it to a tracked file. Missing one: \`cast vault request <name> --why "…"\` (\`--kind login --site <host>\` for an account) puts a form in this conversation that a person fills; never hand them a \`cast vault\` command. A new account's password is yours: generate it, store it with \`cast vault add\` from stdin, and ask only for what they alone hold (the email it uses, a birthdate) with \`cast decide --line\`. A read that exits 3 names the decision it waits on. Either way, end the turn dormant naming it.
 
 \`\`\`bash
 cast vault ls                                    # what you can use, open requests first
@@ -791,8 +873,11 @@ cast vault get <name> [--field username]         # one raw value (a login's pass
 cast vault otp <name>                            # a login's current 2FA code
 cast browser fill <field> --vault <name>[/username|/otp]   # sign in to a page with a login, never seeing it
 cast vault request <name> --env VAR --why "…"    # ask a person; --kind login|file|signin
+cast vault request <name> --renew --why "401 …" # one you hold stopped working: a person replaces its value in place
 cast vault save-signin <site>                    # the agent browser's sign-in, for every agent
 cast vault show <name>                           # details and recent use by session; never the value
+cast vault access <name>                         # who can use it and who manages it; only a person changes it, on the Vault page
+cast vault add|request <name> --only @ana,@raj   # only these people can use it (you keep manage)
 cast vault env [names…]                          # export lines for eval; leaves file secrets out
 cast vault add <name> --env VAR --site <host>    # value from a hidden prompt, stdin, --file or --from-env
 cast vault rotate <name> | fill <name>           # a new value, or the value a request waits for
@@ -806,9 +891,11 @@ A \`[vault]\` line in \`.codecast/workspace.toml\` is \`ENV_VAR = "secret-name"\
 
 A ready secret that needs a look carries one health word in \`ls\` and \`show\`: \`expired\` or \`expiring\` (a sign-in's cookies are past, or within 3 days of, running out: save it again), \`never used\` (no agent read it in the day since it was stored) or \`stale\` (last read over 90 days ago). \`ls --stale\` lists only those.
 
-A login's 2FA code comes only from \`cast vault otp <name>\` (\`run\` and \`[vault]\` never provide it). A code is single use and expires in seconds, so reading it is fine; in a browser, \`cast browser fill <field> --vault <name>/otp\` types it unseen. To sign in to a site with a login, \`cast browser fill <field> --vault <name>/username\` and \`--vault <name>\` (the password) type each value straight into the page, only on a site the secret names; \`cast guide browser\` has the rest. After signing in by hand in the agent browser, \`cast vault save-signin <site>\` keeps that sign-in for every agent.
+A login's 2FA code comes only from \`cast vault otp <name>\` (\`run\` and \`[vault]\` never provide it). A code is single use and expires in seconds, so reading it is fine; in a browser, \`cast browser fill <field> --vault <name>/otp\` types it unseen. To sign in to a site with a login, \`cast browser fill <field> --vault <name>/username\` and \`--vault <name>\` (the password) type each value straight into the page on any https sign-in page, its Sites binding it only under \`cast config vault_sites strict\`; \`cast guide browser\` has the rest. After signing in by hand in the agent browser, \`cast vault save-signin <site>\` keeps that sign-in for every agent.
 
 **Ask first.** A person can mark a secret Ask first. Your first read of it in a session reads nothing, prints the decision a person answers (\`sd-N\`) and exits 3; \`--why\` on \`get\`, \`run\`, \`env\` or \`otp\` words their question. End the turn dormant naming that decision and rerun once the answer wakes you; an approval holds for the rest of the session, and a denial means the next read asks again. Ask first is the person's guard: never turn it off (\`cast vault ask-first <name> off\`) to get past it.
+
+**Restricted.** A team secret can be open only to some people and groups. \`ls\` marks it \`restricted:<who>\`, and one you cannot use \`locked\`: a read of it is refused with who has it. If your task needs it, \`cast vault request <name> --why "…"\` asks its managers; when that files a decision it exits 3, so end the turn dormant naming it. Never work around a locked secret (another name, a copy, a teammate's paste). \`cast vault access <name>\` prints who can use it; only a person changes that, on the Vault page. \`--only @handle,…\` on \`add\` or \`request\` restricts a new secret to those people as its value lands.
 
 Saved sign-ins load only into an agent browser that is not the human's own Chrome (a cloud host, a separate profile); their Chrome already holds their own logins. \`save-signin\` reads the agent browser a person just signed in through; \`--from-chrome\` reads the human's Chrome on this machine instead, and only they start it: run by you, it posts a Yes card in this conversation and exits 3, and their Yes saves it as theirs. End your turn naming the card; never hand them a command to type. A sign-in goes to the team unless \`--personal\`, so save someone's own account for the team only when they asked.
 
@@ -965,11 +1052,6 @@ export const SIM_SECTION: SectionSpec = {
   endMarker: SIM_SNIPPET_END,
 };
 
-export const CHECK_SECTION: SectionSpec = {
-  headings: ["## Typechecking"],
-  endMarker: CHECK_SNIPPET_END,
-};
-
 // One explanation of how agents name codecast objects in prose, shared by every
 // feature that introduces one (sessions, tasks, plans, triggers, docs). Each of
 // those snippets used to teach its own object's id in its own words — or not at
@@ -982,18 +1064,20 @@ export const REFERENCES_SNIPPET = `
 
 Every codecast object has a short ID. Written anywhere (a message, comment, doc or prompt), it renders as a live reference: title, state and a link.
 
-| Object  | Short ID  | Where to find it |
-|---------|-----------|------------------|
-| Session | \`jx7c6zk\` | \`cast feed\`, \`cast search\`, \`cast context\` |
-| Task    | \`ct-4102\` | \`cast task ls\`, \`cast task ready\` |
-| Plan    | \`pl-88\`   | \`cast plan ls\` |
-| Trigger | \`tr-42\`   | \`cast trigger ls\` |
-| Doc     | \`doc:<id>\` | \`cast doc ls\`, \`cast doc search\` |
-| Call    | \`cl-42\`   | \`cast calls\` |
-| Flow    | \`flow:change\` | \`cast flow ls\` |
-| Deploy  | \`dp-1972\` | \`cast line deploy targets\` |
+- Session \`jx7c6zk\`: \`cast feed\`, \`cast search\`, \`cast context\`
+- Message \`jx7c6zk:412\` (a stretch \`jx7c6zk:412-418\`): the line numbers \`cast read\` prints; never a bare \`L412\`
+- Task \`ct-4102\`: \`cast task ls\`, \`cast task ready\`
+- Plan \`pl-88\`: \`cast plan ls\`
+- Trigger \`tr-42\`: \`cast trigger ls\`
+- Doc \`doc:<id>\`: \`cast doc ls\`, \`cast doc search\`
+- Call \`cl-42\`: \`cast calls\`
+- Flow \`flow:change\`: \`cast flow ls\`
+- Deploy \`dp-1972\`: \`cast line deploy targets\`
+- Issue \`eg-2242\`: \`cast events groups\`
+- Metric \`mw-12\`: \`cast metrics ls\`
+- Replay \`rp-311@1:23\`: \`cast replay ls\`
 
-Write the bare ID by default (\`Filed under ct-4102.\`); it reads as a sentence and renders in full. A flow ID alone on a line draws the flow, each step open to its prompt. Write \`@[Title id]\` (\`@[Fix the auth race ct-4102]\`) when the sentence needs the name. Never paste a 32-character internal ID: it renders as a blob, and every command takes the short one.
+Write the bare ID by default (\`Filed under ct-4102.\`); it reads as a sentence and renders in full. An ID alone on its line is a live card: a metric's chart, an issue's last 72h, a flow's steps. Write \`@[Title id]\` (\`@[Fix the auth race ct-4102]\`) when the sentence needs the name. Never paste a 32-character internal ID: it renders as a blob, and every command takes the short one.
 ${REFERENCES_SNIPPET_END}
 `;
 
@@ -1005,47 +1089,6 @@ export const REFERENCES_SECTION: SectionSpec = {
 export const PUBLISH_SECTION: SectionSpec = {
   headings: ["## Publishing pages", "## Publishing artifacts", "## Publishing HTML artifacts"],
   endMarker: PUBLISH_SNIPPET_END,
-};
-
-export const PR_SNIPPET_END = "<!-- /codecast-pr -->";
-export const PR_SNIPPET = `
-## Pull requests (cast pr)
-
-\`cast pr\` reads and steers a pull request from the shell: its checks, reviews, threads, and the session that owns it until it merges. Every verb takes a number, \`owner/repo#123\`, a URL, or nothing (the pull request this session is bound to, else the one for your branch).
-
-**Review as a batch.** Hold a note on each line you have something to say about, then send them as one review with one verdict; nothing reaches GitHub or the author until you submit. A note names a file and line and says what should change or what you want to know; it never pastes the code. Use this rather than \`gh pr review\` or posting comments one at a time.
-
-\`\`\`bash
-cast pr show [ref]                                        # state, checks, reviews, open threads, owner
-gh pr diff 123                                            # read the change
-cast pr comment 123 --hold --file src/x.ts --line 42 "…"  # hold a note on a line
-cast pr review 123 --request-changes -b "…"               # send the batch: --approve | --request-changes | --comment
-cast pr threads [ref]; cast pr comment 123 --reply <thread> "…"; cast pr resolve <thread>
-\`\`\`
-
-The review goes out on GitHub as the human you run as, so the verdict is theirs. **Owning a pull request:** \`cast pr shepherd on [ref]\` binds this session to it, and you are woken when it moves: make each change, push to the same branch, reply to the notes you addressed, and resolve their threads. Do not merge unless a human asked you to. \`cast guide pr\` has the rest.
-${PR_SNIPPET_END}
-`;
-
-/** What `cast guide pr` prints after the body: the detail an install leaves out of CLAUDE.md. */
-export const PR_REFERENCE = `
-\`\`\`bash
-cast pr ls                                  # open pull requests across your teams (--repo, --mine, --shepherded, --state)
-cast pr events [ref]                        # timeline: pushes, reviews, checks, merges
-cast pr watch [ref]                         # one line per change; the first frame is silent
-cast pr open [ref]                          # the page in codecast (--print for the URL only)
-cast pr create -t "<title>" -b -            # open one with gh; the bound task's change guide becomes its walkthrough (--dry-run)
-cast pr notes 123                           # what you are holding (--discard throws them away)
-cast pr comment 123 "…"                     # say something on the conversation now, outside a review
-cast pr resolve <thread> [ref]              # settle a thread you answered (unresolve reopens it)
-\`\`\`
-
-Every read takes \`--json\`. \`-\` reads a note's body from a heredoc. Read the change with \`gh pr diff\` or \`git diff main...<branch>\` in a checkout. GitHub refuses a verdict on the human's own pull request, and says so. If the pull request has an owning session, the whole review reaches it as one message the moment GitHub accepts it. \`cast pr shepherd on --for <session>\` binds another of your sessions; the /cast-ship skill does this when it opens one.
-`;
-
-export const PR_SECTION: SectionSpec = {
-  headings: ["## Pull requests (cast pr)", "## Pull requests"],
-  endMarker: PR_SNIPPET_END,
 };
 
 export const CHAT_SNIPPET_END = "<!-- /codecast-chat -->";
@@ -1148,61 +1191,13 @@ export const LIMITS_SNIPPET_END = "<!-- /codecast-limits -->";
 export const LIMITS_SNIPPET = `
 ## Usage limits
 
-A usage limit stops one account, not the task: \`cast usage --all\` shows the pool's headroom. With recovery on, codecast continues parked sessions itself (auto-switch to the roomiest account, or resume at reset); with it off, the default, they wait. So never wind down or stop near a limit, even when Claude Code asks you to checkpoint: you park and come back. A subagent or workflow agent that returns a limit error stopped on the account, not its task: run that work again. Sessions you lead never wait for a reset while any account has headroom: \`cast accounts use <target> --continue --yes --include-subagents\`, from any machine, moves every parked session onto it, workers included, and running ones are unaffected. Wait only when \`cast usage --all\` shows every account spent. A one-line \`cast state\` is welcome, stopping is not.
+A usage limit stops one account, not the task: \`cast usage --all\` shows the Claude pool's headroom. With recovery on, codecast continues parked sessions itself (auto-switch to the roomiest account, or resume at reset); with it off, the default, they wait. So never wind down or stop near a limit, even when Claude Code asks you to checkpoint: you park and come back. A subagent or workflow agent that returns a limit error stopped on the account, not its task: run that work again. Sessions you lead never wait for a reset while a Claude account has headroom: \`cast accounts use <target> --continue --yes --include-subagents\`, from any machine, moves every parked session onto it, workers included, and running ones are unaffected. Wait only when \`cast usage --all\` shows every Claude account spent. A one-line \`cast state\` is welcome, stopping is not.
 ${LIMITS_SNIPPET_END}
 `;
 
 export const LIMITS_SECTION: SectionSpec = {
   headings: ["## Usage limits"],
   endMarker: LIMITS_SNIPPET_END,
-};
-
-export const DECIDE_SNIPPET_END = "<!-- /codecast-decide -->";
-export const DECIDE_SNIPPET = `
-## Asking for a decision
-
-\`cast decide\` queues a question, so unlike an inline ask it does not stop the human mid-thought. Each still costs an answer, so ask only when it is theirs: intent nothing written settles, a fact only they hold, money beyond the run's budget, or an irreversible change whose mistake hits many. Decide the rest and say what you chose. Never a card: what reading answers, a status update, a probe or test, or deleting disposable or rebuildable data.
-
-Never re-ask what an earlier card (\`cast decide ls\`), ruling or project instruction answered. When the answer deploys, spends, changes access or messages outside the team, pass \`--category production|billing|data|access|external|product|limit\`: the card is then a person's alone, else (outside a run) \`review\`, open to a granted role.
-
-\`\`\`bash
-cast decide "<one question>" \\
-  -o "First option :: what happens if chosen" \\
-  -o "Second option :: what happens instead" \\
-  --impact "<1-5> :: what waits on the answer" \\
-  --context -  <<'EOF'
-What you would pick and why, then what the choice turns on.
-EOF
-\`\`\`
-
-**The card is the whole message, written for someone who was not here.** The person answering knows the product and its people but did not follow this session: they read the card once, in their queue or on their phone, with nothing else open, and answer without opening the session. Name things the way they would. The names this work coined, its shorthand, and ids or references only the session explains (a task, a trigger, a script, "the rule from earlier") mean nothing to them, and neither does a pointer back to something said earlier in the session, their own words included: say what the thing is instead. The question is the choice as they would put it to themselves. Each option says what happens to the product or the people it reaches, then \`::\` and the fact that sizes it. The context opens on what you would pick and why, then gives only what the choice turns on: the finding that forces it, what cuts against your pick, and what you do meanwhile. It reads in a minute, under 150 words; how you got there and the supporting detail go in \`--report report.html\`, and a side-by-side comparison in a \`cast-canvas\` after the opening. Every number and claim on it is one the session established; an estimate says so. Before posting, read the card as that person: whatever they would have to ask you about, rewrite. After posting, don't repeat the options.
-
-**A step only the person may take** (a grant, a spend, a pairing, an approval) is a permission ask, never a command to type: \`cast decide "<what Yes does, in plain words>?" --run "cast …"\` runs it as theirs on Yes (\`--on laptop\` from a cloud host). A refusal that posted an approval card has asked already: end your turn.
-
-**Blocking is the default**: post, then end your turn; the answer arrives as a user message. \`--advisory --default <n>\` keeps you working on option n, but only when that default is cheap to undo. When facts change, \`cast decide edit\` rewrites your open decision in place and \`cast decide cancel\` withdraws one the work has moved past. \`cast guide decide\` has the rest.
-${DECIDE_SNIPPET_END}
-`;
-
-/** What `cast guide decide` prints after the body: the detail an install leaves out of CLAUDE.md. */
-export const DECIDE_REFERENCE = `
-\`\`\`bash
-cast decide "<q>" -o … -o … --option-page 2=alt.html   # an option with its own page (a file, a slug, or a url)
-cast decide ls                                          # this session's decisions: id, answer, age, messages since (--mine: every pending one you hold)
-cast stack remove ds-N sd-N | reorder ds-N sd-a,sd-b | policy ds-N --due tomorrow   # tend a stack; overdue sorts first
-\`\`\`
-
-A withdraw arrives after the human has read the ask, so get it right before posting. To see how a card renders, mount the component on a fixture row or open an answered one. The context renders as markdown, \`cast-canvas\` blocks included, and most decisions read faster as a picture; keep prose for the reasoning a picture cannot carry. A bare question is useless: the queue shows nothing else unless they open the session.
-
-\`cast decide edit\` and \`cast decide cancel\` act on this session's open decision and keep its spot in the queue. An answered decision cannot be edited; act on the answer. Before ending a long turn and whenever you post, cancel open asks the work has moved past: an answer to a question that stopped mattering costs attention and earns nothing. Answers often land an hour later and disagree, and everything built on an advisory default is then work to unwind; if reversing would cost more than waiting, block.
-
-\`--run\` takes one cast command, exactly as you would have pasted it, for an act its help calls a person's. The card shows your question inline in the conversation with Yes and Not now, and the command only as a small terminal line at its foot, so the question says what Yes will do in their terms (who gets what, how much). Yes asks them for Touch ID and runs the command on this machine outside your session, and the answer arrives with its exit and output. Never run it yourself after posting; end your turn.
-
-A decision is your human's to answer. When they tell you in this conversation to answer one ("approve sd-494", "go with option 2 on both"), \`cast decide answer sd-N <n> --for-human\` records it as their answer, carried by this session. Do it only on their explicit word or their explicit agreement to a choice you named, never on your own reading of what they would want, and never for a question you asked yourself.
-`;
-
-export const DECIDE_SECTION: SectionSpec = {
-  headings: ["## Asking for a decision"],
-  endMarker: DECIDE_SNIPPET_END,
 };
 
 export const MESSAGING_SECTION: SectionSpec = {
@@ -1573,12 +1568,12 @@ export const SNIPPET_CATALOG: SnippetDescriptor[] = [
     category: "hands",
     desc: "Typecheck through one shared tsc watcher per project (cast check)",
     detail:
-      "Adds `cast check` so agents typecheck through one shared `tsc --watch` per tree and " +
-      "project instead of each running its own `tsc --noEmit`. The watcher keeps the program " +
-      "in memory and re-checks only what changed, so a check answers in seconds however many " +
-      "sessions ask, and a machine full of agents stops building the same program dozens of " +
-      "times over. A repo names its programs in a tracked .codecast/check.toml; without one, " +
-      "the tsconfig nearest the agent's directory is checked.",
+      "Agents typecheck with `cast check`, which shares one `tsc --watch` per tree and project " +
+      "instead of each agent running its own `tsc --noEmit`. The watcher keeps the program in " +
+      "memory and re-checks only what changed, so a check answers in seconds however many " +
+      "sessions ask, and a machine full of agents stops building the same program over and " +
+      "over. A repo names its programs in a tracked .codecast/check.toml; without one, the " +
+      "tsconfig nearest the agent's directory is checked. Worktrees come from `cast ws acquire`.",
     writesTo: "CLAUDE.md — a ## Typechecking section with the command",
     shipped: "2026-09-17",
     enabledKey: "check_enabled",
@@ -1631,9 +1626,9 @@ export const SNIPPET_CATALOG: SnippetDescriptor[] = [
     detail:
       "Installs an /orchestrate skill and three agent types (implementer, reviewer, critic). " +
       "It only activates when you say \"orchestrate this plan\". Your agent then acts as a " +
-      "conductor: decomposing the plan into tasks, spawning implementers in isolated git " +
-      "worktrees, spawning reviewers to check each one, and running critics for a final " +
-      "integration sweep. Also installs two lifecycle hooks that fire only during orchestration.",
+      "conductor: decomposing the plan into tasks, handing the sizeable ones to implementers " +
+      "in isolated git worktrees, sending a reviewer where a change warrants a second reader, " +
+      "and checking the whole against the plan at the end. Also installs two lifecycle hooks that fire only during orchestration.",
     writesTo: "~/.claude/skills/, ~/.claude/agents/, and ~/.claude/settings.json (hooks)",
     shipped: "2026-06-18",
     enabledKey: "orch_enabled",
@@ -1871,8 +1866,22 @@ export function guideTopics(): SnippetDescriptor[] {
  * 20 of 30 (./evals check decide). 37.1k: the line telling agents to record
  * each decision with the files it governs, which the review step's
  * \`cast decisions --touching\` check reads (sd-3566, raised without an eval).
+ * 37.8k: where a session's files go, the worktree sentence in Typechecking and
+ * the scratch-file rule in Forks & Sessions. On Opus 5.5, asked to park a
+ * patch or back up a repo before a risky rebase, 16 of 16 replies without the
+ * rule made a new folder in ~/src or $HOME, and 0 of 16 with it.
+ * 38.2k: three lines in Asking for a decision (say which product, show what is
+ * approved, an edit starts from the card as it stands). On the edit that left a
+ * launch-posts approval saying only that the date moved (decide 8f00d9f4), 0 of
+ * 8 cards without them kept the posts reachable and 8 of 8 with them did; the
+ * other 20 decide freezes went from mean 0.59 to 0.64 at 2 reps each.
+ * 38.6k: whatever an agent needs from a person comes as a card in the
+ * conversation, never a command to run (Asking for a decision, Vault). On the
+ * moment a Pinterest setup run needed a new account's email and password, 0 of
+ * 10 Opus 5.5 replies without it asked through a card and 7 of 10 with it did;
+ * replies offering to generate the password themselves went from 3 to 10.
  */
-export const GUIDANCE_MAX_CHARS = 37_100;
+export const GUIDANCE_MAX_CHARS = 38_600;
 /** Each section body's budget, so detail stays in the reference `cast guide` serves. */
 export const GUIDANCE_SECTION_MAX_CHARS = 4_000;
 

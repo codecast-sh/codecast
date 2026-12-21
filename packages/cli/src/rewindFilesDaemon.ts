@@ -29,14 +29,14 @@ export type RewindDaemonDeps = {
   log: (line: string) => void;
 };
 
-async function server() {
+async function server(conversationId: string) {
   const { convexClient } = await import("./remote/convexClient.js");
-  return convexClient({ timeoutMs: 20_000 });
+  return convexClient({ timeoutMs: 20_000, conversationId });
 }
 
 /** Files the session's own tool calls changed after `after`; null on a backend without the query. */
 async function editedPaths(conversationId: string, after: number) {
-  const { client, token } = await server();
+  const { client, token } = await server(conversationId);
   try {
     return await client.query("treeSnapshots:editedPaths", { api_token: token, conversation_id: conversationId, after });
   } catch (e) {
@@ -51,7 +51,7 @@ type Mark = { id: string; files: number; staged_at: number; at: number } | null;
 /** The staged mark on the conversation row. The device rides along: only the machine that holds a rewind may clear it. */
 async function report(conversationId: string, staged: Mark, clearId?: string): Promise<boolean> {
   try {
-    const { client, token } = await server();
+    const { client, token } = await server(conversationId);
     await client.mutation("treeSnapshots:reportRewindStaged", { api_token: token, device_id: deviceId(), conversation_id: conversationId, staged, ...(clearId ? { clear_id: clearId } : {}) });
     return true;
   } catch {

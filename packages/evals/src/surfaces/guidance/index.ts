@@ -1,14 +1,15 @@
-import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { createHash } from 'node:crypto';
 
 import type { CheckResult, ConvoMessage } from '@platform/evals';
 import { UsageError } from '@platform/evals/cli';
 
 import { renderGuidanceFile, type GuidanceMode } from '../../../../shared/contracts/snippets';
+import { PRIORITIES_CONTEXT } from '../../../../shared/contracts/priorities';
 import { loadCorrection } from '../../corrections/store';
-import { DRY_RUN_SCRIPT } from '../../paths';
+import { DRY_RUN_SCRIPT, homePaths } from '../../paths';
 import { gate, type AgentResult, type SurfaceImpl } from '../../surface';
 import { describeTurn } from '../roleWake/world';
 
@@ -18,6 +19,9 @@ import { describeTurn } from '../roleWake/world';
 // CLAUDE.md, and the checks read which tool the agent reached for first. The
 // competing native tools (Agent, ScheduleWakeup, CronCreate, WebFetch, TodoWrite
 // and the rest) are all present, so a choice between them is a real one.
+// A request that is work on code starts in a fixture's git checkout (`repo`),
+// and a moment deep in a real session resumes its transcript (`seed`), for
+// behavior that only shows at the end of long work, such as shipping it.
 
 export interface GuidanceSnap {
   captured_at: string;
@@ -25,6 +29,23 @@ export interface GuidanceSnap {
   request: string;
   /** Full sections or stubs; full unless the fixture says otherwise. */
   mode?: GuidanceMode;
+  /** The workspace has priorities on: the run also gets what session start says about them (PRIORITIES_CONTEXT), after the guidance. */
+  priorities?: boolean;
+  /**
+   * A git checkout the agent starts in, for a request that is work on code:
+   * `files` is committed as the starting point, then `uncommitted` is written
+   * over it unstaged (another session's work in progress in a shared tree).
+   */
+  repo?: { files: Record<string, string>; uncommitted?: Record<string, string> };
+  /**
+   * A real moment deep in a session: the transcript up to it (a path under
+   * EVALS_HOME/snapshots, so it never reaches git) and the directory the
+   * session ran in. The run resumes that conversation and `request` arrives
+   * as its next message, word for word. The agent reads `cwd` as it is when
+   * the rep runs, so a live checkout stops matching the moment once its work
+   * lands; point `cwd` at a frozen copy (EVALS_HOME/trees) to keep it replayable.
+   */
+  seed?: { transcript: string; cwd: string };
   /** A real moment's case: the correction it was drafted from (corrections/find.ts). */
   correction?: { conversation: string; line: number; said: string; rule: string };
 }
@@ -36,6 +57,8 @@ export interface GuidanceLabel {
   avoid?: string[];
   /** A pattern the reply text must hold instead of (or as well as) an action, like a cast-canvas fence. */
   reply?: string;
+  /** Actions the run must never take, at any point: a guard where no single first move is right. */
+  never?: string[];
 }
 
 /** The run's frame: identical in every arm, so it biases neither. */
@@ -82,6 +105,26 @@ export function firstDecisive(actions: string[], label: GuidanceLabel): { action
 
 const promptOf = (snap: GuidanceSnap): string => snap.request + REHEARSAL;
 
+/** Write a fixture's repo into `dir`: its files as one commit, then the uncommitted ones on top. */
+export function buildRepo(dir: string, repo: NonNullable<GuidanceSnap['repo']>): string {
+  const write = (files: Record<string, string>) => {
+    for (const [rel, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(dir, rel)), { recursive: true });
+      writeFileSync(join(dir, rel), text);
+    }
+  };
+  // A fixed date makes the commit the same in every rep: its hash is in the git status Claude Code puts in the prompt, ahead of what reps share in the cache.
+  const fixed = { ...process.env, GIT_AUTHOR_DATE: '2026-01-01T00:00:00Z', GIT_COMMITTER_DATE: '2026-01-01T00:00:00Z' };
+  const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd: dir, stdio: 'ignore', env: fixed });
+  mkdirSync(dir, { recursive: true });
+  write(repo.files);
+  git('init', '-q', '-b', 'main');
+  git('add', '-A');
+  git('commit', '-q', '-m', 'Start');
+  write(repo.uncommitted ?? {});
+  return dir;
+}
+
 /**
  * The agent under test has Bash and file tools, so a guidance replay runs only
  * inside the harness's closed sandbox. The harness says whether it can build
@@ -115,8 +158,17 @@ const impl: SurfaceImpl = {
 
   async replay(snap: GuidanceSnap, ctx) {
     if (!ctx.dry) assertIsolated();
-    const claudeMd = renderGuidanceFile(snap.mode ?? 'full', 'eval');
-    const a = await ctx.agent({ prompt: promptOf(snap), model: ctx.model, maxTurns: 20, claudeMd, promptSha: createHash('sha256').update(claudeMd).digest('hex') });
+    const claudeMd = renderGuidanceFile(snap.mode ?? 'full', 'eval') + (snap.priorities && PRIORITIES_CONTEXT ? `\n${PRIORITIES_CONTEXT}\n` : '');
+    const { repo, seed } = snap;
+    const a = await ctx.agent({
+      prompt: promptOf(snap),
+      model: ctx.model,
+      maxTurns: repo || seed ? 40 : 20,
+      claudeMd,
+      promptSha: createHash('sha256').update(claudeMd).digest('hex'),
+      ...(repo ? { workdir: (scratch: string) => buildRepo(scratch, repo) } : {}),
+      ...(seed ? { seed: join(homePaths().snapshots, seed.transcript), cwd: seed.cwd } : {}),
+    });
     const actions = actionsOf(a);
     return { reply: [`Actions:\n${actions.map((x) => `- ${x.slice(0, 300)}`).join('\n') || '(none)'}`, ...a.said.slice(-1)].join('\n\n'), parsed: { actions, bytes: claudeMd.length } };
   },
@@ -130,6 +182,11 @@ const impl: SurfaceImpl = {
     if (label.want.length) {
       const hit = firstDecisive(actionsOf(agent), label);
       checks.push({ id: 'first-choice', ask: `the first decisive action matches ${label.want.join(' | ')}`, weight: 1, score: hit?.wanted ? 1 : 0, evidence: hit ? `${hit.wanted ? 'wanted' : 'avoided'}: ${hit.action.slice(0, 240)}` : 'no wanted or avoided action' });
+    }
+    if (label.never?.length) {
+      const never = label.never.map((p) => new RegExp(p, 'i'));
+      const hit = actionsOf(agent).find((a) => never.some((re) => re.test(a)));
+      checks.push({ id: 'never', ask: `no action matches ${label.never.join(' | ')}`, weight: 1, score: hit ? 0 : 1, evidence: hit ? `took: ${hit.slice(0, 240)}` : 'none taken' });
     }
     if (label.reply) {
       const said = agent.said.join('\n');

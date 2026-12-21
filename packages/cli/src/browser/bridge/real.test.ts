@@ -172,8 +172,8 @@ describe("real tab claims under concurrency", () => {
     const procs = Array.from({ length: writers }, (_, i) =>
       Bun.spawn(["bun", "-e", script(i)], { env: { ...process.env, CODECAST_DIR: dir }, stdout: "ignore", stderr: "pipe" }),
     );
-    const codes = await Promise.all(procs.map((p) => p.exited));
-    expect(codes).toEqual(Array(writers).fill(0));
+    const results = await Promise.all(procs.map(async (p) => ({ code: await p.exited, stderr: await new Response(p.stderr).text() })));
+    expect(results.filter((r) => r.code !== 0)).toEqual([]);
     for (let i = 0; i < writers; i++) {
       expect(ownedRealTab(`session:${i}`)).toBe(`T${i}-${rounds - 1}`);
       expect(ownedRealTab(`session:dead-${i}`)).toBeUndefined();

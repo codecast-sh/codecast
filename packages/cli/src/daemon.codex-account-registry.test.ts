@@ -12,17 +12,13 @@ const src = readFileSync(new URL("./daemon.ts", import.meta.url), "utf8");
 
 describe("codex panes record the account they launched on", () => {
   it("stamps at every path that starts a codex process", () => {
-    // Each new-session lands one stamp: start_session, the blank/fresh start,
-    // and the auto-resume (a resume is a new process reading auth.json afresh).
+    // Each new-session lands one stamp: start_session, the blank launcher
+    // (launchBlankAgentPane, behind both blank starts), and the auto-resume (a
+    // resume is a new process reading auth.json afresh).
     const calls = codeLines(src).filter(({ line }) => line.includes("stampCodexPaneAccount("));
     // Three call sites plus the declaration.
     expect(calls.length).toBe(4);
-    for (const anchor of [
-      "await stampCodexPaneAccount(agentType, tmuxSession, conversationId);",
-      "await stampCodexPaneAccount(blankAgentType, tmuxSession, conversationId);",
-    ]) {
-      expect(src).toContain(anchor);
-    }
+    expect(functionBlock(src, "launchBlankAgentPane").text).toContain("await stampCodexPaneAccount(agentType, tmuxSession, conversationId);");
   });
 
   it("writes all three copies of the fact, and only for codex", () => {

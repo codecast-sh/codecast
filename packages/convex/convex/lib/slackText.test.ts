@@ -9,6 +9,8 @@ import {
   slackDisplayName,
   slackToMarkdown,
   slackUserIdsIn,
+  inboundTextParts,
+  redrawableJobs,
 } from "./slackText";
 
 const users: Record<string, { handle?: string | null; name?: string | null }> = {
@@ -114,6 +116,51 @@ describe("attachments", () => {
   });
   test("mentions inside a quoted message are found for resolving", () => {
     expect(slackUserIdsIn("hi <@U9>", [share]).sort()).toEqual(["U1", "U2", "U9"]);
+  });
+  const blurb = "Your team and its coding agents in one workspace.";
+  const unfurl = (url: string) => ({ service_name: "codecast", title: "Text message delays", title_link: url, original_url: url, from_url: url, text: blurb });
+  test("Slack's preview of one of our pages is dropped: the line draws it as a pill", () => {
+    const url = "https://codecast.sh/conversation/jx7abc1";
+    expect(inboundTextParts({ text: `yea <${url}>`, attachments: [unfurl(url)] }, resolve)).toEqual([`yea ${url}`]);
+  });
+  test("a published page's preview is dropped, a blog post's is kept: the line draws it as a plain link", () => {
+    const page = "https://codecast.sh/a/abcdefgh12";
+    expect(inboundTextParts({ text: `<${page}>`, attachments: [unfurl(page)] }, resolve)).toEqual([page]);
+    expect(inboundTextParts({ text: `look at <${page}> first`, attachments: [unfurl(page)] }, resolve)[1]).toContain(blurb);
+    expect(inboundTextParts({ text: `here's the writeup\n<${page}>`, attachments: [unfurl(page)] }, resolve)[1]).toContain(blurb);
+    expect(inboundTextParts({ text: `here's the writeup\n\n<${page}>`, attachments: [unfurl(page)] }, resolve)).toHaveLength(1);
+    const post = "https://codecast.sh/blog/why-sessions";
+    expect(inboundTextParts({ text: `<${post}>`, attachments: [unfurl(post)] }, resolve)[1]).toContain(blurb);
+  });
+  test("a web link's preview stays, alone on its line or inline: the phone draws none of its own", () => {
+    const url = "https://example.com/post";
+    expect(inboundTextParts({ text: `<${url}>`, attachments: [unfurl(url)] }, resolve)[1]).toContain(blurb);
+    expect(inboundTextParts({ text: `read <${url}> later`, attachments: [unfurl(url)] }, resolve)[1]).toContain(blurb);
+  });
+  test("an app's unfurl stays even for a link codecast draws: it shows what only the app can read", () => {
+    const url = "https://github.com/a/b/pull/12";
+    const card = { ...unfurl(url), is_app_unfurl: true, app_unfurl_url: url, text: "Open · 3 checks passing" };
+    expect(inboundTextParts({ text: `<${url}>`, attachments: [card] }, resolve)[1]).toContain("3 checks passing");
+  });
+  test("a GitHub pull request's card is dropped even inline: the line draws it as a pill with its state", () => {
+    const url = "https://github.com/a/b/pull/12";
+    expect(inboundTextParts({ text: `see <${url}> first`, attachments: [{ ...unfurl(url), service_name: "GitHub" }] }, resolve)).toEqual([`see ${url} first`]);
+  });
+  test("bot cards and quoted messages stay", () => {
+    const card = { author_name: "GitHub", title: "PR #12", title_link: "https://codecast.sh/x", text: "Fixes it" };
+    expect(inboundTextParts({ text: "", attachments: [card] }, resolve)[0]).toContain("Fixes it");
+    expect(inboundTextParts({ text: "", attachments: [share] }, resolve)[0]).toContain("Riley Baskali");
+  });
+  test("a redraw takes each message's newest event only, edits included, and skips lines with files", () => {
+    const card = [unfurl("https://codecast.sh/x")];
+    const jobs = [
+      { _id: "new", link_id: "L", payload: { subtype: "message_changed", message: { ts: "1", text: "v2" } } },
+      { _id: "old", link_id: "L", payload: { ts: "1", attachments: card } },
+      { _id: "edit", link_id: "L", payload: { subtype: "message_changed", message: { ts: "2", attachments: card } } },
+      { _id: "files", link_id: "L", payload: { ts: "3", attachments: card, files: [{}] } },
+      { _id: "other", link_id: "M", payload: { ts: "1", attachments: [share] } },
+    ];
+    expect(redrawableJobs(jobs)).toEqual(["edit", "other"]);
   });
   test("empty input", () => {
     expect(slackAttachmentsToMarkdown(undefined, resolve)).toBe("");

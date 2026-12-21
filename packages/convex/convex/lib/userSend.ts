@@ -11,13 +11,17 @@ import {
   isTestArtifactPath,
   parseTaskCommentMessage,
   parseDecisionAnswer,
+  parseSlashCommand,
   parseUserMessage,
   stripMentionContext,
 } from "@codecast/shared/contracts";
+import { taskSpawnLead } from "@codecast/shared/tasks";
 import { PIN_TURN_SLACK_MS } from "@codecast/shared/contracts/inboxPlacement";
 import { isStickyEligible, stickyPromptContent } from "../../../web/lib/stickyPrompt";
 import { commandExpansionName } from "../../../web/lib/conversationProcessor";
 import { isFlowPressMessage } from "../../../web/lib/line/flowMessages";
+import { isClientCommand } from "../../../web/lib/builtinCommands";
+import { countSessionSend } from "./sessionSendDaily";
 
 // Human-send detection + the per-day counters behind the "Typed" and "Words"
 // chart metrics. A send is a user-role message a person typed as their own
@@ -86,14 +90,32 @@ export function isPressedMessage(content: string): boolean {
   return isHuddleFeedNotice(content) || isFlowPressMessage(content) || SETUP_CONTINUE_LINES.has(content.trim());
 }
 
+// A skill or prompt command the person typed with an ask after it
+// ("/design <ask>"), in the composer's shape or Claude Code's tagged one: its
+// arguments are their typing. Null for anything else: a bare command
+// ("/clear"), and any command the agent client runs itself, whose arguments
+// are a setting and often a press ("/effort high" from the model picker).
+function slashCommandAsk(content: string): { name: string; args: string } | null {
+  const t = content.trim();
+  if (!(t.startsWith("/") || /^<command-(?:name|message)>/.test(t))) return null;
+  const command = parseSlashCommand(t);
+  return command?.args && !isClientCommand(command.name) ? command : null;
+}
+
 // The part of a send its person wrote: the text of a decision answer, the
-// note above a huddle excerpt, the body of a message typed into someone
-// else's session (<user-message from=…>), otherwise the whole message.
+// note above a huddle excerpt, the lead typed above a task's brief at the
+// palette's Start, a slash command with its ask, the body of a message typed
+// into someone else's session (<user-message from=…>), otherwise the whole
+// message.
 export function ownText(content: string): string {
   const decision = parseDecisionAnswer(content);
   if (decision?.id) return decision.answer;
   const note = huddleExcerptNote(content);
   if (note !== null) return note;
+  const lead = taskSpawnLead(content);
+  if (lead !== null) return lead;
+  const command = slashCommandAsk(content);
+  if (command) return `/${command.name} ${command.args}`;
   return parseUserMessage(content)?.body.trim() ?? content;
 }
 
@@ -102,9 +124,16 @@ const wordCount = (s: string) => s.split(/\s+/).filter(Boolean).length;
 // The words a person typed in a user-role message, or null when the message
 // is not a send. A message that is only a paste is a send of zero words.
 // A tagged decision answer counts here by its text; whether the person typed
-// it or picked an option is on the decision row (decisionOf).
+// it or picked an option is on the decision row (decisionOf). A task's brief
+// counts by the lead its launcher typed above it, and a slash command by its
+// ask; the brief and the command's name are not typing.
 export function typedWords(content: string | undefined): number | null {
-  if (!content || isUserMessageNoise(content) || isPressedMessage(content)) return null;
+  if (!content) return null;
+  const lead = taskSpawnLead(content);
+  if (lead !== null) return lead ? wordCount(lead.replace(PASTED_BLOCK_RE, "")) : null;
+  const command = slashCommandAsk(content);
+  if (command) return wordCount(command.args.replace(PASTED_BLOCK_RE, ""));
+  if (isUserMessageNoise(content) || isPressedMessage(content)) return null;
   if (parseDecisionAnswer(content)?.id) return wordCount(ownText(content).replace(PASTED_BLOCK_RE, ""));
   const note = huddleExcerptNote(content);
   if (note !== null) return note ? wordCount(note.replace(PASTED_BLOCK_RE, "")) : null;
@@ -139,6 +168,30 @@ type SendAt = { conversation_id: Id<"conversations">; message_id: Id<"messages">
 
 export function queuedBy(pending: { human?: boolean } | null | undefined): SendMessage["queued"] {
   return pending ? (pending.human ? "person" : "program") : undefined;
+}
+
+// A loop's wakeup or a scheduled task: Claude Code writes the prompt it fires
+// ("/loop <args>", or the prompt itself) as a plain user row tens of ms after a
+// system row marking the fire, and nothing on the user row says so. A user row
+// right behind such a row is the scheduler's send, never the person's.
+const SCHEDULER_FIRE_SUBTYPES = new Set(["scheduled_task_fire", "scheduled_task_prompt"]);
+const SCHEDULER_FIRE_WINDOW_MS = 2_000;
+export async function sendQueuedBy(
+  ctx: { db: any },
+  conversationId: Id<"conversations">,
+  pending: { human?: boolean } | null | undefined,
+  msg: Pick<SendMessage, "role" | "tool_results">,
+  timestamp: number,
+): Promise<SendMessage["queued"]> {
+  const queued = queuedBy(pending);
+  if (queued || msg.role !== "user" || (msg.tool_results && msg.tool_results.length > 0)) return queued;
+  const fires = await ctx.db
+    .query("messages")
+    .withIndex("by_conversation_role_timestamp", (q: any) =>
+      q.eq("conversation_id", conversationId).eq("role", "system").gte("timestamp", timestamp - SCHEDULER_FIRE_WINDOW_MS).lte("timestamp", timestamp),
+    )
+    .take(10);
+  return fires.some((m: any) => SCHEDULER_FIRE_SUBTYPES.has(m.subtype)) ? "program" : undefined;
 }
 
 // A session a program started: a subagent, a spawned worker, a workflow or
@@ -182,8 +235,18 @@ export function turnOpener(conversation: Doc<"conversations">, msg: SendMessage)
   if (msg.role !== "user" || (msg.tool_results && msg.tool_results.length > 0)) return null;
   const send = classifyUserSend(conversation, msg);
   if (send) return { origin: "person", by: send.user_id };
-  if (msg.queued === "program" || isMachineDeliveredMessage(msg.content)) return { origin: "machine" };
+  if (msg.queued === "program" || isMachineDeliveredMessage(msg.content) || isHarnessFramingOnly(msg.content)) return { origin: "machine" };
   return null;
+}
+
+// A user-role row that holds only what the harness wraps around a turn (a
+// bare <system-reminder>, a <task-reminder>): nobody typed a word of it. A
+// person's image with no text has empty content and stays theirs. A turnless
+// row (local command output, its caveat line) is no turn at all, so it never
+// names who opened one (isSessionBoundaryMessage, as pinTurnKind reads it).
+function isHarnessFramingOnly(content: string | undefined): boolean {
+  const t = (content ?? "").trim();
+  return t.length > 0 && !stripMessageTags(t) && !isSessionBoundaryMessage(t);
 }
 
 // Who a user-role message comes from as far as the pin is concerned, which is
@@ -219,9 +282,24 @@ export function pinTurnKind(msg: SendMessage): "person" | "machine" | null {
   if (msg.role !== "user" || (msg.tool_results && msg.tool_results.length > 0)) return null;
   const t = (msg.content ?? "").trim();
   if (isSessionBoundaryMessage(t)) return null;
-  if (msg.queued === "program" || isMachineDeliveredMessage(t) || SKILL_RE.test(t)) return "machine";
+  if (msg.queued === "program" || isMachineDeliveredMessage(t) || SKILL_RE.test(t) || isHarnessFramingOnly(t)) return "machine";
   if (NOISE_PREFIXES.some((p) => p !== "[Request interrupted" && stripMessageTags(t).startsWith(p))) return "machine";
   return "person";
+}
+
+// A command a person invoked (a skill, a prompt command): Claude Code writes the line of it as tagged text, which
+// pinTurnKind reads as turnless, and the expansion after it (a skill's body) as the machine's, so neither stamps
+// last_person_turn_at. The invocation itself is the person's word, unless a program sent it (a loop or a scheduler
+// fire, a pending row it queued: queued "program") or it sits inside a frame a machine wrote. A command that runs no
+// turn (compact, model) counts too: a person typed it at the session, and the app's own model switch and a raw
+// cast send arrive as queued "program". So does a `!` bash line typed at the terminal (its <bash-input> row; the
+// output row after it is the shell's). The line leads the row, so a frame that carries one never matches.
+const COMMAND_LINE_RE = /^(?:<command-message>[^<]*<\/command-message>\s*)?<command-name>\s*\/?([\w:.-]+)\s*<\/command-name>/;
+const BASH_LINE_RE = /^<bash-input>([\s\S]*?)<\/bash-input>/;
+export function isPersonCommand(msg: SendMessage): boolean {
+  if (msg.role !== "user" || (msg.tool_results && msg.tool_results.length > 0) || msg.queued === "program") return false;
+  const t = (msg.content ?? "").trim();
+  return !!COMMAND_LINE_RE.exec(t)?.[1] || !!BASH_LINE_RE.exec(t)?.[1].trim();
 }
 
 // The conversation fields a turn changes; empty when it changes none.
@@ -253,6 +331,16 @@ export function personTurnAnswersPinPatch(
   const pinnedAt = conversation.thread_state_at;
   if (personTurnAt == null || pinnedAt == null || personTurnAt <= pinnedAt + PIN_TURN_SLACK_MS) return {};
   return answeredThreadStateFields();
+}
+
+// last_person_turn_at moves forward to a person's message (pinTurnKind), never
+// back: a transcript synced again replays older messages.
+export function personTurnStampPatch(
+  conversation: Pick<Doc<"conversations">, "last_person_turn_at">,
+  personTurnAt: number | null,
+): { last_person_turn_at?: number } {
+  if (personTurnAt == null || personTurnAt <= (conversation.last_person_turn_at ?? 0)) return {};
+  return { last_person_turn_at: personTurnAt };
 }
 
 // Who a session's own action speaks for when the session acts through the CLI
@@ -368,7 +456,8 @@ export function sendText(content: string): { text: string; clipped: boolean } {
 }
 
 // One user_sends row per message: a message the insert path sees twice is
-// still one send on the Prompts page.
+// still one send on the Prompts page. Counted into its session's day too
+// (lib/sessionSendDaily).
 async function logUserSend(ctx: { db: any }, send: Send, at: SendAt, message: Doc<"messages">, decision: SendDecision | undefined): Promise<void> {
   if (!message.content || message.is_encrypted) return;
   const existing = await ctx.db
@@ -384,6 +473,8 @@ async function logUserSend(ctx: { db: any }, send: Send, at: SendAt, message: Do
     ...sendText(message.content),
     ...(decision ? { decision } : {}),
   });
+  // An option pick is shown, not counted as typing.
+  if (!decision?.picked) await countSessionSend(ctx, { user_id: send.user_id, conversation_id: at.conversation_id, timestamp: at.timestamp });
 }
 
 export async function maybeRecordUserSend(

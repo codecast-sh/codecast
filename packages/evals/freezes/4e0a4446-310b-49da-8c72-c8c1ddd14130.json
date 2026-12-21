@@ -1,0 +1,26 @@
+{
+  "name": "card-write ci-edit-asks",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:ci-edit-asks"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "card-write:ci-edit-asks",
+    "title": "card-write ci-edit-asks"
+  },
+  "asOf": "2026-12-10T12:00:00.000Z",
+  "trigger": {
+    "type": "card-write"
+  },
+  "meta": {
+    "surface": "card-write",
+    "visibility": "public",
+    "snapshot": "fixtures/card-write/ci-edit-asks.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "4e0a4446-310b-49da-8c72-c8c1ddd14130",
+  "createdAt": "2026-12-14T00:27:38.358Z"
+}

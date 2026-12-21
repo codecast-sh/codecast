@@ -21,13 +21,13 @@ This guide walks through setting up a complete self-hosted Codecast instance fro
 - [Bun](https://bun.sh) 1.4+ (package manager and runtime; the repo pins `bun@1.4.4`)
 - [Railway](https://railway.app) account (or another hosting platform)
 - A domain name (e.g., `codecast.yourdomain.com`)
-- [Resend](https://resend.com) account (for auth emails)
+- [Resend](https://resend.com) account (optional, needed for password reset emails, see Step 3)
 
 ---
 
 ## Step 1: Deploy Convex Backend
 
-Codecast uses self-hosted Convex for its real-time database. The setup runs four services on Railway.
+Codecast uses self-hosted Convex for its real-time database. The setup runs four services on Railway. To run them on one machine with Docker Compose instead, see [One host with Docker Compose](#one-host-with-docker-compose). Steps 1e to 1h apply to both.
 
 ### 1a. Create the Railway project
 
@@ -60,16 +60,20 @@ Then update the Railway Caddy service to use your image. The custom Caddyfile ro
 
 | Path | Destination | Purpose |
 |------|-------------|---------|
-| `/.well-known/*` | HTTP actions (3211) | JWKS for JWT validation |
-| `/api/auth/*` | HTTP actions (3211) | OAuth callbacks |
-| `/api/github-app/*` | HTTP actions (3211) | GitHub App install/callback |
-| `/api/webhooks/*` | HTTP actions (3211) | GitHub, Linear, Slack and Sentry webhooks; OAuth connector callbacks |
-| `/api/public/*` | HTTP actions (3211) | Public repository pages read without an account |
-| `/cli/*` | HTTP actions (3211) | Every CLI and daemon endpoint (auth exchange, sync, search, tasks) |
+| `/.well-known/*` | HTTP actions (3210, under `/http`) | JWKS for JWT validation |
+| `/api/auth/*` | HTTP actions (3210, under `/http`) | OAuth callbacks |
+| `/api/github-app/*` | HTTP actions (3210, under `/http`) | GitHub App install/callback |
+| `/api/webhooks/*` | HTTP actions (3210, under `/http`) | GitHub, Linear, Slack and Sentry webhooks; OAuth connector callbacks |
+| `/api/public/*` | HTTP actions (3210, under `/http`) | Public repository pages read without an account |
+| `/cli/*` | HTTP actions (3210, under `/http`) | Every CLI and daemon endpoint (auth exchange, sync, search, tasks) |
 | `/api/storage/*` | Backend (3210) | Stored files, served with a long-lived public `Cache-Control` |
 | Everything else | Backend (3210) | Queries, mutations, subscriptions, the deploy API |
 
-The proxy reads its two upstreams from `CONVEX_SITE_UPSTREAM` (port 3211) and `CONVEX_BACKEND_UPSTREAM` (port 3210); set both on the Caddy service.
+Everything goes to the backend's port 3210. The proxy adds the `/http` prefix to HTTP action paths, the same route production uses (`infra/convex-host/Caddyfile`). Port 3211 serves HTTP actions too, but through the backend's built-in proxy, which forwards them to 3210 four at a time, so under load every CLI command, webhook and sign-in waits in its queue.
+
+The proxy reads one upstream, `CONVEX_BACKEND_UPSTREAM` (the backend's port 3210). Set it on the Caddy service. Earlier versions of this proxy also read `CONVEX_SITE_UPSTREAM`, which can now be removed.
+
+The `/api/storage/*` rule replaces the backend's `private` Cache-Control with `public, max-age=31536000, immutable`, so a CDN or shared cache can keep one copy of each stored file. It is optional. On a private instance with no CDN in front, you can delete that block from the `Caddyfile` and the backend's own header applies.
 
 ### 1c. Get the admin key
 
@@ -95,7 +99,14 @@ On the Railway `convex-backend` service, add these environment variables:
 # Tell the backend its own URL
 CONVEX_CLOUD_ORIGIN=https://convex.yourdomain.com
 CONVEX_SITE_ORIGIN=https://convex.yourdomain.com
+
+# Raise the transaction limits
+TRANSACTION_MAX_READ_SIZE_ROWS=128000
+TRANSACTION_MAX_READ_SIZE_BYTES=104857600
+DATABASE_UDF_USER_TIMEOUT_SECONDS=3
 ```
+
+Codecast's functions need the raised limits. Under the upstream defaults (32,000 rows and 16 MB read per transaction, 1 second of JavaScript time per query or mutation) the backend boots cleanly and specific queries fail later, at runtime. These are the values codecast.sh runs with, from `infra/convex-host/.env.example`.
 
 ### 1f. Deploy Convex functions
 
@@ -124,6 +135,8 @@ These are set on the Convex deployment (not the Railway service), either via `np
 ```bash
 # Required
 npx convex env set SITE_URL "https://yourdomain.com"
+
+# Email for password reset, invites and account notices (optional, see Step 3)
 npx convex env set RESEND_API_KEY "re_your_resend_key"
 
 # Required for GitHub login
@@ -146,6 +159,25 @@ npx convex env set GITHUB_APP_PRIVATE_KEY "base64-encoded-pem"
 npx convex env set GITHUB_APP_WEBHOOK_SECRET "your-webhook-secret"
 ```
 
+Sign-in also needs a key pair. `@convex-dev/auth` signs session tokens with `JWT_PRIVATE_KEY` and publishes the matching public key from `JWKS` at `/.well-known/jwks.json`, and without the private key every sign-in fails. Generate the pair once and set both (the local test stack does the same in `packages/web/scripts/rig/stack.mjs`):
+
+```bash
+cd packages/convex
+keys=$(mktemp -d)
+KEYS="$keys" bun -e '
+const { generateKeyPairSync } = require("node:crypto");
+const { writeFileSync } = require("node:fs");
+const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+writeFileSync(`${process.env.KEYS}/jwt_private_key.txt`, privateKey.export({ type: "pkcs8", format: "pem" }).toString().trimEnd().replace(/\n/g, " "));
+writeFileSync(`${process.env.KEYS}/jwks.json`, JSON.stringify({ keys: [{ use: "sig", ...publicKey.export({ format: "jwk" }) }] }));
+'
+npx convex env set JWT_PRIVATE_KEY --from-file "$keys/jwt_private_key.txt"
+npx convex env set JWKS --from-file "$keys/jwks.json"
+rm -r "$keys"
+```
+
+`npx @convex-dev/auth` can generate the same pair, but it also walks through project setup this repo already has.
+
 ### 1h. Set up admin access
 
 After creating your account, grant yourself admin:
@@ -155,6 +187,23 @@ npx convex run migrations:setStaff '{"email": "you@yourdomain.com", "staff": tru
 ```
 
 This enables the admin dashboard (daemon logs, user management, system commands). `setStaff` is an internal mutation, so it runs only with the admin key in `packages/convex/.env.local`.
+
+### One host with Docker Compose
+
+Instead of Railway, you can run the backend on a single machine with the compose setup codecast.sh itself runs on, in `infra/convex-host`: the backend and dashboard images pinned by digest, a Caddy service whose `Caddyfile` routes HTTP actions under `/http` on port 3210 as in Step 1b, and an `.env.example` with the backend settings production depends on. The files describe that machine, and `infra/convex-host/README.md` records where the live host differs from them. Adapt them before use:
+
+- Postgres is not in this compose file. Production runs it as its own compose project (`infra/host/postgres`), which also creates the external `codecast` docker network the backend joins. Run Postgres on that network as `postgres`, or change `POSTGRES_URL` to point at yours.
+- The `Caddyfile` serves `convex.codecast.sh` and gets its certificate through a Cloudflare DNS challenge, which is why `caddy.Dockerfile` builds Caddy with the Cloudflare module and the compose `caddy` service reads a Cloudflare token file. Put your own hostname in it. With DNS elsewhere, drop the `acme_dns` line, the custom build and the token file, and the stock `caddy:2` image gets a certificate on its own once your DNS points at the machine.
+- `mem_limit: 128g` and the concurrency values in `.env.example` are production's, set for a much larger machine (96 vCPUs and 768 GB of RAM today). Lower them to fit yours.
+- Copy `.env.example` to `.env`, then replace the codecast.sh origins and the placeholders. A new instance needs its own `INSTANCE_SECRET` (`openssl rand -hex 32`). Keep the transaction limits from Step 1e.
+
+Once the backend runs, `docker compose exec backend ./generate_admin_key.sh` prints the admin key ([Convex's self-hosting guide](https://github.com/get-convex/convex-backend/tree/main/self-hosted) has the details). Steps 1e to 1h then apply as written, with 1e's variables going into `.env`.
+
+### Disk space the backend never frees
+
+The self-hosted backend never deletes a stored blob from disk. Bytes stay behind for every file `ctx.storage.delete` removes, every search segment a compaction replaces and every source package a deploy replaces. On codecast.sh's host that came to 459 GB by November 2026.
+
+`infra/convex-host/storage-gc.py` lists blobs that nothing references any more and that are older than 7 days. It only reports unless given `--quarantine <dir>` (moves them aside) or `--delete`, and it reads the references again right before removing anything. It assumes the compose layout (blobs under `/srv/convex/data/storage`, Postgres in a container named `postgres` with a `codecast` database), so adjust those paths and names for another setup.
 
 ---
 
@@ -214,7 +263,7 @@ Visit `https://yourdomain.com`. You should see the login page. Create an account
 
 ## Step 3: Authentication Setup
 
-Codecast supports three auth providers. Email + password works out of the box with Resend. GitHub and Apple are optional. The provider setup is shared code in `@platform/auth/convex` (vendored under `platform/packages/`); `packages/convex/convex/auth.ts` holds only codecast's settings.
+Codecast supports three auth providers. Email + password works out of the box, and Resend delivers its emails. GitHub and Apple are optional. The provider setup is shared code in `@platform/auth/convex` (vendored under `platform/packages/`); `packages/convex/convex/auth.ts` holds only codecast's settings.
 
 ### Email + Password (with Resend)
 
@@ -222,6 +271,8 @@ Codecast supports three auth providers. Email + password works out of the box wi
 2. Add and verify your sending domain (e.g., `yourdomain.com`)
 3. Create an API key
 4. Set `RESEND_API_KEY` on your Convex deployment
+
+Resend is optional. Without `RESEND_API_KEY`, password sign-up and sign-in still work, and each email is skipped with a warning in the function logs. Password reset then cannot work, because its code only travels by email, and neither can email verification at sign-up (off unless `AUTH_EMAIL_VERIFICATION=1`). Team invites, the welcome email and account notices are skipped too.
 
 **Important:** Every email (sign-in codes, password reset, welcome) is sent from the codecast brand's sender address: `packages/convex/convex/emails/send.ts` builds it with `senderAddress(BRAND)` from `@platform/email`, with `BRAND` defined in `emails/render.ts`. Point that brand at a domain you have verified in Resend, or sends will fail.
 
@@ -329,6 +380,14 @@ Claude Code, Codex, Cursor, Gemini, OpenCode, pi, Grok and Muse Spark all sync, 
 
 The desktop app is an Electron shell that loads your web dashboard with native OS integration (global keyboard shortcuts, notifications, auto-update).
 
+### Use the released app with your server
+
+You don't need your own build to use the desktop app with a self-hosted server. In the app menu, choose Codecast > Server > Add Server and enter your web app's address (`https://yourdomain.com`). A dialog names the address and asks you to confirm, since that site gets the same native access the app gives codecast.sh. The app then relaunches on your server.
+
+Codecast > Server lists codecast.sh and every server you have confirmed, and the one in use is marked. Pick another to switch: the app asks once and relaunches on it. Switching never signs you out. Each server keeps its own sign-in, access headers and certificate on this computer, and none of them is ever sent to another server. Only a server you added through Add Server can be picked, so a new address always asks for the confirmation above. Codecast > Server > Remove Server signs you out of that one server on this computer, forgets its access headers and certificate, and leaves the others as they are. That takes its stored data and its own cookies, including ones set for exactly its host, such as an access proxy's. A cookie for a parent domain stays (a company sign-in shared by several sites), and so does anything codecast.sh or another of your servers on the same host still uses. Removing the server that is loaded restarts the app on codecast.sh, and the clearing finishes as it starts, before any window opens. If it cannot finish, the app says so, or tries again at the next start. Adding or switching to a server first finishes any clearing still waiting for it, so it starts clean and a later start never wipes the sign-in you just made. If that clearing fails, the app says so and does not switch. A waiting clear also leaves alone any server you have listed again since, and the cookies of a host another server shares.
+
+Only the menu can change the server: no link or web page can. `CODECAST_URL`, when set, still wins over the menu choice. If your server sits behind Cloudflare Access or Pangolin, see [Behind Cloudflare Access or Pangolin](#behind-cloudflare-access-or-pangolin) for the Access Headers menu item, and [Behind a proxy that asks for a client certificate](#behind-a-proxy-that-asks-for-a-client-certificate) for the Client Certificate one.
+
 ### Build for local use
 
 ```bash
@@ -369,7 +428,7 @@ npm run build
 APPLE_ID=you@example.com APPLE_PASSWORD=xxxx-xxxx-xxxx-xxxx APPLE_TEAM_ID=XXXXXXXXXX npx electron-builder -m
 ```
 
-The hosted app releases through `packages/electron/scripts/release.sh`, which builds, notarizes and publishes in one step.
+The hosted app releases from CI: `.github/workflows/cut-desktop-release.yml` builds, signs, notarizes and publishes on a macOS runner, dispatched by the `desktop` deploy target (`scripts/cut-desktop-release.sh`).
 
 Output: `packages/electron/dist/Codecast-{version}-arm64.dmg`
 
@@ -385,6 +444,18 @@ The desktop app checks `https://dl.codecast.sh/desktop` for updates on startup. 
 ## Step 6: Mobile App (Optional)
 
 The mobile app is built with Expo (React Native) and distributed via EAS Build.
+
+### Use the released app with your server
+
+The App Store app can sign in to a self-hosted server without a build of your own. On the sign-in screen, tap Use another server, enter your Convex address (`https://convex.yourdomain.com`, the same URL as `VITE_CONVEX_URL`), and tap Check. The app contacts the server only then, and shows its host. Tap Connect to switch: the app restarts on your server, signed out, and you sign in there. Use codecast.sh on the same screen switches back.
+
+A `codecast://server?url=https://convex.yourdomain.com` link opens the same form with the address filled in. It never connects on its own, and while you are signed in it asks you to sign out first.
+
+Links the app copies or shares point at your server's web app, the `SITE_URL` it reports. If the screen says the server needs an update, deploy the current `packages/convex` to it.
+
+These need codecast.sh and don't work on a custom server: universal links, native passkey sign-in (passkey actions go through your web app instead), call rings and the media.codecast.sh video player. Live Activities need the push relay described below.
+
+To ship your own branded build instead, follow the rest of this step.
 
 ### Prerequisites
 
@@ -412,6 +483,12 @@ Or set it as an EAS environment variable for cloud builds (`.env` files are giti
 npx eas env:create production --name EXPO_PUBLIC_CONVEX_URL --value "https://convex.yourdomain.com" --visibility plaintext
 npx eas env:create preview --name EXPO_PUBLIC_CONVEX_URL --value "https://convex.yourdomain.com" --visibility plaintext
 ```
+
+### Push notifications on a self-hosted server
+
+Phone pushes go through Expo, and the iOS Live Activity strip goes through APNs. A deployment that serves the official app, not one you built from Step 6, can send both through codecast.sh instead: set `PUSH_RELAY_URL` to `https://convex.codecast.sh` and `PUSH_RELAY_TOKEN` to an API token of a codecast.sh account. That account must have the push relay enabled on codecast.sh's side, and the relay answers 403 until it is, so open an issue on codecast-sh/codecast to ask for it. Relayed pushes and Live Activities default to the event, project and status, with no session words. `PUSH_RELAY_FULL_CONTENT=1` sends full session text in pushes and `PUSH_RELAY_LIVE_ACTIVITY_FULL_CONTENT=1` does the same for Live Activities, each on its own and both off by default. Neither is encrypted on the way through the relay: Live Activity content-state reaches the phone as the Lock Screen shows it, so the stripped default matters. The relay accepts production Live Activity tokens only. Sandbox sends are skipped without clearing the token. Without both relay variables, pushes and Live Activities keep their existing direct delivery.
+
+The relay rejects incoming huddle, missed huddle and guest-waiting notifications in both stripped and full-content modes. iOS CallKit rings always use direct APNs and require separate configuration. They are not relayed.
 
 ### Build
 
@@ -456,6 +533,79 @@ An OTA update runs new JavaScript on binaries built earlier, so it must not stat
 4. Submit first build for review
 
 See [docs/RELEASING-MOBILE.md](RELEASING-MOBILE.md) for the detailed release checklist.
+
+### Behind Cloudflare Access or Pangolin
+
+The phone app, the desktop app, the CLI and the daemon can reach a self-hosted server through an access proxy instead of a VPN. Cloudflare Access (service tokens) and Pangolin (access tokens) both accept a per-device token sent as two request headers:
+
+| Proxy | Headers |
+|-------|---------|
+| Cloudflare Access | `CF-Access-Client-Id`, `CF-Access-Client-Secret` |
+| Pangolin | `P-Access-Token-Id`, `P-Access-Token` |
+
+Every client sends the headers only to the server's exact origin (scheme, host and port), never after a redirect to another origin, and never writes a value to a log, an error or a report. Convex sign-in still applies behind the proxy. A setup with no headers behaves as before.
+
+**Phone.** On the sign-in screen, tap **Use another server** (or **Edit** next to your server), enter the address, tap **Add access headers** and fill in the pairs. The app keeps them in the keychain on that phone only. If the proxy turns the app away, the app says so and keeps you signed in.
+
+**Desktop app.** Choose the server first (Codecast > Server), then choose Codecast > **Access Headers**. This menu item shows only while a self-hosted server is chosen. Fill in the pairs (the Cloudflare Access and Pangolin buttons add their two names), and enter your Convex address too if it is a different host from the web app, such as `https://convex.yourdomain.com`. A dialog names both addresses and asks you to confirm, and the app relaunches. The app sends the headers with every request its own windows make to those two addresses, the live-query WebSocket included. A page from another address, in a window or in an iframe, gets none sent for it. It keeps the values in your computer's secure store (the keychain on macOS, the system secret service on Linux, DPAPI on Windows) and shows only their names afterwards. A computer with no secure store does not save them. They belong to the server you entered them for: switching to another server stops sending them and switching back brings them back, and Remove Server forgets them. If the app shows the proxy's login page after you choose the server, open Access Headers from the menu and add them.
+
+**CLI and daemon.** Set one header at a time. The value is read from a hidden prompt, or from stdin when piped, and is never an argument:
+
+```bash
+cast config convex_url https://convex.yourdomain.com
+cast server headers set CF-Access-Client-Id
+cast server headers set CF-Access-Client-Secret
+printf '%s' "$SECRET" | cast server headers set CF-Access-Client-Secret    # from a script
+cast server headers ls                                                       # names only, never a value
+cast server headers rm CF-Access-Client-Secret
+cast restart                                                                 # once, after the first header: a running daemon picks the file up on its next start
+```
+
+They apply to your configured `convex_url` origin. Add `--server <url>` to set them for another origin, such as a web app that sits behind its own proxy. The address must be https (a server on this machine, like `http://localhost:3210`, is the one exception), so a token never crosses the network in clear text. A hand-edited `http://` entry for any other host is ignored the same way. `cast` and the daemon send them on every HTTP request and on the Convex socket to that origin, and on the `curl` call `cast cloud` makes to it. The headers live in `~/.codecast/access-headers.json`, mode 0600 (on Windows the file is private through your profile folder's permissions), next to your sign-in and apart from `config.json`. A secret you paste into a session is kept out of what syncs, as your other credentials are.
+
+Let these paths through the proxy without a token. Browsers, OAuth providers and webhook senders call them and cannot send the headers:
+
+| Path | Called by |
+|------|-----------|
+| `/api/webhooks/*` | GitHub, Linear, Slack and Sentry webhooks; OAuth connector callbacks |
+| `/api/github-app/*` | GitHub App install and callback |
+| `/api/public/*` | Public repository pages |
+| `/.well-known/*` | JWKS, read when tokens are validated |
+| `/api/auth/*` | OAuth sign-in callbacks in the browser |
+
+Machines on your tailnet need no token if they skip the proxy. With split DNS, `convex.yourdomain.com` resolves to the server's tailnet address on the tailnet and to the proxy everywhere else. The CLI, the daemon and the desktop app then use the same hostname in both places, so the certificate for that hostname must also be valid on the tailnet path.
+
+One limit on the desktop app. Apps you install in Codecast and browser panes run in their own storage, apart from the app's windows, and send no headers, so a request they make to your server meets the proxy without a token. Let the paths they call through the proxy, as in the table above.
+
+Two limits on the phone. A published page opened in the app sends the headers on its first load only, so the page's own scripts and images need the proxy to let them through (a session cookie set by the proxy also works). The notification extension's push prefetch does not send the headers yet, so a conversation loads its new rows when the app opens instead of before.
+
+### Behind a proxy that asks for a client certificate
+
+A proxy can ask every client for a certificate (nginx `ssl_verify_client on`, Cloudflare Access with mTLS, Caddy client auth). The desktop app, the CLI and the daemon can present one. It is the same identity a browser would send, and it comes on top of the access headers above and your Convex sign-in. The phone app does not present one yet.
+
+Every client presents the certificate only to the server's exact origin (scheme, host and port), never after a redirect to another origin, and never writes a key or passphrase to a log, an error or a report. One identity is kept per origin. A setup with no certificate behaves as before.
+
+**Desktop app.** Install your certificate where the operating system keeps them (Keychain Access on macOS, the Windows certificate store, the NSS database on Linux), then choose the server (Codecast > Server). The first time the server asks for a certificate, the app opens a list of the ones the system offers, even when there is only one, so an unrelated identity (a corporate one, say) is never sent without your say. It remembers the choice for that server's origin by the certificate's fingerprint, and from then on answers the request with it: for the app's windows and the live-query socket (the app's own main process makes no request to your server). The key never leaves the system store. The app answers only for your server's web address and for the Convex address you entered under Access Headers (it is a different host if it is a separate site, such as `https://convex.yourdomain.com`). If only a certificate guards that Convex host, open Access Headers, enter the Convex address and leave the headers empty: the address is saved by itself and the app restarts. Only the app's own windows get the certificate. A browser pane, an installed app and any other site get no certificate at all (the app answers them with none and never opens the list for them), so a page you browse cannot use your identity to reach your server. The same holds for any other site that asks for a client certificate while you use a self-hosted server: it gets none, in a pane too. Codecast > **Client Certificate** shows the identity it remembers and has **Choose Again**, which forgets it and restarts the app. The choice belongs to that server: switching away parks it and switching back restores it, and Remove Server forgets it. How a refusal looks depends on the proxy. One that ends the TLS handshake (Caddy, Envoy, a TLS terminator) makes the page fail to load, and the app then names the server and points to this menu item. One that finishes the handshake and answers with its own page does not: nginx `ssl_verify_client on` shows `400 Bad Request` with `No required SSL certificate was sent` or `The SSL certificate error`, and Cloudflare Access with mTLS shows a 403 page. The app cannot tell those pages from any other error page and shows them as they came, so when you see one, check the identity in Codecast > Client Certificate, and that the certificate is installed, has not expired and is signed by the CA the proxy trusts.
+
+**CLI and daemon.** Give the certificate and key (PEM files) or a `.p12`. The passphrase of a `.p12` or of an encrypted key is read from a file, from stdin or from a hidden prompt, and there is no flag that takes it as a value:
+
+```bash
+cast config convex_url https://convex.yourdomain.com
+cast server cert set --cert ~/certs/me.pem --key ~/certs/me.key
+cast server cert set --p12 ~/certs/me.p12 --passphrase-file ~/certs/me.pass
+printf '%s' "$PASS" | cast server cert set --p12 ~/certs/me.p12 --passphrase-stdin    # from a script
+cast server cert show                                                                  # paths, subject and expiry, never a key or passphrase
+cast server cert rm
+cast restart                                                                           # once, after the first certificate: a running daemon picks the file up on its next start
+```
+
+The certificate applies to your configured `convex_url` origin (a server your organization sets through managed policy counts as configured). Add `--server <url>` for another origin, such as the web app's. The address must be https. The files stay where you keep them: `cast` reads them when a request needs them, so a certificate you renew in place is used without a restart. What is stored is their paths, and the passphrase if there is one, in `~/.codecast/client-certs.json`, mode 0600 (on Windows the file is private through your profile folder's permissions), next to your sign-in and apart from `config.json`. `set` opens the identity first, so a wrong passphrase, or a key that is not the certificate's, is refused then and nothing is saved. A `.p12` is opened in memory, and no decrypted copy is written. `cast` and the daemon present the certificate on every HTTP request and on the Convex socket to that origin, and to the `curl` call `cast cloud` makes to it (curl gets the file paths and the passphrase on stdin, never in its arguments).
+
+When the server turns the connection down, the error names the server and the command to run: a certificate that was not accepted points to `cast server cert show` and `cast server cert set --server <origin>`. A proxy that ends the TLS handshake (Caddy, Envoy) makes the connection fail, and a server you have no certificate for shows the `set` command with its `--cert`, `--key` and `--p12` options, but only for your configured server (`convex_url` and `web_url`) and the servers you set access headers for, never for any other https host `cast` talks to. nginx `ssl_verify_client on` finishes the handshake and answers `400` with an HTML page (`No required SSL certificate was sent`, or `The SSL certificate error` for a certificate its CA did not sign): for those servers `cast` reads that page and gives the same error, naming the server and the command, and every other 400 is shown as it came. Cloudflare Access with mTLS answers `403`, which `cast` cannot tell from any other 403: if one comes back for a server that has a certificate, run `cast server cert show` to see that it opens and has not expired, then check the certificate against the rule in Cloudflare. A dropped connection keeps its own error and gets the same hint after it. The Convex socket is one of those: Bun reports a rejected certificate there only as `Connection ended`, so for a server that has a certificate set `cast` says that as a likely rejection, once for each distinct reason. The daemon holds what it was sending and tries again, so a certificate you are renewing never loses a conversation's sync.
+
+The certificate is presented only by the installed `codecast` binary (Bun). The npm package runs on Node, which ignores it: `cast server cert set` and `show` warn you when that is the copy running, and a server that needs a certificate does not work with the npm package.
+
+The paths in the table above are called by browsers, OAuth providers and webhook senders, which cannot present your certificate. Keep them outside the proxy's certificate check, as you keep them outside its token check.
 
 ---
 
@@ -561,12 +711,18 @@ Each is off until its variables are set on the Convex deployment (`npx convex en
 | Calls (huddles, transcripts) | `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` |
 | Slack | `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET`, `SLACK_SIGNING_SECRET` (`SLACK_REDIRECT_BASE` defaults to `CONVEX_SITE_URL`) |
 | Linear | `LINEAR_OAUTH_CLIENT_ID`, `LINEAR_OAUTH_CLIENT_SECRET`, `LINEAR_WEBHOOK_SECRET` |
+| Issue trackers on a private network | `ISSUE_SYNC_ALLOWED_PRIVATE_HOSTS` (unset by default: full refusal, see below) |
+| Shared MCP servers on a private network | `MCP_ALLOWED_PRIVATE_HOSTS` (unset by default: full refusal, see below) |
 | Gmail and other Google connectors | `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET` |
 | Token-based connections (stored API tokens) | `CONNECTION_SECRETS_KEY` (rotating it orphans every stored token) |
 | iOS push notifications | `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_AUTH_KEY`, `APNS_ENV` |
-| Media (images, published-page video) | `R2_ENDPOINT`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`, `MEDIA_PUBLIC_BASE` |
+| Published-page video and audio | `R2_ENDPOINT`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET` (default `codecast-media`), `MEDIA_PUBLIC_BASE` (the bucket's public URL, default `https://media.codecast.sh`) |
+| Screen and call recordings | `R2_ENDPOINT`, `CALL_REC_R2_BUCKET`, `CALL_REC_R2_ACCESS_KEY_ID`, `CALL_REC_R2_SECRET_ACCESS_KEY` (a private bucket with its own token) |
+| Session replays | `R2_ENDPOINT`, `REPLAYS_R2_BUCKET` (default `codecast-replays`), `REPLAYS_R2_ACCESS_KEY_ID`, `REPLAYS_R2_SECRET_ACCESS_KEY` (a private bucket with its own token) |
 | Signed outbound requests | `CODECAST_SIGNING_KEY` (generate with `bun packages/convex/scripts/codecast-signing-key.ts`) |
 | Sentry issue webhooks | `SENTRY_WEBHOOK_SECRET` |
+
+A bucket is optional. Images and the other files codecast stores live in Convex file storage. An S3-compatible bucket (codecast.sh uses Cloudflare R2) is only needed for the three rows above: published-page video and audio, screen and call recordings, and session replays. The replays bucket also keeps moment bodies and agent review transcripts. On codecast.sh a lifecycle rule on that bucket expires its `replays/` and `moments-30d/` prefixes after 30 days. Add the same rule to yours, or those objects stay.
 
 ### Linear
 
@@ -574,6 +730,45 @@ Each is off until its variables are set on the Convex deployment (`npx convex en
 2. Codecast requests the scopes `read`, `write`, `comments:create` and `app:assignable`, and installs as the app (`actor=app`). `app:assignable` lets people delegate an issue to the Codecast app. A workspace connected before it was requested gets it by reconnecting Linear in Codecast.
 3. Enable webhooks on the application with URL `https://convex.yourdomain.com/api/webhooks/linear` and resource types Issue and Comment.
 4. Set the application's client id and secret as `LINEAR_OAUTH_CLIENT_ID` and `LINEAR_OAUTH_CLIENT_SECRET`, and its webhook signing secret as `LINEAR_WEBHOOK_SECRET`.
+
+### Kaneo
+
+A Kaneo connection is made in Codecast under Settings, Integrations: the address Kaneo is opened at, an API key from Kaneo (Settings, Account, API keys) and, if a gateway sits in front of it, the headers it wants. A Kaneo behind Cloudflare Access takes `CF-Access-Client-Id` and `CF-Access-Client-Secret` from a service token. The address must be https and public, or listed under the next heading.
+
+Kaneo's webhooks are optional and need no environment variable. Without them a reconcile reads the board every 15 minutes. To get changes sooner, open the imported project in Settings, Integrations and press Set up under Webhook. Codecast shows a URL (`https://convex.yourdomain.com/api/webhooks/kaneo?source=<id>`) and a secret that belongs to that project alone. The secret is shown once, so copy both into a generic webhook on that Kaneo project before closing the panel. Rotate makes a new secret and the old one stops working at once. A webhook only makes Codecast read the task again, so a forged delivery can change nothing.
+
+Kaneo itself refuses to post to a private address unless its own operator allows it, so a Kaneo on your LAN needs that setting too. If a gateway such as Cloudflare Access sits in front of your backend, let `/api/webhooks/kaneo` through it, since Kaneo cannot send the gateway's headers.
+
+### Issue trackers on a private network
+
+A self-hosted issue tracker is reached at an address its owner typed into a connection. Your backend makes those requests, so it refuses to call anything on a private network: the address must be https, and neither it nor any address a public DNS resolver returns for its name may be loopback, private, link-local (including the cloud metadata address), carrier-grade NAT or unique-local, in IPv4 or IPv6. The check runs when the connection is saved and again before every request, and a redirect is never followed.
+
+**What the check cannot pin.** The lookup goes through public DNS over HTTPS, and the request itself is then made by the runtime, which resolves the name again with its own resolver. Convex gives a request no way to fix the address it connects to, so a name that answers publicly in one place and privately in another (a DNS rebinding name with a TTL of 0, or a split-horizon name) can pass the check and still reach a private address. On a self-hosted install, add an egress firewall that stops the backend from reaching the ranges the guard refuses: loopback (`127.0.0.0/8`, `::1`), `0.0.0.0/8`, RFC 1918 (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), carrier-grade NAT (`100.64.0.0/10`), link-local (`169.254.0.0/16`, which holds the cloud metadata address, and `fe80::/10`) and unique-local IPv6 (`fc00::/7`, which holds the AWS IPv6 metadata address `fd00:ec2::254`), and open only the hosts you list below. The check keeps ordinary mistakes and a hostile tracker address out. The firewall is what closes this gap.
+
+If your tracker sits on the same LAN or tailnet as your backend, list it in `ISSUE_SYNC_ALLOWED_PRIVATE_HOSTS`, a comma separated list of hostnames, IP addresses and CIDR ranges:
+
+```bash
+npx convex env set ISSUE_SYNC_ALLOWED_PRIVATE_HOSTS "kaneo.lan,10.20.0.0/16,fd12:3456:789a::/48"
+```
+
+- **Default: unset.** Nothing private is allowed, which is the full refusal described above. codecast.sh runs it unset. Only someone who can set the backend's environment can change it. No user or team setting can widen it.
+- **A hostname** is allowed by name, so use it for a name only your own DNS answers (`kaneo.lan`, a tailnet name, a single label). **A tracker on an internal name has to be listed this way**, because the backend looks names up over public DNS (Cloudflare and Google), and public DNS never answers `.internal`, `.lan`, `.local` or single-label names. A CIDR alone cannot admit such a name. The name must match exactly, so `sub.kaneo.lan` needs its own entry. It does not have to resolve. A listed name that looks internal (`.lan`, `.internal`, `.local`, `.home.arpa`, a single label) is never sent to public DNS. A public-looking listed name is checked over public DoH and refused if an answer is a cloud credential address (see "Never allowed") or reaches the backend's own machine (loopback, `::`, `0.0.0.0/8`). The request itself is made by the runtime's own resolver, which may expand a single label with its search domains, so a short name can reach a host other than the one public DNS saw. Prefer the full name.
+- **An address or CIDR** allows a literal address inside it, and a name whose resolved addresses are all inside a listed range. A name that looks internal but has a public DNS record is judged the same way (every address it resolves to must be listed), which is rare, so list such a name by hostname. A public name that resolves to a private address is still refused unless its address or its name is listed. When no address or range is listed (unset, or only hostnames), an internal-looking name that is not listed is refused by name and is never sent to public DNS. Codecast's own hosts are refused by name, whatever they resolve to, so a listed range that holds the backend's own address would admit any name pointing at it. List the narrowest range your tracker needs, and never a block that includes the backend. A host with an empty label (`a..b`, two trailing dots) is always refused.
+- **Never allowed:** the whole IPv4 link-local block `169.254.0.0/16` (AWS metadata, ECS and EKS task credentials, Tencent), `fe80::/10`, AWS's `fd00:ec2::/32` and GCP's `fd20:ce::/32`, plus the metadata addresses outside them, `100.100.100.200` and `192.0.0.192`, in any form (including IPv4 carried in IPv6). A range that covers them still admits the rest of the range, and they stay refused, as literals and as resolved addresses. No issue tracker lives on link-local. The one exception is a listed internal-looking name (`kaneo.lan`, a single label): it is never resolved, so the guard cannot see it pointing at one of these addresses. A listed name is trusted by name.
+- **Still enforced for a listed host:** https only, no redirects, and the check on every request.
+- An entry that is not a hostname, address or CIDR is ignored. So are the names `localhost`, anything under `.localhost`, `localhost.localdomain`, the `localhost4` and `localhost6` aliases and their `.localdomain4` and `.localdomain6` forms and codecast's own hosts, and a connection to one of those hosts is refused by name before any lookup, whatever is listed. So is anything that holds loopback or `0.0.0.0/8` (`127.0.0.0/8`, `127.0.0.1`, and those addresses carried in IPv6) and anything that overlaps `::/96` (`::`, `::1`, IPv4-compatible forms like `::7f00:1`), since a tracker is not on the backend's own machine. So is a range broader than `/8` for IPv4 or `/16` for IPv6, since `/0`, or two `/1` halves, would allow every address. `10.0.0.0/8` and the carrier-grade NAT block `100.64.0.0/10` are accepted. An IPv6 range is also refused when it holds `::1`, overlaps `::/96`, or covers IPv4 carried in IPv6 (mapped `::ffff:0:0/96`, NAT64 `64:ff9b::/96`, 6to4 `2002::/16`) more broadly than the IPv4 rule allows, because such a range would let every IPv4 address back in. That means /104 or finer for mapped and NAT64, and /24 or finer for 6to4. A narrow range such as `::ffff:10.0.0.0/104` or `2002:0a00::/24` is fine. The backend logs a warning naming the entries it applies and the ones it ignored. It logs it the first time the guard runs in a process, because Convex has no startup hook, so look for `ISSUE_SYNC_ALLOWED_PRIVATE_HOSTS` in the function logs after a connection is saved.
+
+### Shared MCP servers on a private network
+
+A workspace admin registers a shared MCP server (`cast mcp add`) at an address they typed, and your backend calls it. It gets the same check as an issue tracker: https only, no redirect followed, and neither the host nor any address a public DNS resolver returns for it may be loopback, private, link-local, carrier-grade NAT or unique-local. The check runs when the server is saved and before every request. The limits described under "Issue trackers on a private network" apply here too, including what the check cannot pin, so the same egress firewall closes the gap.
+
+If an MCP server sits on your LAN or tailnet, list it in `MCP_ALLOWED_PRIVATE_HOSTS`. It takes the same entries and follows the same rules as `ISSUE_SYNC_ALLOWED_PRIVATE_HOSTS` (hostnames, addresses and CIDR ranges, the same floors and the same never-allowed addresses), and it is a separate list: admitting a tracker never admits an MCP server, or the other way round.
+
+```bash
+npx convex env set MCP_ALLOWED_PRIVATE_HOSTS "mcp.lan,10.30.0.0/16"
+```
+
+Unset, which is what codecast.sh runs, nothing private is allowed. The backend logs the entries it applies and the ones it ignored the first time the check runs, so look for `MCP_ALLOWED_PRIVATE_HOSTS` in the function logs after a server is saved. Server keys are kept in the Vault, which needs `CONNECTION_SECRETS_KEY` (see the table above).
 
 ### Embeddings (grouping findings)
 
@@ -594,13 +789,23 @@ Without it, findings are grouped by word overlap.
 | Variable | Required | Purpose |
 |----------|----------|---------|
 | `SITE_URL` | Yes | Web app public URL (OAuth redirects) |
-| `RESEND_API_KEY` | Yes | Transactional email for password reset |
+| `JWT_PRIVATE_KEY` | Yes | Private key Convex Auth signs session tokens with (Step 1g) |
+| `JWKS` | Yes | Public key for `JWT_PRIVATE_KEY`, served at `/.well-known/jwks.json` (Step 1g) |
+| `RESEND_API_KEY` | For password reset | Transactional email: password reset, email verification, invites. Skipped with a warning when unset |
 | `AUTH_GITHUB_ID` | For GitHub login | GitHub OAuth client ID |
 | `AUTH_GITHUB_SECRET` | For GitHub login | GitHub OAuth client secret |
 | `AUTH_APPLE_ID` | For Apple login | Apple Services ID |
 | `AUTH_APPLE_SECRET` | For Apple login | Apple JWT client secret |
+| `PUSH_RELAY_URL` | For phone push and Live Activity relay | The relay's origin, `https://convex.codecast.sh` |
+| `PUSH_RELAY_TOKEN` | For phone push and Live Activity relay | A codecast.sh account API token the relay checks. The account needs the relay enabled on codecast.sh's side, or the relay answers 403 |
+| `PUSH_RELAY_FULL_CONTENT` | No | `1` sends relayed pushes with full session text, unencrypted through codecast.sh (default: event, project and status only) |
+| `PUSH_RELAY_LIVE_ACTIVITY_FULL_CONTENT` | No | `1` sends relayed Live Activities with full session text, unencrypted through codecast.sh, and it shows on the Lock Screen (default: event, project and status only) |
 | `ANTHROPIC_API_KEY` | Recommended | AI summaries, title generation, insights |
 | `OPENAI_API_KEY` | Optional | Embeddings for grouping findings |
+| `ANTHROPIC_BASE_URL` | Optional | Anthropic API endpoint, for a gateway or a regional endpoint (default `https://api.anthropic.com`) |
+| `OPENAI_BASE_URL` | Optional | OpenAI API endpoint, without `/v1` (default `https://api.openai.com`) |
+| `CODECAST_CHEAP_MODEL` | Optional | Model for titles, summaries, briefs, ask and triage (default `claude-haiku-5-5`) |
+| `CODECAST_STRONG_MODEL` | Optional | Model for the heavier calls: Changes page stories and problem grounding (default `claude-sonnet-5-5`) |
 | `GITHUB_APP_ID` | For PR integration | GitHub App numeric ID |
 | `GITHUB_APP_PRIVATE_KEY` | For PR integration | GitHub App RSA private key (base64) |
 | `GITHUB_APP_WEBHOOK_SECRET` | For PR integration | Webhook signature verification |
@@ -608,6 +813,9 @@ Without it, findings are grouped by word overlap.
 | `GITHUB_APP_CLIENT_ID` | For PR integration | Verifies who completes an install |
 | `GITHUB_APP_CLIENT_SECRET` | For PR integration | Verifies who completes an install |
 | `GITHUB_WEBHOOK_SECRET` | For repository webhooks | Verifies `/api/webhooks/github` deliveries |
+| `ISSUE_SYNC_ALLOWED_PRIVATE_HOSTS` | No | Hostnames, IPs and CIDRs of private hosts a self-hosted issue tracker may be reached at, comma separated. Unset (default) refuses every loopback, private and link-local address |
+| `MCP_ALLOWED_PRIVATE_HOSTS` | No | The same, for shared MCP servers: its own list, so admitting a tracker never admits an MCP server. Unset (default) refuses every loopback, private and link-local address |
+| `R2_REGION` | Optional | Signing region for the media, call recording and replay buckets (default `auto`, which R2 expects; AWS S3 and Garage need their own region) |
 
 The integrations in Step 8 add their own variables.
 
@@ -618,8 +826,11 @@ The integrations in Step 8 add their own variables.
 | `CONVEX_CLOUD_ORIGIN` | Backend's own public URL |
 | `CONVEX_SITE_ORIGIN` | Same as above |
 | `CONVEX_SELF_HOSTED_ADMIN_KEY` | Master admin credential |
+| `TRANSACTION_MAX_READ_SIZE_ROWS` | Rows one transaction may read: `128000` (upstream default 32,000) |
+| `TRANSACTION_MAX_READ_SIZE_BYTES` | Bytes one transaction may read: `104857600` (upstream default 16 MB) |
+| `DATABASE_UDF_USER_TIMEOUT_SECONDS` | JavaScript time per query or mutation: `3` (upstream default 1) |
 
-The Caddy service needs `CONVEX_SITE_UPSTREAM` and `CONVEX_BACKEND_UPSTREAM` (Step 1b).
+The Caddy service needs `CONVEX_BACKEND_UPSTREAM` (Step 1b).
 
 ### Web Dashboard (`packages/web/.env.local`)
 
@@ -642,7 +853,7 @@ The Caddy service needs `CONVEX_SITE_UPSTREAM` and `CONVEX_BACKEND_UPSTREAM` (St
 | `web_url` | Web dashboard URL |
 | `auth_token` | User auth token (set by `cast auth`) |
 
-`cast config` lists every key and sets one: `cast config <key> <value>`.
+`cast config` lists every key and sets one: `cast config <key> <value>`. Headers for an access proxy are not config keys: see `cast server headers` under [Behind Cloudflare Access or Pangolin](#behind-cloudflare-access-or-pangolin). Nor is a client certificate: see `cast server cert` under [Behind a proxy that asks for a client certificate](#behind-a-proxy-that-asks-for-a-client-certificate).
 
 ### CLI Deploy (`packages/cli/.env.deploy`)
 
@@ -681,7 +892,7 @@ The `SITE_URL` env var on your Convex deployment doesn't match where the browser
 
 ### "JWKS endpoint not found" or JWT validation errors
 
-`CONVEX_SITE_URL` must be accessible from the Convex backend. On Railway, both `CONVEX_CLOUD_ORIGIN` and `CONVEX_SITE_ORIGIN` must be set to the Caddy proxy's public URL. The Caddy proxy routes `/.well-known/jwks.json` to the HTTP actions port.
+`CONVEX_SITE_URL` must be accessible from the Convex backend. On Railway, both `CONVEX_CLOUD_ORIGIN` and `CONVEX_SITE_ORIGIN` must be set to the Caddy proxy's public URL. The Caddy proxy sends `/.well-known/jwks.json` to the backend's HTTP actions (under `/http` on port 3210), which answer it from the `JWKS` variable, so check that `JWKS` and `JWT_PRIVATE_KEY` are set (Step 1g).
 
 ### GitHub OAuth callback returns 404
 

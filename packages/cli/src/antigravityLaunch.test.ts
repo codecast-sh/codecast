@@ -5,7 +5,7 @@ import { AGENT_CLIENTS } from "@codecast/shared/contracts";
 import { buildLaunchArgs, buildPrintArgs, getPermissionFlags, permissionFlagsForMode } from "./launchCommand.js";
 import { buildNonClaudeResumeCommand, isValidResumeSessionId, resolveResumeAgentType } from "./resumeCommand.js";
 import { argvSessionId, isResumeInvocation } from "./sessionProcessMatcher.js";
-import { classifyGlyphlessClientPaneState, classifyLivePaneFor, isAntigravityTrustDialog } from "./tmuxPaneState.js";
+import { classifyGlyphlessClientPaneState, classifyLivePaneFor, isAntigravityTrustDialog, paneReconcileObservation, usesPaneStatusReconcile } from "./tmuxPaneState.js";
 import { buildBlankLaunchArgs, classifyStartedPane, classifyTranscriptTailFor, planTrustPromptStep, sessionProcessGrepToken } from "./daemon.js";
 import type { Config } from "./config/types.js";
 
@@ -82,6 +82,14 @@ describe("resume", () => {
     expect(cmd).toContain("--effort high");
   });
 
+  test("joined model+effort stamps split cleanly on resume instead of doubling effort onto --model", () => {
+    const switchedEffort = buildNonClaudeResumeCommand("antigravity", id, { permFlags: "--dangerously-skip-permissions", model: "gemini-4-neon-high", effort: "xhigh" });
+    expect(switchedEffort).toContain("--model gemini-4-neon --effort xhigh");
+    expect(switchedEffort).not.toContain("gemini-4-neon-high");
+    const recovered = buildNonClaudeResumeCommand("antigravity", id, { permFlags: "--dangerously-skip-permissions", model: "gemini-4-neon-xhigh" });
+    expect(recovered).toContain("--model gemini-4-neon --effort xhigh");
+  });
+
   test("an antigravity hint wins over a missing local transcript", () => {
     expect(resolveResumeAgentType("antigravity", undefined)).toBe("antigravity");
   });
@@ -116,6 +124,15 @@ describe("pane", () => {
     expect(isAntigravityTrustDialog(pane("trust"))).toBe(true);
     expect(isAntigravityTrustDialog(pane("idle"))).toBe(false);
     expect(planTrustPromptStep(pane("trust").split("\n"))).toEqual({ action: "confirm", option: "> Yes, I trust this folder" });
+  });
+
+  test("pane status reconciliation covers antigravity whole-pane while leaving other glyphless clients transcript-driven", () => {
+    expect(usesPaneStatusReconcile("antigravity")).toBe(true);
+    expect(usesPaneStatusReconcile("grok")).toBe(false);
+    expect(paneReconcileObservation("antigravity", pane("busy"), (p) => p)).toEqual({ state: "busy", turnRunning: true });
+    expect(paneReconcileObservation("antigravity", pane("idle"), (p) => p)).toEqual({ state: "idle", turnRunning: false });
+    expect(paneReconcileObservation("antigravity", pane("done"), (p) => p)).toEqual({ state: "idle", turnRunning: false });
+    expect(paneReconcileObservation("grok", pane("idle"), (p) => p)).toBeNull();
   });
 
   test("turn state from the transcript tail routes to agy's classifier", () => {

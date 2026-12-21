@@ -112,7 +112,7 @@ describe("acquire --start-point", () => {
     expect(git(r.workspace.path, "status", "--porcelain")).toBe("");
   });
 
-  test("a failing setup after the alternate branch won leaves a record naming the ALTERNATE; release drops it and leaves the primary alone", async () => {
+  test("a failing setup after the alternate branch won removes the ALTERNATE and its worktree, and leaves the primary alone", async () => {
     fs.mkdirSync(path.join(repoRoot, ".codecast"), { recursive: true });
     fs.writeFileSync(path.join(repoRoot, ".codecast/workspace.toml"), '[setup]\ninstall = ["exit 7"]\n');
     git(repoRoot, "add", ".codecast/workspace.toml");
@@ -120,23 +120,24 @@ describe("acquire --start-point", () => {
     const primaryTip = git(repoRoot, "rev-parse", "HEAD");
     git(repoRoot, "branch", "feat/x");
     await expect(acquireWorkspace(repoRoot, "w1", { ...opts, skipSetup: false, branch: "feat/x", startPoint: SEED_REF, altBranch: "feat/x-w1" })).rejects.toThrow();
-    const state = readState(repoRoot, "w1")!;
-    expect(state.state).toBe("broken");
-    expect(state.branch).toBe("feat/x-w1");
-    expect(git(state.path, "rev-parse", "--abbrev-ref", "HEAD")).toBe("feat/x-w1");
-    await releaseWorkspace(repoRoot, "w1");
+    expect(readState(repoRoot, "w1")).toBeNull();
+    expect(fs.existsSync(path.join(repoRoot, ".codecast/worktrees/w1"))).toBe(false);
     expect(branches()).not.toContain("feat/x-w1");
     expect(git(repoRoot, "rev-parse", "feat/x")).toBe(primaryTip);
-    expect(hasRef(SEED_REF)).toBe(false);
+    // The seed is the caller's input, kept for the retry.
+    expect(hasRef(SEED_REF)).toBe(true);
   });
 
-  test("a failing setup on a seeded acquire never leaves the branch at the snapshot commit; release removes the branch and the ref", async () => {
+  test("a failing setup on a seeded acquire removes the branch and worktree it made, so the same request runs again", async () => {
     fs.mkdirSync(path.join(repoRoot, ".codecast"), { recursive: true });
     fs.writeFileSync(path.join(repoRoot, ".codecast/workspace.toml"), '[setup]\ninstall = ["false"]\n');
     await expect(acquireWorkspace(repoRoot, "w1", { ...opts, skipSetup: false, branch: "feat/x", startPoint: SEED_REF })).rejects.toThrow();
-    expect(readState(repoRoot, "w1")!.state).toBe("broken");
+    expect(readState(repoRoot, "w1")).toBeNull();
+    expect(branches()).toEqual(["main"]);
+    expect(fs.existsSync(path.join(repoRoot, ".codecast/worktrees/w1"))).toBe(false);
+    const retry = await acquireWorkspace(repoRoot, "w1", { ...opts, branch: "feat/x", startPoint: SEED_REF });
+    expect(retry.workspace.state).toBe("ready");
     expect(git(repoRoot, "rev-parse", "feat/x")).toBe(base);
-    expect(git(repoRoot, "log", "-1", "--format=%s", "feat/x")).not.toBe("codecast wip snapshot");
     await releaseWorkspace(repoRoot, "w1");
     expect(branches()).toEqual(["main"]);
     expect(hasRef(SEED_REF)).toBe(false);
@@ -154,6 +155,43 @@ describe("acquire --start-point", () => {
     await expect(acquireWorkspace(repoRoot, "dup", { ...opts, branch: "other", startPoint: SEED_REF })).rejects.toThrow("workspace dup already exists; a start point needs a fresh name");
     expect(readState(repoRoot, "dup")!.branch).toBe("codecast/dup");
     expect(branches()).not.toContain("other");
+  });
+
+  test("a retry of the same request takes over what a killed acquire left: its record, worktree and branch", async () => {
+    const first = await acquireWorkspace(repoRoot, "w1", { ...opts, branch: "feat/x", startPoint: "main" });
+    // What a kill mid-setup leaves: the record still creating, the worktree and branch made.
+    const { setState } = await import("./contract.js");
+    setState(repoRoot, "w1", "creating");
+    const retry = await acquireWorkspace(repoRoot, "w1", { ...opts, branch: "feat/x", startPoint: "main" });
+    expect(retry.created).toBe(true);
+    expect(retry.workspace.state).toBe("ready");
+    expect(retry.workspace.path).toBe(first.workspace.path);
+    expect(git(retry.workspace.path, "rev-parse", "--abbrev-ref", "HEAD")).toBe("feat/x");
+    // A leftover of another request keeps the name taken.
+    setState(repoRoot, "w1", "broken");
+    await expect(acquireWorkspace(repoRoot, "w1", { ...opts, branch: "feat/y", startPoint: "main" })).rejects.toThrow("workspace w1 already exists; a start point needs a fresh name");
+  });
+
+  test("a leftover whose branch holds commits past its start point is never taken over", async () => {
+    const first = await acquireWorkspace(repoRoot, "w1", { ...opts, branch: "feat/x", startPoint: "main" });
+    fs.writeFileSync(path.join(first.workspace.path, "work.txt"), "work\n");
+    git(first.workspace.path, "add", "work.txt");
+    git(first.workspace.path, "commit", "-qm", "work");
+    const tip = git(repoRoot, "rev-parse", "feat/x");
+    const { setState } = await import("./contract.js");
+    setState(repoRoot, "w1", "broken");
+    await expect(acquireWorkspace(repoRoot, "w1", { ...opts, branch: "feat/x", startPoint: "main" })).rejects.toThrow(/has commits past main/);
+    expect(git(repoRoot, "rev-parse", "feat/x")).toBe(tip);
+    expect(fs.existsSync(path.join(first.workspace.path, "work.txt"))).toBe(true);
+  });
+
+  test("a leftover whose worktree holds uncommitted edits is never taken over", async () => {
+    const first = await acquireWorkspace(repoRoot, "w1", { ...opts, branch: "feat/x", startPoint: "main" });
+    fs.writeFileSync(path.join(first.workspace.path, "README.md"), "edited\n");
+    const { setState } = await import("./contract.js");
+    setState(repoRoot, "w1", "broken");
+    await expect(acquireWorkspace(repoRoot, "w1", { ...opts, branch: "feat/x", startPoint: "main" })).rejects.toThrow(/holds uncommitted edits/);
+    expect(fs.readFileSync(path.join(first.workspace.path, "README.md"), "utf8")).toBe("edited\n");
   });
 
   test("an existing worktree directory with a start point is an error; a start point needs a branch; an alternate needs a start point", async () => {

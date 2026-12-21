@@ -31,6 +31,25 @@ function ownHosts(): string[] {
   return out;
 }
 
+/** Why a host name is one of our own deployment's (or under one), or null. */
+export function ownHostRefusal(host: string): string | null {
+  return ownHosts().some((own) => host === own || host.endsWith(`.${own}`)) ? `${host} is codecast's own host` : null;
+}
+
+const LOOPBACK_NAME_RE = /^(localhost[46]?|ip6-localhost|ip6-loopback|localhost[46]?\.localdomain[46]?|.*\.localhost)$/;
+
+/**
+ * Why a host name is the machine's own loopback by name (localhost, anything
+ * under .localhost, the common aliases, among them the RHEL and Fedora
+ * `localhost4` and `localhost6` forms), or null. The runtime resolves these
+ * locally whatever public DNS answers, so no lookup can judge them: the
+ * allowlist refuses them as entries and the guard refuses them as hosts, both
+ * through this one test. Takes a lowercased name without its trailing dot.
+ */
+export function loopbackNameRefusal(host: string): string | null {
+  return LOOPBACK_NAME_RE.test(host) ? `${host} is this machine's own loopback name` : null;
+}
+
 /** Why a URL's literal host is refused as one inside our own network, or null when it may be called. */
 export function internalHostRefusal(raw: string): string | null {
   return literalHostRefusal(raw, ownHosts());
@@ -40,6 +59,11 @@ const DOH_RESOLVERS = ["https://cloudflare-dns.com/dns-query", "https://dns.goog
 const DOH_TIMEOUT_MS = 5_000;
 const CACHE_MAX = 500;
 const cache = new Map<string, { addrs: string[]; until: number }>();
+
+/** Forget every resolved host, so a test that fakes DNS sees its own queries rather than an answer an earlier test cached. */
+export function clearDohCache(): void {
+  cache.clear();
+}
 
 async function dohQuery(fetchImpl: FetchLike, base: string, host: string, type: "A" | "AAAA"): Promise<{ addrs: string[]; ttl: number } | null> {
   try {

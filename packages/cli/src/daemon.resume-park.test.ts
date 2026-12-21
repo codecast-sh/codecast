@@ -1,0 +1,158 @@
+// A conversation whose session cannot be resumed (another process outside
+// Codecast runs it, or every resume fails) must stop being retried at full rate:
+// each queued message used to resume on its own clock, forever.
+import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { cleanupFixtures, fixture } from "./test-helpers/machinePromptFixture";
+import { clearPromptHolds, clearResumeFailures, noteResumeFailure, resumeParkRemainingMs, RESUME_PARK_AFTER, RESUME_PARK_MAX_MS } from "./pendingPromptHold";
+import { ForeignWriterHoldError } from "./foreignSessionWriter";
+import { hibernationConcurrencyForTests as daemon } from "./daemon.js";
+import { isolateCodecastDir } from "./test-helpers/codecastDir.js";
+
+const codecastDir = isolateCodecastDir();
+const realNow = Date.now;
+let clock = 1_000_000;
+
+beforeEach(() => {
+  clock = 1_000_000;
+  Date.now = () => clock;
+});
+afterEach(() => {
+  Date.now = realNow;
+  cleanupFixtures();
+  clearPromptHolds();
+});
+afterAll(() => codecastDir.restore());
+
+const WRITER = "another program is running this session (pid 700)";
+
+describe("the failed-resume count", () => {
+  const lines: string[] = [];
+  const log = (line: string) => lines.push(line);
+  const fail = (cause = WRITER) => noteResumeFailure("conv", cause, log);
+  beforeEach(() => { lines.length = 0; });
+
+  test("parks after RESUME_PARK_AFTER in a row, then doubles the wait up to the cap", () => {
+    for (let i = 1; i < RESUME_PARK_AFTER; i++) expect(fail()).toBe(0);
+    const waits = Array.from({ length: 7 }, () => fail());
+    expect(waits).toEqual([2, 4, 8, 16, 30, 30, 30].map((minutes) => minutes * 60_000));
+    expect(waits.at(-1)).toBe(RESUME_PARK_MAX_MS);
+  });
+
+  test("logs the park once, a changed cause once, and the recovery once", () => {
+    for (let i = 0; i < 20; i++) fail();
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain(WRITER);
+    for (let i = 0; i < 3; i++) fail("resume and repair failed");
+    expect(lines).toHaveLength(2);
+    clearResumeFailures("conv", log);
+    clearResumeFailures("conv", log);
+    expect(lines).toHaveLength(3);
+    expect(resumeParkRemainingMs("conv")).toBe(0);
+  });
+
+  test("a success before the threshold resets the count and logs nothing", () => {
+    for (let i = 1; i < RESUME_PARK_AFTER; i++) fail();
+    clearResumeFailures("conv", log);
+    for (let i = 1; i < RESUME_PARK_AFTER; i++) expect(fail()).toBe(0);
+    expect(lines).toHaveLength(0);
+  });
+});
+
+// Drives the real scan, delivery and retry code lifted out of daemon.ts.
+function unresumable(resume: () => Promise<boolean>) {
+  const f = fixture();
+  let resumes = 0;
+  f.hooks.live = () => ({ tmuxTarget: null, proc: null });
+  f.hooks.resume = () => { resumes++; return resume(); };
+  f.hooks.repair = async () => false;
+  const queued = (from: number, count: number) => Array.from({ length: count }, (_, i) => ({ _id: `msg-${from + i}`, content: "continue" }));
+  return { f, queued, resumes: () => resumes };
+}
+
+const foreignWriter = () => Promise.reject(new ForeignWriterHoldError({ pid: 700, ppid: 1, tty: "ttys009", args: "claude --resume sid" }, "pid 700"));
+
+describe("delivery into a conversation that cannot be resumed", () => {
+  for (const [name, resume, reason] of [
+    ["another process runs the session", foreignWriter, WRITER],
+    ["resume and repair keep failing", async () => false, "resuming this session keeps failing"],
+  ] as const) {
+    test(`${name}: parked after ${RESUME_PARK_AFTER} attempts, one probe per wait`, async () => {
+      const { f, queued, resumes } = unresumable(resume);
+      await f.scan(queued(0, 8));
+      expect(resumes()).toBe(RESUME_PARK_AFTER);
+      // The message that hit the threshold, and those skipped behind it, go back with the reason and no timer of their own.
+      expect(f.holds.filter((hold: { holdReason?: string }) => hold.holdReason === reason).map((hold: { id: string }) => hold.id)).toEqual(["msg-4", "msg-5", "msg-6", "msg-7"]);
+      expect(f.deps.messageRetryTimers.has("msg-4")).toBe(false);
+
+      await f.scan(queued(4, 8));
+      expect(resumes()).toBe(RESUME_PARK_AFTER);
+
+      clock += 2 * 60_000;
+      await f.scan(queued(4, 8));
+      expect(resumes()).toBe(RESUME_PARK_AFTER + 1);
+      expect(resumeParkRemainingMs("conv")).toBe(4 * 60_000);
+    });
+  }
+
+  test("a message queued during a park is given the cause, once", async () => {
+    const { f, queued, resumes } = unresumable(foreignWriter);
+    await f.scan(queued(0, RESUME_PARK_AFTER));
+    f.holds.length = 0;
+    const late = { _id: "late", content: "continue" };
+    await f.scan([late]);
+    await Bun.sleep(0);
+    expect(f.holds).toEqual([{ id: "late", holdReason: WRITER }]);
+
+    await f.scan([{ ...late, delivery_disposition_reason: WRITER }]);
+    await f.scan([{ _id: "explained", content: "continue", delivery_disposition_reason: "waiting for terminal input confirmation" }]);
+    await Bun.sleep(0);
+    expect(f.holds).toHaveLength(1);
+    expect(resumes()).toBe(RESUME_PARK_AFTER);
+  });
+
+  test("a row still being delivered is left to its own attempt", async () => {
+    const { f, queued } = unresumable(foreignWriter);
+    await f.scan(queued(0, RESUME_PARK_AFTER));
+    f.holds.length = 0;
+    f.deps.messagesInFlight.set("busy", { ts: clock, conversationId: "conv", owner: {} });
+    await f.scan([{ _id: "busy", content: "continue" }]);
+    await Bun.sleep(0);
+    f.deps.messagesInFlight.delete("busy");
+    expect(f.holds).toEqual([]);
+  });
+
+  test("Send anyway goes through a parked conversation", async () => {
+    const { f, queued, resumes } = unresumable(foreignWriter);
+    await f.scan(queued(0, RESUME_PARK_AFTER));
+    await f.scan([{ _id: "forced", content: "continue", delivery_force: true }]);
+    expect(resumes()).toBe(RESUME_PARK_AFTER + 1);
+  });
+
+  test("a successful delivery resets the count", async () => {
+    let answers = false;
+    const { f, queued, resumes } = unresumable(async () => answers || foreignWriter());
+    await f.scan(queued(0, RESUME_PARK_AFTER));
+    answers = true;
+    clock += 2 * 60_000;
+    await f.scan(queued(RESUME_PARK_AFTER, 1));
+    expect(resumeParkRemainingMs("conv")).toBe(0);
+    answers = false;
+    await f.scan(queued(10, RESUME_PARK_AFTER - 1));
+    expect(resumes()).toBe(RESUME_PARK_AFTER * 2);
+    expect(resumeParkRemainingMs("conv")).toBe(0);
+  });
+});
+
+describe("a resume a person asked for", () => {
+  afterEach(() => daemon.setResumeInner(null));
+  for (const userInitiated of [true, false]) {
+    test(userInitiated ? "unparks the conversation when it succeeds" : "is the only kind that unparks: an automatic one does not", async () => {
+      for (let i = 0; i < RESUME_PARK_AFTER; i++) noteResumeFailure("conv", WRITER, () => {});
+      daemon.setResumeInner(async () => true);
+      // No park stamp to clear, so nothing is left queued for other test files.
+      daemon.hibernationStampCleared.set("park-test-session", "conv");
+      expect(await daemon.autoResumeSession("park-test-session", "", {}, undefined, "conv", "claude", { userInitiated })).toBe(true);
+      expect(resumeParkRemainingMs("conv") === 0).toBe(userInitiated);
+    });
+  }
+});

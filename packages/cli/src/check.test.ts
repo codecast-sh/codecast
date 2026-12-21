@@ -8,24 +8,32 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { isolateCodecastDir, type IsolatedCodecastDir } from "./test-helpers/codecastDir.js";
 import * as os from "node:os";
-import { spawnSync } from "node:child_process";
 import { heapCapMb, heapDeath, isNativeFrame, tscNodeOptions, TSC_HEAP_MB } from "./checkHeap.js";
 import { CheckFailure, summarize } from "./checkOutcome.js";
 import { acquireFileLock } from "./lockFile.js";
 import { EXIT_BUSY } from "./infraExit.js";
-import { listWatchers, removeOwnState, stopWatcher, watcherIdentity, checkProject, lastLogLine, logPath, classifyWatchLine, filesNotAsChecked, unlistedChanges, projectsTouching, buildInfoPath, IDLE_EXIT_MS, STUCK_PASS_MS, watcherExit, tscBinary, tscInTree, nearestTsconfig, outputPath, readCheckConfig, readWatchState, resolveProjects, slugOf, watchDir, watchReducer, writeWatchState, type WatchState } from "./check.js";
+import { checkHome, listWatchers, removeOwnState, stopWatcher, watcherIdentity, WATCHER_PID_TRUST_MS, checkProject, lastLogLine, logPath, classifyWatchLine, filesNotAsChecked, missingRoots, unlistedChanges, buildInfoPath, IDLE_EXIT_MS, STUCK_PASS_MS, watcherExit, tscBinary, tscInTree, nearestTsconfig, outputPath, readCheckConfig, readWatchState, resolveProjects, slugOf, watchDir, watchReducer, writeWatchState, type WatchState } from "./check.js";
 import { tscFileVersion } from "./tscFileVersion.js";
+import { machineMemoryProbe } from "./watcherMemory.js";
 
 let isolation: IsolatedCodecastDir;
 const realIdentity = watcherIdentity.matches;
+const realMemory = machineMemoryProbe.read;
+const realTotal = machineMemoryProbe.totalBytes;
 beforeEach(() => {
   isolation = isolateCodecastDir("cast-check-test-");
   // These tests stand in for a watcher with their own pid.
   watcherIdentity.matches = (command, pid) => pid === process.pid || realIdentity(command, pid);
+  // A machine with room, so admission starts the watchers these tests start whatever the host has free
+  // (check.admissionFloor.test.ts covers a machine without it).
+  machineMemoryProbe.read = () => ({ availableBytes: 64 * 2 ** 30, swapUsedBytes: 0, swapTotalBytes: 0 });
+  machineMemoryProbe.totalBytes = () => 128 * 2 ** 30;
 });
 afterEach(() => {
   isolation.restore();
   watcherIdentity.matches = realIdentity;
+  machineMemoryProbe.read = realMemory;
+  machineMemoryProbe.totalBytes = realTotal;
 });
 
 describe("classifyWatchLine", () => {
@@ -167,13 +175,30 @@ describe("an answer describes the files on disk", () => {
     expect(r.errors).toBe(0);
   });
 
-  test("a watcher that never sees the change is named as behind, with the way out, and nothing is stopped", async () => {
-    const { tree } = treeWithPass("export const x = 1;\n", "export const x = 1;\nexport const y = 2;\n", 1);
+  test("a watcher that never sees the change is restarted once from the files alone; one still behind after that is named, with the way out", async () => {
+    const recorded = "export const x = 1;\n";
+    const { tree, dir, pass } = treeWithPass(recorded, "export const x = 1;\nexport const y = 2;\n", 1);
+    // Stand-in watchers: each its own process, so stopping one never signals this test.
+    const standIns: Array<ReturnType<typeof Bun.spawn>> = [];
+    const standIn = () => {
+      const w = Bun.spawn(["sleep", "60"]);
+      standIns.push(w);
+      writeWatchState(dir, { ...readWatchState(dir)!, pid: w.pid });
+    };
+    watcherIdentity.matches = (command, pid) => standIns.some((w) => w.pid === pid) || realIdentity(command, pid);
+    standIn();
+    const first = standIns[0]!.pid;
     const killed: number[] = [];
-    const err = await checkProject({ name: "app", tsconfig: "x" }, tree, { start: () => {}, kill: (pid) => killed.push(pid), unseenGraceMs: 300 }).catch((e) => e);
-    expect(err.message).toMatch(/has not checked a\.ts as it is on disk/);
-    expect(summarize([{ project: "app", failure: err }])).toEqual({ exit: EXIT_BUSY, hint: expect.stringContaining("cast check --fresh app") });
-    expect(killed).toEqual([]);
+    try {
+      // The restarted watcher's tsc does not see the change either.
+      const start = () => { pass(recorded, 1, Date.now()); standIn(); };
+      const err = await checkProject({ name: "app", tsconfig: "x" }, tree, { start, kill: (pid) => { killed.push(pid); process.kill(pid, "SIGTERM"); }, unseenGraceMs: 300 }).catch((e) => e);
+      expect(err.message).toMatch(/has not checked a\.ts as it is on disk/);
+      expect(summarize([{ project: "app", failure: err }])).toEqual({ exit: EXIT_BUSY, hint: expect.stringContaining("cast check --fresh app") });
+      expect(killed).toEqual([first]);
+    } finally {
+      for (const w of standIns) w.kill(9);
+    }
   });
 
   test("files the pass does not list count too: a new file the globs take in, and a config written since the pass began", () => {
@@ -197,6 +222,78 @@ describe("an answer describes the files on disk", () => {
     expect(unlistedChanges(dir, tree, "tsconfig.json", passStartedAt)).toEqual([path.join(tree, "b.ts")]);
     fs.rmSync(path.join(tree, "b.ts"));
     expect(unlistedChanges(dir, tree, "tsconfig.json", Date.now() - 60_000)).toEqual([config]);
+  });
+});
+
+describe("a pass that names a deleted root file", () => {
+  // A checkout or clean in a reused tree (a cast run slot) deletes a file the watcher's program held. tsc's next pass
+  // keeps the old root list and reports the file missing (TS6053); only the pass after its directory watch fires is
+  // about the tree on disk.
+  /** A tree with the test's TypeScript installed, a config, and a watcher state on a later (not first) pass. */
+  function treeWith(config: object) {
+    const tree = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "check-gone-")));
+    const ts = path.dirname(require.resolve("typescript/package.json"));
+    fs.mkdirSync(path.join(tree, "node_modules/.bin"), { recursive: true });
+    fs.symlinkSync(ts, path.join(tree, "node_modules/typescript"));
+    fs.symlinkSync("../typescript/bin/tsc", path.join(tree, "node_modules/.bin/tsc"));
+    fs.mkdirSync(path.join(tree, "src"));
+    fs.writeFileSync(path.join(tree, "src/a.ts"), "export {};\n");
+    fs.writeFileSync(path.join(tree, "tsconfig.json"), JSON.stringify({ compilerOptions: { noEmit: true }, ...config }));
+    const dir = watchDir(tree, "web");
+    fs.mkdirSync(dir, { recursive: true });
+    const pass = (diagnostics: string, errors: number) => {
+      fs.writeFileSync(outputPath(dir), diagnostics);
+      writeWatchState(dir, { pid: process.pid, project: "web", tsconfig: "tsconfig.json", root: tree, startedAt: 1, inProgress: false, firstFinishedAt: 1, finishedAt: Date.now(), errors });
+    };
+    return { tree, dir, pass };
+  }
+  const byGlob = (tree: string, file: string) => `error TS6053: File '${tree}/${file}' not found.\n  The file is in the program because:\n    Matched by include pattern 'src' in '${tree}/tsconfig.json'\n`;
+
+  test("is not the answer: the ask waits for the pass that has dropped the file", async () => {
+    const { tree, pass } = treeWith({ include: ["src"] });
+    pass(byGlob(tree, "src/RecapNotes.tsx"), 1);
+    setTimeout(() => pass("\n", 0), 400);
+    const r = await checkProject({ name: "web", tsconfig: "tsconfig.json" }, tree, { start: () => {} });
+    expect(r.errors).toBe(0);
+  });
+
+  test("a missing file the config lists itself is the project's error on every pass, never a stale watcher", async () => {
+    const { tree, pass } = treeWith({ files: ["src/a.ts", "src/gone.ts"] });
+    const missing = `error TS6053: File '${tree}/src/gone.ts' not found.\n`;
+    for (const _ of [1, 2]) {
+      pass(missing, 1);
+      const r = await checkProject({ name: "web", tsconfig: "tsconfig.json" }, tree, { start: () => {}, unseenGraceMs: 300 });
+      expect(r).toMatchObject({ errors: 1, diagnostics: missing });
+    }
+  });
+
+  test("on a watcher's first pass it is the answer: that pass read the globs as they are", async () => {
+    const { tree, dir } = treeWith({ include: ["src"] });
+    fs.writeFileSync(outputPath(dir), byGlob(tree, "src/listed.ts"));
+    const at = Date.now();
+    writeWatchState(dir, { pid: process.pid, project: "web", tsconfig: "tsconfig.json", root: tree, startedAt: 1, inProgress: false, firstFinishedAt: at, finishedAt: at, errors: 1 });
+    const r = await checkProject({ name: "web", tsconfig: "tsconfig.json" }, tree, { start: () => {}, unseenGraceMs: 300 });
+    expect(r.errors).toBe(1);
+  });
+
+  test("only a file a glob brought in, still gone, and no longer taken by the config counts", () => {
+    const { tree } = treeWith({ include: ["src"], files: ["src/listed.ts"] });
+    fs.writeFileSync(path.join(tree, "src/back.ts"), "export {};\n");
+    const text = [
+      byGlob(tree, "src/gone.ts"),
+      byGlob(tree, "src/back.ts"),
+      `error TS6053: File '${tree}/src/listed.ts' not found.\n  The file is in the program because:\n    Part of 'files' list in tsconfig.json\n    Matched by include pattern 'src' in '${tree}/tsconfig.json'\n`,
+      `src/a.ts(1,22): error TS6053: File '${tree}/src/ref.d.ts' not found.\n`,
+      byGlob(tree, "src/gone.ts"),
+    ].join("");
+    expect(missingRoots(text, tree, "tsconfig.json")).toEqual([path.join(tree, "src/gone.ts")]);
+    expect(missingRoots("a.ts(1,1): error TS2304: Cannot find name 'x'.", tree, "tsconfig.json")).toEqual([]);
+  });
+
+  test("a file the config lists that is not on disk is not a change the pass missed", () => {
+    const { tree, dir } = treeWith({ files: ["src/a.ts", "src/gone.ts"] });
+    fs.writeFileSync(buildInfoPath(dir), JSON.stringify({ fileNames: [path.relative(dir, path.join(tree, "src/a.ts"))], fileInfos: [], root: [1] }));
+    expect(unlistedChanges(dir, tree, "tsconfig.json")).toEqual([]);
   });
 });
 
@@ -261,6 +358,35 @@ describe("which programs a tree carries", () => {
     expect(() => resolveProjects(tree, ["nope"], tree)).toThrow(/one of a, b, gone/);
   });
 
+  test("with no config and no tsconfig above the caller, the workspace packages that hold one", () => {
+    expect(() => resolveProjects(tree, [], tree)).toThrow(/no workspace package holds one/);
+    fs.mkdirSync(path.join(tree, "tools/x"), { recursive: true });
+    fs.writeFileSync(path.join(tree, "tools/x/tsconfig.json"), "{}");
+    fs.mkdirSync(path.join(tree, "packages/no-ts"), { recursive: true });
+    fs.writeFileSync(path.join(tree, "package.json"), JSON.stringify({ workspaces: ["packages/*", "./tools/x"] }));
+    expect(resolveProjects(tree, [], tree)).toEqual([
+      { name: "packages-a", tsconfig: "packages/a/tsconfig.json" },
+      { name: "packages-b", tsconfig: "packages/b/tsconfig.json" },
+      { name: "tools-x", tsconfig: "tools/x/tsconfig.json" },
+    ]);
+    // The names it mints read back, as `cast check --fresh <name>` hints write them.
+    expect(resolveProjects(tree, ["packages-b"], tree)).toEqual([{ name: "packages-b", tsconfig: "packages/b/tsconfig.json" }]);
+    expect(() => resolveProjects(tree, ["nope"], tree)).toThrow(/one of packages-a, packages-b, tools-x/);
+    // The yarn form, { packages: [...] }.
+    fs.writeFileSync(path.join(tree, "package.json"), JSON.stringify({ workspaces: { packages: ["packages/a"] } }));
+    expect(resolveProjects(tree, [], tree)).toEqual([{ name: "packages-a", tsconfig: "packages/a/tsconfig.json" }]);
+  });
+
+  test("with no config, a Convex workspace package's program is its convex/tsconfig.json, by name or by folder", () => {
+    fs.mkdirSync(path.join(tree, "packages/convex/convex"), { recursive: true });
+    fs.writeFileSync(path.join(tree, "packages/convex/convex/tsconfig.json"), "{}");
+    fs.writeFileSync(path.join(tree, "package.json"), JSON.stringify({ workspaces: ["packages/*"] }));
+    const convex = { name: "packages-convex", tsconfig: "packages/convex/convex/tsconfig.json" };
+    expect(resolveProjects(tree, [], tree)).toContainEqual(convex);
+    expect(resolveProjects(tree, ["packages/convex"], tree)).toEqual([convex]);
+    expect(resolveProjects(tree, ["packages-convex"], tree)).toEqual([convex]);
+  });
+
   test("a path to a configured project's tsconfig is that project, not a second watcher", () => {
     fs.mkdirSync(path.join(tree, ".codecast"));
     fs.writeFileSync(path.join(tree, ".codecast/check.toml"), '[projects]\na = "packages/a/tsconfig.json"\n');
@@ -316,7 +442,13 @@ describe("which programs a tree carries", () => {
     expect(resolveProjects(tree, ["packages/a"], tree)).toEqual([{ name: "packages-a", tsconfig: "packages/a/tsconfig.json" }]);
     expect(resolveProjects(tree, ["packages/a/tsconfig.json"], tree)).toEqual([{ name: "packages-a", tsconfig: "packages/a/tsconfig.json" }]);
     expect(resolveProjects(tree, ["a"], path.join(tree, "packages"))).toEqual([{ name: "packages-a", tsconfig: "packages/a/tsconfig.json" }]);
-    expect(() => resolveProjects(tree, [os.tmpdir()], tree)).toThrow(/unknown project/);
+    // An empty folder of its own: the shared temp folder can hold another tool's tsconfig.json.
+    const bare = fs.mkdtempSync(path.join(os.tmpdir(), "cast-check-bare-"));
+    try {
+      expect(() => resolveProjects(tree, [bare], tree)).toThrow(/unknown project/);
+    } finally {
+      fs.rmSync(bare, { recursive: true, force: true });
+    }
     expect(slugOf("")).toBe("root");
     expect(slugOf("./packages/cli")).toBe("packages-cli");
   });
@@ -452,6 +584,36 @@ describe("a watcher stopped for --fresh", () => {
     }
   });
 
+  test("an entry of the typecheck home that is gone by the time it is looked at (a released capacity.lock) is skipped, not thrown", () => {
+    const dir = watchDir("/tree", "web");
+    writeWatchState(dir, { pid: process.pid, project: "web", tsconfig: "x", root: "/tree", startedAt: 1, inProgress: false, finishedAt: 1, errors: 0 });
+    // A dangling link is listed by readdir and then fails a stat with ENOENT: the window a released lock leaves.
+    fs.symlinkSync(path.join(checkHome(), "gone"), path.join(checkHome(), "capacity.lock.break.1.ab"));
+    fs.writeFileSync(path.join(checkHome(), "capacity.lock"), "{}");
+    expect(listWatchers().map((w) => w.pid)).toEqual([process.pid]);
+  });
+
+  test("listing again asks ps only about a watcher pid it has not seen alive lately, and still drops one that changed program", () => {
+    const dir = watchDir("/tree", "web");
+    const watcher = Bun.spawn(["sleep", "30"]);
+    let asked = 0;
+    let isWatcher = true;
+    watcherIdentity.matches = (command, pid) => (pid === watcher.pid ? (asked++, isWatcher) : realIdentity(command, pid));
+    try {
+      writeWatchState(dir, { pid: watcher.pid, project: "web", tsconfig: "x", root: "/tree", startedAt: 1, inProgress: false, finishedAt: 1, errors: 0 });
+      const t0 = Date.now();
+      for (let i = 0; i < 5; i++) expect(listWatchers(t0 + i * 1_000).map((w) => w.pid)).toEqual([watcher.pid]);
+      expect(asked).toBe(1);
+      // Unseen for longer than the trust window: the pid could have died and been handed out again, so ps is asked.
+      isWatcher = false;
+      expect(listWatchers(t0 + 4_000 + WATCHER_PID_TRUST_MS)).toEqual([]);
+      expect(asked).toBe(2);
+      expect(readWatchState(dir)).toBeNull();
+    } finally {
+      watcher.kill(9);
+    }
+  });
+
   test("a start that never comes up reads only what was logged since the attempt", () => {
     const dir = watchDir("/tree", "web");
     fs.mkdirSync(dir, { recursive: true });
@@ -516,71 +678,7 @@ describe("watcher exit", () => {
 });
 
 
-describe("projectsTouching", () => {
-  let iso: IsolatedCodecastDir;
-  beforeEach(() => { iso = isolateCodecastDir(); });
-  afterEach(() => iso.restore());
-
-  test("picks the projects whose program holds a changed file, and a project above a file no program has seen", () => {
-    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "touching-")));
-    try {
-      const projects = [
-        { name: "web", tsconfig: "packages/web/tsconfig.json" },
-        { name: "cli", tsconfig: "packages/cli/tsconfig.json" },
-        { name: "convex", tsconfig: "packages/convex/tsconfig.json" },
-      ];
-      const info = (name: string, files: string[]) => {
-        const dir = watchDir(root, name);
-        fs.mkdirSync(dir, { recursive: true });
-        fs.writeFileSync(buildInfoPath(dir), JSON.stringify({ fileNames: files.map((f) => path.relative(dir, path.join(root, f))) }));
-      };
-      info("web", ["packages/web/app.tsx", "packages/shared/x.ts"]);
-      info("cli", ["packages/cli/src/a.ts"]);
-      info("convex", ["packages/convex/f.ts", "packages/shared/x.ts"]);
-      const names = (changed: string[]) => projectsTouching(root, projects, changed).map((p) => p.name);
-      expect(names(["packages/shared/x.ts"])).toEqual(["web", "convex"]);
-      expect(names(["packages/cli/src/new.ts"])).toEqual(["cli"]);
-      expect(names(["README.md", "docs/a.md"])).toEqual([]);
-      expect(names(["packages/web/tsconfig.json"])).toEqual(["web"]);
-    } finally {
-      fs.rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  test("in a checkout no program has built yet, reads each program's files from another checkout of the repository", () => {
-    // A line run verifies in a worktree made for it: asked by folder alone, a
-    // backend file mobile imports would not count for mobile.
-    const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "touching-wt-")));
-    try {
-      const main = path.join(tmp, "main");
-      const run = (cwd: string, ...args: string[]) => spawnSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd, encoding: "utf-8" });
-      fs.mkdirSync(main);
-      run(main, "init", "-q", "-b", "main");
-      fs.writeFileSync(path.join(main, "a.txt"), "a\n");
-      run(main, "add", "a.txt");
-      run(main, "commit", "-qm", "base");
-      const wt = path.join(tmp, "line-ct-1");
-      run(main, "worktree", "add", "-q", "-b", "line", wt);
-      const projects = [
-        { name: "backend", tsconfig: "outreach/backend/tsconfig.json" },
-        { name: "mobile", tsconfig: "outreach/mobile/tsconfig.json" },
-      ];
-      const info = (name: string, files: string[]) => {
-        const dir = watchDir(main, name);
-        fs.mkdirSync(dir, { recursive: true });
-        fs.writeFileSync(buildInfoPath(dir), JSON.stringify({ fileNames: files.map((f) => path.relative(dir, path.join(main, f))) }));
-      };
-      info("backend", ["outreach/backend/src/needs.ts"]);
-      info("mobile", ["outreach/mobile/app.tsx", "outreach/backend/src/needs.ts"]);
-      expect(projectsTouching(wt, projects, ["outreach/backend/src/needs.ts"]).map((p) => p.name)).toEqual(["backend", "mobile"]);
-      expect(projectsTouching(wt, projects, ["outreach/backend/src/other.ts"]).map((p) => p.name)).toEqual(["backend"]);
-    } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
-    }
-  });
-});
-
-// union-mobile (Nov 8): `cast check landing` said only "watcher went away: 74: 0x181ad5d54 start [/usr/lib/dyld]".
+// acme-mobile (Nov 8): `cast check landing` said only "watcher went away: 74: 0x181ad5d54 start [/usr/lib/dyld]".
 describe("a tsc that runs out of heap", () => {
   test("an inherited NODE_OPTIONS can raise the heap cap but never lower it", () => {
     expect(tscNodeOptions(undefined)).toBe(`--max-old-space-size=${TSC_HEAP_MB}`);

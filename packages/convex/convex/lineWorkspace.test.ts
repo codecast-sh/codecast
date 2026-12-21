@@ -2,6 +2,7 @@
 // (line-workspace.md LW2, LW4): a label lands where its run lives, one per
 // person per decision, a null verdict takes it back, and only someone who can
 // read the run can label it or read what its station was given.
+import { shipOption } from "@codecast/shared/contracts/shipAnswer";
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { convexTest } from "convex-test";
 import { anyApi } from "convex/server";
@@ -316,6 +317,21 @@ describe("a project's line cards", () => {
     expect(await as(String(eve)).query(api.lineWorkspace.cards, { project_id: project })).toEqual([]);
   });
 
+  test("a routed card's options keep their routes, so a teammate's history reads a ship-routed answer as Ship", async () => {
+    const { t, ana, bo, project, run, as } = await seed();
+    await t.run(async (ctx) => {
+      const task = (await ctx.db.query("tasks").first())!;
+      await ctx.db.patch(task._id, { cause: { signal_count: 2, first_seen: 1, last_seen: 2, fingerprints: [] } } as any);
+      await ctx.db.insert("session_decisions", {
+        user_id: ana, task_id: task._id, workflow_run_id: run, short_id: "sd-7", gate_node_id: "decide", status: "answered", question: "Ship it?", blocking: true,
+        options: [{ label: "Yes, ship it all as built", route: "ship" }, { label: "Ship the teammate list, hold request sharing", route: "revise" }], answer_index: 0, resolved_at: 5, created_at: 4, updated_at: 5,
+      } as any);
+    });
+    const rows = await as(String(bo)).query(api.lineWorkspace.cards, { project_id: project });
+    expect(rows[0].options).toEqual([{ label: "Yes, ship it all as built", route: "ship" }, { label: "Ship the teammate list, hold request sharing", route: "revise" }]);
+    expect(rows[0].options.map((o: any) => shipOption(o))).toEqual([true, false]);
+  });
+
   test("an open card is not history: its home is the team's open decisions", async () => {
     const { t, ana, bo, project, run, as } = await seed();
     await t.run(async (ctx) => {
@@ -381,6 +397,16 @@ describe("the team's open line decisions", () => {
     expect(row?.asked_user_ids?.map(String)).toEqual([String(ana)]);
     const inbox = await t.run((ctx) => ctx.db.query("decision_inbox").collect());
     expect(inbox.map((i: any) => String(i.user_id))).toEqual([String(ana)]);
+  });
+
+  // A returned refusal acked as a success: the card painted as passed while the
+  // server kept it in the person's queue. Thrown, the client takes the paint back.
+  test("a pass the server refuses throws, and the decision stays where it was", async () => {
+    const { ana, eve, decision, dispatch, t } = await withDecision();
+    await expect(dispatch(String(ana), "passDecision", [String(decision), { kind: "user", id: String(eve) }])).rejects.toThrow(/not on this decision's team/);
+    const row = await t.run((ctx) => ctx.db.get(decision));
+    expect(row?.passed_to).toBeUndefined();
+    expect(row?.asked_user_ids?.map(String)).toEqual([String(ana)]);
   });
 });
 

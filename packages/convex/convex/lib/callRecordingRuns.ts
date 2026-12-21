@@ -1059,3 +1059,17 @@ export async function recordingLoop(ctx: any, runId: Id<"call_recordings">): Pro
     .withIndex("by_run", (q: any) => q.eq("run_id", runId))
     .first();
 }
+
+/** How long after a huddle starts its default recording is first tried
+ *  (callRecordings.autoRecordHuddle), and how often and how many times it
+ *  looks again while LiveKit's room has nobody in it yet: the seat is written
+ *  before the client connects its media, and LiveKit cannot film a room that
+ *  does not exist. */
+export const AUTO_RECORD_DELAY_MS = 4_000;
+export const AUTO_RECORD_RETRY_MS = 5_000;
+export const AUTO_RECORD_ATTEMPTS = 12;
+
+/** Does this team record every new huddle (teams.record_huddles)? */
+export async function teamRecordsHuddles(ctx: any, teamId: Id<"teams">): Promise<boolean> {
+  return !!(await ctx.db.get(teamId))?.record_huddles;
+}

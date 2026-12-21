@@ -27,6 +27,7 @@ import {
   getAccountsHeartbeatPayload,
   switchFleetTo,
 } from "./ccAccounts.js";
+import { launchedOnCurrentFleet, paneOnCurrentFleet } from "./ccLiveGate.js";
 import { removePoolProfile } from "./ccPool.js";
 import { refreshUsageSnapshots } from "./ccUsagePoll.js";
 import { fallbackProfiles } from "@codecast/shared/contracts";
@@ -141,6 +142,59 @@ describe("fleet store (sandboxed $HOME)", () => {
     expect(launchProfileName(now)).toBe("tok");
   });
 
+  // A running Claude Code keeps the credential it launched with: a pane started
+  // while the store carried a spent account still spends it after the store
+  // moves, so a recovery continue into it re-parked on the old account's week
+  // (49 sessions on pool-arc, 2026-12-20). The store records when it changed
+  // account, and a pane counts as following it only when launched since.
+  it("records when the store changed account, and a pane launched before then does not follow it", async () => {
+    await putFleetOn("live", now);
+    const onLive = readFleetState()!.profile_since!;
+    expect(onLive).toBeGreaterThanOrEqual(now);
+    // Rewriting the same account (a refreshed bearer) is not a change.
+    await putFleetOn("live", now + 60_000);
+    expect(readFleetState()?.profile_since).toBe(onLive);
+    const paneOnLive = now + 30_000;
+    expect(launchedOnCurrentFleet(paneOnLive, readFleetState())).toBe(true);
+
+    await putFleetOn("tok", now + 120_000);
+    expect(readFleetState()?.profile_since).toBe(now + 120_000);
+    expect(launchedOnCurrentFleet(paneOnLive, readFleetState())).toBe(false);
+    expect(launchedOnCurrentFleet(now + 120_000, readFleetState())).toBe(true);
+    // A pane adopted from tmux has no launch time: it may hold any account.
+    expect(launchedOnCurrentFleet(undefined, readFleetState())).toBe(false);
+    // A state written before the field existed proves no change.
+    expect(launchedOnCurrentFleet(undefined, { profile: "tok", via: "token", expires_at: now, written_at: now })).toBe(true);
+  });
+
+  // The call's `now` is taken before the store is written, and a pane can
+  // launch on the old blob in between (a keychain read, a token refresh).
+  it("stamps the account change after the store is written, not at the call's start", async () => {
+    await putFleetOn("live", now);
+    const callStart = Date.now() - 5_000;
+    const launchedDuringCall = callStart + 1_000;
+    await putFleetOn("tok", callStart);
+    expect(readFleetState()!.profile_since!).toBeGreaterThan(launchedDuringCall);
+    expect(launchedOnCurrentFleet(launchedDuringCall, readFleetState())).toBe(false);
+  });
+
+  // switch_account keeps a live follower only when it runs on the store's
+  // account now; every other live pane restarts so its continue lands there.
+  it("after a move, only a store pane launched since the move still follows it", async () => {
+    await putFleetOn("live", now);
+    await putFleetOn("tok", now + 120_000);
+    const state = readFleetState();
+    expect(paneOnCurrentFleet({ account: FLEET_GATE_ACCOUNT, since: now + 30_000 }, state)).toBe(false);
+    expect(paneOnCurrentFleet({ account: FLEET_GATE_ACCOUNT, since: now + 180_000 }, state)).toBe(true);
+    // Launched on the store, launch time unknown (adopted from tmux).
+    expect(paneOnCurrentFleet({ account: FLEET_GATE_ACCOUNT }, state)).toBe(false);
+    // Pinned to a profile, or on the keychain login, however recent.
+    expect(paneOnCurrentFleet({ account: "live", since: now + 180_000 }, state)).toBe(false);
+    expect(paneOnCurrentFleet({ since: now + 180_000 }, state)).toBe(false);
+    // A live process the gate has no record of.
+    expect(paneOnCurrentFleet(undefined, state)).toBe(false);
+  });
+
   it("a cloud host drops a launch account of its own and launches on the pushed login", () => {
     process.env.CODECAST_REMOTE_DEVICE = "1";
     setLaunchProfile("tok", undefined, now);
@@ -185,6 +239,27 @@ describe("fleet store (sandboxed $HOME)", () => {
       addCopy("pool-b", "b@x.com", "account_shares_b");
       expect((await switchFleetTo("pool-b", now)).mode).toBe("fleet");
       expect(launchProfileName(now)).toBe("pool-b");
+    });
+
+    it("a teammate's user on a team machine, signed into nothing, starts on a pool copy it holds", async () => {
+      const indexPath = path.join(home, ".codecast", "cc-accounts.json");
+      fs.writeFileSync(indexPath, JSON.stringify({ profiles: {} }));
+      invalidateAccountsCache();
+      expect(await maintainFleetStore(now, { teamMachine: true })).toBeNull();
+      addCopy("pool-a", "a@x.com", "account_shares_a");
+      expect(await maintainFleetStore(now, { teamMachine: true })).toContain("from the pool");
+      expect(launchProfileName(now)).toBe("pool-a");
+      expect(getAccountsHeartbeatPayload()).toMatchObject({ fleet_store: true, launch_profile: "pool-a" });
+    });
+
+    it("a laptop holding team copies with no readable login never moves onto a colleague's account", async () => {
+      const indexPath = path.join(home, ".codecast", "cc-accounts.json");
+      fs.writeFileSync(indexPath, JSON.stringify({ profiles: {} }));
+      invalidateAccountsCache();
+      addCopy("pool-a", "a@x.com", "account_shares_a");
+      expect(await maintainFleetStore(now, { teamMachine: false })).toBeNull();
+      expect(readFleetState()).toBeNull();
+      expect(launchProfileName(now)).toBeUndefined();
     });
 
     it("never keeps one of its own profiles as the launch account", () => {

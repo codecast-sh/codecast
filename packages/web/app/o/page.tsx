@@ -11,7 +11,10 @@ export default function ModObjectRoute() {
     <AuthGuard>
       <DashboardLayout>
         <ErrorBoundary name="ModObject">
-          <ObjectPage id={params.id} />
+          {/* A full-width route scrolls itself: the layout gives it a fixed-height box. */}
+          <div className="h-full overflow-y-auto">
+            <ObjectPage id={params.id} />
+          </div>
         </ErrorBoundary>
       </DashboardLayout>
     </AuthGuard>

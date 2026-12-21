@@ -1,5 +1,7 @@
 import { MAX_TURN_RESUME_ATTEMPTS } from "./turnClaims.js";
-import { sandboxResumeParams, type ApprovalPolicy, type SandboxMode, type SandboxPolicy, type ThreadResumeParams, type ThreadResumeResponse, type Turn } from "./codexAppServer.js";
+import { sandboxResumeParams, threadItemsToMessages, type ApprovalPolicy, type SandboxMode, type SandboxPolicy, type ThreadItem, type ThreadResumeParams, type ThreadResumeResponse, type Turn } from "./codexAppServer.js";
+import type { RawMessage } from "./daemon.js";
+import type { CodexHomePin } from "./profileShared.js";
 
 export type PersistedCodexThread = {
   threadId: string;
@@ -13,6 +15,15 @@ export type PersistedCodexThread = {
   sandboxPolicy?: SandboxPolicy | null;
   activeTurnId?: string;
   recoveryAttempts?: number;
+  /** The Codex profile the thread was started under and which of its homes it
+   *  lives in. A kind, never a path. Absent for a thread with no profile. */
+  profile?: CodexHomePin;
+  /** The record held a `profile` this daemon could not read (an unknown home kind, a hand edit, a newer
+   *  kind): which profile the thread runs under is unknown, which is not "none". Kept across saves until a
+   *  resume pins the real one. */
+  profileUnreadable?: true;
+  /** Times in a row the server called the thread missing while its rollout sat in its home (adoptMissingThread), reset by a resume or turn that works. Not kept across a restart: the loader drops it. */
+  adoptMisses?: number;
 };
 
 /**
@@ -129,6 +140,22 @@ export function codexRecoveryAction(record: PersistedCodexThread, thread: Thread
   return (record.recoveryAttempts ?? 0) >= MAX_CODEX_RECOVERY_ATTEMPTS ? "exhausted" : "continue";
 }
 
+/** The profile fields of a record read back from disk. A `profile` that does not parse is not dropped
+ *  silently (that would read as "none", the machine's login): the record keeps it as unknown. */
+export function loadedThreadProfile(raw: { profile?: unknown; profileUnreadable?: unknown }): Pick<PersistedCodexThread, "profile" | "profileUnreadable"> {
+  const p = raw.profile as { id?: unknown; home?: unknown } | null | undefined;
+  if (p && typeof p.id === "string" && (p.home === "machine" || p.home === "profile")) return { profile: { id: p.id, home: p.home } };
+  return p !== undefined || raw.profileUnreadable === true ? { profileUnreadable: true } : {};
+}
+
+/** What a thread record says its profile is: a profile, null for none (a record that holds no profile, as
+ *  every record from before profiles does), undefined when there is no record or it holds a profile this
+ *  daemon cannot read (unknown, so a caller fails closed and asks the server). */
+export function recordedCodexPin(record: Pick<PersistedCodexThread, "profile" | "profileUnreadable"> | undefined): CodexHomePin | null | undefined {
+  if (!record || record.profileUnreadable) return undefined;
+  return record.profile ?? null;
+}
+
 export function settledCodexRecord(record: PersistedCodexThread, turnId: string): PersistedCodexThread {
   return record.activeTurnId === turnId ? { ...record, activeTurnId: undefined, recoveryAttempts: undefined } : record;
 }
@@ -147,4 +174,91 @@ export async function recoverCodexTurn(options: {
     await start({ threadId: record.threadId, input: [{ type: "text", text: CODEX_RECOVERY_PROMPT }] });
   }
   return action;
+}
+
+// The streaming tail of an app-server turn: the agent message text that has
+// arrived as deltas and is not yet a completed item.
+export type AppServerStreamingPartial = { itemId: string; content: string };
+export type AppServerPartialMessage = AppServerStreamingPartial;
+export type AppServerTurnProgress = {
+  threadId: string;
+  model?: string;
+  items: ThreadItem[];
+  lastSyncedSignature?: string;
+  partials: Map<string, AppServerPartialMessage>;
+  partialOrder: string[];
+  partialFlushTimer?: ReturnType<typeof setTimeout>;
+  syncChain?: Promise<void>;
+};
+
+export function buildAppServerStreamingTailMessages(
+  completedItems: ThreadItem[],
+  partials: AppServerStreamingPartial[],
+): RawMessage[] {
+  const items: ThreadItem[] = [...completedItems];
+  for (const partial of partials) {
+    items.push({
+      type: "agentMessage",
+      id: partial.itemId,
+      text: partial.content,
+      phase: null,
+    });
+  }
+  const messages = threadItemsToMessages(items) as RawMessage[];
+  const tail = messages[messages.length - 1];
+  if (!tail) return [];
+  if (
+    tail.role === "assistant" &&
+    !tail.content.trim() &&
+    !tail.thinking?.trim() &&
+    !tail.images?.length &&
+    !tail.toolCalls &&
+    !tail.toolResults
+  ) {
+    return [];
+  }
+  return [tail];
+}
+
+export function rememberAppServerPartialStart(progress: AppServerTurnProgress, item: ThreadItem): void {
+  if (item.type !== "agentMessage") return;
+  const existing = progress.partials.get(item.id);
+  if (!existing) {
+    progress.partialOrder.push(item.id);
+  }
+  progress.partials.set(item.id, {
+    itemId: item.id,
+    content: existing?.content ?? item.text ?? "",
+  });
+}
+
+export function appendAppServerPartialDelta(progress: AppServerTurnProgress, itemId: string, delta: string): void {
+  if (!delta) return;
+  const existing = progress.partials.get(itemId);
+  if (!existing) {
+    progress.partialOrder.push(itemId);
+  }
+  progress.partials.set(itemId, {
+    itemId,
+    content: (existing?.content ?? "") + delta,
+  });
+}
+
+export function removeAppServerPartial(progress: AppServerTurnProgress, itemId: string): void {
+  if (!progress.partials.delete(itemId)) return;
+  progress.partialOrder = progress.partialOrder.filter((id) => id !== itemId);
+  if (progress.partials.size === 0 && progress.partialFlushTimer) {
+    clearTimeout(progress.partialFlushTimer);
+    progress.partialFlushTimer = undefined;
+  }
+}
+
+export function buildAppServerPartialMessages(progress: AppServerTurnProgress): RawMessage[] {
+  const partials: AppServerStreamingPartial[] = [];
+  for (const itemId of progress.partialOrder) {
+    const partial = progress.partials.get(itemId);
+    if (!partial) continue;
+    partials.push(partial);
+  }
+  return buildAppServerStreamingTailMessages(progress.items, partials);
 }

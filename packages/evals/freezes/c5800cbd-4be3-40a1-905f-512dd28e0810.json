@@ -1,0 +1,26 @@
+{
+  "name": "guidance ship-verified-fix",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:ship-verified-fix"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:ship-verified-fix",
+    "title": "guidance ship-verified-fix"
+  },
+  "asOf": "2026-12-07T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/ship-verified-fix.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "c5800cbd-4be3-40a1-905f-512dd28e0810",
+  "createdAt": "2026-12-07T14:38:07.910Z"
+}

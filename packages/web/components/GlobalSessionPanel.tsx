@@ -1,5 +1,9 @@
 import { cliNeverConnected } from "../lib/cliConnected";
 import { InboxDecisionQueue } from "./decisions/InboxDecisionQueue";
+import { decisionCardCount } from "../lib/decisionQueue";
+import { isPriorityCard } from "@codecast/shared/contracts/priorityCard";
+import { chipMatchOf, filterRail, groupedCardCount, lensRowsOf, matchesIdOf, statusCardCount, type ChipMatch, type FilteredRail, type RailRows } from "./railCards";
+import { buildDecisionQueue } from "../hooks/useDecisionQueue";
 import { forkTreeRootId } from "../lib/forkTreeRoot";
 import React, { useState, useCallback, useRef, memo, useMemo } from "react";
 import { useWatchEffect } from "../hooks/useWatchEffect";
@@ -14,24 +18,27 @@ import { BulkSessionMenuItems, InboxSelectionBar, MoveToDeviceSubmenu } from "./
 import { labelSessions } from "../lib/labelSessions";
 import { selectionGesture, selectionIdsFor, useInboxSelection } from "../lib/inboxSelection";
 import { useEventListener } from "../hooks/useEventListener";
+import { rowDropAt, useAdoptDrag } from "../hooks/useAdoptDrag";
+import { AdoptHint } from "./inbox/AdoptHint";
 import { copyToClipboard, formatShortDate } from "../lib/utils";
 import { LoginCodePaste } from "./LoginCodePaste";
-import type { ThreadStateStatus } from "@codecast/shared/contracts";
 import { ORG_STATE_META } from "./org/orgMeta";
 import { StatusDot } from "./StatusDot";
 import type { WorkState } from "@codecast/shared/contracts";
-import { useInboxStore, useTrackedStore, InboxSession, InboxViewMode, flatViewComparator, flatViewSessions, chipMatchesSession, chipFilterSection, computeManualSortKey, isConvexId, placeInboxRows, placementDecisionsSig, getProjectName, pendingSendWakeSig, freshReviveRequestIds, isSessionHidden, convBucketMap, sessionUnreadMap, sessionUnreadWakeSig, chipBucketFilters, chipFilterOpts, chipProjectFilters, passesFilterTerms, projectAxisKeys, projectOfFromState, groupSessionsForLabelView, groupSessionsByPlan, groupSessionsByMachine, groupSessionsForOrgLens, isOrgLensMode, orgLensAvailable, orgLensSourcesOf, orgLensWakeSig, ORG_LENS_MODES, sessionWorkState, selectFavoriteSessions, isFavoriteInStore, sortLabels, computeChipCounts, BucketItem } from "../store/inboxStore";
+import { useInboxStore, useTrackedStore, InboxSession, InboxViewMode, flatViewComparator, flatViewSessions, computeManualSortKey, isConvexId, placeInboxRows, placementDecisionsSig, getProjectName, pendingSendWakeSig, isSessionHidden, convBucketMap, sessionUnreadMap, sessionUnreadWakeSig, chipBucketFilters, chipFilterOpts, chipProjectFilters, passesFilterTerms, priorityRankOfFromState, cardPriorityRankOf, priorityChipRows, projectOfFromState, groupSessionsForLabelView, groupSessionsByPlan, groupSessionsByMachine, groupSessionsForOrgLens, isOrgLensMode, orgLensAvailable, orgLensSourcesOf, orgLensWakeSig, ORG_LENS_MODES, sessionWorkState, personSessionWorkState, selectFavoriteSessions, favoriteSections, isFavoriteInStore, sortLabels, computeChipCounts, BucketItem, type OrgLensMode } from "../store/inboxStore";
+import { inboxFoldsOf } from "../store/inboxFolds";
 import { hiddenBucketTree, killAllIds } from "../store/hiddenBucketTree";
-import { sessionsWakeSig, teamInboxIdsOf, resolveInboxViewMode, resolveShowOld, resolveShowSubagents, sectionHeaderCount, classifySession, inboxNestParentOf, isSpawnedWorker, nestsWorkers, NEW_SESSION_HOLD_MS, ensureHydrated } from "../store/inboxStore";
+import { sessionsWakeSig, teamInboxIdsOf, resolveInboxViewMode, resolveInboxOldestFirst, manualOrderKeysForDrop, resolveShowOld, classifySession, inboxNestParentOf, drawnUnderParentIds, flatHeaderCount, isSpawnedWorker, nestsWorkers, NEW_SESSION_HOLD_MS, ensureHydrated } from "../store/inboxStore";
 import { loadMoreKilledSessions } from "../hooks/killedShelf";
-import { makeCollectionSig } from "../store/wakeSig";
-import { useCoarseNow } from "../hooks/useCoarseNow";
+import { makeCollectionSig, shellUiSig } from "../store/wakeSig";
+import { INBOX_CLOCK_MS, useCoarseNow } from "../hooks/useCoarseNow";
 import { LivePulseDot } from "./SessionActivityLine";
 import { useTriggerKillNotice } from "../hooks/useTriggerKillNotice";
 import { useKillWithReview } from "../hooks/useKillWithReview";
-import { actedBlockedConversations, skippedBlockedWorkers, blockedHeadlineCause, isBlockedConversation, isCurrentBlock, isSubagentConversation, LOGIN_FLOW_STALE_MS, runsOwnFleet, type CcUsage } from "@codecast/convex/convex/ccAccountsShared";
+import { actedBlockedConversations, skippedBlockedWorkers, blockedHeadlineCause, LOGIN_FLOW_STALE_MS, runsOwnFleet, type CcUsage } from "@codecast/convex/convex/ccAccountsShared";
+import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
 import { contextShareOf, formatShare, formatTokens, restartPlan, restartReloadsContext } from "@codecast/convex/convex/wakeCost";
-import { isClosedSession, withSafetyBlock } from "@codecast/shared/contracts";
+import { groupSharedBlockers, isClosedSession } from "@codecast/shared/contracts";
 import { contextWindowTokens, restartShareOfRemaining, formatCountdown } from "@codecast/shared/contracts";
 import { USER_RESTS, describeDecision, pendingProposal, type UserRest } from "@codecast/shared/contracts";
 import { sessionLiveAt } from "../lib/liveness";
@@ -47,7 +54,10 @@ import { scrollRowIntoView } from "../lib/scrollRowIntoView";
 import { useTriggers, fetchTriggerRuns } from "../hooks/useSyncTriggers";
 import { TriggerRunList, useTriggerRuns, openRunInStore, type TriggerRun } from "./TriggerRunHistory";
 import { TriggerRowItem, TriggerHomeHeader, SchedChildArrow, SchedHealthDot, SchedFireBadge } from "./TriggerRow";
-import { DormantClaimRow, DormantWakeRow } from "./inbox/DormantWakeRows";
+import { DormantClaimRow } from "./inbox/DormantWakeRows";
+import { ActivityUnderLine, type RowActivity } from "./inbox/ActivityLine";
+import { movedWeight as movedWeightOf } from "../lib/railActivity";
+import { useRailDormantSplit } from "../hooks/useRailDormantSplit";
 import { WAKE_BADGE, RUNNING_BADGE_TONE } from "../lib/triggerBadges";
 import { schedAccent, type SchedAccent } from "../lib/triggerAccent";
 // Who is speaking on each row (docs/architecture/session-characters.md S3).
@@ -55,6 +65,8 @@ import { RoleHoverCard } from "./identity";
 import { RoleFace } from "./org/RoleFace";
 import { OwnerAvatar } from "./OwnersBadge";
 import { CharacterPicker } from "./identity/CharacterPicker";
+import { RepoIconMenuItem } from "./identity/RepoIconMenuItem";
+import { RepoIconPicker } from "./identity/RepoIconPicker";
 import { standingRoleIdOf } from "../lib/sessionIdentity";
 import { isUnderRole } from "@codecast/shared/contracts";
 import { AuthErrorBadge } from "./AuthErrorBadge";
@@ -65,37 +77,48 @@ import { animatedCloseSessions, animatedHideSessions, fileSessionsAsRest } from 
 import { soundKill } from "../lib/sounds";
 import { latestSessionCommand, requestAccountSwitchCommand, switchPending } from "../lib/sessionCommands";
 import { ShortcutTooltip } from "./KeyboardShortcutsHelp";
-import { X, ChevronsRight, ChevronRight, ChevronDown, Star, Workflow, Play, Pause, Settings2, ArrowUpRight, Zap, Copy, ArrowUp, ArrowDown } from "lucide-react";
-import { InboxViewPicker } from "./InboxViewPicker";
+import { X, ChevronsRight, ChevronRight, ChevronDown, Star, Workflow, Play, Pause, Settings2, ArrowUpRight, Zap, Copy, ArrowUp, ArrowDown, Globe } from "lucide-react";
+import { InboxGroupMenu, InboxSortMenu } from "./InboxArrangeMenus";
 import { BlockedLaneRow } from "./BlockedLaneRow";
+import { SharedBlockerCard } from "./inbox/SharedBlockerCard";
 import { blockedLanes, type BlockedLane, type LaneAccount } from "../lib/blockedLanes";
 import { useAccountPool, useSyncAccountPool } from "../hooks/useSyncAccountPool";
 import { localDeviceIdOf } from "../hooks/useLocalDeviceId";
 import { InboxViewOptions, type CardBarsMode } from "./InboxViewOptions";
 import { CardWorkersLine } from "./inbox/SessionCardParts";
-import { foldedRunning } from "../lib/foldedSubagents";
+import { railRowSelector } from "../lib/subagentRows";
+import { blockedInboxSessions, sectionWindow, staleInboxSessions, useCardSubagents } from "../hooks/useCardSubagents";
 import { resolveCardBars } from "../lib/uiPrefDefaults";
 import { inboxViewModes } from "../store/inboxViewModes";
+import { arrangeHasDirection, arrangeRows, groupsOfModes, resolveInboxArrange, resolveNoProjectGrouping } from "../store/inboxArrange";
+import type { InboxSort } from "../store/clientPrefsTypes";
+import { browserTabsByConversation, groupSessionsByBrowser, type BrowserTabRow } from "../store/browserTabsView";
+import { SessionBrowserTabs } from "./inbox/SessionBrowserTabs";
 import { SessionCard } from "./inbox/SessionCard";
 import { SectionHeader } from "./inbox/SectionHeader";
-import { hostedStopOf, hostedStopsSig, lastAskOf, lastNoticeKind, splitHostedStops } from "../lib/hostedNotice";
+import { ProjectGroupMark } from "./projects/ProjectMark";
+import { HiddenBucketHead } from "./inbox/HiddenBucketHead";
+import { hostedStopOf, hostedStopsSig, lastAskOf, lastNoticeKind } from "../lib/hostedNotice";
 import { actionFor } from "./conversation/HostedNotice";
 import { useThinkingAvailable } from "./simple/assistantPromise";
 import { useUpgradesOpen } from "./simple/billing";
 import type { NoticeKind } from "@codecast/shared/contracts/assistant";
-import { LabelChipsRow } from "./LabelChipsRow";
 import { DeviceIcon, deviceDisplayName, useRosterMachines } from "./DeviceBadge";
-import { machineIdOfChipKey } from "../store/workProjects";
+import { Mark } from "./Mark";
+import { machineIdOfChipKey, workspaceRefOfChipKey } from "../store/workProjects";
 import { RailFilterMenu } from "./RailFilterMenu";
-import { useIsModernFocused } from "../hooks/useVisualStyle";
+import { useIsModernStyle } from "../hooks/useVisualStyle";
+import { useT } from "../hooks/useI18n";
 import { isParkedDispatchError } from "../store/mutativeMiddleware";
-import { useTitlebarHead } from "../hooks/useTitlebarHead";
+import { useRailHead } from "../hooks/useRailHead";
 import { useMountEffect } from "../hooks/useMountEffect";
 import { Button } from "./ui/button";
 import { ListHeadNewSession } from "./inbox/NewSessionButton";
 import { CompactPlanRow, PlanAskButton, PlanGroupFacts, PlanGroupMark, PlanTierHeader, RestingPlans } from "./inbox/PlanGroupParts";
-import { PLAN_TIERS, planTierFolded, planTierKey, planTierOf } from "../store/inboxStore";
-import { PLAN_STATE_STATUS } from "../lib/sessionStatus";
+import { PLAN_TIERS, planTierFolded, planTierKey, planTierOf, pendingSendIdsOf } from "../store/inboxStore";
+import { prioritiesAnywhere, priorityOrderSig, priorityPlaceReader, rankLabelOf } from "../store/priorityOrder";
+import { useAnyWorkspaceFeature, useWorkspaceFeature } from "../lib/teamFeatures";
+import { INBOX_SECTION_DECLARED_STATUS } from "../lib/sessionStatus";
 import type { PlanItem } from "../store/inboxStore";
 import { windowOrgTree } from "../store/orgSlice";
 import { useSyncPlansWithArgs } from "../hooks/useSyncPlans";
@@ -358,7 +381,7 @@ function BlockedSessionsBanner({
   // rest; for these rows the restart is a /compact (the same send the card's
   // own button makes), so the banner never asks for a second decision.
   const isContextFull = (sess: InboxSession) => sess.pending_api_error_kind === "context";
-  const contextBlocked = blocked.filter((sess) => isContextFull(sess) && !isSubagentConversation(sess));
+  const contextBlocked = blocked.filter((sess) => isContextFull(sess) && !runsInParentProcess(sess));
   // Workers are drawn in their machine rows but start unticked, and join the
   // acted set only when a person ticks one — never because they are all that
   // is blocked. Continuing an in-process worker cannot reach it; it resumes a
@@ -367,7 +390,9 @@ function BlockedSessionsBanner({
   const revivable = actedBlockedConversations(blocked, true);
   const defaultPick = new Set(revivable.filter((sess) => !subagentIds.has(sess._id)).map((sess) => sess._id));
   const includeSubs = [...(picked ?? defaultPick)].some((id) => subagentIds.has(id));
-  const skippedWorkers = includeSubs ? [] : subagents;
+  // The server's own rule (skippedBlockedWorkers): even with workers ticked,
+  // an in-process worker whose parent this revive continues is dismissed.
+  const skippedWorkers = skippedBlockedWorkers(blocked, includeSubs);
   const acted = actedBlockedConversations(blocked, includeSubs);
   const authCount = acted.filter((sess) => sess.pending_api_error_kind === "auth").length;
   const connCount = acted.filter((sess) => sess.pending_api_error_kind === "connection").length;
@@ -395,6 +420,37 @@ function BlockedSessionsBanner({
     if (next.has(id)) next.delete(id);
     else next.add(id);
     setPicked(next);
+  };
+  // Tick or untick every pickable row in a group at once.
+  const togglePickAll = (ids: string[]) => {
+    const next = new Set(chosenIds);
+    const all = ids.every((id) => next.has(id));
+    for (const id of ids) {
+      if (all) next.delete(id);
+      else next.add(id);
+    }
+    setPicked(next);
+  };
+  const pickAllRow = (rows: InboxSession[]) => {
+    const ids = rows.filter((sess) => pickableIds.has(sess._id)).map((sess) => sess._id);
+    if (ids.length < 2) return null;
+    const ticked = ids.filter((id) => chosenIds.has(id)).length;
+    return (
+      <label className="flex w-full cursor-pointer items-center gap-2 py-1 text-meta text-sol-text-dim hover:text-sol-text">
+        <input
+          type="checkbox"
+          checked={ticked === ids.length}
+          ref={(el) => {
+            if (el) el.indeterminate = ticked > 0 && ticked < ids.length;
+          }}
+          disabled={busy !== null}
+          onChange={() => togglePickAll(ids)}
+          className="h-3 w-3 shrink-0 accent-amber-500"
+          aria-label="Include every session in the restart"
+        />
+        <span className="tabular-nums">{ticked} of {ids.length}</span>
+      </label>
+    );
   };
   // Rows show their cause only when the causes differ; otherwise the headline says it.
   const mixedCauses = new Set(blocked.map((sess) => sess.pending_api_error_kind)).size > 1;
@@ -671,7 +727,7 @@ function BlockedSessionsBanner({
 
   // "3 sessions and 19 workers": the headline and each machine count the same way.
   const countLabelOf = (rows: InboxSession[], join = " and ") => {
-    const workers = rows.filter(isSubagentConversation).length;
+    const workers = rows.filter(runsInParentProcess).length;
     const plural = (k: number, w: string) => `${k} ${w}${k === 1 ? "" : "s"}`;
     return [rows.length - workers > 0 || workers === 0 ? plural(rows.length - workers, "session") : null, workers > 0 ? plural(workers, "worker") : null].filter(Boolean).join(join);
   };
@@ -694,10 +750,10 @@ function BlockedSessionsBanner({
       )}
       <button onClick={() => onOpen?.(sess)} className="flex min-w-0 flex-1 items-center gap-2 text-left" title="Open this session">
         {mixedCauses && <AuthErrorBadge kind={sess.pending_api_error_kind} agentType={sess.agent_type} />}
-        <span className={`min-w-0 flex-1 truncate text-meta ${isSubagentConversation(sess) && !chosenIds.has(sess._id) ? "text-sol-text-dim" : "text-sol-text"}`}>
+        <span className={`min-w-0 flex-1 truncate text-meta ${runsInParentProcess(sess) && !chosenIds.has(sess._id) ? "text-sol-text-dim" : "text-sol-text"}`}>
           {cleanTitle(sess.title || "") || "Untitled session"}
         </span>
-        {markWorkers && isSubagentConversation(sess) && <span className="shrink-0 text-meta text-sol-text-dim">worker</span>}
+        {markWorkers && runsInParentProcess(sess) && <span className="shrink-0 text-meta text-sol-text-dim">worker</span>}
         <span className="shrink-0 text-meta text-sol-text-dim">{getProjectName(sess.git_root, sess.project_path)}</span>
         {canPick && sess.context_tokens && reloads(sess) && formatShare(shareOfRemaining(sess.context_tokens)) ? (
           <span
@@ -714,7 +770,7 @@ function BlockedSessionsBanner({
       <button
         onClick={() => handleAcknowledge([sess._id])}
         className="shrink-0 rounded p-0.5 text-sol-text-dim opacity-0 group-hover:opacity-100 hover:bg-sol-bg-alt hover:text-sol-text transition-opacity"
-        title="Never restart this session: remove it from this list"
+        title="Never restart this session: remove it from this list (a line step's session is stopped, so its run moves on)"
         aria-label="Dismiss this session"
       >
         <X className="h-3 w-3" />
@@ -799,7 +855,7 @@ function BlockedSessionsBanner({
           {lanes.map((lane) => {
             const rows = blockedSorted.filter((sess) => laneOf.get(sess._id) === lane);
             const canAct = lane.state === "continue" || lane.state === "switch";
-            const workers = rows.filter(isSubagentConversation).length;
+            const workers = rows.filter(runsInParentProcess).length;
             const plain = rows.length - workers;
             const countLabel = countLabelOf(rows, " · ");
             return (
@@ -829,6 +885,7 @@ function BlockedSessionsBanner({
                       </div>
                     )}
                     <div className="mt-1 max-h-48 overflow-y-auto scrollbar-auto divide-y divide-sol-border/30">
+                      {canAct && pickAllRow(rows)}
                       {rows.map((sess) => sessionRow(sess, canAct, workers > 0 && plain > 0))}
                     </div>
                   </>
@@ -839,7 +896,7 @@ function BlockedSessionsBanner({
         </div>
       )}
       {expanded && unlaned.length > 0 && (
-        <div className="mt-1.5 divide-y divide-sol-border/30">{unlaned.map((sess) => sessionRow(sess, pickableIds.has(sess._id), true))}</div>
+        <div className="mt-1.5 divide-y divide-sol-border/30">{pickAllRow(unlaned)}{unlaned.map((sess) => sessionRow(sess, pickableIds.has(sess._id), true))}</div>
       )}
       <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1.5">
         <button
@@ -860,8 +917,7 @@ function BlockedSessionsBanner({
         )}
         <button
           onClick={() => handleAcknowledge(blocked.map((sess) => sess._id))}
-          disabled={busy !== null}
-          title="Never restart these — clear all of them from the blocked set permanently"
+          title="Never restart these: clear all of them from the blocked set permanently (line steps' sessions are stopped, so their runs move on)"
           className="ml-auto rounded px-2 py-1 text-meta text-sol-text-dim hover:text-sol-text transition-colors disabled:opacity-60"
         >
           {blocked.length === 1 ? "Dismiss" : "Dismiss all"}
@@ -942,10 +998,10 @@ const CardBarStrip = memo(function CardBarStrip({ session, rows, activeSessionId
         isActive ? "bg-sol-cyan/[0.10]" : ""
       } ${paused ? "opacity-55 hover:opacity-90" : ""}`}
     >
-      <SchedChildArrow label={label} className={primary ? undefined : "text-sol-blue/70"} />
+      <SchedChildArrow slot label={label} className={primary ? undefined : "text-sol-blue/70"} />
       {primary && (
         <>
-          <Zap className="w-2.5 h-2.5 shrink-0 text-sol-amber/70" fill="currentColor" strokeWidth={0} />
+          <Mark id="entity.trigger"><Zap className="w-2.5 h-2.5 shrink-0 text-sol-amber/70" fill="currentColor" strokeWidth={0} /></Mark>
           <SchedHealthDot accent={schedAccent(primary.task)} task={primary.task} />
           <span data-sched-title className={`text-meta text-sol-text-muted ${rows.length === 1 ? "truncate min-w-0" : "shrink-0 whitespace-nowrap"}`}>
             {rows.length === 1 ? taskDisplayTitle(primary.task) : `${rows.length} triggers`}
@@ -975,7 +1031,7 @@ const CardBarStrip = memo(function CardBarStrip({ session, rows, activeSessionId
       {primary ? (
         <SchedFireBadge task={primary.task} className="ml-auto" />
       ) : (
-        <span className="ml-auto flex h-3.5 w-3.5 shrink-0 items-center justify-center" title="Running"><LivePulseDot still className="w-2 h-2" /></span>
+        <Mark id="inbox.running" className="ml-auto h-3.5 w-3.5"><LivePulseDot still className="w-2 h-2" /></Mark>
       )}
     </button>
   );
@@ -1039,17 +1095,10 @@ function WorkflowBar({ session, isActive }: { session: InboxSession; isActive: b
         disabled={opening}
         aria-busy={opening}
         onClick={open}
-        title="Jump to where this workflow started in the conversation"
       >
         <div className="flex gap-1.5 min-w-0">
-          <span className="flex items-center mt-[2px] shrink-0 text-sol-cyan/70" role="img" aria-label={ariaLabel}>
-            <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
-              <title>{ariaLabel}</title>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M6 4v12h12" />
-              <path strokeLinecap="round" strokeLinejoin="round" d="M14 12l4 4-4 4" />
-            </svg>
-          </span>
-          <div className="min-w-0 flex-1">
+          <SchedChildArrow slot label={ariaLabel} className="text-sol-cyan/70" />
+          <div className="min-w-0 flex-1" title="Jump to where this workflow started in the conversation">
             <div className="flex items-center gap-1.5 min-w-0">
               <span className="text-mark font-semibold uppercase tracking-wider text-sol-cyan/70 shrink-0">Workflow</span>
               <span className="text-xs truncate min-w-0 text-sol-text-muted font-normal">{session.workflow_run_name || "workflow run"}</span>
@@ -1103,20 +1152,13 @@ export function MonitorBars({ session, isActive }: {
             className="w-full text-left cursor-pointer pr-3 pl-2 py-1 hover:bg-sol-blue/[0.05] transition-colors"
             disabled={openingKey !== null}
             aria-busy={openingKey === row.toolUseId}
-            title="Jump to this task in the conversation"
             onClick={() => { void openWatchMessage(row); }}
           >
             <div className="flex gap-1.5 min-w-0">
               {/* Same corner arrow the schedule/subagent child rows carry, in
                   monitor blue: this watch runs inside the card above. */}
-              <span className="flex items-center mt-[2px] shrink-0 text-sol-blue/70" role="img" aria-label={ariaLabel}>
-                <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
-                  <title>{ariaLabel}</title>
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M6 4v12h12" />
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M14 12l4 4-4 4" />
-                </svg>
-              </span>
-              <div className="min-w-0 flex-1">
+              <SchedChildArrow slot label={ariaLabel} className="text-sol-blue/70" />
+              <div className="min-w-0 flex-1" title="Jump to this task in the conversation">
                 {/* Header line: identity eyebrow, what's being watched, and the
                     live badge with how long the watch has been standing. */}
                 <div className="flex items-center gap-1.5 min-w-0">
@@ -1221,26 +1263,25 @@ function RetryStoppedButton({ rows }: { rows: InboxSession[] }) {
   );
 }
 
-function CardBars({ session, mode, scheduleRows, activeSessionId, wake, onOpen, onOpenSchedule }: {
+function CardBars({ session, mode, scheduleRows, activeSessionId, wake, activity, now, onOpen, onOpenSchedule }: {
   session: InboxSession;
   mode: CardBarsMode;
   scheduleRows: TriggerRow[];
   activeSessionId?: string | null;
-  // "parked": the card sits in the Dormant bucket, so it wears one wake line
-  // (DormantWakeRow) in place of every other bar, in every mode.
   // "claim": the card sits in Needs You while its pinned state declares
   // dormant — the row renders the claimed wake as unverified so the
   // contradiction explains itself.
-  wake?: "parked" | "claim";
+  wake?: "claim";
+  activity?: RowActivity; // A Dormant-bucket card's one line saying what it is really doing, in place of every bar.
+  now: number;
   onOpen: (session: InboxSession) => void;
   onOpenSchedule: (row: TriggerRow) => void;
 }) {
   const isActive = session._id === activeSessionId;
-  const bound = scheduleRows.map((r) => ({ ...r, openId: session._id }));
-  // A parked card always says what wakes it, in one line, whatever the mode.
-  if (wake === "parked") {
-    return <DormantWakeRow session={session} rows={bound} isActive={isActive} onOpen={onOpen} onOpenSchedule={onOpenSchedule} />;
+  if (activity) {
+    return <ActivityUnderLine session={session} activity={activity} now={now} isActive={isActive} onOpen={onOpen} onOpenSchedule={onOpenSchedule} />;
   }
+  const bound = scheduleRows.map((r) => ({ ...r, openId: session._id }));
   if (mode === "hidden") return null;
   const dormantRow = wake === "claim" ? (
     <DormantClaimRow
@@ -1442,10 +1483,12 @@ function TriggerDock({ rows, unreadCount, nextRunAt, activeSessionId, onOpen, on
         aria-label={`Triggers: ${rows.length} armed`}
         className="w-full flex items-center gap-1.5 overflow-hidden px-3 py-1.5 bg-sol-bg hover:bg-sol-bg-alt/60 transition-colors"
       >
-        <svg className={`w-3 h-3 shrink-0 ${attention ? "text-sol-red" : "text-sol-amber"}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
-          <circle cx="12" cy="12" r="9" />
-          <path d="M12 7.5V12l3 2" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
+        <Mark id="entity.trigger" labeled>
+          <svg className={`w-3 h-3 shrink-0 ${attention ? "text-sol-red" : "text-sol-amber"}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
+            <circle cx="12" cy="12" r="9" />
+            <path d="M12 7.5V12l3 2" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </Mark>
         <span className="shrink-0 whitespace-nowrap text-mark font-semibold uppercase tracking-wider text-sol-amber">
           Triggers <span className="text-sol-amber/60 modern:text-sol-amber tabular-nums">{rows.length}</span>
         </span>
@@ -1533,9 +1576,12 @@ const STALE_PROMPT_SNOOZE_MS = 7 * 24 * 60 * 60 * 1000;
 // favorites view (a fresh [] each render would defeat downstream memoization).
 const EMPTY_FAVORITES: InboxSession[] = [];
 const NO_MACHINE_CHIPS: Array<[string, number]> = [];
-// The Dismissed bucket only renders sessions dismissed within this window — a bulk
-// sweep can dismiss thousands, and an unbounded list is noise.
-const DISMISSED_VISIBLE_MS = 45 * 24 * 60 * 60 * 1000;
+const NO_PRIORITY_CHIPS: Array<[string, number]> = [];
+// How a lens group keeps its head while sorted (store/inboxArrange arrangeRows), as the keyboard walk does.
+type ArrangeHow = { pinsLead?: boolean; leadFirst?: boolean };
+const PINS_LEAD: ArrangeHow = { pinsLead: true };
+const LEAD_FIRST: ArrangeHow = { leadFirst: true, pinsLead: true };
+const NO_WORKSPACE_CHIPS: Array<[string, number]> = [];
 
 // Floating "jump to it" pill. Appears over the list edge when its target card
 // is scrolled out of view — top edge when the card is above the fold, bottom
@@ -1545,6 +1591,9 @@ const DISMISSED_VISIBLE_MS = 45 * 24 * 60 * 60 * 1000;
 // (fires on scroll AND container resize with zero per-frame work); a
 // per-render node check re-attaches it when a resort replaces the card's DOM
 // node without any scroll event.
+// A move of the open row this soon after a send from here counts as caused by it.
+const SEND_MOVE_WINDOW_MS = 15_000;
+
 function SessionBeacon({
   containerRef,
   targetId: activeSessionId,
@@ -1568,6 +1617,17 @@ function SessionBeacon({
   // where it was.
   const inViewRef = useRef(false);
   const observedIdRef = useRef<string | null | undefined>(null);
+  // When the person last sent into the target from this window. A move that
+  // their own send caused (Needs input to Working) leaves the list where it
+  // is: the pill points at the row instead, so the list does not jump under
+  // the reader the moment they press Enter.
+  const sentAtRef = useRef(0);
+  useMountEffect(() => useInboxStore.subscribe((st, prev) => {
+    const id = observedIdRef.current;
+    if (!id || st.pendingMessages[id] === prev.pendingMessages[id]) return;
+    const before = new Set((prev.pendingMessages[id] ?? []).map((m) => m._id));
+    if ((st.pendingMessages[id] ?? []).some((m) => m._isOptimistic && !m._isLocalQueue && !before.has(m._id))) sentAtRef.current = Date.now();
+  }));
 
   // No dep array on purpose: the parent re-renders exactly when the list
   // restructures, which is when the active card's node can change identity.
@@ -1576,11 +1636,12 @@ function SessionBeacon({
   useWatchEffect(() => {
     const container = containerRef.current;
     const el = container && activeSessionId
-      ? container.querySelector(`[data-session-id="${activeSessionId}"]`)
+      ? container.querySelector(railRowSelector(activeSessionId))
       : null;
     if (el === observedRef.current) return;
     ioRef.current?.disconnect();
-    const follow = !!el && !!container && observedIdRef.current === activeSessionId && inViewRef.current;
+    const movedBySend = Date.now() - sentAtRef.current < SEND_MOVE_WINDOW_MS;
+    const follow = !!el && !!container && observedIdRef.current === activeSessionId && inViewRef.current && !movedBySend;
     observedRef.current = el;
     observedIdRef.current = activeSessionId;
     if (!el || !container) {
@@ -1646,11 +1707,6 @@ function SessionBeacon({
 // Memoized (see the export at the bottom of the file): the layout re-renders
 // often with identical props, and every un-memoized pass here rebuilt ~100
 // cards' worth of elements.
-// The declared status a status section's header already says, so a card under
-// it does not repeat it as a chip.
-const SECTION_DECLARED_STATUS: Record<string, ThreadStateStatus | undefined> = {
-  needs_input: "blocked", done: "done", new_results: "done", dormant: "dormant",
-};
 
 function SessionListPanelImpl({
   onSessionSelect,
@@ -1659,8 +1715,10 @@ function SessionListPanelImpl({
   onSessionSelect?: (id: string) => void;
   activeSessionId?: string | null;
 }) {
+  const t = useT();
   const s = useTrackedStore([
-    s => s.clientState.ui,
+    // Every ui pref but another page's own view controls (a /priorities press re-renders /priorities alone).
+    s => shellUiSig(s.clientState.ui),
     // Team-mode active set + viewer identity — gate the scope pre-filter below.
     s => teamInboxIdsOf(s),
     s => s.currentUser?._id,
@@ -1677,12 +1735,12 @@ function SessionListPanelImpl({
     s => s.pendingMessages,
     s => s.activeProjectFilter,
     s => s.activeBucketFilter,
-    s => s.chipFilterExclude,
+    s => s.bucketFilterExclude, s => s.projectFilterExclude,
     s => s.extraBucketFilters,
     s => s.extraProjectFilters,
     s => s.buckets,
     s => s.bucketAssignments,
-    s => s.collapsedSections,
+    s => inboxFoldsOf(s),
     s => s.currentSessionId,
     s => s.pendingSessionCreates,
     s => s.newSessionHolds,
@@ -1709,9 +1767,18 @@ function SessionListPanelImpl({
     // task collection churns far more than the few facts a lens reads).
     s => orgLensWakeSig(s),
     // Every plan a "By plan" group may name, from any workspace: only while the lens is up.
-    s => (resolveInboxViewMode(s.clientState.ui) === "plan" ? allPlansSig(s.plans) : ""),
+    s => (resolveInboxViewMode(s) === "plan" ? allPlansSig(s.plans) : ""),
+    // Each session's priority link and each priority's owner, rank and title: every card's
+    // priority chip, the Priorities view's sort and the filter's Top N read them.
+    s => priorityOrderSig(s),
+    // The Group and Sort on screen: a Priority sort reads as Recent while the workspace has the feature off.
+    s => { const a = resolveInboxArrange(s); return `${a.group}|${a.sort}|${a.oldestFirst}|${resolveNoProjectGrouping(s.clientState.ui)}`; },
+    // Open browser tabs per session (the Browser view): changes only when a daemon reports.
+    s => s.browserTabs,
   ]);
-  const titlebarRef = useTitlebarHead<HTMLDivElement>();
+  // Which sections are folded: the person's, shared with their phone.
+  const folds = inboxFoldsOf(s);
+  const titlebarRef = useRailHead();
   const router = useRouter();
   const handleKillDismissed = useCallback((id: string) => {
     soundKill();
@@ -1759,13 +1826,6 @@ function SessionListPanelImpl({
     useInboxStore.getState().setTriggerStripRequest({ convId: session._id, taskId: null, expand: false, nonce: Date.now() });
   }, [onSessionSelect]);
 
-  // A Decisions card opens the answer view on a plain click; ⌘/shift-click
-  // still selects, as on every other card.
-  const handleQuestionSelect = useCallback((session: InboxSession, e?: React.MouseEvent) => {
-    if (e && selectionGesture(e)) handleSelect(session, e);
-    else router.push(`/decisions?s=${session._id}`);
-  }, [handleSelect, router]);
-
   // The multi-selection (lib/inboxSelection): ids that still have a row here.
   const selectedIdsRaw = useInboxSelection((sel) => sel.ids);
   const selectedSet = useMemo(() => new Set(selectedIdsRaw), [selectedIdsRaw]);
@@ -1804,7 +1864,10 @@ function SessionListPanelImpl({
   // the shared computation, never a filter bypass. Read here only to render
   // the toggle; the counting read happens inside computeInboxVisible.
   const showAllSessions = resolveShowOld(s.clientState.ui);
-  const focusedId = activeSessionId ?? s.currentSessionId;
+  // Only the session on stage holds its place (sessionListActiveIdOf): a
+  // remembered currentSessionId behind the home feed or another page would
+  // keep a teammate's session in this rail after the viewer left it.
+  const focusedId = activeSessionId ?? null;
   const inboxScope = s.clientState.ui?.inbox_scope ?? "mine";
   const meId = s.currentUser?._id?.toString?.() ?? null;
   // The wake signature ignores updated_at, so the panel no longer re-renders on
@@ -1813,7 +1876,7 @@ function SessionListPanelImpl({
   // is time-driven, not field-driven — so feed it a coarse clock to keep that
   // sweep alive without coupling it back to heartbeat churn. 15s is well under the
   // minutes-scale TTL. See useCoarseNow / store/wakeSig.ts.
-  const coarseNow = useCoarseNow(15_000);
+  const coarseNow = useCoarseNow(INBOX_CLOCK_MS);
   // THE PLACEMENT CHOKEPOINT (store placeInboxRows, sync-convergence C5):
   // scope → shared working-set selection → fold → shared per-row placement →
   // sections, in ONE call every counting surface shares. Team mode renders the
@@ -1918,11 +1981,37 @@ function SessionListPanelImpl({
   // is_favorite out, so a placed row still carries the flag from before the toggle.
   // Resolved to a scalar so each card memoizes on it.
   const cardIsFavorite = (sess: InboxSession) => isFavoriteInStore(s, sess._id);
-  const { bucketCounts, projectCounts, projectPathByName, projectActivity, machineCounts } = useMemo(
+  // Top N ranks, built as the keyboard walk builds them (chipFilterOpts), so the list and the walk agree.
+  const priorityRanksKey = priorityOrderSig(s);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const priorityRankOf = useMemo(() => priorityRankOfFromState(useInboxStore.getState()), [priorityRanksKey]);
+  // Favorites view: the SAME session cache filtered to the kept set, grouped by
+  // project — the shelf's organization ("what is it about"), distinct from the
+  // active desk's status buckets ("what needs me now").
+  const favoritesView = s.showFavorites;
+  const allFavorites = useMemo(
+    () => (favoritesView ? selectFavoriteSessions(s.sessions, undefined, s.favorites) : EMPTY_FAVORITES),
+    [favoritesView, s.sessions, s.favorites],
+  );
+  // The rows the Filter menu lists its folders, labels, machines and Top N
+  // from: Favorites its kept set, else the placed sections (and Sleeping's
+  // snoozed rows in Status). Its counts are cards, from cardsFor below.
+  const drawnMode = resolveInboxViewMode(s);
+  const statusDrawn = drawnMode === "grouped" || drawnMode === "priorities";
+  const chipCountRows = useMemo(
+    () => (favoritesView ? allFavorites : statusDrawn ? [...placedQuestions, ...activeSessions, ...snoozedList] : [...placedQuestions, ...activeSessions]),
+    [favoritesView, allFavorites, statusDrawn, placedQuestions, activeSessions, snoozedList],
+  );
+  const { bucketCounts, projectCounts, projectPathByName, projectActivity, machineCounts, workspaceCounts } = useMemo(
     // Project chips resolve each session's project off the store's sessions,
     // tasks and plans (store/workProjects, memoized on their refs).
-    () => computeChipCounts(activeSessions, bucketByConv, projectOfFromState(useInboxStore.getState())),
-    [activeSessions, bucketByConv],
+    () => computeChipCounts(chipCountRows, bucketByConv, projectOfFromState(useInboxStore.getState())),
+    [chipCountRows, bucketByConv],
+  );
+  // Whether the menus offer Top N (shown without counts): a card counts when it or a nested session ranks there.
+  const priorityCounts = useMemo(
+    () => priorityChipRows(chipCountRows, cardPriorityRankOf(priorityRankOf, globalSubByParent)),
+    [chipCountRows, priorityRankOf, globalSubByParent],
   );
   // Machines are offered (as chips and as a grouping) only when the viewer can
   // name them: their own roster. A teammate's machine has no name here.
@@ -1933,19 +2022,16 @@ function SessionListPanelImpl({
     [machineCounts, namedMachine],
   );
 
-  // ONE filter pipeline for every list the panel renders. Project and bucket
-  // chips are mutually exclusive (the setters clear each other) but apply both
-  // defensively. Mid-create stubs pass the bucket filter so the session you
+  // ONE filter for every list the panel renders (components/railCards
+  // filterRail). Mid-create stubs pass the bucket filter so the session you
   // just summoned inside a focused bucket doesn't vanish before assignment.
   // A matching row nested under a card the chip drops stands in its place
   // (chipFilterSection, which the keyboard order shares).
-  const filterByChip = useCallback(
-    (items: InboxSession[]) => {
-      const opts = chipFilterOpts(s, bucketByConv);
-      if (!opts.projectFilters?.length && !opts.bucketFilters?.length) return items;
-      return chipFilterSection(items, globalSubByParent, (sess) => chipMatchesSession(sess, opts));
-    },
-    [s.activeProjectFilter, s.activeBucketFilter, s.chipFilterExclude, s.extraBucketFilters, s.extraProjectFilters, bucketByConv, globalSubByParent],
+  // The Filter menu's counts run the same calls for a row's resulting filter (cardsFor).
+  const chipMatch = useMemo(
+    () => chipMatchOf(chipFilterOpts(s, bucketByConv)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [s.activeProjectFilter, s.activeBucketFilter, s.bucketFilterExclude, s.projectFilterExclude, s.extraBucketFilters, s.extraProjectFilters, bucketByConv, priorityRanksKey],
   );
 
   // The Stashed / Killed buckets' open state is ephemeral and closed by
@@ -1956,37 +2042,31 @@ function SessionListPanelImpl({
     JSON.stringify([chipProjectFilters(s), chipBucketFilters(s)]),
   );
 
-  const filteredPinned = useMemo(() => filterByChip(pinned), [filterByChip, pinned]);
-  const filteredNew = useMemo(() => filterByChip(newSessions), [filterByChip, newSessions]);
   // A hosted conversation that ended on a stop owes the person nothing: it
   // leaves their turn for its own quiet section below it, with one retry for
   // all of them (the same rule keeps it out of the badge).
   const stopsSig = hostedStopsSig(s.sessions, s.messages);
-  const { asks: filteredNeedsInput, stopped: filteredStopped } = useMemo(
-    () => splitHostedStops(filterByChip(needsInput), (id) => useInboxStore.getState().messages[id]),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [filterByChip, needsInput, stopsSig],
+  const messagesOf = useCallback((id: string) => useInboxStore.getState().messages[id], []);
+  const railRows = useMemo<RailRows>(
+    () => ({ questions: placedQuestions, pinned, newSessions, needsInput, done, dormant, working, snoozed: snoozedList, stashed: stashedList, dismissed: dismissedList, subsByParent: globalSubByParent, ownBucketOf: placed.ownBucketOf }),
+    [placedQuestions, pinned, newSessions, needsInput, done, dormant, working, snoozedList, stashedList, dismissedList, globalSubByParent, placed.ownBucketOf],
   );
-  const filteredDone = useMemo(() => filterByChip(done), [filterByChip, done]);
-  const filteredDormant = useMemo(() => filterByChip(dormant), [filterByChip, dormant]);
-  const filteredWorking = useMemo(() => filterByChip(working), [filterByChip, working]);
+  const filtered = useMemo(
+    () => filterRail(railRows, chipMatch, messagesOf, Date.now()),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [railRows, chipMatch, messagesOf, stopsSig],
+  );
+  const { pinned: filteredPinned, newSessions: filteredNew, needsInput: filteredNeedsInput, stopped: filteredStopped, done: filteredDone, dormant: filteredDormant, working: filteredWorking } = filtered;
   // QUESTIONS is its own PLACEMENT bucket (sync-convergence C3): a session
   // that has ASKED something explicit (a `cast decide` row, an open
   // AskUserQuestion or permission prompt, an asking child) files there
   // whatever its pin or rest verdict — the ask outranks placement, and the
   // section reads first. The chokepoint already lifted rows from outside the
   // rail's scope; they still honor the active chip here.
-  const statusQuestions = useMemo(() => filterByChip(placedQuestions), [filterByChip, placedQuestions]);
+  const statusQuestions = filtered.questions;
   // The active chip by session id, undefined with no chip: the Decisions
   // section keeps the asks whose session passes it.
-  const chipMatchesId = useMemo(() => {
-    const opts = chipFilterOpts(s, bucketByConv);
-    if (!opts.projectFilters?.length && !opts.bucketFilters?.length) return undefined;
-    return (id: string) => {
-      const sess = useInboxStore.getState().sessions[id];
-      return !!sess && chipMatchesSession(sess, opts);
-    };
-  }, [filterByChip]);
+  const chipMatchesId = useMemo(() => matchesIdOf(chipMatch), [chipMatch]);
   // The placed sections ARE the status view: the buckets are mutually
   // exclusive (questions rows never sit in another section), and trigger
   // absorption is no longer a client pass — an armed inject trigger or a live
@@ -1994,12 +2074,15 @@ function SessionListPanelImpl({
   // reach the shared classifier), identically on every client and the server.
   // The header number is the chokepoint's section COUNT (flat cards plus
   // members nested under a same-bucket lead — what the tally and the CLI
-  // report) while no chip narrows the list and the nested rows are on screen;
-  // shared sectionHeaderCount, so this panel and mobile can't drift.
-  const showSubagents = resolveShowSubagents(s.clientState.ui);
+  // report) while no chip narrows the list and the nested rows are on screen
+  // (useCardSubagents countOf, over the shared sectionHeaderCount mobile reads).
+  const { mode: subagentRows, showSubagents, filter: subagentFilter, keptSubIds, rowsUnder, nestedCardsOf, cardSubagents, countOf, withoutShortRowOpen } = useCardSubagents({
+    ui: s.clientState.ui, decisions: s.sessionDecisions, liveKeys: [s.pendingMessages, s.blockedReviveRequestedAt, stopsSig],
+    placed, now: coarseNow, activeSessionId, onOpen: handleSelect,
+  });
   // Modern focused folds the workers an agent spawned under its card (nestsWorkers).
   const nestWorkers = nestsWorkers(s.clientState.ui);
-  const modernFocused = useIsModernFocused();
+  const modern = useIsModernStyle();
   // In the flat views a nested worker is a hoisted row of its own, drawn as
   // the compact sub row.
   const nestedWorkerIds = useMemo(() => {
@@ -2008,29 +2091,47 @@ function SessionListPanelImpl({
     return ids;
   }, [globalSubByParent]);
   const subRowOf = (sub: InboxSession) => (isUnderRole(sub) ? "role" : isSpawnedWorker(sub) ? "worker" : undefined);
-  const countOf = (shown: InboxSession[], full: InboxSession[], n: number) =>
-    sectionHeaderCount(shown, full, n, showSubagents);
+  // Every card names its priority's rank and title in every view (chipRankOf); the Priorities view also sorts each status
+  // section by it as the keyboard walk does (visualOrderSessions), Pinned keeps its order, Decisions sorts its own.
+  const priorityKey = prioritiesAnywhere(s) ? priorityOrderSig(s) : "";
+  // Links read off the live rows: the placed rows can be older copies of a session whose link just changed.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const priorityPlaceOf = useMemo(() => (priorityKey ? priorityPlaceReader(useInboxStore.getState()) : null), [priorityKey]);
+  const chipRankOf = (session: InboxSession) => (priorityPlaceOf ? rankLabelOf(priorityPlaceOf(session)) : undefined);
+  // The chosen sort orders the sessions inside every group (store/inboxArrange
+  // arrangeRows), the same call the keyboard walk makes (computeVisualOrder).
+  const { group: arrangeGroup, sort: arrangeSort, oldestFirst: arrangeOldestFirst } = resolveInboxArrange(s);
+  const sortPlaceOf = arrangeSort === "priority" ? priorityPlaceOf : null;
+  const arrangeOf = useMemo(() => ({ sort: arrangeSort, oldestFirst: arrangeOldestFirst }), [arrangeSort, arrangeOldestFirst]);
+  const arranged = useCallback(
+    <T extends InboxSession>(rows: readonly T[], how: ArrangeHow = {}) => arrangeRows(rows, arrangeOf, { placeOf: sortPlaceOf ?? undefined, ...how }),
+    [arrangeOf, sortPlaceOf],
+  );
+  // A lens group in the chosen sort: pinned rows lead it (a plan or a lead's group opens with its lead).
+  const arrangeGroups = useCallback(
+    <G extends { items: InboxSession[] }>(groups: readonly G[], how: (g: G) => ArrangeHow = () => PINS_LEAD): G[] =>
+      groups.map((g) => ({ ...g, items: arranged(g.items, how(g)) })),
+    [arranged],
+  );
   const statusPinned = filteredPinned;
-  const statusNew = filteredNew;
-  const statusNeedsInput = filteredNeedsInput;
-  const statusDone = filteredDone;
-  const statusDormant = filteredDormant;
-  const statusWorking = filteredWorking;
+  const statusNew = useMemo(() => arranged(filteredNew), [arranged, filteredNew]);
+  // Sessions stuck on the same machine's setup (the Chrome extension, the Mac
+  // grants) are one thing to do: one card each, its sessions inside it.
+  const allNeedsInput = useMemo(() => arranged(filteredNeedsInput), [arranged, filteredNeedsInput]);
+  const { groups: sharedBlockers, rest: statusNeedsInput } = useMemo(() => groupSharedBlockers(allNeedsInput), [allNeedsInput]);
+  const statusStopped = useMemo(() => arranged(filteredStopped), [arranged, filteredStopped]);
+  const statusDone = useMemo(() => arranged(filteredDone), [arranged, filteredDone]);
+  const statusDormant = useMemo(() => arranged(filteredDormant), [arranged, filteredDormant]);
+  const statusWorking = useMemo(() => arranged(filteredWorking), [arranged, filteredWorking]);
   // The label / plan lenses dissolve the status sections back to one flat
   // active set; questions rows rejoin it so an asking session still shows
   // under its label.
-  const lensSettled = useMemo(
-    () => [...statusQuestions, ...filteredNeedsInput, ...filteredStopped, ...filteredDone, ...filteredDormant],
-    [statusQuestions, filteredNeedsInput, filteredStopped, filteredDone, filteredDormant],
-  );
   // Schedule rows honor the project chips like session cards do.
-  const scheduleRowsView = useMemo(
-    () =>
-      s.activeProjectFilter
-        ? schedulePartition.rows.filter((r) => passesFilterTerms(chipProjectFilters(s), getProjectName(undefined, r.task.project_path)))
-        : schedulePartition.rows,
-    [schedulePartition.rows, s.activeProjectFilter, s.chipFilterExclude, s.extraProjectFilters],
+  const scheduleRowsFor = useCallback(
+    (chip: ChipMatch) => (chip?.projectFilters.length ? schedulePartition.rows.filter((r) => passesFilterTerms(chip.projectFilters, getProjectName(undefined, r.task.project_path))) : schedulePartition.rows),
+    [schedulePartition.rows],
   );
+  const scheduleRowsView = useMemo(() => scheduleRowsFor(chipMatch), [scheduleRowsFor, chipMatch]);
   // A schedule row opens the conversation behind it — the loop's home session
   // or the newest run; the dismissed-peek path handles folded runs.
   // Opening FROM a schedule surface (dock row, bar under a card) also asks the
@@ -2123,31 +2224,21 @@ function SessionListPanelImpl({
     }
     return out;
   }, []);
-  const filteredDismissed = useMemo(() => {
-    // Only surface dismissed sessions ACTIVE within the window — keyed on last
-    // activity (updated_at), NOT when they were dismissed. A bulk cleanup dismisses
-    // thousands of stale sessions all at once (dismissed_at = today), so filtering
-    // by dismissal time would still show them all; filtering by recency hides that
-    // old noise while keeping things you recently worked on but set aside. Hidden
-    // ones stay searchable and reachable by direct link. A KILL or a CLOSE is exempt: it is
-    // the user's own act, never bulk noise, and the shelf pages old kills in on
-    // purpose — an activity window would hide exactly what "Load more" fetched.
-    const cutoff = Date.now() - DISMISSED_VISIBLE_MS;
-    const filtered = filterByChip(dismissedList).filter(
-      (sess) => !!sess.inbox_killed_at || isClosedSession(sess) || (sess.updated_at ?? 0) >= cutoff,
-    );
-    const retiredAt = (sess: InboxSession) => sess.inbox_dismissed_at || sess.inbox_killed_at || sess.dismissed_at || sess.updated_at || 0;
-    return filtered.sort((a, b) => retiredAt(b) - retiredAt(a));
-  }, [filterByChip, dismissedList]);
-  const filteredSnoozed = useMemo(() => filterByChip(snoozedList), [filterByChip, snoozedList]);
-  const filteredStashed = useMemo(() => {
-    // Same recency window as Dismissed for the same noise reason.
-    const cutoff = Date.now() - DISMISSED_VISIBLE_MS;
-    const filtered = filterByChip(stashedList).filter(
-      (sess) => (sess.updated_at ?? 0) >= cutoff,
-    );
-    return filtered.sort((a, b) => (b.inbox_stashed_at || b.updated_at || 0) - (a.inbox_stashed_at || a.updated_at || 0));
-  }, [filterByChip, stashedList]);
+  // Snoozed rows sleep in Sleeping, after its own rows: their line says until when. A row snoozed with
+  // its card rides that card (placeInboxRows nests it in subsByParent), drawn as the subagent rows setting says.
+  const filteredSnoozed = filtered.snoozed;
+  // Split first, then sort each piece, as the keyboard walk does (visualOrderSessions).
+  const sleepingRows = useMemo(() => [...filteredDormant, ...filteredSnoozed], [filteredDormant, filteredSnoozed]);
+  const dormantSplit = useRailDormantSplit(sleepingRows, coarseNow, scheduleBarRowsFor);
+  const railShipping = useMemo(() => arranged(dormantSplit.shipping), [arranged, dormantSplit.shipping]);
+  const railSleeping = useMemo(() => arranged(dormantSplit.sleeping), [arranged, dormantSplit.sleeping]);
+  const railWorking = useMemo(() => (dormantSplit.working.length ? arranged([...filteredWorking, ...dormantSplit.working]) : statusWorking), [dormantSplit.working, arranged, filteredWorking, statusWorking]);
+  const movedWeight = (rows: InboxSession[]) => movedWeightOf(rows, showSubagents ? (sub) => sub._id === activeSessionId || keptSubIds.has(sub._id) : null, globalSubByParent, placed.nestedSectionOf);
+  const plus = (base: number | undefined, n: number) => (base === undefined ? undefined : base + n);
+  // Snoozed cards weigh in Sleeping's number with, as Full rows, the rows drawn under them that no other section counts.
+  const snoozedWeight = filteredSnoozed.reduce((n, r) => n + 1 + (!showSubagents ? 0 : (globalSubByParent.get(r._id) ?? []).filter((sub) => !placed.nestedSectionOf.has(sub._id) && (sub._id === activeSessionId || keptSubIds.has(sub._id))).length), 0);
+  // Stashed and Closed list only what was active within a window (filterRail): a bulk cleanup's thousands stay out.
+  const { dismissed: filteredDismissed, stashed: filteredStashed } = filtered;
 
   // The bars under a card, in whichever form the ⚡ pill toggle asks for:
   // folded to one strip, one full row per bar, or hidden entirely (default).
@@ -2163,16 +2254,15 @@ function SessionListPanelImpl({
   // unclaimed hidden ones stay in their buckets. Computed in every mode (one
   // cheap pass) so the nav bridge and the view switcher know whether triggers
   // exist before the user ever enters the mode.
-  const triggerView = useMemo(() => {
-    // Pinned flows into the pool like everything else — this view has exactly
-    // two tiers, triggers then other sessions, with no status/pinned chrome.
-    const { triggerGroups, rest } = groupSessionsByTrigger(
-      scheduleRowsView,
-      [...filteredPinned, ...filteredNew, ...filteredNeedsInput, ...filteredStopped, ...filteredWorking],
-      { hidden: [...filteredStashed, ...filteredDismissed] },
-    );
+  // Pinned flows into the pool like everything else — this view has exactly
+  // two tiers, triggers then other sessions, with no status/pinned chrome.
+  // The pool is every lens's (lensRowsOf: Decisions, Done and Dormant too),
+  // the set the keyboard walk groups.
+  const triggerFor = useCallback((f: FilteredRail, chip: ChipMatch) => {
+    const { triggerGroups, rest } = groupSessionsByTrigger(scheduleRowsFor(chip), lensRowsOf(f), { hidden: [...f.stashed, ...f.dismissed] });
     return { triggerGroups, projectGroups: groupSessionsForLabelView(rest, {}, {}).projectGroups };
-  }, [scheduleRowsView, filteredPinned, filteredNew, filteredNeedsInput, filteredStopped, filteredWorking, filteredStashed, filteredDismissed]);
+  }, [scheduleRowsFor]);
+  const triggerView = useMemo(() => triggerFor(filtered, chipMatch), [triggerFor, filtered, chipMatch]);
   // Publish the schedule projections for keyboard nav (computeVisualOrder reads
   // them from the store): the absorbed set (status view) and the trigger view's
   // group order. Content-keyed so identity churn from recomputes doesn't spam
@@ -2192,29 +2282,9 @@ function SessionListPanelImpl({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [navSetsKey]);
 
-  // Stale working set: EVERY non-hidden session untouched for >30d, minus
-  // pinned (explicit keep) and the one you're viewing. Stashed sessions are an
-  // explicit keep too — the sweep must not retire what the user deliberately
-  // set aside. Computed from the full session map — NOT the active buckets —
-  // on purpose: subagents nested under a parent are held out of those buckets,
-  // but dismissing their parent promotes them to top-level, so they must be in
-  // the dismiss set too or they refill the inbox after a sweep.
-  // Sorted newest-first so the borderline ones (the sessions most worth a
-  // second look before a sweep) lead the review list.
+  // Stale working set: what the sweep would dismiss (staleInboxSessions).
   const staleCutoff = coarseNow - STALE_SESSION_MS;
-  const staleSessions = useMemo(() => {
-    return (Object.values(s.sessions) as InboxSession[])
-      .filter(
-        (sess) =>
-          !isSessionHidden(sess) &&
-          !sess.is_pinned &&
-          !sess.inbox_snoozed_until &&
-          sess._id !== activeSessionId &&
-          // An unstamped row is unknown, not ancient: never offer it for dismissal.
-          !!sess.updated_at && sess.updated_at < staleCutoff,
-      )
-      .sort((a, b) => (b.updated_at ?? 0) - (a.updated_at ?? 0));
-  }, [s.sessions, activeSessionId, staleCutoff]);
+  const staleSessions = useMemo(() => staleInboxSessions(s.sessions, activeSessionId, staleCutoff, meId), [s.sessions, activeSessionId, staleCutoff, meId]);
   // The snooze is a persisted pref, not component state: a "Not now" used to
   // evaporate on every reload, so the prompt kept coming back.
   const stalePromptSnoozedAt = s.clientState.ui?.inbox_stale_prompt_snoozed_at ?? 0;
@@ -2235,28 +2305,16 @@ function SessionListPanelImpl({
   // never count — claude only, dismissed excluded), plus the same window
   // (isCurrentBlock, judged on when the block landed), so the count shown
   // always matches what a revive would act on.
-  const blockedSessions = useMemo(() => {
-    const now = Date.now();
-    // A session the user just told to continue/switch (fresh revive stamp) is
-    // out of the blocked set immediately — the pill count drops and the banner
-    // clears on the click, not on the daemon round trip. The server flag only
-    // resets once the agent resumes; if that never happens the stamp expires
-    // and the session re-enters here (coarseNow keeps the TTL live).
-    const reviving = freshReviveRequestIds(s.blockedReviveRequestedAt, now);
-    return (Object.values(s.sessions) as InboxSession[]).filter(
-      (sess) =>
-        !isSessionHidden(sess) &&
-        !reviving.has(sess._id) &&
-        isCurrentBlock(sess, now),
-    ).map(withSafetyBlock).filter(
-      (sess) => isBlockedConversation(sess.agent_type != null ? sess : { ...sess, agent_type: "claude_code" }),
-    );
-  }, [s.sessions, s.blockedReviveRequestedAt, coarseNow]);
+  // (blockedInboxSessions; coarseNow keeps a revive stamp's TTL live).
+  const blockedSessions = useMemo(
+    () => blockedInboxSessions(s.sessions as Record<string, InboxSession>, s.blockedReviveRequestedAt, Date.now(), meId),
+    [s.sessions, s.blockedReviveRequestedAt, coarseNow, meId],
+  );
   // A fleet of nothing but blocked subagent workers doesn't earn the amber
   // pill: their parents have moved on, so there's no one waiting on a revive.
   // It gets the quiet pill instead, the way back to the banner after its X.
   const blockedHasNonSub = useMemo(
-    () => blockedSessions.some((sess) => !isSubagentConversation(sess)),
+    () => blockedSessions.some((sess) => !runsInParentProcess(sess)),
     [blockedSessions],
   );
   // A LIVE 0→N transition of the blocked set is a fresh incident: replay the
@@ -2335,36 +2393,44 @@ function SessionListPanelImpl({
   // Reset each render; renderSection (a closure over this) consumes it in call order.
   let globalRenderedCards = 0;
   // Three-way view mode; the legacy boolean is honored when the mode is unset.
-  const viewMode: InboxViewMode = resolveInboxViewMode(s.clientState.ui);
+  const viewMode: InboxViewMode = resolveInboxViewMode(s);
   const flatView = viewMode === "time" || viewMode === "recent";
   // Manual drag-order overlay, only consulted in "time" mode (see comparator).
   const manualOrder = s.clientState.ui?.inbox_manual_order;
+  const oldestFirst = resolveInboxOldestFirst(s.clientState.ui);
   // The two flat views reuse the already-computed sortedSessions (every
   // non-dismissed session) and only swap the comparator: "recent" ranks by last
   // activity (updated_at, reshuffles as work happens), "time" by creation
   // (started_at, a stable chronology, with any manual drag pins overlaid).
   // Shared flatViewComparator so this render and the keyboard-nav order
-  // (computeVisualOrder) can't drift. It still honors the show_subagents toggle:
-  // when subagents are hidden, the same sessions the grouped view nests away
-  // (subsByParent / globalSubByParent) are excluded here — except the selected
-  // one, which always renders.
+  // (computeVisualOrder) can't drift. Unless subagents are Full rows, the rows
+  // the grouped view nests away are left out but the selected one; in Full rows
+  // the ones the filter drops (keptSubIds). Short rows draw under each card
+  // here as in the grouped view.
   // Render and keyboard-nav share the same frozen order during recent-mode j/k
   // (see recentFreezeOrder) so the list can't move out from under the cursor.
   const recentFreezeOrder = s.recentFreezeOrder;
-  const flatList = useMemo(
-    () =>
-      flatViewSessions(sortedSessions, globalSubByParent, {
-        mode: viewMode === "recent" ? "recent" : "time",
+  const fullKeptIds = showSubagents ? keptSubIds : null;
+  const flatFor = useCallback(
+    (chip: ChipMatch) => {
+      return flatViewSessions(sortedSessions, globalSubByParent, {
+        // None + Priority: one list by the viewer's priority rank.
+        mode: sortPlaceOf ? "priority" : viewMode === "recent" ? "recent" : "time",
+        priorityPlaceOf: sortPlaceOf ?? undefined,
         showSubagents,
         nestWorkers,
         focusedId: activeSessionId,
         manualOrder,
         freezeOrder: viewMode === "recent" ? recentFreezeOrder : null,
-        chipMatches: (sess) =>
-          chipMatchesSession(sess, chipFilterOpts(s, bucketByConv)),
-      }),
-    [sortedSessions, showSubagents, globalSubByParent, activeSessionId, viewMode, manualOrder, recentFreezeOrder, s.activeProjectFilter, s.activeBucketFilter, s.chipFilterExclude, s.extraBucketFilters, s.extraProjectFilters, bucketByConv],
+        oldestFirst,
+        keepSub: fullKeptIds ? (sess) => fullKeptIds.has(sess._id) : undefined,
+        chipMatches: chip?.match,
+      });
+    },
+    [sortedSessions, showSubagents, globalSubByParent, activeSessionId, viewMode, sortPlaceOf, manualOrder, recentFreezeOrder, oldestFirst, fullKeptIds, nestWorkers],
   );
+  const flatList = useMemo(() => flatFor(chipMatch), [flatFor, chipMatch]);
+  const flatShown = useMemo(() => withoutShortRowOpen(flatList), [flatList, withoutShortRowOpen]);
   const totalSubagentCount = useMemo(() => {
     let count = 0;
     for (const subs of globalSubByParent.values()) count += subs.length;
@@ -2388,18 +2454,16 @@ function SessionListPanelImpl({
   // store's visualOrder groups the same set, so Ctrl+J/K walks this layout.
   // Absorbed-filtered lists: the lens views render the TRIGGERS section too,
   // so sessions resting behind a schedule row must not double-render in groups.
-  const lensRows = useMemo(
-    () => [...filteredPinned, ...filteredNew, ...lensSettled, ...filteredWorking],
-    [filteredPinned, filteredNew, lensSettled, filteredWorking],
-  );
+  const lensRows = useMemo(() => lensRowsOf(filtered), [filtered]);
 
   // "By label" view: sessions grouped by their manual label; unlabeled
   // sessions group by PROJECT — projects are a specific kind of label,
   // auto-derived from the directory.
-  const bucketView = useMemo(() => {
-    if (viewMode !== "bucket") return null;
-    return groupSessionsForLabelView(lensRows, s.buckets, bucketByConv);
-  }, [viewMode, lensRows, bucketByConv, s.buckets]);
+  const bucketViewOf = useCallback((rows: InboxSession[]) => {
+    const { labelGroups, projectGroups } = groupSessionsForLabelView(rows, s.buckets, bucketByConv);
+    return { labelGroups: arrangeGroups(labelGroups), projectGroups: arrangeGroups(projectGroups) };
+  }, [bucketByConv, s.buckets, arrangeGroups]);
+  const bucketView = useMemo(() => (viewMode === "bucket" ? bucketViewOf(lensRows) : null), [viewMode, lensRows, bucketViewOf]);
 
   // "By plan" lens — same active set as the bucket view (status buckets dissolved
   // back to flat), regrouped by plan instead of label. Every plan shows, even a
@@ -2410,17 +2474,34 @@ function SessionListPanelImpl({
   // feeder runs only while the lens is up.
   const planWsArgs = useWorkspaceArgs();
   useSyncPlansWithArgs(viewMode === "plan" ? planWsArgs : "skip");
+  // The priorities the Priorities view sorts by are fed by the sync host's feeders (useSyncInboxPriorities).
+  const prioritiesOn = useWorkspaceFeature("priorities");
+  // Top 3 / 5 / 10 rank across every workspace the viewer holds (store/priorityChips), so they show while any has Priorities on.
+  const topNOn = useAnyWorkspaceFeature("priorities");
   const workspacePlans = useWorkspaceCollection<PlanItem>("plans", planLensSig);
-  const planView = useMemo(() => {
-    if (viewMode !== "plan") return null;
-    return groupSessionsByPlan(lensRows, { plans: s.plans, placements: placed.placements, sessions: s.sessions, restingFrom: workspacePlans, now: coarseNow });
-  }, [viewMode, lensRows, workspacePlans, placed, coarseNow, s.plans]);
+  const planViewOf = useCallback((rows: InboxSession[]) => {
+    const view = groupSessionsByPlan(rows, { plans: s.plans, placements: placed.placements, sessions: s.sessions, restingFrom: workspacePlans, now: coarseNow });
+    // A plan group opens with its lead.
+    return { ...view, planGroups: arrangeGroups(view.planGroups, () => LEAD_FIRST), projectGroups: arrangeGroups(view.projectGroups) };
+  }, [workspacePlans, placed, coarseNow, s.plans, s.sessions, arrangeGroups]);
+  const planView = useMemo(() => (viewMode === "plan" ? planViewOf(lensRows) : null), [viewMode, lensRows, planViewOf]);
   // "By machine" lens: one group per machine the sessions run on; offered only
   // once they run on more than one.
-  const machineView = useMemo(() => {
-    if (viewMode !== "machine") return null;
-    return groupSessionsByMachine(lensRows, namedMachine);
-  }, [viewMode, lensRows, namedMachine]);
+  const machineViewOf = useCallback((rows: InboxSession[]) => {
+    const { machineGroups, projectGroups } = groupSessionsByMachine(rows, namedMachine);
+    return { machineGroups: arrangeGroups(machineGroups), projectGroups: arrangeGroups(projectGroups) };
+  }, [namedMachine, arrangeGroups]);
+  const machineView = useMemo(() => (viewMode === "machine" ? machineViewOf(lensRows) : null), [viewMode, lensRows, machineViewOf]);
+  // "Browser" view: only the sessions with a browser tab open, most recently
+  // driven first, each card followed by its tabs.
+  const browserTabsByConv = useMemo(() => browserTabsByConversation(s.browserTabs as Record<string, BrowserTabRow>, coarseNow), [s.browserTabs, coarseNow]);
+  // Whichever session holds the tab is listed, stashed rows and workers
+  // included (they are most of the browser work), flat; the chips still narrow it.
+  const browserFor = useCallback(
+    (chip: ChipMatch) => arranged(groupSessionsByBrowser(Object.values(s.sessions).filter((x) => !chip || chip.match(x)), browserTabsByConv)),
+    [arranged, browserTabsByConv, s.sessions],
+  );
+  const browserView = useMemo(() => (viewMode === "browser" ? browserFor(chipMatch) : null), [viewMode, browserFor, chipMatch]);
   // Offer the "By plan" option only when a plan is actually in play, mirroring how
   // "By label" appears only with buckets.
   const hasPlanSessions = useMemo(() => activeSessions.some((x) => !!x.active_plan), [activeSessions]);
@@ -2430,10 +2511,12 @@ function SessionListPanelImpl({
   // Shared with the store's visualOrder so Ctrl+J/K walks this layout.
   const lensSig = orgLensWakeSig(s);
   const lensSources = useMemo(() => orgLensSourcesOf(s), [lensSig, s.sessions]);
-  const orgLensView = useMemo(() => {
-    if (!isOrgLensMode(viewMode)) return null;
-    return { mode: viewMode, ...groupSessionsForOrgLens(viewMode, lensRows, lensSources) };
-  }, [viewMode, lensRows, lensSources]);
+  const noProject = resolveNoProjectGrouping(s.clientState.ui);
+  const orgLensViewOf = useCallback((mode: OrgLensMode, rows: InboxSession[]) => {
+    const { groups, projectGroups, ...rest } = groupSessionsForOrgLens(mode, rows, lensSources, noProject);
+    return { mode, ...rest, groups: arrangeGroups(groups, (g) => (g.lead ? LEAD_FIRST : PINS_LEAD)), projectGroups: arrangeGroups(projectGroups) };
+  }, [lensSources, arrangeGroups, noProject]);
+  const orgLensView = useMemo(() => (isOrgLensMode(viewMode) ? orgLensViewOf(viewMode, lensRows) : null), [viewMode, lensRows, orgLensViewOf]);
   const orgLenses = useMemo(
     () => ORG_LENS_MODES.filter((m) => orgLensAvailable(m, activeSessions, lensSources)),
     [activeSessions, lensSources],
@@ -2445,7 +2528,7 @@ function SessionListPanelImpl({
     let count = 0;
     for (const row of items) {
       for (const x of [row, ...(globalSubByParent.get(row._id) ?? [])]) {
-        const ws = sessionWorkState(x);
+        const ws = personSessionWorkState(x);
         states[ws] = (states[ws] ?? 0) + 1;
         count++;
       }
@@ -2454,24 +2537,20 @@ function SessionListPanelImpl({
   };
   const rolesById = useMemo(() => new Map((windowOrgTree(s)?.roles ?? []).map((r) => [String(r._id), r])), [lensSig]);
 
-  // Favorites view: the SAME session cache filtered to the kept set, grouped by
-  // project — the shelf's organization ("what is it about"), distinct from the
-  // active desk's status buckets ("what needs me now"). allFavorites (unscoped)
-  // feeds the project chips so every project a favorite lives in is offered;
-  // favoriteGroups is the rendered list, narrowed by the active project chip.
-  // No label tier — everything falls to project groups via the shared grouper.
-  const favoritesView = s.showFavorites;
-  const allFavorites = useMemo(
-    () => (favoritesView ? selectFavoriteSessions(s.sessions, undefined, s.favorites) : EMPTY_FAVORITES),
-    [favoritesView, s.sessions, s.favorites],
-  );
+  // Favorites: allFavorites (unscoped) feeds the menu so every folder and label
+  // a favorite carries is offered; favoriteGroups is the rendered list, through
+  // the same filter as every other list. No label tier — everything falls to
+  // project groups via the shared grouper.
 
   // The groupings offered as tabs, published so Ctrl+, cycles exactly these.
   const showViewTabs = !favoritesView;
   const viewModes = useMemo(
-    () => inboxViewModes({ hasLabels: visibleBuckets.length > 0, hasPlans: hasPlanSessions, orgLenses, hasTriggers: scheduleRowsView.length > 0, hasMachines: namedMachineCounts.length > 1 }),
-    [visibleBuckets.length, hasPlanSessions, orgLenses, scheduleRowsView.length, namedMachineCounts.length],
+    () => inboxViewModes({ hasPriorities: prioritiesOn, hasLabels: visibleBuckets.length > 0, hasPlans: hasPlanSessions, orgLenses, hasTriggers: scheduleRowsView.length > 0, hasMachines: namedMachineCounts.length > 1, hasBrowser: browserTabsByConv.size > 0 || viewMode === "browser" }),
+    [prioritiesOn, visibleBuckets.length, hasPlanSessions, orgLenses, scheduleRowsView.length, namedMachineCounts.length, browserTabsByConv.size > 0 || viewMode === "browser"],
   );
+  // What the Group by and Sort by menus offer, under the same availability rules.
+  const groupOptions = useMemo(() => groupsOfModes(viewModes), [viewModes]);
+  const sortOptions = useMemo((): InboxSort[] => (prioritiesOn ? ["recent", "created", "priority"] : ["recent", "created"]), [prioritiesOn]);
   const viewModesKey = showViewTabs ? viewModes.join(",") : "";
   useWatchEffect(() => {
     if (!viewModesKey) return;
@@ -2482,22 +2561,32 @@ function SessionListPanelImpl({
 
   const favoriteGroups = useMemo(() => {
     if (!favoritesView) return null;
-    const projectFilters = chipProjectFilters(s);
-    const scoped = projectFilters.length
-      ? allFavorites.filter((x) => passesFilterTerms(projectFilters, projectAxisKeys(x, projectOfFromState(useInboxStore.getState()))))
-      : allFavorites;
-    const pinned = scoped.filter((x) => x.is_pinned).sort((a, b) => (b.updated_at ?? 0) - (a.updated_at ?? 0));
-    const rest = scoped.filter((x) => !x.is_pinned);
-    const { projectGroups } = groupSessionsForLabelView(rest, {}, {});
-    return { pinned, projectGroups, count: scoped.length };
-  }, [favoritesView, allFavorites, s.activeProjectFilter, s.chipFilterExclude, s.extraProjectFilters]);
-  const favChipCounts = useMemo(
-    () => (favoritesView ? computeChipCounts(allFavorites, bucketByConv, projectOfFromState(useInboxStore.getState())) : null),
-    [favoritesView, allFavorites, bucketByConv],
-  );
+    return favoriteSections(allFavorites, globalSubByParent, chipMatch?.match);
+  }, [favoritesView, allFavorites, globalSubByParent, chipMatch]);
+  // The cards the view on screen draws under a filter state, through the calls
+  // that draw it above: every Filter menu total and ⇧ preview (the menu calls
+  // it only while open, for each row's resulting filter).
+  const cardsFor = (state: Parameters<typeof chipFilterOpts>[0]): number => {
+    const chip = chipMatchOf(chipFilterOpts(state, bucketByConv));
+    if (favoritesView) return favoriteSections(allFavorites, globalSubByParent, chip?.match).count;
+    if (flatView) return withoutShortRowOpen(flatFor(chip)).length;
+    if (viewMode === "browser") return browserFor(chip).length;
+    const f = filterRail(railRows, chip, messagesOf, Date.now());
+    const rows = lensRowsOf(f);
+    if (viewMode === "trigger") { const v = triggerFor(f, chip); return groupedCardCount(v.triggerGroups, v.projectGroups); }
+    if (viewMode === "bucket") { const v = bucketViewOf(rows); return groupedCardCount(v.labelGroups, v.projectGroups); }
+    if (viewMode === "plan") { const v = planViewOf(rows); return groupedCardCount(v.planGroups, v.projectGroups); }
+    if (viewMode === "machine") { const v = machineViewOf(rows); return groupedCardCount(v.machineGroups, v.projectGroups); }
+    if (isOrgLensMode(viewMode)) { const v = orgLensViewOf(viewMode, rows); return groupedCardCount(v.groups, v.projectGroups); }
+    const st = useInboxStore.getState();
+    const queue = buildDecisionQueue(st.sessionDecisions, st.sessions, st.questionResolutions, meId ?? undefined, pendingSendIdsOf(st, Date.now()));
+    return decisionCardCount(queue, (id) => isPriorityCard(st.sessionDecisions?.[id]), matchesIdOf(chip), f.questions) + statusCardCount(f);
+  };
   // Machines are a filter only once sessions run on more than one.
-  const machineChipsAll = favoritesView ? favChipCounts!.machineCounts.filter(([key]) => namedMachine(machineIdOfChipKey(key)!)) : namedMachineCounts;
-  const machineChips = machineChipsAll.length > 1 ? machineChipsAll : NO_MACHINE_CHIPS;
+  const machineChips = namedMachineCounts.length > 1 ? namedMachineCounts : NO_MACHINE_CHIPS;
+  // Workspaces likewise, once sessions span more than one, or while one is in
+  // the filter, so it can be seen and undone.
+  const workspaceChips = workspaceCounts.length > 1 || chipProjectFilters(s).some((t) => workspaceRefOfChipKey(t.id)) ? workspaceCounts : NO_WORKSPACE_CHIPS;
 
   // Shared drop sink for every label target — chips AND the "by label" view's
   // sections. bucketId null = remove the label (dropping onto a project group
@@ -2518,9 +2607,7 @@ function SessionListPanelImpl({
   // While a card is in flight, an empty drop section still renders its header,
   // so "drag onto Done" works when nothing is filed there yet.
   const [sessionDragActive, setSessionDragActive] = useState(false);
-  useEventListener("dragstart", (e) => { if (e.dataTransfer?.types.includes("codecast/session-id")) setSessionDragActive(true); });
-  useEventListener("dragend", () => setSessionDragActive(false));
-  useEventListener("drop", () => setSessionDragActive(false));
+  const adoptDrag = useAdoptDrag(setSessionDragActive);
 
   // Drag-to-reorder in the "time" view. There's no separate grip handle — the
   // whole card is already draggable (the card→label "file it" drag, tagged
@@ -2550,24 +2637,9 @@ function SessionListPanelImpl({
     // one block, in their on-screen order.
     const moving = new Set(selectionIdsFor(draggedId));
     if (moving.has(targetId)) return;
-    const block = flatList.filter((sess) => moving.has(sess._id) && !nestedUnder(sess));
-    const targetRow = flatList.find((sess) => sess._id === targetId);
-    if (!targetRow) return;
-    const targetParent = nestedUnder(targetRow);
-    const rest = flatList.filter((sess) => !moving.has(sess._id) && !nestedUnder(sess));
-    const restKeys = rest.map((sess) => manualOrder?.[sess._id] ?? sess.started_at ?? sess.updated_at ?? 0);
-    const targetIdx = rest.findIndex((sess) => sess._id === (targetParent ?? targetId));
-    if (targetIdx < 0) return;
-    let insertIndex = (targetParent ? "after" : pos) === "before" ? targetIdx : targetIdx + 1;
-    // One write for the whole block, so the drag is one undo entry.
-    const keys: Record<string, number> = {};
-    for (const sess of block) {
-      const key = computeManualSortKey(restKeys, insertIndex);
-      keys[sess._id] = key;
-      restKeys.splice(insertIndex++, 0, key);
-    }
-    useInboxStore.getState().setSessionManualOrders(keys);
-  }, [flatList, manualOrder]);
+    const keys = manualOrderKeysForDrop(flatList, { moving, targetId, pos, manualOrder, nestedUnder, oldestFirst });
+    if (keys) useInboxStore.getState().setSessionManualOrders(keys);
+  }, [flatList, manualOrder, oldestFirst]);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const scrolledToRef = useRef<string | null>(null);
 
@@ -2618,6 +2690,16 @@ function SessionListPanelImpl({
   const { killWithNotice, killManyWithNotice, restoreWithNotice } = useTriggerKillNotice();
   const closedKill = useKillWithReview(killManyWithNotice);
   const closedKillOf = closedKill.kill;
+  // A hidden bucket's "Kill N": the review names every running agent the
+  // button counted, and the kill sends only the rows a parent's cascade won't
+  // reach (killAllIds), so a running child of a running parent isn't killed twice.
+  const liveKill = useKillWithReview(
+    useCallback((ids: string[]) => {
+      const sessions = useInboxStore.getState().sessions;
+      killManyWithNotice(killAllIds(ids.map((id) => sessions[id]).filter((s) => !!s)));
+    }, [killManyWithNotice]),
+  );
+  const liveKillOf = liveKill.kill;
   const handleCloseShelfX = useCallback((id: string) => {
     const row = useInboxStore.getState().sessions[id];
     if (row && isClosedSession(row)) closedKillOf([id]);
@@ -2628,7 +2710,7 @@ function SessionListPanelImpl({
   // its triggers and queue (store closeSession). Undoable via the toast.
   const handleAnimatedClose = useCallback((id: string) => { void animatedCloseSessions([id]); }, []);
   const handleAnimatedCloseMany = useCallback((ids: string[]) => { void animatedCloseSessions(ids); }, []);
-  // On a stashed or snoozed card the destructive slot is a Kill (server tears
+  // On a stashed card the destructive slot is a Kill (server tears
   // the agent down on the transition; the row moves down into Closed). It is
   // the same reviewed Kill as everywhere: a session Close set aside mid-turn
   // sits here, so a bare press would cut that turn off and cancel triggers.
@@ -2653,6 +2735,8 @@ function SessionListPanelImpl({
   const characterPicker = useContextMenu<InboxSession[]>();
   const openCharacterPicker = characterPicker.open;
   const closeCharacterPicker = characterPicker.close;
+  // The repo icon picker opens from the same menu, one instance for the list.
+  const repoIconPicker = useContextMenu<InboxSession>();
   const handlePickCharacter = useCallback(
     (session: InboxSession, e: React.MouseEvent) => {
       // force: the face is a button, and the guard that stands down for links
@@ -2661,30 +2745,16 @@ function SessionListPanelImpl({
     },
     [openCharacterPicker],
   );
-  // "Kill all" on the Stashed header — two-step confirm (arm, then fire within
-  // 3s) since it tears down every stashed agent at once. Kills each row its
-  // parent's cascade won't reach (killAllIds), so nothing in the bucket survives.
-  const [killAllArmed, setKillAllArmed] = useState(false);
-  const killAllTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const handleKillAllStashed = useCallback(() => {
-    if (killAllTimerRef.current) clearTimeout(killAllTimerRef.current);
-    if (!killAllArmed) {
-      setKillAllArmed(true);
-      killAllTimerRef.current = setTimeout(() => setKillAllArmed(false), 3000);
-      return;
-    }
-    setKillAllArmed(false);
-    // The kill's own entry toast announces it, with its Undo.
-    killManyWithNotice(killAllIds(filteredStashed));
-  }, [killAllArmed, filteredStashed, killManyWithNotice]);
 
-  // A new grouping is a new list: it opens at its first group, not at the
-  // scroll offset the old layout happened to have.
+  // A new grouping or direction is a new list: it opens at its first row, not
+  // at the scroll offset the old layout happened to have.
   useWatchEffect(() => {
     scrollContainerRef.current?.scrollTo({ top: 0 });
-  }, [viewMode]);
+  }, [viewMode, oldestFirst]);
 
-  // Auto-scroll to active session, retrying when sessions load and revealing hidden sections
+  // Auto-scroll to the active session, retrying as sessions load. A collapsed
+  // section or bucket never opens for it: it peeks the open card instead
+  // (renderSection, renderHiddenBucket).
   useWatchEffect(() => {
     if (!activeSessionId || !scrollContainerRef.current) {
       scrolledToRef.current = null;
@@ -2693,70 +2763,12 @@ function SessionListPanelImpl({
     if (scrolledToRef.current === activeSessionId) return;
 
     const container = scrollContainerRef.current;
-    const el = container.querySelector(`[data-session-id="${activeSessionId}"]`);
+    const el = container.querySelector(railRowSelector(activeSessionId));
     if (el) {
       scrollRowIntoView(container, el);
       scrolledToRef.current = activeSessionId;
-      return;
     }
-
-    // Card not rendered — try to reveal it by uncollapsing its section. A
-    // subagent (or nested teammate) renders under its parent's card, so the
-    // parent's membership decides which section hosts the row.
-    const activeRow = s.sessions[activeSessionId];
-    const parentId = activeRow ? inboxNestParentOf(sortedSessions, nestWorkers)(activeRow) : null;
-    const inList = (items: InboxSession[]) => items.some(i => i._id === activeSessionId || (!!parentId && i._id === parentId));
-    const sections: [InboxSession[], string][] = flatView
-      ? [[flatList, "all"]]
-      : viewMode === "bucket" && bucketView
-        ? [
-            ...bucketView.labelGroups.map(({ bucket, items }) => [items, `bucket_${bucket._id}`] as [InboxSession[], string]),
-            ...bucketView.projectGroups.map(({ name, items }) => [items, `bucketproj_${name}`] as [InboxSession[], string]),
-          ]
-        : viewMode === "plan" && planView
-        ? [
-            ...planView.planGroups.map(({ key, items }) => [items, `plan_${key}`] as [InboxSession[], string]),
-            ...planView.projectGroups.map(({ name, items }) => [items, `planproj_${name}`] as [InboxSession[], string]),
-          ]
-        : viewMode === "machine" && machineView
-        ? [
-            ...machineView.machineGroups.map(({ deviceId, items }) => [items, `machine_${deviceId}`] as [InboxSession[], string]),
-            ...machineView.projectGroups.map(({ name, items }) => [items, `machineproj_${name}`] as [InboxSession[], string]),
-          ]
-        : orgLensView
-        ? [
-            ...orgLensView.groups.map(({ key, items }) => [items, `${orgLensView.mode}_${key}`] as [InboxSession[], string]),
-            ...orgLensView.projectGroups.map(({ name, items }) => [items, `${orgLensView.mode}proj_${name}`] as [InboxSession[], string]),
-          ]
-        : viewMode === "trigger"
-        ? [
-            // Trigger sub rows are always visible (their rows don't collapse),
-            // so only the project fallthrough tier can need a reveal here.
-            ...triggerView.projectGroups.map(({ name, items }) => [items, `trigproj_${name}`] as [InboxSession[], string]),
-          ]
-        : [
-            [statusQuestions, "questions"],
-            [statusPinned, "pinned"], [statusNew, "new"], [statusNeedsInput, "needs_input"],
-            [statusDone, "done"], [statusWorking, "working"], [statusDormant, "dormant"],
-          ];
-    for (const [items, key] of sections) {
-      if (inList(items) && s.collapsedSections[key]) {
-        s.toggleCollapsedSection(key);
-        return;
-      }
-    }
-    if (inList(filteredSnoozed) && !openBuckets.snoozed) {
-      setOpenBuckets((o) => ({ ...o, snoozed: true }));
-      return;
-    }
-    if (inList(filteredStashed) && !openBuckets.stashed) {
-      setOpenBuckets((o) => ({ ...o, stashed: true }));
-      return;
-    }
-    if (inList(filteredDismissed) && !openBuckets.dismissed) {
-      setOpenBuckets((o) => ({ ...o, dismissed: true }));
-    }
-  }, [activeSessionId, sortedSessions, s.collapsedSections, openBuckets, viewMode]);
+  }, [activeSessionId, sortedSessions, globalSubByParent, folds, openBuckets, viewMode]);
 
   // Shared renderer for the two hidden buckets at the bottom of the list —
   // Stashed (set aside, agent alive) above Killed (retired, agent torn down;
@@ -2764,29 +2776,45 @@ function SessionListPanelImpl({
   // server's kill transition additionally stamps inbox_killed_at).
   // Identical chrome; they differ only in the destructive slot: a stashed card
   // kills (moves down a bucket), a killed card's X removes the row outright.
-  // Both hide entirely when empty and render COLLAPSED by default — the
-  // auto-reveal effect above opens one only when the active session is inside.
+  // Both hide entirely when empty and render COLLAPSED by default; a closed
+  // one still peeks the active session's card when it holds it.
   const renderHiddenBucket = (opts: {
     label: string;
     items: InboxSession[];
     expanded: boolean;
     onToggle: () => void;
-    variant: "stashed" | "dismissed" | "snoozed";
+    variant: "stashed" | "dismissed";
     onKill: (id: string) => void;
     headerAction?: React.ReactNode;
+    /** The head says "Kill N" for the bucket's running agents instead of
+     *  "N running": one control that both counts them and stops them. Idle
+     *  rows stay, except the subagents of a killed parent, which its kill
+     *  takes down with it. */
+    killLive?: boolean;
     /** Rendered under the rows once every locally-known row is shown (the
      *  Killed bucket's "Load more"). A bucket with a footer stays mounted when
      *  empty — the footer is how its rows arrive. */
     footer?: React.ReactNode;
   }) => {
-    const { label, items, expanded, onToggle, variant, onKill, headerAction, footer } = opts;
+    const { label, items, expanded, onToggle, variant, onKill, headerAction, killLive, footer } = opts;
     if (items.length === 0 && !footer) return null;
     // A hidden bucket is not a dead bucket: a stashed agent keeps running, and
     // an armed schedule can keep driving a killed/stashed conversation. Same
     // predicate as the card's green dot (isLive) so header and rows can't
     // disagree; coarseNow keeps the live derivation on the panel's ticker.
     const isBucketLive = (sess: InboxSession) => sessionLiveAt(sess, coarseNow);
-    const liveCount = items.filter(isBucketLive).length;
+    const liveRows = items.filter(isBucketLive);
+    const liveCount = liveRows.length;
+    // The reviewed Kill every kill surface shows when something is in flight.
+    const killLiveButton = killLive && liveCount > 0 ? (
+      <button
+        onClick={() => liveKillOf(liveRows.map((r) => r._id))}
+        className="px-1.5 py-0.5 rounded text-mark font-semibold uppercase tracking-wider transition-all shrink-0 text-sol-text-dim opacity-40 hover:opacity-100 hover:text-sol-red hover:bg-sol-red/10 modern:h-6 modern:rounded-control modern:px-2 modern:py-0 modern:text-meta modern:font-medium modern:normal-case modern:tracking-normal"
+        title={`Kill the ${liveCount} running ${label.toLowerCase()} session${liveCount === 1 ? "" : "s"}`}
+      >
+        Kill {liveCount}
+      </button>
+    ) : null;
     const { topLevel, subsByTop: subMap } = hiddenBucketTree(items);
     // Activity floats: running rows (or idle parents with a running subagent)
     // sort to the top of the opened bucket, so background work is one glance
@@ -2794,63 +2822,50 @@ function SessionListPanelImpl({
     // existing newest-first order within each half.
     const rowLive = (sess: InboxSession) =>
       isBucketLive(sess) || (subMap.get(sess._id) ?? []).some(isBucketLive);
-    if (variant !== "snoozed") topLevel.sort((a, b) => Number(rowLive(b)) - Number(rowLive(a)));
+    topLevel.sort((a, b) => Number(rowLive(b)) - Number(rowLive(a)));
+    // Closed, the bucket still draws the open session's card (or the card
+    // hosting it) under its head, as a collapsed section does (renderSection).
+    const peek = !expanded && activeSessionId
+      ? topLevel.filter((sess) => sess._id === activeSessionId
+        || [...(subMap.get(sess._id) ?? []), ...(globalSubByParent.get(sess._id) ?? [])].some((sub) => sub._id === activeSessionId))
+      : [];
     return (
-      <div className="border-t border-sol-border/30">
-        <div data-sv-hidden-head className="w-full bg-sol-bg border-b border-sol-border/30 flex items-center">
-          <button
-            onClick={onToggle}
-            className="flex-1 min-w-0 pl-3 py-1.5 flex items-center text-left"
-          >
-            <span data-sv-hidden-label className="text-mark font-semibold uppercase tracking-wider text-sol-text-dim">
-              {/* The count wears the section headers' markup (SectionHeader). */}
-              {label}{items.length > 0 ? ` (${items.length})` : null}
-            </span>
-            {liveCount > 0 && (
-              <span className="ml-1.5 shrink-0 inline-flex items-center whitespace-nowrap gap-1 px-1.5 py-0 rounded-full text-meta font-semibold bg-sol-green/10 text-sol-green border border-sol-green/30 normal-case tracking-normal modern:h-5 modern:rounded-control modern:border-transparent modern:font-medium">
-                <LivePulseDot still />
-                {liveCount} running
-              </span>
-            )}
-          </button>
-          {headerAction}
-          <button onClick={onToggle} className="shrink-0 pl-2 pr-3 py-1.5">
-            <svg className={`w-3 h-3 transition-transform text-sol-text-dim ${expanded ? "rotate-180" : ""}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-            </svg>
-          </button>
-        </div>
-        {expanded && topLevel.length > 0 && (() => {
+      <div className={modern ? undefined : "border-t border-sol-border/30"}>
+        <HiddenBucketHead modern={modern} label={label} count={showSubagents ? items.length : topLevel.length} variant={variant} expanded={expanded} onToggle={onToggle} liveCount={killLiveButton ? 0 : liveCount} action={killLiveButton ?? headerAction} />
+        {(expanded || peek.length > 0) && topLevel.length > 0 && (() => {
           // Cap the hidden bucket too — KILLED/STASHED can hold hundreds of rows
           // when expanded ("show killed/stashed" on). Same per-bucket cap + show-more
           // as renderSection; keeps the active row mounted past the cap.
           const hkey = `hidden_${variant}`;
           const hlimit = sectionLimits[hkey] ?? SECTION_RENDER_CAP;
-          let visibleTop = topLevel.length > hlimit ? topLevel.slice(0, hlimit) : topLevel;
+          let visibleTop = !expanded ? peek : topLevel.length > hlimit ? topLevel.slice(0, hlimit) : topLevel;
           if (visibleTop.length < topLevel.length && activeSessionId) {
             const active = topLevel.find((sess) => sess._id === activeSessionId);
             if (active && !visibleTop.includes(active)) visibleTop = [...visibleTop, active];
           }
-          const hHidden = topLevel.length - visibleTop.length;
+          const hHidden = expanded ? topLevel.length - visibleTop.length : 0;
           globalRenderedCards += visibleTop.length;
           return (
           <div>
-            {visibleTop.map((session) => (
-              <div key={session._id} className="border-b border-sol-border/30">
+            {visibleTop.map((session) => {
+              const bucketSubs = subMap.get(session._id) ?? [];
+              const rows = rowsUnder(session, [...bucketSubs, ...(workersNeedingYouByParent.get(session._id) ?? [])]);
+              return (
+              <div key={session._id} className={expanded ? "border-b border-sol-border/30" : "relative border-b border-sol-border/30 inbox-peek"}>
                 <SessionCard
                   session={session}
                   isSelected={selectedSet.has(session._id)}
                   isActive={session._id === activeSessionId}
                   globalIndex={-1}
-                  {...foldedRunning(standingRoleIdOf(session) ? undefined : subMap.get(session._id), showSubagents, coarseNow, activeSessionId)}
                   onSelect={handleSelect}
                   onCardContextMenu={handleCardContextMenu}
                   onPickCharacter={handlePickCharacter}
-                  onRestore={variant === "snoozed" ? s.wakeSnoozedSession : restoreWithNotice}
+                  onRestore={restoreWithNotice}
                   onKill={onKill}
                   variant={variant}
                   forkColorKey={forkColorKeyOf(session)}
                   sessionLabel={labelByConv[session._id] ?? null}
+                  priorityRank={chipRankOf(session)}
                   isUnread={!!unreadByConv[session._id]}
                   isFavorite={cardIsFavorite(session)}
                 />
@@ -2859,25 +2874,27 @@ function SessionListPanelImpl({
                     buckets carry the same bars as the live sections; without
                     them an expanded bucket hides that a card is a loop. */}
                 {/* The workers this agent spawned fold under its card (Modern
-                    focused, nestsWorkers); the line keeps them counted while folded,
-                    and names any that wait on you even when the option lists
-                    them. */}
-                {(!showSubagents || workersNeedingYouByParent.has(session._id)) && (
+                    focused, nestsWorkers). In Full rows they are cards of
+                    their own, and this line names any that wait on you;
+                    short rows draw those among the card's subagents. */}
+                {showSubagents && workersNeedingYouByParent.has(session._id) && (
                   <CardWorkersLine
                     count={workerCountByParent.get(session._id) ?? 0}
                     needsYou={workersNeedingYouByParent.get(session._id) ?? []}
                     onOpen={handleSelect}
                   />
                 )}
+                {cardSubagents(session, rows)}
                 <CardBars
                   session={session}
                   mode={cardBars}
                   scheduleRows={scheduleBarRowsFor(session)}
                   activeSessionId={activeSessionId}
+                  now={coarseNow}
                   onOpen={handleSelect}
                   onOpenSchedule={openScheduleTarget}
                 />
-                {(subMap.get(session._id) ?? []).filter((sub) => showSubagents || sub._id === activeSessionId).map((sub) => (
+                {nestedCardsOf(session, bucketSubs, rows).map((sub) => (
                   <SessionCard
                     key={sub._id}
                     session={sub}
@@ -2888,17 +2905,20 @@ function SessionListPanelImpl({
                     onSelect={handleSelect}
                   onCardContextMenu={handleCardContextMenu}
                   onPickCharacter={handlePickCharacter}
-                    onRestore={variant === "snoozed" ? s.wakeSnoozedSession : restoreWithNotice}
+                    onRestore={restoreWithNotice}
                     onKill={onKill}
                     variant={variant}
                     subRow={subRowOf(sub)}
+                    underParent
                     sessionLabel={labelByConv[sub._id] ?? null}
+                    priorityRank={chipRankOf(sub)}
                     isUnread={!!unreadByConv[sub._id]}
                     isFavorite={cardIsFavorite(sub)}
                   />
                 ))}
               </div>
-            ))}
+              );
+            })}
             {hHidden > 0 && (
               <button
                 onClick={() => setSectionLimits((prev) => ({ ...prev, [hkey]: (prev[hkey] ?? SECTION_RENDER_CAP) + SECTION_RENDER_STEP }))}
@@ -2907,7 +2927,7 @@ function SessionListPanelImpl({
                 Show {Math.min(hHidden, SECTION_RENDER_STEP)} more · {hHidden} hidden
               </button>
             )}
-            {hHidden === 0 && footer}
+            {expanded && hHidden === 0 && footer}
           </div>
           );
         })()}
@@ -2916,11 +2936,16 @@ function SessionListPanelImpl({
     );
   };
 
+  // A section heading is either one the rail always shows (Needs You, Stashed),
+  // translated where it is written, or a name a person typed (a project, a
+  // label bucket, a plan, a device, a role), which is passed as it is. The one
+  // exception is "other": the project tier's heading for sessions with none.
+  const projectHeading = (name: string) => (name === "other" ? t("other") : name);
   const renderSection = (
     label: string,
     items: InboxSession[],
     color: string,
-    sectionVariant?: "working",
+    sectionVariant?: "working" | "shipping",
     flat?: boolean,
     opts?: {
       // Label/project sections pass an id-based key so a label named e.g.
@@ -2957,13 +2982,24 @@ function SessionListPanelImpl({
       // A status section: it always shows its first SECTION_CARD_FLOOR cards,
       // even when the sections above it spent the global budget.
       floor?: boolean;
+      // Cards drawn above the section's rows (Needs You's shared blocker cards).
+      lead?: React.ReactNode;
     },
   ) => {
     const isDropTarget = !!opts?.onDropSession;
-    if (items.length === 0 && !(isDropTarget && sessionDragActive)) return null;
+    if (items.length === 0 && !opts?.lead && !(isDropTarget && sessionDragActive)) return null;
     const key = opts?.key ?? label.toLowerCase().replace(/\s+/g, "_");
-    const collapsed = !!s.collapsedSections[key];
+    const collapsed = !!folds[key];
+    const hostsActive = (i: InboxSession) => i._id === activeSessionId
+      || (globalSubByParent.get(i._id) || []).some((sub) => sub._id === activeSessionId);
+    // A collapsed section still draws the open session's card (or the card
+    // hosting it) under its header: a peek that locates the session without
+    // opening the section, gone as soon as another session opens.
+    const peek = collapsed && activeSessionId ? items.filter(hostsActive) : [];
     const isDragOverSection = dragOverSectionKey === key;
+    // The flat views draw a nested row under its card (underParent): it rides
+    // that card's slot, and one its session owns adds to no count.
+    const flatUnderParent = flat ? drawnUnderParentIds(items, globalSubByParent, nestWorkers) : null;
     const dropProps = isDropTarget
       ? {
           onDragOver: (e: React.DragEvent) => {
@@ -2998,7 +3034,7 @@ function SessionListPanelImpl({
       >
         <SectionHeader
           label={label}
-          count={opts?.count ?? items.length}
+          count={opts?.count ?? (flatUnderParent ? flatHeaderCount(items, flatUnderParent, meId) : items.length)}
           color={color}
           sectionKey={key}
           collapsed={collapsed}
@@ -3012,25 +3048,31 @@ function SessionListPanelImpl({
           nameLabel={opts?.nameLabel}
           hideCount={opts?.nameLabel}
         />
-        {!collapsed && (() => {
+        {!collapsed && opts?.lead}
+        {(!collapsed || peek.length > 0) && (() => {
           const sectionCap = sectionLimits[key] ?? SECTION_RENDER_CAP;
           // Take from the shared global budget (consumed in render order, so the
           // top-priority sections fill first); the active row is force-kept below
           // even when the budget is spent.
           const globalRemaining = Math.max(0, GLOBAL_CARD_BUDGET + globalCardExtra - globalRenderedCards);
           const limit = Math.max(Math.min(sectionCap, globalRemaining), opts?.floor ? Math.min(items.length, SECTION_CARD_FLOOR) : 0);
-          let visibleItems = items.length > limit ? items.slice(0, limit) : items;
+          let visibleItems = collapsed ? peek : sectionWindow(items, limit, Math.max(limit, globalRemaining), flatUnderParent);
           // Never let the active row (or the parent hosting the active subagent)
           // fall past the cap — it must stay mounted for auto-scroll and so the
           // session being viewed never vanishes from the list.
+          // A flat view lists the open subagent as a row of its own right
+          // after its parent, so both are kept, in list order.
           if (visibleItems.length < items.length && activeSessionId) {
-            const needed = items.find(
-              (i) => i._id === activeSessionId
-                || (globalSubByParent.get(i._id) || []).some((sub) => sub._id === activeSessionId),
-            );
-            if (needed && !visibleItems.includes(needed)) visibleItems = [...visibleItems, needed];
+            const shown = new Set(visibleItems);
+            const needed = items.filter((i) => !shown.has(i) && hostsActive(i));
+            if (needed.length) visibleItems = [...visibleItems, ...needed];
           }
-          const hiddenCount = items.length - visibleItems.length;
+          // Hidden cards, counted the way the cap counts them (a row drawn
+          // under its card rides that card's slot); rows alone when only a
+          // card's nested rows ran past the budget, so Show more stays.
+          const kept = new Set(visibleItems);
+          const hidden = items.filter((i) => !kept.has(i));
+          const hiddenCount = collapsed ? 0 : hidden.filter((i) => !flatUnderParent?.has(i._id)).length || hidden.length;
           globalRenderedCards += visibleItems.length;
           // The flat views hoist a role's session under its role's card as a
           // row of its own (hoistNestedUnderParent), so it takes the small row
@@ -3042,10 +3084,12 @@ function SessionListPanelImpl({
             // rows (they're in sortedSessions), so suppress the nested rendering
             // to avoid showing them twice.
             const allSubs = flat ? [] : (globalSubByParent.get(session._id) || []);
-            // The selected subagent always renders — even when subagents are
-            // globally hidden or fall past the "+N more" cutoff. The row being
-            // viewed must never vanish from the list.
-            const subs = showSubagents ? allSubs : allSubs.filter((sub) => sub._id === activeSessionId);
+            const subRows = rowsUnder(session);
+            // The selected subagent always renders — whatever the mode and
+            // filter, and past the "+N more" cutoff — as a nested card, unless
+            // its short row under this card stands in, highlighted
+            // (nestedCardsOf). The row being viewed must never vanish.
+            const subs = nestedCardsOf(session, allSubs, subRows);
             const subsExpanded = !!expandedSubSessions[session._id];
             let visibleSubs = subs.length <= 2 || subsExpanded ? subs : subs.slice(0, 2);
             if (visibleSubs.length < subs.length && !visibleSubs.some((sub) => sub._id === activeSessionId)) {
@@ -3057,36 +3101,50 @@ function SessionListPanelImpl({
             const reorderHere = reorderable && reorderOver?.id === session._id;
             const holdLeft = (s.newSessionHolds[session._id] ?? 0) - Date.now();
             const justStarted = key === "new" && Date.now() - (session.started_at ?? 0) < 4000;
+            const dropAt = (e: React.DragEvent<HTMLDivElement>, draggedId: string | null) => rowDropAt(e, session._id, draggedId, { reorderable, sectionDrop: isDropTarget });
             return (
               <div
                 key={session._id}
                 style={holdStyleOf(session._id)}
-                className={`relative border-b border-sol-border/30${holdLeft > 0 ? " inbox-held" : ""}${justStarted ? " animate-inbox-row-in" : ""}${landedIds.has(session._id) ? " inbox-landed" : ""}`}
-                onDragOver={reorderable ? (e) => {
+                className={`relative border-b border-sol-border/30${holdLeft > 0 ? " inbox-held" : ""}${justStarted ? " animate-inbox-row-in" : ""}${landedIds.has(session._id) ? " inbox-landed" : ""}${collapsed ? " inbox-peek" : ""}`}
+                onDragOver={(e) => {
                   if (!e.dataTransfer.types.includes("codecast/session-id")) return;
+                  const draggedId = adoptDrag.draggedRef.current;
+                  const { zone, top, height } = dropAt(e, draggedId);
+                  if (zone !== "adopt") adoptDrag.leave(session._id);
+                  if (!zone) return; // the drag falls through to the section (filing it)
                   e.preventDefault();
                   e.dataTransfer.dropEffect = "move";
-                  const rect = e.currentTarget.getBoundingClientRect();
-                  const pos = e.clientY < rect.top + rect.height / 2 ? "before" : "after";
-                  setReorderOver((cur) => (cur?.id === session._id && cur.pos === pos ? cur : { id: session._id, pos }));
-                } : undefined}
-                onDragLeave={reorderable ? (e) => {
+                  if (zone === "adopt") {
+                    setDragOverSectionKey(null);
+                    setReorderOver((cur) => (cur?.id === session._id ? null : cur));
+                    return adoptDrag.hover(e, session._id, draggedId!, top, height);
+                  }
+                  setReorderOver((cur) => (cur?.id === session._id && cur.pos === zone ? cur : { id: session._id, pos: zone }));
+                }}
+                onDragLeave={(e) => {
                   if (e.currentTarget.contains(e.relatedTarget as Node)) return;
                   setReorderOver((cur) => (cur?.id === session._id ? null : cur));
-                } : undefined}
+                  adoptDrag.leave(session._id);
+                }}
                 onDragEnd={reorderable ? () => setReorderOver(null) : undefined}
-                onDrop={reorderable ? (e) => {
+                onDrop={(e) => {
                   const draggedId = e.dataTransfer.getData("codecast/session-id");
                   if (!draggedId) return;
-                  e.preventDefault();
-                  const rect = e.currentTarget.getBoundingClientRect();
-                  const pos = e.clientY < rect.top + rect.height / 2 ? "before" : "after";
-                  handleReorderDrop(draggedId, session._id, pos);
-                } : undefined}
+                  const { zone } = dropAt(e, draggedId);
+                  if (zone === "adopt") {
+                    setDragOverSectionKey(null);
+                    adoptDrag.drop(e, session._id, draggedId);
+                  } else if (zone && reorderable) {
+                    e.preventDefault();
+                    handleReorderDrop(draggedId, session._id, zone);
+                  }
+                }}
               >
                 {reorderHere && (
                   <div className={`absolute left-0 right-0 h-0.5 bg-sol-cyan z-10 pointer-events-none ${reorderOver!.pos === "before" ? "top-0" : "bottom-0"}`} />
                 )}
+                {adoptDrag.over?.id === session._id && <AdoptHint over={adoptDrag.over} />}
                 <SessionCard
                   session={session}
                   isSelected={selectedSet.has(session._id)}
@@ -3099,15 +3157,20 @@ function SessionListPanelImpl({
                   onDefer={s.deferSession}
                   onPin={s.pinSession}
                   variant={sectionVariant || "default"}
-                  sectionStatus={SECTION_DECLARED_STATUS[key]}
+                  sectionStatus={INBOX_SECTION_DECLARED_STATUS[key]}
                   forkColorKey={forkColorKeyOf(session)}
                   roleSessions={roleSessionsByLead.get(session._id)}
                   subRow={flatNestParentOf && isUnderRole(session) && flatNestParentOf(session) ? "role" : flat && nestedWorkerIds.has(session._id) ? "worker" : undefined}
+                  underParent={!!flatUnderParent?.has(session._id)}
                   sessionLabel={labelByConv[session._id] ?? null}
+                  priorityRank={chipRankOf(session)}
                   isUnread={!!unreadByConv[session._id]}
                   isFavorite={cardIsFavorite(session)}
-                  {...foldedRunning(standingRoleIdOf(session) ? undefined : globalSubByParent.get(session._id), showSubagents, coarseNow, activeSessionId)}
                 />
+                {cardSubagents(session, subRows)}
+                {key === "browser" && browserTabsByConv.has(session._id) && (
+                  <SessionBrowserTabs tabs={browserTabsByConv.get(session._id)!.tabs} sessionUuid={session.session_id ?? null} />
+                )}
                 {/* The bars stack under their card the way subagent rows do —
                     schedule rows keep the dock roster's full anatomy (name,
                     gist, cadence, countdown, hover verbs); click selects the
@@ -3123,7 +3186,9 @@ function SessionListPanelImpl({
                   mode={cardBars}
                   scheduleRows={viewMode !== "trigger" || key === "dormant" ? scheduleBarRowsFor(session) : []}
                   activeSessionId={activeSessionId}
-                  wake={key === "dormant" ? "parked" : key === "needs_input" ? "claim" : undefined}
+                  wake={key === "needs_input" ? "claim" : undefined}
+                  activity={key === "working" || key === "shipping" || key === "dormant" ? dormantSplit.activity.get(session._id) : undefined}
+                  now={coarseNow}
                   onOpen={handleSelect}
                   onOpenSchedule={openScheduleTarget}
                 />
@@ -3141,7 +3206,9 @@ function SessionListPanelImpl({
                     onClose={handleAnimatedClose}
                     variant={sectionVariant || "default"}
                     subRow={subRowOf(sub)}
+                    underParent
                     sessionLabel={labelByConv[sub._id] ?? null}
+                    priorityRank={chipRankOf(sub)}
                     isUnread={!!unreadByConv[sub._id]}
                     isFavorite={cardIsFavorite(sub)}
                   />
@@ -3207,28 +3274,28 @@ function SessionListPanelImpl({
             <X className="w-3 h-3 text-sol-text-dim group-hover:text-sol-text" />
           </button>
         )}
-        {showViewTabs && <InboxViewPicker value={viewMode} onChange={s.setInboxViewMode} modes={viewModes} />}
-        {/* Modern focused: one Filter menu (labels, projects, the folders
-            worked in most, every folder one step away); every other style
-            keeps the chip row. */}
-        {modernFocused ? (
-          <RailFilterMenu
-            bucketCounts={favoritesView ? favChipCounts!.bucketCounts : bucketCounts}
-            projectCounts={favoritesView ? favChipCounts!.projectCounts : projectCounts}
-            projectPathByName={favoritesView ? favChipCounts!.projectPathByName : projectPathByName}
-            projectActivity={favoritesView ? favChipCounts!.projectActivity : projectActivity}
-            machineCounts={machineChips}
-            dropSessionOnLabel={dropSessionOnLabel}
-          />
-        ) : (
-          <LabelChipsRow
-            bucketCounts={favoritesView ? favChipCounts!.bucketCounts : bucketCounts}
-            projectCounts={favoritesView ? favChipCounts!.projectCounts : projectCounts}
-            projectPathByName={favoritesView ? favChipCounts!.projectPathByName : projectPathByName}
-            machineCounts={machineChips}
-            dropSessionOnLabel={dropSessionOnLabel}
-          />
-        )}
+        {/* Filter, Group and Sort: what the list holds, its sections, and the
+            order inside each. Which sessions show (the team's, old ones) is
+            the Filter menu's Show section. */}
+        <RailFilterMenu
+          bucketCounts={bucketCounts}
+          projectCounts={projectCounts}
+          projectPathByName={projectPathByName}
+          projectActivity={projectActivity}
+          machineCounts={machineChips}
+          workspaceCounts={workspaceChips}
+          priorityCounts={!topNOn ? NO_PRIORITY_CHIPS : priorityCounts}
+          dropSessionOnLabel={dropSessionOnLabel}
+          cardsFor={cardsFor}
+          showTeam={!favoritesView}
+          teamScope={inboxScope === "team"}
+          onTeamScope={(on) => s.updateClientUI({ inbox_scope: on ? "team" : "mine" })}
+          oldCount={!favoritesView ? oldCount : 0}
+          showOld={showAllSessions}
+          onShowOld={(on) => s.setShowOldSessions(on)}
+        />
+        {showViewTabs && <InboxGroupMenu value={arrangeGroup} groups={groupOptions} onChange={s.setInboxGroup} noProject={noProject} onNoProject={s.setInboxNoProject} />}
+        {showViewTabs && <InboxSortMenu value={arrangeSort} sorts={sortOptions} direction={arrangeHasDirection({ group: arrangeGroup, sort: arrangeSort })} oldestFirst={arrangeOldestFirst} onChange={s.setInboxSort} onOldestFirst={s.setInboxOldestFirst} />}
         {/* The rail header's tools: the blocked-fleet alert when there is
             one, then one menu for how the list is shown (team scope,
             subagents, old sessions, the bars under cards, favorites). The
@@ -3245,7 +3312,7 @@ function SessionListPanelImpl({
               data-cc-keep
               data-blocked-pill={blockedHasNonSub ? "alert" : "workers"}
               onClick={openBlockedBanner}
-              title={
+              aria-label={
                 blockedHasNonSub
                   ? `${blockedSessions.length} session${blockedSessions.length === 1 ? "" : "s"} blocked on usage, login, connection, API errors, a full context window, or safety review — view blockers`
                   : `${blockedSessions.length} subagent worker${blockedSessions.length === 1 ? "" : "s"} blocked — view them`
@@ -3256,22 +3323,20 @@ function SessionListPanelImpl({
                   : "flex items-center gap-1 px-1.5 py-[3px] rounded-[5px] text-meta text-sol-text-dim border border-sol-border/60 hover:text-sol-text hover:border-sol-border transition-colors modern:h-6 modern:rounded-control modern:px-2 modern:py-0"
               }
             >
-              <svg className="w-2.5 h-2.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
-                <path d="M6 3h12M6 21h12M8 3v3.5c0 2 4 4 4 5.5s-4 3.5-4 5.5V21M16 3v3.5c0 2-4 4-4 5.5s4 3.5 4 5.5V21" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
+              <Mark id={blockedHasNonSub ? "inbox.blocked" : "inbox.blocked_workers"}>
+                <svg className="w-2.5 h-2.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
+                  <path d="M6 3h12M6 21h12M8 3v3.5c0 2 4 4 4 5.5s-4 3.5-4 5.5V21M16 3v3.5c0 2-4 4-4 5.5s4 3.5 4 5.5V21" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </Mark>
               {blockedSessions.length}
             </button>
           )}
           <InboxViewOptions
-            showTeam={!favoritesView}
-            teamScope={inboxScope === "team"}
-            onTeamScope={(on) => s.updateClientUI({ inbox_scope: on ? "team" : "mine" })}
             subagentCount={!favoritesView ? totalSubagentCount : 0}
-            showSubagents={showSubagents}
-            onShowSubagents={(on) => s.updateClientUI({ show_subagents: on })}
-            oldCount={!favoritesView ? oldCount : 0}
-            showOld={showAllSessions}
-            onShowOld={(on) => s.setShowOldSessions(on)}
+            subagentRows={subagentRows}
+            onSubagentRows={(value) => s.updateClientUI({ subagent_rows: value })}
+            subagentFilter={subagentFilter}
+            onSubagentFilter={(value) => s.updateClientUI({ subagent_filter: value })}
             showCardBars={!favoritesView && (scheduleRowsView.length > 0 || anyLiveBars)}
             cardBars={cardBars}
             onCardBars={(value) => s.updateClientUI({ card_bars: value })}
@@ -3286,14 +3351,14 @@ function SessionListPanelImpl({
       <div className="relative flex-1 min-h-0">
       {/* Rows keep the sticky section heading's height clear when scrolled
           to. */}
-      <div ref={scrollContainerRef} className="h-full overflow-y-auto scrollbar-auto [&_[data-session-id]]:scroll-mt-8">
+      <div ref={scrollContainerRef} className="h-full overflow-y-auto scrollbar-auto [&_[data-session-id]]:scroll-mt-8 [&_[data-sv-subagent-row]]:scroll-mt-8">
         {favoritesView ? (
           favoriteGroups && favoriteGroups.count > 0 ? (
             <>
-              {renderSection("Pinned", favoriteGroups.pinned, "text-sol-magenta", undefined, undefined, { key: "favpinned" })}
+              {renderSection(t("Pinned"), favoriteGroups.pinned, "text-sol-magenta", undefined, undefined, { key: "favpinned" })}
               {favoriteGroups.projectGroups.map(({ name, items }) => (
                 <div key={`fav-${name}`}>
-                  {renderSection(name, items, name === "other" ? "text-sol-text-dim" : getLabelColor(name).text, undefined, undefined, { key: `favproj_${name}` })}
+                  {renderSection(projectHeading(name), items, name === "other" ? "text-sol-text-dim" : getLabelColor(name).text, undefined, undefined, { key: `favproj_${name}` })}
                 </div>
               ))}
             </>
@@ -3302,12 +3367,12 @@ function SessionListPanelImpl({
               <Star className="w-6 h-6 text-sol-yellow/40" />
               <div className="text-sm font-medium text-sol-text-muted">
                 {s.activeProjectFilter
-                  ? s.chipFilterExclude ? "No favorites outside this project" : "No favorites in this project"
+                  ? s.projectFilterExclude ? "No favorites outside this project" : "No favorites in this project"
                   : "No favorites yet"}
               </div>
               <div className="text-meta text-sol-text-dim max-w-[220px] leading-relaxed">
                 {s.activeProjectFilter
-                  ? s.chipFilterExclude
+                  ? s.projectFilterExclude
                     ? "Every kept session lives in the excluded project. Clear the filter to see them."
                     : "Clear the project filter to see every kept session."
                   : "Star a conversation to keep it here for later — it stays no matter how old it gets, and it’s one keystroke to jump back in."}
@@ -3379,13 +3444,13 @@ function SessionListPanelImpl({
                 long it has sat; pin a card to hold it out of the sweep. */}
             {staleListOpen && (
               <div className="border-t border-sol-yellow/20">
-                {renderSection("Would be dismissed", staleSessions, "text-sol-yellow", undefined, true, { key: "stale_review" })}
+                {renderSection(t("Would be dismissed"), staleSessions, "text-sol-yellow", undefined, true, { key: "stale_review" })}
               </div>
             )}
           </div>
         )}
         {flatView ? (
-          renderSection("All", flatList, "text-sol-cyan", undefined, true, { reorderable: viewMode === "time" })
+          renderSection(t("All"), flatShown, "text-sol-cyan", undefined, true, { key: "all", reorderable: viewMode === "time" })
         ) : viewMode === "bucket" && bucketView ? (
         <>
         {bucketView.labelGroups.map(({ bucket, items }) => (
@@ -3397,7 +3462,7 @@ function SessionListPanelImpl({
             Dropping a card here strips its label (back to its own project). */}
         {bucketView.projectGroups.map(({ name, items }) => (
           <div key={`proj-${name}`}>
-            {renderSection(name, items, name === "other" ? "text-sol-text-dim" : getLabelColor(name).text, undefined, undefined, { key: `bucketproj_${name}`, onDropSession: (ids) => labelSessions(ids, null) })}
+            {renderSection(projectHeading(name), items, name === "other" ? "text-sol-text-dim" : getLabelColor(name).text, undefined, undefined, { key: `bucketproj_${name}`, onDropSession: (ids) => labelSessions(ids, null) })}
           </div>
         ))}
         </>
@@ -3406,7 +3471,7 @@ function SessionListPanelImpl({
         {PLAN_TIERS.map((tier) => {
           const groups = planView.planGroups.filter((g) => planTierOf(g.standing.state) === tier);
           if (!groups.length) return null;
-          const tierCollapsed = planTierFolded(tier, s.collapsedSections);
+          const tierCollapsed = planTierFolded(tier, folds);
           return (
             <div key={tier}>
               <PlanTierHeader tier={tier} count={groups.length} collapsed={tierCollapsed} onToggle={() => s.toggleCollapsedSection(planTierKey(tier))} />
@@ -3419,7 +3484,7 @@ function SessionListPanelImpl({
                   progress={group.plan?.progress}
                   movedAt={group.standing.movedAt}
                   now={coarseNow}
-                  status={tier === "quiet" ? PLAN_STATE_STATUS[group.standing.state].status : undefined}
+                  state={tier === "quiet" ? group.standing.state : undefined}
                   active={!!focusedId && group.items.some((x) => x._id === focusedId)}
                   onClick={() => handleSelect(group.items[0])}
                 />
@@ -3441,7 +3506,7 @@ function SessionListPanelImpl({
         {/* Plans with open work that no session here is on: folded until opened. */}
         <RestingPlans
           plans={planView.restingPlans}
-          collapsed={!s.collapsedSections.plan_resting_open}
+          collapsed={!folds.plan_resting_open}
           onToggle={() => s.toggleCollapsedSection("plan_resting_open")}
           onOpen={(plan) => router.push(`/plans/${plan._id}`)}
           now={coarseNow}
@@ -3450,10 +3515,12 @@ function SessionListPanelImpl({
             view uses for unlabeled sessions. */}
         {planView.projectGroups.map(({ name, items }) => (
           <div key={`planproj-${name}`}>
-            {renderSection(name, items, name === "other" ? "text-sol-text-dim" : getLabelColor(name).text, undefined, undefined, { key: `planproj_${name}` })}
+            {renderSection(projectHeading(name), items, name === "other" ? "text-sol-text-dim" : getLabelColor(name).text, undefined, undefined, { key: `planproj_${name}` })}
           </div>
         ))}
         </>
+        ) : viewMode === "browser" && browserView ? (
+          renderSection(t("Browser"), browserView, "text-sol-cyan", undefined, true, { key: "browser", icon: <Globe className="w-3 h-3 shrink-0" /> })
         ) : viewMode === "machine" && machineView ? (
         <>
         {machineView.machineGroups.map(({ deviceId, items }) => {
@@ -3473,7 +3540,7 @@ function SessionListPanelImpl({
             every lens shares. */}
         {machineView.projectGroups.map(({ name, items }) => (
           <div key={`machineproj-${name}`}>
-            {renderSection(name, items, name === "other" ? "text-sol-text-dim" : getLabelColor(name).text, undefined, undefined, { key: `machineproj_${name}` })}
+            {renderSection(projectHeading(name), items, name === "other" ? "text-sol-text-dim" : getLabelColor(name).text, undefined, undefined, { key: `machineproj_${name}` })}
           </div>
         ))}
         </>
@@ -3483,10 +3550,10 @@ function SessionListPanelImpl({
           const role = roleId ? rolesById.get(roleId) : undefined;
           return (
             <div key={key}>
-              {renderSection(label, items, role || userId ? "text-sol-text" : orgLensView.mode === "goal" && key.startsWith("goal:") ? "text-sol-violet" : "text-teal-400", undefined, undefined, {
+              {renderSection(orgLensView.mode === "project" && key === "other" ? projectHeading(label) : label, items, role || userId ? "text-sol-text" : orgLensView.mode === "project" && key === "other" ? "text-sol-text-dim" : orgLensView.mode === "goal" && key.startsWith("goal:") ? "text-sol-violet" : "text-teal-400", undefined, undefined, {
                 key: `${orgLensView.mode}_${key}`,
                 monoLabel: true,
-                icon: role ? <RoleFace role={role} size={14} className="shrink-0" /> : userId ? <OwnerAvatar name={label} image={image} size="w-3.5 h-3.5" /> : undefined,
+                icon: role ? <RoleFace role={role} size={14} className="shrink-0" /> : userId ? <OwnerAvatar name={label} image={image} size="w-3.5 h-3.5" /> : key.startsWith("project:") ? <ProjectGroupMark id={key.slice(8)} /> : undefined,
                 ...groupTally(items),
               })}
             </div>
@@ -3496,7 +3563,7 @@ function SessionListPanelImpl({
             every lens shares. */}
         {orgLensView.projectGroups.map(({ name, items }) => (
           <div key={`${orgLensView.mode}proj-${name}`}>
-            {renderSection(name, items, name === "other" ? "text-sol-text-dim" : getLabelColor(name).text, undefined, undefined, { key: `${orgLensView.mode}proj_${name}` })}
+            {renderSection(projectHeading(name), items, name === "other" ? "text-sol-text-dim" : getLabelColor(name).text, undefined, undefined, { key: `${orgLensView.mode}proj_${name}` })}
           </div>
         ))}
         </>
@@ -3509,7 +3576,8 @@ function SessionListPanelImpl({
             dedicated page; clicking a sub row opens that session. A trigger
             with no visible sessions keeps its row: the trigger is the citizen,
             its work may be folded away or not yet run. */}
-        {triggerView.triggerGroups.map(({ key, row, items }) => {
+        {triggerView.triggerGroups.map(({ key, row, items: groupItems }) => {
+          const items = arranged(groupItems);
           // A recurring trigger can drive hundreds of runs: its sub rows take
           // from the same per-section cap and global budget as every section,
           // keeping the active row mounted past the cap.
@@ -3541,6 +3609,7 @@ function SessionListPanelImpl({
                   onPin={s.pinSession}
                   forkColorKey={forkColorKeyOf(session)}
                   sessionLabel={labelByConv[session._id] ?? null}
+                  priorityRank={chipRankOf(session)}
                   isUnread={!!unreadByConv[session._id]}
                   isFavorite={cardIsFavorite(session)}
                   subRow="trigger"
@@ -3564,9 +3633,9 @@ function SessionListPanelImpl({
         })}
         {/* Sessions no trigger drives group by project — the same fallback tier
             the label and plan views use. */}
-        {triggerView.projectGroups.map(({ name, items }) => (
+        {arrangeGroups(triggerView.projectGroups).map(({ name, items }) => (
           <div key={`trigproj-${name}`}>
-            {renderSection(name, items, name === "other" ? "text-sol-text-dim" : getLabelColor(name).text, undefined, undefined, { key: `trigproj_${name}` })}
+            {renderSection(projectHeading(name), items, name === "other" ? "text-sol-text-dim" : getLabelColor(name).text, undefined, undefined, { key: `trigproj_${name}` })}
           </div>
         ))}
         </>
@@ -3579,21 +3648,32 @@ function SessionListPanelImpl({
             opens the full-width answer view anchored on that question, and
             answering advances to the next — same flow for one or many. */}
         <InboxDecisionQueue
-          collapsed={!!s.collapsedSections.questions}
+          collapsed={!!folds.questions}
           onToggle={() => s.toggleCollapsedSection("questions")}
           activeSessionId={activeSessionId}
           extraSessions={statusQuestions}
-          onSelectSession={handleQuestionSelect}
+          onSelectSession={handleSelect}
           matches={chipMatchesId}
+          priorityPlaceOf={priorityPlaceOf ?? undefined}
+          arrange={arranged}
         />
-        {renderSection("Pinned", statusPinned, "text-sol-magenta", undefined, undefined, { floor: true, count: countOf(statusPinned, pinned, placed.counts.pinned) })}
-        {renderSection("New", statusNew, "text-sol-blue", undefined, undefined, { key: "new", floor: true, count: countOf(statusNew, newSessions, placed.counts.newSessions) })}
+        {renderSection(t("Pinned"), statusPinned, "text-sol-magenta", undefined, undefined, { key: "pinned", floor: true, count: countOf(statusPinned, pinned, "pinned") })}
+        {renderSection(t("New"), statusNew, "text-sol-blue", undefined, undefined, { key: "new", floor: true, count: countOf(statusNew, newSessions, "newSessions") })}
         {/* Needs You, Done and Dormant take a dragged card: the drop is the
             user's rest verdict (setSessionRest), the same stamp the context
             menu and the dormant chord write. Working is not a target — nobody
             can file a row as "the agent is producing". */}
-        {renderSection("Needs You", statusNeedsInput, "text-sol-yellow", undefined, undefined, { key: "needs_input", floor: true, count: countOf(statusNeedsInput, needsInput, placed.counts.needsInput), onDropSession: dropSessionOnRest.needs_input })}
-        {renderSection(STOPPED_SECTION.label, filteredStopped, "text-sol-red", undefined, undefined, {
+        {renderSection(t("Needs You"), statusNeedsInput, "text-sol-yellow", undefined, undefined, {
+          key: "needs_input",
+          floor: true,
+          // Each shared blocker card counts once, in place of its sessions.
+          count: (countOf(allNeedsInput, needsInput, "needsInput") ?? allNeedsInput.length) - (allNeedsInput.length - statusNeedsInput.length) + sharedBlockers.length,
+          onDropSession: dropSessionOnRest.needs_input,
+          lead: sharedBlockers.length > 0 && sharedBlockers.map((group) => (
+            <SharedBlockerCard key={group.key} group={group} activeSessionId={activeSessionId} onOpen={handleSelect} />
+          )),
+        })}
+        {renderSection(t(STOPPED_SECTION.label), statusStopped, "text-sol-red", undefined, undefined, {
           key: "hosted_stopped",
           floor: true,
           headerAction: <RetryStoppedButton rows={filteredStopped} />,
@@ -3601,14 +3681,16 @@ function SessionListPanelImpl({
         {/* Sections read top-down as "who acts next": you (Questions, Needs
             Input, Done to review), the agent right now (Working), then a
             machine event (Dormant). Nothing below Dormant is anyone's move. */}
-        {renderSection("Done", statusDone, "text-sol-cyan", undefined, undefined, { floor: true, count: countOf(statusDone, done, placed.counts.done), onDropSession: dropSessionOnRest.done })}
-        {renderSection("Working", statusWorking, "text-sol-green", "working", undefined, { floor: true, count: countOf(statusWorking, working, placed.counts.working) })}
-        {/* Dormant is the section nobody needs to watch: one quiet line per
-            session (the compact list's layout, whatever the person's own
-            setting) plus the line saying what wakes it and when. */}
+        {renderSection(t("Done"), statusDone, "text-sol-cyan", undefined, undefined, { key: "done", floor: true, count: countOf(statusDone, done, "done"), onDropSession: dropSessionOnRest.done })}
+        {renderSection(t("Working"), railWorking, "text-sol-green", "working", undefined, { key: "working", floor: true, count: plus(countOf(statusWorking, working, "working"), movedWeight(dormantSplit.working)) })}
+        <div className="inbox-compact" data-dormant-section>{/* Shipping and Sleeping: one quiet compact line per session, whatever the layout. */}
+          <div data-sv-rail>
+            {renderSection(t("Shipping"), railShipping, "text-sol-text-muted", "shipping", undefined, { key: "shipping", floor: true, count: countOf(statusDormant, dormant, "dormant") === undefined ? undefined : movedWeight(dormantSplit.shipping) })}
+          </div>
+        </div>
         <div className="inbox-compact" data-dormant-section>
           <div data-sv-rail>
-            {renderSection("Dormant", statusDormant, "text-sol-text-dim", undefined, undefined, { key: "dormant", floor: true, count: countOf(statusDormant, dormant, placed.counts.dormant), onDropSession: dropSessionOnRest.dormant })}
+            {renderSection(t("Sleeping"), railSleeping, "text-sol-text-dim", undefined, undefined, { key: "dormant", floor: true, count: plus(countOf(statusDormant, dormant, "dormant"), snoozedWeight - movedWeight([...dormantSplit.working, ...dormantSplit.shipping])), onDropSession: dropSessionOnRest.dormant })}
           </div>
         </div>
         </>
@@ -3619,33 +3701,13 @@ function SessionListPanelImpl({
           </div>
         )}
         {renderHiddenBucket({
-          label: "Snoozed",
-          items: filteredSnoozed,
-          expanded: openBuckets.snoozed,
-          onToggle: () => setOpenBuckets((o) => ({ ...o, snoozed: !o.snoozed })),
-          variant: "snoozed",
-          onKill: handleKillStashed,
-        })}
-        {renderHiddenBucket({
-          label: "Stashed",
+          label: t("Stashed"),
           items: filteredStashed,
           expanded: openBuckets.stashed,
           onToggle: () => setOpenBuckets((o) => ({ ...o, stashed: !o.stashed })),
           variant: "stashed",
           onKill: handleKillStashed,
-          headerAction: (
-            <button
-              onClick={handleKillAllStashed}
-              className={`px-1.5 py-0.5 rounded text-mark font-semibold uppercase tracking-wider transition-all shrink-0 modern:h-6 modern:rounded-control modern:px-2 modern:py-0 modern:text-meta modern:font-medium modern:normal-case modern:tracking-normal ${
-                killAllArmed
-                  ? "text-sol-bg bg-sol-red hover:bg-sol-red/90"
-                  : "text-sol-text-dim opacity-40 hover:opacity-100 hover:text-sol-red hover:bg-sol-red/10"
-              }`}
-              title="Kill all stashed"
-            >
-              {killAllArmed ? `Kill ${filteredStashed.length}?` : "Kill all"}
-            </button>
-          ),
+          killLive: true,
         })}
         {renderHiddenBucket({
           // "Closed" names the card's own gesture, Close, which files the
@@ -3658,7 +3720,7 @@ function SessionListPanelImpl({
           // shouldShowInInbox filter, so a `cast kill`ed row keeps arriving
           // here. See inboxFilters.ts on why conflating the stashed and the
           // closed loses the one difference that matters operationally.
-          label: "Closed",
+          label: t("Closed"),
           items: filteredDismissed,
           expanded: openBuckets.dismissed,
           onToggle: () => setOpenBuckets((o) => ({ ...o, dismissed: !o.dismissed })),
@@ -3666,6 +3728,7 @@ function SessionListPanelImpl({
           // A closed row's X is a Kill like the menu's (its review, a role seat's retire
           // question); a killed row's X only takes it off the list, as before.
           onKill: handleCloseShelfX,
+          killLive: true,
           // The rows above are this replica's cached kills (recent by kill time)
           // plus what the shelf already paged in; older or never-cached kills
           // are one click away. Chip filters apply to shelf rows like any other.
@@ -3721,7 +3784,11 @@ function SessionListPanelImpl({
       <CursorPopover state={characterPicker}>
         {(rows) => <CharacterPicker rows={rows} onDone={closeCharacterPicker} />}
       </CursorPopover>
+      <CursorPopover state={repoIconPicker}>
+        {(row) => <RepoIconPicker session={row} onDone={repoIconPicker.close} />}
+      </CursorPopover>
       {closedKill.dialog}
+      {liveKill.dialog}
       <ContextMenu state={sessionCtxMenu}>
         {({ session, isForeign, sessions }) => sessions.length > 1 ? (
           <BulkSessionMenuItems
@@ -3747,7 +3814,12 @@ function SessionListPanelImpl({
               if (at) characterPicker.openAt(at.x, at.y, sessions);
             }}
             onRename={() => useInboxStore.getState().openSessionRename(session)}
-            extra={!isForeign ? <MoveToDeviceSubmenu sessions={[session]} /> : null}
+            extra={!isForeign ? (
+              <>
+                <RepoIconMenuItem session={session} onOpen={() => { const at = sessionCtxMenu.menu; sessionCtxMenu.close(); if (at) repoIconPicker.openAt(at.x, at.y, session); }} />
+                <MoveToDeviceSubmenu sessions={[session]} />
+              </>
+            ) : null}
           />
         )}
       </ContextMenu>

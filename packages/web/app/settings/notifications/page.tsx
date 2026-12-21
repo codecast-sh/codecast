@@ -12,6 +12,9 @@ import { SettingsOptionGroup, SettingsPanel, SettingsRow, SettingsSection } from
 import { useOsPermission } from "../../../hooks/useOsPermissions";
 import { PermissionRow } from "../../../components/permissions/PermissionRow";
 import { peopleOf } from "@codecast/shared/team/memberKind";
+import { SESSION_IDLE_DEFAULT, decisionAreasPushOn, decisionPrefPins, decisionPushOn } from "@codecast/shared/contracts";
+import { SessionNotifySettings } from "../../../components/settings/SessionNotifySettings";
+import { PriorityFocusRows } from "../../../components/settings/PriorityFocusRows";
 
 /* This device's OS-level permission (System Settings / browser site
  * permission) — a separate axis from the in-app prefs below: with it off,
@@ -21,7 +24,7 @@ function DevicePermissionRow() {
   return <PermissionRow kind="notifications" readiness={readiness} onChange={refresh} />;
 }
 
-type NotifType = "team_session_start" | "mention" | "permission_request" | "session_idle" | "session_idle_digest" | "session_error" | "task_activity" | "doc_activity" | "plan_activity" | "artifact_activity" | "chat_activity" | "email_notifications" | "task_status_changes" | "machine_alerts";
+type NotifType = "team_session_start" | "mention" | "permission_request" | "session_idle" | "session_idle_digest" | "session_error" | "task_activity" | "doc_activity" | "plan_activity" | "artifact_activity" | "chat_activity" | "email_notifications" | "task_status_changes" | "machine_alerts" | "decision" | "decision_areas" | "agent_notice";
 
 const NOTIF_SECTIONS = [
   {
@@ -33,6 +36,7 @@ const NOTIF_SECTIONS = [
       { key: "session_idle_digest" as NotifType, label: "Hourly digest", desc: "Fold sessions waiting for input into one alert an hour instead of one each" },
       { key: "session_error" as NotifType, label: "Session errors", desc: "When a session encounters an error" },
       { key: "permission_request" as NotifType, label: "Permission requests", desc: "When a session needs your approval" },
+      { key: "agent_notice" as NotifType, label: "Agent alerts", desc: "When an agent in one of your sessions alerts you directly" },
       { key: "machine_alerts" as NotifType, label: "Machine alerts", desc: "When a machine running your agents stays under heavy load" },
     ],
   },
@@ -41,6 +45,8 @@ const NOTIF_SECTIONS = [
     icon: MessageSquare,
     items: [
       { key: "mention" as NotifType, label: "Mentions", desc: "When someone @mentions you" },
+      { key: "decision" as NotifType, label: "Decisions", desc: "When an agent's card waits on you, or a decision is passed or escalated to you" },
+      { key: "decision_areas" as NotifType, label: "Decisions in your areas", desc: "When a teammate's decision is given to you because you cover its project" },
       { key: "artifact_activity" as NotifType, label: "Published pages", desc: "When someone comments on a page you published" },
       { key: "chat_activity" as NotifType, label: "Team chat", desc: "Thread replies, @here, and every post in channels you set to All new posts (a direct @you rides Mentions)" },
     ],
@@ -61,7 +67,7 @@ const NOTIF_SECTIONS = [
  * (convex threadReads.ts taskCommentIsNews): a person's comment and an
  * @mention always do; the level decides the rest of an agent's. */
 const AGENT_COMMENT_LEVELS = [
-  { value: "needs_person", label: "When they need you", description: "Blockers, handoffs and verdicts, and comments that @mention you. Progress notes stay on the task." },
+  { value: "needs_person", label: "When they need you", description: "Blockers, handoffs and verdicts, and comments that @mention you. Progress notes and flow steps' reports stay on the task." },
   { value: "all", label: "Everything", description: "Every agent comment on a task you follow, progress notes included." },
   { value: "none", label: "Never", description: "Only people and @mentions reach you. The task page keeps the agent's record." },
 ];
@@ -70,9 +76,10 @@ const DEFAULT_PREFS = {
   team_session_start: true,
   mention: true,
   permission_request: true,
-  session_idle: true,
+  session_idle: SESSION_IDLE_DEFAULT,
   session_idle_digest: true,
   session_error: true,
+  agent_notice: true,
   task_activity: true,
   doc_activity: true,
   plan_activity: true,
@@ -93,6 +100,11 @@ export default function NotificationsSettingsPage() {
   const machineWidePresence = (user as any)?.machine_wide_presence ?? true;
 
   const getPref = useCallback((key: NotifType) => {
+    // Unset, Decisions reads as Mentions, the switch decisions rode before
+    // they had their own. It stays out of DEFAULT_PREFS so saving another
+    // switch never writes it down for someone who has not touched it.
+    if (key === "decision") return decisionPushOn(prefs);
+    if (key === "decision_areas") return decisionAreasPushOn(prefs);
     return (prefs as any)?.[key] ?? DEFAULT_PREFS[key];
   }, [prefs]);
 
@@ -110,8 +122,10 @@ export default function NotificationsSettingsPage() {
 
   const handleToggleType = useCallback((type: NotifType) => {
     const current = { ...DEFAULT_PREFS, ...prefs };
-    updatePrefs({ notification_preferences: { ...current, [type]: !((current as any)[type] ?? true) } });
-  }, [prefs, updatePrefs]);
+    // Flipping a switch another still follows pins the follower where it reads
+    // now, so muting mentions no longer mutes decisions (decisionPrefPins).
+    updatePrefs({ notification_preferences: { ...current, ...decisionPrefPins(prefs, type), [type]: !getPref(type) } });
+  }, [prefs, updatePrefs, getPref]);
 
   const handleToggleMute = useCallback((memberId: Id<"users">) => {
     const isMuted = mutedMembers.includes(memberId);
@@ -181,6 +195,7 @@ export default function NotificationsSettingsPage() {
                   />
                 </SettingsRow>
               ))}
+              {section.title === "Sessions" && <PriorityFocusRows />}
             </SettingsSection>
           ))}
 
@@ -200,6 +215,8 @@ export default function NotificationsSettingsPage() {
               options={AGENT_COMMENT_LEVELS}
             />
           </SettingsSection>
+
+          <SessionNotifySettings />
 
           {/* Per-member muting */}
           {otherMembers && otherMembers.length > 0 && (

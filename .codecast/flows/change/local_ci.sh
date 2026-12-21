@@ -1,0 +1,86 @@
+# Local CI on the direct path (.codecast/flows/change.cast): CI's own checks (scripts/ci/local.ts), run on this machine
+# on the change the round froze, beside Check and the review. Nothing lands red from here:
+#   exit 0  green; or no verdict (a step hung or timed out, the run has no worktree here), carried on, since CI on main
+#           judges the change once it lands; or back from a fix that changed nothing, when no test that failed is shown
+#           to be the change's (scripts/ci/local-main-check.ts asks main's CI, then runs each failing file on main)
+#   exit 1  red: the session the change came from fixes it, and Local CI runs again; back from a fix that changed
+#           nothing, red again when a failing test passes on main (ct-112846: the session's word no longer carries it),
+#           while main is where that round ran it; on a newer main, Local CI runs again in full
+# Land pushes the change rebased onto the newest main, so a change whose branch is behind runs in a scratch workspace
+# holding exactly that tree. Run as committed, a branch cut before main fixed a red whole-tree guard (a ratchet) failed
+# on main's old red, and its session spent its fix turns arguing the failure was not its own (ct-111729). Where the
+# rebase conflicts, the change runs as committed and Land sends the conflict back. The flow is read as the default
+# branch has it, so this applies to every branch at once; the script's own variables are braced, since the runner
+# expands a bare $name from the run's context.
+carry() { [ -z "$1" ] || echo "$1"; [ -z "$CAST_STATION_OUTCOME" ] || echo carried > "$CAST_STATION_OUTCOME"; exit 0; }
+wt="$(cast ws path $worktree 2>/dev/null)"
+{ [ -n "$wt" ] && cd "$wt"; } || carry "Local CI did not run: the run has no worktree on this machine. CI on main judges the change once it lands."
+# Back from a fix that changed nothing, the last local-ci.json is the only record of that round, so it is read before
+# the rm below; a red one's failing test files are judged against main. It counts only when it judged this change
+# (local-ci.head): a round that waited out its slot never ran, and left an older round's results behind. The change
+# is its patch (git patch-id of its diff from where it leaves main), never its commit: every round freezes the change
+# again onto the newest main, a new commit each time, so a head never matched the last round's and an unchanged
+# change ran Local CI in full every round, red on the same load-only timeouts until its fixes ran out (ct-114137).
+change_head="$(git diff "$(git merge-base "origin/$default_branch" HEAD 2>/dev/null)" HEAD 2>/dev/null | git patch-id --stable | cut -d' ' -f1)"
+# The same change on a newer main is not the same round, though: main may have fixed a file it failed then. So the
+# round also records the main it ran on (local-ci.main), and a red from the check counts only on that main.
+main_head="$(git rev-parse "origin/$default_branch" 2>/dev/null)"
+if [ "$sent_back_from" = checks_fix ] && [ "$checks_fix.moved" = false ] && [ -n "${change_head}" ] \
+  && [ "$(cat "$run_dir/local-ci.head" 2>/dev/null)" = "${change_head}" ]; then
+  [ -f scripts/ci/local-main-check.ts ] || carry "The fix changed nothing in the change, and its tree predates the check against main, so Local CI does not hold the change, and CI on main judges it once it lands."
+  bun scripts/ci/local-main-check.ts --json "$run_dir/local-ci.json" --onto "origin/$default_branch" --scratch "localci-main-${wt##*/}" --task "$task_id"
+  checked=$?
+  [ "${checked}" -eq 0 ] && carry ""
+  [ "${checked}" -eq 1 ] && [ "$(cat "$run_dir/local-ci.main" 2>/dev/null)" = "${main_head}" ] && exit 1
+  [ "${checked}" -eq 1 ] || carry "The check against main gave no verdict, so Local CI does not hold the change, and CI on main judges it once it lands."
+  echo "Main moved since the round that found these failures, so Local CI runs again in full on the newest main."
+fi
+[ -f scripts/ci/local.ts ] || carry "Local CI did not run: this change's tree has no scripts/ci/local.ts. CI on main judges the change once it lands."
+rm -f "$run_dir/local-ci.json"
+echo "${change_head}" > "$run_dir/local-ci.head"
+echo "${main_head}" > "$run_dir/local-ci.main"
+base=$diff_base
+onto="${base:-origin/$default_branch}"
+
+# One scratch name per change, so a tree a killed run left behind is cleared by the next run.
+scratch="localci-${wt##*/}"
+scratch_log="$run_dir/local-ci-tree.log"
+drop_scratch() {
+  cd "${wt}" || return 0
+  cast ws destroy "${scratch}" >> "${scratch_log}" 2>&1
+  git branch -D "codecast/${scratch}" >> "${scratch_log}" 2>&1
+  return 0
+}
+if ! git merge-base --is-ancestor "${onto}" HEAD 2>/dev/null; then
+  head_sha="$(git rev-parse HEAD)"
+  : > "${scratch_log}"
+  drop_scratch
+  if cast ws acquire "${scratch}" --branch "codecast/${scratch}" --no-ports >> "${scratch_log}" 2>&1 \
+    && scratch_dir="$(cast ws path "${scratch}" 2>/dev/null)" && [ -n "${scratch_dir}" ] && cd "${scratch_dir}"; then
+    trap drop_scratch EXIT
+    trap 'exit 143' TERM INT
+    # Detached at the change's head, the workspace branch goes at once; no hook of the repo runs on these moves.
+    if git -c core.hooksPath=/dev/null checkout -q --detach "${head_sha}" >> "${scratch_log}" 2>&1 \
+      && git branch -D "codecast/${scratch}" >> "${scratch_log}" 2>&1 \
+      && git -c core.hooksPath=/dev/null rebase -q "${onto}" >> "${scratch_log}" 2>&1; then
+      { bun install --frozen-lockfile || bun install; } >> "${scratch_log}" 2>&1
+      echo "Local CI ran on this change rebased onto ${onto} ($(git rev-parse --short HEAD)), the tree Land pushes."
+    else
+      git -c core.hooksPath=/dev/null rebase --abort >> "${scratch_log}" 2>&1
+      cd "${wt}" || exit 2
+      drop_scratch
+      trap - EXIT
+      echo "Local CI ran on this change as committed, on its older base: it does not rebase cleanly onto ${onto}, so a failure ${onto} has fixed since can show here."
+    fi
+  else
+    cd "${wt}" || exit 2
+    drop_scratch
+    echo "Local CI ran on this change as committed, on its older base: no scratch workspace could be made (${scratch_log}), so a failure ${onto} has fixed since can show here."
+  fi
+fi
+
+bun scripts/ci/local.ts --no-typecheck --committed --base "${onto}" --budget 20 --json "$run_dir/local-ci.json"
+code=$?
+[ "$code" -eq 1 ] && [ ! -s "$run_dir/local-ci.json" ] && code=2
+[ "$code" -eq 2 ] && carry "Local CI gave no verdict (a step hung, timed out or crashed), so the change goes on; CI on main judges it once it lands."
+exit "$code"

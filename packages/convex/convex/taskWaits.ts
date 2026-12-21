@@ -38,13 +38,13 @@ import { dependentRefs, taskByRef, taskLookups } from "./lib/taskGraph";
 import { prByNumber } from "./lib/gitRefs";
 import { waitTargetValidator } from "./lib/taskWaitValidator";
 import { decisionByShortId, linkTask, STORED, taskRepositories, writeWaits } from "./lib/waitWrite";
+import { escalateIfWaitedOn } from "./lib/cardWaiters";
 import {
   heldWaitsAnswer,
   ownerOf,
   parkingSession,
   parkOn,
   setterOwed,
-  taskName,
   tellSetters,
   tellSettersClosed,
   tellSettersFailed,
@@ -53,8 +53,11 @@ import {
   type Removed,
   type Skip,
 } from "./lib/waitSetters";
+import { taskName } from "./lib/taskName";
 import { emitNotification } from "./notificationRouter";
+import { tellTaskWaiters } from "./lib/waitingOn";
 import { insertTaskComment } from "./tasks";
+import { settleIncidentRuns } from "./flowStops";
 import { answerLabel, userMayRead, verdictOfRow, type Verdict } from "./sessionDecisions";
 import {
   isTerminalTaskStatus,
@@ -309,6 +312,11 @@ export async function addWaitCore(
   }
   if (wait.kind === "time" && !check.met) {
     await ctx.scheduler.runAt(wait.at, internal.taskWaits.settleTimeWait, { task_id: task._id, wait_id: wait.id, at: wait.at });
+  }
+  // One more task waits on this card: it may now hold up enough to escalate.
+  if (wait.kind === "decision" && !check.met) {
+    const card = await decisionByShortId(ctx, wait.decision);
+    if (card) await escalateIfWaitedOn(ctx, card._id, now);
   }
   const answer = mine && !check.met ? await parkOn(ctx, setter!, task) : await heldWaitsAnswer(ctx, by, task, check.met);
   return { wait, met: check.met, ...answer };
@@ -731,7 +739,10 @@ export async function releaseDependents(
   { closingLater: later, closing, ...by }: Omit<UnblockBy, "key"> & { closingLater?: Task; closing?: ReadonlySet<string> } = {},
 ): Promise<void> {
   if (!next || !isTerminalTaskStatus(next) || isTerminalTaskStatus(task.status)) return;
+  // An incident closing: the runs it stopped resume where they stopped, or wait on the cause it duplicates.
+  await settleIncidentRuns(ctx, task);
   await tellSettersClosed(ctx, task, next, by.conversationId);
+  await tellTaskWaiters(ctx, task, next);
   const self = new Set([task.short_id, String(task._id)]);
   const known = new Map<string, { short_id?: string; status: string }>([...self].map((r) => [r, { short_id: task.short_id, status: next }]));
   if (later) for (const r of [later.short_id, String(later._id)]) if (r) known.set(r, { short_id: later.short_id, status: later.status });

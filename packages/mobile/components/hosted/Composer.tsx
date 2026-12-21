@@ -6,8 +6,11 @@ import { useRef, useState } from 'react';
 import { Pressable, View, type TextInput as RNTextInput } from 'react-native';
 import Feather from '@expo/vector-icons/Feather';
 import * as Haptics from 'expo-haptics';
-import { TextInput } from '@/components/Themed';
+import { Text, TextInput } from '@/components/Themed';
+import { CHROME_FONT_CAP } from '@/constants/Theme';
 import { LANE_COPY } from '@codecast/web/components/simple/lane';
+import { HOSTED_INPUT_MAX_CHARS } from '@codecast/shared/contracts/assistant';
+import { composerLimit, composerLimitLabel } from '@/lib/composerLimit';
 import { HOSTED_RADIUS, sendDisc, useHostedTheme } from './hostedTheme';
 
 const MAX_HEIGHT = 200;
@@ -43,7 +46,11 @@ export function Composer({
     queueMicrotask(() => ref.current?.focus());
   }
 
-  const ready = (allowEmpty || text.trim().length > 0) && !held;
+  // The assistant takes only so many characters (the server refuses a longer
+  // first ask). The box keeps all of a paste; past the limit send waits and
+  // the count shows above it (lib/composerLimit, as MessageComposer).
+  const limit = composerLimit(text, HOSTED_INPUT_MAX_CHARS);
+  const ready = (allowEmpty || text.trim().length > 0) && !held && !limit.over;
   const send = () => {
     const value = text.trim();
     if (!ready) return;
@@ -90,25 +97,38 @@ export function Composer({
           textAlignVertical: 'top',
         }}
       />
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={LANE_COPY.conversation.send}
-        accessibilityState={{ disabled: !ready }}
-        disabled={!ready}
-        onPress={send}
-        hitSlop={6}
-        style={({ pressed }) => ({
-          width: 36,
-          height: 36,
-          borderRadius: 18,
-          alignItems: 'center',
-          justifyContent: 'center',
-          ...sendDisc(c, ready, pressed).style,
-          transform: [{ scale: pressed ? 0.94 : 1 }],
-        })}
-      >
-        <Feather name="arrow-up" size={18} color={sendDisc(c, ready).icon} />
-      </Pressable>
+      <View style={{ alignItems: 'flex-end', gap: 6 }}>
+        {limit.over && (
+          <Text
+            maxFontSizeMultiplier={CHROME_FONT_CAP}
+            style={{ fontSize: 11, color: c.danger, fontVariant: ['tabular-nums'] }}
+            accessibilityRole="alert"
+            accessibilityLabel={`Too long to send: ${limit.count.toLocaleString('en-US')} of ${HOSTED_INPUT_MAX_CHARS.toLocaleString('en-US')} characters`}
+            testID="composer-over-limit"
+          >
+            {composerLimitLabel(limit.count, HOSTED_INPUT_MAX_CHARS)}
+          </Text>
+        )}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={LANE_COPY.conversation.send}
+          accessibilityState={{ disabled: !ready }}
+          disabled={!ready}
+          onPress={send}
+          hitSlop={6}
+          style={({ pressed }) => ({
+            width: 36,
+            height: 36,
+            borderRadius: 18,
+            alignItems: 'center',
+            justifyContent: 'center',
+            ...sendDisc(c, ready, pressed).style,
+            transform: [{ scale: pressed ? 0.94 : 1 }],
+          })}
+        >
+          <Feather name="arrow-up" size={18} color={sendDisc(c, ready).icon} />
+        </Pressable>
+      </View>
     </View>
   );
 }

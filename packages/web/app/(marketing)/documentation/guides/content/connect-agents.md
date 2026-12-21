@@ -13,7 +13,7 @@ Open **Settings** and choose **Connected agents**. The page shows the address, `
 | Cursor | Add the server to `~/.cursor/mcp.json` with the address as its `url`, then **Connect**. |
 | Codex | Run `codex mcp add codecast --url https://codecast.sh/mcp`, then `codex mcp login codecast`. |
 
-Any other agent that speaks MCP over HTTP connects the same way: give it the address.
+Any other agent that speaks MCP over HTTP connects the same way: give it the address. The server is also listed in [Glama's MCP directory](https://glama.ai/mcp/connectors/sh.codecast/codecast).
 
 The agent then opens a codecast page in your browser. It leads with where the agent will send you back to (this computer, or a website), then the name the agent gives itself, the account it will act as, the workspaces it will read, and **Writes: Nothing**. **Connect** shows one more review of what it reads and how to stop it, and confirming finishes the connection. You never paste a token anywhere.
 

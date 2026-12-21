@@ -105,12 +105,21 @@ export async function allRolesInBoundary(ctx: { db: any }, seat: { team_id?: any
 /** The role that leads a task's project: who answers for that work when no
  *  session does (a line run, a question from an agent account's session). */
 export async function projectLeadRole(ctx: { db: any }, task: any): Promise<any | null> {
+  const lead = await taskProjectLead(ctx, task);
+  return lead?.kind === "lead" ? lead.role : null;
+}
+
+export async function routingLeadRole(ctx: { db: any }, task: any): Promise<any | null> {
+  const lead = await taskProjectLead(ctx, task);
+  return lead?.kind === "lead" && lead.by !== "workspace" ? lead.role : null;
+}
+
+async function taskProjectLead(ctx: { db: any }, task: any) {
   if (!task?.project_id) return null;
   const project = await ctx.db.get(task.project_id);
   const team_id = project?.team_id ?? task.team_id;
   if (!team_id) return null;
-  const lead = projectLeadOf(project, await allRolesInBoundary(ctx, { team_id }));
-  return lead.kind === "lead" ? lead.role : null;
+  return projectLeadOf(project, await allRolesInBoundary(ctx, { team_id }));
 }
 
 // Every live role answering to a handle in one boundary. A retired role keeps

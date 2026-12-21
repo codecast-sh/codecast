@@ -6,7 +6,7 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
 import { armedTriggerKindFor } from "../dormancy";
-import { runParentOf } from "@codecast/shared/contracts";
+import { runParentOf, triggerPrecheckErrored } from "@codecast/shared/contracts";
 import { hostedHomeStamp } from "../assistant/routines";
 import { nextCadenceRun } from "@platform/assistant/cadence";
 
@@ -37,7 +37,44 @@ export async function patchTask(ctx: TaskCtx, task: Doc<"agent_tasks">, patch: R
   await ctx.db.patch(task._id, patch);
   if (task.originating_conversation_id) await refreshArmedTriggerKind(ctx, task.originating_conversation_id);
   const next = { ...task, ...patch };
+  await followShepherdTrigger(ctx, task, next.status);
   if (("run_at" in patch || "status" in patch) && next.status === "scheduled") await scheduleProjectFire(ctx, next, next.run_at);
+}
+
+/** A trigger in one of these states never fires again unless a person or a restore re-arms it. */
+export function triggerSpent(status: string): boolean {
+  return status === "completed" || status === "failed" || status === "cancelled";
+}
+
+// A pull request is shepherded only while its trigger can fire: a cancel, a
+// kill or a spent retry turns shepherding off, and re-arming that same trigger
+// turns it back on.
+async function followShepherdTrigger(ctx: TaskCtx, task: Doc<"agent_tasks">, status: string): Promise<void> {
+  const home = task.originating_conversation_id;
+  if (!home || task.event_filter?.event_type !== "pr_shepherd") return;
+  if (triggerSpent(task.status) === triggerSpent(status)) return;
+  const prs: Doc<"pull_requests">[] = await ctx.db
+    .query("pull_requests")
+    .withIndex("by_shepherd_conversation", (q: any) => q.eq("shepherd_conversation_id", home))
+    .collect();
+  const pr = prs.find((row) => row.shepherd_task_id === task._id);
+  if (pr) await ctx.db.patch(pr._id, { shepherd_enabled: !triggerSpent(status) && pr.state === "open" });
+}
+
+/**
+ * Keep the trigger on the session that shepherds the pull request. Left on the
+ * earlier one, its wakes go there and killing that session cancels it.
+ */
+export async function moveShepherdTask(ctx: TaskCtx, task: Doc<"agent_tasks">, conversationId: Id<"conversations">): Promise<void> {
+  if (String(task.originating_conversation_id) === String(conversationId)) return;
+  const conversation = await ctx.db.get(conversationId);
+  if (!conversation) return;
+  await patchTask(ctx, task, {
+    originating_conversation_id: conversationId,
+    user_id: conversation.user_id,
+    project_path: conversation.project_path,
+  });
+  await refreshArmedTriggerKind(ctx, conversationId);
 }
 
 /** A project trigger whose runs are turns in the project's main session: the
@@ -318,4 +355,30 @@ export async function syncProjectTriggers(ctx: TaskCtx, projectId: Id<"projects"
     }
   }
   return moved;
+}
+
+/** The run record of a firing its --precheck gate refused: no agent ran, so
+ *  the skip row is the run. `fields` re-arm the trigger as a finished run
+ *  would (nextArmingAfterRun) and carry whatever else this skip sets. */
+export async function recordPrecheckSkip(
+  ctx: TaskCtx,
+  task: Doc<"agent_tasks">,
+  skip: { command: string; exit_code?: number; timed_out: boolean; duration_ms: number; output?: string; reason: string; source: string },
+  fields: Record<string, unknown>,
+): Promise<void> {
+  const now = Date.now();
+  await ctx.db.insert("agent_task_precheck_skips", { task_id: task._id, user_id: task.user_id, ...skip, created_at: now });
+  await patchTask(ctx, task, {
+    last_precheck_skip_at: now,
+    last_precheck_skip_reason: skip.reason,
+    last_precheck_skip_errored: triggerPrecheckErrored(skip),
+    // A firing that recorded its skip worked: retries count failures in a row,
+    // never across healthy firings. A skip ran no agent, so it says nothing
+    // about the last real run: failed_slots and last_run_failed stand until a
+    // clean run or a re-arm (ct-95585).
+    retry_count: 0,
+    lease_holder: undefined,
+    lease_expires_at: undefined,
+    ...fields,
+  });
 }

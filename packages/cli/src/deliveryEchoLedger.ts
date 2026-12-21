@@ -103,16 +103,23 @@ function echoKeyOf(message: EchoCandidate, occurrence: number): string {
  * carry the same words, which take the newer ones. A turn that is several sends the agent
  * took together is their words joined, in the order they were handed over.
  */
-function pairTurn(open: DeliveryRow[], message: EchoCandidate, laterSameWords: number, known: ReadonlySet<string>): DeliveryRow[] {
+function pairTurn(open: DeliveryRow[], message: EchoCandidate, laterSameWords: number, known: ReadonlySet<string>, elsewhere: readonly DeliveryRow[]): DeliveryRow[] {
   // The record's own uuid, or the uuid it was sent under: a busy Claude
   // absorbs a send mid-turn into a queued_command record with a fresh uuid
   // and keeps ours as source_uuid.
   const ids = [message.messageUuid, message.sourceUuid].filter((id): id is string => !!id);
   const exact = ids.length ? open.find((d) => !!d.exactUuid && ids.includes(d.exactUuid)) : undefined;
   if (exact) return [exact];
+  // A copied session syncs as another conversation, while its sends stay addressed to the first. A turn
+  // that is only frames is those deliveries wherever they were addressed; words around them are a quote.
+  const framed = deliveryIdsOf(message.content);
+  const away = elsewhere.filter((d) => framed.includes(d.messageId));
+  if (away.length && !echoSignature(withoutDeliveryFrames(message.content, framed))) {
+    return [...open.filter((d) => framed.includes(d.messageId) && !d.exactUuid), ...away];
+  }
   // A frame naming a delivery this ledger holds is that delivery, open or already paired; one it never
   // handed over (a quote from elsewhere) is only words. An exact-uuid delivery is the record carrying its uuid.
-  const named = deliveryIdsOf(message.content).filter((id) => known.has(id));
+  const named = framed.filter((id) => known.has(id));
   if (!named.length) return pairByWords(open, message, laterSameWords);
   const byId = open.filter((d) => named.includes(d.messageId) && !d.exactUuid);
   const rest = withoutDeliveryFrames(message.content, named);
@@ -231,6 +238,10 @@ export class DeliveryEchoLedger {
         "SELECT * FROM deliveries WHERE conversationId = ? AND echoKey IS NULL ORDER BY submittedAt").all(conversationId);
       const known = new Set(this.db.query<{ messageId: string }, [string]>(
         "SELECT messageId FROM deliveries WHERE conversationId = ?").all(conversationId).map((d) => d.messageId));
+      const framed = messages.flatMap((m) => (isUserRole(m.role) ? deliveryIdsOf(m.content) : [])).filter((id) => !known.has(id));
+      let elsewhere = framed.length ? this.db.query<DeliveryRow, [string]>(
+        `SELECT * FROM deliveries WHERE messageId IN (SELECT value FROM json_each(?))
+          AND echoKey IS NULL AND exactUuid IS NULL ORDER BY submittedAt`).all(JSON.stringify(framed)) : [];
       const userSigs = messages.map((m) => {
         if (!isUserRole(m.role)) return null;
         const named = deliveryIdsOf(m.content).filter((id) => known.has(id));
@@ -250,11 +261,13 @@ export class DeliveryEchoLedger {
         // A tool's result rides a user-role record and is nobody's send.
         if (isHarnessEmittedUserTurn(message.content) || message.toolResults?.length) return message;
         const laterSameWords = userSigs.slice(index + 1).filter((sig) => sig === userSigs[index]).length;
-        const paired = pairTurn(open, message, laterSameWords, known);
+        const paired = pairTurn(open, message, laterSameWords, known, elsewhere);
         if (!paired.length) return message;
         const now = Date.now();
-        for (const d of paired) this.db.query("UPDATE deliveries SET echoKey = ?, echoedAt = ? WHERE messageId = ?").run(key, now, d.messageId);
+        // The row moves to the conversation its echo is in, so a retried upload of the turn finds it.
+        for (const d of paired) this.db.query("UPDATE deliveries SET echoKey = ?, echoedAt = ?, conversationId = ? WHERE messageId = ?").run(key, now, conversationId, d.messageId);
         open = open.filter((d) => !paired.includes(d));
+        elsewhere = elsewhere.filter((d) => !paired.includes(d));
         return { ...message, deliveryIds: paired.map((d) => d.messageId) };
       });
     }).immediate();

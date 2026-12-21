@@ -8,6 +8,7 @@
 import { planIn, type PlanCatalog, type PlanSpec as PlatformPlanSpec } from "@platform/assistant/plans";
 import { CHEAP_MODEL } from "./modelOptions";
 import { APPROVAL_ANSWERS } from "./approvalAnswers";
+import { withoutNewSessionPreamble } from "./priorityNewSession";
 
 /** `conversations.agent_type` of a hosted conversation: a Convex action runs
  *  its turns, and no device ever claims it. The registry entry is
@@ -61,9 +62,10 @@ export const PROMPT_TITLE_MAX_CHARS = 140;
  *  PROMPT_TITLE_MAX_CHARS and with no ellipsis of its own. The server stores
  *  it at start so a conversation whose first turn fails is still named, and
  *  the web shows it before the row syncs. The title pass replaces it like any
- *  generated title. Empty for empty text. */
+ *  generated title. Empty for empty text. A priority's New session preamble
+ *  names nothing about the work, so the title is the person's words after it. */
 export function promptTitle(text: string | null | undefined): string {
-  const line = (text ?? "").split("\n").map((l) => l.trim()).find(Boolean) ?? "";
+  const line = withoutNewSessionPreamble(text ?? "").split("\n").map((l) => l.trim()).find(Boolean) ?? "";
   // The first sentence of an ask that has several, without a closing period.
   const flat = (line.replace(/\s+/g, " ").match(/^.+?[.?!](?=\s|$)/)?.[0] ?? line.replace(/\s+/g, " ")).replace(/\.$/, "");
   if (flat.length <= PROMPT_TITLE_MAX_CHARS) return flat;
@@ -274,6 +276,11 @@ function ownLines(text: string): string[] {
 /** An approval option's label as its card shows it; any other label as is. */
 export function approvalButtonLabel(label: string): string {
   return APPROVAL_BUTTONS[label] ?? label;
+}
+
+/** An approval's options as its card shows them (Yes, Not now), each keeping its index and meaning; the stored label stays the answer. */
+export function approvalOptionsAsShown<T extends { label: string }>(options: readonly T[]): T[] {
+  return options.map((o) => ({ ...o, label: approvalButtonLabel(o.label) }));
 }
 
 /** What one everyday request costs the assistant, in US dollars. A turn is

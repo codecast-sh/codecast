@@ -29,7 +29,35 @@ export function graphNodesPayload(graph: WorkflowGraph) {
     ...(n.category ? { category: n.category } : {}),
     ...(n.card ? { card: n.card } : {}),
     ...(n.asker ? { asker: n.asker } : {}),
+    ...(n.subagent_of ? { subagent_of: n.subagent_of } : {}),
     ...(n.answerer ? { answerer: n.answerer } : {}),
+    // What the server reads of a stop (convex flowStops.ts): which exits say the shared pipeline broke, and which
+    // stations are a segment's exit step or bookkeeping, never the station a run resumes at.
+    ...(n.shared ? { shared: n.shared } : {}),
+    ...(n.resume ? { resume: n.resume } : {}),
+    ...(n.segment ? { segment: n.segment } : {}),
+    ...(n.segment_exit ? { segment_exit: n.segment_exit } : {}),
+    ...(n.fold ? { fold: true } : {}),
+    // How a run ends at an exit: a stop fails it with its words, as a run of the source would (runner.ts). Without
+    // these a runner reading this copy ended every stop exit completed (ct-102797's Deploy failed under a green dot).
+    ...(n.stop ? { stop: n.stop } : {}),
+    ...(n.machine ? { machine: true } : {}),
+    ...(n.whole_stop ? { whole_stop: true } : {}),
+    ...(n.keep_subject ? { keep_subject: true } : {}),
+    ...(n.hold_unchanged ? { hold_unchanged: true } : {}),
+    // A station's machine slot and where no place goes, its silence clock, its refresh on resume, and the free entries
+    // its free_visit edges give it: each changes how a run of this copy goes, so each is kept.
+    ...(n.machine_slot ? { machine_slot: n.machine_slot } : {}),
+    ...(n.no_slot ? { no_slot: n.no_slot } : {}),
+    ...(n.silent !== undefined ? { silent: n.silent } : {}),
+    ...(n.refresh ? { refresh: true } : {}),
+    ...(n.max_free_visits !== undefined ? { max_free_visits: n.max_free_visits } : {}),
+    // A call station's answer: its cap, its system prompt and its shape.
+    ...(n.max_tokens !== undefined ? { max_tokens: n.max_tokens } : {}),
+    ...(n.system ? { system: n.system } : {}),
+    ...(n.output ? { output: n.output } : {}),
+    // The stage a station's stop and gate answer name (runner.ts stop_stage).
+    ...(n.segment_label ? { segment_label: n.segment_label } : {}),
   }));
 }
 
@@ -38,5 +66,7 @@ export function graphEdgesPayload(graph: WorkflowGraph) {
     from: e.from, to: e.to,
     ...(e.label ? { label: e.label } : {}),
     ...(e.condition ? { condition: e.condition } : {}),
+    ...(e.free_visit ? { free_visit: e.free_visit } : {}),
+    ...(e.weight !== undefined ? { weight: e.weight } : {}),
   }));
 }

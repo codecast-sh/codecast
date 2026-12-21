@@ -51,9 +51,31 @@ ${STEP_END()}`;
     expect(failures[1]).toMatchObject({ assertion: "bun reported 1 error between tests", excerpt: expect.stringContaining('Cannot find module "./newFeature"') });
   });
 
+  test("errors between tests all printed under one file are that file's; spread over several, the step's", () => {
+    const t = "2026-12-19T10:00:00.0Z";
+    const unhandled = (file: string) => [`##[group]${file}:`, "# Unhandled error between tests", "NotFoundError: The node to be removed is not a child of this node.", "(pass) other > case [1.00ms]"];
+    const logOf = (...files: string[]) => [...files.flatMap(unhandled), ` ${files.length} errors`].map((l) => `${t} ${l}`).join("\n") + `\n${STEP_END()}`;
+    const between = (log: string) => parseFailures("test-web", log).find((f) => f.test === null);
+    expect(between(logOf("packages/web/a.mount.test.tsx", "packages/web/a.mount.test.tsx"))).toMatchObject({ assertion: "bun reported 2 errors between tests", file: "packages/web/a.mount.test.tsx" });
+    expect(between(logOf("packages/web/a.mount.test.tsx", "packages/web/b.mount.test.tsx"))).toMatchObject({ assertion: "bun reported 2 errors between tests", file: null });
+  });
+
   test("bun's closing list of failures, printed after a later file's group, repeats them and adds none", () => {
     const log = `2026-11-20T10:00:00.0Z ##[group]src/a.test.ts:\n2026-11-20T10:00:00.1Z error: boom\n2026-11-20T10:00:00.2Z (fail) a > breaks [1.00ms]\n2026-11-20T10:00:01.0Z ##[group]src/b.test.ts:\n2026-11-20T10:00:01.1Z (pass) b > works [1.00ms]\n2026-11-20T10:00:02.0Z 1 tests failed:\n2026-11-20T10:00:02.1Z (fail) a > breaks [1.00ms]\n2026-11-20T10:00:02.2Z  1 fail\n${STEP_END()}`;
     expect(parseFailures("test-cli", log).map((f) => [f.test, f.file])).toEqual([["a > breaks", "src/a.test.ts"]]);
+  });
+
+  test("a failure a runner reprints after an ended group is filed under its own FAIL file, not the last group", () => {
+    const t = "2026-12-06T10:00:00.0Z";
+    const log = [
+      "##[group]tests/integration/slow.test.ts:", "(pass) slow > works [1.00ms]", "##[endgroup]", " 0 fail",
+      "ERROR: units failed (exit 1):", "121:FAIL tests/unit/ledger.test.ts", "130:error: expect(received).toBe(expected)",
+      "138:(fail) ledger > totals > adds up [4.00ms]", "143:(fail) ledger > totals > adds up [4.00ms]", "(fail) ledger > totals > adds up [4.00ms]",
+      "##[endgroup]", "1 tests failed:", "(fail) ledger > totals > adds up [4.00ms]", " 1 fail",
+    ].map((l) => `${t} ${l}`).join("\n") + `\n${STEP_END()}`;
+    expect(parseFailures("test-unit", log).map((f) => [f.test, f.file, f.assertion])).toEqual([
+      ["ledger > totals > adds up", "tests/unit/ledger.test.ts", "expect(received).toBe(expected)"],
+    ]);
   });
 
   test("more failures than the log names is a failure with no test", () => {

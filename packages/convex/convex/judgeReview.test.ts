@@ -10,6 +10,7 @@ import { hashToken } from "./apiTokens";
 import { findingLabeled, markFindingWrong, sweepJudgeReviews } from "./judgeReview";
 import { JUDGE_REVIEW_ATTEMPTS, JUDGE_REVIEW_GRAPH } from "@codecast/shared/contracts/judgeReview";
 import { LINE_RUNS_PER_RUNNER, type LineLoads } from "./orgLine";
+import { roleHandsToday } from "./lib/orgCaps";
 
 const TOKEN = "cast_judge_review_token";
 const T0 = Date.now();
@@ -80,7 +81,7 @@ describe("marking a finding wrong", () => {
     const commands = await s.t.run(async (ctx) => await ctx.db.query("daemon_commands").collect());
     expect(commands.map((c: any) => JSON.parse(c.args))).toEqual([{ workflow_run_id: run._id, workflow_slug: JUDGE_REVIEW_GRAPH }]);
     // The diagnosis is a hand of the role.
-    expect((await s.get(s.role)).counters.hands).toBe(1);
+    expect(await s.t.run(async (ctx) => await roleHandsToday(ctx, (await ctx.db.get(s.role))!, Date.now()))).toBe(1);
   });
 
   test("in a trial project the line never starts a diagnosis, and the run that ruled it records one from waiting", async () => {

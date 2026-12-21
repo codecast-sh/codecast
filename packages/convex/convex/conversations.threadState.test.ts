@@ -67,6 +67,19 @@ describe("setThreadState", () => {
     expect((tables.conversations[0] as any).thread_state_msg_count).toBe(42);
   });
 
+  test("the trail the priorities pass reads keeps one row per change: the same words and status again add none", async () => {
+    const tables = tablesWith();
+    tables.thread_state_events = [];
+    const db = makeFakeDb(tables);
+    const write = (text: string, status?: string) => (setThreadState as any)._handler(ctxAs(db, RUNNER), { session: "abc1234", text, ...(status ? { status } : {}) });
+    await write("Waiting on CI", "dormant");
+    await write("Waiting on CI", "dormant");
+    expect(tables.thread_state_events).toHaveLength(1);
+    await write("Waiting on CI", "blocked");
+    await write("CI green", "blocked");
+    expect(tables.thread_state_events.map((e: any) => [e.text, e.status])).toEqual([["Waiting on CI", "dormant"], ["Waiting on CI", "blocked"], ["CI green", "blocked"]]);
+  });
+
   test("a station's result is kept whole beside the capped text, and a later write without one drops it", async () => {
     // The line routes on the result; the pin text is display and is capped.
     const tables = tablesWith();
@@ -256,5 +269,26 @@ describe("getThreadState", () => {
     const db = makeFakeDb(tablesWith({ thread_state: "secret" }));
     expect(await (getThreadState as any)._handler(ctxAs(db, STRANGER), { session: "abc1234", if_exists: true })).toBeNull();
     expect(await (getThreadState as any)._handler(ctxAs(db, RUNNER), { session: "01a14341-cbef-7c30-87b7-e2ccf1f21016", if_exists: true })).toBeNull();
+  });
+});
+
+// ct-112909: a worker under a stashed lead rides the lead's stash (inbox_stash_ride)
+// and holds no stamp of its own; it is still told it runs out of sight.
+describe("a child riding its lead's stash", () => {
+  const riding = (leadStash: number | undefined) => {
+    const tables = tablesWith({ parent_conversation_id: "conversations_lead", owners_model: true, inbox_stash_ride: 500 });
+    tables.conversations.push({ _id: "conversations_lead", user_id: RUNNER, short_id: "lead123", session_id: "s0", inbox_stashed_at: leadStash });
+    return tables;
+  };
+
+  test("a trigger's wake reads it as stashed while the lead holds that stash, and visible once the lead is back", async () => {
+    const read = async (t: Record<string, any[]>) => (await (getThreadState as any)._handler(ctxAs(makeFakeDb(t), RUNNER), { session: "abc1234" })).visibility;
+    expect(await read(riding(500))).toBe("stashed");
+    expect(await read(riding(undefined))).toBeNull();
+  });
+
+  test("cast state tells it its pin lands out of sight", async () => {
+    const res = await (setThreadState as any)._handler(ctxAs(makeFakeDb(riding(500)), RUNNER), { session: "abc1234", text: "Working on it", status: "working" });
+    expect(res.stashed).toBe(true);
   });
 });

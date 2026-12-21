@@ -6,6 +6,7 @@ import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { useEnsureDispatch } from "../../hooks/useEnsureDispatch";
 import { useLiveInboxSessions } from "../../hooks/useLiveInboxSessions";
 import { isElectron, bridge } from "../../lib/desktop";
+import { takeComposeShot, type ComposeShot } from "../../lib/desktopComposeShot";
 import { useSyncReplication } from "../../hooks/useSyncRole";
 
 export default function PalettePage() {
@@ -56,8 +57,12 @@ function ReadyPaletteRoot() {
   // still gets its ack below (setMode alone would not re-render).
   const [searchNonce, setSearchNonce] = useState(0);
 
-  const enterCompose = useCallback((query: string) => {
+  // A screenshot the shell framed for this open (lib/desktopComposeShot).
+  const [composeShot, setComposeShot] = useState<ComposeShot | null>(null);
+
+  const enterCompose = useCallback((query: string, shot: ComposeShot | null = null) => {
     setComposeQuery(query);
+    setComposeShot(shot);
     setComposeNonce((n) => n + 1);
     setMode("compose");
   }, []);
@@ -66,7 +71,11 @@ function ReadyPaletteRoot() {
   // command-palette shortcut → palette-show.
   useWatchEffect(() => {
     if (!isElectron()) return;
-    const offCompose = window.__CODECAST_ELECTRON__?.onComposeShow?.(() => enterCompose(""));
+    // The shell may hold a screenshot for this open (its screenshot
+    // shortcut): take it before painting, so the composer mounts with it.
+    const offCompose = window.__CODECAST_ELECTRON__?.onComposeShow?.(() => {
+      void takeComposeShot().then((shot) => enterCompose("", shot));
+    });
     const offPalette = window.__CODECAST_ELECTRON__?.onPaletteShow?.(() => {
       setMode("search");
       setSearchNonce((n) => n + 1);
@@ -95,7 +104,7 @@ function ReadyPaletteRoot() {
   }, [mode, composeNonce, searchNonce]);
 
   if (mode === "compose") {
-    return <ComposeView key={composeNonce} initialQuery={composeQuery} />;
+    return <ComposeView key={composeNonce} initialQuery={composeQuery} shot={composeShot ?? undefined} />;
   }
   // Keyed per show: the palette snapshots its search index and recents when it
   // mounts (as the main window's does on every open), and this window never

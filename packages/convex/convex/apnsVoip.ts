@@ -14,6 +14,7 @@ import {
   CALL_PUSH_TYPE_RING,
 } from "@codecast/shared/contracts";
 import { APNS_BUNDLE_ID, apnsTokenIsDead, sendApns } from "./apns";
+import { serverStamp } from "./lib/expoPushMessage";
 
 async function sendVoip(
   ctx: any,
@@ -42,6 +43,43 @@ async function sendVoip(
   return res;
 }
 
+/**
+ * The VoIP ring payload. Every server stores the phone's VoIP token at sign-in,
+ * so a phone signed in to several servers is rung by each of them. The ring
+ * carries this server's stamp (`metadata.server`, the identity every Expo push
+ * carries as `data.server`) so the app can tell whose call it is and never
+ * answer one against another server. Null stamp: the deployment does not know
+ * its address, and the field is left out like on a push.
+ */
+export function buildVoipRingPayload(
+  args: { invite_id: string; room_key: string; caller_id: string; caller_name: string; caller_image?: string },
+  anchorTitle: string | undefined,
+  env: Record<string, string | undefined> = process.env,
+  now: number = Date.now(),
+): Record<string, unknown> {
+  const server = serverStamp(env);
+  return {
+    incomingCall: {
+      eventId: `${args.invite_id}:${now}`,
+      serverCallId: args.invite_id,
+      hasVideo: false,
+      startedAt: new Date(now).toISOString(),
+      caller: {
+        id: args.caller_id,
+        displayName: args.caller_name,
+        ...(args.caller_image ? { avatarUrl: args.caller_image } : {}),
+      },
+      metadata: {
+        type: CALL_PUSH_TYPE_RING,
+        invite_id: args.invite_id,
+        room_key: args.room_key,
+        ...(anchorTitle ? { anchor_title: anchorTitle } : {}),
+        ...(server ? { server } : {}),
+      },
+    },
+  };
+}
+
 // Ring a phone through CallKit. Payload shape = expo-callkit-telecom's
 // IncomingCallEvent under `incomingCall`; `serverCallId` is our invite id and
 // `metadata` carries what the app needs to join.
@@ -64,25 +102,7 @@ export const sendVoipRing = internalAction({
     return sendVoip(ctx, {
       token: args.voip_push_token,
       user_id: args.user_id,
-      payload: {
-        incomingCall: {
-          eventId: `${args.invite_id}:${Date.now()}`,
-          serverCallId: args.invite_id,
-          hasVideo: false,
-          startedAt: new Date().toISOString(),
-          caller: {
-            id: args.caller_id,
-            displayName: args.caller_name,
-            ...(args.caller_image ? { avatarUrl: args.caller_image } : {}),
-          },
-          metadata: {
-            type: CALL_PUSH_TYPE_RING,
-            invite_id: args.invite_id,
-            room_key: args.room_key,
-            ...(anchorTitle ? { anchor_title: anchorTitle } : {}),
-          },
-        },
-      },
+      payload: buildVoipRingPayload(args, anchorTitle),
     });
   },
 });

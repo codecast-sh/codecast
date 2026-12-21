@@ -10,6 +10,7 @@
  * message delivery, resume on wake — treats it like any other device.
  */
 
+import { normalizeRemoteAddress } from "@codecast/shared/contracts/remoteUrl";
 import { action, internalQuery, mutation, query } from "./functions";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
@@ -19,9 +20,10 @@ import { internal } from "./_generated/api";
 import { grantsContentsWrite, installationForRepo } from "./githubApp";
 import { Id } from "./_generated/dataModel";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
-import { enqueueStartSession } from "./devices";
+import { enqueueStartSession } from "./lib/startQueue";
 import { enqueuePendingMessage } from "./pendingMessages";
 import { releasePreviousOwner } from "./sessionRelease";
+import { requireClaudeProfileOn } from "./sessionLaunch";
 import { checkoutInUseMessage, CLOUD_AUTOSCALE_MAX_EXTRA_CHOICES, CLOUD_HOST_ACTIONS, isCloudHostSize, CLOUD_LEAVE_OUT_MAX, CLOUD_PLACEMENT_LINE_CHARS, CLOUD_PLACEMENT_LINES_MAX, CLOUD_PLACEMENT_STEPS, fromConvexAgentType, isHttpOrigin, LOCAL_MIRROR_MODES, LOCAL_MIRROR_STATUSES, mirrorLaptops, parseOwnerRepo, type CloudHostAction, type CloudWorkspaceMode, type LocalMirrorMode, type MirrorResolve } from "@codecast/shared/contracts";
 import { resolveConversationRefRanked } from "./conversationSessionLookup";
 import { cloudHostReportValidator, cloudPlacementProgressValidator, hostReadinessValidator, localMirrorFields } from "./lib/cloudHostValidators";
@@ -98,6 +100,7 @@ export const placeConversation = mutation({
       .first();
     if (!device) throw new Error(`Unknown device ${args.device_id}`);
     await requireTeamPolicyAllows(ctx, { workspace: policyWorkspaceOf("conversations", conv), apiToken: args.api_token }, "cloud_hosts_disabled");
+    requireClaudeProfileOn(conv, device);
 
     const fence = placementFence(conv, args.expect_token);
     if (fence) return { placed: false as const, reason: fence, command_id: null, owner_device_id: conv.owner_device_id ?? null };
@@ -201,6 +204,7 @@ export const claimSharedCheckout = mutation({
     if (fence) return { claimed: false as const, reason: fence };
     const occupant = await findSharedCheckoutOccupant(ctx, userId, args.device_id, { projectPath: args.project_path, excludeId: args.conversation_id.toString() });
     if (occupant) throw new Error(checkoutInUseMessage(args.project_path, occupant));
+    requireClaudeProfileOn(conv, device);
     await ctx.db.patch(args.conversation_id, {
       cloud_workspace: "shared" as const,
       cloud_checkout_path: args.project_path,
@@ -325,7 +329,7 @@ export const placementTarget = query({
       cloud_workspace: (conv as any).cloud_workspace ?? null,
       cloud_checkout_path: (conv as any).cloud_checkout_path ?? null,
       cloud_start_from: (conv as any).cloud_start_from ?? null,
-      git_remote_url: conv.git_remote_url ?? null,
+      git_remote_url: normalizeRemoteAddress(conv.git_remote_url ?? null),
       worktree_name: conv.worktree_name ?? null,
       model: conv.model ?? null,
       effort: (conv as any).effort ?? null,
@@ -341,41 +345,67 @@ export const placementTarget = query({
  * and the workspace mode ride along so the host list can show what each
  * worktree — or the main checkout — is for.
  */
+/** One roster row of cloud:hostSessions / hostSessionsPage. */
+function hostSessionRow(c: any) {
+  return {
+    conversation_id: c._id,
+    short_id: c.short_id ?? c._id.toString().slice(0, 7),
+    title: c.title ?? null,
+    status: c.status ?? null,
+    work_state: c.work_state ?? null,
+    project_path: c.project_path ?? null,
+    worktree_name: c.worktree_name ?? null,
+    worktree_branch: c.worktree_branch ?? null,
+    cloud_workspace: c.cloud_workspace ?? null,
+    cloud_placement: c.cloud_placement ?? null,
+    cloud_checkout_path: c.cloud_checkout_path ?? null,
+    // A boolean, never the text: the occupancy rule only asks whether a
+    // pending shared row failed, and the message may quote paths.
+    session_error: !!c.session_error,
+    cloud_seed: c.cloud_seed
+      ? { source: c.cloud_seed.source, base: c.cloud_seed.base, branch: c.cloud_seed.branch ?? null, dirty: c.cloud_seed.dirty ?? null, device_id: c.cloud_seed.device_id ?? null, reason: c.cloud_seed.reason ?? null }
+      : null,
+    updated_at: c.updated_at ?? null,
+  };
+}
+
+const activeOnDevice = (ctx: any, userId: any, deviceId: string) =>
+  ctx.db
+    .query("conversations")
+    .withIndex("by_owner_device_status", (q: any) => q.eq("user_id", userId).eq("owner_device_id", deviceId).eq("status", "active"));
+
+/**
+ * Every active row in one read: a device with a long history holds more
+ * active rows than fit in the 64 MB a query may use. Kept for CLIs that
+ * predate hostSessionsPage; current ones page through that instead.
+ */
 export const hostSessions = query({
   args: { api_token: v.optional(v.string()), device_id: v.string() },
   handler: async (ctx, args) => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!userId) return [];
-    // Only the device's active rows: reading every row it ever owned and
-    // dropping the completed ones in JS hit the 64 MB read cap on hosts with a
-    // long history (`cast land scan --hosts`, `cast hosts ls`).
-    const owned = await ctx.db
-      .query("conversations")
-      .withIndex("by_owner_device_status", (q: any) => q.eq("user_id", userId).eq("owner_device_id", args.device_id).eq("status", "active"))
-      .collect();
+    const owned = await activeOnDevice(ctx, userId, args.device_id).collect();
     return owned
       .filter((c: any) => !c.inbox_killed_at)
-      .map((c: any) => ({
-        conversation_id: c._id,
-        short_id: c.short_id ?? c._id.toString().slice(0, 7),
-        title: c.title ?? null,
-        status: c.status ?? null,
-        work_state: c.work_state ?? null,
-        project_path: c.project_path ?? null,
-        worktree_name: c.worktree_name ?? null,
-        worktree_branch: c.worktree_branch ?? null,
-        cloud_workspace: c.cloud_workspace ?? null,
-        cloud_placement: c.cloud_placement ?? null,
-        cloud_checkout_path: c.cloud_checkout_path ?? null,
-        // A boolean, never the text: the occupancy rule only asks whether a
-        // pending shared row failed, and the message may quote paths.
-        session_error: !!c.session_error,
-        cloud_seed: c.cloud_seed
-          ? { source: c.cloud_seed.source, base: c.cloud_seed.base, branch: c.cloud_seed.branch ?? null, dirty: c.cloud_seed.dirty ?? null, device_id: c.cloud_seed.device_id ?? null, reason: c.cloud_seed.reason ?? null }
-          : null,
-        updated_at: c.updated_at ?? null,
-      }))
+      .map(hostSessionRow)
       .sort((a: any, b: any) => (b.updated_at ?? 0) - (a.updated_at ?? 0));
+  },
+});
+
+const HOST_SESSIONS_PAGE = 50;
+
+/** The device's active rows a page at a time; the CLI walks it (cloud/hostSessions.ts). */
+export const hostSessionsPage = query({
+  args: { api_token: v.optional(v.string()), device_id: v.string(), cursor: v.optional(v.union(v.string(), v.null())) },
+  handler: async (ctx, args) => {
+    const userId = await getAuthenticatedUserId(ctx, args.api_token);
+    if (!userId) return { rows: [], cursor: null, done: true };
+    const page = await activeOnDevice(ctx, userId, args.device_id).paginate({ cursor: args.cursor ?? null, numItems: HOST_SESSIONS_PAGE });
+    return {
+      rows: page.page.filter((c: any) => !c.inbox_killed_at).map(hostSessionRow),
+      cursor: page.continueCursor,
+      done: page.isDone,
+    };
   },
 });
 
@@ -566,7 +596,7 @@ export async function hostGitInstallationFor(
     .query("devices")
     .withIndex("by_user_device", (q: any) => q.eq("user_id", userId).eq("device_id", args.device_id))
     .first();
-  if (!device || device.is_remote !== true) {
+  if (!device || (device.is_remote !== true && !(await isTeamMachineMemberDevice(ctx, userId, args.device_id)))) {
     return { reason: `device ${args.device_id.slice(0, 8)} is not a cloud host of yours` };
   }
   if (args.host !== undefined && args.host !== "github.com") {
@@ -588,6 +618,23 @@ export async function hostGitInstallationFor(
     personal: !!installation.scope_user_id && String(installation.scope_user_id) === String(userId),
     repository,
   };
+}
+
+/**
+ * A member's own user on a team machine (teamHosts.ts). Its daemon runs as a
+ * peer, not a remote device, yet it is a box with no human GitHub login on it
+ * just like a cloud host, so the App token is how it clones and pushes.
+ */
+async function isTeamMachineMemberDevice(ctx: { db: any }, userId: Id<"users">, deviceId: string): Promise<boolean> {
+  const teams = await ctx.db.query("team_memberships").withIndex("by_user_team", (q: any) => q.eq("user_id", userId)).collect();
+  for (const t of teams) {
+    const hosts = await ctx.db.query("team_hosts").withIndex("by_team", (q: any) => q.eq("team_id", t.team_id)).collect();
+    for (const host of hosts) {
+      const members = await ctx.db.query("team_host_members").withIndex("by_host", (q: any) => q.eq("host_id", host._id)).collect();
+      if (members.some((m: any) => m.user_id === userId && m.device_id === deviceId && m.status === "ready")) return true;
+    }
+  }
+  return false;
 }
 
 /** The wire spelling of the rule above; the action below is its only caller. */
@@ -624,22 +671,24 @@ export type HostGitInstallationAnswer = {
 };
 
 /**
- * Does GitHub say the owner of `token` may push to `repository`? A repository
+ * Does GitHub say the owner of `token` may push to `repository`? One repository
  * read with the person's own OAuth token answers it: `permissions.push` is
- * what GitHub grants THEM, whatever the installation covers. null when the
- * question could not be asked (no token, GitHub unreachable), which the caller
- * treats as a refusal.
+ * what GitHub grants THEM, whatever the installation covers. "expired" when
+ * GitHub refuses the token itself (401: revoked, or replaced by a newer sign-in),
+ * null when the question could not be asked (no token, GitHub unreachable).
+ * The caller treats both as a refusal.
  */
 export async function viewerCanPush(
   repository: string,
   token: string | null,
   fetchImpl: typeof fetch = fetch,
-): Promise<boolean | null> {
+): Promise<boolean | "expired" | null> {
   if (!token) return null;
   try {
     const r = await fetchImpl(`https://api.github.com/repos/${repository}`, {
       headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" },
     });
+    if (r.status === 401) return "expired";
     if (!r.ok) return r.status === 403 || r.status === 404 ? false : null;
     const body: any = await r.json();
     return body?.permissions?.push === true;
@@ -699,7 +748,9 @@ export const hostGitCredential = action({
         return {
           reason: allowed === false
             ? `your GitHub account${who} cannot push to ${resolved.repository}, so the ${resolved.account_login} installation will not push for you`
-            : `the ${resolved.account_login} installation covers ${resolved.repository}, but GitHub could not confirm that you may push there — link your GitHub account in codecast settings and retry`,
+            : allowed === "expired"
+            ? `GitHub no longer accepts the sign-in codecast holds for you${who}, so it cannot confirm you may push to ${resolved.repository}. Press Reconfigure next to GitHub in codecast Settings, Accounts, then retry`
+            : `the ${resolved.account_login} installation covers ${resolved.repository}, but GitHub could not confirm that you may push there. Link your GitHub account in codecast settings and retry`,
         };
       }
     }

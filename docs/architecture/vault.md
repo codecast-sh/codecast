@@ -45,7 +45,9 @@ transcript, sent to a model provider. That changes what "best" means.
    (production database, live payment keys) needs a person's approval per
    session before any agent reads it: the read becomes a decision card
    ("jx7… wants live-stripe for: refund order 123", Approve for this session
-   / Deny), and the approval is the audit record. No per-agent ACL matrix.
+   / Deny), and the approval is the audit record. A few crown jewels are
+   also restricted to the groups and people who may use them (Access); the
+   rest stay open to the team, which is the default.
 4. **Every read is attributable.** Each read names the session, so "which
    agent used the prod key last Tuesday" is one click, and an agent's use of
    a secret shows up in its transcript as a card with the name, never the
@@ -110,6 +112,7 @@ One row per secret in `secrets`:
 | `status` | `ready` or `requested` (a request with no value yet) |
 | `fingerprint` | first 4 and last 4 of a key, so a person can tell which one is stored without revealing it |
 | `ask_first` | an agent's read needs a person's approval, once per session (see Ask first) |
+| `touch_id` | revealing it, approving an Ask first read of it and turning either guard off take a passkey (see Passkeys); independent of `ask_first` |
 | `has_otp`, `version_count` | stored when the value is written, so metadata never decrypts: whether a login holds a 2FA seed, and how many previous values `secret_versions` keeps |
 | `value_updated_at` | when the value last changed (create, rotate, fill, refresh, restore): the version a sign-in's write-back names, always past the one it replaces, so two writes in one millisecond still differ. `updated_at` also moves on a metadata edit and is for display |
 | bookkeeping | `created_by`, `updated_by`, `updated_at`, `rotated_at`, `last_used_at`, `last_used_by_session`, `use_count`, `short_id` (`sec-N`); a request's first asker in `requested_by` and `requested_from_conversation`, every later asking session in `also_requested_from` |
@@ -141,6 +144,17 @@ Three more tables hang off a secret, and a delete removes all three:
 - `secret_approvals`: one row per secret and conversation, `pending`,
   `approved` or `denied`, with the decision that settles it.
 
+### Entries a registry owns
+
+A secret with `managed_by` set (today only the key of a shared MCP server,
+[shared-mcp-servers.md](shared-mcp-servers.md)) is not the Vault's to show or
+change. `findSecret` and `rowsFor` skip it, so no read, reveal, rotate, delete,
+Ask first switch or approval reaches it, for a member or an admin, and it is in
+neither the Vault list nor the redaction feed. Its registry writes the value and
+deletes the row, and holds it to this section's Ask first rule: an api token fills
+a missing value and never replaces or deletes a held one. New Vault entry points resolve secrets through those two and
+inherit this.
+
 ## Encryption and where values travel
 
 - At rest: `encryptRefreshToken` (googleOAuth.ts) under the deployment's
@@ -149,7 +163,7 @@ Three more tables hang off a secret, and a delete removes all three:
   re-keyed into another workspace fails to decrypt rather than leaking.
 - Queries return metadata only. Values leave the backend through three
   actions, each writing an event first: `reveal` (a signed-in person, for one
-  secret; Touch ID for an Ask first one), `cliRead` (an api token, for one or more secrets, naming the
+  secret; a passkey for an Ask first one), `cliRead` (an api token, for one or more secrets, naming the
   session) and `redactionValues` (an api token, the daemon's redaction feed:
   a `redaction_sync` the first time each value reaches each user, not a use).
 - Values never sync into the web store, IndexedDB, or a transcript. The web
@@ -201,11 +215,99 @@ named with its workspace and nothing is filed.
 
 ## Access
 
-A team secret is readable and usable by every member of the team and by their
-agents; that is the point. Writes are open to members; delete and changing a
-team secret's scope go through the consequential confirm. A personal secret is
-its owner's alone. Reads go through the workspace chokepoint like every work
-item; no path reads `team_id` for access.
+A personal secret is its owner's alone. A team secret carries an optional
+`access` (`shared/contracts/secretAccess.ts`): a role for everyone in the
+team (`manage`, `use` or `none`) and grants of `use` or `manage` to groups
+(`team_groups`, `team_group_members`) and people. Absent means everyone in the
+team manages it, so a team that restricts nothing sees no change. A secret is
+**restricted** when the team's role is not `manage`.
+
+A person's role is the highest of the team's, their own grant and the grants
+of the groups they are in; there are no deny rules. `none` sees a locked row
+(name, kind, short id, status `locked`, and who has access), never env, sites,
+note, fingerprint, guards, usage or request text. A requested row is never
+locked. `use` reads the value everywhere (reveal, `get`, `run`, `env`, `otp`,
+sign-in) and holds it in the redaction feed. `manage` adds rotate, fill,
+restore, edit, the guards, delete and access. Team admins hold no role by
+being admins: they read any restricted secret's activity and can always change
+its access (the override), which takes a passkey, notifies its managers
+(of who gained or lost use or manage) and is recorded, so no secret is left unmanageable. The person who creates a
+secret, and the one who fills a request, keep manage.
+
+**The judge.** `lib/secretAccess.ts` `vaultAccessFor` reads the caller's
+memberships and groups once and answers a role per row, reading the team off
+`workspace`, never `team_id`. `findSecret` takes a required `need`; the value
+paths judge again inside `recordReads` and `storeValue`, so a change that lands
+mid-call takes effect. Every access, group and membership change moves the
+team's redaction version.
+
+**Who changes what.** Once a restricted secret exists, only a person signed in
+changes its value, name, env, sites or access, or deletes it
+(`heldForPerson`); a token sets access only where a value first lands (create,
+request, fill) and may switch a guard on. A widening goes through the
+consequential confirm, takes a passkey on a secret with Passkey on, and is held in an
+agent-driven tab; a change that would leave nobody able to manage the secret
+is refused. A sign-in saved again from the person's own Chrome at their ask on
+the web counts as theirs (`captureAskedFor`). All of it ends in
+`lib/secretAccessWrites.ts` `afterAccessChange`: who lost use and who gained
+it, exposure, the losers' approvals ended, an `access_changed` event with a
+one-line detail, and a notice to the managers of a change they did not make.
+
+**Exposure.** Every member's daemon held every team value, so restricting an
+existing secret cannot take back the copies out. At a narrowing, the current
+value is marked `exposed_at` when someone losing use is recorded holding it
+(a read, a sign-in, a daemon copy, a reveal), and each live kept version by the
+same test before it was rotated away. Only a rotate or fill storing a value
+whose digest differs clears it; versions keep their digest and mark, so a
+restore brings both back. A sign-in has no digest, so any rotate or fill clears
+its mark (the panel says to sign out its other sessions first). The list and
+the Access section show "Old value out" with Rotate.
+
+**The redaction feed** holds a restricted secret's current value for every
+user with use, and for anyone whose agents read the current value, until the
+next value. A person who lost use and held only a daemon copy stops receiving
+it. A kept value goes to someone without use only when it reached them while
+it was current: from when it became current (`current_from`, stamped as it is
+kept, so a purged or restored neighbour never widens it) until its own
+rotation, the window `markExposure` uses too. `recordRedactionSync` judges every
+row again before a value leaves.
+
+**Teammates' instructions** (a tripwire, not a boundary). `session_outside_input`
+records, once per session and person, everyone other than the session's runner
+(`conversation.user_id`) whose message entered it (`enqueuePendingMessage`). A
+session's outside input also counts the sessions it came from
+(`parent_conversation_id`, `forked_from`, `spawned_by_conversation_id`,
+`handed_off_from_conversation_id`, eight at most), their runners and what they
+recorded. A message from another session brings that session's people, copied
+into the receiving session at the send (`recordOutsideInput`), so a read walks
+only its own lineage. An agent read of a
+restricted secret from a session holding input from someone without use on it
+files the Ask first card ("… · holds input from Bob, without access"), and an
+approval covers only the people it named. Who approves any read card needs use
+on every secret it covers and is never a person it names. The boundary for a
+secret that must survive a hostile message is Ask first with a passkey.
+
+**Asking for access.** A read of a secret its caller cannot use says who
+manages it and how to ask. `cast vault request <locked name> --why` (or Ask for
+access on the web) files an ask (`secret_access_asks`): from a session the
+asker runs, a decision on that session addressed to the secret's managers
+(`lib/secretAccessAsks.ts`), else a notice to them. Addressing only routes it:
+Give needs manage or the admin override, a person signed in, never the asker,
+a role, a policy or a session answering for them, with the `approve` passkey
+on a passkey secret or an override. **Give for this session** writes an
+approval (`via: "give"`) covering that session and the sessions it launches
+under the same account; **Give always** adds a use grant; **Decline** holds the
+asker's asks for that secret for a day. The answer is read from the option's
+label, so the asker's session cannot edit the card or ask its question again
+over it (`vaultFiled`, as for an Ask first card). The Access section lists live
+session gives with their time left and ×. An agent's `cast vault request` card
+for a secret its viewer cannot use rests as a locked line naming who can use
+it, linked to its Vault detail.
+
+**Leaving.** `endMembership` removes the person's grants, group rows and asks
+in the team, settles each restricted secret as a narrowing, and tells the
+admins about any secret left without a manager; a team being deleted skips the
+events and notices.
 
 ## Surfaces
 
@@ -233,6 +335,27 @@ item; no path reads `team_id` for access.
   lands before the action answers cannot put the old one back; the server's
   matching row retires it, and a refusal re-stages the old row. Delete is an
   ordinary local-first action.
+- **Asks by age.** Requests and renewals nobody repeated in a week
+  (`isOlderAsk`, `vaultModel.ts`) fold under one "Older than a week N" row at
+  the end of the Asked for section, so the ones an agent waits on now stay on
+  top; a press opens them in place. A request's why shows the pages it names
+  (a host like `expo.dev`, a URL) as links (`splitLinks`,
+  `shared/contracts/textLinks.ts`), on the web, the transcript card and the
+  phone.
+- **Access on the page.** A restricted row carries a chip (a group, one
+  person, or how many), "Old value out" when exposed; locked rows sort last,
+  dimmed, with "No access" and no env or sites. A lock chip in the header
+  filters to restricted secrets, and a person's or group's name in the search
+  finds the secrets naming them. The detail panel's Access section is shaped
+  like a sharing dialog; a locked secret's panel shows who has it and Ask for
+  access. The Add dialog restricts a new team secret to groups and people.
+  Settings > Vault groups lists each group's people and the secrets it opens;
+  admins edit it.
+- **Cmd+K.** A secret's name, env var, site or short id finds it in the
+  palette (`components/secrets/PaletteSecrets.tsx`, `matchPaletteSecrets`):
+  Enter opens it in the Vault, and Copy value, Copy password and Copy 2FA
+  code copy without opening the page, through the same `secrets.reveal` (and
+  passkey) as the panel. A tab an agent drives gets no copy rows.
 - **Mobile.** Settings, then Vault: the list with open requests on top, each
   fillable in place. A vault-ready message renders as a compact system line,
   as on web.
@@ -243,9 +366,10 @@ item; no path reads `team_id` for access.
   `get`/`run`/`otp` render as a compact "used stripe-test" card that never
   shows a value.
 - **CLI.** `cast vault` (list), `add`, `rotate`, `fill`, `get`, `run`, `env`,
-  `otp`, `request`, `rm`, `show`, `save-signin`, `restore`, `ask-first`. JSON
-  with `--json` on every verb. `ls` and `show` print the health state, `+2fa`,
-  `ask-first` and how many earlier values are kept.
+  `otp`, `request`, `rm`, `show`, `save-signin`, `restore`, `ask-first`,
+  `passkey`. JSON with `--json` on every verb. `ls` and `show` print the
+  health state, `+2fa`, `ask-first`, `passkey` and how many earlier values
+  are kept.
 - **Browser.** `cast browser open` injects a matching saved sign-in into the
   Chrome the session drives (the human's own through the extension, or the
   agent browser) before navigating; `cast vault save-signin <site>` (and the
@@ -376,14 +500,17 @@ env or sites (`askFirstRefusal` in `secrets.ts`), since a live key swapped for
 one the agent chose sends the next run's payments or traffic to that key's
 owner. A person does all of these on the Vault page. A sign-in's cookie
 write-back (`refresh`) from a token lands only while one of the user's own
-sessions holds an approval to read it. Declining an open request stays open
+sessions holds an approval to read it; on a restricted sign-in, only after one
+of the user's agents signed in with or read its current value. Declining an open request stays open
 to anyone, since a request holds no value.
 
 An agent's read (`secrets.cliRead`, so `get`, `run`, `env`, `otp`, `cast dev`
 and the browser's sign-in alike) that includes an Ask first secret this
-conversation has no approval for returns no values. It files a decision
-through `askCore` on the asking conversation, "<asker> asks to use <name>"
-(the asking session's title, else its short id)
+conversation has no approval for returns no values. It files one decision
+for every such secret of the read together through `askCore` on the asking
+conversation, "<asker> asks to use <a>, <b> and <c>" (the asking session's
+title, else its short id), so one Approve, and at most one passkey, opens
+the whole set (a secret already waiting on an open decision stays on it)
 with Approve for this session / Deny, category `access` (a keyword may pin
 another category a person must answer), and returns `SecretNeedsApproval`: the
 decision ids and the dormant line. The CLI prints both on stderr and exits 3
@@ -400,7 +527,7 @@ borrow another session's approval.
 (`convex/lib/secretApprovals.ts`). The approver is the account that runs the
 session or one of its owners (a session a bot account runs is answered by the
 person who owns it); a teammate who only views it is refused. A signed-in
-person's Approve marks the row approved for the rest of that conversation; Deny or dismiss marks it denied
+person's Approve marks every row the decision covers approved for the rest of that conversation; Deny or dismiss marks it denied
 and the next read asks again. The asking session withdrawing its question
 (`cast decide cancel`) drops the approval row and records `withdrawn`, since
 no person denied anything. Only the web and phone answer one (the `resolve`
@@ -413,7 +540,8 @@ An approval holds while its conversation is active and for 12 hours at most
 (`SECRET_APPROVAL_TTL_MS`); a read naming an ended session is refused, since
 its id is visible to the user's other sessions. A new value (rotate, fill over
 a value, restore) ends the approvals given for the old one. Switching Ask
-first off or on ends them all and withdraws any decision still open, and
+first off or on ends them all and withdraws any decision still open that
+covers no other pending secret, and
 `remove` does the same, so the queue never keeps a decision that can do
 nothing. Those withdrawals delete the approval rows first, so they record no
 `withdrawn` event: the switch or the delete is the activity line. A request
@@ -421,15 +549,25 @@ and a read attach only a session the caller owns
 (`isConversationOwner`): a teammate's shared session is never woken,
 notified or blamed by them.
 
-### Touch ID
+### Passkeys
 
 Signed in is not enough for the presses that open a guarded secret, because
 an agent can drive the person's own signed-in Chrome (`cast browser`) and the
-server cannot tell its clicks from theirs. Revealing an Ask first secret,
-approving an Ask first decision and switching Ask first off each take a
-passkey assertion (Touch ID, Face ID or a security key), which a script cannot
-produce; so do removing a passkey and adding a second one (decision sd-1359).
-Deny and dismiss stay one press, and switching Ask first on needs nothing.
+server cannot tell its clicks from theirs. A passkey assertion (Touch ID, Face
+ID or a security key) is what a script cannot produce, so a secret can carry
+Passkey as its own switch (`touch_id`, `secrets.setTouchId`), separate from
+Ask first: Ask first says who must approve an agent's read, Passkey says how
+a person's press proves it is theirs. With Passkey on, revealing the value,
+approving an Ask first decision that covers it and switching either guard off
+each take an assertion; with it off, those are one press (an agent-driven tab
+still holds them, `lib/agentTabGuard`). Removing a passkey and adding a second
+one always take one (decision sd-1359). Deny and dismiss stay one press, and
+switching either guard on needs nothing (the panel's switch, or `cast vault
+passkey <name> on`; off is refused from a token, as for Ask first). Secrets made before the split have
+Passkey off. (`cast vault touch-id` still works as a hidden alias of `passkey`, and the stored field and the `/cli/vault/touch-id` route keep their names.) The decision an Ask first read files carries `touch_id` while
+one of its secrets has it on (`askFirstGate`, kept in step by `setTouchId`),
+which is how every client knows whether its Approve asks
+(`approveNeedsPresence` in `shared/contracts/commandRun.ts`).
 
 - `passkeys` (`convex/passkeysSchema.ts`): one WebAuthn credential per row,
   the person's own with no workspace: public key, signature counter,
@@ -461,10 +599,11 @@ Deny and dismiss stay one press, and switching Ask first on needs nothing.
   patch's gate and writes to no row). The string is in no query, no
   challenge and no `/confirm` URL, so an agent holding the person's session
   token can watch the challenge turn granted but cannot spend it.
-- The gates (`lib/presence.ts`): `secrets.reveal` of an Ask first secret
-  (`recordReads`, before the reveal is recorded), `setAskFirst` off (so the
-  web's dispatch side effect too), an Approve through `resolve` or the
-  dispatch rail (`secretApprovalRefusal` checks, `settleSecretApproval` uses
+- The gates (`lib/presence.ts`): `secrets.reveal` of a passkey secret
+  (`recordReads`, before the reveal is recorded), `setAskFirst` off on a
+  passkey secret and `setTouchId` off (so the web's dispatch side effects
+  too), an Approve of a decision covering a passkey secret through
+  `resolve` or the dispatch rail (`secretApprovalRefusal` checks, `settleSecretApproval` uses
   it up), `passkeys.remove`, and an enrollment when a passkey exists, which
   spends its add_passkey grant when it begins (`openChallenge`, recorded as
   the register row's `authorized_by`; a register row without one cannot
@@ -486,7 +625,7 @@ Deny and dismiss stay one press, and switching Ask first on needs nothing.
   never its email. The web runs the ceremony inline.
 - The first passkey needs no grant, since there is nothing to assert with,
   and confirms as soon as it is set up. Every add and remove is emailed
-  ("Touch ID was added", `emails/templates.ts passkeyAdded`) and noticed
+  ("A passkey was added", `emails/templates.ts passkeyAdded`) and noticed
   (`passkey_changed`, on the bell and pushed to the phone, under no mute
   switch). The web refuses to start enrollment in an agent-driven tab
   (`agentTabGuard`).
@@ -498,9 +637,9 @@ Deny and dismiss stay one press, and switching Ask first on needs nothing.
   Approve of an Ask first decision wherever it renders (`useApproveGate`,
   inside `useDecisionAnswer` for the queue card, the dock and the hosted
   card), and Ask first off after its confirm. With no passkey a toast offers
-  Set up Touch ID, then a second press for the assertion. In the desktop app
+  Add passkey, then a second press for the assertion. In the desktop app
   the same calls open `/confirm` in the system browser and wait on the
-  challenge. Settings > Accounts lists passkeys (rename, Remove with Touch ID,
+  challenge. Settings > Accounts lists passkeys (rename, Remove with a passkey,
   or one press for a grant-less one, Add, and how long a new one waits). A
   cancelled confirm answers `NOT_CONFIRMED` and sends nothing.
 
@@ -514,6 +653,44 @@ undone the same way. Web: "Previous values" in the detail panel, shown when
 `version_count > 0`, Restore through the confirm. CLI: `cast vault restore
 <name>` lists them, `cast vault restore <name> <n> --yes` restores (a
 positional, because the root program owns `--version`).
+
+## Renewals
+
+A stored value stops working for an agent (a 401, a revoked token). Asking
+again under a new name (`fly-electric-token` beside `fly-token`) leaves the
+dead value in place and a second name for the same thing, so the ask rides on
+the secret itself: `cast vault request <name> --renew --why "<what failed>"`
+sets `renewal` on the ready secret of that name in whichever workspace the
+caller can read holds it (`findSecret`, so no second row appears in the write
+workspace; `lib/secretFields.ts`, built by `lib/secretRenewal.ts`: the newest
+why and asker, when it was first asked, and every session waiting on it). The
+signal is the flag, never the why: a why is what every request carries, so a
+plain request for a ready name, why or not, still answers that the name exists
+and names `--renew`. A renewal needs a why. The value stays in use meanwhile.
+A renewal pins to the top of the Vault page and the phone's list like a
+request, marked "new value", and the transcript card asks for "A new value
+for". Filling it (the card, `cast vault fill`) is a rotate (`valueTarget`
+answers `renew`), so the old value is kept for restore, the renewal clears,
+and every waiting session gets the vault-ready line. Declining it
+(`remove` with `only: "requested"`) keeps the secret and its value and tells
+them no.
+
+## Same value
+
+Every value write stores `value_digest` beside the ciphertext: an HMAC of the
+value under the deployment key (`lib/secretDigest.ts`; a key's value, a
+login's username and password, a file's content; a sign-in has none, its
+cookies change with every use). `secretDigests.sameValue` answers which ready
+secret in the workspace a write would land in already holds a value, without
+decrypting anything, and the Add dialog and every value editor show
+"Already saved as <name>" under the field once the typed value is complete
+(`hooks/useSameValue.tsx`). The value goes only to that action, which stores
+and records nothing, so it answers a signed-in person's page only (it takes no
+api token, so no agent can probe values by guessing) and never names a secret
+behind Ask first or Passkey, whose value only a gated reveal confirms; a
+restored old value clears the digest. Values stored
+before digests existed get one from `packages/convex/run.sh
+secretDigests:run '{"dry":false,"auto":true}'` (dry by default, idempotent).
 
 ## Composer catch
 
@@ -574,6 +751,39 @@ use it.
   enrollment email and the passkey list are how that is noticed.
 - Approving an Ask first decision from the phone or the desktop app takes the
   hand-off through `/confirm`, a browser round trip per approval.
+
+- Access is a tripwire against a teammate's message, not a boundary: an
+  agent that unsets its session variable or names another of its person's
+  sessions reads without the outside-input card; a session started without its
+  parent link, a lineage longer than eight sessions, and system relays that
+  carry a teammate's words under the owner's id (`tellRole`, decision
+  handoffs) or what an agent reads by itself (a task, a doc, a PR comment) are
+  not counted. A session give stands when someone without access writes into
+  the session after it (nobody there could approve a re-ask), and the Vault's
+  own ready and declined lines record no input. Ask first with a passkey is the
+  boundary.
+- People who never had use hold no known-value redaction for a restricted
+  secret: a value pasted from an old `.env` syncs with only credential-shape
+  redaction. A server-side known-value pass at ingest would close it.
+- Agents read with their person's access: an org role's standing session and
+  the hosted agent hold their host person's. Groups are set on the web only;
+  the CLI's `--only` names people.
+- Clients from before access: a phone build that predates `locked` draws a
+  locked row as an ordinary one whose reveal fails, and an older CLI treats it
+  as ready, so a repo `[vault]` map naming a secret restricted away from the
+  member fails the whole `cast vault run` with the access refusal, required or
+  not. Both fail closed. A laptop daemon that predates access still lands a
+  Save sign-in restricted: the server takes "Who can use it" from the pending
+  capture command (`captureAccessFor` in `secrets.ts`). Saving a restricted
+  sign-in again from the Vault page needs a daemon that names its command as
+  the vouch; an older one is refused ("only a person replaces its value") and
+  the page shows that.
+- A Save sign-in the person pressed vouches for one token write of that
+  sign-in while it is pending. A token that reads the command's id
+  (`getMyPendingCommands`) can present it first; the captures autofill sends
+  for agents' requests never vouch. Run pressed on an agent's
+  `save-signin --from-chrome` card vouches the same way, once, while its run
+  is going, for the sign-in its argv names (`runVouchFor`).
 
 ## Not in this build
 

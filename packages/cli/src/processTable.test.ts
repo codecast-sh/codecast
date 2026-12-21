@@ -177,7 +177,7 @@ describe("staleTmuxServerKillPlan", () => {
 // founder's laptop; the rest are the other two install shapes and the
 // neighbours that carry the same tokens without being a daemon.
 const daemonTable = parseProcessTable(`
- 59965     1 /Users/ashot/.bun/bin/bun /Users/ashot/src/codecast/packages/cli/src/daemon.ts _daemon
+ 59965     1 /Users/dev/.bun/bin/bun /Users/dev/src/codecast/packages/cli/src/daemon.ts _daemon
  59966     1 node /Users/x/.codecast/dist/daemon.js
  59967     1 /Users/x/.local/bin/codecast -- _daemon
  59968     1 /Users/x/.local/bin/cast _daemon
@@ -265,6 +265,21 @@ describe("isDaemonCommand", () => {
     for (const row of flaggedDaemonTable) {
       expect(isDaemonCommand(row.command)).toBe(true);
     }
+  });
+
+  test("matches the isolated source-run and host-wrapper daemons", () => {
+    const shapes = [
+      "/Users/x/.bun/bin/bun --no-env-file --cwd /Users/x/src/codecast/packages/cli/src /Users/x/src/codecast/packages/cli/src/daemon.ts",
+      "/home/ubuntu/.bun/bin/bun --no-env-file --cwd /usr/local/lib/codecast/dist /usr/local/lib/codecast/dist/daemon.js",
+      "/home/ubuntu/.bun/bin/bun --no-env-file --cwd /usr/local/lib/codecast /usr/local/lib/codecast/index.js _daemon",
+      "bun --no-env-file --cwd=/Users/x/src /Users/x/src/main.ts _daemon",
+    ];
+    for (const command of shapes) expect(isDaemonCommand(command)).toBe(true);
+    for (const command of [
+      "/home/ubuntu/.bun/bin/bun --no-env-file --cwd /usr/local/lib/codecast /usr/local/lib/codecast/index.js _watchdog",
+      "/home/ubuntu/.bun/bin/bun --no-env-file --cwd /usr/local/lib/codecast /usr/local/lib/codecast/index.js send jx7 _daemon",
+      "/home/ubuntu/.bun/bin/bun --no-env-file --cwd /x/src /x/src/main.ts _worker probe",
+    ]) expect(isDaemonCommand(command)).toBe(false);
   });
 
   test("rejects a bun run of anything else", () => {

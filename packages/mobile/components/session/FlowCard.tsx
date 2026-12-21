@@ -19,10 +19,17 @@ import { type AppFlow } from '@codecast/web/lib/line/flowPool';
 import { flowDiagram, routeTail, runReached, stepStates, type DiagramStep, type SideRoute, type StepState } from '@codecast/web/lib/line/flowDiagram';
 import { flowRunState, type FlowRunTone } from '@codecast/web/lib/line/flowFence';
 import { takesSessionChange } from '@codecast/shared/contracts/flowPool';
-import { gateWaitWords, holdWords, insideWords, journeyOf, sentBackWords, stopWords, waitWords, WHO_WORDS, type JourneyNow, type JourneyStage, type JourneyWait, type StageState } from '@codecast/web/lib/ship/journey';
+import { leftWords } from '@codecast/web/lib/ship/stationResult';
+import { insideWords, journeyOf, type JourneyNow, type JourneyStage, type JourneyWait, type StageState } from '@codecast/web/lib/ship/journey';
+import { gateWaitWords, holdWords, sentBackWords, stageNote, stopWords, waitWords, wholeWhy, WHO_WORDS } from '@codecast/web/lib/ship/journeyWords';
 import type { FlowEdit } from '@codecast/shared/contracts/flowEdit';
 import { asGitDiff, editDrawing, editLines, editRun, liveDeploy, type EditMark } from '@codecast/web/lib/line/flowEditCard';
 import { CastDiff } from '@/components/CastDiff';
+import { DecisionCard } from '@/components/decisions/DecisionCard';
+import { mobileRouteForUrl } from '@/lib/linkRoutes';
+import { openAppRoute } from '@/lib/links';
+import { flowContext } from '@codecast/web/lib/flowContext';
+import { runHref } from '@codecast/web/lib/decisionLinks';
 import { useSessionFlowRuns } from '@codecast/web/hooks/useSyncWorkflows';
 import { MessageIdentity } from '@codecast/web/lib/conversationBlockContexts';
 import { runShip } from '@codecast/web/lib/ship/sessionShip';
@@ -32,6 +39,7 @@ import { repoName, spanWords, type PipelineLane } from '@codecast/web/lib/line/p
 import { useJourneyViewer } from '@codecast/web/hooks/useJourneyViewer';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
 import { ageShort } from '@codecast/web/lib/lineFlow';
+import { ResumeAtAction } from './ResumeAtAction';
 
 type FeatherName = React.ComponentProps<typeof Feather>['name'];
 type RunRow = Parameters<typeof stepStates>[1] & { _id: string; status: string; task_short_id?: string | null; fail_reason?: string | null; workflow_slug?: string; workflow_name?: string };
@@ -52,51 +60,112 @@ export function FlowCard({ slug }: { slug: string }) {
   return <FlowBody flow={flow} run={null} library={library} />;
 }
 
-export function FlowRunCard({ runId }: { runId: string }) {
+/** Where a run card's steps open: each step's station (its session, or the decision it asked), and the run itself. */
+type RunLinks = { stepHref: (stepId: string) => string | undefined; runHref: string; open: (href: string) => void };
+
+/** A run on its flow. `onOpen` takes over navigation (a sheet closes itself first); by default a tap opens the screen. */
+export function FlowRunCard({ runId, onOpen }: { runId: string; onOpen?: (route: string) => void }) {
+  const router = useRouter();
   const run = useWorkflowRun(runId) as RunRow | null | undefined;
   const { flow, library } = useRunFlow(run);
-  if (!run || !flow) return null;
-  if (flow.kind === 'line' && takesSessionChange(flow)) return <ShipBody flow={flow} run={run} />;
-  return <FlowBody flow={flow} run={run} library={library} />;
+  const links = useMemo((): RunLinks | null => {
+    if (!run || !flow) return null;
+    // The stations as the web's flow strip reads them (lib/flowContext); a step that groups a segment opens its latest station that ran.
+    const stations = flowContext(run as any, flow).stations.filter((st) => st.href);
+    return {
+      stepHref: (stepId) => [...stations].reverse().find((st) => st.id === stepId || st.id.startsWith(`${stepId}__`))?.href,
+      runHref: runHref(run._id),
+      open: (href) => {
+        const route = mobileRouteForUrl(href);
+        if (route) (onOpen ? onOpen(route) : openAppRoute(router, route));
+      },
+    };
+  }, [run, flow, onOpen, router]);
+  if (!run || !flow || !links) return null;
+  if (flow.kind === 'line' && takesSessionChange(flow)) return <ShipBody flow={flow} run={run} links={links} />;
+  return <FlowBody flow={flow} run={run} library={library} links={links} />;
+}
+
+/** The card's name: a press opens the run when the card draws one. */
+function CardName({ label, links }: { label: string; links?: RunLinks | null }) {
+  const Theme = useTheme();
+  const text = <RNText style={[styles.name, { color: links ? Theme.violet : Theme.text }]} maxFontSizeMultiplier={CHROME_FONT_CAP}>{label}</RNText>;
+  if (!links) return text;
+  return (
+    <Pressable onPress={() => links.open(links.runHref)} hitSlop={8} style={({ pressed }) => [styles.namePress, pressed && { opacity: 0.6 }]} accessibilityRole="link" accessibilityLabel={`Open the ${label} run`} testID="flow-card-run">
+      {text}
+      <Feather name="chevron-right" size={13} color={Theme.violet} />
+    </Pressable>
+  );
+}
+
+/** A step row: pressable when its station opens somewhere, with a chevron saying so. */
+function StepRow({ href, links, style, children, testID }: { href?: string; links?: RunLinks | null; style: any; children: React.ReactNode; testID?: string }) {
+  const Theme = useTheme();
+  if (!href || !links) return <RNView style={style} testID={testID}>{children}</RNView>;
+  return (
+    <Pressable onPress={() => links.open(href)} hitSlop={4} style={({ pressed }) => [style, pressed && { opacity: 0.6 }]} accessibilityRole="link" testID={testID}>
+      {children}
+      <RNView style={{ flex: 1 }} />
+      <Feather name="chevron-right" size={13} color={Theme.textDim} />
+    </Pressable>
+  );
 }
 
 /** A session's change on its way to live: one row per stage with who acts there, then what is happening now. */
-function ShipBody({ flow, run }: { flow: AppFlow; run: RunRow }) {
+function ShipBody({ flow, run, links }: { flow: AppFlow; run: RunRow; links: RunLinks }) {
   const Theme = useTheme();
+  const router = useRouter();
   const viewer = useJourneyViewer(run as any);
   const journey = useMemo(() => journeyOf(flow, run as any, [], viewer), [flow, run, viewer]);
-  const finished = journey.stages.every((s) => s.state === 'done' || s.state === 'skipped') && journey.stages.some((s) => s.state === 'done');
-  const tone: Record<StageState, string> = { idle: Theme.textDim, active: Theme.blue, back: Theme.violet, waiting: Theme.yellow, done: Theme.green, routed: Theme.textMuted, stopped: Theme.red, skipped: Theme.textDim };
-  const icon: Record<StageState, FeatherName> = { idle: 'circle', active: 'loader', back: 'corner-down-left', waiting: 'clock', done: 'check-circle', routed: 'arrow-right-circle', stopped: 'x-circle', skipped: 'minus-circle' };
-  const whoWords = (s: JourneyStage) => (finished ? (s.round ? `round ${s.round}` : '') : `${s.state === 'back' ? 'This session' : s.role === 'live' || s.state === 'skipped' ? '' : WHO_WORDS[s.who]}${s.round ? ` · round ${s.round}` : ''}`);
+  const finished = journey.stages.every((s) => s.state === 'done' || s.state === 'skipped' || s.state === 'nothing') && journey.stages.some((s) => s.state === 'done');
+  const tone: Record<StageState, string> = { idle: Theme.textDim, active: Theme.blue, back: Theme.violet, waiting: Theme.yellow, done: Theme.green, routed: Theme.textMuted, carried: Theme.yellow, stopped: Theme.red, skipped: Theme.textDim, nothing: Theme.textMuted, unknown: Theme.textMuted };
+  const icon: Record<StageState, FeatherName> = { idle: 'circle', active: 'loader', back: 'corner-down-left', waiting: 'clock', done: 'check-circle', routed: 'arrow-right-circle', carried: 'alert-triangle', stopped: 'x-circle', skipped: 'minus-circle', nothing: 'minus', unknown: 'help-circle' };
+  const whoWords = (s: JourneyStage) => (s.state === 'nothing' ? 'Skipped' : finished ? (s.round ? `round ${s.round}` : '') : `${s.state === 'back' ? 'This session' : s.role === 'live' || s.state === 'skipped' ? '' : WHO_WORDS[s.who]}${s.round ? ` · round ${s.round}` : ''}`);
+  // What a station's result said, under it (the phone has no hover): what it found or why it skipped, a step it left to the person.
+  const result = (s: JourneyStage, indent: number) => (
+    <>
+      {stageNote(s, journey) ? <RNText style={[styles.who, { marginLeft: indent, color: Theme.textDim }]} maxFontSizeMultiplier={CHROME_FONT_CAP}>{stageNote(s, journey)}</RNText> : null}
+      {/* The step left for the person opens the task it was posted to, a native screen. */}
+      {s.left && run.task_short_id ? (
+        <Pressable onPress={() => router.push(`/task/${run.task_short_id}` as never)} hitSlop={8} accessibilityRole="link">
+          <RNText style={[styles.who, { marginLeft: indent, color: Theme.blue, fontWeight: '600' }]} maxFontSizeMultiplier={CHROME_FONT_CAP}>{leftWords(s.left)}</RNText>
+        </Pressable>
+      ) : s.left ? <RNText style={[styles.who, { marginLeft: indent, color: Theme.text, fontWeight: '600' }]} maxFontSizeMultiplier={CHROME_FONT_CAP}>{leftWords(s.left)}</RNText> : null}
+    </>
+  );
   return (
     <RNView style={[styles.card, { borderColor: Theme.border, backgroundColor: Theme.bgAlt }]}>
       <RNView style={styles.head}>
-        <RNText style={[styles.name, { color: Theme.text }]} numberOfLines={1} maxFontSizeMultiplier={CHROME_FONT_CAP}>{flow.label}</RNText>
+        <CardName label={flow.label} links={links} />
         {run.task_short_id ? <RNText style={[styles.task, codeFont, { color: Theme.textMuted }]} maxFontSizeMultiplier={CHROME_FONT_CAP}>{run.task_short_id}</RNText> : null}
       </RNView>
       <RNView style={styles.steps}>
         {journey.stages.map((s) => (
           <RNView key={s.id} style={{ opacity: s.state === 'idle' || s.state === 'skipped' ? 0.55 : 1 }}>
-            <RNView style={styles.step}>
+            <StepRow href={links.stepHref(s.id)} links={links} style={styles.step} testID={`flow-card-step-${s.id}`}>
               <Feather name={icon[s.state]} size={13} color={tone[s.state]} />
-              <RNText style={[styles.stepName, { color: Theme.text }]} maxFontSizeMultiplier={CHROME_FONT_CAP}>{s.label}</RNText>
-              <RNText style={[styles.who, { color: s.state === 'back' ? Theme.violet : Theme.textMuted }]} maxFontSizeMultiplier={CHROME_FONT_CAP}>{whoWords(s)}</RNText>
-            </RNView>
+              <RNText style={[styles.stepName, styles.shrink, { color: Theme.text }]} maxFontSizeMultiplier={CHROME_FONT_CAP}>{s.label}</RNText>
+              <RNText style={[styles.who, styles.shrink, { color: s.state === 'back' ? Theme.violet : Theme.textMuted }]} maxFontSizeMultiplier={CHROME_FONT_CAP}>{whoWords(s)}</RNText>
+            </StepRow>
             {/* A segment's inside, in a few words: the steps a passing run takes through it. */}
             {s.inside ? <RNText style={[styles.who, { marginLeft: 20, color: Theme.textDim }]} maxFontSizeMultiplier={CHROME_FONT_CAP}>{insideWords(s.inside)}</RNText> : null}
+            {result(s, 20)}
             {/* A fan-out's branches run side by side: each with its own state. */}
             {s.branches?.map((b) => (
-              <RNView key={b.id} style={[styles.step, { marginLeft: 20, opacity: b.state === 'idle' ? 0.55 : 1 }]}>
-                <Feather name={icon[b.state]} size={12} color={tone[b.state]} />
-                <RNText style={[styles.who, { color: Theme.text, fontWeight: '600' }]} maxFontSizeMultiplier={CHROME_FONT_CAP}>{b.label}</RNText>
-                <RNText style={[styles.who, { color: Theme.textMuted }]} maxFontSizeMultiplier={CHROME_FONT_CAP}>{whoWords(b)}</RNText>
+              <RNView key={b.id}>
+                <RNView style={[styles.step, { marginLeft: 20, opacity: b.state === 'idle' ? 0.55 : 1 }]}>
+                  <Feather name={icon[b.state]} size={12} color={tone[b.state]} />
+                  <RNText style={[styles.who, styles.shrink, { color: Theme.text, fontWeight: '600' }]} maxFontSizeMultiplier={CHROME_FONT_CAP}>{b.label}</RNText>
+                  <RNText style={[styles.who, styles.shrink, { color: Theme.textMuted }]} maxFontSizeMultiplier={CHROME_FONT_CAP}>{whoWords(b)}</RNText>
+                </RNView>
+                {result(b, 38)}
               </RNView>
             ))}
           </RNView>
         ))}
       </RNView>
-      <NowLine now={journey.now} run={run} />
+      <NowLine now={journey.now} whole={wholeWhy(journey)} run={run} />
     </RNView>
   );
 }
@@ -104,6 +173,11 @@ function ShipBody({ flow, run }: { flow: AppFlow; run: RunRow }) {
 /** The press that can work for where the run stands, as a native screen: the viewer's card, the run, the session, the deploy. */
 function nowAction(now: JourneyNow, run: RunRow): { label: string; href: string } | null {
   if (now.kind === 'gate' && now.decisionId) return { label: now.mine ? 'Answer' : 'Open card', href: `/decisions/${now.decisionId}` };
+  // The session asks a person: its card, else the session where it asked in words.
+  if (now.kind === 'session' && now.blocked) {
+    if (now.ask) return { label: now.ask.mine ? 'Answer' : 'Open card', href: `/decisions/${now.ask.id}` };
+    return now.conversation ? { label: 'Open session', href: `/session/${now.conversation}` } : null;
+  }
   if (now.kind === 'unlanded') return { label: 'Open run', href: `/run/${run._id}` };
   if (now.kind !== 'stopped' && now.kind !== 'failed') return null;
   if (now.fix === 'session' && now.session) return { label: 'Open session', href: `/session/${now.session}` };
@@ -115,7 +189,8 @@ function nowAction(now: JourneyNow, run: RunRow): { label: string; href: string 
   return { label: 'Open run', href: `/run/${run._id}` };
 }
 
-function NowLine({ now, run }: { now: JourneyNow; run: RunRow }) {
+/** `whole`: a reason that shows whole (journeyWords.ts wholeWhy): a personal Ship's stop or end short of Live, or a stop naming its one restart. */
+function NowLine({ now, run, whole }: { now: JourneyNow; run: RunRow; whole: boolean }) {
   const Theme = useTheme();
   const router = useRouter();
   const action = nowAction(now, run);
@@ -126,12 +201,13 @@ function NowLine({ now, run }: { now: JourneyNow; run: RunRow }) {
       case 'idle': return ['', null, Theme.textMuted];
       case 'starting': return ['Starting', null, Theme.blue];
       case 'working': return [now.stage, waits(now.waits, now.stage), now.who === 'agent' ? Theme.orange : Theme.blue];
-      case 'session': return [sentBackWords(now), now.note || null, Theme.violet];
-      case 'gate': return [now.mine ? 'Your call' : gateWaitWords(now.holder), now.prompt ?? now.stage, Theme.yellow];
-      case 'landed': return [`Landed ${now.sha.slice(0, 7)} · ${holdWords(now.hold).words}`, waits(now.waits, 'Deploy') ?? now.line, Theme.green];
-      case 'merged': return [`Landed ${now.sha.slice(0, 7)}`, null, Theme.green];
+      case 'session': return [sentBackWords(now), [now.ask?.question, now.note].filter(Boolean).join('\n') || null, now.blocked ? Theme.yellow : Theme.violet];
+      // The decision under the line carries the question; the line says only where the run waits.
+      case 'gate': return [now.mine ? 'Your call' : gateWaitWords(now.holder, now.who), now.mine && now.decisionId ? `at ${now.stage}` : now.prompt ?? now.stage, Theme.yellow];
+      case 'landed': return [`Merged ${now.sha.slice(0, 7)} · ${holdWords(now.hold).words}`, waits(now.waits, 'Deploy') ?? now.line, Theme.green];
+      case 'merged': return [`${now.end ?? 'Merged'} ${now.sha.slice(0, 7)}`, now.why ?? null, Theme.green];
       case 'passed': return ['Done', null, Theme.green];
-      case 'unlanded': return ['Not landed', [now.why, waits(now.waits)].filter(Boolean).join('\n'), Theme.red];
+      case 'unlanded': return ['Not merged', [now.why, waits(now.waits)].filter(Boolean).join('\n'), Theme.red];
       case 'deploying': return ['Deploying', waits(now.waits, 'Deploy') ?? now.line, Theme.blue];
       case 'live': return ['Live', now.line?.replace(/^Live:\s*/, '') ?? null, Theme.green];
       case 'stopped': case 'failed': return [now.kind === 'failed' && !now.end ? 'Failed' : stopWords(now), now.why, Theme.red];
@@ -141,12 +217,16 @@ function NowLine({ now, run }: { now: JourneyNow; run: RunRow }) {
   return (
     <RNView style={{ paddingHorizontal: 12, paddingBottom: 10, gap: 2 }}>
       <RNText style={[styles.state, { color }]} maxFontSizeMultiplier={CHROME_FONT_CAP}>{head}</RNText>
-      {body ? <RNText style={[styles.why, { color: Theme.text, paddingHorizontal: 0, paddingBottom: 0 }]} numberOfLines={4} maxFontSizeMultiplier={CHROME_FONT_CAP}><CodeRuns text={body} /></RNText> : null}
+      {/* A stop's reason is whole: its last words are what the person does next. */}
+      {body ? <RNText style={[styles.why, { color: Theme.text, paddingHorizontal: 0, paddingBottom: 0 }]} numberOfLines={whole ? undefined : 4} maxFontSizeMultiplier={CHROME_FONT_CAP} testID="flow-now-why"><CodeRuns text={body} /></RNText> : null}
+      {/* A stop that says to resume the run leads with that press, natively; opening the run follows it. */}
+      {(now.kind === 'stopped' || now.kind === 'failed') && now.resume ? <ResumeAtAction runId={run._id} resume={now.resume} /> : null}
       {action ? (
         <Pressable onPress={() => router.push(action.href as never)} hitSlop={8} style={[styles.save, styles.act, { borderColor: Theme.blue }]}>
           <RNText style={[styles.saveText, { color: Theme.blue }]} maxFontSizeMultiplier={CHROME_FONT_CAP}>{action.label}</RNText>
         </Pressable>
       ) : null}
+      {now.kind === 'gate' && now.mine && now.decisionId ? <RNView style={{ marginTop: 8 }}><DecisionCard decisionRef={now.decisionId} /></RNView> : null}
     </RNView>
   );
 }
@@ -163,7 +243,7 @@ function LibraryAction({ library }: { library: FlowLibraryState }) {
   );
 }
 
-function FlowBody({ flow, run, library }: { flow: AppFlow; run: RunRow | null; library: FlowLibraryState }) {
+function FlowBody({ flow, run, library, links }: { flow: AppFlow; run: RunRow | null; library: FlowLibraryState; links?: RunLinks | null }) {
   const Theme = useTheme();
   const model = useMemo(() => flowDiagram(flow), [flow]);
   const states = useMemo(() => stepStates(model, run), [model, run]);
@@ -174,6 +254,9 @@ function FlowBody({ flow, run, library }: { flow: AppFlow; run: RunRow | null; l
     done: { icon: 'check', color: Theme.green },
     current: { icon: 'circle', color: Theme.blue },
     stopped: { icon: 'x', color: Theme.red },
+    nothing: { icon: 'minus', color: Theme.textMuted },
+    back: { icon: 'corner-down-left', color: Theme.violet },
+    unknown: { icon: 'help-circle', color: Theme.textMuted },
   };
 
   const row = (s: DiagramStep, depth: number) => {
@@ -182,12 +265,12 @@ function FlowBody({ flow, run, library }: { flow: AppFlow; run: RunRow | null; l
     const routes = run ? s.side.filter((r) => runReached(run, r.toId)) : s.side;
     return (
       <RNView key={s.id} style={{ marginLeft: depth * 14, opacity: run && st === 'idle' ? 0.5 : 1 }}>
-        <RNView style={styles.step}>
+        <StepRow href={links?.stepHref(s.id)} links={links} style={styles.step} testID={`flow-card-step-${s.id}`}>
           <Feather name={WHO[s.kind].icon} size={13} color={Theme.textMuted} />
           <RNText style={[styles.stepName, { color: s.slot?.filled === 'empty' ? Theme.textMuted : Theme.text }]} maxFontSizeMultiplier={CHROME_FONT_CAP}>{s.label}</RNText>
           <RNText style={[styles.who, { color: s.slot?.filled === 'generated' ? Theme.violet : Theme.textMuted }]} maxFontSizeMultiplier={CHROME_FONT_CAP}>{s.slot?.filled === 'empty' ? 'slot' : s.slot?.filled === 'generated' ? 'written here' : WHO[s.kind].word}</RNText>
           {m.icon ? <Feather name={m.icon} size={12} color={m.color} /> : null}
-        </RNView>
+        </StepRow>
         {routes.map((r, i) => <Route key={i} r={r} stopped={!!run && r.tone === 'stop'} />)}
       </RNView>
     );
@@ -196,7 +279,7 @@ function FlowBody({ flow, run, library }: { flow: AppFlow; run: RunRow | null; l
   return (
     <RNView style={[styles.card, { borderColor: Theme.border, backgroundColor: Theme.bgAlt }]}>
       <RNView style={styles.head}>
-        <RNText style={[styles.name, { color: Theme.text }]} numberOfLines={1} maxFontSizeMultiplier={CHROME_FONT_CAP}>{flow.label}</RNText>
+        <CardName label={flow.label} links={links} />
         {flow.base ? <RNText style={[styles.task, { color: Theme.textMuted }]} numberOfLines={1} maxFontSizeMultiplier={CHROME_FONT_CAP}>on {flow.base}</RNText> : null}
         <RNView style={{ flex: 1 }} />
         {state ? <RNText style={[styles.state, { color: tone[state.tone] }]} maxFontSizeMultiplier={CHROME_FONT_CAP}>{state.words}</RNText> : null}
@@ -239,13 +322,14 @@ export function FlowEditCard({ edit, diff = null, dryRun = false }: { edit: Flow
   const runs = useSessionFlowRuns(conversationId);
   const run = useMemo(() => (dryRun ? null : editRun(edit, runs ?? [], madeAt)), [edit, runs, madeAt, dryRun]);
   const { flow: runFlow } = useRunFlow(run);
-  const journey = useMemo(() => (run && runFlow ? journeyOf(runFlow, run) : null), [run, runFlow]);
+  const viewer = useJourneyViewer(run as any);
+  const journey = useMemo(() => (run && runFlow ? journeyOf(runFlow, run, [], viewer) : null), [run, runFlow, viewer]);
   const live = journey?.now.kind === 'live';
   const { flow: base } = useNamedFlow(edit.graph ? null : edit.base);
   const drawing = useMemo(() => editDrawing(edit, { base: base ?? null, live }), [edit, base, live]);
   const lines = useMemo(() => editLines(edit), [edit]);
   const [fileOpen, setFileOpen] = useState(false);
-  const ship = run ? runShip(run as any) : null;
+  const ship = run ? runShip(run as any, viewer.id, null, viewer.ask ?? null) : null;
   const dp = journey && 'line' in journey.now ? liveDeploy(journey.now.line) : null;
   const stateColor = !run ? Theme.textMuted : live ? Theme.green : ship?.tone === 'bad' ? Theme.red : ship?.tone === 'you' || ship?.tone === 'wait' ? Theme.yellow : Theme.blue;
   const sign = (l: string) => (l.startsWith('+ ') ? ['+', Theme.green] : l.startsWith('~ ') ? ['~', Theme.cyan] : l.startsWith('- ') ? ['−', Theme.red] : ['·', Theme.textMuted]) as [string, string];
@@ -293,7 +377,7 @@ export function FlowEditCard({ edit, diff = null, dryRun = false }: { edit: Flow
         <RNText style={[styles.who, codeFont, { color: Theme.textMuted, flexShrink: 1 }]} numberOfLines={1} maxFontSizeMultiplier={CHROME_FONT_CAP}>{edit.file}</RNText>
       </Pressable>
       {fileOpen && diff ? <RNView style={styles.diff}><CastDiff raw={asGitDiff(diff)} fallback={<RNText style={[styles.who, codeFont, { color: Theme.text }]} maxFontSizeMultiplier={CHROME_FONT_CAP}>{diff}</RNText>} /></RNView> : null}
-      {journey && run ? <NowLine now={journey.now} run={run as RunRow} /> : null}
+      {journey && run ? <NowLine now={journey.now} whole={wholeWhy(journey)} run={run as RunRow} /> : null}
     </RNView>
   );
 }
@@ -354,6 +438,7 @@ const styles = StyleSheet.create({
   card: { marginVertical: 6, borderWidth: StyleSheet.hairlineWidth, borderRadius: 10, overflow: 'hidden' },
   head: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 10, paddingVertical: 8 },
   name: { fontSize: 13, fontWeight: '600', flexShrink: 1 },
+  namePress: { flexDirection: 'row', alignItems: 'center', gap: 2, flexShrink: 1 },
   state: { fontSize: 11, fontWeight: '600' },
   task: { fontSize: 11 },
   steps: { paddingHorizontal: 12, paddingBottom: 10, gap: 10 },
@@ -361,6 +446,8 @@ const styles = StyleSheet.create({
   stepName: { fontSize: 13, fontWeight: '600' },
   route: { fontSize: 12, marginTop: 2 },
   who: { fontSize: 11 },
+  // A stage's name and who acts there share a row: at a large text size they wrap inside the card, never past its edge.
+  shrink: { flexShrink: 1 },
   group: { fontSize: 13, fontWeight: '700', marginTop: 2, marginBottom: 4 },
   end: { fontSize: 12, fontWeight: '600', marginTop: 2 },
   why: { fontSize: 11, paddingHorizontal: 12, paddingBottom: 10 },

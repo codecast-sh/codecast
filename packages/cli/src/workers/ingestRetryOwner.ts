@@ -11,6 +11,7 @@ export class TranscriptRetryOwner {
   private index=0;
   private stopped=false;
   private draining=false;
+  private failures=transcriptFailureLog(line=>console.warn(line),600_000,()=>(this.options.now??Date.now)());
   constructor(private options:{allowed:()=>boolean;onMissing?:(source:TranscriptRetrySource)=>void|Promise<void>;onStop?:(source:TranscriptRetrySource)=>void;retryable:(error:unknown)=>boolean;now?:()=>number;wakeDelayMs?:number}){}
   create(map:Map<string,InvalidateSync>,key:string,source:TranscriptRetrySource,run:()=>Promise<void>,options:InvalidateSyncOptions={}):InvalidateSync {
     if(this.stopped)throw new Error('transcript retry owner stopped');
@@ -51,6 +52,10 @@ export class TranscriptRetryOwner {
       // instead of retrying 50 times and re-arming every 30s: on 2026-11-11 that
       // logged 161,719 errors for 254 Codex rollouts.
       retryable:error=>!isIngestSchemaRejection(error),
+      // A pass's own catch logs its failure (transcriptFailureLog). Each attempt's whole stack on stderr reached syslog
+      // up to 50 times a burst, every 30 s, for one transcript that never parsed (15 GB on a line host, Dec 1); a
+      // failure here is logged once a window, on one line.
+      onError:error=>this.failures(`transcript retry ${source.client} ${source.file}`,String(error instanceof Error?error.message:error).split('\n')[0]),
       onGiveUp:error=>{
         if(this.options.retryable(error)&&!isIngestSchemaRejection(error))arm();
         options.onGiveUp?.(error);
@@ -105,6 +110,13 @@ export class TranscriptRetryOwner {
       found=true;state.revision={};state.due=(this.options.now??Date.now)()+(this.options.wakeDelayMs??30_000);
     }
     return found;
+  }
+  // A map whose watcher is gone: stop its syncs (their armed retries with them) and free its registry slot.
+  release(map:Map<string,InvalidateSync>):void {
+    const at=this.registries.findIndex(r=>r.map===map);
+    if(at>=0)this.registries.splice(at,1);
+    for(const sync of [...map.values()])sync.stop();
+    map.clear();
   }
   stop():void {
     if(this.stopped)return;

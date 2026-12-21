@@ -5,7 +5,7 @@ import { makeFakeDb, schemaIndexes } from "./testDb";
 import * as flowMap from "./flowMap";
 import { foldRollup, recountFrom } from "./flowMap";
 import { FUNNEL_DAYS } from "@codecast/shared/contracts/lineFunnel";
-import { DAY_MS, STALLED_MS, normalDay, problemOutcome, sourceState, utcDayKey, windowDays } from "@codecast/shared/contracts/flowMap";
+import { DAY_MS, STALLED_MS, flowMapCount, flowMapRuns, normalDay, problemOutcome, sourceState, utcDayKey, windowDays, type FlowMapRunFilter } from "@codecast/shared/contracts/flowMap";
 
 // The flow map (flowMap.ts): the hourly rollup of a workspace's sources and
 // problems, and the view the Flows page reads from it and from the live rows.
@@ -79,8 +79,11 @@ const problem = (id: string, over: Record<string, any> = {}) => ({
 describe("a problem's outcome", () => {
   const run = (status: string, nodes: string[] = []) => ({ status, node_statuses: nodes.map((node_id) => ({ node_id, status: "completed" })) });
   test("reads the task and its newest run", () => {
-    expect(problemOutcome(problem("a"), null)).toBe("queued");
+    expect(problemOutcome(problem("a", { goal_ref: "in-1" }), null)).toBe("queued");
     expect(problemOutcome(problem("a", { readiness: "needs_context" }), null)).toBe("notReady");
+    // Ready with no goal named, or one that serves none: the line never starts it, so it is not queued.
+    expect(problemOutcome(problem("a"), null)).toBe("notReady");
+    expect(problemOutcome(problem("a", { goal_ref: "none" }), null)).toBe("notReady");
     expect(problemOutcome(problem("a", { workflow_run_id: "r" }), run("running"))).toBe("running");
     expect(problemOutcome(problem("a", { status: "in_review", workflow_run_id: "r" }), run("paused"))).toBe("waiting");
     expect(problemOutcome(problem("a", { status: "in_review", workflow_run_id: "r" }), run("completed", ["build", "ship", "watch", "exit"]))).toBe("shipped");
@@ -168,7 +171,7 @@ describe("rollup then forTeam", () => {
       problem("jr", {}),
       problem("p3", { status: "in_progress", workflow_run_id: "workflow_runs_7", created_at: NOW - 40 * DAY_MS }),
       problem("ar5", { status: "in_progress", workflow_run_id: "workflow_runs_8", waiting_since: NOW - DAY_MS, created_at: NOW - 40 * DAY_MS }),
-      problem("old", { created_at: NOW - 40 * DAY_MS }),
+      problem("old", { created_at: NOW - 40 * DAY_MS, goal_ref: "in-1" }),
     ];
     const signals = [
       signal("1", "judge:agent-review", NOW - 3 * DAY_MS, { task_id: "tasks_ar1" }),
@@ -230,11 +233,27 @@ describe("rollup then forTeam", () => {
     const spine = map.lanes[0];
     // The work stations, in graph order; a command station shows only while a run stands at it.
     expect(spine.steps).toEqual([
-      { id: "investigate", label: "Investigate", running: 0, stalled: 0, waiting: 0 },
-      { id: "build", label: "Build", running: 2, stalled: 1, waiting: 1 },
-      { id: "decide", label: "Decide", running: 0, stalled: 0, waiting: 1 },
+      { id: "investigate", label: "Investigate", running: 0, stalled: 0, waiting: 0, runs: [] },
+      { id: "build", label: "Build", running: 2, stalled: 1, waiting: 1, runs: [{ id: "workflow_runs_8", stand: "waiting" }, { id: "workflow_runs_2", stand: "stalled" }, { id: "workflow_runs_1", stand: "moving" }] },
+      { id: "decide", label: "Decide", running: 0, stalled: 0, waiting: 1, runs: [{ id: "workflow_runs_3", stand: "waiting" }] },
     ]);
-    expect(map.off).toEqual({ running: 1, stalled: 1, steps: [{ id: "rebase", label: "Rebase", running: 1, stalled: 1, waiting: 1 }] });
+    expect(map.off).toEqual({ running: 1, stalled: 1, steps: [{ id: "rebase", label: "Rebase", running: 1, stalled: 1, waiting: 1, runs: [{ id: "workflow_runs_4", stand: "stalled" }, { id: "workflow_runs_7", stand: "waiting" }] }] });
+  });
+
+  test("every count of runs names the runs its list opens", async () => {
+    const map = (await rolledMap())!;
+    const ids = (f: FlowMapRunFilter) => flowMapRuns(map, f)!.map((r) => r.id).sort();
+    // The header's stalled: the family's and the runs outside it, the run list's Stalled.
+    expect(ids({ stand: "stalled" })).toEqual(["workflow_runs_2", "workflow_runs_4"]);
+    expect(ids({ stand: "stalled" }).length).toBe(map.liveFlow!.stalled + map.off.stalled);
+    expect(ids({ stand: "running" }).length).toBe(map.liveFlow!.running + map.off.running);
+    expect(ids({ lane: "off", stand: "waiting" })).toEqual(["workflow_runs_7"]);
+    expect(ids({ lane: "agentwatch", at: "build" })).toEqual(["workflow_runs_1", "workflow_runs_2", "workflow_runs_8"]);
+    for (const lane of [null, "live", "off", "agentwatch", "agentwatch-system"]) {
+      for (const stand of [null, "running", "stalled", "waiting", "moving", "live"] as const) {
+        for (const at of [null, "build", "decide", "rebase"]) expect(flowMapRuns(map, { lane, stand, at })!.length).toBe(flowMapCount(map, { lane, stand, at }));
+      }
+    }
   });
 
   test("a run of an older version of a live flow stands in that flow's lane", async () => {
@@ -253,8 +272,8 @@ describe("rollup then forTeam", () => {
     const ar = by["judge:agent-review"];
     expect(ar).toMatchObject({ label: "Agent-review judge", group: "conversations", route: "agentwatch", lastAt: NOW - 2 * H, opens: { judgeIds: ["judges_ar"] } });
     expect(ar.days.slice(-4)).toEqual([1, 1, 0, 2]);
-    // ar4 merged into ar3: counted there, not here.
-    expect(ar.outcomes).toMatchObject({ running: 2, queued: 1, total: 3 });
+    // ar4 merged into ar3: counted there, not here. ar3 names no goal yet, so it is not queued.
+    expect(ar.outcomes).toMatchObject({ running: 2, notReady: 1, total: 3 });
 
     const person = by.person;
     expect(person).toMatchObject({ label: "Teammate reports", group: "people", route: "agentwatch", escapes: 1 });
@@ -262,7 +281,7 @@ describe("rollup then forTeam", () => {
     expect(person.outcomes).toMatchObject({ waiting: 1, running: 1, total: 2 });
 
     // No family member serves judge-review: its problems wait outside the flow.
-    expect(by["judge-review"]).toMatchObject({ label: "Judge mistakes", route: "off", outcomes: { queued: 1, total: 1 } });
+    expect(by["judge-review"]).toMatchObject({ label: "Judge mistakes", route: "off", outcomes: { notReady: 1, total: 1 } });
 
     const errors = by["sdk:union-errors"];
     expect(errors).toMatchObject({ route: "agentwatch-system", state: "flowing", today: 2, unfiled: 1, opens: { eventSourceId: "event_sources_errors" }, outcomes: { shipped: 1, total: 1 } });
@@ -283,7 +302,8 @@ describe("rollup then forTeam", () => {
     // The header counts the shipped list: the one that came back, with the finding that reopened it, and the one under watch.
     expect(map.shipped.map((r) => [r.ref, r.state])).toEqual([["ct-e1", "regressed"], ["ct-w1", "watching"]]);
     expect(map.shipped[0].reopenedBy).toMatchObject({ source: "sdk:union-errors" });
-    expect(map.liveFlow!.queued).toBe(3);
+    // Ready with no run: old names a goal, so it is queued; ar3 and jr name none yet, so the live queue skips them.
+    expect(map.liveFlow!.queued).toBe(1);
   });
 
   test("the Volume chart: each problem opened in the window as far as its run got, and why it went no further", async () => {

@@ -32,7 +32,7 @@ export const inspectConversation = internalQuery({
 
     const recentMessages = await ctx.db
       .query("messages")
-      .withIndex("by_conversation_id", (q) => q.eq("conversation_id", conversation._id))
+      .withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", conversation._id))
       .order("desc")
       .take(5);
 
@@ -135,13 +135,38 @@ export const repairReuploadedActivity = internalMutation({
   },
 });
 
+// TEMPORARY: one page of the whole conversations table, read only, naming each
+// row parented to itself, so unnestSelfParented gets every one rather than the
+// one somebody noticed. Reports which stamps the repair would also clear, since
+// a row that went wrong mid-life (not at ingest) can hold real ones.
+export const findSelfParented = internalQuery({
+  args: { cursor: v.union(v.string(), v.null()), numItems: v.optional(v.number()) },
+  handler: async (ctx, args) => {
+    const page = await ctx.db.query("conversations").paginate({ cursor: args.cursor, numItems: args.numItems ?? 500 });
+    const found = page.page
+      .filter((c) => c.parent_conversation_id === c._id)
+      .map((c) => ({
+        id: c._id,
+        short_id: c.short_id ?? null,
+        title: c.title ?? null,
+        updated_at: c.updated_at,
+        has_cli_flags: c.cli_flags != null,
+        has_subagent_description: c.subagent_description != null,
+      }));
+    return { scanned: page.page.length, found, cursor: page.continueCursor, isDone: page.isDone };
+  },
+});
+
 // TEMPORARY: before 2026-11-18 the daemon keyed a spawned Codex thread onto its
 // parent's conversation (extractCodexForkRoot followed the child's forked_from_id),
 // so a child ingested first created the row and the native-parent link then
 // pointed it at itself. A row parented to itself is hidden from the inbox, the
 // team feed and Now as a subagent of nothing. Clears the child's stamps it was born with.
+// parentOnly clears just the self-link, for a row that went wrong later in life:
+// its dismissal and flags are the person's own, and clearing the dismissal would
+// put a long-finished session back in their inbox.
 export const unnestSelfParented = internalMutation({
-  args: { ids: v.array(v.id("conversations")), dryRun: v.boolean() },
+  args: { ids: v.array(v.id("conversations")), dryRun: v.boolean(), parentOnly: v.optional(v.boolean()) },
   handler: async (ctx, args) => {
     const fixed: string[] = [];
     for (const id of args.ids) {
@@ -149,13 +174,15 @@ export const unnestSelfParented = internalMutation({
       if (!conv || conv.parent_conversation_id !== id) continue;
       fixed.push(id);
       if (!args.dryRun) {
-        await ctx.db.patch(id, {
-          parent_conversation_id: undefined,
-          is_subagent: undefined,
-          subagent_description: undefined,
-          cli_flags: undefined,
-          inbox_dismissed_at: undefined,
-        });
+        await ctx.db.patch(id, args.parentOnly
+          ? { parent_conversation_id: undefined, is_subagent: undefined }
+          : {
+              parent_conversation_id: undefined,
+              is_subagent: undefined,
+              subagent_description: undefined,
+              cli_flags: undefined,
+              inbox_dismissed_at: undefined,
+            });
       }
     }
     return { fixed };

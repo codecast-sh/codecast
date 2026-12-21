@@ -95,6 +95,7 @@ async function connectedAt(ctx: { db: any }, id: AppId, lens: Lens): Promise<Con
       by_me: String(row.connected_by) === String(userId),
       at: row.created_at,
       detail: row.account_label ?? undefined,
+      endpoint: APP_DESCRIPTORS[id].endpoint ? { base_url: !!row.endpoint_has?.base_url, headers: !!row.endpoint_has?.headers } : undefined,
       // Any member may revoke the team's connection; a personal one is the
       // caller's own (it was read by their id), so always theirs to revoke.
       disconnect_id: String(row._id),

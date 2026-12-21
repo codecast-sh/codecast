@@ -172,6 +172,43 @@ export const findConversationByAnyRefWhere = async (
   return null;
 };
 
+// The shortest prefix of `conversation`'s id that no other conversation's id
+// starts with: its short id when nothing shares it, else one or more characters
+// longer (jx7fw61j). A session names itself this way in the
+// <session-message from> header, so a reply by that ref reaches it and not a
+// session that shares its short id.
+export const distinctShortRef = async (ctx: LookupCtx, conversation: LookupRecord): Promise<string> => {
+  const id = String(conversation._id);
+  const short = conversation.short_id ?? id.slice(0, 7);
+  const others = (await ctx.db
+    .query("conversations")
+    .withIndex("by_short_id", (q: any) => q.eq("short_id", short))
+    .take(16))
+    .map((c: LookupRecord) => String(c._id))
+    .filter((other: string) => other !== id && other.startsWith(short));
+  if (!others.length || !id.startsWith(short)) return short;
+  let n = short.length;
+  while (n < id.length && others.some((other: string) => other.startsWith(id.slice(0, n)))) n++;
+  return id.slice(0, n);
+};
+
+// A listing's rows each carry the ref that reaches them: a row whose short id
+// another session shares gets the longer prefix, since `cast read <short id>`
+// opens whichever match ranks first, often not the row that was listed.
+export const withDistinctShortIds = async <T extends { id: unknown }>(
+  ctx: LookupCtx,
+  rows: T[]
+): Promise<Array<T & { short_id: string }>> =>
+  Promise.all(rows.map(async (row) => ({ ...row, short_id: await distinctShortRef(ctx, { _id: String(row.id) }) })));
+
+// The rank for a lookup that also accepts teammates' sessions: the caller's
+// own come first. A short id collides across people, and newest-first alone
+// lets a teammate's newer session take a command meant for the caller's own.
+export const callerFirst =
+  (authUserId: { toString(): string } | string) =>
+  (conversation: LookupRecord): number =>
+    hasMatchingUser(conversation, authUserId) ? 0 : 1;
+
 // Own-only resolver: the conversation must belong to the authenticated user. This is the
 // default for every caller except `cast send`'s target lookup (which is team-aware).
 export const findConversationByAnyRef = async (
@@ -221,4 +258,43 @@ export const resolveConversationRefRanked = async (
     if (await canAccess(candidate)) return candidate;
   }
   return candidates[0];
+};
+
+// The session a command's `--session` names. The CLI passes the agent's own session id when it detects one, and a
+// person passes what codecast shows: a short id or a conversation id. The exact agent session id wins; any other
+// reference resolves like every other session lookup, the caller's own sessions first on a shared short id. Ownership
+// stays each caller's check.
+export const conversationOfSessionRef = async (
+  ctx: LookupCtx,
+  ref: string,
+  authUserId: { toString(): string } | string
+): Promise<LookupRecord | null> => {
+  const exact = await ctx.db
+    .query("conversations")
+    .withIndex("by_session_id", (q: any) => q.eq("session_id", ref))
+    .first();
+  return exact ?? (await findConversationByAnyRefWhere(ctx, ref, () => true, callerFirst(authUserId)));
+};
+
+// The session a write files something under (a card, a stack), named by `ref` as conversationOfSessionRef resolves
+// it. A short id that several of the caller's own sessions share names none of them: the lookup hands back the newest
+// twin, and a card asked that way lands in a session that never asked it (ct-86756: a Build hand's presenter asked
+// "for session jx7agpk", a newer session of the same person took the card, and the run's gate, asking the hand, found
+// none). The error names each twin by a ref that reaches it. Only the caller's own sessions count, and only when the
+// ref chose one of them: a stranger's session sharing the prefix is never named (its title is not the caller's to
+// read), and a ref that chose another account's session is left to the caller's access check.
+export const writingSessionOfRef = async (
+  ctx: LookupCtx,
+  ref: string,
+  authUserId: { toString(): string } | string
+): Promise<{ conversation: LookupRecord | null; error?: string }> => {
+  const chosen = await conversationOfSessionRef(ctx, ref, authUserId);
+  if (!chosen || !hasMatchingUser(chosen, authUserId)) return { conversation: chosen };
+  const twins = (await otherShortIdMatches(ctx, ref, chosen)).filter((c) => hasMatchingUser(c, authUserId));
+  if (!twins.length) return { conversation: chosen };
+  const named = await Promise.all([chosen, ...twins].map(async (c) => {
+    const distinct = await distinctShortRef(ctx, c);
+    return `${distinct === ref.trim() ? String(c._id) : distinct}${c.title ? ` (${c.title})` : ""}`;
+  }));
+  return { conversation: null, error: `${ref.trim()} names ${named.length} of your sessions: ${named.join(", ")}. Pass the one you mean by its longer ref, or leave --session off inside that session.` };
 };

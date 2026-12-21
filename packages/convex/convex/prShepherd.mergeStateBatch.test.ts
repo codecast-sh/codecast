@@ -4,10 +4,12 @@
 // to main and delayed every other scheduled write in prod. The fan-out now
 // goes out as batches, and a batch re-asks only the PRs GitHub had no answer for.
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { getPullRequest } from "./lib/prParts";
 import { convexTest } from "convex-test";
 import schema from "./schema";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
+import { BASE_SWEEP_WINDOW_MS, baseSweepAt } from "./lib/baseSweep";
 
 setDefaultTimeout(60_000);
 
@@ -17,6 +19,7 @@ const modules = {
   "./githubWebhooks.ts": () => import("./githubWebhooks"),
   "./githubApp.ts": () => import("./githubApp"),
   "./prShepherd.ts": () => import("./prShepherd"),
+  "./prBaseSweep.ts": () => import("./prBaseSweep"),
   "./changes.ts": () => import("./changes"),
   "./changesSchedule.ts": () => import("./changesSchedule"),
   "./teamFeatures.ts": () => import("./teamFeatures"),
@@ -24,10 +27,25 @@ const modules = {
 
 const REPO = "acme/app";
 const realFetch = globalThis.fetch;
-afterEach(() => { globalThis.fetch = realFetch; });
+// Every test leaves refresh jobs scheduled (the push sweep's run 45s out, a
+// batch's retry 15s out) on convex-test's real timers. Left pending, they fire
+// minutes later inside whatever file runs then and call its fetch mock (84
+// GitHub reads landed in replayPlayer.test.ts's storeReplayDom).
+const worlds: Array<ReturnType<typeof convexTest>> = [];
+afterEach(async () => {
+  for (const t of worlds.splice(0)) {
+    await t.run(async (ctx) => {
+      for (const job of await ctx.db.system.query("_scheduled_functions").collect()) {
+        if (job.state.kind === "pending") await ctx.scheduler.cancel(job._id);
+      }
+    });
+  }
+  globalThis.fetch = realFetch;
+});
 
 async function setup(openOnMain: number) {
   const t = convexTest(schema, modules);
+  worlds.push(t);
   const ids = await t.run(async (ctx) => {
     const team = await ctx.db.insert("teams", { name: "Acme", created_at: 0, invite_code: "acme" } as any);
     const ana = await ctx.db.insert("users", { name: "Ana", team_id: team, github_access_token: "tok" } as any);
@@ -64,6 +82,11 @@ describe("merge state refresh after a push to a base branch", () => {
       }),
     } as any));
     await t.mutation(internal.githubWebhooks.processPushEvent, { event_id });
+    // The push schedules one sweep; the sweep lists the PRs when it runs.
+    const sweeps = (await pending()).filter((j) => j.name.endsWith(":sweepBase"));
+    expect(sweeps).toHaveLength(1);
+    stubGitHub("abc");
+    await t.action(internal.prBaseSweep.sweepBase, sweeps[0].args[0] as any);
 
     const jobs = await pending();
     expect(jobs.filter((j) => j.name.endsWith(":refreshMergeState"))).toHaveLength(0);
@@ -72,6 +95,81 @@ describe("merge state refresh after a push to a base branch", () => {
     const scheduled = batches.flatMap((j) => (j.args[0] as any).pr_ids as string[]);
     expect(new Set(scheduled)).toEqual(new Set(ids.onMain as string[]));
     expect(scheduled).not.toContain(ids.elsewhere);
+    // The sweep checked the branch head before listing, so its batches do not ask again.
+    expect(batches.every((j) => (j.args[0] as any).base === undefined)).toBe(true);
+  });
+
+  // Every push in a window schedules a sweep for its end: only the branch head's lists the PRs.
+  test("a sweep whose push is no longer the branch head lists nothing and schedules nothing", async () => {
+    const { t, pending } = await setup(25);
+    const calls = stubGitHub("newer");
+    const count = await t.action(internal.prBaseSweep.sweepBase, { repository: REPO, base: { branch: "main", sha: "older" } });
+    expect(count).toBe(0);
+    expect(calls.filter((u) => !u.endsWith("/branches/main"))).toHaveLength(0);
+    expect((await pending()).filter((j) => j.name.endsWith(":refreshMergeStates"))).toHaveLength(0);
+  });
+
+  test("pushes inside one window schedule their sweeps for the same instant, the window's end", async () => {
+    const { t, pending } = await setup(3);
+    const push = async (n: number, after: string) => {
+      const event_id = await t.run(async (ctx) => ctx.db.insert("github_webhook_events", {
+        delivery_id: `d-${n}`, event_type: "push", processed: false, created_at: 0,
+        payload: JSON.stringify({
+          ref: "refs/heads/main", after, repository: { full_name: REPO }, pusher: { name: "ana" },
+          commits: [{ id: after, message: `fix: ${n}`, timestamp: new Date(0).toISOString(), author: { name: "Ana", email: "a@x", username: "ana" }, distinct: true }],
+        }),
+      } as any));
+      await t.mutation(internal.githubWebhooks.processPushEvent, { event_id });
+    };
+    await push(1, "first");
+    await push(2, "second");
+    const sweeps = (await pending()).filter((j) => j.name.endsWith(":sweepBase"));
+    expect(sweeps.map((j) => (j.args[0] as any).base.sha).sort()).toEqual(["first", "second"]);
+    const at = new Set(sweeps.map((j) => j.scheduledTime));
+    expect(at.size).toBe(1);
+    expect([...at][0] % BASE_SWEEP_WINDOW_MS).toBe(0);
+  });
+
+  test("a sweep runs at the next window end at least the minimum away", () => {
+    const w = BASE_SWEEP_WINDOW_MS;
+    expect(baseSweepAt(5 * w, 45_000)).toBe(6 * w);
+    expect(baseSweepAt(5 * w + 1_000, 45_000)).toBe(6 * w);
+    expect(baseSweepAt(6 * w - 10_000, 45_000)).toBe(7 * w);
+  });
+
+  // GitHub's branch head for main is `head`; every PR answers mergeable, 2 behind.
+  function stubGitHub(head: string) {
+    const calls: string[] = [];
+    globalThis.fetch = (async (input: any) => {
+      const url = String(input);
+      calls.push(url);
+      if (url.endsWith("/branches/main")) return new Response(JSON.stringify({ commit: { sha: head } }));
+      const pull = url.match(/\/pulls\/(\d+)$/);
+      if (pull) return new Response(JSON.stringify({
+        mergeable: true, mergeable_state: "clean", base: { ref: "main", sha: head }, head: { ref: `ana/pr-${pull[1]}`, sha: "h" }, draft: false, requested_reviewers: [],
+      }));
+      if (url.includes("/compare/")) return new Response(JSON.stringify({ behind_by: 2 }));
+      return new Response("{}", { status: 404 });
+    }) as typeof fetch;
+    return calls;
+  }
+
+  test("a sweep whose push is no longer the branch head stands down", async () => {
+    const { t, ids } = await setup(5);
+    const calls = stubGitHub("newer");
+    await t.action(internal.prShepherd.refreshMergeStates, { pr_ids: ids.onMain, attempt: 0, base: { branch: "main", sha: "older" } });
+    expect(calls.filter((u) => !u.endsWith("/branches/main"))).toHaveLength(0);
+    const rows = await t.run(async (ctx) => Promise.all(ids.onMain.map((id) => getPullRequest(ctx, id))));
+    expect(rows.every((pr) => pr!.behind_by === undefined && pr!.updated_at === 0)).toBe(true);
+  });
+
+  test("a sweep for the current branch head refreshes every PR", async () => {
+    const { t, ids } = await setup(5);
+    const calls = stubGitHub("abc");
+    await t.action(internal.prShepherd.refreshMergeStates, { pr_ids: ids.onMain, attempt: 0, base: { branch: "main", sha: "abc" } });
+    expect(calls.filter((u) => u.endsWith("/branches/main"))).toHaveLength(1);
+    const rows = await t.run(async (ctx) => Promise.all(ids.onMain.map((id) => getPullRequest(ctx, id))));
+    expect(rows.every((pr) => pr!.behind_by === 2)).toBe(true);
   });
 
   test("a batch writes the answers and re-asks only the PRs GitHub had not computed", async () => {
@@ -93,7 +191,7 @@ describe("merge state refresh after a push to a base branch", () => {
 
     await t.action(internal.prShepherd.refreshMergeStates, { pr_ids: ids.onMain, attempt: 0 });
 
-    const rows = await t.run(async (ctx) => Promise.all(ids.onMain.map((id) => ctx.db.get(id))));
+    const rows = await t.run(async (ctx) => Promise.all(ids.onMain.map((id) => getPullRequest(ctx, id))));
     for (const pr of rows) {
       expect(pr!.behind_by).toBe(2);
       expect(pr!.mergeable).toBe(pr!.number % 2 === 0 ? true : undefined);

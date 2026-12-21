@@ -1,25 +1,36 @@
 import { mutation } from "./functions";
+import { isTeamOwnedConversation, recordViewerTriage } from "./lib/viewerTriage";
 import { v } from "convex/values";
 import { boundSessionsOf } from "./lib/taskOwner";
+import { inheritLink } from "./lib/priorityLinkWrite";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { Id } from "./_generated/dataModel";
 import { verifyApiToken } from "./apiTokens";
 import { policyWorkspaceOf, requireTeamPolicyAllows } from "./lib/teamPolicyGuard";
 import { inheritedChildPrivacy, resolveCreationPrivacy } from "./privacy";
 import { admitSubagent, startSpawnedSession, type QueuedStart } from "./subagentFleet";
-import { checkoutInUseMessage, deviceDisplayName, fromConvexAgentType, isHostedAgentType, isReservedDevice, normalizeSubagentCaps, resolveAgentLaunch, toConvexAgentType, type AgentDefinitionSpec, type CloudWorkspaceMode, type SubagentCaps } from "@codecast/shared/contracts";
+import { startQueuePlace } from "./workQueue";
+import { checkoutInUseMessage, fireAndForgetBirthFields, fromConvexAgentType, isHostedAgentType, isReservedDevice, normalizeSubagentCaps, resolveAgentLaunch, spawnedCaps, toConvexAgentType, worktreeOfPath, type AgentDefinitionSpec, type CloudWorkspaceMode, type SubagentCaps } from "@codecast/shared/contracts";
 import { resolveDefinitionFor } from "./agentDefinitions";
 import { cloudSeedArg, cloudWorkspaceValidator, findSharedCheckoutOccupant, resolveCloudDevice } from "./cloudPlacement";
 import { findConversationByAnyRef, findConversationByAnyRefWhere } from "./conversationSessionLookup";
-import { listTeamMachines, retainSessionCreator, sessionLaunchRunner } from "./sessionLaunch";
-import { listSessionOwnerIds } from "./sessionOwners";
+import { listTeamMachines, refuseClaudeProfileHandoff, retainSessionCreator, sessionLaunchRunner } from "./sessionLaunch";
+import { listSessionOwnerIds, ownersModelOn, ownPeerByItsSpawnersHuman } from "./sessionOwners";
+import { actsForRole } from "@codecast/shared/contracts/sessionOwners";
 import { roleOfConversation } from "./lib/actor";
 import { actingPersonOf } from "./lib/userSend";
 import { canAccessTask } from "./lib/access";
-import { capsFor, countersFor, roleStartsOnItsOwn, roleTokensToday } from "./lib/orgCaps";
+import { withTaskBrief } from "./lib/taskBrief";
+import { addRoleHand, capsFor, roleHandsToday, roleStartsOnItsOwn, roleTokensToday } from "./lib/orgCaps";
 import { atCap } from "@codecast/shared/contracts/orgCapacity";
-import { applyHandoffLink, findHandoffSource, handoffChildFields } from "./handoff";
+import { applyHandoffLink, findHandoffSource, handoffChildFields, liveSeatRole } from "./handoff";
 import { defaultDeviceFor } from "./newSessionDefaults";
+import { applyFireAndForget } from "@codecast/shared/contracts/fireAndForget";
+import { enqueuePendingMessage } from "./pendingMessages";
+import { provisionalTitle } from "./lib/provisionalTitle";
+import { resolveDeviceSelector, type DeviceSelectorRow } from "./lib/deviceSelector";
+import { ownDevice } from "./lib/startQueue";
+import { accountSpawnProblem } from "./ccAccountsShared";
 
 async function getAuthenticatedUserId(
   ctx: { db: any },
@@ -41,68 +52,6 @@ async function spawnsFromReservedDevice(ctx: { db: any }, userId: Id<"users">, d
     .withIndex("by_user_device", (q: any) => q.eq("user_id", userId).eq("device_id", deviceId))
     .first();
   return !!device && isReservedDevice(device);
-}
-
-/**
- * Resolve a `cast spawn --device <value>` selector against the user's devices
- * (and, for id/label only, the team agent boxes they may target). The value is
- * whatever the human typed: a device_id, the stored label, a name a person
- * set, or the name the UI shows (deviceDisplayName — "Cloud Linux" for the
- * host whose stored label is "Linux - ip-172-31-40-243"), matched
- * case-insensitively. device_id wins outright, then the stored label, then
- * the chosen name — a display name that happens to equal another machine's
- * label must not shadow it.
- *
- * Display names are matched against the user's OWN devices only: a teammate's
- * agent box (is_remote + linux) also displays as "Cloud Linux", and a user
- * without a host of their own must not land on it by name. A display name is
- * not unique either (two remote Linux boxes), so more than one match throws
- * rather than picking whichever came first.
- *
- * Throws on an unknown value rather than falling back to auto-routing: a typo'd
- * `--device` silently starting the session on the laptop is exactly the failure
- * the flag exists to prevent.
- */
-type DeviceSelectorRow = {
-  device_id: string;
-  label?: string;
-  platform?: string;
-  is_remote?: boolean;
-  display_name?: string | null;
-  cloud_host?: { name?: string | null } | null;
-};
-
-export function resolveDeviceSelector(
-  devices: DeviceSelectorRow[],
-  value: string,
-  boxes: DeviceSelectorRow[] = [],
-): string {
-  const wanted = value.trim();
-  const all = [...devices, ...boxes];
-  const byId = all.find((d) => d.device_id === wanted);
-  if (byId) return byId.device_id;
-  const byLabel = all.find((d) => (d.label ?? "").toLowerCase() === wanted.toLowerCase());
-  if (byLabel) return byLabel.device_id;
-  const wantedName = wanted.toLowerCase();
-  const byChosen = all.filter((d) => (d.display_name ?? "").trim().toLowerCase() === wantedName);
-  if (byChosen.length > 1) {
-    throw new Error(`"${wanted}" names ${byChosen.length} of your devices — use the device id: ${byChosen.map((d) => d.device_id).join(", ")}`);
-  }
-  if (byChosen.length === 1) return byChosen[0].device_id;
-  const byDisplayName = devices.filter((d) =>
-    deviceDisplayName({
-      label: d.label ?? d.device_id,
-      platform: d.platform ?? "",
-      is_remote: d.is_remote,
-      display_name: d.display_name,
-      cloud_host: d.cloud_host,
-    }).toLowerCase() === wantedName);
-  if (byDisplayName.length > 1) {
-    throw new Error(`"${wanted}" names ${byDisplayName.length} of your devices — use the device id: ${byDisplayName.map((d) => d.device_id).join(", ")}`);
-  }
-  if (byDisplayName.length === 1) return byDisplayName[0].device_id;
-  const known = all.map((d) => d.label || d.device_id).join(", ") || "(none registered)";
-  throw new Error(`Unknown device "${wanted}". Your devices: ${known}`);
 }
 
 export async function resolveTaskSpawnDevice(
@@ -142,9 +91,10 @@ export async function resolveSpawnParent(
   if (!parent) {
     throw new Error(`Parent session "${parentRef}" not found among your sessions`);
   }
-  // Presence of parent_conversation_id alone marks a row a subagent for the
-  // client (isSubagentConversation); is_subagent makes the row self-identify
-  // even before links resolve, same as the daemon's transcript-asserted flag.
+  // parent_conversation_id nests the row under its parent; is_subagent makes
+  // it self-identify even before links resolve, same as the daemon's
+  // transcript-asserted flag. It still runs its own process (runs_in_parent
+  // false, written by spawnSessionCore).
   return { parent_conversation_id: parent._id, is_subagent: true };
 }
 
@@ -181,6 +131,8 @@ export async function spawnSessionCore(
     // machine — the directory mappings are keyed by the laptop's checkouts.
     privacyPath?: string;
     targetDeviceId?: string | null;
+    // targetDeviceId is the person's saved default, not a choice: the work queue pins nothing.
+    targetIsDefault?: boolean;
     spawnerConversationId?: Id<"conversations">;
     subagentFields?: { parent_conversation_id: Id<"conversations">; is_subagent: true } | null;
     // `cast handoff --to` / handoff.start: the session this one continues. The
@@ -188,6 +140,10 @@ export async function spawnSessionCore(
     // patched to point forward and its state pinned done (handoff.applyHandoffLink).
     handoffFrom?: any;
     prompt?: string;
+    // The caller's own words for the work, when `prompt` carries more (an
+    // `--as` definition's system prompt in front): what names the row until
+    // the titler does (lib/provisionalTitle). Absent = the prompt.
+    brief?: string;
     // A resolved agent definition (`cast spawn --as`): the daemon applies its
     // tool policy and system prompt at launch; agent/model/effort were folded
     // into the fields above by resolveSpawnDefinition.
@@ -195,19 +151,36 @@ export async function spawnSessionCore(
     // A worker under a parent (`cast spawn --subagent`): the machine it counts
     // against and the limits from the spawner's config (subagentFleet.ts).
     fleet?: { device: string | null; caps: SubagentCaps };
+    // `cast spawn`: a brand-new session whose start may wait in the work
+    // queue (workQueue.ts). A handoff continues running work and never waits.
+    queueable?: boolean;
     // Merge this isolated worker's changes into its parent's checkout when it
     // finishes done.
     mergeBackOnDone?: boolean;
+    // Who may read it, decided by the caller rather than the folder (a priority
+    // session: its owner's alone, routed to its priority's team).
+    privacy?: { team_id: Id<"teams"> | undefined; is_private: boolean; team_visibility?: "private"; auto_shared: undefined };
+    // Needs no checkout (a priority session): a remote machine starts it in its home folder (QueuedStart homeOk).
+    homeOk?: boolean;
+    // A role starts it: under the session_owners feature, read on the NEW row
+    // (it may land in another team than its spawner's), the account that
+    // asked is the role's seat, not a person who wants it, so it gets no owner row.
+    roleStarted?: boolean;
   },
-): Promise<{ conversationId: Id<"conversations">; shortId: string; queued?: boolean }> {
+): Promise<{ conversationId: Id<"conversations">; shortId: string; queued?: boolean; startQueuePlace?: number | null }> {
   const now = Date.now();
   const sessionId = crypto.randomUUID();
   const agentType = opts.agentType || "claude_code";
   const runnerUserId = await sessionLaunchRunner(ctx, userId, opts.targetDeviceId);
 
   const parent = opts.subagentFields ? await ctx.db.get(opts.subagentFields.parent_conversation_id) : null;
+  // A role's seat handing off: the continuation becomes the seat
+  // (handoff.applyHandoffLink), so it lands in the seat's workspace, not
+  // wherever its folder's mapping would put a new session.
+  const seatSource = opts.handoffFrom?.standing_role_id ? opts.handoffFrom : null;
   const privacy =
-    inheritedChildPrivacy(parent, runnerUserId) ??
+    opts.privacy ??
+    inheritedChildPrivacy(parent ?? seatSource, runnerUserId) ??
     (await resolveCreationPrivacy(ctx, userId, opts.privacyPath || opts.gitRoot || opts.projectPath));
   if (opts.cloudPark?.workspace === "shared") {
     // The device has to be the ROW OWNER's own wake-on-use host, checked here
@@ -221,13 +194,18 @@ export async function spawnSessionCore(
   }
 
   const conversationId = await ctx.db.insert("conversations", {
+    runs_in_parent: false,
     user_id: runnerUserId,
     ...(runnerUserId !== userId ? { author_user_id: userId } : {}),
     agent_type: agentType,
     session_id: sessionId,
     project_path: opts.projectPath,
     git_root: opts.gitRoot,
-    ...(opts.title ? { title: opts.title, title_is_custom: true, skip_title_generation: true } : {}),
+    // Without a name of its own, the brief (or the session it continues)
+    // names it from its first frame, queued or not, until the titler runs.
+    ...(opts.title
+      ? { title: opts.title, title_is_custom: true, skip_title_generation: true }
+      : provisionalTitle(opts.brief ?? opts.prompt, opts.handoffFrom?.title)),
     started_at: now,
     updated_at: now,
     message_count: 0,
@@ -259,8 +237,12 @@ export async function spawnSessionCore(
   });
 
   const shortId = conversationId.toString().slice(0, 7);
+  const spawnerRow = opts.spawnerConversationId ? await ctx.db.get(opts.spawnerConversationId) : null;
   await ctx.db.patch(conversationId, { short_id: shortId });
-  await retainSessionCreator(ctx, conversationId, userId, runnerUserId);
+  if (!(opts.roleStarted && await ownersModelOn(ctx, await ctx.db.get(conversationId)))) await retainSessionCreator(ctx, conversationId, userId, runnerUserId);
+  // A worker or a handoff continues its source's work (lib/priorityLinks).
+  await inheritLink(ctx, conversationId, opts.subagentFields?.parent_conversation_id ?? opts.handoffFrom?._id, runnerUserId);
+  if (!opts.subagentFields) await ownPeerByItsSpawnersHuman(ctx, await ctx.db.get(conversationId), spawnerRow);
   if (opts.handoffFrom) {
     await applyHandoffLink(ctx, userId, opts.handoffFrom, { _id: conversationId, short_id: shortId, agent_type: agentType, model: opts.model });
   }
@@ -272,7 +254,6 @@ export async function spawnSessionCore(
   // brief is from the person whose send started the turn it is working on.
   // Only a session the caller runs speaks for its turn, and a hosted child
   // takes input from its runner alone.
-  const spawnerRow = opts.spawnerConversationId ? await ctx.db.get(opts.spawnerConversationId) : null;
   const briefFrom = spawnerRow && spawnerRow.user_id === userId && !isHostedAgentType(agentType)
     ? actingPersonOf(spawnerRow, userId)
     : userId;
@@ -285,9 +266,11 @@ export async function spawnSessionCore(
     model: opts.model,
     effort: opts.effort,
     ccAccount: opts.ccAccount,
+    ...(opts.ccAccount ? { ccAccountRequired: true } : {}),
     createdAt: now,
     targetDeviceId: opts.targetDeviceId ?? null,
     definition: opts.definition,
+    ...(opts.homeOk ? { homeOk: true } : {}),
     // The cloud upgrade fires only when the spawner runs its own session
     // (runnerUserId === userId); a team agent box target keeps a plain start.
     callerUserId: String(userId),
@@ -295,20 +278,29 @@ export async function spawnSessionCore(
     ...(briefFrom !== userId ? { briefFromUserId: String(briefFrom) } : {}),
   };
   // A worker under a parent counts against the fleet's limits and may wait
-  // for a slot (subagentFleet.ts); every other spawn starts now.
+  // for a slot (subagentFleet.ts); every other spawn starts now. Either start
+  // may then wait in the work queue only when the caller says so.
+  const queueable = !!opts.queueable && !opts.handoffFrom;
   if (opts.fleet && opts.subagentFields) {
     const { queued } = await admitSubagent(ctx, conversationId, runnerUserId, {
       device: opts.targetDeviceId ?? opts.fleet.device,
-      caps: opts.fleet.caps,
-      start,
+      caps: spawnedCaps(opts.fleet.caps, { device: opts.targetDeviceId ?? opts.fleet.device, spawnDevice: opts.fleet.device }),
+      start: { ...start, queueable },
     });
-    return { conversationId, shortId, queued };
+    return { conversationId, shortId, queued, startQueuePlace: await startQueuePlace(ctx, conversationId) };
   }
-  await startSpawnedSession(ctx, runnerUserId, conversationId, start);
+  await startSpawnedSession(ctx, runnerUserId, conversationId, start, { queueable, targetIsDefault: opts.targetIsDefault });
 
-  return { conversationId, shortId };
+  return { conversationId, shortId, startQueuePlace: await startQueuePlace(ctx, conversationId) };
 }
 
+
+/** A spawn's definition with a flow station's subagents on it: a station with no definition of its own launches from
+ *  one that carries only them. */
+export function withSubagents(def: AgentDefinitionSpec | undefined, subagents: AgentDefinitionSpec["subagents"]): AgentDefinitionSpec | undefined {
+  if (!subagents?.length) return def;
+  return { ...(def ?? { name: "flow-station", description: "A flow station's session" }), subagents: [...(def?.subagents ?? []), ...subagents] };
+}
 
 /** `--as <name>`: fold a definition into a spawn's agent/model/effort (explicit
  *  values win) and hand the rest (tools, prompt, mode, worktree) to the daemon.
@@ -401,8 +393,22 @@ export const createSessionFromCli = mutation({
     spawner_session: v.optional(v.string()),
     // `cast spawn --unattended`: nobody watches this run (isUnattendedConversation).
     unattended: v.optional(v.boolean()),
+    // `cast spawn --stash`: born stashed (a stash survives trigger wakes,
+    // isStashHidden), so it never shows in the inbox until it asks.
+    stashed: v.optional(v.boolean()),
+    // `cast spawn --ship`: fire and forget a change (startFireAndForget).
+    fire_and_forget: v.optional(v.boolean()),
     // `cast spawn --as <name>`: a definition in the caller's workspace.
     definition: v.optional(v.string()),
+    // A flow station's subagents (`subagent_of=`): helpers its session may start, folded into the definition the
+    // daemon launches from (claude `--agents`).
+    subagents: v.optional(v.array(v.object({
+      name: v.string(),
+      description: v.string(),
+      prompt: v.string(),
+      model: v.optional(v.string()),
+      tools: v.optional(v.array(v.string())),
+    }))),
     // The line's review station (the-line.md L3): a task short id. The new
     // session is stamped review_of_task_id, never org_role_id, and counts
     // against the caps of the role doing the task's work.
@@ -419,6 +425,10 @@ export const createSessionFromCli = mutation({
     spawn_device_id: v.optional(v.string()),
     // `--merge-back` / `--no-merge-back`; absent = the definition decides.
     merge_back: v.optional(v.boolean()),
+    // A workflow run's station (cli workflow/runner.ts): its hand starts at
+    // once, never in the work queue, since the run's watch kills a hand that
+    // reads quiet. Absent (an older CLI): the hand may queue.
+    workflow_station: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
@@ -433,8 +443,10 @@ export const createSessionFromCli = mutation({
       prompt: args.prompt,
       isolated: args.isolated,
     });
+    refuseClaudeProfileHandoff(handoffFrom, asDef.agentType ?? args.agent_type);
 
     let targetDeviceId: string | null = null;
+    let targetIsDefault = false;
     if (args.device) {
       const devices = await ctx.db
         .query("devices")
@@ -456,6 +468,9 @@ export const createSessionFromCli = mutation({
       // work now. A worker stays beside its spawner's checkout, and a
       // worktree or cloud start already names its machine.
       targetDeviceId = await defaultDeviceFor(ctx, userId, [args.git_root, args.project_path].filter((p): p is string => !!p));
+      // Any machine with room may take it, unless it starts in a worktree:
+      // that folder exists only where it was made, so the default stays a pin.
+      targetIsDefault = !!targetDeviceId && !worktreeOfPath(args.project_path) && !worktreeOfPath(args.git_root);
     }
 
     const parentFields = args.parent_session
@@ -466,16 +481,30 @@ export const createSessionFromCli = mutation({
       : null;
     // A role's standing session, or one of its hands, starting a hand: the
     // trust stage and the daily hand cap gate it (org-roles-standing.md T4).
-    const roleGate = await gateHandStart(ctx, spawner);
+    // Under the session_owners feature only a spawner that acts for the role
+    // (shared actsForRole: its standing session, or a session it started and
+    // still owns) starts a hand; a person's own session with a role among its
+    // owners starts a plain worker. A hand whose spawner acts for the role is
+    // the role's start (role_started), stamped on every team.
+    // The gate reads the flag on the spawner, the role acting; who owns the
+    // new session reads it on the new row (below).
+    const ownersModel = !!spawner && await ownersModelOn(ctx, spawner);
+    const spawnerActs = !!spawner && actsForRole(spawner);
+    // A seat handing off starts the role's next seat, not a hand: the role
+    // moves to it (handoff.applyHandoffLink), so it is neither gated nor filed under the role.
+    const roleGate = (ownersModel && !spawnerActs) || (handoffFrom && await liveSeatRole(ctx, handoffFrom)) ? null : await gateHandStart(ctx, spawner);
+    const roleStarted = !!roleGate && spawnerActs;
     // A hand is a worker of the session that started it: nested under it, so
     // its settle wakes that session (workerSettle.tellParent) and the session
     // reads and steers it like any worker. Its prompt is the spawner's brief,
     // as written. A workflow station names its run's session as its parent.
     const subagentFields = parentFields ?? (roleGate && spawner ? { parent_conversation_id: spawner._id as Id<"conversations">, is_subagent: true as const } : null);
     // A review hand is gated by the role whose work it judges, not filed
-    // under it, so its verdict is recorded as its own.
+    // under it, so its verdict is recorded as its own. The role does not start
+    // it: whoever started the run asking for the review started the work, so
+    // the role's switch leaves it alone and only its status and limits apply.
     const review = args.review_for_task ? await resolveReviewTarget(ctx, userId, args.review_for_task) : null;
-    if (review?.role) await gateRoleCaps(ctx, review.role);
+    if (review?.role) await gateRoleCaps(ctx, review.role, { review: true });
 
     let cloudPark: { deviceId: string; workspace: CloudWorkspaceMode; checkoutPath: string } | undefined;
     if (args.cloud_workspace === "shared") {
@@ -485,7 +514,7 @@ export const createSessionFromCli = mutation({
       cloudPark = { deviceId: args.cloud_device_id, workspace: "shared", checkoutPath: args.cloud_checkout_path };
     }
 
-    const { conversationId, shortId, queued } = await spawnSessionCore(ctx, userId, {
+    const { conversationId, shortId, queued, startQueuePlace: startPlace } = await spawnSessionCore(ctx, userId, {
       agentType: asDef.agentType ?? args.agent_type,
       projectPath: args.project_path,
       gitRoot: args.git_root,
@@ -494,7 +523,7 @@ export const createSessionFromCli = mutation({
       effort: asDef.effort,
       ccAccount: args.cc_account,
       isolated: asDef.isolated,
-      definition: asDef.definition,
+      definition: withSubagents(asDef.definition, args.subagents),
       worktreeName: args.worktree_name,
       worktree: args.worktree_path && args.worktree_name
         ? { name: args.worktree_name, branch: args.worktree_branch, path: args.worktree_path, seed: args.cloud_seed }
@@ -502,16 +531,20 @@ export const createSessionFromCli = mutation({
       cloudPark,
       privacyPath: args.privacy_path,
       targetDeviceId,
+      targetIsDefault,
       subagentFields,
       spawnerConversationId: spawner?._id,
       handoffFrom,
-      prompt: asDef.prompt,
+      prompt: args.fire_and_forget ? applyFireAndForget(asDef.prompt ?? "", await personWords(ctx, userId)) : asDef.prompt,
+      brief: args.prompt,
       // A worker joins the fleet when its spawner declares the fleet's limits
       // (`cast spawn --subagent` always does). A workflow station's hand is
       // nested under its run but paced by it, one station at a time, so it
       // never waits for a slot behind the machine's other workers.
       fleet: subagentFields && args.subagent_caps !== undefined ? { device: args.spawn_device_id ?? null, caps: normalizeSubagentCaps(args.subagent_caps) } : undefined,
       mergeBackOnDone: !!subagentFields && !!asDef.isolated && (args.merge_back ?? asDef.mergeBack ?? false),
+      roleStarted,
+      queueable: !args.workflow_station,
     });
     // A cloud spawn (`cast spawn --cloud`) under a team policy with cloud
     // hosts off: refused after the insert, which the throw rolls back, so the
@@ -519,12 +552,34 @@ export const createSessionFromCli = mutation({
     if (args.cloud_device_id || args.cloud_seed) {
       await requireTeamPolicyAllows(ctx, { workspace: policyWorkspaceOf("conversations", await ctx.db.get(conversationId)), apiToken: args.api_token }, "cloud_hosts_disabled");
     }
-    if (subagentFields) await inheritRunOwners(ctx, subagentFields.parent_conversation_id, conversationId);
-    if (roleGate) await recordHandStart(ctx, roleGate, conversationId);
+    // A named account the machine cannot launch on refuses the spawn (the throw
+    // rolls the rows back) instead of running on another login.
+    if (args.cc_account && !args.cloud_device_id && !args.cloud_seed) {
+      const row = await ctx.db.get(conversationId);
+      const deviceId = row?.owner_device_id ?? targetDeviceId;
+      const device = deviceId && row?.agent_type === "claude_code" ? await ownDevice(ctx, userId, deviceId) : null;
+      const problem = device && accountSpawnProblem(device.cc_accounts, args.cc_account, Date.now());
+      if (problem) throw new Error(`Not spawned on ${device.label ?? device.device_id}: ${problem}`);
+    }
+    // A role's own hand takes no person owner from its run under the feature: it is the role's.
+    if (subagentFields && !(roleStarted && await ownersModelOn(ctx, await ctx.db.get(conversationId)))) await inheritRunOwners(ctx, subagentFields.parent_conversation_id, conversationId);
+    if (roleGate) await recordHandStart(ctx, roleGate, conversationId, roleStarted);
     if (roleGate || args.unattended) await ctx.db.patch(conversationId, { unattended: true });
+    if (args.fire_and_forget) await markFireAndForget(ctx, userId, conversationId);
+    // A team-owned session keeps each person's stash on their own triage row, as `cast stash` writes it.
+    else if (args.stashed) {
+      const stash = { inbox_stashed_at: Date.now(), inbox_stash_hidden: true };
+      if (await isTeamOwnedConversation(ctx, conversationId)) await recordViewerTriage(ctx, userId, conversationId, stash);
+      else await ctx.db.patch(conversationId, stash);
+    }
     if (review) {
       await ctx.db.patch(conversationId, { review_of_task_id: review.task._id });
-      if (review.role) await countHand(ctx, review.role);
+      if (review.role) await countHand(ctx, review.role, conversationId);
+    }
+    // A peer (a plain `cast spawn`) takes its spawner's priority as a first guess (lib/priorityLinks inheritLink).
+    if (spawner && !subagentFields && !handoffFrom && !review) {
+      const row = await ctx.db.get(conversationId);
+      if (row) await inheritLink(ctx, conversationId, spawner._id, row.user_id, { peer: true });
     }
 
     return {
@@ -534,9 +589,66 @@ export const createSessionFromCli = mutation({
         ? subagentFields.parent_conversation_id.toString().slice(0, 7)
         : undefined,
       queued: queued || undefined,
+      // Its place in the work queue (workQueue.ts) when its start waits for a machine with room.
+      start_queue_place: startPlace ?? undefined,
     };
   },
 });
+
+// ── Fire and forget (docs/architecture/fire-and-forget.md) ─────────────────
+//
+// A person hands a session a change and never sees it again unless it needs
+// them. The row is born out of sight with the hide a Close the machine made
+// leaves (shared fireAndForget.ts): every way a closed session comes back
+// applies, done excepted, and while that hide holds it is in no list.
+
+/** The person a brief names as having started the work. */
+export async function personWords(ctx: { db: any }, userId: Id<"users">): Promise<string> {
+  const user = await ctx.db.get(userId);
+  return user?.name?.trim() || "A person";
+}
+
+/** Mark a new session fire and forget: nobody watches it, and it is born out of sight. */
+export async function markFireAndForget(ctx: { db: any }, userId: Id<"users">, conversationId: Id<"conversations">): Promise<void> {
+  const hide = fireAndForgetBirthFields(Date.now());
+  // A team-owned session keeps each person's hide on their own triage row, as Close writes it.
+  if (await isTeamOwnedConversation(ctx, conversationId)) {
+    await recordViewerTriage(ctx, userId, conversationId, hide);
+    await ctx.db.patch(conversationId, { fire_and_forget: true, unattended: true });
+  } else {
+    await ctx.db.patch(conversationId, { fire_and_forget: true, unattended: true, ...hide });
+  }
+}
+
+/**
+ * The composer's Ship it (dispatch createSession with `fire_and_forget`): the composer's own create, with every
+ * launch pick on it, then the request with the brief queued as no person's send and the birth hide stamped, in that
+ * order, since a send to a row already hidden would read as a wake. A replayed create finds the row marked and queues
+ * nothing again.
+ */
+export async function createFireAndForget(
+  ctx: any,
+  userId: Id<"users">,
+  opts: { first_message?: string; first_message_client_id?: string; first_message_images?: string[]; fire_and_forget?: boolean; project_path?: string; git_root?: string; [key: string]: unknown },
+  create: (rest: Record<string, unknown>) => Promise<Id<"conversations">>,
+): Promise<Id<"conversations">> {
+  const { fire_and_forget: _flag, first_message, first_message_client_id, first_message_images, ...rest } = opts;
+  const request = (first_message ?? "").trim() || (first_message_images?.length ? "Make the change the attached picture shows." : "");
+  if (!request) throw new Error("Say what to change");
+  if (!rest.project_path && !rest.git_root) throw new Error("Pick the project the change goes into");
+  const conversationId = await create(rest);
+  const row: any = await ctx.db.get(conversationId);
+  if (row && !row.fire_and_forget) {
+    await enqueuePendingMessage(ctx, row, userId, {
+      // Started on a task: the task's brief under the request (withTaskBrief), inside the fire-and-forget brief.
+      content: applyFireAndForget(await withTaskBrief(ctx, row, request), await personWords(ctx, userId)),
+      ...(first_message_client_id ? { client_id: first_message_client_id } : {}),
+      ...(first_message_images?.length ? { image_storage_ids: first_message_images as Id<"_storage">[] } : {}),
+    });
+    await markFireAndForget(ctx, userId, conversationId);
+  }
+  return conversationId;
+}
 
 // ── Hands under a role (org-roles-standing.md T4) ────────────────────────────
 //
@@ -593,18 +705,18 @@ async function resolveReviewTarget(ctx: { db: any }, userId: Id<"users">, shortI
   return { task, role: null };
 }
 
-export async function gateRoleCaps(ctx: { db: any }, role: any): Promise<void> {
+export async function gateRoleCaps(ctx: { db: any }, role: any, opts: { review?: boolean } = {}): Promise<void> {
   if (role.status === "paused") throw new Error(`${role.name} (@${role.handle}) is paused: no new hands until a person resumes it`);
   if (role.status === "retired") throw new Error(`${role.name} (@${role.handle}) is retired`);
   // Off, the role recommends and a person starts the work; it never asks a
   // person to change its own settings (S23.1), so the message names no verb.
-  if (!roleStartsOnItsOwn(role)) {
+  // A review hand is not the role's start, so the switch does not gate it.
+  if (!opts.review && !roleStartsOnItsOwn(role)) {
     throw new Error(`${role.name} (@${role.handle}) does not start work on its own; say in one line that this needs starting and recommend it`);
   }
   const now = Date.now();
   const caps = capsFor(role);
-  const counters = countersFor(role, now);
-  if (atCap(counters.hands, caps.hands_per_day)) {
+  if (caps.hands_per_day != null && atCap(await roleHandsToday(ctx, role, now), caps.hands_per_day)) {
     throw new Error(`${role.name} (@${role.handle}) reached today's limit of ${caps.hands_per_day} hands; write one line in the brief, pin that you are waiting for tomorrow, and wait`);
   }
   // Tokens are read only for a role with a token limit: their rows change with
@@ -614,15 +726,17 @@ export async function gateRoleCaps(ctx: { db: any }, role: any): Promise<void> {
   }
 }
 
-async function countHand(ctx: { db: any }, role: any): Promise<void> {
-  const now = Date.now();
-  const counters = countersFor(role, now);
-  await ctx.db.patch(role._id, { counters: { ...counters, hands: counters.hands + 1 }, updated_at: now });
+// One row per hand, never a write to the role: concurrent spawns under one
+// role all read the role row (lib/orgCaps addRoleHand).
+async function countHand(ctx: { db: any }, role: any, conversationId: Id<"conversations">): Promise<void> {
+  await addRoleHand(ctx, role._id, conversationId, Date.now());
 }
 
-export async function recordHandStart(ctx: { db: any }, role: any, conversationId: Id<"conversations">): Promise<void> {
-  await countHand(ctx, role);
-  await ctx.db.patch(conversationId, { org_role_id: role._id, org_role_hold: "filed" });
+// `roleStarted`: the role itself started it (a hand whose spawner acts for
+// the role, or a line run), not a person's session filed under it.
+export async function recordHandStart(ctx: { db: any }, role: any, conversationId: Id<"conversations">, roleStarted: boolean): Promise<void> {
+  await countHand(ctx, role, conversationId);
+  await ctx.db.patch(conversationId, { org_role_id: role._id, org_role_hold: "filed", ...(roleStarted ? { role_started: true } : {}) });
 }
 
 /** The first line of the briefing hands were started with until 2026-11-19;

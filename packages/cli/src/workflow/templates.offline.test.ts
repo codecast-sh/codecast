@@ -10,9 +10,9 @@ import { spawnSync } from "child_process";
 import { parseWorkflowSource } from "./parser";
 import { PRESENTER_BASE, lineRunDir, runWorkflow } from "./runner";
 import { BUILTIN_WORKFLOW_TEMPLATES } from "./templates";
-import { unattendedOpening } from "../unattended";
+import { unattendedGuidance } from "../unattended";
 import { isolateCodecastDirEachTest } from "../test-helpers/codecastDir.js";
-import { UNION_PROFILE } from "../test-helpers/unionLineProfile";
+import { ACME_PROFILE } from "../test-helpers/acmeLineProfile";
 isolateCodecastDirEachTest("cast-wf-state-");
 
 // ── Offline runs through the session path ────────────────────────────────────
@@ -124,7 +124,8 @@ describe("line.cast offline run through the session path", () => {
     expect(outcome).toBe("completed");
     expect(stations()).toEqual(["ground", "analyze", "prove", "implement", "review", "card_write"]);
     const s = spawns();
-    expect(s[0].prompt.startsWith(`${unattendedOpening('the "Ground" step of workflow line (run run_1)')}\n\n`)).toBe(true);
+    expect(s[0].prompt.endsWith(`\n\n${unattendedGuidance('the "Ground" step of workflow line (run run_1)')}`)).toBe(true);
+    expect(s[0].prompt).not.toMatch(/^## How to work/);
     expect(s[0].prompt).toContain("cast goals --brief");
     expect(s[1].prompt).toContain("cast task update ct-7 --steps -");
     // prove and implement share the line's worktree and branch.
@@ -146,11 +147,12 @@ describe("line.cast offline run through the session path", () => {
     expect(s[5].prompt).toContain('{"wrong":""}');
     expect(s.every((x) => x.agent_type === "claude_code")).toBe(true);
     const gate = calls.find((c) => c.route === "/cli/workflow-runs/gate")!.body;
-    expect(gate).toMatchObject({ node_id: "decide", prompt: "Should the thing be added?", category: "review", asker_session_id: "s6" });
-    // The presenting station reads codecast's base presenter, then the line's addendum.
+    // The card names the repository the run merges into first (gatePayload): this checkout has no origin, so its directory.
+    expect(gate).toMatchObject({ node_id: "decide", prompt: expect.stringMatching(/^In line-\w+: Should the thing be added\?$/), category: "review", asker_session_id: "conv_6" }); // the full conversation id: a short id can be shared (ct-86756)
+    // The presenting station reads the line's own prompt, then codecast's base presenter.
     expect(s[5].prompt).toContain(PRESENTER_BASE);
     expect(gate.stack).toBeUndefined();
-    expect(gate.doc_md).toBe("Y.");
+    expect(gate.doc_md).toBeUndefined();
     expect(gate.choices.map((c: any) => [c.key, c.target])).toEqual([["S", "rebase"], ["R", "reopen"], ["D", "drop"]]);
     const ran = calls.filter((c) => c.route === "/cli/workflow-runs/progress" && c.body.node_status === "completed").map((c) => c.body.node_id);
     // Offline there is no worktree to rebase: the station says it could not, and ship decides.
@@ -161,12 +163,12 @@ describe("line.cast offline run through the session path", () => {
   test("the runner loads the repo's profile: a project with a ship command ships and watches without the merge step", async () => {
     spawnSync("git", ["init", "-q", tmpDir]);
     fs.mkdirSync(path.join(tmpDir, ".codecast"));
-    fs.writeFileSync(path.join(tmpDir, ".codecast", "line.toml"), UNION_PROFILE);
+    fs.writeFileSync(path.join(tmpDir, ".codecast", "line.toml"), ACME_PROFILE);
     gateAnswers = ["S"];
     const outcome = await runWorkflow(offlineLine(tmpDir), opts({ runId: "run_1" }));
     expect(outcome).toBe("completed");
     const s = spawns();
-    expect(s.find((x) => x.station === "implement")!.prompt).toContain("outreach/docs/line/principles.md");
+    expect(s.find((x) => x.station === "implement")!.prompt).toContain("server/docs/line/principles.md");
     const ran = calls.filter((c) => c.route === "/cli/workflow-runs/progress" && c.body.node_status === "completed").map((c) => c.body.node_id);
     expect(ran.slice(-3)).toEqual(["ship", "watch", "exit"]);
     expect(ran).not.toContain("merge");
@@ -220,7 +222,8 @@ describe("line.cast offline run through the session path", () => {
   test("a malformed profile stops the run before any hand starts", async () => {
     spawnSync("git", ["init", "-q", tmpDir]);
     fs.mkdirSync(path.join(tmpDir, ".codecast"));
-    fs.writeFileSync(path.join(tmpDir, ".codecast", "line.toml"), "[line]\nsize_budjet = 400\n");
+    // An unknown key is only warned about (lineProfile.ts warnUnknown), so the malformed value is one of the wrong type.
+    fs.writeFileSync(path.join(tmpDir, ".codecast", "line.toml"), "[line]\nsize_budget = \"four hundred\"\n");
     const origErr = console.error;
     console.error = () => {};
     try {
@@ -280,7 +283,7 @@ describe("line.cast offline run through the session path", () => {
     expect(ended().slice(-2)).toEqual(["watch:completed", "exit:completed"]);
   }, 60000);
 
-  test("CI red at ship goes back to the builder with the run's brief, three rounds a run, and a fourth red stops the run not shipped", async () => {
+  test("CI red at ship goes back to the builder with the run's brief, three rounds a run, and a fourth red stops the run not merged", async () => {
     gateAnswers = ["S"];
     expect(await runWorkflow(seqLine([7, 7, 7, 7]), opts({ runId: "run_1" }))).toBe("failed");
     expect(stations()).toEqual(["ground", "analyze", "prove", "implement", "review", "card_write", "implement", "review", "implement", "review", "implement", "review"]);
@@ -297,7 +300,7 @@ describe("line.cast offline run through the session path", () => {
     expect(ended().filter((n) => n.startsWith("rebase:"))).toEqual(["rebase:completed", "rebase:completed", "rebase:completed", "rebase:completed"]);
     expect(ended().some((n) => n.startsWith("watch:"))).toBe(false);
     expect(runEnd()?.node_id).toBe("ci_red");
-    expect(runEnd()?.fail_reason).toStartWith("Stopped: Not shipped: CI stayed red after three rounds back to the builder.");
+    expect(runEnd()?.fail_reason).toStartWith("Stopped: Not merged: CI stayed red after three rounds back to the builder.");
   }, 60000);
 
   test("a later run on the task counts its own CI rounds: the run before it ending at ci_red takes none of them", async () => {

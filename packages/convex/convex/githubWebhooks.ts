@@ -20,18 +20,19 @@ import { fitWebhookPayload } from "./lib/webhookPayload";
 import { recordLanded } from "./lib/taskLanded";
 import { v } from "convex/values";
 import { scheduleTriggerMatch } from "./lib/triggerMatch";
-import { routingTeamForInstallation } from "./githubApp";
 import { internalMutation, internalAction, internalQuery } from "./functions";
 import { internal, api } from "./_generated/api";
+import { enqueueFromWebhook } from "./ciLeases";
 import { Doc, Id } from "./_generated/dataModel";
 import { recordPRMergedActivity, resolveActorUserIdForTeam } from "./pull_requests";
 import { recordExternalEvent } from "./externalEvents";
 import { recordCiRun, type CiRun } from "./ingest";
 import { JUDGING_TIMEOUT_MS, noteCiWorkflow, noteMainCiRun, notePayload } from "./mainRed";
+import { liftEndedPauses } from "./deployRollback";
 import { checkSuiteCi, deploymentStatusEventOf, recordCommitCi, recordGithubDeployStatus, recordWorkflowRunDeploy, stampMainOrder, statusEventOf, workflowRunCi } from "./deployTargetsCi";
 import { markCommitDirty } from "./lib/changesDirty";
 import { claimDrain, releaseDrain, renewDrain } from "./lib/drainMarker";
-import { checkLabel, repositoryOwner } from "@codecast/shared/contracts";
+import { checkLabel } from "@codecast/shared/contracts";
 import { parseReleaseTag } from "@codecast/shared/changes";
 import {
   patchPullRequest,
@@ -41,6 +42,7 @@ import {
   ensureShepherdTask,
   scheduleMergeStateRefreshes,
 } from "./prShepherd";
+import { scheduleBaseSweep } from "./prBaseSweep";
 import {
   type CheckEntry,
   GITHUB_ACTIONS_APP,
@@ -58,9 +60,17 @@ import {
   shortSha,
 } from "./lib/gitRefs";
 import { committedSessionIds } from "./lib/prSessions";
+import { withPrParts } from "./lib/prParts";
+import { noticeCaptainRevertMerged, postApprovalFromAction, repostOnJudgesPush, scheduleApprovalPost } from "./lib/changeApprovalRows";
 import { anchorFromDiffHunk } from "@codecast/shared/comments";
+import { autoMergeFrom, mapReviewState, prMetadataFrom } from "./githubPrPayload";
+
+export { autoMergeFrom, mapReviewState, prMetadataFrom };
 
 const MERGE_STATE_DELAY_MS = 15 * 1000;
+// Long enough that a run of pushes to a base branch coalesces into the last
+// push's sweep: an earlier sweep sees the branch has moved and stands down.
+const BASE_PUSH_SWEEP_DELAY_MS = 45 * 1000;
 // A finished check changes whether GitHub will let the branch merge, but it
 // recomputes mergeable_state lazily: until something asks, the PR reads
 // "unstable" and `cast pr show` disagrees with itself. Asking shortly after the
@@ -148,27 +158,9 @@ function actorFrom(payload: any): { actor_login?: string; actor_avatar_url?: str
   return { actor_login: sender?.login, actor_avatar_url: sender?.avatar_url };
 }
 
-/**
- * The team a repository's activity routes to: the team that installed the App
- * on its owner account. Routing only — it grants nobody access on its own.
- */
-export async function resolveTeamForRepository(
-  ctx: { db: any },
-  repository: string,
-): Promise<Id<"teams"> | null> {
-  // One rule for every installation (githubApp.routingTeamForInstallation):
-  // a team install routes to its team, a personal install to wherever its
-  // owner is working now. Attribution only — nothing is minted here.
-  const installations = await ctx.db
-    .query("github_app_installations")
-    .withIndex("by_account_login", (q: any) => q.eq("account_login", repositoryOwner(repository)))
-    .collect();
-  for (const installation of installations) {
-    const team = await routingTeamForInstallation(ctx, installation, repository);
-    if (team) return team;
-  }
-  return null;
-}
+import { resolveTeamForRepository } from "./lib/repoTeam";
+import { syncPRCommits } from "./lib/prCommitsSync";
+export { resolveTeamForRepository };
 
 /**
  * The pull requests a check or a commit status belongs to.
@@ -188,7 +180,8 @@ async function prsForSha(
     const pr = await prByNumber(ctx, repository, ref.number);
     if (pr) found.push(pr);
   }
-  if (found.length) return found;
+  const withChecks = (prs: Doc<"pull_requests">[]) => Promise.all(prs.map((pr) => withPrParts(ctx, pr, ["checks"])));
+  if (found.length) return await withChecks(found);
   if (!headSha) return [];
 
   // By head, not by scanning the repository's open PRs: CI on a base branch
@@ -197,20 +190,7 @@ async function prsForSha(
     .query("pull_requests")
     .withIndex("by_repository_head", (q: any) => q.eq("repository", repository).eq("head_sha", headSha))
     .collect();
-  return atHead.filter((pr) => pr.state === "open");
-}
-
-/**
- * The open pull requests of a repository. A busy repository has thousands of
- * closed PRs with their files and commits on the row: reading all of them cost
- * every check_run delivery ~20 MB, and the wide read set made concurrent
- * deliveries conflict with each other and with any PR write in the repository.
- */
-async function openPRsInRepository(ctx: { db: any }, repository: string): Promise<Doc<"pull_requests">[]> {
-  return await ctx.db
-    .query("pull_requests")
-    .withIndex("by_repository_state", (q: any) => q.eq("repository", repository).eq("state", "open"))
-    .collect();
+  return await withChecks(atHead.filter((pr) => pr.state === "open"));
 }
 
 /**
@@ -367,36 +347,26 @@ export const storeWebhookEvent = internalMutation({
     // installation that sent the delivery, so these are scoped like the derived
     // events; a repository we have no installation for resolves to nothing and
     // matches as it always did.
+    const teamId = repository ? ((await resolveTeamForRepository(ctx, repository)) ?? undefined) : undefined;
     await scheduleTriggerMatch(ctx, {
       event_type: args.event_type,
       action: args.action,
       repository,
       pr_number: prNumber,
-      team_id: repository ? ((await resolveTeamForRepository(ctx, repository)) ?? undefined) : undefined,
+      team_id: teamId,
     });
+
+    // Our own CI pool's queue (ciLeases.ts): a push to the pool's branch, or a pull request head, waits for a host
+    // here even while every pool host is asleep. One index read for a repository without a pool.
+    if (args.event_type === "push" || args.event_type === "pull_request") {
+      await enqueueFromWebhook(ctx, args.event_type, args.action, payload, teamId ?? null);
+    }
 
     return { success: true, duplicate: false };
   },
 });
 
 // ── Pull requests ──
-
-/**
- * Read the commits of a pull request and store them on the row. A failure
- * here costs the commits tab, never the files, so it is logged and swallowed.
- */
-export async function syncPRCommits(ctx: any, prId: Id<"pull_requests">, repository: string, prNumber: number, token: string): Promise<void> {
-  try {
-    const commits = await ctx.runAction(internal.githubApi.listPRCommits, {
-      repository,
-      pr_number: prNumber,
-      github_access_token: token,
-    });
-    await ctx.runMutation(internal.pull_requests.updatePRCommits, { pr_id: prId, commits });
-  } catch (error) {
-    console.error(`Commits for ${repository}#${prNumber} failed:`, error);
-  }
-}
 
 export const processPROpenedEvent = internalAction({
   args: {
@@ -438,6 +408,8 @@ export const processPROpenedEvent = internalAction({
       created_at: new Date(pr.created_at).getTime(),
       updated_at: new Date(pr.updated_at).getTime(),
     });
+
+    await postApprovalFromAction(ctx, repositoryFullName, prNumber);
 
     let filesSynced = false;
     if (result.pr_id) {
@@ -537,6 +509,7 @@ export const processPRSynchronizeEvent = internalAction({
       actor_login: payload.sender?.login,
       actor_avatar_url: payload.sender?.avatar_url,
     });
+    await postApprovalFromAction(ctx, repositoryFullName, prNumber);
 
     let token: string | null = null;
 
@@ -701,6 +674,11 @@ export const processPRClosedEvent = internalMutation({
     });
 
     await recordPRMergedActivity(ctx, pr, existing.state, pr.state);
+    // Own transactions: a change run that ended early goes live with this merge, and opted-in people's sessions leave the inbox (prSessionClear.ts).
+    await ctx.scheduler.runAfter(0, (internal as any).prSessionClear.clearForClosedPr, { pr: pr._id });
+    if (merged) await ctx.scheduler.runAfter(0, internal.deployCarries.recordOutsideMergeOnPr, { pr: pr._id, ...(prPayload.merged_by?.login ? { by: String(prPayload.merged_by.login) } : {}) });
+    // A Release Captain's revert that touched what judges changes: an engineer hears it merged (changeApprovals.ts).
+    if (merged) await noticeCaptainRevertMerged(ctx, pr);
     await fireTrigger(ctx, merged ? "pr_merged" : "pr_closed", pr);
 
     await ctx.db.patch(args.event_id, { processed: true });
@@ -757,6 +735,7 @@ export const processPRMetaEvent = internalMutation({
     const result = await patchPullRequest(ctx, existing._id, patch);
     if (!result) return { success: false };
     const pr = result.pr;
+    await scheduleApprovalPost(ctx, pr.repository, pr.number);
 
     const kind =
       action === "reopened" ? "pr_reopened"
@@ -817,37 +796,6 @@ export const processPRMetaEvent = internalMutation({
 });
 
 // ── Reviews ──
-
-// GitHub's review states, mapped onto the ones this schema stores. A dismissed
-// review has been withdrawn: it stays in the history as dismissed, and the
-// review decision counts it as nothing.
-export function mapReviewState(state: string | undefined): "approved" | "changes_requested" | "commented" | "dismissed" {
-  const normalized = (state ?? "").toLowerCase();
-  if (normalized === "approved") return "approved";
-  if (normalized === "changes_requested") return "changes_requested";
-  if (normalized === "dismissed") return "dismissed";
-  return "commented";
-}
-
-/** GitHub's auto-merge request on a pull request payload, in the row's shape. */
-export function autoMergeFrom(prPayload: any): { merge_method?: string; enabled_by?: string } | null {
-  const auto = prPayload?.auto_merge;
-  if (!auto) return null;
-  return { merge_method: auto.merge_method ?? undefined, enabled_by: auto.enabled_by?.login ?? undefined };
-}
-
-/** GitHub's labels and assignees on a pull request payload, in the row's shape. */
-export function prMetadataFrom(prPayload: any): {
-  labels: Array<{ name: string; color?: string }>;
-  assignees: string[];
-} {
-  return {
-    labels: (prPayload?.labels ?? [])
-      .filter((l: any) => typeof l?.name === "string")
-      .map((l: any) => ({ name: l.name as string, color: typeof l.color === "string" ? l.color : undefined })),
-    assignees: (prPayload?.assignees ?? []).map((a: any) => a?.login).filter((l: any) => typeof l === "string"),
-  };
-}
 
 export const processReviewEvent = internalMutation({
   args: {
@@ -1149,7 +1097,13 @@ export const processReviewThreadEvent = internalMutation({
 // ── Checks and commit statuses ──
 
 type Actor = { actor_login?: string; actor_avatar_url?: string };
-type CheckItem = { entry: CheckEntry; actor: Actor };
+// `sha`: the commit the check ran on, when the delivery names it.
+type CheckItem = { entry: CheckEntry; actor: Actor; sha?: string };
+
+/** A check a newer push superseded: cancelled on a commit that is no longer the PR's head. It failed nothing. One
+ *  cancelled on the head itself (by hand, or a job's timeout) still stands in the way and is said. */
+const superseded = (item: CheckItem, head: string | undefined) =>
+  item.entry.conclusion === "cancelled" && !!item.sha && !!head && item.sha !== head;
 
 /**
  * Fold check results into a pull request and act on what changed.
@@ -1174,16 +1128,21 @@ async function applyChecksToPR(
   if (!result) return;
   const updated = result.pr;
 
-  // Once the checks have settled either way, ask GitHub to recompute whether the
-  // branch merges. Deliberately gated on the FOLDED state rather than on one
-  // entry: a twenty leg matrix would otherwise queue twenty refreshes, and
-  // every one of them spends two API calls to learn the same thing.
-  if (items.some((i) => i.entry.status === "completed") && updated.checks_state !== "pending") {
+  // When the checks settle, ask GitHub to recompute whether the branch merges.
+  // Deliberately gated on the FOLDED state rather than on one entry, and only
+  // on the moment it settles: the fold leaving pending (or turning from red to
+  // green), or a check this batch saw running that has finished within it.
+  // Another completion on a PR already settled the same way asks nothing new,
+  // and asking on every one spent two API calls per PR per drain: in a CI storm
+  // that was ~7,800 merge state reads an hour, which ran the installation out of
+  // its rate limit and failed PR webhook processing with it (2026-11-30).
+  const settledNow = updated.checks_state !== before || items.some((i) => i.entry.status !== "completed");
+  if (settledNow && items.some((i) => i.entry.status === "completed") && updated.checks_state !== "pending") {
     if (settled) settled.add(updated._id);
     else await scheduleMergeStateRefreshes(ctx, [updated._id], CHECK_MERGE_STATE_DELAY_MS);
   }
 
-  const failing = items.filter((i) => isFailingCheck(i.entry));
+  const failing = items.filter((i) => isFailingCheck(i.entry) && !superseded(i, updated.head_sha));
   for (const { entry, actor } of failing) {
     await recordExternalEvent(ctx, {
       source: "github",
@@ -1254,7 +1213,7 @@ async function readCheckRun(
     event: await checkSuiteEvent(ctx, repository, suiteId),
     app: run.app?.slug ?? undefined,
   };
-  return { prs, item: { entry, actor: actorFrom(payload) } };
+  return { prs, item: { entry, actor: actorFrom(payload), sha: run.head_sha ?? undefined } };
 }
 
 /**
@@ -1293,6 +1252,8 @@ async function applyWorkflowRun(ctx: any, payload: any) {
   const commitCi = workflowRunCi(payload);
   const team = ci || commitCi ? await resolveTeamForRepository(ctx, repository) : null;
   if (commitCi && team) await recordCommitCi(ctx, commitCi, team);
+  // A passing run may end a rollback's pause (deploys.md DP19).
+  if (commitCi && team && commitCi.status === "completed" && commitCi.conclusion === "success") await liftEndedPauses(ctx, commitCi.repository);
   // A run of a target's deploy workflow is that target's deploy, whoever dispatched it (deploys.md DP11).
   await recordWorkflowRunDeploy(ctx, payload);
   const filed = ci && team ? await recordCiRun(ctx, { ...ci, team_id: team }) : undefined;
@@ -1364,10 +1325,13 @@ const CI_DRAIN_BATCH = 50;
 // schedules another.
 const CI_DRAIN_STALE_MS = 2 * 60 * 1000;
 
-function pendingCiEvents(ctx: { db: any }, repository: string) {
-  return ctx.db
-    .query("github_webhook_events")
-    .withIndex("by_ci_pending", (q: any) => q.eq("ci_repository", repository).eq("processed", false));
+// A repository's undrained CI deliveries, or only those created before `before`.
+// A range open to the queue's end conflicts with every delivery stored while the
+// drain runs (~10k OCC retries in 6h on 2026-12-11), so a pass bounds it.
+function pendingCiEvents(ctx: { db: any }, repository: string, before?: number) {
+  const range = (q: any) => q.eq("ci_repository", repository).eq("processed", false);
+  return ctx.db.query("github_webhook_events")
+    .withIndex("by_ci_pending", (q: any) => (before === undefined ? range(q) : range(q).lt("_creationTime", before)));
 }
 
 const ciDrainKey = (repository: string) => `ci:${repository}`;
@@ -1383,7 +1347,19 @@ function parsePayload(event: Doc<"github_webhook_events">): any {
 export const drainCiEvents = internalMutation({
   args: { repository: v.string() },
   handler: async (ctx, args) => {
-    const events: Doc<"github_webhook_events">[] = await pendingCiEvents(ctx, args.repository).take(CI_DRAIN_BATCH);
+    // The 1 ms covers deliveries stamped in the same millisecond as this pass.
+    const events: Doc<"github_webhook_events">[] = await pendingCiEvents(ctx, args.repository, Date.now() + 1).take(CI_DRAIN_BATCH);
+    if (events.length === 0) {
+      // Release only after reading the whole queue: a delivery stored under the
+      // claim scheduled nothing, and one stored now conflicts with this read.
+      if (await pendingCiEvents(ctx, args.repository).first()) {
+        await ctx.scheduler.runAfter(0, internal.githubWebhooks.drainCiEvents, { repository: args.repository });
+        await renewDrain(ctx, ciDrainKey(args.repository), { staleMs: CI_DRAIN_STALE_MS });
+      } else {
+        await releaseDrain(ctx, ciDrainKey(args.repository));
+      }
+      return { events: 0, prs: 0, settled: 0, failed: [] as string[] };
+    }
     // A patch rewrites the whole row, and the row is mostly its payload (~16 KB
     // a delivery). Nothing reads a drained payload again (the row stays for
     // delivery_id dedupe until the prune), so it goes in the same write. Keeping
@@ -1424,12 +1400,10 @@ export const drainCiEvents = internalMutation({
     for (const payload of of("check_suite")) await attempt("check_suite", () => applyCheckSuite(ctx, payload, settled));
 
     await scheduleMergeStateRefreshes(ctx, [...settled], CHECK_MERGE_STATE_DELAY_MS);
-    if (events.length === CI_DRAIN_BATCH) {
-      await ctx.scheduler.runAfter(0, internal.githubWebhooks.drainCiEvents, { repository: args.repository });
-      await renewDrain(ctx, ciDrainKey(args.repository));
-    } else {
-      await releaseDrain(ctx, ciDrainKey(args.repository));
-    }
+    // A pass that drained anything keeps the claim and looks again; only an empty pass releases.
+    const next = events.length === CI_DRAIN_BATCH ? 0 : CI_DRAIN_DELAY_MS;
+    await ctx.scheduler.runAfter(next, internal.githubWebhooks.drainCiEvents, { repository: args.repository });
+    await renewDrain(ctx, ciDrainKey(args.repository), { staleMs: CI_DRAIN_STALE_MS });
     return { events: events.length, prs: byPr.size, settled: settled.size, failed };
   },
 });
@@ -1634,6 +1608,7 @@ export const processPushEvent = internalMutation({
     }
 
     const branch = ref.replace("refs/heads/", "");
+    if (branch === payload.repository?.default_branch) await repostOnJudgesPush(ctx, repository, commits);
     const teamId = await resolveTeamForRepository(ctx, repository);
     if (!teamId) return { success: true, reason: "No installation for this repository", commits_created: 0 };
 
@@ -1657,6 +1632,8 @@ export const processPushEvent = internalMutation({
       // landed on (lib/orgActivity.commitAreaPrefixes). A push payload names
       // the files but not their line counts; those stay zero.
       const files = pushCommitFiles(commit);
+      // The payload lists every changed file: none is an empty commit, kept as `[]` (it ships nowhere); no lists, unknown.
+      const filesKnown = [commit.added, commit.modified, commit.removed].some(Array.isArray);
 
       const links = await resolveTaskLinksFromText(ctx, { userId: pusherId, teamId }, message, branch);
       // A Codecast-Session trailer is the session's own word on which session
@@ -1685,7 +1662,7 @@ export const processPushEvent = internalMutation({
           author_avatar_url: existing.author_avatar_url ?? pusherAvatar,
           conversation_id: fromTrailer ?? existing.conversation_id ?? conversationId,
           task_ids: existing.task_ids?.length ? existing.task_ids : links.task_ids,
-          files: existing.files?.length ? existing.files : files.length ? files : undefined,
+          files: existing.files?.length ? existing.files : files.length || filesKnown ? files : existing.files,
           ...(!existing.pushed_by && pushedBy ? { pushed_by: pushedBy } : {}),
         });
       } else {
@@ -1705,7 +1682,7 @@ export const processPushEvent = internalMutation({
           author_avatar_url: pusherAvatar,
           conversation_id: conversationId,
           task_ids: links.task_ids.length ? links.task_ids : undefined,
-          files: files.length ? files : undefined,
+          files: files.length || filesKnown ? files : undefined,
           ...(pushedBy ? { pushed_by: pushedBy } : {}),
         });
         created++;
@@ -1763,8 +1740,10 @@ export const processPushEvent = internalMutation({
 
     // A push to a base branch leaves every PR aimed at it a little further
     // behind, and GitHub says nothing about that. Ask again shortly.
-    const behind = (await openPRsInRepository(ctx, repository)).filter((pr) => pr.base_ref === branch);
-    await scheduleMergeStateRefreshes(ctx, behind.map((pr) => pr._id), MERGE_STATE_DELAY_MS);
+    // A sweep stands down when a later push has moved the branch by the time it
+    // runs (lib/baseSweep SweepBase), so pushes inside the delay share one sweep.
+    const pushed: string = payload.after ?? commits[commits.length - 1].id;
+    await scheduleBaseSweep(ctx, repository, { branch, sha: pushed }, BASE_PUSH_SWEEP_DELAY_MS);
 
     return { success: true, commits_created: created };
   },
@@ -1962,7 +1941,6 @@ export const matchPRToConversation = internalMutation({
       head_ref: args.head_ref,
       base_ref: args.base_ref,
       head_sha: args.head_sha,
-      base_sha: args.base_sha,
       draft: args.draft,
       requested_reviewers: args.requested_reviewers,
       labels: args.labels,
@@ -1991,7 +1969,7 @@ export const matchPRToConversation = internalMutation({
       });
     }
 
-    const result = await patchPullRequest(ctx, prId, {});
+    const result = await patchPullRequest(ctx, prId, { base_sha: args.base_sha });
     const pr = result!.pr;
 
     if (pr.shepherd_conversation_id && pr.shepherd_enabled) {
@@ -2073,6 +2051,7 @@ export const postPRCommentIfNeeded = internalMutation({
         pr_number: args.pr_number,
         comment_body: commentBody,
         github_access_token: user.github_access_token,
+        user_id: conversation.user_id,
       });
 
       await ctx.db.patch(args.pr_id, {
@@ -2308,7 +2287,7 @@ export const pruneWebhookEvents = internalMutation({
       await ctx.scheduler.runAfter(WEBHOOK_EVENT_PRUNE_PACE_MS, internal.githubWebhooks.pruneWebhookEvents, {
         after: old[old.length - 1]._creationTime,
       });
-      await renewDrain(ctx, WEBHOOK_EVENT_PRUNE_KEY);
+      await renewDrain(ctx, WEBHOOK_EVENT_PRUNE_KEY, { staleMs: WEBHOOK_EVENT_PRUNE_STALE_MS });
     } else {
       await releaseDrain(ctx, WEBHOOK_EVENT_PRUNE_KEY);
     }

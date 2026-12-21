@@ -8,7 +8,7 @@ import { spawnSync } from "../proc.js";
 import { formatAgeShort } from "../publishCommand.js";
 import { git } from "../wipSnapshot.js";
 import { inboxRoster } from "./cli.js";
-import { makePlan, planPath, runPlan, shipSpec, type Log, type ShipGroup, type ShipOutcome, type ShipPlan } from "./shipCheckout.js";
+import { makePlan, planPath, runPlan, shipKeyRefusal, shipSpec, type Log, type ShipGroup, type ShipOutcome, type ShipPlan } from "./shipCheckout.js";
 import { holdRepoLease, leaseHolder, leaseRouteMissing, type LeasePost } from "./repoLease.js";
 
 /** The repository's lease for the ship's before-push deploys and push. A server that cannot be asked about it (one older
@@ -172,12 +172,13 @@ export function checkoutFlowArgs(named: string | undefined, opts: CheckoutOption
   const flow = named?.trim();
   if (!flow || opts.dryRun) return null;
   const steered = [
-    opts.plan !== undefined && "--plan", opts.only !== undefined && "--only", opts.hold && "--hold", opts.commitsOnly && "--commits-only",
+    opts.plan !== undefined && "--plan", opts.only !== undefined && "--only", opts.commitsOnly && "--commits-only",
     opts.message?.length && "--message", opts.check === false && "--no-check", opts.push === false && "--no-push", opts.deploy === false && "--no-deploy",
     opts.fetch === false && "--no-fetch",
   ].filter((f): f is string => !!f);
   if (steered.length) throw new Error(`[ship] flow = "${flow}" runs the pass through that flow, which plans, checks and lands it; ${steered.join(", ")} only steer${steered.length === 1 ? "s" : ""} a pass cast ship checkout pushes itself`);
-  return ["flow", "run", flow, "--checkout", ...(opts.json ? ["--json"] : [])];
+  // --hold is the one steer the flow takes: its planner keeps those groups out of the pass it freezes.
+  return ["flow", "run", flow, "--checkout", ...(opts.hold ? ["--hold", opts.hold] : []), ...(opts.json ? ["--json"] : [])];
 }
 
 /** Run a `cast` command in `cwd` with this terminal, returning its exit code. */
@@ -190,7 +191,10 @@ async function runCast(args: string[], cwd: string): Promise<number> {
 export async function runCheckoutCommand(opts: CheckoutOptions, record?: (body: Record<string, unknown>) => Promise<any>, runFlow: (args: string[], cwd: string) => Promise<number> = runCast, post?: LeasePost): Promise<void> {
   const startedAt = Date.now();
   const root = (await git(process.cwd(), ["rev-parse", "--show-toplevel"]));
-  const flow = shipSpec(root).flow;
+  const spec = shipSpec(root);
+  const refused = shipKeyRefusal(spec);
+  if (refused) throw new Error(refused);
+  const flow = spec.flow;
   const flowArgs = checkoutFlowArgs(flow, opts);
   if (flowArgs) {
     log(`[ship] flow = "${flow}": running the pass through it (cast ${flowArgs.join(" ")})`);
@@ -225,7 +229,7 @@ export async function runCheckoutCommand(opts: CheckoutOptions, record?: (body: 
     return;
   }
 
-  const result = await runPlan(plan, { noCheck: opts.check === false, noPush: opts.push === false, noDeploy: opts.deploy === false, log, ...(post ? { lease: (l: Log) => checkoutLease(root, post, l) } : {}) });
+  const result = await runPlan(plan, { noCheck: opts.check === false, noPush: opts.push === false, noDeploy: opts.deploy === false, log, ...(post ? { lease: (l: Log) => checkoutLease(root, post, l), post } : {}) });
   // Recorded whatever the outcome, so a stopped ship is as visible as a shipped one; a record that fails warns and never fails the ship.
   if (record && (result.commits.length || result.deploys.length || !result.ok)) {
     try {

@@ -276,7 +276,7 @@ describe("dispatchCloudTriggers", () => {
     Object.assign(tables.conversations[0], { inbox_stashed_at: 100, inbox_stash_hidden: hidden });
     await dispatch(ctx);
     expect(tables.pending_messages[0].content).toEndWith(
-      "\n\nThis session is STASHED: the user will not see this run or its output. End your turn with cast state --status done|dormant to stay quietly out of their inbox; declare --status blocked ONLY if a human must act — that returns the session to their inbox.</scheduled-task>",
+      "\n\nThis session is STASHED: the user will not see this run or its output. End your turn with cast state --status done|dormant to stay quietly out of their inbox; declare --status blocked only if the work cannot go on until a human acts — that returns the session to their inbox.</scheduled-task>",
     );
     expect(tables.conversations[0].inbox_stashed_at).toBe(hidden ? 100 : undefined);
   });
@@ -396,5 +396,66 @@ describe("cloud trigger authorization and daemon exclusion", () => {
     expect(tables.agent_tasks[0]).toMatchObject({ status: "completed", run_count: 1, last_run_summary: "Release verified" });
     expect(tables.conversations[0].armed_trigger_kind).toBe("none");
     expect(tables.pending_messages).toHaveLength(1);
+  });
+});
+
+describe("a firing its precheck gates", () => {
+  // tr-13060 (Dec 14): once its session moved onto a cloud host, the server
+  // fired it every hour while its gate exited 1 on that very box. Only a
+  // machine runs a gate, so the firing is the daemon's.
+  const gated = (overrides: Record<string, any> = {}) => task({ schedule_type: "recurring", interval_ms: 3_600_000, retry_count: 0, precheck: "exit 1", ...overrides });
+  const wakesScheduled = (scheduled: Array<{ name: string }>) => scheduled.filter((s) => s.name === "cloudWake:wake");
+
+  test("is left to the host's daemon, which claims it and runs the gate", async () => {
+    const { ctx, tables, scheduled } = await world({ agent_tasks: [gated()] });
+    tables.devices[0].last_seen = NOW - 1_000;
+    expect(await dispatch(ctx)).toEqual({ scanned: 1, dispatched: 0, done: true });
+    expect(tables.pending_messages).toHaveLength(0);
+    expect(tables.agent_tasks[0]).toMatchObject({ status: "scheduled", run_count: 0 });
+    expect(scheduled).toEqual([]);
+    expect((await due(ctx)).map((row: any) => row._id)).toEqual(["agent_tasks_cloud"]);
+    expect((await claim(ctx)).status).toBe("running");
+  });
+
+  test("wakes the host that runs the gate when it has powered itself off, once however often the dispatcher looks", async () => {
+    const { ctx, tables, scheduled } = await world({ agent_tasks: [gated()] });
+    await dispatch(ctx);
+    await dispatch(ctx);
+    expect(tables.pending_messages).toHaveLength(0);
+    expect(tables.agent_tasks[0]).toMatchObject({ status: "scheduled", run_count: 0 });
+    expect(tables.devices[0].wake_requested_at).toBeGreaterThan(tables.devices[0].last_seen);
+    expect(wakesScheduled(scheduled)).toHaveLength(1);
+  });
+
+  test("made on a laptop, it waits for that laptop's daemon and wakes nothing", async () => {
+    const { ctx, tables, scheduled } = await world({ agent_tasks: [gated({ created_device_id: "laptop" })] });
+    tables.devices.push({ _id: "devices_laptop", user_id: USER, device_id: "laptop", is_remote: false, last_seen: NOW - 600_000 });
+    expect((await dispatch(ctx)).dispatched).toBe(0);
+    expect(scheduled).toEqual([]);
+    expect(tables.devices.every((d: any) => d.wake_requested_at === undefined)).toBe(true);
+  });
+
+  test("on a hosted session, which has no machine to run it, is refused and recorded, never sent", async () => {
+    // A gate that would pass is refused all the same: it never ran.
+    // Daily: the Free plan pauses a hosted routine that repeats more often.
+    const { ctx, tables, scheduled } = await world({ agent_tasks: [gated({ precheck: "exit 0", interval_ms: 86_400_000 })], agent_task_precheck_skips: [] });
+    tables.conversations[0].agent_type = "codecast";
+    expect((await dispatch(ctx)).dispatched).toBe(0);
+    const reason = "precheck could not run: a hosted session has no machine to run it on";
+    expect(tables.pending_messages).toHaveLength(0);
+    expect(wakesScheduled(scheduled)).toHaveLength(0);
+    expect(tables.agent_task_precheck_skips).toEqual([expect.objectContaining({ task_id: "agent_tasks_cloud", command: "exit 0", reason, source: "recurring" })]);
+    expect(tables.agent_tasks[0]).toMatchObject({ status: "scheduled", run_at: NOW - 1 + 86_400_000, run_count: 0, last_precheck_skip_reason: reason, last_run_source: "recurring" });
+    expect(await due(ctx)).toHaveLength(0);
+  });
+
+  test.each([
+    ["a person's Run now", { requested_run_source: "manual" }],
+    ["a blank precheck", { precheck: "  " }],
+  ])("%s is not gated, and still fires from the server", async (_case, overrides) => {
+    const { ctx, tables } = await world({ agent_tasks: [gated(overrides)] });
+    expect((await dispatch(ctx)).dispatched).toBe(1);
+    expect(tables.pending_messages).toHaveLength(1);
+    expect(await due(ctx)).toHaveLength(0);
   });
 });

@@ -2,6 +2,7 @@
 // run to the daemon of the machine that drove it, and a daemon's sweep reads
 // the live runs it drove. Driven against the fake db like the gate tests.
 import { describe, expect, test } from "bun:test";
+import { getFunctionName } from "convex/server";
 import { makeFakeDb } from "./testDb";
 import { resumeFailedRunCore, resumeQueuedRun } from "./failedRunResume";
 import { failStrandedPendingRuns, liveRunsForDevice, reaskRunCore, resumeRunCore, STRANDED_PENDING_MS } from "./workflow_runs";
@@ -102,6 +103,26 @@ describe("reaskRunCore", () => {
     expect(tables.tasks[0].execution_status).toBeUndefined();
   });
 
+  test("a run that failed inside the station presenting its gate, before the card was posted, is asked again there", async () => {
+    const presenting = { status: "failed", current_node_id: "card_write", fail_reason: "Cancelled by user", gate_node_id: undefined, gate_decision_id: undefined };
+    const { ctx, tables } = await waiting(presenting);
+    tables.workflows[0].nodes = [{ id: "card_write", type: "prompt" }, { id: "decide", type: "human", asker: "card_write" }];
+    expect(await reaskRunCore(ctx, HOST, RUN, {}, NOW + 1)).toMatchObject({ resumed_at: "card_write", replaced: null });
+    expect(tables.workflow_runs[0]).toMatchObject({ status: "running", current_node_id: "card_write" });
+    expect(commandArgs(tables)).toEqual([{ command: "run_workflow", device: "dev-mini", args: { workflow_run_id: RUN } }]);
+  });
+
+  test("a run whose runner never named its machine is asked again on the machine its command was sent to, and refused with none", async () => {
+    const unnamed = { runner_device: undefined, node_statuses: [] };
+    const sent = await waiting(unnamed);
+    sent.tables.daemon_commands.push({ _id: "cmd_sent", user_id: HOST, command: "run_workflow", args: JSON.stringify({ workflow_run_id: RUN }), target_device_id: "dev-mini", created_at: NOW, executed_at: NOW + 3_000 });
+    await reaskRunCore(sent.ctx, HOST, RUN, {}, NOW + 1);
+    expect(commandArgs(sent.tables).slice(1)).toEqual([{ command: "run_workflow", device: "dev-mini", args: { workflow_run_id: RUN } }]);
+    const none = await waiting(unnamed);
+    await expect(reaskRunCore(none.ctx, HOST, RUN, {}, NOW + 1)).rejects.toThrow("The run names no machine to pick it up");
+    expect(none.tables.daemon_commands).toEqual([]);
+  });
+
   test("refused, or only checked, writes nothing: another person, a run not at a decision, a closed problem, a trial problem", async () => {
     const mate = await waiting();
     await expect(reaskRunCore(mate.ctx, MATE, RUN)).rejects.toThrow("owner");
@@ -138,11 +159,38 @@ describe("resumeFailedRunCore (cast workflow resume)", () => {
     expect(commandArgs(tables)).toEqual([{ command: "run_workflow", device: "dev-mini", args: { workflow_run_id: RUN } }]);
   });
 
+  // ct-94073 and ct-97432 (2026-12-15): cancelled and resumed within half a minute, each sat an hour at Cleared behind
+  // its cancelled attempt's runner. The run's machine reads the new attempt, so it can tell that runner is left over.
+  test("its machine's sweep reads the new attempt the resume started", async () => {
+    const { ctx } = await failed();
+    const handler = (liveRunsForDevice as any)._handler ?? (liveRunsForDevice as any).handler;
+    await resumeFailedRunCore(ctx, HOST, RUN, "verify", {}, NOW + 60_000);
+    expect((await handler(ctx, { api_token: TOKEN, device: "dev-mini" })).runs.map((r: any) => [r.status, r.attempt])).toEqual([["running", NOW + 60_000]]);
+  });
+
   test("a station the run stood at when its runner stopped no longer reads running once the run goes on from another", async () => {
     // ct-97276: a reboot stopped the runner at Hold; resumed at Guard, Hold still read "running" beside it.
     const { ctx, tables } = await failed({ node_statuses: [{ node_id: "guard", status: "completed", outcome: "failure", started_at: NOW - 9 }, { node_id: "hold", status: "running", started_at: NOW - 5, visits: 1 }] });
     await resumeFailedRunCore(ctx, HOST, RUN, "guard", {}, NOW + 1);
     expect(tables.workflow_runs[0].node_statuses).toEqual([{ node_id: "guard", status: "completed", outcome: "failure", started_at: NOW - 9 }, { node_id: "hold", status: "pending", started_at: undefined, activity: undefined, visits: 1 }]);
+  });
+
+  // ct-105890: the run's pane died before its runner started (a shell prompt ate the launch line's first key), so no
+  // runner ever named its machine; the daemon that took its run_workflow command did.
+  test("a run no runner claimed resumes on the machine its command was sent to; one with no machine recorded still refuses", async () => {
+    const neverClaimed = { runner_device: undefined, node_statuses: [], fail_reason: "No runner started it: a machine took the run 10 minutes ago and nothing claimed it. Rerun it." };
+    const sent = await failed(neverClaimed);
+    sent.tables.daemon_commands.push({ _id: "cmd_sent", user_id: HOST, command: "run_workflow", args: JSON.stringify({ workflow_run_id: RUN }), target_device_id: "dev-mini", claimed_device: "dev-mini", created_at: NOW, executed_at: NOW + 3_000 });
+    expect(await resumeFailedRunCore(sent.ctx, HOST, RUN, "verify", {}, NOW + 1)).toMatchObject({ resumed_at: "verify", queued: false, from_start: true });
+    expect(commandArgs(sent.tables).slice(1)).toEqual([{ command: "run_workflow", device: "dev-mini", args: { workflow_run_id: RUN } }]);
+
+    // Another run's command, or another person's, says nothing about this run's machine.
+    const none = await failed(neverClaimed);
+    none.tables.daemon_commands.push({ _id: "cmd_other", user_id: HOST, command: "run_workflow", args: JSON.stringify({ workflow_run_id: "workflow_runs_other" }), target_device_id: "dev-mini", created_at: NOW, executed_at: NOW + 3_000 });
+    none.tables.daemon_commands.push({ _id: "cmd_mate", user_id: MATE, command: "run_workflow", args: JSON.stringify({ workflow_run_id: RUN }), target_device_id: "dev-mate", created_at: NOW, executed_at: NOW + 3_000 });
+    await expect(resumeFailedRunCore(none.ctx, HOST, RUN, "verify", {}, NOW + 1)).rejects.toThrow("The run names no machine to pick it up");
+    expect(none.tables.daemon_commands).toHaveLength(2);
+    expect(none.tables.workflow_runs[0].status).toBe("failed");
   });
 
   test("queued, a resume is recorded for the line's sweep and starts nothing yet", async () => {
@@ -206,7 +254,8 @@ describe("liveRunsForDevice", () => {
     const { ctx } = await seed({ runner_device: "dev-mini", status: "paused" });
     const handler = (liveRunsForDevice as any)._handler ?? (liveRunsForDevice as any).handler;
     const mine = await handler(ctx, { api_token: TOKEN, device: "dev-mini" });
-    expect(mine.runs.map((r: any) => [r.run_id, r.status, r.current_node_id])).toEqual([[RUN, "paused", "decide"]]);
+    // `attempt`: which attempt of the run its runner must be driving (cli runResume.ts leftoverClaim), when it was made until a resume starts another.
+    expect(mine.runs.map((r: any) => [r.run_id, r.status, r.current_node_id, r.attempt])).toEqual([[RUN, "paused", "decide", NOW]]);
     expect((await handler(ctx, { api_token: TOKEN, device: "dev-other" })).runs).toEqual([]);
   });
 });
@@ -216,13 +265,17 @@ describe("failStrandedPendingRuns", () => {
   const took = (tables: Record<string, any[]>, at: number) =>
     tables.daemon_commands.push({ _id: "cmd1", user_id: HOST, command: "run_workflow", args: JSON.stringify({ workflow_run_id: RUN }), created_at: NOW, executed_at: at });
 
-  test("a run a daemon took that no runner claimed fails after ten minutes, naming why", async () => {
+  test("a run a daemon took that no runner claimed fails after ten minutes, naming why, as its machine's death", async () => {
     const { ctx, tables } = await seed(pending);
+    const scheduled: string[] = [];
+    ctx.scheduler = { runAfter: async (_ms: number, fn: any, args: any) => { scheduled.push(`${getFunctionName(fn)} ${args.run_id}`); } };
     took(tables, NOW + 3_000);
     expect(await failStrandedPendingRuns(ctx, HOST, NOW + STRANDED_PENDING_MS - 1)).toEqual([]);
     expect(await failStrandedPendingRuns(ctx, HOST, NOW + STRANDED_PENDING_MS + 1)).toEqual([RUN]);
     expect(tables.workflow_runs[0].status).toBe("failed");
     expect(tables.workflow_runs[0].fail_reason).toContain("No runner started it");
+    // It starts again by itself, from its own transaction (machineDeaths.ts).
+    expect(scheduled.filter((s) => s.startsWith("machineDeaths:"))).toEqual([`machineDeaths:noteMachineDeath ${RUN}`]);
   });
 
   test("a run no machine has taken yet stays pending, and so does another person's", async () => {

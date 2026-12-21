@@ -29,7 +29,7 @@ import {
   type BridgeHostStatus, type BridgeState, type ProvenBridge,
   requestBrowserProfile,
 } from "./host.js";
-import { launchRealChrome, realChromeRunning, settlePairingPage, wakeExtension } from "./realChrome.js";
+import { bridgeBrowser, launchRealChrome, realChromeRunning, settlePairingPage, wakeExtension } from "./realChrome.js";
 import { realChromePid } from "../localChrome.js";
 import { BRIDGE_STORE_URL } from "./protocol.js";
 import { isRemoteDevice } from "../../remote/device.js";
@@ -550,7 +550,7 @@ export async function connectRealBridge(
   // outage is the last proven connection AND the Chrome process: a Chrome
   // relaunched during the outage never proved anything yet, and it deserves
   // its one wake even though extensionSeenAt has not moved.
-  const outage = `${readBridgeState()?.extensionSeenAt ?? 0}:${(deps.chromePid ?? realChromePid)() ?? 0}`;
+  const outage = `${readBridgeState()?.extensionSeenAt ?? 0}:${(deps.chromePid ?? (() => realChromePid(undefined, bridgeBrowser())))() ?? 0}`;
   if (await (deps.wakeExtension ?? wakeExtension)(outage)) note("waking the extension from its options page (a tab opens in Chrome and closes itself)…");
   else note("the extension was already woken for this outage; waiting on that…");
   status = await waitForExtension(bridge, w.wake).catch((err) => {

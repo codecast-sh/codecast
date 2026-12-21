@@ -3,8 +3,8 @@
 // own machine has a free run slot (a queued resume, which the line's sweep
 // carries out ahead of new starts: orgLine.planSweep).
 import { ConvexError, v } from "convex/values";
+import { getAuthUserId } from "@convex-dev/auth/server";
 import { isTerminalTaskStatus } from "@codecast/shared/tasks";
-import { endedFailing, endedUnmerged } from "@codecast/shared/contracts/changeCard";
 import { tookPastStart } from "@codecast/shared/contracts/runStart";
 import { mutation } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -12,10 +12,10 @@ import { verifyApiToken } from "./apiTokens";
 import { trialProjectOf } from "./lineTrial";
 import { repinRunForResume } from "./flowVersions";
 import { canReadRun, ownsRun, resumeRunAt } from "./workflow_runs";
+import { runMachine } from "./lib/runMachine";
+import { resumableRun } from "./lib/runHold";
 
 type Ctx = { db: any };
-
-const resumable = (run: Doc<"workflow_runs">): boolean => endedFailing(run) || endedUnmerged(run);
 
 /**
  * `cast workflow resume <task> --at <station>`: a failed run tried again from a station of its graph, on its own
@@ -33,10 +33,10 @@ export async function resumeFailedRunCore(ctx: Ctx, userId: Id<"users">, runId: 
   const task = run.task_id ? await ctx.db.get(run.task_id) : null;
   if (task && isTerminalTaskStatus(task.status)) throw new ConvexError(`${task.short_id} is ${task.status}: a closed problem is not resumed`);
   if (task && (await trialProjectOf(ctx, task))) throw new ConvexError(`${task.short_id} is a trial problem: cast flow trial rerun ${task.short_id} --at <station> resumes it under the trial's budget`);
-  if (!resumable(run)) throw new ConvexError(`The run is ${run.status}: only a failed run, or an approved one whose merge was left to a person, is resumed at a station (a run waiting on a decision is asked again with cast workflow reask)`);
+  if (!resumableRun(run)) throw new ConvexError(`The run is ${run.status}: only a failed run, or an approved one whose merge was left to a person, is resumed at a station (a run waiting on a decision is asked again with cast workflow reask)`);
   const node = at.trim();
   if (!node) throw new ConvexError("Name the station to resume at");
-  if (!run.runner_device) throw new ConvexError("The run names no machine to pick it up");
+  if (!(await runMachine(ctx, run))) throw new ConvexError("The run names no machine to pick it up");
   // A run reads the flow versions it started on, resume included; --current-flow moves it onto the current ones first
   // (a queued resume moves when it resumes, onto the versions current then).
   if (opts.currentFlow) await repinRunForResume(ctx, run, node, { check: opts.check || opts.queue });
@@ -63,7 +63,7 @@ export async function resumeQueuedRun(ctx: Ctx, runId: Id<"workflow_runs">, now 
   if (!run || !queued) return null;
   const task = run.task_id ? await ctx.db.get(run.task_id) : null;
   const drop = async () => { await ctx.db.patch(run._id, { resume_queued: undefined }); return null; };
-  if (!resumable(run) || !run.runner_device || (task && isTerminalTaskStatus(task.status))) return drop();
+  if (!resumableRun(run) || !(await runMachine(ctx, run)) || (task && isTerminalTaskStatus(task.status))) return drop();
   if (queued.current_flow) {
     try {
       await repinRunForResume(ctx, run, queued.at);
@@ -81,5 +81,16 @@ export const resumeFromCli = mutation({
     const auth = await verifyApiToken(ctx, args.api_token, false);
     if (!auth) return { error: "Unauthorized" };
     return resumeFailedRunCore(ctx, auth.userId, args.run_id, args.at, { check: args.check, currentFlow: args.current_flow, queue: args.queue });
+  },
+});
+
+/** The app's Resume on a stop the run names a station for (the personal Ship's Landing unknown and Land cut off, at
+ *  `land`): the signed-in person resumes their own run, as `cast workflow resume --at` does (resumeFailedRunCore). */
+export const resume = mutation({
+  args: { run_id: v.id("workflow_runs"), at: v.string() },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new ConvexError("Not signed in");
+    return resumeFailedRunCore(ctx, userId, args.run_id, args.at);
   },
 });

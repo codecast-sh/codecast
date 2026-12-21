@@ -35,6 +35,7 @@ import { teamDayBounds } from "./lib/teamDay";
 import { SHIP_LOOKAHEAD_DAYS } from "./lib/changesDirty";
 import { isHarnessScratch, normalizeRepository } from "./lib/gitRefs";
 import { canonicalCommandArguments } from "./localFirstCommands";
+import { getPullRequest } from "./lib/prParts";
 
 /** Bumped by the story prompt (changesProse.ts) so every story's inputs_hash moves and prose regenerates. */
 export const STORY_PROMPT_VERSION = "story-15";
@@ -251,7 +252,7 @@ export const readPrs = internalQuery({
   args: { team_id: v.id("teams"), repository: v.string(), pr_ids: v.array(v.id("pull_requests")) },
   handler: async (ctx, args): Promise<PrRow[]> => {
     const repository = normalizeRepository(args.repository);
-    const rows = await Promise.all(args.pr_ids.map((id) => ctx.db.get(id)));
+    const rows = await Promise.all(args.pr_ids.map((id) => getPullRequest(ctx, id, ["commits"])));
     return rows
       .filter((pr): pr is Doc<"pull_requests"> => !!pr && String(pr.team_id) === String(args.team_id) && normalizeRepository(pr.repository) === repository)
       .map((pr) => ({
@@ -350,7 +351,7 @@ const releaseOf = (s: ShipEvent): typeof releaseArg.type => ({
 });
 
 /** The fields prose owns. Cleared when a story loses a session or a session narrows, so text drawn from it cannot outlive its access. */
-const PROSE_CLEARED = { body: undefined, why_source: undefined, risk_lines: undefined } as const;
+const PROSE_CLEARED = { body: undefined, why_source: undefined, risk_lines: undefined, screens: undefined } as const;
 
 /** A story whose prose call failed this many times keeps layer 0's text until its inputs move. */
 export const PROSE_ATTEMPTS = 3;

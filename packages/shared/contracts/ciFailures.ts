@@ -102,6 +102,8 @@ function scanStep(job: string, step: Step): NamedFailure[] {
   let lintFile: string | null = null;
   let bunNamed = 0, fails = 0, errors = 0;
   let unhandled: string[] | null = null;
+  // The file each unhandled error between tests was printed under (null: outside any file's output).
+  const unhandledIn: Array<string | null> = [];
   let summary = false;
   const lines: string[] = [];
   for (const { text: raw, stamped } of step.lines) {
@@ -109,16 +111,19 @@ function scanStep(job: string, step: Step): NamedFailure[] {
     if (annotation && !stamped) continue;
     annotation = raw.startsWith("##[error]");
     if (annotation || NOISE.test(raw)) continue;
-    const text = raw.replace(TURBO, "");
+    // A runner that greps bun's output for its own summary prefixes each line with its line number (`121:FAIL <file>`);
+    // it goes before turbo's, which would read `130:error: ` as a package and task.
+    const text = raw.replace(/^\d+:(?=FAIL |error: |\(fail\) )/, "").replace(TURBO, "");
     lines.push(text);
     const count = /^\s*(\d+) (fail|errors?)\s*$/.exec(text);
     if (count) { if (count[2] === "fail") fails += Number(count[1]); else errors += Number(count[1]); continue; }
-    if (/^# Unhandled error/.test(text)) unhandled = [];
+    if (/^# Unhandled error/.test(text)) { unhandled = []; unhandledIn.push(group); }
     if (unhandled && unhandled.length < EXCERPT_LINES) unhandled.push(text);
     // Bun ends each run by listing its failures again, outside any file's group: copies, not more failures.
     if (/^\s*\d+ tests? failed:\s*$/.test(text)) { summary = true; continue; }
-    const g = /^##\[group\](\S+\.(?:test|spec)\.[cm]?[jt]sx?):\s*$/.exec(text);
-    if (g || text.startsWith("##[")) { group = g?.[1] ?? group; block = []; summary = false; continue; }
+    // A file's output opens with its `##[group]<file>:` (or a `FAIL <file>` line) and ends at `##[endgroup]`.
+    const g = /^(?:##\[group\]|FAIL )(\S+\.(?:test|spec)\.[cm]?[jt]sx?):?\s*$/.exec(text);
+    if (g || text.startsWith("##[")) { group = g ? g[1]! : text.startsWith("##[endgroup]") ? null : group; block = []; summary = false; continue; }
     const fail = /^\(fail\) (.+?)(?: \[[\d.]+m?s\])?\s*$/.exec(text);
     if (fail && summary) continue;
     if (fail) {
@@ -144,11 +149,14 @@ function scanStep(job: string, step: Step): NamedFailure[] {
       add({ job, test, assertion: lint[2]!, file: lintFile, line: Number(lint[1]), excerpt: `${lintFile}\n${text}` }, test);
     }
   }
-  const unnamed = (assertion: string | null, excerpt: string[]) =>
-    named.push({ failure: { job, test: null, assertion, file: null, line: null, excerpt: excerptOf([step.header, ...excerpt]) }, id: `step:${step.header}` });
+  // Errors between tests that bun printed, every one, under one test file's output are that file's: a rerun alone
+  // judges them like its failing tests. Any outside a file, or spread over several, stay the step's.
+  const between = errors > 0 && unhandledIn.length >= errors && new Set(unhandledIn).size === 1 ? unhandledIn[0] : null;
+  const unnamed = (assertion: string | null, excerpt: string[], file: string | null = null) =>
+    named.push({ failure: { job, test: null, assertion, file, line: null, excerpt: excerptOf([step.header, ...excerpt]) }, id: `step:${step.header}` });
   if (errors > 0 || fails > bunNamed) {
     const what = [errors ? `${errors} error${errors === 1 ? "" : "s"} between tests` : "", fails > bunNamed ? `${fails - bunNamed} failure${fails - bunNamed === 1 ? "" : "s"} the log names no test for` : ""].filter(Boolean).join(" and ");
-    unnamed(`bun reported ${what}`, unhandled ?? lines.slice(-60));
+    unnamed(`bun reported ${what}`, unhandled ?? lines.slice(-60), fails > bunNamed ? null : between);
   } else if (!named.length) unnamed(null, lines.slice(-60));
   return named;
 }

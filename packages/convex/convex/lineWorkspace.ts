@@ -285,7 +285,7 @@ const shapeCard = (d: any, projectId: string) => {
     // Who it was asked of.
     ...(d.asked_user_ids?.length ? { asked_user_ids: d.asked_user_ids.map(String) } : {}),
     ...(d.gate_node_id ? { gate_node_id: d.gate_node_id } : {}),
-    options: (d.options ?? []).map((o: any) => ({ label: o.label })),
+    options: (d.options ?? []).map((o: any) => ({ label: o.label, ...(o.route ? { route: o.route } : {}) })),
     ...(typeof d.answer_index === "number" ? { answer_index: d.answer_index } : {}),
     ...(d.answer_text ? { answer_text: String(d.answer_text).slice(0, 2000) } : {}),
     ...(d.resolved_at ? { resolved_at: d.resolved_at } : {}),
@@ -408,7 +408,7 @@ function runOutcomeWords(run: any, report?: string | null): AttemptOutcome {
   const why = typeof run.fail_reason === "string" ? run.fail_reason.trim().replace(/\.$/, "") : "";
   if (run.status === "failed") return { end, text: why ? `Stopped: ${clipWords(why, 200)}.`.replace(/\.\.$/, ".") : "Stopped." };
   // A run that finished without an end of its own: its card went unanswered, or a step failed on the way out.
-  if (passedUnansweredCard(run.node_statuses) || run.node_statuses?.some((n: any) => n.node_id === CARD_GATE_NODE_ID && n.outcome === "failure")) return { end, text: "Not shipped: its card was never answered." };
+  if (passedUnansweredCard(run.node_statuses) || run.node_statuses?.some((n: any) => n.node_id === CARD_GATE_NODE_ID && n.outcome === "failure")) return { end, text: "Not merged: its card was never answered." };
   const gaveUp = failedAtStation(run.node_statuses);
   if (gaveUp) return { end, text: `Stopped at ${gaveUp.replace(/_/g, " ")}${report?.trim() ? `. Its report: ${stopReportWords(report)}` : "."}` };
   const failed = [...(run.node_statuses ?? [])].reverse().find((n: any) => n.status === "failed");

@@ -1,0 +1,26 @@
+{
+  "name": "guidance ship-own-edits-only",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:ship-own-edits-only"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:ship-own-edits-only",
+    "title": "guidance ship-own-edits-only"
+  },
+  "asOf": "2026-12-07T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/ship-own-edits-only.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "d1fc008b-98fd-4ef9-bb76-369bb411948a",
+  "createdAt": "2026-12-07T14:38:09.355Z"
+}

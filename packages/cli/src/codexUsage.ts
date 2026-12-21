@@ -19,10 +19,10 @@
 
 import * as fs from "fs";
 import * as path from "path";
-import * as os from "os";
 import { spawn } from "./proc.js";
 import { agentSpawnPath } from "./agentSpawnPath.js";
 import { defaultConfigDir } from "./config/configDir.js";
+import { machineCodexHome } from "./codexAuthDecode.js";
 
 export interface CodexUsageWindow {
   percent: number;
@@ -62,7 +62,7 @@ const TAIL_BYTES = 256 * 1024;
 const RATE_LIMIT_FILE_CANDIDATES = 4;
 
 export function codexHome(): string {
-  return process.env.CODECAST_CODEX_HOME || path.join(os.homedir(), ".codex");
+  return machineCodexHome();
 }
 
 function cachePath(): string {
@@ -247,6 +247,40 @@ export function parseRateLimitsReadResult(
   return snap;
 }
 
+/** A usage probe's process: `ended` resolves once it has exited, `kill` ends it for good. */
+interface LiveProbe { ended: Promise<void>; kill: () => void }
+
+/** Probe processes alive now, by the home they run in (resolved path). A probe is a `codex app-server` of its
+ *  own and can rotate the grant's refresh token, so a profile's pool server must not start in a home while one
+ *  lives there (two processes, one refresh token). */
+const probesAlive = new Map<string, Set<LiveProbe>>();
+
+/** Undefined when no usage probe is running in `home`, else a promise that resolves once none is. A probe that
+ *  outlives `boundMs` is killed (SIGKILL, which it cannot ignore) and waited for, so when this resolves no probe
+ *  for `home` is still running: a delivery is not blocked on a probe that will not die, and the profile's server
+ *  never runs next to one. */
+export function codexHomeProbesEnded(home: string, boundMs = 10_000): Promise<void> | undefined {
+  const key = path.resolve(home);
+  if (!probesAlive.get(key)?.size) return undefined;
+  return (async () => {
+    const deadline = Date.now() + boundMs;
+    // A probe started while waiting joins: look again until none is left.
+    for (let alive = probesAlive.get(key); alive?.size; alive = probesAlive.get(key)) {
+      const left = deadline - Date.now();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      if (left > 0) {
+        const bound = new Promise<void>((resolve) => { timer = setTimeout(resolve, left); });
+        await Promise.race([Promise.all([...alive].map((p) => p.ended)), bound]);
+        clearTimeout(timer);
+      } else {
+        const stuck = [...alive];
+        for (const probe of stuck) probe.kill();
+        await Promise.all(stuck.map((p) => p.ended));
+      }
+    }
+  })();
+}
+
 /** One JSON-RPC round trip against a short-lived `codex app-server`:
  * initialize → account/rateLimits/read → kill. Resolves null on any failure
  * (missing binary, logged out, timeout) — callers fall back to rollout logs. */
@@ -275,6 +309,29 @@ export function fetchRateLimitsViaAppServer(
       });
     } catch {
       return resolve(null);
+    }
+    if (opts.codexHome) {
+      const key = path.resolve(opts.codexHome);
+      const probe: LiveProbe = {
+        ended: new Promise<void>((over) => {
+          child.once("exit", () => over());
+          child.once("error", () => over());
+        }).then(() => {
+          const alive = probesAlive.get(key);
+          alive?.delete(probe);
+          if (alive && !alive.size) probesAlive.delete(key);
+        }),
+        kill: () => {
+          try {
+            child.kill("SIGKILL");
+          } catch {
+            /* already gone */
+          }
+        },
+      };
+      let alive = probesAlive.get(key);
+      if (!alive) probesAlive.set(key, (alive = new Set()));
+      alive.add(probe);
     }
     let buf = "";
     let done = false;

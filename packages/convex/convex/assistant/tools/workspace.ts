@@ -26,7 +26,8 @@ import { docLiveState, docRevision } from "../../lib/docBody";
 
 // The name a refused write gives for the assistant's own body writes.
 const ASSISTANT_WRITER = { name: "Your assistant" };
-import { applyCancel, insertTask, logVerb } from "../../agentTasks";
+import { applyCancel, logVerb } from "../../agentTasks";
+import { insertTask } from "../../lib/triggerInsert";
 import { hostedHomeStamp, hostedOwnerRefusal } from "../routines";
 import { cadenceOf, firstCadenceRun, plainCadence } from "@platform/assistant/cadence";
 import { firstRunWords } from "@platform/assistant/rules";
@@ -62,7 +63,7 @@ export async function publicCopy(ctx: Ctx, table: "tasks" | "docs", row: Doc<"ta
   if (table === "tasks") {
     const external = (row as Doc<"tasks">).external;
     if (external) {
-      const provider = external.provider === "github" ? "GitHub" : "Linear";
+      const provider = ({ github: "GitHub", linear: "Linear", kaneo: "Kaneo" } as const)[external.provider];
       return { reason: `is linked to the ${provider} issue ${external.identifier}, so a change here would post to that issue`, changeIn: provider };
     }
   }

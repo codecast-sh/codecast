@@ -11,12 +11,29 @@ const MARKER = "[REDACTED_API_KEY]";
 const NETS = [
   /api[_-]?key[=:]\s*["']?[a-zA-Z0-9_-]{20,}["']?/gi,
   /Bearer\s+[a-zA-Z0-9._-]{20,}/g,
-  // A right hand side that is already a redaction marker (the CLI's
-  // `[redacted:known:NAME]`, or this function's own output) is not a secret:
-  // matching it would replace a labeled marker with an unlabeled one.
-  /(?:^|[^a-zA-Z])[a-zA-Z_]*(?:_SECRET|_TOKEN|_KEY|_PASSWORD|_CREDENTIAL|API_KEY|SECRET_KEY)[a-zA-Z_]*[=:]\s*["']?(?!\[redacted:|\[REDACTED)[^\s"']{8,}["']?/gi,
   /-----BEGIN\s+(?:RSA\s+)?(?:PRIVATE|PUBLIC)\s+KEY-----[\s\S]*?-----END\s+(?:RSA\s+)?(?:PRIVATE|PUBLIC)\s+KEY-----/g,
 ];
+
+// Any credential-named key followed by 8+ characters. A right hand side that
+// is already a redaction marker (the CLI's `[redacted:known:NAME]`, or this
+// function's own output) is not a secret: matching it would replace a labeled
+// marker with an unlabeled one.
+const CREDENTIAL_ASSIGNMENT =
+  /(?:^|[^a-zA-Z])[a-zA-Z_]*(?:_SECRET|_TOKEN|_KEY|_PASSWORD|_CREDENTIAL|API_KEY|SECRET_KEY)[a-zA-Z_]*([=:])\s*(["']?)(?!\[redacted:|\[REDACTED)([^\s"']{8,})["']?/gi;
+
+// Nor is code: an object key or destructuring rename (`:`) whose unquoted
+// value is a member chain or a `_`/`$` name, closed by `,` `;` `)` or `}`, as
+// in `const { GITHUB_TOKEN: _production, ...env } = process.env` or
+// `{ API_KEY: process.env.API_KEY }`. A bare word, or anything after `=`
+// (shell and env files, where an unquoted value is a literal), stays a secret.
+const CODE_REFERENCE = /^(?:[_$][A-Za-z_$]*|[A-Za-z_$][A-Za-z_$]*(?:\??\.[A-Za-z_$][A-Za-z_$]*)+)$/;
+
+function isCodeReference(separator: string, rhs: string, after: string): boolean {
+  if (separator !== ":") return false;
+  const closed = /[,;)}]+$/.exec(rhs);
+  const name = closed ? rhs.slice(0, closed.index) : rhs;
+  return CODE_REFERENCE.test(name) && (!!closed || /^\s*[,;)}]/.test(after));
+}
 
 export function redactSecrets(content: string): string {
   let result = content;
@@ -33,5 +50,7 @@ export function redactSecrets(content: string): string {
     re.lastIndex = 0;
     result = result.replace(re, MARKER);
   }
-  return result;
+  CREDENTIAL_ASSIGNMENT.lastIndex = 0;
+  return result.replace(CREDENTIAL_ASSIGNMENT, (match: string, separator: string, quote: string, rhs: string, at: number, text: string) =>
+    !quote && isCodeReference(separator, rhs, text.slice(at + match.length)) ? match : MARKER);
 }

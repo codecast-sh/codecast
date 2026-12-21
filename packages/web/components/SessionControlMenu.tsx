@@ -2,7 +2,7 @@ import { useState, type ReactNode } from "react";
 import { useConvex } from "convex/react";
 import { toast } from "sonner";
 import { ArrowLeft, ArrowRight, ArrowRightLeft, ChevronRight, ChevronUp, MoveRight, Send, Split } from "lucide-react";
-import { AGENT_MODEL_CONFIG, cloudAgentLaunch, cloudAgentLaunchWords, findModelOption, isCloudAgentBranch, modelAgentKey, type ConvexAgentType } from "@codecast/shared/contracts";
+import { AGENT_MODEL_CONFIG, cloudAgentLaunch, cloudAgentLaunchWords, findModelOption, formatCatalogModelLabel, isCloudAgentBranch, modelAgentKey, splitJoinedModelEffort, type ConvexAgentType } from "@codecast/shared/contracts";
 import { useShortcuts } from "../shortcuts";
 import { MenuKeyCaps } from "./KeyboardShortcutsHelp";
 import { useWatchEffect } from "../hooks/useWatchEffect";
@@ -16,6 +16,8 @@ import { switchSessionAgent, forkSessionAsAgent, sessionRowFor } from "../lib/se
 import { startHandoff, HANDOFF_EXPLAINER } from "../lib/handoffWeb";
 import { agentAccent } from "../lib/agentColors";
 import { AgentTypeIcon, formatAgentType } from "./AgentTypeIcon";
+import { SessionAgentIcon } from "./SessionAgentIcon";
+import { profileModelTitle, profileRowOfLive, useSessionProfile } from "../hooks/useSessionProfile";
 import { EffortMeter, ModelEffortRows, useDefaultModelPin } from "./ModelEffortPicker";
 import { effortLevelsFor, stepEffort } from "../lib/effortStep";
 import {
@@ -31,6 +33,7 @@ import { useCloudAgentOfConversation } from "./cloudAgents/sessionAgent";
 import { BackendRunsInRows } from "./ClaudeBackendControl";
 import { useClaudeBackend } from "../hooks/useSessionCommands";
 import { canSwitchClaudeBackend } from "../lib/claudeBackendControl";
+import { useT } from "../hooks/useI18n";
 
 // The unified session control: one panel behind the conversation-header badge
 // holding everything that moves a session between rails — model and effort
@@ -61,6 +64,7 @@ function AgentMark({ type, current, size = "md" }: { type: string; current?: boo
 
 /** The slide-in header every second step shares: Back, then what this step is. */
 function StepHeader({ onBack, children }: { onBack: () => void; children: ReactNode }) {
+  const t = useT();
   return (
     <div className="flex items-center gap-2 border-b border-sol-border/30 px-3 py-2">
       <button
@@ -69,7 +73,7 @@ function StepHeader({ onBack, children }: { onBack: () => void; children: ReactN
         className="flex items-center gap-1 rounded px-1 py-0.5 text-meta text-sol-text-dim transition-colors hover:bg-sol-bg-alt hover:text-sol-text"
       >
         <ArrowLeft className="h-3 w-3" />
-        Back
+        {t("Back")}
       </button>
       <span className="text-sol-text-dim/50">·</span>
       <span className="flex min-w-0 items-center gap-1.5 whitespace-nowrap text-xs text-sol-text">{children}</span>
@@ -92,11 +96,12 @@ function AgentPickStep({
   /** The pick advances inside the panel instead of closing the menu. */
   keepOpen?: boolean;
 }) {
+  const t = useT();
   const meta = MOVE_VERBS[verb];
   return (
     <div data-pick-step={verb} className="animate-in fade-in-0 slide-in-from-right-4 duration-200 motion-reduce:animate-none">
       <StepHeader onBack={onBack}>
-        <span className="whitespace-nowrap font-medium">{meta.label}</span>
+        <span className="whitespace-nowrap font-medium">{t(meta.label)}</span>
       </StepHeader>
       <div className="py-1">
         {options.map((o) => (
@@ -110,8 +115,8 @@ function AgentPickStep({
           >
             <AgentMark type={o.type} current={o.current} />
             <span className={`whitespace-nowrap text-xs ${o.disabledReason ? "text-sol-text-secondary" : "text-sol-text"}`}>{o.label}</span>
-            {o.disabledReason && <span className="ml-auto shrink truncate pl-2 text-meta text-sol-text-dim">{o.disabledReason}</span>}
-            {!o.disabledReason && o.current && <span className="ml-auto text-meta text-sol-text-dim">current</span>}
+            {o.disabledReason && <span className="ml-auto shrink truncate pl-2 text-meta text-sol-text-dim">{t(o.disabledReason)}</span>}
+            {!o.disabledReason && o.current && <span className="ml-auto text-meta text-sol-text-dim">{t("current")}</span>}
           </DropdownMenuItem>
         ))}
       </div>
@@ -134,6 +139,7 @@ function HandoffStep({
   onBack: () => void;
   onDone: () => void;
 }) {
+  const t = useT();
   const convex = useConvex();
   const cfg = AGENT_MODEL_CONFIG[modelAgentKey(agent)];
   const [modelKey, setModelKey] = useState("default");
@@ -149,22 +155,22 @@ function HandoffStep({
     const real = s.getConvexId(conversationId) ?? conversationId;
     startHandoff(convex, { conversation_id: real, agent_type: agent, model: modelKey, effort, direction })
       .then((res) => {
-        toast.success(`Handed off to ${res.short_id} on ${label}`);
+        toast.success(t("Handed off to {shortId} on {agent}", { shortId: res.short_id, agent: label }));
         useInboxStore.getState().requestNavigate(res.conversation_id);
         onDone();
       })
       .catch((error) => {
         setBusy(false);
-        toast.error(error instanceof Error ? error.message : "Failed to hand off");
+        toast.error(error instanceof Error ? error.message : t("Failed to hand off"));
       });
   };
 
-  const modelLabel = modelKey === "default" ? "default model" : (findModelOption(agent, modelKey)?.label ?? modelKey);
+  const modelLabel = modelKey === "default" ? t("default model") : (findModelOption(agent, modelKey)?.label ?? modelKey);
 
   return (
     <div data-handoff-step={agent} className="animate-in fade-in-0 slide-in-from-right-4 duration-200 motion-reduce:animate-none">
       <StepHeader onBack={onBack}>
-        Hand off to
+        {t("Hand off to")}
         <AgentMark type={agent} current size="sm" />
         <span className="font-medium">{label}</span>
       </StepHeader>
@@ -184,10 +190,10 @@ function HandoffStep({
           />
         </div>
       ) : (
-        <div className="px-3 py-2 text-meta text-sol-text-dim">{label} launches with its own configured model.</div>
+        <div className="px-3 py-2 text-meta text-sol-text-dim">{t("{agent} launches with its own configured model.", { agent: label })}</div>
       )}
       <DropdownMenuSeparator />
-      <div className={SECTION_LABEL}>Direction</div>
+      <div className={SECTION_LABEL}>{t("Direction")}</div>
       <div className="px-3 pb-2">
         <textarea
           value={direction}
@@ -199,7 +205,7 @@ function HandoffStep({
             if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); submit(); }
           }}
           rows={3}
-          placeholder="What should the next session do first?"
+          placeholder={t("What should the next session do first?")}
           className="w-full resize-none rounded-md border border-sol-border/40 bg-sol-bg-alt/40 px-2 py-1.5 text-xs text-sol-text placeholder:text-sol-text-dim/60 outline-none transition-colors focus:border-sol-cyan/50"
         />
         <p className="mt-1.5 text-meta leading-snug text-sol-text-dim">{HANDOFF_EXPLAINER}</p>
@@ -210,7 +216,7 @@ function HandoffStep({
           data-handoff-submit
           className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-md border border-sol-cyan/30 bg-sol-cyan/15 px-3 py-1.5 text-xs font-medium text-sol-cyan transition-colors hover:bg-sol-cyan/25 disabled:cursor-wait disabled:opacity-60"
         >
-          {busy ? "Starting the brief…" : `Hand off on ${modelLabel}`}
+          {busy ? t("Starting the brief…") : t("Hand off on {model}", { model: modelLabel })}
           {!busy && <ArrowRight className="h-3 w-3" />}
         </button>
       </div>
@@ -239,6 +245,7 @@ export interface SessionControlPanelProps {
  * agent's session, its provider and the sentence saying the provider picks.
  */
 function useModelControl(conversationId: string | undefined, agentType: string | undefined, model: string | null | undefined, effort: string | null | undefined) {
+  const t = useT();
   const sessionId = useLiveSessionMeta(conversationId)?.sessionId;
   const controllable = canControlModel(agentType, sessionId, model);
   const cloud = useCloudAgentOfConversation(conversationId)?.spec;
@@ -247,7 +254,7 @@ function useModelControl(conversationId: string | undefined, agentType: string |
     controllable,
     cloud,
     glyph: controllable ? effortGlyph(effort) : "",
-    cloudNote: cloud ? `Runs on ${cloud.label}, which picks the model` : undefined,
+    cloudNote: cloud ? t("Runs on {provider}, which picks the model", { provider: cloud.label }) : undefined,
   };
 }
 
@@ -258,7 +265,8 @@ function useModelControl(conversationId: string | undefined, agentType: string |
  */
 function modelLabel(agentType: string | undefined, model: string): string {
   const launch = cloudAgentLaunch(agentType, model);
-  return launch ? cloudAgentLaunchWords(launch).join(" · ") : formatModel(model);
+  if (launch) return cloudAgentLaunchWords(launch).join(" · ");
+  return formatCatalogModelLabel(model, agentType) ?? formatModel(model, agentType);
 }
 
 export function SessionControlPanel({
@@ -271,11 +279,15 @@ export function SessionControlPanel({
   onModelSelect,
   onClose,
 }: SessionControlPanelProps) {
+  const t = useT();
   // Which second step is showing: an agent list for a verb, or the hand-off
   // configuration once its agent is chosen.
   const [view, setView] = useState<{ step: "main" } | { step: "pick"; verb: MoveVerb } | { step: "handoff"; agent: ConvexAgentType }>({ step: "main" });
   const blank = (messageCount ?? 0) === 0;
   const { sessionId, controllable, cloud, glyph, cloudNote } = useModelControl(conversationId, agentType, model, effort);
+  // The harness stays "Claude Code" or "Codex"; a session under a provider profile says which one beside it.
+  const profileRow = profileRowOfLive(useLiveSessionMeta(conversationId), agentType, model);
+  const profile = useSessionProfile(profileRow);
   // A cloud session is named by its provider, and its launch by what it asked for ("2 attempts").
   const agentLabel = cloud?.label ?? formatAgentType(agentType);
   const modelText = model ? modelLabel(agentType, model) : "";
@@ -290,24 +302,24 @@ export function SessionControlPanel({
 
   const stateLine = cloudNote
     ?? (!controllable
-    ? `${agentLabel} keeps the model it launched with`
+    ? t("{agent} keeps the model it launched with", { agent: agentLabel })
     : blank
-      ? "Blank session · picks apply at launch"
-      : "Live session · picks apply in place");
+      ? t("Blank session · picks apply at launch")
+      : t("Live session · picks apply in place"));
 
   const onSwitch = (type: ConvexAgentType) => {
     onClose();
     void switchSessionAgent(sessionRowFor(conversationId, agentType), type)
-      .catch((error) => toast.error(error instanceof Error ? error.message : "Failed to switch agent"));
+      .catch((error) => toast.error(error instanceof Error ? error.message : t("Failed to switch agent")));
   };
   const onFork = (type: ConvexAgentType) => {
     onClose();
     try {
       const fork = forkSessionAsAgent(sessionRowFor(conversationId, agentType), type);
       useInboxStore.getState().requestNavigate(fork.sessionId);
-      void fork.ready.catch((error) => toast.error(error instanceof Error ? error.message : "Failed to fork session"));
+      void fork.ready.catch((error) => toast.error(error instanceof Error ? error.message : t("Failed to fork session")));
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Failed to fork session");
+      toast.error(error instanceof Error ? error.message : t("Failed to fork session"));
     }
   };
 
@@ -343,13 +355,15 @@ export function SessionControlPanel({
     <div data-session-control-panel>
       <div className="flex items-center gap-2.5 border-b border-sol-border/30 bg-sol-bg-alt/40 px-3 py-2.5">
         <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-sol-border/40 bg-sol-bg ring-1 ${agentAccent(agentType).ring}`}>
-          <AgentTypeIcon agentType={agentType || "claude_code"} className="h-3.5 w-3.5" />
+          <SessionAgentIcon row={profileRow} labeled className="h-3.5 w-3.5" />
         </span>
         <div className="flex min-w-0 flex-col">
           <div className="flex min-w-0 items-baseline gap-1.5 text-xs">
             <span className="font-medium text-sol-text">{agentLabel}</span>
-            {modelText && <span className="truncate font-mono text-sol-text-secondary" title={model}>{modelText}</span>}
-            {glyph && <span className="text-sol-text-dim/80" title={`${effort} effort`}>{glyph}</span>}
+            {profile && <span data-session-profile className="truncate text-sol-text-dim">{t("via {name}", { name: profile.name })}</span>}
+            {modelText && <span className="truncate font-mono text-sol-text-secondary" title={model ? profileModelTitle(model, profile?.modelName) : undefined}>{modelText}</span>}
+            {profile?.modelName && <span data-session-model-name className="truncate text-sol-text-dim">{profile.modelName}</span>}
+            {glyph && <span className="text-sol-text-dim/80" title={t("{effort} effort", { effort: effort ?? "" })}>{glyph}</span>}
           </div>
           <span data-session-state className="text-meta text-sol-text-dim">{stateLine}</span>
         </div>
@@ -378,8 +392,8 @@ export function SessionControlPanel({
           >
             <Split className="h-3.5 w-3.5 shrink-0 text-sol-text-dim transition-colors group-focus:text-sol-cyan" />
             <span className="flex min-w-0 flex-col">
-              <span className="text-xs text-sol-text">Switch attempt</span>
-              <span className="truncate text-meta text-sol-text-dim">Each attempt is a branch: open the branch map</span>
+              <span className="text-xs text-sol-text">{t("Switch attempt")}</span>
+              <span className="truncate text-meta text-sol-text-dim">{t("Each attempt is a branch: open the branch map")}</span>
             </span>
             <MenuKeyCaps action="conv.toggleTree" className="ml-auto flex shrink-0 gap-0.5" />
           </DropdownMenuItem>
@@ -392,7 +406,7 @@ export function SessionControlPanel({
       </>}
 
       <DropdownMenuSeparator className={controllable || attempts || showBackend ? "" : "hidden"} />
-      <div className={SECTION_LABEL}>Move this session</div>
+      <div className={SECTION_LABEL}>{t("Move this session")}</div>
       <div className="pb-1">
         {verbs.map((verb) => {
           const meta = MOVE_VERBS[verb];
@@ -406,9 +420,9 @@ export function SessionControlPanel({
             >
               <Icon className="h-3.5 w-3.5 shrink-0 text-sol-text-dim transition-colors group-focus:text-sol-cyan" />
               <span className="flex min-w-0 flex-col">
-                <span className="text-xs text-sol-text">{meta.label}</span>
+                <span className="text-xs text-sol-text">{t(meta.label)}</span>
                 {/* A fork of an SDK session starts in tmux (the SDK path has no fork). */}
-                <span className="truncate text-meta text-sol-text-dim">{verb === "fork" && backend === "sdk" ? "A copy on another agent, in a terminal" : meta.hint}</span>
+                <span className="truncate text-meta text-sol-text-dim">{verb === "fork" && backend === "sdk" ? t("A copy on another agent, in a terminal") : t(meta.hint)}</span>
               </span>
               <ChevronRight className="ml-auto h-3 w-3 shrink-0 text-sol-text-dim/60 transition-transform group-focus:translate-x-0.5" />
             </DropdownMenuItem>
@@ -461,14 +475,18 @@ export function HeaderModelControl({
   const storeModel = (live ? live.model : modelProp) ?? undefined;
   const storeEffort = (live ? live.effort : effortProp) ?? undefined;
   const ownerDeviceId = live?.ownerDeviceId;
+  const profileRow = profileRowOfLive(live, agentType, storeModel);
+  const profile = useSessionProfile(profileRow);
   const [picked, setPicked] = useState<{ model?: string; effort?: string } | null>(null);
 
   useWatchEffect(() => {
     if (!picked) return;
+    const joinedStore = splitJoinedModelEffort(agentType, storeModel);
+    const effectiveStoreEffort = storeEffort ?? joinedStore?.effort;
     const modelAck = picked.model === undefined
-      || modelOptionKey(storeModel, agentType) === (picked.model === "default" ? "default" : picked.model);
+      || modelOptionKey(joinedStore?.model ?? storeModel, agentType) === (picked.model === "default" ? "default" : picked.model);
     const effortAck = picked.effort === undefined
-      || (picked.effort === "default" ? !storeEffort : storeEffort === picked.effort);
+      || (picked.effort === "default" ? !effectiveStoreEffort : effectiveStoreEffort === picked.effort);
     if (modelAck && effortAck) setPicked(null);
   }, [picked, storeModel, storeEffort, agentType]);
 
@@ -476,12 +494,13 @@ export function HeaderModelControl({
   useWatchEffect(() => { setPicked(null); }, [agentType]);
 
   const blank = (messageCount ?? 0) === 0;
+  const joinedStore = storeModel ? splitJoinedModelEffort(agentType, storeModel) : null;
   const overlayModel = picked?.model !== undefined
     ? modelStampForPick(agentType, picked.model)
-    : (modelFitsAgent(storeModel, agentType) ? storeModel : undefined);
+    : (modelFitsAgent(storeModel, agentType) ? (joinedStore ? joinedStore.model : storeModel) : undefined);
   const overlayEffort = picked?.effort !== undefined
     ? (picked.effort === "default" ? undefined : picked.effort)
-    : storeEffort;
+    : (storeEffort ?? joinedStore?.effort);
 
   // The panel is the owner's; a blank session still gets it (switch agent,
   // hand off, launch-rail model), so the only gate is ownership.
@@ -498,7 +517,8 @@ export function HeaderModelControl({
     if (!label) return null;
     return (
       <div className="hidden sm:flex items-center flex-shrink-0">
-        <span className="font-mono truncate max-w-none" title={overlayModel}>{label}</span>
+        <span className="font-mono truncate max-w-none" title={overlayModel && profileModelTitle(overlayModel, profile?.modelName)}>{label}</span>
+        {profile?.modelName && <span className="ml-1 truncate text-sol-text-dim">{profile.modelName}</span>}
         {glyph && <span className="ml-1 text-sol-text-dim/80" title={`${overlayEffort} effort`}>{glyph}</span>}
       </div>
     );
@@ -507,13 +527,14 @@ export function HeaderModelControl({
   const composer = variant === "composer";
   const title = cloudNote
     ? `${cloudNote} · switch attempt, fork, hand off`
-    : `Model: ${overlayModel ?? "default"}${overlayEffort ? ` · ${overlayEffort} effort` : ""} · model, agent, fork, hand off`;
+    : `Model: ${overlayModel ? profileModelTitle(overlayModel, profile?.modelName) : "default"}${overlayEffort ? ` · ${overlayEffort} effort` : ""} · model, agent, fork, hand off`;
   // A cloud launch that asked for nothing more names what the panel does instead: move it (fork or hand off).
   // The effort as a level meter: it lights when Alt+. / Alt+, move it.
   const effortLevels = overlayEffort ? effortLevelsFor(agentType, storeModel, live?.sessionId, blank) : [];
   const triggerBody = <>
     {!triggerLabel && cloud && <MoveRight className="h-2.5 w-2.5 shrink-0" aria-hidden />}
     <span className="truncate max-w-none">{triggerLabel || (cloud ? "move" : "model")}</span>
+    {profile?.modelName && label && <span className="truncate max-w-none text-sol-text-dim">{profile.modelName}</span>}
     {effortLevels.length > 0
       ? <EffortMeter levels={effortLevels} effort={overlayEffort} conversationId={conversationId} className="text-sol-text-dim/80" />
       : glyph && <span className="text-sol-text-dim/80">{glyph}</span>}
@@ -529,11 +550,13 @@ export function HeaderModelControl({
               data-session-control-trigger="composer"
               onMouseDown={(e) => e.preventDefault()}
               className="group -my-0.5 flex items-center gap-1.5 rounded px-1.5 py-0.5 font-mono text-meta text-sol-text-dim transition-colors hover:bg-sol-bg-alt hover:text-sol-text data-[state=open]:bg-sol-bg-alt data-[state=open]:text-sol-text"
-              title={title}
             >
-              <AgentTypeIcon agentType={agentType || "claude_code"} className="h-3 w-3" />
-              {triggerBody}
-              <ChevronUp className="h-2.5 w-2.5 opacity-50 transition-opacity group-hover:opacity-80" />
+              <SessionAgentIcon row={profileRow} className="h-3 w-3" />
+              {/* The title rides the model's words, not the agent's mark beside them. */}
+              <span className="contents" title={title}>
+                {triggerBody}
+                <ChevronUp className="h-2.5 w-2.5 opacity-50 transition-opacity group-hover:opacity-80" />
+              </span>
             </button>
           ) : (
             <button

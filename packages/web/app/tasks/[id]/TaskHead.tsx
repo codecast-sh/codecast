@@ -12,15 +12,19 @@ import { toast } from "sonner";
 import { CornerDownRight, MoreHorizontal, X } from "lucide-react";
 import { policyTeamOf } from "@codecast/shared/contracts";
 import { ShareControl } from "../../../components/ShareControl";
+import { TaskHeadSessionControl } from "../../../components/tasks/TaskSessionAction";
 import { WatchButton } from "../../../components/WatchButton";
 import { IssueLink } from "../../../components/tasks/IssueLink";
 import { CallListFeeder, TaskCallChip } from "../../../components/tasks/TaskCallChip";
 import { TaskCostFact } from "../../../components/tasks/TaskCostFact";
 import { useTaskCost } from "../../../hooks/useTaskCost";
+import { useTaskPriority } from "../../../hooks/useTaskPriority";
+import { PriorityPill } from "../../../components/priorities/PriorityRef";
+import { priorityHref } from "../../../lib/priorities";
 import { PageHeader } from "../../../components/ui/page-header";
 import { useWatchEffect } from "../../../hooks/useWatchEffect";
 import { copyToClipboard } from "../../../lib/utils";
-import { projectDotClass } from "../../../lib/projectColors";
+import { ProjectMark } from "../../../components/projects/ProjectMark";
 import type { TaskDetail } from "../../../store/inboxStore";
 
 // Header ⋯ menu for secondary actions that don't earn a slot in the narrow
@@ -65,7 +69,7 @@ type TaskStatusLook = { icon: ComponentType<{ className?: string }>; color: stri
 type HeadFacts = {
   data: TaskDetail;
   teamInfo: { name: string } | null;
-  taskProject: { _id: string; title: string; color?: string } | null;
+  taskProject: { _id: string; title: string; color?: string; icon?: string } | null;
   taskTeamId: string | undefined;
   isInline: boolean;
   onOpen?: () => void;
@@ -86,6 +90,7 @@ export type TaskTitleEdit = {
 /** Classic: the card header, id + badges + watch, with actions. */
 export function TaskHeadIdRow({ data, teamInfo, taskProject, taskTeamId, isInline, onOpen, close }: HeadFacts) {
   const cost = useTaskCost(data.short_id, data.workspace);
+  const linked = useTaskPriority(data);
   return (
           <div data-page-head className="flex items-center justify-between mb-3 gap-2">
             <div className="flex items-center gap-2 min-w-0 overflow-hidden text-xs text-sol-text-dim">
@@ -109,10 +114,11 @@ export function TaskHeadIdRow({ data, teamInfo, taskProject, taskTeamId, isInlin
                   className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-sol-bg-alt border border-sol-border/30 text-meta text-sol-text-dim hover:text-sol-text hover:border-sol-border transition-colors truncate min-w-0"
                   title={`Open project: ${taskProject.title}`}
                 >
-                  <span className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${projectDotClass(taskProject)}`} />
+                  <ProjectMark icon={taskProject.icon} color={taskProject.color} title={taskProject.title} shape="dot" />
                   <span className="truncate">{taskProject.title}</span>
                 </Link>
               )}
+              {linked && <PriorityFact row={linked} />}
               {/* The call this task was pulled from: its recap and sibling tasks. */}
               {data.from_call && <><TaskCallChip callId={data.from_call} size="head" /><CallListFeeder /></>}
               {!taskTeamId && (
@@ -124,6 +130,7 @@ export function TaskHeadIdRow({ data, teamInfo, taskProject, taskTeamId, isInlin
               {cost && <TaskCostFact cost={cost} className="px-1.5 py-0.5 rounded bg-sol-bg-alt border border-sol-border/30 text-meta text-sol-text-muted whitespace-nowrap flex-shrink-0" />}
             </div>
             <div className="flex items-center gap-1 flex-shrink-0">
+              <TaskHeadSessionControl task={data} />
               {isInline && onOpen && (
                 <button onClick={onOpen} className="text-xs px-2 py-1 rounded-md text-sol-text-dim hover:text-sol-cyan hover:bg-sol-bg-alt transition-colors" title="Open full page">Open</button>
               )}
@@ -195,11 +202,21 @@ export function TaskHeadTitle({ title, status, edit }: { title: string; status: 
 
 const FACT = "inline-flex items-center gap-1 rounded-control px-1.5 py-0.5 text-meta";
 
+/** The priority the task serves (lib/taskPriorityLink), as the `pri-N` pill: hover for its card, click for its page. */
+function PriorityFact({ row }: { row: NonNullable<ReturnType<typeof useTaskPriority>> }) {
+  return (
+    <span data-task-priority={row.short_id} className="min-w-0 text-meta">
+      <PriorityPill row={row} href={priorityHref(row.short_id)} label={row.title} />
+    </span>
+  );
+}
+
 /** Modern: the shared page header, pinned above the task's body. */
 export function TaskModernHeader({ data, teamInfo, taskProject, taskTeamId, isInline, onOpen, close, status, edit }: HeadFacts & { status: TaskStatusLook; edit: TaskTitleEdit }) {
   const StatusIcon = status.icon;
   const cost = useTaskCost(data.short_id, data.workspace);
-  const facts = data.external || teamInfo || taskProject || data.from_call || !taskTeamId || data.source === "insight" || cost;
+  const linked = useTaskPriority(data);
+  const facts = linked || data.external || teamInfo || taskProject || data.from_call || !taskTeamId || data.source === "insight" || cost;
   return (
     <PageHeader
       legacy={null}
@@ -210,6 +227,7 @@ export function TaskModernHeader({ data, teamInfo, taskProject, taskTeamId, isIn
       // The peek beside a list is part of the list's page: the list owns the way out.
       back={isInline ? false : undefined}
       crumbs={isInline ? null : undefined}
+      titleLine
       glyph={<StatusIcon className={`size-4 ${status.color}`} />}
       titleNode={edit.editing ? (
         <input
@@ -225,7 +243,7 @@ export function TaskModernHeader({ data, teamInfo, taskProject, taskTeamId, isIn
           className="min-w-[12ch] flex-1 border-b border-sol-cyan bg-transparent text-read font-semibold text-sol-text outline-none"
         />
       ) : (
-        <h1 title={data.title} onClick={edit.start} className="min-w-0 cursor-text truncate rounded-[4px] text-read font-semibold text-sol-text hover:bg-sol-bg-alt">
+        <h1 onClick={edit.start} className="min-w-0 cursor-text break-words rounded-[4px] text-read font-semibold text-sol-text hover:bg-sol-bg-alt">
           {data.title}
         </h1>
       )}
@@ -240,6 +258,7 @@ export function TaskModernHeader({ data, teamInfo, taskProject, taskTeamId, isIn
         </button>
       }
       actions={<>
+        <TaskHeadSessionControl task={data} />
         {isInline && onOpen && (
           <button type="button" onClick={onOpen} className="h-control-sm rounded-control px-2 text-ui text-sol-text-muted hover:bg-sol-bg-alt hover:text-sol-text" title="Open full page">Open</button>
         )}
@@ -256,11 +275,12 @@ export function TaskModernHeader({ data, teamInfo, taskProject, taskTeamId, isIn
     >
       {facts ? (
         <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-sol-text-dim">
+          {linked && <PriorityFact row={linked} />}
           {data.external && <IssueLink external={data.external} size="sm" />}
           {teamInfo && <span className={`${FACT} bg-sol-cyan/10 text-sol-cyan`}>{teamInfo.name}</span>}
           {taskProject && (
             <Link href={`/projects/${taskProject._id}`} className={`${FACT} bg-sol-bg-alt text-sol-text-muted no-underline hover:text-sol-text`} title={`Open project: ${taskProject.title}`}>
-              <span className={`size-1.5 rounded-full ${projectDotClass(taskProject)}`} />
+              <ProjectMark icon={taskProject.icon} color={taskProject.color} title={taskProject.title} shape="dot" />
               <span className="truncate">{taskProject.title}</span>
             </Link>
           )}

@@ -1,0 +1,26 @@
+{
+  "name": "card-write round-limit-stands-down",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:round-limit-stands-down"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "card-write:round-limit-stands-down",
+    "title": "card-write round-limit-stands-down"
+  },
+  "asOf": "2026-12-10T12:00:00.000Z",
+  "trigger": {
+    "type": "card-write"
+  },
+  "meta": {
+    "surface": "card-write",
+    "visibility": "public",
+    "snapshot": "fixtures/card-write/round-limit-stands-down.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "4be0b5cc-0a22-4fd3-8638-b8ef3930ea2c",
+  "createdAt": "2026-12-14T00:27:38.855Z"
+}

@@ -9,14 +9,35 @@
 // `api.apiTokens.*` and `internal.apiTokens.*` from them, and ~50 files import
 // `hashToken` / `verifyApiToken` from here, so they must not move.
 import { mutation, query, internalMutation, internalQuery } from "./functions";
-import { makeApiTokenFunctions, type ApiTokenDefinitionParams } from "@platform/auth/convex";
+import {
+  makeApiTokenFunctions,
+  type ApiTokenDefinitionParams,
+  verifyApiToken as verifyPlatformApiToken,
+} from "@platform/auth/convex";
+import { recordApiTokenRejection } from "./lib/apiTokenRejection";
 import type { RegisteredMutation, RegisteredQuery } from "convex/server";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 
 const CONVEX_URL = process.env.CONVEX_CLOUD_ORIGIN || process.env.CONVEX_CLOUD_URL || process.env.VITE_CONVEX_URL || "";
 
-export { hashToken, verifyApiToken } from "@platform/auth/convex";
+export { hashToken } from "@platform/auth/convex";
+
+/**
+ * Authenticate an api token, recording a refusal (lib/apiTokenRejection.ts).
+ * Functions that authenticate through requireUserOrToken / getUserOrToken
+ * record theirs in lib/auth.ts, so every refusal is logged once either way.
+ * The success path costs nothing extra; a refusal costs one more index read.
+ */
+export async function verifyApiToken(
+  ctx: any,
+  token: string,
+  updateLastUsed: boolean = false,
+): Promise<{ userId: Id<"users">; tokenId: Id<"api_tokens"> } | null> {
+  const auth = await verifyPlatformApiToken(ctx, token, updateLastUsed);
+  if (!auth) await recordApiTokenRejection(ctx, token);
+  return auth as { userId: Id<"users">; tokenId: Id<"api_tokens"> } | null;
+}
 
 // NOTE: a public `createTokenForUser({ user_id, name })` mutation used to live
 // here. It authenticated nobody and minted a working plaintext token for any

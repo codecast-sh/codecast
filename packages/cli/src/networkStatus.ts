@@ -23,14 +23,17 @@ export type NetworkStatus = {
 
 const skipped = (detail: string): NetworkCheck => ({ status: "skipped", detail });
 
-function failureDetail(error: unknown): string {
+function failureDetail(error: unknown, origin?: string): string {
   const err = error as { code?: string; name?: string; message?: string; cause?: { code?: string } } | null;
+  // A client certificate that is set but cannot be used, or that the server turned down: its message already names the server and the setting (and holds no secret).
+  if (err?.name === "ClientCertError" || err?.code === "ECLIENTCERT") return String(err.message ?? "client certificate failed");
   const code = err?.cause?.code ?? err?.code;
   if (err?.name === "TimeoutError" || err?.name === "AbortError" || err?.message?.includes("timed out") || code === "ETIMEDOUT") return "timed out";
   if (code === "ENOTFOUND" || code === "EAI_AGAIN") return `DNS lookup failed (${code})`;
   if (code === "ECONNREFUSED" || code === "ConnectionRefused") return "connection refused";
   if (code === "ENETUNREACH" || code === "EHOSTUNREACH") return "network unreachable";
   if (code === "ECONNRESET" || code === "ConnectionClosed") return "connection reset";
+  if (code === "EPROTO") return `TLS handshake failed${origin?.startsWith("https:") ? ` (if the server asks for a client certificate: cast server cert set --server ${origin})` : ""}`;
   if (code && /CERT|TLS|SSL/.test(code)) return "TLS certificate or handshake failed";
   return "connection failed";
 }
@@ -38,6 +41,7 @@ function failureDetail(error: unknown): string {
 async function measure(
   run: () => Promise<Omit<NetworkCheck, "elapsedMs">>,
   timeoutMs: number,
+  origin?: string,
 ): Promise<NetworkCheck> {
   const start = performance.now();
   let timer: ReturnType<typeof setTimeout>;
@@ -47,7 +51,7 @@ async function measure(
   const [result] = await Promise.allSettled([Promise.race([Promise.resolve().then(run), deadline])]);
   clearTimeout(timer!);
   const elapsedMs = Math.round(performance.now() - start);
-  if (result.status === "rejected") return { status: "error", detail: failureDetail(result.reason), elapsedMs };
+  if (result.status === "rejected") return { status: "error", detail: failureDetail(result.reason, origin), elapsedMs };
   return { ...result.value, elapsedMs };
 }
 
@@ -109,7 +113,7 @@ export async function collectNetworkStatus(
       }
       verifiedAuth = "verified";
       return { status: "ok", detail: "reachable; authenticated request succeeded", httpStatus };
-    }, deps.timeoutMs),
+    }, deps.timeoutMs, url.origin),
   ]);
   if (api.status === "ok" && (api.elapsedMs ?? 0) >= 1_000) api.status = "slow";
   return { endpoint, interfaces, dns, api, auth: verifiedAuth };

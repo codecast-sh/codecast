@@ -9,13 +9,14 @@ import { formatCost } from '@platform/cli-kit/format';
 import type { EvalRep, EvalRepsFile, EvalRepsFreeze, EvalRepsSide, EvalRepsSurface } from '@codecast/shared/contracts/evalResult';
 import { buildEvalResult, evalResultLines } from '@platform/evals/analysis';
 
-import { describeFreeze, hasSnapshot } from '../adapters/resolver';
-import { repPassed } from '../adapters/replay';
-import { codecastRunSource, surfaceRuns } from '../adapters/runs';
+import { describeFreeze, hasSnapshot, snapshotPath } from '../adapters/resolver';
+import { repPassed, replayModel } from '../adapters/replay';
+import { codecastRunSource, surfaceRuns, type SurfaceRun } from '../adapters/runs';
 import { homePaths, REPO_ROOT, treeRoot } from '../paths';
-import { REPLAY_INPUTS } from '../provenance';
+import { freezeSha, REPLAY_INPUTS } from '../provenance';
+import { labelPath } from '../labels';
 import { surfaces } from '../registry';
-import { changedSince, dirtySurfaces, gitHead, mergeBase } from '../state';
+import { changedSince, dirtySurfaces, gitHead, mergeBase, sourceHashes } from '../state';
 import type { SurfaceMeta } from '../surface';
 import { runCheck } from './check';
 import { positiveNumber, scoreOrZero } from './verdict';
@@ -29,7 +30,10 @@ import { pickSurfaces } from './stale';
 // `cast line eval-result` runs for every other project: per surface the
 // separation of the branch's scores from the base's, the gates that failed,
 // whether the proven freezes now pass, and the freezes whose verdict flipped
-// with both replies. A touched surface with
+// with both replies. The base side of a surface is read from an earlier set
+// instead when one ran the same sources, freezes and model in the last few
+// days (reusableBase), so proving a second edit against the same base costs
+// only its branch side. A touched surface with
 // no freeze to replay is skipped, and says so: there is nothing to measure it
 // by. Exit 0 only when every proven freeze passes, no gate fails, nothing
 // crashed and nothing separates worse.
@@ -38,12 +42,16 @@ export interface LineFlags {
   base: string;
   surfaces?: string;
   freeze?: string[];
+  /** Freezes run beside the proven ones as guards; given any, the run holds only the proven and guard freezes. */
+  guard?: string[];
   reps?: number;
   model?: string;
   budget?: number;
   out?: string;
   repsOut?: string;
   dry?: boolean;
+  /** Run the base side even when an earlier set already ran it (reusableBase). */
+  rerunBase?: boolean;
 }
 
 const surfaceOf = (f: Freeze): string => String((f.meta as { surface?: string } | undefined)?.surface ?? '');
@@ -62,6 +70,32 @@ export function lineSurfaces(base: string, named: string[], proven: Freeze[], ro
   const extra = proven.map(surfaceOf).filter((id) => !picked.some((m) => m.id === id));
   return [...picked, ...(extra.length ? pickSurfaces([...new Set(extra)]) : [])];
 }
+
+/**
+ * The surfaces a line run skips, each with its reason. Nothing to replay,
+ * nothing to measure by: the surface is skipped, visibly, rather than failed
+ * forever. A proven freeze always runs, snapshot or not. With a chosen set
+ * (`only`), a surface replays only its chosen freezes, so one holding no
+ * proven freeze and no chosen freeze with a snapshot is skipped too.
+ */
+export function skippedSurfaces(metas: SurfaceMeta[], freezesOf: (id: string) => Freeze[], proven: Freeze[], only?: string[], has: (f: Freeze) => boolean = hasSnapshot): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const m of metas) {
+    if (proven.some((f) => surfaceOf(f) === m.id)) continue;
+    const here = freezesOf(m.id);
+    const pool = only ? here.filter((f) => only.includes(f.id)) : here;
+    if (pool.some(has)) continue;
+    if (only && !pool.length) out.set(m.id, 'none of the chosen freezes (--freeze, --guard) are on this surface');
+    else {
+      const away = pool.length;
+      out.set(m.id, `no freezes to replay${away ? ` (${away} here lack their snapshot)` : ''}; make one with ./evals freeze create ${m.id}@<ref>`);
+    }
+  }
+  return out;
+}
+
+/** With any guard, both sides replay only the proven and guard freezes; without, every freeze of their surfaces. */
+export const chosenFreezes = (proven: Freeze[], guards: Freeze[]): string[] | undefined => (guards.length ? [...proven, ...guards].map((f) => f.id) : undefined);
 
 const tsFile = (p: string): string | undefined => [`${p}.ts`, p, join(p, 'index.ts')].find((c) => existsSync(c) && statSync(c).isFile());
 
@@ -277,6 +311,7 @@ export const checkArgs = (ids: string[], batch: string, o: TreeCheck): string[] 
   o.notes,
 ];
 
+const mtimeOf = (path: string): number => (existsSync(path) ? statSync(path).mtimeMs : 0);
 const clip = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 
 /** One scored run as a reps.json rep: its verdict, its reply, and the judge's note (or the failed gates). */
@@ -326,28 +361,50 @@ export async function repsSurface(meta: SurfaceMeta, freezes: Freeze[], proven: 
   return { surface: meta.id, title: meta.title, route: null, freezes: out, ...(baseFailure ? { base_failure: baseFailure } : {}) };
 }
 
+/** How long a base run set stays reusable: the model and Claude Code drift under an unchanged tree. */
+export const BASE_REUSE_DAYS = 3;
+
+/**
+ * An earlier run set that already holds what this line's base side would run
+ * on one surface, or null. Main's reps do not change between edits to a
+ * branch, so a second proof against the same base replays only the branch
+ * (ct-113950). A set qualifies when, within BASE_REUSE_DAYS and after each
+ * freeze's label last changed, it scored at least `reps` real reps of every
+ * freeze on the same surface sources, the same freeze and the same model,
+ * with no cadence, as a line's own base run has: a --fakes set ran another
+ * turn and a bisect probe is no baseline (check.ts). The newest such set wins.
+ */
+export function reusableBase(runs: SurfaceRun[], want: { sourceHash: string; freezes: Array<{ id: string; sha: string; model: string; labeledAt: number }>; reps: number; now?: number }): string | null {
+  const since = (want.now ?? Date.now()) - BASE_REUSE_DAYS * 86_400_000;
+  const sets = new Map<string, SurfaceRun[]>();
+  for (const r of runs) {
+    if (!r.batch || r.cadence || r.dirty || r.sourceHash !== want.sourceHash || ['dry', 'unscored', 'crash'].includes(r.status) || !(Date.parse(r.createdAt) >= since)) continue;
+    sets.set(r.batch, [...(sets.get(r.batch) ?? []), r]);
+  }
+  const newest = (rs: SurfaceRun[]) => Math.max(...rs.map((r) => Date.parse(r.createdAt)));
+  for (const [batch, rs] of [...sets].sort((a, b) => newest(b[1]) - newest(a[1]))) {
+    const covers = (f: (typeof want.freezes)[number]) => rs.filter((r) => r.freezeId === f.id && r.freezeSha === f.sha && r.model === f.model && Date.parse(r.createdAt) > f.labeledAt).length >= want.reps;
+    if (want.freezes.every(covers)) return batch;
+  }
+  return null;
+}
+
 export async function runLine(flags: LineFlags, sources: EvalSources): Promise<number> {
   const store = sources.freezes!;
   const all = await store.list();
-  const proven = (flags.freeze ?? []).map((p) => {
+  const resolveFreeze = (flag: string) => (p: string) => {
     const hits = all.filter((f) => f.id.startsWith(p));
-    if (hits.length !== 1) throw new Error(`--freeze ${p} matches ${hits.length} freezes`);
+    if (hits.length !== 1) throw new Error(`${flag} ${p} matches ${hits.length} freezes`);
     return hits[0]!;
-  });
+  };
+  const proven = (flags.freeze ?? []).map(resolveFreeze('--freeze'));
+  const guards = (flags.guard ?? []).map(resolveFreeze('--guard'));
+  const only = chosenFreezes(proven, guards);
   const named = (flags.surfaces ?? '').split(',').map((s) => s.trim()).filter(Boolean);
   const sha = mergeBase(flags.base);
-  const metas = lineSurfaces(flags.base, named, proven);
+  const metas = lineSurfaces(flags.base, named, [...proven, ...guards]);
   const freezesOf = (id: string) => all.filter((f) => surfaceOf(f) === id);
-  // Nothing to replay, nothing to measure by: the surface is skipped, visibly,
-  // rather than failed forever. A proven freeze always runs, snapshot or not.
-  const skipped = new Map(
-    metas
-      .filter((m) => !proven.some((f) => surfaceOf(f) === m.id) && !freezesOf(m.id).some(hasSnapshot))
-      .map((m) => {
-        const away = freezesOf(m.id).length;
-        return [m.id, `no freezes to replay${away ? ` (${away} here lack their snapshot)` : ''}; make one with ./evals freeze create ${m.id}@<ref>`];
-      }),
-  );
+  const skipped = skippedSurfaces(metas, freezesOf, proven, only);
   const ids = metas.map((m) => m.id).filter((id) => !skipped.has(id));
   const stamp = new Date().toISOString();
   const batches = { base: `${stamp}~line-base`, branch: `${stamp}~line-branch` };
@@ -367,15 +424,30 @@ export async function runLine(flags: LineFlags, sources: EvalSources): Promise<n
   };
 
   const baseFailure = new Map<string, string>();
+  // A surface whose base an earlier set already ran reads that set rather than running it again.
+  const baseBatch = new Map<string, string>();
+  if (ids.length && !flags.dry && !flags.rerunBase) {
+    const hashes = sourceHashes(metas, treeRoot(), sha);
+    for (const meta of metas.filter((m) => ids.includes(m.id))) {
+      const freezes = freezesOf(meta.id)
+        .filter((f) => (!only || only.includes(f.id)) && hasSnapshot(f))
+        .map((f) => ({ id: f.id, sha: freezeSha(f, snapshotPath(f)), model: replayModel(meta, f, flags.model), labeledAt: mtimeOf(labelPath(meta.id, f.id)) }));
+      const reused = freezes.length ? reusableBase(await surfaceRuns(meta.id), { sourceHash: hashes.get(meta.id)!, freezes, reps: flags.reps ?? meta.reps.check }) : null;
+      if (!reused) continue;
+      baseBatch.set(meta.id, reused);
+      console.log(fmt.muted(`base ${meta.id}: reusing set ${reused}, which ran the same sources, freezes and model within ${BASE_REUSE_DAYS} days`));
+    }
+  }
   if (ids.length) {
-    console.log(fmt.bold(`base ${flags.base} (${sha.slice(0, 9)}): ${ids.join(', ')}`));
-    const { wt, tool } = prepareTreeAt(sha);
+    const toRun = ids.filter((id) => !baseBatch.has(id));
+    if (toRun.length) console.log(fmt.bold(`base ${flags.base} (${sha.slice(0, 9)}): ${toRun.join(', ')}`));
+    const { wt, tool } = toRun.length ? prepareTreeAt(sha) : { wt: '', tool: '' };
     try {
-      for (const [id, err] of baseLoadErrors(wt, tool, ids)) baseFailure.set(id, `the base cannot load the ${id} adapter: ${err}`);
+      for (const [id, err] of toRun.length ? baseLoadErrors(wt, tool, toRun) : []) baseFailure.set(id, `the base cannot load the ${id} adapter: ${err}`);
       for (const why of baseFailure.values()) console.log(fmt.warning(why));
-      const ready = ids.filter((id) => !baseFailure.has(id));
+      const ready = toRun.filter((id) => !baseFailure.has(id));
       if (ready.length) {
-        const r = spawnSync('bun', [join(tool, 'packages', 'evals', 'src', 'index.ts'), ...checkArgs(ready, batches.base, { reps: flags.reps, model: flags.model, budget: flags.budget, dry: flags.dry, notes: 'line base run' })], { cwd: wt, stdio: 'inherit', env: { ...process.env, CODECAST_EVALS_REPO_ROOT: wt } });
+        const r = spawnSync('bun', [join(tool, 'packages', 'evals', 'src', 'index.ts'), ...checkArgs(ready, batches.base, { freeze: only, reps: flags.reps, model: flags.model, budget: flags.budget, dry: flags.dry, notes: 'line base run' })], { cwd: wt, stdio: 'inherit', env: { ...process.env, CODECAST_EVALS_REPO_ROOT: wt } });
         if (r.status !== 0) {
           const exit = r.status ?? r.signal ?? r.error?.message;
           const scored = new Map(await Promise.all(ready.map(async (id) => [id, (await surfaceRuns(id)).filter((x) => x.batch === batches.base && x.status !== 'unscored').length] as const)));
@@ -390,20 +462,21 @@ export async function runLine(flags: LineFlags, sources: EvalSources): Promise<n
         }
       }
     } finally {
-      dropBaseTree(wt);
+      if (wt) dropBaseTree(wt);
     }
     console.log(fmt.bold(`\nbranch (${repsFile.head.sha.slice(0, 9)}${repsFile.head.dirty ? ', with the checkout' : ''}): ${ids.join(', ')}`));
-    await runCheck(ids, { reps: flags.reps, model: flags.model, budget: flags.budget, dry: flags.dry, batch: batches.branch, state: false, notes: 'line branch run' }, sources);
+    await runCheck(ids, { freeze: only, reps: flags.reps, model: flags.model, budget: flags.budget, dry: flags.dry, batch: batches.branch, state: false, notes: 'line branch run' }, sources);
   }
   for (const meta of metas) {
     const why = skipped.get(meta.id);
     repsFile.surfaces.push(
       why
         ? { surface: meta.id, title: meta.title, route: null, freezes: [], skipped: why }
-        : await repsSurface(meta, freezesOf(meta.id), proven, batches, { base: sha, head: repsFile.head.sha }, baseFailure.get(meta.id)),
+        : await repsSurface(meta, freezesOf(meta.id).filter((f) => !only || only.includes(f.id)), proven, { ...batches, base: baseBatch.get(meta.id) ?? batches.base }, { base: sha, head: repsFile.head.sha }, baseFailure.get(meta.id)),
     );
   }
-  repsFile.cost_usd = repsFile.surfaces.flatMap((s) => s.freezes).flatMap((f) => [...(f.base?.reps ?? []), ...(f.branch?.reps ?? [])]).reduce((a, r) => a + r.cost_usd, 0);
+  // What this run spent: a reused base was paid for by the run that made it.
+  repsFile.cost_usd = repsFile.surfaces.flatMap((s) => s.freezes.flatMap((f) => [...(baseBatch.has(s.surface) ? [] : (f.base?.reps ?? [])), ...(f.branch?.reps ?? [])])).reduce((a, r) => a + r.cost_usd, 0);
   writeFileSync(repsOut, `${JSON.stringify(repsFile, null, 2)}\n`);
   const result = buildEvalResult(repsFile);
   writeFileSync(out, `${JSON.stringify(result, null, 2)}\n`);
@@ -422,12 +495,14 @@ export function registerLine(program: Command, sources: EvalSources): void {
     .requiredOption('--base <ref>', 'the branch point, e.g. origin/main (its merge base with HEAD is used)')
     .option('--surfaces <ids>', 'comma separated (default: the surfaces whose sources differ from the base)')
     .option('--freeze <id>', 'a proven freeze, failing on the base, that must pass on the branch (repeatable, prefix ok)', (v: string, all: string[]) => [...all, v], [] as string[])
+    .option('--guard <id>', 'a freeze replayed beside the proven ones and reported, not gated; given any, only the proven and guard freezes run (repeatable, prefix ok)', (v: string, all: string[]) => [...all, v], [] as string[])
     .option('--reps <n>', 'reps per freeze per side (default: the surface meta)', positiveNumber('--reps', true))
     .option('--model <id>', 'ablate the model under test on both sides')
     .option('--budget <usd>', 'per side, as check', positiveNumber('--budget'))
     .option('--out <file>', 'where to write the result', 'eval-result.json')
     .option('--reps-out <file>', 'where to write the reps the result is built from (default: reps.json beside --out)')
     .option('--dry', 'canned model output on both sides: proves the wiring, spends nothing')
+    .option('--rerun-base', `run the base side even when a set from the last ${BASE_REUSE_DAYS} days already ran the same sources, freezes and model`)
     .action(async (flags: LineFlags) => {
       process.exitCode = await runLine(flags, sources);
     });

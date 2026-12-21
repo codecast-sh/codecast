@@ -3,7 +3,7 @@
 // standing session is its role, and the chain runs up to a person.
 import { describe, expect, test } from "bun:test";
 import { makeFakeDb } from "./testDb";
-import { computeOrgWhere } from "./orgWhere";
+import { computeOrgWhere, orgWhereTeam } from "./orgWhere";
 import { sessionProject } from "./projectContext";
 import { orgContextBlock } from "@codecast/shared/contracts/orgWhere";
 
@@ -71,6 +71,19 @@ describe("org.where", () => {
     expect(text).toContain("The role that answers for this work: @seo (SEO lead), reporting to @growth → Ashot.");
     expect(text).toContain("@head-of-people Head of People · reports to Sam · looks after whatever no narrower role covers");
     expect(text).toContain("Two kinds of instruction reach you");
+  });
+
+  test("a priority's own session bound to a team plan answers to its owner, not the plan's lead role", async () => {
+    const ctx = { db: db() };
+    await ctx.db.insert("priorities", { _id: "priorities_p1", workspace: WS, user_id: ME, title: "Win search", status: "active", session_id: "conversations_bound", created_at: 1, updated_at: 1 });
+    await ctx.db.patch("conversations_bound" as any, { priority_id: "priorities_p1" });
+    const w = (await computeOrgWhere(ctx, ME as any, TEAM, await ctx.db.get("conversations_bound" as any)))!;
+    expect(w.work.plan?.short_id).toBe("pl-1");
+    expect(w.seat).toEqual({ how: "none", handles: [] });
+    expect(orgContextBlock(w)).not.toContain("@seo (SEO lead)");
+    // Filed under a priority it is not the own session of, the plan's lead still answers for it.
+    await ctx.db.patch("priorities_p1" as any, { session_id: "conversations_other" });
+    expect((await computeOrgWhere(ctx, ME as any, TEAM, await ctx.db.get("conversations_bound" as any)))!.seat).toEqual({ how: "owner", handles: ["seo"] });
   });
 
   test("a spawned worker bound to nothing sits under no role, whatever its folder, and names its lead", async () => {
@@ -165,5 +178,54 @@ describe("org.where", () => {
 
     await ctx.db.patch(TEAM, { features: { chat: false } });
     expect((await computeOrgWhere(ctx, ME as any, TEAM, await ctx.db.get("conversations_bound" as any)))!.chat).toBeNull();
+  });
+  test("priorities on where the session counts is flagged, and keeps the read in a workspace with no roles", async () => {
+    // A fresh db per case: the feature flag is read once per transaction (lib/priorityPassSchedule prioritiesOn).
+    expect((await read("conversations_bound")).priorities).toBeUndefined();
+    const on = { db: db() };
+    await on.db.patch(TEAM, { features: { priorities: true } });
+    expect((await computeOrgWhere(on, ME as any, TEAM, await on.db.get("conversations_bound" as any)))!.priorities).toBe(true);
+    // A session counting in a team with priorities off says nothing, though another team of its person has them on:
+    // `cast priorities create` writes where the session counts, and is refused there.
+    const elsewhere = { db: db() };
+    await elsewhere.db.insert("teams", { _id: "teams_other", name: "Other", features: { priorities: true } });
+    await elsewhere.db.insert("team_memberships", { _id: "m3", user_id: ME, team_id: "teams_other", role: "member", joined_at: 1 });
+    expect((await computeOrgWhere(elsewhere, ME as any, TEAM, await elsewhere.db.get("conversations_bound" as any)))!.priorities).toBeUndefined();
+
+    const roleless = { db: db() };
+    for (const r of await roleless.db.query("org_roles").collect()) await roleless.db.delete(r._id);
+    expect(await computeOrgWhere(roleless, ME as any, TEAM, null)).toBeNull();
+    const rolelessOn = { db: db() };
+    for (const r of await rolelessOn.db.query("org_roles").collect()) await rolelessOn.db.delete(r._id);
+    await rolelessOn.db.patch(TEAM, { features: { priorities: true } });
+    const w = (await computeOrgWhere(rolelessOn, ME as any, TEAM, null))!;
+    expect(w.roles).toEqual([]);
+    expect(w.priorities).toBe(true);
+  });
+});
+
+describe("which org a session reads: its folder's, never the active team's", () => {
+  // Ashot's active team is Acme; ~/code/acme is mapped to it, ~/.claude to nothing.
+  const teamDb = () => makeFakeDb({
+    users: [{ _id: ME, name: "Ashot", active_team_id: TEAM }],
+    team_memberships: [{ _id: "m1", user_id: ME, team_id: TEAM, role: "admin", joined_at: 1 }],
+    directory_team_mappings: [{ _id: "dm1", user_id: ME, path_prefix: "/home/a/code/acme", team_id: TEAM, auto_share: true, created_at: 1 }],
+  });
+  const team = (args: { team_id?: any; cwd?: string }, conv: any) => orgWhereTeam({ db: teamDb() }, ME as any, args, conv);
+
+  test("a session's own folder decides: a personal session reads its personal org, never the active team's", async () => {
+    expect(await team({}, { team_id: undefined })).toBeUndefined();
+    expect(await team({ cwd: "/home/a/code/acme" }, { team_id: undefined })).toBeUndefined();
+    expect(await team({}, { team_id: TEAM })).toBe(TEAM);
+  });
+
+  test("a session not synced yet reads the org its folder maps to, and an unmapped folder's is personal", async () => {
+    expect(await team({ cwd: "/home/a/code/acme/web" }, null)).toBe(TEAM);
+    expect(await team({ cwd: "/home/a/.claude" }, null)).toBeUndefined();
+  });
+
+  test("a read from outside any session follows the active team; a named team wins over everything", async () => {
+    expect(await team({}, null)).toBe(TEAM);
+    expect(await team({ team_id: "teams_other" }, { team_id: undefined })).toBe("teams_other");
   });
 });

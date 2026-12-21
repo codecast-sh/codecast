@@ -28,14 +28,14 @@ export async function disappearanceReview(f:any) {
     timer=setInterval(()=>{now+=d.HEARTBEAT_INTERVAL_MS+1;d.heartbeatTick(async()=>{});},5);
     await until(()=>receipts(id).length===0);await new Promise(resolve=>setTimeout(resolve,20));assert.equal(sent.length,1);assert.equal(givenUp,1);
     const runOp=(logical:string)=>d.processOpencodeSession(logical,sync,'user',undefined,cache,queue,pending,{},()=>{});
-    await runOp(opId);assert.equal(internal.opencodeSyncedCounts.get(opId),1);
+    await runOp(opId);assert.equal(internal.opencodeSyncedCounts.get(opFile+'\0'+opId),1);
     for(const logical of [opId,other]){
       const result=await readTranscriptIngest({client:'opencode',file:opFile,sessionId:logical,offset:0});
       await d.retainPendingTranscript(pending,logical,result.messages,opFile,fs.statSync(opFile).size);
       assert.equal(await d.flushPendingTranscript(pending,logical,cache[logical],cache,sync,queue),true);assert.equal(receipts(logical).length,1);
     }
     op.run('DELETE FROM session WHERE id = ?',[opId]);const before=sent.length;await runOp(opId);
-    assert.equal(sent.length,before);assert.equal(receipts(opId).length,0);assert.equal(internal.opencodeSyncedCounts.has(opId),false);assert.equal(receipts(other).length,1);assert.ok(fs.existsSync(opFile));
+    assert.equal(sent.length,before);assert.equal(receipts(opId).length,0);assert.equal(internal.opencodeSyncedCounts.has(opFile+'\0'+opId),false);assert.equal(receipts(other).length,1);assert.ok(fs.existsSync(opFile));
     assert.ok(fs.readFileSync(path.resolve(import.meta.dir,'../../daemon.ts'),'utf8').includes('transcriptRetryOwners.stop();'),'daemon shutdown stops the retry owners');owner.stop();const stopped=sent.length;invalidator.invalidate();await new Promise(resolve=>setTimeout(resolve,20));assert.equal(sent.length,stopped);assert.equal(owner.drain(),0);
     return {scheduledMissingSource:true,logicalSessionRemoved:true,otherLogicalReceiptPreserved:true,stopped:true};
   } finally {if(timer)clearInterval(timer);owner.stop();op.close();}

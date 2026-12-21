@@ -35,6 +35,7 @@ import { deliver } from "./send";
 import { notificationDigest, type DigestEntry, type DigestSection } from "./templates";
 import { BRAND } from "./render";
 import { decisionOwnerOf } from "@codecast/shared/contracts/decisionAreas";
+import { parkedNow } from "../lib/decisionRing";
 
 // The scheduling policy — grace, window, cooldown, presence, lookback, the
 // per-sweep and per-section caps, the sweep loop, the unsubscribe token and its
@@ -67,6 +68,7 @@ export const EMAIL_WORTHY = new Set([
   "chat_added",
   "task_assigned",
   "session_assigned",
+  "priority_passed",
   "team_invite",
 ]);
 
@@ -88,6 +90,7 @@ const TITLE_BY_TYPE: Record<string, string> = {
   chat_added: "added you to a channel",
   task_assigned: "assigned you a task",
   session_assigned: "assigned you a session",
+  priority_passed: "passed you a priority",
   team_invite: "invited you to a team",
 };
 
@@ -110,6 +113,7 @@ export function entityUrl(
       const m = n.chat_message_id ? `?m=${n.chat_message_id}` : "";
       return `${siteUrl}/chat/${n.entity_id}${m}`;
     }
+    if (n.entity_type === "priority") return `${siteUrl}/priorities/${encodeURIComponent(n.entity_id)}`;
   }
   if (n.conversation_id) return `${siteUrl}/conversation/${n.conversation_id}`;
   return `${siteUrl}/notifications`;
@@ -292,12 +296,15 @@ const OWNED_READ_CAP = 500;
 async function ownedPendingDecisions(ctx: { db: any }, userId: Id<"users">): Promise<Doc<"session_decisions">[]> {
   const out = new Map<string, Doc<"session_decisions">>();
   const queued = await ctx.db.query("decision_inbox").withIndex("by_user_status", (q: any) => q.eq("user_id", userId).eq("status", "pending")).take(OWNED_READ_CAP);
+  // One they snoozed waits until it wakes, whichever read found it.
+  const snoozed = new Set<string>();
   for (const r of queued) {
+    if (parkedNow(r)) { snoozed.add(String(r.decision_id)); continue; }
     const d: Doc<"session_decisions"> | null = await ctx.db.get(r.decision_id);
     if (d) out.set(String(d._id), d);
   }
   const asked: Doc<"session_decisions">[] = await ctx.db.query("session_decisions").withIndex("by_user_status", (q: any) => q.eq("user_id", userId).eq("status", "pending")).take(OWNED_READ_CAP);
-  for (const d of asked) out.set(String(d._id), d);
+  for (const d of asked) if (!snoozed.has(String(d._id))) out.set(String(d._id), d);
   return [...out.values()].filter((d) => d.status === "pending" && !d.trial && digestOwnerOf(d) === String(userId));
 }
 

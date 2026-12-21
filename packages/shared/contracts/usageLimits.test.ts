@@ -5,6 +5,7 @@ import {
   fleetRunsFamily,
   modelLimitFamily,
   isUsageExhausted,
+  isWindowUnmeasured,
   rankByHeadroom,
   switchUsagePercent,
   worstUsagePercent,
@@ -36,6 +37,15 @@ describe("peggedWindow — the used-up window that keeps an account shut longest
   test("a window whose reset has passed has rolled, and none pegged is undefined", () => {
     expect(peggedWindow(usage({ weekly: { percent: 100, resets_at: now - 1 } }), now)).toBeUndefined();
     expect(peggedWindow(usage({ weekly: { percent: 100 } }), now)).toEqual({ label: "Week (7d)" });
+  });
+});
+
+describe("isWindowUnmeasured", () => {
+  test("a window that rolled after the reading is unmeasured, one read after its reset or not yet rolled is not", () => {
+    expect(isWindowUnmeasured({ resets_at: now - 1000 }, now - 5000, now)).toBe(true);
+    expect(isWindowUnmeasured({ resets_at: now - 1000 }, now - 500, now)).toBe(false);
+    expect(isWindowUnmeasured({ resets_at: now + 1000 }, now - 5000, now)).toBe(false);
+    expect(isWindowUnmeasured({}, now - 5000, now)).toBe(false);
   });
 });
 

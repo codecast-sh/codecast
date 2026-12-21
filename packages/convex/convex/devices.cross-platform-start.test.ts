@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { enqueueStartSession } from "./devices";
+import { enqueueStartSession } from "./lib/startQueue";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { makeFakeDb } from "./testDb";
 

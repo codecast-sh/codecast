@@ -41,20 +41,52 @@ describe("claimTransition", () => {
 });
 
 describe("TurnClaimLedger", () => {
-  test("writes only when a claim opens or is released, and a reopen keeps the attempts", () => {
+  test("writes only when a claim opens or is released, and a reopen keeps the attempts", async () => {
     const file = path.join(scratch(), "claims.json");
     const ledger = new TurnClaimLedger(file, () => 0);
     ledger.apply("s1", "c1", "thinking", { at: 1000 });
+    await ledger.flush();
     const opened = fs.statSync(file).mtimeMs;
     fs.utimesSync(file, 1, 1);
     for (let i = 0; i < 5; i++) ledger.apply("s1", "c1", "working", { at: 2000 + i });
+    await ledger.flush();
     expect(fs.statSync(file).mtimeMs).toBe(1000); // utimes in seconds: untouched by tool calls
     expect(opened).toBeGreaterThan(0);
     ledger.beginAttempt("s1", 5000);
     ledger.apply("s1", "c1", "thinking", { at: 6000 }); // the continue a resume sent
+    await ledger.flush();
     expect(new TurnClaimLedger(file).get("s1")).toMatchObject({ conversationId: "c1", claimedAt: 1000, attempts: 1, lastAttemptAt: 5000 });
     ledger.apply("s1", "c1", "idle", { turnEnded: true, at: 7000 });
+    await ledger.flush();
     expect(new TurnClaimLedger(file).list()).toEqual([]);
+  });
+
+  // 2026-12-08: on a swapping Mac each synchronous rename of this file held
+  // the daemon's event loop 9 to 17 seconds, once per turn start or end.
+  test("a status never waits for the disk: the write lands after it, with the newest state", async () => {
+    const file = path.join(scratch(), "claims.json");
+    const ledger = new TurnClaimLedger(file, () => 0);
+    for (let i = 0; i < 10; i++) ledger.apply(`s${i}`, `c${i}`, "thinking", { at: 1000 + i });
+    ledger.apply("s0", "c0", "idle", { turnEnded: true, at: 2000 });
+    expect(fs.existsSync(file)).toBe(false);
+    await ledger.flush();
+    expect(new TurnClaimLedger(file).list().map((c) => c.sessionId).sort()).toEqual(["s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9"]);
+  });
+
+  test("a write that fails is reported, and the next change writes the whole ledger", async () => {
+    const dir = scratch();
+    const blocker = path.join(dir, "state");
+    fs.writeFileSync(blocker, "a file where the ledger's directory should be");
+    const file = path.join(blocker, "claims.json");
+    const errors: string[] = [];
+    const ledger = new TurnClaimLedger(file, () => 0, () => {}, (err) => errors.push(String(err)));
+    ledger.apply("s1", "c1", "thinking", { at: 1000 });
+    await expect(ledger.flush()).rejects.toThrow();
+    expect(errors).toHaveLength(1);
+    fs.rmSync(blocker);
+    ledger.apply("s2", "c2", "thinking", { at: 2000 });
+    await ledger.flush();
+    expect(new TurnClaimLedger(file).list().map((c) => c.sessionId).sort()).toEqual(["s1", "s2"]);
   });
 
   test("a manual /compact opens nothing; an automatic one keeps the turn's claim", () => {
@@ -71,7 +103,7 @@ describe("TurnClaimLedger", () => {
   // 2026-11-16: sessions idle for up to five days each held a claim opened by
   // an idle compaction, and a reboot resumed 70 of them ahead of the four
   // sessions that were mid-turn.
-  test("a compaction of an idle session opens nothing, live or replayed from its status file", () => {
+  test("a compaction of an idle session opens nothing, live or replayed from its status file", async () => {
     const file = path.join(scratch(), "claims.json");
     const ledger = new TurnClaimLedger(file, () => 60_000);
     ledger.apply("s1", "c1", "thinking", { at: 1000 });
@@ -81,6 +113,7 @@ describe("TurnClaimLedger", () => {
     expect(ledger.list()).toEqual([]);
     // The status file still says "working": the watchdog finds it, and a restarted daemon replays it.
     expect(ledger.open("s1", "c1", 51_000)).toBe(false);
+    await ledger.flush();
     const restarted = new TurnClaimLedger(file, () => 60_000);
     restarted.apply("s1", "c1", "working", { at: 51_000 });
     expect(restarted.list()).toEqual([]);
@@ -112,7 +145,7 @@ describe("TurnClaimLedger", () => {
     expect(ledger.list().map((c) => c.sessionId)).toEqual(["other"]);
   });
 
-  test("a resumed process that speaks is recorded once; an older replayed status is not it", () => {
+  test("a resumed process that speaks is recorded once; an older replayed status is not it", async () => {
     const file = path.join(scratch(), "claims.json");
     const ledger = new TurnClaimLedger(file, () => 0);
     ledger.apply("s1", "c1", "thinking", { at: 1000 });
@@ -121,6 +154,7 @@ describe("TurnClaimLedger", () => {
     expect(ledger.get("s1")?.heardAt).toBeUndefined();
     ledger.apply("s1", "c1", "idle", { sessionBoundary: true, at: 61_000 }); // SessionStart(resume)
     ledger.apply("s1", "c1", "thinking", { at: 62_000 }); // the continue starts: same turn
+    await ledger.flush();
     expect(new TurnClaimLedger(file).get("s1")).toMatchObject({ attempts: 1, lastAttemptAt: 60_000, heardAt: 61_000, claimedAt: 1000 });
   });
 
@@ -142,7 +176,7 @@ describe("TurnClaimLedger", () => {
     expect(ledger.get("s1")).toMatchObject({ claimedAt: 20_000 });
   });
 
-  test("a status no newer than a release never reopens the claim", () => {
+  test("a status no newer than a release never reopens the claim", async () => {
     const file = path.join(scratch(), "claims.json");
     let clock = 10_000;
     const ledger = new TurnClaimLedger(file, () => clock);
@@ -150,6 +184,7 @@ describe("TurnClaimLedger", () => {
     ledger.releaseConversation("c1"); // a kill at 10s; its status file still says working
     ledger.open("s1", "c1", 5_000); // the watchdog finds that file
     ledger.apply("s1", "c1", "working", { at: 5_000 }); // the boot replay reads it
+    await ledger.flush();
     expect(new TurnClaimLedger(file).list()).toEqual([]);
     ledger.apply("s1", "c1", "thinking", { at: 20_000 }); // a real new turn
     expect(ledger.get("s1")).toMatchObject({ claimedAt: 20_000 });
@@ -452,6 +487,24 @@ describe("TurnClaimRecovery", () => {
     expect(ledger.get("s1")).toBeUndefined();
     expect(settled).toEqual(["recovery-off"]);
   });
+
+  test("no continue is queued while the attempt count cannot reach the disk", async () => {
+    const dir = scratch();
+    const blocker = path.join(dir, "state");
+    fs.writeFileSync(blocker, "a file where the ledger's directory should be");
+    const resumes: TurnClaim[] = [];
+    const lines: string[] = [];
+    const ledger = new TurnClaimLedger(path.join(blocker, "claims.json"), () => 10 * MIN);
+    const recovery = new TurnClaimRecovery({
+      ledger, now: () => 10 * MIN, log: (l) => lines.push(l), fail: () => {}, settle: () => {},
+      inspect: async () => dead({ lastLifeAt: 10 * MIN }),
+      resume: async (c) => { resumes.push(c); return "cont-1"; },
+    });
+    ledger.open("s1", "c1", 10 * MIN);
+    await recovery.request();
+    expect(resumes).toEqual([]);
+    expect(lines.some((l) => l.startsWith("[turn-claims] s1"))).toBe(true);
+  });
 });
 
 // A fixture daemon in its own process: it applies hook statuses to the real
@@ -476,10 +529,12 @@ const recovery = new TurnClaimRecovery({
 });
 await recovery.request();
 console.log("booted");
-createInterface({ input: process.stdin }).on("line", (line) => {
+createInterface({ input: process.stdin }).on("line", async (line) => {
   const { session, conv, status, boundary } = JSON.parse(line);
   // A non-boundary idle here is the Stop hook's, which carries turn_completed_at.
   ledger.apply(session, conv, status, { sessionBoundary: boundary, turnEnded: status === "idle" && !boundary, at: Date.now() });
+  // The write lands off the loop: the ack waits for it, so a kill after the ack finds the status on disk.
+  await ledger.flush();
   console.log("ack " + status);
 });
 `;

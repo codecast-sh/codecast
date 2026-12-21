@@ -8,7 +8,8 @@ import { join } from "node:path";
 // ESM tolerates only while no module reads a binding during the partial load.
 // A static import placed on the wrong edge throws "Cannot access 'mutation'
 // before initialization" at load, and a dynamic import() instead is refused by
-// the Convex runtime at call time.
+// the Convex runtime at call time in a query or mutation (actions and HTTP
+// actions allow it; http.ts loads handlers that way, lib/lazyHttp.ts).
 //
 // Whether a cycle throws depends on which module of it loads first, and
 // Convex bundles each module as its own entry. So each entry loads in its own

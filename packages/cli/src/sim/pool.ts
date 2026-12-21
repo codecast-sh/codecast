@@ -13,6 +13,8 @@
  * The pool itself is `$SIM_POOL` (colon-separated `UDID` or `UDID=Name`), else
  * `~/.codecast/sim/pool.json`, else empty; `ensurePool` (sim/simctl.ts) creates
  * codecast-owned devices the first time a machine with none acquires one.
+ * Named devices share these locks but keep their identity in `device.json`
+ * inside the lock, never in the pool. Pool watch/reap must not discover them.
  */
 
 import { isPidAlive } from "../pidAlive.js";
@@ -21,6 +23,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { spawnSync } from "../proc.js";
 import { sessionIdFromEnv } from "../sessionIdentity.js";
+import { withFileLockSync } from "../lockFile.js";
 
 export interface PoolDevice {
   udid: string;
@@ -31,6 +34,7 @@ export type LockState = "free" | "held" | "stale";
 
 export interface PoolEntry extends PoolDevice {
   index: number;
+  mode?: "pool" | "named";
   state: LockState;
   pid?: number;
   /** The owner's program name (claude, codex, bash…), when it is alive. */
@@ -146,27 +150,67 @@ export function callerOwnerPid(env: NodeJS.ProcessEnv = process.env): number {
   return Number.isFinite(named) && named > 0 ? named : ownerPid(process.ppid);
 }
 
-const lockPath = (udid: string, dir: string) => path.join(dir, `${udid}.lock`);
+const lockPath = (udid: string, dir: string) => {
+  if (!/^[A-Za-z0-9-]+$/.test(udid)) throw new Error("invalid simulator UDID");
+  return path.join(dir, `${udid}.lock`);
+};
 
 function readNum(file: string): number | undefined {
   try {
-    const n = parseInt(fs.readFileSync(file, "utf-8").replace(/\D/g, ""), 10);
-    return Number.isFinite(n) ? n : undefined;
+    const text = fs.readFileSync(file, "utf-8").trim();
+    const n = /^\d+$/.test(text) ? Number(text) : NaN;
+    return Number.isSafeInteger(n) ? n : undefined;
   } catch {
     return undefined;
   }
 }
 
+export interface ReadLockOptions {
+  withOwner?: boolean;
+  /** Supplied process table for filesystem-only tests. */
+  pidAlive?: (pid: number) => boolean;
+}
+
+export interface CustodyOptions {
+  pool?: PoolDevice[];
+  dir?: string;
+  owner?: number;
+  session?: string | null;
+  env?: NodeJS.ProcessEnv;
+  pidAlive?: (pid: number) => boolean;
+}
+
+function caller(opts: CustodyOptions): { owner: number; session: string | null } {
+  return {
+    owner: opts.owner ?? callerOwnerPid(opts.env),
+    session: opts.session === undefined ? sessionIdFromEnv(opts.env) : opts.session,
+  };
+}
+
+/** Even unreadable named metadata stays out of the pool's watch and reaper. */
+function namedDevice(udid: string, dir: string): PoolDevice | undefined {
+  const file = path.join(lockPath(udid, dir), "device.json");
+  try {
+    const value = JSON.parse(fs.readFileSync(file, "utf-8"));
+    if (value?.mode === "named" && value.udid === udid && typeof value.name === "string") return { udid, name: value.name };
+  } catch {}
+  return fs.existsSync(file) ? { udid, name: udid } : undefined;
+}
+
 /** `withOwner: false` skips the `ps` that names the owner's program: the daemon polls this. */
-export function readLock(udid: string, dir = lockDir(), opts: { withOwner?: boolean } = {}): Omit<PoolEntry, "index" | "name" | "udid"> {
+export function readLock(udid: string, dir = lockDir(), opts: ReadLockOptions = {}): Omit<PoolEntry, "index" | "name" | "udid"> {
   const p = lockPath(udid, dir);
   if (!fs.existsSync(p)) return { state: "free" };
-  const pid = readNum(path.join(p, "pid"));
+  const rawPid = readNum(path.join(p, "pid"));
+  const pid = rawPid && rawPid <= 0x7fff_ffff ? rawPid : undefined;
   let session: string | undefined;
   try { session = fs.readFileSync(path.join(p, "session"), "utf-8").trim() || undefined; } catch {}
-  const alive = isPidAlive(pid);
+  const alive = pid !== undefined && (opts.pidAlive ?? isPidAlive)(pid);
   return {
-    state: alive ? "held" : "stale",
+    // mkdir publishes the lock before its stamp. An absent or malformed pid
+    // proves nothing about liveness, even on an old directory: fail closed.
+    state: pid === undefined || alive ? "held" : "stale",
+    mode: namedDevice(udid, dir) ? "named" : "pool",
     pid,
     session,
     since: readNum(path.join(p, "since")),
@@ -174,11 +218,40 @@ export function readLock(udid: string, dir = lockDir(), opts: { withOwner?: bool
   };
 }
 
-export function poolStatus(pool = readPool(), dir = lockDir()): PoolEntry[] {
-  return pool.map((d, index) => ({ ...d, index, ...readLock(d.udid, dir) }));
+export function poolStatus(pool = readPool(), dir = lockDir(), opts: ReadLockOptions = {}): PoolEntry[] {
+  return pool.map((d, index) => ({ ...d, index, ...readLock(d.udid, dir, opts) })).filter((e) => e.mode !== "named");
 }
 
+/** Device operations take the outer operation lock first. Reaping also keeps
+ * custody locked through shutdown so a pool acquisition cannot slip in. */
+function withCustody<T>(udid: string, dir: string, fn: () => T, waitMs?: number): T {
+  return withFileLockSync(`${lockPath(udid, dir)}.custody`, fn, { waitMs, staleMs: Infinity });
+}
+
+/** Called under the shared operation lock. Re-read custody, keep acquisition
+ * excluded throughout synchronous cleanup, and remove only the stale lease
+ * just checked when cleanup returns true. Undefined means held/initializing
+ * or named; false means no stale lease was removed. Never call releaseLock
+ * inside cleanup: this function already holds its serialization. */
+export function withUnownedPoolDevice(
+  udid: string,
+  dir: string,
+  cleanup: (lock: ReturnType<typeof readLock>) => boolean,
+  opts: ReadLockOptions = {},
+): boolean | undefined {
+  return withCustody(udid, dir, () => {
+    const lock = readLock(udid, dir, { ...opts, withOwner: false });
+    if (lock.state === "held" || lock.mode === "named") return undefined;
+    return cleanup(lock) && lock.state === "stale" ? removeLock(udid, dir) : false;
+  }, 0);
+}
+
+/** Low-level legacy/reaper helper. CLI mutations must use releaseOwnedLock. */
 export function releaseLock(udid: string, dir = lockDir()): boolean {
+  return withCustody(udid, dir, () => removeLock(udid, dir));
+}
+
+function removeLock(udid: string, dir: string): boolean {
   const p = lockPath(udid, dir);
   if (!fs.existsSync(p)) return false;
   fs.rmSync(p, { recursive: true, force: true });
@@ -188,61 +261,133 @@ export function releaseLock(udid: string, dir = lockDir()): boolean {
 export interface AcquireResult {
   device: PoolDevice;
   index: number;
+  mode?: "pool" | "named";
   /** A stale lock this acquire took over: whose it was. */
   reclaimed?: number;
 }
 
 /** Take one pool simulator for `owner`; `preferred` is tried first. Null when every one is held. */
-export function acquire(opts: { pool?: PoolDevice[]; preferred?: number; owner?: number; session?: string | null; dir?: string } = {}): AcquireResult | null {
-  const pool = opts.pool ?? readPool();
-  const dir = opts.dir ?? lockDir();
-  const owner = opts.owner ?? callerOwnerPid();
-  const session = opts.session === undefined ? sessionIdFromEnv() : opts.session;
-  fs.mkdirSync(dir, { recursive: true });
+export function acquire(opts: CustodyOptions & { preferred?: number } = {}): AcquireResult | null {
+  const pool = opts.pool ?? readPool(opts.env);
   const order = pool.map((_, i) => i);
   if (opts.preferred !== undefined && opts.preferred >= 0 && opts.preferred < pool.length) {
     order.splice(order.indexOf(opts.preferred), 1);
     order.unshift(opts.preferred);
   }
   for (const i of order) {
-    const device = pool[i];
-    const lock = readLock(device.udid, dir);
-    let reclaimed: number | undefined;
-    if (lock.state === "stale") {
-      reclaimed = lock.pid;
-      releaseLock(device.udid, dir);
-    }
-    try {
-      fs.mkdirSync(lockPath(device.udid, dir));
-    } catch {
-      continue;
-    }
-    const p = lockPath(device.udid, dir);
-    fs.writeFileSync(path.join(p, "pid"), `${owner}\n`);
-    fs.writeFileSync(path.join(p, "since"), `${Math.floor(Date.now() / 1000)}\n`);
-    if (session) fs.writeFileSync(path.join(p, "session"), `${session}\n`);
-    return { device, index: i, ...(reclaimed ? { reclaimed } : {}) };
+    const got = acquireDevice(pool[i], i, "pool", opts);
+    if (got) return got;
   }
   return null;
+}
+
+/** Resolve only an exact, unique, available name; never guess between runtimes. */
+export function resolveNamedDevice<T extends PoolDevice & { available: boolean }>(name: string, devices: readonly T[]): T {
+  const matches = devices.filter((d) => d.name === name && d.available);
+  if (!matches.length) throw new Error(`no available simulator named "${name}"`);
+  if (matches.length !== 1) throw new Error(`more than one available simulator is named "${name}"; use a unique name`);
+  return matches[0];
+}
+
+export function acquireNamed(opts: CustodyOptions & { name: string; devices: readonly (PoolDevice & { available: boolean })[] }): AcquireResult | null {
+  return acquireDevice(resolveNamedDevice(opts.name, opts.devices), -1, "named", opts);
+}
+
+function acquireDevice(device: PoolDevice, index: number, mode: "pool" | "named", opts: CustodyOptions): AcquireResult | null {
+  const dir = opts.dir ?? lockDir(opts.env);
+  const { owner, session } = caller(opts);
+  if (!Number.isInteger(owner) || owner <= 0 || owner > 0x7fff_ffff) throw new Error("invalid simulator owner PID");
+  return withCustody(device.udid, dir, () => {
+    const lock = readLock(device.udid, dir, { withOwner: false, pidAlive: opts.pidAlive });
+    if (lock.state === "held" || (mode === "pool" && lock.mode === "named")) return null;
+    const reclaimed = lock.state === "stale" ? lock.pid : undefined;
+    if (lock.state === "stale") removeLock(device.udid, dir);
+    const p = lockPath(device.udid, dir);
+    try {
+      fs.mkdirSync(p);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "EEXIST") return null;
+      throw err;
+    }
+    // PID is the commit marker. A reader cannot authorize an incomplete lock.
+    // A failed initialization deliberately leaves a held, unowned lock.
+    if (mode === "named") fs.writeFileSync(path.join(p, "device.json"), JSON.stringify({ mode, udid: device.udid, name: device.name }));
+    fs.writeFileSync(path.join(p, "since"), `${Math.floor(Date.now() / 1000)}\n`);
+    if (session) fs.writeFileSync(path.join(p, "session"), `${session}\n`);
+    fs.writeFileSync(path.join(p, "pid"), `${owner}\n`);
+    return { device: { udid: device.udid, name: device.name }, index, mode, ...(reclaimed ? { reclaimed } : {}) };
+  });
+}
+
+/** The per-device lock metadata is the named registry: no shared file to lose
+ * concurrent updates to, and no named entries admitted to readPool/reap. */
+export function custodyStatus(pool = readPool(), dir = lockDir(), opts: ReadLockOptions = {}): PoolEntry[] {
+  const status = poolStatus(pool, dir, opts);
+  let files: string[];
+  try { files = fs.readdirSync(dir); } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return status;
+    throw err;
+  }
+  for (const file of files.sort()) {
+    if (!/^[A-Za-z0-9-]+\.lock$/.test(file)) continue;
+    const device = namedDevice(file.slice(0, -5), dir);
+    if (!device) continue;
+    const lock = readLock(device.udid, dir, opts);
+    if (lock.mode === "named") status.push({ ...device, index: -1, ...lock });
+  }
+  return status;
 }
 
 /**
  * The pool simulator one of these sessions holds, read without spawning
  * anything, so the daemon can ask on a timer (sim/watch.ts).
  */
-export function heldBySession(sessions: string[], pool = readPool(), dir = lockDir()): PoolEntry | undefined {
+export function heldBySession(sessions: string[], pool = readPool(), dir = lockDir(), opts: ReadLockOptions = {}): PoolEntry | undefined {
   if (!sessions.length) return undefined;
   for (const [index, d] of pool.entries()) {
-    const lock = readLock(d.udid, dir, { withOwner: false });
-    if (lock.state === "held" && lock.session && sessions.includes(lock.session)) return { ...d, index, ...lock };
+    const lock = readLock(d.udid, dir, { ...opts, withOwner: false });
+    if (lock.mode !== "named" && lock.pid && lock.state === "held" && lock.session && sessions.includes(lock.session)) return { ...d, index, ...lock };
   }
   return undefined;
 }
 
 /**
- * The simulator this caller holds: a held lock whose owner is our owner, or
- * whose session is ours. The default target of every per-device command.
+ * Session identity wins over a shared process owner. PID-only legacy/human
+ * callers retain their fallback when one side has no session identity.
  */
-export function heldByCaller(status = poolStatus(), owner = callerOwnerPid(), session = sessionIdFromEnv()): PoolEntry | undefined {
-  return status.find((e) => e.state === "held" && (e.pid === owner || (!!session && e.session === session)));
+export function heldByCaller(status?: PoolEntry[], owner?: number, session?: string | null, opts: CustodyOptions = {}): PoolEntry | undefined {
+  const identity = caller({ ...opts, ...(owner === undefined ? {} : { owner }), ...(session === undefined ? {} : { session }) });
+  const entries = status ?? custodyStatus(opts.pool ?? readPool(opts.env), opts.dir ?? lockDir(opts.env), { withOwner: false, pidAlive: opts.pidAlive });
+  return entries.find((e) => owns(e, identity.owner, identity.session));
+}
+
+function owns(entry: Pick<PoolEntry, "state" | "pid" | "session">, owner: number, session: string | null): boolean {
+  if (entry.state !== "held" || !entry.pid) return false;
+  if (entry.session && session) return entry.session === session;
+  return entry.pid === owner;
+}
+
+/** Re-read under the caller's operation lock immediately before every mutable
+ * command, including explicit --udid. This assertion does not serialize I/O. */
+export function assertOwnedTarget(udid?: string, opts: CustodyOptions = {}): PoolEntry {
+  const dir = opts.dir ?? lockDir(opts.env);
+  const pool = opts.pool ?? readPool(opts.env);
+  const { owner, session } = caller(opts);
+  const id = udid ?? heldByCaller(undefined, owner, session, { ...opts, pool, dir })?.udid;
+  if (!id) throw new Error("this session holds no simulator; run cast sim acquire first");
+  const lock = readLock(id, dir, { withOwner: false, pidAlive: opts.pidAlive });
+  if (!owns(lock, owner, session)) throw new Error(`simulator ${id} is not held by this session; acquire it before changing it`);
+  const index = pool.findIndex((d) => d.udid === id);
+  const device = namedDevice(id, dir) ?? pool[index] ?? { udid: id, name: id };
+  return { ...device, index: lock.mode === "named" ? -1 : index, ...lock };
+}
+
+/** Never release another session's lease, even when it shares our parent PID.
+ * Keep the CLI operation lock held through shutdown and this removal. */
+export function releaseOwnedLock(udid: string, opts: CustodyOptions = {}): boolean {
+  const dir = opts.dir ?? lockDir(opts.env);
+  return withCustody(udid, dir, () => {
+    assertOwnedTarget(udid, { ...opts, dir });
+    return removeLock(udid, dir);
+  });
 }

@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { foreignSessionWriter, foreignWriterScreen, ForeignWriterHoldError, parsePsRows, PS_ROWS_ARGS } from "./foreignSessionWriter.js";
+import { foreignSessionWriter, foreignWriterScreen, ForeignWriterHoldError, parsePsRows, readPsRows } from "./foreignSessionWriter.js";
 import { functionBlock } from "./test-helpers/sourceRegion.js";
 
 const SID = "0a671390-b53d-4050-9ab0-c17416ea0f7a";
@@ -14,7 +14,7 @@ const PS = [
   `    1     0 ??       /sbin/launchd`,
   `  900     1 ??       /Users/x/.bun/bin/bun /Users/x/.codecast/cli/main.ts _daemon`,
   // Codecast's own resume pane: per-session tmux server, shell, agent.
-  `12262     1 ??       /opt/homebrew/bin/tmux -L cast-cc-resume-outreach-0a671390 new-session -d -x 220 -y 50 -s cc-resume-outreach-0a671390`,
+  `12262     1 ??       /opt/homebrew/bin/tmux -L cast-cc-resume-server-0a671390 new-session -d -x 220 -y 50 -s cc-resume-server-0a671390`,
   `12263 12262 ttys000  -bash`,
   `12291 12263 ttys000  /Users/x/.codecast/bin/claude --resume ${SID} --model opus`,
   // Codecast's Claude SDK host.
@@ -78,7 +78,7 @@ describe("found on the live process table", () => {
     const pid = Number(out.trim());
     try {
       await new Promise((r) => setTimeout(r, 300));
-      const rows = parsePsRows(execFileSync("ps", PS_ROWS_ARGS, { encoding: "utf8" }));
+      const rows = await readPsRows();
       // No controlling terminal: "??" on macOS, "?" on Linux.
       expect(rows.find((r) => r.pid === pid)?.tty).toMatch(/^\?\??$/);
       expect(foreignSessionWriter(rows, SID, process.pid)?.pid).toBe(pid);

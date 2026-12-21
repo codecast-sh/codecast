@@ -38,7 +38,7 @@ export function OpenLinkItems({ href, openLabel = "Open" }: { href: string; open
     <>
       <CtxItem icon={ExternalLink} onSelect={() => navigateHere(href)}>{openLabel}</CtxItem>
       {canOpenBeside() && (
-        <CtxItem icon={Columns2} onSelect={() => openIn("split", href)}>Open beside</CtxItem>
+        <CtxItem icon={Columns2} onSelect={() => openIn("split", href)}>Open in new pane</CtxItem>
       )}
       <CtxItem icon={PanelTop} onSelect={() => openIn("tab", href)}>Open in new tab</CtxItem>
       <CtxItem icon={AppWindow} onSelect={() => desktop ? openIn("window", href) : window.open(href, "_blank")}>

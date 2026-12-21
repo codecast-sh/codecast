@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { parseDecideOption, parseImpact, pickDecisionTarget, looksLikeDecisionId, describeResolution, formatDecisionList, formatAge, formatSpan, isStaleDecision, parseAnswerSpec, parseDecideSpec, parseOptionBodyArg, parseOptionPageArg, pageRefToSlug, attachOptionPages, parseAnsweredSince, formatAnsweredList, formatCalibration, answeredVerdict, type DecideOption, type DecisionRow } from "./decideCommand.js";
+import { parseDecideOption, parseImpact, pickDecisionTarget, looksLikeDecisionId, describeResolution, formatDecisionList, notOpenMessage, formatAge, formatSpan, isStaleDecision, parseAnswerSpec, parseDecideSpec, parseOptionBodyArg, parseOptionPageArg, pageRefToSlug, attachOptionPages, formatAnsweredList, formatCalibration, answeredVerdict, printPreview, type DecideOption, type DecisionRow } from "./decideCommand.js";
+import { parseAnsweredSince } from "./decideStale.js";
 
 describe("cast decide option parsing", () => {
   it("keeps a bare label as a label", () => {
@@ -102,6 +103,11 @@ describe("cast decide ls formatting", () => {
     expect(text).not.toContain("→ 1.");
   });
 
+  it("says who parked an open decision, on what, and why, so an agent does not ask it again", () => {
+    const text = formatDecisionList([row({ parks: [{ by: "Ada", on: { kind: "task", ref: "ct-12", title: "Pricing experiment" }, note: "waiting for the pricing experiment" }] })]);
+    expect(text).toContain("parked by Ada until ct-12 finishes (Pricing experiment): waiting for the pricing experiment");
+  });
+
   it("marks the default of an open advisory decision", () => {
     const now = 1 + 5 * 60_000;
     const text = formatDecisionList([row({ blocking: false, default_option: 0 })], now);
@@ -112,6 +118,14 @@ describe("cast decide ls formatting", () => {
   it("describes a free-text answer and a withdrawal", () => {
     expect(describeResolution(row({ status: "answered", answer_text: "neither, merge them" }))).toBe("answered: neither, merge them");
     expect(describeResolution(row({ status: "withdrawn" }))).toBe("withdrawn");
+  });
+
+  it("refuses an answer to a card still with its readers without telling the agent to act on an answer", () => {
+    const text = notOpenMessage(row({ status: "checking" }));
+    expect(text).toContain("still with its readers");
+    expect(text).toContain("nothing was recorded");
+    expect(text).not.toContain("Act on that answer");
+    expect(notOpenMessage(row({ status: "answered", answer_text: "ship" }))).toContain("Act on that answer");
   });
 
   it("shows how far the session has run past an open ask", () => {
@@ -350,6 +364,52 @@ describe("cast decide answer from a plain shell on the wire", () => {
   });
 });
 
+describe("cast decide show names its task's status now", () => {
+  const SITE = "https://x.test";
+  const realFetch = globalThis.fetch;
+  const realLog = console.log;
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+    console.log = realLog;
+  });
+
+  // Polish round 7: sd-5132 printed "(at in_review)", the station it was posted at, for a task long done.
+  it("prints the task's current status, not the one the card was posted at", async () => {
+    globalThis.fetch = (async () => new Response(JSON.stringify({
+      decision: { short_id: "sd-1", kind: "single", options: [{ label: "A" }], status: "answered", station: "in_review" },
+      task: { short_id: "ct-9", title: "Ship it", status: "done" },
+    }), { status: 200 })) as unknown as typeof fetch;
+    const out: string[] = [];
+    console.log = (...a: unknown[]) => { out.push(a.join(" ")); };
+    const { Command } = await import("commander");
+    const { registerDecideCommand } = await import("./decideCommand.js");
+    const program = new Command();
+    program.exitOverride();
+    registerDecideCommand(program, { getCliEndpoint: () => ({ siteUrl: SITE, apiToken: "t" }), detectCurrentSessionId: () => "s1" } as any);
+    await program.parseAsync(["node", "cast", "decide", "show", "sd-1"]);
+    const line = out.find((l) => l.includes("ct-9"))!;
+    expect(line).toContain("Ship it (done)");
+    expect(line).not.toContain("in_review");
+  });
+
+  // Polish round 8: a CLI-edit card's "CI files it edits" and the reviewer's question never printed.
+  it("prints the card's context", async () => {
+    globalThis.fetch = (async () => new Response(JSON.stringify({
+      decision: { short_id: "sd-1", kind: "single", options: [{ label: "A" }], status: "pending", context_md: "CI files it edits: .github/workflows/ci.yml\n\nShould CI run it?" },
+    }), { status: 200 })) as unknown as typeof fetch;
+    const out: string[] = [];
+    console.log = (...a: unknown[]) => { out.push(a.join(" ")); };
+    const { Command } = await import("commander");
+    const { registerDecideCommand } = await import("./decideCommand.js");
+    const program = new Command();
+    program.exitOverride();
+    registerDecideCommand(program, { getCliEndpoint: () => ({ siteUrl: SITE, apiToken: "t" }), detectCurrentSessionId: () => "s1" } as any);
+    await program.parseAsync(["node", "cast", "decide", "show", "sd-1"]);
+    expect(out).toContain("  CI files it edits: .github/workflows/ci.yml");
+    expect(out).toContain("  Should CI run it?");
+  });
+});
+
 describe("cast decide ls --answered-since", () => {
   const now = Date.parse("2026-10-24T12:00:00Z");
   it("takes epoch ms, a span back from now, or an ISO time", () => {
@@ -444,6 +504,7 @@ describe("cast decide pass --to and escalate on the wire", () => {
 describe("cast decide --category outside the vocabulary", () => {
   const SITE = "https://x.test";
   const calls: string[] = [];
+  const bodies: any[] = [];
   const realFetch = globalThis.fetch;
   const realError = console.error;
   const realExit = process.exit;
@@ -453,8 +514,10 @@ describe("cast decide --category outside the vocabulary", () => {
   beforeEach(() => {
     calls.length = 0;
     errors = [];
-    globalThis.fetch = (async (url: string | URL | Request) => {
+    bodies.length = 0;
+    globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
       calls.push(String(url).slice(SITE.length));
+      if (typeof init?.body === "string") bodies.push(JSON.parse(init.body));
       return new Response(JSON.stringify({ decisions: [] }), { status: 200 });
     }) as typeof fetch;
     console.error = (...args: unknown[]) => { errors.push(args.map(String).join(" ")); };
@@ -486,6 +549,25 @@ describe("cast decide --category outside the vocabulary", () => {
     await expect(run("edit", "sd-7", "--category", "deploy")).rejects.toThrow("exit 1");
     expect(calls.filter((c) => c === "/cli/decide")).toEqual([]);
     expect(errors.join("\n")).toContain("--category deploy is not a category");
+  });
+
+  it("an edit with --to is refused before any request instead of dropping the recipient", async () => {
+    await expect(run("edit", "sd-7", "--to", "@ashot", "--question", "Ship it?")).rejects.toThrow("exit 1");
+    expect(calls).toEqual([]);
+    expect(errors.join("\n")).toContain("cast decide edit cannot change who answers");
+    expect(errors.join("\n")).toContain("cast decide pass <sd-N> --to <person>");
+  });
+
+  it("an edit with --proposal is refused too", async () => {
+    await expect(run("edit", "sd-7", "--proposal", "xp-3", "--question", "Apply?")).rejects.toThrow("exit 1");
+    expect(errors.join("\n")).toContain("cannot change --proposal");
+    expect(calls).toEqual([]);
+  });
+
+  it("an edit with --line reshapes the card into a one-line answer in place", async () => {
+    await run("edit", "sd-7", "--line", "Your email");
+    const edit = bodies.find((b) => b.action === "edit");
+    expect(edit).toMatchObject({ decision_id: "sd-7", kind: "form", form: { fields: [{ key: "answer", label: "Your email", type: "text" }] } });
   });
 });
 
@@ -520,5 +602,23 @@ describe("the cards' confidence against their answers", () => {
   it("says so while no answered card carries a confidence", () => {
     expect(formatCalibration([row("Ship it", "ship")])).toBe("No answered card carries a confidence yet (1 recommended without one).");
     expect(formatCalibration([])).toBe("No answered card carries a confidence yet.");
+  });
+});
+
+describe("cast decide question read-back", () => {
+  const capture = (fn: () => void): string => {
+    const lines: string[] = [];
+    const log = console.log;
+    console.log = (...a: unknown[]) => void lines.push(a.join(" "));
+    try { fn(); } finally { console.log = log; }
+    return lines.join("\n");
+  };
+
+  it("reads back a question that was set", () => {
+    expect(capture(() => printPreview("Do we retry a declined card?", [], undefined, undefined, undefined, undefined))).toContain('alone, among dozens: "Do we retry a declined card?"');
+  });
+
+  it("stays quiet on an edit that leaves the question alone", () => {
+    expect(capture(() => printPreview(undefined, [], undefined, "x".repeat(300), undefined, "kept"))).not.toContain("among dozens");
   });
 });

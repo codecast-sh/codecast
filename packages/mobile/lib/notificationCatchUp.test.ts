@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { knownServers, pushServerTarget } from "./pushServer";
+import { resolveServerList, withServer, withStamp } from "./serverList";
 import {
   EMPTY_WATERMARK,
   MAX_REMEMBERED_KEYS,
@@ -10,6 +12,7 @@ import {
   planCatchUp,
   readPushStamp,
   recordDelivered,
+  replayedData,
   saveWatermark,
   watermarkStorageKey,
 } from "./notificationCatchUp";
@@ -201,5 +204,44 @@ describe("readPushStamp", () => {
     // cannot advance the watermark.
     expect(readPushStamp({ conversationId: "c1" })).toBeNull();
     expect(readPushStamp(undefined)).toBeNull();
+  });
+});
+
+// A replayed copy is what a tap on a catch-up banner reads. The ring stores the
+// push before the server's stamp goes on, so the stamp comes with the entry, and
+// an older server that sends none gets the active server's: a catch-up reads
+// from the server the app is on, so the copy is that server's.
+describe("replayedData", () => {
+  const BUILD = "https://convex.codecast.sh";
+  const OWN = "https://own.example.com";
+  const list = withStamp(
+    withServer(withStamp(resolveServerList(null, null, null, BUILD), null, "convex.codecast.sh", BUILD), OWN, null, BUILD, "own.example.com"),
+    null,
+    "convex.codecast.sh",
+    BUILD,
+  );
+  const tapOn = (data: unknown, activeUrl: string) => pushServerTarget((data as { server?: unknown }).server, knownServers(list, BUILD), activeUrl);
+
+  test("the server's stamp rides the copy with the stamp the live push carries", () => {
+    const data = replayedData({ ...missed(4), server: "convex.codecast.sh", data: { conversationId: "c1" } }, "own.example.com");
+    expect(data).toMatchObject({ conversationId: "c1", server: "convex.codecast.sh", notificationKey: "e1.4", notificationSeq: 4, notificationEpoch: "e1" });
+  });
+
+  test("a tap on A's replayed banner after switching to B switches back and acts on nothing here", () => {
+    const data = replayedData({ ...missed(4), server: "convex.codecast.sh", data: { conversationId: "c1" } }, "convex.codecast.sh");
+    expect(tapOn(data, OWN)).toMatchObject({ kind: "switch", url: BUILD, isDefault: true });
+    expect(tapOn(data, BUILD)).toEqual({ kind: "here" });
+  });
+
+  test("an entry from an older server is stamped with the server the app was on", () => {
+    const data = replayedData({ ...missed(4), data: { conversationId: "c1" } }, "own.example.com");
+    expect(data.server).toBe("own.example.com");
+    expect(tapOn(data, BUILD)).toMatchObject({ kind: "switch", url: OWN });
+    // A null stamp (the deployment does not know its address) is no stamp.
+    expect(replayedData({ ...missed(4), server: null }, "own.example.com").server).toBe("own.example.com");
+  });
+
+  test("the entry's own stamp wins over the fallback and over any in its data", () => {
+    expect(replayedData({ ...missed(4), server: "a.test", data: { server: "x.test" } }, "b.test").server).toBe("a.test");
   });
 });

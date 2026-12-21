@@ -32,7 +32,9 @@ export const LINE_DEPLOY_GRAPH = "line-deploy";
 
 /** The `[line.deploy]` section of a line profile (line-profile.md LP2). */
 export type LineDeployProfile = {
-  /** The team's deploy path (the send step), run from the checkout's root. $sha, $deploy and $actor expand. */
+  /** The team's deploy path (the send step), run from the checkout's root, or from a clean worktree at the deploy's
+   *  commit when the checkout's HEAD does not hold it on the default branch (deployAtCommit.ts). $sha, $deploy and
+   *  $actor expand. */
   command: string | null;
   /** The surface or environment its markers report ("backend", "production"): how the marker finds the deploy it finishes. */
   target: string | null;
@@ -69,3 +71,107 @@ export const normalizeRoleHandle = (s: string | null | undefined): string | null
   const t = (s ?? "").trim().replace(/^@/, "").toLowerCase();
   return t || null;
 };
+
+// A line that says nothing of why a step failed: a warning, a stack frame, a caret under a quoted line, a runtime's
+// version banner, a cut marker, a frame's tail a cut left, the bare exit code, a runner's line that only repeats the last line as
+// it exited ("exited 1: ...") or only says the run failed ("==> run dp-N: failed"), and a wrapper's line that only says what it ran failed (npm's
+// lifecycle and boilerplate lines, bun's and yarn's "exited with code", make's "Error 1").
+const NOISE = /^(?:(?:npm )?warn\b|warning\b|==> run \S+: failed$|exited \d+: |at\s|\^+$|node\.js v\d|.*characters cut …$|exited \d+$|npm (?:err!?|error) |error:? (?:script|command) ["'`]?\S+["'`]? (?:exited|failed)\b|error command failed\b|elifecycle\b|make(?:\[\d+\])?: \*\*\*|command failed with exit code\b|<anonymous|\S+:\d+$|\S*:\d+:\d+\)$|.*\([^()\s]+:\d+:\d+\)$|[-=_*#.\s]+$)/i;
+const CAUSE = /\b(?:required|not found|denied|missing|unauthori[sz]ed|forbidden|permission|no such|not set|expired|already in flight|still waiting|error|failed|fatal|cannot|could not|refused)\b/i;
+const CAUSE_MAX = 240;
+
+/**
+ * The one line of a failed step's output that says why (deploys.md DP9): the last line that names what it needed or an
+ * error, nearest the end where the failure is, else the last line that is no warning or stack frame; never the
+ * warnings and frames a tool prints around it, nor a wrapper's line that only says the command it ran failed. Cut to
+ * one line. Null for output with nothing to say.
+ */
+export function deployCauseLine(output: string | null | undefined): string | null {
+  // eslint-disable-next-line no-control-regex
+  const lines = (output ?? "").replace(/\x1b\[[0-9;]*m/g, "").split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !NOISE.test(l));
+  const line = lines.filter((l) => CAUSE.test(l)).pop() ?? lines[lines.length - 1];
+  if (!line) return null;
+  return line.length > CAUSE_MAX ? `${line.slice(0, CAUSE_MAX - 1)}…` : line;
+}
+
+/**
+ * A deploy note's headline: its first line when that already names the cause ("Stopped at Send: <cause>"), else
+ * "Stopped at <step>: <cause>" from the log under it, for a note written before the stop named its cause.
+ */
+export function deployNoteHeadline(note: string | null | undefined): string | null {
+  const text = (note ?? "").trim();
+  if (!text) return null;
+  const [first, ...rest] = text.split("\n");
+  // A stop whose named cause says nothing (a note written while a runner's "==> run dp-N: failed" read as the cause)
+  // reads its cause from the log under it again.
+  const stop = first.match(/^(Stopped at [^.:]+)(?:\.|: (.*))?$/);
+  if (!stop) return deployCauseLine(first) ?? first.trim();
+  if (stop[2] && deployCauseLine(stop[2])) return first.trim();
+  const cause = deployCauseLine(rest.join("\n"));
+  return cause ? `${stop[1]}: ${cause}` : `${stop[1]}.`;
+}
+
+/**
+ * How far a line's deploy target is behind main (ct-114502): the sha production runs, as its live reader (a health or
+ * version endpoint) last read it or else its last live deploy, the commits on main after it that touch the target,
+ * and the deploys that failed since it went live, the newest first with the line that says why.
+ */
+export type DeployTargetBehind = {
+  target: string;
+  repository: string;
+  live_sha: string | null;
+  /** When the live reader read live_sha; null when it came from the last live deploy. */
+  read_at: number | null;
+  /** Commits on main after live_sha that touch the target; null when live_sha is not a commit codecast has read on main. */
+  behind: number | null;
+  head_sha: string | null;
+  failed: number;
+  failures: Array<{ short_id: string; sha: string | null; at: number; reason: string | null }>;
+};
+
+/** The steps of a deploy that push a commit out. Gate reads a verdict and Live a health check; neither pushes. */
+export const PUSHING_STEPS: ReadonlySet<string> = new Set(["send", "rollout"]);
+
+/**
+ * Whether a deploy can no longer push a commit, so a rollback queued behind it (waits_for) may run: none of its
+ * pushing steps is running, and it is closed (live, failed, cancelled, or gone) or its Roll out has finished. A step
+ * the runner has not started stays pending, and a cancelled run starts none, so a deploy cancelled before its Send
+ * began, or between its Send and its Roll out, reads as done at once. Shared by the CLI's wait and the server's check.
+ */
+export function deployCannotPush(d: { status?: string | null; steps?: ReadonlyArray<{ id: string; status: string }> | null } | null | undefined): boolean {
+  if (!d) return true;
+  const steps = d.steps ?? [];
+  if (steps.some((s) => PUSHING_STEPS.has(s.id) && s.status === "running")) return false;
+  if (d.status !== "requested" && d.status !== "running") return true;
+  return steps.some((s) => s.id === "rollout" && (s.status === "completed" || s.status === "failed"));
+}
+
+/**
+ * Whether a pause may cancel a deploy a machine runs: one still requested, or running with no pushing step running
+ * or entered (its CLI said it was about to run that step's command before the runner marked the step running), and
+ * its Roll out not begun. Cancelling closes the row and stops its run, so nothing it has not pushed goes out. A deploy
+ * that is past this point when the pause lands is cancelled as it enters its next step (deploys.report `entering`).
+ */
+export function pauseMayCancel(d: { status?: string | null; entered?: string | null; steps?: ReadonlyArray<{ id: string; status: string }> | null }): boolean {
+  if (d.status === "requested") return true;
+  if (d.status !== "running") return false;
+  const steps = d.steps ?? [];
+  if (steps.some((s) => PUSHING_STEPS.has(s.id) && s.status === "running")) return false;
+  if (d.entered && PUSHING_STEPS.has(d.entered) && !steps.some((s) => s.id === d.entered && (s.status === "completed" || s.status === "failed"))) return false;
+  return !steps.some((s) => s.id === "rollout" && s.status !== "pending");
+}
+
+/**
+ * The exit a deploy's send command uses for "gave up before sending anything; try this commit again" (EX_TEMPFAIL):
+ * the CLI release's CI verdict never came (infra, or its wait ran out), and a rerun of that CI may still pass the
+ * commit. Such a failure is not a tried commit, so the automatic deploys do not hold it back (convex deploySendHold.ts
+ * deployRan): the runner reports no `sent` for it.
+ */
+export const SEND_NOTHING_SENT = 75;
+
+/**
+ * The exit a deploy's send command uses for "its commit's CI ended red, so nothing was released": the CLI release cut
+ * the commit while CI ran (start = "merge") and CI then failed it. The deploy fails and holds that commit like any
+ * tried send, but CI's red is its own report, so the Returned station files no deploy regression for it.
+ */
+export const SEND_CI_RED = 78;

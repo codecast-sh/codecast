@@ -145,6 +145,32 @@ function toolInstalls(): { files: string[]; dirs: string[] } {
   return { files: [...files].filter(under), dirs: [...dirs] };
 }
 
+/**
+ * The Claude Code executable an agent run starts. A launcher script in front
+ * of the native install (one that execs the newest of
+ * ~/.local/share/claude/versions) finds that install through $HOME, which
+ * the run replaces with its own, and the sandbox closes ~/.local/share as
+ * well, so under the launcher every rep found no version and crashed. A
+ * script is looked past, to the newest native version, which the sandbox
+ * lets the run read as a single file.
+ */
+export function claudeExecutable(): string {
+  const entry = (process.env.PATH ?? "").split(":").map((d) => d && path.join(d, "claude")).find((p) => p && fs.existsSync(p));
+  if (!entry) return "claude";
+  const real = realOf(entry);
+  const head = Buffer.alloc(2);
+  const fd = fs.openSync(real, "r");
+  try { fs.readSync(fd, head, 0, 2, 0); } finally { fs.closeSync(fd); }
+  if (head.toString("latin1") !== "#!") return real;
+  const versions = path.join(realHome(), ".local", "share", "claude", "versions");
+  const semver = (v: string) => v.split(".").map(Number);
+  const newest = (fs.existsSync(versions) ? fs.readdirSync(versions) : [])
+    .filter((v) => /^\d+\.\d+\.\d+$/.test(v) && fs.statSync(path.join(versions, v)).size > 0)
+    .sort((a, b) => semver(a).reduce((d, x, i) => d || x - semver(b)[i]!, 0))
+    .at(-1);
+  return newest ? path.join(versions, newest) : real;
+}
+
 /** The evals data home (packages/evals paths.ts evalsHome): labels, every freeze, other reps' runs. */
 const evalsHome = (): string => process.env.CODECAST_EVALS_HOME || path.join(realHome(), ".local", "share", "codecast", "evals");
 
@@ -200,7 +226,7 @@ export function scratchSandbox(run: string, o: { guard: string; serve?: string; 
   // checkout's real .env or a cloud login, when the replayed work runs project code.
   const hidden = [...credentialDirs(), ...(process.env.DRY_RUN_HIDE ?? "").split(":").filter(Boolean)].map(realOf);
   const tools = toolInstalls();
-  const files = [...new Set([...tools.files, ...(o.readFiles ?? []).map(realOf)])];
+  const files = [...new Set([...tools.files, ...(o.readFiles ?? []).map(realOf), claudeExecutable()].filter(path.isAbsolute))];
   const deny = (o.deny ?? []).map((d) => path.resolve(d));
   const readable = [...new Set([...tools.dirs, ...(o.read ?? [])].map(realOf))];
   const closed = closedHomes();

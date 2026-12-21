@@ -1,4 +1,4 @@
-import { useState, useRef, useMemo, Suspense } from "react";
+import { useState, useRef, useMemo, useCallback, Suspense } from "react";
 import { useMountEffect } from "../hooks/useMountEffect";
 import { useDragGatedLayoutPersist } from "../hooks/useDragGatedLayoutPersist";
 import { useWatchEffect } from "../hooks/useWatchEffect";
@@ -26,7 +26,11 @@ import { getRelativePath } from "@codecast/shared/render";
 import { shareTokenArg } from "../lib/shareTokenScope";
 import { devRenderCount } from "../lib/devRenderCount";
 import { requestFilePathMenu } from "../lib/filePathMenu";
-import { filePathHref } from "../lib/filePathLinks";
+import { filePathHref, type FilePathContextValue } from "../lib/filePathLinks";
+import { useConversationOwnerDevice } from "../hooks/useConversationOwnerDevice";
+import { inferHomeDir } from "../lib/utils";
+import { firstChangedLine, gitRefForDiffBase } from "../lib/filesPane";
+import { OpenInEditorButton } from "./OpenInEditorButton";
 import { keyBelongsElsewhere } from "../shortcuts/keyOwnership";
 import { matchesAction } from "../shortcuts";
 import { useFollowSurface } from "../hooks/useFollowSurface";
@@ -58,6 +62,8 @@ export interface ConversationDiffLayoutProps {
   targetMessageId?: string;
   targetNonce?: number;
   isJumpingToTarget?: boolean;
+  /** ConversationViewProps.liveTail: the messages are the store's live tail. */
+  liveTail?: boolean;
   onTargetSettled?: ConversationViewProps["onTargetSettled"];
   isOwner?: boolean;
   guest?: boolean;
@@ -114,6 +120,7 @@ export function ConversationDiffLayout({
   targetMessageId,
   targetNonce,
   isJumpingToTarget,
+  liveTail,
   onTargetSettled,
   onClearHighlight,
   isOwner,
@@ -149,16 +156,14 @@ export function ConversationDiffLayout({
   const conversationRef = useRef<ConversationViewHandle>(null);
   const commentRailW = useInboxStore((s) => (conversation ? s.commentRailWidth[conversation._id] ?? 0 : 0));
 
-  const {
-    changes,
-    nextChange,
-    prevChange,
-    toggleDiffMode,
-    toggleFileTree,
-    clearSelection,
-    setChanges,
-    diffPanelOpen,
-  } = useDiffViewerStore();
+  const changes = useDiffViewerStore((s) => s.changes);
+  const diffPanelOpen = useDiffViewerStore((s) => s.diffPanelOpen);
+  const nextChange = useDiffViewerStore((s) => s.nextChange);
+  const prevChange = useDiffViewerStore((s) => s.prevChange);
+  const toggleDiffMode = useDiffViewerStore((s) => s.toggleDiffMode);
+  const toggleFileTree = useDiffViewerStore((s) => s.toggleFileTree);
+  const clearSelection = useDiffViewerStore((s) => s.clearSelection);
+  const setChanges = useDiffViewerStore((s) => s.setChanges);
   const hideDiff = hideDiffProp || (!!diffOnlyWithChanges && changes.length === 0);
 
   // Every change of the session, materialized server-side at ingest and
@@ -297,6 +302,7 @@ export function ConversationDiffLayout({
     targetMessageId,
     targetNonce,
     isJumpingToTarget,
+    liveTail,
     onTargetSettled,
     isOwner,
     guest,
@@ -336,7 +342,7 @@ export function ConversationDiffLayout({
             <ConversationView {...conversationViewProps} />
           </TabsContent>
           <TabsContent value="diff" className="flex-1 overflow-auto m-0">
-            <DiffPane conversation={conversation} />
+            <DiffPane conversation={conversation} foreign={!isOwner || guest} />
           </TabsContent>
         </Tabs>
       </div>
@@ -384,7 +390,7 @@ export function ConversationDiffLayout({
             </div>
             {/* Diff Content */}
             <div className="flex-1 h-full min-w-0">
-              <DiffPane conversation={conversation} />
+              <DiffPane conversation={conversation} foreign={!isOwner || guest} />
             </div>
           </div>
         </Panel>
@@ -420,9 +426,17 @@ const BASE_EMPTY: Record<DiffBase, string> = {
   review: "Nothing changed since your review",
 };
 
-export function DiffPane({ conversation }: { conversation?: ConversationData }) {
+export function DiffPane({ conversation, foreign }: { conversation?: ConversationData; foreign?: boolean }) {
   const conversationId = conversation?._id;
   const gitRoot = conversation?.git_root;
+  // The conversation's file context, as its transcript links have it
+  // (hooks/useToolResultMaps), with paths relative to the checkout root: a
+  // changed file opens on the session's machine, never a same-named local path.
+  const deviceId = useConversationOwnerDevice(conversationId);
+  const fileCtx = useMemo<FilePathContextValue>(
+    () => ({ deviceId, base: gitRoot ?? undefined, home: inferHomeDir([gitRoot ?? undefined]), gitRoot, conversationId: conversationId ? String(conversationId) : null, foreign: !!foreign }),
+    [deviceId, gitRoot, conversationId, foreign],
+  );
   const { selectedChangeIndex, rangeStart, rangeEnd, changes, selectedFile, focusNonce, bodies, missingBodies, setDiffBase } = useDiffViewerStore();
   const ui = useTrackedStore([
     (s) => (conversationId ? s.clientState.ui?.diff_base?.[conversationId] : undefined),
@@ -507,6 +521,23 @@ export function DiffPane({ conversation }: { conversation?: ConversationData }) 
     </div>
   ) : null;
 
+  // Each file's "Edit": the local file in the editor beside, at its first
+  // changed line, with the editor's own diff against the git ref this base
+  // stands for, so reviewing and editing happen in one place. A base git has
+  // no ref for (a turn, a review mark, a picked range) opens the file alone,
+  // and a deleted file has nothing to open.
+  const editRef = rangeStart !== null ? null : gitRefForDiffBase(base, changes);
+  const editRefKey = editRef ? `${editRef.ref}\n${editRef.label}` : "";
+  const fileAction = useCallback(
+    (filename: string, file: { patch?: string; status?: string }) =>
+      file.status === "removed" || file.status === "deleted" ? null : (
+        <OpenInEditorButton label="Edit" editorOnly target={{ path: filename, line: firstChangedLine(file.patch), ctx: fileCtx }} diffAgainst={editRef ?? undefined} />
+      ),
+    // editRef is keyed by its content: the changes array moves on every sync.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [fileCtx, editRefKey],
+  );
+
   if (changes.length === 0) {
     return (
       <div className="h-full w-full flex flex-col bg-background">
@@ -551,8 +582,7 @@ export function DiffPane({ conversation }: { conversation?: ConversationData }) 
     if (e.shiftKey) return;
     const path = (e.target as HTMLElement).closest<HTMLElement>("[data-diff-file]")?.dataset.diffFile;
     if (!path) return;
-    const ctx = { base: gitRoot ?? undefined, gitRoot };
-    requestFilePathMenu(e, { path, href: filePathHref(path, undefined, ctx), ctx });
+    requestFilePathMenu(e, { path, href: filePathHref(path, undefined, fileCtx), ctx: fileCtx });
   };
 
   return (
@@ -564,6 +594,7 @@ export function DiffPane({ conversation }: { conversation?: ConversationData }) 
         emptyState={<p>{rangeStart !== null ? "Nothing changed in the selected range" : BASE_EMPTY[base]}</p>}
         fileMarks={fileMarks}
         onToggleViewed={onToggleViewed}
+        fileAction={fileAction}
         focusFile={selectedFile}
         focusNonce={focusNonce}
         sidebarHeader={

@@ -43,7 +43,7 @@ if [ "$1" = +%s ]; then cat "$HOME/now"; else /bin/date "$@"; fi
 
 function run(file: string, args: string[], home: string, opts: { productionLogs?: boolean } = {}): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
-    const env: Record<string, string | undefined> = { ...process.env, HOME: home, PATH: `${home}/bin:${process.env.PATH}` };
+    const env: Record<string, string | undefined> = { ...process.env, HOME: home, CODECAST_DIR: path.join(home, ".codecast"), PATH: `${home}/bin:${process.env.PATH}` };
     // bun test sets NODE_ENV=test, which routes daemon.ts's LOG_FILE to a temp
     // path. A case about WHERE the watchdog writes must run with the production
     // routing, or it cannot see the daemon.log it is protecting.
@@ -254,7 +254,8 @@ describe.skipIf(process.platform !== "darwin")("production watchdog process", ()
       fs.writeFileSync(path.join(home, ".codecast", "daemon.pid"), String(incumbent.pid));
       fs.writeFileSync(path.join(home, ".codecast", "daemon.version"), "0.0.1");
       // Any command that goes through the preAction daemon check; `config` skips it.
-      const result = await run(process.execPath, [path.join(import.meta.dir, "main.ts"), "task", "ls"], home);
+      // As a compiled CLI, which carries a build id: one run from source never bounces.
+      const result = await run(process.execPath, ["--define", 'CODECAST_DAEMON_BUILD_ID:"cli-build"', path.join(import.meta.dir, "main.ts"), "task", "ls"], home);
       expect(result, result.stderr).toMatchObject({ code: 0 });
       expect(incumbent.exitCode).toBeNull();
       expect(incumbent.signalCode).toBeNull();

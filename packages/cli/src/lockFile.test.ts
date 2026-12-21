@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "bun:test";
+import { describe, it, expect, beforeEach, afterEach, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -111,6 +111,55 @@ describe("withFileLockSync", () => {
     expect(message).toContain("holder stamp is not written yet");
     expect(message).not.toContain("young");
     expect(fs.existsSync(lock)).toBe(true); // waited for it, did not steal it
+  });
+});
+
+// A lock released between a waiter's failed create and its look is free. Read
+// as stale, it sent the waiter into a reclaim whose rename could move a
+// newcomer's live lock aside and link it back after that newcomer had
+// released, leaving a lock nobody removes; every waiter then timed out behind
+// a live pid (real.test.ts's 8-writer claim test, red twice in CI at 10.2s).
+describe("a lock released while the waiter looks", () => {
+  // The first create on the path fails on a live holder's lock, which is then
+  // released before the waiter reads it. Records every reclaim claim taken.
+  function releaseAfterFirstCreate(): { claims: string[]; restore: () => void } {
+    fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, at: Date.now() }));
+    const realOpen = fs.openSync;
+    const claims: string[] = [];
+    let first = true;
+    const spy = spyOn(fs, "openSync").mockImplementation(((file: fs.PathLike, ...rest: unknown[]) => {
+      if (String(file).endsWith(".break")) claims.push(String(file));
+      if (String(file) === lock && first) {
+        first = false;
+        try {
+          return (realOpen as (...a: unknown[]) => number)(file, ...rest);
+        } finally {
+          fs.unlinkSync(lock);
+        }
+      }
+      return (realOpen as (...a: unknown[]) => number)(file, ...rest);
+    }) as typeof fs.openSync);
+    return { claims, restore: () => spy.mockRestore() };
+  }
+
+  it("withFileLockSync takes it at once and starts no reclaim", () => {
+    const { claims, restore } = releaseAfterFirstCreate();
+    try {
+      expect(withFileLockSync(lock, () => 7, { waitMs: 0 })).toBe(7);
+      expect(claims).toEqual([]);
+    } finally {
+      restore();
+    }
+  });
+
+  it("acquireFileLock takes it at once and starts no reclaim", async () => {
+    const { claims, restore } = releaseAfterFirstCreate();
+    try {
+      (await acquireFileLock(lock, { waitMs: 0 }))();
+      expect(claims).toEqual([]);
+    } finally {
+      restore();
+    }
   });
 });
 

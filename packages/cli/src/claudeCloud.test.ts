@@ -230,6 +230,39 @@ describe("ClaudeCloudWatcher", () => {
     expect(lists - slow).toBeGreaterThanOrEqual(10);
   });
 
+  // union-line-4's daemon logged "Claude cloud poll failed: claude cloud /v1/code/sessions 401" every 30s, forever.
+  test.each([401, 403])("a login the session list refuses (%i) is said once and not asked with again; a new login resumes", async (status) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-cloud-"));
+    let token = "old-login";
+    const asked: string[] = [];
+    const fetchImpl = (async (url: string, init?: RequestInit) => {
+      const used = String((init?.headers as Record<string, string>).Authorization).replace("Bearer ", "");
+      asked.push(`${used} ${new URL(url).pathname}`);
+      return used === "old-login" ? new Response("{}", { status }) : new Response(JSON.stringify({ data: [] }));
+    }) as unknown as typeof fetch;
+    const errors: string[] = [];
+    const w = new ClaudeCloudWatcher({ rootDir: dir, fetchImpl, readToken: async () => token });
+    w.on("error", (e: Error) => errors.push(e.message));
+    for (let i = 0; i < 20; i++) await w.poll();
+    expect(asked).toEqual(["old-login /v1/code/sessions"]);
+    expect(errors).toEqual([`claude cloud /v1/code/sessions ${status}: this machine's Claude login was refused, so the cloud poll stops until the login changes`]);
+    token = "new-login";
+    for (let i = 0; i < 3; i++) await w.poll();
+    expect(asked.slice(1)).toEqual(Array(3).fill("new-login /v1/code/sessions"));
+    expect(errors).toHaveLength(1);
+  });
+
+  test("a failure other than a refused login is reported and asked again on every pass, as before", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-cloud-"));
+    let asks = 0;
+    const w = new ClaudeCloudWatcher({ rootDir: dir, readToken: async () => "tok", fetchImpl: (async () => { asks++; return new Response("{}", { status: 503 }); }) as any });
+    const errors: string[] = [];
+    w.on("error", (e: Error) => errors.push(e.message));
+    for (let i = 0; i < 3; i++) await w.poll();
+    expect(asks).toBe(3);
+    expect(errors).toEqual(Array(3).fill("claude cloud /v1/code/sessions 503"));
+  });
+
   test("a failed send throws with the server's reason", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-cloud-"));
     const w = new ClaudeCloudWatcher({ rootDir: dir, readToken: async () => "tok", fetchImpl: (async () => new Response('{"error":{"message":"session archived"}}', { status: 409 })) as any });

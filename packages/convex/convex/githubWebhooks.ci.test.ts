@@ -8,7 +8,8 @@ import { getFunctionName } from "convex/server";
 import schema from "./schema";
 import { armedTriggerRows, makeFakeDb, schemaIndexes } from "./testDb";
 import { defaultBranchCiRun, processWorkflowRunEvent } from "./githubWebhooks";
-import { createSource, triggerSourceName } from "./ingest";
+import { createSource } from "./ingest";
+import { triggerSourceName } from "./lib/ingestScope";
 
 const TEAM = "team_1";
 const REPO = "codecast-sh/codecast";

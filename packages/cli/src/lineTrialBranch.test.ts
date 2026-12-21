@@ -14,6 +14,22 @@ const sh = (cwd: string, ...args: string[]) => {
 };
 
 describe("freshRunBranch", () => {
+  test("a branch git refuses to create names git's own reason", async () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "trial-branch-")));
+    const origin = path.join(root, "origin.git");
+    const repo = path.join(root, "repo");
+    spawnSync("git", ["init", "-q", "--bare", "-b", "main", origin]);
+    spawnSync("git", ["clone", "-q", origin, repo]);
+    for (const [k, val] of [["user.email", "t@t"], ["user.name", "t"], ["commit.gpgsign", "false"]]) sh(repo, "config", k, val);
+    fs.writeFileSync(path.join(repo, "a.txt"), "x\n");
+    sh(repo, "add", "."); sh(repo, "commit", "-qm", "base"); sh(repo, "push", "-q", "origin", "main");
+    // A lock left by a git process that died mid-write blocks the ref.
+    fs.mkdirSync(path.join(repo, ".git/refs/heads/codecast"), { recursive: true });
+    fs.writeFileSync(path.join(repo, ".git/refs/heads/codecast/onefix-ct-9.lock"), "");
+    await expect(freshRunBranch(repo, { name: "onefix" }, "ct-9")).rejects.toThrow(/Could not start codecast\/onefix-ct-9 from origin\/main: .*onefix-ct-9\.lock/);
+    fs.rmSync(root, { recursive: true, force: true });
+  }, 60_000);
+
   test("a rerun sets the earlier run's branch, its uncommitted work and its run files aside, and starts from origin/main", async () => {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "trial-branch-")));
     const origin = path.join(root, "origin.git");
@@ -48,7 +64,7 @@ describe("freshRunBranch", () => {
     fs.rmSync(root, { recursive: true, force: true });
   }, 60_000);
 
-  // Nov 20 and Nov 23: runs waiting at Queue each held a full workspace built at Start, and filled the Union line hosts' disks.
+  // Nov 20 and Nov 23: runs waiting at Queue each held a full workspace built at Start, and filled the Acme line hosts' disks.
   test("in a repo with a workspace manifest, a fresh run makes only its branch: no worktree and no workspace", async () => {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "trial-manifest-")));
     const origin = path.join(root, "origin.git");
@@ -147,6 +163,16 @@ describe("freshRunBranch", () => {
       fs.rmSync(root, { recursive: true, force: true });
     }
   }, 60_000);
+
+  test("with no lsof to read, nobody is said to be out of a tree: processesIn throws", () => {
+    const pathEnv = process.env.PATH;
+    process.env.PATH = "/nonexistent";
+    try {
+      expect(() => processesIn("/tmp/some-tree")).toThrow("Could not read which processes sit in /tmp/some-tree");
+    } finally {
+      process.env.PATH = pathEnv;
+    }
+  });
 
   test("ownersOf puts each process to the agent session it works for: its own, or the nearest ancestor's", () => {
     // ct-60857 on the box: the tips session (claude --resume, its cwd outside

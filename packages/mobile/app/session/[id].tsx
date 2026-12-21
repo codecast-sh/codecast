@@ -5,33 +5,41 @@ import { MOVE_VERBS, moveAgentOptions, sessionMoveVerbs } from '@codecast/web/li
 import { forkSessionAsAgent, sessionRowFor, switchSessionAgent } from '@codecast/web/lib/sessionAgentActions';
 import { usePinnedAgentIds } from '@codecast/web/hooks/usePinnedAgents';
 import { AccountRecoveryBanner } from '@/components/AccountRecoveryBanner';
+import { TagRequests } from '@/components/session/TagRequests';
 import { ConversationSlideOut, useConversationDrawer } from '@/components/inbox/ConversationSlideOut';
 import { StyleSheet, FlatList, ActivityIndicator, ScrollView, TouchableOpacity, Keyboard, KeyboardAvoidingView, Platform, Share, View as RNView, Image, Pressable, Modal, Animated, Easing, Dimensions, InteractionManager, type LayoutChangeEvent } from 'react-native';
 import { TextInput, Text as RNText } from '@/components/Themed';
 import { useLocalSearchParams, Stack, useRouter, useFocusEffect, router } from 'expo-router';
-import { useQuery, useMutation } from 'convex/react';
+import { useQuery, useMutation, useConvex } from 'convex/react';
 import { api } from '@codecast/convex/convex/_generated/api';
 import { Id } from '@codecast/convex/convex/_generated/dataModel';
-import { memo, useState, useCallback, useEffect, useRef, useMemo, type ReactNode } from 'react';
+import { memo, useState, useCallback, useContext, useEffect, useRef, useMemo, type ReactNode } from 'react';
 import * as Haptics from 'expo-haptics';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import Feather from '@expo/vector-icons/Feather';
 import { mixColor } from '@/lib/solColor';
-import { showNotice } from '@/lib/undoBar';
+import { holdKill, showNotice } from '@/lib/undoBar';
+import { useUndoBarAnchor } from '@/hooks/useUndoBarAnchor';
+import { useAndroidImeInset } from '@/hooks/useAndroidImeInset';
 import { copyToClipboard } from '@/lib/clipboard';
 import { useActiveTeamFeature } from '@/lib/teamFeatures';
 import { usePolicyRefusal } from '@codecast/web/lib/managedPolicy';
 import { AgentLogoSvg } from '@/components/AgentLogo';
+import { ProfileBadge } from '@/components/SessionAgentBadge';
+import { useSessionProfile } from '@/hooks/useSessionProfile';
 import { ConversationSkeleton } from '@/components/SkeletonLoader';
 import { MobileAgentSpeaker, MobileIdentityFace, MobileSessionIdentityLine, useSessionIdentityRow } from '@/components/identity';
 import { RoleFace } from '@/components/org/RoleFace';
+import { SessionFlowContext } from '@/components/flow/FlowContext';
 import { useInboxStore, isConvexId, retryPendingSend } from '@codecast/web/store/inboxStore';
 import { CODECAST_BASE_URL, sharePath } from '@codecast/shared/entities';
 import { sessionIdentity } from '@codecast/web/lib/sessionIdentity';
-import { extractSessionImages, mergeSessionImages, type SessionImageEntry } from '@codecast/web/lib/sessionImages';
+import { teamShareState } from '@codecast/web/lib/teamFeedRows';
+import { teamVisibilityFor } from '@codecast/web/lib/teamVisibility';
+import { extractSessionImages, mergeSessionImages } from '@codecast/web/lib/sessionImages';
 import { isResentCopyOfSentMessage } from '@codecast/web/lib/staleDraft';
-import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
-import { pollCardAnswers, pollClosedLabel, typedPollAnswerTexts, pollDeadline, POLL_TIMED_OUT } from '@codecast/web/lib/pollPayload';
+import { typedPollAnswerTexts } from '@codecast/web/lib/pollPayload';
+import { AskUserQuestionBlock } from '@/components/session/AskUserQuestionCard';
 import { useComposerField, nativeComposerText } from '@/lib/composerField';
 import { ImageGallery } from '@/components/ImageGallery';
 import { isTrustedImageSrc } from '@/lib/convex';
@@ -45,6 +53,7 @@ import { buildNavigatorRows, sampleTicks, stickyEligibleIds, pickStickyFallback,
 import { resolveMessageSender } from '@codecast/web/lib/messageSender';
 import { useSenderContext } from '@codecast/web/hooks/useSenderContext';
 import { resolveSessionTitle } from '@codecast/web/lib/sessionTitle';
+import { togglePinnedTab } from '@/lib/tabPin';
 import { hasRichMarkdown } from '@codecast/web/lib/richMarkdown';
 import { formatModel, isCommandMessage, isHiddenSystemNotice, isWarningSystemNotice } from '@codecast/web/lib/conversationProcessor';
 import { MessageNavigatorSheet } from '@/components/session/MessageNavigatorSheet';
@@ -54,6 +63,9 @@ import { WorkflowEventBlock, parseWorkflowEventContent } from '@/components/sess
 import { MessageTickRail, MessageListButton } from '@/components/session/MessageTickRail';
 import { StickyPromptBanner, type StickyPrompt } from '@/components/session/StickyPromptBanner';
 import { useConversationMessages } from '@codecast/web/hooks/useConversationMessages';
+import { useMessageJump } from '@/hooks/useMessageJump';
+import { useRecapSessionRow } from '@/hooks/useRecapSessionRow';
+import { useJumpLanding } from '@/hooks/useJumpLanding';
 import { useStorageImageUrl } from '@codecast/web/hooks/useStorageImageUrl';
 import { usePendingMessageStatus, usePendingPermissions } from '@codecast/web/hooks/useSyncPendingPermissions';
 import { pendingMessageHoldReason } from '@codecast/web/lib/pendingBanner';
@@ -64,36 +76,62 @@ import { useConversationCommits, useConversationPullRequests, useSyncConversatio
 import { useForkTree, type FlatForkNode } from '@codecast/web/hooks/useForkTree';
 import { useConversationCommentsSync, useConversationCommentRows } from '@codecast/web/hooks/useConversationCommentsSync';
 import { useManagedSessionFields } from '@codecast/web/hooks/useManagedSessionFields';
+import { useHeaderPlacement } from '@codecast/web/hooks/useDrawnInSplit';
 import { beginLocalFork } from '@codecast/web/store/beginLocalFork';
 import { useMissingSessionLookup } from '@codecast/web/hooks/useMissingSessionRow';
 import { useAckActiveSession } from '@/hooks/useAckActiveSession';
+import { useReportSessionView, sessionViewClientId } from '@/hooks/useReportSessionView';
 import { PermissionCard } from '@/components/PermissionCard';
 import { useComposerSuggestion } from '@codecast/web/hooks/useComposerSuggestion';
 import { SlashCommandPills } from '@/components/session/SlashCommandPills';
 import { AssignmentChip, AssignedToYouBanner } from '@/components/AssignmentChip';
 import { SessionPagesChip } from '@/components/session/SessionPagesChip';
+import { SessionPriorityChip } from '@/components/session/SessionPriorityChip';
 import { RoleFailoverBanner } from '@/components/org/RoleFailoverBanner';
 import { useSessionHuddle } from '@/components/calls/SessionHuddleButton';
 import { RenameSessionSheet } from '@/components/session/RenameSessionSheet';
+import { AskSessionSheet } from '@/components/session/AskSessionSheet';
+import { invertedIndexOf } from '@/lib/scrollToMessage';
 import { appAlert, showActionSheet, type SheetItem } from '@/lib/popups';
+import { mutePatch, NOTIFY_LEVELS, useSessionNotify } from '@codecast/web/lib/sessionNotify';
 import { MessageIdentity } from '@codecast/web/lib/conversationBlockContexts';
-import { MessageLongPressContext, OutsideMessage, useMessageLongPress, type BlockCopy } from '@/components/MessageLongPress';
+import { MessageLongPressContext, MessageTapContext, OutsideMessage, useMessageLongPress, type BlockCopy } from '@/components/MessageLongPress';
+import { CommentAnchorContext } from '@/components/comments/CommentBubble';
+import { CommentTray } from '@/components/comments/CommentTray';
+import { PictureCommentCount } from '@/components/comments/GalleryPins';
+import { unitCommentItem, withComments } from '@/components/comments/messageComments';
+import type { CommentUnit } from '@/lib/messageComments';
 import { openSelectText } from '@/components/SelectTextSheet';
 import { readableText } from '@/lib/markdown';
+import { reviewedKill } from '@/lib/sessionVerbs';
+import type { TaskRow } from '@codecast/web/components/triggerTasks';
 import { ComposeButton } from '@/components/session/ComposeButton';
 import { ScreenRecordingCard } from '@/components/ScreenRecordingCard';
+import { ComposerOwnerStrip } from '@/components/session/OwnerComposerLines';
+import { useSyncSessionOwners } from '@codecast/web/hooks/useSyncSessionOwners';
 import { MessageComposer, dispatchComposerSend, useComposerImages, IMAGE_ONLY_CONTENT, type ComposerStatus } from '@/components/session/MessageComposer';
 import { sessionLanded } from '@/lib/compose';
 import { mobileEntityRoute } from '@/lib/linkRoutes';
+import { StoppedHereRow } from '@/components/session/StoppedHereRow';
+import { RecapTile } from '@/components/session/RecapTile';
+import { promptMessageId } from '@/lib/recapTile';
+import { useStoppedHere } from '@codecast/web/hooks/useStoppedHere';
+import { useVisitKey } from '@codecast/web/hooks/useVisitKey';
+import { useScreenOnShow } from '@/hooks/useScreenOnShow';
+import { stoppedHereIndex } from '@codecast/web/lib/stoppedHere';
+import { stoppedListIndex } from '@/lib/stoppedHereRow';
 import { SessionActionsSheet, type SessionRow, type SessionTile } from '@/components/session/SessionActionsSheet';
 import { ModelSwitcherChip } from '@/components/ModelSwitcherChip';
+import { projectName } from '@/components/sessionFormat';
+import { RepoIconSheet } from '@/components/RepoIconSheet';
+import { repoKeyOfSession } from '@codecast/web/lib/repoIconRows';
 import { ApprovalCard, ApprovalPending, ApprovalSettled } from '@/components/hosted/ApprovalCard';
 import { DecisionCard } from '@/components/decisions/DecisionCard';
 import { PermissionRecordLine } from '@/components/decisions/PermissionRecord';
 import { permissionRecord } from '@codecast/shared/contracts/commandRun';
 import { useRunningPermission } from '@codecast/web/hooks/useRunningPermission';
 import { ProposalBatchContext } from '@/components/org/ProposalCard';
-import { usePendingDecisionItems } from '@codecast/web/hooks/useDecisionQueue';
+import { openQuestionFromMessages, usePendingDecisionItems } from '@codecast/web/hooks/useDecisionQueue';
 import { attachReviewToMessage } from '@codecast/web/lib/reviewActions';
 import { hostedApprovalAnswer, hostedApprovalState, type HostedApprovalState } from '@codecast/web/lib/hostedApproval';
 import { HostedSources, HostedStep } from '@/components/hosted/Steps';
@@ -107,15 +145,18 @@ import { hostedConnectionWords } from '@codecast/web/components/conversation/Hos
 import { useLinkDown } from '@/hooks/useLinkDown';
 import { answerNote, conversationTitle } from '@codecast/web/components/simple/lane';
 import { useConversationApprovals, useConversationWorking } from '@codecast/web/components/simple/useLane';
-import { agentDisplayName, agentSupportsFork, contextWindowTokens, isHostedAgentType, parseDecisionAnswer, ACTIVE_AGENT_STATUSES, DECISION_ANSWER_TAG_RE, SAFETY_BLOCK_HINT, CLOUD_AGENT_ACTION_SUBTYPE, parseScheduledTask, policyTeamOf, sessionEscalationCaption, stripPastedContent, stripCompactionProvenance, isPollResponsePayload, type VaultReadyMessage } from '@codecast/shared/contracts';
+import { hideMarkerPoints } from '@codecast/web/lib/imageNotes';
+import { agentDisplayName, agentSupportsFork, contextWindowTokens, isHostedAgentType, parseDecisionAnswer, ACTIVE_AGENT_STATUSES, MID_TURN_AGENT_STATUSES, DECISION_ANSWER_TAG_RE, SAFETY_BLOCK_HINT, CLOUD_AGENT_ACTION_SUBTYPE, parseScheduledTask, withoutStashedRunNote, WORKER_SETTLE_WORDS, policyTeamOf, sessionEscalationCaption, stripPastedContent, stripCompactionProvenance, isPollResponsePayload, personalSettingOn, type VaultReadyMessage } from '@codecast/shared/contracts';
 import { DELIVERY_FAILED_SUBTYPE, parseDeliveryFailedNotice } from '@codecast/shared/contracts/deliveryFailed';
 import { MarkdownContent, CodeBlockWithCopy, linkifyPlainText } from '@/components/MarkdownRenderer';
+import { waitingWords } from '@codecast/web/components/triggerCadence';
 import { AnsiText } from '@/components/CodeText';
 import { stripAnsiCodes } from '@codecast/web/lib/ansi';
 
 const ANSI_RE = /\x1b\[[0-9;]*m/;
 import { ApplyPatchDiff, CastDiff, EditDiff } from '@/components/CastDiff';
 import { getToolPatchInputs } from '@codecast/convex/convex/fileChanges/embeddedPatch';
+import { HOSTED_INPUT_MAX_CHARS } from '@codecast/shared/contracts/assistant';
 import { BashModeBlock, FoldedPromptRow, SessionHandoffCard } from '@/components/session/UserRows';
 import { classifyUserRows, pairCommandExpansions } from '@codecast/web/lib/userRowKinds';
 import { ScrollProgressTrack, useScrollProgressBar } from '@/components/session/ScrollProgressTrack';
@@ -129,17 +170,19 @@ import { useRecordConversationOpen } from '@/lib/accessLogOpen';
 import type { ParsedApiError } from '@codecast/web/components/conversation/types';
 import { compactionProgressMessage, type CompactionProgress } from '@codecast/web/lib/compactionProgress';
 import { CastCommandBlock } from '@/components/session/CastCommandBlock';
-import { openLink } from '@/lib/links';
+import { openLink, webLink } from '@/lib/links';
 import { PERF_PROBE, probeRender } from '@/lib/perfProbe';
 import { useShallowStable } from '@/hooks/useShallowStable';
 import { RelativeTime } from '@/components/RelativeTime';
 import { EntityPill } from '@/components/EntityPill';
 import { CastCanvas, canvasAvailable, looksLikeHtmlMessage } from '@/components/CastCanvas';
 import { useSessionRestart, ghostRestartContextFor } from '@codecast/web/hooks/useSessionRestart';
+import { PreviousRoleSeats } from '@/components/PreviousRoleSeats';
 import { Theme, Spacing, chipShell, chipText, chipQuiet, CHROME_FONT_CAP, themedStyles, useTheme } from '@/constants/Theme';
 import { codeFont } from '@/constants/fonts';
 import { CodeRuns } from '@/components/CodeRuns';
-import { MOBILE_AGENT_TINT, MOBILE_COMPOSER_PLACEHOLDER, MOBILE_COMPOSER_STATUS, MOBILE_SESSION_HEADER_HEIGHT, MOBILE_SESSION_STYLE as S, mobileRelativeTime } from '@codecast/shared/render/mobileSessionStyle';
+import { isTaskNotification, TaskNotificationLine } from '@/components/session/TaskNotificationLine';
+import { MOBILE_AGENT_TINT, MOBILE_COMPOSER_PLACEHOLDER, MOBILE_COMPOSER_STATUS, MOBILE_SESSION_HEADER_HEIGHT, MOBILE_SESSION_STYLE as S, mobileComposerStatus, mobileRelativeTime } from '@codecast/shared/render/mobileSessionStyle';
 import {
   extractNestedActions,
   toolSummary,
@@ -165,6 +208,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CollapsibleBody, FadeGradient as LinearGradient, blendOver } from '@/components/CollapsibleBody';
 import { SkillCard, TaskListBlock, TodoWriteBlock } from '@/components/session/TodoBlocks';
+import { serverImageSource } from '@/lib/serverSources';
 
 type ToolCall = {
   id: string;
@@ -189,6 +233,9 @@ type ImageData = {
   url?: string;
   // The local file an optimistic attachment paints while it uploads.
   preview_url?: string;
+  // A gallery entry's message and time, which a comment pinned on it names.
+  message_id?: string;
+  timestamp?: number;
 };
 
 type Message = {
@@ -273,6 +320,8 @@ type ConversationData = {
   compaction_count?: number;
   fork_children?: ForkChild[];
   parent_conversation_id?: string | null;
+  workflow_run_id?: string | null;
+  is_workflow_primary?: boolean;
   forked_from?: string;
   forked_from_details?: {
     conversation_id: string;
@@ -459,161 +508,6 @@ function TaskToolBlock({ tool, result, childConversationId }: { tool: ToolCall; 
   );
 }
 
-// Remembers, per tool-call id, the option the user tapped — so the pill stays
-// selected (and locked) across re-renders/remounts before the agent's answer
-// echoes back. Mirrors web's _askUserSentState.
-const _askUserSentState = new Map<string, string>();
-
-type AskUserQuestionProps = { tool: ToolCall; result?: ToolResult; conversationId?: string };
-type AskUserQuestionInput = { questions?: Array<{ question: string; header?: string; detail?: string; options: Array<{ label: string; description?: string; preview?: string }>; multiSelect?: boolean; isConfirmation?: boolean }>; answers?: Record<string, string>; deniesAt?: number };
-
-function AskUserQuestionBlock(props: AskUserQuestionProps) {
-  let parsedInput: AskUserQuestionInput = {};
-  try { parsedInput = JSON.parse(props.tool.input); } catch {}
-  // Only a terminal dialog still counting down holds a ticking clock.
-  return typeof parsedInput.deniesAt === 'number' && !props.result
-    ? <TimedAskUserQuestion {...props} parsedInput={parsedInput} deniesAt={parsedInput.deniesAt} />
-    : <AskUserQuestionCard {...props} parsedInput={parsedInput} />;
-}
-
-function TimedAskUserQuestion({ deniesAt, ...props }: AskUserQuestionProps & { parsedInput: AskUserQuestionInput; deniesAt: number }) {
-  const now = useCoarseNow(1000);
-  return <AskUserQuestionCard {...props} deadline={pollDeadline(deniesAt, now)} />;
-}
-
-function AskUserQuestionCard({ tool, result, conversationId, parsedInput, deadline }: AskUserQuestionProps & { parsedInput: AskUserQuestionInput; deadline?: ReturnType<typeof pollDeadline> }) {
-  const Theme = useTheme();
-
-  const [sentLabel, setSentLabel] = useState<string | undefined>(() => _askUserSentState.get(tool.id));
-
-  const questions = parsedInput.questions || [];
-  if (questions.length === 0) return null;
-
-  const answers = pollCardAnswers(questions, parsedInput.answers, result);
-
-  // Interactive while the agent is still waiting: no answer yet, a live
-  // conversation to send into, and the user hasn't already tapped. Confirmation
-  // questions map to Enter/Escape; everything else to the 1-based option index
-  // (matches web's poll-key contract that drives the live /poll picker).
-  const isConfirmation = questions[0]?.isConfirmation;
-  const expired = !!deadline?.expired;
-  const isInteractive = !result && !!conversationId && sentLabel === undefined && !expired;
-  const closedLabel = expired ? POLL_TIMED_OUT : pollClosedLabel(result, answers);
-
-  const handlePick = (j: number, cleanLabel: string) => {
-    if (!conversationId) return;
-    const pollKey = isConfirmation ? (j === 0 ? 'Enter' : 'Escape') : String(j + 1);
-    _askUserSentState.set(tool.id, cleanLabel);
-    setSentLabel(cleanLabel);
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    // Local-first: add the optimistic poll message, then dispatch it through the
-    // outbox with that clientId (same two-step the composer uses). This drives
-    // the live /poll picker on the daemon to advance the blocked agent.
-    const content = JSON.stringify({ __cc_poll: true, keys: [pollKey], display: cleanLabel });
-    const store = useInboxStore.getState();
-    const clientId = store.addOptimisticMessage(conversationId, content);
-    store.sendMessageWhenReady(conversationId, content, undefined, clientId);
-  };
-
-  return (
-    <RNView style={styles.askQuestionBlock}>
-      {questions.map((q, i) => {
-        const answer = answers[q.question];
-        const hasDescriptions = q.options.some(o => o.description) || q.options.some(o => o.preview);
-        const isCustom = answer !== undefined && !q.options.some(
-          o => o.label === answer || o.label.replace(' (Recommended)', '') === answer
-        );
-        return (
-          <RNView key={i} style={styles.questionItem}>
-            {q.header && (
-              <RNView style={styles.questionHeaderBadge}>
-                <RNText style={styles.questionHeaderText}>{q.header}</RNText>
-              </RNView>
-            )}
-            <RNText style={styles.questionText}>{q.question}</RNText>
-            {!!q.detail && <RNText style={styles.optionDescription}>{q.detail}</RNText>}
-            <RNView style={[styles.optionsRow, hasDescriptions && styles.optionsColumn]}>
-              {q.options.map((opt, j) => {
-                const cleanLabel = opt.label.replace(' (Recommended)', '');
-                const isSelected = (answer !== undefined && (opt.label === answer || cleanLabel === answer)) || sentLabel === cleanLabel;
-                // The option's `preview` is the ASCII/mockup box the terminal
-                // shows — surface it while interactive (read before tapping,
-                // one tap submits) and on the chosen option once answered.
-                const showPreview = !!opt.preview && (isInteractive || isSelected);
-                // Horizontal ScrollView won't hug multiline text height — size
-                // the box from the line count so it fits the mockup exactly.
-                const previewHeight = showPreview
-                  ? Math.min(opt.preview!.split('\n').length * 15 + 18, 240)
-                  : 0;
-                const previewBox = showPreview ? (
-                  <ScrollView
-                    horizontal
-                    showsHorizontalScrollIndicator={false}
-                    style={[styles.auqPreviewBox, { height: previewHeight }]}
-                  >
-                    <RNText style={styles.auqPreviewText}>{opt.preview}</RNText>
-                  </ScrollView>
-                ) : null;
-                const pill = (
-                  <RNView
-                    style={[
-                      styles.optionPill,
-                      isInteractive && styles.optionPillInteractive,
-                      isSelected && styles.optionPillSelected,
-                    ]}
-                  >
-                    {isSelected && (
-                      <FontAwesome name="check" size={10} color={Theme.green} style={{ marginRight: 4 }} />
-                    )}
-                    <RNText style={[
-                      styles.optionPillText,
-                      isInteractive && styles.optionPillTextInteractive,
-                      isSelected && styles.optionPillTextSelected,
-                    ]}>
-                      {opt.label}
-                    </RNText>
-                  </RNView>
-                );
-                const wrapped = isInteractive ? (
-                  <Pressable key={j} onPress={() => handlePick(j, cleanLabel)} hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}>
-                    {opt.description || previewBox ? (
-                      <RNView style={styles.optionItem}>
-                        {pill}
-                        {!!opt.description && <RNText style={styles.optionDescription}>{opt.description}</RNText>}
-                        {previewBox}
-                      </RNView>
-                    ) : pill}
-                  </Pressable>
-                ) : !opt.description && !previewBox ? (
-                  <RNView key={j}>{pill}</RNView>
-                ) : (
-                  <RNView key={j} style={styles.optionItem}>
-                    {pill}
-                    {!!opt.description && <RNText style={styles.optionDescription}>{opt.description}</RNText>}
-                    {previewBox}
-                  </RNView>
-                );
-                return wrapped;
-              })}
-              {isCustom && (
-                <RNView style={styles.optionPillCustom}>
-                  <FontAwesome name="comment-o" size={10} color={Theme.blue} style={{ marginRight: 4 }} />
-                  <RNText style={styles.optionPillCustomText}>{answer}</RNText>
-                </RNView>
-              )}
-            </RNView>
-          </RNView>
-        );
-      })}
-      {closedLabel ? (
-        <RNText style={styles.optionDescription}>{closedLabel}</RNText>
-      ) : isInteractive && deadline ? (
-        <RNText style={[styles.optionDescription, { color: Theme.yellow, fontVariant: ['tabular-nums'] }]}>Auto-denies in {deadline.left}</RNText>
-      ) : null}
-    </RNView>
-  );
-}
-
 function TaskCreateUpdateBlock({ tool, result, taskSubjectMap }: { tool: ToolCall; result?: ToolResult; taskSubjectMap?: Record<string, string> }) {
   const Theme = useTheme();
   let parsedInput: Record<string, any> = {};
@@ -764,7 +658,7 @@ function imageKeyOf(image: ImageData): string | undefined {
     || (image.data ? `data:${image.media_type};base64,${image.data}` : undefined);
 }
 
-function ImageBlock({ image, onPress }: { image: ImageData; onPress?: () => void }) {
+function ImageBlock({ image, onPress, conversationId }: { image: ImageData; onPress?: () => void; conversationId?: string }) {
   const messageLongPress = useMessageLongPress();
   const Theme = useTheme();
   const src = useImageSrc(image);
@@ -781,7 +675,7 @@ function ImageBlock({ image, onPress }: { image: ImageData; onPress?: () => void
     <Pressable onPress={onPress} onLongPress={messageLongPress ? () => messageLongPress() : undefined} style={styles.imageContainer}>
       <RNView style={{ height: IMAGE_COLLAPSED_HEIGHT, overflow: 'hidden' }}>
         <Image
-          source={{ uri: src }}
+          source={serverImageSource(src)}
           style={{ width: '100%', height: IMAGE_COLLAPSED_HEIGHT * 2.5 }}
           resizeMode="cover"
         />
@@ -792,6 +686,7 @@ function ImageBlock({ image, onPress }: { image: ImageData; onPress?: () => void
       <RNView style={styles.imageExpandHint}>
         <FontAwesome name="expand" size={10} color="rgba(255,255,255,0.8)" />
       </RNView>
+      {conversationId ? <PictureCommentCount conversationId={conversationId} pictureKey={image.storage_id ?? src} accent={Theme.accent} /> : null}
     </Pressable>
   );
 }
@@ -1051,59 +946,6 @@ function SkillBlockCard({ name, description, path }: { name?: string; descriptio
   );
 }
 
-function isTaskNotification(content: string): boolean {
-  return content.trim().startsWith('<task-notification>');
-}
-
-function parseTaskNotification(content: string): { taskId: string; status: string; summary: string; outputFile?: string } | null {
-  const match = content.match(/<task-notification>([\s\S]*?)<\/task-notification>/);
-  if (!match) return null;
-  const inner = match[1];
-  const taskId = inner.match(/<task-id>(.*?)<\/task-id>/)?.[1] || '';
-  const status = inner.match(/<status>(.*?)<\/status>/)?.[1] || '';
-  const summary = inner.match(/<summary>([\s\S]*?)<\/summary>/)?.[1]?.trim() || '';
-  const outputFile = inner.match(/<output-file>(.*?)<\/output-file>/)?.[1];
-  return { taskId, status, summary, outputFile };
-}
-
-const taskStatusConfig: Record<string, { icon: string; color: string; bg: string }> = {
-  completed: { icon: '\u2713', color: Theme.green, bg: Theme.green + '1a' },
-  killed: { icon: '\u25A0', color: Theme.orange, bg: Theme.orange + '1a' },
-  failed: { icon: '\u2717', color: Theme.red, bg: Theme.red + '1a' },
-  running: { icon: '\u25B6', color: Theme.blue, bg: Theme.blue + '1a' },
-};
-
-function TaskNotificationLine({ content, timestamp, childConversationMap }: { content: string; timestamp?: number; childConversationMap?: Record<string, string> }) {
-  const Theme = useTheme();
-  const router = useRouter();
-  const parsed = parseTaskNotification(content);
-  if (!parsed) return null;
-  const config = taskStatusConfig[parsed.status] || taskStatusConfig.running;
-
-  let childId: string | undefined;
-  const nameMatch = parsed.summary.match(/['\u201c\u201d"](.*?)['\u201c\u201d"]/);
-  const agentName = nameMatch?.[1];
-  if (agentName && childConversationMap) {
-    childId = childConversationMap[agentName];
-  }
-
-  return (
-    <TouchableOpacity
-      // Disabled with no child to open, so a tap on it falls through to the
-      // transcript, which puts the keyboard away.
-      disabled={!childId}
-      onPress={childId ? () => router.push(`/session/${childId}`) : undefined}
-      activeOpacity={childId ? 0.7 : 1}
-      style={[styles.taskNotificationRow, { backgroundColor: config.bg }]}
-    >
-      <RNText style={[styles.taskNotificationIcon, { color: config.color }]}>{config.icon}</RNText>
-      <RNText style={styles.taskNotificationSummary} numberOfLines={2}>{parsed.summary}</RNText>
-      <RNText style={styles.taskNotificationId}>{parsed.taskId}</RNText>
-      {timestamp != null && <RNText style={styles.taskNotificationTime}>{formatRelativeTime(timestamp)}</RNText>}
-    </TouchableOpacity>
-  );
-}
-
 // Mobile port of web's SessionMessageBlock: a cross-session `cast send` message
 // is machine-delivered, not typed by the human, so it renders as a cyan-accented
 // card naming the sender instead of a user bubble full of raw XML.
@@ -1127,10 +969,10 @@ function SessionMessageBlock({ from, name, body, timestamp, variant, intent }: {
         {hasRealSender ? (
           // Resolves the sender's title server-side and taps through to the
           // session — same as web's EntityIdPill in this header.
-          <EntityPill shortId={from} />
+          <EntityPill shortId={from} fallback={name} />
         ) : (
           <RNView style={[styles.sessionMessageBadge, isAgentReport && { borderColor: accent + '4d', backgroundColor: accent + '1a' }]}>
-            <RNText style={[styles.sessionMessageBadgeText, isAgentReport && { color: accent }]}>{(isAgentReport ? from : name) || 'another session'}</RNText>
+            <RNText style={[styles.sessionMessageBadgeText, isAgentReport && { color: accent }]}>{(isAgentReport ? from : name) || 'codecast'}</RNText>
           </RNView>
         )}
         {intentLabel && (
@@ -1213,25 +1055,73 @@ function VaultReadyLine({ vault, timestamp }: { vault: VaultReadyMessage; timest
 
 // Mobile port of web's ScheduledTaskBlock: a `cast trigger` prompt injection.
 // (<scheduled-task> is the frozen pre-rename wire tag; old transcripts carry it.)
+// The frame is read by the shared parser, so the parts it carries (the session
+// the run fired for, worker reports, the role card, an area change) draw as
+// themselves rather than as raw tags in the prompt.
 function ScheduledTaskBlock({ content: rawContent, timestamp }: { content: string; timestamp?: number }) {
   const Theme = useTheme();
+  const [showPrompt, setShowPrompt] = useState(false);
   const content = rawContent.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '').trim();
-  const match = content.match(/<scheduled-task\s+title="([^"]*)"(?:\s+task-id="([^"]*)")?[^>]*>([\s\S]*?)<\/scheduled-task>/);
-  const title = match?.[1]?.replace(/&quot;/g, '"') || 'Trigger Run';
-  const prompt = match?.[3]?.trim() || content.replace(/<[^>]+>/g, '').trim();
+  const frame = parseScheduledTask(content);
+  const title = frame?.title || 'Trigger Run';
+  const prompt = frame ? withoutStashedRunNote(frame.body) : content.replace(/<[^>]+>/g, '').trim();
+  const w = frame?.waiting;
+  const firedAt = timestamp ?? 0;
+  const tint = Theme.violet + '0d';
   return (
-    <RNView style={[styles.sessionMessageBlock, { borderLeftColor: Theme.violet + '99', backgroundColor: Theme.violet + '0d' }]}>
+    <RNView style={[styles.sessionMessageBlock, { borderLeftColor: Theme.violet + '99', backgroundColor: tint }]}>
       <RNView style={styles.sessionMessageHeader}>
         <Feather name="zap" size={13} color={Theme.violet + 'b3'} />
         <RNText style={[styles.sessionMessageLabel, { color: Theme.violet + 'b3' }]}>Trigger</RNText>
-        <RNText style={styles.sessionMessageTitle} numberOfLines={1}>{title}</RNText>
+        {frame?.trigger
+          ? <RNText style={styles.sessionMessageTitle} numberOfLines={1}><EntityPill shortId={frame.trigger} fallback={title} /></RNText>
+          : <RNText style={styles.sessionMessageTitle} numberOfLines={1}>{title}</RNText>}
         {timestamp != null && timestamp > 0 && (
           <RNText style={styles.sessionMessageTime}>{formatRelativeTime(timestamp)}</RNText>
         )}
       </RNView>
-      <CollapsibleBody fadeColor={blendOver(Theme.violet + '0d', Theme.bg)}>
-        <RNText style={styles.sessionMessageBody} selectable>{linkifyPlainText(prompt, 'tp')}</RNText>
-      </CollapsibleBody>
+      {frame?.role && (
+        <RNText style={[styles.triggerFrameLine, { color: Theme.textDim }]} numberOfLines={1}>
+          {frame.role.name} @{frame.role.handle}{frame.role.reports_to ? `, reports to ${frame.role.reports_to}` : ''}
+        </RNText>
+      )}
+      {w && (
+        <RNView style={styles.triggerFrameRow} testID={`trigger-waiting-${w.short_id}`}>
+          <RNText style={styles.triggerFrameLine}>
+            <EntityPill shortId={w.short_id} fallback={w.title} />
+            {(w.role ?? w.silent_lead) ? <RNText style={{ color: Theme.textDim }}>{`  @${w.role ?? w.silent_lead}`}</RNText> : null}
+            <RNText style={{ color: Theme.textMuted }}>{`  ${waitingWords(w, firedAt)}`}</RNText>
+          </RNText>
+          {!!w.state && <RNText style={[styles.sessionMessageBody, { color: Theme.text }]} selectable>{w.state}</RNText>}
+        </RNView>
+      )}
+      {frame?.change && (
+        <RNText style={[styles.sessionMessageBody, { color: Theme.text, marginBottom: 4 }]} selectable>{frame.change.line}</RNText>
+      )}
+      {frame?.workers?.map((wk) => (
+        <RNView key={wk.short_id} style={styles.triggerFrameRow} testID={`trigger-worker-${wk.short_id}`}>
+          <RNText style={styles.triggerFrameLine}>
+            <EntityPill shortId={wk.short_id} fallback={wk.title} />
+            <RNText style={{ color: Theme.textMuted }}>{`  ${WORKER_SETTLE_WORDS[wk.why] ?? wk.why.replace(/_/g, ' ')}`}</RNText>
+          </RNText>
+          {!!wk.state && <RNText style={[styles.sessionMessageBody, { color: Theme.textMuted }]} selectable>{wk.state}</RNText>}
+        </RNView>
+      ))}
+      {/* A run that names a session leads with it; the trigger's standing
+          prompt is the same every firing, so it folds, as on web. */}
+      {!!prompt && (w || frame?.workers?.length || frame?.role ? (
+        <>
+          <Pressable onPress={() => setShowPrompt(!showPrompt)} hitSlop={6} style={styles.triggerPromptToggle}>
+            <Feather name={showPrompt ? 'chevron-down' : 'chevron-right'} size={11} color={Theme.textDim} />
+            <RNText style={{ fontSize: 11, color: Theme.textDim }}>Trigger prompt</RNText>
+          </Pressable>
+          {showPrompt && <MarkdownContent text={prompt} baseStyle={styles.sessionMessageBody} />}
+        </>
+      ) : (
+        <CollapsibleBody fadeColor={blendOver(tint, Theme.bg)}>
+          <MarkdownContent text={prompt} baseStyle={styles.sessionMessageBody} />
+        </CollapsibleBody>
+      ))}
     </RNView>
   );
 }
@@ -1332,9 +1222,9 @@ function ApiErrorCard({ error, conversationId }: { error: ParsedApiError; conver
 // (components/MarkdownRenderer.tsx, shared parser from web insightBlocks.ts)
 // so every markdown surface gets them, not just the message-bubble branch.
 
-const contextTypeConfig: Record<string, { icon: 'list' | 'crosshairs' | 'file-text-o'; color: string }> = {
+const contextTypeConfig: Record<string, { icon: 'list' | 'map' | 'file-text-o'; color: string }> = {
   task: { icon: 'list', color: Theme.accent },
-  plan: { icon: 'crosshairs', color: Theme.cyan },
+  plan: { icon: 'map', color: Theme.cyan },
   doc: { icon: 'file-text-o', color: Theme.violet },
 };
 
@@ -1952,7 +1842,7 @@ function displayMessage(item: Message): Message {
   if (!item.content) return item;
   let out = displayCache.get(item);
   if (!out) {
-    out = { ...item, content: stripPastedContent(item.content) };
+    out = { ...item, content: hideMarkerPoints(stripPastedContent(item.content)) };
     displayCache.set(item, out);
   }
   return out;
@@ -2036,11 +1926,19 @@ function MessageBubble({ message, agentType, model, showHeader = true, forkChild
   useEffect(() => { setLocalExpanded(false); }, [globalCollapsed]);
   const isBookmarked = bookmarkedSet?.has(message._id);
 
+  // The agent's words take comments into the batch the composer sends (its key, as proposal answers), where this person can send.
+  const batch = useContext(ProposalBatchContext);
+  const commentAnchor = useMemo(
+    () => (batch?.canSend && message.role === 'assistant' ? { conversationId: batch.conversationId, messageId: message._id } : null),
+    [batch?.canSend, batch?.conversationId, message.role, message._id],
+  );
+
   // The bubble's menu. A block inside it (a tool row, a link, thinking) puts
   // what of it can be copied first; the message's own actions follow.
-  const handleLongPress = (copies: BlockCopy[] = []) => {
+  const handleLongPress = (copies: BlockCopy[] = [], unit?: CommentUnit) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     const messageText = stripSystemTags(message.content || '').trim();
+    const target = commentAnchor;
     const canFork = !message.role?.startsWith('system') && message.message_uuid && onFork;
     const canBookmark = !!conversationId;
     const copyRow = ({ label, text, icon = 'copy' }: BlockCopy): SheetItem => ({
@@ -2052,19 +1950,25 @@ function MessageBubble({ message, agentType, model, showHeader = true, forkChild
         showToast?.('Copied to clipboard');
       },
     });
-    const items: SheetItem[] = copies.map(copyRow);
+    const items: SheetItem[] = [];
+    // A comment on the block pressed leads (components/comments/messageComments).
+    if (unit && target) items.push(unitCommentItem(target.conversationId, message._id, unit));
+    items.push(...copies.map(copyRow));
     if (messageText) {
       items.push(copyRow({ label: 'Copy text', text: messageText }));
       // A press on the transcript is this menu; picking out part of a turn
-      // happens on a page with the system's selection handles.
-      items.push({ label: 'Select text', icon: 'type', onPress: () => openSelectText(readableText(messageText)) });
+      // happens on a page with the system's selection handles, where a
+      // selection can be commented on too.
+      items.push({ label: 'Select text', icon: 'type', onPress: () => openSelectText(readableText(messageText), target ?? undefined) });
     }
-    items.push(
+    // A self-hosted server that never named its web app has no link to copy.
+    const messageLink = webLink(`/conversation/${conversationId}#msg-${message._id}`);
+    if (messageLink) items.push(
       {
         label: 'Copy message link',
         icon: 'link',
         onPress: () => {
-          void copyToClipboard(`https://codecast.sh/conversation/${conversationId}#msg-${message._id}`);
+          void copyToClipboard(messageLink);
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
           showToast?.('Link copied');
         },
@@ -2157,6 +2061,8 @@ function MessageBubble({ message, agentType, model, showHeader = true, forkChild
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     }
   };
+  // A commentable block's text takes its own long press; its taps pass on to this.
+  const rowTap = globalCollapsed && !localExpanded ? handleTapToExpand : Keyboard.dismiss;
 
   return (
     // The bubble claims every tap (it holds the long-press menu), so the
@@ -2164,6 +2070,7 @@ function MessageBubble({ message, agentType, model, showHeader = true, forkChild
     // with nothing to do puts the keyboard away here. Links, tool rows and
     // images inside are deeper pressables and take their own taps.
     <MessageLongPressContext.Provider value={handleLongPress}>
+    <MessageTapContext.Provider value={rowTap}>
     <MessageIdentity.Provider value={identity}>
     <Pressable onLongPress={() => handleLongPress()} onPress={globalCollapsed && !localExpanded ? handleTapToExpand : Keyboard.dismiss}>
       {isUser && sender ? <RNText style={styles.userBubbleSender} numberOfLines={1}>{sender}</RNText> : null}
@@ -2201,7 +2108,7 @@ function MessageBubble({ message, agentType, model, showHeader = true, forkChild
       {hasImages && (
         <RNView style={styles.imagesContainer}>
           {message.images!.map((img, i) => (
-            <ImageBlock key={i} image={img} onPress={() => openGallery?.(img)} />
+            <ImageBlock key={i} image={img} onPress={() => openGallery?.(img)} conversationId={batch?.conversationId} />
           ))}
         </RNView>
       )}
@@ -2266,7 +2173,12 @@ function MessageBubble({ message, agentType, model, showHeader = true, forkChild
                 );
               }
             }
-            return <MarkdownContent text={content} baseStyle={bodyStyle} isUser={isUser} />;
+            // Only the plain body takes comments: split shapes above would each place every comment.
+            return (
+              <CommentAnchorContext.Provider value={commentAnchor}>
+                <MarkdownContent text={content} baseStyle={bodyStyle} isUser={isUser} />
+              </CommentAnchorContext.Provider>
+            );
           })()}
           {!contentExpanded && (isLongContent || estimatedOverflow) && (
             <LinearGradient
@@ -2365,6 +2277,8 @@ function MessageBubble({ message, agentType, model, showHeader = true, forkChild
               return (
                 <CastCommandBlock
                   key={tc.id}
+                  callId={tc.id}
+                  conversationId={conversationId ? String(conversationId) : undefined}
                   cast={castCmd}
                   output={result?.content || ''}
                   isError={result?.is_error}
@@ -2414,6 +2328,7 @@ function MessageBubble({ message, agentType, model, showHeader = true, forkChild
       </RNView>
     </Pressable>
     </MessageIdentity.Provider>
+    </MessageTapContext.Provider>
     </MessageLongPressContext.Provider>
   );
 }
@@ -2486,6 +2401,8 @@ function MessageInput({ conversationId, isActive, isOwner, draft, autoFocus, hos
   waitsOnAnswer?: boolean;
 }) {
   const Theme = useTheme();
+  // The box has focus: the owners strip shows while it does or while it holds text.
+  const [composerFocused, setComposerFocused] = useState(false);
   const hostedWorking = useConversationWorking(conversationId as string) && hosted && !waitsOnAnswer;
   const answeredBefore = useInboxStore((s) => hosted && (s.messages[conversationId as string] ?? []).some((m: { role?: string }) => m.role === 'assistant'));
   const hostedLast = useInboxStore((s) => (hosted ? hostedLastExchange(s.messages[conversationId as string] as any, s.sessionDecisions, conversationId as string, Date.now()) : null));
@@ -2516,7 +2433,7 @@ function MessageInput({ conversationId, isActive, isOwner, draft, autoFocus, hos
     return () => task.cancel();
   }, [autoFocus]);
   const [error, setError] = useState<string | null>(null);
-  const images = useComposerImages(setMessage, { recordingsTo: !hosted && isConvexId(String(conversationId)) ? String(conversationId) : undefined });
+  const images = useComposerImages(setMessage, { recordingsTo: !hosted && isConvexId(String(conversationId)) ? String(conversationId) : undefined, files: !hosted });
   const { selectedImages } = images;
   // The session row's live fields (synced with the inbox): is_connected is
   // the heartbeat verdict, agent_status what the agent is doing now.
@@ -2524,6 +2441,8 @@ function MessageInput({ conversationId, isActive, isOwner, draft, autoFocus, hos
   const managedSession = sessionFields
     ? { managed: !!sessionFields.is_connected, agent_status: sessionFields.agent_status as string | undefined }
     : undefined;
+  // Where the inbox places the row, so the status agrees with it (mobileComposerStatus).
+  const { workState: placedState } = useHeaderPlacement(conversationId as string);
 
   const draftRef = useRef(seed);
   // Same store path as web MessageInput: debounce setDraft / clearDraftFinal.
@@ -2577,10 +2496,13 @@ function MessageInput({ conversationId, isActive, isOwner, draft, autoFocus, hos
     const staged = (useInboxStore.getState().reviewComments[conversationId] ?? []).length > 0;
     if (!trimmedMessage && !images.attached && !staged) return;
     if (allowanceOut) return;
+    // A file still going up holds the send, as on web.
+    if (images.filesUploading) return void showNotice('A file is still uploading');
     setError(null);
 
-    const sendImages = images.optimisticImages();
-    const content = images.withRecording(attachReviewToMessage(conversationId, trimmedMessage)) || IMAGE_ONLY_CONTENT;
+    // The comments ride along, with the pictures they are pinned on.
+    const { text: review, images: sendImages } = withComments(conversationId, trimmedMessage, images.optimisticImages());
+    const content = images.withAttachments(review) || IMAGE_ONLY_CONTENT;
 
     // The bubble lands on the next frame, in a commit of its own: written
     // inside the press, it shares the composer's commit, which Reanimated
@@ -2644,7 +2566,7 @@ function MessageInput({ conversationId, isActive, isOwner, draft, autoFocus, hos
     : hostedWorking
     ? { color: AGENT_STATUS_META.working.color, dot: AGENT_STATUS_META.working.color, label: answeredBefore ? 'Thinking…' : 'Getting started…' }
     : managedSession?.managed && !hosted
-      ? AGENT_STATUS_META[managedSession.agent_status ?? '']
+      ? mobileComposerStatus(managedSession.agent_status, placedState)
       : undefined;
 
   // The web composer's resting words for the same exchange (lib/hostedComposer).
@@ -2652,9 +2574,10 @@ function MessageInput({ conversationId, isActive, isOwner, draft, autoFocus, hos
     ? allowanceOut ?? hostedComposerWords(hostedLast, waitsOnAnswer)
     : isActive ? MOBILE_COMPOSER_PLACEHOLDER.active : MOBILE_COMPOSER_PLACEHOLDER.idle;
 
-  // The suggested reply (off-by-default pref, same stamped key as web) shows
-  // in the empty box where the words would go; Use fills the box with it.
-  const suggestionsOn = useInboxStore((s) => s.clientState?.ui?.composer_suggestions === true);
+  // The suggested reply (the person's own setting, else the workspace's team
+  // default, same rule as web) shows in the empty box where the words would
+  // go; Use fills the box with it.
+  const suggestionsOn = useInboxStore((s) => personalSettingOn(s.clientState?.ui?.composer_suggestions, s.teams || [], s.clientState?.ui?.active_team_id, 'composer_suggestions'));
   const suggestion = useComposerSuggestion({
     conversationId: conversationId as string,
     idle: !agentWorking,
@@ -2665,6 +2588,7 @@ function MessageInput({ conversationId, isActive, isOwner, draft, autoFocus, hos
   return (
     <RNView style={[styles.inputContainer, { paddingBottom: insets.bottom || 12 }]}>
       {conversationId ? <AccountRecoveryBanner conversationId={conversationId} /> : null}
+      {conversationId ? <TagRequests conversationId={conversationId} /> : null}
       <MessageComposer
         field={field}
         images={images}
@@ -2675,6 +2599,8 @@ function MessageInput({ conversationId, isActive, isOwner, draft, autoFocus, hos
         status={statusMeta}
         // The hosted assistant's turns take words only.
         attach={!hosted}
+        // And only so many: the server refuses a longer one (pendingMessages).
+        maxLength={hosted ? HOSTED_INPUT_MAX_CHARS : undefined}
         error={error}
         onDismissError={() => setError(null)}
         suggestion={suggestion.text === null ? null : {
@@ -2684,7 +2610,16 @@ function MessageInput({ conversationId, isActive, isOwner, draft, autoFocus, hos
             if (t !== null) { setMessage(t); inputRef.current?.focus(); }
           },
         }}
-        above={hosted ? null : <SlashCommandPills conversationId={conversationId as string} text={message} onPick={(t) => { setMessage(t); inputRef.current?.focus(); }} />}
+        onFocusChange={hosted ? undefined : setComposerFocused}
+        above={hosted ? <CommentTray conversationId={conversationId as string} /> : (
+          <>
+            <CommentTray conversationId={conversationId as string} />
+            {isConvexId(String(conversationId)) && (
+              <ComposerOwnerStrip conversationId={conversationId as string} active={composerFocused || !!message.trim()} />
+            )}
+            <SlashCommandPills conversationId={conversationId as string} text={message} onPick={(t) => { setMessage(t); inputRef.current?.focus(); }} />
+          </>
+        )}
       />
     </RNView>
   );
@@ -2724,27 +2659,6 @@ function SessionHeaderBar({ children, inFlow = false }: { children?: ReactNode; 
       {children}
     </RNView>
   );
-}
-
-// Android IME inset, driven straight from the keyboard events. KAV's Android
-// path can't be trusted for this: it never resets to 0 from a hide event —
-// it RE-DERIVES padding as (own frame height − getWindowVisibleDisplayFrame
-// height), and under edge-to-edge the KAV spans the full window while the
-// visible frame excludes the status bar and any still-animating IME slice.
-// Every dismissal therefore left ~a-status-bar-plus of phantom padding, and
-// IME churn right after a send strobed the composer between padded and
-// unpadded (glitchy bottom on the tablet). Event-driven padding has no frame
-// math: didShow carries the IME height above the system bars, didHide is an
-// authoritative 0.
-function useAndroidImeInset(): number {
-  const [inset, setInset] = useState(0);
-  useEffect(() => {
-    if (Platform.OS !== 'android') return;
-    const show = Keyboard.addListener('keyboardDidShow', (e) => setInset(e.endCoordinates.height));
-    const hide = Keyboard.addListener('keyboardDidHide', () => setInset(0));
-    return () => { show.remove(); hide.remove(); };
-  }, []);
-  return inset;
 }
 
 function ForkFamilyRow({ node, router, currentId, onClose }: { node: FlatForkNode; router: any; currentId: string; onClose: () => void }) {
@@ -2817,6 +2731,7 @@ const NO_APPROVALS: ReturnType<typeof useConversationApprovals> = [];
 export function SessionScreen({ id, message: highlightMessageParam, focus: focusParam, boardHref: boardHrefProp }: { id: string; message?: string; focus?: string; boardHref?: string }) {
   if (PERF_PROBE) probeRender('SessionScreen');
   const Theme = useTheme();
+  const undoAnchor = useUndoBarAnchor();
   // The store's server dispatch is wired once, at the root (StoreSyncBridge
   // mounts useSyncCore above every screen), and must not be wired again here:
   // the binding is a single slot with an owner, so a screen that binds takes
@@ -2844,6 +2759,10 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   // of this viewer's, but only while the screen is focused and the app is in
   // the foreground.
   useAckActiveSession(typeof id === "string" ? id : null);
+  // The person's own view log (`cast viewed`), under the same two conditions.
+  useReportSessionView(typeof id === "string" ? id : null);
+  // The owners read under the owners model (session_owners).
+  useSyncSessionOwners(typeof id === "string" && isConvexId(id) ? id : "");
 
   const flatListRef = useRef<FlatList>(null);
   const pendingStartScrollRef = useRef(false);
@@ -2922,6 +2841,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     jumpToStart: hookJumpToStart,
     jumpToEnd: hookJumpToEnd,
     jumpToTimestamp: hookJumpToTimestamp,
+    abandonJump: hookAbandonJump,
   } = useConversationMessages(id as string, highlightMessageParam || undefined);
 
   // A session the store does not hold (a deep link, a teammate's, one outside
@@ -3050,6 +2970,8 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   const hasForkFamily = !!conversation?.forked_from || (conversation?.fork_count ?? 0) > 0 || (conversation?.fork_children?.length ?? 0) > 0;
 
   const hasMoreAbove = hookHasMoreAbove;
+  // A role's standing session lists the sessions that held the role before it.
+  const isRoleSeat = useInboxStore((st) => !!(st.sessions[String(conversation?._id ?? id)] as any)?.standing_role_id || !!(conversation as any)?.standing_role_id);
   const loadingOlder = hookIsLoadingOlder;
   const loadOlderMessages = hookLoadOlder;
 
@@ -3098,6 +3020,13 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     const kinds = classifyUserRows(timeline, allMessages as any, { agentType: conversation?.agent_type, parentConversationId: conversation?.parent_conversation_id, hasMoreAbove });
     return { kinds, expansions: pairCommandExpansions(timeline, kinds) };
   }, [allMessages, conversation?.agent_type, conversation?.parent_conversation_id, hasMoreAbove]);
+  // Where this person stopped reading on any device, held for the visit.
+  const onShow = useScreenOnShow();
+  const stoppedHere = useStoppedHere(conversation?._id && isConvexId(String(conversation._id)) ? String(conversation._id) : undefined, sessionViewClientId(), useVisitKey(onShow));
+  const stoppedHereAt = useMemo(
+    () => (stoppedHere ? stoppedHereIndex(allMessages.map((m) => m.timestamp), stoppedHere.until, !!hasMoreAbove) : -1),
+    [stoppedHere, allMessages, hasMoreAbove],
+  );
   // Each run of tool calls folds to one row the person opens by tapping; a
   // hosted conversation already tells its steps in its own words.
   const toolRuns = useMemo(() => hosted ? new Map<string, ToolRun>() : foldToolRuns(allMessages, isToolResultCarrier), [allMessages, hosted]);
@@ -3183,6 +3112,8 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
 
   // Off the conversation doc, which is a new object on every heartbeat.
   const childConversationMap = useShallowStable(conversation?.child_conversation_map);
+  // The provider profile (Claude Code's or Codex's) it runs under, with its look from the machine's roster (null: none).
+  const sessionProfile = useSessionProfile(conversation as any);
   const taskSubjectMap = useShallowStable(useMemo(() => {
     const createInputs: Record<string, string> = {};
     const idMap: Record<string, string> = {};
@@ -3254,35 +3185,34 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
       serverSessionImages ?? [],
       extractSessionImages(allMessages, isTrustedImageSrc),
     );
-    return entries.map((e): ImageData =>
-      e.storage_id
-        ? { media_type: "image/png", storage_id: e.storage_id }
-        : { media_type: "image", url: e.src }
-    );
+    return entries.map((e): ImageData => ({
+      ...(e.storage_id ? { media_type: "image/png", storage_id: e.storage_id } : { media_type: "image", url: e.src }),
+      message_id: e.message_id,
+      timestamp: e.timestamp,
+    }));
   }, [allMessages, serverSessionImages]);
 
-  // Sweep a pre-feature history into conversation_images once, so a thread whose
-  // images all sit above the loaded window still fills the gallery. Same
-  // contract as web: the server stamps the conversation and no-ops afterwards,
-  // and image_preview_url on the row is the evidence that images exist at all.
+  // Sweep a pre-feature history once, so a thread whose images or page links
+  // all sit above the loaded window still fills the gallery and the Pages chip.
+  // Same contract as web: one pass fills conversation_images and
+  // conversation_pages, the server stamps the conversation and no-ops after.
   const backfillConversationImages = useMutation(api.messages.backfillConversationImages);
   const imagesBackfilledRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!isReal || !serverSessionImages || conversation?.is_own === false) return;
+    if (!isReal || conversation?.is_own === false) return;
     const cid = id as string;
     if (imagesBackfilledRef.current === cid) return;
-    const known = new Set(serverSessionImages.map((e: SessionImageEntry) => e.key));
-    const windowHasUnknown = extractSessionImages(allMessages, isTrustedImageSrc).some(
-      (e) => !e.src?.startsWith('data:') && !known.has(e.key)
-    );
-    const rowHasImages = !!useInboxStore.getState().sessions[cid]?.image_preview_url;
-    if (!windowHasUnknown && !rowHasImages) return;
     imagesBackfilledRef.current = cid;
     backfillConversationImages({ conversation_id: cid as Id<"conversations"> }).catch(() => {});
-  }, [isReal, id, conversation?.is_own, serverSessionImages, allMessages, backfillConversationImages]);
+  }, [isReal, id, conversation?.is_own, backfillConversationImages]);
 
   const [galleryVisible, setGalleryVisible] = useState(false);
   const [galleryIndex, setGalleryIndex] = useState(0);
+  // A spot on a picture takes a comment into the next message sent here.
+  const galleryComments = useMemo(() => (isReal && conversation?.is_own ? {
+    conversationId: id as string,
+    pictureOf: (img: ImageData) => ({ storageId: img.storage_id, src: img.url, messageId: img.message_id, timestamp: img.timestamp }),
+  } : undefined), [isReal, id, conversation?.is_own]);
   // Read through a ref so every bubble keeps one handler as images arrive.
   const allSessionImagesRef = useRef(allSessionImages);
   allSessionImagesRef.current = allSessionImages;
@@ -3356,8 +3286,37 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   const publicRefusal = usePolicyRefusal('public_sharing_disabled', conversation ? policyTeamOf('conversations', conversation) : null);
   const stashSession = useInboxStore((s) => s.stashSession);
   const toggleFavorite = useInboxStore((s) => s.toggleFavorite);
+  const updateClientUI = useInboxStore((s) => s.updateClientUI);
+  const tabPin = useInboxStore((s) => s.clientState?.ui?.mobile_tab_session ?? null);
   const setPrivacy = useInboxStore((s) => s.setPrivacy);
   const setTeamVisibility = useInboxStore((s) => s.setTeamVisibility);
+
+  // How loudly this session reaches the person, and the broader mutes that
+  // cover it: the same reader and writes as the web's Notifications menu.
+  const notify = useSessionNotify((conversation as any) ?? { _id: String(id) });
+  const notifyValue = notify.level === 'default'
+    ? (notify.broad ? 'Muted' : undefined)
+    : NOTIFY_LEVELS.find((l) => l.key === notify.level)?.label;
+  const handleNotifyMenu = useCallback(() => {
+    const store = useInboxStore.getState();
+    const convId = String(conversation?._id ?? id);
+    const items: SheetItem[] = NOTIFY_LEVELS.map((l) => ({
+      label: l.label,
+      detail: l.key === 'default' && notify.broad ? 'Muted by a project, folder or teammate mute' : undefined,
+      selected: notify.level === l.key,
+      onPress: () => store.setSessionNotify(convId, l.key),
+    }));
+    const scope = (key: 'project' | 'folder' | 'teammate', label: string, muted: boolean) => ({
+      label,
+      detail: muted ? 'Muted. Tap to unmute' : 'Mute everything from here',
+      selected: muted,
+      onPress: () => store.updateNotificationSettings(mutePatch(notify, key, !muted)),
+    });
+    if (notify.project) items.push(scope('project', `Project ${notify.project.title}`, notify.project.muted));
+    if (notify.folder) items.push(scope('folder', `Folder ${notify.folder.name}`, notify.folder.muted));
+    if (notify.teammate) items.push(scope('teammate', notify.teammate.name, notify.teammate.muted));
+    showActionSheet('Notifications', items);
+  }, [conversation?._id, id, notify]);
 
   const handleToggleFavorite = useCallback(() => {
     if (!id) return;
@@ -3378,19 +3337,23 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     const isOwner = !!conversation.is_own;
     const isPrivate = conversation.is_private !== false;
     const hasTeam = !!conversation.team_id;
-    const vis = conversation.team_visibility || 'summary';
+    // What the team sees, by the web's rule: the session's own level, else the
+    // member's level for the team (the server reads it the same way).
+    const vis = teamShareState(conversation, teamVisibilityFor(useInboxStore.getState().teams, String(conversation.team_id ?? ''))).mode;
     const token = conversation.share_token ?? undefined;
     const link = token ? conversationShareLink(token) : `${CODECAST_BASE_URL}/conversation/${convId}`;
 
     const items: SheetItem[] = [];
+    // A team session is the whole team's to read: no level to pick here.
+    const teamSession = !!(useInboxStore.getState().sessions as any)?.[convId]?.team_session;
     if (isOwner) {
-      items.push({
+      if (!teamSession) items.push({
         label: 'Private',
         icon: 'lock',
         selected: isPrivate,
         onPress: () => { if (!isPrivate) { setPrivacy(convId, true); showToast('Made private'); } },
       });
-      if (hasTeam) {
+      if (hasTeam && !teamSession) {
         items.push(
           {
             label: 'Team sees the summary',
@@ -3484,11 +3447,9 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   // Scroll the inverted list to a message already in the loaded window.
   // Returns false when the message is not loaded.
   const scrollToLoadedMessage = useCallback((messageId: string): boolean => {
-    const msgs = allMessagesRef.current;
-    const idx = msgs.findIndex(m => m._id === messageId);
-    if (idx < 0) return false;
+    const invertedIdx = invertedIndexOf(allMessagesRef.current, messageId);
+    if (invertedIdx < 0) return false;
     scrollRetryRef.current = { index: -1, count: 0 };
-    const invertedIdx = msgs.length - 1 - idx;
     flatListRef.current?.scrollToIndex({ index: invertedIdx, animated: true, viewPosition: 0.3 });
     return true;
   }, []);
@@ -3503,65 +3464,61 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     setTimeout(() => setHighlightedMessageId(cur => (cur === messageId ? null : cur)), 3000);
   }, []);
 
-  // Jump to any message. In the loaded window: scroll (viewPosition 0.3) and
-  // highlight for 3s. Outside it: ask the hook for a window around the target's
-  // timestamp — jumpToTimestamp resets the hook's target latch, so a SECOND
-  // out-of-window jump (or one after a ?message= deep link) still moves the
-  // window; setParams alone would be ignored once the first target loaded. The
-  // param is still set so the URL carries the target. The pending scroll effect
-  // below finishes the jump when the window lands.
-  const jumpToMessage = useCallback((messageId: string) => {
-    if (scrollToLoadedMessage(messageId)) {
-      flashHighlight(messageId);
-      return;
-    }
-    setPendingScrollId(messageId);
-    const target = useInboxStore.getState().userMessages[id as string]?.find(m => m._id === messageId);
-    if (target) hookJumpToTimestamp(target.timestamp);
-    router.setParams({ message: messageId });
-  }, [scrollToLoadedMessage, flashHighlight, router, id, hookJumpToTimestamp]);
-
-  // A ?message= param set after mount (a jump outside the loaded window, or an
-  // external deep link) owes the same scroll as the one the screen opened with.
-  useEffect(() => {
-    if (highlightMessageParam) setPendingScrollId(highlightMessageParam);
-  }, [highlightMessageParam]);
-
   // A far jump waits over a second for its window while the list keeps
   // painting the old frame; dim it so the wait reads as in flight rather
-  // than a stall. Restored by the landing timeout below, so the settle and
-  // the fade release read as one gesture.
+  // than a stall. Restored by useJumpLanding when the window lands, or by
+  // useMessageJump's safety timeout when it never does (a failed window fetch
+  // only logs), so the list is never left dimmed.
   const listOpacity = useRef(new Animated.Value(1)).current;
-  useEffect(() => {
-    if (!pendingScrollId) return;
-    Animated.timing(listOpacity, { toValue: 0.55, duration: 120, easing: Easing.out(Easing.cubic), useNativeDriver: true }).start();
-  }, [pendingScrollId, listOpacity]);
+  const dimList = useCallback(() => Animated.timing(listOpacity, { toValue: 0.55, duration: 120, easing: Easing.out(Easing.cubic), useNativeDriver: true }).start(), [listOpacity]);
+  const undimList = useCallback(() => Animated.timing(listOpacity, { toValue: 1, duration: 150, easing: Easing.out(Easing.cubic), useNativeDriver: true }).start(), [listOpacity]);
+
+  // Jump to any message. In the loaded window: scroll (viewPosition 0.3) and
+  // highlight for 3s. Outside it: load a window around the target's timestamp
+  // through the hook's jumpToTimestamp, which re-arms the hook for every jump
+  // (setParams alone is ignored once the target loaded or was dismissed by
+  // jump-to-end). A message the store has no timestamp for, such as an
+  // assistant message an Ask answer cites, is looked up first; one that is gone
+  // takes the dim off the list. The pending scroll effect below finishes the
+  // jump when the window lands. This is the one jump every surface uses
+  // (navigator, Ask's chips, the recap tile); hooks/useMessageJump has the order.
+  const convexClient = useConvex();
+  const { jumpToMessage, cancel: cancelJump } = useMessageJump({
+    conversationId: id as string,
+    paramMessageId: highlightMessageParam || undefined,
+    pendingScrollId,
+    messagesRef: allMessagesRef,
+    knownTimestamp: (mid) => useInboxStore.getState().userMessages[id as string]?.find(m => m._id === mid)?.timestamp,
+    lookupTimestamp: async (mid) => {
+      const found = await convexClient.query(api.messages.getMessageTimestamp, {
+        conversation_id: id as Id<'conversations'>,
+        message_id: mid as Id<'messages'>,
+      });
+      return found ? found.timestamp : null;
+    },
+    scrollToLoaded: scrollToLoadedMessage,
+    flash: flashHighlight,
+    jumpToTimestamp: hookJumpToTimestamp,
+    setParams: (mid) => router.setParams({ message: mid }),
+    clearParam: () => router.setParams({ message: undefined } as never),
+    abandonWindow: hookAbandonJump,
+    setPendingScrollId,
+    onUnreachable: undimList,
+  });
 
   // Deep links and jumps outside the window settle here: once the target is
-  // in the loaded window, scroll to it (the 250ms delay lets the inverted list
-  // lay out the fresh window first; onScrollToIndexFailed retries a window
-  // that lays out later) and light the highlight.
-  useEffect(() => {
-    if (!pendingScrollId || allMessages.length === 0) return;
-    if (!allMessages.some(m => m._id === pendingScrollId)) return;
-    const target = pendingScrollId;
-    setPendingScrollId(null);
-    // Mark the target now (no timer) so the sticky pill's landing hold takes
-    // over from its pending form in the same frame the pending id clears;
-    // otherwise it crossfades to a stale prompt for the 250ms below.
-    highlightTargetRef.current = target;
-    setHighlightedMessageId(target);
-    // Flash INSIDE the timeout, with the scroll: fired at effect time the 3s
-    // highlight is partly spent before the fresh window has even laid out.
-    setTimeout(() => {
-      scrollToLoadedMessage(target);
-      flashHighlight(target);
-      Animated.timing(listOpacity, { toValue: 1, duration: 150, easing: Easing.out(Easing.cubic), useNativeDriver: true }).start();
-    }, 250);
-    // Depend on the ARRAY, not its length: a jump between two 50+50 target
-    // windows can land a new window of identical length, and the body is a
-    // cheap .some().
-  }, [pendingScrollId, allMessages, scrollToLoadedMessage, flashHighlight, listOpacity]);
+  // in the loaded window, scroll to it and light the highlight
+  // (hooks/useJumpLanding has the order and the lay-out delay).
+  useJumpLanding({
+    pendingScrollId,
+    messages: allMessages,
+    setPendingScrollId,
+    markTarget: (target) => { highlightTargetRef.current = target; setHighlightedMessageId(target); },
+    scrollToLoaded: scrollToLoadedMessage,
+    flash: flashHighlight,
+    dim: dimList,
+    undim: undimList,
+  });
 
   const goToNextMatch = useCallback(() => {
     if (searchMatchList.length === 0) return;
@@ -3820,6 +3777,23 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     router.back();
   }, [id, stashSession, router]);
 
+  // Force stop: the inbox's Kill (reviewedKill, the web's review when it
+  // would cut something off, else straight behind the undo bar), from inside
+  // the conversation, for an agent the composer's Stop does not reach.
+  const canForceStop = !!conversation?.is_own && !hosted && !!conversation?.session_id && conversation?.status === 'active' && !!id && isConvexId(id);
+  const handleForceStop = useCallback(() => {
+    if (!id) return;
+    const st = useInboxStore.getState();
+    const row = st.sessions[id] ?? { ...conversation, _id: id };
+    reviewedKill(row as any, Object.values(st.agentTasks ?? {}) as TaskRow[], {
+      hold: (killId) => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy); holdKill(killId); router.back(); },
+      ask: (review, confirm) => appAlert(review.title, review.message, [
+        { text: review.keep, style: 'cancel' },
+        { text: review.confirm, style: 'destructive', onPress: confirm },
+      ]),
+    });
+  }, [id, conversation, router]);
+
   const lastMessageAt = conversation?.messages?.length
     ? conversation.messages[conversation.messages.length - 1]?.timestamp
     : undefined;
@@ -3853,7 +3827,10 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   const agentStatusNow = useManagedSessionFields(conversation?._id ? String(conversation._id) : null)?.agent_status;
   // Mid-turn, or parked on a permission card that answers itself: a waiting
   // send is expected there, not stuck.
-  const agentBusy = agentStatusNow === 'working' || agentStatusNow === 'thinking' || agentStatusNow === 'compacting' || agentStatusNow === 'permission_blocked';
+  // A send waiting on a turn in progress: it goes in at the agent's next step,
+  // as the web bubble says (pendingBannerState "in_turn").
+  const agentMidTurn = !!agentStatusNow && MID_TURN_AGENT_STATUSES.has(agentStatusNow);
+  const agentBusy = agentMidTurn;
   const openTerminal = useCallback(() => {
     if (!conversation?._id) return;
     Keyboard.dismiss();
@@ -3872,6 +3849,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   // The chip strip shows the model and the branch; the rest wait behind one
   // "+N" tap so the strip under the title stays a single calm line.
   const [chipsExpanded, setChipsExpanded] = useState(false);
+  const sessionProject = conversation ? projectName(conversation as any) : null;
   const extraChipCount = [
     (conversation?.fork_count ?? 0) > 0,
     !!latestUsage && internals,
@@ -3880,6 +3858,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   ].filter(Boolean).length;
   const huddle = useSessionHuddle(conversation?._id ? String(conversation._id) : '', conversation?.team_id ? String(conversation.team_id) : null);
   const [renameVisible, setRenameVisible] = useState(false);
+  const [repoIconVisible, setRepoIconVisible] = useState(false);
 
   // Ordered by how often a phone user reaches for each: a live huddle first
   // (time-sensitive), then the everyday reads and shares, then recovery, then
@@ -3919,6 +3898,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   // so an open sheet shows live state (a favorite just toggled, a huddle
   // someone joined).
   const [actionsVisible, setActionsVisible] = useState(false);
+  const [askVisible, setAskVisible] = useState(false);
   const hasDiff = !!conversation?.git_branch && diffShown;
   const handleMoreActions = useCallback(() => {
     Keyboard.dismiss();
@@ -3930,8 +3910,10 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   }, [hasDiff]);
   const isRealConversation = !!conversation && isConvexId(conversation._id);
   const openGalleryAtNewest = () => { setGalleryIndex(Math.max(0, allSessionImages.length - 1)); setGalleryVisible(true); };
+  const recapRow = useRecapSessionRow(isRealConversation ? String(conversation!._id) : undefined);
   const actionTiles: SessionTile[] = [
     { key: 'search', label: 'Search', icon: 'search', onPress: () => setSearchVisible(v => !v) },
+    ...(isRealConversation ? [{ key: 'ask', label: 'Ask', icon: 'help-circle' as const, onPress: () => setAskVisible(true) }] : []),
     { key: 'share', label: 'Share', icon: 'share', onPress: handleShareConversation },
     { key: 'copy', label: 'Copy', icon: 'copy', onPress: handleCopyMenu },
     ...(huddle.enabled && (huddle.inRoom > 0 || !huddle.pressDisabled)
@@ -3941,9 +3923,13 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   const actionGroups: SessionRow[][] = [
     [
       { key: 'rename', label: 'Rename', icon: 'edit-3', onPress: () => setRenameVisible(true) },
+      ...(conversation && repoKeyOfSession(conversation as { git_remote_url?: unknown }) ? [{ key: 'repoicon', label: 'Repo icon', icon: 'image' as const, onPress: () => setRepoIconVisible(true) }] : []),
       { key: 'favorite', label: 'Favorite', icon: 'star', on: !!conversation?.is_favorite, onPress: handleToggleFavorite },
-      ...(moveVerbs.includes('switch') ? [{ key: 'switch', label: 'Switch agent', icon: 'repeat' as const, value: conversation ? agentDisplayName(conversation.agent_type) : undefined, onPress: () => pickAgentFor('switch') }] : []),
+      ...(isRealConversation ? [{ key: 'tabpin', label: 'Pin to bottom bar', icon: 'map-pin' as const, on: tabPin === conversation!._id, onPress: () => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); updateClientUI({ mobile_tab_session: togglePinnedTab(tabPin, conversation!._id) }); } }] : []),
+      ...(notify.me ? [{ key: 'notify', label: 'Notifications', icon: (notifyValue === 'Muted' ? 'bell-off' : 'bell') as 'bell', value: notifyValue, onPress: handleNotifyMenu }] : []),
+      ...(moveVerbs.includes('switch') ? [{ key: 'switch', label: 'Switch agent', icon: 'repeat' as const, value: conversation ? `${agentDisplayName(conversation.agent_type)}${sessionProfile ? `, via ${sessionProfile.name}` : ''}` : undefined, onPress: () => pickAgentFor('switch') }] : []),
       ...(moveVerbs.includes('fork') && isRealConversation ? [{ key: 'fork', label: 'Fork as…', icon: 'git-branch' as const, onPress: () => pickAgentFor('fork') }] : []),
+      ...(recapRow ? [recapRow] : []),
     ],
     [
       ...(hasDiff ? [{ key: 'diff', label: diffExpanded ? 'Hide diff' : 'View diff', icon: 'git-commit' as const, onPress: () => setDiffExpanded(d => !d) }] : []),
@@ -3955,6 +3941,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     ],
     [
       ...(isRealConversation && internals ? [{ key: 'restart', label: isRestarting ? 'Restarting…' : 'Restart session', icon: 'rotate-cw' as const, onPress: () => { if (!isRestarting) restartSession(); } }] : []),
+      ...(canForceStop ? [{ key: 'force-stop', label: 'Force stop', icon: 'x-octagon' as const, destructive: true, onPress: handleForceStop }] : []),
       ...(terminalReachable && terminalMine ? [{ key: 'terminal', label: 'Terminal', icon: 'terminal' as const, onPress: openTerminal }] : []),
       ...(conversation?.session_id && internals ? [{ key: 'resume', label: 'Copy resume command', icon: 'clipboard' as const, onPress: handleCopyResume }] : []),
     ],
@@ -4012,6 +3999,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     openedAtLastMessageTsRef.current = null;
     lastScrollYRef.current = 0;
     setNavSheetVisible(false);
+    setAskVisible(false);
     stickyActiveRef.current = null;
     // The old conversation's viewability snapshot must not resolve against
     // the new one's list when the array-identity effect re-runs.
@@ -4094,6 +4082,8 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
 
   const handleJumpToEnd = useCallback(() => {
     if (!id || jumpingToEnd) return;
+    // A message lookup still in flight must not drag the reader back from the end.
+    cancelJump();
     setJumpingToEnd(true);
     try {
       hookJumpToEnd();
@@ -4107,10 +4097,11 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     } finally {
       setTimeout(() => setJumpingToEnd(false), 120);
     }
-  }, [id, jumpingToEnd, hookJumpToEnd, showToast]);
+  }, [id, jumpingToEnd, hookJumpToEnd, cancelJump, showToast]);
 
   const handleJumpToStart = useCallback(() => {
     if (!id || jumpingToStart) return;
+    cancelJump();
 
     if (!hasMoreAbove) {
       flatListRef.current?.scrollToEnd({ animated: true });
@@ -4131,7 +4122,14 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     } finally {
       setTimeout(() => setJumpingToStart(false), 400);
     }
-  }, [id, jumpingToStart, hasMoreAbove, hookJumpToStart, showToast]);
+  }, [id, jumpingToStart, hasMoreAbove, hookJumpToStart, cancelJump, showToast]);
+
+  // The recap tile's Open on a prompt the session is parked on: the message that asks it, or the end of the transcript.
+  const openPrompt = useCallback(() => {
+    const asked = promptMessageId(allMessagesRef.current, openQuestionFromMessages(allMessagesRef.current as never)?.toolUseId);
+    if (asked) jumpToMessage(asked);
+    else handleJumpToEnd();
+  }, [jumpToMessage, handleJumpToEnd]);
 
   useEffect(() => {
     if (!pendingStartScrollRef.current || loadingOlder) return;
@@ -4472,7 +4470,11 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
           </RNView>
         ) : null}
         {holdReason ? <HeldSendRow reason={holdReason} /> : null}
-        {isQueued && !holdReason && (
+        {isPending && !holdReason && !hosted && agentMidTurn ? (
+          <RNView style={styles.pendingStatusRow}>
+            <RNText style={styles.pendingStatusText}>Queued · goes in at the agent's next step</RNText>
+          </RNView>
+        ) : isQueued && !holdReason && (
           <RNView style={styles.pendingStatusRow}>
             <RNText style={styles.pendingStatusText}>{hosted && linkDown ? hostedConnectionWords(linkDown, true) : 'Queued'}</RNText>
           </RNView>
@@ -4493,6 +4495,10 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
       </RNView>
     );
   };
+
+  // The line sits above the first row from the stop that draws something: a row
+  // folded into a group above it (or one that never shows) is nothing to point at.
+  const stoppedRowAt = stoppedHere ? stoppedListIndex(stoppedHereAt, allMessages.length, (i) => renderRow(invertedMessages[i], i)) : -1;
 
   return (
     <ProposalBatchContext.Provider value={proposalBatch}>
@@ -4520,7 +4526,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
             row={identityRow}
             size={22}
             style={styles.headerFace}
-            badge={conversation.agent_type ? <AgentLogoSvg agentType={conversation.agent_type} size={10} /> : undefined}
+            badge={conversation.agent_type ? (sessionProfile ? <ProfileBadge profile={sessionProfile} size={10} /> : <AgentLogoSvg agentType={conversation.agent_type} size={10} />) : undefined}
           />
           {/* Tap the title bar to go to the top of the conversation, as on
               any iOS nav bar (the status bar's tap lands on the newest
@@ -4540,9 +4546,23 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
               maxFontSizeMultiplier={CHROME_FONT_CAP}
             />
           </Pressable>
-          {/* The prompt list, More, and the compose pencil that starts the
-              next session from here. Huddle, images and the board live in
-              More, where a live huddle is listed first. */}
+          {/* The session's images, the prompt list, More, and the compose
+              pencil that starts the next session from here. Images stay
+              pinned here (magenta, as on web) so the gallery is reachable
+              while the metadata strip is collapsed; huddle and the board
+              live in More, where a live huddle is listed first. */}
+          {allSessionImages.length > 0 && (
+            <TouchableOpacity
+              onPress={openGalleryAtNewest}
+              style={styles.headerIconBtn}
+              hitSlop={{ top: 12, bottom: 12, left: 4, right: 4 }}
+              activeOpacity={0.6}
+              accessibilityRole="button"
+              accessibilityLabel={`${allSessionImages.length} images, open the gallery`}
+            >
+              <Feather name="image" size={17} color={Theme.magenta} />
+            </TouchableOpacity>
+          )}
           {navigatorRows.length > 0 && (
             <MessageListButton count={promptCount} onPress={openNavigatorSheet} />
           )}
@@ -4574,18 +4594,18 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
                     showToast={showToast}
                   />
                 )}
-                {allSessionImages.length > 0 && (
-                  <Pressable
-                    onPress={openGalleryAtNewest}
-                    style={styles.metaChip}
-                    hitSlop={6}
-                    accessibilityRole="button"
-                    accessibilityLabel={`${allSessionImages.length} images, open the gallery`}
-                  >
-                    <FontAwesome name="image" size={10} color={Theme.magenta} />
-                    <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.metaChipText}>{allSessionImages.length}</RNText>
-                  </Pressable>
-                )}
+                <SessionPriorityChip
+                  conversationId={isConvexId(conversation._id) ? String(conversation._id) : null}
+                  style={[styles.metaChip, { maxWidth: 220 }]}
+                  textStyle={[styles.metaChipText, { flexShrink: 1 }]}
+                  maxFontSizeMultiplier={CHROME_FONT_CAP}
+                />
+                {!hosted && sessionProject ? (
+                  <RNView style={styles.metaChip} accessibilityLabel={`Project ${sessionProject}`}>
+                    <Feather name="folder" size={10} color={Theme.cyan} />
+                    <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={[styles.metaChipText, codeFont]} numberOfLines={1}>{sessionProject}</RNText>
+                  </RNView>
+                ) : null}
                 <SessionPagesChip conversationId={isConvexId(conversation._id) ? String(conversation._id) : null} />
                 {!hosted ? (
                   <ModelSwitcherChip
@@ -4593,6 +4613,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
                     sessionId={conversation.session_id}
                     agentType={conversation.agent_type}
                     model={conversation.model}
+                    profile={sessionProfile}
                     effort={conversation.effort}
                     messageCount={conversation.message_count}
                     canEdit={!!conversation.is_own}
@@ -4668,6 +4689,14 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
                 )}
               </ScrollView>
             </RNView>
+            {/* A station or a run's own session: the whole flow it works in, every station one tap away. */}
+            <SessionFlowContext
+              conversationId={String(conversation._id)}
+              ownRunId={conversation.workflow_run_id}
+              parentId={conversation.parent_conversation_id}
+              isRunLog={!!conversation.is_workflow_primary}
+              style={styles.floatingFlowContext}
+            />
             {searchVisible && (
               <RNView style={[styles.searchBar, styles.floatingSearchBar]}>
                 <FontAwesome name="search" size={12} color={Theme.textDim} style={{ marginRight: 8 }} />
@@ -4815,12 +4844,19 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
                   <RNText style={{ fontSize: 11, color: Theme.cyan, opacity: 0.7 }}>Spawned from parent session</RNText>
                 </Pressable>
               )}
+              {!hasMoreAbove && <PreviousRoleSeats conversationId={String(conversation._id)} isSeat={isRoleSeat} />}
             </>
           }
           renderItem={({ item, index }) => {
             const row = renderRow(item, index);
-            if (row == null) return null;
-            return <Reanimated.View entering={rowEntering(item, rowKeys[index])}>{row}</Reanimated.View>;
+            const stopped = stoppedHere && index === stoppedRowAt ? (
+              <>
+                <StoppedHereRow visit={stoppedHere} />
+                <RecapTile conversationId={String(conversation._id)} visit={stoppedHere} onJump={jumpToMessage} onOpenPrompt={openPrompt} />
+              </>
+            ) : null;
+            if (row == null && !stopped) return null;
+            return <Reanimated.View entering={rowEntering(item, rowKeys[index])}>{stopped}{row}</Reanimated.View>;
           }}
           keyExtractor={(_item, index) => rowKeys[index]}
           contentContainerStyle={[
@@ -4989,6 +5025,8 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
             That overlay used to be a full-width absolute layer on the KAV
             whose bottom inset was a guessed composer height; with the
             keyboard open the send button sat inside it and the overlay won. */}
+        {/* Everything docked over the keyboard: the undo bar sits above it (useUndoBarAnchor). */}
+        <RNView ref={undoAnchor.ref} onLayout={undoAnchor.onLayout} collapsable={false}>
         {!hosted && pendingDecisions[0]?.decisionId ? (
           <DecisionCard key={pendingDecisions[0].decisionId} decisionRef={pendingDecisions[0].decisionId} docked />
         ) : !hosted && runningPermission ? (
@@ -5014,6 +5052,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
             hosted={hosted}
             waitsOnAnswer={hostedApprovals.length > 0}
           />
+        </RNView>
         </RNView>
       </KeyboardAvoidingView>
       {shareSelectionMode && (
@@ -5048,12 +5087,22 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
         tiles={actionTiles}
         groups={actionGroups}
       />
+      {isRealConversation && (
+        <AskSessionSheet
+          key={String(conversation._id)}
+          conversationId={String(conversation._id)}
+          visible={askVisible}
+          onClose={() => setAskVisible(false)}
+          onJump={jumpToMessage}
+        />
+      )}
       <RenameSessionSheet
         conversationId={String(conversation._id)}
         title={conversation.title || ''}
         visible={renameVisible}
         onClose={() => setRenameVisible(false)}
       />
+      <RepoIconSheet session={conversation as { git_remote_url?: unknown }} visible={repoIconVisible} onClose={() => setRepoIconVisible(false)} />
       <Modal visible={treeModalVisible} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setTreeModalVisible(false)}>
         <RNView style={styles.treeModal}>
           <RNView style={styles.treeModalHeader}>
@@ -5087,6 +5136,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
         initialIndex={galleryIndex}
         visible={galleryVisible}
         onClose={() => setGalleryVisible(false)}
+        comments={galleryComments}
       />
     </ChangesProvider>
     </ProposalBatchContext.Provider>
@@ -5538,119 +5588,6 @@ const styles = themedStyles((Theme, look) => StyleSheet.create({
     fontSize: 11,
     color: Theme.textMuted,
     fontFamily: 'JetBrainsMono-Regular',
-  },
-  // AskUserQuestion
-  askQuestionBlock: {
-    marginVertical: 6,
-    paddingLeft: 10,
-    borderLeftWidth: 2,
-    borderLeftColor: Theme.violet + '60',
-  },
-  questionItem: {
-    marginBottom: 10,
-  },
-  auqPreviewBox: {
-    // flexGrow 0 stops the horizontal ScrollView from stretching to fill the
-    // cell (same quirk mdStyles.hScroll works around for tables).
-    flexGrow: 0,
-    marginTop: 5,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: Theme.borderLight,
-    borderRadius: 6,
-    backgroundColor: Theme.bgAlt,
-    alignSelf: 'flex-start',
-    maxWidth: '100%',
-  },
-  auqPreviewText: {
-    fontFamily: 'JetBrainsMono-Regular',
-    fontSize: 10,
-    lineHeight: 15,
-    color: Theme.textSecondary,
-    padding: 8,
-  },
-  questionHeaderBadge: {
-    alignSelf: 'flex-start',
-    paddingHorizontal: 5,
-    paddingVertical: 1,
-    backgroundColor: Theme.violet + '20',
-    borderRadius: 3,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: Theme.violet + '30',
-    marginBottom: 4,
-  },
-  questionHeaderText: {
-    fontSize: 9,
-    fontWeight: '600',
-    color: Theme.violet + 'cc',
-    textTransform: 'uppercase',
-    letterSpacing: 0.5,
-  },
-  questionText: {
-    fontSize: 12,
-    color: Theme.textMuted,
-    marginBottom: 6,
-  },
-  optionsRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 4,
-  },
-  optionsColumn: {
-    flexDirection: 'column',
-    flexWrap: 'nowrap',
-    alignItems: 'flex-start',
-  },
-  optionItem: {
-    alignItems: 'flex-start',
-  },
-  optionDescription: {
-    fontSize: 11,
-    color: Theme.textDim,
-    marginTop: 2,
-    marginLeft: 2,
-    marginBottom: 2,
-  },
-  optionPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: Theme.borderLight + '60',
-  },
-  optionPillInteractive: {
-    backgroundColor: Theme.violet + '15',
-    borderColor: Theme.violet + '50',
-  },
-  optionPillSelected: {
-    backgroundColor: Theme.green + '20',
-    borderColor: Theme.green + '60',
-  },
-  optionPillText: {
-    fontSize: 12,
-    color: Theme.textDim,
-  },
-  optionPillTextInteractive: {
-    color: Theme.violet,
-  },
-  optionPillTextSelected: {
-    color: Theme.green,
-    fontWeight: '500',
-  },
-  optionPillCustom: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-    backgroundColor: Theme.blue + '20',
-    borderColor: Theme.blue + '60',
-  },
-  optionPillCustomText: {
-    fontSize: 12,
-    color: Theme.blue,
   },
   // Task operations (TaskCreate/Update, SendMessage, TeamCreate)
   taskOpBlock: {
@@ -6136,6 +6073,10 @@ const styles = themedStyles((Theme, look) => StyleSheet.create({
     marginHorizontal: 12,
     marginBottom: 8,
   },
+  floatingFlowContext: {
+    marginHorizontal: 8,
+    marginVertical: 6,
+  },
   floatingSearchBar: {
     marginTop: 6,
     marginHorizontal: 0,
@@ -6321,15 +6262,6 @@ const styles = themedStyles((Theme, look) => StyleSheet.create({
     shadowRadius: 6,
     shadowOffset: { width: 0, height: 0 },
   },
-  taskNotificationRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 6,
-    marginVertical: 2,
-  },
   // Session-message / scheduled-task cards (mirrors web's left-accented blocks)
   sessionMessageBlock: {
     marginVertical: 4,
@@ -6348,6 +6280,7 @@ const styles = themedStyles((Theme, look) => StyleSheet.create({
     marginBottom: 4,
   },
   sessionMessageLabel: {
+    flexShrink: 0,
     fontSize: 10,
     fontWeight: '600',
     textTransform: 'uppercase',
@@ -6373,6 +6306,7 @@ const styles = themedStyles((Theme, look) => StyleSheet.create({
     flex: 1,
   },
   sessionMessageTime: {
+    flexShrink: 0,
     fontSize: 10,
     color: Theme.textDim,
     marginLeft: 'auto',
@@ -6382,26 +6316,20 @@ const styles = themedStyles((Theme, look) => StyleSheet.create({
     color: Theme.textSecondary,
     lineHeight: 19,
   },
-  taskNotificationIcon: {
-    fontSize: 14,
-    fontWeight: '700',
-    width: 18,
-    textAlign: 'center',
+  triggerFrameRow: {
+    gap: 2,
+    marginBottom: 6,
   },
-  taskNotificationSummary: {
+  triggerFrameLine: {
     fontSize: 12,
-    color: Theme.text,
-    flex: 1,
-    lineHeight: 17,
+    lineHeight: 18,
   },
-  taskNotificationId: {
-    fontSize: 10,
-    fontFamily: 'JetBrainsMono-Regular',
-    color: Theme.textDim,
-  },
-  taskNotificationTime: {
-    fontSize: 10,
-    color: Theme.textDim,
+  triggerPromptToggle: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    alignSelf: 'flex-start',
+    paddingVertical: 2,
   },
   apiErrorCard: {
     borderWidth: 1,

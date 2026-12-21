@@ -30,7 +30,7 @@ import { api, internal } from "./_generated/api";
 import { canSendProductMessage, enqueuePendingMessage, getAuthenticatedUserId, tellRole } from "./pendingMessages";
 import { canOwnerOrTeamAccess, isConversationOwner, isTeamAdmin, isTeamMember } from "./privacy";
 import { activeTeamMembershipFor } from "./lib/access";
-import { requireTeamFeature, teamHasFeature } from "./teamFeatures";
+import { requireTeamFeature, teamHasFeature } from "./lib/teamFeatureGuard";
 import { canAccessChannel, canReadChannelAnonymously, channelAgentRows, channelMemberIds, chatReadOriginArgs, isChannelMember, isCommunity, isRestricted, sessionChatScope, sessionDmRefusal, sessionMayReadChannel, primeSessionListing, grantSessionRoom, grantTargetOf, teamRooms, teamRoomsAndDms, type ChatReadOrigin, type SessionChatScope } from "./chatAccess";
 import { dmAnchorFor, dmExchange, dmSessionLineAnswered } from "./chatDm";
 import {
@@ -1301,20 +1301,28 @@ export const openDm = mutation({
     // The session asking (chatSendOrigin), the same stamp sendMessage takes.
     origin: v.optional(v.literal("agent")),
     origin_session_id: v.optional(v.string()),
+    // Opened to read (`cast chat read --channel @person`). A session its
+    // person let read their DMs (sessionChatScope null) reads the person's
+    // own room with these people, not its own.
+    read: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const userId = await requireCaller(ctx, args.api_token);
-    const { teamId } = await requireTeamForWrite(ctx, userId, args.team_id);
-    const { speaker, session } = args.origin === "agent"
+    const readsAsPerson = args.origin === "agent" && !!args.read && !(await sessionChatScope(ctx, userId, args));
+    const { speaker, session, roleTeam } = args.origin === "agent" && !readsAsPerson
       ? await sessionSpeaker(ctx, userId, args.origin_session_id)
-      : { speaker: userId, session: null };
+      : { speaker: userId, session: null, roleTeam: undefined };
+    // A role speaks in its own team, whichever team the person is looking at
+    // (the same rule as `cast anchor say`); otherwise the caller's team.
+    const { teamId } = await requireTeamForWrite(ctx, userId, roleTeam ?? args.team_id);
     const { room, others, sessionRoom } = await openPeopleRoom(ctx, {
       teamId, speaker, session, ids: args.member_ids ?? [], handles: args.handles ?? [], limitedUser: userId, clientId: args.client_id,
     });
     // Re-opening is joining: the caller may have left the read row behind. No
     // chat_added here: an empty DM room is not an event. The first MESSAGE
     // notifies (chat_dm), which is the moment something was actually said.
-    if (speaker === userId) await upsertRead(ctx, userId, teamId, room.channel._id, Date.now(), undefined, undefined);
+    // A session reading as its person leaves the person's unread marks alone.
+    if (speaker === userId && !readsAsPerson) await upsertRead(ctx, userId, teamId, room.channel._id, Date.now(), undefined, undefined);
     const names = await Promise.all(others.map(async (id) => displayName(await ctx.db.get(id))));
     // Whose room this is: the session's own, a role's (its bot speaks), or the person's.
     const room_of = sessionRoom ? "session" : speaker !== userId ? "role" : "person";
@@ -1322,20 +1330,23 @@ export const openDm = mutation({
   },
 });
 
-/** Who a session's chat lines speak as when it opens a DM: its role's bot,
- *  or (no role) the caller, with the session itself as the room's party. Same
+/** Who a session's chat lines speak as when it opens a DM: its role's bot
+ *  (with the role's team, where its room lives), or (no role) the caller,
+ *  with the session itself as the room's party. Same
  *  rule as postChatMessage, including the ownership check on the
  *  caller-supplied session id. */
 async function sessionSpeaker(
   ctx: MutationCtx,
   callerId: Id<"users">,
   sessionRef: string | undefined,
-): Promise<{ speaker: Id<"users">; session: Doc<"conversations"> | null }> {
+): Promise<{ speaker: Id<"users">; session: Doc<"conversations"> | null; roleTeam?: Id<"teams"> }> {
   if (!sessionRef) return { speaker: callerId, session: null };
   const conv = await findConversationByAnyRefWhere(ctx, sessionRef, (c) => isConversationOwner(ctx, callerId, c));
   if (!conv) return { speaker: callerId, session: null };
   const voice = await sessionVoice(ctx, callerId, conv, "new-dm");
-  return voice ? { speaker: voice.user_id, session: null } : { speaker: callerId, session: conv };
+  return voice
+    ? { speaker: voice.user_id, session: null, roleTeam: voice.anchor.team_id ?? undefined }
+    : { speaker: callerId, session: conv };
 }
 
 /** The role bot a session's lines speak as, or null to speak as the caller.
@@ -1763,13 +1774,13 @@ export const listMyThreads = query({
       next_cursor: string | null;
     } = await ctx.runQuery(api.threads.listMine as any, {
       api_token: args.api_token,
-      team_id: teamId,
       cursor: args.cursor,
       limit: args.limit,
     });
     return {
+      // listMine spans every workspace; this legacy list was one team's.
       entries: result.entries
-        .filter((entry) => entry.kind === "chat")
+        .filter((entry) => entry.kind === "chat" && String(entry.team_id ?? "") === String(teamId))
         .map((entry) => ({ ...entry, _id: entry.root_key, root_id: entry.root_key })),
       roots: result.payload.chat.roots,
       threads: result.payload.chat.threads,
@@ -1872,124 +1883,6 @@ async function cancelChatPushes(
     pushes++;
   }
   return { cleared: clearedIds.size, pushes };
-}
-
-// Leaving a team leaves chat. Membership is the only gate chat has, so the moment
-// it goes the rows that outlive it have to go too:
-//
-//  - `chat_reads`, which is both the badge state and the "a channel I am in"
-//    signal. A stale row would keep a departed member's unread counts alive and
-//    would re-appear as a joined channel if they were ever added back.
-//  - `entity_subscriptions` for those channels, so no fan-out can ever pick them
-//    up again.
-//  - The unread `notifications` themselves. Each one stores the message's own
-//    preview text, and the bell never re-checks channel access at read time, so
-//    an unopened bell entry is the team's text sitting in an ex-member's app.
-//  - Anything still queued for their phone, because a push that was fair when it
-//    was written would deliver a team's message text minutes after they lost
-//    access to it.
-//
-// Called from BOTH removal paths: `teams.removeMember` and
-// `teams.removeFromTeam` (the self-leave path). They are two mutations, so this
-// has to be wired into each one.
-export async function purgeChatMembership(
-  ctx: MutationCtx,
-  userId: Id<"users">,
-  teamId: Id<"teams">,
-): Promise<{
-  reads: number; subscriptions: number; notifications: number; pushes: number;
-}> {
-  const reads = await ctx.db
-    .query("chat_reads")
-    .withIndex("by_user_channel", (q: any) => q.eq("user_id", userId))
-    .collect();
-  let readCount = 0;
-  for (const read of reads) {
-    if (read.team_id.toString() !== teamId.toString()) continue;
-    await ctx.db.delete(read._id);
-    readCount++;
-  }
-
-  // Thread follows go with the read rows and for the same reason: the Threads
-  // badge counts them without re-reading their channels.
-  await purgeUserTeam(ctx, userId, teamId);
-
-  // Private rooms and DMs in this team: the member rows go too, so a former
-  // teammate holds no keys. (canAccessChannel would refuse them anyway via the
-  // team check — this keeps the membership table honest rather than relying on
-  // the belt to cover for the suspenders.)
-  const memberRows = await ctx.db
-    .query("chat_channel_members")
-    .withIndex("by_user", (q: any) => q.eq("user_id", userId))
-    .collect();
-  for (const row of memberRows) {
-    const channel = await ctx.db.get(row.channel_id);
-    if (channel && channel.team_id.toString() !== teamId.toString()) continue;
-    await ctx.db.delete(row._id);
-  }
-
-  const subs = await ctx.db
-    .query("entity_subscriptions")
-    .withIndex("by_user_entity", (q: any) =>
-      q.eq("user_id", userId).eq("entity_type", "chat_channel"))
-    .collect();
-  let subCount = 0;
-  for (const sub of subs) {
-    const channelId = ctx.db.normalizeId("chat_channels", sub.entity_id);
-    const channel = channelId ? await ctx.db.get(channelId) : null;
-    // A subscription pointing at a channel that no longer exists is dead weight
-    // too, so it goes with the rest.
-    if (channel && channel.team_id.toString() !== teamId.toString()) continue;
-    await ctx.db.delete(sub._id);
-    subCount++;
-  }
-
-  // Does this chat notification belong to the team being left? A row whose
-  // channel no longer resolves is dead weight either way and goes with the rest.
-  const inThisTeam = async (notification: Doc<"notifications">) => {
-    if (notification.entity_type !== "chat_channel") return false;
-    const channelId = notification.entity_id
-      ? ctx.db.normalizeId("chat_channels", notification.entity_id)
-      : null;
-    const channel = channelId ? await ctx.db.get(channelId) : null;
-    return !channel || channel.team_id.toString() === teamId.toString();
-  };
-
-  // The unread bell entries first, so the outbox pass below can simply key off
-  // the ids that just went away.
-  const unread = await ctx.db
-    .query("notifications")
-    .withIndex("by_recipient_read", (q: any) =>
-      q.eq("recipient_user_id", userId).eq("read", false))
-    .collect();
-  const dropped = new Set<string>();
-  for (const notification of unread) {
-    if (!(await inThisTeam(notification))) continue;
-    await ctx.db.delete(notification._id);
-    dropped.add(notification._id.toString());
-  }
-
-  const queued = await ctx.db
-    .query("push_outbox")
-    .withIndex("by_user", (q: any) => q.eq("user_id", userId))
-    .collect();
-  let pushes = 0;
-  for (const row of queued) {
-    if (!row.notification_id) continue;
-    if (!dropped.has(row.notification_id.toString())) {
-      const notification = await ctx.db.get(row.notification_id);
-      if (!notification || !(await inThisTeam(notification))) continue;
-    }
-    await ctx.db.delete(row._id);
-    pushes++;
-  }
-
-  return {
-    reads: readCount,
-    subscriptions: subCount,
-    notifications: dropped.size,
-    pushes,
-  };
 }
 
 export const markRead = mutation({
@@ -4612,13 +4505,17 @@ export async function collectLinesSince(
       const key = row.user_id.toString();
       if (!authors.has(key)) authors.set(key, await ctx.db.get(row.user_id));
       const author = authors.get(key) ?? null;
+      // A Slack line's user_id is the workspace bridge (a bot); the snapshot
+      // names the person who wrote it.
+      const slack = row.external_author;
       lines.push({
         message_id: row._id,
         channel_id: channel._id,
         channel_name: channel.name,
-        author_name: row.origin_session_title ?? oneLine(displayName(author), 60),
-        is_bot: !!author?.is_bot,
-        is_agent: !!author?.is_bot || row.origin === "agent",
+        author_name: slack ? oneLine(slack.name || "Someone", 60) : row.origin_session_title ?? oneLine(displayName(author), 60),
+        is_bot: slack ? !!slack.is_bot : !!author?.is_bot,
+        is_agent: slack ? !!slack.is_bot : !!author?.is_bot || row.origin === "agent",
+        ...(row.external?.provider === "slack" && row.external.direction === "inbound" ? { via: "slack" as const } : {}),
         origin_session_id: row.origin_session_id,
         thread_root_id: row.thread_root_id,
         is_root: !row.thread_root_id,
@@ -4640,6 +4537,8 @@ export type ChatLineSince = {
   author_name: string;
   is_bot: boolean;
   is_agent: boolean;
+  /** Mirrored in from Slack. */
+  via?: "slack";
   origin_session_id?: string;
   thread_root_id?: Id<"chat_messages">;
   is_root: boolean;

@@ -25,7 +25,7 @@
    cp packages/cli/.env.example packages/cli/.env.local
    ```
 
-3. Configure your Convex instance URL in each `.env.local`.
+3. Configure your Convex instance URL in each `.env.local`. Team members fill in production values and keys from the Codecast vault, as [Getting Started](docs/GETTING-STARTED.md#3-create-environment-files) shows.
 
 4. Start the dev server:
    ```bash
@@ -101,15 +101,20 @@ All data mutations go through `inboxStore` actions (optimistic local-first updat
 ## Checks
 
 ```bash
-cast check                 # typecheck every program in .codecast/check.toml through shared tsc watchers
+cast check                 # typecheck the programs in .codecast/check.toml your changes reach, through shared tsc watchers
+cast check --all           # every program
 bun test path/to/file.test.ts
 ```
 
-Run the test files you touched rather than whole suites; CI runs every suite on each pull request. Don't run `tsc --noEmit` directly.
+Run the test files you touched rather than whole suites; CI runs every suite on your change before it lands and again on `main`. Don't run `tsc --noEmit` directly.
+
+## Landing a Change
+
+Changes land straight on `main` with `cast flow run`, not through pull requests. It commits only your session's edits and runs them through the change flow: Check (typecheck), Local CI, an independent agent review, then Land, which rebases onto `main`, deploys Convex first when the change touches the backend, and pushes. Whatever a station finds comes back to your session to fix, and the run continues. [Getting Started](docs/GETTING-STARTED.md#9-landing-a-change) walks through each station.
 
 ## Deployment
 
-Convex deploys go only through `packages/convex/deploy.sh`, which refuses a tree behind `codecast-sh/codecast`'s main, even in a fork clone (a stale tree's snapshot deletes newer functions). Web deploys on every push to `main` (Railway). CLI releases are cut from CI with `gh workflow run cut-cli-release.yml -R codecast-sh/codecast`. See [docs/SELF-HOSTING.md](docs/SELF-HOSTING.md) for self-hosting instructions.
+Main deploys itself. Web rebuilds on every push to `main` (Railway); the CLI, mobile OTA and desktop releases go out once CI on `main` is green. Convex deploys go only through `packages/convex/deploy.sh`, which `cast flow run` runs for you at Land and which refuses a tree behind `codecast-sh/codecast`'s main, even in a fork clone (a stale tree's snapshot deletes newer functions). A CLI release can also be cut by hand with `gh workflow run cut-cli-release.yml -R codecast-sh/codecast` and forced out with `cast force-update`; [Getting Started](docs/GETTING-STARTED.md#cli-binary-distribution) says when. See [docs/SELF-HOSTING.md](docs/SELF-HOSTING.md) for self-hosting instructions.
 
 ## Commits
 

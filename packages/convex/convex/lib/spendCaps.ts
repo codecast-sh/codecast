@@ -4,6 +4,7 @@
 // blocked until the reset the banner prints.
 import type { Id, Doc } from "../_generated/dataModel";
 import { isBannerTurn } from "../inboxFilters";
+import { runsOnClaudeProfile } from "../sessionLaunch";
 
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 
@@ -59,6 +60,47 @@ export function weeklyLimitUntil(content: string | null | undefined, bannerTs: n
 // A banner's printed reset can sit this far from the meter's resets_at and still name that account.
 const SPEND_CAP_MATCH_MS = 90 * 60_000;
 
+/** The reset a limit banner turn prints, if it names one account's week. */
+export function bannerReset(turn: { role: string; content?: string | null; timestamp?: number }): number | undefined {
+  if (!isBannerTurn(turn) || typeof turn.timestamp !== "number") return undefined;
+  return spendCapUntil(turn.content, turn.timestamp) ?? weeklyLimitUntil(turn.content, turn.timestamp);
+}
+
+/** The conversation's limit_resets after a write of `rows`, or null when it
+ *  does not change. A park that is lifted clears it; a fresh park (or one a
+ *  real turn in this write re-opened) starts it empty; a park stamped before
+ *  the field existed stays without it, so spendCapsOf keeps scanning that
+ *  tail. Only banners after the last real turn count: the earlier ones are
+ *  superseded with the park they belonged to. Past resets are dropped. */
+export function limitResetsPatch(
+  conv: { pending_api_error?: boolean; limit_resets?: number[] },
+  rows: readonly { role: string; content?: string | null; timestamp?: number }[],
+  opts: { pending: boolean; liftedAt: number; now: number },
+): { limit_resets: number[] | undefined } | null {
+  let next: number[] | undefined;
+  if (opts.pending) {
+    const fresh = conv.pending_api_error !== true || opts.liftedAt > 0;
+    const base = fresh ? [] : conv.limit_resets;
+    if (base !== undefined) {
+      next = base.filter((t) => t > opts.now);
+      for (const row of rows) {
+        if ((row.timestamp ?? 0) <= opts.liftedAt) continue;
+        const until = bannerReset(row);
+        if (until !== undefined && until > opts.now && !next.includes(until)) next.push(until);
+      }
+    }
+  }
+  const prev = conv.limit_resets;
+  const same = prev === next || (!!prev && !!next && prev.length === next.length && prev.every((t, i) => t === next![i]));
+  return same ? null : { limit_resets: next };
+}
+
+/** Every future reset the user's limit-parked conversations print. Reads the
+ *  stored limit_resets (limitResetsPatch); it scans a park's transcript tail
+ *  only for a park stamped before that field existed. listAccountProfiles is
+ *  a live query, and scanning every park's last 20 messages made each run
+ *  read ~1,000 documents and 9 MB, re-run on every message in those
+ *  conversations (2026-12-13, the top read cost on prod). */
 export async function spendCapsOf(ctx: { db: any }, userId: Id<"users">, now: number): Promise<number[]> {
   const parked: Doc<"conversations">[] = await ctx.db
     .query("conversations")
@@ -66,23 +108,37 @@ export async function spendCapsOf(ctx: { db: any }, userId: Id<"users">, now: nu
     .order("desc")
     .take(50);
   const caps: number[] = [];
+  const keep = (until: number | undefined) => {
+    if (until !== undefined && until > now && !caps.includes(until)) caps.push(until);
+  };
   for (const conv of parked) {
-    if (conv.pending_api_error_kind !== "limit") continue;
-    // The newest banner is often the account the fleet just left for. The
-    // weekly block that caused the hop is a few turns earlier and still names
-    // a reset in the future. Keep every such reset in this tail.
-    const tail: Doc<"messages">[] = await ctx.db
-      .query("messages")
-      .withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", conv._id))
-      .order("desc")
-      .take(20);
-    for (const turn of tail) {
-      if (!isBannerTurn(turn) || typeof turn.timestamp !== "number") continue;
-      const until = spendCapUntil(turn.content, turn.timestamp) ?? weeklyLimitUntil(turn.content, turn.timestamp);
-      if (until !== undefined && until > now && !caps.includes(until)) caps.push(until);
+    // A provider profile's reset is its provider's, not a Claude account's.
+    if (conv.pending_api_error_kind !== "limit" || runsOnClaudeProfile(conv)) continue;
+    if (Array.isArray(conv.limit_resets)) {
+      for (const until of conv.limit_resets) keep(until);
+      continue;
     }
+    for (const until of await tailResets(ctx, conv._id, now)) keep(until);
   }
   return caps;
+}
+
+/** The future resets a park's transcript tail prints. The newest banner is
+ *  often the account the fleet just left for; the weekly block that caused
+ *  the hop is a few turns earlier and still names a reset in the future, so
+ *  every such reset in the tail counts. */
+export async function tailResets(ctx: { db: any }, conversationId: Id<"conversations">, now: number): Promise<number[]> {
+  const tail: Doc<"messages">[] = await ctx.db
+    .query("messages")
+    .withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", conversationId))
+    .order("desc")
+    .take(20);
+  const out: number[] = [];
+  for (const turn of tail) {
+    const until = bannerReset(turn);
+    if (until !== undefined && until > now && !out.includes(until)) out.push(until);
+  }
+  return out;
 }
 
 /** Each banner's reset blocks the one account whose week resets nearest to

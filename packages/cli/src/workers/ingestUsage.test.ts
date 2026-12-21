@@ -1,7 +1,11 @@
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { extractMessages } from "../parser";
 import { validateIngestResult } from "./ingestValidation";
 import type { IngestJob } from "./ingestTypes";
+import { loadScaledMs } from "../test-helpers/machineLoad.js";
+
+// bun's fixed 5s per test, stretched for the machine's load.
+setDefaultTimeout(loadScaledMs(5_000));
 
 const job: IngestJob = { client: "claude", file: "/owned/source", sessionId: "full-session", generation: "generation", offset: 0, identity: { dev: 1, ino: 2, birthtimeMs: 3, ctimeMs: 4, mtimeMs: 5, size: 100 } };
 

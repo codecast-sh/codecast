@@ -32,6 +32,18 @@ test("a dismiss records the change and the cause the mutation named", async () =
   });
 });
 
+test("the cause reaches the recorder through the wrappers stacked over it", async () => {
+  // functions.ts wraps this db in others that copy it with a spread
+  // (makeAdoptionReleaseDb, makeWellFormedDb), and the cause is named on the outermost.
+  const { db, inserted } = fakeDb({ "conversations:c1": { status: "active" } });
+  const inner = makeLifecycleEventDb(db, db);
+  const ctx = { db: { ...{ ...inner, patch: (...a: any[]) => inner.patch(...a) } } };
+  noteWriteCause(ctx, "web:stashSession");
+  await ctx.db.patch("conversations:c1", { inbox_stashed_at: 5 });
+  expect(inserted[0]).toMatchObject({ cause: "web:stashSession" });
+  expect(inserted[0].stack).toBeUndefined();
+});
+
 test("re-asserting a value that is already set records nothing", async () => {
   const { db, inserted } = fakeDb({ "conversations:c1": { status: "completed" } });
   const ctx = { db: makeLifecycleEventDb(db, db) };
@@ -65,4 +77,19 @@ test("deleting a conversation or its managed session is recorded", async () => {
   await ctx.db.delete("managed_sessions:s1");
   await ctx.db.delete("conversations:c1");
   expect(inserted.map((e) => e.kind)).toEqual(["managed_session_deleted", "deleted"]);
+});
+
+// ct-112915: what files a row in the inbox leaves a trail, so a misfile can be
+// traced after a later turn overwrites the row.
+test("a pin, a machine-opened turn and a settle verdict are recorded", async () => {
+  const { db, inserted } = fakeDb({ "conversations:c1": { status: "active", last_turn_origin: "person" } });
+  const ctx = { db: makeLifecycleEventDb(db, db) };
+  await ctx.db.patch("conversations:c1", { thread_state_status: "done", thread_state_at: 5 });
+  await ctx.db.patch("conversations:c1", { last_turn_origin: "machine", last_turn_at: 6 });
+  await ctx.db.patch("conversations:c1", { settle_verdict: "needs_input", settle_verdict_at: 7 });
+  expect(inserted.map((e) => e.changes)).toEqual([
+    { thread_state_status: [null, "done"] },
+    { last_turn_origin: ["person", "machine"] },
+    { settle_verdict: [null, "needs_input"] },
+  ]);
 });

@@ -88,6 +88,19 @@ describe("push payloads leaving for Expo", () => {
     expect(sent[0].body).toBe(push.body);
     expect(sent[0].data).toEqual(push.data);
   });
+
+  test("an over-budget wire message is refused before Expo", async () => {
+    let posts = 0;
+    globalThis.fetch = (async () => {
+      posts++;
+      return new Response(JSON.stringify({ data: { status: "ok", id: "should-not-send" } }));
+    }) as any;
+    const { t, user, conv } = await setup(false);
+    await expect(t.action(internal.notifications.sendPushNotification, {
+      ...sessionPush(user, conv), body: "€".repeat(2_000),
+    })).rejects.toThrow("4096");
+    expect(posts).toBe(0);
+  });
 });
 
 describe("stripPushContent", () => {
@@ -106,8 +119,12 @@ describe("stripPushContent", () => {
       body: "Open Codecast to see it",
       data: { type: "chat_reply", channelId: "c1", messageId: "m1", threadRootId: "r1" },
     });
-    expect(stripPushContent({ title: "Ada wants to huddle", body: "Jane Doe follow-up", data: { type: "huddle_ring", room_key: "k" } }, null).title)
-      .toBe("Huddle invite");
+    const directRing = stripPushContent(
+      { title: "Ada wants to huddle", body: "Jane Doe follow-up", data: { type: "huddle_ring", room_key: "room-1", invite_id: "invite-1" } },
+      null,
+    );
+    expect(directRing.title).toBe("Huddle invite");
+    expect(directRing.data).toEqual({ type: "huddle_ring", room_key: "room-1", invite_id: "invite-1" });
     expect(stripPushContent({ title: "3 notifications", body: "x", data: { type: "aggregate", count: 3 } }, null).title)
       .toBe("3 notifications");
     expect(stripPushContent({ title: "t", body: "b", data: { type: "something_new" } }, null).title).toBe("New notification");

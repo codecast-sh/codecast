@@ -1,4 +1,4 @@
-// Touch ID on the phone, run by the phone: the platform passkey sheet
+// Passkeys on the phone, run by the phone: the platform passkey sheet
 // (lib/nativePasskey) answers the same challenge the web's /confirm page would
 // (convex/passkeys.ts), and the app finishes it with the same server calls,
 // so no page opens. With no passkey yet it sets one up first, then confirms.
@@ -88,7 +88,7 @@ const CANCEL_CODES = new Set(['UserCancelled', 'Interrupted']);
 const SAID: Record<string, string> = {
   NoCredentials: 'No Codecast passkey on this phone',
   CredentialAlreadyExists: 'This phone already has a Codecast passkey',
-  TimedOut: 'Touch ID timed out',
+  TimedOut: 'Passkey timed out',
 };
 
 /** What a failed ceremony means: the person cancelling, a binary that cannot run one, or the words to show. */
@@ -98,7 +98,7 @@ export function classifyCeremonyError(e: unknown): 'cancel' | Unconfigured | str
   const message = err.message ?? '';
   if (CANCEL_CODES.has(code) || /cancel/i.test(code)) return 'cancel';
   if (UNCONFIGURED_CODES.has(code) || UNCONFIGURED_TEXT.test(message)) return UNCONFIGURED;
-  return SAID[code] ?? (message || 'Touch ID did not finish');
+  return SAID[code] ?? (message || 'Passkey did not finish');
 }
 
 async function ceremony(run: () => Promise<Json>): Promise<Json | null | Unconfigured> {
