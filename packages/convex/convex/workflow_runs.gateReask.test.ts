@@ -84,12 +84,12 @@ describe("a re-asked gate card names the answer it follows (ct-109650)", () => {
     tables.workflow_runs[0].node_statuses = [];
     await present("Contacts whose call is on Teams: do we phone them?");
     const again = tables.session_decisions[1];
-    const note = '**Asked again.** Host answered "Ship" on ' + first.short_id + ", and the run came back to this question. Since then:\n- The prompt review asked for a revision";
-    expect(again.context_md).toBe(`${note}\n\nThe change and its proof.`);
+    const expected = `The change and its proof.\n\nPrevious decision · Host answered "Ship" on ${first.short_id}.`;
+    expect(again.context_md).toBe(expected);
     // The gate asked once more of the same open card (a resumed runner) adds nothing.
     tables.workflow_runs[0].status = "running";
     await pauseAtGateCore(ctx, { userId: HOST }, { run_id: RUN as any, node_id: "decide", prompt: "Ship it?", choices: gateChoices, asker_session_id: "sess-card", reask_since: ["The prompt review asked for a revision"] });
-    expect(tables.session_decisions[1].context_md).toBe(`${note}\n\nThe change and its proof.`);
+    expect(tables.session_decisions[1].context_md).toBe(expected);
   });
 
   test("the note keeps the last three distinct stops, each on one line and cut to fit", () => {

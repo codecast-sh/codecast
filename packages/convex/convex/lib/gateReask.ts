@@ -1,8 +1,8 @@
 // A gate that asks again what a person already answered (ct-109650). A flow re-asks its card when the change moved
 // after the answer (a conflict with main resolved, a review round's fix, a Revise carried out) or when the flow would
 // not take the answer (an approval that has to be an engineer's). The new card used to repeat the old question word
-// for word, so the person read it as the line forgetting their answer ("yes, I already approved it"). The card now
-// opens by naming the answer it follows, on which card, and what the run went through since, in the runner's words.
+// for word, so the person read it as the line forgetting their answer ("yes, I already approved it").
+// Direct gates explain the stops. Presenter cards already explain the change and link back to the answer.
 import type { Doc, Id } from "../_generated/dataModel";
 
 type Ctx = { db: any };
@@ -56,14 +56,16 @@ function sinceLine(text: string): string {
  */
 export function reaskNote(
   previous: Pick<Doc<"session_decisions">, "short_id" | "options" | "answer_index" | "answer_text" | "workflow_run_id"> | null,
-  args: { runId: Id<"workflow_runs">; who: string | null; since?: ReadonlyArray<string> },
+  args: { format?: "full" | "reference"; runId: Id<"workflow_runs">; who: string | null; since?: ReadonlyArray<string> },
 ): string | null {
   if (!previous) return null;
   const answer = answerWords(previous as Doc<"session_decisions">);
   const card = previous.short_id ?? "an earlier card";
   const earlierRun = previous.workflow_run_id && String(previous.workflow_run_id) !== String(args.runId) ? " in an earlier run" : "";
   const said = answer ? `answered "${answer}"` : "answered";
-  const head = `**Asked again.** ${args.who ?? "A person"} ${said} on ${card}${earlierRun}, and the run came back to this question.`;
+  const reference = `${args.who ?? "A person"} ${said} on ${card}`;
+  if (args.format === "reference") return `Previous decision · ${reference}.`;
+  const head = `**Asked again.** ${reference}${earlierRun}, and the run came back to this question.`;
   const since = [...new Set((args.since ?? []).map(sinceLine).filter(Boolean))].slice(-REASK_SINCE_MAX);
   if (!since.length) return head;
   return `${head} Since then:\n${since.map((s) => `- ${s}`).join("\n")}`;
@@ -76,19 +78,17 @@ export async function gateReaskNote(
   nodeId: string,
   askerConversationId: Id<"conversations"> | null | undefined,
   since: ReadonlyArray<string> | undefined,
+  format: "full" | "reference" = "full",
 ): Promise<string | null> {
   const previous = await previousGateAnswer(ctx, run, nodeId, askerConversationId);
   if (!previous) return null;
   const whoId = (previous as any).answered_by?.id ?? previous.resolved_by;
   const user = whoId ? await ctx.db.get(whoId).catch(() => null) : null;
   const who = (user?.name as string | undefined)?.trim() || null;
-  return reaskNote(previous, { runId: run._id, who, since });
+  return reaskNote(previous, { runId: run._id, who, since, format });
 }
 
-/**
- * A presenting station's card (a gate with `asker=`): the station wrote it, so the note goes on top of its own context
- * when the gate adopts it, once. The card itself is never its own earlier answer.
- */
+// Preserve the presenter's opening and keep the earlier answer reachable without copying runner logs.
 export async function adoptedReask(
   ctx: Ctx,
   run: Pick<Doc<"workflow_runs">, "_id" | "task_id" | "workflow_id">,
@@ -97,6 +97,8 @@ export async function adoptedReask(
   since: ReadonlyArray<string> | undefined,
 ): Promise<{ context_md?: string }> {
   if (card.status !== "pending" || card.context_md?.startsWith("**Asked again.**")) return {};
-  const note = await gateReaskNote(ctx, run, nodeId, card.conversation_id, since);
-  return note ? { context_md: [note, card.context_md?.trim()].filter(Boolean).join("\n\n") } : {};
+  const note = await gateReaskNote(ctx, run, nodeId, card.conversation_id, since, "reference");
+  const body = card.context_md?.trim();
+  if (!note || body?.endsWith(note)) return {};
+  return { context_md: [body, note].filter(Boolean).join("\n\n") };
 }
