@@ -26,13 +26,9 @@ export function isComposing(): boolean {
   return el.isContentEditable && (el.textContent ?? "").trim() !== "";
 }
 
-/** Run `fn` once the person is no longer composing: at once when they are not.
- *  Returns a cancel that drops `fn` without running it. */
+/** Run `fn` once the person, who is composing now, stops. Returns a cancel
+ *  that drops `fn` without running it. */
 export function whenDoneComposing(fn: () => void): () => void {
-  if (!isComposing()) {
-    fn();
-    return () => {};
-  }
   let idle: ReturnType<typeof setTimeout> | null = null;
   let check: ReturnType<typeof setTimeout> | null = null;
   const stop = () => {
