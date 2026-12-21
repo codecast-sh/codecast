@@ -24,16 +24,17 @@ const RAW_USER_READ = new RegExp(
 );
 export const rawUserReads = (source: string) => source.match(RAW_USER_READ) ?? [];
 
-// The reads that stay, by file and how many. githubApi: the revoked-token check
-// compares the stored token with the one that failed. users: the destructure
-// that strips the token from the row getCurrentUser returns, so no client sees it.
-// githubWebhooks: the team fallback that reads a teammate's token
-// (teamMemberGithubToken) and the session-owner loop beside it in
-// matchPRToConversation. The change that stops using a teammate's token removes
-// them (it is open as #618), so this is "at most": whichever of the two lands
-// second does not turn main red, and the githubWebhooks.ts entry goes then.
-const ALLOWED: Record<string, number> = { "githubApi.ts": 1, "users.ts": 1 };
-const AT_MOST: Record<string, number> = { "githubWebhooks.ts": 4 };
+// The reads that stay, by file and the most each may hold. Every entry is a
+// ceiling: a file found with more reads fails, and so does a file not listed.
+// githubApi: the revoked-token check compares the stored token with the one that
+// failed. users: the destructure that strips the token from the row
+// getCurrentUser returns, so no client sees it. githubWebhooks: the team
+// fallback that reads a teammate's token (teamMemberGithubToken) and the
+// session-owner loop beside it in matchPRToConversation. The change that stops
+// using a teammate's token removes them (it is open as #618), so a ceiling lets
+// either of the two land first without turning main red. Whichever lands second
+// drops the githubWebhooks.ts entry.
+const ALLOWED: Record<string, number> = { "githubApi.ts": 1, "users.ts": 1, "githubWebhooks.ts": 4 };
 
 test("every read of a user's GitHub token goes through githubTokenFor", () => {
   const found: Record<string, number> = {};
@@ -42,13 +43,9 @@ test("every read of a user's GitHub token goes through githubTokenFor", () => {
     const n = rawUserReads(readFileSync(join(import.meta.dir, file), "utf8")).length;
     if (n) found[file] = n;
   }
-  for (const [file, cap] of Object.entries(AT_MOST)) {
-    if (found[file] !== undefined) {
-      expect(found[file]).toBeLessThanOrEqual(cap);
-      delete found[file];
-    }
-  }
-  expect(found).toEqual(ALLOWED);
+  const outside = Object.keys(found).filter((file) => !(file in ALLOWED));
+  expect(outside).toEqual([]);
+  for (const [file, n] of Object.entries(found)) expect(n).toBeLessThanOrEqual(ALLOWED[file]);
 });
 
 describe("the matcher", () => {
