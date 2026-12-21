@@ -95,6 +95,33 @@ describe("a refusal here goes to a machine with room, and its verdict carries th
   });
 });
 
+describe("a pass here that outlived the wait goes to a host, and the watcher here is stopped once it answers", () => {
+  // Ashot Main Mac, Dec 21 (ct-113748): web and mobile passed, sim never finished in 58 min, and the hour ran out.
+  const slowHere = (project: string): ProjectOutcome => ({ project, failure: new CheckFailure(`the ${project} typecheck is still running after 20 min; the machine is loaded`, "wait-elapsed") });
+
+  test("sim outlives the wait: a host checks it, Check passes, and only sim's watcher here is stopped", async () => {
+    const outcomes: ProjectOutcome[] = [{ project: "web", errors: 0 }, slowHere("sim"), refusedHere("convex")];
+    const { deps, runs } = machines([{ id: "i-roomy", info: info() }], { "i-roomy": 0 });
+    const retired: string[] = [];
+    deps.retire = async (p) => { retired.push(p); };
+    expect(await checkRefusedElsewhere("/wt", outcomes, deps, () => null)).toBeNull();
+    expect(runs).toEqual([{ host: "i-roomy", projects: ["sim", "convex"] }]);
+    expect(summarize(outcomes).exit).toBe(0);
+    // convex never started a watcher here (admission refused it); web's passed and stays.
+    expect(retired).toEqual(["sim"]);
+  });
+
+  test("with no verdict anywhere the watcher here is left to finish, and 75 has flow-check ask again", async () => {
+    const { deps } = machines([{ id: "i-full", info: info({ active: 2, slots: 2 }) }], {});
+    const retired: string[] = [];
+    deps.retire = async (p) => { retired.push(p); };
+    const r = await checkRefusedElsewhere("/wt", [slowHere("sim")], deps, () => null);
+    expect(retired).toEqual([]);
+    expect(r!.exit).toBe(75);
+    expect(r!.words).toContain("no machine could check sim: this one (its typecheck pass outlived the wait); i-full (all 2 run slots busy)");
+  });
+});
+
 describe("no machine has room: cast check names every machine tried", () => {
   test("each machine and why it gave no verdict, in the line the stop shows", async () => {
     const outcomes: ProjectOutcome[] = [refusedHere("convex")];
