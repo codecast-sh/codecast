@@ -695,12 +695,13 @@ describe("the walkie's own linger is drawn, not hidden", () => {
 // pops out holds its auto-scribe forever (ct-106985, cl-270: twelve minutes
 // untranscribed until somebody pressed Transcribe).
 const { decideAutoScribe } = await import("../calls/autoScribe");
+const { isDeliberateRoom } = await import("../calls/deliberateRoom");
 describe("a call handed to another window of mine still transcribes itself", () => {
   const verdict = () =>
     decideAutoScribe({
       roomKey: ROOM,
       connected: true,
-      deliberate: callManager.isDeliberateRoom(ROOM),
+      deliberate: isDeliberateRoom(ROOM),
       transcribeOff: false,
       rosterIds: ["me", "them"],
       meId: "me",
@@ -713,7 +714,7 @@ describe("a call handed to another window of mine still transcribes itself", () 
     expect(S().call).toMatchObject({ phase: "connected", roomKey: ROOM });
     // MUTATION CHECK: drop `{ handoff: true }` from takeOverCall's join and
     // this reads false, and the verdict below is "hold".
-    expect(callManager.isDeliberateRoom(ROOM)).toBe(true);
+    expect(isDeliberateRoom(ROOM)).toBe(true);
     expect(verdict()).toBe("start");
   });
 
@@ -726,7 +727,7 @@ describe("a call handed to another window of mine still transcribes itself", () 
 
   test("a join nobody pressed for, which no window handed over, still never scribes", async () => {
     await callManager.joinCall(ROOM);
-    expect(callManager.isDeliberateRoom(ROOM)).toBe(false);
+    expect(isDeliberateRoom(ROOM)).toBe(false);
     expect(verdict()).toBe("hold");
   });
 });
