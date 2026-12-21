@@ -69,6 +69,7 @@ import { releaseDeadParentChildrenLater } from "./lib/deadParentRelease";
 import { provisionalTitle } from "./lib/provisionalTitle";
 import { deviceBeatChanged } from "./lib/deviceBeat";
 import { normalizeUsername } from "./lib/username";
+import { rowOptedOut } from "./lib/telemetryOptOut";
 import {
   CURRENT_USER_GRANT_KEY,
   CURRENT_USER_VIEW_CONTRACT_ID,
@@ -792,6 +793,8 @@ export const daemonHeartbeat = mutation({
     return {
       // The device row's open update request (Settings > Daemon's Update).
       update_request: updateRequest,
+      // The daemon stops uploading logs while this is true (lib/telemetryOptOut.ts); old daemons ignore it.
+      telemetry_opt_out: rowOptedOut(user),
       sync_mode: user?.sync_mode ?? "all",
       sync_projects: user?.sync_projects ?? [],
       sync_excluded: user?.sync_excluded ?? [],
