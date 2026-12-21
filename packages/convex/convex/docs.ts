@@ -48,6 +48,8 @@ import { docTitleFromContent, docTypeChangeAllowed, draftTextNodes, renderDocMen
 import { identityFieldsOf } from "./lib/sessionIdentityFields";
 import { conversationProjectRoot, knownCheckoutRoots } from "./projectPaths";
 import { refuseRoleCharterWrite } from "./lib/roleCharter";
+import { publicPersonLabel } from "./lib/personLabel";
+import { withPublicEntryAuthors } from "./lib/commentAuthors";
 export { canAccessDoc };
 
 function generatePlanShortId(): string {
@@ -2477,10 +2479,10 @@ export const getShared = query({
       content: doc.content,
       doc_type: doc.doc_type,
       labels: doc.labels,
-      entries: doc.entries,
+      entries: withPublicEntryAuthors(doc.entries),
       created_at: doc.created_at,
       updated_at: doc.updated_at,
-      user: user ? { name: user.name, image: user.image } : null,
+      user: user ? { name: publicPersonLabel(user), image: user.image } : null,
     };
   },
 });

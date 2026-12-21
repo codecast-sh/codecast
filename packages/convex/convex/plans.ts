@@ -47,6 +47,8 @@ import { cliDocWriter, docLiveState, docRevision, writeDocBody } from "./lib/doc
 import { mergePlanEntries, recalcProgress } from "./lib/planProgress";
 import { filePlanUnderProject, sessionDefaultProject } from "./lib/planFiling";
 import { messagingPolicyValidator } from "./lib/messagingPolicyValidator";
+import { publicPersonLabel } from "./lib/personLabel";
+import { withPublicEntryAuthors } from "./lib/commentAuthors";
 export { canAccessPlan };
 
 async function canReadPlanTask(ctx: any, userId: Id<"users">, plan: any, task: any) {
@@ -1923,8 +1925,8 @@ export const getShared = query({
       updated_at: plan.updated_at,
       tasks,
       doc_content,
-      comments,
-      user: user ? { name: user.name, image: user.image } : null,
+      comments: withPublicEntryAuthors(comments),
+      user: user ? { name: publicPersonLabel(user), image: user.image } : null,
     };
   },
 });

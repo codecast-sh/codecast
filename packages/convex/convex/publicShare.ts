@@ -28,7 +28,8 @@ import { canReadStack } from "./decisionStacks";
 import { canViewTask } from "./agentTasks";
 import { canReadRun } from "./workflow_runs";
 import { CALL_LINK_REFUSED_WORDS, isRecRoomKey } from "@codecast/shared/contracts";
-import { publicName } from "./lib/displayNames";
+import { publicPersonLabel } from "./lib/personLabel";
+import { publicTaskComments } from "./lib/commentAuthors";
 import { lineSpeakerNames } from "./lib/callSpeakers";
 import { publicWeekCard, weeklyCardAllowed, type WeekCardStats } from "@codecast/shared/contracts/weeklyCard";
 import { runWorkflowOf } from "./lib/runGraph";
@@ -170,8 +171,8 @@ export const getSharedTask = query({
       created_at: task.created_at,
       updated_at: task.updated_at,
       closed_at: task.closed_at ?? null,
-      user: author ? { name: author.name ?? null, image: author.image ?? null } : null,
-      comments: comments.map((c) => ({
+      user: author ? { name: publicPersonLabel(author), image: author.image ?? null } : null,
+      comments: (await publicTaskComments(ctx, comments)).map((c) => ({
         author: c.author,
         text: c.text,
         comment_type: c.comment_type,
@@ -260,13 +261,13 @@ export const sharedCallVideoObject = internalQuery({
 });
 
 // A person's display name, never their id or address.
-async function personName(ctx: any, userId: Id<"users"> | undefined | null): Promise<string | null> {
-  return publicName(userId ? await ctx.db.get(userId) : null);
+async function personName(ctx: any, userId: Id<"users"> | undefined | null): Promise<string> {
+  return publicPersonLabel(userId ? await ctx.db.get(userId) : null);
 }
 
 async function author(ctx: any, userId: Id<"users">) {
   const u = await ctx.db.get(userId);
-  return u ? { name: publicName(u), image: u.image ?? null } : null;
+  return u ? { name: publicPersonLabel(u), image: u.image ?? null } : null;
 }
 
 async function ownerName(ctx: any, owner: { kind: "user"; user_id: Id<"users"> } | { kind: "role"; role_id: Id<"org_roles"> } | undefined) {
