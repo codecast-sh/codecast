@@ -143,9 +143,12 @@ jobs:
           } >> "$GITHUB_ENV"
           echo "Building $version from $source_commit"
 
+      # Only the workspaces the CLI's build reads (it bundles convex's and shared's code): half the packages of a whole
+      # install, and the same lockfile versions, so the same bundle. A whole install took 118s of a loaded Mac's cut.
+      # A new import from another workspace fails the build with "Could not resolve"; add that workspace here.
       - name: Install dependencies
         shell: bash
-        run: bun install --frozen-lockfile
+        run: bun install --frozen-lockfile --filter ./packages/cli --filter ./packages/convex --filter ./packages/shared
 
       # Codecast's release signs on Ashot's Main Mac, whose login keychain holds
       # the Developer ID identity; the certificate is never exported. The runner

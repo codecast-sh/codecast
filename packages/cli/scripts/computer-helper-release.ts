@@ -61,12 +61,23 @@ function run(command: string, argv: string[]): string {
   return output;
 }
 
+/**
+ * Where a Mac keeps the helper binaries it compiled, for the next build from the same sources (helperBuildKey):
+ * CODECAST_HELPER_CACHE, else the account's own cache directory.
+ */
+export function helperCacheDir(env: NodeJS.ProcessEnv): string | null {
+  if (env.CODECAST_HELPER_CACHE) return env.CODECAST_HELPER_CACHE;
+  if (process.platform !== "darwin") return null;
+  const dir = spawnSync("getconf", ["DARWIN_USER_CACHE_DIR"], { encoding: "utf8" }).stdout?.trim();
+  return dir ? path.join(dir, "codecast-computer-helper") : null;
+}
+
 /** Compile and sign the bundle once, into `output`. Returns its sha256. */
 export function buildHelperPayload(output: string): { sha256: string; size: number } {
   fs.mkdirSync(path.dirname(output), { recursive: true });
   const stage = fs.mkdtempSync(path.join(os.tmpdir(), "cast-computer-helper-"));
   try {
-    const size = buildComputerHelper({ stage, output });
+    const size = buildComputerHelper({ stage, output, cacheDir: helperCacheDir(process.env) });
     if (size === 0) throw new Error("swift is not on PATH, so this build would ship a macOS CLI with no cast computer helper. Install the Xcode command line tools, or set CODECAST_SKIP_COMPUTER_HELPER=1 to ship without it.");
     return { sha256: sha256File(output), size };
   } finally {

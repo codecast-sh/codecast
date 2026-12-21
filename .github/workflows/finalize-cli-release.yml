@@ -229,7 +229,8 @@ jobs:
           mv $RUNNER_TEMP/build-cli-package.json "$build_root/packages/cli/package.json"
           (
             cd "$build_root"
-            bun install --frozen-lockfile
+            # The workspaces the CLI's build reads, as the cut installs them (cut-cli-release.yml).
+            bun install --frozen-lockfile --filter ./packages/cli --filter ./packages/convex --filter ./packages/shared
           )
           mkdir -p "$output_root"
           CODECAST_IMSG_PIN=$(jq -c '.imsg // empty' $RUNNER_TEMP/release-expected.json)
