@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -16,6 +16,10 @@ const NAME = "agentwatch-ct-1";
 const BRANCH = `codecast/${NAME}`;
 const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 const tree = () => path.join(repoRoot, ".codecast", "worktrees", NAME);
+
+// Every test's hooks run on that test's timeout, and beforeEach alone spawns nine git processes. On a loaded machine
+// (load 80 on 16 cores) that outlasts bun's 5s default for a test that sets none, and bun kills the hook's `git commit`.
+setDefaultTimeout(60_000);
 
 beforeEach(() => {
   repoRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "run-wt-")));
@@ -126,7 +130,7 @@ describe("a resumed run's worktree", () => {
       console.log = log;
     }
     expect(fs.readFileSync(path.join(lineRunDir(repoRoot, name), "shipped.txt"), "utf8").trim()).toBe("the approved change");
-  }, 30000);
+  });
 
   // ct-98941: a station that starts its workspace's Chrome (`cast ws browser`) leaves none running for the
   // stations after it, so a run parked at a gate, on CI or at Go live holds no browser.
@@ -176,7 +180,7 @@ describe("a resumed run's worktree", () => {
     const { readState } = await import("../workspace/contract.js");
     expect(readState(repoRoot, name)?.chrome).toBeUndefined();
     expect(readState(repoRoot, name)?.env.CDP_PORT).toBeUndefined();
-  }, 30000);
+  });
 
   test("a run whose worktree has no browser stops nothing", async () => {
     expect(await stopRunBrowser(repoRoot, { worktree: NAME })).toBe(false);
@@ -232,7 +236,7 @@ describe("a resumed run's worktree", () => {
     expect([seen("bind"), seen("harm"), seen("queue")]).toEqual(["none", "none", "none"]);
     expect(isolatedSpawns).toEqual([true]);
     expect(seen("built").split("\n")).toEqual([`codecast/${RUN}`, started]);
-  }, 30000);
+  });
 
   test("after a sweep removed the tree, a station that does not use it leaves it gone, and one naming $worktree gets it back", async () => {
     const graph = parseWorkflowSource(`digraph line {
@@ -249,7 +253,7 @@ describe("a resumed run's worktree", () => {
     expect(seen("swept")).toBe("none");
     expect(seen("wait")).toBe("none");
     expect(seen("push")).toBe(`codecast/${RUN}`);
-  }, 30000);
+  });
 
   test("a resume at a station that uses the tree puts it back; a resume at one that does not leaves it gone", async () => {
     const graph = parseWorkflowSource(`digraph line {
@@ -268,7 +272,7 @@ describe("a resumed run's worktree", () => {
     expect(fs.existsSync(runTree())).toBe(false);
     expect(await at("build", ["start"])).toBe("completed");
     expect(seen("deploy")).toBe("tree");
-  }, 30000);
+  });
 
   test("only stations that work in the run's tree use it: isolated, the subject's, a script or prompt naming $worktree, a fan-out to one", () => {
     const graph = parseWorkflowSource(`digraph onefix {

@@ -12,7 +12,9 @@
 //      router finds, else the Release Captain. Failing every run, main's pool CI verdict on that commit is read again
 //      just before anything is filed: red, main's own CI reports it and nothing is filed; green, the Release Captain
 //      hears the file fails only on this machine; not judged yet, it hears so at lower urgency. Each carries a
-//      failing run's output and the load here, once per file a day.
+//      failing run's output and the load here, once per file a day. A failure that only this machine shows, a flake
+//      included, is filed only when a failing run ended below OVERLOAD_PER_CORE: at many times its cores a machine fails
+//      tests on timing alone, so the file is logged unfiled and the next Local CI run judges it again.
 // One file of the change's makes the run red (exit 1), naming each and the main it passed on; the session fixes it.
 // Otherwise the change goes on (exit 0) and the output says why: main fails it too, the failure is no test file's
 // (lint, typecheck, a station step), or main could not judge it (no scratch, a run stopped, past MAX_MAIN_RUNS).
@@ -31,6 +33,12 @@ export const MAX_MAIN_RUNS = 6;
 const RUN_MS = 120_000;
 /** Runs after a failed one, when main's pool CI passed the file: a slow or loaded machine fails tests the pool passes. */
 export const MAIN_RERUNS = 2;
+/**
+ * The 1-minute load per core at which a failure only this machine shows is not filed. At 5 per core the tests it failed
+ * had defects of their own (a network call, a hook under bun's 5s default); at 13 it fails tests on timing alone
+ * (ct-115678, ct-115679, ct-115680).
+ */
+export const OVERLOAD_PER_CORE = 8;
 /** Lines of the last failing run's output carried to the Release Captain. */
 const TAIL_LINES = 40;
 
@@ -38,8 +46,11 @@ const TAIL_LINES = 40;
 export type MainCi = { sha: string; failing: Set<string> };
 /** How a file ran alone on main: as local-flaky's Alone, "flaky" when it failed and then passed a rerun, or "missing" when main has no such file. */
 export type OnMain = Alone | "flaky" | "missing";
-/** A file's runs alone on main: how many, how many failed, and how many were stopped before a verdict. */
-export type Tally = { runs: number; failed: number; stopped: number };
+/**
+ * A file's runs alone on main: how many, how many failed, and how many were stopped before a verdict. `loadPerCore`:
+ * the lowest 1-minute load per core at the end of a failed run.
+ */
+export type Tally = { runs: number; failed: number; stopped: number; loadPerCore?: number };
 /**
  * `poolSha`: the commit at which main's pool CI passed the file. `flaky` when a rerun passed. `unjudged` when the
  * file failed every run and pool CI had not judged main's head when it was read just before filing.
@@ -96,6 +107,13 @@ export function whose(file: string, ci: MainCi | null, onMain: OnMain | undefine
   }
 }
 
+/** A failure only this machine shows, held unfiled when every failing run ended at OVERLOAD_PER_CORE or more. */
+export function heldForLoad(j: Whose): Whose {
+  const load = j.tally?.loadPerCore;
+  if (!j.tell || load === undefined || load < OVERLOAD_PER_CORE) return j;
+  return { ...j, tell: false, why: `${j.why}; not filed: its failing runs ended at a load of ${load.toFixed(1)} per core, over ${OVERLOAD_PER_CORE}, so the next Local CI run judges it again` };
+}
+
 /** The verdict on the last run's failures: red when any test file is the change's, and every line saying why. */
 export function report(failing: readonly CiFailure[], judged: Whose[]): { red: boolean; lines: string[] } {
   const red = judged.some((j) => j.whose === "change");
@@ -139,7 +157,7 @@ export async function check(last: { green?: boolean; failing?: readonly CiFailur
   const failedHere = [...results.values()].includes("fail");
   const again = failedHere ? deps.ciShow(mainSha) : null;
   const head = again ? newestJudged([again]) : ci?.sha === mainSha ? ci : null;
-  const judged = files.map((f) => whose(f, ci, results.get(f), mainSha, problem ?? `only ${MAX_MAIN_RUNS} files are run on main`, tallies?.get(f), head));
+  const judged = files.map((f) => heldForLoad(whose(f, ci, results.get(f), mainSha, problem ?? `only ${MAX_MAIN_RUNS} files are run on main`, tallies?.get(f), head)));
   const { red, lines } = report(last.failing, judged);
   for (const line of lines) deps.log(line);
   for (const j of judged) if (j.tell) deps.tell(j, mainSha);
@@ -192,7 +210,10 @@ async function runOnMain(files: string[], sha: string, reruns: number, scratch: 
       const counted = async (attempt: number) => {
         const r = await once(attempt);
         tally.runs++;
-        if (r === "fail") tally.failed++;
+        if (r === "fail") {
+          tally.failed++;
+          tally.loadPerCore = Math.min(tally.loadPerCore ?? Infinity, loadavg()[0] / cpus().length);
+        }
         if (r === "stopped") tally.stopped++;
         return r;
       };
