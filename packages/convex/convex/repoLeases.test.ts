@@ -549,6 +549,38 @@ describe("repo leases", () => {
       expect(await take(YOU, "plain", "workflow_runs_plain", NOW + 6500)).toMatchObject({ held: false });
       expect(await take(USER3, "fix", "workflow_runs_fix", NOW + 7000)).toMatchObject({ held: true });
     });
+
+    test("a waiter already in line moves ahead when its task gets red-main, and back when the label goes", async () => {
+      const tables: Record<string, any[]> = {
+        team_memberships: [ME, YOU].map((u, i) => ({ _id: `m${i}`, user_id: u, team_id: TEAM, role: "member", joined_at: 1 })),
+        repo_sources: [{ _id: "rs1", repository: "codecast-sh/codecast", team_id: TEAM }],
+        tasks: [{ _id: "tasks_a", labels: [] }, { _id: "tasks_b", labels: [] }, { _id: "tasks_late", labels: ["infra"] }],
+        workflow_runs: ["a", "b", "late"].map((t) => ({ _id: `workflow_runs_${t}`, workspace: `team:${TEAM}`, team_id: TEAM, user_id: YOU, task_id: `tasks_${t}` })),
+        repo_leases: [],
+      };
+      const ctx: any = { db: makeFakeDb(tables, { indexes: schemaIndexes(schema as any), strictPatch: true }) };
+      const take = (token: string, at: number) =>
+        leaseCore(ctx, YOU as any, { repository: "codecast-sh/codecast", op: "take", token, holder: `landing ${token}`, run_id: `workflow_runs_${token}` }, at);
+      expect(await leaseCore(ctx, ME as any, { repository: "codecast-sh/codecast", op: "take", token: "holder", holder: "landing holder" }, NOW)).toMatchObject({ held: true });
+      expect(await take("a", NOW + 1000)).toMatchObject({ held: false, position: 2 });
+      expect(await take("b", NOW + 2000)).toMatchObject({ held: false, position: 3 });
+      expect(await take("late", NOW + 3000)).toMatchObject({ held: false, position: 4 });
+      // The fix's task is labelled after it joined: its next ask, within the refresh window, moves it to the front.
+      tables.tasks.find((t) => t._id === "tasks_late")!.labels = ["infra", "red-main"];
+      expect(await take("late", NOW + 4000)).toMatchObject({ held: false, holder: "landing holder", position: 2 });
+      expect(tables.repo_leases[0].waiters.map((x: any) => x.token)).toEqual(["late", "a", "b"]);
+      expect(await take("a", NOW + 5000)).toMatchObject({ held: false, position: 3 });
+      // The label taken off: it goes back to the place it first asked for.
+      tables.tasks.find((t) => t._id === "tasks_late")!.labels = ["infra"];
+      expect(await take("late", NOW + 6000)).toMatchObject({ held: false, position: 4 });
+      expect(tables.repo_leases[0].waiters.map((x: any) => [x.token, !!x.urgent])).toEqual([["a", false], ["b", false], ["late", false]]);
+      // Labelled again, it gets the lease once the holder lets go, ahead of the waiters that asked first.
+      tables.tasks.find((t) => t._id === "tasks_late")!.labels = ["red-main"];
+      expect(await take("late", NOW + 7000)).toMatchObject({ held: false, position: 2 });
+      await leaseCore(ctx, ME as any, { repository: "codecast-sh/codecast", op: "release", token: "holder" }, NOW + 8000);
+      expect(await take("a", NOW + 8500)).toMatchObject({ held: false, position: 2 });
+      expect(await take("late", NOW + 9000)).toMatchObject({ held: true });
+    });
   });
 
   test("every grant is kept with its wait in line and its hold, released or lapsed, and read back without its token", async () => {
