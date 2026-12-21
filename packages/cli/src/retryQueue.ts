@@ -149,9 +149,9 @@ export function classifyRetryError(error: string): ErrorClass {
 }
 
 // createConversation refusals that hold for good: the session moved to another
-// account, or its owner deleted it, or it is an expired temporary session (the server takes no old message for it). No retry of the same session can succeed.
+// account, or its owner deleted it. No retry of the same session can succeed.
 export function isSessionRefusal(error: string): boolean {
-  return error.includes("Session moved to another account") || error.includes("Session deleted by its owner") || error.includes("Session expired") || error.includes(POLICY_EXCLUDED_SESSION);
+  return error.includes("Session moved to another account") || error.includes("Session deleted by its owner") || error.includes(POLICY_EXCLUDED_SESSION);
 }
 
 /**
