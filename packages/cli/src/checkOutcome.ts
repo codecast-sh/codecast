@@ -21,7 +21,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { EXIT_BUSY, EXIT_INFRA, EXIT_WAIT_ELAPSED } from "./infraExit.js";
 
-export type FailureKind = "no-room" | "heap" | "no-tsc" | "no-bun" | "died" | "stuck" | "infra" | "stale" | "wait-elapsed" | "busy" | "locked";
+export type FailureKind = "no-room" | "heap" | "no-tsc" | "no-node" | "no-bun" | "died" | "stuck" | "infra" | "stale" | "wait-elapsed" | "busy" | "locked";
 export type FailureDetail = { log?: string; command?: string; pid?: number; pgid?: number; lock?: string; /** no-room: the program is bigger than this whole machine. */ never?: boolean };
 
 export class CheckFailure extends Error {
@@ -35,7 +35,7 @@ const EXIT_MACHINE = 2;
 
 const EXIT: Record<FailureKind, number> = {
   "no-room": EXIT_MACHINE,
-  heap: EXIT_INFRA, "no-tsc": EXIT_INFRA, "no-bun": EXIT_INFRA, died: EXIT_INFRA, stuck: EXIT_INFRA, infra: EXIT_INFRA,
+  heap: EXIT_INFRA, "no-tsc": EXIT_INFRA, "no-node": EXIT_INFRA, "no-bun": EXIT_INFRA, died: EXIT_INFRA, stuck: EXIT_INFRA, infra: EXIT_INFRA,
   stale: EXIT_BUSY, busy: EXIT_BUSY, locked: EXIT_BUSY, "wait-elapsed": EXIT_WAIT_ELAPSED,
 };
 
@@ -48,6 +48,7 @@ export function deathKind(lastLine: string | null): FailureKind {
   if (isMemoryDeath(lastLine)) return "no-room";
   if (/tsc ran out of memory on .* heap cap/.test(lastLine)) return "heap";
   if (/^tsc did not start: this tree has no TypeScript installed/.test(lastLine)) return "no-tsc";
+  if (/^tsc did not start: no node to run it/.test(lastLine)) return "no-node";
   if (lastLine.startsWith("stopped to make room for another watcher")) return "busy";
   return "died";
 }
@@ -127,7 +128,7 @@ export type ProjectOutcome =
   | { project: string; failure: CheckFailure };
 
 // no-room first: with no verdict anywhere, a machine that could not hold a program decides the exit, so a flow reads the run as the machine's.
-const ORDER: Array<FailureKind | "phantom" | "global-tsc"> = ["no-room", "heap", "no-tsc", "no-bun", "died", "stuck", "infra", "stale", "phantom", "wait-elapsed", "busy", "locked", "global-tsc"];
+const ORDER: Array<FailureKind | "phantom" | "global-tsc"> = ["no-room", "heap", "no-tsc", "no-node", "no-bun", "died", "stuck", "infra", "stale", "phantom", "wait-elapsed", "busy", "locked", "global-tsc"];
 
 function hintFor(kind: FailureKind | "phantom" | "global-tsc", projects: string[], details: FailureDetail[], examples: string[]): string {
   const names = projects.join(" ");
@@ -144,6 +145,8 @@ function hintFor(kind: FailureKind | "phantom" | "global-tsc", projects: string[
       return `raise tsc's heap and restart the watchers: \`NODE_OPTIONS=--max-old-space-size=${Math.max(12288, ...details.map((d) => Number(/max-old-space-size=(\d+)/.exec(d.command ?? "")?.[1]) || 0))} cast check --fresh ${names}\``;
     case "no-tsc":
       return `install this tree's dependencies (\`bun install\`, or the setup install in .codecast/workspace.toml), then run \`cast check ${names}\``;
+    case "no-node":
+      return `install Node (\`brew install node\`), or put the folder holding node on the PATH codecast's daemon runs with, then run \`cast check ${names}\`: tsc runs on node, and this machine has none where a watcher looks`;
     case "no-bun":
       return `install bun 1.4.4 or newer (\`bun upgrade\`), or point CAST_CHECK_BUN at one, then run \`cast check ${names}\`: this tree sets checker = "bun" in .codecast/check.toml`;
     case "died":

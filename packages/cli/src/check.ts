@@ -49,7 +49,7 @@ import { acquireFileLock } from "./lockFile.js";
 import { isPidAlive } from "./workspace/chrome.js";
 import { startLaunchdJob, unloadOwnLaunchdJob } from "./launchdJob.js";
 import { memoryDeath, oomKillCount } from "./repoNeed.js";
-import { CHECK_HEAP_ENV, TSC_HEAP_MB, heapCapMb, heapDeath, isHeapFatal, isNativeFrame, tscNodeOptions } from "./checkHeap.js";
+import { CHECK_HEAP_ENV, NO_NODE_LINE, TSC_HEAP_MB, heapCapMb, heapDeath, isHeapFatal, isNativeFrame, isNoNode, pathWithNode, tscNodeOptions } from "./checkHeap.js";
 import { CheckFailure, deathKind, phantomErrors, type ModuleResolver } from "./checkOutcome.js";
 import { peakOfPids, recordPeak, type Peak } from "./watcherMemory.js";
 import { repoOf, startWhenSlotFrees, withRoomNow } from "./checkCapacity.js";
@@ -656,7 +656,8 @@ export async function runWatcher(root: string, project: string, tsconfig: string
   const child = spawn(own ?? "tsc", ["--noEmit", "--watch", "--watchFile", "useFsEventsOnParentDirectory", "--preserveWatchOutput", "--pretty", "false", "--incremental", "--tsBuildInfoFile", buildInfoPath(dir), "-p", path.join(root, tsconfig)], {
     cwd: path.dirname(path.join(root, tsconfig)),
     stdio: ["ignore", "pipe", "pipe"],
-    env: { ...process.env, NODE_OPTIONS: nodeOptions },
+    // tsc is a node script: a watcher asked from a bare PATH looks for node where it is commonly installed (checkHeap.ts).
+    env: { ...process.env, PATH: pathWithNode(process.env.PATH).path, NODE_OPTIONS: nodeOptions },
   });
   tscPid = child.pid ?? 0;
   let rest = "";
@@ -705,6 +706,7 @@ export async function runWatcher(root: string, project: string, tsconfig: string
       const killed = memoryDeath({ what: `the ${project} typecheck (tsc)`, killed: signal === "SIGKILL", oomBefore, oomAfter: oomKillCount(), repoRoot: root });
       const heap = heapDeath({ project, signal, fatal, nodeOptions });
       if (killed ?? heap) console.log(killed ?? heap);
+      else if (code === 127 && isNoNode([...tail, rest])) console.log(NO_NODE_LINE);
       // A death by memory starts the learning over: the next watcher reserves the whole ceiling. A full heap is tsc's
       // own cap, not the machine's memory: recorded, but it neither resets the learning nor asks for the ceiling.
       if (killed ?? heap) recordPeak(repo, project, { at: Date.now(), bytes: Math.max(passPeak, state.peakRssBytes ?? 0, 1), outcome: killed ? "oom" : "heap", root });
