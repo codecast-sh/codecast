@@ -1,6 +1,7 @@
 import type { Id } from "./_generated/dataModel";
 import { formatUserMessage, neutralizeFrameTags, restoreFrameTags } from "@codecast/shared/contracts";
 import { parseJointMessage } from "@codecast/shared/contracts/jointMessage";
+import type { AccessLevel } from "./privacy";
 
 /**
  * A direct send may carry a joint turn ("send together"): the sender's words
@@ -54,4 +55,46 @@ export async function composerSendContent(ctx: { db: any }, conversationId: Id<"
     at = m.index! + m[0].length;
   }
   return out + neutralizeFrameTags(content.slice(at));
+}
+
+type Named = { name?: string | null; email?: string | null; github_username?: string | null } | null | undefined;
+
+/** A person as somebody outside the team sees them, or null when they have
+ *  shown no name: a name they chose, then their GitHub username. Never any
+ *  part of the address. Same rule as personLabel.publicPersonLabel
+ *  (publicViews.noEmail.test.ts keeps the two equal). */
+export function publicPersonName(user: Named): string | null {
+  return user?.name?.trim() || user?.github_username || null;
+}
+
+/** The neutral word a public view uses for a person who has shown no name. */
+export const NEUTRAL_PERSON = "A teammate";
+
+/** publicPersonName, with the neutral word when there is none. */
+export function publicPersonLabel(user: Named): string {
+  return publicPersonName(user) ?? NEUTRAL_PERSON;
+}
+
+/** A person's name as a reader of this access level sees it. */
+export function personNameForAccess(user: Named, access: AccessLevel | undefined): string {
+  if (access === "owner" || access === "team") return user?.name || user?.email?.split("@")[0] || "Unknown";
+  return publicPersonLabel(user);
+}
+
+// Who sent each message waiting in a session's queue, named for the reader's
+// access level: the team reads the name they know, a share-link viewer reads a
+// name the person chose to show and never any part of the address.
+export async function pendingAuthors(
+  ctx: { db: { get: (id: Id<"users">) => Promise<any> } },
+  rows: Array<{ from_user_id: Id<"users"> }>,
+  level: AccessLevel | undefined,
+): Promise<Map<string, { name: string; image?: string }>> {
+  const authors = new Map<string, { name: string; image?: string }>();
+  for (const m of rows) {
+    const key = m.from_user_id.toString();
+    if (authors.has(key)) continue;
+    const u = await ctx.db.get(m.from_user_id);
+    authors.set(key, { name: personNameForAccess(u, level), image: u?.image || u?.github_avatar_url || undefined });
+  }
+  return authors;
 }

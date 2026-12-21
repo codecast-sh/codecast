@@ -2,12 +2,16 @@
 // session slugs, telling a real message from an empty one, and naming the
 // people in a conversation to whoever is reading it.
 //
-// The naming helpers live here, and not in lib/personLabel.ts, because this
-// module is already in conversations.ts's static closure and that entry sits
-// at its budget (entryClosure.test.ts): a new import would break it.
+// The naming helpers themselves live in sendAttribution.ts, which every entry
+// that queues a send already loads, so the naming rule needs no file of its own
+// (entryClosure.test.ts holds those entries to a budget). They are re-exported
+// here for the modules that read people's names.
 
 import type { Id } from "../_generated/dataModel";
 import type { AccessLevel } from "../privacy";
+import { personNameForAccess, publicPersonLabel } from "../sendAttribution";
+
+export { NEUTRAL_PERSON, personNameForAccess, publicPersonLabel, publicPersonName } from "../sendAttribution";
 
 export function generateShareToken(): string {
   return crypto.randomUUID();
@@ -33,31 +37,6 @@ export function isNonEmptyMessage(m: MessageLike): boolean {
   return !!(hasContent || hasToolCalls || hasToolResults);
 }
 
-type Named = { name?: string | null; email?: string | null; github_username?: string | null } | null | undefined;
-
-/** A person as somebody outside the team sees them, or null when they have
- *  shown no name: a name they chose, then their GitHub username. Never any
- *  part of the address. Same rule as personLabel.publicPersonLabel
- *  (publicViews.noEmail.test.ts keeps the two equal). */
-export function publicPersonName(user: Named): string | null {
-  return user?.name?.trim() || user?.github_username || null;
-}
-
-/** The neutral word a public view uses for a person who has shown no name. */
-export const NEUTRAL_PERSON = "A teammate";
-
-/** publicPersonName, with the neutral word when there is none. */
-export function publicPersonLabel(user: Named): string {
-  return publicPersonName(user) ?? NEUTRAL_PERSON;
-}
-
-
-/** A person's name as a reader of this access level sees it. */
-export function personNameForAccess(user: Named, access: AccessLevel | undefined): string {
-  if (access === "owner" || access === "team") return user?.name || user?.email?.split("@")[0] || "Unknown";
-  return publicPersonLabel(user);
-}
-
 /** The session author as the viewer may see them. A share-link viewer gets the
  *  name the person chose to show and the avatar, never the email or its local
  *  part. */
@@ -76,7 +55,7 @@ export function conversationAuthorForAccess(
 // to its pending row. Attach that sender's display identity so the UI renders
 // the turn as them instead of the conversation owner. Owner turns stay bare,
 // so the payload only grows for the rare cross-user message.
-export async function attachSenderIdentities<T extends { role?: string; from_user_id?: Id<"users"> }>(
+export async function attachSenderIdentities<T extends { role?: string; from_user_id?: Id<"users">; content?: string | null }>(
   ctx: { db: { get: (id: Id<"users">) => Promise<any> } },
   ownerUserId: Id<"users">,
   messages: T[],
@@ -89,18 +68,33 @@ export async function attachSenderIdentities<T extends { role?: string; from_use
     }
   }
   if (senderIds.size === 0) return messages;
-  const senders = new Map<string, { name: string; avatar_url: string | null }>();
+  const senders = new Map<string, { name: string; avatar_url: string | null; written: string }>();
   for (const id of senderIds) {
     const u = await ctx.db.get(id as Id<"users">);
     if (u) {
       senders.set(id, {
         name: personNameForAccess(u, access),
         avatar_url: u.image || u.github_avatar_url || null,
+        written: (u.name || u.github_username || u.email?.split("@")[0] || "").replace(/"/g, "'"),
       });
     }
   }
+  const inTeam = access === "owner" || access === "team";
   return messages.map((m) => {
     const sender = m.from_user_id ? senders.get(m.from_user_id.toString()) : undefined;
-    return sender ? { ...m, sender_name: sender.name, sender_avatar_url: sender.avatar_url } : m;
+    if (!sender) return m;
+    const out = { ...m, sender_name: sender.name, sender_avatar_url: sender.avatar_url };
+    // A cross-user send is stored as <user-message from="NAME">, with the name
+    // the team sees (which can be the part of the address before the @). A
+    // share-link viewer reads the transcript text itself, so the name the
+    // wrapper carries becomes the one the viewer is shown. The stored text is
+    // untouched, and the owner and the team still read it as written.
+    if (!inTeam && sender.written && typeof m.content === "string") {
+      const shown = sender.name.replace(/"/g, "'");
+      out.content = m.content.replace(USER_FROM_RE, (all, open: string, from: string) => (from === sender.written ? open + shown + '"' : all));
+    }
+    return out;
   });
 }
+
+const USER_FROM_RE = /(<user-message\s+from=")([^"]*)"/g;
