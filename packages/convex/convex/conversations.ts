@@ -125,7 +125,7 @@ import {
 import { sharingRulesFor } from "./lib/sharingRules";
 export { attachSenderIdentities, conversationAuthorForAccess };
 import { currentMembershipVisibility, effectiveMembershipVisibility } from "./teamVisibility";
-import { activeTeamMembershipFor, canAccessConversation } from "./lib/access";
+import { activeTeamMembershipFor, canAccessConversation, isExpiredTemporary } from "./lib/access";
 import { placement as linkPlacement } from "./lib/repoLinkPlacement";
 import { resolveWaitingOn, writeWaitingOn } from "./lib/waitingOn";
 import { dormantRailActivities, tallyInboxRows } from "./lib/sessionsTally";
@@ -7854,7 +7854,7 @@ export const getMessageCountsForReconciliation = query({
             .withIndex("by_session_id", (q) => q.eq("session_id", sessionId))
             .first();
 
-      if (conv && conv.user_id.toString() === authUserId.toString()) {
+      if (conv && !isExpiredTemporary(conv) && conv.user_id.toString() === authUserId.toString()) {
         results.push({
           session_id: sessionId,
           conversation_id: conv._id,
