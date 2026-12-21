@@ -12,7 +12,7 @@
 // native modules degrade to no-ops instead; telemetry resumes once users get a
 // build that bundles them.
 import { Platform } from "react-native";
-import { initAnalytics as initPlatformAnalytics, posthog, Sentry } from "@platform/analytics/native";
+import { initAnalytics as initPlatformAnalytics, posthog, resetUser as resetPlatformUser, Sentry } from "@platform/analytics/native";
 import { CODECAST_EVENTS, POSTHOG_REPLAY_SAMPLE_RATE } from "@codecast/shared/analytics";
 import { MOBILE_EVENTS } from "./mobileEvents";
 import { teamsHoldRegulatedData } from "@codecast/shared/contracts";
@@ -40,7 +40,10 @@ import { watchTelemetryOptOut } from "@codecast/web/lib/telemetryOptOutWatch";
 export function initAnalytics() {
   const optedOut = readTelemetryOptOutMarker();
   const reports = phoneTelemetryAllowed(BOOT_SERVER, optedOut);
-  const regulated = teamsHoldRegulatedData(useInboxStore.getState().teams as any) === true;
+  // null while the teams list is empty or not fed yet: unknown is not "not regulated".
+  const regulatedNow = teamsHoldRegulatedData(useInboxStore.getState().teams as any);
+  const regulated = regulatedNow === true;
+  quiet = regulated || optedOut;
   initPlatformAnalytics({
     optedOut: regulated || optedOut || undefined,
     // Same catalog and same per-session cap as web and Convex (ct-49565), so a
@@ -63,10 +66,8 @@ export function initAnalytics() {
   });
   // PostHog keeps an opt-out in its own storage, and the only ones codecast
   // writes are the two below, so a phone that is neither regulated nor opted
-  // out opts back in.
-  if (reports && !regulated) {
-    try { if ((posthog as any)?.optedOut) void posthog?.optIn(); } catch {}
-  }
+  // out opts back in. Its storage loads asynchronously, so only once it has.
+  if (reports && regulatedNow === false) void liftStoredOptOut();
   watchRegulatedData((on) => {
     if (on) shutDown();
   });
@@ -76,9 +77,51 @@ export function initAnalytics() {
   });
 }
 
+/** Whether this phone is quiet: regulated data, or the person's opt-out. Only ever turns on within a run. */
+let quiet = false;
+
+/** Whether everything codecast knows now says PostHog may report: known teams, none regulated, no opt-out. */
+function clearToReport(): boolean {
+  const state = useInboxStore.getState();
+  if (quiet || readTelemetryOptOutMarker()) return false;
+  if ((state.currentUser as { telemetry_opt_out?: boolean } | null | undefined)?.telemetry_opt_out === true) return false;
+  return teamsHoldRegulatedData(state.teams as any) === false;
+}
+
+async function liftStoredOptOut() {
+  try {
+    const client = posthog;
+    if (!client) return;
+    // Before this resolves `optedOut` reads false whatever is stored, and the
+    // stored opt-out would load after a skipped optIn and stay.
+    await client.ready();
+    // Re-read: the person or a team policy may have gone quiet while it loaded.
+    if (!client.optedOut || !clearToReport()) return;
+    await client.optIn();
+  } catch {}
+}
+
+/** Run a PostHog call and drop its failure, sync or async. */
+function settle(call: () => unknown) {
+  try { void Promise.resolve(call()).catch(() => {}); } catch {}
+}
+
 function shutDown() {
-  try { void posthog?.optOut(); } catch {}
+  quiet = true;
+  settle(() => posthog?.optOut());
+  // optOut() sets a flag in JS only: an iOS replay already recording keeps going until relaunch.
+  settle(() => posthog?.stopSessionRecording?.());
   try { void (Sentry as any)?.close?.(); } catch {}
+}
+
+/**
+ * Sign-out. posthog.reset() clears PostHog's stored opt-out, and the phone does
+ * not restart, so screen events would resume until the next launch: while quiet
+ * the opt-out goes back on right after the reset.
+ */
+export function resetUser() {
+  resetPlatformUser();
+  if (quiet) settle(() => posthog?.optOut());
 }
 
 // posthog is a live binding: the package assigns it inside initAnalytics, and
@@ -88,7 +131,6 @@ export {
   captureError,
   identifyUser,
   posthog,
-  resetUser,
   Sentry,
   track,
   trackScreen,
