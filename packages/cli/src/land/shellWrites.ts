@@ -181,7 +181,13 @@ function normalize(p: string): string {
 /** The words after env assignments and prefixes like sudo: what runs, then its arguments. */
 function commandArgs(words: string[]): string[] {
   let k = 0;
-  while (k < words.length && (/^\w+=/.test(words[k]) || PREFIXES.has(words[k]))) k++;
+  while (k < words.length) {
+    if (/^\w+=/.test(words[k]) || PREFIXES.has(words[k])) { k++; continue; }
+    if (words[k] !== "timeout" && words[k] !== "gtimeout") break;
+    // `timeout [-k 5] [-s KILL] 300 bun x.ts`: its options and the duration come before what runs.
+    for (k++; k < words.length && isOpt(words[k]); k++) if (/^-[ks]$|^--(?:kill-after|signal)$/.test(words[k])) k++;
+    k++;
+  }
   return words.slice(k);
 }
 
@@ -323,6 +329,52 @@ export function shellWritePaths(text: string, cwd: string, home = process.env.HO
       for (const body of [...cmd.heredocs, code("-c")]) if (body) for (const w of shellWritePaths(body, cmd.dir, home)) out.push(w);
     }
     for (const p of paths) keep(p, at);
+  }
+  return out;
+}
+
+/**
+ * A program a command ran that can write files its call does not name: a script file (`bun gen.ts`, `./gen.sh`), a
+ * package script (`bun run gen`), or a formatter told to write. `script` is the file or the package script's name as
+ * typed; `args` its operands.
+ */
+export type ProgramRun = { kind: "file" | "package" | "formatter"; script: string; args: string[]; dir: string };
+
+const SCRIPT_FILE = /\.(?:[cm]?[jt]sx?|py|rb|pl|sh|bash|zsh)$/;
+const RUNTIMES = /^(?:bun|node|deno|tsx|ts-node|python[\d.]*|ruby|perl|bash|sh|zsh)$/;
+/** What makes each formatter write; null when it always does. */
+const FORMATTERS: Record<string, RegExp | null> = {
+  prettier: /^(?:--write|-w)$/, eslint: /^--fix$/, biome: /^--(?:write|fix|apply|apply-unsafe)$/, gofmt: /^-w$/, goimports: /^-w$/,
+  ruff: /^(?:format|--fix)$/, black: null, rustfmt: null, jscodeshift: null,
+};
+
+/** The programs a command ran, each with the directory it stood in. A test run, a wait, a search or a `cast` command is none. */
+export function programRuns(text: string, cwd: string, home = process.env.HOME ?? "~"): ProgramRun[] {
+  const out: ProgramRun[] = [];
+  for (const cmd of parseCommands(text, cwd, home)) {
+    let words = commandArgs(cmd.words);
+    if (/^(?:bunx|npx)$/.test(words[0] ?? "")) words = words.slice(1).filter((w, k, all) => !isOpt(w) || all.slice(0, k).some((x) => !isOpt(x)));
+    else if (/^(?:pnpm|yarn|npm)$/.test(words[0] ?? "") && words[1] === "exec") words = words.slice(2);
+    if (!words.length) continue;
+    const [prog, ...args] = words;
+    const name = base(prog);
+    if (name in FORMATTERS) {
+      const flag = FORMATTERS[name];
+      if (!flag || args.some((a) => flag.test(a))) out.push({ kind: "formatter", script: name, args: operands(args), dir: cmd.dir });
+      continue;
+    }
+    if (RUNTIMES.test(name) || /^(?:npm|pnpm|yarn)$/.test(name)) {
+      let k = 0;
+      while (k < args.length && isOpt(args[k]) && !/^-(?:c|e)$/.test(args[k])) k++;
+      const ran = args[k] === "run";
+      if (ran) for (k++; k < args.length && isOpt(args[k]);) k++;
+      const script = args[k];
+      if (!script || isOpt(script)) continue;
+      if (SCRIPT_FILE.test(script)) out.push({ kind: "file", script, args: operands(args.slice(k + 1)), dir: cmd.dir });
+      else if (ran) out.push({ kind: "package", script, args: operands(args.slice(k + 1)), dir: cmd.dir });
+      continue;
+    }
+    if (prog.includes("/") && SCRIPT_FILE.test(prog)) out.push({ kind: "file", script: prog, args: operands(args), dir: cmd.dir });
   }
   return out;
 }

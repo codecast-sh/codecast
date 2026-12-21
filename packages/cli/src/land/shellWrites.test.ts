@@ -2,7 +2,7 @@
 // command wrote it, so a path a command reads or runs must never count. Each case is a shape seen in a real
 // transcript; the first ones are the commands that told the wrong session about a file.
 import { describe, expect, test } from "bun:test";
-import { parseCommands, pythonWrites, shellWritePaths } from "./shellWrites";
+import { parseCommands, programRuns, pythonWrites, shellWritePaths } from "./shellWrites";
 
 const W = "/work/app";
 const writes = (cmd: string, cwd = W) => shellWritePaths(cmd, cwd, "/home/me").map((w) => `${w.dir}:${w.path}`);
@@ -79,5 +79,20 @@ describe("where each path is read from", () => {
   test("quotes and escapes come off the words", () => {
     expect(writes(`echo x > "with space.txt"; rm 'it'\\''s.txt'`)).toEqual([`${W}:with space.txt`, `${W}:it's.txt`]);
     expect(parseCommands("a 'b c' \"d\" e\\ f", W)[0].words).toEqual(["a", "b c", "d", "e f"]);
+  });
+});
+
+describe("the programs a command runs", () => {
+  const runs = (cmd: string) => programRuns(cmd, W, "/home/me").map((r) => [r.kind, r.dir, r.script, ...r.args].join(" "));
+  test("a script file, a package script and a formatter told to write", () => {
+    expect(runs("cd web && timeout -k 5 250 bun gen.ts a --x b 2>&1 | tail -3")).toEqual([`file ${W}/web gen.ts a b`]);
+    expect(runs("FOO=1 python3 tools/x.py; ./gen.sh; bun run gen; npx tsx y.ts")).toEqual([`file ${W} tools/x.py`, `file ${W} ./gen.sh`, `package ${W} gen`, `file ${W} y.ts`]);
+    expect(runs("bunx prettier --write a.ts; npx eslint --fix src; ruff format lib")).toEqual([`formatter ${W} prettier a.ts`, `formatter ${W} eslint src`, `formatter ${W} ruff format lib`]);
+  });
+  test("a wait, a test run, a check, inline code and a cast command are none", () => {
+    expect(runs("sleep 540; bun test src/a.test.ts; cast check web; bun -e 'x'; prettier --check a.ts; git status; cat gen.ts; bun install")).toEqual([]);
+  });
+  test("a write under timeout is read past the duration", () => {
+    expect(writes("timeout 60 sed -i '' 's/a/b/' x.ts")).toEqual([`${W}:x.ts`]);
   });
 });

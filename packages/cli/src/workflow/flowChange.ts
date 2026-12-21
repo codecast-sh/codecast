@@ -35,7 +35,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { execFileAsync } from "../proc.js";
 import { git, gitTry } from "../wipSnapshot.js";
-import { BRIEF_TREE, branchChangePaths, claimedByOtherRuns, leftOutWhy, NO_BRANCH, restoreHeld, setHeldAside, type FrozenChange } from "./flowChangeFile.js";
+import { BRIEF_TREE, branchChangePaths, claimedByOtherRuns, leftOutWhy, NO_BRANCH, restoreHeld, sessionMatches, setHeldAside, UNPROVEN, type FrozenChange } from "./flowChangeFile.js";
 import { frozenUnder, readRebaseChain } from "./rebaseRecord.js";
 import { originSupersedes, originTip } from "./originBranch.js";
 import { ownLinesOf } from "./ownLines.js";
@@ -44,23 +44,14 @@ import { worktreeMovedWords } from "@codecast/shared/contracts/runRestart";
 import { reclaimMovedWorktree } from "./movedWorktree.js";
 export { resumeAfterFix } from "./movedWorktree.js";
 import type { RunHands } from "../lineTrialBranch.js";
-export { frozenChangeContext, writeFrozenChange, type FrozenChange } from "./flowChangeFile.js";
-
-/** Whether `ref` (a codecast id, its 7-character short id, or the agent's own session id) names this session. */
-export function sessionMatches(s: Pick<SessionEdits, "conversationId" | "sessionId">, ref: string): boolean {
-  const r = ref.trim();
-  if (!r) return false;
-  if (s.sessionId === r) return true;
-  const conv = s.conversationId ?? "";
-  return !!conv && (conv === r || (r.length >= 7 && conv.startsWith(r)));
-}
+export { frozenChangeContext, sessionMatches, writeFrozenChange, type FrozenChange } from "./flowChangeFile.js";
 
 const idOf = (s: SessionEdits) => s.conversationId?.slice(0, 7) ?? s.sessionId.slice(0, 8);
 
 /** No changed file in the checkout was written by the session: it has nothing uncommitted here. */
 export class NoSessionChange extends Error {
-  constructor(root: string, session: string) {
-    super(`No uncommitted change in ${root} was written by session ${session}`);
+  constructor(root: string, session: string, unproven: string[] = []) {
+    super(`No uncommitted change in ${root} was written by session ${session}${unproven.length ? ` (left out: ${unproven.join(", ")}, ${UNPROVEN})` : ""}`);
   }
 }
 
@@ -170,6 +161,7 @@ export async function previewSessionChange(root: string, session: string, only?:
     keep.has(p) || entries.some((entry) => names(entry, p)) || (!claimed.has(p) && (!entries.length || fixedBy(s, p)));
   // Only this change's files are checked for stale copies: the whole checkout's took 5+ minutes on a busy tree.
   const { frozen, attribution, credentials, stale } = await freezeAndAttribute(root, upstream, undefined, {
+    vouched: { by: (s) => sessionMatches(s, session), paths: only ?? [] },
     staleScope: (a) => {
       const s = a.sessions.find((x) => sessionMatches(x, session));
       return new Set(s ? [...s.edits.keys()].filter((p) => named(s, p)) : []);
@@ -177,7 +169,9 @@ export async function previewSessionChange(root: string, session: string, only?:
   });
   const heldWhy = heldReason({ credentials, stale });
   const mine = attribution.sessions.find((s) => sessionMatches(s, session));
-  if (!mine) throw new NoSessionChange(root, session);
+  // Files a script of the session's may have written: said, never taken.
+  const unproven = [...attribution.unproven].filter(([, by]) => by.some((k) => sessionMatches({ conversationId: k, sessionId: k }, session))).map(([p]) => p).sort();
+  if (!mine) throw new NoSessionChange(root, session, unproven);
   // Which changed files are the session's, and its own lines in those another session also changed (ownLines.ts).
   const lines = await ownLinesOf({ root, frozen, sessions: attribution.sessions, mine, idOf, eligible: (p) => named(mine, p) && !heldWhy(p) });
   const changed = frozen.changes.map((c) => c.path);
@@ -203,6 +197,7 @@ export async function previewSessionChange(root: string, session: string, only?:
   const accounted = new Set([...paths, ...held.map((h) => h.path), ...unchanged]);
   const leftOut = changed.filter((p) => mine.edits.has(p) && !accounted.has(p)).sort()
     .map((p) => ({ path: p, why: leftOutWhy(named(mine, p), claimed.has(p) ? `${CLAIMED_BY} ${claimed.get(p)}` : null) }));
+  if (!entries.length) leftOut.push(...unproven.filter((p) => !accounted.has(p)).map((p) => ({ path: p, why: UNPROVEN })));
   const landed = await landedOn(root, cut, upstream, paths);
   const unpushed = await shippingUnpushed(root, frozen.base, upstream);
   return { frozen: cut, upstream, session: idOf(mine), conversation: mine.conversationId ?? null, agentSession: mine.sessionId, paths, shared, held, leftOut, landed, unmatched, unpushed };

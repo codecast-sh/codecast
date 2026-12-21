@@ -33,7 +33,8 @@ import type { Frozen } from "../land/commitGroups.js";
 import { git } from "../wipSnapshot.js";
 
 type Replace = { old_string: string; new_string: string; replace_all?: boolean };
-export type WriteOp = { at: number; edits: Replace[] } | { at: number; other: string };
+/** `text`: what a write no replay follows was given (the shell command, the Write's content). */
+export type WriteOp = { at: number; edits: Replace[] } | { at: number; other: string; text?: string };
 export type OwnCut = { ok: true; content: string } | { ok: false; why: string };
 
 /** A file's lines, read a chunk at a time: a long session's transcript runs to hundreds of MB. */
@@ -93,9 +94,9 @@ export function writesTo(transcripts: string[], root: string, rels: readonly str
           if (!rel) continue;
           if (block.name === "Edit") add(rel, { at, edits: [input] }, id);
           else if (block.name === "MultiEdit" && Array.isArray(input.edits)) add(rel, { at, edits: input.edits }, id);
-          else add(rel, { at, other: `a ${block.name} call` }, id);
+          else add(rel, { at, other: `a ${block.name} call`, text: typeof input.content === "string" ? input.content : undefined }, id);
         } else if (SHELL_TOOLS.has(block.name) && typeof input.command === "string") {
-          for (const rel of shellWrites(input.command, cwd, root)) add(rel, { at, other: "a shell command" }, id);
+          for (const rel of shellWrites(input.command, cwd, root)) add(rel, { at, other: "a shell command", text: input.command }, id);
         }
       }
     }
@@ -119,6 +120,33 @@ export function replayEdits(base: string, ops: WriteOp[]): OwnCut {
     }
   }
   return { ok: true, content };
+}
+
+/**
+ * Whether every line `now` adds to or takes from `base` is spelled out in what these calls were given: a python heredoc
+ * replacing one line with another holds both. No replay follows such a write, but a diff it accounts for whole holds
+ * nobody else's lines, whoever else wrote the file or committed it since.
+ */
+export function spelledOut(base: string, now: string, ops: WriteOp[]): boolean {
+  const text = ops.flatMap((op) => ("other" in op ? [op.text ?? ""] : op.edits.flatMap((e) => [e?.old_string ?? "", e?.new_string ?? ""]))).join("\n");
+  const lines = changedLines(base, now);
+  return !!lines?.some((l) => /\w{3}/.test(l)) && lines.every((l) => text.includes(l));
+}
+
+/** The lines a diff of two texts adds and removes, trimmed, blank ones left out; null when git cannot diff them. */
+function changedLines(base: string, now: string): string[] | null {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cast-own-diff-"));
+  try {
+    const [a, b] = ["base", "now"].map((n) => path.join(dir, n));
+    fs.writeFileSync(a, base);
+    fs.writeFileSync(b, now);
+    const r = spawnSync("git", ["diff", "--no-index", "--no-color", "--no-ext-diff", "-U0", a, b], { encoding: "utf-8", maxBuffer: 64 * 1024 * 1024 });
+    if (r.status !== 1) return null;
+    const body = r.stdout.slice(r.stdout.indexOf("\n@@"));
+    return body.split("\n").filter((l) => /^[+-]/.test(l)).map((l) => l.slice(1).trim()).filter(Boolean);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 /** `ours` and `theirs`, two versions of `base`, merged three ways; null when their changes touch the same lines. */
@@ -315,8 +343,14 @@ export async function ownLinesOf(input: { root: string; frozen: Frozen; sessions
   // A file whose last commit came after the session's edits, where those edits replay and are still uncommitted but
   // another writer's lines cannot be told apart from them: neither the session's to take whole nor to drop unsaid.
   const tangled = new Map<string, string>();
+  const spelled = new Set<string>();
   const regained = new Set(changed.filter((p) => {
-    if (inDiff(mine, p) || !mayHold(mine, p) || !input.eligible(p)) return false;
+    if (inDiff(mine, p) || !mine.edits.has(p) || !input.eligible(p)) return false;
+    // Every uncommitted line is one the session's own calls spell out: whole and its own, however many commits and
+    // writers came after (ct-116144: a python heredoc's three lines in a file another session changed and committed).
+    const { base: was, now: is } = texts(p);
+    if (typeof was === "string" && typeof is === "string" && spelledOut(was, is, writer(mine, p).writes.ops)) { spelled.add(p); return true; }
+    if (!mayHold(mine, p)) return false;
     const own = cutOf(p);
     if (own.ok) return own.content !== texts(p).base;
     const { base, now } = texts(p);
@@ -336,6 +370,7 @@ export async function ownLinesOf(input: { root: string; frozen: Frozen; sessions
     const unchanged = new Set<string>();
     const shared: SharedFile[] = [];
     for (const p of kept) {
+      if (spelled.has(p)) continue;
       const others = othersOf(p);
       if (!others.length && !regained.has(p)) continue;
       const own = cutOf(p);
