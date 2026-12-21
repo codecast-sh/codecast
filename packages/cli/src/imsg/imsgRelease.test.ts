@@ -152,8 +152,12 @@ describe("reusing the imsg this machine signed for the same recipe", () => {
     const options = { env: { ...env, IMSG_SOURCE: repo }, home: tmp(), cacheDir, sign: signedAgain, verify: readRecord };
     expect(buildImsgRelease(outDir, options)).toEqual(record);
     expect(left(outDir)).toEqual(["imsg", "imsg.json"]);
-    // No signing identity (an ad hoc build) never takes a kept one: it builds, which fails on this empty source.
-    expect(() => buildImsgRelease(tmp(), { ...options, env: { IMSG_SOURCE: repo, CODECAST_SKIP_SIGN: "1" } })).toThrow();
+    // No signing identity (an ad hoc build) never takes a kept one: it builds. The empty source is no imsg checkout, so the
+    // build falls back to downloading the pinned release; refusing every command keeps that off the network.
+    const ran: string[] = [];
+    const exec = (cmd: string) => (ran.push(cmd), { status: 1, stdout: "", stderr: "refused in test" });
+    expect(() => buildImsgRelease(tmp(), { ...options, exec, env: { IMSG_SOURCE: repo, CODECAST_SKIP_SIGN: "1" } })).toThrow(/no imsg to build/);
+    expect(ran).toEqual(["gh"]);
   });
 
   test("only a build from an IMSG_SOURCE checkout has a source commit to reuse", () => {
