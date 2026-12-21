@@ -21,6 +21,7 @@ import { PRLineThread, type NoteMode } from "../../../../../components/pr/PRThre
 import { PRReviewBar } from "../../../../../components/pr/PRReviewBar";
 import { PRTimeline } from "../../../../../components/pr/PRTimeline";
 import { PRTabBar } from "../../../../../components/pr/PRTabBar";
+import { PRAppAccess } from "../../../../../components/pr/PRAppAccess";
 import { PR_TABS, TAB_BAR_PX } from "../../../../../components/pr/prTabs";
 import { useCurrentUser } from "../../../../../hooks/useCurrentUser";
 import { useEventListener } from "../../../../../hooks/useEventListener";
@@ -535,6 +536,8 @@ export function PRContent({
           </>
         )}
       />
+
+      <PRAppAccess access={pr.github_app_access} authed={isAuthenticated} />
 
       <PRTabBar
         repository={repository}

@@ -536,3 +536,14 @@ export function formatFailingChecksPrompt(
   lines.push("", `All checks on the pull request: gh pr checks ${pr.number} ${repo}`);
   return lines.join("\n");
 }
+
+/**
+ * What the pull request page says when the team's GitHub App could not serve it (`github_app_access` on the row,
+ * set by the webhook that tried), or null when it can. Webhook reads use the App only, so a repository without it
+ * stops syncing until it is installed. The web says `words` with the install press, the phone (which never opens a codecast page for the install) says `chip`.
+ */
+export function appAccessMeta(access: string | undefined | null): { words: string; chip: string; install: string } | null {
+  if (access === "none") return { words: "The GitHub App isn't installed on this repository", chip: "App not installed", install: "Install" };
+  if (access === "failing") return { words: "The GitHub App can't read this repository", chip: "App can't read repo", install: "Reinstall" };
+  return null;
+}

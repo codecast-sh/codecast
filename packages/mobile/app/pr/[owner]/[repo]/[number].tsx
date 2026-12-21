@@ -16,7 +16,7 @@ import { usePRDetails } from '@codecast/web/hooks/usePRDetails';
 import { useQueryNoThrow } from '@codecast/web/hooks/useQueryNoThrow';
 import { accentVar, type ExternalEventAccent } from '@codecast/web/lib/externalEvents';
 import {
-  CHECK_OUTCOME_ACCENT, PR_STATE_META, REVIEW_STATE_ACCENT,
+  CHECK_OUTCOME_ACCENT, PR_STATE_META, appAccessMeta, REVIEW_STATE_ACCENT,
   checkOutcome, compareChecks, foldChecks, mergeStateMeta, prStateKey, reviewDecisionMeta, type PrCheck,
 } from '@codecast/web/lib/prView';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
@@ -87,6 +87,7 @@ export default function PullRequestScreen() {
   const state = PR_STATE_META[prStateKey(pr)];
   const merge = mergeStateMeta(pr);
   const decision = reviewDecisionMeta(pr.review_decision);
+  const appAccess = appAccessMeta(pr.github_app_access);
   const checks = [...((pr.checks ?? []) as PrCheck[])].sort(compareChecks);
   const fold = foldChecks(pr.checks);
   // Passing checks say nothing a count can't; they fold so the ones needing
@@ -110,6 +111,7 @@ export default function PullRequestScreen() {
           )}
           {merge && <Chip label={merge.label} color={color(merge.accent, Theme)} />}
           {decision && <Chip label={decision.label} color={color(decision.accent, Theme)} />}
+          {appAccess && <Chip label={appAccess.chip} color={Theme.yellow} />}
         </RNView>
         <RNText style={styles.meta} numberOfLines={2}>
           {pr.author_github_username ? `${pr.author_github_username} · ` : ''}{pr.head_ref} → {pr.base_ref}
