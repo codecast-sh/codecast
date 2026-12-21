@@ -8972,7 +8972,7 @@ program
           console.error("Error: this session has no messages yet");
           process.exit(1);
         }
-        console.error(`${c.dim}Line ${startLine} is past the end: this session has ${count} lines (its listed message count includes rows a read skips). The newest ${newest}:${c.reset}`);
+        console.error(`${c.dim}Line ${startLine} is past the end: this session has ${count} lines. The newest ${newest}:${c.reset}`);
         result = await readPage({ tail: newest });
       }
 
