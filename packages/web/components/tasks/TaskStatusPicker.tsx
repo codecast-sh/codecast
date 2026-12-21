@@ -6,7 +6,7 @@
 // first). The task page and a session's task chip both use the picker, so a
 // status reads and moves the same wherever the task shows.
 
-import { useMemo, useRef, useState } from "react";
+import { memo, useCallback, useMemo, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { useInboxStore } from "../../store/inboxStore";
@@ -15,7 +15,7 @@ import { statusByKey, statusEntityOptions, statusWriteFields, taskStatusKey, use
 
 export type DropdownOption = { key: string; icon: any; label: string; color: string };
 
-export function PropertyDropdown({
+export const PropertyDropdown = memo(function PropertyDropdown({
   value,
   options,
   onChange,
@@ -28,28 +28,31 @@ export function PropertyDropdown({
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  const optionsRef = useRef(options);
+  optionsRef.current = options;
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
   const current = options.find((o) => o.key === value) || options[0];
   const Icon = current.icon;
 
   useWatchEffect(() => {
     if (!open) return;
-    const handler = (e: MouseEvent) => {
+    const onMouseDown = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
     };
-    document.addEventListener("mousedown", handler);
-    return () => document.removeEventListener("mousedown", handler);
-  }, [open]);
-
-  useWatchEffect(() => {
-    if (!open) return;
-    const handler = (e: KeyboardEvent) => {
+    const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") { setOpen(false); return; }
-      const idx = options.findIndex((o) => o.label.toLowerCase().startsWith(e.key.toLowerCase()));
-      if (idx >= 0) { onChange(options[idx].key); setOpen(false); }
+      const opts = optionsRef.current;
+      const idx = opts.findIndex((o) => o.label.toLowerCase().startsWith(e.key.toLowerCase()));
+      if (idx >= 0) { onChangeRef.current(opts[idx].key); setOpen(false); }
     };
-    document.addEventListener("keydown", handler);
-    return () => document.removeEventListener("keydown", handler);
-  }, [open, options, onChange]);
+    document.addEventListener("mousedown", onMouseDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onMouseDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open]);
 
   return (
     <div ref={ref} className="relative">
@@ -83,25 +86,26 @@ export function PropertyDropdown({
       )}
     </div>
   );
-}
+});
 
-export function TaskStatusPicker({ task, shortcutHint }: {
+export const TaskStatusPicker = memo(function TaskStatusPicker({ task, shortcutHint }: {
   task: { short_id?: string | null; status?: string | null; status_id?: string | null; team_id?: string | null };
   shortcutHint?: string;
 }) {
   const statuses = useTeamTaskStatusList(task.team_id ?? undefined);
   const options = useMemo(() => statusEntityOptions(statuses), [statuses]);
-  const onChange = (key: string) => {
-    if (!task.short_id) return;
+  const shortId = task.short_id;
+  const onChange = useCallback((key: string) => {
+    if (!shortId) return;
     // key is a team status id (the options come from statusEntityOptions).
     const picked = statusByKey(statuses, key);
     if (!picked) return;
     const fields = statusWriteFields(picked);
     if (fields.status === "done" || fields.status === "dropped") {
-      closeTaskWithGuard(task.short_id, fields.status, undefined, fields.status_id);
+      closeTaskWithGuard(shortId, fields.status, undefined, fields.status_id);
     } else {
-      useInboxStore.getState().updateTask(task.short_id, fields);
+      useInboxStore.getState().updateTask(shortId, fields);
     }
-  };
+  }, [shortId, statuses]);
   return <PropertyDropdown value={taskStatusKey(task as any, statuses)} options={options} onChange={onChange} shortcutHint={shortcutHint} />;
-}
+});
