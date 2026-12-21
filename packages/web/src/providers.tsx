@@ -10,6 +10,7 @@ import { ThemeProvider } from "@/components/ThemeProvider";
 import { LocaleSync } from "@/components/LocaleSync";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { Toaster } from "@/components/ui/sonner";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { DesktopProvider } from "@/components/DesktopProvider";
 import { OpenInDesktopHandoff } from "@/components/OpenInDesktopHandoff";
 import { ShortcutProvider, setKeyBindings, isMac } from "@/shortcuts";
@@ -165,7 +166,9 @@ export function Providers({ children }: { children: ReactNode }) {
         {/* Docs shots capture what a person sees from an agent's tab, on an
             origin holding only the fixture world; elsewhere no override. */}
         <AgentTabOverride.Provider value={DOCS_SHOTS ? false : undefined}>
+        <TooltipProvider delayDuration={250} skipDelayDuration={300}>
         {children}
+        </TooltipProvider>
         </AgentTabOverride.Provider>
         <ErrorBoundary name="DesktopProvider" level="inline">
           <DesktopProvider />

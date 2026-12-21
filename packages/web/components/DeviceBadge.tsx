@@ -67,9 +67,22 @@ export function useRosterDevice(deviceId: string | null | undefined): Device | u
 
 /** The projection behind useRosterDevice, callable as one dep of a caller's own
  *  useTrackedStore — a dense list folds every row's store reads into a single
- *  subscription instead of one per hook (ct-49746). */
+ *  subscription instead of one per hook (ct-49746). WeakMap-indexed per roster
+ *  ref so 100+ SessionCards look up their device in O(1). */
+const rosterDeviceIndex = new WeakMap<object, Map<string, Device>>();
+
 export function rosterDeviceOf(roster: Device[] | null | undefined, deviceId: string | null | undefined): Device | undefined {
-  return deviceId ? roster?.find((d) => d.device_id === deviceId) : undefined;
+  if (!deviceId || !roster || roster.length === 0) return undefined;
+  let map = rosterDeviceIndex.get(roster);
+  if (!map) {
+    map = new Map();
+    for (let i = 0; i < roster.length; i++) {
+      const d = roster[i];
+      if (d?.device_id && !map.has(d.device_id)) map.set(d.device_id, d);
+    }
+    rosterDeviceIndex.set(roster, map);
+  }
+  return map.get(deviceId);
 }
 
 /**
