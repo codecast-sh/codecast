@@ -12,11 +12,14 @@ describe("the convex typecheck before a push", () => {
     expect(castCheckVerdict(127, rows)).toBeNull();
     // A cast with no verdict (out of memory, queue full, timed out) is red with its reason: a fresh tsc there is the
     // load that swapped offload-2.
-    for (const code of [70, 75, 124]) {
-      const r = castCheckVerdict(code, "the convex typecheck is still queued after 600s");
+    for (const [code, kind] of [[70, "no-room"], [75, "busy"], [124, "timeout"]] as const) {
+      // What `cast check convex --json` prints when it has no verdict (checkCommand.ts).
+      const failed = JSON.stringify([{ project: "convex", error: "the convex typecheck is still queued after 600s", kind }], null, 2);
+      const r = castCheckVerdict(code, failed);
       expect(r?.errors).toBe(1);
-      expect(r?.diagnostics).toContain(`exit ${code}: the convex typecheck is still queued after 600s`);
+      expect(r?.diagnostics).toContain(`exit ${code}: ${kind}, the convex typecheck is still queued after 600s`);
     }
+    expect(castCheckVerdict(70, "")?.diagnostics).toStartWith("cast check convex gave no verdict (exit 70)");
   });
 
   test("deploy.sh typechecks through it and never runs the Convex CLI's own fresh tsc", () => {
