@@ -1,0 +1,59 @@
+"use client";
+// The GitHub connect step. Sign-in and linking ask GitHub for the basic profile
+// only; the features that act as the person on GitHub (reviews, `cast pr`, PR
+// comments, org sync) need `repo`, and joining a team by org membership needs
+// `read:org`. Where one of those is turned on, this offers the grant: a press
+// opens the shared review (what it hands over, how to undo it), and confirming
+// sends the person to GitHub in this tab. The callback comes back with
+// `?github=connected` or `?github=failed&reason=<code>`.
+import { useState } from "react";
+import { useAction } from "convex/react";
+import { api } from "@codecast/convex/convex/_generated/api";
+import { githubConnectOffer, type GithubNeed } from "@codecast/shared/contracts/githubScopes";
+import { SwitchReview } from "../consequential/ConsequentialSwitch";
+import { githubConnectLedger } from "../consequential/githubConnectLedger";
+import { useConnectGesture } from "../../lib/integrations";
+import { RETURN_FAILED } from "../../lib/githubConnectReturn";
+import { Button } from "../ui/button";
+
+type GithubUser = { github_id?: string | null; github_username?: string | null; github_scopes?: readonly string[] | null };
+
+/**
+ * The control for one need on one page, or nothing when the token already holds it (or GitHub is not linked
+ * yet: linking comes first, and the Accounts page owns that). `returnTo` is the page the callback lands on.
+ */
+export function GithubConnectControl({
+  user, need, returnTo, label,
+}: {
+  user: GithubUser | null | undefined;
+  need: GithubNeed;
+  returnTo: "/settings/accounts" | "/settings/team";
+  label: string;
+}) {
+  const getUrl = useAction(api.githubApi.connectGithubUrl);
+  const { busy, error, attempt, openMinted } = useConnectGesture();
+  const [reviewing, setReviewing] = useState(false);
+  if (githubConnectOffer(user, need) !== "connect") return null;
+  const go = () => {
+    setReviewing(false);
+    void attempt(
+      () => openMinted(() => getUrl({ return_to: returnTo }), RETURN_FAILED, { sameTab: true }),
+      RETURN_FAILED,
+    );
+  };
+  return (
+    <>
+      <Button variant="outline" size="sm" disabled={busy} onClick={() => setReviewing(true)} data-github-connect={need}>
+        {busy ? "Opening GitHub..." : label}
+      </Button>
+      {error && <span className="text-meta text-sol-red">{error}</span>}
+      {reviewing && (
+        <SwitchReview
+          ledger={githubConnectLedger({ login: user?.github_username, need })}
+          onClose={() => setReviewing(false)}
+          onConfirm={go}
+        />
+      )}
+    </>
+  );
+}

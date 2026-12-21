@@ -13,6 +13,9 @@ import { useCodecastSignOut } from "../../../hooks/useCodecastSignOut";
 import { Button } from "../../../components/ui/button";
 import { Input } from "../../../components/ui/input";
 import { SettingsPanel, SettingsRow, SettingsSection } from "../../../components/settings/ui";
+import { GithubConnectControl } from "../../../components/settings/GithubAccess";
+import { useGithubConnectReturn } from "../../../lib/githubConnectReturn";
+import { githubConnectOffer } from "@codecast/shared/contracts/githubScopes";
 
 const GITHUB_FEATURES = [
   "View and sync pull requests",
@@ -47,6 +50,8 @@ function AccountsContent() {
       router.replace(`${window.location.pathname}${q ? `?${q}` : ""}`, { scroll: false });
     }
   }, [searchParams, router]);
+
+  useGithubConnectReturn(setError);
 
   if (!user) {
     return null;
@@ -93,6 +98,8 @@ function AccountsContent() {
   };
 
   const hasGitHub = !!user.github_id;
+  // Sign-in asks GitHub for the profile only; repo access is a separate grant.
+  const hasRepoAccess = hasGitHub && githubConnectOffer(user, "repo") === null;
   const hasEmail = !!user.email;
 
   return (
@@ -115,7 +122,7 @@ function AccountsContent() {
             hasGitHub ? (
               <span className="inline-flex items-center gap-1 text-sol-green">
                 <Check className="h-3.5 w-3.5" />
-                Connected as @{user.github_username}
+                Connected as @{user.github_username}{hasRepoAccess ? "" : " (profile only)"}
               </span>
             ) : (
               "Not connected"
@@ -124,15 +131,7 @@ function AccountsContent() {
         >
           {hasGitHub ? (
             <>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={handleConnectGitHub}
-                className="text-sol-cyan border-sol-cyan/30 hover:bg-sol-cyan/10"
-                title="Re-authorize to update permissions"
-              >
-                Reconfigure
-              </Button>
+              <GithubConnectControl user={user} need="repo" returnTo="/settings/accounts" label="Allow repo access" />
               <Button
                 variant="outline"
                 size="sm"
@@ -172,7 +171,7 @@ function AccountsContent() {
         <ul className="space-y-2 text-sm text-sol-text">
           {GITHUB_FEATURES.map((feature) => (
             <li key={feature} className="flex items-center gap-2">
-              {hasGitHub ? (
+              {hasRepoAccess ? (
                 <Check className="h-3.5 w-3.5 shrink-0 text-sol-green" />
               ) : (
                 <Circle className="h-3 w-3 shrink-0 text-sol-text-dim" />
@@ -181,11 +180,6 @@ function AccountsContent() {
             </li>
           ))}
         </ul>
-        {hasGitHub && (
-          <p className="mt-4 text-xs text-sol-text-dim">
-            Use &ldquo;Reconfigure&rdquo; to update GitHub permissions if you need access to additional repositories or organizations.
-          </p>
-        )}
       </SettingsSection>
 
       <PasskeysSection />
