@@ -3,6 +3,8 @@ import {
   GITHUB_CONNECT_SCOPES,
   GITHUB_LEGACY_SCOPES,
   GITHUB_SIGN_IN_SCOPES,
+  githubAccessAdvice,
+  githubAccessGap,
   githubConnectOffer,
   githubGrantedScopes,
   githubScopeGranted,
@@ -79,5 +81,26 @@ describe("a connected token", () => {
     expect(githubScopeGranted(["admin:org"], "read:org")).toBe(true);
     expect(githubScopeGranted(["repo"], "read:org")).toBe(false);
     expect(githubScopeGranted(["read:org"], "repo")).toBe(false);
+  });
+});
+
+describe("the refusal wording for a person without the scope", () => {
+  const basic = { github_id: "1", github_access_token: TOKEN, github_scopes: ["read:user", "user:email"] };
+  test("not linked at all is told to connect GitHub", () => {
+    expect(githubAccessGap({}, "repo")).toBe("link");
+    expect(githubAccessGap(null, "repo")).toBe("link");
+    expect(githubAccessAdvice("link", "repo")).toBe("Connect GitHub in Settings > Accounts");
+  });
+  test("a profile-only person is told to allow repo access, never to connect GitHub", () => {
+    expect(githubAccessGap(basic, "repo")).toBe("connect");
+    expect(githubAccessAdvice("connect", "repo")).toBe("Allow repo access in Settings > Accounts");
+  });
+  test("a missing read:org says org access", () => {
+    expect(githubAccessGap({ ...basic, github_scopes: ["read:user", "repo"] }, "read:org")).toBe("connect");
+    expect(githubAccessAdvice("connect", "read:org")).toBe("Allow org access in Settings > Accounts");
+  });
+  test("a person holding the scope, or a legacy wide token, has no gap", () => {
+    expect(githubAccessGap({ ...basic, github_scopes: [...GITHUB_CONNECT_SCOPES] }, "repo")).toBeNull();
+    expect(githubAccessGap({ github_id: "1", github_access_token: TOKEN }, "read:org")).toBeNull();
   });
 });

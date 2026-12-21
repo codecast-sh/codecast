@@ -80,3 +80,30 @@ export function githubConnectOffer(
   if (!user?.github_id) return "link";
   return githubScopeGranted(user.github_scopes ?? [], need) ? null : "connect";
 }
+
+/** The fields of a user row (as stored) the refusal wording reads. */
+export type GithubAccessHolder = (GithubTokenHolder & { github_id?: string | null }) | null | undefined;
+
+/**
+ * Why a feature that needs `need` has no token for this person, from the row as
+ * stored: `link` when GitHub is not linked at all, `connect` when it is linked
+ * but the token lacks the scope (a profile-only sign-in, or a token with no
+ * token left), null when the person has what the feature needs.
+ */
+export function githubAccessGap(user: GithubAccessHolder, need: GithubNeed): "link" | "connect" | null {
+  if (!user?.github_id && !user?.github_access_token) return "link";
+  return githubTokenFor(user, need) ? null : "connect";
+}
+
+/** Where the person acts on a gap: the page that links GitHub and offers the connect step. */
+export const GITHUB_ACCESS_PAGE = "Settings > Accounts";
+
+/**
+ * The sentence that tells the person what to do about a gap, the one wording
+ * every refusal uses so a profile-only person is never told to connect GitHub
+ * (it is connected) and nobody is pointed at a button that is not there.
+ */
+export function githubAccessAdvice(gap: "link" | "connect", need: GithubNeed): string {
+  if (gap === "link") return `Connect GitHub in ${GITHUB_ACCESS_PAGE}`;
+  return `Allow ${need === "read:org" ? "org" : "repo"} access in ${GITHUB_ACCESS_PAGE}`;
+}

@@ -32,7 +32,7 @@ import { parsePrRef, codecastPrUrl } from "@codecast/shared/contracts";
 import { pullRequestsLinkedToConversation } from "./lib/prSessions";
 import { canAccessConversation, canAccessTask } from "./lib/access";
 import { teamRepositories } from "./lib/teamRepositories";
-import { githubTokenFor } from "@codecast/shared/contracts/githubScopes";
+import { githubAccessAdvice, githubAccessGap, githubTokenFor } from "@codecast/shared/contracts/githubScopes";
 
 const EVENT_LIMIT = 10;
 const LIST_LIMIT = 20;
@@ -715,6 +715,7 @@ export const actorFor = internalQuery({
     return {
       user_id: String(userId),
       github_token: githubTokenFor(user as any, "repo"),
+      github_gap: githubAccessGap(user as any, "repo"),
       github_username: (user as any)?.github_username ?? null,
       pr: {
         id: String(pr._id),
@@ -790,8 +791,14 @@ async function operationToken(
   return installation ? { token: installation, as: "the codecast app" } : null;
 }
 
-const NO_TOKEN =
-  "No GitHub token to act with: this account has not connected GitHub and the repository has no codecast installation.";
+/** Why nothing can act: the person's own gap says what to do, and the app's installation is the other way. */
+const noTokenRefusal = (actor: any) => {
+  const gap = actor.github_gap ?? "link";
+  return {
+    error: `No GitHub token to act with, and the repository has no codecast installation. ${githubAccessAdvice(gap, "repo")}.`,
+    github_gap: gap,
+  };
+};
 
 // What a merge-like verb may carry: the head the person looked at. GitHub
 // refuses when the branch has moved since, so a push that lands while they
@@ -980,7 +987,7 @@ async function pullRequestVerb(
     return { error: `${actor.pr.repository}#${actor.pr.number} is ${actor.pr.state}, not ${options.requireState}.` };
   }
   const acting = await operationToken(ctx, actor);
-  if (!acting) return { error: NO_TOKEN };
+  if (!acting) return noTokenRefusal(actor);
   try {
     const result = await run(actor, acting);
     return { repository: actor.pr.repository, number: actor.pr.number, as: acting.as, ...result };
@@ -1068,7 +1075,7 @@ export const close = action({
     }
 
     const acting = await operationToken(ctx, actor);
-    if (!acting) return { error: NO_TOKEN };
+    if (!acting) return noTokenRefusal(actor);
 
     try {
       await ctx.runAction(internal.githubApi.closePullRequest, {

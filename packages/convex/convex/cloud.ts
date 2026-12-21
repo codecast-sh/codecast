@@ -28,7 +28,7 @@ import { checkoutInUseMessage, CLOUD_AUTOSCALE_MAX_EXTRA_CHOICES, CLOUD_HOST_ACT
 import { resolveConversationRefRanked } from "./conversationSessionLookup";
 import { cloudHostReportValidator, cloudPlacementProgressValidator, hostReadinessValidator, localMirrorFields } from "./lib/cloudHostValidators";
 import { cloudSeedArg, cloudWorkspaceValidator, findSharedCheckoutOccupant } from "./cloudPlacement";
-import { githubTokenFor } from "@codecast/shared/contracts/githubScopes";
+import { GITHUB_ACCESS_PAGE, githubAccessAdvice, githubAccessGap, githubTokenFor } from "@codecast/shared/contracts/githubScopes";
 
 // The park/prepare logic moved to cloudPlacement.ts (a leaf every creator can
 // import); re-exported here for older importers.
@@ -657,6 +657,7 @@ export const hostGitInstallation = internalQuery({
     return {
       ...resolved,
       viewer_github_token: githubTokenFor(user, "repo"),
+      viewer_github_gap: githubAccessGap(user, "repo"),
       viewer_github_login: user?.github_username ?? null,
     };
   },
@@ -668,6 +669,8 @@ export type HostGitInstallationAnswer = {
   personal: boolean;
   repository: string;
   viewer_github_token: string | null;
+  /** Why there is no token: not linked, or linked without repo access. Null when there is one. */
+  viewer_github_gap?: "link" | "connect" | null;
   viewer_github_login: string | null;
 };
 
@@ -750,8 +753,10 @@ export const hostGitCredential = action({
           reason: allowed === false
             ? `your GitHub account${who} cannot push to ${resolved.repository}, so the ${resolved.account_login} installation will not push for you`
             : allowed === "expired"
-            ? `GitHub no longer accepts the sign-in codecast holds for you${who}, so it cannot confirm you may push to ${resolved.repository}. Press Reconfigure next to GitHub in codecast Settings, Accounts, then retry`
-            : `the ${resolved.account_login} installation covers ${resolved.repository}, but GitHub could not confirm that you may push there. Link your GitHub account in codecast settings and retry`,
+            ? `GitHub no longer accepts the sign-in codecast holds for you${who}, so it cannot confirm you may push to ${resolved.repository}. Disconnect and connect GitHub again in ${GITHUB_ACCESS_PAGE}, then retry`
+            : `the ${resolved.account_login} installation covers ${resolved.repository}, but GitHub could not confirm that you may push there. ${
+                resolved.viewer_github_token ? "Retry in a moment" : `${githubAccessAdvice(resolved.viewer_github_gap ?? "link", "repo")} and retry`
+              }`,
         };
       }
     }

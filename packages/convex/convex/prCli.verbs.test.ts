@@ -140,4 +140,20 @@ describe("pull request verbs", () => {
     const out = await (close as any)._handler(ctx, { number: 99 });
     expect(out.error).toMatch(/No pull request matched/);
   });
+
+  test("with no token and no installation, a profile-only person is told to allow repo access", async () => {
+    const { ctx } = harness({ ...withoutToken, github_gap: "connect" }, (name: string) => (name.includes("tokenForPR") ? null : {}));
+    (ctx as any).runAction = async () => null;
+    const out = await (merge as any)._handler(ctx, { number: 12 });
+    expect(out.error).toBe("No GitHub token to act with, and the repository has no codecast installation. Allow repo access in Settings > Accounts.");
+    expect(out.github_gap).toBe("connect");
+  });
+
+  test("with no token and no GitHub link, the person is told to connect GitHub", async () => {
+    const { ctx } = harness({ ...withoutToken, github_gap: "link" });
+    (ctx as any).runAction = async () => null;
+    const out = await (merge as any)._handler(ctx, { number: 12 });
+    expect(out.error).toBe("No GitHub token to act with, and the repository has no codecast installation. Connect GitHub in Settings > Accounts.");
+    expect(out.github_gap).toBe("link");
+  });
 });

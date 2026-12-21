@@ -32,6 +32,8 @@ import {
 import { KeyCap, MenuKeyCaps } from "../KeyboardShortcutsHelp";
 import { formatAcceleratorParts, withShortcut } from "../../shortcuts";
 import { ConfirmButton } from "../integrations/parts";
+import { GithubConnectControl } from "../settings/GithubAccess";
+import { useCurrentUser } from "../../hooks/useCurrentUser";
 import { SwitchReview } from "../consequential/ConsequentialSwitch";
 import { prAutoMergeLedger, prMergeLedger, prUpdateBranchLedger } from "../consequential/prLedgers";
 import { CodeMenuItem, CodeShareItems } from "../menus/CodeShareItems";
@@ -116,6 +118,9 @@ export function ReviewMenu({
   const [verdict, setVerdict] = useState<Verdict>("COMMENT");
   const [body, setBody] = useState("");
   const [busy, setBusy] = useState<"submit" | "hand" | null>(null);
+  // Why the last submit was refused for want of GitHub access: the person acts on it right here.
+  const [githubGap, setGithubGap] = useState<"link" | "connect" | null>(null);
+  const { user: me } = useCurrentUser();
   const [picking, setPicking] = useState(false);
   // Send and resolve: the notes leave the review once the session has them.
   const [resolveOnSend, setResolveOnSend] = useState(false);
@@ -177,6 +182,7 @@ export function ReviewMenu({
       const withNotes = count ? ` with ${count} ${count === 1 ? "note" : "notes"}` : "";
       const delivered = result?.delivered_to;
       const toSession = delivered?.short_id ? `, delivered to session ${delivered.short_id}` : "";
+      setGithubGap(result?.github_gap ?? null);
       if (report(result, `Review sent${withNotes}${toSession}`)) {
         // GitHub has the review; a session that could not take it is worth saying.
         if (delivered?.outcome?.kind === "failed") toast.warning(`The session did not get it: ${delivered.outcome.reason}`);
@@ -398,6 +404,20 @@ export function ReviewMenu({
               {openPr && formatAcceleratorParts("meta+enter").map((part) => <KeyCap key={part} size="xs">{part}</KeyCap>)}
             </button>
           </div>
+          {githubGap && (
+            <div className="mt-2 flex items-center justify-end gap-2" data-pr-github-gap={githubGap}>
+              {githubGap === "connect" ? (
+                <GithubConnectControl user={me} need="repo" returnTo="/settings/accounts" label="Allow repo access" />
+              ) : (
+                <a
+                  href="/settings/accounts"
+                  className="rounded-md border border-sol-border px-2.5 py-1 text-[12px] text-sol-text hover:bg-sol-bg-alt transition-colors"
+                >
+                  Connect GitHub
+                </a>
+              )}
+            </div>
+          )}
           {!openPr && (
             <p className="mt-1.5 text-meta text-sol-text-dim">
               This pull request is {pr.state === "merged" ? "merged" : "closed"}, so GitHub takes no more reviews.

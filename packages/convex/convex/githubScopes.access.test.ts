@@ -9,7 +9,7 @@ import { api, internal } from "./_generated/api";
 import { allModules } from "./testModules.testkit";
 import { makeFakeDb } from "./testDb";
 import { codecastAuthConfig } from "./auth";
-import { reviewerFor } from "./reviews";
+import { reviewerFor, submitReviewWithNotes } from "./reviews";
 import { getTokenForPR, postPRCommentIfNeeded } from "./githubWebhooks";
 
 setDefaultTimeout(120_000);
@@ -224,5 +224,28 @@ describe("sign-in", () => {
     }));
     const row: any = await t.run((ctx) => ctx.db.get(userId));
     expect(row.github_scopes).toEqual(BASIC);
+  });
+});
+
+// A refusal tells the person what to do about THEIR gap: a profile-only person
+// has GitHub connected, so "connect GitHub" (or a Reconfigure button that no
+// longer exists) would send them in a circle.
+describe("what a refusal tells the person to do", () => {
+  const reviewCtx = (holder: Record<string, unknown>) => {
+    const w = world(holder);
+    return { runQuery: (_ref: any, args: any) => (reviewerFor as any)._handler(w, args) } as any;
+  };
+
+  test("a review for a profile-only person says to allow repo access", async () => {
+    const out = await submitReviewWithNotes(reviewCtx({ ...basic, github_id: "7" }), USER, PR, "APPROVE", undefined);
+    expect(out.error).toBe("A review goes out under your own GitHub account. Allow repo access in Settings > Accounts, or review on github.com.");
+    expect(out.github_gap).toBe("connect");
+    expect(out.error).not.toMatch(/Connect GitHub|Reconfigure/);
+  });
+
+  test("a review for a person with no GitHub link says to connect GitHub", async () => {
+    const out = await submitReviewWithNotes(reviewCtx({}), USER, PR, "APPROVE", undefined);
+    expect(out.error).toBe("A review goes out under your own GitHub account. Connect GitHub in Settings > Accounts, or review on github.com.");
+    expect(out.github_gap).toBe("link");
   });
 });

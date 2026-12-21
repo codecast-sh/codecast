@@ -1,5 +1,5 @@
 import { v } from "convex/values";
-import { githubTokenFor } from "@codecast/shared/contracts/githubScopes";
+import { githubAccessAdvice, githubAccessGap, githubTokenFor } from "@codecast/shared/contracts/githubScopes";
 import { mutation, query, action, internalQuery, internalMutation } from "./functions";
 import { api, internal } from "./_generated/api";
 import { getAuthUserId } from "@convex-dev/auth/server";
@@ -327,6 +327,7 @@ export const reviewerFor = internalQuery({
     if (!(await canAccessPullRequest(ctx, args.user_id, pr))) return null;
     return {
       github_token: githubTokenFor(user, "repo"),
+      github_gap: githubAccessGap(user, "repo"),
       github_username: user.github_username ?? null,
       pr: {
         repository: pr.repository,
@@ -378,7 +379,9 @@ export async function submitReviewWithNotes(
     const reviewer: any = await ctx.runQuery(internal.reviews.reviewerFor, { user_id: userId, pull_request_id: args.pull_request_id });
     if (!reviewer) return { error: "Pull request not found" };
     if (!reviewer.github_token) {
-      return { error: "A review goes out under your own GitHub account, and this one has no GitHub token. Connect GitHub in codecast, or review on github.com." };
+      // github_gap lets the page offer the step next to this sentence.
+      const gap = reviewer.github_gap ?? "link";
+      return { error: `A review goes out under your own GitHub account. ${githubAccessAdvice(gap, "repo")}, or review on github.com.`, github_gap: gap };
     }
     if (reviewer.pr.state !== "open") return { error: `${reviewer.pr.repository}#${reviewer.pr.number} is ${reviewer.pr.state}.` };
 
