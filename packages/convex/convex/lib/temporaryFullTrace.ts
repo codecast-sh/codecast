@@ -9,7 +9,7 @@
 // on, so a later row can only be a pointer the hooks already acted on, and the read does not grow with the deployment's
 // traffic since the mark. Three exceptions point from a row that is older than the session, an array on a plan, a task or
 // a doc (addMessage appends the session to any task or plan a message names, whoever owns it, and a doc takes any session
-// linked into it): those read every row of the owner, from the start, and a doc of the session's team too. The session's own words
+// linked into it): those read every row of the owner, from the start. A teammate's doc is read only from the session's creation on: a doc older than it names it only through its writer (content_writer.session, an entry's session_id, a link), and each of those writes calls makePermanent, so the read does not grow with the team. The session's own words
 // can name a task or a plan too (`ct-`, `pl-`), possibly one of someone outside its team: those are read from the messages.
 // A row of a teammate's that lists the session is found through entity_conversations (indexed by conversation), not by reading the team.
 // Everything resumes from `trace_scan` on the temporary row.
@@ -29,7 +29,8 @@ const HEAVY = { page: 25, weight: 10 } as const;
 const ARMED = new Set(["scheduled", "running", "paused"]);
 const created = (table: string) => (conv: Doc<"conversations">, markedAt: number | undefined): Range => ({ table, index: "by_creation_time", eqs: [], key: "_creationTime", from: conv._creationTime, ...(markedAt !== undefined ? { to: markedAt } : {}) });
 const owned = (table: string) => (conv: Doc<"conversations">): Range => ({ table, index: "by_user_id", eqs: [["user_id", conv.user_id]], key: "_creationTime" });
-const ofTeam = (table: string) => (conv: Doc<"conversations">): Range | null => (conv.team_id ? { table, index: "by_team_id", eqs: [["team_id", conv.team_id]], key: "_creationTime" } : null);
+/** The team's rows made since the session began: a row from before it can name it only through a writer, which calls makePermanent. */
+const ofTeamSince = (table: string) => (conv: Doc<"conversations">): Range | null => (conv.team_id ? { table, index: "by_team_id", eqs: [["team_id", conv.team_id]], key: "_creationTime", from: conv._creationTime } : null);
 const logged = (r: any, w: Who) => ["progress_log", "decision_log", "discoveries", "entries"].some((f) => Array.isArray(r[f]) && r[f].some((e: any) => w.names(e?.session_id)));
 const onPlan = (r: any, w: Who) => (listed(r.session_ids, w.names) || w.names(r.current_session_id) || w.names(r.review_verdict?.by_conversation_id) || logged(r, w) ? "plan" as const : null);
 const onTask = (r: any, w: Who) => (listed(r.conversation_ids, w.names) || w.names(r.review_verdict?.by_conversation_id) ? "task" as const : null);
@@ -56,7 +57,8 @@ const STEPS: ReadonlyArray<Step> = [
   {
     name: "message_shares",
     range: created("message_shares"),
-    page: 10,
+    // One share a page: its up to 25 messages are read at the heavy weight, and the budget is only looked at between pages.
+    page: 1,
     hit: async (r, w) => {
       for (const m of [r.message_id, ...(r.message_ids ?? [])].slice(0, 25)) {
         w.budget.left -= HEAVY.weight;
@@ -74,7 +76,7 @@ const STEPS: ReadonlyArray<Step> = [
   { name: "plans", range: owned("plans"), hit: onPlan, heavy: true },
   { name: "tasks", range: owned("tasks"), hit: onTask },
   { name: "docs", range: owned("docs"), hit: onDoc, heavy: true },
-  { name: "team_docs", range: ofTeam("docs"), hit: onDoc, heavy: true },
+  { name: "team_docs", range: ofTeamSince("docs"), hit: onDoc, heavy: true },
   // What the session's own person typed: a short id of a task or plan outside their reach still got the session appended.
   { name: "own_words", range: (c) => ({ table: "messages", index: "by_conversation_role_timestamp", eqs: [["conversation_id", c._id], ["role", "user"]], key: "timestamp" }), heavy: true, hit: async (r, w) => (await namedTask(r, w)) ?? (await namedPlan(r, w)) },
   // A schedule that targets the session or last ran in it, whenever it was made: the owner's schedules, all of them.
@@ -92,7 +94,8 @@ export type FullCheck = { trace: PermanentReason | null; more: boolean; scan: Sc
 /** Run the check from `scan` (undefined: the start) until it finds a pointer, finishes, or spends the budget. `markedAt`: when the
  *  session was marked (absent while marking: everything up to now). */
 export async function fullTraceCheck(ctx: Ctx, conv: Doc<"conversations">, ids: ReadonlyArray<string>, budget: PurgeBudget, scan: ScanPlace | undefined, markedAt?: number): Promise<FullCheck> {
-  const wanted = new Set([String(conv._id), ...ids]);
+  // A doc names its writer by the session's short id (cliDocWriter), so that counts as one of its names.
+  const wanted = new Set([String(conv._id), ...ids, ...(conv.short_id ? [conv.short_id] : [])]);
   const who: Who = { ctx, budget, names: (v) => v !== undefined && v !== null && wanted.has(String(v)) };
   if (!scan) {
     // The indexed pointers first: they are one read each, and most sessions end here.

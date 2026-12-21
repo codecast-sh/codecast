@@ -833,6 +833,7 @@ export async function finalizeAnswer(
     answered_by: { kind: by.kind, id: by.id, ...(by.via ? { via: by.via } : {}) },
     grant_id: by.grant_id,
   });
+  if (by.via) await makePermanent(ctx, by.via, "decision"); // the answer names the session that carried it
   const consumed = await settleResolution(ctx, row, verdict, by, now);
   // A decision bound to a run (the-line.md L4) is never delivered by a
   // client, so the server delivers it unless the run consumed it as its

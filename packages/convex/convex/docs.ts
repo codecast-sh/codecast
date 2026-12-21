@@ -700,6 +700,8 @@ export const addComment = mutation({
       content: args.content,
     };
     if (args.session_id) entry.session_id = args.session_id;
+    // The entry names the session: a pointer nothing indexes, so it is no longer one to delete.
+    if (callerConv) await makePermanent(ctx, callerConv._id, "doc");
     // The name is the server resolved identity; the author argument is
     // accepted for older CLIs and never read.
     if (actor.name) entry.author = actor.name;
