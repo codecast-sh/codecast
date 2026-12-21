@@ -30,6 +30,7 @@
  * so (tree_snapshots.checkout_key).
  */
 
+import { countingSemaphore } from "./semaphore.js";
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -155,10 +156,13 @@ function clearStaleLock(lock: string): void {
 
 // One snapshot at a time per checkout: two turn ends landing together must
 // not race on the index file.
+// Prompt, turn and periodic snapshots share the disk. Queue only the first
+// request for each checkout so a busy checkout cannot occupy every slot.
+const snapshotSlots = countingSemaphore(3);
 const inflight = new Map<string, Promise<unknown>>();
 async function serialized<T>(key: string, fn: () => Promise<T>): Promise<T> {
   const prev = inflight.get(key) ?? Promise.resolve();
-  const run = prev.catch(() => {}).then(fn);
+  const run = prev.catch(() => {}).then(() => snapshotSlots.run(fn));
   inflight.set(key, run);
   try {
     return await run;

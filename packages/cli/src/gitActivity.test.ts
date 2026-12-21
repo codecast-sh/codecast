@@ -67,6 +67,35 @@ describe("GitActivityTailer", () => {
     return repo;
   };
 
+  test("linked worktrees report a shared push once and keep local commits separate", async () => {
+    const repo = repoWithOrigin();
+    const other = path.join(dir, "other");
+    git(repo, "worktree", "add", "-q", "-b", "other", other);
+    const owners = new Map<string, Set<GitActivityTailer>>();
+    const a = new GitActivityTailer(repo);
+    const b = new GitActivityTailer(other);
+    await a.init(undefined, owners);
+    await b.init(undefined, owners);
+    git(other, "commit", "--allow-empty", "-qm", "local");
+    git(other, "push", "-q", "origin", "other");
+    const [shared] = await a.poll();
+    expect(shared.kind).toBe("push");
+    expect(a.conversationFor(shared, ["first"])).toBeUndefined();
+    const local = await b.poll();
+    expect(local.map(e => e.kind)).toEqual(["commit"]);
+    expect(b.conversationFor(local[0], ["second"])).toBe("second");
+    a.release(owners);
+    expect(await b.poll()).toEqual([]);
+    git(other, "commit", "--allow-empty", "-qm", "second");
+    git(other, "push", "-q", "origin", "other");
+    const solo = await b.poll();
+    expect(solo.map(e => e.kind)).toEqual(["commit", "push"]);
+    expect(b.conversationFor(solo[1], ["second"])).toBe("second");
+    expect(b.conversationFor(solo[1], ["second", "third"])).toBeUndefined();
+    b.release(owners);
+    expect(owners.size).toBe(0);
+  });
+
   test("reports only what happens after it starts, with the commit described", async () => {
     const repo = path.join(dir, "repo");
     fs.mkdirSync(repo);

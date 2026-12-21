@@ -18,6 +18,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { RecursiveWatcher } from "./recursiveWatcher.js";
 import { walkFiles } from "./fsWalk.js";
 import { describeCommit, runGit, type GitRunner, type MirrorCommit } from "./repoMirror.js";
 
@@ -186,6 +187,53 @@ function listRemoteLogs(dir: string): Promise<Map<string, number>> {
 export class GitActivityTailer {
   private headLog: string | null = null;
   private remoteDir: string | null = null;
+  private peers?: Set<GitActivityTailer>;
+
+  // The remote log belongs to the repository. Only the first live checkout
+  // reads it. Hand its cursor to the next checkout when that reader leaves.
+  release(owners: Map<string, Set<GitActivityTailer>>): void {
+    if (!this.peers || !this.remoteDir) return;
+    const wasReader = this.remoteReader() === this;
+    this.peers.delete(this);
+    if (!this.peers.size) owners.delete(this.remoteDir);
+    else if (wasReader) {
+      const next = this.remoteReader()!;
+      for (const [file, size] of this.offsets) if (file !== this.headLog) next.offsets.set(file, size);
+    }
+  }
+
+  private remoteReader(): GitActivityTailer | undefined {
+    return this.peers ? this.peers.values().next().value : this;
+  }
+
+  conversationFor(event: GitActivityEvent, sessions: string[]): string | undefined {
+    if (event.kind === "push" && this.peers && this.peers.size !== 1) return undefined;
+    return sessions.length === 1 ? sessions[0] : undefined;
+  }
+
+  // A branch per watcher would rebuild the macOS FSEvents stream hundreds
+  // of times. Watch the remote directory once and follow reader handoffs.
+  async watch(watchers: Map<string, RecursiveWatcher>, schedule: (root: string) => void): Promise<void> {
+    const { root, peers } = this;
+    for (const target of this.watchPaths()) {
+      if (watchers.has(target) || (await sizeOf(target)) === null) continue;
+      const head = target === this.headLog;
+      const watcher = new RecursiveWatcher({
+        path: head ? path.dirname(target) : target,
+        filter: head ? (rel) => rel === path.basename(target) : () => true,
+        maxDepth: head ? 1 : 3,
+        rescanIntervalMs: 60_000,
+        callback: () => {
+          const reader = head || !peers ? root : peers.values().next().value?.root;
+          if (reader) schedule(reader);
+        },
+      });
+      watcher.on("error", () => {});
+      watcher.start();
+      watchers.set(target, watcher);
+    }
+  }
+
   private offsets = new Map<string, number>();
   /** The read under way. One at a time, so reads stay in order and never pile up behind a slow disk. */
   private reading: Promise<void> | null = null;
@@ -203,11 +251,17 @@ export class GitActivityTailer {
   }
 
   /** False for a folder with no HEAD log, or when its logs could not be read before the pass's deadline (the next sweep tries again). */
-  async init(pass = new GitActivityPass()): Promise<boolean> {
+  async init(pass = new GitActivityPass(), owners?: Map<string, Set<GitActivityTailer>>): Promise<boolean> {
     this.headLog = await gitPath(this.run, this.root, "logs/HEAD");
     this.remoteDir = await gitPath(this.run, this.root, "logs/refs/remotes/origin");
     if (!this.headLog) return false;
+    if (owners && this.remoteDir) {
+      this.peers = owners.get(this.remoteDir) ?? new Set();
+      this.peers.add(this);
+      owners.set(this.remoteDir, this.peers);
+    }
     const seated = await pass.wait(this.eachLog(pass, (file, size) => void this.offsets.set(file, size)).then(() => true));
+    if (!seated && owners) this.release(owners);
     return seated === true;
   }
 
@@ -220,7 +274,7 @@ export class GitActivityTailer {
   private async eachLog(pass: GitActivityPass, visit: (file: string, size: number) => Promise<void> | undefined): Promise<void> {
     const head = await sizeOf(this.headLog!);
     if (head !== null) await visit(this.headLog!, head);
-    if (!this.remoteDir) return;
+    if (!this.remoteDir || this.remoteReader() !== this) return;
     for (const [file, size] of await pass.remoteLogs(this.remoteDir)) {
       const reading = visit(file, size);
       if (reading) await reading;
