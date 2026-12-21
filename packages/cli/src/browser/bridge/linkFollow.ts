@@ -28,16 +28,19 @@ export const FOLLOW_COMMIT_MS = 15_000;
  * keeps it in the document has committed it, or holds a transition open, by the
  * time location.assign returns, so the answer is read there and then. Reading
  * the URL afterwards cannot tell: a router may rewrite it to anything, and a
- * page may change its own URL while a real load is still on its way.
+ * page may change its own URL while a real load is still on its way. Only an
+ * entry that reaches the target is a commit: a page's beforeunload handler runs
+ * inside the call too, and vue-router saves its scroll state to the old entry
+ * there, with the real load still to come.
  */
 export const followExpression = (url: string) => `(() => {
-  const nav = window.navigation;
+  const nav = window.navigation, target = ${JSON.stringify(url)};
   let committed = false, event = null;
-  const onCommit = () => { committed = true; };
+  const onCommit = () => { if (nav.currentEntry?.url === target) committed = true; };
   const onNavigate = (e) => { event = e; };
   nav?.addEventListener("currententrychange", onCommit);
   nav?.addEventListener("navigate", onNavigate);
-  try { location.assign(${JSON.stringify(url)}); } finally {
+  try { location.assign(target); } finally {
     nav?.removeEventListener("currententrychange", onCommit);
     nav?.removeEventListener("navigate", onNavigate);
   }

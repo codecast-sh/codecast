@@ -8,12 +8,13 @@ type Listener = (e: { defaultPrevented: boolean }) => void;
  * the page does inside location.assign, as Chrome does it (measured in Chrome
  * 159): a kept load commits, or opens a transition, before the call returns.
  */
-function tab(url: string, route: (page: { commit: (url: string) => void; hold: () => void; cancel: () => void; load: (loader: string, ms: number) => void }, target: string) => void) {
+function tab(url: string, route: (page: { commit: (url: string) => void; saveState: () => void; hold: () => void; cancel: () => void; load: (loader: string, ms: number) => void }, target: string) => void) {
   const frame: Record<string, unknown> = { id: "F", loaderId: "L1", url };
   const assigned: string[] = [];
   const listeners: Record<string, Set<Listener>> = { navigate: new Set(), currententrychange: new Set() };
   const navigation = {
     transition: null as object | null,
+    currentEntry: { url },
     addEventListener: (type: string, l: Listener) => void listeners[type]!.add(l),
     removeEventListener: (type: string, l: Listener) => void listeners[type]!.delete(l),
   };
@@ -25,7 +26,8 @@ function tab(url: string, route: (page: { commit: (url: string) => void; hold: (
       fire("navigate", event);
       route(
         {
-          commit: (to) => { frame.url = to; fire("currententrychange"); },
+          commit: (to) => { frame.url = to; navigation.currentEntry = { url: to }; fire("currententrychange"); },
+          saveState: () => fire("currententrychange"),
           hold: () => void (navigation.transition = {}),
           cancel: () => void (event.defaultPrevented = true),
           load: (loader, ms) => void setTimeout(() => Object.assign(frame, { loaderId: loader, url: target }), ms),
@@ -66,6 +68,11 @@ describe("followAsLink", () => {
     setTimeout(() => (t.frame.url = `${FROM}?tick=1`), 20);
     expect(await followAsLink(t.cdp, { url: "https://app.example.org/s?k=milk bread" })).toEqual({ frameId: "F", loaderId: "L2" });
     expect(t.assigned).toEqual(["https://app.example.org/s?k=milk%20bread"]);
+  });
+
+  test("a page that saves its history state on the way out (vue-router, in beforeunload) has not kept the load", async () => {
+    const t = tab(FROM, (p) => { p.saveState(); p.load("L2", 100); });
+    expect(await followAsLink(t.cdp, { url: "https://app.example.org/next" })).toEqual({ frameId: "F", loaderId: "L2" });
   });
 
   test("a load the page cancels is left to Page.navigate, which a page cannot cancel", async () => {
