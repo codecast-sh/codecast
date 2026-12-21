@@ -3,7 +3,7 @@
 import { useMemo, useState } from "react";
 import Link from "next/link";
 import { Bot, Check, MessageSquare, Plus, Search, Shield, X } from "lucide-react";
-import { useInboxStore, useTrackedStore } from "../../store/inboxStore";
+import { sessionsWakeSig, useInboxStore, useTrackedStore } from "../../store/inboxStore";
 import { chatAgentId } from "../../store/chatSlice";
 import { objectHref, isConvexId } from "../../lib/entityLinks";
 import { ownTitle } from "../../lib/conversationTitle";
@@ -99,8 +99,13 @@ export function ChannelAgentRows({ channelId, agents }: { channelId: string; age
 /** Roles of the workspace and the viewer's recent sessions, minus `exclude`,
  *  matching the query. Read from the store when the picker renders. */
 function useAgentCandidates(exclude: Set<string>, q: string): AgentView[] {
-  const roles = useInboxStore((s) => windowOrgTree(s)?.roles) as OrgRole[] | undefined;
-  const sessions = useInboxStore((s) => s.sessions);
+  const s = useTrackedStore([
+    (st) => windowOrgTree(st)?.roles,
+    (st) => sessionsWakeSig(st.sessions),
+  ]);
+  const roles = windowOrgTree(s)?.roles as OrgRole[] | undefined;
+  const sessionsSig = sessionsWakeSig(s.sessions);
+  const sessions = s.sessions;
   return useMemo(() => {
     const needle = q.trim().toLowerCase().replace(/^@/, "");
     const hit = (v: AgentView) => !needle || v.name.toLowerCase().includes(needle) || v.sub.toLowerCase().includes(needle);
@@ -114,7 +119,8 @@ function useAgentCandidates(exclude: Set<string>, q: string): AgentView[] {
       .map((row: any) => sessionView(row._id, ownTitle(row)))
       .filter(hit);
     return [...roleViews.slice(0, 8), ...sessionViews.slice(0, needle ? 12 : 8)];
-  }, [roles, sessions, exclude, q]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- sessionsSig tracks structural session edits without waking on heartbeats
+  }, [roles, sessionsSig, exclude, q]);
 }
 
 /** Search roles and sessions; a click toggles one. `picked` marks the ones
