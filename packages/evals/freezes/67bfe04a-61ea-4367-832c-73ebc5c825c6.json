@@ -1,0 +1,26 @@
+{
+  "name": "ask long-session-changed-direction",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:long-session-changed-direction"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "ask:long-session-changed-direction",
+    "title": "ask long-session-changed-direction"
+  },
+  "asOf": "2026-01-13T01:08:10.000Z",
+  "trigger": {
+    "type": "ask"
+  },
+  "meta": {
+    "surface": "ask",
+    "visibility": "public",
+    "snapshot": "fixtures/ask/long-session-changed-direction.json"
+  },
+  "judge": "says the export work went from tuning the nightly batch job, to parallel jobs on a queue because bigger batches stopped helping at 31 minutes, to a single-pass stream from a database cursor because the queue's join step produced files with a missing part; says what kind of work each stretch did; cites the messages where each change was made",
+  "notes": null,
+  "tags": [],
+  "id": "67bfe04a-61ea-4367-832c-73ebc5c825c6",
+  "createdAt": "2026-12-21T21:34:29.146Z"
+}
