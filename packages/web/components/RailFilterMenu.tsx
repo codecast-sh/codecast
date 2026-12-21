@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { showUndoToast } from "../store/undoStack";
 import { undoAsOne } from "../store/undoActions";
@@ -69,7 +69,7 @@ type ChipCtxPayload =
 
 type Mods = { alt: boolean; shift: boolean }; // the keys behind the click or Enter that picked an item
 
-export function RailFilterMenu({
+export const RailFilterMenu = memo(function RailFilterMenu({
   bucketCounts,
   projectCounts,
   projectPathByName,
@@ -789,4 +789,4 @@ export function RailFilterMenu({
       </ContextMenu>
     </div>
   );
-}
+});
