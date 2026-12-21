@@ -37,7 +37,7 @@ export function buildMentionContext(texts: Array<string | null | undefined>, aut
   for (const raw of texts) {
     pos++;
     if (!raw) continue;
-    const text = raw.length > 20_000 ? raw.slice(-20_000) : raw;
+    const text = raw.length > 8_000 ? raw.slice(-8_000) : raw;
     const lower = text.toLowerCase();
     for (const m of lower.matchAll(TOKEN_RE)) ctx.tokens.set(m[0], pos);
     for (const m of lower.matchAll(HANDLE_RE)) ctx.handles.set(m[1], pos);
@@ -77,8 +77,12 @@ type ContextState = {
   chatMessages?: Record<string, { _id: string; channel_id: string; thread_root_id?: string; content: string; user_id: string; created_at: number; mentions?: ReadonlyArray<unknown> }>;
 };
 
-const SESSION_WINDOW = 150;
+const SESSION_WINDOW = 50;
 const CHANNEL_WINDOW = 60;
+
+// Memoize the most recent mentionContextFor call so repeated @ opens in the
+// same conversation/channel reuse the parsed token map in O(1).
+let lastCtxKey: { convId: string; viewerId: string | undefined; ref: unknown; result: MentionContext } | null = null;
 
 /**
  * The context for whatever `conversationId` a composer is keyed by: a chat
@@ -88,6 +92,11 @@ const CHANNEL_WINDOW = 60;
  */
 export function mentionContextFor(state: ContextState, conversationId: string, viewerId?: string): MentionContext {
   const chat = parseChatDraftKey(conversationId);
+  const sourceRef = chat ? state.chatMessages : state.messages?.[conversationId];
+  if (lastCtxKey && lastCtxKey.convId === conversationId && lastCtxKey.viewerId === viewerId && lastCtxKey.ref === sourceRef) {
+    return lastCtxKey.result;
+  }
+  let result: MentionContext;
   if (chat) {
     const lines = Object.values(state.chatMessages ?? {})
       .filter((m) => m.channel_id === chat.channelId && (chat.threadRootId
@@ -97,8 +106,11 @@ export function mentionContextFor(state: ContextState, conversationId: string, v
       .slice(-CHANNEL_WINDOW);
     // The viewer is never their own best guess.
     const people = lines.flatMap((m) => [...mentionUserIds(m.mentions as never), m.user_id]).filter((id) => id !== viewerId);
-    return buildMentionContext(lines.map((m) => m.content), people);
+    result = buildMentionContext(lines.map((m) => m.content), people);
+  } else {
+    const msgs = (state.messages?.[conversationId] ?? []).slice(-SESSION_WINDOW);
+    result = buildMentionContext(msgs.map((m) => (typeof m.content === "string" ? m.content : null)));
   }
-  const msgs = (state.messages?.[conversationId] ?? []).slice(-SESSION_WINDOW);
-  return buildMentionContext(msgs.map((m) => (typeof m.content === "string" ? m.content : null)));
+  lastCtxKey = { convId: conversationId, viewerId, ref: sourceRef, result };
+  return result;
 }

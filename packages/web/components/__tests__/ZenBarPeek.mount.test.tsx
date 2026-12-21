@@ -35,7 +35,7 @@ function Shell({ zen, menuOpen }: { zen: boolean; menuOpen: boolean }) {
         <button aria-expanded={menuOpen}>Workspace</button>
       </header>
       <main>page</main>
-      {zen && <ZenTopEdge onEnter={peek.onEdgeEnter} onLeave={peek.onEdgeLeave} />}
+      {zen && <ZenTopEdge open={peek.open} onEnter={peek.onEdgeEnter} onLeave={peek.onEdgeLeave} />}
     </div>
   );
 }
@@ -48,10 +48,15 @@ async function mount(opts: { zen?: boolean; menuOpen?: boolean } = {}) {
     act(async () => { root.render(<Shell zen={o.zen ?? true} menuOpen={o.menuOpen ?? false} />); });
   await render(opts);
   const q = (sel: string) => container.querySelector(sel) as HTMLElement;
-  // React derives enter/leave inside a root from the mouseout of the element
-  // the pointer left (relatedTarget: where it went), so a move is one mouseout.
+  // What the browser sends for one pointer move: a mouseout on the element
+  // left (React derives its enter/leave from it, relatedTarget: where it
+  // went), then the native mouseleave/mouseenter pair the edge listens to.
   const move = (from: HTMLElement, to: HTMLElement, buttons = 0) =>
-    act(() => { from.dispatchEvent(new dom.window.MouseEvent("mouseout", { bubbles: true, buttons, relatedTarget: to })); });
+    act(() => {
+      from.dispatchEvent(new dom.window.MouseEvent("mouseout", { bubbles: true, buttons, relatedTarget: to }));
+      from.dispatchEvent(new dom.window.MouseEvent("mouseleave", { buttons, relatedTarget: to }));
+      to.dispatchEvent(new dom.window.MouseEvent("mouseenter", { buttons, relatedTarget: from }));
+    });
   return {
     render,
     edge: () => q("[data-zen-top-edge]"),
@@ -71,7 +76,20 @@ test("resting on the top edge slides the bar down; leaving it slides it away", a
   expect(p.isOpen()).toBe(true);
   await p.move(p.edge(), p.bar());
   expect(p.isOpen()).toBe(true);
+  await act(() => wait(200));
+  expect(p.isOpen()).toBe(true);
   await p.move(p.bar(), p.page());
+  expect(p.isOpen()).toBe(false);
+  p.cleanup();
+});
+
+test("a flick from the edge straight onto the page, never entering the bar, slides it away", async () => {
+  const p = await mount();
+  await p.move(p.page(), p.edge());
+  await act(() => wait(350));
+  expect(p.isOpen()).toBe(true);
+  await p.move(p.edge(), p.page());
+  await act(() => wait(200));
   expect(p.isOpen()).toBe(false);
   p.cleanup();
 });
