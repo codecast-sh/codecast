@@ -142,6 +142,24 @@ test("a destroyed worktree is deleted once its grace is over, with no git probe;
   expect([fs.existsSync(old), fs.existsSync(fresh)]).toEqual([false, true]);
 });
 
+test("trash left under a worktree that is kept goes too (codecast-browser, 2026-12-21)", async () => {
+  const { work, repo } = world();
+  const parent = path.join(repo, ".codecast", "worktrees", "parent");
+  git(repo, "worktree", "add", "-q", "-b", "codecast/parent", parent);
+  const destroyed = (name: string) => {
+    const wt = path.join(parent, ".codecast", "worktrees", name);
+    fs.mkdirSync(wt, { recursive: true });
+    return moveToTrash(wt);
+  };
+  const old = destroyed("a");
+  const past = new Date(Date.now() - TRASH_GRACE_MS - 60_000);
+  fs.utimesSync(old, past, past);
+  const fresh = destroyed("b");
+  const r = await sweepHostDisk({ workDir: work, inUsePaths: [parent], log: () => {} });
+  expect(r).toEqual({ released: [old], kept: [{ path: fresh, reason: "destroyed under 5 min ago" }] });
+  expect([fs.existsSync(old), fs.existsSync(fresh), fs.existsSync(parent)]).toEqual([false, true, true]);
+});
+
 test("a clean workspace a live session acquired, or a process works in, stays; once both are gone it goes (jx7cs6z:998, 2026-12-10)", async () => {
   const { work } = world();
   const repo = path.join(work, "app");
