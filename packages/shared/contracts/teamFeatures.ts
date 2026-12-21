@@ -160,10 +160,10 @@ export const TEAM_FEATURES: TeamFeatureDescriptor[] = [
   {
     key: "voice_speakers",
     name: "Voice note speakers",
-    desc: "A finished voice note is transcribed again with each line on its speaker, and teammates who turned on voice recognition are suggested by name. In development.",
-    short: "Voice notes say who spoke each line",
+    desc: "A finished recording is transcribed again with each line on its speaker, teammates who turned on voice recognition are named, and a teammate named by voice can read the recording.",
+    short: "Recordings say who spoke each line",
     snippets: [],
-    inDevelopment: true,
+    onByDefault: true,
   },
   {
     key: "member_spend",

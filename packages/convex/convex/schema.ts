@@ -8228,6 +8228,7 @@ export default defineSchema({
     // failed upload must never cost anyone their words.
     recording_storage_id: v.optional(v.id("_storage")),
     track_levels_storage_id: v.optional(v.id("_storage")), // desktop recorder's mic/system loudness log (lib/trackLevels.ts)
+    slack_huddle_id: v.optional(v.id("slack_huddles")), // the Slack huddle this recording announced itself in (slackHuddles.ts)
     // A SCREEN RECORDING: a video somebody recorded on their own screen while
     // talking and sent to a session (screenRecordings.ts). The file is its
     // call_recordings row (kind "screen") once uploaded; until then this

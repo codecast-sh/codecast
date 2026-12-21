@@ -216,7 +216,9 @@ export async function recRoutingTeam(
  *  since there is no room to ask: its creator always; a teammate the bot
  *  heard speak in a meeting (filed under their codecast id when Recall
  *  matched their email, meetingBots.speakerOf) or whose calendar the bot
- *  attended for (recorded_people); and teammates once the
+ *  attended for (recorded_people); a teammate a desktop recording
+ *  identified (recorded_people: in the Slack huddle it announced itself in,
+ *  lib/slackHuddles.shareWithHuddle); and teammates once the
  *  creator shared it into the team. Team membership and the calls feature
  *  hold for everyone but the creator. transcripts.canReadCall and the call's
  *  chat (callChat.list) both answer through here. */
@@ -233,8 +235,12 @@ export async function canReadRoomlessCall(
     const conv = t.screen_recording.conversation_id ? await ctx.db.get(t.screen_recording.conversation_id) : null;
     return !!conv && (await canAccessConversation(ctx, userId, conv));
   }
+  // The people a meeting bot heard or attended for, and the teammates a
+  // desktop recording identified (the huddle it was announced in, a voice
+  // it named), read it while on the team with calls on.
+  const kind = parseRoomKey(t.room_key)?.kind;
   const heard =
-    parseRoomKey(t.room_key)?.kind === "meet" &&
+    (kind === "meet" || kind === "rec") &&
     ((t.participants ?? []).some((p) => String(p.id) === String(userId)) ||
       (t.recorded_people ?? []).some((id) => String(id) === String(userId)));
   if (!heard && !t.rec_shared) return false;
