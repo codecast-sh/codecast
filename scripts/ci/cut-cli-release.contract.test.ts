@@ -121,7 +121,8 @@ describe("only darwin is built on the Mac; finalize builds the rest on Linux", (
     expect(step(BUILD).run).toContain('CODECAST_BUILD_TARGETS="darwin-arm64 darwin-x64" ./scripts/build-binaries.sh');
     expect(step(MANIFEST).run).toContain("for artifact in codecast-darwin-arm64 codecast-darwin-x64; do");
     const upload = step("Upload the staging objects to R2").run;
-    expect(upload).toContain('"$staging/codecast-darwin-arm64=codecast-darwin-arm64"');
+    expect(upload).toContain('r2-put.ts "$R2_BUCKET" --zstd');
+    expect(upload).toContain('"$staging/codecast-darwin-arm64.zst=codecast-darwin-arm64"');
     expect(upload).not.toMatch(/linux|windows/);
   });
 
@@ -294,7 +295,8 @@ describe("the version lives on the tag (ct-112573)", () => {
     expect(step("Upload the staging objects to R2").run).toContain('staging="cli/staging/v$RELEASE_VERSION"');
     const fin = (name: string) => finalize.jobs.finalize.steps.find((s: any) => s.name === name).run as string;
     expect(fin("Wait for the two darwin staging objects")).toContain('--key "cli/staging/v$RELEASE_VERSION/$artifact"');
-    expect(fin("Download and validate the builder artifacts")).toContain('"s3://$R2_BUCKET/cli/staging/v$RELEASE_VERSION/$artifact"');
+    expect(fin("Wait for the two darwin staging objects")).toContain("for artifact in codecast-darwin-arm64.zst codecast-darwin-x64.zst; do");
+    expect(fin("Download and validate the builder artifacts")).toContain('"s3://$R2_BUCKET/cli/staging/v$RELEASE_VERSION/$artifact.zst"');
   });
 });
 

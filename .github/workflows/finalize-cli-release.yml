@@ -290,7 +290,9 @@ jobs:
             all_ready=true
             : > $RUNNER_TEMP/cli-object-state.txt
             : > $RUNNER_TEMP/cli-object-snapshot.tsv
-            for artifact in codecast-darwin-arm64 codecast-darwin-x64; do
+            # The cut stages each binary zstd-compressed (<name>.zst), so its size is not the manifest's; the download
+            # checks the manifest's sha256 and size on the unpacked bytes.
+            for artifact in codecast-darwin-arm64.zst codecast-darwin-x64.zst; do
               metadata=$(aws s3api head-object \
                 --bucket "$R2_BUCKET" \
                 --key "cli/staging/v$RELEASE_VERSION/$artifact" \
@@ -298,14 +300,10 @@ jobs:
               modified=$(jq -r '.LastModified' <<<"$metadata")
               bytes=$(jq -r '.ContentLength' <<<"$metadata")
               etag=$(jq -r '.ETag' <<<"$metadata")
-              expected_bytes=$(jq -r \
-                --arg artifact "$artifact" \
-                '.artifacts[$artifact].size' \
-                $RUNNER_TEMP/release-expected.json)
               modified_epoch=$(date -u -d "$modified" +%s)
-              if (( modified_epoch <= cutoff_epoch )) || [[ "$bytes" != "$expected_bytes" ]]; then
-                printf '%s waiting modified=%s bytes=%s expected=%s\n' \
-                  "$artifact" "$modified" "$bytes" "$expected_bytes" \
+              if (( modified_epoch <= cutoff_epoch )) || ! (( bytes > 0 )); then
+                printf '%s waiting modified=%s bytes=%s\n' \
+                  "$artifact" "$modified" "$bytes" \
                   >> $RUNNER_TEMP/cli-object-state.txt
                 all_ready=false
               else
@@ -349,9 +347,12 @@ jobs:
           for artifact in "${artifacts[@]}"; do
             case "$artifact" in
               codecast-darwin-*)
-                aws s3 cp "s3://$R2_BUCKET/cli/staging/v$RELEASE_VERSION/$artifact" "$RUNNER_TEMP/cli-release/$artifact" \
+                aws s3 cp "s3://$R2_BUCKET/cli/staging/v$RELEASE_VERSION/$artifact.zst" "$RUNNER_TEMP/cli-release/$artifact.zst" \
                   --endpoint-url "$R2_ENDPOINT" \
                   --no-progress
+                ZST_IN="$RUNNER_TEMP/cli-release/$artifact.zst" ZST_OUT="$RUNNER_TEMP/cli-release/$artifact" \
+                  bun -e 'await Bun.write(process.env.ZST_OUT, Bun.zstdDecompressSync(await Bun.file(process.env.ZST_IN).bytes()))'
+                rm "$RUNNER_TEMP/cli-release/$artifact.zst"
                 ;;
               *)
                 cp "$RUNNER_TEMP/cli-build-output/$artifact" "$RUNNER_TEMP/cli-release/$artifact"

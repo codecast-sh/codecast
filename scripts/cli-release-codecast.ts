@@ -107,6 +107,8 @@ const HOST_RUN_SCRIPT = [
   // The trap deletes the run's directory, so a red run prints its job logs' ends first, or its failure is lost.
   'code=0; cast "${args[@]}" --repo "$work/repo" --config "$config" --unsandboxed --out "$work/out" || code=$?',
   'if (( code != 0 )); then for log in "$work"/out/jobs/*.log; do [[ -f "$log" ]] && { echo "── ${log##*/} (last 80 lines)"; tail -n 80 "$log"; }; done; fi',
+  // Each step's start time, so the time a half takes can be split by step from the driver's log alone.
+  'for log in "$work"/out/jobs/*.log; do [[ -f "$log" ]] && { grep -h "##\\[group\\]Run " "$log" | cut -c1-120 || true; }; done',
   'exit "$code"',
 ].join("\n");
 

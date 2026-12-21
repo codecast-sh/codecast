@@ -4,22 +4,25 @@
 // "Symbol not found: _XML_SetAllocTrackerActivationThreshold"), and every cut on the signing Mac failed at its staging
 // upload (dp-6136, dp-6139).
 //
-//   bun r2-put.ts <bucket> <key>=<file> [<key>=<file> ...] [--if-absent]
+//   bun r2-put.ts <bucket> <key>=<file> [<key>=<file> ...] [--if-absent | --zstd]
 //
 // Credentials and endpoint come from AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and R2_ENDPOINT. Files go up in parallel
 // as application/octet-stream. --if-absent leaves an object that already exists with the file's size as it is and
 // refuses one with another size (a content-addressed key, such as imsg/<sha256>/imsg, is never overwritten).
+// --zstd uploads each file zstd-compressed (level 9), under a key the caller ends in .zst: a compiled CLI shrinks to
+// about 43%, and the release Mac's uplink, not the CPU, sets how long its staging upload takes.
 
 import { S3Client } from "bun";
 
 const args = process.argv.slice(2);
 const ifAbsent = args.includes("--if-absent");
-const [bucket, ...pairs] = args.filter((a) => a !== "--if-absent");
+const zstd = args.includes("--zstd");
+const [bucket, ...pairs] = args.filter((a) => a !== "--if-absent" && a !== "--zstd");
 const endpoint = process.env.R2_ENDPOINT;
 const accessKeyId = process.env.AWS_ACCESS_KEY_ID;
 const secretAccessKey = process.env.AWS_SECRET_ACCESS_KEY;
-if (!bucket || pairs.length === 0 || pairs.some((p) => !/^[^=]+=.+/.test(p))) {
-  console.error("usage: r2-put.ts <bucket> <key>=<file> [<key>=<file> ...] [--if-absent]");
+if (!bucket || pairs.length === 0 || pairs.some((p) => !/^[^=]+=.+/.test(p)) || (ifAbsent && zstd) || (zstd && pairs.some((p) => !p.slice(0, p.indexOf("=")).endsWith(".zst")))) {
+  console.error("usage: r2-put.ts <bucket> <key>=<file> [<key>=<file> ...] [--if-absent | --zstd]  (--zstd keys end in .zst)");
   process.exit(2);
 }
 if (!endpoint || !accessKeyId || !secretAccessKey) {
@@ -38,9 +41,11 @@ async function put(key: string, file: string): Promise<string> {
     if (size !== local.size) throw new Error(`${key} already exists with ${size} bytes, expected ${local.size}; refusing to overwrite it`);
     return `${key} already uploaded, left as is`;
   }
+  const body = zstd ? Bun.zstdCompressSync(await local.bytes(), { level: 9 }) : local;
   const t = Date.now();
-  await remote.write(local, { type: "application/octet-stream" });
-  return `uploaded ${key} (${local.size} bytes, ${((Date.now() - t) / 1000).toFixed(1)}s)`;
+  await remote.write(body, { type: "application/octet-stream" });
+  const size = zstd ? `${(body as Uint8Array).length} bytes from ${local.size}` : `${local.size} bytes`;
+  return `uploaded ${key} (${size}, ${((Date.now() - t) / 1000).toFixed(1)}s)`;
 }
 
 const results = await Promise.allSettled(pairs.map((p) => {
