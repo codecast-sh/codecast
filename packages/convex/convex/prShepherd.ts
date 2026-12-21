@@ -765,10 +765,12 @@ export const refreshMergeStates = internalAction({
 
 /**
  * A repository token for this pull request: the team's App installation (lib/prAppAccess records on the row when it
- * cannot serve). `author_fallback` lets a READ that nobody's account is acting through (the merge state, the
- * details) fall back to the pull request author's own token when the author owns a linked session
- * (githubWebhooks.getAuthorTokenForPR), for repositories without the App. No other member's token is ever used, and
- * a caller that acts for a person leaves it off and brings that person's own token.
+ * cannot serve). `author_fallback` lets the shepherd's own merge state reads, which nobody's account is acting
+ * through, fall back to the pull request author's own token when the author owns a linked session
+ * (githubWebhooks.getAuthorTokenForPR), for repositories without the App. Nothing else passes it: not the details
+ * view a person opens (prDetails.refresh), not the CLI (prCli), not the base sweep's read of a branch head, and not a
+ * comment mirror. No other member's token is ever used, and a caller that acts for
+ * a person leaves it off and brings that person's own token.
  */
 export const tokenForPR = internalAction({
   args: { pr_id: v.id("pull_requests"), author_fallback: v.optional(v.boolean()) },
