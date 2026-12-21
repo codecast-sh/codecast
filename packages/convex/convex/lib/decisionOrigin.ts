@@ -133,7 +133,7 @@ async function resolve(ctx: Ctx, row: { task_id?: Id<"tasks">; conversation_id: 
       const readable = await canReadCall(ctx, viewerId, call);
       return {
         raw: readable ? { kind: "call", call_id: String(call._id), title: call.title, summary: call.summary, at: call.started_at } : null,
-        hops: [{ kind: "call", call_id: String(call._id), title: readable ? call.title : undefined }, taskHop!],
+        hops: [{ kind: "call", call_id: String(call._id), title: readable ? call.title : undefined, readable }, taskHop!],
       };
     }
   }

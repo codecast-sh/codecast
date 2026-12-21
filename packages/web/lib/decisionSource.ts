@@ -28,17 +28,16 @@ export function useDecisionFlowPlace(decision: SourceDecision): DecisionFlowPlac
     if (!run) return null;
     const ctx = flowContext(run, graph, { decisionId: decision._id, nodeId: decision.gate_node_id });
     const name = flowName({ label: graph?.label ?? run.workflow_label, name: graph?.name ?? run.workflow_name }) || "Flow";
-    return { run, name, place: flowPlace(ctx, graph), standing: runStanding(run, ctx).words };
-  }, [run, graph, decision._id, decision.gate_node_id]);
+    return { run, name, place: flowPlace(ctx, graph, decision.status === "pending"), standing: runStanding(run, ctx).words };
+  }, [run, graph, decision._id, decision.gate_node_id, decision.status]);
 }
 
 /** "Ship, Revise or Dropped". */
-export const orWords = (xs: string[]) => (xs.length <= 1 ? xs[0] ?? "" : `${xs.slice(0, -1).join(", ")} or ${xs[xs.length - 1]}`);
+const orWords = (xs: string[]) => (xs.length <= 1 ? xs[0] ?? "" : `${xs.slice(0, -1).join(", ")} or ${xs[xs.length - 1]}`);
 
-/** What follows the step, in a few words: the answer's branches while the card waits, else the next station. */
-export function stepNextWords(p: FlowPlace, pending: boolean): string | null {
-  const next = p.next.slice(0, 4);
-  if (!next.length) return null;
+/** What follows the step, in a few words. `picks`: the answer chooses between them; else it is the one station after. */
+export function stepNext(p: FlowPlace): { picks: boolean; words: string } | null {
+  if (!p.next.length) return null;
   const more = p.next.length > 4 ? ` (+${p.next.length - 4})` : "";
-  return `${pending && next.length > 1 ? "your answer picks: " : "next: "}${orWords(next)}${more}`;
+  return { picks: p.state === "waiting" && p.next.length > 1, words: `${orWords(p.next.slice(0, 4))}${more}` };
 }

@@ -19,7 +19,7 @@ import { ArrowUpRight, ChevronDown, ChevronUp, GitBranch, MessageSquareQuote, Ph
 import { originByline, originLine, type DecisionOrigin, type DecisionOriginHop, type DecisionOriginRaw } from "@codecast/shared/contracts/decisionOrigin";
 import { entityRoute } from "@codecast/shared/entities";
 import { useTrackedStore } from "../../store/inboxStore";
-import { orWords, useDecisionFlowPlace, useDecisionOrigin, type SourceDecision } from "../../lib/decisionSource";
+import { stepNext, useDecisionFlowPlace, useDecisionOrigin, type SourceDecision } from "../../lib/decisionSource";
 import { formatTimeAgo } from "../../lib/messageNavigator";
 import { runHref } from "../../lib/decisionLinks";
 import { openSessionAtMessage, isOnThreadRoute } from "../../lib/openSessionAtMessage";
@@ -167,7 +167,7 @@ function RawQuote({ raw, full }: { raw: DecisionOriginRaw; full?: boolean }) {
 function NoRaw({ origin }: { origin: DecisionOrigin | undefined }) {
   const t = useT();
   if (origin === undefined) return <div className="text-meta text-sol-text-dim">{t("Finding where this started")}</div>;
-  const hidden = origin.hops.some((h) => h.kind === "session" && !h.readable) || origin.hops.some((h) => h.kind === "call" && !h.title);
+  const hidden = origin.hops.some((h) => h.kind !== "task" && !h.readable);
   if (origin.exhausted) return <div className="text-meta text-sol-text-dim">{t("No person's words found within the sessions this card reaches.")}</div>;
   return <div className="text-meta text-sol-text-dim">{hidden ? t("It started somewhere you cannot open.") : t("No person's words start this chain: an agent began it on its own.")}</div>;
 }
@@ -178,7 +178,7 @@ function OriginPath({ hops, decision, flowName: flow, className = "" }: { hops: 
   const items: Array<{ key: string; icon: React.ComponentType<{ className?: string }>; label: string; ref?: string; href?: string | null; title: string }> = [];
   for (const h of hops) {
     if (h.kind === "session") items.push({ key: `s:${h.conversation_id}`, icon: h.launched ? Bot : User, label: h.readable ? h.title || t("Untitled session") : t("A session you cannot open"), href: h.readable ? `/conversation/${h.conversation_id}` : null, title: h.launched ? t("A session a program started") : t("A session a person drove") });
-    else if (h.kind === "call") items.push({ key: `c:${h.call_id}`, icon: Phone, label: h.title || t("Call"), href: `/calls/${h.call_id}`, title: t("The call it came from") });
+    else if (h.kind === "call") items.push({ key: `c:${h.call_id}`, icon: Phone, label: h.readable ? h.title || t("Call") : t("A call you cannot open"), href: h.readable ? `/calls/${h.call_id}` : null, title: t("The call it came from") });
     else items.push({ key: `t:${h.short_id ?? h.title}`, icon: ListTodo, label: h.title, ref: h.short_id, href: h.short_id ? entityRoute("task", h.short_id) : null, title: t("The task the work was filed as") });
   }
   if (decision.workflow_run_id) items.push({ key: "run", icon: GitBranch, label: flow ? t("{flow} run", { flow }) : t("Run"), href: runHref(decision.workflow_run_id), title: t("The run that asked") });
@@ -206,7 +206,7 @@ function StepLine({ flow, decision, big }: { flow: NonNullable<ReturnType<typeof
   const t = useT();
   const p = flow.place;
   const pending = decision.status === "pending";
-  const next = p?.next.slice(0, 4) ?? [];
+  const next = p && stepNext(p);
   return (
     <div className={`min-w-0 flex items-center gap-x-1.5 gap-y-1 flex-wrap ${big ? "text-[13px]" : "text-meta"}`} data-source-step={p ? `${p.step}/${p.reached}` : undefined}>
       <Link href={runHref(flow.run._id)} className="inline-flex items-center gap-1 font-medium text-sol-violet hover:underline no-underline" title={t("Open the run")}><GitBranch className="w-3.5 h-3.5" />{flow.name}</Link>
@@ -216,7 +216,7 @@ function StepLine({ flow, decision, big }: { flow: NonNullable<ReturnType<typeof
           <span className="text-sol-text"><span className="tabular-nums">{t("step {n}", { n: p.step })}</span>: <span className="font-medium">{p.label}</span></span>
           <StepDots step={p.step} total={p.reached} state={p.state} />
           <span className={STATE_TONE[p.state] ?? "text-sol-text-dim"}>{pending && p.state === "waiting" ? t("waiting on this answer") : flow.standing}</span>
-          {next.length > 0 && <span className="text-sol-text-dim min-w-0">· {pending && next.length > 1 ? t("your answer picks:") : t("next:")}{" "}<span className="text-sol-text-muted">{orWords(next)}</span>{p.next.length > 4 ? ` (+${p.next.length - 4})` : ""}</span>}
+          {next && <span className="text-sol-text-dim min-w-0">· {next.picks ? t("your answer picks:") : t("next:")}{" "}<span className="text-sol-text-muted">{next.words}</span></span>}
         </>
       ) : <span className="text-sol-text-dim">· {flow.standing}</span>}
     </div>
