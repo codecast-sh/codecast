@@ -15,9 +15,7 @@
 // Without the computer's audio (a meeting in a room, a browser) the log says
 // nothing about who is who, and nothing is named here.
 
-/** The log as the recorder uploads it. Levels are one byte per hop: 0 for a
- *  hop with no sample, else dBFS + 121 (1 is -120 dBFS, 121 is 0 dBFS). */
-export type TrackLevelsFile = { v: 1; hop_ms: number; mic: string; system: string | null };
+import { LEVEL_OFFSET_DB, LEVEL_UNSAMPLED, type TrackLevelsFile } from "@codecast/shared/contracts/trackLevels";
 
 export type TrackLevels = { hopS: number; mic: Uint8Array; system: Uint8Array | null };
 
@@ -34,6 +32,11 @@ export const MIN_VOICE_S = 3;
 /** The computer's audio must carry this much speech for the comparison to
  *  mean anything (a huddle nobody else spoke in proves nothing). */
 export const MIN_SYSTEM_S = 5;
+/** A voice that is in neither place yet spoke this long on the microphone
+ *  alone, at more than FAR_SHARE of its speech, makes the answer unsafe: it
+ *  may be the recorder, or someone sitting beside them. */
+export const UNCLEAR_ROOM_S = 1;
+export const FAR_SHARE = 0.2;
 
 export function parseTrackLevels(raw: unknown): TrackLevels | null {
   const f = raw as Partial<TrackLevelsFile> | null;
@@ -58,11 +61,11 @@ function fromBase64(s: string): Uint8Array | null {
 /** Per hop, whether the input carried speech: above its own floor and above
  *  the absolute minimum. A hop with no sample is never active. */
 export function activeHops(levels: Uint8Array): Uint8Array {
-  const sampled = [...levels].filter((b) => b > 0).sort((a, b) => a - b);
+  const sampled = [...levels].filter((b) => b > LEVEL_UNSAMPLED).sort((a, b) => a - b);
   const out = new Uint8Array(levels.length);
   if (!sampled.length) return out;
   const floor = sampled[Math.floor(sampled.length * 0.1)]!;
-  const min = Math.max(floor + ACTIVE_ABOVE_FLOOR_DB, ACTIVE_MIN_DBFS + 121);
+  const min = Math.max(floor + ACTIVE_ABOVE_FLOOR_DB, ACTIVE_MIN_DBFS + LEVEL_OFFSET_DB);
   for (let i = 0; i < levels.length; i++) out[i] = levels[i]! >= min ? 1 : 0;
   return out;
 }
@@ -70,11 +73,15 @@ export function activeHops(levels: Uint8Array): Uint8Array {
 /**
  * The voice key that is the recorder, or null when the log cannot tell.
  *
- * For each voice, every hop its lines cover (times in seconds) is counted as the room's (the
- * microphone carried speech and the computer did not) or the far end's (the
- * computer carried speech). A voice is in the room when the room has at least
- * LOCAL_SHARE of its counted hops. Exactly one such voice is the recorder;
- * two or more (people sitting together on one call) and the log names nobody.
+ * For each voice, every hop its lines cover (times in seconds) where both
+ * inputs were sampled is counted as the room's (the microphone carried speech
+ * and the computer did not) or the far end's (the computer carried speech). A
+ * hop either input missed is skipped: with the computer's audio not yet
+ * attached, a far-end voice would read as the room. A voice is in the room
+ * when the room has at least LOCAL_SHARE of its counted hops. Exactly one
+ * such voice is the recorder, and only when no other voice is unclear (see
+ * UNCLEAR_ROOM_S); two in the room (people sitting together on one call) and
+ * the log names nobody.
  */
 export function recorderVoiceKey(lines: ReadonlyArray<{ key: string; start: number; end: number }>, levels: TrackLevels | null): string | null {
   if (!levels?.system) return null;
@@ -88,10 +95,16 @@ export function recorderVoiceKey(lines: ReadonlyArray<{ key: string; start: numb
     tally.set(w.key, t);
     const last = Math.min(Math.ceil(w.end / hop), mic.length, sys.length);
     for (let i = Math.max(0, Math.floor(w.start / hop)); i < last; i++) {
+      if (levels.mic[i] === LEVEL_UNSAMPLED || levels.system[i] === LEVEL_UNSAMPLED) continue;
       if (sys[i]) t.far++;
       else if (mic[i]) t.room++;
     }
   }
-  const inRoom = [...tally].filter(([, t]) => (t.room + t.far) * hop >= MIN_VOICE_S && t.room / (t.room + t.far) >= LOCAL_SHARE);
-  return inRoom.length === 1 ? inRoom[0]![0] : null;
+  const inRoom: string[] = [];
+  for (const [key, t] of tally) {
+    const share = t.room / Math.max(1, t.room + t.far);
+    if ((t.room + t.far) * hop >= MIN_VOICE_S && share >= LOCAL_SHARE) inRoom.push(key);
+    else if (t.room * hop >= UNCLEAR_ROOM_S && share > FAR_SHARE) return null;
+  }
+  return inRoom.length === 1 ? inRoom[0]! : null;
 }
