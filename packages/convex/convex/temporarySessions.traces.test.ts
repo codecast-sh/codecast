@@ -162,6 +162,6 @@ describe("what the write paths do at once", () => {
 describe("the list of traces", () => {
   test("every trace the sweep is meant to find by index has a test above, and the rest say where they are caught", () => {
     const indexed = Object.entries(TEMPORARY_TRACES).filter(([, t]) => t.index).map(([table]) => table);
-    expect(indexed.sort()).toEqual(["agent_tasks", "chat_messages", "collab_grants", "commits", "conversations", "docs", "entity_conversations", "artifacts", "pending_messages", "plans", "projects", "pull_request_sessions", "pull_requests", "tasks", "workflow_runs"].sort());
+    expect(indexed.sort()).toEqual(["agent_tasks", "chat_messages", "collab_grants", "commits", "conversation_read_grants", "conversations", "docs", "entity_conversations", "artifacts", "pending_messages", "plans", "projects", "pull_request_sessions", "pull_requests", "session_guests", "session_owners", "session_team_owners", "tasks", "workflow_runs"].sort());
   });
 });

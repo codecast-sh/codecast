@@ -22,21 +22,25 @@ function conversationFields(v: any, path: string, out: string[]): void {
   }
 }
 
-/** Top-level string fields (or arrays of strings) named for a session id. */
-function sessionIdFields(table: any): string[] {
-  const hit: string[] = [];
-  for (const [k, f] of Object.entries<any>(table.validator.fields ?? {})) {
-    if (!/(^|_)session_ids?$/.test(k)) continue;
-    const kinds = (f.kind === "union" ? f.members : [f]).map((m: any) => (m.kind === "array" ? m.element.kind : m.kind));
-    if (kinds.includes("string")) hit.push(k);
+/** String fields (or arrays of strings) named for a session or conversation, at any depth: a top-level `session_id`, a
+ *  `current_conversation_id`, `culprit_session`, `metadata.session_id`, `asks[].conversation_id`. */
+const NAMES_A_SESSION = /(^|_)(conversation|session)(_ids?)?$/;
+function sessionIdFields(v: any, path: string, key: string, out: string[]): void {
+  if (!v) return;
+  switch (v.kind) {
+    case "string": if (NAMES_A_SESSION.test(key)) out.push(path); break;
+    case "array": sessionIdFields(v.element, `${path}[]`, key, out); break;
+    case "object": for (const [k, f] of Object.entries<any>(v.fields)) sessionIdFields(f, path ? `${path}.${k}` : k, k, out); break;
+    case "union": for (const m of v.members) sessionIdFields(m, path, key, out); break;
+    case "record": sessionIdFields(v.values, `${path}{}`, key, out); break;
   }
-  return hit;
 }
 
 const named = Object.entries(tables).flatMap(([name, t]) => {
   const conv: string[] = [];
   conversationFields(t.validator, "", conv);
-  const sessions = sessionIdFields(t);
+  const sessions: string[] = [];
+  sessionIdFields(t.validator, "", "", sessions);
   const indexed = t.indexes.filter((i: any) => /conversation|session_id/.test(i.fields[0])).map((i: any) => i.indexDescriptor);
   return conv.length || sessions.length || indexed.length ? [{ name, conv, sessions, indexed }] : [];
 });
@@ -52,6 +56,11 @@ describe("every table that names a session", () => {
     expect(named.find((n) => n.name === "project_memory")!.conv).toEqual(["conversation_ids[]"]);
     expect(named.find((n) => n.name === "day_timelines")!.conv).toEqual(["events[].session_id"]);
     expect(named.find((n) => n.name === "stable_context_spool")!.sessions).toEqual(["session_id"]);
+    // Nested and string-typed ones, which a walk of top-level fields misses.
+    expect(named.find((n) => n.name === "daemon_logs")!.sessions).toContain("metadata.session_id");
+    expect(named.find((n) => n.name === "client_state")!.sessions).toContain("current_conversation_id");
+    expect(named.find((n) => n.name === "checkouts")!.sessions).toContain("asks[].conversation_id");
+    expect(named.find((n) => n.name === "main_reds")!.sessions).toContain("payload.culprit_session");
   });
 
   test("is deleted with the session, scrubbed, a trace, or kept on purpose", () => {

@@ -71,14 +71,14 @@ describe("rows that outlive the session lose it", () => {
     expect(await exists(w, solo)).toBe(false);
     expect((await w.t.run((ctx: any) => ctx.db.get(shared))).conversation_ids).toEqual([sibling]);
     const t = await w.t.run((ctx: any) => ctx.db.get(timeline));
+    // A day that covers other sessions loses only this session's lines: its prose is not cleared on this session's account.
     expect(t.events.map((e: any) => e.session_title)).toEqual(["Other"]);
-    expect(t.narrative).toBeUndefined();
-    const d = await w.t.run((ctx: any) => ctx.db.get(digest));
-    expect(d.events).toEqual([]);
-    expect(d.narrative).toBe("");
+    expect(t.narrative).toBe("A day about Secret plans");
+    // A digest that held only this session goes whole.
+    expect(await exists(w, digest)).toBe(false);
     expect((await w.t.run((ctx: any) => ctx.db.get(untouched))).narrative).toBe("kept");
     expect(await exists(w, pattern)).toBe(false);
-    expect(JSON.stringify(await w.t.run((ctx: any) => ctx.db.query("day_timelines").collect()))).not.toContain("Secret plans");
+    expect(JSON.stringify((await w.t.run((ctx: any) => ctx.db.query("day_timelines").collect())).map((r: any) => r.events))).not.toContain("Secret plans");
   });
 
   test("spend and usage stay, with no content", async () => {

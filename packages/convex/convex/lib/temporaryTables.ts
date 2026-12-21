@@ -1,10 +1,11 @@
 // What a temporary session's delete does about every table that names a
-// session. temporarySessions.test.ts walks the schema for every field that
-// holds a conversation id (inside arrays and objects too) or a session id
-// string, and fails on a table that is in none of these four lists:
+// session. temporaryTables.guard.test.ts walks the schema for every field that
+// holds a conversation id (inside arrays and objects too) or names a session
+// or conversation (a string field at any depth), and fails on a table that is
+// in none of these four lists:
 //
 //   purged   deleted with the session (the plan in temporaryPurge.ts)
-//   scrubbed rows that outlive the session, with its id and words taken out
+//   scrubbed rows that outlive the session, with its id and words taken out (lib/temporaryScrub.ts)
 //   TRACES   a row here is something outside the session that points at it,
 //            so the session is permanent instead and the delete never runs
 //   KEPT     left alone, with the reason
@@ -38,20 +39,30 @@ export const TEMPORARY_TRACES: Record<string, TraceEntry> = {
   event_groups: { reason: "task", index: false, write: true, note: "an event group the session was sent to fix" },
   project_updates: { reason: "project", index: false, write: true, note: "a project update written from the session" },
   project_update_comments: { reason: "project", index: false, write: true, note: "a comment on a project update written from the session" },
+  session_owners: { reason: "teammate", index: true, write: true, note: "an owner row for anyone but the runner: a handoff, a claim, a role seat" },
+  session_team_owners: { reason: "teammate", index: true, write: false, note: "a team that owns the session as a whole" },
+  conversation_read_grants: { reason: "teammate", index: true, write: true, note: "a person brought in or @mentioned, who can read the session" },
+  session_guests: { reason: "teammate", index: true, write: true, note: "a guest of the session's share link" },
   pending_messages: { reason: "message", index: true, write: false, note: "a message the session sent to another session (from_conversation_id), or one queued for it that has not landed" },
 };
 
 /** Tables whose rows outlive the session, with the session's id and words taken out of them. */
 export const TEMPORARY_SCRUBBED: Record<string, string> = {
-  project_memory: "a correction or decision learned across sessions: the id leaves conversation_ids, and a row this session alone supported goes",
-  day_timelines: "a day's timeline of events: this session's events (id, title and the line about it) go, and the narrative written from them goes with them",
-  digests: "a day, week or month digest: this session's events go, and the narrative written from them goes with them",
+  project_memory: "a correction or decision learned across sessions: the id leaves conversation_ids, and a row this session alone supported goes (every row of the workspace, a page at a time)",
+  day_timelines: "a day's timeline of events: only this session's events go, and a day that held only this session goes whole. The prose of a shared day stays as written",
+  digests: "a day, week or month digest: only this session's events go, and a digest that held only this session goes whole. The prose of a shared digest stays as written",
   view_states: "a person's saved route state for the session (indexed by person first): the row goes",
   patterns: "a pattern extracted from the session (source_conversation_id): the row goes, it is the session's content in other words",
+  user_presence: "who has the session open: the pointer (viewing_conversation_id) is cleared, the row and its last_seen stay",
+  client_state: "a person's UI state: current_conversation_id is cleared when it names the session, the rest stays",
 };
 
 /** Tables with a conversation or session id that the delete leaves alone, and why. */
 export const TEMPORARY_KEPT: Record<string, string> = {
+  daemon_logs: "a device's own log lines: metadata.session_id is an id beside a line the daemon wrote, no session content",
+  checkouts: "where a checkout stands, as its daemon reported it: asks[].conversation_id is an id and counts, no session content, overwritten by the next report",
+  main_reds: "a red main's culprit: payload.culprit_session is a short id inside a CI record of a commit, no session content (a commit is a trace)",
+  devices: "a device's auto-switch state: the limit probe's conversation_id is an id beside a status, overwritten by the next probe",
   temporary_sessions: "the session's own state row; the delete removes it last, once everything else is gone",
   deleted_sessions: "the tombstone that keeps the session from coming back",
   anchors: "a role seat; a session in one is persistent and cannot be temporary (markTemporary)",

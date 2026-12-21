@@ -16,7 +16,9 @@ import { priorityOfOwnSession } from "./prioritySessionRow";
 import { purgeChildren, type PurgeBudget, type PurgeCounts } from "./purgeTree";
 import { foldUsage } from "./usageDaily";
 import { makePermanent, temporaryRowOf } from "./accessKeys";
-import { scrubDerived, temporaryPlan } from "./temporaryPurge";
+import { temporaryPlan } from "./temporaryPurge";
+import { scrubDerived } from "./temporaryScrub";
+import { fullTraceCheck } from "./temporaryFullTrace";
 import { sessionIdsOf, traceOf } from "./temporaryTraces";
 
 export { TEMPORARY_KEPT } from "./temporaryTables";
@@ -32,6 +34,9 @@ export const GRACE_MS = 24 * 60 * 60_000;
 export const RECENT_WRITE_MS = 2 * 60_000;
 /** How long a purge chain holds its row against the sweep scheduling it again. */
 export const PURGE_LEASE_MS = 10 * 60_000;
+/** What marking a session may read looking for what already points at it. A session whose check does not finish in this is
+ *  marked anyway: the delete runs the same check to its end before it removes anything. */
+export const MARK_CHECK_BUDGET = 3000;
 
 export async function idleMsFor(ctx: Ctx, userId: Id<"users">): Promise<number> {
   const row = await ctx.db.query("temporary_session_settings").withIndex("by_user", (q: any) => q.eq("user_id", userId)).first();
@@ -79,8 +84,9 @@ export async function markTemporary(ctx: Ctx, userId: Id<"users">, conv: Doc<"co
   if (existing && existing.phase !== "permanent") return { phase: existing.phase };
   // Something made it permanent (a decision, a commit, a share): that is not undone by asking again. Only the person's own Keep is.
   if (existing && existing.permanent_reason !== "kept") throw new Error(`Something already points at this session (${existing.permanent_reason}), so it cannot be temporary`);
-  const trace = await traceOf(ctx, { ...conv, is_private: true, team_visibility: "private", share_token: undefined } as Doc<"conversations">);
-  if (trace) throw new Error(`Something already points at this session (${trace}), so it cannot be temporary`);
+  // Everything that points at it, indexed or not, as the delete will check it: the share or decision that predates the mark counts.
+  const check = await fullTraceCheck(ctx, { ...conv, is_private: true, team_visibility: "private", share_token: undefined } as Doc<"conversations">, sessionIdsOf(conv, existing ? [existing.session_id, ...(existing.earlier_session_ids ?? [])] : []), { left: MARK_CHECK_BUDGET }, undefined);
+  if (check.trace) throw new Error(`Something already points at this session (${check.trace}), so it cannot be temporary`);
   // A session on a team's board leaves it: temporary means nobody else sees it.
   if (conv.is_private !== true || conv.team_visibility !== "private") await patchConversationVisibility(ctx, conv, PRIVATE_LOCK);
   const fields = { user_id: userId, conversation_id: conv._id, session_id: conv.session_id, phase: "active" as const, created_at: Date.now() };
@@ -111,8 +117,17 @@ export async function expireTemporary(ctx: Ctx, row: Doc<"temporary_sessions">, 
   if (!opts.force && now - (conv.updated_at ?? 0) < (await idleMsFor(ctx, conv.user_id))) return "not_due";
   const trace = await traceOf(ctx, conv, row.earlier_session_ids);
   if (trace) { await makePermanent(ctx, conv._id, trace); return "permanent"; }
-  if (opts.force && conv.agent_type === "codecast") await stopRunningTurn(ctx as any, conv._id);
-  else if (await agentIsRunning(ctx, conv, now, { recentWrites: !opts.force })) return "busy";
+  if (opts.force && conv.agent_type === "codecast") {
+    // Stopping a turn lets the next one start (typed words, a queued turn): the hiding goes on first, and no turn starts in a
+    // hidden session (assistant/turns leaseTurn), and what was queued goes. A turn that still runs after the stop is a busy session.
+    await ctx.db.patch(conv._id, { temporary_expired_at: now });
+    for (const queued of await ctx.db.query("assistant_turns").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conv._id).eq("status", "queued")).collect()) await ctx.db.delete(queued._id);
+    await stopRunningTurn(ctx as any, conv._id);
+    if (await agentIsRunning(ctx, { ...conv, temporary_expired_at: now }, now)) {
+      await ctx.db.patch(conv._id, { temporary_expired_at: undefined });
+      return "busy";
+    }
+  } else if (await agentIsRunning(ctx, conv, now, { recentWrites: !opts.force })) return "busy";
   await killConversation(ctx, conv.user_id, { conversation_id: conv._id, mark_completed: true }, { cause: "temporary_expired" });
   await ctx.db.patch(conv._id, { temporary_expired_at: now });
   // The conversation may hold another session id than the one marked (a web or phone start carries a stub until the
@@ -128,37 +143,43 @@ export async function expireTemporary(ctx: Ctx, row: Doc<"temporary_sessions">, 
 export type DeleteOutcome = "done" | "more" | "permanent" | "busy";
 
 /** The one function that deletes a temporary session's rows, called at the end of its day and by Delete now once
- *  the day is up. The first pass checks once more that nothing points at the session and that no agent runs, scrubs
- *  the rows that outlive it, folds its spend into the owner's day rows (usage still adds up, no content stays), then
- *  starts the delete: the row goes to phase "deleting" (no Keep from here on), every session id it ever held is
- *  tombstoned, its priority hears of it, a regulated team gets its deletion record, and the conversation row goes.
- *  The rest purges every table derived from it through the shared plan (lib/temporaryPurge), a budgeted pass at a
- *  time. Called again until it says "done". */
+ *  the day is up, a budgeted pass at a time, until it says "done". While the row is "expired" a pass runs the last check
+ *  that nothing points at the session (lib/temporaryFullTrace: indexed pointers, then the tables no index finds, paged,
+ *  resuming from `trace_scan`) and that no agent runs; a pointer makes the session permanent instead and nothing is
+ *  deleted. When the check ends clean the row goes to phase "deleting" in the same pass, before anything is removed:
+ *  from there no Keep and no revive can take the session back. Then the rows that outlive it are scrubbed (resuming
+ *  from `scrub_scan`), its spend is folded into the owner's day rows, every session id it ever held is tombstoned, its
+ *  priority hears of it, a regulated team gets its deletion record, the conversation row goes, and the rest purges
+ *  every table derived from it through the shared plan (lib/temporaryPurge). */
 export async function deleteTemporarySessionRows(ctx: Ctx, row: Doc<"temporary_sessions">, budget: PurgeBudget): Promise<DeleteOutcome> {
   const counts: PurgeCounts = {};
   const conv = await ctx.db.get(row.conversation_id);
-  let ids = sessionIdsOf({ session_id: conv?.session_id ?? row.session_id }, [row.session_id, ...(row.earlier_session_ids ?? [])]);
+  const ids = sessionIdsOf({ session_id: conv?.session_id ?? row.session_id }, [row.session_id, ...(row.earlier_session_ids ?? [])]);
   if (row.phase !== "deleting") {
     if (conv) {
-      const trace = await traceOf(ctx, conv, ids);
-      if (trace) { await makePermanent(ctx, conv._id, trace); return "permanent"; }
+      const check = await fullTraceCheck(ctx, conv, ids, budget, row.trace_scan);
+      if (check.trace) { await makePermanent(ctx, conv._id, check.trace); return "permanent"; }
+      if (check.more) { await ctx.db.patch(row._id, { trace_scan: check.scan }); return "more"; }
       if (await agentIsRunning(ctx, conv, Date.now())) return "busy";
-      if ((await scrubDerived(ctx, conv, budget, counts)) !== "done") return "more";
     }
-    await foldUsage(ctx, row.conversation_id);
-    await ctx.db.patch(row._id, { phase: "deleting", session_id: ids[0], earlier_session_ids: ids.slice(1) });
-    for (const sessionId of ids) {
-      const tombstone = await ctx.db.query("deleted_sessions").withIndex("by_user_session", (q: any) => q.eq("user_id", row.user_id).eq("session_id", sessionId)).first();
-      if (!tombstone) await ctx.db.insert("deleted_sessions", { user_id: row.user_id, session_id: sessionId, conversation_id: String(row.conversation_id), deleted_at: Date.now() });
+    await ctx.db.patch(row._id, { phase: "deleting", session_id: ids[0], earlier_session_ids: ids.slice(1), trace_scan: undefined });
+  }
+  if (conv) {
+    const scrub = await scrubDerived(ctx, conv, budget, counts, row.scrub_scan);
+    if (scrub.outcome !== "done") { await ctx.db.patch(row._id, { scrub_scan: scrub.place }); return "more"; }
+  }
+  await foldUsage(ctx, row.conversation_id);
+  for (const sessionId of ids) {
+    const tombstone = await ctx.db.query("deleted_sessions").withIndex("by_user_session", (q: any) => q.eq("user_id", row.user_id).eq("session_id", sessionId)).first();
+    if (!tombstone) await ctx.db.insert("deleted_sessions", { user_id: row.user_id, session_id: sessionId, conversation_id: String(row.conversation_id), deleted_at: Date.now() });
+  }
+  if (conv) {
+    await dropPrioritySession(ctx, conv);
+    const team = conv.team_id && (await isRegulatedTeam(ctx, conv.team_id)) ? await ctx.db.get(conv.team_id) : null;
+    if (team) {
+      await startDeletion(ctx, { team, actorId: row.user_id, kind: "session", targetId: String(conv._id), targetLabel: conv.title ?? undefined, shortId: conv.short_id, roots: [{ plan: "conversation" as const, id: String(conv._id) }] });
     }
-    if (conv) {
-      await dropPrioritySession(ctx, conv);
-      const team = conv.team_id && (await isRegulatedTeam(ctx, conv.team_id)) ? await ctx.db.get(conv.team_id) : null;
-      if (team) {
-        await startDeletion(ctx, { team, actorId: row.user_id, kind: "session", targetId: String(conv._id), targetLabel: conv.title ?? undefined, shortId: conv.short_id, roots: [{ plan: "conversation" as const, id: String(conv._id) }] });
-      }
-      await ctx.db.delete(conv._id);
-    }
+    await ctx.db.delete(conv._id);
   }
   const outcome = await purgeChildren(ctx, temporaryPlan(ids), { _id: row.conversation_id, user_id: row.user_id }, budget, counts);
   if (outcome !== "done") return "more";

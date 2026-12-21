@@ -56,6 +56,7 @@ import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import { ensureWallet, money, reserve, settleTurn, walletPlan, walletRoom } from "../lib/wallet";
 import { isConversationSafetyBlocked } from "../conversationSafety";
+import { isExpiredTemporary } from "../lib/accessKeys";
 import { billingStatus } from "../billing";
 import { markPendingDelivered } from "../pendingMessages";
 import { markReadBySystem } from "../sessionReads";
@@ -163,7 +164,8 @@ export async function leaseTurn(
 ): Promise<LeaseOutcome> {
   const conversation = await ctx.db.get(conversationId);
   if (!conversation || !isHostedAgentType(conversation.agent_type)) return "idle";
-  if (isConversationSafetyBlocked(conversation)) return "blocked";
+  // An expired temporary session starts no turn: its Delete now stops the running one and nothing may follow it.
+  if (isConversationSafetyBlocked(conversation) || isExpiredTemporary(conversation)) return "blocked";
   const now = Date.now();
   for (const turn of await turnsIn(ctx, conversationId, "running")) {
     if (!leaseExpired(turn, now)) return "busy";
