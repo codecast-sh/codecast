@@ -12,6 +12,10 @@ const CONFIG: PlatformConfig = {
   dbName: "noop-trims",
   dbVersion: 1,
   landLocksOnAck: false,
+  // Codecast's config (packages/web/store/mutativeMiddleware.ts): with forced
+  // same-value writes on, the edit is sent and its ack trims the row, so the
+  // no-op path this test guards would never run.
+  forceSameValueWrites: false,
   registry: {
     items: { persistence: { kind: "collection", key: "items" }, localFirst: true, dispatchTable: { table: "item_rows", kind: "collection" } },
     pending: { persistence: { kind: "meta", key: "pending" } },
