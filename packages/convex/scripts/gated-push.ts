@@ -33,6 +33,7 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, rmSync, statSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
+import { typecheck, type CheckResult } from "./typecheck";
 
 export const QUIET_MS = 3_000;
 export const STALE_RETRY_MS = 60_000;
@@ -71,7 +72,7 @@ export function bundledSources(root: string): { dir: string; prefix: string }[] 
   ];
 }
 
-export type CheckResult = { errors: number; diagnostics: string };
+export type { CheckResult };
 
 /** What a push puts on prod and takes off it, by name (scripts/prod-diff.ts). */
 export type PushChanges = { adds: string[]; drops: string[]; read_at?: number };
@@ -238,19 +239,6 @@ async function signature(): Promise<string> {
   const pkg = statSync(join(PKG, "package.json"));
   entries.push({ rel: "package.json", mtimeMs: pkg.mtimeMs, size: pkg.size });
   return signatureOf(entries);
-}
-
-async function typecheck(): Promise<CheckResult> {
-  const viaCast = await run(["cast", "check", "convex", "--json"], { cwd: ROOT, timeoutMs: 10 * 60_000 });
-  if (viaCast.code !== 127) {
-    try {
-      const rows = JSON.parse(viaCast.stdout) as CheckResult[];
-      const row = rows.find((r: any) => r.project === "convex") ?? rows[0];
-      if (row && typeof row.errors === "number") return { errors: row.errors, diagnostics: row.diagnostics ?? "" };
-    } catch { /* fall through to a plain tsc */ }
-  }
-  const tsc = await run([join(PKG, "node_modules", ".bin", "tsc"), "--noEmit", "-p", join(FUNCTIONS, "tsconfig.json")], { cwd: PKG, timeoutMs: 10 * 60_000 });
-  return { errors: tsc.code === 0 ? 0 : 1, diagnostics: tsc.stdout };
 }
 
 async function push(): Promise<number> {

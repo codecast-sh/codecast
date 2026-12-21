@@ -412,6 +412,8 @@ describe("cast flow merge: before-merge steps", () => {
       const r = await s.run({ runStep: step, renewMs: 100 });
       expect(r.code).toBe(2);
       expect(r.line).toContain("the lease on o/r's deploys was lost while convex ran, so it was stopped");
+      // Why, in the line the station ends on: who has it, and how long the server went without hearing from this one.
+      expect(r.line).toMatch(/so it was stopped \(landing B holds it; the server last answered a renewal \d+s ago/);
       expect(Date.now() - started).toBeLessThan(30_000);
       expect(() => process.kill(-group, 0)).toThrow();
       expect(s.merged()).toBe(false);
@@ -536,12 +538,12 @@ describe("cast flow merge: before-merge steps", () => {
         const r = await s.run({ leaseWaitMs: 1, runStep: async (_cmd, cwd) => { from.push(s.git(cwd, "rev-parse", "HEAD")); return { code: 0, output: "" }; } });
         expect(r.code).toBe(2);
         expect(s.merged()).toBe(false);
-        const lost = "the lease on o/r's deploys was lost before the merge";
+        const lost = "the lease on o/r's deploys was lost before the merge (the merge of PR #9 on host-2 holds it; the server last answered a renewal 0s ago, and a lease not renewed for ten minutes goes to the next in line)";
         if (back) {
-          expect(r.line).toBe(`${lost}; nothing merged, so backend went out again from main at ${s.originMain().slice(0, 10)}`);
+          expect(r.line.replace(/\d+s ago/, "0s ago")).toBe(`${lost}; nothing merged, so backend went out again from main at ${s.originMain().slice(0, 10)}`);
           expect(from).toHaveLength(2);
         } else {
-          expect(r.line).toBe(`${lost}; backend is deployed at ${from[0].slice(0, 10)} but nothing merged, and the lease on o/r's deploys could not be taken back, so it was not sent again from main`);
+          expect(r.line.replace(/\d+s ago/, "0s ago")).toBe(`${lost}; backend is deployed at ${from[0].slice(0, 10)} but nothing merged, and the lease on o/r's deploys could not be taken back, so it was not sent again from main`);
           expect(s.logged).toContain("the lease on o/r's deploys was lost after a step went out; waiting for it to send main again");
           expect(from).toHaveLength(1);
         }
