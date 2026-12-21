@@ -931,7 +931,11 @@ export async function checkProject(
       const { phantom, examples } = (s.errors ?? 0) > 0 ? phantomErrors(diagnostics, path.dirname(path.join(root, target.tsconfig)), moduleResolver(root, target.tsconfig)) : { phantom: 0, examples: [] };
       return { project, errors: s.errors ?? 0, diagnostics, passAgeMs: Date.now() - s.finishedAt, started, firstPass: !s.firstFinishedAt || s.finishedAt === s.firstFinishedAt, phantom, phantomExamples: examples, globalTsc };
     }
-    if (Date.now() > deadline) throw new CheckFailure(`the ${project} typecheck is still running after ${Math.round(budget / 60_000)} min; the machine is loaded (${logPath(dir)})`, "wait-elapsed");
+    if (Date.now() > deadline) {
+      // Read again: the heartbeat above may have just moved askedAt.
+      const { pid, startedAt, passStartedAt, askedAt } = readWatchState(dir) ?? s;
+      throw new CheckFailure(`the ${project} typecheck is still running after ${Math.round(budget / 60_000)} min; the machine is loaded (${logPath(dir)})`, "wait-elapsed", { gaveUp: { pid, startedAt, passStartedAt, askedAt, at: Date.now() } });
+    }
     if (!noted && Date.now() - askedAt > 5_000) {
       noted = true;
       note(`waiting for the ${project} typecheck pass to finish… (a first pass on a big program takes minutes; if this call is cut off, the pass keeps running and the next ask picks it up)`);

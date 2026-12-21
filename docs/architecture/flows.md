@@ -781,11 +781,14 @@ it, through a note posted `to_owner`.
 A typecheck the machine has no memory for is the one such check that moves
 rather than stops. Codecast's own check (`scripts/flow-check.sh`) asks
 `cast check --elsewhere`: what this machine's admission refuses (no room for a
-program's learned size, or still queued when the queue's wait runs out) is
-checked through `cast run` on a host that has the room, and that host's verdict
-is the Check's. Hosts share one 20-minute budget per ask. With no room
+program's learned size, or still queued when the queue's wait runs out), and a
+pass here that outlives the 20-minute wait, is checked through `cast run` on a
+host that has the room, and that host's verdict is the Check's. The watcher here
+whose pass outlived the wait is then stopped, unless it finished meanwhile or
+someone else asked it. Hosts share one 20-minute budget per ask. With no room
 anywhere, flow-check waits a minute and asks again, so a full machine waits for
-room rather than ending the run (a watcher that died or a missing tool gets one
+room, and a slow pass (exit 75 with `--elsewhere`, 124 without) gets longer to
+finish, rather than ending the run (a watcher that died or a missing tool gets one
 more ask only). At its own deadline, short of Verify's hour, it stops any ask
 still running and exits 2 itself, because a Verify the runner kills reads as a
 failed check; the stop's last line names each host tried and why, so it says
