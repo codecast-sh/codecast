@@ -54,7 +54,7 @@ import { cancelRows, claimView, isUnconfirmedRow, SEND_HISTORY_READ_LIMIT, sendR
 import { byQueueOrder, headOfEachQueue, isControlMessage, isWaitingInQueue, queueAtBefore } from "./lib/sessionQueue";
 export { headOfEachQueue, isControlMessage };
 import { formatJointMessage, jointPartsOf } from "@codecast/shared/contracts/jointMessage";
-import { composerSendContent, jointTurnVouched, pendingAuthors } from "./sendAttribution";
+import { composerSendContent, jointTurnVouched, pendingAuthors, publicTranscriptOf } from "./sendAttribution";
 import { isBriefOf, withTaskBrief } from "./lib/taskBrief";
 import { profileStamps, sameProfileStamps } from "./lib/pendingProfileStamps";
 import { quotesWaiting, stampQuotesSent } from "./quoteDrafts";
@@ -2031,9 +2031,11 @@ export const cliQueue = query({
       .query("pending_messages")
       .withIndex("by_conversation_id", (q) => q.eq("conversation_id", conv._id))
       .collect();
-    const names = await pendingAuthors(ctx, rows, await checkConversationAccess(ctx, userId, conv as any));
+    const level = await checkConversationAccess(ctx, userId, conv as any);
+    const names = await pendingAuthors(ctx, rows, level);
+    const readAs = await publicTranscriptOf(ctx, conv, level, rows.map((m) => m.content), rows.map((m) => m.from_user_id));
     const shown = (m: (typeof rows)[number]) => ({
-      message_id: m._id, created_at: m.created_at, status: m.status as string, content: m.content,
+      message_id: m._id, created_at: m.created_at, status: m.status as string, content: readAs(m.content),
       hold_reason: m.delivery_disposition_reason ?? null, retry_count: m.retry_count ?? 0,
       from_name: names.get(m.from_user_id.toString())?.name ?? null,
     });
@@ -2085,9 +2087,10 @@ export const getConversationPendingMessage = query({
     // session that stays down queues several; showing only the oldest hid
     // the rest for 33 hours on 2026-09-30.
     const authors = await pendingAuthors(ctx, msgs, level);
+    const readAs = conversation ? await publicTranscriptOf(ctx, conversation, level, msgs.map((m) => m.content), msgs.map((m) => m.from_user_id)) : (t: any) => t;
     const shown = (m: (typeof msgs)[number]) => ({
       message_id: m._id, client_id: m.client_id, created_at: m.created_at, delivered_at: m.delivered_at, queue_at: m.queue_at, retry_count: m.retry_count,
-      status: m.status as string, content: m.content, hold_reason: m.delivery_disposition_reason, hold_screen: m.delivery_hold_screen,
+      status: m.status as string, content: readAs(m.content), hold_reason: m.delivery_disposition_reason, hold_screen: m.delivery_hold_screen,
       delivery_status: m.delivery_status, queued: m.queued,
       from_user_id: m.from_user_id, from_name: authors.get(m.from_user_id.toString())?.name, from_image: authors.get(m.from_user_id.toString())?.image,
     });
