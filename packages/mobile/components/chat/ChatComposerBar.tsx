@@ -51,6 +51,7 @@ export function ChatComposerBar({
   draftKey,
   broadcastTo,
   atScreenBottom,
+  maxLength,
 }: {
   channelId: string | undefined;
   threadRootId?: string;
@@ -71,6 +72,11 @@ export function ChatComposerBar({
   /** The bar is the screen's bottom edge: it clears the home indicator while
    *  the keyboard is down, and sits on the keyboard when it is up. */
   atScreenBottom?: boolean;
+  /** The most characters this bar's receiver takes: team chat's limit in a
+   *  room or thread, a call thread's own shorter one. Past it the send is
+   *  held and the count shows (lib/composerLimit). Every caller names it,
+   *  because the receivers differ and a wrong one loses text. */
+  maxLength: number;
 }) {
   const Theme = useTheme();
   const [storedDraft] = useState(() => (draftKey ? String(useInboxStore.getState().drafts[draftKey]?.draft_message ?? '') : ''));
@@ -235,6 +241,7 @@ export function ChatComposerBar({
         canSend={canSend}
         onSend={submit}
         sendIcon={editing ? 'check' : 'arrow-up'}
+        maxLength={maxLength}
         attach={!editing}
         tools={tools}
         above={above}

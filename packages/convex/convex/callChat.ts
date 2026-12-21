@@ -27,11 +27,11 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { ACTIVE_AGENT_STATUSES, huddleChatLineHeader, isApiErrorBanner, isAskDelivery, isHuddlePass, isMeetRoomKey, isRecRoomKey, isRoomlessKey, isToolResultCarrier, reportedWorkIds } from "@codecast/shared/contracts";
 import { characterOf } from "@codecast/shared/contracts/sessionCharacter";
 import { authorizeRoom, canReadRoomlessCall } from "./callRooms";
-import { MAX_ATTACHMENTS } from "./chatText";
+import { MAX_ATTACHMENTS, MAX_CALL_CHAT_TEXT } from "./chatText";
 import { chatAttachmentValidator } from "./lib/chatAttachment";
 import { scheduleFaceLeave, scheduleFaceTell } from "./callFace";
 
-const MAX_TEXT = 4000;
+const MAX_TEXT = MAX_CALL_CHAT_TEXT;
 const PAGE = 200;
 // A chat bubble, not a report: a long answer is clipped here and the row
 // links to the session that holds the whole of it.

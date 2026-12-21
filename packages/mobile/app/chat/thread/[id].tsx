@@ -19,6 +19,7 @@ import { MessageRow, fromChatView, type MobileChatMessage } from '@/components/c
 import { type MentionCandidate } from '@/components/chat/MentionStrip';
 import { useSessionIdentityLookup } from '@/components/identity';
 import { ChatComposerBar } from '@/components/chat/ChatComposerBar';
+import { MAX_CHAT_CONTENT } from '@codecast/convex/convex/chatText';
 import { MessageActionsSheet, type MessageAction } from '@/components/chat/MessageActionsSheet';
 import { ImageViewer } from '@/components/chat/ImageViewer';
 import { TypingRow } from '@/components/chat/TypingRow';
@@ -372,6 +373,8 @@ export default function ChatThreadScreen() {
           atScreenBottom
           channelId={channelId ? String(channelId) : undefined}
           threadRootId={String(rootId)}
+          // The server refuses a longer reply or edit (chat.ts).
+          maxLength={MAX_CHAT_CONTENT}
           placeholder={armed ? `Reply — ${anchorName} will answer` : 'Reply…'}
           broadcastTo={channel?.name && !isDm ? `#${channel.name}` : undefined}
           placeholderTint={armed ? Theme.violet + 'AA' : undefined}

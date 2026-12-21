@@ -27,6 +27,7 @@ import { Text } from '@/components/Themed';
 import { CHROME_FONT_CAP, Spacing, themedStyles } from '@/constants/Theme';
 import { MessageRow, type MobileChatMessage } from '@/components/chat/MessageRow';
 import { ChatComposerBar } from '@/components/chat/ChatComposerBar';
+import { MAX_CALL_CHAT_TEXT } from '@codecast/convex/convex/chatText';
 import type { ChatAttachmentArg } from '@/components/chat/chatUpload';
 import { ImageViewer } from '@/components/chat/ImageViewer';
 import { appAlert } from '@/lib/popups';
@@ -137,6 +138,8 @@ export function CallThread({
         atScreenBottom
         channelId={undefined}
         placeholder="Message the room"
+        // callChat.post keeps only this many characters of a line.
+        maxLength={MAX_CALL_CHAT_TEXT}
         mentionCandidates={[]}
         draftKey={`huddle:${roomKey}`}
         onSend={onSend}

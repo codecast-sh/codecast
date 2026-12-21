@@ -23,6 +23,7 @@ import { channelDisplayName } from '@codecast/web/lib/chatViews';
 import { type MentionCandidate } from '@/components/chat/MentionStrip';
 import { useSessionIdentityLookup } from '@/components/identity';
 import { ChatComposerBar } from '@/components/chat/ChatComposerBar';
+import { MAX_CHAT_CONTENT } from '@codecast/convex/convex/chatText';
 import { MessageActionsSheet, type MessageAction } from '@/components/chat/MessageActionsSheet';
 import { ImageViewer } from '@/components/chat/ImageViewer';
 import { TypingRow } from '@/components/chat/TypingRow';
@@ -497,6 +498,8 @@ export default function ChatChannelScreen() {
           atScreenBottom
           channelId={String(channelId)}
           placeholder={isDm ? `Message ${roomName}` : `Message #${channel?.name ?? ''}`}
+          // The server refuses a longer message or edit (chat.ts).
+          maxLength={MAX_CHAT_CONTENT}
           mentionCandidates={mentionCandidates}
           editing={editing}
           onCancelEdit={() => setEditing(null)}

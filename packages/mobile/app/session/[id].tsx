@@ -156,6 +156,7 @@ import { stripAnsiCodes } from '@codecast/web/lib/ansi';
 const ANSI_RE = /\x1b\[[0-9;]*m/;
 import { ApplyPatchDiff, CastDiff, EditDiff } from '@/components/CastDiff';
 import { getToolPatchInputs } from '@codecast/convex/convex/fileChanges/embeddedPatch';
+import { HOSTED_INPUT_MAX_CHARS } from '@codecast/shared/contracts/assistant';
 import { BashModeBlock, FoldedPromptRow, SessionHandoffCard } from '@/components/session/UserRows';
 import { classifyUserRows, pairCommandExpansions } from '@codecast/web/lib/userRowKinds';
 import { ScrollProgressTrack, useScrollProgressBar } from '@/components/session/ScrollProgressTrack';
@@ -2598,6 +2599,8 @@ function MessageInput({ conversationId, isActive, isOwner, draft, autoFocus, hos
         status={statusMeta}
         // The hosted assistant's turns take words only.
         attach={!hosted}
+        // And only so many: the server refuses a longer one (pendingMessages).
+        maxLength={hosted ? HOSTED_INPUT_MAX_CHARS : undefined}
         error={error}
         onDismissError={() => setError(null)}
         suggestion={suggestion.text === null ? null : {

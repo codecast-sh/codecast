@@ -25,6 +25,7 @@ import { uploadUriToStorage } from '@/lib/uploadToStorage';
 import { beginScreenRecording, discardScreenRecording, pickScreenRecording, recordingUpload, screenRecordingContent, type BegunRecording, type PickedRecording } from '@/lib/screenRecordingSend';
 import { appendFileTags, formatCallTime } from '@codecast/shared/contracts';
 import type { useComposerField } from '@/lib/composerField';
+import { composerLimit, composerLimitLabel } from '@/lib/composerLimit';
 import { appAlert } from '@/lib/popups';
 import { useDictation } from '@/lib/dictation';
 import { DICTATE_SEND_SLOP, DictateControls, sendSlotIsStop } from '@/components/DictateControls';
@@ -242,7 +243,7 @@ export function ComposerTool({ icon, label, onPress, on }: {
 
 export function MessageComposer({
   field, images, placeholder, placeholderColor, canSend, onSend, sendIcon = 'arrow-up', stop, status, attach = true,
-  tools, error, onDismissError, suggestion, above, cardStyle, inputStyle, onFocusChange,
+  tools, error, onDismissError, suggestion, above, cardStyle, inputStyle, onFocusChange, maxLength,
 }: {
   field: ReturnType<typeof useComposerField>;
   images: ReturnType<typeof useComposerImages>;
@@ -269,6 +270,10 @@ export function MessageComposer({
   inputStyle?: StyleProp<TextStyle>;
   /** The inline box gained or lost focus (the owners strip shows while it has it). */
   onFocusChange?: (focused: boolean) => void;
+  /** The most characters the receiver takes (team chat, the hosted assistant).
+   *  Past it the send is held, the text stays in the box, and the count shows
+   *  beside send. The box itself never cuts text (lib/composerLimit). */
+  maxLength?: number;
 }) {
   const Theme = useTheme();
   const insets = useSafeAreaInsets();
@@ -290,7 +295,10 @@ export function MessageComposer({
   const dictation = useDictation({ value: message, onChangeText, inputRef, resetKey: epoch });
   const onSendRef = useRef(onSend);
   onSendRef.current = onSend;
-  const send = () => dictation.send(() => onSendRef.current());
+  const limit = composerLimit(message, maxLength);
+  const overRef = useRef(limit.over);
+  overRef.current = limit.over;
+  const send = () => dictation.send(() => { if (!overRef.current) onSendRef.current(); });
   const showStop = sendSlotIsStop(canSend, !!stop);
   // The suggestion owns the empty box: its text is the placeholder, so it
   // wraps and grows the box like typed words, and typing replaces it.
@@ -423,6 +431,17 @@ export function MessageComposer({
           </TouchableOpacity>
         </RNView>
       )}
+      {limit.over && (
+        <RNText
+          maxFontSizeMultiplier={CHROME_FONT_CAP}
+          style={styles.overLimit}
+          accessibilityRole="alert"
+          accessibilityLabel={`Too long to send: ${limit.count.toLocaleString('en-US')} of ${maxLength!.toLocaleString('en-US')} characters`}
+          testID="composer-over-limit"
+        >
+          {composerLimitLabel(limit.count, maxLength!)}
+        </RNText>
+      )}
       <DictateControls dictation={dictation} />
       {/* Never `disabled` — a disabled TouchableOpacity drops the tap, and on a
           new session the JS thread is often still catching up (create, cache
@@ -432,7 +451,7 @@ export function MessageComposer({
           stop: the same interrupt web's Escape sends. Typing turns it back
           into send, so a follow-up can always be queued. */}
       <NativePressable
-        style={[styles.sendButton, showStop ? styles.stopButton : !canSend && styles.sendButtonDisabled, dictation.sendWaiting && styles.sendButtonWaiting]}
+        style={[styles.sendButton, showStop ? styles.stopButton : (!canSend || limit.over) && styles.sendButtonDisabled, dictation.sendWaiting && styles.sendButtonWaiting]}
         onPress={showStop ? stop!.onPress : send}
         activeOpacity={0.7}
         delayPressIn={0}
@@ -442,7 +461,7 @@ export function MessageComposer({
         pressRetentionOffset={{ top: 20, bottom: 20, left: 20, right: 20 }}
         accessibilityRole="button"
         accessibilityLabel={showStop ? stop!.label : 'Send'}
-        accessibilityState={dictation.sendWaiting ? { busy: true } : undefined}
+        accessibilityState={dictation.sendWaiting ? { busy: true } : limit.over ? { disabled: true } : undefined}
       >
         {/* A send pressed mid-dictation waits here for the last words. */}
         {showStop
@@ -481,7 +500,6 @@ export function MessageComposer({
           placeholder={dictation.placeholder(ghost?.text ?? placeholder)}
           placeholderTextColor={ghost ? Theme.textMuted0 : placeholderColor ?? Theme.textMuted0}
           multiline
-          maxLength={10000}
           blurOnSubmit={false}
           maxFontSizeMultiplier={CHROME_FONT_CAP}
           onContentSizeChange={(e) => setInputHeight(e.nativeEvent.contentSize.height)}
@@ -535,7 +553,6 @@ export function MessageComposer({
               placeholderTextColor={placeholderColor ?? Theme.textMuted0}
               multiline
               autoFocus
-              maxLength={10000}
               blurOnSubmit={false}
               maxFontSizeMultiplier={CHROME_FONT_CAP}
             />
@@ -676,6 +693,12 @@ const styles = themedStyles((Theme, look) => StyleSheet.create({
   suggestionChipText: {
     ...chipText,
     color: Theme.textMuted,
+  },
+  overLimit: {
+    ...chipText,
+    color: Theme.red,
+    fontVariant: ['tabular-nums'],
+    marginRight: 8,
   },
   textInput: {
     ...S.textInput,

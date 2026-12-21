@@ -95,7 +95,6 @@ function Sheet({ conversationId, visible, onClose, onJump }: { conversationId: s
           placeholder={entries.length > 0 ? 'Ask another' : 'What did this session change in…'}
           placeholderTextColor={Theme.textMuted0}
           multiline
-          maxLength={2000}
           autoFocus={entries.length === 0}
         />
         <Pressable
