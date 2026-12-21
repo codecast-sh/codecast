@@ -89,6 +89,9 @@ export async function deleteSessionAsOwner(ctx: any, userId: Id<"users">, conver
       });
     }
     await dropPrioritySession(ctx, row);
+    // A session kept or made permanent has no temporary delete to remove its state row, and the sweep never visits it.
+    const state = await temporaryRowOf(ctx, row._id);
+    if (state?.phase === "permanent") await ctx.db.delete(state._id);
     await ctx.db.delete(row._id);
     purged.push(String(row._id));
   }
@@ -206,7 +209,7 @@ export const temporaryState = query({
     const userId = await getAuthUserId(ctx);
     if (!userId) return null;
     const row = await temporaryRowOf(ctx, args.conversation_id);
-    if (!row || row.user_id !== userId) return null;
+    if (!row || row.user_id !== userId || row.never_temporary) return null;
     return {
       phase: row.phase,
       delete_at: row.delete_at,

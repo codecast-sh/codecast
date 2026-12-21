@@ -119,7 +119,7 @@ export const markSessionCommitted = mutation({
     // it is recorded as a permanent row: marking the session temporary later is refused, as for any trace.
     if (!(await temporaryRowOf(ctx, conv._id))) {
       const now = Date.now();
-      await ctx.db.insert("temporary_sessions", { user_id: conv.user_id, conversation_id: conv._id, session_id: conv.session_id, phase: "permanent", created_at: now, permanent_at: now, permanent_reason: "commit", notice_seen_at: now });
+      await ctx.db.insert("temporary_sessions", { user_id: conv.user_id, conversation_id: conv._id, session_id: conv.session_id, phase: "permanent", created_at: now, permanent_at: now, permanent_reason: "commit", notice_seen_at: now, never_temporary: true });
       return { permanent: false };
     }
     return { permanent: await makePermanent(ctx, conv._id, "commit") };

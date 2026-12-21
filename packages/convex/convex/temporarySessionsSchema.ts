@@ -12,9 +12,9 @@ import { v } from "convex/values";
 //   hides it from the access checks (its owner's too), isRunLog and the inbox projection,
 //   and its rows go at delete_at, a day later. A list that reads the conversations table
 //   directly must test isExpiredTemporary itself. Keep during that day makes it ordinary again.
-// phase "deleting": the delete has started (the conversation row and its tombstone
-//   are gone, the derived rows are being purged). Nothing can keep it any more:
-//   a Keep would leave a session whose rows are half gone.
+// phase "deleting": the delete has started (the scrub of what outlives the session, and from then on the conversation
+//   row and the derived rows, are being removed, and the tombstone is written once the delete is sure to go on). Nothing
+//   can keep it any more: a Keep would leave a session whose rows are half gone.
 // phase "permanent": it will never expire, either because the person kept it
 //   (permanent_reason "kept") or because something outside the session now
 //   points at it (any other reason). The row stays so the person can be told
@@ -33,6 +33,10 @@ export const temporarySessionTables = {
     permanent_at: v.optional(v.number()),
     permanent_reason: v.optional(v.string()),
     notice_seen_at: v.optional(v.number()),
+    // A row written for a session that was never temporary, only so that marking it later is refused (a commit trailer stamped
+    // first, commits.markSessionCommitted). It tells the person nothing: temporaryState answers null for it, as for any ordinary
+    // session, and the session's own delete removes it.
+    never_temporary: v.optional(v.boolean()),
     // The conversation's status before expiry closed it, so Keep puts it back.
     status_before: v.optional(v.union(v.literal("active"), v.literal("completed"))),
     // The conversation's inbox_killed_at before expiry killed it (absent: it had none), so Keep puts back exactly that.
