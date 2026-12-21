@@ -29,7 +29,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { getAuthenticatedUserId } from "./pendingMessages";
 import { spendCapsOf, withSpendCap } from "./lib/spendCaps";
 import { isTeamMember } from "./privacy";
-import { profileHasSetupToken, profileNeedsSignIn } from "./ccAccountsShared";
+import { profileCanRun, profileHasSetupToken, profileNeedsSignIn } from "./ccAccountsShared";
 import { normalizeEmail } from "./lib/sessionAccount";
 export { normalizeEmail };
 import { dayStartUtc } from "./lib/userSend";
@@ -130,6 +130,15 @@ async function accountRows(ctx: Ctx, userId: Id<"users">, email: string): Promis
 /** The holder's own profile for the shared account, or undefined. */
 function holderProfile(holder: Doc<"devices"> | null, email: string) {
   return holder?.cc_accounts?.profiles.find((p) => !p.pool_share_id && p.email && normalizeEmail(p.email) === email);
+}
+
+/** The machine keeps the account as its own login and that login can still
+ *  run sessions. A dead own copy (its saved login refused, or its launch
+ *  credential past its lifetime with no live setup-token) does not count, so
+ *  the machine draws the pool's copy instead of losing the account. */
+function keepsLiveOwnCopy(device: Doc<"devices">, email: string, now: number): boolean {
+  const own = holderProfile(device, email);
+  return !!own && profileCanRun(own, now);
 }
 
 /** A share by the id a heartbeat reported, or null for one that is gone or malformed. */
@@ -261,7 +270,7 @@ export async function eligibleTargets(ctx: Ctx, share: Share, now: number): Prom
       if (!deviceMayHold(share, d, rows) || !d.provider_key_pubkey || now - (d.last_seen ?? 0) > POOL_DEVICE_STALE_MS) continue;
       // A CI machine holds no one's account: nothing is sealed to it.
       if (isCiReservation(d)) continue;
-      if (holderProfile(d, share.email)) continue;
+      if (keepsLiveOwnCopy(d, share.email, now)) continue;
       out.push(d);
     }
   }

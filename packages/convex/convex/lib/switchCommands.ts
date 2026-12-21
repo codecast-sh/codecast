@@ -159,7 +159,7 @@ export async function insertSwitchCommands(
     !!resolveDeviceProfile(opts.primary?.cc_accounts, {
       profile: opts.profile,
       email: targetEmail,
-    });
+    }, opts.now);
 
   const commandIds: Id<"daemon_commands">[] = [];
   let routed = 0;
@@ -191,7 +191,7 @@ export async function insertSwitchCommands(
       localProfile = resolveDeviceProfile(device?.cc_accounts, {
         profile: opts.profile,
         email: targetEmail,
-      });
+      }, opts.now);
       if (!localProfile) {
         unswitchable += convs.length;
         unswitchableDevices.push(device?.label ?? deviceId.slice(0, 8));
