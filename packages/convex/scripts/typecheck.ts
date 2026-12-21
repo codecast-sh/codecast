@@ -36,12 +36,16 @@ function capture(cmd: string[], cwd: string, timeoutMs: number): Promise<{ code:
  *  when cast is not installed, the one case a plain tsc answers. */
 export function castCheckVerdict(code: number, stdout: string): CheckResult | null {
   if (code === 127) return null;
+  let why = "";
   try {
-    const rows = JSON.parse(stdout) as Array<CheckResult & { project?: string }>;
+    // A verdict is `{ project, errors, diagnostics }`; a pass cast could not run is `{ project, error, kind }`
+    // (checkCommand.ts), whose error is the reason this check is red.
+    const rows = JSON.parse(stdout) as Array<Partial<CheckResult> & { project?: string; error?: string; kind?: string }>;
     const row = rows.find((r) => r.project === "convex") ?? rows[0];
     if (row && typeof row.errors === "number") return { errors: row.errors, diagnostics: row.diagnostics ?? "" };
-  } catch { /* not an answer */ }
-  const why = stdout.trim().split("\n").slice(-3).join(" ").slice(0, 400);
+    if (row?.error) why = `${row.kind ? `${row.kind}, ` : ""}${row.error}`;
+  } catch { why = stdout.trim().split("\n").slice(-3).join(" "); }
+  why = why.slice(0, 400);
   return { errors: 1, diagnostics: `cast check convex gave no verdict (exit ${code}${why ? `: ${why}` : ""}); not running a fresh tsc beside it on a machine short of room, so try again once it has room` };
 }
 
