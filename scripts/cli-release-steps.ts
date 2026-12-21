@@ -1,0 +1,43 @@
+/**
+ * How long each step of a release half took, read from its `cast ci run` log: every line starts with an ISO time, and
+ * a step starts at its `##[group]Run <title>` line. A step runs until the next one starts; the last one until the log's
+ * last timed line, and is left out when nothing timed follows its start (a host run prints only the step lines), since
+ * its time is unknown, not zero. The runner's checkout and setup before the first step is its own entry. A time that
+ * goes backwards starts the reading over: a red host run prints its job logs' ends and then every step line again, and
+ * the second, whole pass is the one kept. scripts/cli-release-codecast.ts records them in timings.json and prints the
+ * slowest, so a release's own log says where its time went.
+ */
+export type StepTime = { step: string; seconds: number };
+
+export const JOB_SETUP = "job setup (checkout, before the first step)";
+
+export function stepDurations(log: string): StepTime[] {
+  let first = Number.NaN;
+  let last = Number.NaN;
+  let starts: Array<{ step: string; at: number }> = [];
+  for (const line of log.split("\n")) {
+    const m = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z) (.*)$/.exec(line.trim());
+    if (!m) continue;
+    const at = Date.parse(m[1]);
+    if (at < last) {
+      first = Number.NaN;
+      starts = [];
+    }
+    if (Number.isNaN(first)) first = at;
+    last = at;
+    const run = /^##\[group\]Run (.+)$/.exec(m[2]);
+    if (run) starts.push({ step: run[1].trim(), at });
+  }
+  const secs = (ms: number) => Math.round(ms / 100) / 10;
+  const times: StepTime[] = starts.length && starts[0].at > first ? [{ step: JOB_SETUP, seconds: secs(starts[0].at - first) }] : [];
+  starts.forEach((s, i) => {
+    const end = starts[i + 1]?.at ?? (last > s.at ? last : null);
+    if (end !== null) times.push({ step: s.step, seconds: secs(end - s.at) });
+  });
+  return times;
+}
+
+/** The slowest steps, longest first, as one line: "Build and sign the binaries 141s · Install dependencies 26s". */
+export function slowestSteps(steps: StepTime[], count = 5): string {
+  return [...steps].sort((a, b) => b.seconds - a.seconds).slice(0, count).map((s) => `${s.step} ${Math.round(s.seconds)}s`).join(" · ");
+}
