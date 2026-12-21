@@ -94,7 +94,11 @@ export async function pendingAuthors(
     const key = m.from_user_id.toString();
     if (authors.has(key)) continue;
     const u = await ctx.db.get(m.from_user_id);
-    authors.set(key, { name: personNameForAccess(u, level), image: u?.image || u?.github_avatar_url || undefined });
+    // The team keeps the queue's own wording: GitHub username before the address, "Someone" last.
+    const name = level === "owner" || level === "team"
+      ? u?.name || u?.github_username || u?.email?.split("@")[0] || "Someone"
+      : publicPersonLabel(u);
+    authors.set(key, { name, image: u?.image || u?.github_avatar_url || undefined });
   }
   return authors;
 }

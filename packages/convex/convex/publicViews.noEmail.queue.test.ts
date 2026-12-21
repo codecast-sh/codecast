@@ -71,6 +71,15 @@ describe("the pending-message queue", () => {
     const forMember: any = await as(member).query(api.pendingMessages.cliQueue, { session });
     expect(forMember.queued.map((m: any) => m.from_name)).toEqual([LOCAL]);
   });
+
+  test("a team member reads a GitHub username before the address, as before", async () => {
+    const { t, as, guest, member, nora, conv } = await world();
+    await t.run((ctx) => ctx.db.patch(nora, { github_username: "nkeen" } as any));
+    const shown: any = await as(member).query(api.pendingMessages.getConversationPendingMessage, { conversation_id: conv });
+    expect(shown.inflight.map((m: any) => m.from_name)).toEqual(["nkeen"]);
+    const forGuest: any = await as(guest).query(api.pendingMessages.cliQueue, { session: String(conv) });
+    expect(forGuest.queued.map((m: any) => m.from_name)).toEqual(["nkeen"]);
+  });
 });
 
 describe("a teammate's send in the transcript", () => {
