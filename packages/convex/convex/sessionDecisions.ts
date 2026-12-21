@@ -2488,9 +2488,8 @@ async function decisionContext(ctx: Ctx, row: DecisionRow, viewerId: Id<"users">
   };
 }
 
-// One decision's page payload: the row with its live session, its context, its origin (lib/decisionOrigin),
-// and what replaced it. Unfiltered: a superseded decision's own page opens,
-// and says what replaced it (line-versions.md LV3).
+// One decision's page payload: the row with its live session, its context, its origin (lib/decisionOrigin) and
+// what replaced it. Unfiltered: a superseded decision's own page opens and says what replaced it (line-versions.md LV3).
 async function decisionDetail(ctx: Ctx, row: DecisionRow, viewerId: Id<"users">, memo?: LineMemo, agreementMemo?: Map<string, Promise<AgreementMap>>, originMemo?: OriginMemo) {
   const [live] = await withLiveSession(ctx, [row]);
   return { decision: { ...live, reexplain: row.status === "pending" ? await viewerReexplain(ctx, row, viewerId) : null }, ...(await decisionContext(ctx, row, viewerId, agreementMemo)), superseded: await decisionSuperseded(ctx, row, memo), origin: await decisionOrigin(ctx, row as any, viewerId, originMemo) };
