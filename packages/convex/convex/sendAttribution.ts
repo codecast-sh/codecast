@@ -255,6 +255,19 @@ export async function publicPreviewFields(
 ): Promise<{ first_prompt?: string; last_message_preview?: string }> {
   if (access === "owner" || access === "team") return {};
   const keys = (["first_prompt", "last_message_preview"] as const).filter((k) => typeof conversation[k] === "string");
-  const rewrite = await publicTranscriptOf(ctx, conversation, access, keys.map((k) => dropUnclosedFrameTag(conversation[k])));
+  const texts = keys.map((k) => dropUnclosedFrameTag(conversation[k]));
+  // A preview holds a wrapper: whoever sent the first and the last user message
+  // may be nobody the page names any more (a nameless link guest, a former
+  // member), so those two rows say who to look up. Two reads, only then.
+  const senders: Id<"users">[] = [];
+  if (texts.some((t) => typeof t === "string" && t.includes("-message"))) {
+    for (const order of ["asc", "desc"] as const) {
+      const row = await ctx.db.query("messages")
+        .withIndex("by_conversation_role_timestamp", (q: any) => q.eq("conversation_id", conversation._id).eq("role", "user"))
+        .order(order).first();
+      if (row?.from_user_id) senders.push(row.from_user_id);
+    }
+  }
+  const rewrite = await publicTranscriptOf(ctx, conversation, access, texts, senders);
   return Object.fromEntries(keys.map((k) => [k, rewrite(dropUnclosedFrameTag(conversation[k]!))]));
 }
