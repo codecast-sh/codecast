@@ -5,7 +5,8 @@ import { useComposeTaskSig } from "../../lib/taskCompose";
 import { NewSessionSharing } from "./NewSessionSharing";
 import { StartLinkNotice } from "../priorities/StartLinkNotice";
 import { FolderSyncControl } from "./FolderSyncControl";
-import { policyTeamOf } from "@codecast/shared/contracts";
+import { deviceDisplayName, policyTeamOf } from "@codecast/shared/contracts";
+import { onFolderPickRequest } from "../../lib/stubNeedsFolder";
 import { usePolicyRefusal } from "../../lib/managedPolicy";
 import { useSyncTeamMachines } from "../../hooks/useSyncTeamMachines";
 import { myMembership } from "../../lib/teamMachines";
@@ -342,7 +343,7 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
   // The machine's real folders behind the typed text (shell-completion style),
   // from the daemon on THIS machine — and only while the session routes here:
   // a cloud session's folders live on the host, another machine's on it.
-  const { listing: diskListing, home: diskHome } = useDirListing(convex, filter, inferredHome, projectBase, {
+  const { listing: diskListing, home: diskHome, unreachable: listingUnreachable } = useDirListing(convex, filter, inferredHome, projectBase, {
     enabled: picking && !cloudMode,
     deviceId: scopedDeviceId,
   });
@@ -352,6 +353,11 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
     enabled: picking && !cloudMode,
     deviceId: scopedDeviceId,
   });
+
+  // The routed machine's daemon could not be asked (offline, another
+  // machine's disk, a lookup that failed in the last 30s): the picker says so
+  // by name rather than reading as "no match"; recents and typed paths stay.
+  const folderListUnreachable = !!filter.trim() && !cloudMode && !!(listingUnreachable || foundDirs?.unreachable);
 
   // While navigating with the keyboard: ALL recent projects (current first —
   // the full fetched list, not just the 6 default chips), or — once the user
@@ -417,6 +423,9 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
     setPicking(true);
     return true;
   }, []);
+
+  // The composer's held-send notice asks for this session's picker.
+  useWatchEffect(() => onFolderPickRequest([conversation._id, storeSession?._id], focusPicker), [conversation._id, storeSession?._id, focusPicker]);
 
   // Focus the filter input AFTER the commit that mounts it. focusPicker is
   // called from a native window listener (the ⌥-chord router), where React 18
@@ -790,8 +799,13 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
         <div className="flex flex-wrap justify-center gap-1.5">
         {picking ? (
           <>
+          {folderListUnreachable && (
+            <span data-cc-folders-unreachable className="w-full text-center text-xs text-sol-orange px-2.5 py-1">
+              {routedMachine ? <>Can&apos;t list folders on {deviceDisplayName(routedMachine)}</> : "Can't list this machine's folders"}
+            </span>
+          )}
           {pickList.length === 0 ? (
-            <span className="text-xs text-sol-text-dim px-2.5 py-1">
+            !folderListUnreachable && <span className="text-xs text-sol-text-dim px-2.5 py-1">
               {filterIsCurrent ? "already in this folder" : <>no match for &ldquo;{filter}&rdquo;</>}
             </span>
           ) : (

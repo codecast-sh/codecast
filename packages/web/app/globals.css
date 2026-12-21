@@ -4892,7 +4892,8 @@ html[lang="zh-CN"] {
   color: var(--sol-bg);
 }
 
-.minimal-style [data-cc-conversation] [data-sv-composer] button[type="submit"]:disabled {
+.minimal-style [data-cc-conversation] [data-sv-composer] button[type="submit"]:disabled,
+.minimal-style [data-cc-conversation] [data-sv-composer] button[type="submit"][aria-disabled="true"] {
   background: color-mix(in srgb, var(--sol-text) 13%, transparent);
   color: var(--sol-card);
 }

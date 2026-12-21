@@ -21,3 +21,18 @@ export function folderPickUnblocks(
   if (!stubNeedsFolder(id, s.sessions[id] ?? s.conversations[id]) || s.pendingSessionCreates[id]) return false;
   return (s.pendingMessages[id] ?? []).every((m) => m._isFailed);
 }
+
+const FOLDER_PICK_EVENT = "codecast-pick-folder";
+
+/** Open the folder picker of the new session `id` (ProjectSwitcher listens):
+ *  how the composer's held-send notice offers its fix in one press. */
+export function requestFolderPick(id: string): void {
+  window.dispatchEvent(new CustomEvent(FOLDER_PICK_EVENT, { detail: id }));
+}
+
+/** Calls `open` when a folder pick is requested for one of `ids`; returns the unsubscribe. */
+export function onFolderPickRequest(ids: Array<string | undefined>, open: () => void): () => void {
+  const listener = (e: Event) => { if (ids.includes((e as CustomEvent<string>).detail)) open(); };
+  window.addEventListener(FOLDER_PICK_EVENT, listener);
+  return () => window.removeEventListener(FOLDER_PICK_EVENT, listener);
+}

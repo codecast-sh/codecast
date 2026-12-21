@@ -57,7 +57,8 @@ async function submitNewSession(row: Record<string, unknown>) {
     );
   });
   const sendButton = container.querySelector('button[type="submit"]') as HTMLButtonElement | null;
-  const sendDisabled = sendButton?.disabled ?? null;
+  // A held Send still takes the press (so the composer can say why); it reads as disabled.
+  const sendDisabled = sendButton ? sendButton.getAttribute("aria-disabled") === "true" : null;
   const form = container.querySelector("form")!;
   await act(async () => { form.dispatchEvent(new w.Event("submit", { bubbles: true, cancelable: true })); });
   const left = container.querySelector("textarea")?.value ?? null;
@@ -124,4 +125,56 @@ test("Enter with no folder shows why it did not send, at the composer", async ()
   expect(pending).toBe(0);
   expect(left).toBe(text);
   expect(after).toBeGreaterThan(before);
+});
+
+// ct-115792: five presses make one notice, a click on Send says the same, and
+// once a folder is picked the notice goes and one Enter sends the whole draft.
+test("held presses show one notice; a picked folder clears it and the draft goes once", async () => {
+  const stubId = `stubfolder${++run}abcdefghij`;
+  useInboxStore.setState({ sessions: { [stubId]: { _id: stubId, agent_type: "claude_code", message_count: 0 } } } as any);
+  const text = "a long draft about auditing every directory on this computer";
+  const { MessageInput } = await import("../MessageInput");
+  const container = w.document.createElement("div");
+  w.document.body.appendChild(container);
+  const root = createRoot(container);
+  await act(async () => {
+    root.render(
+      <ConvexProvider client={fakeConvex()}>
+        <MessageInput conversationId={stubId} status="active" agentType="claude_code" initialDraft={text} />
+      </ConvexProvider>,
+    );
+  });
+  const notices = () => container.querySelectorAll("[data-cc-send-held]").length;
+  const pending = () => (useInboxStore.getState().pendingMessages[stubId] ?? []).length;
+  const enter = async () => {
+    await act(async () => {
+      const ta = container.querySelector("[data-composer-field]") as any;
+      const props = ta[Object.keys(ta).find((k) => k.startsWith("__reactProps$"))!];
+      props.onKeyDown({ key: "Enter", shiftKey: false, metaKey: false, ctrlKey: false, altKey: false, preventDefault() {}, stopPropagation() {}, nativeEvent: { isComposing: false }, currentTarget: ta, target: ta });
+    });
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+  };
+  // A click on the held Send reaches the form and says why.
+  const send = container.querySelector('button[type="submit"]') as HTMLButtonElement;
+  expect(send.disabled).toBe(false);
+  await act(async () => { send.click(); });
+  const afterClick = notices();
+  for (let i = 0; i < 5; i++) await enter();
+  const afterEnters = notices();
+  const noticeText = container.querySelector("[data-cc-send-held]")?.textContent ?? "";
+  const heldPending = pending();
+  // Picking a folder lifts the hold: the notice goes, and Enter sends the draft once.
+  await act(async () => { useInboxStore.setState((s: any) => ({ sessions: { ...s.sessions, [stubId]: { ...s.sessions[stubId], project_path: "/Users/someone/code/kb" } } })); });
+  const afterPick = notices();
+  await enter();
+  const sent = useInboxStore.getState().pendingMessages[stubId] ?? [];
+  await act(async () => { root.unmount(); });
+  container.remove();
+  expect(afterClick).toBe(1);
+  expect(afterEnters).toBe(1);
+  expect(noticeText).toContain("Pick a folder first");
+  expect(heldPending).toBe(0);
+  expect(afterPick).toBe(0);
+  expect(sent.length).toBe(1);
+  expect((sent[0] as any).content).toBe(text);
 });

@@ -68,10 +68,18 @@ async function daemonFetch(
   return null;
 }
 
-async function daemonJson<T>(convex: ConvexReactClient, pathAndQuery: string, opts?: Parameters<typeof daemonFetch>[2]): Promise<T | null> {
+/** The daemon's JSON answer, or `reached: false` when it could not be asked
+ *  at all (no endpoint, another machine, no answer in time), which a picker
+ *  says apart from an answer that holds nothing. */
+async function daemonAsk<T>(convex: ConvexReactClient, pathAndQuery: string, opts?: Parameters<typeof daemonFetch>[2]): Promise<{ reached: boolean; body: T | null }> {
   const res = await daemonFetch(convex, pathAndQuery, opts);
-  if (!res?.ok) return null;
-  return (await res.json().catch(() => null)) as T | null;
+  if (!res) return { reached: false, body: null };
+  if (!res.ok) return { reached: true, body: null };
+  return { reached: true, body: (await res.json().catch(() => null)) as T | null };
+}
+
+async function daemonJson<T>(convex: ConvexReactClient, pathAndQuery: string, opts?: Parameters<typeof daemonFetch>[2]): Promise<T | null> {
+  return (await daemonAsk<T>(convex, pathAndQuery, opts)).body;
 }
 
 function cacheKey(dir: string, hidden: boolean): string {
@@ -85,18 +93,19 @@ function peekDirListing(dir: string, hidden: boolean): DiskListing | null {
   return hit && Date.now() - hit.at < LISTING_TTL_MS ? hit.listing : null;
 }
 
-/** Directories inside `dir` on this machine, or null when it can't be asked. */
-export async function fetchDirListing(
+/** Directories inside `dir` on this machine; `reached` is false when its
+ *  daemon can't be asked. */
+async function fetchDirListing(
   convex: ConvexReactClient,
   dir: string,
   hidden: boolean,
   deviceId?: string | null,
-): Promise<DiskListing | null> {
+): Promise<{ reached: boolean; listing: DiskListing | null }> {
   const cached = peekDirListing(dir, hidden);
-  if (cached) return cached;
-  const listing = await daemonJson<DiskListing>(convex, `/fs/dirs?path=${encodeURIComponent(dir)}${hidden ? "&hidden=1" : ""}`, { deviceId });
+  if (cached) return { reached: true, listing: cached };
+  const { reached, body: listing } = await daemonAsk<DiskListing>(convex, `/fs/dirs?path=${encodeURIComponent(dir)}${hidden ? "&hidden=1" : ""}`, { deviceId });
   if (listing) listings.set(cacheKey(dir, hidden), { at: Date.now(), listing });
-  return listing;
+  return { reached, listing };
 }
 
 /** One folder's sessions on this machine (packages/cli/src/fs/localSessions.ts). */
@@ -162,7 +171,8 @@ export async function createProjectFolder(
  * The disk listing behind a picker query: the folders inside the directory the
  * query browses (see splitDirQuery), debounced per keystroke. Also hands back
  * the daemon's real home once known, which callers should prefer over the
- * inferred one so "~" resolves where the session will actually cd.
+ * inferred one so "~" resolves where the session will actually cd, and
+ * `unreachable` while the last ask found no daemon to answer it.
  */
 export function useDirListing(
   convex: ConvexReactClient,
@@ -170,11 +180,11 @@ export function useDirListing(
   home: string | undefined,
   base: string | undefined,
   opts: { enabled: boolean; deviceId?: string | null },
-): { listing: DiskListing | null; home: string | undefined } {
+): { listing: DiskListing | null; home: string | undefined; unreachable?: true } {
   const split = useMemo(() => (opts.enabled ? splitDirQuery(query, home, base) : undefined), [opts.enabled, query, home, base]);
   const dir = split?.dir;
   const hidden = split?.hidden ?? false;
-  const [state, setState] = useState<{ listing: DiskListing | null; home: string | undefined; failed?: string }>({
+  const [state, setState] = useState<{ listing: DiskListing | null; home: string | undefined; failed?: string; unreachable?: true }>({
     listing: null,
     home: undefined,
   });
@@ -196,9 +206,9 @@ export function useDirListing(
     }
     let live = true;
     const timer = setTimeout(() => {
-      void fetchDirListing(convex, dir, hidden, opts.deviceId).then((listing) => {
+      void fetchDirListing(convex, dir, hidden, opts.deviceId).then(({ reached, listing }) => {
         if (!live) return;
-        setState((s) => ({ listing, home: listing?.home ?? s.home, failed: listing ? undefined : dir }));
+        setState((s) => ({ listing, home: listing?.home ?? s.home, failed: listing ? undefined : dir, ...(reached ? {} : { unreachable: true as const }) }));
       });
     }, DEBOUNCE_MS);
     return () => {
@@ -220,8 +230,9 @@ export function useDirListing(
  * when no search runs: disabled, or no name.
  */
 /** One search's answer. `unavailable`: the daemon could not search (an older
- *  one without /fs/find, or none reachable), which is not "nothing found". */
-export type DirSearch = { query: string; dirs: DiskDir[]; unavailable?: true };
+ *  one without /fs/find, or none reachable), which is not "nothing found";
+ *  `unreachable`: no daemon could be asked at all. */
+export type DirSearch = { query: string; dirs: DiskDir[]; unavailable?: true; unreachable?: true };
 
 export function useDirSearch(
   convex: ConvexReactClient,
@@ -235,8 +246,8 @@ export function useDirSearch(
     if (!q) return;
     let live = true;
     const timer = setTimeout(() => {
-      void daemonJson<{ dirs: DiskDir[] }>(convex, `/fs/find?q=${encodeURIComponent(q)}`, { deviceId: opts.deviceId }).then((body) => {
-        if (live) setFound(body ? { query: q, dirs: body.dirs } : { query: q, dirs: [], unavailable: true });
+      void daemonAsk<{ dirs: DiskDir[] }>(convex, `/fs/find?q=${encodeURIComponent(q)}`, { deviceId: opts.deviceId }).then(({ reached, body }) => {
+        if (live) setFound(body ? { query: q, dirs: body.dirs } : { query: q, dirs: [], unavailable: true, ...(reached ? {} : { unreachable: true as const }) });
       });
     }, DEBOUNCE_MS);
     return () => {

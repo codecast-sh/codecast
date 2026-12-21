@@ -42,7 +42,9 @@ test("a label makes the send a violet pill that says what it applies; without on
     const tip = (button: ReactElement, words: string, accel?: string) => <span data-tip={words} data-accel={accel ?? ""}>{button}</span>;
     await act(() => root.render(<ComposerSendButton canSubmit={false} label="Send 2 answers" title="Out of allowance" tip={tip} />));
     b = button(host);
-    expect(b.disabled).toBe(true);
+    // Held for a reason, it still takes the press (the composer says why), and reads as disabled.
+    expect(b.disabled).toBe(false);
+    expect(b.getAttribute("aria-disabled")).toBe("true");
     expect(b.className).toContain("opacity-[0.45]");
     const held = host.querySelector<HTMLElement>("[data-tip]")!;
     expect(held.dataset.tip).toBe("Out of allowance");
