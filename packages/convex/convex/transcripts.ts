@@ -1,15 +1,7 @@
-// Huddle transcription control plane.
-//
-// The SCRIBE — the client that toggled Transcribe on — owns the run: it holds
-// every audio track in the room (its mic plus each subscribed remote track),
-// streams each one to ASR separately, and appends attributed segments here.
-// Speaker attribution is structural (track identity = participant), never
-// inferred. This module stores the segments, mints short-lived ASR credentials,
-// and delivers accumulated words to the transcript's routes: an agent session
-// (the same rails as `cast send`, so the agent answers in its own thread), a
-// doc (content append), or a linked Slack channel. Route mode "live" delivers
-// on the silence gaps the scribe detects via server VAD — the natural beat for
-// an agent to reply; "after" delivers once at stop.
+// Huddles use a server worker when available. Clients can take over after
+// the lease expires. Each microphone identifies its speaker. We store the
+// words here and route them to sessions, docs or Slack during the call or
+// when it ends.
 //
 // A RECORDING (`rec:<uuid>`, see callRooms) is the same machinery with one
 // track and no room: somebody presses record, their microphone becomes the
