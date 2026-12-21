@@ -91,6 +91,17 @@ describe("the choice cast start saved (review item 4)", () => {
     expect(sent).toEqual([]);
   });
 
+  test("a running daemon drops what it held when uploads went off, so turning them on again sends none of it", async () => {
+    enqueue(line("held before"));
+    expect(queue()).toHaveLength(1);
+    process.env.CODECAST_TELEMETRY_DISABLED = "1";
+    await flush();
+    expect(queue()).toEqual([]);
+    delete process.env.CODECAST_TELEMETRY_DISABLED;
+    await flush();
+    expect(sent).toEqual([]);
+  });
+
   test("a heartbeat answer with the flag clear does not lift it", () => {
     fs.writeFileSync(path.join(dir, "daemon.state"), JSON.stringify({ telemetryEnvDisabled: true }));
     optOut(false);

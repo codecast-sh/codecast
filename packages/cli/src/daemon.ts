@@ -1956,6 +1956,7 @@ function remoteLogToken(): string | null {
 
 async function flushRemoteLogsViaHttp(): Promise<void> {
   if (remoteLogQueue.length === 0) return;
+  if (logsOff()) { remoteLogQueue = []; return; } // what a running daemon held when uploads went off is never sent
   const siteUrl = getSiteUrl();
   const token = remoteLogToken();
   if (!siteUrl || !token) return;
