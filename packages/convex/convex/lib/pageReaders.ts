@@ -32,7 +32,7 @@ import { cliSessionClassifier } from "../cliSessionClassifier";
 import { pendingQueueDecisions } from "./decisionInbox";
 import { currentDecisions } from "./superseded";
 import { siteUrl } from "./siteUrl";
-import { publicPersonLabel } from "./personLabel";
+import { publicPersonName } from "./personLabel";
 
 const { sheetTable } = dashboardData;
 
@@ -187,8 +187,7 @@ async function people(ctx: Db, scope: ReaderScope): Promise<Array<{ user_id: Id<
 // A person who has shown no name is told apart from the others by the tail of
 // their id, which reveals nothing about them.
 function personName(user: any, id: unknown): string {
-  const label = publicPersonLabel(user);
-  return label === "A teammate" ? `${label} ${String(id).slice(-6)}` : label;
+  return publicPersonName(user) ?? `A teammate ${String(id).slice(-6)}`;
 }
 
 // ── readers ──
