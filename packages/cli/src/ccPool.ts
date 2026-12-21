@@ -16,9 +16,12 @@
 
 import * as fs from "fs";
 import {
+  accountLaunchInfo,
   accountTokenFilePath,
   accountTokenInfo,
   assertValidProfileName,
+  deleteProfileStoreAsync,
+  fleetBearer,
   invalidateAccountsCache,
   readAccountTokenValue,
   readProfileIndex,
@@ -36,6 +39,7 @@ import {
   useFileStore,
   writeAccountToken,
   writeProfileIndex,
+  writeProfileStoreCredentialsAsync,
 } from "./ccAccounts.js";
 import { decryptProviderKeyPayload, encryptProviderKey } from "./providerKeyCrypto.js";
 import { execFileAsync } from "./proc.js";
@@ -152,10 +156,20 @@ export async function vacateFleetStore(name: string, now = Date.now()): Promise<
   return "emptied the fleet store: no other account here can carry it";
 }
 
-/** Drop a pool copy: its token, its index entry, and the fleet off it. */
+/** Materialize the revocable per-profile credential store for a pool copy so
+ *  a model-pinned session can launch on it without sourcing the raw token into
+ *  the process env; removePoolProfile deletes the store on take-back. */
+async function syncPoolProfileStore(name: string, now: number): Promise<void> {
+  const bearer = fleetBearer(name, null, now);
+  if (!bearer) return;
+  await writeProfileStoreCredentialsAsync(name, bearer.blob, now);
+}
+
+/** Drop a pool copy: its token, its revocable store, its index entry, and the fleet off it. */
 export async function removePoolProfile(name: string, now = Date.now()): Promise<string | null> {
   // The fleet leaves first, while the profile still names its account.
   const moved = await vacateFleetStore(name, now);
+  await deleteProfileStoreAsync(name).catch(() => {});
   removeAccountToken(name);
   const index = readProfileIndex();
   delete index.profiles[name];
@@ -210,7 +224,10 @@ export async function runPoolPass(backend: PoolBackend, configDir: string, now =
   const wanted = new Set(state.copies.map((c) => c.share_id));
   for (const copy of state.copies) {
     const have = installed.get(copy.share_id) ?? adoptCopy(installed, wanted, copy);
-    if (have && sameStoreTime(storedAt(have), copy.token_stored_at)) continue;
+    if (have && sameStoreTime(storedAt(have), copy.token_stored_at)) {
+      if (!accountLaunchInfo(have)) await syncPoolProfileStore(have, now);
+      continue;
+    }
     let token: string;
     try {
       token = decryptProviderKeyPayload(configDir, copy.sealed);
@@ -221,6 +238,7 @@ export async function runPoolPass(backend: PoolBackend, configDir: string, now =
       continue;
     }
     const name = installPoolCopy(copy, token, now);
+    await syncPoolProfileStore(name, now);
     done.push(`${have ? "refreshed" : "added"} ${name} (${copy.email}, from ${copy.contributor_name})`);
   }
   for (const [shareId, name] of installed) {

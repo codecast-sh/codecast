@@ -804,6 +804,18 @@ describe("identity matched read back", () => {
     });
   });
 
+  it("ignores pool copies when matching the active OAuth login to an own profile", async () => {
+    writeProfile("alpha", ALPHA, credOf("at-alpha", "rt-alpha", 1000));
+    const idx = JSON.parse(fs.readFileSync(path.join(tmpHome, ".codecast", "cc-accounts.json"), "utf-8"));
+    idx.profiles["pool-alpha"] = { email: ALPHA.emailAddress, saved_at: 1000, pool_share_id: "share-alpha" };
+    fs.writeFileSync(path.join(tmpHome, ".codecast", "cc-accounts.json"), JSON.stringify(idx));
+    invalidateAccountsCache();
+    expect(await matchProfileForCredential({ email: ALPHA.emailAddress })).toEqual({
+      kind: "matched",
+      name: "alpha",
+    });
+  });
+
   it("refuses an ambiguous match rather than picking the first", async () => {
     // The 2026-09-02 poisoning shape: one account labelled under two names.
     writeProfile("alpha", ALPHA, credOf("at-alpha", "rt-alpha", 1000));

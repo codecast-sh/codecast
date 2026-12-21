@@ -768,6 +768,10 @@ export async function matchProfileForCredential(
   const byToken: string[] = [];
   let unverifiable = 0;
   for (const [name, meta] of Object.entries(readProfileIndex().profiles)) {
+    // A pool copy holds a shared setup-token, never a saved OAuth snapshot;
+    // matching it alongside the owner's own profile made the same email look
+    // ambiguous and blocked token rotation write-back.
+    if (meta.pool_share_id) continue;
     const stored = await readProfileSecretAsync(name).catch(() => null);
     let storedIdentity: CredentialIdentity = {};
     if (stored) {
@@ -1757,6 +1761,11 @@ function askedLaunchRoute(pin: string | undefined, warn?: (msg: string) => void)
   const account = pin ?? launchProfileName();
   const prefix = accountSourcePrefix(account, warn);
   if (prefix) return { prefix, account, profile: account };
+  // A pool copy whose revocable per-profile store is not yet materialized
+  // falls back to the fleet store rather than an unrelated/expired keychain login.
+  if (pin && readProfileIndex().profiles[pin]?.pool_share_id && fleetStoreLaunches() && fs.existsSync(fleetLaunchFile())) {
+    return { prefix: storeLaunchPrefix(fleetLaunchFile()), account: FLEET_GATE_ACCOUNT, profile: readFleetState()?.profile };
+  }
   return { prefix: Object.keys(readProfileIndex().profiles).length ? SUBSCRIPTION_KEY_UNSET : "", account: undefined, profile: activeProfileName() };
 }
 
@@ -1989,19 +1998,25 @@ export function accountSourcePrefix(name: string | undefined, warn?: (msg: strin
   }
   // The name rides along in the env so the statusLine hook and the refresh
   // gate can say which account the session runs on.
-  // A pool copy rides only the fleet store, which a take-back can empty; a
-  // token sourced into a process could not be taken back from it.
-  if (readProfileIndex().profiles[name]?.pool_share_id) return "";
   const nameExport = `export CODECAST_CC_ACCOUNT=${name}; `;
-  const token = accountTokenInfo(name);
-  if (token && token.expires_at > Date.now()) return `${ACCOUNT_LAUNCH_UNSET}${sourceFilePrefix(token.file)}${nameExport}`;
-  if (token) {
-    warn?.(`cc_account "${name}" setup-token is past its one-year lifetime — mint a new one from Settings, or remove it: cast accounts token ${name} --rm`);
+  // A pool copy never sources its raw setup-token env file into a process (a
+  // take-back could not reach an exported token); it runs only through a
+  // revocable credential store (the fleet store, or its own per-profile store
+  // emptied on take-back by removePoolProfile).
+  const isPool = !!readProfileIndex().profiles[name]?.pool_share_id;
+  if (!isPool) {
+    const token = accountTokenInfo(name);
+    if (token && token.expires_at > Date.now()) return `${ACCOUNT_LAUNCH_UNSET}${sourceFilePrefix(token.file)}${nameExport}`;
+    if (token) {
+      warn?.(`cc_account "${name}" setup-token is past its one-year lifetime — mint a new one from Settings, or remove it: cast accounts token ${name} --rm`);
+    }
+    if (activeProfileName() === name) return `${ACCOUNT_LAUNCH_UNSET}${nameExport}`;
   }
-  if (activeProfileName() === name) return `${ACCOUNT_LAUNCH_UNSET}${nameExport}`;
   const info = accountLaunchInfo(name);
   if (!info) {
-    warn?.(`cc_account "${name}" requested but its saved login has no launch credential (sign into it again from Settings) — launching on the keychain login`);
+    if (!isPool) {
+      warn?.(`cc_account "${name}" requested but its saved login has no launch credential (sign into it again from Settings) — launching on the keychain login`);
+    }
     return "";
   }
   if (info.expires_at <= Date.now()) {
@@ -2035,7 +2050,7 @@ export function resnapshotActiveProfile(): string | null {
   const activeUuid = activeAccountSummary()?.uuid;
   if (!activeUuid) return null;
   const index = readProfileIndex();
-  const match = Object.entries(index.profiles).find(([, meta]) => meta.uuid === activeUuid);
+  const match = Object.entries(index.profiles).find(([, meta]) => !meta.pool_share_id && meta.uuid === activeUuid);
   if (!match) return null;
   try {
     saveProfile(match[0]);

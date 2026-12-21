@@ -119,21 +119,29 @@ describe("the shared account pool on two machines", () => {
     expect(await runPoolPass(s.drawer, cfg(drawerHome), NOW)).toEqual([]);
   });
 
-  it("a pool copy carries sessions only through the fleet store, and never reaches this machine's hosts", async () => {
+  it("a pool copy carries sessions only through revocable stores, never raw token env or remote pushes", async () => {
     const s = server();
     use(holderHome);
     await runPoolPass(s.holder, cfg(holderHome), NOW);
     use(drawerHome);
     await runPoolPass(s.drawer, cfg(drawerHome), NOW);
-    // A pin cannot source the token into a process, where a take-back could not reach it.
-    expect(accountSourcePrefix("pool-claude4")).toBe("");
+    // A pinned launch uses the revocable per-profile credential store (emptied on take-back),
+    // never the raw setup-token env file.
+    const pinPrefix = accountSourcePrefix("pool-claude4");
+    expect(pinPrefix).toContain("cc-launch-pool-claude4.env");
+    expect(pinPrefix).not.toContain("cc-token-pool-claude4.env");
+    expect(pinPrefix).not.toContain(TOKEN);
+    expect(launchAccountPrefix("pool-claude4", undefined, { pinBy: "machine" })).toMatchObject({
+      account: "pool-claude4",
+      prefix: expect.stringContaining("cc-launch-pool-claude4.env"),
+    });
     await putFleetOn("pool-claude4", NOW);
     expect(launchAccountPrefix(undefined).prefix).toContain("cc-fleet.env");
     // The fleet's bearer is the pool token, but it is not what goes to this machine's hosts.
     expect(readPushableCredential().cred ?? "").not.toContain(TOKEN);
   });
 
-  it("taking the account back removes the copy and moves the fleet off it", async () => {
+  it("taking the account back removes the copy, empties its revocable store, and moves the fleet off it", async () => {
     const s = server();
     use(holderHome);
     await runPoolPass(s.holder, cfg(holderHome), NOW);
@@ -141,6 +149,7 @@ describe("the shared account pool on two machines", () => {
     await runPoolPass(s.drawer, cfg(drawerHome), NOW);
     await putFleetOn("pool-claude4", NOW);
     expect(readFleetState()?.profile).toBe("pool-claude4");
+    expect(accountSourcePrefix("pool-claude4")).toContain("cc-launch-pool-claude4.env");
 
     s.unshare();
     const lines = await runPoolPass(s.drawer, cfg(drawerHome), NOW);
@@ -148,6 +157,7 @@ describe("the shared account pool on two machines", () => {
     expect(installedPoolProfiles().size).toBe(0);
     expect(readAccountTokenValue("pool-claude4")).toBeNull();
     expect(readProfileIndex().profiles["pool-claude4"]).toBeUndefined();
+    expect(accountSourcePrefix("pool-claude4")).toBe("");
     // Nothing else here can carry the fleet, so the store is emptied rather
     // than left carrying an account this machine may no longer use.
     expect(lines[0]).toContain("emptied the fleet store");

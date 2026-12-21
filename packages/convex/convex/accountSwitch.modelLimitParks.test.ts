@@ -187,6 +187,87 @@ describe("autoSwitchCheck: a park on one model's week the fleet does not run", (
     expect((await w.check()).pinned).toBeUndefined();
     expect(await w.commands()).toHaveLength(0);
   });
+
+  test("pool copy with Fable room: pinForResume overlays the holder's meter and keeps the pin", async () => {
+    const t = convexTest(schema, allModules);
+    const ids = await t.run(async (ctx) => {
+      const user = await ctx.db.insert("users", { name: "Alex" } as any);
+      await ctx.db.insert("api_tokens", { user_id: user, token_hash: await hashToken(TOKEN), name: "cli", created_at: T0, last_used_at: T0 } as any);
+      // Holder device owns the account and reports its Fable meter (22%).
+      await ctx.db.insert("devices", {
+        user_id: user, device_id: "holder", label: "Holder Mac", platform: "darwin", last_seen: Date.now(),
+        cc_accounts: {
+          active_email: "adanovagreen@example.com",
+          profiles: [{ name: "adanovagreen", email: "adanovagreen@example.com", usage: usage(11, 22), setup_token: TOKEN_META }],
+        },
+      } as any);
+      const share = await ctx.db.insert("account_shares", {
+        user_id: user, email: "adanovagreen@example.com", holder_device_id: "holder", shared_at: T0 - HOUR,
+      } as any);
+      // Drawer device runs on a Fable-100% fleet store and holds the roomy account as a pool copy with no local meter.
+      await ctx.db.insert("devices", {
+        user_id: user, device_id: "studio", label: "Mac Studio", platform: "darwin", last_seen: Date.now(),
+        cc_auto_switch: true,
+        cc_accounts: {
+          fleet_store: true, launch_profile: "pool-spent", active_email: "spent@example.com", active_since: T0 - 24 * HOUR,
+          profiles: [
+            { name: "pool-spent", email: "spent@example.com", usage: usage(70, 100), setup_token: TOKEN_META },
+            { name: "pool-adanovagreen", email: "adanovagreen@example.com", pool_share_id: String(share), setup_token: TOKEN_META },
+          ],
+        },
+      } as any);
+      const conv = (session: string, model: string, extra: Record<string, unknown> = {}) => ctx.db.insert("conversations", {
+        user_id: user, session_id: session, agent_type: "claude_code", status: "active", owner_device_id: "studio",
+        model, started_at: T0 - HOUR, updated_at: T0 - 30_000, message_count: 4, ...extra,
+      } as any);
+      await conv("s-opus-1", OPUS);
+      await conv("s-opus-2", OPUS);
+      const fable = await conv("s-fable", FABLE, {
+        pending_api_error: true, pending_api_error_kind: "limit", pending_api_error_at: T0 - 60_000,
+      });
+      await ctx.db.insert("messages", { conversation_id: fable, role: "assistant", content: FABLE_BANNER, timestamp: T0 - 60_000 } as any);
+      return { user, fable };
+    });
+    const res = await t.mutation(internal.accountSwitch.autoSwitchCheck, { user_id: ids.user }) as any;
+    expect(res).toMatchObject({ acted: "model_pin", pinned: [{ conversation_id: ids.fable, profile: "pool-adanovagreen", family: "fable" }] });
+    // Before the poolUsageOverlay fix, pinForResume saw usage=undefined on pool-adanovagreen
+    // and dropped the pin back onto the Fable-100% fleet store (cc_account: null).
+    const resumed = await t.mutation(api.accountSwitch.pinForResume, { api_token: TOKEN, conversation_id: ids.fable, device_id: "studio" });
+    expect(resumed).toEqual({ cc_account: "pool-adanovagreen", cc_account_auto: true });
+    const after = await t.run((ctx) => ctx.db.get(ids.fable)) as any;
+    expect(after.cc_account).toBe("pool-adanovagreen");
+  });
+
+  test("non-Claude sessions do not dilute the Claude model majority", async () => {
+    const t = convexTest(schema, allModules);
+    const ids = await t.run(async (ctx) => {
+      const user = await ctx.db.insert("users", { name: "Alex" } as any);
+      await ctx.db.insert("devices", {
+        user_id: user, device_id: "studio", label: "Mac Studio", platform: "darwin", last_seen: Date.now(),
+        cc_auto_switch: true,
+        cc_accounts: {
+          active_email: "studiomgmt@example.com", active_since: T0 - 24 * HOUR,
+          profiles: [profile("studiomgmt", usage(70, 100)), profile("adanovagreen", usage(11, 22))],
+        },
+      } as any);
+      for (let i = 0; i < 4; i++) {
+        await ctx.db.insert("conversations", {
+          user_id: user, session_id: `ag-${i}`, agent_type: "antigravity", status: "active", owner_device_id: "studio",
+          model: "gemini-neon", started_at: T0 - HOUR, updated_at: T0 - 30_000, message_count: 4,
+        } as any);
+      }
+      const fable = await ctx.db.insert("conversations", {
+        user_id: user, session_id: "s-fable", agent_type: "claude_code", status: "active", owner_device_id: "studio",
+        model: FABLE, cc_account: "studiomgmt", cc_account_auto: true, started_at: T0 - HOUR, updated_at: T0 - 30_000, message_count: 4,
+        pending_api_error: true, pending_api_error_kind: "limit", pending_api_error_at: T0 - 60_000,
+      } as any);
+      await ctx.db.insert("messages", { conversation_id: fable, role: "assistant", content: FABLE_BANNER, timestamp: T0 - 60_000 } as any);
+      return { user, fable };
+    });
+    // Only Claude session runs Fable, so the fleet itself switches rather than treating Fable as a minority.
+    const res = await t.mutation(internal.accountSwitch.autoSwitchCheck, { user_id: ids.user }) as any;
+    expect(res).toMatchObject({ acted: "switch", profile: "adanovagreen" });
+  });
 });
 
 describe("resumePinFor with a model-room pin", () => {
