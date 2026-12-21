@@ -28,6 +28,8 @@ export function temporaryPlan(sessionIds: ReadonlyArray<string>): PurgeNode[] {
   const bySession = (table: string, index: string): PurgeNode[] => sessionIds.map((sid) => ({ table, index, field: "session_id", value: () => sid }));
   return [
     ...shared,
+    // The observer's suggestions: derived from the session, no inbox row. Every other card is a trace, and the delete never runs over one.
+    { table: "session_decisions", index: "by_conversation_status", field: "conversation_id", value: idOf, then: { field: "status", value: () => "suggested" } },
     { table: "notifications", index: "by_recipient_conversation", field: "recipient_user_id", value: userOf, then: { field: "conversation_id", value: idOf } },
     ownerRows("bookmarks", "by_user_conversation"),
     ownerRows("inbox_hides", "by_user_conversation"),

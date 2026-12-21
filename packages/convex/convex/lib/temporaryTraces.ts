@@ -12,6 +12,9 @@ const first = async (ctx: Ctx, table: string, index: string, field: string, valu
 
 const ARMED = new Set(["scheduled", "running", "paused"]);
 const QUEUED = ["pending", "injected", "held"];
+// Every status of a decision card but the observer's own suggestion: that one is derived from the session, written with no
+// inbox row (lib/askObserver), and goes with it (lib/temporaryPurge).
+const CARD_STATUSES = ["pending", "answered", "dismissed", "withdrawn", "checking"];
 
 /** Every session id the conversation has held, current first. */
 export function sessionIdsOf(conv: { session_id?: string }, extra: ReadonlyArray<string | undefined> = []): string[] {
@@ -69,6 +72,9 @@ export async function traceOf(ctx: Ctx, conv: Doc<"conversations">, earlierSessi
   if (await first(ctx, "agent_tasks", "by_created_by_conversation", "created_by_conversation_id", id)) return "task";
   const originated = await ctx.db.query("agent_tasks").withIndex("by_originating_conversation", (q: any) => q.eq("originating_conversation_id", id)).take(50);
   if (originated.length) return originated.some((t: any) => ARMED.has(t.status)) ? "schedule" : "task";
+  for (const status of CARD_STATUSES) {
+    if (await ctx.db.query("session_decisions").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", id).eq("status", status)).first()) return "decision";
+  }
   if (await first(ctx, "plans", "by_created_from_conversation_id", "created_from_conversation_id", id)) return "plan";
   if (await first(ctx, "docs", "by_conversation_id", "conversation_id", id)) return "doc";
   if (await first(ctx, "docs", "by_first_linked_conversation", "first_linked_conversation", id)) return "doc";

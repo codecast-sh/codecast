@@ -20,6 +20,7 @@
 // Approval cards count against no open-card cap: codecast has none per person (a role's caps.cards counts runs).
 import type { Doc, Id } from "../_generated/dataModel";
 import { nextShortId } from "../counters";
+import { makePermanent } from "./accessKeys";
 import { syncDecisionInbox } from "./decisionInbox";
 import { enqueuePendingMessage } from "../pendingMessages";
 import { findConversationByAnyRef } from "../conversationSessionLookup";
@@ -290,6 +291,7 @@ export async function postApprovalCard(ctx: { db: any }, a: {
     change.url,
   ].filter(Boolean).join("\n\n");
   const short_id = await nextShortId(ctx.db as any, "sd");
+  await makePermanent(ctx, conversation._id, "decision");
   const card_id: Id<"session_decisions"> = await ctx.db.insert("session_decisions", {
     conversation_id: conversation._id,
     session_id: conversation.session_id,

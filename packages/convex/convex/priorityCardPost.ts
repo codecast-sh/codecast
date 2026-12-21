@@ -12,7 +12,7 @@ import { wallClock, wallTimeIn } from "@codecast/shared/time";
 import { isClosedSession, isHostedAgentType, isNestedIdentity, isRunLog } from "@codecast/shared/contracts";
 import { nextShortId } from "./counters";
 import { syncDecisionInbox } from "./lib/decisionInbox";
-import { parseWorkspaceKey } from "./lib/accessKeys";
+import { makePermanent, parseWorkspaceKey } from "./lib/accessKeys";
 import { activeGroup } from "./lib/priorityGroup";
 import { sessionVisibility } from "./lib/prioritySessionVisibility";
 import { cardContext, cardQuestion, declinedFromCorrections, dropRepeats, withCreatedIds, type CardDraft } from "./lib/priorityCardPass";
@@ -203,6 +203,7 @@ export async function postPriorityCard(
   const titleOf = (priority: string) => draft.groups.find((g) => g.priority === priority)?.title ?? priority;
   const ws = parseWorkspaceKey(run.workspace);
   const short_id = await nextShortId(ctx.db, "sd");
+  await makePermanent(ctx, asker._id, "decision");
   const id: Id<"session_decisions"> = await ctx.db.insert("session_decisions", {
     conversation_id: asker._id,
     session_id: asker.session_id,
