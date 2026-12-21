@@ -10,7 +10,7 @@ import { linkFromPlan, linkFromStart } from "./lib/priorityLinks";
 import { readerFor } from "./lib/priorityAccess";
 import { isTeamMember } from "./privacy";
 import { addConversationToWorkItem } from "./conversationLinks";
-import { canAccessPlan, canAccessTask, workspaceForConversation, workspaceForResource, workspacesMatch } from "./lib/access";
+import { canAccessPlan, canAccessTask, makePermanent, workspaceForConversation, workspaceForResource, workspacesMatch } from "./lib/access";
 
 export type HandlerCtx = { db: any; storage?: any; runMutation?: any; runQuery?: any };
 
@@ -95,6 +95,8 @@ export async function linkConversationToObject(
     if (!doc || doc.user_id.toString() !== userId.toString()) return;
     const existing = doc.related_conversation_ids || (doc.conversation_id ? [doc.conversation_id] : []);
     if (!existing.some((id: any) => id.toString() === conversationId.toString())) {
+      // The array is no indexed pointer past its first entry: the session is permanent from the moment it is listed.
+      await makePermanent(ctx, conversationId, "doc");
       await ctx.db.patch(objectId as Id<"docs">, {
         related_conversation_ids: [...existing, conversationId],
       });

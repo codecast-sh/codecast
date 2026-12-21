@@ -34,6 +34,10 @@ export function temporaryPlan(sessionIds: ReadonlyArray<string>): PurgeNode[] {
     ownerRows("session_reads", "by_user_conversation"),
     ownerRows("bucket_assignments", "by_user_conversation"),
     ownerRows("session_views", "by_user_conversation"),
+    // Notifications that name the session as their entity (the polymorphic entity_id), and every subscription to it: the
+    // owner's watch setting, and a row of anyone else, found by the entity alone.
+    { table: "notifications", index: "by_recipient_entity", field: "recipient_user_id", value: userOf, then: { field: "entity_id", value: (p) => String(p._id) } },
+    { table: "entity_subscriptions", index: "by_entity", field: "entity_type", value: () => "conversation", then: { field: "entity_id", value: (p) => String(p._id) } },
     { table: "mcp_calls", index: "by_conversation", field: "conversation_id", value: idOf },
     ...bySession("stable_context_spool", "by_session_id"),
     ...bySession("session_metrics", "by_session_collected"),

@@ -19,7 +19,8 @@ export function sessionIdsOf(conv: { session_id?: string }, extra: ReadonlyArray
 }
 
 /** Someone besides the runner can reach the session: another person's owner row, a team owning it, a different
- *  owner on the row, a read grant (an @mention, a bring-in) or a guest of its share link. Each is a person who would
+ *  owner on the row, a read grant (an @mention, a bring-in), a guest of its share link or another person's subscription to
+ *  it (the owner's own is purged with the session, lib/temporaryPurge). Each is a person who would
  *  find the session gone, so it is permanent. Indexed, so the sweep and the delete's last check both run it. */
 export async function teammateTrace(ctx: Ctx, conv: Doc<"conversations">): Promise<boolean> {
   const id = conv._id;
@@ -29,11 +30,16 @@ export async function teammateTrace(ctx: Ctx, conv: Doc<"conversations">): Promi
   if (await first(ctx, "session_team_owners", "by_conversation", "conversation_id", id)) return true;
   const grants = await ctx.db.query("conversation_read_grants").withIndex("by_conversation_user", (q: any) => q.eq("conversation_id", id)).take(20);
   if (grants.some((g: any) => String(g.user_id) !== String(conv.user_id))) return true;
-  return !!(await ctx.db.query("session_guests").withIndex("by_conversation_created", (q: any) => q.eq("conversation_id", id)).first());
+  if (await ctx.db.query("session_guests").withIndex("by_conversation_created", (q: any) => q.eq("conversation_id", id)).first()) return true;
+  // Someone else who follows it (watching, commenting, mentioned) would see it vanish from their list: the owner's own row is the owner's.
+  const follows = await ctx.db.query("entity_subscriptions").withIndex("by_entity", (q: any) => q.eq("entity_type", "conversation").eq("entity_id", String(id))).take(20);
+  return follows.some((s: any) => String(s.user_id) !== String(conv.user_id));
 }
 
 /** The session can be read beyond its runner through its own settings: a share link, a team that sees it (a session
- *  of a team that is not private is visible to it), a public flag or a collaborator. Marking refuses such a session. */
+ *  of a team that is not private is visible to it), a public flag or a collaborator. Marking refuses such a session.
+ *  A legacy row with a team and no `is_private` is not private: it counts as shared, so it is refused, and a session with
+ *  neither a team nor the flag is private by default. */
 export async function shareTrace(ctx: Ctx, conv: Doc<"conversations">): Promise<boolean> {
   if (conv.share_token || (await first(ctx, "collab_grants", "by_conversation", "conversation_id", conv._id))) return true;
   return conv.is_private === false || (!!conv.team_id && !conv.is_private) || (!!conv.team_visibility && conv.team_visibility !== "private");

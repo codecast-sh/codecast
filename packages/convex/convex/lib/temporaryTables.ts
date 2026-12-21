@@ -4,7 +4,8 @@
 // or conversation (a string field at any depth), and fails on a table that is
 // in none of these four lists:
 //
-//   purged   deleted with the session (the plan in temporaryPurge.ts)
+//   purged   deleted with the session (the plan in temporaryPurge.ts). A generic `entity_id` string beside an `entity_type` that can
+//            be a conversation is walked too (entity_subscriptions, notifications, the sync log)
 //   scrubbed rows that outlive the session, with its id and words taken out (lib/temporaryScrub.ts)
 //   TRACES   a row here is something outside the session that points at it,
 //            so the session is permanent instead and the delete never runs
@@ -25,7 +26,7 @@ export const TEMPORARY_TRACES: Record<string, TraceEntry> = {
   task_comments: { reason: "task", index: false, write: true, note: "a task comment written from the session" },
   agent_tasks: { reason: "task", index: true, write: true, note: "a schedule or trigger the session made or that injects into it (armed ones: reason schedule), or whose last run it was (patchTask, and the delete's check pages the owner's schedules)" },
   plans: { reason: "plan", index: true, write: true, note: "a plan made from the session or listing it in session_ids" },
-  docs: { reason: "doc", index: true, write: false, note: "a doc made from or linked to the session" },
+  docs: { reason: "doc", index: true, write: true, note: "a doc made from the session (conversation_id) or whose first link it is (first_linked_conversation); any later entry of related_conversation_ids has no index, so the link write calls makePermanent (dispatchHelpers) and the delete's check pages the owner's and the team's docs" },
   artifacts: { reason: "page", index: true, write: false, note: "a page published from the session" },
   collab_grants: { reason: "share", index: true, write: false, note: "a collaborator granted access to the session" },
   commits: { reason: "commit", index: true, write: true, note: "a commit linked to the session" },
@@ -104,4 +105,6 @@ export const TEMPORARY_KEPT: Record<string, string> = {
   change_stories: "a team's change story: names only sessions the team can read (changes.ts teamVisibleInputs), never a private one",
   task_history: "a task's change history: a session that changed a task is in its conversation_ids, a trace",
   page_state: "a published page's state: the page is a trace (artifacts)",
+  change_log: "a catch-up record per entity (entity_type conversations): the delete itself writes its delete op, which is what a returning client reads, and the row holds an id and a counter, no content",
+  sync_actions: "the sync log's action row (entity_type conversations): ids, an op and a scope key, no content, and the log is the means by which clients learn of the delete",
 };
