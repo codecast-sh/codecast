@@ -3251,6 +3251,7 @@ registerSessionParkingCommands(program, { post: cliPost, print: text => console.
 // system. See PROVIDER_KEYS / providerKeyLaunch.ts (pl-207).
 
 import { promptHiddenSecret } from "./hiddenSecret.js";
+import { ACCOUNT_COPY_AUTO_WARNING } from "./accountCopyAutoWarning.js";
 import { writeFdSync } from "./syncStdio.js";
 
 const keysCmd = program
@@ -5948,7 +5949,7 @@ registerSyncVerbs(syncCommand);
 // Every key `cast config` reads and writes: the plain settable ones, then the
 // ones with their own setter below. The help and the unknown-key error both
 // read this list, so they cannot disagree.
-const CONFIG_SETTABLE_KEYS = ["auth_token", "web_url", "user_id", "convex_url", "team_id", "excluded_paths", "claude_args", "codex_args", "browser_capture", "vault_sites", "cloud_mirror_enabled", "cloud_mirror_exclude", "cloud_mirror_include", "sync_always", "sync_never", "session_trailer", "tmux_server_per_session", "level_checkouts_enabled", "messaging_only"] as const;
+const CONFIG_SETTABLE_KEYS = ["auth_token", "web_url", "user_id", "convex_url", "team_id", "excluded_paths", "claude_args", "codex_args", "browser_capture", "vault_sites", "cloud_mirror_enabled", "cloud_mirror_exclude", "cloud_mirror_include", "sync_always", "sync_never", "session_trailer", "tmux_server_per_session", "level_checkouts_enabled", "messaging_only", "claude_account_copy_auto"] as const;
 const CONFIG_ALL_KEYS: readonly string[] = [...CONFIG_SETTABLE_KEYS, "claude_backend", "subagents.per_session", "subagents.per_machine", "check.per_machine", "check.reserve_gb", "interactive_jobs.per_machine", "local_ci.per_machine", "worktree.per_machine", "materialize.per_machine", "flow.device", "agent"];
 
 program
@@ -6240,7 +6241,7 @@ program
     const settableKeys = CONFIG_SETTABLE_KEYS;
     const sensitiveKeys = ["auth_token"];
     // Keys stored as booleans: the setter takes true/false/1/0 and rejects the rest.
-    const BOOLEAN_CONFIG_KEYS = new Set<string>(["cloud_mirror_enabled", "session_trailer", "tmux_server_per_session", "level_checkouts_enabled", "messaging_only"]);
+    const BOOLEAN_CONFIG_KEYS = new Set<string>(["cloud_mirror_enabled", "session_trailer", "tmux_server_per_session", "level_checkouts_enabled", "messaging_only", "claude_account_copy_auto"]);
     type SettableKey = (typeof settableKeys)[number];
 
     if (!settableKeys.includes(key as SettableKey)) {
@@ -6285,6 +6286,7 @@ program
 
     const displayValue = sensitiveKeys.includes(configKey) ? maskToken(value) : String(stored);
     console.log(`Updated ${configKey}: ${displayValue}`);
+    if (configKey === "claude_account_copy_auto" && stored === true) console.log(ACCOUNT_COPY_AUTO_WARNING);
   });
 
 interface Team {
