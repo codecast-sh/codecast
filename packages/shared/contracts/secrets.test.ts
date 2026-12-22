@@ -160,6 +160,10 @@ describe("validation", () => {
     expect(validatePayload("key", { value: " " })).toMatchObject({ error: expect.stringMatching(/needs a value/) });
     // Too short to redact from a transcript without blanking ordinary text.
     expect(validatePayload("key", { value: " 12345 " })).toMatchObject({ error: expect.stringMatching(/at least 6 characters/) });
+    // An unset variable a script saved.
+    for (const value of ["undefined", " null\n", "[object Object]"]) expect(validatePayload("key", { value })).toMatchObject({ error: expect.stringMatching(/value is missing/) });
+    expect(validatePayload("login", { username: "ana", password: "undefined" })).toMatchObject({ error: expect.stringMatching(/value is missing/) });
+    expect(validatePayload("key", { value: "undefined-9x" })).toEqual({ payload: { value: "undefined-9x" } });
     expect(validatePayload("login", { username: "ana", totp_seed: "jbsw y3dp ehpk 3pxp" })).toEqual({ payload: { username: "ana", totp_seed: "JBSWY3DPEHPK3PXP" } });
     const bad = validatePayload("login", { password: "hunter2-secret", totp_seed: "!!" });
     expect(bad).toMatchObject({ error: expect.stringMatching(/setup key/) });
@@ -256,6 +260,12 @@ describe("env and redaction", () => {
     expect(got).toContain("q8Z2mW9xL4vT7nB1");
     expect(got).toContain("s3cr3t!");
     expect(got).not.toContain("ana");
+  });
+
+  test("a stored word for a missing value is never redacted", () => {
+    expect(redactionValuesOf("key", { value: "undefined" })).toEqual([]);
+    expect(redactionValuesOf("login", { username: "ana", password: "undefined" })).toEqual([]);
+    expect(redactionValuesOf("file", { content: "API_TOKEN=undefined\nDB_PASSWORD=hunter2-staging\n" })).not.toContain("undefined");
   });
 
   test("prose that says password or account is not read as a .netrc", () => {
