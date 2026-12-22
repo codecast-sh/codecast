@@ -27,7 +27,7 @@
  * last modified while it ran, from the script itself (scriptRuns.ts). That a
  * file was saved during a session's command is never enough in a shared
  * checkout: the file comes back unattributed, and `unproven` names the
- * sessions whose script was running, for the caller to say. It is enough in
+ * sessions a program of whose was running, for the caller to say. It is enough in
  * two cases: a linked worktree only one session has worked in, and a path the
  * caller vouches for as the session's (`cast flow run --only <path>`).
  *
@@ -43,7 +43,7 @@ import { claudeProjectDirName } from "../projectPathResolver.js";
 import { getAllSyncRecords } from "../syncLedger.js";
 import { readLocalConversationMap } from "../localConversationMap.js";
 import { programRuns, shellWritePaths, type ProgramRun } from "./shellWrites.js";
-import { runWrote, saidWritten } from "./scriptRuns.js";
+import { LOCKFILES, runWrote, saidWritten } from "./scriptRuns.js";
 import { readSessionWrites } from "./writeLedger.js";
 
 export interface SessionEdits {
@@ -65,7 +65,7 @@ export interface Attribution {
   /** Repo-relative path -> the session that wrote it last. */
   owners: Map<string, SessionEdits>;
   sessions: SessionEdits[];
-  /** A changed file nobody is credited with -> the sessions (conversation, else session id) a script of whose was running when it was saved. */
+  /** A changed file nobody is credited with -> the sessions (conversation, else session id) a program of whose, one not known to only read, was running when it was saved. */
   unproven: Map<string, string[]>;
   scanned: number;
   tookMs: number;
@@ -91,7 +91,7 @@ export const CACHE_VERSION = 6;
  * The hash of the code that decides what a cached line credits (attributeCacheRules.test.ts). A change that moves it
  * bumps CACHE_VERSION, or, when it cannot change a credit, only this pin.
  */
-export const CACHE_RULES_HASH = "b5ca69e1a07d80a8";
+export const CACHE_RULES_HASH = "b54e09d02fcda0de";
 
 export function isMidTurn(s: Pick<SessionEdits, "status">): boolean {
   return !!s.status && MID_TURN.has(s.status);
@@ -259,7 +259,7 @@ interface ScanState {
   spans?: number[];
   /** Shell commands started from inside the root whose result has not been read yet: tool call id -> start (ms). */
   open?: Record<string, OpenCommand>;
-  /** The scripts and formatters those commands ran, each over its command's span. */
+  /** The programs those commands ran that can write files (programRuns), each over its command's span. */
   runs?: ScriptRun[];
 }
 type OpenCommand = { at: number; programs?: ProgramRun[] };
@@ -614,14 +614,20 @@ export function attributeEdits(root: string, paths: Iterable<string>, opts: { si
   const named = new Set([...sessions.values()].flatMap((s) => [...s.edits.keys()]));
   const unproven = new Map<string, string[]>();
   const alone = workedHere.size === 1 && statOf(path.join(root, ".git"))?.isFile() === true;
-  for (const p of wanted) {
+  // A lockfile goes with its manifest, so whose that is comes first.
+  const isLock = (p: string) => path.basename(p) in LOCKFILES;
+  const changedBy = (key: string) => {
+    const by = (mine: boolean) => [...sessions].filter(([k]) => (k === key) === mine).flatMap(([, s]) => [...s.edits.keys()]);
+    return { mine: by(true), theirs: by(false) };
+  };
+  for (const p of [...wanted].sort((a, b) => Number(isLock(a)) - Number(isLock(b)))) {
     if (named.has(p)) continue;
     let mtime: number;
     try { mtime = fs.lstatSync(path.join(root, p)).mtimeMs; } catch { continue; }
     if (mtime < opts.since) continue;
     const during = [...spansOf].filter(([, v]) => inSpans(v.spans, mtime));
     const ran = during.map(([key, v]) => ({ key, programs: v.runs.filter((r) => inSpans([r.from, r.to], mtime)).flatMap((r) => r.programs) })).filter((r) => r.programs.length);
-    const tied = ran.filter((r) => r.programs.some((prog) => runWrote(root, prog, p)));
+    const tied = ran.filter((r) => { const changed = changedBy(r.key); return r.programs.some((prog) => runWrote(root, prog, p, changed)); });
     const vouched = opts.vouched?.paths.includes(p) ? during.find(([, v]) => opts.vouched!.by(v.src)) : undefined;
     const writer = tied.length === 1 ? tied[0].key : vouched && (!tied.length || tied.some((r) => r.key === vouched[0])) ? vouched[0] : alone && during.length ? during[0][0] : null;
     if (writer === null) {

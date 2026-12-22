@@ -111,8 +111,8 @@ export function leftOutWhy(named: boolean, claimedBy: string | null): string {
   return "its last commit came after this session's last edit of it, and its uncommitted lines cannot be told apart as this session's (another session wrote it since, or this session's edits do not replay onto it); commit it on the branch and run with --branch to ship it";
 }
 
-/** Why a file saved while a script of the session's ran stays out: the save alone does not show the script wrote it (attribute.ts). */
-export const UNPROVEN = "it changed while a script this session ran was running, and nothing shows that script wrote it; if it did, name the file's exact path with --only";
+/** Why a file saved while a command of the session's ran stays out: the save alone does not show the command wrote it (attribute.ts). */
+export const UNPROVEN = "it changed while a command this session ran was running, and nothing shows that command wrote it; if it did, name the file's exact path with --only";
 
 /** What a refreeze held out of the change and set aside, said to the session in its next brief; empty when nothing. */
 export function heldWords(runDir: string, held: Array<{ path: string; why: string }>): string {

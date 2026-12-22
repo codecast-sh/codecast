@@ -127,8 +127,10 @@ for (const [kind, calls] of kinds) for (const [who, rows] of [
   ["another session", () => undo("u1", now - 20 * MIN)],
   ["another session before a later commit of the file", () => undo("u1", now - 35 * MIN + 1)],
   ["nobody a transcript shows", () => []],
-] as Array<[string, () => object[]]>) {
-  test(`a partial undo of what the session landed by ${kind}, made by ${who}, is not its change`, async () => {
+] as Array<[string, () => object[]]>) for (const color of ["auto", "always"]) {
+  test(`a partial undo of what the session landed by ${kind}, made by ${who}, is not its change (color.ui=${color})`, async () => {
+    // Coloured git output reads as no diff at all.
+    git(now, "config", "color.ui", color);
     const commit = (at: number, text: string) => { put("cfg.ts", text, at); git(at, "add", "cfg.ts"); git(at, "commit", "-q", "-m", "cfg", "--", "cfg.ts"); };
     commit(now - 50 * MIN, CFG);
     commit(now - 36 * MIN, LANDED);
@@ -177,4 +179,37 @@ test("an undo of a landed line is seen however short the line is", async () => {
     ...call("w1", "Write", { file_path: path.join(root, "own.ts"), content: "mine\n" }, now, now),
   ]);
   expect((await previewSessionChange(root, ME, null, { fetch: false })).paths).toEqual(["own.ts"]);
+});
+
+/** A package.json and its lockfile committed, then a command of the session's that rewrote some of them. */
+async function afterCommand(command: string, wrote: string[], mine: object[] = [], theirs: object[] = []) {
+  const files = ["package.json", "bun.lock", "web/package.json", "__snapshots__/a.snap", "gen/out.txt"];
+  files.forEach((f) => put(f, "{}\n", now - 50 * MIN));
+  git(now - 50 * MIN, "add", "-A", "--", ...files);
+  git(now - 50 * MIN, "commit", "-q", "-m", "deps", "--", ...files);
+  wrote.forEach((f) => put(f, `{ "x": 1 }\n`, now - 10 * MIN + 2_000));
+  put("own.ts", "mine\n", now);
+  transcript(ME, [...mine, ...call("c1", "Bash", { command }, now - 10 * MIN, now - 10 * MIN + 5_000), ...call("w1", "Write", { file_path: path.join(root, "own.ts"), content: "mine\n" }, now, now)]);
+  transcript(OTHER, theirs);
+  const change = await previewSessionChange(root, ME, null, { fetch: false });
+  return { paths: change.paths, leftOut: change.leftOut.map((l) => l.path) };
+}
+const edited = (id: string, rel: string) => call(id, "Edit", { file_path: path.join(root, rel), old_string: "{}", new_string: "{ }" }, now - 12 * MIN, now - 12 * MIN + 100);
+
+// Each case is a test of its own: attribution reads only what a transcript appended, so one rewritten keeps its old credits.
+type Case = [string, string, string[], string[], string[], { mine?: string[]; theirs?: string[] }?];
+const cases: Case[] = [
+  ["an install takes the lockfile of the manifest the session edited", "bun install", ["bun.lock", "package.json"], ["bun.lock", "own.ts", "package.json"], [], { mine: ["package.json"] }],
+  ["an added package takes the manifest and the lockfile", "bun add zod", ["bun.lock", "package.json"], ["bun.lock", "own.ts", "package.json"], []],
+  ["a package added in a workspace member takes the root's lockfile", "cd web && bun add zod", ["bun.lock", "web/package.json"], ["bun.lock", "own.ts", "web/package.json"], []],
+  // The lockfile then holds another session's dependency change.
+  ["an install after only another session's manifest edit leaves the lockfile out", "bun install", ["bun.lock", "web/package.json"], ["own.ts"], ["bun.lock"], { theirs: ["web/package.json"] }],
+  ["an install after both sessions' manifest edits leaves the lockfile out", "bun install", ["bun.lock", "package.json", "web/package.json"], ["own.ts", "package.json"], ["bun.lock"], { mine: ["package.json"], theirs: ["web/package.json"] }],
+  ["an install after nobody's manifest edit leaves the lockfile out", "bun install", ["bun.lock"], ["own.ts"], ["bun.lock"]],
+  ...["bun test -u", "make gen", "cargo fmt", "npx convex codegen"].map((c): Case => [`a file saved while \`${c}\` ran is left out by name`, c, ["__snapshots__/a.snap", "gen/out.txt"], ["own.ts"], ["__snapshots__/a.snap", "gen/out.txt"]]),
+  ...["sleep 4", "grep -rn x .", "bun test"].map((c): Case => [`a file saved while \`${c}\` ran is nothing to name`, c, ["gen/out.txt"], ["own.ts"], []]),
+];
+for (const [name, command, wrote, paths, leftOut, by] of cases) test(name, async () => {
+  const edits = (rels: string[] = []) => rels.flatMap((rel, k) => edited(`p${k}`, rel));
+  expect(await afterCommand(command, wrote, edits(by?.mine), edits(by?.theirs))).toEqual({ paths, leftOut });
 });
