@@ -28,6 +28,7 @@ import {
   rideLeadPlacements,
   rowLastTurnAllowsPark,
   rowHeartbeatAliveAt,
+  rowToolCallOpenAt,
   selectWorkingSet,
   userRestOf,
   type InboxBucket,
@@ -40,6 +41,7 @@ import {
   type WorkingSetWindow,
   type WorkStateInput,
 } from "./inboxProjection";
+import { SUBAGENT_TOOL_CALL_CAP_MS } from "./subagentProducing";
 
 // How long a server-seen "wait" or "run" (conversations.parked_wake_kind)
 // vouches for a quiet session: a wait settles on a webhook or a job that can be
@@ -55,8 +57,11 @@ export const PARKED_WAKE_TTL_MS = 72 * 60 * 60 * 1000;
 // cannot exist on one side only.
 export function rowLiveDeadlines(row: LiveFactsRow): Array<number | null> {
   const u = row.updated_at;
+  const toolAt = rowToolCallOpenAt(row);
   return [
     u + AGENT_IDLE_GRACE_MS,
+    // An open tool call no longer counting as work on a row with no status (isSessionIdle).
+    toolAt != null ? toolAt + SUBAGENT_TOOL_CALL_CAP_MS : null,
     u + HEARTBEAT_ALIVE_MS,
     u + STATUS_TRUST_TTL_MS,
     row.agent_status_updated_at != null ? row.agent_status_updated_at + AGENT_IDLE_GRACE_MS : null,
