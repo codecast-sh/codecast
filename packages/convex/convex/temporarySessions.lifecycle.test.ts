@@ -5,7 +5,7 @@ import { api, internal } from "./_generated/api";
 import { GRACE_MS, deleteTemporarySessionRows } from "./lib/temporarySessions";
 import { isDeletedSession } from "./lib/deletedSessions";
 import { makePermanent } from "./lib/accessKeys";
-import { HOUR, convOf, live, phase, row, rowOf, setup, sweep, temporary, due } from "./temporarySessions.testkit";
+import { HOUR, convOf, live, phase, row, rowOf, setup, sweep, temporary, due, markNow } from "./temporarySessions.testkit";
 
 const reread = (w: any, sessionId: string) => w.as(w.me).mutation(api.conversations.createConversation, { user_id: w.me, agent_type: "claude_code", session_id: sessionId } as any);
 
@@ -125,7 +125,7 @@ describe("marking again", () => {
 
     const kept = await temporary(w, 60_000);
     await w.as(w.me).mutation(api.sessionDelete.keepTemporary, { conversation_id: kept });
-    expect(await w.as(w.me).mutation(api.sessionDelete.markTemporary, { conversation_id: kept })).toMatchObject({ phase: "active" });
+    expect(await markNow(w, kept)).toMatchObject({ phase: "active" });
   });
 });
 

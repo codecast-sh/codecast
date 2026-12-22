@@ -10,8 +10,8 @@ import { CONVERSATION_ROW_TABLES, conversationRowEffects } from "./lib/conversat
 import { dropPrioritySession } from "./lib/prioritySessionCount";
 import { isRegulatedTeam } from "./lib/accessLog";
 import { mayDeleteRegulated, startDeletion } from "./regulatedDeletion";
-import { pressApplied, pressIsStale, withPress, type Press } from "./lib/temporaryPress";
-import { DEFAULT_IDLE_MS, MAX_IDLE_MS, MIN_IDLE_MS, PURGE_LEASE_MS, deleteTemporarySessionRows, expireTemporary, idleMsFor, keepTemporary as keepTemporarySession, markTemporary as markTemporarySession } from "./lib/temporarySessions";
+import { pressApplied, withPress, type Press } from "./lib/temporaryPress";
+import { DEFAULT_IDLE_MS, agentIsRunning, MAX_IDLE_MS, MIN_IDLE_MS, PURGE_LEASE_MS, deleteTemporarySessionRows, expireTemporary, idleMsFor, keepTemporary as keepTemporarySession, markTemporary as markTemporarySession } from "./lib/temporarySessions";
 import { temporaryRowOf } from "./lib/accessKeys";
 
 // Deleting a session removes it for everyone: the agent is torn down like a
@@ -21,6 +21,7 @@ import { temporaryRowOf } from "./lib/accessKeys";
 // daemon from recreating it from the transcript still on the owner's machine.
 
 const PURGE_BUDGET = 1000;
+const KEPT_FEED = 300;
 
 export const purgeConversationRows = internalMutation({
   args: { conversation_id: v.string() },
@@ -147,7 +148,8 @@ async function ownTemporaryRow(ctx: any, conversationId: Id<"conversations">) {
 }
 
 /** The press of the button (lib/temporaryPress): absent from a client older than the field, which is then applied as before. */
-const pressArg = v.optional(v.object({ id: v.string(), at: v.number(), after: v.optional(v.string()) }));
+const witness = v.optional(v.union(v.number(), v.null()));
+const pressArg = v.optional(v.object({ id: v.string(), after: v.optional(v.string()), kept: witness, messages: witness, revived: witness }));
 
 export const markTemporary = mutation({
   args: { conversation_id: v.id("conversations"), press: pressArg },
@@ -166,7 +168,7 @@ export const keepTemporary = mutation({
   handler: async (ctx, args) => {
     const { userId, row } = await ownTemporaryRow(ctx, args.conversation_id);
     const kept = await keepTemporarySession(ctx, userId, row, args.press as Press | undefined);
-    return { phase: kept.ignored ? ((await ctx.db.get(row._id))?.phase ?? "permanent") : ("permanent" as const), ...(kept.ignored ? { ignored: true as const } : {}) };
+    return { phase: kept.ignored ? ((await ctx.db.get(row._id))?.phase ?? "permanent") : ("permanent" as const), ...(kept.ignored ? { ignored: true as const } : {}), ...(kept.kept_at !== undefined ? { kept_at: kept.kept_at } : {}) };
   },
 });
 
@@ -178,17 +180,30 @@ export const deleteTemporaryNow = mutation({
     const { row: found } = await ownTemporaryRow(ctx, args.conversation_id);
     let row = found;
     const press = args.press as Press | undefined;
-    if (row.phase === "permanent") return { status: "permanent" as const, reason: row.permanent_reason };
-    if (row.phase === "expired" || row.phase === "deleting") return { status: "expired" as const, delete_at: row.delete_at };
-    // An active row: a Delete now this row applied before, or one older than the new message that revived the session, is sent again.
-    // It must not hide the session again and restart its day, so the answer says the session is live (the window settles to it).
-    if (pressApplied(row, press) || pressIsStale(press, row.revived_at, Date.now())) return { status: "revived" as const };
-    if (press) {
-      await ctx.db.patch(row._id, { presses: withPress(row, press) });
-      row = (await ctx.db.get(row._id)) as Doc<"temporary_sessions">;
+    // Kept, or made permanent by what points at it: remembered, so that this press sent again after the person marked the session
+    // temporary once more is not read as a new decision to delete it.
+    if (row.phase === "permanent") {
+      if (press && !pressApplied(row, press)) await ctx.db.patch(row._id, { presses: withPress(row, press) });
+      return { status: "permanent" as const, reason: row.permanent_reason };
     }
-    const outcome = await expireTemporary(ctx, row, Date.now(), { force: true });
+    if (row.phase === "expired" || row.phase === "deleting") return { status: "expired" as const, delete_at: row.delete_at };
+    // An active row. A Delete now this row applied before, sent again after a new message revived the session, must not hide it again.
+    if (pressApplied(row, press)) return { status: "revived" as const, replay: true as const };
+    const conv = await ctx.db.get(row.conversation_id);
+    const now = Date.now();
+    // A session whose agent still runs is busy, whatever the press saw: a lost "busy" answer sent again says busy again.
+    if (conv && conv.agent_type !== "codecast" && await agentIsRunning(ctx, conv, now, { recentWrites: false })) return { status: "busy" as const };
+    // The person looked at a session with `messages` messages and a revival stamp of `revived` (lib/temporaryPress): a newer message
+    // or revival is work they have not seen, and Delete now would hide it. The press is remembered, so its replay is silent.
+    const seenMessages = typeof press?.messages === "number" ? press.messages : -1;
+    if ((conv?.message_count ?? 0) > seenMessages || (row.revived_at ?? 0) > (press?.revived ?? 0)) {
+      if (press) await ctx.db.patch(row._id, { presses: withPress(row, press) });
+      return { status: "revived" as const };
+    }
+    const outcome = await expireTemporary(ctx, row, now, { force: true });
     const after = await ctx.db.get(row._id) as Doc<"temporary_sessions"> | null;
+    if (outcome === "expired" && press && after) await ctx.db.patch(row._id, { presses: withPress(after, press), last_press: { id: press.id, ...(after.kept_at !== undefined ? { kept_at: after.kept_at } : {}) } });
+    else if (outcome === "permanent" && press && after) await ctx.db.patch(row._id, { presses: withPress(after, press) });
     return { status: outcome === "expired" ? ("expired" as const) : outcome === "permanent" ? ("permanent" as const) : ("busy" as const), delete_at: after?.delete_at, reason: after?.permanent_reason };
   },
 });
@@ -286,9 +301,12 @@ export const listTemporary = query({
     // Only the notices still waiting: every committing session leaves a permanent row of its own (never_temporary, kept), and reading
     // the newest permanent rows would let those hide an older notice. A row written before the index reads the same: its filter below stays.
     const pending = ctx.db.query("temporary_sessions").withIndex("by_user_phase_notice", (q) => q.eq("user_id", userId).eq("phase", "permanent").eq("notice_seen_at", undefined)).order("desc").take(100);
-    const [active, expired, permanent] = await Promise.all([phaseRows("active", 200), phaseRows("expired", 100), pending]);
+    // The newest Keeps: a Make temporary names the stamp of the Keep its window saw (lib/temporaryPress), so a window holds the stamps
+    // of the sessions it may mark again. One it does not hold (an older Keep) is told on the first press and learns the stamp then.
+    const kept = ctx.db.query("temporary_sessions").withIndex("by_user_phase_kept", (q) => q.eq("user_id", userId).eq("phase", "permanent")).order("desc").take(KEPT_FEED);
+    const [active, expired, permanent, keptRows] = await Promise.all([phaseRows("active", 200), phaseRows("expired", 100), pending, kept]);
     const out: Record<string, unknown>[] = [];
-    for (const row of active) out.push({ _id: String(row.conversation_id), conversation_id: row.conversation_id, phase: "active", created_at: row.created_at });
+    for (const row of active) out.push({ _id: String(row.conversation_id), conversation_id: row.conversation_id, phase: "active", created_at: row.created_at, revived_at: row.revived_at });
     for (const row of expired) {
       const conv = await ctx.db.get(row.conversation_id);
       if (!conv) continue;
@@ -300,6 +318,10 @@ export const listTemporary = query({
     for (const row of permanent) {
       if (row.never_temporary || row.permanent_reason === "kept" || row.notice_seen_at !== undefined) continue;
       out.push({ _id: String(row.conversation_id), conversation_id: row.conversation_id, phase: "permanent", created_at: row.created_at, permanent_reason: row.permanent_reason ?? "other" });
+    }
+    for (const row of keptRows) {
+      if (row.permanent_reason !== "kept" || row.kept_at === undefined) continue;
+      out.push({ _id: String(row.conversation_id), conversation_id: row.conversation_id, phase: "kept", created_at: row.created_at, kept_at: row.kept_at });
     }
     return out;
   },

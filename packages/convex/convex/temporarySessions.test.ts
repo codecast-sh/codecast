@@ -13,7 +13,7 @@ import { conversationFromSessionTrailer } from "./lib/gitRefs";
 import { insertDecision } from "./decisions";
 import { patchConversationVisibility } from "./lib/conversationVisibility";
 
-import { HOUR, convOf, live, phase, row, rowOf, seedTree, setup, sweep, temporary, type Seeded, type World } from "./temporarySessions.testkit";
+import { HOUR, convOf, live, phase, row, rowOf, seedTree, setup, sweep, temporary, type Seeded, type World, deleteNow } from "./temporarySessions.testkit";
 
 describe("marking", () => {
   test("a temporary session is locked private, owner only, and refused when something already points at it", async () => {
@@ -82,7 +82,7 @@ describe("idle expiry", () => {
     await sweep(w.t);
     expect(await phase(w.t, conv)).toBe("active");
     expect((await w.t.run((ctx: any) => ctx.db.get(turn))).status).toBe("running");
-    expect(await w.as(w.me).mutation(api.sessionDelete.deleteTemporaryNow, { conversation_id: conv })).toMatchObject({ status: "expired" });
+    expect(await deleteNow(w, conv)).toMatchObject({ status: "expired" });
     expect((await w.t.run((ctx: any) => ctx.db.get(turn))).status).not.toBe("running");
   });
 
@@ -156,10 +156,10 @@ describe("Keep and Delete now", () => {
     const w = await setup();
     const conv = await temporary(w, 60_000);
     const beat = await live(w, conv, "working");
-    expect(await w.as(w.me).mutation(api.sessionDelete.deleteTemporaryNow, { conversation_id: conv })).toMatchObject({ status: "busy" });
+    expect(await deleteNow(w, conv)).toMatchObject({ status: "busy" });
     expect(await phase(w.t, conv)).toBe("active");
     await w.t.run((ctx: any) => ctx.db.patch(beat, { agent_status: "idle" }));
-    const res = await w.as(w.me).mutation(api.sessionDelete.deleteTemporaryNow, { conversation_id: conv });
+    const res = await deleteNow(w, conv);
     expect(res.status).toBe("expired");
     expect(res.delete_at).toBeGreaterThan(Date.now() + GRACE_MS - 60_000);
     expect(await convOf(w.t, conv)).not.toBeNull();
@@ -275,7 +275,7 @@ describe("what makes a session permanent", () => {
     const w = await setup();
     const conv = await temporary(w, 60_000);
     await w.t.run((ctx: any) => row(ctx, "plans", { created_from_conversation_id: conv }));
-    expect(await w.as(w.me).mutation(api.sessionDelete.deleteTemporaryNow, { conversation_id: conv })).toMatchObject({ status: "permanent", reason: "plan" });
+    expect(await deleteNow(w, conv)).toMatchObject({ status: "permanent", reason: "plan" });
   });
 });
 

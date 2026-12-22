@@ -4,9 +4,11 @@ import { describe, expect, test } from "bun:test";
 import { api } from "./_generated/api";
 import { temporaryExpiresAt } from "@codecast/shared/contracts/temporarySessions";
 import { makePermanent } from "./lib/accessKeys";
-import { HOUR, convOf, phase, row, rowOf, setup, sweep, temporary } from "./temporarySessions.testkit";
+import { HOUR, convOf, phase, pressNow, row, rowOf, setup, sweep, temporary } from "./temporarySessions.testkit";
 
-const dispatch = (w: Awaited<ReturnType<typeof setup>>, action: string, ...args: unknown[]) => w.as(w.me).mutation(api.dispatch.dispatch, { action, args } as any);
+// The press a window sends names what it looked at (lib/temporaryPress): the controls here press a session as it is now.
+const dispatch = async (w: Awaited<ReturnType<typeof setup>>, action: string, ...args: unknown[]) =>
+  w.as(w.me).mutation(api.dispatch.dispatch, { action, args, ...(action === "deleteTemporaryNow" || action === "markTemporary" ? { result: { press: await pressNow(w, args[0]) } } : {}) } as any);
 
 describe("listTemporary", () => {
   test("lists each phase once: active, expired with what the view shows, and a permanent session's notice until dismissed", async () => {
@@ -42,15 +44,16 @@ describe("listTemporary", () => {
     expect((await w.as(w.me).query(api.sessionDelete.listTemporary, {})).map((r: any) => r.conversation_id)).toEqual([traced]);
   });
 
-  test("a kept session, another person's session and a signed-out caller get nothing", async () => {
+  test("a kept session is the stamp of its Keep, and another person's session and a signed-out caller get nothing", async () => {
     const w = await setup();
     const kept = await temporary(w, 10 * 60_000);
     await w.as(w.me).mutation(api.sessionDelete.keepTemporary, { conversation_id: kept });
-    expect(await w.as(w.me).query(api.sessionDelete.listTemporary, {})).toEqual([]);
+    // A Keep is not a row to draw: it is the stamp a Make temporary must name (lib/temporaryPress), as a row of its own phase.
+    expect(await w.as(w.me).query(api.sessionDelete.listTemporary, {})).toMatchObject([{ conversation_id: kept, phase: "kept", kept_at: expect.any(Number) }]);
     const mine = await temporary(w, 10 * 60_000);
     expect(await w.as(w.mate).query(api.sessionDelete.listTemporary, {})).toEqual([]);
     expect(await w.t.query(api.sessionDelete.listTemporary, {})).toEqual([]);
-    expect((await w.as(w.me).query(api.sessionDelete.listTemporary, {})).map((r: any) => r.conversation_id)).toEqual([mine]);
+    expect((await w.as(w.me).query(api.sessionDelete.listTemporary, {})).map((r: any) => r.conversation_id).sort()).toEqual([kept, mine].map(String).sort());
   });
 });
 

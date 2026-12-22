@@ -6,7 +6,7 @@ import { hashToken } from "./apiTokens";
 import { fullTraceCheck } from "./lib/temporaryFullTrace";
 import { RETURN_WAIT_MS, reapableRows } from "./lib/temporaryHold";
 import { MARK_CHECK_BUDGET } from "./lib/temporarySessions";
-import { HOUR, convOf, live, phase, row, rowOf, setup, sleep, sweep, temporary, due, type World } from "./temporarySessions.testkit";
+import { HOUR, convOf, live, phase, row, rowOf, setup, sleep, sweep, temporary, due, type World, deleteNow } from "./temporarySessions.testkit";
 
 const kills = (w: World) => w.t.run(async (ctx: any) => (await ctx.db.query("daemon_commands").collect()).filter((c: any) => c.command === "kill_session"));
 const reap = async (w: World) => { await w.t.mutation(internal.managedSessions.reapStaleManagedSessions, {}); };
@@ -84,7 +84,7 @@ describe("item 1: a machine that wakes mid-turn keeps its session until its sess
     const conv = await temporary(w, 3 * HOUR, { owner_device_id: "laptop" });
     await live(w, conv, "working", 2 * HOUR);
     await device(w, Date.now() - 1000);
-    expect(await w.as(w.me).mutation(api.sessionDelete.deleteTemporaryNow, { conversation_id: conv })).toMatchObject({ status: "busy" });
+    expect(await deleteNow(w, conv)).toMatchObject({ status: "busy" });
     expect(await phase(w.t, conv)).toBe("active");
   });
 

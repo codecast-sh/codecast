@@ -5,7 +5,7 @@ import { describe, expect, test } from "bun:test";
 import { api } from "./_generated/api";
 import { deleteTemporarySessionRows } from "./lib/temporarySessions";
 import { fullTraceCheck } from "./lib/temporaryFullTrace";
-import { HOUR, convOf, live, phase, row, rowOf, setup, sweep, temporary, type World, due } from "./temporarySessions.testkit";
+import { HOUR, convOf, live, phase, row, rowOf, setup, sweep, temporary, type World, due, deleteNow } from "./temporarySessions.testkit";
 import type { Id } from "./_generated/dataModel";
 
 const insert = (w: World, table: string, fields: Record<string, unknown>) => w.t.run((ctx: any) => row(ctx, table, fields));
@@ -222,7 +222,7 @@ describe("Delete now that ends busy", () => {
     const conv = await temporary(w, 3 * HOUR, { agent_type: "codecast" });
     await live(w, conv, "working");
     const queued = await insert(w, "assistant_turns", { conversation_id: conv, user_id: w.me, status: "queued", cost_reserved_usd: 0 });
-    expect(await w.as(w.me).mutation(api.sessionDelete.deleteTemporaryNow, { conversation_id: conv })).toMatchObject({ status: "busy" });
+    expect(await deleteNow(w, conv)).toMatchObject({ status: "busy" });
     expect(await w.t.run((ctx: any) => ctx.db.get(queued))).toMatchObject({ status: "queued" });
     expect((await convOf(w.t, conv)).temporary_expired_at).toBeUndefined();
     expect(await phase(w.t, conv)).toBe("active");
