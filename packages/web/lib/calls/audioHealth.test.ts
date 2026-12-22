@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { arriving, arrivingNow, sendFault, unheardAfter, voiceFault } from "./audioHealth";
+import { arriving, arrivingNow, sendFault, soundingNow, spokeSince, unheardAfter, voiceFault } from "./audioHealth";
 
 const probe = (over: Partial<Parameters<typeof voiceFault>[0]> = {}) => ({
   identity: "jason",
@@ -87,4 +87,34 @@ describe("sendFault", () => {
     expect(sendFault({ open: false, sender: "ended", sent: null }, 150)).toBe("ok");
     expect(sendFault({ open: true, sender: null, sent: null }, null)).toBe("ok");
   });
+});
+
+describe("soundingNow", () => {
+  test("no sound is a fault only against speech", () => {
+    expect(soundingNow(0.2, 0.2, true)).toBe(false);
+    expect(soundingNow(0.2, 0.2, false)).toBe(null);
+    // A tenth of a second at the server's own speaking threshold.
+    expect(soundingNow(0.2, 0.2 + 0.018 ** 2 * 0.1, true)).toBe(true);
+  });
+  test("nothing to compare is not silence: a first reading, a new counter, a browser that keeps none", () => {
+    expect(soundingNow(undefined, 0.2, true)).toBe(null);
+    expect(soundingNow(0.2, 0, true)).toBe(null);
+    expect(soundingNow(0.2, null, true)).toBe(null);
+  });
+});
+
+test("speech counts only when its sound must fall since the last beat", () => {
+  const spoke = (isSpeaking: boolean, began: number, trusted = 0) =>
+    spokeSince({ isSpeaking, lastSpokeAt: new Date(began) }, 7_000, 10_000, trusted);
+  // Still talking, since long before.
+  expect(spoke(true, 1_000)).toBe(true);
+  // News this fresh can be ahead of the jitter buffer.
+  expect(spoke(true, 9_800)).toBe(false);
+  // A word begun and done: well inside the beat, or maybe heard before it.
+  expect(spoke(false, 9_000)).toBe(true);
+  expect(spoke(false, 7_800)).toBe(false);
+  expect(spoke(false, 1_000)).toBe(false);
+  // Known only from before the link came back.
+  expect(spoke(true, 1_000, 5_000)).toBe(false);
+  expect(spokeSince({}, 7_000, 10_000)).toBe(false);
 });
