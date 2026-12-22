@@ -6,12 +6,13 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
+import * as path from "node:path";
 import { isolateCodecastDir, type IsolatedCodecastDir } from "./test-helpers/codecastDir.js";
 import { machineMemoryProbe, parseVmStat, type MachineMemory, type Peak } from "./watcherMemory.js";
 import { CheckFailure, summarize } from "./checkOutcome.js";
 import { EXIT_BUSY } from "./infraExit.js";
 import { pollUntil } from "./test-helpers/pollUntil.js";
-import { BIG_BUILD_BYTES, capacityFor, checkProject, coldBuildCap, coldBuildsFit, COLD_BUILDS_ENV, eventsPath, lastLogLine, listQueue, listWatchers, machineCapacity, HEAD_PATIENCE_MS, makeRoom, queueDir, RANKS_STALE_MS, ranksPath, readRanks, readWatchState, RECENT_ASK_MS, statePath, waitingJobs, writeRanks, watchDir, watcherIdentity, watchReducer, writeWatchState, type WatchState } from "./check.js";
+import { BIG_BUILD_BYTES, capacityFor, checkHome, checkProject, coldBuildCap, coldBuildsFit, COLD_BUILDS_ENV, eventsPath, lastLogLine, listQueue, listWatchers, machineCapacity, HEAD_PATIENCE_MS, makeRoom, queueDir, RANKS_STALE_MS, ranksPath, readRanks, readWatchState, RECENT_ASK_MS, statePath, waitingJobs, writeRanks, watchDir, watcherIdentity, watchReducer, writeWatchState, type WatchState } from "./check.js";
 
 let isolation: IsolatedCodecastDir;
 const realIdentity = watcherIdentity.matches;
@@ -69,6 +70,26 @@ describe("the machine wide watcher cap", () => {
     expect(readWatchState(watchDir("/tree", "busy"))).not.toBeNull();
     expect(listQueue()).toEqual([]);
   });
+
+  test("an ask behind another watcher's start stays queued: it starts once that one is up, and past its queue time says busy", async () => {
+    const lock = path.join(checkHome(), "capacity.lock");
+    fs.mkdirSync(checkHome(), { recursive: true });
+    fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, at: Date.now(), token: "another-start" }));
+    const start = (root: string, project: { name: string; tsconfig: string }) =>
+      writeWatchState(watchDir(root, project.name), { pid: process.pid, project: project.name, tsconfig: project.tsconfig, root, startedAt: Date.now(), inProgress: false, finishedAt: Date.now(), errors: 0 });
+    const outOfTime = await checkProject({ name: "late", tsconfig: "x" }, "/tree", { maxWatchers: 4, budgetMs: 1, start }).catch((err) => err);
+    expect(outOfTime).toBeInstanceOf(CheckFailure);
+    expect(outOfTime.kind).toBe("busy");
+    expect(outOfTime.message).toContain("still queued");
+    expect(outOfTime.message).not.toContain("remove");
+    expect(listQueue()).toEqual([]);
+    // Held past one whole try for the lock, then released.
+    const ask = checkProject({ name: "next", tsconfig: "x" }, "/tree", { maxWatchers: 4, start });
+    await new Promise((r) => setTimeout(r, 6_000));
+    expect(listQueue().map((t) => t.project)).toEqual(["next"]);
+    fs.rmSync(lock);
+    expect(await ask).toMatchObject({ project: "next", errors: 0, started: true });
+  }, 20_000);
 
   test("a queued ask waits past the slot's finished pass while its watcher was asked recently, and starts once that ask is old", async () => {
     const busyDir = watchDir("/tree", "busy");

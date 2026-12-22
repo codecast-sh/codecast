@@ -503,6 +503,9 @@ export function liveWords(live: Array<Pick<WatchState, "inProgress" | "askedAt" 
   return `${live.length} live watcher${live.length === 1 ? "" : "s"} in ${trees} tree${trees === 1 ? "" : "s"}: ${wanted.length} mid-pass for an ask, ${building.length - wanted.length} mid-pass with nobody waiting, ${idle.length} idle (${old.length} not asked in ${RECENT_ASK_MS / 60_000} min)`;
 }
 
+/** How long one try for the capacity lock lasts before the ask reads the queue again. */
+const CAPACITY_LOCK_WAIT_MS = 5_000;
+
 /**
  * Start the project's watcher once a slot is free and every earlier ask has
  * had its turn. An ask for a project whose watcher another asker started
@@ -596,7 +599,16 @@ export async function startWhenSlotFrees(
           return makeRoom(withHeadNeed(capacity(), machineCapacity(head.root, head.project).needBytes ?? 0), () => {}, Date.now(), opts.protect, false) !== null;
         };
         if (ahead === 0 || (ahead > 0 && fitsBehind())) {
-          const releaseCapacity = await lockFor(path.join(checkHome(), "capacity.lock"), { describe: "cast check watcher start", waitMs: Math.min(60_000, left()) });
+          // Another ask is starting its watcher, which takes tens of seconds on a loaded machine. That is one more thing
+          // to queue for: this ask keeps its place and tries again until its own queue time is up.
+          const releaseCapacity = await lockFor(path.join(checkHome(), "capacity.lock"), { describe: "cast check watcher start", waitMs: Math.min(CAPACITY_LOCK_WAIT_MS, left()) }).catch((err) => {
+            if (err instanceof CheckFailure && err.kind === "locked") return null;
+            throw err;
+          });
+          if (!releaseCapacity) {
+            if (Date.now() > queueDeadline) throw new CheckFailure(`the ${project} typecheck is still queued after ${Math.round((Date.now() - queuedSince) / 1000)}s: other asks are starting their watchers on this machine`, "busy", { live: liveWords(listWatchers()) });
+            continue;
+          }
           try {
             // The order again, under the lock every start takes: ranks.json may have changed since the read above, and
             // two asks that each read themselves first in line must not both start as the first.
