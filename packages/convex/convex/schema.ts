@@ -409,7 +409,6 @@ export default defineSchema({
     // lands as a voice message with its unread and its push.
     walkie_snoozed_until: v.optional(v.number()),
     timezone: v.optional(v.string()),
-    hide_activity: v.optional(v.boolean()),
     ...userPrivacyFields,
     // The weekly card (weeklyCards.ts): built each Monday for the week just
     // ended and offered to share. Off unless the person turns it on.
@@ -420,13 +419,6 @@ export default defineSchema({
     // the public page 404s for everyone. See privacy.ts (public visibility tier).
     username: v.optional(v.string()),
     public_profile_enabled: v.optional(v.boolean()),
-    share_session_metadata: v.optional(v.boolean()),
-    activity_visibility: v.optional(v.union(
-      v.literal("detailed"),
-      v.literal("summary"),
-      v.literal("minimal"),
-      v.literal("hidden")
-    )),
     encryption_enabled: v.optional(v.boolean()),
     encryption_master_key: v.optional(v.string()),
     sync_mode: v.optional(v.union(v.literal("all"), v.literal("selected"))),
