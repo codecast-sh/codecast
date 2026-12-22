@@ -413,12 +413,11 @@ A canvas is a snapshot of the numbers you put in it. A product number codecast a
 
 Full CSS and SVG work: grid/flex, gradients, \`<defs>\`+\`<use>\`, animations, hover states, \`<details>\`. \`data-canvas-size="wide"\` on the root uses the full screen width. \`data:\` URIs work in a canvas but bloat the message.
 
-\`\`\`bash
-cast image shot.png            # or a URL; prints a stable https URL + ready markdown (--alt "30-day overview" sets the caption; --url or --markdown prints just that line)
-cast image rm <url>            # Permanently delete your upload. The image disappears from every page that embeds it.
-\`\`\`
+Run \`cast image shot.png\` to get a stable link and Markdown. A URL works in place of the file. Set the caption with \`--alt "30-day overview"\`. Use \`--url\` or \`--markdown\` to print just that line.
 
-That URL renders everywhere: \`![alt](url)\` in a reply or message, \`<img src="url">\` in a canvas. The alt text is the caption, so write a real one. An image shows small and folds past a short height, which suits most screenshots; when its detail is the point, add a title: \`![alt](url "wide")\` spans the column and shows the whole image, \`"small"\` makes a thumbnail. Images in one paragraph sit side by side, so \`![before](u1) ![after](u2)\` reads as a comparison.
+Embed the link with \`![alt](url)\` in a reply or message, or with \`<img src="url">\` in a canvas. The alt text is the caption, so write a real one. An image shows small and folds past a short height, which suits most screenshots; when its detail is the point, add a title: \`![alt](url "wide")\` spans the column and shows the whole image, \`"small"\` makes a thumbnail. Images in one paragraph sit side by side, so \`![before](u1) ![after](u2)\` reads as a comparison.
+
+Use \`cast image rm <url>\` to permanently delete your upload. Every page that embeds it loses the image.
 
 **Charts take every Observable Plot mark and transform by name**, so fit the form to the data: \`dot\`, \`boxY\`, \`density\`, \`cell\` heatmaps, stacked \`areaY\`, \`arrow\`, \`vector\`, and on. Multi-series: \`fill\`/\`stroke\` as a field plus \`"color":{"legend":true}\`; facet with \`fx\`/\`fy\`; aggregate with transforms (\`"transform":{"kind":"binX","out":{"y":"count"}}\`, likewise \`groupX\`, \`hexbin\`, \`dodgeX\`, \`windowY\`) rather than pre-summing. \`"tip":true\` on a mark shows each value on hover. \`"y":{"grid":true}\` adds gridlines.
 

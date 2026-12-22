@@ -47,6 +47,7 @@ import { callTables } from "./callsSchema";
 import { googleOAuthTables } from "./googleOAuthSchema";
 import { mcpTables } from "./mcpSchema";
 import { mcpServerTables } from "./mcpServersSchema";
+import { uploadTables } from "./uploadsSchema";
 import { pageAppValidator } from "./lib/pageAppValidator";
 import { roleIconValidator } from "./lib/roleIconValidator";
 import { deliveryTargetValidator } from "./lib/registerOnly";
@@ -8229,20 +8230,7 @@ export default defineSchema({
     size: v.number(),
   }).index("by_artifact_version", ["artifact_id", "version", "path"]),
 
-  image_uploads: defineTable({
-    user_id: v.id("users"), storage_id: v.id("_storage"), url: v.string(), storage_uuid: v.string(),
-  }).index("by_uuid", ["storage_uuid"]).index("by_url", ["url"]).index("by_user", ["user_id"]),
-  // Bundle files a CLI uploaded ahead of its publish (POST /cli/artifacts/upload),
-  // so big files never pass through the publish action's 64 MB heap as base64.
-  // A row proves who uploaded the blob; the publish that attaches it deletes the
-  // row, and the sweep deletes blobs nobody attached.
-  artifact_uploads: defineTable({
-    user_id: v.id("users"),
-    storage_id: v.id("_storage"),
-    created_at: v.number(),
-  })
-    .index("by_storage_id", ["storage_id"])
-    .index("by_created_at", ["created_at"]),
+  ...uploadTables,
 
   // Viewer comments. A batch_id groups the comments one viewer submitted
   // together (they arrive in the publishing session as ONE message).
