@@ -151,3 +151,28 @@ describe("what the other callers get is unchanged", () => {
     expect(claudeSessionProcessAlive(dir, ID, probe([400]))).toBe(true);
   });
 });
+
+describe("a Claude of another user", () => {
+  // `alive` is a signal that EPERM turns into false; `exists` counts the process of another user as there.
+  const foreign = (start: string | null = null): ProcessProbe => ({ alive: () => false, exists: (pid) => pid === 100, startOf: () => start });
+
+  test("is alive to the cleanup, and its start time decides whether the pid is the registered one's", () => {
+    reg(100, { pid: 100, sessionId: ID, procStart: "42" });
+    expect(claudeSessionProcessState(dir, ID, foreign("42"))).toBe("alive");
+    expect(claudeSessionProcessState(dir, ID, foreign(null))).toBe("alive");
+    expect(claudeSessionProcessState(dir, ID, foreign("43"))).toBe("none");
+  });
+
+  test("the other callers, which hold work back, keep their answer", () => {
+    reg(100, { pid: 100, sessionId: ID, procStart: "42" });
+    expect(claudeSessionProcessAlive(dir, ID, foreign("42"))).toBe(false);
+  });
+
+  test("a registration with no session or one that cannot be read holds the session while such a process runs", () => {
+    reg(100, { pid: 100 });
+    expect(claudeSessionProcessState(dir, ID, foreign())).toBe("unknown");
+    fs.rmSync(path.join(dir, "100.json"));
+    reg(100, "{ not json");
+    expect(claudeSessionProcessState(dir, ID, foreign())).toBe("unknown");
+  });
+});

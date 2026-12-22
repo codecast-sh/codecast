@@ -13,6 +13,8 @@ import { execFileSync } from "./proc.js";
 // holding costs a wait where wrongly releasing starts a second copy.
 export interface ProcessProbe {
   alive(pid: number): boolean;
+  /** Whether a process with this pid exists, a process of another user (EPERM on a signal) included. The cleanup of a deleted temporary session asks this one: a Claude of another user (sudo, a shared HOME) is alive to it, and the start time tells a reused pid. Absent: `alive`. */
+  exists?(pid: number): boolean;
   /** The process's start in the form `registered` has (clock ticks, or `ps lstart` in UTC), or null when the system could not say. */
   startOf(pid: number, registered: string): string | null;
   /** This process's pid namespace (`pid:[4026531836]` from /proc/self/ns/pid), or null where there is none to read. */
@@ -34,6 +36,14 @@ const liveProcessProbe: ProcessProbe = {
       return true;
     } catch {
       return false; // ESRCH, or EPERM: another user's process under a reused pid
+    }
+  },
+  exists(pid) {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (err) {
+      return (err as NodeJS.ErrnoException)?.code === "EPERM";
     }
   },
   startOf(pid, registered) {
@@ -82,7 +92,7 @@ export function claudeSessionProcessAlive(sessionsDir: string, sessionId: string
  *  Only a `sessions` folder that is not there (ENOENT) means none. A folder that cannot be listed is unknown, and so is a
  *  `<pid>.json` that cannot be read or parsed while the pid in its name is alive (a registration being written, or a file
  *  from a Claude that is up): a dead pid in the name makes one broken old file mean nothing, so it does not hold every session
- *  for good. A registration of a Claude in another pid namespace (a container that shares the config dir) is unknown too, since
+ *  for good. A process of another user (EPERM on a signal) is alive, and its start time decides whether the pid is the registered one's. A registration of a Claude in another pid namespace (a container that shares the config dir) is unknown too, since
  *  its pid means nothing here. `claudeSessionProcessAlive` keeps its answers for its other callers, which hold work back and fail open. */
 export function claudeSessionProcessState(sessionsDir: string, sessionId: string, probe: ProcessProbe = liveProcessProbe): "alive" | "none" | "unknown" {
   let names: string[];
@@ -92,6 +102,7 @@ export function claudeSessionProcessState(sessionsDir: string, sessionId: string
     return (err as NodeJS.ErrnoException)?.code === "ENOENT" ? "none" : "unknown";
   }
   let unknown = false;
+  const exists = (pid: number) => (probe.exists ?? probe.alive).call(probe, pid);
   for (const name of names) {
     if (!/^\d+\.json$/.test(name)) continue;
     let reg: { pid?: unknown; sessionId?: unknown; procStart?: unknown; pidDomain?: unknown } | null = null;
@@ -101,12 +112,12 @@ export function claudeSessionProcessState(sessionsDir: string, sessionId: string
     } catch { /* unreadable: decided below */ }
     const namedPid = Number.parseInt(name, 10);
     if (!reg) {
-      if (probe.alive(namedPid)) unknown = true;
+      if (exists(namedPid)) unknown = true;
       continue;
     }
     // A registration that names no session (the field is missing, or is not a string) may belong to any session: while its process runs, nothing can be said.
     if (typeof reg.sessionId !== "string") {
-      if (probe.alive(typeof reg.pid === "number" ? reg.pid : namedPid)) unknown = true;
+      if (exists(typeof reg.pid === "number" ? reg.pid : namedPid)) unknown = true;
       continue;
     }
     if (reg.sessionId !== sessionId) continue;
@@ -116,7 +127,7 @@ export function claudeSessionProcessState(sessionsDir: string, sessionId: string
     }
     // A registration with no numeric pid is read by the pid in its file name, as the one without a session is.
     const pid = typeof reg.pid === "number" ? reg.pid : namedPid;
-    if (!probe.alive(pid)) continue;
+    if (!exists(pid)) continue;
     if (typeof reg.procStart !== "string") return "alive";
     const start = probe.startOf(pid, reg.procStart);
     if (start === null || sameStart(start, reg.procStart)) return "alive";
