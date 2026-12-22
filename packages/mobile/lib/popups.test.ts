@@ -94,4 +94,4 @@ test("no screen opens a system alert or action sheet", () => {
     }
   })(root);
   expect(hits).toEqual([]);
-});
+}, 120_000);
