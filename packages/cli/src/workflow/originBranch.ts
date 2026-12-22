@@ -12,6 +12,27 @@ export async function originTip(root: string, branch: string): Promise<string> {
   return git(root, ["rev-parse", "--verify", "--quiet", remoteRef]).catch(() => "");
 }
 
+/** What origin holds under `ref` now, "" when it has no such ref, or null when it cannot be asked. */
+async function askOrigin(root: string, ref: string): Promise<string | null> {
+  const said = await gitTry(root, ["ls-remote", "origin", ref]);
+  return said === null ? null : said.split(/\s/)[0];
+}
+
+/** Whether originTip would find a commit for `branch`, moving no ref: origin's branch or tag of that name, else a tip last fetched. */
+export async function originHas(root: string, branch: string): Promise<boolean> {
+  return !!(await askOrigin(root, `refs/heads/${branch}`)) || !!(await askOrigin(root, `refs/tags/${branch}`))
+    || (await gitTry(root, ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${branch}`])) !== null;
+}
+
+/** Origin's tip of `branch` now, its commits in this checkout's object store so they can be compared, no ref moved; "" when origin has no such branch, null when it cannot be read. */
+export async function originCommit(root: string, branch: string): Promise<string | null> {
+  const tip = await askOrigin(root, `refs/heads/${branch}`);
+  const here = async () => (await gitTry(root, ["cat-file", "-e", `${tip}^{commit}`])) !== null;
+  if (!tip || (await here())) return tip;
+  await gitTry(root, ["fetch", "--quiet", "--no-write-fetch-head", "--refmap=", "origin", `refs/heads/${branch}`]);
+  return (await here()) ? tip : null;
+}
+
 /**
  * Whether origin's `remote` tip of `branch` is a newer copy of `sha`, so taking it drops nothing only this checkout
  * has: `sha` is under it, or origin once held `sha` (a tip this checkout fetched or pushed, in its remote-tracking
@@ -39,6 +60,11 @@ async function heldElsewhere(root: string, branch: string, own?: string | null):
   });
 }
 
+/** Whether a run of `branch`, here at `head`, starts from origin's tip instead (branchHead). */
+export async function startsFromOrigin(root: string, branch: string, head: string, remoteTip: string, own?: string | null): Promise<boolean> {
+  return head !== remoteTip && !(await heldElsewhere(root, branch, own)) && (await originSupersedes(root, branch, head, remoteTip));
+}
+
 /**
  * The commit a run of a named branch starts from, the local branch moved to it. A branch pushed from another machine
  * has no local ref here; without one, the worktree the run makes would create the branch fresh from this checkout's
@@ -56,7 +82,7 @@ export async function branchHead(root: string, branch: string, own?: string | nu
   if (!head && remote_tip) {
     await git(root, ["branch", "--quiet", "--no-track", branch, remote_tip]);
     head = remote_tip;
-  } else if (head && remote_tip && head !== remote_tip && !(await heldElsewhere(root, branch, own)) && (await originSupersedes(root, branch, head, remote_tip))) {
+  } else if (head && remote_tip && (await startsFromOrigin(root, branch, head, remote_tip, own))) {
     await git(root, ["update-ref", `refs/heads/${branch}`, remote_tip, head]);
     head = remote_tip;
   }
