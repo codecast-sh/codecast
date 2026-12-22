@@ -517,6 +517,20 @@ describe("requestAccountSwitch scoped to conversation ids", () => {
     expect(f.tables.daemon_commands[0]).toMatchObject({ command: "switch_account", request_id: "switch-1", target_device_id: "mac" });
     expect(again.command_ids).toEqual(first.command_ids);
   });
+  test("continuing selected sessions leaves other fleet hosts on their own accounts", async () => {
+    const f = fixture();
+    f.device.cc_accounts.profiles.push({ name: "ashley", email: "ashley@example.com" } as any);
+    f.tables.devices.push({
+      ...f.device, _id: "devices_host", device_id: "host", is_remote: true,
+      cc_accounts: { ...f.device.cc_accounts, fleet_store: true, launch_profile: "current" },
+    });
+    const target = f.conversation("conversations_target", "limit");
+    f.tables.conversations.push(target, f.conversation("conversations_other", "limit", { owner_device_id: "host" }));
+    await (requestAccountSwitch as any)._handler({ db: f.db, auth }, {
+      email: "ashley@example.com", conversation_ids: [target._id],
+    });
+    expect(f.tables.daemon_commands.map(c => c.target_device_id)).toEqual(["mac"]);
+  });
   test("records what the person did, so the park card can follow it", async () => {
     const f = fixture();
     f.device.cc_accounts.profiles.push({ name: "spare", email: "spare@example.com", token: { expires_at: f.now + 86_400_000 } } as any);

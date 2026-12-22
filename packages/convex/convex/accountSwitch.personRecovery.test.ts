@@ -33,3 +33,20 @@ test("a person's recovery mode applies to every machine they run", async () => {
     ["mac-b", true],
   ]);
 });
+
+test("the inbox sees a machine's waiting sessions until the queue drains", async () => {
+  const t = convexTest(schema, allModules);
+  const { userId, device } = await t.run(async ctx => {
+    const userId = await ctx.db.insert("users", { name: "Ada", email: "ada@example.com" } as any);
+    const device = await ctx.db.insert("devices", {
+      user_id: userId, device_id: "mac", last_seen: Date.now(),
+      cc_accounts: { profiles: [], waiting_for_restart: ["a", "b"] },
+    } as any);
+    return { userId, device };
+  });
+  const viewer = t.withIdentity({ subject: `${userId}|session` });
+  const read = async () => (await viewer.query(api.accountSwitch.listAccountProfiles, {}))?.devices[0]?.waiting_for_restart;
+  expect(await read()).toEqual(["a", "b"]);
+  await t.run(ctx => ctx.db.patch(device, { cc_accounts: { profiles: [] } }));
+  expect(await read()).toBeUndefined();
+});
