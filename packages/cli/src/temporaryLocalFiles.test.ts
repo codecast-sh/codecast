@@ -2,6 +2,7 @@ import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { TAIL_BYTES } from "./temporaryMessageTime.js";
 import { CLOCK_SKEW_MS, PURGE_LAG_MS, RECENT_WRITE_MS, SERVER_GRACE_MS, createRemover, isSafeSessionId, writeCutoff, type FileDeps, type SessionInfo } from "./temporaryLocalFiles.js";
 
 // Every agent directory here is a temp dir. No agent binary is ever run: the delete command is a stub.
@@ -110,11 +111,25 @@ describe("symlinks are never followed", () => {
     expect(fs.readFileSync(file, "utf8")).toBe("keep\n");
   });
 
-  test("a Codex sessions dir that resolves outside the codex home is not walked", async () => {
+  test("a Codex sessions dir that resolves outside the codex home is not walked, and the refusal is logged like Claude's", async () => {
     fs.rmSync(path.join(world.codex, "sessions"), { recursive: true });
     const file = put(path.join(world.outside, `rollout-2026-12-21T10-00-00-${ID}.jsonl`), "keep\n");
     fs.symlinkSync(world.outside, path.join(world.codex, "sessions"));
+    expect(await remove(ID)).toEqual([expect.objectContaining({ agent: "codex", action: "refused", target: path.join(world.codex, "sessions"), reason: expect.stringContaining("never followed") })]);
+    expect(fs.readFileSync(file, "utf8")).toBe("keep\n");
+    expect(fs.lstatSync(path.join(world.codex, "sessions")).isSymbolicLink()).toBe(true);
+  });
+
+  test("a Codex sessions dir that is not there says nothing", async () => {
+    fs.rmSync(path.join(world.codex, "sessions"), { recursive: true });
     expect(await remove(ID)).toEqual([]);
+  });
+
+  test("a plain file name that is not a UUID is refused for Claude, and its file stays", async () => {
+    const file = put(path.join(world.claude, "projects", "proj", "notes.jsonl"), "keep\n");
+    for (const id of ["notes", "stub-0123", "1111-2222"]) {
+      expect(await remove(id)).toEqual([expect.objectContaining({ agent: "unknown", action: "refused", reason: expect.stringContaining("neither a UUID nor an OpenCode") })]);
+    }
     expect(fs.readFileSync(file, "utf8")).toBe("keep\n");
   });
 
@@ -164,22 +179,28 @@ describe("what the cleanup does not handle is left, and said", () => {
     expect(fs.readFileSync(path.join(folder, "tool-results", "x.txt"), "utf8")).toBe("keep\n");
   });
 
-  test("a session of an agent this cleanup does not handle is left, whatever file carries its id", async () => {
-    const t = transcript();
+  test("a session of an agent this cleanup does not handle says so, and its files are left", async () => {
     for (const agent_type of ["gemini", "cursor"]) {
-      const out = await remove(ID, {}, { agent_type });
-      expect(out).toEqual([expect.objectContaining({ agent: "other", action: "left", target: `${agent_type} files` })]);
+      expect(await remove(ID, {}, { agent_type })).toEqual([expect.objectContaining({ agent: "other", action: "left", target: `${agent_type} files` })]);
+      expect(await remove("not-a-uuid", {}, { agent_type })).toEqual([expect.objectContaining({ agent: "other", action: "left" })]);
     }
-    expect(fs.existsSync(t)).toBe(true);
   });
 
-  test("the agent the server names is the only one looked in", async () => {
+  test("a session that switched from Claude to Codex loses both files, whichever agent the server names", async () => {
+    for (const agent_type of ["codex", "claude_code", "opencode"]) {
+      const t = transcript();
+      const r = rollout();
+      const out = await remove(ID, {}, { agent_type });
+      expect(out.map((o) => `${o.agent}:${o.action}`).sort()).toEqual(["claude:deleted", "codex:deleted"]);
+      expect(fs.existsSync(t) || fs.existsSync(r)).toBe(false);
+    }
+  });
+
+  test("an unhandled agent's session still loses a Claude transcript it left behind, and the log names the other agent", async () => {
     const t = transcript();
-    const r = rollout();
-    const out = await remove(ID, {}, { agent_type: "codex" });
-    expect(out.map((o) => `${o.agent}:${o.action}`)).toEqual(["codex:deleted"]);
-    expect(fs.existsSync(t)).toBe(true);
-    expect(fs.existsSync(r)).toBe(false);
+    const out = await remove(ID, {}, { agent_type: "gemini" });
+    expect(out.map((o) => `${o.agent}:${o.action}`).sort()).toEqual(["claude:deleted", "other:left"]);
+    expect(fs.existsSync(t)).toBe(false);
   });
 });
 
@@ -266,5 +287,62 @@ describe("a file a process holds open is never removed", () => {
     expect((await remove(ID, { isHeld, isRunning: () => true }))[0]).toMatchObject({ action: "busy" });
     expect(asked).toEqual([]);
     expect(fs.existsSync(t)).toBe(true);
+  });
+});
+
+describe("the last message decides whether the file holds work the server never took", () => {
+  const expiredAt = Date.now() - 6 * RECENT_WRITE_MS;
+  const iso = (at: number) => new Date(at).toISOString();
+  const lines = (...rows: object[]) => rows.map((r) => JSON.stringify(r)).join("\n") + "\n";
+  const claudeRows = (messageAt: number, trailingAt: number) => lines(
+    { type: "user", timestamp: iso(messageAt - 2000), message: { role: "user", content: "hi" } },
+    { type: "assistant", timestamp: iso(messageAt), message: { role: "assistant", content: "hello" } },
+    { type: "last-prompt", timestamp: iso(trailingAt), lastPrompt: "hi" },
+    { type: "summary", summary: "greeting", leafUuid: "x" },
+    { type: "cost-state", timestamp: iso(trailingAt) },
+  );
+  const codexRows = (messageAt: number, trailingAt: number) => lines(
+    { timestamp: iso(messageAt - 1000), type: "session_meta", payload: { id: ID } },
+    { timestamp: iso(messageAt), type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "hello" }] } },
+    { timestamp: iso(trailingAt), type: "event_msg", payload: { type: "token_count" } },
+    { timestamp: iso(trailingAt), type: "turn_context", payload: { model: "x" } },
+  );
+  // Both files carry an mtime after the expiry (20 minutes old against an expiry an hour back), the way a file touched on exit does.
+  const fileOf = (kind: "claude" | "codex", text: string) => kind === "claude" ? put(path.join(world.claude, "projects", "proj", `${ID}.jsonl`), text) : put(path.join(world.codex, "sessions", "2026", "12", "21", `rollout-2026-12-21T10-00-00-${ID}.jsonl`), text);
+  const rowsOf = { claude: claudeRows, codex: codexRows };
+
+  for (const kind of ["claude", "codex"] as const) {
+    test(`${kind}: a trailing row with no message written after the expiry does not keep the file`, async () => {
+      const file = fileOf(kind, rowsOf[kind](expiredAt - 2 * CLOCK_SKEW_MS, expiredAt + 60_000));
+      expect(fs.statSync(file).mtimeMs).toBeGreaterThan(expiredAt);
+      expect(await remove(ID, {}, { expired_at: expiredAt })).toEqual([expect.objectContaining({ agent: kind, action: "deleted" })]);
+      expect(fs.existsSync(file)).toBe(false);
+    });
+
+    test(`${kind}: a message written after the expiry keeps the file`, async () => {
+      const file = fileOf(kind, rowsOf[kind](expiredAt + 60_000, expiredAt + 120_000));
+      expect(await remove(ID, {}, { expired_at: expiredAt })).toEqual([expect.objectContaining({ agent: kind, action: "left", reason: expect.stringContaining("after the session expired") })]);
+      expect(fs.existsSync(file)).toBe(true);
+    });
+
+    test(`${kind}: a message within the clock skew of the expiry still keeps the file`, async () => {
+      const file = fileOf(kind, rowsOf[kind](expiredAt - CLOCK_SKEW_MS / 2, expiredAt + 60_000));
+      expect(await remove(ID, {}, { expired_at: expiredAt })).toEqual([expect.objectContaining({ agent: kind, action: "left" })]);
+      expect(fs.existsSync(file)).toBe(true);
+    });
+
+    test(`${kind}: a file with no readable message timestamp is judged by its mtime`, async () => {
+      const file = fileOf(kind, lines({ type: "cost-state" }, { timestamp: "not a date", type: kind === "claude" ? "user" : "response_item" }));
+      expect(await remove(ID, {}, { expired_at: expiredAt })).toEqual([expect.objectContaining({ agent: kind, action: "left" })]);
+      fs.utimesSync(file, new Date(expiredAt - 2 * CLOCK_SKEW_MS), new Date(expiredAt - 2 * CLOCK_SKEW_MS));
+      expect(await remove(ID, {}, { expired_at: expiredAt })).toEqual([expect.objectContaining({ agent: kind, action: "deleted" })]);
+    });
+  }
+
+  test("only the end of a long file is read: a cut row at the window's start is skipped, and the last message in the window decides", async () => {
+    const filler = lines({ type: "user", timestamp: iso(expiredAt - 2 * CLOCK_SKEW_MS), message: { content: "x".repeat(1000) } }).repeat(5000);
+    const file = fileOf("claude", filler + claudeRows(expiredAt + 60_000, expiredAt + 90_000));
+    expect(fs.statSync(file).size).toBeGreaterThan(TAIL_BYTES);
+    expect(await remove(ID, {}, { expired_at: expiredAt })).toEqual([expect.objectContaining({ action: "left" })]);
   });
 });

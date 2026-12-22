@@ -6,6 +6,10 @@
 // agent's own directory by walking real directories only, and each file is checked
 // with lstat: a symlink is never followed, never removed, and a path that does not
 // stay inside the agent directory is refused.
+// Every id is looked for in every agent's files (a session can switch from Claude to Codex and
+// hold files of both): the id must be a UUID for Claude and Codex, or an OpenCode session id,
+// and any other id is refused. The server's agent_type only words the log for an agent whose
+// files this cleanup does not handle.
 //
 // A store that holds many sessions in one place (OpenCode's database) is only read, and
 // the agent's own delete command removes the session when it is safe (temporaryOpencode.ts).
@@ -15,15 +19,18 @@
 // Nothing goes while an agent for the session runs (`isRunning`), while a process holds the
 // file open (`isHeld`, which also answers "held" when it cannot tell), or while the file was
 // written a moment ago. All three answers are "try again later", not "left for good".
-// A file written after the session expired is left for good: the server revives an
-// expired session on a write newer than its expiry, so a file that moved since then holds
-// work the server never took. A tombstone written before the server recorded the expiry
+// A file with a message written after the session expired is left for good: the server revives an
+// expired session on a write newer than its expiry, so a file that holds one holds work the server
+// never took. The newest message timestamp in the end of the file decides (temporaryMessageTime.ts):
+// Claude and Codex also write rows with no work in them on exit, and those must not keep the file for
+// good. A file with no readable message timestamp is judged by its mtime. A tombstone written before the server recorded the expiry
 // time has no `expired_at`: the bound is then taken from the delete time (writeCutoff), and
 // with neither the file is left.
 
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { deleteOpencodeSession, type OpencodeStore } from "./temporaryOpencode.js";
+import { newestMessageTime } from "./temporaryMessageTime.js";
 
 export type Action = "deleted" | "left" | "refused" | "busy" | "none";
 export type Agent = "claude" | "codex" | "opencode";
@@ -133,7 +140,9 @@ async function removeFile(root: string, file: string, agent: Agent, ctx: FileCon
   try { real = fs.realpathSync(file); } catch { return { agent, action: "refused", target: file, reason: "does not resolve" }; }
   if (!within(root, real)) return { agent, action: "refused", target: file, reason: "resolves outside the agent directory" };
   if (!ctx.cutoff) return { agent, action: "left", target: file, reason: "expiry unknown, so it may hold work the server never took" };
-  if (stat.mtimeMs > ctx.cutoff.after) return { agent, action: "left", target: file, reason: ctx.cutoff.estimated ? "may have been written after the session expired (expiry estimated from the delete time), so it may hold work the server never took" : "written after the session expired, so it may hold work the server never took" };
+  // The last message decides; the file's mtime only when no message timestamp can be read.
+  const written = newestMessageTime(file, agent === "codex" ? "codex" : "claude") ?? stat.mtimeMs;
+  if (written > ctx.cutoff.after) return { agent, action: "left", target: file, reason: ctx.cutoff.estimated ? "may have been written after the session expired (expiry estimated from the delete time), so it may hold work the server never took" : "written after the session expired, so it may hold work the server never took" };
   if (ctx.now - stat.mtimeMs < RECENT_WRITE_MS) return { agent, action: "busy", target: file, reason: "written a moment ago" };
   if (await ctx.isHeld(file)) return { agent, action: "busy", target: file, reason: "a process holds it open, or that could not be checked" };
   // The lstat above and this unlink are two steps: a process of the same user could swap the file for a symlink in
@@ -179,8 +188,12 @@ function claudeCandidates(id: string, dirs: string[]): Candidate[] {
 
 /** Every rollout file under a Codex sessions dir, by session id. Real directories only. Reads one directory at a time and lets the
  *  event loop run between them, since a long history holds many thousands of files and the daemon shares this loop. */
-async function walkRollouts(root: string, top: string, into: Map<string, string[]>): Promise<void> {
-  if (!realChildDir(root, top)) return;
+async function walkRollouts(root: string, top: string, into: Map<string, string[]>, refused: Outcome[]): Promise<void> {
+  if (!realChildDir(root, top)) {
+    // Looked at, never entered: a linked or odd folder is said, the way Claude's projects folder is.
+    if (present(top)) refused.push({ agent: "codex", action: "refused", target: top, reason: "is not a real directory inside the codex home, never followed" });
+    return;
+  }
   let seen = 0;
   const visit = async (dir: string, depth: number): Promise<void> => {
     let entries: fs.Dirent[] = [];
@@ -205,40 +218,46 @@ export interface Remover {
 /** A remover for one pass over several sessions: the Codex tree is walked once, lazily. */
 export function createRemover(deps: FileDeps): Remover {
   const now = () => (deps.now ?? Date.now)();
-  let codex: Promise<{ root: string; files: Map<string, string[]> } | null> | undefined;
+  let codex: Promise<{ root: string; files: Map<string, string[]>; refused: Outcome[] } | null> | undefined;
   const codexIndex = () => (codex ??= (async () => {
     const root = realRoot(deps.codexHome());
     if (!root) return null;
     const files = new Map<string, string[]>();
-    await walkRollouts(root, path.join(root, "sessions"), files);
-    await walkRollouts(root, path.join(root, "archived_sessions"), files);
-    return { root, files };
+    const refused: Outcome[] = [];
+    await walkRollouts(root, path.join(root, "sessions"), files, refused);
+    await walkRollouts(root, path.join(root, "archived_sessions"), files, refused);
+    return { root, files, refused };
   })());
 
   return {
     async remove(sessionId, info = {}) {
       if (!isSafeSessionId(sessionId)) return [{ agent: "unknown", action: "refused", reason: "the id is not a plain file name" }];
-      // The server names the agent: look for that agent's files only, and say so for one this cleanup does not handle.
-      const known = info.agent_type ? HANDLED_AGENT[info.agent_type] : undefined;
-      if (info.agent_type && !known) return [{ agent: "other", action: "left", target: `${info.agent_type} files`, reason: "this cleanup does not handle that agent's files" }];
-      const claude = !known || known === "claude" ? claudeCandidates(sessionId, deps.claudeConfigDirs()) : [];
-      const index = (!known || known === "codex") && UUID.test(sessionId) ? await codexIndex() : null;
+      // A session can switch agent (Claude to Codex), so every id is looked for in every agent this cleanup handles. The
+      // server's agent_type only words the log for an agent whose files it does not handle.
+      const unhandled = info.agent_type && !HANDLED_AGENT[info.agent_type] ? info.agent_type : undefined;
+      const other: Outcome[] = unhandled ? [{ agent: "other", action: "left", target: `${unhandled} files`, reason: "this cleanup does not handle that agent's files" }] : [];
+      const uuid = UUID.test(sessionId);
+      const opencode = OPENCODE_ID.test(sessionId);
+      if (!uuid && !opencode) return other.length ? other : [{ agent: "unknown", action: "refused", reason: "the id is neither a UUID nor an OpenCode session id, so it names no file of an agent this cleanup handles" }];
+      const claude = uuid ? claudeCandidates(sessionId, deps.claudeConfigDirs()) : [];
+      const index = uuid ? await codexIndex() : null;
       const rollouts = index?.files.get(sessionId.toLowerCase()) ?? [];
-      const opencode = (!known || known === "opencode") && OPENCODE_ID.test(sessionId);
-      if (!claude.length && !rollouts.length && !opencode) return [];
-      if (await deps.isRunning(sessionId)) return [{ agent: "unknown", action: "busy", reason: "an agent for this session runs on this machine" }];
+      const refusedDirs = index?.refused ?? [];
+      if (!claude.length && !rollouts.length && !refusedDirs.length && !opencode) return other;
+      if (await deps.isRunning(sessionId)) return [...other, { agent: "unknown", action: "busy", reason: "an agent for this session runs on this machine" }];
       const ctx: FileContext = { now: now(), cutoff: writeCutoff(info), isHeld: deps.isHeld };
       const outcomes: Outcome[] = [];
       for (const c of claude) {
         const outcome = "outcome" in c ? c.outcome : await removeFile(c.root, c.file, "claude", ctx);
         if (outcome) outcomes.push(outcome);
       }
+      outcomes.push(...refusedDirs);
       if (index) for (const file of rollouts) outcomes.push((await removeFile(index.root, file, "codex", ctx)) ?? { agent: "codex", action: "none", target: file });
       if (opencode) {
         const outcome = await deleteOpencodeSession(sessionId, deps, ctx.now, RECENT_WRITE_MS);
         if (outcome) outcomes.push(outcome);
       }
-      return outcomes.filter((o) => o.action !== "none");
+      return [...other, ...outcomes.filter((o) => o.action !== "none")];
     },
   };
 }

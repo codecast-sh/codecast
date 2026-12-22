@@ -158,12 +158,12 @@ describe("the daemon cleanup", () => {
     expect(lines.some((l) => l.startsWith("left claude") && l.includes("after the session expired"))).toBe(true);
   });
 
-  test("a session of an agent this cleanup does not handle is left with a log line, though its files exist", async () => {
+  test("a session of an agent this cleanup does not handle is logged as left, and a Claude file with its exact id still goes", async () => {
     const GEMINI = "dddddddd-0000-4000-8000-000000000001";
     const file = transcript(GEMINI);
     const { deps, lines } = setup(server([], [{ session_id: GEMINI, agent_type: "gemini" }]));
-    expect(await runTemporaryCleanup(deps)).toMatchObject({ deleted: 0, left: 1 });
-    expect(fs.existsSync(file)).toBe(true);
+    expect(await runTemporaryCleanup(deps)).toMatchObject({ deleted: 1, left: 1 });
+    expect(fs.existsSync(file)).toBe(false);
     expect(lines.some((l) => l.startsWith("left other") && l.includes("gemini"))).toBe(true);
     expect(lines.some((l) => l.includes("no local file found"))).toBe(false);
   });
