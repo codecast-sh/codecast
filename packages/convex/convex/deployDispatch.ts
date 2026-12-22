@@ -335,10 +335,59 @@ export const readJob = internalQuery({
   },
 });
 
-/** A run GitHub reported to a reader, recorded exactly as its webhook would have been. */
+/** A run GitHub reported to a reader, recorded as the deploy it carries; `no_runner` when its jobs say no runner took any. */
 export const recordRun = internalMutation({
-  args: { payload: v.any() },
-  handler: async (ctx, args) => recordWorkflowRunDeploy(ctx, args.payload),
+  args: { payload: v.any(), no_runner: v.optional(v.boolean()) },
+  handler: async (ctx, args) => recordWorkflowRunDeploy(ctx, args.payload, args.no_runner),
+});
+
+/**
+ * Whether a failed run ended without a runner taking any of its jobs, from GitHub's list of them, or null when the list
+ * does not say (none, a page of more, a job not yet ended). GitHub cancels a job no runner acquired: it has no runner
+ * and no steps (runs 51067962018 and 51051309640, Dec 22). Only cancelled and skipped jobs count: a job that ended
+ * `failure` with no runner was refused (a deployment approval denied), and sending that commit again would override it.
+ */
+export function noRunnerTook(answer: any): boolean | null {
+  const jobs: any[] = Array.isArray(answer?.jobs) ? answer.jobs : [];
+  if (!jobs.length || (answer.total_count ?? jobs.length) > jobs.length) return null;
+  if (jobs.some((j) => j.status !== "completed" || !Array.isArray(j.steps))) return null;
+  const idle = jobs.every((j) => !j.runner_id && !j.steps.length && (j.conclusion === "cancelled" || j.conclusion === "skipped"));
+  return idle && jobs.some((j) => j.conclusion === "cancelled");
+}
+
+/** Read whether no runner took a failed run (noRunnerTook), from the jobs of the attempt that ended; null when GitHub does not say. */
+async function readNoRunner(token: string, repository: string, run: any): Promise<boolean | null> {
+  try {
+    const res = await gh(token, `/repos/${repository}/actions/runs/${run.id}/attempts/${run.run_attempt ?? 1}/jobs?per_page=100`);
+    return res.ok ? noRunnerTook(await res.json()) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** How many times a failed run's jobs are asked for, and the wait between: GitHub can end the run before it ends its jobs. */
+const JOBS_TRIES = 3;
+const JOBS_RETRY_MS = 15_000;
+
+/**
+ * Record a run that ended `failure` (deployTargetsCi.noteWorkflowRunDeploy) once its jobs say whether a runner took it.
+ * When GitHub will not say, it is recorded as a run that ran, which holds its commit. If this action dies, the sweep
+ * reads the deploy's run (readRun).
+ */
+export const recordFailedRun = internalAction({
+  args: { team_id: v.id("teams"), payload: v.any(), tried: v.optional(v.number()) },
+  handler: async (ctx, args): Promise<string> => {
+    const repository = String(args.payload.repository.full_name);
+    const tried = (args.tried ?? 0) + 1;
+    const auth = await installationToken(ctx, repository, args.team_id).catch(() => null);
+    const noRunner = auth ? await readNoRunner(auth.token, repository, args.payload.workflow_run) : null;
+    if (noRunner === null && tried < JOBS_TRIES) {
+      await ctx.scheduler.runAfter(JOBS_RETRY_MS, internal.deployDispatch.recordFailedRun, { ...args, tried });
+      return "asked again";
+    }
+    await ctx.runMutation(internal.deployDispatch.recordRun, { payload: args.payload, ...(noRunner ? { no_runner: true } : {}) });
+    return noRunner ? "no runner" : noRunner === null ? "jobs unread" : "ran";
+  },
 });
 
 /**
@@ -374,7 +423,8 @@ export const readRun = internalAction({
     if (!run) return "nothing to read";
     const repo = await gh(auth.token, `/repos/${job.repository}`);
     const branch = repo.ok ? ((await repo.json()) as any)?.default_branch ?? "main" : "main";
-    await ctx.runMutation(internal.deployDispatch.recordRun, { payload: { workflow_run: run, repository: { full_name: job.repository, default_branch: branch }, workflow: { name: run.name } } });
+    const noRunner = run.conclusion === "failure" && (await readNoRunner(auth.token, job.repository, run));
+    await ctx.runMutation(internal.deployDispatch.recordRun, { payload: { workflow_run: run, repository: { full_name: job.repository, default_branch: branch }, workflow: { name: run.name } }, ...(noRunner ? { no_runner: true } : {}) });
     return `${run.status}${run.conclusion ? ` ${run.conclusion}` : ""}`;
   },
 });
