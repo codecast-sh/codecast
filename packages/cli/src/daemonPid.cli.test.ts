@@ -99,6 +99,7 @@ await import(${JSON.stringify(cli)});
     env: {
       HOME: root,
       USERPROFILE: root,
+      USER: "sandbox",
       PATH: process.env.PATH,
       TMPDIR: root,
       CODECAST_NO_AUTO_UPDATE: "1",

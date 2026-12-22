@@ -303,8 +303,8 @@ export async function standingParentFor(post: Post, root: string): Promise<Stand
  * as a patch and take main's version, leaving a still-working writer's file to it, and to pin itself done however it
  * ends. Nothing is lost, so no person is asked. The agent is a worker of the standing session that owns the
  * checkout's upkeep (standingParentFor), so its result reaches a session that stays, never a person's inbox. With no
- * such session it nests under the session that last wrote a held file, else the newest session with work in the
- * checkout, else the newest that worked in the checkout at all (newestSessionOnMachine). Either way it starts stashed:
+ * such session, or when the server refuses it, it nests under a session that wrote a held file, newest first, else one
+ * with work in the checkout, else the newest that worked there at all (newestSessionOnMachine). It always starts stashed:
  * a finished writer ages out of the inbox, and a worker whose parent is not listed stands as its own row (ct-112030).
  * A checkout left behind by sessions long gone is the one most in need of clearing, so it is never skipped for want of
  * a writer. Returns the agent's session and who it works for, or null when there is no session to nest it under.
@@ -312,9 +312,14 @@ export async function standingParentFor(post: Post, root: string): Promise<Stand
 export async function startClearer(post: Post, report: CheckoutReport, level: Extract<CheckoutLevel, { state: "stuck" }>, attribution: Pick<Attribution, "owners">, opts: { dir?: string; newestSession?: (root: string) => string | null; standingParent?: (root: string) => Promise<StandingParent | null> } = {}): Promise<{ agent: string | null; parent: string } | null> {
   const standing = await (opts.standingParent ?? ((root: string) => standingParentFor(post, root)))(report.path).catch(() => null);
   const writers = level.files.map((f) => attribution.owners.get(f)).filter((w): w is NonNullable<typeof w> => !!w).sort((a, b) => b.lastActivity - a.lastActivity);
-  const writer = () => writers[0]?.sessionId ?? report.uncommitted.sessions[0]?.session_id ?? (opts.newestSession ?? newestSessionOnMachine)(report.path);
-  const parent = standing?.session ?? writer();
-  if (!parent) return null;
+  // The server's own id where it is known: a session id the server never recorded resolves to nothing there.
+  const parents = [...new Set([
+    standing?.session,
+    ...writers.map((w) => w.conversationId ?? w.sessionId),
+    ...report.uncommitted.sessions.map((s) => s.conversation_id ?? s.session_id),
+    (opts.newestSession ?? newestSessionOnMachine)(report.path),
+  ].filter((s): s is string => !!s))];
+  if (!parents.length) return null;
   const list = listFile(report, OWNER, opts.dir);
   fs.mkdirSync(path.dirname(list), { recursive: true });
   fs.writeFileSync(list, `${level.files.join("\n")}\n`);
@@ -329,16 +334,19 @@ export async function startClearer(post: Post, report: CheckoutReport, level: Ex
     device: report.device_id,
   });
   const agentOf = (result: any) => typeof result?.short_id === "string" ? result.short_id : typeof result?.conversation_id === "string" ? result.conversation_id : null;
-  if (!standing) return { agent: agentOf(await spawn(parent)), parent };
-  try {
-    return { agent: agentOf(await spawn(standing.session)), parent: standing.role };
-  } catch (err) {
-    // The host's machine may not nest under a standing session another account runs, as when a seat adopted a
-    // teammate's session ("not found among your sessions"): the agent works for the writer instead.
-    const fallback = writer();
-    if (!fallback) throw err;
-    return { agent: agentOf(await spawn(fallback)), parent: fallback };
+  // The server refuses a parent it does not find among this person's sessions (spawn.ts resolveSpawnParent): a standing
+  // session another account runs, or a writer that never synced. The next one is tried; any other failure is thrown,
+  // since that start may have gone through.
+  let refused: unknown;
+  for (const parent of parents) {
+    try {
+      return { agent: agentOf(await spawn(parent)), parent: standing?.session === parent ? standing.role : parent };
+    } catch (err) {
+      if (!String((err as Error)?.message ?? err).includes("not found among your sessions")) throw err;
+      refused = err;
+    }
   }
+  throw refused;
 }
 
 /**
@@ -358,7 +366,7 @@ export function newestSessionOnMachine(root: string): string | null {
     .sort(([, a], [, b]) => b.lastSyncedAt - a.lastSyncedAt);
   for (const [file, record] of candidates) {
     const cwd = transcriptCwd(file);
-    if (cwd && (samePath(cwd, root) || relIn(root, cwd) !== null)) return record.sourceGeneration?.sessionId ?? path.basename(file).replace(/\.jsonl$/, "");
+    if (cwd && (samePath(cwd, root) || relIn(root, cwd) !== null)) return record.conversationId!;
   }
   return null;
 }

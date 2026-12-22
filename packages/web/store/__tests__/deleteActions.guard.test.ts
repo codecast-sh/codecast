@@ -76,6 +76,7 @@ const INCIDENTAL_DELETES: Record<string, string> = {
   "fileChangeBodies.ts#deleteFileChange": "file change body blobs",
   "messages.ts#materializeFileChanges": "duplicate file change rows",
   "messages.ts#supersedeApiErrorBanners": "superseded API error banner messages",
+  "callScribe.ts#release": "internal transcription worker lease for a call",
   "callChat.ts#mirrorAgentTurn": "call chat feed mirror row",
   "assistant/turns.ts#leaseTurn": "hosted turn lease",
   "lib/accessKeys.ts#dropDeadHeldRows": "a dead managed_sessions heartbeat row the reaper kept while its session was temporary, dropped when the session turns permanent; a daemon's row, no client creates one",
