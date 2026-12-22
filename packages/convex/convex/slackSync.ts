@@ -2978,7 +2978,7 @@ export const pushContext = internalQuery({
       if (person) handleToSlack[written] = person.slack_user_id;
     }
     let via: string | null = null;
-    let name = author?.name || author?.github_username || author?.email || "Someone";
+    let name = author?.name || author?.github_username || (emailHidden(author) ? undefined : author?.email) || "Someone";
     if (message.origin === "agent" && message.origin_session_title) {
       via = name;
       name = message.origin_session_title;
