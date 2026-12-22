@@ -14,6 +14,8 @@
 //    it or its folder.
 //  - An entry a person made or changed is never touched. One written here is
 //    removed when any of this stops holding.
+//  - A file that exists and cannot be read is unknown, never empty: the owner's
+//    machine then sends no answer, and the host changes nothing.
 
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -71,8 +73,14 @@ const hooksFile = (home: string) => path.join(home, ".codex", "hooks.json");
 const configFile = (home: string) => path.join(home, ".codex", "config.toml");
 const scriptPath = (home: string, script: string) => path.join(home, ".codecast", "hooks", script);
 
+/** `fallback` for a missing file only. Throws when it cannot be read or parsed: that is no answer. */
 function readOr<T>(file: string, parse: (text: string) => T, fallback: T): T {
-  try { return parse(fs.readFileSync(file, "utf8")); } catch { return fallback; }
+  let text: string;
+  try { text = fs.readFileSync(file, "utf8"); } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return fallback;
+    throw err;
+  }
+  return parse(text);
 }
 const real = (file: string) => { try { return fs.realpathSync(file); } catch { return file; } };
 const writtenHere = (home: string): Record<string, string> => readOr(path.join(home, WRITTEN_REL), JSON.parse, {});
@@ -101,6 +109,10 @@ const answers = new Map<string, { signature: string; approval: CodexHookApproval
  * the two files it decides from has changed.
  */
 export async function codexHookApproval(home: string, list: ListCodexHooks = listCodexHooks): Promise<CodexHookApproval | null> {
+  try { return await readApproval(home, list); } catch { return { version: 1 }; } // unreadable: no answer, so hosts keep what they have
+}
+
+async function readApproval(home: string, list: ListCodexHooks): Promise<CodexHookApproval | null> {
   const hooks = readOr(hooksFile(home), (text) => text, "");
   if (!Object.keys(CODEX_HOOK_SCRIPTS).some((script) => hooks.includes(scriptPath(home, script)))) return null;
   if (!readOr(configFile(home), (text) => text, "").includes("trusted_hash")) return { version: 1, approved: {} };
@@ -125,7 +137,8 @@ export async function codexHookApproval(home: string, list: ListCodexHooks = lis
 export function codecastHookTrustKeys(home: string): Set<string> {
   const keys = new Set<string>();
   const commands = new Set(Object.keys(CODEX_HOOK_SCRIPTS).map((script) => scriptPath(home, script)));
-  const events = readOr<Record<string, any>>(hooksFile(home), (text) => JSON.parse(text).hooks ?? {}, {});
+  let events: Record<string, any> = {};
+  try { events = readOr(hooksFile(home), (text) => JSON.parse(text).hooks ?? {}, {}); } catch { /* Codex loads no hook from it either */ }
   for (const [event, groups] of Object.entries(events)) {
     if (!Array.isArray(groups)) continue;
     const name = event.replace(/(?<=[a-z])[A-Z]/g, (letter) => `_${letter}`).toLowerCase();
@@ -150,8 +163,10 @@ function onlyOursToWrite(file: string, kind: "file" | "directory"): boolean {
 
 function shippedScript(home: string, script: string): boolean {
   const file = scriptPath(home, script);
-  return onlyOursToWrite(path.join(home, ".codecast"), "directory") && onlyOursToWrite(path.dirname(file), "directory")
-    && onlyOursToWrite(file, "file") && fs.readFileSync(file, "utf8") === CODEX_HOOK_SCRIPTS[script];
+  try {
+    return onlyOursToWrite(path.join(home, ".codecast"), "directory") && onlyOursToWrite(path.dirname(file), "directory")
+      && onlyOursToWrite(file, "file") && fs.readFileSync(file, "utf8") === CODEX_HOOK_SCRIPTS[script];
+  } catch { return false; } // a script that cannot be checked is not trusted
 }
 
 const trustKeyOf = (table: string | null): string | null => {
@@ -169,8 +184,15 @@ export function withHookTrust(text: string, changes: Record<string, string | nul
   for (const [key, hash] of Object.entries(changes)) {
     const at = tables.findIndex((table) => trustKeyOf(table.name) === key);
     const line = `trusted_hash = ${JSON.stringify(hash)}`;
-    if (hash === null) { if (at >= 0) tables.splice(at, 1); }
-    else if (at >= 0) tables[at]!.lines = tables[at]!.lines.map((l) => (/^\s*trusted_hash\s*=/.test(l) ? line : l));
+    if (hash === null) {
+      if (at < 0) continue;
+      // The header, its hash and the blank line after them go; a comment that follows is not ours.
+      const before = tables[at - 1]!.lines;
+      const left = tables[at]!.lines.filter((l) => !/^\s*trusted_hash\s*=/.test(l));
+      if (left[0] === "" && (!before.length || before.at(-1) === "")) left.shift();
+      before.push(...left);
+      tables.splice(at, 1);
+    } else if (at >= 0) tables[at]!.lines = tables[at]!.lines.map((l) => l.replace(/^(\s*trusted_hash\s*=\s*)(?:"[^"]*"|'[^']*')/, (_, start) => start + JSON.stringify(hash)));
     else {
       const last = tables.at(-1)!.lines;
       if (last.length && last.at(-1) !== "") last.push("");

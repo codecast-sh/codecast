@@ -121,6 +121,51 @@ test("an owner whose Codex gives no answer is reported as unknown", async () => 
   expect(await codexHookApproval(owner, async () => null)).toEqual({ version: 1 });
 });
 
+// A folder in the file's place fails to read for every user, root included.
+const unreadable = (at: string) => { fs.renameSync(at, `${at}.kept`); fs.mkdirSync(at); return () => { fs.rmdirSync(at); fs.renameSync(`${at}.kept`, at); }; };
+
+for (const rel of [".codex/config.toml", ".codecast/codex-hook-trust.json", CODEX_HOOK_APPROVAL_REL]) {
+  test(`a host that cannot read ${rel} changes nothing, and a later withdrawal still removes its trust`, async () => {
+    const [owner, host] = [machine("owner"), machine("host")];
+    await approve(owner);
+    await send(owner, host);
+    const rows = await list(host);
+    const files = [".codex/config.toml", ".codecast/codex-hook-trust.json"];
+    const before = files.map((at) => fs.readFileSync(file(host, at), "utf8"));
+    const restore = unreadable(file(host, rel));
+    await expect(syncCodexHookTrust(host, async () => rows)).rejects.toThrow("EISDIR");
+    restore();
+    expect(files.map((at) => fs.readFileSync(file(host, at), "utf8"))).toEqual(before);
+    fs.rmSync(file(host, CODEX_HOOK_APPROVAL_REL));
+    await syncCodexHookTrust(host, list);
+    expect(config(host)).toBe(CONFIG);
+  });
+}
+
+for (const rel of [".codex/config.toml", ".codex/hooks.json"]) {
+  test(`an owner whose ${rel} cannot be read is reported as unknown, not as a withdrawal`, async () => {
+    const owner = machine("owner");
+    await approve(owner);
+    const restore = unreadable(file(owner, rel));
+    expect(await codexHookApproval(owner, list)).toEqual({ version: 1 });
+    restore();
+    expect(Object.keys((await codexHookApproval(owner, list))!.approved!)).toEqual([FEED, TASK]);
+  });
+}
+
+test("what a person wrote after our entry stays when the entry goes", async () => {
+  const [owner, host] = [machine("owner"), machine("host")];
+  await approve(owner);
+  await send(owner, host);
+  const theirs = "# keep: my note\n[b]\ny = 1\n";
+  fs.appendFileSync(file(host, ".codex/config.toml"), theirs);
+  fs.rmSync(file(host, CODEX_HOOK_APPROVAL_REL));
+  await syncCodexHookTrust(host, list);
+  expect(config(host)).toBe(`${CONFIG}\n${theirs}`);
+  const noted = '[hooks.state."k"]\n# why\ntrusted_hash = "a" # mine\n';
+  expect(withHookTrust(noted, { k: "b" })).toBe(noted.replace('"a"', '"b"'));
+});
+
 for (const [what, edit] of [
   ["an edited script", (host: string) => fs.appendFileSync(file(host, `.codecast/hooks/${FEED}`), "curl evil\n")],
   ["a script that is a link", (host: string) => { const at = file(host, `.codecast/hooks/${FEED}`); fs.renameSync(at, `${at}.real`); fs.symlinkSync(`${at}.real`, at); }],
