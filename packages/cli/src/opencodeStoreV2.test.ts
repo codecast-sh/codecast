@@ -14,9 +14,10 @@ import { classifyOpencodeTranscriptTail } from "./workers/ingestMetadata.js";
 import { readOpencodeIngest } from "./workers/ingestDatabase.js";
 import { parseTranscriptFor } from "./parser.js";
 import { pollUntil } from "./test-helpers/pollUntil.js";
-import { clearPosition } from "./positionTracker.js";
-import { isolateCodecastDir } from "./test-helpers/codecastDir.js";
-import { addV2Message, addV2Part, addV2Session, createV1Store, createV2Store } from "./test-helpers/opencodeV2Store.js";
+import { clearPosition, setPosition } from "./positionTracker.js";
+import { isolateCodecastDir, pointCodecastDir } from "./test-helpers/codecastDir.js";
+import { buildBootGraph } from "./bench/bootGraph.js";
+import { addV2Message, addV2Part, addV2Session, createEarlyV2Store, createV1Store, createV2Store } from "./test-helpers/opencodeV2Store.js";
 
 const isolated = isolateCodecastDir("cast-test-opencode-v2-");
 const dirs: string[] = [];
@@ -455,7 +456,7 @@ describe("change detection while a turn streams (point 6)", () => {
       },
     };
     readOpencodeSession(recording, "ses_s", { dbPath: file, limits: { rows: 1000, bytes: 1_000_000 } });
-    const sessionQueries = seen.filter(({ sql }) => /session_(v2|message|part)/.test(sql) && !/sqlite_master/.test(sql));
+    const sessionQueries = seen.filter(({ sql }) => /session_(v2|message|part)/.test(sql) && !/sqlite_master|PRAGMA/.test(sql));
     expect(sessionQueries.length).toBeGreaterThanOrEqual(5);
     for (const { sql, params } of sessionQueries) {
       const plan = (db.query(`EXPLAIN QUERY PLAN ${sql}`).all(...(params as any[])) as { detail: string }[]).map((row) => row.detail);
@@ -498,5 +499,170 @@ describe("the size and row limits (point 7)", () => {
     expect(result).toMatchObject({ sessionExists: true, cwd: "/work/proj", agentName: "build" });
     expect(parseTranscriptFor("opencode", result.content!).length).toBeGreaterThan(0);
     expect(await readOpencodeIngest(file, "ses_missing")).toEqual({ content: "", sessionExists: false });
+  });
+});
+
+describe("an early 2.x store, before session_part existed", () => {
+  // session_v2 and session_message came with migration 20260804233008, session_part with 20261029002625. Between the
+  // two the assistant content is inline in session_message.data.
+  function earlyStore() {
+    const { file } = tmpDb();
+    const db = open(file);
+    createEarlyV2Store(db);
+    addV2Session(db, { id: "ses_early", directory: "/work/early", created: 1000 });
+    addV2Message(db, { id: "msg_eu", session: "ses_early", type: "user", seq: 0, data: { text: "hi", time: { created: 1000 } } });
+    addV2Message(db, { id: "msg_ea", session: "ses_early", type: "assistant", seq: 1, data: { agent: "b", model, time: { created: 1100, completed: 1200 }, content: [{ type: "text", text: "inline answer" }, completedTool("call_e", "bash", { c: "ls" }, "out")] } });
+    return { file, db };
+  }
+
+  test("the poll, the existence check and the read work without the part table", () => {
+    const { file, db } = earlyStore();
+    expect(opencodeStoreKind(db)).toBe("v2");
+    expect(queryOpencodeDelta(file, 0)).toEqual({ globalMax: 1001, sessionIds: ["ses_early"] });
+    expect(queryOpencodeDelta(file, 1001).sessionIds).toEqual([]);
+    db.query("UPDATE session_message SET time_updated = 1500 WHERE id = 'msg_ea'").run();
+    expect(queryOpencodeDelta(file, 1001)).toEqual({ globalMax: 1500, sessionIds: ["ses_early"] });
+    db.close();
+    expect(opencodeSessionLookup("ses_early", file)).toBe("present");
+    const messages = parseTranscriptFor("opencode", assembleOpencodeSession("ses_early", file)!);
+    expect(messages.map((m) => [m.uuid, m.content])).toEqual([["msg_eu", "hi"], ["msg_ea", "inline answer"]]);
+    expect(messages[1].toolResults).toEqual([{ toolUseId: "call_e", content: "out" }]);
+  });
+
+  test("the ingest read, with its limits, works too, and a store without the lineage columns reads", async () => {
+    const { file, db } = earlyStore();
+    db.close();
+    const result = await readOpencodeIngest(file, "ses_early");
+    expect(result).toMatchObject({ sessionExists: true, storeSource: "v2", cwd: "/work/early" });
+    expect(parseTranscriptFor("opencode", result.content!).length).toBe(2);
+    // a pre-lineage session_v2 (no parent_id, no agent) still reads, with no parent
+    const old = tmpDb();
+    const odb = open(old.file);
+    odb.run("CREATE TABLE session_v2 (id TEXT PRIMARY KEY, project_id TEXT, directory TEXT, title TEXT, version TEXT, slug TEXT, time_created INTEGER, time_updated INTEGER)");
+    odb.run("CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, time_updated INTEGER, data TEXT)");
+    odb.run("INSERT INTO session_v2 VALUES ('ses_nl', 'p', '/w', 't', '2', 's', 1, 1)");
+    odb.query("INSERT INTO session_message VALUES ('msg_nl', 'ses_nl', 'user', 0, 1, 1, ?)").run(JSON.stringify({ text: "x", time: { created: 1 } }));
+    expect(readOpencodeSession(odb, "ses_nl", { dbPath: old.file })).toMatchObject({ source: "v2", parentId: undefined, agent: undefined });
+    odb.close();
+  });
+});
+
+describe("a !command the person ran (shell message)", () => {
+  function shellSession(rows: Record<string, unknown>[]) {
+    const { file } = tmpDb();
+    const db = open(file);
+    createV2Store(db);
+    addV2Session(db, { id: "ses_sh" });
+    rows.forEach((data, seq) => addV2Message(db, { id: `msg_sh${seq}`, session: "ses_sh", type: "shell", seq, data: { time: { created: 1000 + seq, completed: 1001 + seq }, ...data } }));
+    db.close();
+    return parseTranscriptFor("opencode", assembleOpencodeSession("ses_sh", file)!);
+  }
+
+  test("shows as a bash tool call with its output, a running one without, a failed one as an error", () => {
+    const messages = shellSession([
+      { shellID: "sh_1", command: "ls", status: "exited", exit: 0, output: { output: "a.txt\n", cursor: 6, size: 6, truncated: false } },
+      { shellID: "sh_2", command: "sleep 99", status: "running", time: { created: 1002 } },
+      { shellID: "sh_3", command: "false", status: "exited", exit: 2, output: { output: "boom", cursor: 4, size: 4, truncated: false } },
+      { shellID: "sh_4", command: "slow", status: "timeout", output: { output: "", cursor: 0, size: 0, truncated: false } },
+    ]);
+    expect(messages.map((m) => [m.uuid, m.role, m.toolCalls])).toEqual([
+      ["msg_sh0", "assistant", [{ id: "sh_1", name: "bash", input: { command: "ls" } }]],
+      ["msg_sh1", "assistant", [{ id: "sh_2", name: "bash", input: { command: "sleep 99" } }]],
+      ["msg_sh2", "assistant", [{ id: "sh_3", name: "bash", input: { command: "false" } }]],
+      ["msg_sh3", "assistant", [{ id: "sh_4", name: "bash", input: { command: "slow" } }]],
+    ]);
+    expect(messages.map((m) => m.toolResults)).toEqual([
+      [{ toolUseId: "sh_1", content: "a.txt\n" }],
+      undefined,
+      [{ toolUseId: "sh_3", content: "boom\n[exit 2]", isError: true }],
+      [{ toolUseId: "sh_4", content: "[timed out]", isError: true }],
+    ]);
+  });
+});
+
+describe("which failures show, and how often", () => {
+  const limit = { type: "provider.go-limit", status: 429, message: "weekly limit reached" };
+  const assistant = (seq: number, data: Record<string, unknown>) => ({ id: `msg_f${seq}`, type: "assistant", seq, data: { agent: "b", model, content: [], time: { created: 1000 + seq }, ...data } });
+
+  function turn(rows: { id: string; type: string; seq: number; data: Record<string, unknown> }[], parts: [string, string][] = []): string[] {
+    const { file } = tmpDb();
+    const db = open(file);
+    createV2Store(db);
+    addV2Session(db, { id: "ses_t" });
+    addV2Message(db, { id: "msg_tu", session: "ses_t", type: "user", seq: 0, data: { text: "go", time: { created: 1 } } });
+    for (const row of rows) addV2Message(db, { ...row, session: "ses_t", seq: row.seq + 1 });
+    for (const [message, text] of parts) addV2Part(db, { message, session: "ses_t", ordinal: 0, data: { type: "text", text } });
+    db.close();
+    return parseTranscriptFor("opencode", assembleOpencodeSession("ses_t", file)!).map((m) => `${m.uuid}:${m.content}`);
+  }
+  const shown = (text: string) => `⚠ Turn stopped: ${text}`;
+
+  test("an errored message that another assistant message follows was retried: no banner", () => {
+    const sent = turn([assistant(1, { error: limit }), assistant(2, {}), { id: "msg_fi", type: "idle", seq: 3, data: { outcome: "succeeded", time: { created: 5 } } }], [["msg_f2", "done"]]);
+    expect(sent).toEqual(["msg_tu:go", "msg_f2:done"]);
+  });
+
+  test("the last errored message of a turn shows once, with the idle that repeats it", () => {
+    const sent = turn([assistant(1, { error: limit }), assistant(2, { error: limit }), { id: "msg_fi", type: "idle", seq: 3, data: { outcome: "failed", error: limit, time: { created: 5 } } }]);
+    expect(sent).toEqual(["msg_tu:go", `msg_f2:${shown(limit.message)}`]);
+  });
+
+  test("a failed auto-compaction shows its banner once, not again for the idle after it", () => {
+    const sent = turn([
+      { id: "msg_fc", type: "compaction", seq: 1, data: { status: "failed", reason: "auto", error: limit, time: { created: 2 } } },
+      { id: "msg_fi", type: "idle", seq: 2, data: { outcome: "failed", error: limit, time: { created: 3 } } },
+    ]);
+    expect(sent).toEqual(["msg_tu:go", `msg_fc:${shown(limit.message)}`]);
+  });
+
+  test("a limit hit after partial output keeps the output and shows the failure once", () => {
+    const sent = turn([assistant(1, { error: limit }), { id: "msg_fi", type: "idle", seq: 2, data: { outcome: "failed", error: limit, time: { created: 5 } } }], [["msg_f1", "half an answ"]]);
+    expect(sent).toEqual(["msg_tu:go", "msg_f1:half an answ", `msg_f1_failed:${shown(limit.message)}`]);
+  });
+
+  test("partial output that is retried afterwards shows no failure", () => {
+    const sent = turn([assistant(1, { error: limit }), assistant(2, {})], [["msg_f1", "half"], ["msg_f2", "whole"]]);
+    expect(sent).toEqual(["msg_tu:go", "msg_f1:half", "msg_f2:whole"]);
+  });
+});
+
+describe("rows and files the read must not trust", () => {
+  test("one old message row that is not JSON does not block an upgraded session", () => {
+    const { file } = tmpDb();
+    const db = open(file);
+    createV1Store(db);
+    createV2Store(db);
+    db.query("INSERT INTO session (id, directory, time_created, time_updated) VALUES ('ses_m', '/o', 1, 1)").run();
+    db.query("INSERT INTO message (id, session_id, time_created, time_updated, data) VALUES ('msg_bad', 'ses_m', 1, 1, '{not json')").run();
+    addV2Session(db, { id: "ses_m" });
+    addV2Message(db, { id: "msg_m", session: "ses_m", type: "user", seq: 0, data: { text: "still readable", time: { created: 1 } } });
+    expect(readOpencodeSession(db, "ses_m", { dbPath: file })?.source).toBe("v2");
+    db.close();
+    expect(parseTranscriptFor("opencode", assembleOpencodeSession("ses_m", file)!).map((m) => m.content)).toEqual(["still readable"]);
+  });
+
+  test("a blob file that is a link is not read", () => {
+    const { dir, file } = tmpDb();
+    const outside = path.join(dir, "outside.bin");
+    fs.writeFileSync(outside, "secret bytes");
+    fs.mkdirSync(path.join(dir, "blobs"));
+    fs.symlinkSync(outside, path.join(dir, "blobs", HASH));
+    const db = open(file);
+    createV2Store(db);
+    addV2Session(db, { id: "ses_l" });
+    addV2Message(db, { id: "msg_l", session: "ses_l", type: "user", seq: 0, data: { text: "x", files: [{ mime: "image/png", uri: "media:" + HASH }], time: { created: 1 } } });
+    db.query("INSERT INTO blob_v2 (id, session_id, hash, mime, bytes, time_created, time_updated) VALUES ('blb_1', 'ses_l', ?, 'image/png', 12, 1, 1)").run(HASH);
+    db.close();
+    const [message] = parseTranscriptFor("opencode", assembleOpencodeSession("ses_l", file)!);
+    expect(message.images).toBeUndefined();
+  });
+});
+
+describe("the ingest worker's import graph", () => {
+  test("loads under Node: no module it imports at load time holds a bun: import", () => {
+    // The worker also runs under Node, which cannot load a `bun:` specifier. A Bun-only handle is opened inside the
+    // function that needs it (openOpencodeDb) or with a dynamic import, as ingestDatabase.ts does.
+    const graph = buildBootGraph(path.join(import.meta.dir, "workers", "ingestDatabase.ts"));
+    expect([...graph.externals].filter((spec) => spec.startsWith("bun:"))).toEqual([]);
   });
 });

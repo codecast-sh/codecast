@@ -8,7 +8,7 @@
 //   4. the read-only open and the poll worker's entry point
 import * as fs from "fs";
 import * as path from "path";
-import { Database } from "bun:sqlite";
+import type { Database } from "bun:sqlite";
 import { assembleOpencodeRows, type SessionRow } from "./opencodeTranscriptAssembly.js";
 
 // ---- 1. which store a database holds ----
@@ -30,12 +30,19 @@ export type OpencodeStoreKind = "v2" | "v1" | "both" | "neither";
 const V2_SESSIONS = "session_v2";
 const V1_SESSIONS = "session";
 
-export function opencodeStoreKind(db: OpencodeSql): OpencodeStoreKind {
-  const names = new Set(
-    db.query(`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('${V2_SESSIONS}','${V1_SESSIONS}')`)
+/** The tables of the set the readers consult, as the file has them now. `session_part` is later than `session_v2`
+ *  (migration 20261029002625 against 20260804233008): a store between the two holds the assistant content inline in
+ *  `session_message.data`, and has no such table. */
+function presentTables(db: OpencodeSql): Set<string> {
+  return new Set(
+    db.query(`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('${V2_SESSIONS}','${V1_SESSIONS}','session_part')`)
       .all()
       .map((row: { name: string }) => row.name),
   );
+}
+
+export function opencodeStoreKind(db: OpencodeSql): OpencodeStoreKind {
+  const names = presentTables(db);
   const v2 = names.has(V2_SESSIONS);
   const v1 = names.has(V1_SESSIONS);
   if (v2 && v1) return "both";
@@ -168,6 +175,27 @@ function contentParts(content: unknown[], resolve: MediaResolver): Json[] {
   return parts;
 }
 
+// What the parser (foldOpencodeParts) counts as something to show: text, reasoning, a tool call or an image.
+function hasVisibleBody(bodies: Json[]): boolean {
+  return bodies.some((body) => body.type === "tool" || body.type === "file" || ((body.type === "text" || body.type === "reasoning") && typeof body.text === "string" && body.text.trim() !== ""));
+}
+
+// A `!command` message as the bash tool part a 1.x session holds for it. A command that ran and exited 0 completed.
+// One that exited nonzero, timed out or was killed is an error, with its output and how it ended.
+function shellPart(data: Json, id: string): Json {
+  const input = { command: typeof data.command === "string" ? data.command : "" };
+  const out: Json = { type: "tool", callID: typeof data.shellID === "string" ? data.shellID : id, tool: "bash" };
+  const text = typeof data.output?.output === "string" ? data.output.output : "";
+  const note = data.output?.truncated === true ? "\n[output truncated]" : "";
+  if (data.status === "running") out.state = { status: "running", input };
+  else if (data.status === "exited" && (data.exit === undefined || data.exit === 0)) out.state = { status: "completed", input, output: text + note };
+  else {
+    const ended = data.status === "exited" ? `exit ${data.exit}` : data.status === "timeout" ? "timed out" : data.status === "killed" ? "killed" : "ended without a status";
+    out.state = { status: "error", input, error: `${text}${note}${text ? "\n" : ""}[${ended}]` };
+  }
+  return out;
+}
+
 /**
  * Convert one session's 2.x rows. `messages` come in `seq` order and `parts` in `message_id, ordinal` order.
  * `legacySummaryIds` maps a compaction message's id to the id its summary had as a 1.x message, from a database that
@@ -192,14 +220,27 @@ export function convertV2Rows(
     out.messageRows.push({ id, data: JSON.stringify(info) });
     bodies.forEach((body, index) => out.partRows.push({ message_id: id, id: partId(index), data: JSON.stringify(body) }));
   };
-  let lastTurnFailed = false;
+  // The turn's failure is shown once. An assistant message that failed is not the end of the turn when another
+  // assistant message follows it before the turn settles (2.x retries in a new message), so its banner waits for the
+  // next row: another assistant message drops it, anything else shows it. `shown` stops the `idle` message that
+  // repeats the same failure from adding a second banner.
+  let pending: { id: string; info: Json } | null = null;
+  let shown = false;
+  const banner = (id: string, created: number, error: Json) => ({ id, info: { role: "assistant", time: { created, completed: created }, error } });
+  const flush = () => {
+    if (!pending) return;
+    push(pending.id, pending.info, []);
+    pending = null;
+    shown = true;
+  };
 
   for (const row of messages) {
     const data = parse(row.data);
     if (!data) continue;
     const created = millis(data.time?.created) ?? row.time_created;
     if (row.type === "user") {
-      lastTurnFailed = false;
+      flush();
+      shown = false;
       const bodies: Json[] = [];
       if (typeof data.text === "string" && data.text) bodies.push({ type: "text", text: data.text });
       for (const file of Array.isArray(data.files) ? data.files : []) {
@@ -208,37 +249,60 @@ export function convertV2Rows(
       }
       push(row.id, { role: "user", time: { created } }, bodies);
     } else if (row.type === "assistant") {
+      pending = null;
       const stored = (byMessage.get(row.id) ?? []).flatMap((part) => {
         const body = parse(part.data);
         return body ? [{ type: part.type, ...body }] : [];
       });
       const inline = Array.isArray(data.content) ? data.content : [];
+      const bodies = contentParts([...stored, ...inline], resolve);
       // A message that is still retrying has not failed: its `error` (when set at all) is the attempt's, not the turn's.
       const failed = data.error && typeof data.error === "object" && !data.retry ? v1Error(data.error) : undefined;
-      lastTurnFailed = !!failed;
-      push(row.id, {
+      const info = {
         role: "assistant",
         time: { created, ...(millis(data.time?.completed) !== undefined ? { completed: millis(data.time?.completed) } : {}) },
         ...(typeof data.model?.id === "string" ? { modelID: data.model.id } : {}),
         ...(typeof data.model?.providerID === "string" ? { providerID: data.model.providerID } : {}),
         ...(failed ? { error: failed } : {}),
-      }, contentParts([...stored, ...inline], resolve));
+      };
+      if (!failed) {
+        push(row.id, info, bodies);
+      } else if (hasVisibleBody(bodies)) {
+        // The parser shows an error only for a message with nothing else to show, so the failure of a message that
+        // got as far as writing output is its own message after it.
+        push(row.id, info, bodies);
+        pending = banner(`${row.id}_failed`, millis(data.time?.completed) ?? created, failed);
+      } else {
+        pending = { id: row.id, info };
+      }
+    } else if (row.type === "shell") {
+      // A `!command` the person ran: the 1.x transcript shows it as a bash tool call with its output.
+      flush();
+      push(row.id, {
+        role: "assistant",
+        time: { created, ...(millis(data.time?.completed) !== undefined ? { completed: millis(data.time?.completed) } : {}) },
+      }, [shellPart(data, row.id)]);
     } else if (row.type === "compaction") {
+      flush();
       const id = legacySummaryIds.get(row.id) ?? row.id;
       if (data.status === "completed" && typeof data.summary === "string" && data.summary) {
         push(id, { role: "assistant", time: { created, completed: created } }, [{ type: "text", text: data.summary }]);
       } else if (data.status === "failed" && data.error && typeof data.error === "object") {
-        push(id, { role: "assistant", time: { created, completed: created }, error: v1Error(data.error) }, []);
+        push(id, banner(id, created, v1Error(data.error)).info, []);
+        shown = true;
       }
     } else if (row.type === "idle") {
       // A turn that failed before any assistant message existed leaves its error here and nowhere else.
-      if (data.outcome === "failed" && data.error && typeof data.error === "object" && !lastTurnFailed) {
-        push(row.id, { role: "assistant", time: { created, completed: created }, error: v1Error(data.error) }, []);
+      if (pending) flush();
+      else if (data.outcome === "failed" && data.error && typeof data.error === "object" && !shown) {
+        const note = banner(row.id, created, v1Error(data.error));
+        push(note.id, note.info, []);
       }
-      lastTurnFailed = false;
+      shown = false;
     }
-    // agent-switched, model-switched, location-switched, synthetic, system, skill, shell: not part of the transcript
+    // agent-switched, model-switched, location-switched, synthetic, system, skill: not part of the transcript
   }
+  flush();
   return out;
 }
 
@@ -269,7 +333,7 @@ const maxOf = (table: string): string => `SELECT MAX(time_updated) mx FROM ${tab
 export function queryOpencodeStoreDelta(db: OpencodeSql, watermark: number, kind: OpencodeStoreKind = opencodeStoreKind(db)): OpencodeDelta {
   if (kind === "neither") return { globalMax: 0, sessionIds: [], unreadable: true };
   const tables: [string, string][] = [];
-  if (hasV2(kind)) tables.push(["session_message", "session_id"], ["session_part", "session_id"], ["session_v2", "id"]);
+  if (hasV2(kind)) tables.push(["session_message", "session_id"], ["session_v2", "id"], ...(presentTables(db).has("session_part") ? [["session_part", "session_id"] as [string, string]] : []));
   if (hasV1(kind)) tables.push(["message", "session_id"], ["part", "session_id"], ["session", "id"]);
   const globalMax = db.query(`SELECT MAX(mx) AS mx FROM (${tables.map(([t]) => maxOf(t)).join(" UNION ALL ")})`).get()?.mx ?? 0;
   if (globalMax <= watermark) return { globalMax, sessionIds: [] };
@@ -360,8 +424,17 @@ function mediaResolver(db: OpencodeSql, dbPath: string, budget: { left: number }
     try {
       if (!db.query("SELECT 1 FROM blob_v2 WHERE hash = ? LIMIT 1").get(hash)) return null;
       const file = path.join(path.dirname(dbPath), "blobs", hash);
-      take(fs.statSync(file).size);
-      return `data:${mime};base64,${fs.readFileSync(file).toString("base64")}`;
+      // A regular file only: a link planted under blobs/ must not read whatever it points at.
+      if (!fs.lstatSync(file).isFile()) return null;
+      const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+      try {
+        const stat = fs.fstatSync(fd);
+        if (!stat.isFile()) return null;
+        take(stat.size);
+        return `data:${mime};base64,${fs.readFileSync(fd).toString("base64")}`;
+      } finally {
+        fs.closeSync(fd);
+      }
     } catch (error) {
       if (error instanceof Error && error.message === OPENCODE_LIMIT_ERROR) throw error;
       return null;
@@ -369,10 +442,17 @@ function mediaResolver(db: OpencodeSql, dbPath: string, budget: { left: number }
   };
 }
 
+/** The subagent parent and agent of a session, from the columns a store has (an older store lacks them). */
+function sessionLineage(db: OpencodeSql, table: "session" | "session_v2", sessionId: string): { parent_id: string | null; agent: string | null } | undefined {
+  const columns = new Set(db.query(`PRAGMA table_info(${table})`).all().map((row: { name: string }) => row.name));
+  return columns.has("parent_id") && columns.has("agent") ? db.query(`SELECT parent_id, agent FROM ${table} WHERE id = ?`).get(sessionId) : undefined;
+}
+
 /** 1.x summary messages by the compaction message that started them (see convertV2Rows). */
 function legacySummaryIds(db: OpencodeSql, sessionId: string): Map<string, string> {
   const ids = new Map<string, string>();
-  for (const row of db.query("SELECT id, json_extract(data, '$.parentID') AS parent FROM message WHERE session_id = ? AND json_extract(data, '$.summary') = 1").all(sessionId)) {
+  // A row that is not JSON is skipped here the way the assembly skips it. CASE keeps json_extract off such a row.
+  for (const row of db.query("SELECT id, json_extract(data, '$.parentID') AS parent FROM message WHERE session_id = ? AND CASE WHEN json_valid(data) THEN json_extract(data, '$.summary') = 1 ELSE 0 END").all(sessionId)) {
     if (typeof row.parent === "string") ids.set(row.parent, row.id);
   }
   return ids;
@@ -387,11 +467,13 @@ export function readOpencodeSession(db: OpencodeSql, sessionId: string, opts: Op
   if (source === null) return null;
   if (source === "v1") return readV1(db, sessionId, opts);
 
-  const session = db.query("SELECT id, directory, title, version, project_id, slug, time_created, time_updated, parent_id, agent FROM session_v2 WHERE id = ?").get(sessionId) as (SessionRow & { parent_id: string | null; agent: string | null }) | undefined;
+  const session = db.query("SELECT id, directory, title, version, project_id, slug, time_created, time_updated FROM session_v2 WHERE id = ?").get(sessionId) as SessionRow | undefined;
   if (!session) return null;
-  const used = checkLimits(db, ["session_message", "session_part"], sessionId, opts.limits);
+  const lineage = sessionLineage(db, "session_v2", sessionId);
+  const hasParts = presentTables(db).has("session_part");
+  const used = checkLimits(db, hasParts ? ["session_message", "session_part"] : ["session_message"], sessionId, opts.limits);
   const messages = db.query("SELECT id, type, time_created, data FROM session_message WHERE session_id = ? ORDER BY seq").all(sessionId) as V2MessageRow[];
-  const parts = db.query("SELECT message_id, ordinal, type, data FROM session_part WHERE session_id = ? ORDER BY message_id, ordinal").all(sessionId) as V2PartRow[];
+  const parts = hasParts ? db.query("SELECT message_id, ordinal, type, data FROM session_part WHERE session_id = ? ORDER BY message_id, ordinal").all(sessionId) as V2PartRow[] : [];
   const budget = { left: (opts.limits?.bytes ?? DEFAULT_MEDIA_BYTES) - used };
   const summaries = hasV1(kind) ? legacySummaryIds(db, sessionId) : new Map<string, string>();
   const rows = convertV2Rows(messages, parts, mediaResolver(db, opts.dbPath, budget), summaries);
@@ -399,8 +481,8 @@ export function readOpencodeSession(db: OpencodeSql, sessionId: string, opts: Op
     source,
     directory: session.directory,
     title: session.title,
-    parentId: session.parent_id,
-    agent: session.agent,
+    parentId: lineage?.parent_id,
+    agent: lineage?.agent,
     content: assembleOpencodeRows(session, rows.messageRows, rows.partRows, opts.strict),
   };
 }
@@ -411,8 +493,7 @@ function readV1(db: OpencodeSql, sessionId: string, opts: OpencodeReadOptions): 
   checkLimits(db, ["message", "part"], sessionId, opts.limits);
   const messages = db.query("SELECT id, data FROM message WHERE session_id = ? ORDER BY time_created, id").all(sessionId);
   const parts = db.query("SELECT message_id, id, data FROM part WHERE session_id = ? ORDER BY message_id, id").all(sessionId);
-  const columns = new Set(db.query("PRAGMA table_info(session)").all().map((row: { name: string }) => row.name));
-  const lineage = columns.has("parent_id") && columns.has("agent") ? db.query("SELECT parent_id, agent FROM session WHERE id = ?").get(sessionId) : undefined;
+  const lineage = sessionLineage(db, "session", sessionId);
   return {
     source: "v1",
     directory: session.directory,
@@ -429,6 +510,9 @@ function readV1(db: OpencodeSql, sessionId: string, opts: OpencodeReadOptions): 
 export function openOpencodeDb(dbPath: string): Database | null {
   if (!fs.existsSync(dbPath)) return null;
   try {
+    // Loaded here and not at the top: the ingest worker imports this module and also runs under Node, which cannot
+    // load a `bun:` specifier. Only the poll (Bun) opens a file through this function.
+    const { Database } = require("bun:sqlite") as typeof import("bun:sqlite");
     return new Database(dbPath, { readonly: true });
   } catch {
     return null;
