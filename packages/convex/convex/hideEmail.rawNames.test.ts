@@ -4,6 +4,7 @@
 // missing, and the person reads her own name as she stored it.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { api } from "./_generated/api";
+import { computeScopeFeed } from "./org";
 import { nameColumn, nameColumnFor, namerFor } from "./lib/personNaming";
 import { hideWorld, MIA } from "./hideEmail.testkit";
 
@@ -95,5 +96,21 @@ describe("the mention lookup", () => {
     expect(byWord.find((r: any) => String(r.id) === String(w.mia))?.label).toBe("Teammate");
     const asSelf = await w.as(w.mia).query(api.docs.mentionSearch, { query: "mia", types: ["person"], teamId: String(w.team) });
     expect(asSelf.find((r: any) => String(r.id) === String(w.mia))?.label).toBe(MIA);
+  });
+});
+
+describe("the org feed", () => {
+  const actors = (w: any) => w.t.run(async (ctx: any) => {
+    const now = Date.now();
+    await ctx.db.patch(w.team, { features: { calls: true, org: true } });
+    await ctx.db.insert("transcripts", { room_key: "team:x", team_id: w.team, started_by: w.mia, status: "ended", started_at: now, routes: [], last_seq: 0, title: "about in-77", participants: [{ id: String(w.max), name: "Max" }] });
+    const scope = { userId: w.max, teamId: w.team, scope: { project_ids: [], plan_ids: [] }, tasks: [], plans: [], sessions: [], docs: [], projects: [], initiatives: [{ short_id: "in-77", title: "Goal seventy" }] };
+    return (await computeScopeFeed(ctx, scope as any, { now: Date.now(), kinds: ["call"] as any })).rows.map((r: any) => r.actor?.name);
+  });
+
+  test("names an actor whose name is her address by the neutral word, and an ordinary name as it is", async () => {
+    expect(await actors(await world(true, MIA))).toEqual(["Teammate"]);
+    expect(await actors(await world(true, "Mia"))).toEqual(["Mia"]);
+    expect(await actors(await world(false, MIA))).toEqual([MIA]);
   });
 });
