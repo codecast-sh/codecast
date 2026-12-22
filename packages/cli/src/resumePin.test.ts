@@ -70,9 +70,9 @@ describe("a resume with the pin lookup failing", () => {
     const sync = lookupFails({ cc_pin_fixed: true }) as never;
     expect(await sdkStartAccount(sync, "c1")).toEqual({ account: "gone", accountPinBy: "task" });
     expect(await sdkResumeAccount(sync, "c1", "saved")).toEqual({ account: "gone", pinBy: "task" });
-    // Neither lookup answers: the account the session started with stays, and the backend keeps who chose it.
+    // Neither lookup answers for a run the machine remembers no pin for: the account the session started with stays, and the backend keeps who chose it.
     const dark = { pinForResume: async () => null, getProjectInfo: async () => null } as never;
-    expect(await sdkResumeAccount(dark, "c1", "saved")).toEqual({ account: "saved" });
+    expect(await sdkResumeAccount(dark, "never-pinned", "saved")).toEqual({ account: "saved" });
   });
 });
 
@@ -126,6 +126,14 @@ describe("a pin neither read can say", () => {
     const moved = { pinForResume: async () => ({ cc_account: "spare", cc_account_auto: true }), getProjectInfo: async () => null } as never;
     expect((await resumePinOf(moved, "moved-conv"))?.cc_account).toBe("spare");
     expect(await resumePinOf(down, "moved-conv")).toBeNull();
+  });
+
+  it("is the remembered fixed pin even when the server answers with no row, and none for a run it remembers nothing of", async () => {
+    await rememberFixedPin("nullrow-conv", { account: "work" });
+    const noRow = { pinForResume: async () => null, getProjectInfo: async () => null } as never;
+    expect(await resumePinOf(noRow, "nullrow-conv")).toEqual({ cc_account: "work", cc_pin_fixed: true });
+    expect(await resumePinOf(noRow, "nullrow-conv", null)).toEqual({ cc_account: "work", cc_pin_fixed: true });
+    expect(await resumePinOf(noRow, "never-pinned-conv")).toBeNull();
   });
 
   it("is the profile a run was registered on, in the profile memo, and never an account of that name", async () => {

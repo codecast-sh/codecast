@@ -78,6 +78,7 @@ import { capPass, claimRecoveryPass, isPassPark, readRecoveryPass, recoveryTurns
 import { withSafetyBlock, describeDecision, peggedWindowLabel, oauthApprovalCode, fleetModels, DAEMON_COMMAND_TTL_MS } from "@codecast/shared/contracts";
 import { spendCapsOf } from "./lib/spendCaps";
 import { runsOnClaudeProfile } from "./sessionLaunch";
+import { pinKeptFrom } from "./lib/startQueue";
 import { hasUndeliveredContinue, insertSwitchCommands, spentTargetRefusal } from "./lib/switchCommands";
 import { pinModelLimitParks, splitModelLimitParks } from "./lib/modelLimitPins";
 import { onFreshApiErrorPark, scheduleAutoSwitchCheck } from "./lib/apiErrorPark";
@@ -2280,7 +2281,7 @@ export const pinForResume = mutation({
     // A pin the machine chose (or one this answer rewrote) yields to an account
     // with room when its own is spent; a person's --account does not.
     // A trigger's pin is its owner's: a teammate's answer carries the flag and not the account's name.
-    const named = conv.cc_pin_fixed === true && String(conv.user_id) !== String(userId) ? null : pin;
+    const named = pinKeptFrom(conv, userId) ? null : pin; // held, or moved off by a person: either way not the reader's to see
     return { cc_account: named ?? null, cc_account_auto: rewritten || conv.cc_account_auto === true, ...(conv.cc_pin_fixed === true ? { cc_pin_fixed: true } : {}) };
   },
 });

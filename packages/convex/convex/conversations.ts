@@ -25,7 +25,7 @@ import { cloudPlacementFor,
   titleLine,
 } from "@codecast/shared/contracts";
 import { enqueueCloudSpawn } from "./cloudPlacement";
-import { SHARE_HIDDEN_CONVERSATION_FIELDS } from "./lib/shareHiddenFields";
+import { SHARE_HIDDEN_CONVERSATION_FIELDS, TRIGGER_PIN_ACCOUNT_FIELDS } from "./lib/shareHiddenFields";
 import { codexProfileCarry, codexProfileForkTarget } from "./codexProfileLaunch";
 import { refuseOpencodeProfileFork, stampOpencodeStoreProfile } from "./opencodeProfileLaunch";
 import { claudeProfileCarry, claudeProfileForkTarget, claudeProfileModelPatch, orList, profileReconfigure, requireClaudeProfileRestart } from "./sessionLaunch";
@@ -1144,7 +1144,8 @@ export function conversationForAccess<T extends Record<string, any>>(
 ): T {
   if (access === "owner") {
     if (!pinKeptFrom(conversation as any, viewerId)) return conversation;
-    const { cc_account: _account, claude_profile: _profile, ...rest } = conversation;
+    const { claude_profile: _profile, ...rest } = conversation;
+    for (const key of TRIGGER_PIN_ACCOUNT_FIELDS) delete (rest as Record<string, unknown>)[key];
     return rest as unknown as T;
   }
   if (access === "summary") {
@@ -1156,7 +1157,7 @@ export function conversationForAccess<T extends Record<string, any>>(
     // Owner-only: the transfer row, and the provider profile named on the owner's machine.
     const { peer_transfer: _transfer, claude_profile: _profile, claude_profile_model: _profileModel, codex_profile: _codexProfile, codex_profile_model: _codexProfileModel, opencode_profile: _opencodeProfile, opencode_profile_model: _opencodeProfileModel, ...teamConversation } = conversation;
     // A trigger's pin on its run is the trigger owner's choice of who pays, so its account name goes too.
-    if (typeof teamConversation.cc_pin_fixed === "boolean") delete teamConversation.cc_account; // held, or moved off by a person
+    if (typeof teamConversation.cc_pin_fixed === "boolean") for (const key of TRIGGER_PIN_ACCOUNT_FIELDS) delete teamConversation[key]; // held, or moved off by a person
     // Rows written before the write boundary normalized remotes can still hold userinfo.
     return withNormalizedRemotes(teamConversation) as T;
   }
@@ -8614,7 +8615,10 @@ export async function stampInboxViewerFields(
     const author = await getDoc(conv.user_id);
     row.author_name = author?.name ?? author?.email ?? null;
     row.author_email = author?.email ?? null;
-    // The accounts a session runs on are the runner's (a trigger's pin is their choice of who pays), like its profile below.
+  }
+  // The accounts of a run that carries a trigger's pin are its owner's choice of who pays: a co-owner's row names none. A session
+  // nobody pinned shows its accounts as it always did.
+  if (pinKeptFrom(conv, viewerId)) {
     row.cc_account = null;
     row.codex_account = null;
   }

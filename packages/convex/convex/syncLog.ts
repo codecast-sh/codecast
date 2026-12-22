@@ -16,6 +16,7 @@ import { launchedHeadless } from "@codecast/shared/contracts/runsInParent";
 import { query } from "./_generated/server";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import type { ChangeEntity, ChangeScope } from "./changeLog";
+import { TRIGGER_PIN_ACCOUNT_FIELDS } from "./lib/shareHiddenFields";
 import { accessStampFromDoc, authorizedFor, heldKeysFor, isUserGrant, type AccessStamp } from "./lib/accessKeys";
 export { accessStampFromDoc, authorizedFor, type AccessStamp };
 
@@ -668,7 +669,7 @@ export function projectAction(
   // gets the row without them, as getConversationWithMeta's team projection does.
   // A pinned trigger run's account name is the pin's (stampRunConversation writes the two together): owner-only as well.
   const hide = row.entity_type === "conversations" && viewer?.userId !== row.access_owner
-    ? (typeof row.patch?.cc_pin_fixed === "boolean" ? new Set([...OWNER_ONLY_CARGO_FIELDS, "cc_account"]) : OWNER_ONLY_CARGO_FIELDS)
+    ? (typeof row.patch?.cc_pin_fixed === "boolean" ? new Set([...OWNER_ONLY_CARGO_FIELDS, ...TRIGGER_PIN_ACCOUNT_FIELDS]) : OWNER_ONLY_CARGO_FIELDS)
     : null;
   const patch = hide && row.patch ? Object.fromEntries(Object.entries(row.patch).filter(([k]) => !hide.has(k))) : row.patch;
   const unset = hide && row.unset ? row.unset.filter((k: string) => !hide.has(k)) : row.unset;

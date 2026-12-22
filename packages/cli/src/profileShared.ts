@@ -123,7 +123,7 @@ export async function resumePinOf(sync: PinServer | null | undefined, conversati
     else if (readMemoFile(FIXED_PINS_MEMO).entries[conversationId]) fixedPins.record(sync as never, conversationId, null);
     return row;
   }
-  if (row === null) return null;
+  // A row the server answers null for (a read that finds no row to judge) says nothing against a pin this machine remembers.
   const kept = await fixedPins.conversationProfile(sync as never, conversationId, undefined, null);
   return kept ? { cc_account: kept.id, cc_pin_fixed: true } : null;
 }
