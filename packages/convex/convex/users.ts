@@ -1414,6 +1414,8 @@ export const updateModelPreference = mutation({
 export const updatePrivacySettings = mutation({
   args: {
     hide_activity: v.optional(v.boolean()),
+    // Keep my email from other people (lib/personNaming.ts). Off is the field absent.
+    hide_email: v.optional(v.boolean()),
     share_session_metadata: v.optional(v.boolean()),
     activity_visibility: v.optional(v.union(
       v.literal("detailed"),
@@ -1432,6 +1434,9 @@ export const updatePrivacySettings = mutation({
     const updateData: any = {};
     if (args.hide_activity !== undefined) {
       updateData.hide_activity = args.hide_activity;
+    }
+    if (args.hide_email !== undefined) {
+      updateData.hide_email = args.hide_email || undefined;
     }
     if (args.share_session_metadata !== undefined) {
       updateData.share_session_metadata = args.share_session_metadata;

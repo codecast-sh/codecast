@@ -224,3 +224,15 @@ export function cleanupShimScript(scriptPath: string): void {
     fs.rmdirSync(path.dirname(scriptPath));
   } catch {}
 }
+
+/**
+ * Puts a `claude` in `bin` that logs its arguments to `argsFile`, a line per launch, and becomes the shim. It keeps the
+ * arguments, since the daemon reads a claude's session from its command line. bash runs the shim through a link named
+ * claude, because ps names a script by its own file on Linux and by its interpreter on macOS.
+ */
+export function installNamedClaude(bin: string, argsFile: string, shim: string): void {
+  const link = path.join(bin, "named", "claude");
+  fs.mkdirSync(path.dirname(link), { recursive: true });
+  fs.symlinkSync("/bin/bash", link);
+  fs.writeFileSync(path.join(bin, "claude"), `#!/bin/bash\necho "$*" >> '${argsFile}'\nexec '${link}' '${shim}' "$@"\n`, { mode: 0o755 });
+}

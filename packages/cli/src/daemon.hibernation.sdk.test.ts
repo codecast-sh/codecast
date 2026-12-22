@@ -202,6 +202,29 @@ test("the idle pass parks an SDK-hosted session silent past the SDK bar, its who
   expect(world.fakeLog().filter((l) => l.startsWith("spawn ")).at(-1)).toContain("--resume=");
 }, T);
 
+// ct-116130: a landing driver ended its turn with `line land` still waiting in the background. The pass stopped its host
+// and the land process with it, so the change lost its place in the merge line and nothing was left to wake the driver.
+test("the idle pass leaves a host whose command was moved to the background, until that command ends", async () => {
+  resetHibernationRefusalsForTests();
+  const world = fakeWorld(["text"]);
+  const f = fixture(world);
+  await f.backend.start(f.conv, world.spec({ conversationId: f.conv }));
+  await f.backend.deliver(f.conv, "m1", "Reply with exactly the word pong and nothing else.");
+  await idleAfterTurn(f, 1);
+  const pass = () => runHibernationPass({ ...f.io, policy: () => hibernationPolicyFor({}, null, Date.now()), transcriptIdleMs: async () => DEFAULT_SDK_IDLE_PARK_MS });
+  const transcript = f.io.sdkTranscript!(f.sessionId)!;
+  const append = (row: object) => fs.appendFileSync(transcript, `${JSON.stringify({ sessionId: f.sessionId, timestamp: new Date().toISOString(), ...row })}\n`);
+  append({ type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "line land" } }] } });
+  append({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "19th in line\nCommand was moved to the background (ID: b7) after running for 600s, the maximum for a foreground command." }] }, toolUseResult: { stdout: "19th in line", stderr: "", backgroundTaskId: "b7", timedOutAfterMs: 600000 } });
+
+  expect(await pass()).toBe(0);
+  expect(f.backend.isRunning(f.conv)).toBe(true);
+  append({ type: "user", message: { role: "user", content: "<task-notification>\n<task-id>b7</task-id>\n<status>completed</status>\n<summary>x</summary>\n</task-notification>" } });
+  resetHibernationRefusalsForTests();
+  expect(await pass()).toBe(1);
+  expect(f.backend.isRunning(f.conv)).toBe(false);
+}, T);
+
 test("the idle pass lists only running, unparked Claude sessions", () => {
   const backend = {
     conversations: () => ["c-live", "c-parked", "c-stopped", "c-grok", "c-unbound"],

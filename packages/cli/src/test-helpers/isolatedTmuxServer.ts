@@ -79,6 +79,10 @@ function begin(): { dir: string; socket: string } {
   if (previous !== undefined && previous !== String(process.ppid)) tmuxOnSocket(socket, ["kill-server"]);
   fs.writeFileSync(owner, String(process.ppid));
   process.env.TMUX_TMPDIR = dir;
+  // On macOS each agent session starts a server of its own (tmuxRoute.ts), which
+  // neither an option set on this one nor killIsolatedTmuxServer reaches. A suite
+  // about those servers asks for them in the env of its own calls.
+  process.env.CODECAST_TMUX_PER_SESSION = "0";
   // This process may itself be running inside one of the human's tmux panes, and
   // an inherited $TMUX would point new clients back at that server.
   delete process.env.TMUX;

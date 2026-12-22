@@ -580,6 +580,19 @@ round (`landingRound` in `workflow/landSplit.ts`):
   repository, or a Land that reads no repository, is refused (exit 2) rather
   than sent round again.
 
+Before it asks CI, a Land with the gate on runs the repository's quick tests
+(`.codecast/quick-tests.toml`, read from the default branch;
+`workflow/quickTests.ts`): the fixed limits a change can pass on an older main
+and fail on this one. They run in Land's own tree, with nothing installed and a
+time limit each. The change's own rebased tip goes first: a failure is exit 7
+with the test's output as the brief, and no CI run. Then each landing taken
+from the line is tested on the stack so far, so two that fail only together are
+caught; one that fails stays out of the batch, keeps its place, and gets its
+verdict at the front. Only a failed `expect` that the default branch does not
+have blames anyone. A test that cannot run is logged and skipped for the rest
+of that batch, and CI judges as before. A repository with no such file runs
+none.
+
 A landing CI that fails runs once more; red twice lands
 nothing and exits 7 with the brief. A run that ends without a verdict (infra,
 refused, not_triggered) is asked again, three runs at most, and so is each

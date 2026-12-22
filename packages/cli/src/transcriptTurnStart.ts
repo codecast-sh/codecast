@@ -1,4 +1,7 @@
-import { isCompactionSummaryMessage } from "@codecast/shared/contracts";
+import { isCompactionSummaryMessage, isLocalCommandLine, type AgentClientId } from "@codecast/shared/contracts";
+import { classifyAntigravityTranscriptTail } from "./antigravityTranscript.js";
+import type { TranscriptTurnState } from "./statusReconcile.js";
+import { classifyCursorTranscriptTail, classifyGrokTranscriptTail, classifyMuseTranscriptTail, classifyOpencodeTranscriptTail, classifyPiTranscriptTail } from "./workers/ingestMetadata.js";
 
 // Leading surface text of a JSONL message's `content`, which is either a raw
 // string or an array of content blocks (text / tool_use / tool_result …).
@@ -117,4 +120,201 @@ export function transcriptTurnStartTs(
       .finally(() => wideReads.delete(key));
   }
   return near.oldest;
+}
+
+// Recognizes the synthetic control message Claude Code appends when the user
+// interrupts a turn (ESC / Ctrl-C): "[Request interrupted ...]" or
+// "[Request cancelled ...]". It is NOT a fresh prompt — the agent was stopped
+// and is now parked at the prompt waiting on the user. Mirrors the web's
+// isInterruptControlMessage and the server's isInterruptMsg so all three layers
+// agree that an interrupt is not "the agent's move."
+export function isInterruptControlMessage(text: string | null | undefined): boolean {
+  const t = text?.trim();
+  if (!t) return false;
+  return t.startsWith("[Request interrupted") || t.startsWith("[Request cancelled");
+}
+
+// Classifies the most recent *real* message in a JSONL tail. `system`/meta lines
+// (and any partially-written final line that won't parse) are skipped so we land
+// on the last genuine user/assistant turn. The signal is structural:
+//   - assistant + stop_reason end_turn/stop_sequence/max_tokens -> turn ended (idle)
+//   - assistant + stop_reason tool_use                          -> mid-turn (active)
+//   - user (fresh prompt or tool_result)                        -> agent's move (active)
+//   - assistant with no/streaming stop_reason, or nothing real  -> unknown (defer)
+// AskUserQuestion-blocked sessions read as `active` (their last assistant turn is a
+// pending tool_use), so they are never mistaken for idle; the open-poll/needs-input
+// path owns that case.
+// `skipLocalCommands` passes over slash commands run at the prompt (/model,
+// /exit), which start no turn: the turn claims ask whether the last TURN ended.
+export function classifyTranscriptTail(tailContent: string, opts: { skipLocalCommands?: boolean } = {}): TranscriptTurnState {
+  const lines = tailContent.split("\n");
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i].trim();
+    if (!line) continue;
+    let d: { type?: string; message?: { role?: string; stop_reason?: string | null; content?: unknown } };
+    try {
+      d = JSON.parse(line);
+    } catch {
+      continue; // partial/corrupt line (e.g. mid-write tail) -> skip
+    }
+    const role = d.message?.role ?? (d.type === "user" || d.type === "assistant" ? d.type : undefined);
+    if (role === "assistant") {
+      const sr = d.message?.stop_reason;
+      if (sr === "tool_use") return "active";
+      if (sr === "end_turn" || sr === "stop_sequence" || sr === "max_tokens") return "idle";
+      return "unknown"; // streaming / unrecognized stop_reason -> defer
+    }
+    if (role === "user") {
+      // A [Request interrupted]/[Request cancelled] control message is not a fresh
+      // prompt: the user stopped the agent mid-turn and it is now parked at the
+      // prompt. Reading it as "active" (the agent's move) is exactly what kept
+      // bare-terminal interrupted sessions latched in "working" — the reconcile
+      // heartbeat re-derived "active" every cycle, so reconciledStatus flipped a
+      // freshly-idle session back to working forever, and the server never saw an
+      // idle status to route into needs-input. An interrupt is turn-ended (idle),
+      // mirroring Codex's task_aborted. (tmux sessions self-heal via the pane
+      // reconcile; bare-terminal ones have only this transcript signal.)
+      const text = jsonlMessageText(d.message?.content);
+      if (opts.skipLocalCommands && isLocalCommandLine(text.trimStart())) continue;
+      if (isInterruptControlMessage(text)) return "idle";
+      return "active";
+    }
+    // system/meta entry -> keep scanning for the last real message
+  }
+  return "unknown";
+}
+
+// True when the newest real message in a Claude JSONL tail is the synthetic
+// "[Request interrupted ...]" control message — the user stopped the turn.
+// Mirrors classifyTranscriptTail's line-scanning (which deliberately maps an
+// interrupt to the same "idle" as a normal turn end, so it can't be used to
+// tell the two apart).
+export function transcriptTailEndsInterrupted(tailContent: string): boolean {
+  const lines = tailContent.split("\n");
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i].trim();
+    if (!line) continue;
+    let d: { type?: string; message?: { role?: string; content?: unknown } };
+    try {
+      d = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const role = d.message?.role ?? (d.type === "user" || d.type === "assistant" ? d.type : undefined);
+    if (role === "user") {
+      const text = jsonlMessageText(d.message?.content);
+      // A slash command run after the interrupt (/model, /exit) starts no
+      // turn: the interrupt is still the last word.
+      if (isLocalCommandLine(text.trimStart())) continue;
+      return isInterruptControlMessage(text);
+    }
+    if (role === "assistant") return false;
+  }
+  return false;
+}
+
+// Codex's rollout JSONL marks turn boundaries with `event_msg` records instead of
+// a per-message stop_reason. A turn ends with `task_complete` (and `turn_aborted`/
+// `task_aborted` for interrupted ones); a turn is in flight after `task_started`
+// or a fresh `user_message`. Everything else (`agent_message`, `token_count`,
+// `response_item` deltas) is intra-turn noise we scan past. We read the tail back
+// to front and decide on the first boundary event, mirroring classifyTranscriptTail
+// so reconciledStatus can treat both agent types identically.
+export function classifyCodexTranscriptTail(tailContent: string): TranscriptTurnState {
+  const lines = tailContent.split("\n");
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i].trim();
+    if (!line) continue;
+    let d: { type?: string; payload?: { type?: string } };
+    try {
+      d = JSON.parse(line);
+    } catch {
+      continue; // partial/corrupt line (mid-write tail) -> skip
+    }
+    if (d.type !== "event_msg") continue;
+    const t = d.payload?.type;
+    if (t === "task_complete" || t === "turn_complete" || t === "task_aborted" || t === "turn_aborted") return "idle";
+    if (t === "task_started" || t === "user_message") return "active";
+    // token_count / agent_message / reasoning etc. -> intra-turn, keep scanning
+  }
+  return "unknown";
+}
+
+// The single client -> transcript-tail classifier mapping. claude, codex, pi, grok
+// and muse have a tail classifier; cursor/gemini return undefined, which every caller treats as
+// "this client's transcript format isn't classified — defer" (the old
+// `agentType !== "claude" && agentType !== "codex"` gate). A new jsonl client wires
+// its classifier in here rather than adding another branch at each reconcile site.
+// Kept daemon-side (not on the shared descriptor) so shared stays free of daemon
+// types. Mirrors the parser.ts parseTranscriptFor dispatch.
+const CLASSIFY_TRANSCRIPT_TAIL_BY_CLIENT: Partial<
+  Record<AgentClientId, (tailContent: string) => TranscriptTurnState>
+> = {
+  claude: classifyTranscriptTail,
+  codex: classifyCodexTranscriptTail,
+  opencode: classifyOpencodeTranscriptTail,
+  pi: classifyPiTranscriptTail,
+  grok: classifyGrokTranscriptTail,
+  muse: classifyMuseTranscriptTail,
+  cursor: classifyCursorTranscriptTail,
+  antigravity: classifyAntigravityTranscriptTail,
+};
+
+export function classifyTranscriptTailFor(
+  agentType: AgentClientId,
+): ((tailContent: string) => TranscriptTurnState) | undefined {
+  return CLASSIFY_TRANSCRIPT_TAIL_BY_CLIENT[agentType];
+}
+
+// The role of the most recent *real* (non-system/meta) message in a Claude JSONL
+// tail, or null if none parses. Mirrors classifyTranscriptTail's role logic so the
+// two stay consistent. Used to recover a stuck permission_blocked: an answered
+// prompt's tail ends in a USER turn (the AskUserQuestion answer / a permissioned
+// tool's tool_result is a type:"user" entry appended after the blocking assistant
+// tool_use), while a still-pending prompt ends in the assistant tool_use.
+export function transcriptTailLastRealRole(tailContent: string): "user" | "assistant" | null {
+  const lines = tailContent.split("\n");
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i].trim();
+    if (!line) continue;
+    let d: { type?: string; message?: { role?: string } };
+    try {
+      d = JSON.parse(line);
+    } catch {
+      continue; // partial/corrupt line (mid-write tail) -> skip
+    }
+    const role = d.message?.role ?? (d.type === "user" || d.type === "assistant" ? d.type : undefined);
+    if (role === "user" || role === "assistant") return role;
+    // system/meta entry -> keep scanning for the last real message
+  }
+  return null;
+}
+
+// The wall-clock timestamp of the most recent *real* message in a Claude JSONL
+// tail (epoch ms), or null when none parses or carries one. Same scan as
+// transcriptTailLastRealRole, reading the `timestamp` field real turns carry and
+// meta lines don't.
+//
+// This is the honest "when did anything actually happen" clock, and file mtime is
+// NOT: metadata touches rewrite mtime with no new content (2026-08-03 — two
+// transcripts whose last real message was 13 days old carried an mtime from that
+// morning). Any gate measured in days must use this, not fs.statSync.
+export function transcriptTailLastRealTimestamp(tailContent: string): number | null {
+  const lines = tailContent.split("\n");
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i].trim();
+    if (!line) continue;
+    let d: { type?: string; timestamp?: unknown; message?: { role?: string } };
+    try {
+      d = JSON.parse(line);
+    } catch {
+      continue; // partial/corrupt line (mid-write tail) -> skip
+    }
+    const role = d.message?.role ?? (d.type === "user" || d.type === "assistant" ? d.type : undefined);
+    if (role !== "user" && role !== "assistant") continue; // system/meta -> keep scanning
+    if (typeof d.timestamp !== "string") return null;
+    const ms = Date.parse(d.timestamp);
+    return Number.isFinite(ms) ? ms : null;
+  }
+  return null;
 }

@@ -2,7 +2,7 @@ import { internalMutation } from "./functions";
 import { v } from "convex/values";
 import { ensureRoleRoutine, standingConversationOf } from "./orgRoles";
 import { HEAD_INBOX_TITLE, ROLE_AGENDA_TITLE, findRoleRoutineInAnyStatus, isLiveTrigger, roleRoutineFor } from "./lib/orgRoutine";
-import { handRoleTriggersToRunner, roleTriggerRunnerOf, tasksOriginatedBy } from "./lib/agentTaskRows";
+import { patchTask, handRoleTriggersToRunner, roleTriggerRunnerOf, tasksOriginatedBy } from "./lib/agentTaskRows";
 import { applyCancel, applyReactivate } from "./agentTasks";
 
 // Repair the role checks that died before ct-95585: a check armed under one
@@ -81,7 +81,7 @@ export async function performRepairRoleChecks(ctx: any, args: { dryRun?: boolean
     // An adopted trigger runs as the role's check from its next firing: the
     // check's own prompt and mode, as refreshRoutine sets them at an arming.
     const resets = adoptable && !mine(adoptable) ? ([adoptable.prompt !== spec.prompt ? "prompt" : null, adoptable.mode !== "apply" ? "mode" : null].filter(Boolean) as Array<"prompt" | "mode">) : [];
-    const stamps = adoptable ? { ...(mine(adoptable) ? {} : { role_id: role._id }), ...(adoptable.title === title ? {} : { title }), ...(clearsPrecheck ? { precheck: undefined, precheck_mode: undefined, precheck_state: undefined } : {}), ...(resets.includes("prompt") ? { prompt: spec.prompt, display_title: undefined, display_summary: undefined, summary_for_person: undefined } : {}), ...(resets.includes("mode") ? { mode: "apply" } : {}) } : {};
+    const stamps = adoptable ? { ...(mine(adoptable) ? {} : { role_id: role._id }), ...(adoptable.title === title ? {} : { title }), ...(clearsPrecheck ? { watch: undefined, precheck: undefined, precheck_mode: undefined, precheck_state: undefined } : {}), ...(resets.includes("prompt") ? { prompt: spec.prompt, display_title: undefined, display_summary: undefined, summary_for_person: undefined } : {}), ...(resets.includes("mode") ? { mode: "apply" } : {}) } : {};
     const adopting = !!adoptable && Object.keys(stamps).length > 0;
 
     // Live role triggers on the seat under the wrong account move, paused role or not.
@@ -98,7 +98,7 @@ export async function performRepairRoleChecks(ctx: any, args: { dryRun?: boolean
     if (adoptable) {
       if (adopting) {
         rows.push({ ...base, action: "adopt", trigger: ref(adoptable), title: adoptable.title, check_title: title, owner: await ownerMove(adoptable), ...(clearsPrecheck ? { precheck_cleared: adoptable.precheck } : {}), ...(resets.length ? { resets } : {}), reason: chosen.has(ref(adoptable)) ? `named by a person as the role's check${clearsPrecheck ? "; its precheck is cleared, since it moves to the seat runner's machine" : ""}` : "the seat's runner armed it under the check's title" });
-        if (!dryRun) await ctx.db.patch(adoptable._id, stamps);
+        if (!dryRun) await patchTask(ctx, adoptable, stamps);
       }
       for (const t of dead) {
         rows.push({ ...base, action: "cancel", trigger: ref(t), replaced_by: ref(adoptable), reason: "the seat's live check replaces it" });

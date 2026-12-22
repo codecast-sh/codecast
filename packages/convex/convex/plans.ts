@@ -32,7 +32,7 @@ import {
   workspaceForConversation,
   workspaceForResource,
   workspacesMatch,
-  makePermanent,
+  nameOutside,
 } from "./lib/access";
 import { notFound } from "./lib/auth";
 import { docSourceForPlanSource } from "@codecast/shared/docs";
@@ -543,7 +543,7 @@ export const addComment = mutation({
     };
     if (args.session_id) entry.session_id = args.session_id;
     // The entry names the session: a pointer nothing indexes, so it is no longer one to delete.
-    if (callerConv) await makePermanent(ctx, callerConv._id, "plan");
+    await nameOutside(ctx, auth.userId, args.session_id, callerConv, "plan");
     // The name is the server resolved identity; the author argument is
     // accepted for older CLIs and never read.
     if (actor.name) entry.author = actor.name;
@@ -579,7 +579,7 @@ export const addLogEntry = mutation({
     const entries = (plan as any).entries || [];
     // The entry names the session (see addComment).
     const callerConv = args.session_id ? await resolveSessionConversation(ctx, auth.userId, args.session_id) : null;
-    if (callerConv) await makePermanent(ctx, callerConv._id, "plan");
+    await nameOutside(ctx, auth.userId, args.session_id, callerConv, "plan");
     entries.push({ type: "progress", timestamp: Date.now(), content: args.entry, session_id: args.session_id });
     await ctx.db.patch(plan._id, { entries, updated_at: Date.now() } as any);
     return { success: true };

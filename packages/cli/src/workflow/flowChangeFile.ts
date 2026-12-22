@@ -2,6 +2,7 @@
 // (docs/architecture/flows.md FL4): written by `cast flow run` before the run
 // starts, read by the runner as the run's first variables. Kept apart from
 // flowChange.ts so the runner reads it without loading the freeze.
+import type { SessionEdits } from "../land/attribute.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { spawnSync } from "../proc.js";
@@ -90,6 +91,15 @@ export function setHeldAside(tree: string, runDir: string, held: FrozenChange["h
   }
 }
 
+/** Whether `ref` (a codecast id, its 7-character short id, or the agent's own session id) names this session. */
+export function sessionMatches(s: Pick<SessionEdits, "conversationId" | "sessionId">, ref: string): boolean {
+  const r = ref.trim();
+  if (!r) return false;
+  if (s.sessionId === r) return true;
+  const conv = s.conversationId ?? "";
+  return !!conv && (conv === r || (r.length >= 7 && conv.startsWith(r)));
+}
+
 /**
  * Why a changed file the session touched stays out of its change (FrozenChange.left_out): a run that listed 5 files
  * where the session changed 6 said nothing about the sixth (jx7d9jd, Dec 16). `named`: the change's --only list (or
@@ -100,6 +110,9 @@ export function leftOutWhy(named: boolean, claimedBy: string | null): string {
   if (!named) return "--only does not name it";
   return "its last commit came after this session's last edit of it, and its uncommitted lines cannot be told apart as this session's (another session wrote it since, or this session's edits do not replay onto it); commit it on the branch and run with --branch to ship it";
 }
+
+/** Why a file saved while a command of the session's ran stays out: the save alone does not show the command wrote it (attribute.ts). */
+export const UNPROVEN = "it changed while a command this session ran was running, and nothing shows that command wrote it; if it did, name the file's exact path with --only";
 
 /** What a refreeze held out of the change and set aside, said to the session in its next brief; empty when nothing. */
 export function heldWords(runDir: string, held: Array<{ path: string; why: string }>): string {

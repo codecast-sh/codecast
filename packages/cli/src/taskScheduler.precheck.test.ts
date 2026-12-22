@@ -1,6 +1,7 @@
 import { describe, it, expect } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
+import { governor } from "./loadGovernor.js";
 import { deviceId } from "./remote/device.js";
 import { runTriggerPrecheck } from "./precheckRunner.js";
 import { triggerPrecheckPassed } from "@codecast/shared/contracts";
@@ -18,6 +19,24 @@ describe("precheck gate", () => {
     schedule_type: "recurring",
     precheck,
     ...extra,
+  });
+
+  it("at over, checks watches on the first poll and wakes only on a positive check", async () => {
+    const watch = { watch: true, interval_ms: 60_000, run_at: Date.now() - 1 };
+    const tasks = [injectTask("exit 0", watch), injectTask("exit 1", { ...watch, _id: "quiet" }),
+      ...[{ precheck: " " }, { watch: false }, { requested_run_source: "manual" }, { retry_count: 1 },
+        { parked_run_session_uuid: "parked" }].map((edit, i) => injectTask("exit 0", { ...watch, _id: String(i), ...edit }))];
+    const { scheduler, calls } = makeScheduler(tasks, { claimResult: (t) => t });
+    const before = governor.level;
+    try {
+      governor.level = "over";
+      await scheduler.poll();
+    } finally {
+      governor.level = before;
+    }
+    expect(calls.claimed).toEqual(["t1", "quiet"]);
+    expect(calls.injected).toEqual(["conv123"]);
+    expect(calls.skipped.map((skip) => skip.taskId)).toEqual(["quiet"]);
   });
 
   it("exit 0 lets the run proceed and records no skip", async () => {
@@ -168,6 +187,13 @@ describe("precheck gate", () => {
 
   // tr-18247 (2026-12-10): bound to the eval Mac mini but carrying the Linux
   // session's /home/ubuntu, its "exit 1" gate never ran and every firing woke Ops.
+  it("leaves a bound watch due when its directory is missing so the server can alert", async () => {
+    const task = injectTask("exit 0", { watch: true, project_path: path.join(dir, "vanished"), created_device_id: deviceId() });
+    const { scheduler, calls } = makeScheduler([task]);
+    await scheduler.poll();
+    expect(calls.claimed).toEqual([]);
+  });
+
   it("a trigger bound to this device whose directory is missing here skips and says why, never runs ungated", async () => {
     const task = injectTask("exit 0", { project_path: path.join(dir, "vanished"), created_device_id: deviceId() });
     const { scheduler, calls } = makeScheduler([task], { claimResult: (t) => t });
