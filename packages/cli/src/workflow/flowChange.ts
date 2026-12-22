@@ -43,7 +43,7 @@ import { ownLinesOf } from "./ownLines.js";
 import { shippingUnpushed, unpushedCommits } from "./unpushedCommits.js";
 import { worktreeMovedWords } from "@codecast/shared/contracts/runRestart";
 import { reclaimMovedWorktree } from "./movedWorktree.js";
-import { nothingToFreeze, onNoBranchWords } from "./freezeChecks.js";
+import { nothingToFreeze, refuseLooseTree } from "./freezeChecks.js";
 export { resumeAfterFix } from "./movedWorktree.js";
 import type { RunHands } from "../lineTrialBranch.js";
 export { frozenChangeContext, sessionMatches, writeFrozenChange, type FrozenChange } from "./flowChangeFile.js";
@@ -316,43 +316,6 @@ export class WorktreeMovedError extends Error {
   }
 }
 
-/** A branch here holds commits origin never had: moving it to origin's tip would drop them. */
-export class UnpushedCommitsError extends Error {}
-
-/**
- * Whether `rev` holds a commit origin's `branch` never had, as far as this checkout knows: none of `tips` holds it, nor
- * any tip the branch was fetched or pushed at (the reflog of refs/remotes/origin/<branch>). The last fetched tip alone
- * does not tell: any session's `git fetch` in a shared checkout moves it on, and a superseded tip then read as unpushed
- * (ct-100801). A history that cannot be read counts as holding one.
- */
-async function onlyHere(root: string, rev: string, branch: string, tips: string[] = []): Promise<boolean> {
-  const log = (await gitTry(root, ["reflog", "show", "--format=%H", `refs/remotes/origin/${branch}`])) ?? "";
-  const had = [...new Set([...tips, ...log.split("\n")])].filter(Boolean);
-  return (await gitTry(root, ["rev-list", "--max-count=1", "--ignore-missing", rev, "--not", ...had])) !== "";
-}
-
-/**
- * Bring origin's `branch` into the local branch of that name. A plain `fetch origin +b:b` is refused while a worktree
- * has `b` checked out (the run's own worktree does), so the tip is fetched alone and the ref moved with update-ref.
- * Origin's copy may be rewritten (each refreeze of a session's change force-pushes it), so the local branch may move
- * anywhere origin has been; what it never does is drop commits that only exist here (onlyHere), which refuse the move
- * with UnpushedCommitsError.
- */
-export async function fetchBranch(root: string, branch: string): Promise<string> {
-  const ref = (name: string) => git(root, ["rev-parse", "--verify", "--quiet", name]).then((s) => s.trim()).catch(() => "");
-  // Read before the fetch: a clone's default refspec makes `fetch origin <ref>` move refs/remotes/origin/<branch> too.
-  const fetched = await ref(`refs/remotes/origin/${branch}`);
-  await git(root, ["fetch", "--quiet", "origin", `refs/heads/${branch}`]);
-  const tip = (await git(root, ["rev-parse", "FETCH_HEAD"])).trim();
-  const local = await ref(`refs/heads/${branch}`);
-  if (local && local !== tip && (await onlyHere(root, local, branch, [tip, fetched]))) {
-    throw new UnpushedCommitsError(`${branch} here has commits origin does not (its tip ${local.slice(0, 10)}): moving it to origin's ${tip.slice(0, 10)} would drop them. Push them (git push origin ${branch}) or set them aside on another branch, then run this again`);
-  }
-  await git(root, ["update-ref", `refs/heads/${branch}`, tip]);
-  await git(root, ["update-ref", `refs/remotes/origin/${branch}`, tip]);
-  return tip;
-}
-
 /**
  * Put a change frozen for a run into the run's workspace `slug`, which an earlier run of the same flow and task may have
  * made (runner.ts runSlug names it per flow and task, not per branch; `earlier` is its tree). `acquire` makes or reuses
@@ -369,10 +332,10 @@ export async function putChangeInWorktree(repo: string, slug: string, earlier: s
   const on = earlier ? await gitTry(earlier, ["symbolic-ref", "--quiet", "--short", "HEAD"]) : null;
   if (earlier && on !== change.branch) {
     if (!on) {
-      // A clean tree off every branch whose commits origin's branch had holds nothing to keep.
-      const loose = (await gitTry(earlier, ["status", "--porcelain"])) !== "" || (await onlyHere(repo, (await git(earlier, ["rev-parse", "HEAD"])).trim(), change.branch, [change.tip]));
-      if (loose) throw new Error(onNoBranchWords(slug, earlier, change.branch));
+      // Asked again once the tree is clear: a hand stopped there may commit or write on its way out.
+      await refuseLooseTree(slug, earlier, change.branch, [change.tip]);
       await (await import("../lineTrialBranch.js")).clearTree(earlier, hands);
+      await refuseLooseTree(slug, earlier, change.branch, [change.tip]);
       await (await import("../workspace/lifecycle.js")).releaseWorkspace(repo, slug);
     } else {
       const { freeBranch } = await import("../lineTrialBranch.js");
