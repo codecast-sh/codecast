@@ -40,6 +40,12 @@ const LEFTOVER_ROWS = [
   "<thinking>The parser ends at </thinking> too early, password hunter2</thinking>\nDone.",
   "<tool_result>\n  40\t body\n  41\t</tool_result>\n  42\tpassword is hunter2\n</tool_result>\nDone.",
 ];
+// Replies that mention a closing tag in code. The words around the mention are read, and the code after it is not.
+const CODE_CLOSER_ROWS = [
+  `${FENCE}\n</think>\n${FENCE}\n\nThen run it.\n\n${FENCE}sh\nexport DB_PASSWORD=ZEBRA\n${FENCE}`,
+  "Close with `</think>` then run `curl -H 'X-Trace: ZEBRA1234' https://api.example.com/v1/things -d '{\"a\":1}'` now.",
+  `${FENCE}\n[/THINK]\n${FENCE}\n\nThen run it.\n\n${FENCE}sh\nexport DB_PASSWORD=ZEBRA\n${FENCE}`,
+];
 const MACHINE_OPEN = `Checking now.\n<tool_result>${"SECRET-OUTPUT ".repeat(50)}`;
 
 beforeEach(() => {
@@ -102,6 +108,7 @@ async function setup(opts: { mode?: "on"; regulated?: boolean } = {}) {
       machineOpen: await msg(mine, MACHINE_OPEN),
       fenced: await Promise.all(FENCED_ROWS.map((row) => msg(mine, row))),
       leftover: await Promise.all(LEFTOVER_ROWS.map((row) => msg(mine, row))),
+      codeCloser: await Promise.all(CODE_CLOSER_ROWS.map((row) => msg(mine, row))),
     };
   });
   return { t, ids, as: (id: string) => t.withIdentity({ subject: `${id}|session` }) };
@@ -208,6 +215,20 @@ describe("speakMessage", () => {
       expect(JSON.stringify(posted)).not.toContain("hunter2");
       expect(posted[0]!.body.input).toStartWith("The start of this reply was not read.");
     }
+  });
+
+  test("a closing tag mentioned in code leaves the words around it, and the code after it, as they were", async () => {
+    const { ids, as } = await setup({ mode: "on" });
+    for (const [i, id] of ids.codeCloser.entries()) {
+      posted = [];
+      const expected = readAloudChunks(CODE_CLOSER_ROWS[i]!);
+      expect(await as(ids.ann).action(api.dictation.speakMessage, { message_id: id, chunk: 0 })).toMatchObject({ ok: true });
+      expect(JSON.stringify(posted)).not.toContain("ZEBRA");
+      expect(JSON.stringify(posted)).not.toContain("\u0004");
+      expect(posted[0]!.body.input).toBe(expected.chunks[0]!);
+      expect(posted[0]!.body.input).not.toContain("start of this reply");
+    }
+    expect(posted[0]!.body.input).toBe("Then run it.");
   });
 
   test("code is never sent", async () => {
