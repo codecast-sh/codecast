@@ -2537,8 +2537,8 @@ export interface ProfileAudit {
   verdict: "ok" | "mislabeled" | "duplicate" | "unverifiable";
   reason?: string;
   /** Set by repairProfileIdentities: what it did about a bad verdict. */
-  repair?: "dropped-credential" | "relabelled" | "moved";
-  /** With repair "moved": the profile of the account the login belongs to. */
+  repair?: "dropped-credential" | "relabelled" | "moved" | "removal-failed";
+  /** Where the login was saved, even if removing the old copy failed. */
   moved_to?: string;
 }
 
@@ -2602,46 +2602,45 @@ export async function repairProfileIdentities(
   opts: { fetchImpl?: typeof fetch } = {},
 ): Promise<ProfileAudit[]> {
   const audit = await auditProfileIdentities(opts);
-  const index = readProfileIndex();
-  let dirty = false;
   for (const row of audit) {
-    if (row.verdict === "duplicate") {
-      await deleteProfileSecret(row.name);
-      row.repair = "dropped-credential";
-      dirty = true;
-    } else if (row.verdict === "mislabeled") {
+    let recovered: CcProfile | undefined;
+    if (row.verdict === "mislabeled") {
       const raw = await readProfileSecretAsync(row.name);
       const parsed = raw ? safeParse(raw) : null;
-      // The account it holds has a profile of its own whose login is dead:
-      // that is where this login belongs. Relabelling instead would leave the
-      // profile's real account with no profile, while its setup token and
-      // live sessions still carry the old name.
+      // A dead profile for the actual account gets its login back. Otherwise
+      // keep the working login in place and correct its label.
       const home = audit.find((r) => r !== row && r.labelled_uuid === row.actual_uuid && r.verdict === "unverifiable");
-      if (parsed && home) {
-        parsed.oauthAccount = { accountUuid: row.actual_uuid, emailAddress: row.actual_email };
-        await writeProfileSecretAsync(home.name, parsed);
-        const { login_expired_at: _revived, ...homeMeta } = index.profiles[home.name];
-        index.profiles[home.name] = { ...homeMeta, ...profileMeta(parseProfile(JSON.stringify(parsed))) };
-        // The wrong account must never launch under this profile's name.
-        await deleteProfileSecret(row.name);
-        index.profiles[row.name] = { ...index.profiles[row.name], login_expired_at: Date.now() };
-        row.repair = "moved";
-        row.moved_to = home.name;
-        dirty = true;
+      if (parsed) parsed.oauthAccount = { accountUuid: row.actual_uuid, emailAddress: row.actual_email };
+      if (!parsed || !home) {
+        if (parsed) writeProfileSecret(row.name, JSON.stringify(parsed));
+        const index = readProfileIndex();
+        index.profiles[row.name] = { ...index.profiles[row.name], uuid: row.actual_uuid, email: row.actual_email };
+        writeProfileIndex(index);
+        invalidateAccountsCache();
+        row.repair = "relabelled";
         continue;
       }
-      if (parsed) {
-        parsed.oauthAccount = { accountUuid: row.actual_uuid, emailAddress: row.actual_email };
-        writeProfileSecret(row.name, JSON.stringify(parsed));
-      }
-      index.profiles[row.name] = { ...index.profiles[row.name], uuid: row.actual_uuid, email: row.actual_email };
-      row.repair = "relabelled";
-      dirty = true;
+      recovered = parseProfile(JSON.stringify(parsed));
+      await writeProfileSecretAsync(home.name, recovered);
+      row.moved_to = home.name;
+    } else if (row.verdict !== "duplicate") continue;
+
+    // Publish the recovered login and disable its wrong name before waiting
+    // for deletion. A refused delete must never let the next beat revive it.
+    const index = readProfileIndex();
+    if (row.moved_to && recovered) {
+      const { login_expired_at: _revived, ...homeMeta } = index.profiles[row.moved_to];
+      index.profiles[row.moved_to] = { ...homeMeta, ...profileMeta(recovered) };
     }
-  }
-  if (dirty) {
+    index.profiles[row.name] = { ...index.profiles[row.name], login_expired_at: Date.now() };
     writeProfileIndex(index);
     invalidateAccountsCache();
+    try {
+      await deleteProfileSecret(row.name);
+      row.repair = row.moved_to ? "moved" : "dropped-credential";
+    } catch {
+      row.repair = "removal-failed";
+    }
   }
   return audit;
 }
