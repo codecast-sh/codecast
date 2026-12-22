@@ -5,7 +5,7 @@ import { api } from "./_generated/api";
 import { purgeAccountPass } from "./accountDelete";
 import { deleteConversationBySessionIdCore, reapEmptyConversation } from "./cleanup";
 import { performReparentSessionToDevice } from "./devices";
-import { HOUR, due, leftIds, listPages, plain, relink, row, setup, sweep, temporary, token, type World } from "./temporarySessions.testkit";
+import { HOUR, due, leftIds, listPages, plain, relink, row, setup, sleep, sweep, temporary, token, type World } from "./temporarySessions.testkit";
 
 const purge = async (w: World) => { await sweep(w.t); await due(w.t); await sweep(w.t); };
 const ids = async (w: World) => (await listPages(w)).map((d) => d.session_id).sort();
@@ -34,6 +34,32 @@ describe("a conversation that holds the id goes without a tombstone", () => {
     await k.w.t.run(async (ctx: any) => { await ctx.db.patch(k.w.team, { policy: { regulated_data: true } }); await ctx.db.patch(k.c, { team_id: k.w.team }); });
     await k.w.as(k.w.me).mutation(api.sessionDelete.deleteSession, { conversation_id: k.c } as any);
     await afterLeave(k);
+  });
+
+  test("a regulated team's delete of a conversation that took an id a purged temporary session had: the id stops being listed", async () => {
+    const w = await setup();
+    await temporary(w, 3 * HOUR, { session_id: "A" });
+    await purge(w);
+    expect(await ids(w)).toEqual(["A"]);
+    // An ordinary conversation of the same person now uses A, and the team's regulated delete removes it: that delete promised to leave local files.
+    const c = await plain(w, "A", { team_id: w.team });
+    await w.t.run((ctx: any) => ctx.db.patch(w.team, { policy: { regulated_data: true } }));
+    await w.as(w.me).mutation(api.sessionDelete.deleteSession, { conversation_id: c } as any);
+    expect(await get(w, c)).toBeNull();
+    expect(await ids(w)).toEqual([]);
+  });
+
+  test("a regulated team destroyed with a conversation that took an id a purged temporary session had: the id stops being listed", async () => {
+    const w = await setup();
+    await temporary(w, 3 * HOUR, { session_id: "A" });
+    await purge(w);
+    expect(await ids(w)).toEqual(["A"]);
+    const c = await plain(w, "A", { team_id: w.team });
+    await w.t.run((ctx: any) => ctx.db.patch(w.team, { policy: { regulated_data: true } }));
+    await w.as(w.me).mutation(api.regulatedDeletion.destroyTeam, { team_id: w.team, confirm_name: "Acme" } as any);
+    for (let i = 0; i < 40 && (await get(w, c)); i++) { await sleep(10); await w.t.finishInProgressScheduledFunctions(); }
+    expect(await get(w, c)).toBeNull();
+    expect(await ids(w)).toEqual([]);
   });
 
   test("a delete by project", async () => {
