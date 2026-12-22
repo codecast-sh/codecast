@@ -137,7 +137,7 @@ describe("a nameless person who hides her address", () => {
     expect(JSON.stringify(noLogin)).not.toMatch(MARKER);
     expect(noLogin.action).toBe("add");
     expect(noLogin.name).toBe("Teammate");
-    expect(noLogin.email).toBeUndefined();
+    expect(noLogin.email).toBe("codecast@local");
     const withLogin: any = await claim("miacole");
     expect(JSON.stringify(withLogin)).not.toMatch(MARKER);
     expect(withLogin.name).toBe("miacole");

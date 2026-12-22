@@ -75,7 +75,7 @@ describe("stable-context share privacy", () => {
       _id: CONVERSATION_ID,
       stable_context: STABLE_CONTEXT,
     };
-    expect(conversationForAccess(conversation, "owner").stable_context).toBe(STABLE_CONTEXT);
-    expect(conversationForAccess(conversation, "team").stable_context).toBe(STABLE_CONTEXT);
+    expect(conversationForAccess(conversation, "owner", null).stable_context).toBe(STABLE_CONTEXT);
+    expect(conversationForAccess(conversation, "team", null).stable_context).toBe(STABLE_CONTEXT);
   });
 });
