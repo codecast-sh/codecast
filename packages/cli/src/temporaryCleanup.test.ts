@@ -6,7 +6,7 @@ import { codecastPath } from "./codecastDir.js";
 import { isolateCodecastDir } from "./test-helpers/codecastDir.js";
 import { RECENT_WRITE_MS } from "./temporaryLocalFiles.js";
 import { READ_EVERY_MS, appendCleanupLog, maintainTemporaryCleanup, realCleanupDeps, resetFailureLog, resetReadSchedule, runTemporaryCleanup, type CleanupDeps } from "./temporaryCleanup.js";
-import { BUSY_RETRY_MS, applyServerTombstones, deletedEntry, forgetTombstoneCache, isDeletedTombstone, markHandled, unhandledDeleted } from "./temporaryTombstones.js";
+import { BUSY_RETRY_MS, BUSY_SLOW_RETRY_MS, NOT_FOUND_TRIES, applyServerTombstones, deletedEntry, forgetTombstoneCache, isDeletedTombstone, markHandled, unhandledDeleted } from "./temporaryTombstones.js";
 
 const isolated = isolateCodecastDir("temporary-cleanup-");
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "temporary-cleanup-agents-"));
@@ -399,6 +399,33 @@ describe("the real running check reads Claude's registry strictly", () => {
   });
 });
 
+describe("a session whose file is not found", () => {
+  test("is looked for again, a file that shows up later goes, and after the last try it is handled for good", async () => {
+    const GONE = "bbbbbbbb-0000-4000-8000-0000000000f1";
+    const { deps, lines } = setup(server([], [GONE]));
+    expect(await runTemporaryCleanup(deps)).toMatchObject({ deleted: 0, left: 0, waiting: 0 });
+    expect(deletedEntry(GONE)?.handled_at).toBeUndefined();
+    expect(lines.some((l) => l.includes("no local file found") && l.includes("again later"))).toBe(true);
+    const file = transcript(GONE); // a sync that finished after the first look
+    clock += BUSY_SLOW_RETRY_MS;
+    expect(await runTemporaryCleanup(deps)).toMatchObject({ deleted: 1 });
+    expect(fs.existsSync(file)).toBe(false);
+    expect(deletedEntry(GONE)?.handled_at).toBeDefined();
+  });
+
+  test("is handled after NOT_FOUND_TRIES looks with nothing there, and not looked at again", async () => {
+    const GONE = "bbbbbbbb-0000-4000-8000-0000000000f2";
+    const { deps } = setup(server([], [GONE]));
+    for (let i = 0; i < NOT_FOUND_TRIES; i++) {
+      expect(deletedEntry(GONE)?.handled_at).toBeUndefined();
+      await runTemporaryCleanup(deps);
+      clock += BUSY_SLOW_RETRY_MS;
+    }
+    expect(deletedEntry(GONE)?.handled_at).toBeDefined();
+    expect(unhandledDeleted(clock)).toEqual([]);
+  });
+});
+
 describe("the local log", () => {
   test("lines go to a file in the codecast dir, and the file stays bounded", () => {
     for (let i = 0; i < 4000; i++) appendCleanupLog(`deleted claude /tmp/x/${"a".repeat(80)} of session ${i}`);
@@ -439,6 +466,34 @@ describe("how often the whole list is read", () => {
     expect(await maintainTemporaryCleanup({ now: t0 + 5 * MIN, deps: c.deps })).toMatchObject({ refreshed: true });
     expect(await maintainTemporaryCleanup({ now: t0 + 10 * MIN, deps: c.deps })).toBeNull();
     expect(await maintainTemporaryCleanup({ now: t0 + 5 * MIN + READ_EVERY_MS, deps: c.deps })).toMatchObject({ refreshed: true });
+  });
+
+  test("after a failed read the next try waits twice as long each time, up to an hour, and a finished read starts it over", async () => {
+    resetReadSchedule();
+    let down = true;
+    const c = counted([DELETED], { fail: () => down });
+    const t0 = Date.now();
+    const tryAt = async (minutes: number) => maintainTemporaryCleanup({ now: t0 + minutes * MIN, deps: c.deps });
+    expect(await tryAt(0)).toMatchObject({ refreshed: false }); // wait 5
+    expect(await tryAt(4)).toBeNull();
+    expect(await tryAt(5)).toMatchObject({ refreshed: false }); // wait 10
+    expect(await tryAt(14)).toBeNull();
+    expect(await tryAt(15)).toMatchObject({ refreshed: false }); // wait 20
+    expect(await tryAt(34)).toBeNull();
+    expect(await tryAt(35)).toMatchObject({ refreshed: false }); // wait 40
+    expect(await tryAt(74)).toBeNull();
+    expect(await tryAt(75)).toMatchObject({ refreshed: false }); // wait 80, capped at 60
+    expect(await tryAt(134)).toBeNull();
+    expect(await tryAt(135)).toMatchObject({ refreshed: false });
+    expect(c.cursors.length).toBe(6); // one call per attempt, none on the skipped ticks
+    down = false;
+    expect(await tryAt(195)).toMatchObject({ refreshed: true });
+    down = true;
+    // A read that finished starts the count over: the next failure waits 5 minutes again.
+    expect(await tryAt(195 + 60)).toMatchObject({ refreshed: false });
+    expect(await tryAt(195 + 64)).toBeNull();
+    down = false;
+    expect(await tryAt(195 + 65)).toMatchObject({ refreshed: true });
   });
 
   test("sessions the run did not reach make the next tick read again, and only then", async () => {

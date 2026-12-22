@@ -73,6 +73,20 @@ describe("a deleted session's own files go", () => {
   });
 });
 
+describe("a Claude config dir that cannot be read", () => {
+  test("a transcript is not deleted while the search for config dirs is incomplete: the session waits", async () => {
+    const t = transcript();
+    const out = await remove(ID, { claudeDirsUnreadable: () => true });
+    expect(out.map((o) => o.action)).toEqual(["busy"]);
+    expect(fs.existsSync(t)).toBe(true);
+    expect((await remove(ID, { claudeDirsUnreadable: () => false })).map((o) => o.action)).toEqual(["deleted"]);
+  });
+
+  test("an id that is not a UUID, so names no Claude file, is not held back by it", async () => {
+    expect(await remove("ses_0123456789abcdefghijklmnop", { claudeDirsUnreadable: () => true, opencodeStores: () => [] })).not.toContainEqual(expect.objectContaining({ action: "busy", reason: expect.stringContaining("config dir") }));
+  });
+});
+
 describe("symlinks are never followed", () => {
   test("a symlinked transcript is refused: the link and its target stay", async () => {
     const target = put(path.join(world.outside, "precious.jsonl"), "keep\n");
@@ -631,20 +645,30 @@ describe("Delete now soon after a message: the last message the server held boun
     expect(fs.existsSync(file)).toBe(true);
   });
 
-  test("an older last message does not move the bound: the expiry rule stands, and its own log line", async () => {
+  test("work written offline before the expiry, past what the server took, is left: the expiry less skew is no floor under the last message", async () => {
     const old = expiredAt - 2 * 60 * 60_000;
-    const file = claudeFile(user(old), user(expiredAt - CLOCK_SKEW_MS / 2));
-    expect(await remove(ID, {}, { expired_at: expiredAt, last_message_at: old })).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("written after the session expired") })]);
+    const offline = expiredAt - 30 * 60_000; // 30 minutes of work the server never took, and well before the expiry
+    const file = claudeFile(user(old), user(offline));
+    expect(await remove(ID, {}, { expired_at: expiredAt, last_message_at: old })).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("newer than the last one the server held") })]);
     expect(fs.existsSync(file)).toBe(true);
   });
 
-  test("the bound: the last message plus the allowance, never past the expiry, and the expiry rule alone without the field", () => {
+  test("an ordinary session is still cleaned up: its rows after the last message come within the allowance", async () => {
+    const last = expiredAt - 2 * 60 * 60_000;
+    const file = claudeFile(user(last), user(last + TRAILING_ROWS_MS - 1_000));
+    expect((await remove(ID, {}, { expired_at: expiredAt, last_message_at: last })).map((o) => o.action)).toEqual(["deleted"]);
+    expect(fs.existsSync(file)).toBe(false);
+  });
+
+  test("the bound: the last message plus the allowance, never past the expiry, and the expiry less skew alone without the field", () => {
     const base = expiredAt - CLOCK_SKEW_MS;
     expect(writeCutoff({ expired_at: expiredAt })).toEqual({ after: base });
     expect(writeCutoff({ expired_at: expiredAt, last_message_at: expiredAt - 4 * 60_000 })).toEqual({ after: expiredAt - 4 * 60_000 + TRAILING_ROWS_MS, lastMessage: true });
     expect(writeCutoff({ expired_at: expiredAt, last_message_at: lastMessage })).toEqual({ after: expiredAt, lastMessage: true });
     expect(writeCutoff({ expired_at: expiredAt, last_message_at: expiredAt + 60_000 })).toEqual({ after: expiredAt, lastMessage: true });
-    expect(writeCutoff({ expired_at: expiredAt, last_message_at: expiredAt - 3 * 60 * 60_000 })).toEqual({ after: base });
+    // An old last message sets the bound by itself, below the expiry less skew.
+    const old = expiredAt - 3 * 60 * 60_000;
+    expect(writeCutoff({ expired_at: expiredAt, last_message_at: old })).toEqual({ after: old + TRAILING_ROWS_MS, lastMessage: true });
     expect(writeCutoff({ expired_at: expiredAt, last_message_at: Number.NaN })).toEqual({ after: base });
     // Without an expiry the field is no bound at all: nothing can be named, and the file is left.
     expect(writeCutoff({ deleted_at: 5_000_000_000, last_message_at: 4_999_000_000 })).toBeNull();

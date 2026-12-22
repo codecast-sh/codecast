@@ -9,6 +9,8 @@ import {
   isDeletedTombstone,
   markBusy,
   markHandled,
+  markNotFound,
+  NOT_FOUND_TRIES,
   BUSY_RETRY_MS,
   BUSY_SLOW_AFTER,
   BUSY_SLOW_RETRY_MS,
@@ -139,5 +141,35 @@ describe("temporary tombstones", () => {
     applyServerTombstones({ deleted: [{ session_id: "stuck-2", deleted_at: 9 }] });
     forgetTombstoneCache();
     expect(deletedEntry("stuck-2")?.busy_tries).toBe(2);
+  });
+
+  test("a file that was not found is looked for again a few times at the slow rate, and only then is the session handled", () => {
+    applyServerTombstones({ deleted: [{ session_id: "nofile-1" }] });
+    let at = 1_000_000;
+    for (let tries = 1; tries < NOT_FOUND_TRIES; tries++) {
+      markNotFound("nofile-1", at);
+      expect(deletedEntry("nofile-1")?.handled_at).toBeUndefined();
+      expect(unhandledDeleted(at + BUSY_SLOW_RETRY_MS - 1)).toEqual([]);
+      expect(unhandledDeleted(at + BUSY_SLOW_RETRY_MS)).toEqual(["nofile-1"]);
+      at += BUSY_SLOW_RETRY_MS;
+    }
+    markNotFound("nofile-1", at);
+    expect(deletedEntry("nofile-1")?.handled_at).toBe(at);
+    expect(unhandledDeleted(at + 10 * BUSY_SLOW_RETRY_MS)).toEqual([]);
+  });
+
+  test("a reused id the server lists with later times is not yet handled: the earlier decision is forgotten", () => {
+    applyServerTombstones({ deleted: [{ session_id: "again-1", deleted_at: 100, expired_at: 90 }, { session_id: "same-1", deleted_at: 100 }] });
+    markHandled("again-1", 500);
+    markBusy("same-1", 500);
+    markHandled("same-1", 501);
+    // The same times again: nothing changes. A later delete of the same id: the decision made on the first one does not carry over.
+    applyServerTombstones({ deleted: [{ session_id: "again-1", deleted_at: 100, expired_at: 90 }, { session_id: "same-1", deleted_at: 100 }] });
+    expect(deletedEntry("again-1")?.handled_at).toBe(500);
+    applyServerTombstones({ deleted: [{ session_id: "again-1", deleted_at: 200, expired_at: 190 }, { session_id: "same-1", deleted_at: 100 }] });
+    expect(deletedEntry("again-1")).toMatchObject({ deleted_at: 200, expired_at: 190 });
+    expect(deletedEntry("again-1")?.handled_at).toBeUndefined();
+    expect(unhandledDeleted(1_000_000)).toContain("again-1");
+    expect(deletedEntry("same-1")?.handled_at).toBe(501);
   });
 });

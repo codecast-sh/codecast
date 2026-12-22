@@ -61,6 +61,8 @@ export interface RunResult {
 
 export interface FileDeps {
   claudeConfigDirs: () => string[];
+  /** True when the search for Claude config dirs could not read part of the machine: the dirs given may not be all of them, so nothing is decided on them. */
+  claudeDirsUnreadable?: () => boolean;
   codexHome: () => string;
   /** The folder of saved Codex profiles, each profile's home a folder in it. Its homes are searched like the machine's. Absent: none. */
   codexProfilesDir?: () => string;
@@ -100,16 +102,19 @@ export interface Cutoff {
  *  days late would put a file written well after the expiry before the bound. Delete now does not depend on this: it expires the session
  *  at once and the expiry is recorded with it (expireTemporary), so its tombstone always carries one.
  *
- *  The recorded expiry is the SERVER's clock and the rows in a file are the MACHINE's, so it carries a few minutes of skew. When the tombstone
- *  also holds the time of the last message the server took (`last_message_at`, a message's own timestamp: the machine's clock, like the file's
- *  rows, so no skew between the two), the bound is that time plus TRAILING_ROWS_MS when that is later than the expiry less skew, but never later
- *  than the expiry itself: a row written after the expiry is always left. Without the field (an older tombstone) the expiry rule stands alone. */
+ *  When the tombstone holds the time of the last message the server took (`last_message_at`, a message's own timestamp: the machine's clock, like
+ *  the file's rows, so no skew between the two), that time alone sets the bound: it plus TRAILING_ROWS_MS, never later than the expiry (a row
+ *  written after the expiry is always left). The expiry less skew is not a floor then. A machine that was offline for the last 30 minutes of
+ *  work has a newest message well past what the server took and before the expiry, and the floor would have deleted it. Rows an agent writes after
+ *  its last message (exit rows, summaries, token counts, titles) are no work or come within two minutes: of 350 recent Claude and Codex transcripts
+ *  on a working machine none had a timestamped row more than two minutes after its last message, and the Claude rows after it carry no timestamp.
+ *  A row of an unknown type with a timestamp past the bound keeps its file, which is the safe side.
+ *  Without the field (an older tombstone) the recorded expiry less the SERVER-to-machine clock skew is the bound. */
 export function writeCutoff(info: SessionInfo): Cutoff | null {
   if (info.expired_at !== undefined) {
-    const base = info.expired_at - CLOCK_SKEW_MS;
     const last = info.last_message_at;
-    const raised = typeof last === "number" && Number.isFinite(last) ? Math.min(last + TRAILING_ROWS_MS, info.expired_at) : base;
-    return raised > base ? { after: raised, lastMessage: true } : { after: base };
+    if (typeof last === "number" && Number.isFinite(last)) return { after: Math.min(last + TRAILING_ROWS_MS, info.expired_at), lastMessage: true };
+    return { after: info.expired_at - CLOCK_SKEW_MS };
   }
   return null;
 }
@@ -209,6 +214,7 @@ export function createRemover(deps: FileDeps): Remover {
       const uuid = UUID.test(sessionId);
       const opencode = OPENCODE_ID.test(sessionId);
       if (!uuid && !opencode) return other.length ? other : [{ agent: "unknown", action: "refused", reason: "the id is neither a UUID nor an OpenCode session id, so it names no file of an agent this cleanup handles" }];
+      if (uuid && deps.claudeDirsUnreadable?.()) return [...other, { agent: "unknown", action: "busy", reason: "a Claude config dir on this machine cannot be read" }];
       const claude = uuid ? claudeCandidates(sessionId, deps.claudeConfigDirs()) : [];
       const codexHomes = uuid ? await codexIndexes() : null;
       const rollouts = (codexHomes?.indexes ?? []).flatMap((index) => (index.files.get(sessionId.toLowerCase()) ?? []).map((file) => ({ root: index.root, file })));

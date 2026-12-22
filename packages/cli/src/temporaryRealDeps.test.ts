@@ -108,3 +108,24 @@ describe("the ps call", () => {
     expect(probeForExec("ps", PS_ARGS, PS_OPTIONS)).not.toBeNull();
   });
 });
+
+describe.skipIf(process.getuid?.() === 0)("a Claude config dir that cannot be read", () => {
+  test("counts as a session that may be running, and the lookup says the dirs are unreadable", async () => {
+    const home = process.env.HOME!;
+    const locked = path.join(home, ".cc-locked");
+    fs.mkdirSync(locked, { recursive: true });
+    fs.writeFileSync(path.join(locked, ".claude.json"), "{}");
+    fs.chmodSync(locked, 0o000);
+    try {
+      const deps = await realCleanupDeps({ psLines: async () => "", lsof: async () => ({ code: 1, stdout: "", stderr: "" }) });
+      expect(deps.files.claudeDirsUnreadable?.()).toBe(true);
+      expect(await deps.files.isRunning("12345678-1234-4234-8234-123456789012")).toBe(true);
+    } finally {
+      fs.chmodSync(locked, 0o700);
+      fs.rmSync(locked, { recursive: true, force: true });
+    }
+    const deps = await realCleanupDeps({ psLines: async () => "", lsof: async () => ({ code: 1, stdout: "", stderr: "" }) });
+    expect(deps.files.claudeDirsUnreadable?.()).toBe(false);
+    expect(await deps.files.isRunning("12345678-1234-4234-8234-123456789012")).toBe(false);
+  }, LIMIT);
+});

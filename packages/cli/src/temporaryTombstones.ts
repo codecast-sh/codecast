@@ -32,6 +32,8 @@ export interface DeletedEntry {
   /** How many times in a row the session was busy (an agent held it, a store or folder could not be read, a command failed): a session that stays
    *  busy is retried more slowly, so one broken session does not cost a try on every run for ever. */
   busy_tries?: number;
+  /** How many runs found no file at all for the session. A file may appear late (a machine that syncs later, a profile that is added), so it is looked for again a few times, slowly, before the session is handled for good. */
+  not_found_tries?: number;
 }
 
 export interface TombstoneState {
@@ -51,7 +53,10 @@ export const BUSY_RETRY_MS = 30 * 60 * 1000;
 export const BUSY_SLOW_AFTER = 6;
 export const BUSY_SLOW_RETRY_MS = 6 * 60 * 60 * 1000;
 
-const retryAfter = (entry: DeletedEntry) => ((entry.busy_tries ?? 0) >= BUSY_SLOW_AFTER ? BUSY_SLOW_RETRY_MS : BUSY_RETRY_MS);
+/** How many runs that find no file at all it takes to call the session handled. Each waits BUSY_SLOW_RETRY_MS after the one before. */
+export const NOT_FOUND_TRIES = 3;
+
+const retryAfter = (entry: DeletedEntry) => ((entry.busy_tries ?? 0) >= BUSY_SLOW_AFTER || (entry.not_found_tries ?? 0) > 0 ? BUSY_SLOW_RETRY_MS : BUSY_RETRY_MS);
 
 /** `saved` is the text on disk as last read or written (null: no file), so a save can tell whether anything changed. */
 let cached: { file: string; state: TombstoneState; saved: string | null } | null = null;
@@ -94,6 +99,12 @@ export function isDeletedTombstone(sessionId: string): boolean {
   return Object.hasOwn(loadTombstones().deleted, sessionId);
 }
 
+/** What was decided about a session's files: whether they were dealt with, and the tries that led to it. */
+function withoutDecision(entry: DeletedEntry): DeletedEntry {
+  const { handled_at: _h, busy_at: _b, busy_tries: _t, not_found_tries: _n, ...rest } = entry;
+  return rest;
+}
+
 /** Fold a full read of the server's list into the saved state and save it when it changed. An entry the server no longer lists, handled
  *  or not, is dropped: the list shrinks when an ordinary session takes an id (or the server's own check leaves it out), and the daemon
  *  must then neither erase files named by it nor keep its session from syncing. It also keeps the file from growing without end. Call it
@@ -104,8 +115,12 @@ export function applyServerTombstones(list: ServerTombstones): TombstoneState {
   const listed = new Set<string>();
   for (const row of list.deleted) {
     listed.add(row.session_id);
+    const before = state.deleted[row.session_id];
+    // The id was purged again (a second temporary session used it): the later times say what to bound the files by, so what was
+    // decided about the first session's files is decided again.
+    const again = before && row.deleted_at !== undefined && before.deleted_at !== undefined && row.deleted_at > before.deleted_at;
     state.deleted[row.session_id] = {
-      ...state.deleted[row.session_id],
+      ...(again ? withoutDecision(before) : before),
       ...(row.deleted_at !== undefined ? { deleted_at: row.deleted_at } : {}),
       ...(row.agent_type ? { agent_type: row.agent_type } : {}),
       ...(row.expired_at !== undefined ? { expired_at: row.expired_at } : {}),
@@ -123,6 +138,17 @@ export function markHandled(sessionId: string, now = Date.now()): void {
   const entry = state.deleted[sessionId];
   if (!entry) return;
   entry.handled_at = now;
+  saveTombstones(state);
+}
+
+/** No file at all was found for the session this time. It is looked for again a few times at the slow rate before it counts as handled. */
+export function markNotFound(sessionId: string, now = Date.now()): void {
+  const state = loadTombstones();
+  const entry = state.deleted[sessionId];
+  if (!entry) return;
+  entry.not_found_tries = (entry.not_found_tries ?? 0) + 1;
+  if (entry.not_found_tries >= NOT_FOUND_TRIES) entry.handled_at = now;
+  else entry.busy_at = now;
   saveTombstones(state);
 }
 

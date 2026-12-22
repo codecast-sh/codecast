@@ -69,6 +69,25 @@ async function discoverClaudeConfigDirsAsync(home: string, envConfigDir?: string
   return selectConfigDirs(home, marked, envConfigDir);
 }
 
+/** A read that failed for a reason other than "nothing there" (permission, I/O): the answer is unknown, not none. */
+function absent(err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException)?.code;
+  return code === "ENOENT" || code === "ENOTDIR";
+}
+
+/** The same dirs as claudeConfigDirs, read fresh, and saying whether any part of the search could not be read. Discovery above drops what it cannot
+ *  read in silence, which suits a caller that only wants the dirs it can see. A caller that acts on a file because no dir names it (the cleanup of a
+ *  deleted temporary session) must treat `unreadable` as "a dir may be there", so it waits and does not decide on a partial list. */
+export function claudeConfigDirsChecked(home: string = homeDir()): { dirs: string[]; unreadable: boolean } {
+  let unreadable = false;
+  let entries: fs.Dirent[] = [];
+  try { entries = fs.readdirSync(home, { withFileTypes: true }); } catch (err) { if (!absent(err)) unreadable = true; }
+  const marked = configDirCandidates(home, entries).filter((dir) => {
+    try { return fs.statSync(path.join(dir, ".claude.json")).isFile(); } catch (err) { if (!absent(err)) unreadable = true; return false; }
+  });
+  return { dirs: [defaultClaudeConfigDir(home), ...selectConfigDirs(home, marked, process.env.CLAUDE_CONFIG_DIR || undefined)], unreadable };
+}
+
 function cacheKey(home: string): string {
   return `${home}\0${process.env.CLAUDE_CONFIG_DIR || ""}`;
 }
