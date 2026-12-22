@@ -66,13 +66,26 @@ describe("temporary tombstones", () => {
     expect(unhandledDeleted()).toEqual(["h-2"]);
   });
 
-  test("a handled entry the server no longer lists is dropped, an unhandled one stays", () => {
+  test("an entry a complete read no longer lists is dropped, handled or not, and the session syncs again", () => {
     applyServerTombstones({ deleted: [{ session_id: "gone-1" }, { session_id: "gone-2" }, { session_id: "kept-1" }] });
     markHandled("gone-1");
+    markBusy("gone-2", 5);
     applyServerTombstones({ deleted: [{ session_id: "kept-1" }] });
     expect(deletedEntry("gone-1")).toBeUndefined();
-    expect(deletedEntry("gone-2")).toBeDefined();
+    expect(deletedEntry("gone-2")).toBeUndefined();
+    expect(isDeletedTombstone("gone-1") || isDeletedTombstone("gone-2")).toBe(false); // the transcript gate lets them through
     expect(isDeletedTombstone("kept-1")).toBe(true);
+    expect(unhandledDeleted()).toEqual(["kept-1"]);
+    // Dropped on disk too: a restart does not bring them back.
+    forgetTombstoneCache();
+    expect(isDeletedTombstone("gone-1") || isDeletedTombstone("gone-2")).toBe(false);
+  });
+
+  test("an empty complete list drops everything", () => {
+    applyServerTombstones({ deleted: [{ session_id: "a" }, { session_id: "b" }] });
+    applyServerTombstones({ deleted: [] });
+    expect(unhandledDeleted()).toEqual([]);
+    expect(isDeletedTombstone("a") || isDeletedTombstone("b")).toBe(false);
   });
 
   test("an id an agent held goes behind the ones not yet tried", () => {

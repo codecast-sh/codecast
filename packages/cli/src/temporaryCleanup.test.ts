@@ -6,7 +6,7 @@ import { codecastPath } from "./codecastDir.js";
 import { isolateCodecastDir } from "./test-helpers/codecastDir.js";
 import { RECENT_WRITE_MS } from "./temporaryLocalFiles.js";
 import { appendCleanupLog, realCleanupDeps, resetFailureLog, runTemporaryCleanup, type CleanupDeps } from "./temporaryCleanup.js";
-import { BUSY_RETRY_MS, deletedEntry, forgetTombstoneCache, isDeletedTombstone, markHandled, unhandledDeleted } from "./temporaryTombstones.js";
+import { BUSY_RETRY_MS, applyServerTombstones, deletedEntry, forgetTombstoneCache, isDeletedTombstone, markHandled, unhandledDeleted } from "./temporaryTombstones.js";
 
 const isolated = isolateCodecastDir("temporary-cleanup-");
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "temporary-cleanup-agents-"));
@@ -175,16 +175,28 @@ describe("the daemon cleanup", () => {
     expect(left.lines.some((l) => l.startsWith("left opencode") && l.includes(OC))).toBe(true);
   });
 
-  test("an unreachable server uses the saved list: the tombstone holds and the files of a deleted session still go", async () => {
-    let down = false;
-    const fetchPage = server([], [DELETED], { fail: () => down });
-    await runTemporaryCleanup(setup(fetchPage).deps);
-    down = true;
-    const file = transcript(EXPIRED);
-    const second = setup(fetchPage);
-    expect(await runTemporaryCleanup(second.deps)).toMatchObject({ refreshed: false });
+  test("an unreachable server keeps the saved list gating the sync, and deletes no file: the list may name an id a live session took since", async () => {
+    const file = transcript(DELETED);
+    const second = transcript(EXPIRED);
+    applyServerTombstones({ deleted: [{ session_id: DELETED, deleted_at: 98, expired_at: EXPIRED_AFTER }] });
+    const down = setup(async () => { throw new Error("offline"); });
+    expect(await runTemporaryCleanup(down.deps)).toEqual({ refreshed: false, deleted: 0, left: 0, waiting: 0 });
     expect(isDeletedTombstone(DELETED)).toBe(true);
+    expect(fs.existsSync(file) && fs.existsSync(second)).toBe(true);
+    expect(deletedEntry(DELETED)?.handled_at).toBeUndefined();
+    expect(down.lines.some((l) => l.startsWith("deleted ") || l.startsWith("left ") || l.includes("no local file"))).toBe(false);
+    // The server answers again: the same saved entry is dealt with in that run.
+    expect(await runTemporaryCleanup(setup(server([], [DELETED])).deps)).toMatchObject({ refreshed: true, deleted: 1 });
+    expect(fs.existsSync(file)).toBe(false);
+  });
+
+  test("an id the server stopped listing (an ordinary session took it) is not touched, and its transcript syncs again", async () => {
+    const file = transcript(DELETED);
+    applyServerTombstones({ deleted: [{ session_id: DELETED, deleted_at: 98, expired_at: EXPIRED_AFTER }] });
+    expect(await runTemporaryCleanup(setup(server([], [])).deps)).toMatchObject({ refreshed: true, deleted: 0 });
     expect(fs.existsSync(file)).toBe(true);
+    expect(isDeletedTombstone(DELETED)).toBe(false);
+    expect(deletedEntry(DELETED)).toBeUndefined();
   });
 
   test("a session that was never listed is untouched", async () => {

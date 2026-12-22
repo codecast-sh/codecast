@@ -127,6 +127,20 @@ for (const [name, make] of [["Claude", claudeSession], ["Codex", codexSession]] 
   });
 }
 
+for (const [name, make] of [["Claude", claudeSession], ["Codex", codexSession]] as const) {
+  test(`a ${name} session the server stopped listing syncs again: a complete read dropped its tombstone`, async () => {
+    const s = make();
+    applyServerTombstones({ deleted: [{ session_id: s.sessionId, deleted_at: 1 }] });
+    const gated = recordingServer();
+    await s.pass(gated.syncService);
+    expect(gated.calls).toEqual([]);
+    applyServerTombstones({ deleted: [] });
+    const open = recordingServer();
+    await s.pass(open.syncService);
+    expect(open.calls).toContain("createConversation");
+  });
+}
+
 test("an id the session held earlier is skipped too", async () => {
   const s = claudeSession();
   // The server lists the stub, the middle id and the current one as separate rows of one session.

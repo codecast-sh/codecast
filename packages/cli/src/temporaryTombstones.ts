@@ -84,9 +84,11 @@ export function isDeletedTombstone(sessionId: string): boolean {
   return Object.hasOwn(loadTombstones().deleted, sessionId);
 }
 
-/** Fold a full read of the server's list into the saved state and save it when it changed. A handled entry the server no longer
- *  lists is dropped, so the file does not grow without end. Call it only with a read that finished: a failed or unauthenticated
- *  read must never reach it, since every handled id the list lacks is forgotten. Returns the state. */
+/** Fold a full read of the server's list into the saved state and save it when it changed. An entry the server no longer lists, handled
+ *  or not, is dropped: the list shrinks when an ordinary session takes an id (or the server's own check leaves it out), and the daemon
+ *  must then neither erase files named by it nor keep its session from syncing. It also keeps the file from growing without end. Call it
+ *  only with a read that finished: a failed or unauthenticated read must never reach it, since every id the list lacks is forgotten.
+ *  Returns the state. */
 export function applyServerTombstones(list: ServerTombstones): TombstoneState {
   const state = loadTombstones();
   const listed = new Set<string>();
@@ -99,7 +101,7 @@ export function applyServerTombstones(list: ServerTombstones): TombstoneState {
       ...(row.expired_at !== undefined ? { expired_at: row.expired_at } : {}),
     };
   }
-  for (const [id, entry] of Object.entries(state.deleted)) if (entry.handled_at !== undefined && !listed.has(id)) delete state.deleted[id];
+  for (const id of Object.keys(state.deleted)) if (!listed.has(id)) delete state.deleted[id];
   if (cached?.saved !== serialize(state)) saveTombstones(state);
   return state;
 }

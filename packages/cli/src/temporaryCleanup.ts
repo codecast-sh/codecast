@@ -5,7 +5,8 @@
 // the person's whole list of deleted sessions (every id each held; expired ones are
 // not read, the server handles their writes), saves it where the transcript gate and a restarted daemon find it
 // (temporaryTombstones.ts), and then deals with each deleted session's local files
-// (temporaryLocalFiles.ts). What was deleted and what was left is written to
+// (temporaryLocalFiles.ts), but only in a run whose read of the list finished: with the saved list alone nothing is removed, since
+// it may name an id a live session took since. A complete read drops every entry the server no longer lists. What was deleted and what was left is written to
 // temporary-cleanup.log in the codecast dir. That log stays on this machine: nothing
 // here is sent anywhere.
 
@@ -39,7 +40,9 @@ export interface CleanupResult {
   waiting: number;
 }
 
-const MAX_PAGES = 200;
+/** The server reads at most this many deleted rows a call (each is checked against the conversations that hold its id), so a long list takes many calls. */
+const PAGE_SIZE = 100;
+const MAX_PAGES = 1000;
 /** The server lists expired sessions first, then deleted ones: start at the deleted. */
 const FIRST_CURSOR = JSON.stringify({ source: "deleted", cursor: null });
 const MAX_SESSIONS_PER_RUN = 25;
@@ -80,12 +83,14 @@ export async function runTemporaryCleanup(deps: CleanupDeps): Promise<CleanupRes
     applyServerTombstones(await readAll(deps.fetchPage));
     result.refreshed = true;
   } catch (err) {
-    // The saved list still holds; files of sessions it already calls deleted are dealt with below.
+    // The saved list still holds and keeps gating the sync. No file goes in this run: the saved list may name an id that a live
+    // session took since, and only a read that finished says which ids are still deleted.
     const at = now();
     if (at - lastFailureLogged >= FAILURE_LOG_EVERY_MS) {
-      deps.log(`could not read the tombstone list, using the saved one: ${(err as Error)?.message ?? err}`);
+      deps.log(`could not read the tombstone list, so no file is removed this time: ${(err as Error)?.message ?? err}`);
       lastFailureLogged = at;
     }
+    return result;
   }
 
   const remover = createRemover({ ...deps.files, now });
@@ -159,7 +164,7 @@ export async function realCleanupDeps(probes: { psLines?: () => Promise<string |
     fetchPage: async (cursor) => {
       const { client, token } = await convexClient({ timeoutMs: 30_000 });
       if (!token) throw new Error("not signed in");
-      return client.query("sessionDelete:temporaryTombstones", { api_token: token, limit: 500, ...(cursor ? { cursor } : {}) });
+      return client.query("sessionDelete:temporaryTombstones", { api_token: token, limit: PAGE_SIZE, ...(cursor ? { cursor } : {}) });
     },
     files: {
       claudeConfigDirs: () => claudeConfigDirs(),
