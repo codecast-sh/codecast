@@ -215,7 +215,7 @@ export function registerLineSubcommands(line: Command, deps: GroupDeps): void {
     .option("--queue <duration>", "How long the deploy's GitHub run may wait for a runner (3h, 180m), at most 3h30m")
     .action(async (ref: string, options: { workflow?: string; queue?: string }) => {
       const { parseDuration } = await import("@codecast/shared/time");
-      const { awaitLive } = await import("./lineDeploy.js");
+      const { awaitLive } = await import("./lineDeployLive.js");
       process.exit(await awaitLive({ deploy: ref, ...(options.workflow ? { workflow: options.workflow } : {}), ...(options.queue ? { queueMs: parseDuration(options.queue) } : {}), read: (d) => apiPost(deps, "/cli/deploys/get", { ref: d }, { read: true }) }));
     });
   deploy

@@ -39,9 +39,8 @@ import { scheduleTriggerMatch } from "./lib/triggerMatch";
 import { fillDeployRange } from "./deployTargets";
 import { performRequestRepoIcon } from "./repoIcons";
 import { afterFor, shapeView } from "./deploysView";
-import { devPushedOver, targetBehind, targetRows } from "./deployTargetsState";
-import { activePauseOf } from "./deployPause";
-import { sendsThroughGithub } from "./deployDispatch";
+import { devPushedOver, targetBehind } from "./deployTargetsState";
+import { pauseOfMachineTarget } from "./deployDispatch";
 import { kickAutoDeploy } from "./deployTargetsCi";
 import { exitFromMachineLeft, machineStoppedSend, moveStoppedSend, sentThroughGithub } from "./deploySenders";
 import { DEPLOY_FAILED_EVENT, DEPLOY_LIVE_EVENT } from "@codecast/shared/contracts";
@@ -609,8 +608,7 @@ export const report = mutation({
     watch_days: v.optional(v.number()),
     // The send step's command ran to an exit: the deploy tried its commit (deploySendHold.ts deployRan).
     sent: v.optional(v.boolean()),
-    // With `failed`: no GitHub runner took the deploy's run, so it tried nothing (the CLI's lineDeploy.ts awaitLive).
-    no_runner: v.optional(v.boolean()),
+    no_runner: v.optional(v.boolean()), // With `failed`: no GitHub runner took its run (the CLI's lineDeployLive.ts).
     // The reporting machine: an exit from one the Send moved off is not the deploy's (deploySenders.ts).
     device_id: v.optional(v.string()),
     // The reporting CLI waits for a rollback's waits_for before its command runs (lineDeployWait.ts).
@@ -677,14 +675,6 @@ export const report = mutation({
     return { short_id: d.short_id, status: patch.status ?? d.status };
   },
 });
-
-/** The standing pause over a deploy whose target a machine runs (GitHub targets are cancelled on GitHub, DP18). */
-async function pauseOfMachineTarget(ctx: any, d: Doc<"deploys">): Promise<Doc<"deploy_pauses"> | null> {
-  if (!d.repository) return null;
-  const t = (await targetRows(ctx, d.workspace, d.repository)).find((r: Doc<"deploy_targets">) => r.name === d.target);
-  if (!t || sendsThroughGithub(t) || !t.device_id) return null;
-  return await activePauseOf(ctx, d.workspace, d.repository);
-}
 
 /**
  * A fix is in production only once its deploy is live, so its watch (LE12)

@@ -49,11 +49,13 @@ export function noRunnerTook(answer: any): boolean | null {
   return idle && jobs.some((j) => j.conclusion === "cancelled");
 }
 
-/** Whether a runner took any of a run's jobs so far, from GitHub's list of them, or null when the list does not say. */
+/** Whether a runner took any of a run's jobs so far, from GitHub's list of them, or null when it does not say
+ *  (unread, a page of more). A run GitHub lists no jobs for has not started: it waits behind another in its group. */
 export function runnerTookAny(answer: any): boolean | null {
-  const jobs: any[] = Array.isArray(answer?.jobs) ? answer.jobs : [];
+  if (!Array.isArray(answer?.jobs)) return null;
+  const jobs: any[] = answer.jobs;
   if (jobs.some((j) => j.runner_id || j.steps?.length)) return true;
-  return !jobs.length || (answer.total_count ?? jobs.length) > jobs.length ? null : false;
+  return (answer.total_count ?? jobs.length) > jobs.length ? null : false;
 }
 
 /** What a deploy says of its run when no runner took it (noRunnerTook). */

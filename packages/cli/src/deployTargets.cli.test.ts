@@ -6,7 +6,8 @@ import { parseManifest, parseManifestText } from "./workspace/manifest.js";
 import { parseDeployTargetsText, readDeployTargets } from "./workspace/deployTargetsFile.js";
 import { deploysFor, shipSpec } from "./land/shipCheckout.js";
 import { LIVE_NO_RUNNER } from "@codecast/shared/contracts/lineDeploy";
-import { awaitLive, LIVE_QUEUE_MAX_MS, targetDeployProfile, targetsOf } from "./lineDeploy.js";
+import { targetDeployProfile, targetsOf } from "./lineDeploy.js";
+import { awaitLive, LIVE_QUEUE_MAX_MS } from "./lineDeployLive.js";
 import { shipPassBody } from "./land/shipCheckoutCli.js";
 import { loadLineProfile } from "./lineProfile.js";
 import { deployDuties, lineHeld } from "./workflow/awaitDeploy.js";
@@ -287,6 +288,19 @@ describe("Live for a deploy that recorded a GitHub run its target does not name"
     expect(r.lines.at(-1)).toBe(`cut-desktop-release.yml run 51166861013 never got a GitHub runner in 180 minutes, so nothing was tried: ${URL}`);
     // No limit named: it still ends before the Live station's timeout would end it with no reason.
     expect(await wait([[1, "queued"]], { jobs: () => QUEUED })).toMatchObject({ code: LIVE_NO_RUNNER, minute: LIVE_QUEUE_MAX_MS / MIN });
+  });
+
+  test("a run still queued at the limit ends in words when its job list says nothing", async () => {
+    // Behind another run of its concurrency group GitHub lists no jobs: nothing was tried.
+    const pending = await wait([[1, "pending"]], { jobs: () => ({ total_count: 0, jobs: [] }), queueMs: 180 * MIN });
+    expect([pending.code, pending.minute]).toEqual([LIVE_NO_RUNNER, 180]);
+    // Jobs nobody can read may have run, so the deploy failed; one lost read is asked again.
+    const unread = await wait([[1, "queued"]], { jobs: () => null, queueMs: 180 * MIN });
+    expect(unread.code).toBe(1);
+    expect(unread.minute).toBeCloseTo(180.67, 1);
+    expect(unread.lines.at(-1)).toBe(`cut-desktop-release.yml run 51166861013 is still queued after 180 minutes, and GitHub does not show whether any of its jobs ran: ${URL}`);
+    let asked = 0;
+    expect((await wait([[1, "queued"]], { jobs: () => (asked++ ? QUEUED : null), queueMs: 180 * MIN })).code).toBe(LIVE_NO_RUNNER);
   });
 
   test("a run whose first job ran is not one that never got a runner, though a later job queues", async () => {

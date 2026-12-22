@@ -616,8 +616,11 @@ goes out after the CLI release in flight (runs 4604…), then sends 1a2b3c4`. Th
   healthy.
   A queued run waits for a runner as long as the target's `deadline`
   (`--queue`), and at most three and a half hours (`LIVE_QUEUE_MAX_MS`), which
-  is also the limit with no `deadline`. Past it, if no job ever had a runner,
-  Live ends saying the run never got one. While it is queued the deploy's note
+  is also the limit with no `deadline`. Past it Live ends saying the run never
+  got one, unless one of its jobs did run, which Live then waits out. A run
+  GitHub lists no jobs for (behind another in its concurrency group) never got
+  one either. If GitHub will not show the jobs in three reads, Live ends as an
+  ordinary failure that says so, since they may have run. While it is queued the deploy's note
   says "Waiting for a GitHub runner", which a change run's Deploy stage repeats.
   A run no runner took, by that limit or because GitHub ended it, exits
   `LIVE_NO_RUNNER` (76): Back to the line reports the deploy failed with
@@ -696,7 +699,7 @@ is live. A deploy already failed learns only `no_runner`. A send still running
 its command answers for its own run, and a rerun speaks only for a deploy still
 open. The live step reads the same jobs (`noRunnerTook`, shared), so a lost
 webhook changes nothing. The run a queue limit gave up on is left in GitHub's
-queue: desktop's next send waits for it, and one that waits 90 minutes behind it
+queue: desktop's next send waits for it, and one that waits 80 minutes behind it
 exits `SEND_NOTHING_SENT`, so it holds no commit either. Two CLI cuts ended so on Dec 22 (dp-7965, dp-7978): GitHub
 cancelled the macOS job after 16 minutes, and the commit was held.
 

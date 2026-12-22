@@ -94,4 +94,13 @@ describe("the desktop send (ct-112399)", () => {
     expect(r.out).toContain("Still waiting for the desktop release in flight");
     expect(cutOf(r.calls)).toBeNull();
   });
+
+  test("both cuts give up waiting well before the Send station's timeout kills them, so they can say why", () => {
+    const cast = readFileSync(new URL("../packages/cli/src/workflow/templates/line-deploy.cast", import.meta.url), "utf-8");
+    const station = Number(cast.match(/^\s*send\s+\[.*?timeout=(\d+)/m)![1]);
+    for (const script of ["cut-desktop-release.sh", "cut-cli-release.sh"]) {
+      const wait = Number(readFileSync(new URL(`./${script}`, import.meta.url), "utf-8").match(/CUT_WAIT_SECONDS:-(\d+)/)![1]);
+      expect([script, wait + 300 <= station]).toEqual([script, true]);
+    }
+  });
 });
