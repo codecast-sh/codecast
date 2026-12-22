@@ -58,6 +58,7 @@ import { callTakenOverBy, shouldRejoinAfterDisconnect } from "./callHandoff";
 import { track as trackEvent } from "../analytics";
 import { bindRoomChannels } from "./roomChannels";
 import { attachAudio, audioElementCount, clearAudio, detachAudio, markAudioBlocked, playRoomAudio, rebuildRoomAudio, repairOwnMic, roomBlocked, startAudioWatch } from "./remoteAudio";
+import { isConnectionLoss, untilConnected } from "./joinRetry";
 import { announceScreenShare } from "./shareBanner";
 import { traceScribeAsk, traceScribeSeat } from "./scribeTrace";
 import { beginSeat, endSeat, isDeliberateRoom, joinSeatOnPurpose } from "./deliberateRoom";
@@ -126,6 +127,23 @@ export function bindWalkieUpgrade(fn: (roomKey: string) => boolean): void {
 
 function setCall(patch: Parameters<ReturnType<typeof useInboxStore.getState>["setCallState"]>[0]) {
   useInboxStore.getState().setCallState(patch);
+  watchStall();
+}
+
+/** Longer than an ordinary join by a wide margin. */
+export const JOIN_STALLED_MS = 5_000;
+let stall: { roomKey: string | null; timer: ReturnType<typeof setTimeout> } | null = null;
+
+// A request made while the connection is down waits for it without a word, so
+// a join on bad WiFi read "Joining" for as long as the person would watch it.
+// Every way into a call passes through these phases, so the clock is here.
+function watchStall(): void {
+  const { call, setCallState } = useInboxStore.getState();
+  const waiting = call.phase === "connecting" || call.phase === "ringing_out";
+  if (waiting && stall?.roomKey === call.roomKey) return;
+  if (stall) clearTimeout(stall.timer);
+  stall = waiting ? { roomKey: call.roomKey, timer: setTimeout(() => setCallState({ stalled: true }), JOIN_STALLED_MS) } : null;
+  if (call.stalled) setCallState({ stalled: false });
 }
 
 let tilesSnapshot: ParticipantTile[] = [];
@@ -501,6 +519,11 @@ async function joinCallHere(roomKey: string, opts?: JoinOpts): Promise<void> {
   // would evict it from the SFU as a duplicate identity.
   const warm = takePrewarmedRoom(roomKey);
   let r: Room | undefined = warm ?? undefined;
+  // A rejoin has a retry loop of its own around the whole join.
+  const attempt = <T,>(step: () => Promise<T>) => (rejoin ? step() : untilConnected(step, () => gen !== callGen));
+  // LiveKit reports a handshake that failed as a `Disconnected` too. Until the
+  // room has been up once there is no call to lose, only a join to try again.
+  let wasUp = !!warm;
   try {
     // THE SEAT ROW DOES NOT GATE THE VOICE.
     //
@@ -521,7 +544,7 @@ async function joinCallHere(roomKey: string, opts?: JoinOpts): Promise<void> {
     if (superseded(r)) return;
     const conn = warm
       ? null
-      : await convex.action(api.calls.mintAccessToken, { room_key: roomKey });
+      : await attempt(() => convex!.action(api.calls.mintAccessToken, { room_key: roomKey }));
     if (superseded(r)) return;
     // THE DEVICES THE PERSON LAST CHOSE, on every join, not only deliberate
     // ones: which microphone is a fact about their desk, and a burst arriving
@@ -616,7 +639,7 @@ async function joinCallHere(roomKey: string, opts?: JoinOpts): Promise<void> {
       // still on (`superseded`, the catch below), and that CLIENT_INITIATED
       // read as the call's own drop: it left the room the newer join had just
       // seated, and the far side saw the person leave and come back.
-      if (room !== self) return;
+      if (room !== self || !wasUp) return;
       // A window going away: its unload hook already settled the seat, as a
       // handoff or a leave, and there is nothing left here to rejoin.
       if (pageLeaving) return;
@@ -672,8 +695,9 @@ async function joinCallHere(roomKey: string, opts?: JoinOpts): Promise<void> {
     // so this is the whole of what a prewarm buys and the reason it is worth
     // holding one: the join goes straight from here to publishing a microphone.
     if (conn) {
-      await r.connect(conn.url, conn.token);
+      await attempt(() => self.connect(conn.url, conn.token));
       if (superseded(r)) return;
+      wasUp = true;
     } else {
       // THE TRACKS THAT ARRIVED BEFORE ANYBODY WAS LISTENING.
       //
@@ -758,6 +782,8 @@ async function joinCallHere(roomKey: string, opts?: JoinOpts): Promise<void> {
     const message =
       isMediaDenial(err)
         ? "Microphone permission denied"
+        : isConnectionLoss(err)
+        ? "Could not reach the huddle"
         : humanizeConvexError(err, "Could not join the huddle");
     setCall({ phase: "error", error: message });
     // Free the control-plane row so occupancy doesn't show a ghost.

@@ -2,7 +2,7 @@ import type { FaceCard } from "./faceRow";
 import { cancelOutgoing, declineInvite, joinCall, leaveCall, setCamera, setMuted } from "../calls/callManager";
 import { endWalkie, getWalkieStatus, joinWalkieLive, shutWalkieDoor } from "../calls/walkie";
 import { useInboxStore } from "../../store/inboxStore";
-import { requestAnswer } from "../calls/huddleStart";
+import { requestAnswer, requestHuddleStart } from "../calls/huddleStart";
 export type Incoming = Extract<FaceCard, { kind: "incoming" }>;
 export type Live = Extract<FaceCard, { kind: "live" | "joined-notice" }>;
 export type RingIn = Extract<FaceCard, { kind: "ring-in" }>;
@@ -21,6 +21,8 @@ export type CardActions = {
   camera: (card: Live) => void;
   /** My burst becomes a call, and the people it was for are rung into it. */
   call: (card: Extract<Live, { kind: "live" }>) => void;
+  /** A join that failed, asked again. */
+  retry: (card: Extract<Live, { kind: "live" }>) => void;
   answer: (card: RingIn) => void;
   decline: (card: RingIn) => void;
   cancel: (card: RingOut) => void;
@@ -46,6 +48,9 @@ export const ENGINE_CARD_ACTIONS: CardActions = {
   mute: (c) => void setMuted(!c.muted),
   camera: (c) => void setCamera(!c.cameraOn),
   call: (c) => void joinWalkieLive(c.roomKey, { name: c.title, ring: c.callTo }),
+  // Through the start gate, so a room that ended meanwhile is not re-opened
+  // by somebody who only meant to walk in.
+  retry: (c) => requestHuddleStart({ roomKey: c.roomKey }),
   answer: (c) => {
     const inv = inviteIn(c);
     if (inv) requestAnswer(inv);
