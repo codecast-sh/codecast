@@ -25,10 +25,17 @@ export type Viewer = "teammate" | "former" | "stranger" | "anon" | "hider";
 export const QUERY_VIEWERS: Viewer[] = ["teammate", "former", "stranger", "anon"];
 export const MUTATION_VIEWERS: Viewer[] = ["hider", "teammate"];
 
-export async function sweepWorld(opts: { hide?: boolean; coOwner?: boolean; nameIsAddress?: boolean } = {}) {
+export async function sweepWorld(opts: { hide?: boolean; coOwner?: boolean; nameIsAddress?: boolean; viaSetting?: boolean } = {}) {
   const w = await hideWorld(opts.hide !== false);
   // Sign-in fills the display name with the address for some accounts: it is no name for anyone who may not read the address.
   if (opts.nameIsAddress) await w.t.run((ctx: any) => ctx.db.patch(w.mia, { name: MIA }));
+  // The way a name that is the address reaches a person who hides it: her name is the address, and she turns the setting on.
+  if (opts.viaSetting) {
+    await w.t.run((ctx: any) => ctx.db.patch(w.mia, { name: MIA, hide_email: undefined }));
+    await w.as(w.mia).mutation(api.users.updatePrivacySettings, { hide_email: true });
+  }
+  // The people who are told hold a push token, so a notification that pushes writes a row to the outbox (read by the relay).
+  await w.t.run(async (ctx: any) => { for (const u of [w.max, w.ada, w.cat, w.out]) await ctx.db.patch(u, { push_token: `ExponentPushToken[sweep-${String(u).slice(-6)}]`, notifications_enabled: true }); });
   const ids: Record<string, any> = { users: w.mia, teams: w.team };
   const ws = `team:${w.team}`;
   // Whose rows are being made: the hider's first (every field that names a person names her), then the viewer's own,
@@ -162,7 +169,15 @@ export async function sweepWorld(opts: { hide?: boolean; coOwner?: boolean; name
     .filter(([p]) => !/_generated/.test(p))
     .map(async ([p, load]) => [p.replace(/^\.\//, "").replace(/\.[jt]s$/, ""), await load().catch(() => null)] as const)))
     .filter((m): m is readonly [string, Record<string, any>] => !!m[1]);
-  return { w, ids, filled, seeded, tables: Object.keys(tables).length, people, caller, argsFor, modules };
+  // The share links the fill made: one token per table that has one. A function that takes a token is called with each of
+  // them as well, so a public share of every kind is read by whoever asks (the anonymous reader first among them).
+  const shareTokens: string[] = await w.t.run(async (ctx: any) => {
+    const out = new Set<string>();
+    for (const table of Object.keys(schema.tables)) for (const d of await ctx.db.query(table).collect()) for (const f of ["share_token", "token"]) if (typeof d[f] === "string" && d[f].startsWith("tok-0001-")) out.add(d[f]);
+    return [...out];
+  });
+  await w.t.run((ctx: any) => ctx.db.patch(w.mia, { username: "mia-c", public_profile_enabled: true }));
+  return { w, ids, filled, seeded, tables: Object.keys(tables).length, people, caller, argsFor, modules, shareTokens };
 }
 
 /** Where the marker sits in a value, as `path=text`. */
@@ -190,11 +205,18 @@ async function run(sw: Awaited<ReturnType<typeof sweepWorld>>, kind: "query" | "
     const ref = makeFunctionReference<typeof kind>(key) as any;
     res.functions++;
     let answered = 0, nonEmpty = 0;
-    for (const who of viewers) for (const withOptional of [false, true]) {
+    const taken = Object.keys(JSON.parse(fn.exportArgs()).value ?? {});
+    const tokenArg = kind === "query" ? taken.find((k) => k === "share_token" || k === "token") : undefined;
+    const attempts: Array<[Viewer, boolean, Record<string, string>]> = [];
+    for (const who of viewers) for (const withOptional of [false, true]) attempts.push([who, withOptional, {}]);
+    if (tokenArg) for (const who of viewers) for (const tok of sw.shareTokens) attempts.push([who, false, { [tokenArg]: tok }]);
+    if (kind === "query" && taken.includes("username")) for (const who of viewers) attempts.push([who, false, { username: "mia-c" }]);
+    for (const [who, withOptional, extra] of attempts) {
       res.calls++;
       try {
         const c = sw.caller(who);
-        const r = await (kind === "query" ? c.query(ref, sw.argsFor(fn, who, withOptional)) : c.mutation(ref, sw.argsFor(fn, who, withOptional)));
+        const a = { ...sw.argsFor(fn, who, withOptional), ...extra };
+        const r = await (kind === "query" ? c.query(ref, a) : c.mutation(ref, a));
         answered++; res.answered++;
         if (r && JSON.stringify(r).length > 60) { nonEmpty++; res.nonEmpty++; }
         // What the hider is told about herself is hers to read.
