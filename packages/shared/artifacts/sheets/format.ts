@@ -278,7 +278,8 @@ function formatDateCode(serial: number, code: string): string {
     else if (t.startsWith("\\")) out += t.slice(1);
     else if (t.startsWith("_") || t.startsWith("*")) continue;
     else if (/^\[[hms]+\]$/i.test(t)) {
-      const secs = Math.round(serial * 86400);
+      // Cut, not rounded, as the minutes beside it are: 1:59:59.7 is still in its first hour. The milliseconds take up the float's error.
+      const secs = Math.floor(Math.round(serial * 86400000) / 1000);
       const unit = lower[1];
       const total = unit === "h" ? Math.floor(secs / 3600) : unit === "m" ? Math.floor(secs / 60) : secs;
       out += String(total).padStart(t.length - 2, "0");
