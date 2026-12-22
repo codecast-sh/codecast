@@ -434,7 +434,10 @@ export const ingestTables = {
     group_id: v.id("event_groups"),
     user_key: v.string(),
     at: v.number(),
-  }).index("by_group_user", ["group_id", "user_key"]),
+  })
+    .index("by_group_user", ["group_id", "user_key"])
+    // A person's opt-out deletes their keys across every group (ingest.purgeOptedOut).
+    .index("by_user_key", ["user_key"]),
 
   // X3. Recent occurrences of a group, at most GROUP_RULES.samples_per_group,
   // pruned by a cron. Bodies never ride list queries.
@@ -463,7 +466,9 @@ export const ingestTables = {
     .index("by_at", ["at"])
     // The Timeline's occurrences (ingest.listSamples): a workspace's, or one source's, newest first.
     .index("by_workspace_at", ["workspace", "at"])
-    .index("by_source_at", ["source_id", "at"]),
+    .index("by_source_at", ["source_id", "at"])
+    // A person's opt-out deletes the occurrences that name them (ingest.purgeOptedOut).
+    .index("by_user_at", ["user.id", "at"]),
 
   // X5. One manifest row per recording. Chunks live in R2 (codecast-replays).
   replays: defineTable({
@@ -539,7 +544,9 @@ export const ingestTables = {
     .index("by_workspace_person", ["workspace", "person_key", "started_at"])
     .index("by_source_person", ["source_id", "person_key", "started_at"])
     .index("by_workspace_cut", ["workspace", "rest_cut", "started_at"])
-    .index("by_source_cut", ["source_id", "rest_cut", "started_at"]),
+    .index("by_source_cut", ["source_id", "rest_cut", "started_at"])
+    // A person's opt-out deletes the recordings that name them (ingest.purgeOptedOut).
+    .index("by_user_started", ["user.id", "started_at"]),
 
   // X5. A replay's renderTimeline output (at most REPLAY_LIMITS.timeline_md_max_chars),
   // kept off the manifest row so list reads never carry it; read only for one replay's detail.

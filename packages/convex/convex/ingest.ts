@@ -27,6 +27,7 @@ import { resolveWorkspaceProject } from "./lib/projectRef";
 import { withCiRun } from "@codecast/shared/contracts/volumeWatch";
 import { announceDeploy, releaseSha } from "./ingestDeploys";
 import { withoutOptedOut } from "./lib/ingestOptOut";
+import { purgeOptedOutPage } from "./lib/optOutPurge";
 import { appSourceIn, refreshAppManifestSoon } from "./lib/appSource";
 import { markConnectionLost } from "./lib/sourceHealth";
 import { linkReplayToGroup, upsertReplayManifest } from "./lib/replayWrites";
@@ -986,6 +987,18 @@ export async function recordReplayIssues(ctx: any, source: Doc<"event_sources">,
   }
   return { groups, transitions };
 }
+
+/**
+ * A person's telemetry opt-out, turned on (users.setTelemetryOptOut): one page of what they already left here is
+ * removed (lib/optOutPurge.ts) and the next is scheduled until nothing is left. A page that finds the person gone or
+ * the opt-out off again stops the run, so turning it off mid-run keeps the rest.
+ */
+export const purgeOptedOut = internalMutation({
+  args: { user_id: v.id("users") },
+  handler: async (ctx, args): Promise<void> => {
+    if (await purgeOptedOutPage(ctx, args.user_id, Date.now())) await ctx.scheduler.runAfter(0, internal.ingest.purgeOptedOut, args);
+  },
+});
 
 /** A recording's issues from the action that read it (replays.assemble, replays.importExternal, the regroup pass). */
 export const applyReplayIssues = internalMutation({
