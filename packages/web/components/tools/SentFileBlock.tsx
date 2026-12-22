@@ -135,7 +135,7 @@ const FileCard = memo(function FileCard({ file, soloFile }: { file: SentFileData
   const label = fileTypeLabel(file.name, file.media_type);
   const size = file.size ? formatFileSize(file.size) : "";
   // A workbook or delimited file reads as a grid, built on this device by a chunk that loads on open.
-  const asSheet = isSheetPreviewable(file.name, file.media_type);
+  const asSheet = isSheetPreviewable(file.name, file.media_type, file.size);
   const previewable = (isPreviewableKind(kind) || asSheet) && !!url;
   const isMarkdown = file.media_type === "text/markdown";
 
