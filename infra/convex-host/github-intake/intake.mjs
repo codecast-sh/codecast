@@ -84,6 +84,9 @@ export async function createIntake({ dir, secret, backend, log = console.log, ..
     try {
       await handle.writeFile(data);
       await handle.sync();
+    } catch (error) {
+      await fs.rm(`${file}.tmp`, { force: true }); // A full disk must not fill with halves.
+      throw error;
     } finally {
       await handle.close();
     }
