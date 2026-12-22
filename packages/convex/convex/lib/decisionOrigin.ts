@@ -29,8 +29,17 @@ const PROMPT_SCAN = 30;
 
 const cap = (s: string) => (s.length > ORIGIN_TEXT_CAP ? { text: s.slice(0, ORIGIN_TEXT_CAP), truncated: true as const } : { text: s });
 
-function launchedBy(c: any): Id<"conversations"> | null {
+/** The session this one came from: the one that launched it, or the one it carries on after an agent switch. */
+function cameFrom(c: any): Id<"conversations"> | null {
   return (c?.spawned_by_conversation_id ?? c?.parent_conversation_id ?? null) as Id<"conversations"> | null;
+}
+
+/** Whether a program started the session. An agent switch (`cast switch`) points at the session it carries on, so it
+ *  is launched only when that one was: its copied history then opens with a brief, else with a person's words. */
+async function isLaunched(ctx: Ctx, conv: any): Promise<boolean> {
+  let c = conv;
+  for (let i = 0; i < MAX_HOPS && c?.parent_message_uuid === "agent-switch" && c.parent_conversation_id; i++) c = await ctx.db.get(c.parent_conversation_id);
+  return !!cameFrom(c);
 }
 
 /** A person's own words in a prompt row, or null when a program or the harness wrote it. */
@@ -57,18 +66,19 @@ async function firstTyped(q: AsyncIterable<any>): Promise<Words> {
   return null;
 }
 
-/** The last thing a person typed in a conversation at or before `before`, else the first thing after. */
-async function personWords(ctx: Ctx, conv: any, before: number): Promise<Words> {
-  const indexed = conv.nav_prompts_indexed_at !== undefined;
-  const range = (order: "asc" | "desc", bound: (q: any) => any) =>
-    (indexed
-      ? ctx.db.query("messages").withIndex("by_conversation_nav_prompt", (q: any) => bound(q.eq("conversation_id", conv._id).eq("nav_prompt", true)))
-      : ctx.db.query("messages").withIndex("by_conversation_role_timestamp", (q: any) => bound(q.eq("conversation_id", conv._id).eq("role", "user")))
-    ).order(order);
-  const back = await firstTyped(range("desc", (q) => q.lte("timestamp", before)));
-  if (back && back !== "capped") return back;
-  const on = await firstTyped(range("asc", (q) => q.gt("timestamp", before)));
-  return on ?? back;
+/** A conversation's prompt rows, those a person could have typed, by time. */
+function promptRange(ctx: Ctx, conv: any, bound: (q: any) => any = (q) => q) {
+  return conv.nav_prompts_indexed_at !== undefined
+    ? ctx.db.query("messages").withIndex("by_conversation_nav_prompt", (q: any) => bound(q.eq("conversation_id", conv._id).eq("nav_prompt", true)))
+    : ctx.db.query("messages").withIndex("by_conversation_role_timestamp", (q: any) => bound(q.eq("conversation_id", conv._id).eq("role", "user")));
+}
+
+/** The last thing a person typed in a conversation at or before `before`, else the first thing typed by `until`.
+ *  A capped look back says so: older words may stand behind it, so later ones are not known to be the start. */
+async function personWords(ctx: Ctx, conv: any, before: number, until: number): Promise<Words> {
+  const back = await firstTyped(promptRange(ctx, conv, (q) => q.lte("timestamp", before)).order("desc"));
+  if (back || until <= before) return back;
+  return firstTyped(promptRange(ctx, conv, (q) => q.gt("timestamp", before).lte("timestamp", until)).order("asc"));
 }
 
 async function nameOf(ctx: Ctx, userId: Id<"users"> | undefined): Promise<string | undefined> {
@@ -80,14 +90,14 @@ async function nameOf(ctx: Ctx, userId: Id<"users"> | undefined): Promise<string
 /** A conversation's newest prompt rows, newest first, read once per batch; `whole` when they are all it has. */
 type Recent = { rows: Array<{ m: any; text: string | null }>; whole: boolean };
 
-/** One batch's shared reads: each decision's origin by (task, asking session), and each conversation's newest prompts,
+/** One batch's shared reads: each decision's origin by (task, asking session, moment), and each conversation's newest prompts,
  *  so cards from many workers under one lead read the lead's prompts once whatever moment each one asks about. */
 export type OriginMemo = { origins: Map<string, Promise<DecisionOrigin>>; recent: Map<string, Promise<Recent>>; scans: number };
 export const newOriginMemo = (): OriginMemo => ({ origins: new Map(), recent: new Map(), scans: 0 });
 
-/** The decision's origin, memoized per (task, asking session) so a batch of one run's cards reads it once. */
+/** The decision's origin, memoized per (task, asking session, moment): two cards of one session can follow different words. */
 export function decisionOrigin(ctx: Ctx, row: { task_id?: Id<"tasks">; conversation_id: Id<"conversations">; created_at: number }, viewerId: Id<"users">, memo: OriginMemo = newOriginMemo()): Promise<DecisionOrigin> {
-  const key = `${row.task_id ?? ""}|${row.conversation_id}`;
+  const key = `${row.task_id ?? ""}|${row.conversation_id}|${row.created_at}`;
   const hit = memo.origins.get(key);
   if (hit) return hit;
   const p = resolve(ctx, row, viewerId, memo);
@@ -95,15 +105,9 @@ export function decisionOrigin(ctx: Ctx, row: { task_id?: Id<"tasks">; conversat
   return p;
 }
 
-function promptRange(ctx: Ctx, conv: any) {
-  return conv.nav_prompts_indexed_at !== undefined
-    ? ctx.db.query("messages").withIndex("by_conversation_nav_prompt", (q: any) => q.eq("conversation_id", conv._id).eq("nav_prompt", true))
-    : ctx.db.query("messages").withIndex("by_conversation_role_timestamp", (q: any) => q.eq("conversation_id", conv._id).eq("role", "user"));
-}
-
 /** The person's words at `before` in a conversation, answered from its newest prompts (read once per batch); only a
  *  moment older than that window reads the index again, and then lazily, stopping at the first typed row. */
-async function wordsOnce(ctx: Ctx, conv: any, before: number, memo: OriginMemo): Promise<Words> {
+async function wordsOnce(ctx: Ctx, conv: any, before: number, until: number, memo: OriginMemo): Promise<Words> {
   const key = String(conv._id);
   let recent: Promise<Recent> | undefined = memo.recent.get(key);
   if (!recent) {
@@ -114,9 +118,9 @@ async function wordsOnce(ctx: Ctx, conv: any, before: number, memo: OriginMemo):
   const { rows, whole }: Recent = await recent!;
   const at = rows.find((r) => r.text && r.m.timestamp <= before);
   if (at) return { m: at.m, text: at.text! };
-  if (!whole) return personWords(ctx, conv, before);
-  // The window is the whole history and nothing was typed by the moment: the first thing typed after it.
-  for (let i = rows.length - 1; i >= 0; i--) if (rows[i].text && rows[i].m.timestamp > before) return { m: rows[i].m, text: rows[i].text! };
+  if (!whole) return personWords(ctx, conv, before, until);
+  // The window is the whole history and nothing was typed by the moment: the first thing typed after it, up to `until`.
+  for (let i = rows.length - 1; i >= 0; i--) if (rows[i].text && rows[i].m.timestamp > before && rows[i].m.timestamp <= until) return { m: rows[i].m, text: rows[i].text! };
   return null;
 }
 
@@ -151,11 +155,14 @@ async function resolve(ctx: Ctx, row: { task_id?: Id<"tasks">; conversation_id: 
     const conv = await ctx.db.get(convId);
     if (!conv) break;
     const readable = await canAccessConversation(ctx, viewerId, conv);
-    const parent = launchedBy(conv);
-    chain.unshift({ kind: "session", conversation_id: String(conv._id), title: readable ? conv.title : undefined, launched: !!parent, readable });
+    const parent = cameFrom(conv);
+    const launched = await isLaunched(ctx, conv);
+    chain.unshift({ kind: "session", conversation_id: String(conv._id), title: readable ? conv.title : undefined, launched, readable });
     if (!readable) break;
     // A program started this session, so its words are a brief: look in the session that launched it, at the moment it did.
-    const own = parent ? null : await wordsOnce(ctx, conv, before, memo);
+    // The asking session may have been started on a task filed earlier: there, what the person typed up to the card counts.
+    const until = String(convId) === String(row.conversation_id) ? row.created_at : before;
+    const own = launched ? null : await wordsOnce(ctx, conv, before, until, memo);
     if (own === "capped") { exhausted = true; break; }
     if (own) {
       raw = {
@@ -185,7 +192,7 @@ async function resolve(ctx: Ctx, row: { task_id?: Id<"tasks">; conversation_id: 
       const asker = await ctx.db.get(row.conversation_id);
       if (asker) {
         const readable = await canAccessConversation(ctx, viewerId, asker);
-        hops.push({ kind: "session", conversation_id: String(asker._id), title: readable ? asker.title : undefined, launched: !!launchedBy(asker), readable });
+        hops.push({ kind: "session", conversation_id: String(asker._id), title: readable ? asker.title : undefined, launched: await isLaunched(ctx, asker), readable });
       }
     }
   }
