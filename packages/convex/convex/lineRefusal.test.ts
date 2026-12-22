@@ -51,8 +51,21 @@ describe("a run its asking machine cannot run", () => {
   test("every machine full: the refusal gives the runs working and the room, a held machine counted apart", async () => {
     const devices = [laptop, machine("h1", 2), machine("h2", 1), machine("h3", 6, { line_hold: { at: NOW, why: "Reserved for CI" } })];
     expect(await refusal(devices, { runs: [...working("h1", 3), ...working("h2", 1), ...working("h3", 2)] })).toBe(
-      "ct-1 did not start: every line machine is full: 4 runs working on 2 machines with room for 3, and 1 more held or out of disk." + needsOne);
-    expect(await refusal([laptop, devices[3]])).toBe("ct-1 did not start: the only line machine for github.com/acme/growth is held or out of disk, so it takes no runs now." + needsOne);
+      "ct-1 did not start: every line machine taking runs is full: 4 runs working on 2 machines with room for 3; not taking runs: 1 held by an operator." + needsOne);
+    expect(await refusal([laptop, devices[1]], { runs: working("h1", 2) })).toBe("ct-1 did not start: every line machine taking runs is full: 2 runs working on 1 machine with room for 2." + needsOne);
+  });
+
+  test("full or closed machines beside ones someone can bring back: each of those is named with what it needs", async () => {
+    const signedOut = machine("h2", 4, noClaude);
+    const offline = machine("h3", 4, { last_seen: NOW - 60 * 60_000 });
+    expect(await refusal([laptop, machine("h1", 1), signedOut, offline], { runs: working("h1", 1) })).toBe(
+      "ct-1 did not start: every line machine taking runs is full: 1 run working on 1 machine with room for 1; not taking runs: h2 has no Claude sign-in (`claude auth login` there), h3 is offline." + needsOne);
+    expect(await refusal([laptop, machine("h1", 6, { line_hold: { at: NOW, why: "Reserved for CI" } }), signedOut])).toBe(
+      "ct-1 did not start: no line machine for github.com/acme/growth takes runs now: 1 held by an operator, h2 has no Claude sign-in (`claude auth login` there)." + needsOne);
+  });
+
+  test("a machine that offers 0 runs with no hold is only said to offer none: the server does not know why", async () => {
+    expect(await refusal([laptop, machine("h1", 0)])).toBe("ct-1 did not start: no line machine for github.com/acme/growth takes runs now: 1 offering no runs now." + needsOne);
   });
 
   test("machines that lack the sign-in or are offline are each named with what is wrong", async () => {
