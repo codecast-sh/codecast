@@ -1,10 +1,13 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { CHAIN_DEPTH_CAP, STALE_INDEX_LOCK_MS, chainHead, createTurnSnapshot, diffSnapshots, listChain, snapshotStateDir } from "./treeSnapshot.js";
 import { restoreWipSnapshot, pushWipSnapshot } from "./wipSnapshot.js";
+
+// Real git per test, several commands each: past the 5s default on a loaded machine.
+setDefaultTimeout(30_000);
 
 const tmps: string[] = [];
 function tmpdir(name: string): string {

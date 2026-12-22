@@ -90,18 +90,7 @@ export async function git(cwd: string, args: string[], env?: NodeJS.ProcessEnv, 
   }
 }
 
-// Per-checkout serialization still lets a burst of turns scan every worktree
-// at once. Bound both the daemon's concurrent walks and Git's stat workers.
-const snapshotAdds = countingSemaphore(2);
-
 async function gitOnce(cwd: string, args: string[], env?: NodeJS.ProcessEnv, stdin?: string): Promise<string> {
-  if (env?.GIT_INDEX_FILE && (args[0] === "add" || (args[0] === "--literal-pathspecs" && args[1] === "add"))) {
-    return snapshotAdds.run(() => runGit(cwd, ["-c", "core.preloadindex=false", "-c", "index.threads=1", ...args], env, stdin));
-  }
-  return runGit(cwd, args, env, stdin);
-}
-
-async function runGit(cwd: string, args: string[], env?: NodeJS.ProcessEnv, stdin?: string): Promise<string> {
   if (stdin === undefined) {
     const { stdout } = await execFileAsync("git", ["-C", cwd, ...args], {
       encoding: "utf-8",
@@ -119,6 +108,24 @@ async function runGit(cwd: string, args: string[], env?: NodeJS.ProcessEnv, stdi
     // A git that exits before reading its input (a bad revision) breaks the pipe: its exit status above is the answer.
     child.stdin?.on("error", () => {});
     child.stdin?.end(stdin);
+  });
+}
+
+// Per-checkout serialization still lets a burst of turns scan every worktree
+// at once. Bound both the daemon's concurrent walks and Git's stat workers.
+export const snapshotAdds = countingSemaphore(2);
+
+/**
+ * `git add` into a snapshot's own index, at most two at once in this process.
+ * Returns the ms it queued for a slot: that time is other checkouts' work, so
+ * a caller timing its own snapshot leaves it out.
+ */
+export async function snapshotAdd(cwd: string, args: string[], env: NodeJS.ProcessEnv): Promise<number> {
+  const asked = Date.now();
+  return snapshotAdds.run(async () => {
+    const queuedMs = Date.now() - asked;
+    await git(cwd, ["-c", "core.preloadindex=false", "-c", "index.threads=1", ...args], env);
+    return queuedMs;
   });
 }
 
@@ -242,7 +249,7 @@ export async function snapshotTree(cwd: string, exclude: string[] = []): Promise
     const env = { ...process.env, GIT_INDEX_FILE: path.join(indexDir, "index") };
     await git(cwd, ["read-tree", "HEAD"], env);
     const pathspecs = [".", ...exclude.map((p) => `:(exclude)${p}`)];
-    await git(cwd, ["add", "-u", "--", ...pathspecs], env);
+    await snapshotAdd(cwd, ["add", "-u", "--", ...pathspecs], env);
     const { stdout: others } = await execFileAsync("git", ["-C", cwd, "ls-files", "--others", "--exclude-standard", "-z", "--", ...pathspecs], { env, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
     // Without --directory the only entries ending in "/" are directories
     // holding a .git (a worktree or clone nested under an untracked dir).
@@ -252,7 +259,7 @@ export async function snapshotTree(cwd: string, exclude: string[] = []): Promise
     if (paths) {
       const pathspec = path.join(indexDir, "paths");
       fs.writeFileSync(pathspec, paths, { mode: 0o600 });
-      await git(cwd, ["--literal-pathspecs", "add", "-A", `--pathspec-from-file=${pathspec}`, "--pathspec-file-nul"], env);
+      await snapshotAdd(cwd, ["--literal-pathspecs", "add", "-A", `--pathspec-from-file=${pathspec}`, "--pathspec-file-nul"], env);
     }
     return await git(cwd, ["write-tree"], env);
   } finally {
