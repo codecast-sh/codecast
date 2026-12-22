@@ -20,6 +20,7 @@ import { vendorRefusalFromDb } from "./lib/vendorGuard";
 import { mintRealtimeSecret } from "./lib/realtimeMint";
 import { openaiFetch } from "./lib/openai";
 import { checkConversationAccess } from "./privacy";
+import { checkRateLimit, RateLimitError } from "./rateLimit";
 import { DICTATION_START_FAILED } from "@codecast/shared/contracts/dictation";
 import { readAloudChunks, type ReadAloudRefusal, type SpeakChunkResult } from "@codecast/shared/contracts/readAloud";
 
@@ -116,6 +117,11 @@ export const setReadAloud = mutation({
 const READ_ALOUD_MODEL = "gpt-4o-mini-tts";
 const READ_ALOUD_VOICE = "alloy";
 const READ_ALOUD_MIME = "audio/mpeg";
+/** Chunks of speech one person may have made in a day, whoever asked (a press or a new reply).
+ *  A chunk is up to 1200 characters, about a minute of speech, so this is roughly 200 replies:
+ *  more than an ordinary heavy day reads, and a ceiling on what an unattended session or a loop can spend. */
+export const READ_ALOUD_CHUNKS_PER_DAY = 500;
+const READ_ALOUD_WINDOW_MS = 24 * 60 * 60 * 1000;
 /** A clip larger than this is a vendor fault, not a reply (Convex returns at most 8 MiB). */
 const READ_ALOUD_MAX_BYTES = 6 * 1024 * 1024;
 
@@ -128,6 +134,7 @@ const READ_ALOUD_LINES: Record<ReadAloudRefusal, string> = {
   refused: "Read aloud isn't available for this team",
   unconfigured: "Read aloud is not configured",
   failed: "Read aloud failed",
+  limited: "Read aloud limit reached for today",
 };
 type SpeechRefusal = Extract<SpeakChunkResult, { ok: false }>;
 const no = (reason: ReadAloudRefusal, error = READ_ALOUD_LINES[reason]): SpeechRefusal => ({ ok: false, reason, error });
@@ -138,7 +145,7 @@ type SpeechGrant = { ok: true; chunks: string[]; truncated: boolean; conversatio
  *  the vendor receives is decided here, from the stored row: signed in, the
  *  switch on, an assistant message of a conversation the caller can read, not
  *  end-to-end encrypted, and a team the vendor may receive content from. */
-export const authForSpeech = internalQuery({
+export const authForSpeech = internalMutation({
   args: { message_id: v.id("messages") },
   handler: async (ctx, args): Promise<SpeechGrant> => {
     const userId = await getAuthUserId(ctx);
@@ -154,6 +161,13 @@ export const authForSpeech = internalQuery({
     if (!chunks.length) return no("empty");
     const refusal = await vendorRefusalFromDb(ctx, { conversationId: conversation._id }, "openai");
     if (refusal) return no("refused", refusal);
+    // Counted last: a refusal above costs the vendor nothing, so it costs the allowance nothing.
+    try {
+      await checkRateLimit(ctx, userId, "readAloud.chunk", READ_ALOUD_CHUNKS_PER_DAY, 1, READ_ALOUD_WINDOW_MS);
+    } catch (e) {
+      if (e instanceof RateLimitError) return no("limited");
+      throw e;
+    }
     return { ok: true, chunks, truncated, conversationId: conversation._id };
   },
 });
@@ -164,7 +178,7 @@ export const authForSpeech = internalQuery({
 export const speakMessage = action({
   args: { message_id: v.id("messages"), chunk: v.number() },
   handler: async (ctx, args): Promise<SpeakChunkResult> => {
-    const grant: SpeechGrant = await ctx.runQuery(internal.dictation.authForSpeech, { message_id: args.message_id });
+    const grant: SpeechGrant = await ctx.runMutation(internal.dictation.authForSpeech, { message_id: args.message_id });
     if (!grant.ok) return grant;
     const input = Number.isInteger(args.chunk) ? grant.chunks[args.chunk] : undefined;
     if (!input) return no("empty");
