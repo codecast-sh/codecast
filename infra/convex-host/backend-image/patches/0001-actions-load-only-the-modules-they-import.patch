@@ -1,0 +1,140 @@
+diff --git a/crates/isolate/src/environment/action/mod.rs b/crates/isolate/src/environment/action/mod.rs
+index 2ed78e2..156233d 100644
+--- a/crates/isolate/src/environment/action/mod.rs
++++ b/crates/isolate/src/environment/action/mod.rs
+@@ -1412,15 +1412,15 @@ impl<RT: Runtime> OpProvider for ActionEnvironment<RT> {
+ }
+ 
+ impl<RT: Runtime> SyscallProvider<RT> for ActionEnvironment<RT> {
+-    // We lookup all modules' sources upfront when initializing the action
+-    // environment, so this function always returns immediately.
++    // Initializing the action environment only reads the modules' metadata, so
++    // this loads the source, for both static and dynamic imports.
+     async fn lookup_source(
+         &mut self,
+         path: &str,
+         timeout: &mut Timeout<RT>,
+     ) -> anyhow::Result<Option<(Arc<V8ModuleSource>, ModuleCodeCacheResult)>> {
+         let user_module_path: ModulePath = path.parse()?;
+-        let result = self.phase.get_module(&user_module_path, timeout)?;
++        let result = self.phase.get_module(&user_module_path, timeout).await?;
+         Ok(result)
+     }
+ 
+diff --git a/crates/isolate/src/environment/action/phase.rs b/crates/isolate/src/environment/action/phase.rs
+index 3771c1d..bbb2723 100644
+--- a/crates/isolate/src/environment/action/phase.rs
++++ b/crates/isolate/src/environment/action/phase.rs
+@@ -44,7 +44,10 @@ use model::{
+         types::ModuleMetadata,
+         ModuleModel,
+     },
+-    source_packages::SourcePackageModel,
++    source_packages::{
++        types::SourcePackage,
++        SourcePackageModel,
++    },
+     udf_config::UdfConfigModel,
+ };
+ use parking_lot::Mutex;
+@@ -119,10 +122,11 @@ enum ActionPreloaded<RT: Runtime> {
+     Preloading,
+     Ready {
+         module_loader: Arc<dyn ModuleCache<RT>>,
+-        modules: BTreeMap<
+-            CanonicalizedModulePath,
+-            (Arc<ParsedDocument<ModuleMetadata>>, Arc<V8ModuleSource>),
+-        >,
++        /// Every module of the component, as of the action's transaction. Only
++        /// metadata: a module's source is loaded when it's imported, so an
++        /// action pays for its own import closure and not the whole deployment.
++        modules: BTreeMap<CanonicalizedModulePath, Arc<ParsedDocument<ModuleMetadata>>>,
++        source_package: Option<Arc<ParsedDocument<SourcePackage>>>,
+         env_vars: BTreeMap<EnvVarName, EnvVarValue>,
+         component_arguments: Option<BTreeMap<Identifier, ConvexValue>>,
+         component_env: Option<ComponentEnvCtx>,
+@@ -191,22 +195,11 @@ impl<RT: Runtime> ActionPhase<RT> {
+                 let source_package = SourcePackageModel::new(&mut tx, component_id.into())
+                     .get_latest()
+                     .await?;
+-                let mut modules = BTreeMap::new();
+-                for metadata in module_metadata {
+-                    if metadata.path.is_system() {
+-                        continue;
+-                    }
+-                    let path = metadata.path.clone();
+-                    let module = module_loader
+-                        .get_module_with_metadata(
+-                            &metadata,
+-                            source_package
+-                                .as_ref()
+-                                .context("source package not found")?,
+-                        )
+-                        .await?;
+-                    modules.insert(path, (metadata, module));
+-                }
++                let modules = module_metadata
++                    .into_iter()
++                    .filter(|metadata| !metadata.path.is_system())
++                    .map(|metadata| (metadata.path.clone(), metadata))
++                    .collect();
+ 
+                 {
+                     let loaded_resources = ComponentsModel::new(&mut tx)
+@@ -281,6 +274,7 @@ impl<RT: Runtime> ActionPhase<RT> {
+                 Ok(ActionPreloaded::Ready {
+                     module_loader,
+                     modules,
++                    source_package,
+                     env_vars,
+                     component_arguments,
+                     component_env,
+@@ -298,22 +292,24 @@ impl<RT: Runtime> ActionPhase<RT> {
+         self.component
+     }
+ 
+-    pub fn get_module(
++    /// Unlike in a query or mutation, this may be called while executing, for a
++    /// dynamic `import()`. It then loads from the same metadata and source
++    /// package as the static imports did, even if there was a push in between.
++    pub async fn get_module(
+         &mut self,
+         module_path: &ModulePath,
+-        _timeout: &mut Timeout<RT>,
++        timeout: &mut Timeout<RT>,
+     ) -> anyhow::Result<Option<(Arc<V8ModuleSource>, ModuleCodeCacheResult)>> {
+         let ActionPreloaded::Ready {
+             ref module_loader,
+             ref modules,
++            ref source_package,
+             ..
+         } = self.preloaded
+         else {
+             anyhow::bail!("Phase not initialized");
+         };
+-        let module = modules.get(&module_path.clone().canonicalize());
+-
+-        let Some((module, source)) = module else {
++        let Some(module) = modules.get(&module_path.clone().canonicalize()) else {
+             return Ok(None);
+         };
+ 
+@@ -324,8 +320,17 @@ impl<RT: Runtime> ActionPhase<RT> {
+             module.environment
+         );
+ 
++        let source_package = source_package
++            .as_ref()
++            .context("source package not found")?;
++        let source = timeout
++            .with_release_permit(
++                PauseReason::LoadModule,
++                module_loader.get_module_with_metadata(module, source_package),
++            )
++            .await?;
+         let code_cache_result = module_loader.clone().code_cache_result(module);
+-        Ok(Some((source.clone(), code_cache_result)))
++        Ok(Some((source, code_cache_result)))
+     }
+ 
+     pub fn begin_execution(&mut self) -> anyhow::Result<()> {
