@@ -13,7 +13,8 @@ import { mayDeleteRegulated, startDeletion } from "./regulatedDeletion";
 import { DEFAULT_IDLE_MS, MAX_IDLE_MS, MIN_IDLE_MS, PURGE_LEASE_MS, deleteTemporarySessionRows, expireTemporary, idleMsFor, keepTemporary as keepTemporarySession, markTemporary as markTemporarySession } from "./lib/temporarySessions";
 import { temporaryRowOf } from "./lib/accessKeys";
 import { verifyApiToken } from "./apiTokens";
-import { LIST_HOLDER_READ_CAP, heldByAnotherConversation } from "./lib/accessKeys";
+import { tombstoneOrdinaryDelete } from "./lib/deletedSessions";
+import { LIST_HOLDER_READ_CAP, idMayBeTombstoned, sessionIdsHeldBy } from "./lib/accessKeys";
 
 // Deleting a session removes it for everyone: the agent is torn down like a
 // kill, the conversation row goes at once (the change-tracked db emits the
@@ -83,12 +84,7 @@ export async function deleteSessionAsOwner(ctx: any, userId: Id<"users">, conver
       if (child.user_id === ownerId && (child.is_subagent || child.parent_message_uuid)) queue.push(child);
     }
     if (row.session_id) {
-      await ctx.db.insert("deleted_sessions", {
-        user_id: ownerId,
-        session_id: row.session_id,
-        conversation_id: String(row._id),
-        deleted_at: Date.now(),
-      });
+      await tombstoneOrdinaryDelete(ctx, row);
     }
     await dropPrioritySession(ctx, row);
     // A session kept or made permanent has no temporary delete to remove its state row: it goes at once, and the purge below
@@ -291,16 +287,17 @@ export const temporaryTombstones = query({
     if (at.source !== "expired") {
       const page = await ctx.db.query("deleted_sessions").withIndex("by_user_temporary", (q) => q.eq("user_id", userId).eq("temporary", true)).paginate({ cursor: at.cursor, numItems: Math.min(numItems, DELETED_PAGE) });
       // The holder check ran at purge, which misses tombstones written before it and ids linked since (updateSessionId): run it again
-      // here. An id an ordinary conversation of this person holds now is not listed, so the daemon neither erases its files nor stops its sync.
+      // here, with the same rule. An id another conversation of this person holds or held is not listed, so the daemon neither erases its files nor stops its sync.
       const deleted: { session_id: string; deleted_at: number; agent_type?: string; expired_at?: number; last_message_at?: number }[] = [];
       for (const r of page.page) {
-        if (await heldByAnotherConversation(ctx, userId, r.session_id, r.conversation_id, LIST_HOLDER_READ_CAP)) continue;
+        if (!(await idMayBeTombstoned(ctx, userId, r.session_id, r.conversation_id, LIST_HOLDER_READ_CAP))) continue;
         deleted.push({ session_id: r.session_id, deleted_at: r.deleted_at, ...(r.agent_type ? { agent_type: r.agent_type } : {}), ...(r.expired_at !== undefined ? { expired_at: r.expired_at } : {}), ...(r.last_message_at !== undefined ? { last_message_at: r.last_message_at } : {}) });
       }
       return { ...none, deleted, next: page.isDone ? null : JSON.stringify({ source: "deleted", cursor: page.continueCursor }) };
     }
     const page = await ctx.db.query("temporary_sessions").withIndex("by_user_phase_expired", (q) => q.eq("user_id", userId).eq("phase", "expired")).paginate({ cursor: at.cursor, numItems });
-    const expired = page.page.flatMap((r) => [...new Set([r.session_id, ...(r.earlier_session_ids ?? [])])].map((session_id) => ({ session_id, delete_at: r.delete_at })));
+    const expired: { session_id: string; delete_at?: number }[] = [];
+    for (const r of page.page) for (const session_id of await sessionIdsHeldBy(ctx, { _id: r.conversation_id, session_id: r.session_id }, r.earlier_session_ids ?? [])) expired.push({ session_id, delete_at: r.delete_at });
     return { ...none, expired, next: JSON.stringify(page.isDone ? { source: "deleted", cursor: null } : { source: "expired", cursor: page.continueCursor }) };
   },
 });

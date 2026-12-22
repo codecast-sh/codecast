@@ -41,8 +41,9 @@ export const temporarySessionTables = {
     status_before: v.optional(v.union(v.literal("active"), v.literal("completed"))),
     // The conversation's inbox_killed_at before expiry killed it (absent: it had none), so Keep puts back exactly that.
     inbox_killed_before: v.optional(v.number()),
-    // Session ids the conversation held before a rebind (a web or phone start carries a stub id until the daemon
-    // links the real one). The tombstone covers every id the session ever had.
+    // Legacy: the ids the session held before a rebind, from before left_session_ids existed. Expiry carries the row's old id over when the
+    // conversation moved on, and a purge freezes the ids it holds onto the row when its delete begins, so a purge that waits keeps naming them.
+    // The history of a conversation's ids is left_session_ids.
     earlier_session_ids: v.optional(v.array(v.string())),
     // When the sweep first saw the session's machine back (its device beating) after the session's own row went quiet mid-turn. The
     // hold on that row ends RETURN_WAIT_MS later if the row has not beaten (lib/temporaryHold). Cleared when the row beats or the
@@ -95,4 +96,18 @@ export const temporarySessionTables = {
     .index("by_user_session", ["user_id", "session_id"])
     // The tombstones of temporary sessions alone, paged by the daemon (sessionDelete.temporaryTombstones).
     .index("by_user_temporary", ["user_id", "temporary", "deleted_at"]),
+
+  // A session id a conversation left (lib/accessKeys recordLeftId, written wherever a conversation takes another id), one row per person
+  // (the owner and, when another, the author) and conversation. The history that the tombstone rule reads (idMayBeTombstoned): an id is
+  // never tombstoned for a temporary session while another conversation of the person holds it or is recorded as having held it. A
+  // temporary session's purge removes its own rows, an ordinary delete leaves them (its local files stay). The temporary session's own
+  // ids come from here too, so there is no second list on its row. conversation_id is a string: the conversation may be gone.
+  left_session_ids: defineTable({
+    user_id: v.id("users"),
+    session_id: v.string(),
+    conversation_id: v.string(),
+    left_at: v.number(),
+  })
+    .index("by_user_session", ["user_id", "session_id"])
+    .index("by_conversation", ["conversation_id"]),
 };
