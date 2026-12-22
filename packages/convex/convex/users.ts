@@ -22,7 +22,7 @@ import { enqueueStartSession, ownDevice } from "./lib/startQueue";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { reissueStrandedCloudSpawns } from "./cloudPlacement";
 import { reissueWaitingMigrations, settleLateResume } from "./lib/migrationReissue";
-import { fromConvexAgentType, LOCAL_AGENT_CLIENTS, isPinnableAgentId, pinnableAgentIds, findModelOption, CLOUD_SESSION_SOURCES, cloudSessionSyncSettings } from "@codecast/shared/contracts";
+import { AGENT_MODEL_CONFIG, validateClientModelPreference, fromConvexAgentType, LOCAL_AGENT_CLIENTS, isPinnableAgentId, pinnableAgentIds, findModelOption, CLOUD_SESSION_SOURCES, cloudSessionSyncSettings } from "@codecast/shared/contracts";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { githubGrantedScopes, githubTokenFor } from "@codecast/shared/contracts/githubScopes";
 import { adminChangesZones, recutChangesDays } from "./lib/changesDirty";
@@ -1292,6 +1292,24 @@ export const updateDefaultModel = mutation({
     if (args.model === null) delete merged[args.agent];
     else merged[args.agent] = args.model;
     await ctx.db.patch(userId, { default_models: merged });
+  },
+});
+
+// Replace one agent client's starred, hidden and ordered models (null clears
+// them). The preference is checked by validateClientModelPreference, which
+// bounds the lists and every id, so the argument is only an object here. A
+// refusal throws, and the client's optimistic write rolls back.
+export const updateModelPreference = mutation({
+  args: { agent: v.string(), preference: v.union(v.any(), v.null()) },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Not authenticated");
+    if (!Object.prototype.hasOwnProperty.call(AGENT_MODEL_CONFIG, args.agent)) throw new Error(`Unknown agent client: ${args.agent}`);
+    const pref = validateClientModelPreference(args.preference);
+    const next = { ...((await ctx.db.get(userId))?.model_preferences ?? {}) };
+    if (pref) next[args.agent] = pref;
+    else delete next[args.agent];
+    await ctx.db.patch(userId, { model_preferences: next });
   },
 });
 

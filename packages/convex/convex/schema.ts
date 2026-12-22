@@ -15,7 +15,7 @@ import { authTables } from "@convex-dev/auth/server";
 import { v } from "convex/values";
 import { AGENT_STATUSES, DAEMON_COMMANDS, TEAM_FEATURE_KEYS, type TeamFeatureKey } from "@codecast/shared/contracts";
 import { secretExtraFields } from "./lib/secretFields";
-import { userPrivacyFields } from "./lib/userPrivacyFields";
+import { userModelPreferenceFields } from "./lib/userModelPreferences";
 import { cloudAutoscaleValidator, cloudHostReportValidator, cloudPlacementProgressValidator, hostReadinessValidator, localMirrorValidator } from "./lib/cloudHostValidators";
 import { openTaskValidator } from "./lib/openTasksValidator";
 import { changeGuideStepValidator, changeGuideValidator } from "./lib/changeGuideValidator";
@@ -307,6 +307,7 @@ export default defineSchema({
     // a file any /model one-shot can rewrite — never decides. Set from the
     // model picker's "Set as default"; validated against findModelOption.
     default_models: v.optional(v.record(v.string(), v.string())),
+    ...userModelPreferenceFields,
     // The agent clients this user's pickers show (registry ids). Absent means
     // the registry default (pinnedAgentIds in shared/contracts/agentClients).
     pinned_agents: v.optional(v.array(v.string())),
