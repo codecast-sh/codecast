@@ -25,7 +25,7 @@
 // with the exact count and a reason, so a new read fails here until it goes through
 // the helper or is argued onto the list, and a second read in a listed function
 // fails too. A read that went away fails as well, so the list only shrinks. The
-// entries marked `next` are what the surfaces PR of #602 still has to move.
+// entries marked `next` were what the labels part of #602 still had to move: there are none now.
 //
 // What it cannot see: an address copied into a local with another name and then
 // passed on (`const e = row.email` is a read, and is caught there; what `e` reaches
@@ -147,6 +147,10 @@ test("every listed read still exists, so the list only shrinks", () => {
   expect(problems(FOUND, ALLOWED).stale).toEqual([]);
 });
 
+test("no entry is left for a later change: every one is argued as allowed", () => {
+  expect([...ALLOWED].filter(([, a]) => a.kind === "next").map(([k]) => k)).toEqual([]);
+});
+
 test("every entry says why it is allowed", () => {
   expect([...ALLOWED].filter(([, a]) => !a.why.trim() || a.n < 1).map(([k]) => k)).toEqual([]);
 });
@@ -159,9 +163,9 @@ test("a split entry gives each part its own count and reason, and a `next` part 
     expect({ key, bare: a.parts!.filter((p) => !p.why.trim() || p.n < 1).length }).toEqual({ key, bare: 0 });
     expect({ key, kind: a.kind }).toEqual({ key, kind: a.parts!.some((p) => p.kind === "next") ? "next" : a.parts![0].kind });
   }
-  // The places the review named that this branch leaves to the labels branch keep their `next` part. submitComments is closed here.
-  for (const key of ["teamDiscovery.ts:requestToJoin", "teams.ts:addTeamMember", "slackSync.ts:pushContext"]) {
-    expect({ key, next: ALLOWED.get(key)?.parts?.some((p) => p.kind === "next") }).toEqual({ key, next: true });
+  // The four places the review named are closed, each with its own `server` part and none left for later.
+  for (const key of ["teamDiscovery.ts:requestToJoin", "teams.ts:addTeamMember", "slackSync.ts:pushContext", "artifacts.ts:submitComments"]) {
+    expect({ key, next: ALLOWED.get(key)?.parts?.some((p) => p.kind === "next") ?? false }).toEqual({ key, next: false });
   }
 });
 
