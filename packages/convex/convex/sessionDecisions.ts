@@ -2662,7 +2662,7 @@ export const listForUser = query({
     const userId = await getAuthUserId(ctx);
     if (!userId) return [];
     // A snoozed decision still comes, marked out of the queue with its wake time (decisionRowsForViewer).
-    return decisionRowsForViewer(ctx, userId, await listForUserCore(ctx, userId, Date.now(), true), (row) => row.status !== "suggested");
+    return decisionRowsForViewer(ctx, userId, await listForUserCore(ctx, userId, Date.now(), true), () => true);
   },
 });
 

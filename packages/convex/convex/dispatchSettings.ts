@@ -7,7 +7,7 @@ import { api } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { setClearSessionsOnPrFor } from "./prSessionClear";
 
-type Ctx = { db: any; scheduler?: any; runMutation?: (fn: any, args: any) => Promise<any> };
+type Ctx = { db: any; runMutation?: (fn: any, args: any) => Promise<any> };
 type PhoneKinds = { text_decisions?: boolean; text_blocked?: boolean; text_deploy_failed?: boolean; text_from_team?: boolean };
 const PHONE_KINDS = ["text_decisions", "text_blocked", "text_deploy_failed", "text_from_team"] as const;
 
