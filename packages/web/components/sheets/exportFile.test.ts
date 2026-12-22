@@ -46,6 +46,19 @@ describe("export", () => {
     expect(text).toContain('<color rgb="FF268BD2"/>');
     expect(text).toContain('<numFmt numFmtId="164" formatCode="&quot;€&quot;#,##0.00"/>');
   });
+
+  test("a cell longer than Excel's own limit comes back whole", async () => {
+    const long = "a<b&c".repeat(9_000) + "z";
+    const live = new LiveSheet();
+    const ops: ArtifactOp[] = [
+      { k: "tab:S", put: { kind: "tab", name: "S", order: 0 } },
+      { k: "c:S!A1", put: { kind: "cell", input: long } },
+      { k: "c:S!A2", put: { kind: "cell", input: "=A1" } },
+    ];
+    live.update([...foldOps(new Map(), ops)].map(([k, st]) => toElement(k, st)) as ArtifactElement[]);
+    expect(long.length).toBe(45_001);
+    expect((await readXlsx(sheetXlsx(live.model, live.wb)))[0].grid).toEqual([[long], ["=A1"]]);
+  });
 });
 
 import { excelFormula } from "./exportFile";
