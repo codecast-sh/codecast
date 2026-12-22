@@ -31,6 +31,7 @@ import { provisionalTitle } from "./lib/provisionalTitle";
 import { resolveDeviceSelector, type DeviceSelectorRow } from "./lib/deviceSelector";
 import { ownDevice } from "./lib/startQueue";
 import { accountSpawnProblem } from "./ccAccountsShared";
+import { poolMasks } from "./lib/poolLogins";
 
 async function getAuthenticatedUserId(
   ctx: { db: any },
@@ -514,6 +515,10 @@ export const createSessionFromCli = mutation({
       cloudPark = { deviceId: args.cloud_device_id, workspace: "shared", checkoutPath: args.cloud_checkout_path };
     }
 
+    // `--account` takes the name this person was shown: a pooled copy of a login its sharer hides is listed under a label,
+    // and the row (which the daemon reads) holds the stored name. A label that no longer names one account is refused.
+    const spawnMasks = args.cc_account && !args.cloud_device_id && !args.cloud_seed ? await poolMasks(ctx, userId) : null;
+    const ccAccount = spawnMasks && args.cc_account ? (spawnMasks.unName(args.cc_account, targetDeviceId) !== args.cc_account ? spawnMasks.unName(args.cc_account, targetDeviceId) : spawnMasks.unEmail(args.cc_account)) : args.cc_account;
     const { conversationId, shortId, queued, startQueuePlace: startPlace } = await spawnSessionCore(ctx, userId, {
       agentType: asDef.agentType ?? args.agent_type,
       projectPath: args.project_path,
@@ -521,7 +526,7 @@ export const createSessionFromCli = mutation({
       title: args.title,
       model: asDef.model,
       effort: asDef.effort,
-      ccAccount: args.cc_account,
+      ccAccount,
       isolated: asDef.isolated,
       definition: withSubagents(asDef.definition, args.subagents),
       worktreeName: args.worktree_name,
@@ -558,8 +563,8 @@ export const createSessionFromCli = mutation({
       const row = await ctx.db.get(conversationId);
       const deviceId = row?.owner_device_id ?? targetDeviceId;
       const device = deviceId && row?.agent_type === "claude_code" ? await ownDevice(ctx, userId, deviceId) : null;
-      const problem = device && accountSpawnProblem(device.cc_accounts, args.cc_account, Date.now());
-      if (problem) throw new Error(`Not spawned on ${device.label ?? device.device_id}: ${problem}`);
+      const problem = device && accountSpawnProblem(device.cc_accounts, ccAccount!, Date.now());
+      if (problem) throw new Error(`Not spawned on ${device.label ?? device.device_id}: ${spawnMasks ? spawnMasks.text(problem) : problem}`);
     }
     // A role's own hand takes no person owner from its run under the feature: it is the role's.
     if (subagentFields && !(roleStarted && await ownersModelOn(ctx, await ctx.db.get(conversationId)))) await inheritRunOwners(ctx, subagentFields.parent_conversation_id, conversationId);
