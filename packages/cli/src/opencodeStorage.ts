@@ -40,7 +40,11 @@ export { queryOpencodeDelta };
 // so an unchanged multi-gigabyte file is never opened just to rediscover that
 // nothing moved — that open is what pinned the loop for 7-23s on every boot
 // today (poll@opencodeStorage.ts, 2026-09-15). Pruned when the db is gone.
-const pollMtimes = rebindingStore<number>(() => codecastPath("opencode-poll-mtimes.json"), {
+// The file name carries the reader's generation. The reader that only knew the 1.x tables saved the mtime of a file
+// it had polled, so on an upgraded machine the 2.x tables would look unchanged and never be opened until OpenCode
+// wrote again. A new name makes each file get opened once more, and the saved watermark (positionTracker) still
+// decides which sessions that open sends, so no session is sent again for it.
+const pollMtimes = rebindingStore<number>(() => codecastPath("opencode-poll-mtimes-v2.json"), {
   keepOnLoadAsync: (dbPath) => fs.promises.access(dbPath).then(
     () => true,
     (error: NodeJS.ErrnoException) => error.code !== "ENOENT" && error.code !== "ENOTDIR",

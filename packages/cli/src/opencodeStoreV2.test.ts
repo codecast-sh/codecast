@@ -666,3 +666,36 @@ describe("the ingest worker's import graph", () => {
     expect([...graph.externals].filter((spec) => spec.startsWith("bun:"))).toEqual([]);
   });
 });
+
+describe("a machine upgraded while the 1.x reader had saved its mtimes", () => {
+  test("a file whose mtime the 1.x reader saved is opened once, and sends only what is past the saved watermark", async () => {
+    const { file } = tmpDb();
+    const db = open(file);
+    createV1Store(db);
+    db.query("INSERT INTO session (id, directory, time_created, time_updated) VALUES ('ses_old', '/o', 1000, 1000)").run();
+    createV2Store(db);
+    addV2Session(db, { id: "ses_old", created: 1000, updated: 1000 });
+    db.close();
+    const watermark = queryOpencodeDelta(file, 0).globalMax;
+    // a state directory of its own: the stores that hold the saved mtimes and watermark read their file once per path
+    const state = fs.mkdtempSync(path.join(os.tmpdir(), "cast-oc2-state-"));
+    dirs.push(state);
+    pointCodecastDir(state);
+    setPosition(file, watermark);
+    // what the daemon before this reader left behind: the file's mtime, under the old name
+    const saved = Math.max(...[file, file + "-wal"].map((f) => { try { return fs.statSync(f).mtimeMs; } catch { return 0; } }));
+    fs.writeFileSync(path.join(state, "opencode-poll-mtimes.json"), JSON.stringify({ [file]: saved }));
+    const polls = countingQuery();
+    const watcher = new OpencodeStorageWatcher(file, 20, { queryDelta: polls.query });
+    const emitted: string[] = [];
+    watcher.on("session", (event) => emitted.push(event.sessionId));
+    watcher.start();
+    await pollUntil(() => polls.deltas.length >= 1, "the upgraded file opened once", { ms: 3000 });
+    await new Promise((resolve) => setImmediate(resolve));
+    watcher.stop();
+    expect(polls.deltas[0]).toEqual({ globalMax: watermark, sessionIds: [] });
+    expect(emitted).toEqual([]);
+    clearPosition(file);
+    pointCodecastDir(isolated.dir);
+  });
+});
