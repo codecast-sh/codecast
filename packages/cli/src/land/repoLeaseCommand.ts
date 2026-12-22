@@ -16,12 +16,12 @@
 // file goes as the turn begins, before the command starts: a run killed under
 // its command leaves nothing a second one could start beside it with. One live
 // run has the file at a time (placeFile.ts).
-// --park-on names the command's exits after which it runs again once it has fixed what its turn found (Union's Merge going to
-// Resolve on a conflict with main): on one, the lease goes to the next in line
-// and the place the turn was granted from is parked in the token file, kept by
-// the server for hours while holding up nobody, so the next run comes back to
-// it instead of to the back of the line. A command that ends any other way, and
-// a refusal, leave no file.
+// --park-on names the command's exits after which it runs again once it has
+// fixed what its turn found (Union's Merge going to Resolve on a conflict with
+// main): on one, the lease goes to the next in line and the place the turn was
+// granted from is parked in the token file, kept by the server for hours while
+// holding up nobody, so the next run comes back to it instead of to the back
+// of the line. A command that ends any other way, and a refusal, leave no file.
 // A workspace the server will not lease the repository to, or a server with
 // no lease, runs the command unleased with one warning, as the Merge station
 // merges; --require refuses instead. --note leaves a line on the place (and on
@@ -86,6 +86,7 @@ export async function runUnderLease(o: { post: LeasePost; repository: string; ho
   // Whether the token is in the file, so that ending now keeps the place for the next run.
   let onDisk = false;
   const stillInLine = () => o.log(`still in line for the lease on ${o.repository}: the place is kept in ${o.tokenFile} for the next run, if it asks within fifteen minutes`);
+  const parkedLine = (until: number) => `the lease on ${o.repository} goes to the next in line, and this place is parked in ${o.tokenFile} until ${new Date(until).toISOString().slice(11, 16)} UTC for the next run`;
   try {
     const began = Date.now();
     if (o.tokenFile) {
@@ -93,6 +94,7 @@ export async function runUnderLease(o: { post: LeasePost; repository: string; ho
       if (!place) return stopped();
     }
     const kept = place?.kept;
+    onDisk = !!kept;
     // The wait for another call to let go of the file came out of the same --wait.
     const waitMs = o.waitMs === undefined ? undefined : Math.max(0, o.waitMs - (Date.now() - began));
     const keep = (token: string) => {
@@ -125,7 +127,8 @@ export async function runUnderLease(o: { post: LeasePost; repository: string; ho
       // A signal that came while the lease was being granted stops the command before it starts. The turn goes to the
       // next in line, and a place in the file is parked, so the next run still comes back to it.
       if (run.stoppedBy) {
-        if (onDisk && !unleased && await lease.park()) stillInLine();
+        const parked = onDisk && !unleased ? await lease.park() : null;
+        if (parked) o.log(parkedLine(parked.until));
         else place?.drop();
         return stopped();
       }
@@ -147,7 +150,7 @@ export async function runUnderLease(o: { post: LeasePost; repository: string; ho
         else {
           try {
             place.keep(kept.token);
-            o.log(`the lease on ${o.repository} goes to the next in line, and this place is parked in ${o.tokenFile} until ${new Date(kept.until).toISOString().slice(11, 16)} UTC for the next run`);
+            o.log(parkedLine(kept.until));
           } catch (err) {
             o.log(`the place parked on ${o.repository} could not be kept in ${o.tokenFile} (${err instanceof Error ? err.message : String(err)}): ${lost}`);
           }

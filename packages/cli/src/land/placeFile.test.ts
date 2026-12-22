@@ -181,11 +181,32 @@ describe("the token file", () => {
     line.free();
     const signals = new EventEmitter();
     const post: LeasePost = async (p, body) => { const r = await line.post(p, body); if (body.op === "take") signals.emit("SIGTERM"); return r; };
-    expect(await call({ post, tokenFile: s.file, signals, cmd: ["sh", "-c", `touch ${s.ran}`] })).toBe(143);
+    const said: string[] = [];
+    expect(await call({ post, tokenFile: s.file, signals, log: (l) => said.push(l), cmd: ["sh", "-c", `touch ${s.ran}`] })).toBe(143);
     const token = readFileSync(s.file, "utf-8");
+    // Parked, so kept for hours: the line gives the server's time, not the fifteen minutes of a place still in line.
+    expect(said).toEqual([expect.stringMatching(/this place is parked in .* until \d\d:\d\d UTC for the next run$/)]);
     expect(line.asked).toEqual([["take", token], ["park", token]]);
     expect(existsSync(s.ran)).toBe(false);
   });
+
+  test("a stop before the first ask leaves an earlier run's place in line and its token in the file", async () => {
+    const s = scratch();
+    const line = leaseLine();
+    line.line.push("kept", "others");
+    writeFileSync(s.file, "kept");
+    // Left by a call killed between making its lock and stamping it: the next call waits two seconds before taking it.
+    writeFileSync(s.lock, "");
+    const signals = new EventEmitter();
+    const said: string[] = [];
+    const running = call({ post: line.post, tokenFile: s.file, signals, log: (l) => said.push(l) });
+    signals.emit("SIGTERM");
+    expect(await running).toBe(143);
+    expect(line.asked).toEqual([]);
+    expect(line.line).toEqual(["kept", "others"]);
+    expect(readFileSync(s.file, "utf-8")).toBe("kept");
+    expect(said).toEqual([expect.stringContaining("the place is kept in")]);
+  }, 30_000);
 
   test("a killed call's lock whose pid another process now has does not hold the file", async () => {
     const s = scratch();

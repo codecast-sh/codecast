@@ -178,7 +178,9 @@ export async function holdRepoLease(post: LeasePost, o: { repository: string; ho
   let onDisk: boolean | null = null;
   for (;;) {
     if (o.signal?.aborted) {
-      if (!onDisk) await ask("release").catch(() => {});
+      // Stopped before the first ask, a taker with a file has nothing of its own in line to give up: a token it was
+      // given is an earlier run's place, still in that file.
+      if (onDisk === false || !o.onDisk) await ask("release").catch(() => {});
       throw new Error(`stopped waiting for the lease on ${o.repository}`);
     }
     onDisk ??= o.onDisk?.(token) ?? false;
