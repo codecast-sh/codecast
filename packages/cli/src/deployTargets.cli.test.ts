@@ -5,7 +5,8 @@ import * as path from "node:path";
 import { parseManifest, parseManifestText } from "./workspace/manifest.js";
 import { parseDeployTargetsText, readDeployTargets } from "./workspace/deployTargetsFile.js";
 import { deploysFor, shipSpec } from "./land/shipCheckout.js";
-import { awaitLive, targetDeployProfile, targetsOf } from "./lineDeploy.js";
+import { LIVE_NO_RUNNER } from "@codecast/shared/contracts/lineDeploy";
+import { awaitLive, LIVE_QUEUE_MAX_MS, targetDeployProfile, targetsOf } from "./lineDeploy.js";
 import { shipPassBody } from "./land/shipCheckoutCli.js";
 import { loadLineProfile } from "./lineProfile.js";
 import { deployDuties, lineHeld } from "./workflow/awaitDeploy.js";
@@ -184,26 +185,131 @@ workflow = "deploy.yml"
     for (const conclusion of ["failure", "cancelled"]) {
       const c = clock();
       const lines: string[] = [];
-      const code = await awaitLive({ deploy: "dp-5577", workflow: "deploy.yml", read: async () => ({ status: "running", url: URL }), runState: gatedRun(c.now, 12 * MIN, conclusion), ...c, log: (l) => lines.push(l) });
+      const code = await awaitLive({ deploy: "dp-5577", workflow: "deploy.yml", read: async () => ({ status: "running", url: URL }), runState: gatedRun(c.now, 12 * MIN, conclusion), runJobs: () => ({ total_count: 1, jobs: [{ status: "completed", conclusion, runner_id: 7, steps: [{}] }] }), ...c, log: (l) => lines.push(l) });
       expect([conclusion, code, c.now()]).toEqual([conclusion, 1, 12 * MIN]);
       expect(lines.at(-1)).toBe(`dp-5577: its deploy.yml run ended ${conclusion}: ${URL}`);
     }
   });
 
-  test("a target with no workflow, a run it cannot read, or one of another workflow keeps the 30 minutes from the start", async () => {
-    const cases: Array<{ workflow?: string; state: (() => { status: string; conclusion: null; path: string } | null) | null; said?: string }> = [
-      { state: null },
-      { workflow: "deploy.yml", state: () => null, said: "Could not read run 49333610089 on GitHub; Live waits 30 minutes" },
-      { workflow: "deploy.yml", state: () => ({ status: "in_progress", conclusion: null, path: ".github/workflows/ci.yml" }), said: "Run 49333610089 is .github/workflows/ci.yml, not deploy.yml; Live waits 30 minutes" },
+  test("a deploy with no run, a run it cannot read, or one of another workflow keeps the 30 minutes from the start", async () => {
+    const cases: Array<{ name: string; workflow?: string; url?: string; state: () => { status: string; conclusion: null; path: string } | null; said?: string }> = [
+      { name: "no run", state: () => { throw new Error("a deploy with no run reads none"); } },
+      { name: "a url that is no run", url: "https://railway.app/deploy/1", state: () => { throw new Error("a deploy with no run reads none"); } },
+      { name: "unread", url: URL, state: () => null, said: "Could not read run 49333610089 on GitHub; Live waits 30 minutes" },
+      { name: "unread, workflow named", url: URL, workflow: "deploy.yml", state: () => null, said: "Could not read run 49333610089 on GitHub; Live waits 30 minutes" },
+      { name: "another workflow", url: URL, workflow: "deploy.yml", state: () => ({ status: "in_progress", conclusion: null, path: ".github/workflows/ci.yml" }), said: "Run 49333610089 is .github/workflows/ci.yml, not deploy.yml; Live waits 30 minutes" },
     ];
     for (const k of cases) {
       const c = clock();
       const lines: string[] = [];
-      const runState = k.state ?? (() => { throw new Error("a target with no workflow reads no run"); });
-      const code = await awaitLive({ deploy: "dp-1", ...(k.workflow ? { workflow: k.workflow } : {}), read: async () => ({ status: "running", url: URL }), runState, ...c, log: (l) => lines.push(l) });
-      expect([k.workflow ?? "none", code, c.now()]).toEqual([k.workflow ?? "none", 1, 30 * MIN]);
+      const code = await awaitLive({ deploy: "dp-1", ...(k.workflow ? { workflow: k.workflow } : {}), read: async () => ({ status: "running", ...(k.url ? { url: k.url } : {}) }), runState: k.state, ...c, log: (l) => lines.push(l) });
+      expect([k.name, code, c.now()]).toEqual([k.name, 1, 30 * MIN]);
       expect(lines).toEqual([...(k.said ? [k.said] : []), "dp-1 was not recorded live within 30 minutes"]);
     }
+  });
+});
+
+// Desktop's send dispatches its own workflow and names the run it made; its target names no `workflow` (ct-116894).
+describe("Live for a deploy that recorded a GitHub run its target does not name", () => {
+  const MIN = 60_000;
+  const URL = "https://github.com/acme/app/actions/runs/51166861013";
+  const PATH = ".github/workflows/cut-desktop-release.yml";
+  const NO_RUNNER = { total_count: 1, jobs: [{ status: "completed", conclusion: "cancelled", runner_id: 0, steps: [] }] };
+  const RAN = { total_count: 1, jobs: [{ status: "completed", conclusion: "failure", runner_id: 7, steps: [{ name: "build" }] }] };
+  const QUEUED = { total_count: 1, jobs: [{ status: "queued", conclusion: null, runner_id: 0, steps: [] }] };
+  type Phase = [until: number, status: string, conclusion?: string];
+  /** One wait over a run that moves through `phases` (each until its minute; the last one stands), live at `liveAt`. */
+  async function wait(phases: Phase[], over: { liveAt?: number; jobs?: () => unknown; queueMs?: number; read?: () => Record<string, unknown> } = {}) {
+    let t = 0;
+    const lines: string[] = [];
+    const code = await awaitLive({
+      deploy: "dp-8070",
+      now: () => t,
+      sleep: async (ms) => { t += ms; if (t > 4 * 60 * MIN) throw new Error("waited past the Live station's timeout"); },
+      read: async () => over.read?.() ?? ({ status: over.liveAt !== undefined && t >= over.liveAt * MIN ? "live" : "running", url: URL }),
+      runState: () => {
+        const [, status, conclusion] = phases.find(([until]) => t < until * MIN) ?? phases.at(-1)!;
+        return { status, conclusion: conclusion ?? null, path: PATH };
+      },
+      runJobs: () => (over.jobs ? over.jobs() : RAN),
+      ...(over.queueMs ? { queueMs: over.queueMs } : {}),
+      log: (l) => lines.push(l),
+    });
+    return { code, minute: t / MIN, lines };
+  }
+
+  test("a run queued past 30 minutes is waited on, then built, then live", async () => {
+    const r = await wait([[50, "queued"], [70, "in_progress"], [71, "completed", "success"]], { liveAt: 75 });
+    expect(r).toEqual({ code: 0, minute: 75, lines: [
+      "Waiting for a GitHub runner for cut-desktop-release.yml run 51166861013",
+      "A GitHub runner took cut-desktop-release.yml run 51166861013",
+      "cut-desktop-release.yml run 51166861013 is in progress: Live waits until it ends",
+      "cut-desktop-release.yml run 51166861013 succeeded; waiting for dp-8070 to be recorded live",
+      "dp-8070 is live",
+    ] });
+  });
+
+  test("the 30 minutes start when the run succeeds", async () => {
+    const r = await wait([[45, "in_progress"], [46, "completed", "success"]]);
+    expect(r.code).toBe(1);
+    expect(r.minute).toBeCloseTo(75, 0);
+    expect(r.lines.at(-1)).toBe("dp-8070 was not recorded live within 30 minutes of its cut-desktop-release.yml run ending");
+  });
+
+  test("a run that ran and failed, or was cancelled, fails Live at once", async () => {
+    for (const conclusion of ["failure", "cancelled"]) {
+      const r = await wait([[12, "in_progress"], [13, "completed", conclusion]]);
+      expect([conclusion, r.code, r.minute]).toEqual([conclusion, 1, 12]);
+      expect(r.lines.at(-1)).toBe(`dp-8070: its cut-desktop-release.yml run ended ${conclusion}: ${URL}`);
+    }
+  });
+
+  test("a run GitHub ended for want of a runner exits as one that tried nothing", async () => {
+    const r = await wait([[16, "queued"], [17, "completed", "failure"]], { jobs: () => NO_RUNNER });
+    expect([r.code, r.minute]).toEqual([LIVE_NO_RUNNER, 16]);
+    expect(r.lines.at(-1)).toBe("GitHub had no runner free for cut-desktop-release.yml: the run ended before any of its jobs started, so nothing was tried.");
+    // The server read the same from the run's webhook first, and closed the deploy.
+    const closed = await wait([[1, "queued"]], { read: () => ({ status: "failed", no_runner: true, note: "GitHub had no runner free for Cut", url: URL }) });
+    expect(closed).toEqual({ code: LIVE_NO_RUNNER, minute: 0, lines: ["dp-8070 failed: GitHub had no runner free for Cut"] });
+  });
+
+  test("a failed run whose jobs GitHub will not show is asked again twice, then is a run that ran", async () => {
+    let asked = 0;
+    const r = await wait([[5, "in_progress"], [6, "completed", "failure"]], { jobs: () => { asked++; return null; } });
+    expect([r.code, asked]).toEqual([1, 3]);
+    let late = 0;
+    expect((await wait([[5, "queued"], [6, "completed", "failure"]], { jobs: () => (late++ ? NO_RUNNER : QUEUED) })).code).toBe(LIVE_NO_RUNNER);
+  });
+
+  test("a run that never gets a runner ends at the queue's limit, saying so", async () => {
+    const r = await wait([[1, "queued"]], { jobs: () => QUEUED, queueMs: 180 * MIN });
+    expect([r.code, r.minute]).toEqual([LIVE_NO_RUNNER, 180]);
+    expect(r.lines.at(-1)).toBe(`cut-desktop-release.yml run 51166861013 never got a GitHub runner in 180 minutes, so nothing was tried: ${URL}`);
+    // No limit named: it still ends before the Live station's timeout would end it with no reason.
+    expect(await wait([[1, "queued"]], { jobs: () => QUEUED })).toMatchObject({ code: LIVE_NO_RUNNER, minute: LIVE_QUEUE_MAX_MS / MIN });
+  });
+
+  test("a run whose first job ran is not one that never got a runner, though a later job queues", async () => {
+    const jobs = () => ({ total_count: 2, jobs: [{ status: "completed", conclusion: "success", runner_id: 7, steps: [{}] }, ...QUEUED.jobs] });
+    const r = await wait([[70, "queued"], [80, "in_progress"], [81, "completed", "success"]], { jobs, queueMs: 60 * MIN, liveAt: 82 });
+    expect(r.code).toBe(0);
+  });
+
+  test("the target's deadline is the queue's limit", () => {
+    const [desktop, web] = parseDeployTargetsText(`
+[[target]]
+name = "desktop"
+run = "cut.sh $sha"
+live = "json:https://dl.acme.dev/release.json#sha"
+deadline = "3h"
+
+[[target]]
+name = "press"
+run = "cut.sh $sha"
+live = "json:https://dl.acme.dev/press.json#sha"
+`, []).map((e) => e.target);
+    expect(targetDeployProfile(desktop!, "deploy").live).toBe("cast line deploy await-live $deploy --queue 180m");
+    expect(targetDeployProfile(web!, "deploy").live).toBe("cast line deploy await-live $deploy");
   });
 });
 

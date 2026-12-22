@@ -11,6 +11,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { targetDeploys, targetRows } from "./deployTargetsState";
 import { activePauseOf } from "./deployPause";
 import { reachedRollout } from "@codecast/shared/contracts/deployPause";
+import { noRunnerTook } from "@codecast/shared/contracts/deploys";
 import { byCodecastApp, recordWorkflowRunDeploy } from "./deployTargetsCi";
 import { sameSha } from "./deployCarries";
 import { OPEN } from "./lib/deployRows";
@@ -340,20 +341,6 @@ export const recordRun = internalMutation({
   args: { payload: v.any(), no_runner: v.optional(v.boolean()) },
   handler: async (ctx, args) => recordWorkflowRunDeploy(ctx, args.payload, args.no_runner),
 });
-
-/**
- * Whether a failed run ended without a runner taking any of its jobs, from GitHub's list of them, or null when the list
- * does not say (none, a page of more, a job not yet ended). GitHub cancels a job no runner acquired: it has no runner
- * and no steps (runs 51067962018 and 51051309640, Dec 22). Only cancelled and skipped jobs count: a job that ended
- * `failure` with no runner was refused (a deployment approval denied), and sending that commit again would override it.
- */
-export function noRunnerTook(answer: any): boolean | null {
-  const jobs: any[] = Array.isArray(answer?.jobs) ? answer.jobs : [];
-  if (!jobs.length || (answer.total_count ?? jobs.length) > jobs.length) return null;
-  if (jobs.some((j) => j.status !== "completed" || !Array.isArray(j.steps))) return null;
-  const idle = jobs.every((j) => !j.runner_id && !j.steps.length && (j.conclusion === "cancelled" || j.conclusion === "skipped"));
-  return idle && jobs.some((j) => j.conclusion === "cancelled");
-}
 
 /** Read whether no runner took a failed run (noRunnerTook), from the jobs of the attempt that ended; null when GitHub does not say. */
 async function readNoRunner(token: string, repository: string, run: any): Promise<boolean | null> {

@@ -21,7 +21,7 @@ while :; do
   [[ -z "$busy" ]] && break
   if (( $(date +%s) >= deadline )); then
     echo "Still waiting for the desktop release in flight (runs $busy) after ${WAIT_SECONDS}s"
-    exit 1
+    exit 75 # SEND_NOTHING_SENT: this send never tried its commit, so it is sent again
   fi
   echo "Waiting for the desktop release in flight (runs $busy)"
   sleep "$POLL_SECONDS"

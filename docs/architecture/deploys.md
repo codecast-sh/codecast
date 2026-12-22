@@ -602,14 +602,26 @@ goes out after the CLI release in flight (runs 4604…), then sends 1a2b3c4`. Th
 - `gate` after the send: the gate's verdict on what went out.
 - `rollout` after the gate: the rollout finishing.
 - the live step (`cast line deploy await-live`): waits 30 minutes
-  (`LIVE_WAIT_MS`) for the target's reader to record the sha. A target that
-  names a `workflow` (DP11) is recorded live when the deploy's run of it ends,
-  and a gated run outlasts 30 minutes: dp-5577 stopped at Live while
-  deploy.yml was still in its eval gate. Its live step (`--workflow`) reads
-  that run on GitHub. While the run is going, Live waits on, and its 30
-  minutes count from the run's end. A run that ends any way but success fails
-  Live at once. The Live station's timeout, four hours, caps the whole wait:
-  Union's deploy.yml runs took up to 141 minutes when healthy.
+  (`LIVE_WAIT_MS`) for the target's reader to record the sha. When the deploy
+  names a GitHub Actions run (its url: the run its send printed, or its
+  target's `workflow`, DP11), the step reads that run on GitHub, whether or not
+  the target names a workflow. While the run is queued or going, Live waits on,
+  and its 30 minutes count from the run's end: dp-5577 stopped at Live while
+  deploy.yml was still in its eval gate, and dp-8070 while the desktop cut was
+  still queued for a Mac. A run that ends any way but success fails Live at
+  once. A target that names a `workflow` (`--workflow`) has only runs of that
+  file followed. With no run on the deploy, or one `gh` cannot read, the 30
+  minutes count from the step's start. The Live station's timeout, four hours,
+  caps the whole wait: Union's deploy.yml runs took up to 141 minutes when
+  healthy.
+  A queued run waits for a runner as long as the target's `deadline`
+  (`--queue`), and at most three and a half hours (`LIVE_QUEUE_MAX_MS`), which
+  is also the limit with no `deadline`. Past it, if no job ever had a runner,
+  Live ends saying the run never got one. While it is queued the deploy's note
+  says "Waiting for a GitHub runner", which a change run's Deploy stage repeats.
+  A run no runner took, by that limit or because GitHub ended it, exits
+  `LIVE_NO_RUNNER` (76): Back to the line reports the deploy failed with
+  `no_runner` (below) and files no regression.
 - `finish` once live: what follows (`$version` expands).
 
 A target whose send dispatches one GitHub Actions run that does CI, the gate
@@ -676,7 +688,16 @@ from when it was asked for, doubled for each in a row, at most an hour
 waits on for that send, within its deadline. A run in which any job started, or
 a job a person refused at its deployment gate, holds its commit until a newer
 one passes. So does one whose jobs GitHub will not show in three tries, 15
-seconds apart. Two CLI cuts ended so on Dec 22 (dp-7965, dp-7978): GitHub
+seconds apart. The same holds for a deploy whose own send named the run on a
+target with no `workflow` (`deployTargetsCi.ts sentByRun`; desktop's cut): its
+run's failure ends the deploy, with `no_runner` when no runner took it, and any
+other state of the run changes nothing, since the target's reader says when it
+is live. A deploy already failed learns only `no_runner`. A send still running
+its command answers for its own run, and a rerun speaks only for a deploy still
+open. The live step reads the same jobs (`noRunnerTook`, shared), so a lost
+webhook changes nothing. The run a queue limit gave up on is left in GitHub's
+queue: desktop's next send waits for it, and one that waits 90 minutes behind it
+exits `SEND_NOTHING_SENT`, so it holds no commit either. Two CLI cuts ended so on Dec 22 (dp-7965, dp-7978): GitHub
 cancelled the macOS job after 16 minutes, and the commit was held.
 
 A deploy that goes live fires `deploy_live`, one that fails `deploy_failed`

@@ -609,6 +609,8 @@ export const report = mutation({
     watch_days: v.optional(v.number()),
     // The send step's command ran to an exit: the deploy tried its commit (deploySendHold.ts deployRan).
     sent: v.optional(v.boolean()),
+    // With `failed`: no GitHub runner took the deploy's run, so it tried nothing (the CLI's lineDeploy.ts awaitLive).
+    no_runner: v.optional(v.boolean()),
     // The reporting machine: an exit from one the Send moved off is not the deploy's (deploySenders.ts).
     device_id: v.optional(v.string()),
     // The reporting CLI waits for a rollback's waits_for before its command runs (lineDeployWait.ts).
@@ -659,6 +661,7 @@ export const report = mutation({
     if (runId && !d.run_id) patch.run_id = runId;
     // A marker may have finished it already; a report never moves a deploy backwards (reportSettles).
     Object.assign(patch, reportSettles(d, args.status, now));
+    if (args.no_runner && (patch.status ?? d.status) === "failed") patch.no_runner = true;
     if (args.entering) {
       patch.entered = args.entering;
       const pause = (patch.status ?? d.status) === "running" && d.action !== "rollback" ? await pauseOfMachineTarget(ctx, d) : null;
