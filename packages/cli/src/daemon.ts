@@ -4921,51 +4921,6 @@ let loginFlowActive = false;
 // fresh flow's pending stamp.
 let loginFlowGeneration = 0;
 
-// The last meaningful line of the dying pane — the CLI's own error is the most
-// honest "why" we can report ("Login cancelled", a network error, …).
-/** True once `claude auth login` has said it signed in. */
-export function loginPaneSucceeded(pane: string): boolean {
-  return /login successful/i.test(pane);
-}
-
-export function summarizeLoginPaneTail(pane: string): string | null {
-  const lines = pane
-    .split("\n")
-    .map((l) => l.replace(/\s+/g, " ").trim())
-    .filter((l) => l.length > 0);
-  // The CLI writes its error on the prompt's own line ("Paste code here if
-  // prompted > Login failed: …"); the prompt alone says nothing.
-  const tail = lines[lines.length - 1]?.replace(/^.*paste code here if prompted >\s*/i, "");
-  if (!tail) return null;
-  // A refused code: it was mistyped, already used, or expired (they last minutes).
-  if (/login failed: request failed with status code 400/i.test(tail)) {
-    return "Claude refused that code. Codes work once and expire within minutes; open the sign-in page again for a fresh one.";
-  }
-  return tail.slice(0, 160);
-}
-
-// A sign-in pane's command (`command` is shell text, its inputs already
-// escaped; `env` is set for that process only). The pane inherits the
-// daemon's launchd PATH (no ~/.local/bin, where the claude binary lives), so
-// the command must carry a full PATH itself. The trailing sleep keeps a dead
-// CLI's pane alive past the watcher's next 2s poll: an instantly-dying pane
-// vanishes before the first capture and reduces the failure report to the
-// generic fallback.
-export function agentLoginPaneCommand(command: string, env: Record<string, string> = {}): string {
-  const vars = Object.entries(env).map(([k, v]) => `${k}=${shellEscapeForSh(v)} `).join("");
-  return `PATH=${shellEscapeForSh(agentSpawnPath())} ${vars}${command}; sleep 4`;
-}
-
-export function buildLoginFlowCommand(email: string | undefined, storeDir?: string, browserHook?: string): string {
-  // A profile sign-in lands in that profile's own credential store, so the
-  // machine's keychain login is untouched by it. The $BROWSER hook records the
-  // sign-in URL instead of opening it (see writeBrowserHook).
-  return agentLoginPaneCommand(`claude auth login --claudeai${email ? ` --email ${shellEscapeForSh(email)}` : ""}`, {
-    ...(storeDir ? { CLAUDE_SECURESTORAGE_CONFIG_DIR: storeDir } : {}),
-    ...(browserHook ? { BROWSER: browserHook } : {}),
-  });
-}
-
 function loginUrlPath(): string {
   return path.join(CONFIG_DIR, "login-flow.url");
 }
@@ -5018,6 +4973,7 @@ async function startUtilityPane(name: string, command: string): Promise<void> {
 async function runCloudAgentLogin({ argv, headlessArgv, missing, deviceCode }: CloudAgentLoginCommand): Promise<CloudAgentDeviceCode | void> {
   // A CLI that is not there would die in the pane, and the dialog would wait out its whole sign-in for nothing.
   if (!whichBin(argv[0], agentSpawnPath())) throw new Error(missing);
+  const { agentLoginPaneCommand, summarizeLoginPaneTail } = await import("./agentLoginPane.js");
   const pane = `${argv[0]}-login-flow`;
   // The person is on another device, or this machine has no browser: the
   // headless sign-in prints a page and a code that finish it anywhere.
@@ -5085,6 +5041,7 @@ async function startLoginFlow(email: string | undefined, force = false, profile?
   try {
     fs.rmSync(loginUrlPath(), { force: true });
     fs.writeFileSync(loginFlowMetaPath(), JSON.stringify({ email, profile }), { mode: 0o600 });
+    const { buildLoginFlowCommand } = await import("./agentLoginPane.js");
     const hook = writeBrowserHook("login-browser-hook.sh", loginUrlPath());
     await startUtilityPane(LOGIN_FLOW_TMUX, buildLoginFlowCommand(email, profile ? profileStoreDir(profile) : undefined, hook));
     log(`[LOGIN-FLOW] started browser sign-in${email ? ` for ${email}` : ""}${profile ? ` into profile "${profile}"` : ""} (tmux ${LOGIN_FLOW_TMUX})${force ? " [forced relaunch]" : ""}`);
@@ -5109,6 +5066,7 @@ async function watchLoginFlow(
   // Adopted from an earlier daemon: its URL was reported already.
   adopted = false,
 ): Promise<void> {
+  const { loginPaneSucceeded, summarizeLoginPaneTail } = await import("./agentLoginPane.js");
   const deadline = Date.now() + LOGIN_FLOW_TIMEOUT_MS;
   let lastPane = "";
   let urlHandled = adopted;
@@ -5253,12 +5211,6 @@ function handleSignInUrl(urlPath: string, pane: string, openHere: boolean, repor
   return true;
 }
 
-// Same PATH rule as the login flow (the pane inherits launchd's PATH); the
-// trailing sleep keeps a dying CLI's last words capturable.
-export function buildMintFlowCommand(hookPath: string): string {
-  return agentLoginPaneCommand("claude setup-token", { BROWSER: hookPath });
-}
-
 function openInDefaultBrowser(url: string): void {
   spawn(process.platform === "darwin" ? "open" : "xdg-open", [url], { stdio: "ignore", detached: true }).unref();
 }
@@ -5274,6 +5226,7 @@ async function startMintFlow(profile: string, force = false, startedAt?: number)
       const meta = listProfiles().find((p) => p.name === profile);
       if (!meta) throw new Error(`no saved profile "${profile}" on this machine`);
       fs.rmSync(mintUrlPath(), { force: true });
+      const { buildMintFlowCommand } = await import("./agentLoginPane.js");
       const hook = writeBrowserHook("mint-browser-hook.sh", mintUrlPath());
       await startUtilityPane(MINT_FLOW_TMUX, buildMintFlowCommand(hook));
       log(`[MINT-FLOW] started setup-token mint for "${profile}"${meta.email ? ` (${meta.email})` : ""}${force ? " [forced relaunch]" : ""}`);
@@ -5316,6 +5269,7 @@ async function comparableAccessToken(profile: string): Promise<string | null> {
 }
 
 async function watchMintFlow(profile: string, email: string | undefined, gen: number, startedAt?: number): Promise<void> {
+  const { summarizeLoginPaneTail } = await import("./agentLoginPane.js");
   const deadline = Date.now() + MINT_FLOW_TIMEOUT_MS;
   let lastPane = "";
   let urlHandled = false;
