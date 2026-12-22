@@ -12,8 +12,9 @@ const landOptions = [
   { label: "Revise", description: "your note goes to the builder", route: "revise" },
   { label: "No", description: "stays off main", route: "drop" },
 ];
-// The two shapes a landing has in production: script stations with a gate, whose push records the landing commit, and
-// one session that drives it all and records none (its only command node is the exit step generated for the segment).
+// The shapes a landing has in production: script stations with a gate, whose push records the landing commit; one
+// session that drives it all and records none (its only command node is the exit step generated for the segment); and
+// script stations around a build session whose presenter posts the card before anything is pushed.
 const FLOWS = {
   stations: {
     nodes: [{ id: "land__push", type: "command" }, { id: "land__card__present", type: "agent", backend: "session" }, { id: "land__card__decide", type: "human" }],
@@ -22,6 +23,10 @@ const FLOWS = {
   driver: {
     nodes: [{ id: "drive__drive", type: "agent", backend: "session" }, { id: "drive__presenter", type: "agent", subagent_of: "drive__drive" }, { id: "drive__merged", type: "command", segment_exit: "done" }],
     at: { node_id: "drive__drive", status: "running", session_id: "jx7driv" },
+  },
+  decideFirst: {
+    nodes: [{ id: "claim", type: "command" }, { id: "build", type: "agent", backend: "session" }, { id: "presenter", type: "agent", subagent_of: "build" }, { id: "decide", type: "human" }, { id: "land__push", type: "command" }],
+    at: { node_id: "decide", status: "running" },
   },
 };
 
@@ -56,6 +61,7 @@ const relayed = (answer_index: number) => ({ status: "answered", answer_index, a
 describe("--for-human on a landing card", () => {
   const shapes = [
     ["at its gate", "stations", { gate: "land__card__decide" }],
+    ["at a gate asked before anything is pushed", "decideFirst", { gate: "decide" }],
     ["a driver posted, which no gate takes up", "driver", {}],
     ["another session posted on the task a driver is landing", "driver", { session: "sess-ask" }],
   ] as const;
