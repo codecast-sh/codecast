@@ -30,6 +30,7 @@ import { withoutOptedOut } from "./lib/ingestOptOut";
 import { purgeOptedOutPage } from "./lib/optOutPurge";
 import { purgeReplayMoments } from "./lib/optOutMoments";
 import { countKey, moveGroupCount, type GroupCounts } from "./lib/groupCounts";
+import { rowOptedOut } from "./lib/telemetryOptOut";
 import { appSourceIn, refreshAppManifestSoon } from "./lib/appSource";
 import { markConnectionLost } from "./lib/sourceHealth";
 import { linkReplayToGroup, upsertReplayManifest } from "./lib/replayWrites";
@@ -1011,6 +1012,29 @@ export const purgeRecordingMoments = internalMutation({
   args: { source_id: v.id("event_sources"), short_id: v.string() },
   handler: async (ctx, args): Promise<void> => {
     await purgeReplayMoments(ctx, args.source_id, args.short_id);
+  },
+});
+
+/**
+ * The purge for people who opted out before the opt-out deleted stored data (users.setTelemetryOptOut schedules it
+ * only when the switch goes on): one purgeOptedOut run for every user with the opt-out set, a page of users per call.
+ * Dry by default, so a first run only counts. `auto` schedules the next page. Idempotent: a purge of a person who has
+ * nothing left finds nothing, so a rerun changes nothing that is already right. Run after the deploy:
+ *   packages/convex/run.sh ingest:backfillOptedOutPurge '{"auto":true}'
+ *   packages/convex/run.sh ingest:backfillOptedOutPurge '{"dry_run":false,"auto":true}'
+ */
+export const backfillOptedOutPurge = internalMutation({
+  args: { dry_run: v.optional(v.boolean()), auto: v.optional(v.boolean()), cursor: v.optional(v.string()), limit: v.optional(v.number()) },
+  handler: async (ctx, args): Promise<{ dry_run: boolean; scanned: number; opted_out: number; scheduled: number; done: boolean }> => {
+    const dry = args.dry_run ?? true;
+    const limit = Math.max(1, Math.min(Math.floor(args.limit ?? 100), 200));
+    const page = await ctx.db.query("users").paginate({ cursor: args.cursor ?? null, numItems: limit });
+    const optedOut = page.page.filter((u) => rowOptedOut(u));
+    if (!dry) for (const u of optedOut) await ctx.scheduler.runAfter(0, internal.ingest.purgeOptedOut, { user_id: u._id });
+    if (args.auto && !page.isDone) await ctx.scheduler.runAfter(0, internal.ingest.backfillOptedOutPurge, { dry_run: dry, auto: true, cursor: page.continueCursor, limit });
+    const out = { dry_run: dry, scanned: page.page.length, opted_out: optedOut.length, scheduled: dry ? 0 : optedOut.length, done: page.isDone };
+    console.log(JSON.stringify({ backfillOptedOutPurge: out }));
+    return out;
   },
 });
 
