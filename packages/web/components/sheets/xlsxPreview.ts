@@ -93,19 +93,27 @@ const MAX_HREF = 2083;
  * link over a range makes one entry per cell, so each entry spends its address from the character budget.
  */
 function linksOf(xml: string, relsXml: string | undefined, limits: PreviewLimits, used: Budget): NonNullable<PreviewTable["links"]> {
+  // The hyperlinks the sheet makes, up to what the budget could keep, and only the relationships they name.
+  const tags: Array<{ id: string; ref: string }> = [];
+  for (const h of xml.matchAll(/<hyperlink\s[^>]*>/g)) {
+    if (tags.length >= limits.links) break;
+    const id = attr(h[0], "r:id");
+    if (id) tags.push({ id, ref: attr(h[0], "ref") ?? "" });
+  }
+  const wanted = new Set(tags.map((t) => t.id));
   const targets = new Map<string, string>();
-  for (const m of (relsXml ?? "").matchAll(/<Relationship\s[^>]*>/g)) {
+  for (const m of tags.length ? (relsXml ?? "").matchAll(/<Relationship\s[^>]*>/g) : []) {
     if (!/TargetMode="External"/i.test(m[0])) continue;
-    // A relationship tag longer than an address can be is skipped before it is read.
-    if (m[0].length > MAX_HREF * 6 + 256) continue;
+    // A relationship tag longer than an address can be, or one no hyperlink names, is skipped before it is read.
+    if (m[0].length > MAX_HREF * 6 + 256 || !wanted.has(attr(m[0], "Id") ?? "")) continue;
     const href = safeLink(unescape(attr(m[0], "Target") ?? ""));
     if (href && href.length <= MAX_HREF) targets.set(attr(m[0], "Id") ?? "", href);
   }
   const out: NonNullable<PreviewTable["links"]> = [];
   if (!targets.size) return out;
-  for (const h of xml.matchAll(/<hyperlink\s[^>]*>/g)) {
-    const href = targets.get(attr(h[0], "r:id") ?? "");
-    const rect = parseRectA1(attr(h[0], "ref") ?? "");
+  for (const h of tags) {
+    const href = targets.get(h.id);
+    const rect = parseRectA1(h.ref);
     if (!href || !rect) continue;
     for (let row = rect.r0; row <= Math.min(rect.r1, limits.rows); row++) {
       for (let col = rect.c0; col <= Math.min(rect.c1, limits.cols); col++) {
@@ -171,7 +179,9 @@ function readSheet(name: string, xml: string, relsXml: string | undefined, wb: {
       line[col - 1] = text;
     }
     let k = lookOf.get(style);
-    if (k === undefined) {
+    // A style number the styles part gives no look is not remembered: a sheet can name millions of them.
+    if (k === undefined && !wb.kinds.looks?.has(style)) k = 0;
+    else if (k === undefined) {
       // Only what the grid draws is kept, so a file with thousands of styles keeps a handful of looks.
       const drawn = drawnLook(wb.kinds.looks?.get(style));
       const key = drawn ? JSON.stringify(drawn) : "";
@@ -206,7 +216,8 @@ export async function readXlsxPreview(bytes: Uint8Array, limits: PreviewLimits):
   const used: Budget = { cells: 0, chars: 0, links: 0 };
   const read = new Map<string, PreviewTable>();
   const tables: PreviewTable[] = [];
-  let omittedSheets = 0;
+  // Sheets the workbook lists past what is stored are visible ones the footer counts.
+  let omittedSheets = wb.moreSheets;
   for (const sheet of wb.sheets) {
     if (sheet.hidden) continue;
     const name = sheet.name.slice(0, 64);
