@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { api } from "./_generated/api";
 import { presentToken } from "@platform/auth/convex";
 import { hashToken } from "./apiTokens";
-import { HOLDER_READ_CAP, LIST_HOLDER_READ_CAP } from "./lib/temporaryHolders";
+import { HOLDER_READ_CAP, LIST_HOLDER_READ_CAP } from "./lib/accessKeys";
 import { HOUR, convOf, phase, row, setup, sweep, temporary, due } from "./temporarySessions.testkit";
 
 const row_ = (t: any, conv: any) => t.run((ctx: any) => ctx.db.query("temporary_sessions").withIndex("by_conversation", (q: any) => q.eq("conversation_id", conv)).first());

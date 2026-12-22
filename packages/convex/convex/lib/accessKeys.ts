@@ -339,14 +339,76 @@ const DEAD_ROW_MS = 60 * 60 * 1000;
 
 /** A conversation takes another session id (a web or phone start's stub, then the daemon's real one, then a resume's): its temporary row
  *  remembers the id it leaves, so the tombstone covers every id the session had and not only the first and the last. The row's own
- *  `session_id` is the first, and the one the expiry stamps is the last. */
+ *  `session_id` is the first, and the one the expiry stamps is the last. An id another conversation of the person holds is left out, and
+ *  an ordinary conversation that leaves an id clears every record of it that could reach a tombstone (releaseSessionId). */
 export async function rememberSessionId(ctx: { db: any }, conversationId: unknown, leaving: string | undefined, arriving: string): Promise<void> {
   if (!leaving || leaving === arriving) return;
   const row = await temporaryRowOf(ctx, conversationId);
-  if (!row || row.never_temporary || row.phase === "permanent") return;
+  if (!row || row.never_temporary || row.phase === "permanent") {
+    // An ordinary conversation leaves the id: nothing of a temporary session may carry it to a tombstone, now or later.
+    const conv = conversationId ? await ctx.db.get(conversationId) : null;
+    if (conv) await releaseSessionId(ctx, conv, leaving);
+    return;
+  }
   const earlier: string[] = row.earlier_session_ids ?? [];
   if (leaving === row.session_id || earlier.includes(leaving)) return;
+  // An id another conversation of the person holds is not this session's to remember: a tombstone for it would erase that
+  // conversation's files once it moves on (a session wrongly linked to an id, then corrected).
+  if (await heldByAnotherConversation(ctx, row.user_id, leaving, conversationId)) return;
   await ctx.db.patch(row._id, { earlier_session_ids: [...earlier, leaving] });
+}
+
+// Who holds a session id now, and what an ordinary conversation leaving one does about it. Read by the purge (lib/temporarySessions.ts)
+// and by the list the daemon reads (sessionDelete.temporaryTombstones): a tombstone tells a daemon that files named by the id may go and
+// that the id stops syncing, so an id an ordinary conversation of the same person holds now (a resumed or reused id, one linked after the
+// tombstone was written) or held since the session left it must never be on it. Here, and not in a file of their own, because
+// rememberSessionId (below) needs them and every Convex entry already loads this file: a new one would grow each entry's static closure.
+
+/** Holders a purge reads of one id before it counts the id as held. */
+export const HOLDER_READ_CAP = 100;
+/** Holders a listing reads of one id: a page lists up to a hundred ids, so the cap is lower, and past it the id counts as held. */
+export const LIST_HOLDER_READ_CAP = 20;
+
+/** Another conversation of this person holds `sessionId` now. `own` is the conversation the tombstone came from. Every holder is read
+ *  (the index is on the id alone, and the first one may be someone else's), and more holders than `cap` counts as held: fail closed. */
+export async function heldByAnotherConversation(ctx: Ctx, userId: unknown, sessionId: string, own: unknown, cap = HOLDER_READ_CAP): Promise<boolean> {
+  const holders = await ctx.db.query("conversations").withIndex("by_session_id", (q: any) => q.eq("session_id", sessionId)).take(cap + 1);
+  if (holders.length > cap) return true;
+  // A conversation moved to another account keeps this person as its author: it is still theirs to hold the id.
+  return holders.some((c: any) => (String(c.user_id) === String(userId) || String(c.author_user_id) === String(userId)) && String(c._id) !== String(own));
+}
+
+/** Live temporary rows of one person a release reads in each phase. Past it the rows beyond are not looked at, which only happens to
+ *  a person with hundreds of temporary sessions at once, and the holder checks at purge and at listing still stop an id held right now. */
+export const LIVE_ROW_READ_CAP = 300;
+
+/** An ordinary conversation (one that is not a live temporary session) stops holding `leaving`: the id was held by someone who is not
+ *  a temporary session, so a temporary session's record of it must not carry it to a tombstone later. Both orders matter: a tombstone
+ *  that already names the id stops being listed (`temporary` cleared, the row stays so the id is still refused a re-sync), and the live
+ *  temporary rows of the person forget it (the first id by its index, the earlier ids by one read per live phase), unless the
+ *  conversation of that row holds the id itself. Called from every path that changes a conversation's session id (`rememberSessionId`). */
+export async function releaseSessionId(ctx: Ctx, conv: { user_id: unknown; author_user_id?: unknown }, leaving: string): Promise<void> {
+  const people: unknown[] = [];
+  for (const u of [conv.user_id, conv.author_user_id]) if (u && !people.some((p) => String(p) === String(u))) people.push(u);
+  for (const user of people) {
+    const tombstones = await ctx.db.query("deleted_sessions").withIndex("by_user_session", (q: any) => q.eq("user_id", user).eq("session_id", leaving)).take(5);
+    for (const t of tombstones) if (t.temporary) await ctx.db.patch(t._id, { temporary: undefined });
+    const firsts = await ctx.db.query("temporary_sessions").withIndex("by_user_session", (q: any) => q.eq("user_id", user).eq("session_id", leaving)).take(5);
+    for (const r of firsts) {
+      if (r.phase === "permanent") continue;
+      const holder = await ctx.db.get(r.conversation_id);
+      if (holder?.session_id && holder.session_id !== leaving) await ctx.db.patch(r._id, { session_id: holder.session_id });
+    }
+    for (const phase of ["active", "expired", "deleting"]) {
+      const rows = await ctx.db.query("temporary_sessions").withIndex("by_user_phase_expired", (q: any) => q.eq("user_id", user).eq("phase", phase)).take(LIVE_ROW_READ_CAP);
+      for (const r of rows) {
+        if (!r.earlier_session_ids?.includes(leaving)) continue;
+        const holder = await ctx.db.get(r.conversation_id);
+        if (holder?.session_id === leaving) continue;
+        await ctx.db.patch(r._id, { earlier_session_ids: r.earlier_session_ids.filter((id: string) => id !== leaving) });
+      }
+    }
+  }
 }
 
 /** Give a conversation a new session id and keep its temporary row's list of earlier ones. */

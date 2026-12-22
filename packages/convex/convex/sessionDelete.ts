@@ -13,7 +13,7 @@ import { mayDeleteRegulated, startDeletion } from "./regulatedDeletion";
 import { DEFAULT_IDLE_MS, MAX_IDLE_MS, MIN_IDLE_MS, PURGE_LEASE_MS, deleteTemporarySessionRows, expireTemporary, idleMsFor, keepTemporary as keepTemporarySession, markTemporary as markTemporarySession } from "./lib/temporarySessions";
 import { temporaryRowOf } from "./lib/accessKeys";
 import { verifyApiToken } from "./apiTokens";
-import { LIST_HOLDER_READ_CAP, heldByAnotherConversation } from "./lib/temporaryHolders";
+import { LIST_HOLDER_READ_CAP, heldByAnotherConversation } from "./lib/accessKeys";
 
 // Deleting a session removes it for everyone: the agent is torn down like a
 // kill, the conversation row goes at once (the change-tracked db emits the

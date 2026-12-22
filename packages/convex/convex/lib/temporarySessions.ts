@@ -15,12 +15,11 @@ import { dropPrioritySession } from "./prioritySessionCount";
 import { priorityOfOwnSession } from "./prioritySessionRow";
 import { purgeChildren, type PurgeBudget, type PurgeCounts } from "./purgeTree";
 import { foldUsage } from "./usageDaily";
-import { dropDeadHeldRows, makePermanent, restoreHidden, temporaryRowOf } from "./accessKeys";
+import { dropDeadHeldRows, heldByAnotherConversation, makePermanent, restoreHidden, temporaryRowOf } from "./accessKeys";
 import { holdsTurnNow } from "./temporaryHold";
 import { temporaryPlan } from "./temporaryPurge";
 import { scrubDerived } from "./temporaryScrub";
 import { fullTraceCheck } from "./temporaryFullTrace";
-import { heldByAnotherConversation } from "./temporaryHolders";
 import { sessionIdsOf, shareTrace, teammateTrace, traceOf } from "./temporaryTraces";
 
 export { TEMPORARY_KEPT } from "./temporaryTables";
