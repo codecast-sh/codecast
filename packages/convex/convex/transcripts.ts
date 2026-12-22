@@ -1762,7 +1762,8 @@ export const finishRecordingTranscript = internalMutation({
  * that had delivered the whole draft counts the replacement as delivered
  * too, so an agent never hears the same note twice; one that had not
  * (an "after" route) receives the diarized lines. A voice note with a single
- * voice is its creator's own dictation: it is offered as their sample.
+ * voice is its creator's own dictation: it is offered as their sample. A
+ * voice the input log named ("track") never is, since the log can be wrong.
  */
 export const writeSpeechPass = internalMutation({
   args: {
@@ -1801,14 +1802,13 @@ export const writeSpeechPass = internalMutation({
     });
     const voices = new Set(args.segments.map((s) => s.speaker_id));
     const creator = await ctx.db.get(t.started_by);
-    const ownKey = voices.size === 1 ? [...voices][0]! : speakers.find((sp) => sp.source === "track" && sp.user_id)?.key;
-    if (ownKey && creator?.voice_id_enabled) {
+    if (voices.size === 1 && creator?.voice_id_enabled) {
       await ctx.scheduler.runAfter(0, internal.voiceprints.enrollFromSpeaker, {
         transcript_id: t._id,
-        key: ownKey,
+        key: [...voices][0]!,
         user_id: t.started_by,
         kind: "self" as const,
-        match_required: false,
+        match_required: !!(t.track_levels_storage_id || t.slack_huddle_id), // with the computer's audio, it may be the far end's voice
       });
     }
     return { written: true };

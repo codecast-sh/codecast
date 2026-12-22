@@ -57,7 +57,7 @@ describe("slack huddles", () => {
     expect(await call(myActiveHuddle, ctx, {})).toBeNull();
     await call(ingestEvent, ctx, { event_id: "Eh2", workspace: WS, event: edited(["U0BOB", "U0ALICE"]) });
     const found = await call(myActiveHuddle, ctx, {});
-    expect(found).toEqual({ huddle_id: ctx.db._tables.slack_huddles[0]._id, channel_name: "general" });
+    expect(found).toEqual({ huddle_id: ctx.db._tables.slack_huddles[0]._id });
     await call(ingestEvent, ctx, { event_id: "Eh3", workspace: WS, event: edited([], true) });
     expect(await call(myActiveHuddle, ctx, {})).toBeNull();
   });
