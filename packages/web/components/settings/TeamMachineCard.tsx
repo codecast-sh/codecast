@@ -109,7 +109,7 @@ function AdminDaemonDown({ m }: { m: TeamMachine }) {
 }
 
 /** What the box commits as for this person: the server's own rule, so the confirm shows what the join writes. */
-function commitsAs(me: any): string {
+export function commitsAs(me: any): string {
   const id = teamMachineGitIdentity({ name: me.name, github: me.github_username, github_id: me.github_id, email: me.email, hide_email: me.hide_email });
   return id.email ? `${id.name} <${id.email}>` : `${id.name ?? "your account"}, no email`;
 }

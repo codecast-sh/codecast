@@ -22,6 +22,16 @@ async function world(hide: boolean) {
   return { ...w, ...extra };
 }
 
+describe("the roster a composer builds handles from", () => {
+  test("says who hides, so the web builds the same handle the server resolves", async () => {
+    const w = await world(true);
+    const rows: any[] = await w.as(w.max).query(api.teams.getTeamMembers, { team_id: w.team });
+    const by = (id: unknown) => rows.find((r) => String(r._id) === String(id));
+    expect(by(w.mia)?.hide_email).toBe(true);
+    expect(by(w.devin)?.hide_email).toBeUndefined();
+  });
+});
+
 describe("the handle of a person who hides", () => {
   test("is their name and the end of their id, never the part before the @", async () => {
     const w = await world(true);
