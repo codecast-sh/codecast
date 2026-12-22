@@ -154,9 +154,9 @@ function clearStaleLock(lock: string): void {
   } catch {}
 }
 
-// Sweep work can use two of the three disk slots. Wait for sweep capacity
-// before joining the checkout queue so a queued sweep cannot block a prompt.
-const snapshotSlots = countingSemaphore(3);
+// Only the sweep is bounded. A prompt snapshot must hold the tree from before
+// the agent writes, so it never waits on another checkout. A sweep waits for
+// capacity before joining its checkout's queue, so it cannot block a prompt.
 const sweepSlots = countingSemaphore(2);
 const inflight = new Map<string, Promise<unknown>>();
 
@@ -167,7 +167,7 @@ export function runSnapshot<T>(key: string, fn: () => Promise<T>, sweep = false)
 // The persistent index permits one writer per checkout.
 async function serialized<T>(key: string, fn: () => Promise<T>): Promise<T> {
   const prev = inflight.get(key) ?? Promise.resolve();
-  const run = prev.catch(() => {}).then(() => snapshotSlots.run(fn));
+  const run = prev.catch(() => {}).then(fn);
   inflight.set(key, run);
   try {
     return await run;

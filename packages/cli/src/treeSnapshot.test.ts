@@ -38,23 +38,23 @@ function repo(): { cwd: string; remote: string } {
   return { cwd, remote: "origin" };
 }
 
-test("a full sweep leaves room for prompt and turn snapshots", async () => {
+test("a prompt snapshot starts at once beside a full sweep and slow turn snapshots", async () => {
   let release!: () => void;
   const held = new Promise<void>(resolve => { release = resolve; });
   const started: string[] = [];
-  const sweeps = ["a", "b", "c"].map(key => runSnapshot(key, async () => {
-    started.push(key);
-    await held;
-  }, true));
-  // Give every worker a chance to acquire a slot without timing the disk.
-  await new Promise<void>(resolve => setImmediate(resolve));
-  const live = ["prompt", "turn"].map(key => runSnapshot(key, async () => { started.push(key); }));
+  const hold = (key: string, sweep = false) => runSnapshot(key, async () => { started.push(key); await held; }, sweep);
+  const settle = () => new Promise<void>(resolve => setImmediate(resolve));
+  const jobs = ["a", "b", "c"].map(key => hold(key, true));
+  await settle();
+  jobs.push(...["turn1", "turn2", "turn3"].map(key => hold(key)));
+  await settle();
+  jobs.push(hold("prompt"));
   try {
-    await new Promise<void>(resolve => setImmediate(resolve));
-    expect(started).toEqual(["a", "b", "prompt", "turn"]);
+    await settle();
+    expect(started).toEqual(["a", "b", "turn1", "turn2", "turn3", "prompt"]);
   } finally {
     release();
-    await Promise.all([...sweeps, ...live]);
+    await Promise.all(jobs);
   }
 });
 
