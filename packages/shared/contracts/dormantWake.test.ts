@@ -27,3 +27,23 @@ describe("dormantWakeOf: a session waiting in the work queue", () => {
     expect(sessionActivityWords(a, NOW)).toBe("Queued · 1st");
   });
 });
+
+// A parked session whose machine is stuck stays out of Needs You while only
+// machines wait on it (ct-116717), so its line must not say it is back to the
+// person now: the message in its queue wakes it.
+describe("dormantWakeOf: a message its machine has not taken", () => {
+  const held = { has_pending: true, pending_since: NOW - 5 * 3_600_000, agent_status: "stopped", updated_at: NOW - 5 * 3_600_000, thread_state: "Waiting on the reviewer" };
+
+  test("the message is the wake, with no warning and no return time", () => {
+    expect(dormantWakeOf(held, [], [], NOW)).toEqual({ kind: "undelivered", machine: null, since: held.pending_since });
+    const a = sessionActivity({ row: held, triggers: [], machineName: "Studio Mac", now: NOW });
+    expect(a).toMatchObject({ state: "sleeping", flavor: "waiting", wake: { kind: "undelivered", machine: "Studio Mac" } });
+    expect(sessionActivityWords(a, NOW)).toBe("Studio Mac isn't delivering · 5h");
+    expect(sessionActivityWords(sessionActivity({ row: { ...held, pending_since: null }, triggers: [], now: NOW }), NOW)).toBe("its machine isn't delivering");
+    expect(dormantWakeOf({ ...held, has_pending: false }, [], [], NOW).kind).toBe("claim");
+  });
+
+  test("a wake the server sees still speaks first", () => {
+    expect(dormantWakeOf({ ...held, parked_wake_kind: "worker", updated_at: NOW }, [], [], NOW)).toEqual({ kind: "worker" });
+  });
+});

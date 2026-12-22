@@ -1413,6 +1413,11 @@ export default defineSchema({
     // start a second one unless this is stale. Cleared when the sweep finishes.
     nav_prompts_backfill_started_at: v.optional(v.number()),
     has_pending_messages: v.optional(v.boolean()),
+    // While has_pending_messages: when the oldest message still undelivered was
+    // queued, and the oldest one a person wrote (lib/queueWait.ts). A queue
+    // from before the fields has neither.
+    pending_since: v.optional(v.number()),
+    person_waiting_since: v.optional(v.number()),
     // True while the conversation's newest message is a transient Claude Code
     // API/auth-error banner (see isApiErrorBanner). Cleared when a real turn
     // supersedes it. Gates the banner-cleanup scan in addMessages so the common
