@@ -20,7 +20,7 @@ import { SAFE_MODE_DENY_RULES, SAFE_MODE_MANDATE, definitionLaunchFlags } from "
 import { resolveAgentLaunch, type AgentDefinitionSpec } from "@codecast/shared/contracts";
 import { precheckFingerprint, runTriggerPrecheck } from "./precheckRunner.js";
 import { buildTriggerFrame } from "./triggerFrame.js";
-import { describeTriggerPrecheckFailure, judgeTriggerPrecheck, precheckMessageBlock, triggerFiringContinues, triggerFiringSource, triggerPrecheckApplies, triggerPrecheckMode, triggerLifecycleInstructions, STASHED_RUN_NOTE, TRIGGER_PRECHECK_STATE_ENV, type TriggerFiringSource, type TriggerPrecheckMode, type TriggerPrecheckResult } from "@codecast/shared/contracts";
+import { watchPrecheckDue, describeTriggerPrecheckFailure, judgeTriggerPrecheck, precheckMessageBlock, triggerFiringContinues, triggerFiringSource, triggerPrecheckApplies, triggerPrecheckMode, triggerLifecycleInstructions, STASHED_RUN_NOTE, TRIGGER_PRECHECK_STATE_ENV, type TriggerFiringSource, type TriggerPrecheckMode, type TriggerPrecheckResult } from "@codecast/shared/contracts";
 
 const ENRICHED_PATH = [process.env.PATH, "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].filter(Boolean).join(":");
 const _execAsync = promisify(exec);
@@ -48,12 +48,18 @@ const REGISTER_WAIT_MS = 30_000;
  *  late, the Union line's slot governor among them, 2026-10-26). */
 export const TRIGGER_STARVE_MS = 30 * 60_000;
 
-/** The due runs a poll may start: all of them with room; at "over", only the one that has waited longest, once it has
+/** The due runs a poll may start: all of them with room; at "over", gated watches plus the oldest other run, once it has
  *  waited TRIGGER_STARVE_MS. A run started so is unattended, so the governor confines it like any other. */
-export function startableDue<T extends { run_at?: number }>(due: readonly T[], admitted: boolean, now: number): T[] {
+export function startableDue<T extends { run_at?: number } & Parameters<typeof watchPrecheckDue>[0]>(due: readonly T[], admitted: boolean, now: number): T[] {
   if (admitted) return [...due];
-  const starved = due.filter((t) => t.run_at !== undefined && now - t.run_at >= TRIGGER_STARVE_MS);
-  return starved.sort((a, b) => a.run_at! - b.run_at!).slice(0, 1);
+  const starts: T[] = [];
+  let oldest: T | undefined;
+  for (const task of due) {
+    if (watchPrecheckDue(task)) starts.push(task);
+    else if (task.run_at !== undefined && now - task.run_at >= TRIGGER_STARVE_MS && task.run_at < (oldest?.run_at ?? Infinity)) oldest = task;
+  }
+  if (oldest) starts.push(oldest);
+  return starts;
 }
 
 // SAFE_MODE_MANDATE and SAFE_MODE_DENY_RULES live in agentLaunch.ts so a
@@ -322,14 +328,15 @@ export class TaskScheduler {
       const dueTasks = await this.syncService.getDueTasks(10);
       if (!dueTasks || dueTasks.length === 0) return;
 
-      // At "over" due runs stay due, up to TRIGGER_STARVE_MS (startableDue).
+      // At "over" only gated watches and the oldest starved run may start.
       const eligible = dueTasks.filter((t) => !this.running.has(t._id) && !this.starting.has(t._id) && this.canServeTask(t));
-      for (const task of startableDue(eligible, governor.admit("trigger"), Date.now())) {
+      const admitted = governor.admit("trigger");
+      for (const task of startableDue(eligible, admitted, Date.now())) {
         // Past the cap a run stays due for the next tick.
         if (this.starting.size >= MAX_STARTING) break;
         this.starting.add(task._id);
         starts.push(
-          this.executeTask(task)
+          this.executeTask(task, !admitted && watchPrecheckDue(task))
             .catch((err) => this.log(`Run start failed for task ${task._id}: ${err instanceof Error ? err.message : String(err)}`, "warn"))
             .finally(() => this.starting.delete(task._id)),
         );
@@ -359,8 +366,14 @@ export class TaskScheduler {
     let eligible: boolean;
     let reason: string;
     if (task.created_device_id) {
+      // A watch whose checkout disappeared must stay due so the server
+      // sees the outage instead of a fresh skip every interval.
       eligible = task.created_device_id === deviceId();
       reason = `created on device ${task.created_device_id.slice(0, 8)}, this is ${deviceId().slice(0, 8)}`;
+      if (eligible && watchPrecheckDue(task) && task.project_path && !fs.existsSync(task.project_path)) {
+        eligible = false;
+        reason = `its watch directory ${task.project_path} is missing`;
+      }
     } else if (task.originating_conversation_id) {
       // Injection tasks (--context current) only enqueue a message; the
       // server's device routing delivers it, so any daemon can enqueue. A gated
@@ -386,9 +399,9 @@ export class TaskScheduler {
   }
 
   /** Returns true when it started a fresh agent. */
-  private async executeTask(task: any): Promise<boolean> {
+  private async executeTask(task: any, requireWatch = false): Promise<boolean> {
     // A claim whose answer was lost may have landed: the server takes a retry from the lease holder as the same claim.
-    const claimed = await this.untilAnswered(`claim task ${task._id}`, () => this.syncService.claimTask(task._id, this.daemonId));
+    const claimed = await this.untilAnswered(`claim task ${task._id}`, () => this.syncService.claimTask(task._id, this.daemonId, requireWatch));
     if (!claimed) {
       this.log(`Failed to claim task ${task._id} (already claimed?)`);
       return false;

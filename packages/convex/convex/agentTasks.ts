@@ -25,7 +25,7 @@ import { restoreToInbox } from "./inboxFilters";
 import { resurfaceViewerTriageOnPin } from "./lib/viewerTriage";
 import { configuredCloudWakeHosts, getCloudWakeHostForConversation, wakeOfflineDevice } from "./cloudWake";
 import { enqueuePendingMessage } from "./pendingMessages";
-import { isHostedAgentType, triggerFiringSource, triggerFiringContinues, triggerFiringGated, describeTriggerPrecheckFailure, TRIGGER_PRECHECK_MESSAGE_CHARS, normalizeThreadState, runOwnerWakeOf, runParentOf, runResultThreadOf, formatScheduledTask, isChatTriggerEvent, isPageTriggerEvent, imessageFilterAdmits, type RunOutcome } from "@codecast/shared/contracts";
+import { isHostedAgentType, triggerFiringSource, triggerFiringContinues, watchPrecheckDue, triggerFiringGated, describeTriggerPrecheckFailure, TRIGGER_PRECHECK_MESSAGE_CHARS, normalizeThreadState, runOwnerWakeOf, runParentOf, runResultThreadOf, formatScheduledTask, isChatTriggerEvent, isPageTriggerEvent, imessageFilterAdmits, type RunOutcome } from "@codecast/shared/contracts";
 import { isOrgReviewFocusKey, type OrgReviewFocusKey } from "@codecast/shared/contracts/orgReview";
 import { ROLE_NEEDS_INPUT_SPEC, roleEventSpecsFor } from "./lib/orgRoutine";
 import { listOnlineDevices, parkedAccountResetAt, recoveryModeOf } from "./ccAccountsShared";
@@ -38,7 +38,7 @@ import { workspaceHasFeature } from "./lib/teamFeatureGuard";
 import { HOSTED_TITLE_MAX_CHARS } from "@codecast/shared/contracts/assistant";
 import { type TaskCtx, recordPrecheckSkip, rewriterOf, roleTriggerRunnerOf, handRoleTriggersToRunner, refreshArmedTriggerKind, patchTask, nextRecurringRun, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, tasksOriginatedBy, cancelTasksOriginatingFrom, reactivateTasksCanceledOnKill, projectRunsInline, scheduleProjectFire } from "./lib/agentTaskRows";
 import { claimRunSourceFields, triggerFrameFor, completedTaskRunFields, nextArmingAfterRun } from "./lib/roleRouteUp";
-import { DEFAULT_MAX_RETRIES, assertRoutineAllowed, HostedThreads, NewTaskArgs, insertTask, ensureRoleEventTrigger, assertPrecheckModeFits, triggerWorkspaceKey, storedEventFilter, requireProjectMayWatch } from "./lib/triggerInsert";
+import { DEFAULT_MAX_RETRIES, assertRoutineAllowed, HostedThreads, NewTaskArgs, insertTask, ensureRoleEventTrigger, assertWatchFits, assertPrecheckModeFits, triggerWorkspaceKey, storedEventFilter, requireProjectMayWatch } from "./lib/triggerInsert";
 export { refreshArmedTriggerKind, patchTask, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, cancelTasksOriginatingFrom, reactivateTasksCanceledOnKill }; // 10 min
 const LEASE_DURATION_MS = 5 * 60 * 1000; // 5 min
 
@@ -132,7 +132,7 @@ export async function applyActivate(ctx: TaskCtx, task: Doc<"agent_tasks">) {
     status: "scheduled",
     run_at: task.schedule_type === "recurring" && interval ? nextRecurringRun(task, Date.now()) : Date.now(),
     cadence_slot_at: undefined,
-    ...(task.precheck === "exit 1" ? { precheck: undefined } : {}),
+    ...(!task.watch && task.precheck === "exit 1" ? { precheck: undefined } : {}),
   });
   return true;
 }
@@ -284,12 +284,13 @@ async function notifyRunAttention(
   type: "task_completed" | "task_failed",
   detail: string,
   now: number,
-): Promise<void> {
+  overdue = false,
+): Promise<Id<"notifications"> | undefined> {
   const user = await ctx.db.get(task.user_id);
-  if (!user || user.notification_preferences?.task_activity === false) return;
+  if (!user || (!overdue && user.notification_preferences?.task_activity === false)) return;
   const link = conversationId ? undefined : `${process.env.SITE_URL || "https://codecast.sh"}/triggers/${task._id}`;
-  const message = `${detail.trim() || "Review this run and decide the next step."} — ${task.title}`;
-  const unread = await ctx.db.query("notifications")
+  const message = overdue ? `${task.title}. ${detail}` : `${detail.trim() || "Review this run and decide the next step."} — ${task.title}`;
+  const unread = overdue ? [] : await ctx.db.query("notifications")
     .withIndex("by_recipient_read", (q: any) => q.eq("recipient_user_id", task.user_id).eq("read", false))
     .collect();
   const existing = unread.find((n: any) => n.entity_id === String(task._id) &&
@@ -304,23 +305,24 @@ async function notifyRunAttention(
     recipient_user_id: task.user_id,
     type,
     message,
-    entity_id: String(task._id),
+    entity_id: overdue ? `watch:${task._id}` : String(task._id),
     conversation_id: conversationId,
     link,
     read: false,
     created_at: now,
     ...(held ? { quiet: true } : {}),
   });
-  if (!held && user.push_token && user.notifications_enabled) {
+  if (!held && user.notification_preferences?.task_activity !== false && user.push_token && user.notifications_enabled) {
     await enqueuePush(ctx as MutationCtx, {
       user,
       notification_id: notificationId,
       type,
-      title: type === "task_failed" ? "Run stopped — needs attention" : "Needs attention",
+      title: overdue ? "Watch overdue" : type === "task_failed" ? "Run stopped — needs attention" : "Needs attention",
       body: message,
       data: { type, taskId: task._id, conversationId, ...(link ? { url: link } : {}) },
     });
   }
+  return notificationId;
 }
 
 // How long a limit-parked run waits when no account reports a reset time, and
@@ -515,6 +517,7 @@ export const createTask = mutation({
     mode: v.optional(v.string()),
     max_runtime_ms: v.optional(v.number()),
     max_retries: v.optional(v.number()),
+    watch: v.optional(v.boolean()),
     precheck: v.optional(v.string()),
     precheck_mode: v.optional(precheckModeValidator),
     // `--spawn --wake`: a clean report wakes the session that armed the
@@ -957,16 +960,20 @@ export const getDueTasks = query({
 
     const limit = args.limit || 5;
     const perDevice = new Map<string, number>();
+    // Separate windows keep a backlog of held runs from hiding a watch,
+    // and watches with missing directories from hiding ordinary runs.
+    const watchesPerDevice = new Map<string, number>();
     const dueTasks = [];
     for (const task of tasks) {
       if (task.status !== "scheduled" || task.user_id !== auth.userId || task.run_at === undefined || !(task.run_at <= now)) continue;
       const device = task.created_device_id ?? "";
-      const taken = perDevice.get(device) ?? 0;
+      const window = watchPrecheckDue(task) ? watchesPerDevice : perDevice;
+      const taken = window.get(device) ?? 0;
       if (taken >= limit) continue;
       if (await cloudTriggerConversation(ctx, task)) continue;
       if (await roleTriggerHeld(ctx, task)) continue;
       if (projectRunsInline(task)) continue;
-      perDevice.set(device, taken + 1);
+      window.set(device, taken + 1);
       dueTasks.push(task);
     }
     return dueTasks;
@@ -975,6 +982,7 @@ export const getDueTasks = query({
 
 export const claimTask = mutation({
   args: {
+    require_watch: v.optional(v.boolean()),
     api_token: v.string(),
     task_id: v.id("agent_tasks"),
     daemon_id: v.string(),
@@ -985,6 +993,7 @@ export const claimTask = mutation({
 
     const task = await ctx.db.get(args.task_id);
     if (!task || task.user_id !== auth.userId) return null;
+    if (args.require_watch && !watchPrecheckDue(task)) return null;
     // The lease holder claiming again inside its first lease is retrying a claim whose answer it never got (a bad
     // link): the claim landed, so hand it the firing it holds, unchanged (ct-92447).
     if (isUnansweredClaimRetry(task, args.daemon_id, Date.now())) return { ...task };
@@ -2084,6 +2093,7 @@ type TaskUpdateArgs = {
   agent_definition?: string;
   project_path?: string;
   max_runtime_ms?: number;
+  watch?: boolean;
   precheck?: string;
   /** "exit" (or "") goes back to reading the exit code. */
   precheck_mode?: string;
@@ -2120,6 +2130,7 @@ const EDITABLE_FIELDS = [
   "agent_definition",
   "project_path",
   "max_runtime_ms",
+  "watch",
   "precheck",
   "precheck_mode",
   "role_focus",
@@ -2146,6 +2157,7 @@ function snapshotEditable(task: Doc<"agent_tasks">) {
     project_path: task.project_path,
     status: task.status,
     max_runtime_ms: task.max_runtime_ms,
+    watch: task.watch,
     precheck: task.precheck,
     precheck_mode: task.precheck_mode,
     role_focus: task.role_focus,
@@ -2185,7 +2197,7 @@ const RUNNING_SAFE_FIELDS: ReadonlySet<string> = new Set(["interval_ms", "preche
 // account rewriterOf names. The server's own rewrites of a role's routines
 // (a prompt brought up to date) are not a person's and pass.
 const RUN_FIELD_WORDS: Partial<Record<(typeof EDITABLE_FIELDS)[number], string>> = {
-  precheck: "precheck", precheck_mode: "precheck", originating_conversation_id: "the session it runs in", target_conversation_id: "the thread it posts to",
+  watch: "watch priority", precheck: "precheck", precheck_mode: "precheck", originating_conversation_id: "the session it runs in", target_conversation_id: "the thread it posts to",
   prompt: "prompt", agent_type: "agent", model: "model", agent_definition: "agent definition", project_path: "checkout", mode: "permissions",
   created_device_id: "machine",
 };
@@ -2235,6 +2247,7 @@ export async function applyTaskUpdate(
   if (args.agent_definition !== undefined) patch.agent_definition = args.agent_definition || undefined;
   if (args.project_path !== undefined) patch.project_path = args.project_path || undefined;
   if (args.max_runtime_ms !== undefined) patch.max_runtime_ms = args.max_runtime_ms;
+  if (args.watch !== undefined) patch.watch = args.watch || undefined;
   // "" removes the gate — `cast trigger update tr-42 --precheck ""`.
   if (args.precheck !== undefined) patch.precheck = args.precheck.trim() || undefined;
   // Removing the gate removes how it was read, and a trigger with no gate has no mode to set.
@@ -2335,6 +2348,7 @@ export async function applyTaskUpdate(
     if (wall && "run_at" in patch) patch.run_at = wall.run_at;
   }
 
+  assertWatchFits({ ...task, ...patch });
   // Which editable fields actually differ. The display_* resets ride along
   // with a prompt change but aren't edits themselves, so they never appear in
   // the audit line. event_filter is the one object field — compare by value.
@@ -2383,6 +2397,7 @@ const TASK_UPDATE_ARG_VALIDATORS = {
   agent_definition: v.optional(v.string()),
   project_path: v.optional(v.string()),
   max_runtime_ms: v.optional(v.number()),
+  watch: v.optional(v.boolean()),
   precheck: v.optional(v.string()),
   precheck_mode: v.optional(v.string()),
   // null clears; absent keeps. The CLI sends refs (--for/--thread) and the
@@ -2634,13 +2649,19 @@ export const reclaimStaleTasks = internalMutation({
       .withIndex("by_status_run_at", (q) => q.eq("status", "running"))
       .collect();
 
+    const dueWatches = await ctx.db.query("agent_tasks")
+      .withIndex("by_watch_status_run_at", (q) => q.eq("watch", true).eq("status", "scheduled").gt("run_at", 0).lt("run_at", now))
+      .collect();
     let reclaimed = 0;
     for (const task of runningTasks) {
       if (task.lease_expires_at && task.lease_expires_at < now) {
         // The device the trigger is bound to stopped beating (a laptop asleep, a machine offline): its daemon holds
         // the run and renews the lease when it wakes, and nothing else may serve the trigger. Wait for it; a re-fire
         // would duplicate the run on wake, and counting the lapse retired healthy triggers (ct-92447).
-        if (await boundDeviceAway(ctx, task, now)) continue;
+        if (await boundDeviceAway(ctx, task, now)) {
+          if (task.watch) dueWatches.push(task);
+          continue;
+        }
         // A lease lapses when the daemon that held it stopped renewing, most
         // often because it restarted mid-run and lost the run's monitor. The
         // run itself may be over: its agent exited (stopped) or parked at a
@@ -2652,6 +2673,7 @@ export const reclaimStaleTasks = internalMutation({
         // daemon restart). That firing is lost, not failed: it fires again and never counts toward retiring the
         // trigger (ct-92447: tr-4693 and tr-4820 retired while their prechecks ran fine).
         if (!runConv) {
+          if (task.watch) dueWatches.push(task);
           await patchTask(ctx, task, {
             status: "scheduled",
             ...offCadence(task, now),
@@ -2703,6 +2725,15 @@ export const reclaimStaleTasks = internalMutation({
           }
         }
       }
+    }
+
+    // Include a lost claim and a lease stranded on an offline machine. A
+    // finished run settled above is evidence the watch actually ran.
+    for (const task of dueWatches) {
+      if (task.watch_alert_id || !task.run_at || !task.interval_ms || now - task.run_at <= 3 * task.interval_ms) continue;
+      const detail = `Watch ${task.short_id ?? "trigger"} is more than three intervals overdue. Check its machine and project directory.`;
+      const watch_alert_id = await notifyRunAttention(ctx, task, task.originating_conversation_id ?? task.created_by_conversation_id, "task_failed", detail, now, true);
+      if (watch_alert_id) await ctx.db.patch(task._id, { watch_alert_id });
     }
 
     return reclaimed;

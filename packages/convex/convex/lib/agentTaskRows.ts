@@ -35,6 +35,13 @@ export async function patchTask(ctx: TaskCtx, task: Doc<"agent_tasks">, patch: R
   if ("originating_conversation_id" in patch) {
     patch = { ...patch, hosted_home: await hostedHomeStamp(ctx, patch.originating_conversation_id) };
   }
+  // A claim can be lost before the shell starts. Only evidence of a run or
+  // disabling the watch closes the outage, even if the owner already read it.
+  if (task.watch_alert_id && (patch.last_run_at || patch.last_precheck_skip_at || patch.last_run_session_uuid || ("watch" in patch && !patch.watch))) {
+    const alert = await ctx.db.get(task.watch_alert_id);
+    if (alert && !alert.read) await ctx.db.patch(alert._id, { read: true });
+    patch = { ...patch, watch_alert_id: undefined };
+  }
   await ctx.db.patch(task._id, patch);
   if (task.originating_conversation_id) await refreshArmedTriggerKind(ctx, task.originating_conversation_id);
   // A run session the schedule now names as its last: the schedule's link must never dangle (a temporary session is made permanent).
