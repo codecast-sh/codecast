@@ -1,9 +1,9 @@
 // The sections of the agent instructions (snippets.ts) that take a change
 // through its gates: workflows and flows, the typecheck a flow's "check"
 // segment runs, the pull request a change is reviewed on, and the decision a
-// person answers at an approval gate, and the publish guide's reference text.
-// In their own module so snippets.ts stays
-// under its line pin; snippets.ts re-exports them.
+// person answers at an approval gate. The publish guide's reference text is
+// here too. In their own module so snippets.ts stays under its line pin;
+// snippets.ts re-exports them.
 
 import type { SectionSpec } from "./snippets";
 

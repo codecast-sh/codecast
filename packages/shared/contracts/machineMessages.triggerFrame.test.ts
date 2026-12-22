@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { formatScheduledTask, parseScheduledTask, type ScheduledTaskFrame } from "./machineMessages";
+import { formatScheduledTask, parseScheduledTask, reportedWorkIds, type ScheduledTaskFrame } from "./machineMessages";
 
 describe("the trigger run frame", () => {
   test("a role's run carries its card and the waiting session, and reads back whole", () => {
@@ -44,5 +44,13 @@ describe("the trigger run frame", () => {
       body: "Read the result with cast read <id> and act on it.",
     };
     expect(parseScheduledTask(formatScheduledTask(frame))).toEqual(frame);
+  });
+
+  test("a wake names the workers it reports on, and a run with none names no work", () => {
+    const worker = { title: "Call action timing", why: "done", since: 7, state: "Done" };
+    const wake = formatScheduledTask({ title: "2 workers settled", workers: [{ ...worker, short_id: "jx75tw6" }, { ...worker, short_id: "jx7b2kd" }], body: "Read them." });
+    expect(reportedWorkIds(wake)).toEqual(["jx75tw6", "jx7b2kd"]);
+    expect(reportedWorkIds(formatScheduledTask({ title: "T", body: "B" }))).toEqual([]);
+    expect(reportedWorkIds("a person typed this")).toEqual([]);
   });
 });

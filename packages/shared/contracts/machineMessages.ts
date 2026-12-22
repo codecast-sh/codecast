@@ -1,4 +1,5 @@
 import { isContextRecoveryPrompt } from "./handoffPrompt";
+import { parseScheduledTask } from "./roleCard";
 export { roleCardInitiativeLine, roleCardLines, roleCardPersonLine, type RoleCard, type RoleCardInitiative, type RoleCardPerson } from "./roleCard";
 // The summary Claude Code writes when it compacts a conversation, synced as a
 // user-role row. It covers everything before it, so a transcript rebuilt from
