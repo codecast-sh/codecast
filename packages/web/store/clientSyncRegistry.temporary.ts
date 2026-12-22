@@ -10,6 +10,9 @@ export const TEMPORARY_SYNC_COLLECTIONS = {
     persistence: { kind: "collection", key: "temporarySessions" },
     hydration: { phase: "deferred" },
     localFirst: true,
+    // Delete now paints its own guess of both times (now, and a day on). The server's differ by the round trip, so an auto lock on them
+    // would never see its echo and keep the first painted pair through a revival and a second expiry: the server's times replace them.
+    unprotectedFields: ["expired_at", "delete_at"],
     writtenBy: ["sessionDelete"],
     feeds: ["sessionDelete.listTemporary"],
   },

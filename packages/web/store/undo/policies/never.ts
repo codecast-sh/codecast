@@ -245,6 +245,8 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
   dismissTemporaryNotice: READ_STATE,
   setTemporaryIdle: SETTINGS,
   setStubTemporary: DRAFT,
+  stampPostCreateTemporary: DRAFT,
+  clearPostCreateTemporary: DRAFT,
   handOffToPhone: never("handoff: a session queued for the phone is replaced by the next handoff, nothing here to take back"),
   updateClientDismissed: READ_STATE,
   markSessionSeen: READ_STATE,

@@ -33,7 +33,7 @@ export async function startFireAndForgetFrom(stubId: string, text: string, image
     const opts = createOptionsFromStub(store, stubId, { firstMessage: { content: text, clientId: "" } });
     const sessionId = freshSessionId();
     // The composer's Temporary switch counts here too: the create is private (createOptionsFromStub) and the new session is marked once it has an id.
-    const created = startedTemporary(store, row, store.createSession({
+    const created = startedTemporary(store, row, sessionId, store.createSession({
       ...opts,
       session_id: sessionId,
       fire_and_forget: true,

@@ -400,7 +400,7 @@ import { createRepoIconsSlice, type RepoIconsSliceActions } from "./repoIconsSli
 import { createProjectRepoLinksSlice, type ProjectRepoLinksSliceActions } from "./projectRepoLinksSlice";
 import { createVoiceSettingsSlice, type VoiceSettingsSliceActions, type VoiceSettingsSliceState } from "./voiceSettingsSlice";
 import { createPhoneSettingsSlice, type PhoneSettingsSliceActions, type PhoneSettingsSliceState } from "./phoneSettingsSlice";
-import { createTemporarySlice, startedTemporary, type TemporarySettingsState, type TemporarySliceActions } from "./temporarySlice";
+import { createTemporarySlice, resumePostCreateTemporary, startedTemporary, type TemporarySettingsState, type TemporarySliceActions } from "./temporarySlice";
 import { createLineWorkflowSlice, type LineWorkflowSliceActions } from "./lineWorkflowSlice";
 import { createLineSlice, type LineSliceActions } from "./lineSlice";
 import { createPrioritiesSlice, type PrioritiesSliceActions } from "./prioritiesSlice";
@@ -698,6 +698,9 @@ export type InboxSession = ToolBlockerRow & {
   _fireAndForget?: boolean;
   // Local only: the composer's Temporary switch (components/temporary); the create makes the session temporary.
   _temporary?: boolean;
+  // Local only: the Temporary switch's intent, on the new session's own row until its create has a real id and the mark is sent
+  // (like _postCreateBucketId, it survives a parked create and a reload).
+  _postCreateTemporary?: boolean;
   // Local-only recovery metadata for a cross-agent continuation. The server
   // represents it as parent_conversation_id (not forked_from), but a stranded
   // stub must still reissue forkFromMessage with target_agent_type rather than
@@ -3060,6 +3063,7 @@ export const SESSIONS_PRESERVE_FIELDS: readonly string[] = [
   ...INBOX_FACT_FIELDS,
   // Local-only post-create intent, preserved across the stub→real rekey.
   "_postCreateBucketId",
+  "_postCreateTemporary",
 ];
 
 // The projection STAMP fields, stripped from every sessions row channel before
@@ -9154,6 +9158,7 @@ function scheduleResolvedSessionContinuations(
         // through a named durable action (the old raw _dispatch could vanish).
         const state = useInboxStore.getState();
         resumePostCreateBucketIntentFor(convexId);
+        resumePostCreateTemporary(state as any, convexId);
         const prefix = `conversations:${convexId}:`;
         const fields: Record<string, any> = {};
         for (const [key, entry] of Object.entries(state.pending || {})) {
@@ -12985,7 +12990,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
           : {}),
       });
     }
-    return startedTemporary(s, cur, s.createSession(createOptionsFromStub(s, stubId, fallback)));
+    return startedTemporary(s, cur, stubId, s.createSession(createOptionsFromStub(s, stubId, fallback)));
   },
 
   // Optimistic session creation, shared by every new-session entry point (the
@@ -14667,7 +14672,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
       ...Object.keys(state.conversations),
     ]);
     for (const id of ids) {
-      if (isConvexId(id)) resumePostCreateBucketIntentFor(id);
+      if (isConvexId(id)) { resumePostCreateBucketIntentFor(id); resumePostCreateTemporary(state as any, id); }
     }
   },
 
@@ -16794,7 +16799,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   // Settings › Voice and Settings › Phone (voiceSettingsSlice, phoneSettingsSlice).
   ...createVoiceSettingsSlice(),
   ...createPhoneSettingsSlice(),
-  ...createTemporarySlice(),
+  ...createTemporarySlice({ leaveSelection: (draft, id) => { const next = sessionPastRemoved(draft, [id]); if (next !== undefined) advanceSelection(draft, next); } }),
 
   // =====================
   // SELECTORS

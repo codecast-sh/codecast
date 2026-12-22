@@ -6,7 +6,7 @@ import { toast } from "sonner";
 import { tActive } from "@codecast/shared/i18n";
 import { asyncAction, isParkedDispatchError, sync } from "./mutativeMiddleware";
 import { isConvexId } from "../lib/entityLinks";
-import { serverErrorText } from "../lib/errorCause";
+import { temporaryErrorText } from "../lib/temporaryErrors";
 import type { DeleteNowOutcome } from "./temporaryDelete";
 import { DEFAULT_TEMPORARY_IDLE_MS, type TemporaryRow } from "@codecast/shared/contracts/temporarySessions";
 
@@ -32,6 +32,9 @@ export type TemporarySliceActions = {
   /** Take Delete now's paint back for a refusal the server answered: busy puts the session back on its clock, permanent turns its row
    *  into the notice of what kept it. Written by `settledDeleteNow`, never dispatched. */
   settleDeleteNow: (id: string, outcome: DeleteNowOutcome) => void;
+  /** The Temporary switch's intent on a new session's own row, kept until its create has a real id and the mark has been sent. */
+  stampPostCreateTemporary: (id: string) => void;
+  clearPostCreateTemporary: (id: string) => void;
   /** Dismiss the one-line notice of a session that turned ordinary by itself. */
   dismissTemporaryNotice: (id: string) => Promise<unknown>;
   /** How long a temporary session may sit idle before it expires. */
@@ -45,22 +48,54 @@ function setHidden(d: Draft, id: string, at: number | null) {
   for (const table of [d.sessions, d.conversations]) if (table[id]) table[id].temporary_expired_at = at;
 }
 
-/** A new-session stub whose Temporary switch is on: once its create has a real conversation id, the session is marked temporary
- *  (the server refuses one that is not private, which a session started here is not asked to be: the mark makes it private). A
- *  create that never lands leaves an ordinary session, and a refusal says so. Returns `created` unchanged. */
-export function startedTemporary<T>(store: Pick<TemporarySliceActions, "markTemporary">, stub: { _temporary?: boolean } | undefined, created: Promise<T>): Promise<T> {
-  return stub?._temporary ? markWhenCreated(store, created) : created;
+let reportMarkFailure: (error: unknown) => void = (error) => {
+  toast.error(tActive("Could not make this session temporary: {reason}", { reason: temporaryErrorText(error) }));
+};
+
+/** Where a refused mark after a create is told: a toast on the web, and the phone, which mounts no toaster, registers an alert. */
+export function setTemporaryMarkFailureReporter(report: (error: unknown) => void): void {
+  reportMarkFailure = report;
 }
 
-/** The same mark for a caller that holds the create's promise itself (the phone's sheet): once it resolves to a real id, mark it. */
-export function markWhenCreated<T>(store: Pick<TemporarySliceActions, "markTemporary">, created: Promise<T>): Promise<T> {
-  void created
-    .then((id) => (typeof id === "string" && isConvexId(id) ? store.markTemporary(id) : undefined))
-    .catch((error: unknown) => { if (!isParkedDispatchError(error)) toast.error(tActive("Could not make this session temporary: {reason}", { reason: serverErrorText(error) })); });
+const marking = new Set<string>();
+
+/** Mark a session whose create has landed, once however many paths arrive at its real id (the create's own answer, the rekey, a reload).
+ *  The intent on its row is spent either way: a refusal is told to the person, and a parked mark rides the outbox on its own. */
+export async function markPostCreate(store: Pick<TemporarySliceActions, "markTemporary" | "clearPostCreateTemporary">, id: string): Promise<void> {
+  if (!isConvexId(id) || marking.has(id)) return;
+  marking.add(id);
+  try {
+    await store.markTemporary(id);
+  } catch (error) {
+    if (!isParkedDispatchError(error)) reportMarkFailure(error);
+  } finally {
+    marking.delete(id);
+    store.clearPostCreateTemporary(id);
+  }
+}
+
+/** The intent still on a session's row once its real id is known (a create that was parked in the outbox, or a reload in between). */
+export function resumePostCreateTemporary(store: Pick<TemporarySliceActions, "markTemporary" | "clearPostCreateTemporary"> & { sessions: Record<string, any>; conversations: Record<string, any> }, id: string): void {
+  if (!isConvexId(id)) return;
+  if (store.sessions[id]?._postCreateTemporary || store.conversations[id]?._postCreateTemporary) void markPostCreate(store, id);
+}
+
+/** A new-session stub whose Temporary switch is on: the intent goes on the session's own row, which carries it through the rekey and a
+ *  reload, and once its create has a real conversation id the session is marked temporary (it was created private, so the mark holds).
+ *  `created` is returned unchanged. */
+export function startedTemporary<T>(store: Pick<TemporarySliceActions, "markTemporary" | "stampPostCreateTemporary" | "clearPostCreateTemporary">, stub: { _temporary?: boolean } | undefined, sessionId: string, created: Promise<T>): Promise<T> {
+  return stub?._temporary ? markWhenCreated(store, sessionId, created) : created;
+}
+
+/** The same for a caller that holds the create's promise itself (the phone's sheet). A create that is parked in the outbox rejects
+ *  here, and the mark then waits on the row's intent for the real id (resumePostCreateTemporary). */
+export function markWhenCreated<T>(store: Pick<TemporarySliceActions, "markTemporary" | "stampPostCreateTemporary" | "clearPostCreateTemporary">, sessionId: string, created: Promise<T>): Promise<T> {
+  store.stampPostCreateTemporary(sessionId);
+  void created.then((id) => (typeof id === "string" ? markPostCreate(store, id) : undefined), () => undefined);
   return created;
 }
 
-export function createTemporarySlice(): TemporarySliceActions {
+export function createTemporarySlice(deps: { leaveSelection: (draft: any, id: string) => void }): TemporarySliceActions {
   return {
     markTemporary: asyncAction(function (this: Draft, id: string) {
       if (this.temporarySessions[id]) return;
@@ -77,6 +112,8 @@ export function createTemporarySlice(): TemporarySliceActions {
       row.phase = "expired";
       row.expired_at = now;
       row.delete_at = now + GRACE_MS;
+      // Gone from the lists, so the conversation on screen moves on, as Delete for good does.
+      deps.leaveSelection(this, id);
       setHidden(this, id, now);
     }) as unknown as TemporarySliceActions["deleteTemporaryNow"],
     settleDeleteNow: sync(function (this: Draft, id: string, outcome: DeleteNowOutcome) {
@@ -92,6 +129,12 @@ export function createTemporarySlice(): TemporarySliceActions {
       }
       setHidden(this, id, null);
     }) as unknown as TemporarySliceActions["settleDeleteNow"],
+    stampPostCreateTemporary: sync(function (this: Draft, id: string) {
+      for (const table of [this.sessions, this.conversations]) if (table[id]) table[id]._postCreateTemporary = true;
+    }) as unknown as TemporarySliceActions["stampPostCreateTemporary"],
+    clearPostCreateTemporary: sync(function (this: Draft, id: string) {
+      for (const table of [this.sessions, this.conversations]) if (table[id]?._postCreateTemporary) delete table[id]._postCreateTemporary;
+    }) as unknown as TemporarySliceActions["clearPostCreateTemporary"],
     dismissTemporaryNotice: asyncAction(function (this: Draft, id: string) {
       delete this.temporarySessions[id];
     }) as unknown as TemporarySliceActions["dismissTemporaryNotice"],

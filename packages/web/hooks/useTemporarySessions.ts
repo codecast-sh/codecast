@@ -41,7 +41,7 @@ export function useTemporaryMark(conversationId: string | undefined | null): Tem
   return useMemo(() => {
     if (!row) return null;
     const expiresAt = temporaryExpiresAt(lastActive, row.created_at, idleMs);
-    return { row, expiresAt, line: temporaryStateLine(t, row, expiresAt, now) };
+    return { row, expiresAt, line: temporaryStateLine(t, row, expiresAt, now, idleMs) };
   }, [row, lastActive, idleMs, now, t]);
 }
 

@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { createOptionsFromStub, useInboxStore } from "../inboxStore";
-import { startedTemporary } from "../temporarySlice";
+import { markWhenCreated, setTemporaryMarkFailureReporter, startedTemporary } from "../temporarySlice";
 import { settledDeleteNow } from "../temporaryDelete";
+import { declareViewNav } from "../viewNav";
 import type { TemporaryRow } from "@codecast/shared/contracts/temporarySessions";
 
 // The controls of a temporary session in the store: each paints the draft in the same tick and rides dispatch to the side effect
@@ -11,6 +12,9 @@ const ID = "k17temporaryconversationid000000";
 const row = (over: Partial<TemporaryRow> = {}): TemporaryRow => ({ _id: ID, conversation_id: ID, phase: "active", created_at: 1000, ...over });
 const st = () => useInboxStore.getState();
 const tick = () => new Promise((r) => setTimeout(r, 0));
+const intent = () => ({ stampPostCreateTemporary: () => {}, clearPostCreateTemporary: () => {} });
+const later = async () => { for (let i = 0; i < 12; i++) await tick(); };
+const open = (id: string | null) => { declareViewNav("gesture"); useInboxStore.setState({ currentSessionId: id } as any); };
 
 describe("temporary sessions in the store", () => {
   const owner = {};
@@ -128,20 +132,20 @@ describe("temporary sessions in the store", () => {
 
   it("a stub with its Temporary switch on is marked once its create lands, and one without is left alone", async () => {
     const marked: string[] = [];
-    const store = { markTemporary: async (id: string) => { marked.push(id); } };
-    expect(await startedTemporary(store, { _temporary: true }, Promise.resolve(ID))).toBe(ID);
+    const store = { ...intent(), markTemporary: async (id: string) => { marked.push(id); } };
+    expect(await startedTemporary(store, { _temporary: true }, ID, Promise.resolve(ID))).toBe(ID);
     await tick();
     expect(marked).toEqual([ID]);
-    await startedTemporary(store, {}, Promise.resolve("k17other"));
-    await startedTemporary(store, undefined, Promise.resolve("k17other"));
+    await startedTemporary(store, {}, "stub1", Promise.resolve("k17other"));
+    await startedTemporary(store, undefined, "stub2", Promise.resolve("k17other"));
     await tick();
     expect(marked).toEqual([ID]);
   });
 
   it("a create that fails marks nothing, and the stub switch is local to a stub", async () => {
     const marked: string[] = [];
-    const store = { markTemporary: async (id: string) => { marked.push(id); } };
-    await expect(startedTemporary(store, { _temporary: true }, Promise.reject(new Error("no")))).rejects.toThrow("no");
+    const store = { ...intent(), markTemporary: async (id: string) => { marked.push(id); } };
+    await expect(startedTemporary(store, { _temporary: true }, "stub3", Promise.reject(new Error("no")))).rejects.toThrow("no");
     expect(marked).toEqual([]);
     useInboxStore.setState({ sessions: { stubabc: { _id: "stubabc" } } } as any);
     st().setStubTemporary("stubabc", true);
@@ -151,6 +155,99 @@ describe("temporary sessions in the store", () => {
     useInboxStore.setState({ sessions: { [ID]: { _id: ID } } } as any);
     st().setStubTemporary(ID, true);
     expect((st().sessions[ID] as any)._temporary).toBeUndefined();
+  });
+});
+
+describe("the Temporary choice of a create that is parked", () => {
+  const STUB = "parkedstub1";
+  const owner = {};
+  let calls: Array<{ action: string; args: any[] }>;
+  beforeEach(() => {
+    calls = [];
+    useInboxStore.setState({ temporarySessions: {}, pending: {}, sessions: { [STUB]: { _id: STUB, session_id: STUB, agent_type: "claude_code" } }, conversations: {} } as any);
+    st()._setDispatch(async (action: string, args: any[]) => { calls.push({ action, args }); return null; }, { owner });
+  });
+  afterEach(() => { st()._clearDispatch(owner); setTemporaryMarkFailureReporter(() => {}); });
+
+  it("is kept on the row when the create does not answer, and marks the session once the real id arrives", async () => {
+    const parked = markWhenCreated(st(), STUB, Promise.reject(new Error("parked")));
+    await expect(parked).rejects.toThrow("parked");
+    await later();
+    expect((st().sessions[STUB] as any)._postCreateTemporary).toBe(true);
+    expect(calls.filter((c) => c.action === "markTemporary")).toEqual([]);
+    st().resolveSessionId(STUB, ID);
+    await later();
+    expect(calls.filter((c) => c.action === "markTemporary")).toEqual([{ action: "markTemporary", args: [ID] }]);
+    expect(st().temporarySessions[ID]).toMatchObject({ phase: "active" });
+    expect((st().sessions[ID] as any)._postCreateTemporary).toBeUndefined();
+  });
+
+  it("marks once when the create's answer and the rekey both arrive", async () => {
+    await markWhenCreated(st(), STUB, Promise.resolve(ID));
+    st().resolveSessionId(STUB, ID);
+    await later();
+    expect(calls.filter((c) => c.action === "markTemporary")).toHaveLength(1);
+  });
+
+  it("tells a refused mark through the registered reporter and still spends the intent", async () => {
+    const told: unknown[] = [];
+    setTemporaryMarkFailureReporter((e) => told.push(e));
+    st()._clearDispatch(owner);
+    st()._setDispatch(async () => { throw new Error("[CONVEX M(dispatch:dispatch)] Uncaught Error: Only a private session can be temporary"); }, { owner });
+    await markWhenCreated(st(), STUB, Promise.resolve(ID));
+    st().resolveSessionId(STUB, ID);
+    await later();
+    expect(told).toHaveLength(1);
+    expect(String(told[0])).toMatch(/Only a private session/);
+    expect((st().sessions[ID] as any)?._postCreateTemporary).toBeUndefined();
+    expect(st().temporarySessions[ID]).toBeUndefined();
+  });
+});
+
+describe("the times of an expired session", () => {
+  const owner = {};
+  afterEach(() => st()._clearDispatch(owner));
+
+  it("are the server's once they arrive, through a revival and a second expiry", async () => {
+    st()._setDispatch(async () => ({ status: "expired" }), { owner });
+    useInboxStore.setState({ temporarySessions: { [ID]: row() }, pending: {}, sessions: { [ID]: { _id: ID } }, conversations: { [ID]: { _id: ID } } } as any);
+    await st().deleteTemporaryNow(ID);
+    const painted = st().temporarySessions[ID].delete_at!;
+    const first = painted + 3_000;
+    st().syncTable("temporarySessions", [row({ phase: "expired", expired_at: first - 24 * 60 * 60_000, delete_at: first })] as any);
+    expect(st().temporarySessions[ID].delete_at).toBe(first);
+    st().syncTable("temporarySessions", [row({ phase: "active" })] as any);
+    expect(st().temporarySessions[ID].phase).toBe("active");
+    const second = first + 6 * 60 * 60_000;
+    st().syncTable("temporarySessions", [row({ phase: "expired", expired_at: second - 24 * 60 * 60_000, delete_at: second })] as any);
+    expect(st().temporarySessions[ID].delete_at).toBe(second);
+  });
+});
+
+describe("Delete now on the session that is open", () => {
+  const OTHER = "k17otherconversationid0000000";
+  const owner = {};
+  afterEach(() => st()._clearDispatch(owner));
+
+  it("moves the selection on at once, as Delete for good does", async () => {
+    st()._setDispatch(async () => ({ status: "expired" }), { owner });
+    const rows = (id: string, at: number) => ({ _id: id, session_id: id, title: id, agent_type: "claude_code", updated_at: at, started_at: at, message_count: 3, is_idle: true });
+    useInboxStore.setState({
+      temporarySessions: { [ID]: row() }, pending: {},
+      sessions: { [ID]: rows(ID, 2000), [OTHER]: rows(OTHER, 1000) }, conversations: { [ID]: { _id: ID }, [OTHER]: { _id: OTHER } },
+    } as any);
+    open(ID);
+    const write = st().deleteTemporaryNow(ID);
+    expect(st().currentSessionId).not.toBe(ID);
+    await write;
+  });
+
+  it("leaves the selection alone when another session is open", async () => {
+    st()._setDispatch(async () => ({ status: "expired" }), { owner });
+    useInboxStore.setState({ temporarySessions: { [ID]: row() }, pending: {}, sessions: { [ID]: { _id: ID }, [OTHER]: { _id: OTHER } }, conversations: {} } as any);
+    open(OTHER);
+    await st().deleteTemporaryNow(ID);
+    expect(st().currentSessionId).toBe(OTHER);
   });
 });
 
