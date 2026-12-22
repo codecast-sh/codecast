@@ -284,6 +284,8 @@ export function publishVoiceMirror(): void {
       phase: call?.phase ?? "idle",
       muted: call?.muted !== false,
       micDenied: !!call?.micDenied,
+      stalled: !!call?.stalled,
+      error: call?.error ?? null,
       camera: !!call?.camera,
       speaking: call?.speaking ?? [],
       cameras: cameraIdentities(),
@@ -403,6 +405,10 @@ function callState(): CallState {
  */
 export function walkieCallState(): CallState & {
   micDenied: boolean;
+  /** A join taking longer than a join takes, and why a join failed (both off
+   *  the call slice): the card says each in words. */
+  stalled: boolean;
+  error: string | null;
   camera: boolean;
   speaking: string[];
   cameras: string[];
@@ -425,6 +431,8 @@ export function walkieCallState(): CallState & {
       phase: mirroredCall.phase,
       muted: mirroredCall.muted,
       micDenied: mirroredCall.micDenied,
+      stalled: !!mirroredCall.stalled,
+      error: mirroredCall.error ?? null,
       camera: !!mirroredCall.camera,
       speaking: mirroredCall.speaking ?? EMPTY_SPEAKING,
       cameras: mirroredCall.cameras ?? EMPTY_SPEAKING,
@@ -438,6 +446,8 @@ export function walkieCallState(): CallState & {
     phase: call?.phase ?? "idle",
     muted: call?.muted !== false,
     micDenied: !!call?.micDenied,
+    stalled: !!call?.stalled,
+    error: call?.error ?? null,
     camera: !!call?.camera,
     speaking: call?.speaking ?? EMPTY_SPEAKING,
     cameras: cameraIdentities(),

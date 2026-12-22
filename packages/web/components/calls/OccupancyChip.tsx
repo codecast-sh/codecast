@@ -7,6 +7,8 @@ import { Headphones, Link2 } from "lucide-react";
 import { useInboxStore, useTrackedStore } from "../../store/inboxStore";
 import { joinCall } from "../../lib/calls/actions";
 import { requestHuddleStart } from "../../lib/calls/huddleStart";
+import { roomPresence, roomRoster } from "../../lib/calls/roomPresence";
+import { useT } from "../../hooks/useI18n";
 import { guestDisplayName, parseRoomKey, sessionRoomKey, type ChannelBuzz } from "@codecast/shared/contracts";
 import { useGuestsWaiting } from "../../hooks/useLiveRooms";
 import { AvatarImg } from "../../lib/avatarCache";
@@ -79,7 +81,7 @@ export function OccupancyChip({
   compact?: boolean;
 }) {
   const s = useTrackedStore([
-    (st: any) => st.callOccupancy[roomKey],
+    (st: any) => roomRoster(st, roomKey),
     (st: any) => st.call.roomKey === roomKey,
   ]);
   // A burst joins a room exactly the way a huddle does, so without this the DM
@@ -89,7 +91,7 @@ export function OccupancyChip({
   // this stands down while the room is held as a burst and comes back the
   // moment the row's links say it became a call.
   const burst = useFaceRowSelect(useCallback((row: FaceRow) => roomHeldAsBurst(roomKey, row), [roomKey]));
-  const roster: any[] = s.callOccupancy[roomKey] || [];
+  const roster = roomRoster(s, roomKey);
   const inThisRoom = s.call.roomKey === roomKey;
   if (roster.length === 0) return null;
   if (burst) return null;
@@ -150,12 +152,20 @@ export function HuddleButton({
   compact?: boolean;
 }) {
   const enabled = useCallsAvailable();
-  const occupied = useInboxStore((st) => (st.callOccupancy[roomKey]?.length ?? 0) > 0);
+  const t = useT();
+  const presence = useInboxStore((st) => roomPresence(st, roomKey));
+  const lost = useInboxStore((st) => !st.callFeed.caughtUp);
   const isChannel = parseRoomKey(roomKey)?.kind === "channel";
   if (!enabled) return null;
-  if (occupied) return <OccupancyChip roomKey={roomKey} className={className} compact={compact} />;
-  const label =
-    hint ??
+  if (presence === "live") return <OccupancyChip roomKey={roomKey} className={className} compact={compact} />;
+  // Not knowing is not an empty room: a start offered here opened a "new call"
+  // over a running one. The button waits for the answer and says why.
+  const unknown = presence === "unknown";
+  const label = unknown
+    ? lost
+      ? t("Reconnecting. A huddle may be live here")
+      : t("Checking for a live huddle")
+    : hint ??
     (isChannel
       ? channelBuzz?.wholeTeam
         ? "Start a huddle and buzz the whole team"
@@ -167,7 +177,8 @@ export function HuddleButton({
     <button
       type="button"
       data-huddle-idle
-      disabled={isChannel && channelBuzz === undefined}
+      data-room-unknown={unknown || undefined}
+      disabled={unknown || (isChannel && channelBuzz === undefined)}
       onClick={(e) => {
         e.stopPropagation();
         requestHuddleStart({ roomKey, toUserIds: ring, anchorTitle, ringChannel: isChannel, channelBuzz, hint });
@@ -177,7 +188,7 @@ export function HuddleButton({
       aria-label={label}
     >
       <Headphones className="h-3 w-3" />
-      {!compact && <span>{ring?.length ? "Ring" : "Huddle"}</span>}
+      {unknown && lost ? <span>{t("Reconnecting")}</span> : !compact && <span>{ring?.length ? "Ring" : "Huddle"}</span>}
     </button>
   );
 }
