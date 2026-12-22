@@ -9251,7 +9251,7 @@ async function executeRemoteCommand(
               result = JSON.stringify({ forked: false, reason: "no_local_checkout" });
               break;
             }
-            const { jsonl, sessionId: importSessionId } = generateCodexJsonl(exportData, { sessionId: randomUUID(), cwd });
+            const { jsonl, sessionId: importSessionId } = generateCodexJsonl(exportData, { sessionId: randomUUID(), cwd, modelProvider: await (await import("./codexDefaultModel.js")).codexProviderIn((await import("./codexThreadHome.js")).ownHomeOf(codexProfilePool?.pinOf(conversationId))) });
             const { filePath: importPath } = writeCodexSession(jsonl, importSessionId, "codecast-fork", (await import("./codexThreadHome.js")).ownHomeOf(codexProfilePool?.pinOf(conversationId))); // a profile's fork history goes to its own home
             const importBytes = fs.statSync(importPath).size;
             setPosition(importPath, importBytes);
@@ -9464,7 +9464,7 @@ async function executeRemoteCommand(
                 let newSessionId: string;
                 let reconFilePath: string;
                 if (reconAgent === "codex") {
-                  ({ jsonl: reconJsonl, sessionId: newSessionId } = generateCodexJsonl(exportData, { sessionId, cwd }));
+                  ({ jsonl: reconJsonl, sessionId: newSessionId } = generateCodexJsonl(exportData, { sessionId, cwd, modelProvider: await (await import("./codexDefaultModel.js")).codexProviderIn() }));
                   ({ filePath: reconFilePath } = writeCodexSession(reconJsonl, newSessionId));
                 } else if (reconAgent === "grok") {
                   const files = generateGrokSession(exportData, { tailMessages: chooseClaudeAutoTrim(exportData), cwd });
@@ -26483,7 +26483,7 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
       let reconId: string;
       let result: { sessionId: string; filePath: string };
       if (reconAgentType === "codex") {
-        ({ jsonl, sessionId: reconId } = generateCodexJsonl(data, { sessionId, cwd: reconCwd }));
+        ({ jsonl, sessionId: reconId } = generateCodexJsonl(data, { sessionId, cwd: reconCwd, modelProvider: await (await import("./codexDefaultModel.js")).codexProviderIn() }));
         result = writeCodexSession(jsonl, reconId);
       } else if (reconAgentType === "grok") {
         // grok's bundle lives under the cwd's own directory; a synthetic
@@ -27084,7 +27084,7 @@ async function repairAndResumeSession(
         let targetSessionId = sessionId;
 
         if (isCodexSession) {
-          ({ jsonl } = generateCodexJsonl(exportData, { sessionId, cwd: projectPath }));
+          ({ jsonl } = generateCodexJsonl(exportData, { sessionId, cwd: projectPath, modelProvider: await (await import("./codexDefaultModel.js")).codexProviderIn() }));
         } else {
           const TOKEN_BUDGET = CLAUDE_AUTO_TRIM_TARGET_TOKENS;
           tailMessages = chooseClaudeTailMessagesForTokenBudget(exportData, TOKEN_BUDGET);
@@ -27663,7 +27663,7 @@ async function materializeSession(
         let matFilePath: string;
         if (codex) {
           let jsonl: string;
-          ({ jsonl, sessionId } = generateCodexJsonl(exportData, { sessionId: convSessionId, cwd: projectPath }));
+          ({ jsonl, sessionId } = generateCodexJsonl(exportData, { sessionId: convSessionId, cwd: projectPath, modelProvider: await (await import("./codexDefaultModel.js")).codexProviderIn() }));
           ({ filePath: matFilePath } = writeCodexSession(jsonl, sessionId));
         } else {
           let jsonl: string;
