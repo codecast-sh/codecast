@@ -1,0 +1,10 @@
+import { sessionEndpoint, sessionTargetId } from "./engineReap.js"; import { realSessionKey, withTabName } from "./engine.js"; import { CdpConnection } from "./cdp.js";
+const key = process.argv[2];
+const c = await CdpConnection.fromPort((await sessionEndpoint(key))!, 45_000);
+const { sessionId } = await c.send<any>("Target.attachToTarget", { targetId: sessionTargetId(key), flatten: true }, undefined, 45_000);
+const t = async (l: string, m: string, p: object) => { const s = Date.now(); const r = await c.send<any>(m, p as any, sessionId, 25_000).then(r => r.result ? r.result.value : (r.data?.length ?? "ok"), e => "ERR " + e.message.slice(0, 90)); console.log(l, Date.now() - s + "ms", r); };
+await t("raf", "Runtime.evaluate", { expression: "window.__n=0;(function f(){__n++;requestAnimationFrame(f)})();1", returnByValue: true });
+await new Promise(r => setTimeout(r, 1500)); await t("raf n", "Runtime.evaluate", { expression: "__n+' '+document.visibilityState", returnByValue: true });
+for (const f of ["jpeg", "png", "jpeg"]) await t("shot " + f, "Page.captureScreenshot", { format: f });
+await t("raf n", "Runtime.evaluate", { expression: "__n", returnByValue: true });
+c.close(); process.exit(0);
