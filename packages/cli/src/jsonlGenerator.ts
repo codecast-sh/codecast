@@ -11,7 +11,6 @@ import * as crypto from "crypto";
 import { isCompactionSummaryMessage, isMachineDeliveredMessage } from "@codecast/shared/contracts";
 import { CODECAST_IMPORT_NOTICE_PREFIX } from "./parser";
 import { claudeProjectDirName, encodePiCwdSlug } from "./projectPathResolver.js";
-import { getPosition, setPosition } from "./positionTracker.js";
 import { buildCodexImportContext, type CodexImportItem } from "./codexImportContext.js";
 
 const uuidv4 = () => crypto.randomUUID();
@@ -671,6 +670,9 @@ function mapToolName(name: string): string {
   return "shell_command";
 }
 
+/** The instructions every rebuilt transcript carries, which also tell one from Codex's own (codexRebuiltTranscript.ts). */
+export const REBUILT_CODEX_INSTRUCTIONS = "You are Codex, a coding agent.";
+
 export interface GenerateCodexJsonlOptions {
   sessionId?: string;
   /** Where the regenerated session runs. See generatedSessionCwd. */
@@ -705,7 +707,7 @@ export function generateCodexJsonl(
       id: sessionId, timestamp: startTime, cwd,
       originator: "codex_cli_rs", cli_version: "0.94.0", source: "cli",
       model_provider: options.modelProvider ?? "openai",
-      base_instructions: { text: "You are Codex, a coding agent.", source: "built-in" },
+      base_instructions: { text: REBUILT_CODEX_INSTRUCTIONS, source: "built-in" },
     },
   });
 
@@ -1033,13 +1035,4 @@ export function writeCodexSession(jsonl: string, sessionId: string, name = "roll
   const filePath = path.join(sessionsDir, fileName);
   fs.writeFileSync(filePath, jsonl);
   return { sessionId, filePath };
-}
-
-/** Rename a rebuilt transcript an older cast named `remote-*` or `cc-import-*` so Codex can resume it; returns the path to use. */
-export function resumableCodexTranscript(filePath: string): string {
-  const next = path.join(path.dirname(filePath), path.basename(filePath).replace(/^(?:remote|cc-import)-(?=\d{4}-)/, "rollout-"));
-  if (next === filePath || fs.existsSync(next)) return next;
-  setPosition(next, getPosition(filePath)); // before the file appears, so its history is not uploaded again
-  fs.renameSync(filePath, next);
-  return next;
 }
