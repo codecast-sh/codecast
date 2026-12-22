@@ -8,7 +8,7 @@ import path from "node:path";
 import { parseCiConfig, type CiConfig } from "@codecast/shared/contracts/ciConfig";
 import { pollUntil } from "../test-helpers/pollUntil.js";
 import { runCi } from "./command.js";
-import { LocalExecutor, sh, sweepStaleHomes } from "./executor.js";
+import { heldOpen, LocalExecutor, sh, sweepStaleHomes } from "./executor.js";
 import { Masker, maskForms, mask } from "./mask.js";
 import { CHECKOUT_OTHER_SCRIPT, runCommit } from "./run.js";
 import { jobHash, parseCommandFile, runConclusion, runnerCpus, runnerName } from "./runRules.js";
@@ -181,6 +181,56 @@ describe("the pieces", () => {
     await pollUntil(() => readdirSync(dir).sort().join() === ["castci-home-fresh", "other-old"].join(), "the stale trees to be deleted");
     rmSync(dir, { recursive: true, force: true });
   });
+
+  test("a run's start removes a tree already set aside at once, unless a process still holds it open", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "castci-sweep-"));
+    const deadRm = path.join(dir, "castci-home-a-trash-0a1b2c3d"), held = path.join(dir, "castci-home-b-trash-1a2b3c4d"), live = path.join(dir, "castci-home-live");
+    for (const d of [deadRm, held, live]) mkdirSync(path.join(d, "cache"), { recursive: true });
+    const holder = Bun.spawn(["sleep", "60"], { cwd: path.join(held, "cache") });
+    try {
+      await pollUntil(() => heldOpen([held]).has(held), "the holder to have its cwd in the tree");
+      expect(sweepStaleHomes(dir)).toEqual([deadRm]);
+      await pollUntil(() => !existsSync(deadRm), "the unheld tree to be deleted");
+      expect([held, live].map((d) => existsSync(d))).toEqual([true, true]);
+    } finally {
+      holder.kill("SIGKILL");
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a run killed before dispose() still has its HOME removed once its process is gone", async () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), "castci-home-reaptest-"));
+    mkdirSync(path.join(home, "cache"), { recursive: true });
+    const script = `const { reapWhenGone } = await import(${JSON.stringify(path.join(import.meta.dir, "executor.ts"))}); reapWhenGone(process.pid, process.argv[1]); console.log("armed"); setInterval(() => {}, 1000);`;
+    const run = Bun.spawn([process.execPath, "-e", script, home], { stdout: "pipe" });
+    const reader = run.stdout.getReader();
+    expect(new TextDecoder().decode((await reader.read()).value)).toContain("armed");
+    expect(existsSync(home)).toBe(true);
+    run.kill("SIGKILL");
+    await run.exited;
+    await pollUntil(() => !existsSync(home), "the killed run's HOME to be removed");
+  });
+
+  // The CLI release's finalize runs under `cast run --host`, inside a systemd scope its host runner stops as the command exits.
+  const scopeEnv = { ...process.env, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.()}` };
+  const userScopes = process.platform === "linux" && sh("systemd-run", ["--user", "--scope", "-q", "--", "true"], { env: scopeEnv }).code === 0;
+  test.skipIf(!userScopes)("a tree set aside inside a systemd scope is still deleted when the scope is stopped as the run ends", async () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), "castci-home-scopetest-"));
+    // Enough files that its rm is still running when the scope stops.
+    for (let i = 0; i < 400; i++) {
+      mkdirSync(path.join(home, `d${i}`));
+      for (let j = 0; j < 200; j++) writeFileSync(path.join(home, `d${i}`, `f${j}`), "");
+    }
+    const unit = `castci-scopetest-${process.pid}`;
+    const script = `const { removeInBackground } = await import(${JSON.stringify(path.join(import.meta.dir, "executor.ts"))}); removeInBackground(process.argv[1]);`;
+    const r = sh("systemd-run", ["--user", "--scope", "-q", `--unit=${unit}`, "--", process.execPath, "-e", script, home], { env: scopeEnv });
+    sh("systemctl", ["--user", "stop", `${unit}.scope`], { env: scopeEnv });
+    sh("systemctl", ["--user", "reset-failed", `${unit}.scope`], { env: scopeEnv });
+    expect(r.code).toBe(0);
+    expect(existsSync(home)).toBe(false);
+    const parent = path.dirname(home), base = path.basename(home);
+    await pollUntil(() => !readdirSync(parent).some((n) => n.startsWith(`${base}-trash-`)), "the set-aside tree to be deleted");
+  }, 60_000);
 
   test("a runner removes the temp HOME it made, and keeps one it was handed", () => {
     const made = new LocalExecutor(config());

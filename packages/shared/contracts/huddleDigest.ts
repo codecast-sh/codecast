@@ -56,9 +56,15 @@ export function huddleDigestLead(d: Pick<HuddleDigestInput, "startedAt" | "ended
   return `${length} with ${who}`;
 }
 
-export function huddleSummaryFallback(status: HuddleDigestInput["summaryStatus"]): string {
+/** Shown for an ended call with no lines. No lines means nothing was
+ *  transcribed, which is not proof that nobody spoke. */
+export const NO_TRANSCRIPT = "No transcript.";
+
+/** Why a call has no summary. The server skips one both for a few words and
+ *  for none, so a reader that knows the call has no lines passes false. */
+export function huddleSummaryFallback(status: string | null | undefined, hasLines = true): string {
   return status === "skipped"
-    ? "Too short to summarize."
+    ? hasLines ? "Too short to summarize." : NO_TRANSCRIPT
     : status === "failed"
       ? "The summary could not be generated."
       : "Summary pending.";

@@ -437,3 +437,15 @@ export const callTables = {
     .index("by_conversation", ["conversation_id"])
     .index("by_conversation_scribe_end", ["conversation_id", "scribe_end_at"]),
 };
+
+/** A desktop recording's stored files and the huddle it was of, on its
+ *  `transcripts` row (schema.ts spreads these in). */
+export const recordingFileFields = {
+  // The audio, when there is any. A recording (`rec:` room key) uploads what
+  // its microphone heard once it stops; a huddle has no single recording to
+  // keep. Best effort by design — the transcript is the artifact, and a
+  // failed upload must never cost anyone their words.
+  recording_storage_id: v.optional(v.id("_storage")),
+  track_levels_storage_id: v.optional(v.id("_storage")), // desktop recorder's mic/system loudness log (lib/trackLevels.ts)
+  slack_huddle_id: v.optional(v.id("slack_huddles")), // the Slack huddle this recording announced itself in (slackHuddles.ts)
+};

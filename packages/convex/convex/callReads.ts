@@ -4,7 +4,7 @@
 // pulled from it). Plain helpers; the queries that use them stay in
 // transcripts.ts.
 import type { Doc, Id } from "./_generated/dataModel";
-import { isRoomlessKey, parseRoomKey } from "@codecast/shared/contracts";
+import { isRecRoomKey, isRoomlessKey, parseRoomKey } from "@codecast/shared/contracts";
 import { canAccessConversation, canAccessDoc, canAccessTask } from "./lib/access";
 import { agentIdentity } from "./callChat";
 import { mayPublishCall } from "./lib/callRecordingRuns";
@@ -54,6 +54,9 @@ export function shapeCallRow(t: Doc<"transcripts">) {
     started_by: String(t.started_by),
     team_id: String(t.team_id),
     rec_shared: t.rec_shared ?? false,
+    // How many teammates a recording identified may read it (its huddle, a
+    // voice it named: recorded_people), so "private" is never said of it.
+    rec_readers: isRecRoomKey(t.room_key) ? (t.recorded_people ?? []).length : 0,
     // Readable only by the people in it: started private, or one person's
     // alone (a room of one, a session the team cannot read). The calls page
     // files these under Personal.
@@ -100,7 +103,7 @@ const CALL_LIST_SCAN_CAP = 400;
  *  keeps the team's out of its page; the client narrows it the rest of the
  *  way (web lib/calls/personalCalls callOnlyMine). */
 function personalCandidate(t: Doc<"transcripts">, userId: Id<"users">): boolean {
-  if (isRoomlessKey(t.room_key)) return !t.rec_shared;
+  if (isRoomlessKey(t.room_key)) return !t.rec_shared && !(isRecRoomKey(t.room_key) && t.recorded_people?.length);
   if (t.room_key === `dm:${userId}`) return true;
   return !!t.private && parseRoomKey(t.room_key)?.kind === "session";
 }
