@@ -130,7 +130,7 @@ describe("a text run, shared string, inline string, value and name", () => {
     expect(longest(seen)).toBeLessThanOrEqual(65_536);
   });
 
-  test("a sheet's name stops at 255 characters in the import and 64 in the preview", async () => {
+  test("a sheet's name stops at 64 characters in the preview and is whole in the import", async () => {
     const bytes = workbookOf([{ name: LT(2_000_000), xml: cell("", "<v>1</v>") }]);
     let shown = "";
     let imported = "";
@@ -138,34 +138,47 @@ describe("a text run, shared string, inline string, value and name", () => {
       shown = (await readXlsxPreview(bytes, preview)).tables[0].name;
       imported = (await readXlsx(bytes))[0].name;
     });
-    expect(longest(seen)).toBeLessThanOrEqual(255 * 10);
+    expect(longest(seen)).toBeLessThanOrEqual(65_536);
     expect(shown).toBe("<".repeat(64));
-    expect(imported).toBe("<".repeat(255));
+    expect(imported).toBe("<".repeat(2_000_000));
   });
 });
 
 describe("formulas and rule text in the editor's import", () => {
-  const refused = async (bytes: Uint8Array) => {
-    const e = await readXlsx(bytes).then(() => null, (err: unknown) => err);
+  const refused = async (bytes: Uint8Array, room: number) => {
+    const e = await readXlsx(bytes, room).then(() => null, (err: unknown) => err);
     expect(e).toBeInstanceOf(SheetFileError);
     expect((e as SheetFileError).code).toBe("too-large");
-    expect((e as SheetFileError).message).toContain("formula longer than a sheet can hold");
+    expect((e as SheetFileError).message).toContain("more text than a sheet can hold");
   };
 
-  test("a formula past what Excel can write is refused, one inside it is read whole", async () => {
+  test("a formula of any length is read whole, and one past what Excel can write spends from the workbook's text", async () => {
     const book = (n: number) => workbookOf([{ name: "S", xml: `<sheetData><row r="1"><c r="A1"><f>${"1+".repeat(n)}1</f><v>1</v></c></row></sheetData>` }]);
-    expect((await readXlsx(book(4_000)))[0].grid[0][0]).toBe(`=${"1+".repeat(4_000)}1`);
-    const seen = await scanned(() => refused(book(2_000_000)));
-    // Only the sheet's own short name went through the unescaper: the formula was refused as it stood.
-    expect(longest(seen)).toBeLessThan(100);
+    expect((await readXlsx(book(4_000), 10))[0].grid[0][0]).toBe(`=${"1+".repeat(4_000)}1`);
+    expect((await readXlsx(book(2_000_000), 4_000_010))[0].grid[0][0]).toBe(`=${"1+".repeat(2_000_000)}1`);
+    await refused(book(2_000_000), 4_000_000);
   });
 
-  test("the text and the formulas of a conditional rule are bounded the same way", async () => {
+  test("each copy of a long shared formula spends too, so a file cannot repeat one without end", async () => {
+    const f = `${"1+".repeat(5_000)}1`;
+    const copies = Array.from({ length: 9 }, (_, i) => `<row r="${i + 2}"><c r="A${i + 2}"><f t="shared" si="0"/><v>1</v></c></row>`).join("");
+    const bytes = workbookOf([{ name: "S", xml: `<sheetData><row r="1"><c r="A1"><f t="shared" si="0">${f}</f><v>1</v></c></row>${copies}</sheetData>` }]);
+    expect((await readXlsx(bytes, 100_020))[0].grid.flat()).toEqual(Array(10).fill(`=${f}`));
+    await refused(bytes, 90_020);
+  });
+
+  test("the text and the formulas of a conditional rule are read whole the same way", async () => {
     const rule = (attrs: string, inner: string) => workbookOf([{ name: "S", xml: `${cell("", "<v>1</v>")}<conditionalFormatting sqref="A1"><cfRule ${attrs}>${inner}</cfRule></conditionalFormatting>` }]);
-    await refused(rule('type="containsText" text="' + LT(2_000_000) + '"', ""));
-    await refused(rule('type="expression"', `<formula>${LT(2_000_000)}</formula>`));
-    await refused(rule('type="cellIs" operator="equal"', `<formula>${LT(2_000_000)}</formula>`));
-    const ok = await readXlsx(rule('type="containsText" text="a&amp;b"', ""));
-    expect(ok[0].conds?.[0].value).toBe("a&b");
+    const whole = "<".repeat(200_000);
+    for (const [attrs, inner, value] of [
+      [`type="containsText" text="${LT(200_000)}"`, "", whole],
+      ['type="expression"', `<formula>${LT(200_000)}</formula>`, `=${whole}`],
+      ['type="cellIs" operator="equal"', `<formula>${LT(200_000)}</formula>`, whole],
+      ['type="cellIs" operator="equal"', `<formula>"${LT(200_000)}""x"</formula>`, `${whole}"x`],
+      ['type="containsText" text="a&amp;b"', "", "a&b"],
+    ]) expect((await readXlsx(rule(attrs, inner)))[0].conds?.[0].value).toBe(value);
+    await refused(rule(`type="containsText" text="${LT(200_000)}"`, ""), 199_999);
+    // A quote inside that is not doubled is not a quoted text, and stays as written.
+    expect((await readXlsx(rule('type="cellIs" operator="equal"', '<formula>"a"&amp;"b"</formula>')))[0].conds?.[0].value).toBe('"a"&"b"');
   });
 });

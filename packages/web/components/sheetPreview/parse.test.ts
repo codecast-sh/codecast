@@ -181,11 +181,11 @@ describe("delimited files", () => {
 });
 
 describe("the editor's import shares the same bounds", () => {
-  test("a reference past the last column is skipped instead of padded out to", async () => {
+  test("a reference past the last column is refused, not padded out to and not dropped without a word", async () => {
     const { readXlsx } = await import("../sheets/importFile");
-    const bytes = workbookOf([{ name: "S", xml: `<sheetData><row r="1"><c r="ZZZZZZZZZZ1"><v>1</v></c><c r="A1"><v>7</v></c></row></sheetData>` }]);
-    const [table] = await readXlsx(bytes);
-    expect(table.grid).toEqual([["7"]]);
+    const at = (ref: string) => workbookOf([{ name: "S", xml: `<sheetData><row r="1"><c r="A1"><v>7</v></c><c r="${ref}1"><v>1</v></c></row></sheetData>` }]);
+    expect((await readXlsx(at("XFD")))[0].grid[0]).toHaveLength(16_384);
+    for (const ref of ["XFE", "ZZZZZZZZZZ"]) await expect(readXlsx(at(ref))).rejects.toMatchObject({ code: "too-large", message: expect.stringContaining("columns") });
   });
 
   test("a part that inflates past the import's limit is refused", async () => {
