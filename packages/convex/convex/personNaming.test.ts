@@ -163,6 +163,15 @@ describe("personNameFor", () => {
     });
   });
 
+  test("the person themselves is never the neutral word, even when their name is an address and their row holds no email", async () => {
+    await withReaders(async ({ rows, mia, memberViewer, ctx }) => {
+    const signedUp = { ...rows.mia, name: MIA, email: undefined };
+    expect(personNameFor(signedUp, { userId: mia })).toBe(MIA);
+    // A teammate still gets no address out of it: the same row is the neutral word to them.
+    expect(personNameFor(signedUp, memberViewer)).toBe(NEUTRAL_TEAMMATE);
+    });
+  });
+
   test("the person themselves and a team admin on the team page read the address", async () => {
     await withReaders(async ({ rows, mia, adminViewer, ctx }) => {
     const hider = hidden(rows.mia, true);

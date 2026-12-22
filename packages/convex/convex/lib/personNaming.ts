@@ -97,11 +97,12 @@ const ADDRESS = /[^\s@]+@[^\s@]+/;
  *  username, then their email when `emailFor` gives it to this viewer, else
  *  "Teammate". Never builds the part before the @, and never returns an address
  *  to a viewer who is not on a team with the person. A display name that is an
- *  address counts as a name only for a viewer `emailFor` gives the address to. */
+ *  address counts as a name only for a viewer `emailFor` gives the address to,
+ *  and for the person themselves, whose own name is theirs to read whatever the row holds. */
 export function personNameFor(person: PersonRow, viewer: EmailViewer): string {
   const address = emailFor(person, viewer);
   const name = person?.name?.trim();
-  const shown = name && (address || !ADDRESS.test(name)) ? name : undefined;
+  const shown = name && (address || isSelf(person, viewer) || !ADDRESS.test(name)) ? name : undefined;
   return shown || person?.github_username || address || NEUTRAL_TEAMMATE;
 }
 
