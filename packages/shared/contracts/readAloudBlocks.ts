@@ -1,100 +1,71 @@
-// The blocks a machine writes inside an agent's reply, for Read aloud: the
-// agent's thinking, its tool calls and their output, harness reminders, and
-// preformatted output. None of it is said or sent to the voice. One function
+// The blocks a machine writes inside an agent's reply, for Read aloud: its
+// thinking, tool calls and their output, harness reminders, comments and
+// preformatted output. None of it is said or sent to the voice. One pass
 // removes them from the WHOLE message (before it is cut to length, so a block
-// that closes past the cut cannot leak its contents), in time linear in the
-// message.
+// that closes past the cut cannot leak), in time linear in the message.
 //
-// The invariant: nothing between a machine tag's opening and its end is ever
-// in the output, wherever the tag sits (prose, a code fence, a quote, a list, an
-// inline code span). When unsure, more is dropped: losing words of a reply is
-// fine, reading out tool output is not. So this step knows nothing of code
-// fences. It never has to agree with the later steps about where one starts.
+// The invariant: nothing between a machine tag's opening and its end is ever in
+// the output, wherever the tag sits (prose, a fence, a quote, a list, inline
+// code). When unsure, more is dropped. This pass knows nothing of fences or
+// lines, so it never has to agree with the walk of readAloud.ts about where
+// code starts.
 //
-// FORMATS COVERED (any other marker is read as the text it is: the accepted limit)
+// A CLOSING tag with no block open (a model that leaves out its `<think>`, a
+// closer a parser left behind) means what is before it was inside a block. It
+// leaves a CLOSER_MARK and drops nothing: the walk decides whether the mark is
+// real or a mention in code (readAloud.ts), and only a real one drops what came
+// before it.
+//
+// FORMATS COVERED. Any other marker is read as the text it is: the accepted limit.
 //
 // - XML-style tags whose name is a machine's (machineName): think, thinking,
-//   thought, reasoning, scratchpad, redacted_thinking, antThinking, tool_call,
-//   tool_result, function_calls, functionResult, invoke, parameter, antml:*,
-//   tool-*, command-*, bash-*, local-command-*, system-reminder, persisted-output,
-//   user-prompt-submit-hook, new-diagnostics, environment_context,
-//   oai-mem-citation, arg_key, arg_value, task_result, pre and the like, in any
-//   case, with `-`, `_`, `:` or `.` between the words or none, with a vendor
-//   prefix (`minimax:tool_call`) and with `=` after the name (`<function=bash>`,
-//   `<parameter=content>`: Qwen3-Coder, Llama). DeepSeek's `<｜DSML｜invoke>` and
-//   `</｜DSML｜parameter>` (the bars of either width, doubled or not) are tags of
-//   the name after the bars;
-// - bar tokens (one rule, readAloudTokens.ts): `<|x|>`, `<|x>`, `<x|>`, either
-//   bar width, plain or escaped, whose words include think, thought, thinking,
-//   reasoning, tool, function or python, or that open an analysis or commentary
-//   channel (gpt-oss, also its messages to and from a function): gpt-oss,
-//   DeepSeek, Kimi, Gemma, Cohere, Phi, Granite, Llama (`<|python_tag|>`). Each
-//   ends at its own end marker, else takes the rest. An end marker with nothing
-//   open (end, call, return, `/x`, `END_x`, `x_end`) is a leftover closer;
-// - Kimi's `◁think▷ ... ◁/think▷`, Mistral's `[THINK]`, `[TOOL_CALLS]`,
-//   `[TOOL_CALL]`, `[TOOL_RESULTS]`, `[TOOL_RESULT]` and `[AVAILABLE_TOOLS]`, the gpt-oss text with its markers stripped
-//   (`analysis...assistantfinal`), and Cursor's text transcript lines
-//   `[Thinking]`, `[Tool call]` (with the indented lines after it) and
-//   `[Tool result]`, Gemini's `<ctrl94>thought ... <ctrl95>`;
+//   thought, reasoning, scratchpad, tool_call, tool_result, function_calls,
+//   invoke, parameter, antml:*, tool-*, command-*, bash-*, local-command-*,
+//   system-reminder, persisted-output, user-prompt-submit-hook, new-diagnostics,
+//   environment_context, oai-mem-citation, arg_key, arg_value, task_result, pre
+//   and the like, in any case, with `-`, `_`, `:` or `.` between the words or
+//   none, with a vendor prefix, and with `=` after the name (`<function=bash>`).
+//   DeepSeek's `<｜DSML｜invoke>` (bars of either width) is a tag of the name
+//   after the bars;
+// - bar tokens (readAloudTokens.ts): `<|x|>`, `<|x>`, `<x|>`, either bar width,
+//   plain or escaped, whose words include think, thought, reasoning, tool,
+//   function, python or action, or that open an analysis or commentary channel
+//   (gpt-oss, Gemma, DeepSeek, Kimi, Cohere, Phi, Granite, Llama). Each ends at
+//   its own end marker, else takes the rest. An end marker with nothing open is
+//   a leftover closer;
+// - Kimi's `◁think▷`, Mistral's `[THINK]`, `[TOOL_CALLS]`, `[TOOL_RESULTS]` and
+//   `[AVAILABLE_TOOLS]`, `[REASONING]` and `[SCRATCHPAD]` (only with both ends),
+//   gpt-oss text with its markers stripped (`analysis...assistantfinal`),
+//   Gemini's `<ctrl94>...<ctrl95>`, and Cursor's lines `[Thinking]`, `[Tool call]
+//   Name` (with the indented lines after it) and `[Tool result]`;
 // - HTML comments.
 //
-// Not covered, so read as the text it is: any other bar token or bracket marker
-// (`<|im_start|>`, `<|start|>assistant`, `<|message|>`, `[INST]`, `[ARGS]`,
-// `[REASONING]`), a tag with a space after its `<` (`< think >`), and generic
-// names such as <error>, <result>, <output>, <file> or <code>.
+// Not covered: any other bar token or bracket marker (`<|im_start|>`, `[INST]`,
+// a bare `[ARGS]`), a tag with a space after its `<` (`< think >`), and generic
+// names such as <error>, <result>, <output>, <file> or <code>. `<tool-bar>`,
+// `<parameter>`, `<analysis>` and `Array<Tool>` do match a family: a reply that
+// writes one loses the words from it to its closer, or to the end, and says so.
 //
 // How a block is read:
 //
-// - a block runs from its opening tag to its matching closing tag; a block of
-//   the same name inside it counts, so the outer closer ends it (so a nested
-//   <pre> does);
-// - a tag ends at the first `>` outside quotes, so `<` and `>` in a quoted
-//   attribute are fine. A tag cut off before its end (or with a `<` inside it
-//   outside quotes), or an opening tag with no closer, takes everything after
-//   it. So does a comment that never closes. `<name/>` closes itself, but a `/`
-//   after an unquoted value (`<tool_result path=/etc/>`) is part of the value;
-// - a closing tag right after a quote, a backtick or a backslash sits inside
-//   the block's own JSON or text, and so does an escaped closer in a plain
-//   block (or the reverse): then it is unclear where the block ends and the
-//   rest of the message is the block's;
-// - a CLOSING machine tag with no block open (a model that leaves out its
-//   opening `<think>`, a block ended early by a closer inside it, a closer a
-//   parser left behind) means what is before it was inside a block. It leaves
-//   a CLOSER_MARK and drops nothing here: the line walk of readAloud.ts, which
-//   knows where fences and inline code are, drops everything said before a mark
-//   that is not inside a closed fence or an inline code span (a mark in code is
-//   a mention, and the words around it are read). A mark inside a fence with no
-//   closer, or past the length cut, is taken as real: when it is unclear, less
-//   is read. A reply that mentions `</thinking>` in prose loses the words
-//   before it;
+// - it runs from its opening tag to its matching closing tag; a block of the
+//   same name inside it counts;
+// - a tag ends at the first `>` outside quotes. A tag cut off, or an opening
+//   tag with no closer, takes everything after it. So does a comment that never
+//   closes. `<name/>` closes itself;
+// - a closing tag right after a quote, a backtick or a backslash sits inside the
+//   block's own text, and so does an escaped closer in a plain block (or the
+//   reverse): it is then unclear where the block ends, and the rest is the block's;
 // - a tag is a tag in capitals, split over lines, HTML-escaped (`&lt;`, `&#60;`,
-//   twice escaped, a JSON escape of `<`) or with a zero-width character in it. An escaped
-//   opener is closed only by an escaped closer and a plain one only by a plain
-//   closer, so text inside a block cannot end it. `</ think>` is a closer;
-// - a tag is a tag only when its name is followed by a space, `/`, `=`, `\` or
-//   `>`: <tool-support@example.com> is an address;
-// - a name is matched by family (machineName) with its words joined, so
-//   `toolResult`, `tool-result` and `TOOL_RESULT` are one name. A tag whose
-//   name is over 64 characters is taken for a machine's: its opener takes the
-//   rest and its closer is a closer;
-// - there is NO exception for a reply that only mentions a tag in inline code
-//   or a fence ("wrap it in `<thinking>`"). One was tried: a tag that is
-//   exactly the content of a backtick span. It leaks: a real block that
-//   follows a stray backtick and starts with a backtick ("x`<think>`secret
-//   </think>") is indistinguishable from it, as is a block in double
-//   backticks. A reply that writes a machine tag anywhere, in code or not,
-//   loses the words from it to its closer, or the rest of the reply when the
-//   tag has none, and the words before a closer with no opener.
-//
-// Ordinary HTML or JSX names that match a family by accident, and why that is
-// fine: <tool-bar>, <function-component>, <think-tank>, <parameter>,
-// <analysis>, <redacted>, <pre> and a bare <Tool> or <Function> component. A
-// reply that writes one loses the words from it to its closer (or the rest of
-// the reply). `Array<Tool>` and `Vec<Parameter>` are the same: a real block can
-// follow a word with no space ("Okay<think>"), so they cannot be told apart.
-// Whenever words are dropped from the start or the end of a reply the voice
-// says so (scanMachineBlocks tells readAloud.ts). Ordinary prose and tags like
-// <div>, <br>, <span> or Array<string> are left as they are.
+//   twice, a JSON escape) or with a zero-width character in it. `</ think>` is a
+//   closer. A name is a tag only when followed by a space, `/`, `=`, `\` or `>`:
+//   <tool-support@example.com> is an address;
+// - a name is matched by family with its words joined (`toolResult`,
+//   `tool-result`, `TOOL_RESULT`); one over 64 characters is taken for a
+//   machine's: its opener takes the rest, its closer is a closer;
+// - a tag mentioned in inline code or a fence is a tag too: an exception for
+//   mentions was tried, and a real block that starts with a backtick cannot be
+//   told from it.
 
 import { GT, LT, readToken, tokenBlockEnd } from "./readAloudTokens";
 
@@ -116,28 +87,31 @@ export const CLOSER_MARK = "\u0004";
  */
 export type MachineScan = { text: string; head: boolean; tail: boolean };
 
-/** The index of the last CLOSER_MARK in `line` that is not inside an inline code span, or -1. A span is two runs of backticks of the same length. */
-export function lastRealCloser(line: string): number {
+/**
+ * The index of the last CLOSER_MARK in `line` that is a real closer, or -1.
+ * A mark is a mention only when it stands alone in its own inline code span: a
+ * run of backticks, then only marks and spaces, then a run of the same length.
+ * Any other mark is real, whatever else is in the line: spans are never paired
+ * up across it, because one stray backtick moves every pairing after it. One
+ * linear pass over the line.
+ */
+export function lastRealMark(line: string): number {
   let last = -1;
-  for (let at = line.indexOf(CLOSER_MARK); at >= 0; at = line.indexOf(CLOSER_MARK, at + 1)) last = at;
-  if (last < 0) return -1;
-  const runs: Array<{ at: number; len: number }> = [];
-  for (const m of line.matchAll(/`+/g)) runs.push({ at: m.index, len: m[0].length });
-  const spans: Array<[number, number]> = [];
-  let open: { at: number; len: number } | null = null;
-  for (const r of runs) {
-    if (!open) open = r;
-    else if (r.len === open.len) {
-      spans.push([open.at, r.at]);
-      open = null;
-    }
+  const n = line.length;
+  for (let i = line.indexOf(CLOSER_MARK); i >= 0 && i < n; ) {
+    // The group of marks and spaces around this mark, and the runs of backticks on both sides.
+    let a = i;
+    while (a > 0 && (line[a - 1] === " " || line[a - 1] === CLOSER_MARK)) a--;
+    let b = i;
+    while (b < n && (line[b] === " " || line[b] === CLOSER_MARK)) b++;
+    let l = a;
+    while (l > 0 && line[l - 1] === "`") l--;
+    let r = b;
+    while (r < n && line[r] === "`") r++;
+    if (a === l || a - l !== r - b) last = line.lastIndexOf(CLOSER_MARK, b - 1);
+    i = line.indexOf(CLOSER_MARK, b);
   }
-  const inSpan = (i: number): boolean => spans.some(([a, b]) => i > a && i < b);
-  for (let at = last; at >= 0; at = line.lastIndexOf(CLOSER_MARK, at - 1)) {
-    if (!inSpan(at)) return at;
-    if (at === 0) break;
-  }
-  return -1;
+  return last;
 }
 
 /** Joined names (lower case, no `-`, `_`, `:` or `.`) of tags a harness or a model writes around text that is not prose. */
@@ -206,12 +180,14 @@ const STRIPPED_HARMONY = /^\s*analysis(?=[A-Za-z])/;
  * bar of the special tokens (`<|channel|>`); a bracket marker (`[THINK]`); a
  * Kimi marker (`◁think▷`).
  */
-const OPEN = /(?<![^\n])[ \t]*\[(Thinking|Tool call|Tool result)\]|[<\u0001](?:(!--)|(\/\s*)?(?:[|｜]{1,2}[A-Za-z_]{1,12}[|｜]{1,2})?([A-Za-z][\w:.-]*)|([|｜]))|\[(\/?)([A-Z][A-Z_]{1,20})\]|◁(\/?)([a-z_]{2,20})▷/g;
+const OPEN = /(?<![^\n])[ \t]*\[(Thinking|Tool result|Tool call)\](?:(?<!\[Tool call\])|(?=[ \t]*(?:[\w.:-]+[ \t]*)?(?:\n|$)))|[<\u0001](?:(!--)|(\/\s*)?(?:[|｜]{1,2}[A-Za-z_]{1,12}[|｜]{1,2})?([A-Za-z][\w:.-]*)|([|｜]))|\[(\/?)([A-Z][A-Z_]{1,20})\]|◁(\/?)([a-z_]{2,20})▷/g;
 /** What may follow a tag's name. */
 const NAME_ENDS = /[\s>/=\\\u0002]/;
 
 /** The bracket markers, by name. */
 const BRACKETS = new Set(["THINK", "THINKING", "TOOL_CALLS", "TOOL_CALL", "TOOL_RESULTS", "TOOL_RESULT", "AVAILABLE_TOOLS"]);
+/** Brackets that are a block only with both ends: `[REASONING]` alone is prose. */
+const PAIRED = new Set(["REASONING", "SCRATCHPAD"]);
 
 /**
  * The end (the index after `>`) of the tag whose name ends at `at`: the first
@@ -377,10 +353,14 @@ export function scanMachineBlocks(text: string): MachineScan {
     }
     if (o[7]) {
       // A bracket marker: [THINK] ... [/THINK].
-      if (!BRACKETS.has(o[7])) continue;
-      if (o[6]) dropBefore(o.index, afterName);
-      else {
-        const done = cut(o.index, markEnd(text, "[", o[7], "]", afterName), afterName);
+      const paired = PAIRED.has(o[7]);
+      if (!BRACKETS.has(o[7]) && !paired) continue;
+      if (o[6]) {
+        if (!paired) dropBefore(o.index, afterName);
+      } else {
+        const e = markEnd(text, "[", o[7], "]", afterName);
+        if (paired && e < 0) continue;
+        const done = cut(o.index, e, afterName);
         if (done) return done;
       }
       continue;

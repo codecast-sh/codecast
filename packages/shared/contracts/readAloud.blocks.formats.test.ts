@@ -25,7 +25,7 @@ const ROWS: Array<[name: string, text: string, said: string]> = [
   // `=` after the name (Qwen3-Coder, Llama).
   ["qwen unclosed", `Let me look.\n\n<function=bash>\n<parameter=command>\ncat ${S}`, `Let me look.\n${CUT}`],
   ["qwen closed", `Let me look.\n<function=bash>\n<parameter=command>\ncat ${S}\n</parameter>\n</function>\nDone.`, "Let me look.\nDone."],
-  ["qwen leftover closer", `Let me look.\n\n<function=bash>\n<parameter=command>\ncat ${S}\n</parameter>\n</function>\n</tool_call>`, ""],
+  ["qwen leftover closer", `Let me look.\n\n<function=bash>\n<parameter=command>\ncat ${S}\n</parameter>\n</function>\n</tool_call>`, START],
   ["qwen nested", `Hi. <function=a>${S}<function=b>${S}</function>${S}</function> After.`, "Hi. After."],
   ["qwen escaped", `Hi. &lt;function=bash&gt;${S}`, `Hi.\n${CUT}`],
   ["llama function", `Hi. <function=bash>{"command":"${S}"}`, `Hi.\n${CUT}`],
@@ -37,16 +37,16 @@ const ROWS: Array<[name: string, text: string, said: string]> = [
   ["kimi argument only", `Hi. functions.bash:0<|tool_call_argument_begin|>{"command":"${S}"}`, `Hi. functions.bash:0\n${CUT}`],
   ["cursor tool call and result", `Let me see.\n[Tool call] Shell\n  command: cat ${S}\n[Tool result] Shell\n${S}`, `Let me see.\n${CUT}`],
   ["cursor tool call takes its indented lines", `Let me see.\n[Tool call] Shell\n  command: ${S}\n\n  cwd: ${S}\nThen I read the result.`, "Let me see.\nThen I read the result."],
-  ["cursor thinking", `[Thinking] I should run ${S}\nand then\nAnswer.`, ""],
+  ["cursor thinking", `[Thinking] I should run ${S}\nand then\nAnswer.`, CUT],
   ["cursor mid-line is prose", `The [Thinking] label is shown in grey.`, "The [Thinking] label is shown in grey."],
   ["gemini thought", `<ctrl94>thought\n${S} plan<ctrl95>Answer.`, "Answer."],
   ["stripped gpt-oss", `analysisThe user wants ${S}. We should run it.assistantfinalDone.`, `${START}\nDone.`],
-  ["stripped gpt-oss with no final", `analysisThe user wants ${S}.`, ""],
+  ["stripped gpt-oss with no final", `analysisThe user wants ${S}.`, CUT],
   ["analysis as a word is prose", "analysis of the results shows a gain.", "analysis of the results shows a gain."],
   // gpt-oss (harmony): channels, function messages, ends.
   ["harmony channel", `<|channel|>analysis<|message|>${S}<|end|><|start|>assistant<|channel|>final<|message|>Done.<|return|>`, "<|start|>assistant<|channel|>final<|message|>Done.<|return|>"],
   ["harmony commentary", `Hi.<|channel|>commentary to=functions.bash<|constrain|>json<|message|>{"c":"${S}"}<|call|>`, "Hi."],
-  ["harmony quoted end", `<|channel|>analysis<|message|>The token \`<|end|>\` closes it, ${S} plan<|end|><|start|>assistant<|channel|>final<|message|>Done.`, ""],
+  ["harmony quoted end", `<|channel|>analysis<|message|>The token \`<|end|>\` closes it, ${S} plan<|end|><|start|>assistant<|channel|>final<|message|>Done.`, CUT],
   ["harmony end alone", `${S} we should run ls<|end|><|start|>assistant<|channel|>final<|message|>Done.`, `${START}\n<|start|>assistant<|channel|>final<|message|>Done.`],
   ["harmony message alone", `<|message|>${S} we should run ls<|end|>Done.`, `${START}\nDone.`],
   ["harmony tool role", `Hi.<|start|>functions.bash to=assistant<|message|>${S}<|end|>`, "Hi."],
@@ -63,9 +63,9 @@ const ROWS: Array<[name: string, text: string, said: string]> = [
   ["phi tool call", `<|tool_call|>[{"name":"bash","arguments":{"c":"${S}"}}]<|/tool_call|>`, ""],
   ["cohere thinking", `<|START_THINKING|>${S}<|END_THINKING|>Answer.`, "Answer."],
   ["open thought", `<|begin_of_thought|>${S}<|end_of_thought|>Answer.`, "Answer."],
-  ["python tag", `<|python_tag|>{"name":"bash","parameters":{"c":"${S}"}}`, ""],
+  ["python tag", `<|python_tag|>{"name":"bash","parameters":{"c":"${S}"}}`, CUT],
   ["nested tokens count", `Hi.<|START_THINKING|>a<|START_THINKING|>b<|END_THINKING|>${S}<|END_THINKING|> After.`, "Hi. After."],
-  ["closer after a quote is unclear", `<|tool_call>x"<tool_call|>${S}`, ""],
+  ["closer after a quote is unclear", `<|tool_call>x"<tool_call|>${S}`, CUT],
   ["other bar tokens are text", "a <| b and <|im_start|>user", "a <| b and <|im_start|>user"],
   // Closers with no opener: Ashot's three forms, as captured.
   ["reasoning answer with no opener", `The user wants ${S}. I should say so.\n</think>\n\nAnswer here.`, `${START}\nAnswer here.`],
@@ -204,9 +204,13 @@ describe("an insight box", () => {
     expect(speakableText(`Before.\n\n\`★ Insight ${RULE}\`\nOne.\nTwo.\n\`${RULE}\`\n\nAfter.`)).toBe("Before.\nAfter.");
   });
   test("with no rule in its paragraph ends at its paragraph, and a rule further down is not its own", () => {
-    expect(speakableText(`★ Insight about x\nBody.\n\nLots of reply.\n\n${RULE}\nAfter.`)).toBe("Lots of reply.\nAfter.");
+    expect(speakableText(`★ Insight ${RULE}\nBody.\n\nLots of reply.\n\n${RULE}\nAfter.`)).toBe("Lots of reply.\nAfter.");
   });
   test("a box at the end with no blank line after it is cut to the end", () => {
-    expect(speakableText(`Before.\n\n★ Insight x\nBody.`)).toBe("Before.");
+    expect(speakableText(`Before.\n\n★ Insight ${RULE}\nBody.`)).toBe("Before.");
+  });
+  test("a sentence that mentions the header is prose", () => {
+    expect(speakableText("Say ★ Insight in a box.\n\nNext.")).toBe("Say Insight in a box.\nNext.");
+    expect(speakableText("★ Insight about x\nBody.")).toBe("Insight about x Body.");
   });
 });

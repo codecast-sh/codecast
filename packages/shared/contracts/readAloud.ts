@@ -4,50 +4,52 @@
 // text it sends to the voice from the stored message, never from anything a
 // client sends). It keeps prose and drops what a listener should not hear:
 //
-// - code: fenced blocks (also inside a quote or a list item, at any indent),
-//   indented blocks and <pre>; blocks a machine wrote (tool calls, tool
-//   results, thinking, reminders: readAloudBlocks.ts), terminal colour, box
-//   drawing, and the CLI's own API error rows. Those blocks come out of the
-//   WHOLE message before the length cut, so one whose end lies past the cut is
-//   not read, and a block that never closes takes the rest of the message
-//   (when unsure, less is said). A closing machine tag with no opener
-//   drops what came before it. A tag only mentioned in inline code or a fence
-//   is a tag too. Words dropped from the start or the end are said
-//   (READ_ALOUD_START_NOTE, READ_ALOUD_CUT_NOTE). A fence with a
-//   closer ahead stays open to it whatever its body's indent, and the closer
-//   counts only at the opener's quote depth and at most three spaces deeper;
-//   an unclosed fence runs to the end of its quote or list item, or of the
-//   message, and says so when lines after a blank line inside it were skipped
-//   (READ_ALOUD_CUT_NOTE). Where it is unclear whether a line is code, it is not
-//   said;
-// - an insight box ends at its closing rule when that rule is in its own
-//   paragraph, else at the end of that paragraph;
-// - a table is said as its columns ("Table with columns A, B and C.");
-// - a link reads as its text, a bare URL as its host or "link", an image as
-//   its alt text;
-// - markdown marks (headings, emphasis, lists, quotes, rules) go, while a
-//   heading or a list item keeps a full stop so the voice pauses;
-// - ids and secrets go: uuids (also inside a longer word), commit hashes, the
-//   known key prefixes, long mixed tokens (also dotted, slashed or inside
-//   one-line JSON), any URL with user info. A path reads as its last segment,
-//   inline code reads only when it is short. Dates, word lists
-//   ("read/write/execute", "Postgres16/MySQL8/SQLite") and model names stay as
-//   they are; a cross and a check mark read as "failed" and "passed";
-// - a fence that opens after words on its line ("Here it is: ```ts") is a
-//   fence: the words are said, the code is not.
+// - code: fenced blocks (also in a quote or a list item, at any indent),
+//   indented blocks and <pre>; blocks a machine wrote (readAloudBlocks.ts),
+//   terminal colour, box drawing and the CLI's own API error rows;
+// - an insight box: a header line with a run of the rule character, to its
+//   closing rule or its first blank line, and neither counts inside a fence;
+// - a table, said as its columns; a link as its text, a bare URL as its host
+//   or "link", an image as its alt text; markdown marks go, a heading or a
+//   list item keeps a full stop so the voice pauses;
+// - ids and secrets: uuids, hashes, key prefixes, long mixed tokens, any URL
+//   with user info. A path reads as its last segment, inline code only when it
+//   is short.
 //
-// Time is linear in the message: the machine blocks are removed in one pass
-// over all of it, then only the first INPUT_MAX characters of what is left are
-// looked at (a cut is said, READ_ALOUD_CUT_NOTE), a line is handled in pieces
-// of LINE_MAX, and no pattern pairs an opener with a closer by searching to
-// the end of the message for each one.
+// ONE WALK over the lines decides where code is. The scanner of
+// readAloudBlocks.ts leaves a CLOSER_MARK where a closing machine tag had no
+// opener, and drops nothing before it. Every line of the walk, whatever it is
+// (prose, a table row, a list item, a box line, a fence's closing line), passes
+// the same mark check, and no step before the walk removes text by looking at
+// lines. A mark is real or a mention:
+//
+// - in inline code it is a mention only when it stands alone in its own span
+//   (a run of backticks, marks and spaces, a run of the same length). Any other
+//   mark is real: what is before it is not read, and neither is the rest of its
+//   paragraph when that holds an odd number of backtick runs;
+// - in a fence it is a mention only when the pairing is certain: the fence
+//   closes, no line between the mark and the fence's end starts a fence run,
+//   the mark is not shallower than the fence, and the message has no fence left
+//   open. Otherwise nothing before it or after it is read. A closing line with
+//   marks after it closes the fence, and the marks are outside it;
+// - a real mark drops everything said so far.
+//
+// Whenever words were dropped the voice says so (READ_ALOUD_START_NOTE for the
+// start, READ_ALOUD_CUT_NOTE for the rest), also when nothing else is left. Where
+// it is unclear whether a line is code, it is not said.
+//
+// Time is linear in the message: the machine blocks come out in one pass over
+// all of it, only the first INPUT_MAX characters of what is left are looked at,
+// a line is handled in pieces of LINE_MAX, and no step searches to the end of
+// the message for each opener or mark.
 //
 // Only a message's own `content` is ever passed in: tool results and tool
 // inputs live in other fields and never reach this function.
 
 import { isApiErrorBanner } from "./apiErrorBanner";
 import { ANSI_RE } from "./plainText";
-import { CLOSER_MARK, lastRealCloser, scanMachineBlocks } from "./readAloudBlocks";
+import { inlineText } from "./readAloudInline";
+import { CLOSER_MARK, lastRealMark, scanMachineBlocks } from "./readAloudBlocks";
 
 export { MACHINE_BLOCK_NAMES } from "./readAloudBlocks";
 
@@ -55,8 +57,6 @@ export { MACHINE_BLOCK_NAMES } from "./readAloudBlocks";
 export const READ_ALOUD_CHUNK_CHARS = 1200;
 /** Chunks per message. A longer reply is read up to here and no further. */
 export const READ_ALOUD_MAX_CHUNKS = 6;
-/** Inline code at most this long reads aloud, longer is dropped. */
-const INLINE_CODE_MAX = 30;
 /** The most of a message that is looked at. The voice reads far less than this (READ_ALOUD_MAX_CHUNKS of READ_ALOUD_CHUNK_CHARS). */
 export const READ_ALOUD_INPUT_MAX = 48_000;
 const INPUT_MAX = READ_ALOUD_INPUT_MAX;
@@ -83,57 +83,11 @@ const SETEXT_UNDERLINE = /^\s{0,3}=+\s*$/;
 const LINK_DEFINITION = /^\s{0,3}\[[^\]]+\]:\s+\S+.*$/;
 const LIST_ITEM = /^\s*(?:([-*+])|(\d{1,3})[.)])\s+(.*)$/;
 const TASK_MARK = /^\[[ xX]\]\s+/;
-const HTML_TAG = /<\/?[A-Za-z][\w:-]*(?:\s[^<>]*)?\/?>/g;
-/** An insight box: its header (the rest of its line is found by `cutInsights`), and the closing rule after its body. */
-const INSIGHT_MARK = /`?[★⭐]\s*Insight/g;
-const INSIGHT_CLOSE = /\n`?─{5,}`?/g;
-/** The end of a paragraph: the line break before a blank line. */
-const INSIGHT_PARA_END = /\n[ \t]*\n/g;
-const BOX_DRAWING = /[─-╿]/g;
-/** Pictographs, dingbats, regional flags and the joiners that glue them. */
-const EMOJI = /[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE0F}\u{200D}\u{20E3}]/gu;
-
-/**
- * Cut each insight box: from its header line to the closing rule after its
- * body, when that rule starts in the header's own paragraph. A box with no rule
- * of its own there (a rule further down belongs to something else) ends at its
- * paragraph, so the paragraphs after it are still said. The header's line end,
- * the paragraph's end and the closing rule are each looked for once past the
- * last place they were found, so a run of headers costs a pass over the text,
- * not one per header.
- */
-function cutInsights(text: string): string {
-  const parts: string[] = [];
-  let copied = 0;
-  let from = 0;
-  let newline = -2;
-  let blankAt = -2;
-  let rule = { at: -2, end: -2 };
-  for (;;) {
-    INSIGHT_MARK.lastIndex = from;
-    const m = INSIGHT_MARK.exec(text);
-    if (!m) break;
-    const at = m.index + m[0].length;
-    if (newline !== -1 && newline < at) newline = text.indexOf("\n", at);
-    // No line end ahead: no header is complete from here on.
-    if (newline < 0) break;
-    const end = newline + 1;
-    if (blankAt !== -1 && blankAt < newline) {
-      INSIGHT_PARA_END.lastIndex = newline;
-      const bm = INSIGHT_PARA_END.exec(text);
-      blankAt = bm ? bm.index : -1;
-    }
-    if (rule.at !== -1 && rule.at < newline) {
-      INSIGHT_CLOSE.lastIndex = newline;
-      const cm = INSIGHT_CLOSE.exec(text);
-      rule = cm ? { at: cm.index, end: cm.index + cm[0].length } : { at: -1, end: -1 };
-    }
-    parts.push(text.slice(copied, m.index));
-    copied = from = rule.at >= 0 && (blankAt < 0 || rule.at < blankAt) ? rule.end : blankAt < 0 ? text.length : blankAt;
-  }
-  parts.push(text.slice(copied));
-  return parts.join("");
-}
+/** An insight box: its header line carries a run of the rule character, and its closing rule starts a line. */
+const INSIGHT_HEADER = /^\s*`?[★⭐]\s*Insight\b.*─{3,}/;
+const INSIGHT_RULE = /^\s*`?─{5,}/;
+/** A line that starts a fence of any length with any word after it: where code may begin or end. */
+const FENCE_START = /^\s*(?:(?:[-*+]|\d{1,3}[.)])\s+)?(?:`{3,}|~{3,})/;
 
 /**
  * The start of an inline code span that begins before `to` and is not closed
@@ -218,130 +172,6 @@ function endSentence(s: string): string {
   return /[.!?:;…。！？]["')\]]*$/.test(t) ? t : `${t}.`;
 }
 
-// ── Inline level ──────────────────────────────────────────────────────────
-
-const HEX_SHA = /^(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}$/i;
-const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
-/** What a service's keys start with. The rest of the word decides: a short or plain tail ("sk-learn", "npm_config") is language. */
-const KEY_PREFIX = /^(?:sk-|[sp]k_(?:live|test)_|rk_(?:live|test)_|gh[pousr]_|github_pat_|glpat-|gldt-|xox[abprs]-|xapp-|hf_|AIza|ya29\.|shpat_|shpss_|whsec_|npm_|dop_v1_|SG\.)/;
-const AWS_KEY_ID = /^(?:AKIA|ASIA)[A-Z0-9]{16}$/;
-/** A word of a list of names: "Postgres16", "MySQL8", "OpenIDConnect", "SQLite". A secret's pieces do not read this way. */
-const NAME_WORD = /^(?:[A-Z][a-z]+|[A-Z](?=[A-Z][a-z])|[a-z]+(?=[A-Z])|[A-Z]{2,}(?=[A-Z][a-z]|\d|$)|\d+)+$/;
-const TOKENISH = /^[A-Za-z0-9+/_=-]+$/;
-const RUN_BREAKS = /[-_./:+=]+/;
-const PATHISH = /^[~.]{0,2}\/?(?:[\w.@+%-]+\/)+[\w.@+%-]*$/;
-/** Where a path starts: the root, home, or the working directory. Nothing else is told from a list of words. */
-const PATH_ANCHOR = /^(?:~|\.{1,2})?\//;
-/** The marks inside a one-line JSON, a query string or a connection string, around the values. */
-const STRUCTURE = /([\u201C\u201D"{}[\],:=&;]+)/;
-
-/** A run of letters and digits long enough, and mixed enough, to be an id or a secret and not a word or a number. */
-const randomRun = (r: string) => r.length >= 16 && /[A-Za-z]/.test(r) && /\d/.test(r);
-
-/**
- * Whether a word is a token, a key or a hash and not language. The hyphen, the
- * underscore, the dot and the slash end a run: "claude-sonnet-4-5-20250929"
- * is a name made of short runs, a JWT or "ya29.a0Af..." has a long mixed one.
- */
-function secretLike(core: string): boolean {
-  if (UUID.test(core) || HEX_SHA.test(core) || AWS_KEY_ID.test(core)) return true;
-  const key = KEY_PREFIX.exec(core);
-  if (key) {
-    const rest = core.slice(key[0].length);
-    if (rest.length >= 8 && (/\d/.test(rest) || rest.length >= 20)) return true;
-  }
-  const runs = core.split(RUN_BREAKS);
-  if (runs.some(randomRun)) return true;
-  if (TOKENISH.test(core) && !core.includes("/")) {
-    // A long run is data whatever it holds.
-    if (core.length >= 48) return true;
-    // Several pieces that are neither plain words nor plain numbers: a key cut by hyphens into short parts.
-    if (core.length >= 32 && /\d/.test(core) && runs.filter((r) => r.length >= 6 && (/\d/.test(r) || /[A-Z]/.test(r))).length >= 3) return true;
-  }
-  // The tail of a cloud secret: mixed case with a digit or a plus, cut by slashes, not a path from the root and not a list of names.
-  return core.includes("/") && !PATH_ANCHOR.test(core) && core.length >= 24 && /[a-z]/.test(core) && /[A-Z]/.test(core) && /[\d+]/.test(core) && !core.split("/").every((w) => NAME_WORD.test(w));
-}
-
-/** What one whitespace-separated word reads as: itself, its last path segment, or nothing for an id. */
-function speakWord(core: string): string {
-  if (!core) return core;
-  // One-line JSON, a query string: each value on its own.
-  if (STRUCTURE.test(core)) return core.split(STRUCTURE).map((part, i) => (i % 2 ? part : speakWord(part))).join("");
-  if (secretLike(core)) return "";
-  if (core.includes("/") && PATHISH.test(core)) {
-    const parts = core.split("/").filter(Boolean);
-    const last = parts[parts.length - 1] ?? "";
-    // "and/or", "read/write/execute" and "12/22/2026" stay words; a path starts at the root or ends in a file name.
-    if (parts.length >= 2 && (PATH_ANCHOR.test(core) || /[A-Za-z]\.\w{1,8}$/.test(last))) return secretLike(last) ? "" : last;
-  }
-  return core;
-}
-
-const WORD_OPEN = "(\"'[“‘";
-const WORD_CLOSE = ")\"'],.;:!?”’";
-
-/** The marks before and after a word, and the word. */
-function splitWord(tok: string): [string, string, string] {
-  let a = 0;
-  while (a < tok.length && WORD_OPEN.includes(tok[a]!)) a++;
-  let b = tok.length;
-  while (b > a && WORD_CLOSE.includes(tok[b - 1]!)) b--;
-  return [tok.slice(0, a), tok.slice(a, b), tok.slice(b)];
-}
-
-/** The words of one run of text with single spaces: ids and secrets taken out, paths as their last part. */
-function speakWords(text: string): string {
-  return text
-    .split(" ")
-    .map((tok) => {
-      if (!tok) return tok;
-      const [before, word, after] = splitWord(tok);
-      const core = speakWord(word);
-      // An id that goes keeps the sentence's punctuation behind it.
-      return core ? `${before}${core}${after}` : after.replace(/[)"'\]”’]/g, "");
-    })
-    .join(" ")
-    .replace(/ +([,.;:!?])(?= |$)/g, "$1");
-}
-
-function urlSpoken(url: string): string {
-  const trailing = /[.,;:!?)\]]+$/.exec(url)?.[0] ?? "";
-  const bare = trailing ? url.slice(0, -trailing.length) : url;
-  const m = /^(?:[a-z][a-z0-9+.-]*:\/\/)?(?:www\.)?([^/?#\s]+)([/?#].*)?$/i.exec(bare);
-  const rest = m?.[2] ?? "";
-  const host = m?.[1] ?? "";
-  // User info ("user:password@host", "token@host") is a credential: the whole address goes.
-  if (host.includes("@")) return trailing;
-  const word = host && (!rest || rest === "/") && host.length <= 30 ? host : "link";
-  return word + trailing;
-}
-
-const ENTITIES: Record<string, string> = { "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'", "&apos;": "'", "&nbsp;": " " };
-
-/** One line or paragraph of markdown as words. */
-function inlineText(raw: string): string {
-  let s = raw.replace(/\s+/g, " ");
-  // Each bracket pattern looks a bounded way ahead, so a run of "[" costs a bounded amount each.
-  s = s.replace(/!\[([^\]]{0,300})\]\([^)]{0,500}\)/g, "$1");
-  s = s.replace(/\[([^\]]{1,300})\]\((?:[^()]|\([^)]{0,200}\)){0,500}\)/g, "$1");
-  s = s.replace(/\[([^\]]{1,300})\]\[[^\]]{0,100}\]/g, "$1");
-  s = s.replace(/\[\^[^\]]{1,100}\]/g, "");
-  s = s.replace(/<(https?:\/\/[^>\s]+)>/gi, "$1");
-  // Inline code: short enough to be a word or a name, read as it is. A path or id is handled below.
-  s = s.replace(/(`+)([^`]+?)\1/g, (_m, _ticks, code: string) => (code.trim().length <= INLINE_CODE_MAX ? code.trim() : ""));
-  s = s.replace(/\b(?:[a-z][a-z0-9+.-]{1,24}:\/\/|www\.)[^\s<>"']+/gi, (u) => urlSpoken(u));
-  s = s.replace(/(\*\*|__|~~)(\S|\S.*?\S)\1/g, "$2");
-  s = s.replace(/\*(\S|\S[^*\n]*?\S)\*/g, "$1");
-  s = s.replace(/(^|[^\w])_(\S|\S[^_\n]*?\S)_(?=[^\w]|$)/g, "$1$2");
-  s = s.replace(/`+/g, "");
-  s = s.replace(HTML_TAG, "");
-  s = s.replace(/&(?:amp|lt|gt|quot|apos|nbsp|#39);/g, (e) => ENTITIES[e] ?? e);
-  // The marks that carry a result keep it; every other pictograph goes.
-  s = s.replace(/[\u274C\u2717\u2718]/g, " failed ").replace(/[\u2705\u2713\u2714]/g, " passed ");
-  s = s.replace(EMOJI, "").replace(BOX_DRAWING, "");
-  return speakWords(s).replace(/\s+/g, " ").trim();
-}
-
 // ── The function ──────────────────────────────────────────────────────────
 
 const leading = (s: string) => s.length - s.trimStart().length;
@@ -361,7 +191,14 @@ type CloserSearch = { budget: number; missing: Map<string, number> };
 function closesFence(line: string, ch: string, len: number): boolean {
   let i = 0;
   while (line[i] === ch) i++;
-  return i >= len && !line.slice(i).trim();
+  // Marks after the run belong to the closing line, and are outside the fence.
+  return i >= len && !line.slice(i).replaceAll(CLOSER_MARK, "").trim();
+}
+
+/** A line of a fence that never closed that reads as a sentence: if it is said to be code, the listener is told it was not read. */
+function looksProse(line: string): boolean {
+  const t = line.trim();
+  return /^[A-Z]/.test(t) && /[.!?]$/.test(t) && !/[{}();=<>$#\\|`]/.test(t) && t.split(/\s+/).length >= 3;
 }
 
 /**
@@ -406,15 +243,15 @@ export function speakableText(content: string | null | undefined): string {
   let text = raw.replace(/\r\n?/g, "\n").replace(ANSI_RE, "");
   // Blocks a machine wrote come out of the whole message first, so none of one that closes past the cut is read.
   const scan = scanMachineBlocks(text);
-  text = cutInsights(scan.text);
+  text = scan.text;
   // Only the start of what is left is looked at; the rest is said to be left out.
   const cut = text.length > INPUT_MAX;
-  /** A closer with no opener past the cut that is not in an inline code span: it cannot be told from a real one there, so what was before it is not read. */
+  /** A closer past the cut that is not alone in a code span: it cannot be told from a real one there, so what was before it is not read. */
   let lateCloser = false;
   if (cut) {
     const at = text.lastIndexOf("\n", INPUT_MAX);
     const beyond = text.slice(at > INPUT_MAX / 2 ? at : INPUT_MAX);
-    if (beyond.includes(CLOSER_MARK)) lateCloser = beyond.split("\n").some((l) => lastRealCloser(l) >= 0);
+    if (beyond.includes(CLOSER_MARK)) lateCloser = beyond.split("\n").some((l) => lastRealMark(l) >= 0);
     text = text.slice(0, at > INPUT_MAX / 2 ? at : INPUT_MAX);
   }
   // Each line without its quote markers, and how deep the quote is: a fence
@@ -429,6 +266,20 @@ export function speakableText(content: string | null | undefined): string {
       lines.push(piece);
     }
   }
+  // What the marks need to know of the lines around them: where the next fence run starts, where the next paragraph break is, and the backtick runs up to each line.
+  const n = lines.length;
+  const fenceAt: number[] = [];
+  const breakAt: number[] = [];
+  const runsTo: number[] = [0];
+  if (text.includes(CLOSER_MARK)) {
+    fenceAt[n] = breakAt[n] = n;
+    for (let j = n - 1; j >= 0; j--) {
+      const start = FENCE_START.test(lines[j]!);
+      fenceAt[j] = start ? j : fenceAt[j + 1]!;
+      breakAt[j] = start || !lines[j]!.trim() ? j : breakAt[j + 1]!;
+    }
+    for (let j = 0; j < n; j++) runsTo[j + 1] = runsTo[j]! + (lines[j]!.match(/`+/g)?.length ?? 0);
+  }
   const search: CloserSearch = { budget: 200_000, missing: new Map() };
   const out: string[] = [];
   let para: string[] = [];
@@ -436,17 +287,24 @@ export function speakableText(content: string | null | undefined): string {
   /** Runs of backticks in the paragraph: an odd number is a code span still open, which a flush would cut in two. */
   let paraTicks = 0;
   let fence: Fence | null = null;
-  /** Lines skipped inside a fence with no closer after a blank line: what follows looks like words, and the fence ran to the end of the message, so the voice says so. */
+  /** Lines skipped inside a fence with no closer that follow a blank line (`lostInFence`: said when something else is read) or read as a sentence (`proseInFence`: always said). */
   let blankInFence = false;
   let lostInFence = false;
+  let proseInFence = false;
   let above: Above = "blank";
   /** Inside a list item: the column its text starts at, else -1. */
   let listColumn = -1;
-
-  /** Words were dropped from before a closer with no opener. */
+  let box = false;
+  let inTable = false;
+  /** Words were dropped from before a closer, or from after one that leaves the pairing of code in doubt. */
   let lostBefore = scan.head;
+  let lostAfter = scan.tail;
+  /** Lines up to here are the rest of a paragraph after a closer with an open backtick in it. */
+  let skipUntil = 0;
+  let unclosedSeen = false;
+  let fenceMention = false;
   const words = (s: string) => /\S/.test(s);
-  /** A closer with no opener stands in the line, after `before`: everything said so far, and the words before it, were inside a block that was never opened. */
+  /** A closer stands in the line, after `before`: everything said so far, and the words before it, were inside a block that was never opened. */
   const dropEverything = (before: string) => {
     if (!lostBefore && (words(before) || para.some(words) || out.some(words))) lostBefore = true;
     out.length = 0;
@@ -456,13 +314,24 @@ export function speakableText(content: string | null | undefined): string {
     above = "blank";
     listColumn = -1;
   };
-  /** A line with closer marks in it: what is before the last one outside an inline code span goes, the marks in code are mentions and go alone. */
-  const settle = (l: string): string => {
-    const at = lastRealCloser(l);
-    // A mark in code becomes a space, so the backticks around it still pair as they did.
+  /** Nothing before or after a mark that may be real in a place where code cannot be told from words is read. */
+  const giveUp = () => {
+    dropEverything("");
+    lostAfter = true;
+  };
+  /** A line with marks in it: what is before the last real one goes, the others are mentions and go alone. */
+  const settle = (l: string, i: number): string => {
+    const at = lastRealMark(l);
+    // A mark becomes a space, so the backticks around it still pair as they did.
     if (at < 0) return l.replaceAll(CLOSER_MARK, " ");
     dropEverything(l.slice(0, at));
-    return l.slice(at + 1).replaceAll(CLOSER_MARK, " ").trimStart();
+    const rest = l.slice(at + 1).replaceAll(CLOSER_MARK, " ").trimStart();
+    // An odd number of backtick runs in the rest of the paragraph: which side is code is unknown.
+    const end = breakAt[i + 1]!;
+    if (((rest.match(/`+/g)?.length ?? 0) + runsTo[end]! - runsTo[i + 1]!) % 2 === 0) return rest;
+    skipUntil = end;
+    if (words(rest) || end > i + 1) lostAfter = true;
+    return "";
   };
   const flush = () => {
     if (!para.length) return;
@@ -478,43 +347,87 @@ export function speakableText(content: string | null | undefined): string {
     if (t) out.push(sentence ? endSentence(t) : t);
   };
 
-  for (let i = 0; i < lines.length; i++) {
-    let line = lines[i]!;
-    let blank = !line.trim();
+  for (let i = 0; i < n; i++) {
+    const rawLine = lines[i]!;
+    let line = rawLine;
+    const marked = line.includes(CLOSER_MARK);
     if (fence) {
       if (fence.closer >= 0) {
-        // A closer is ahead: the fence holds whatever its body's indent or quote.
-        if (i >= fence.closer) fence = null;
+        if (i < fence.closer) {
+          // A mark in a fence is a mention only when the pairing is certain: the fence closes, no fence run starts between the mark and its end, and the mark is not shallower than the fence. Whether the message has an unclosed fence anywhere is known at the end.
+          if (marked) {
+            if (depth[i]! < fence.depth || fenceAt[i] !== fence.closer) {
+              giveUp();
+              break;
+            }
+            fenceMention = true;
+          }
+          continue;
+        }
+        // A closing line with marks after it closes the fence, and the marks are outside it.
+        fence = null;
+        if (marked) dropEverything("");
         continue;
       }
       // No closer: the quote or the list item holding the fence ended, and so did the fence.
-      const left = !blank && (depth[i]! < fence.depth || (fence.listIndent > 0 && leading(line) < fence.listIndent));
-      if (!left) {
-        // A closer in a fence that never closes cannot be told from a real one: it counts, and less is read.
-        if (line.includes(CLOSER_MARK)) dropEverything(line.slice(0, line.lastIndexOf(CLOSER_MARK)));
+      const blank = !rawLine.trim();
+      if (blank || (depth[i]! >= fence.depth && (fence.listIndent <= 0 || leading(rawLine) >= fence.listIndent))) {
+        if (marked) {
+          giveUp();
+          break;
+        }
         if (blank) blankInFence = true;
-        else if (blankInFence) lostInFence = true;
+        else {
+          if (blankInFence) lostInFence = true;
+          if (looksProse(rawLine)) proseInFence = true;
+        }
         continue;
       }
       fence = null;
-      blankInFence = lostInFence = false;
+      blankInFence = lostInFence = proseInFence = false;
     }
-    if (line.includes(CLOSER_MARK)) {
-      line = settle(line);
-      blank = !line.trim();
+    if (marked) {
+      // A mark on a line that opens a fence: the pairing of what follows is not known.
+      const o = FENCE_OPEN.exec(line);
+      if (o && !(o[3]![0] === "`" && o[4]!.includes("`"))) {
+        giveUp();
+        break;
+      }
+      line = settle(line, i);
     }
-    if (blank) {
+    if (i < skipUntil && line.trim()) continue;
+    if (inTable) {
+      if (rawLine.trim() && rawLine.includes("|")) continue;
+      inTable = false;
+    }
+    if (box) {
+      // An insight box ends at its closing rule or at a blank line, and neither counts inside a fence in it.
+      if (!rawLine.trim()) box = false;
+      else if (INSIGHT_RULE.test(rawLine)) {
+        box = false;
+        continue;
+      }
+    }
+    if (!line.trim()) {
       flush();
       above = "blank";
+      continue;
+    }
+    if (!box && INSIGHT_HEADER.test(line)) {
+      flush();
+      box = true;
+      above = "other";
       continue;
     }
     const open = FENCE_OPEN.exec(line);
     if (open && !(open[3]![0] === "`" && open[4]!.includes("`"))) {
       flush();
-      const marked = open[1]!.trim() !== "";
+      const listed = open[1]!.trim() !== "";
       const ch = open[3]![0]!;
       const column = open[1]!.replace(/\t/g, "    ").length;
-      fence = { ch, len: open[3]!.length, depth: depth[i]!, listIndent: marked ? column : 0, column, closer: findCloser(search, lines, depth, i + 1, ch, open[3]!.length, column, depth[i]!) };
+      const closer = findCloser(search, lines, depth, i + 1, ch, open[3]!.length, column, depth[i]!);
+      if (closer < 0) unclosedSeen = true;
+      fence = { ch, len: open[3]!.length, depth: depth[i]!, listIndent: listed ? column : 0, column, closer };
       above = "other";
       continue;
     }
@@ -524,16 +437,15 @@ export function speakableText(content: string | null | undefined): string {
       const column = leading(line.replace(/\t/g, "    "));
       const closer = findCloser(search, lines, depth, i + 1, "`", after[2]!.length, column, depth[i]!);
       if (closer >= 0) {
-        const words = wordsBeforeFence(after[1]!);
-        if (words) {
-          para.push(words);
-          flush();
-        } else flush();
+        const before = box ? "" : wordsBeforeFence(after[1]!);
+        if (before) para.push(before);
+        flush();
         fence = { ch: "`", len: after[2]!.length, depth: depth[i]!, listIndent: 0, column, closer };
         above = "other";
         continue;
       }
     }
+    if (box) continue;
     // An indented code block: four spaces after a blank line (or another code line),
     // unless a list item's own continuation is what is indented.
     const indent = INDENTED.test(line) ? leading(line.replace(/\t/g, "    ")) : 0;
@@ -542,14 +454,14 @@ export function speakableText(content: string | null | undefined): string {
       above = "code";
       continue;
     }
-    // A table: a row of cells and a rule of dashes under it. Said as its columns.
-    if (line.includes("|") && i + 1 < lines.length && TABLE_RULE.test(lines[i + 1]!) && lines[i + 1]!.includes("-")) {
+    // A table: a row of cells and a rule of dashes under it, said as its columns. Its other rows go one by one, each with its marks looked at.
+    if (line.includes("|") && i + 1 < n && TABLE_RULE.test(lines[i + 1]!) && lines[i + 1]!.includes("-")) {
       flush();
       const cols = tableCells(line).map(inlineText).filter(Boolean);
       out.push(cols.length ? `Table with columns ${joinWords(cols)}.` : "A table.");
       above = "other";
+      inTable = true;
       i += 1;
-      while (i + 1 < lines.length && lines[i + 1]!.trim() && lines[i + 1]!.includes("|")) i += 1;
       continue;
     }
     if (HORIZONTAL_RULE.test(line) || SETEXT_UNDERLINE.test(line) || LINK_DEFINITION.test(line)) {
@@ -580,10 +492,15 @@ export function speakableText(content: string | null | undefined): string {
     above = "text";
   }
   flush();
-  // Words dropped from the start (a closer with no opener) or the end (a tag with no end) are said to be left out.
+  if (fenceMention && unclosedSeen) giveUp();
   if (lateCloser) dropEverything("");
-  if (lostBefore && out.length) out.unshift(READ_ALOUD_START_NOTE);
-  if ((cut || scan.tail || (fence && lostInFence)) && out.length) out.push(READ_ALOUD_CUT_NOTE);
+  if (fence && proseInFence) lostAfter = true;
+  // Whenever words were dropped, the voice says so, also when nothing else is left to read.
+  if (out.length) {
+    if (lostBefore) out.unshift(READ_ALOUD_START_NOTE);
+    if (lostAfter || cut || (fence && lostInFence)) out.push(READ_ALOUD_CUT_NOTE);
+  } else if (lostBefore) out.push(READ_ALOUD_START_NOTE);
+  else if (lostAfter) out.push(READ_ALOUD_CUT_NOTE);
   const said = out.join("\n");
   // No mark ever reaches the voice.
   return said.includes(CLOSER_MARK) ? said.replaceAll(CLOSER_MARK, "") : said;

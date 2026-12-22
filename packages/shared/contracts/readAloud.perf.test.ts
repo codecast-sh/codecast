@@ -122,6 +122,19 @@ const SHAPES: Record<string, (n: number) => string> = {
   ampRuns: (n) => "&" + "amp;".repeat(n / 4),
   strippedHarmony: (n) => "analysisx" + "assistantfina ".repeat(n / 14),
   ctrlMarkers: (n) => "<ctrl94>".repeat(n / 8),
+  // Closing tags the walk judges, on one line and on many: in a span of their own, real, in a table, a box, a fence, an open fence, a quote.
+  markSpans: (n) => "`</think>` ".repeat(n / 11),
+  markBrackets: (n) => "`[/THINK]`,".repeat(n / 10),
+  markPrompt: (n) => "Use `</tool_result>` and `</think>` in the prompt. ".repeat(n / 50),
+  markReal: (n) => "x</think> ".repeat(n / 10),
+  markRealLines: (n) => "x</think>\n".repeat(n / 10),
+  markOddRuns: (n) => "a `b</think>\n".repeat(n / 13),
+  markTable: (n) => "| a | b |\n|---|---|\n" + "| 1 | 2 |</think>\n".repeat(n / 18),
+  markBox: (n) => "★ Insight ─────\n" + "x</think>\n".repeat(n / 10),
+  markFence: (n) => "```\n" + "</think>\n".repeat(n / 9) + "```\n",
+  markFences: (n) => "```\n</think>\n```\n".repeat(n / 16),
+  markOpenFences: (n) => "```ts\n</think>\n".repeat(n / 15),
+  markQuoted: (n) => "> ```\n> </think>\n> ```\n".repeat(n / 22),
   prose: (n) => "This is a sentence with a few words. ".repeat(n / 38),
 };
 
@@ -183,12 +196,14 @@ describe("block removal is linear on 5 MB of the shapes a scanner can be fed", (
   }
 });
 
-test("the whole reading is linear on 5 MB of insight headers and code spans", () => {
+describe("the whole reading is linear on 5 MB of insight headers, code spans and closing tags", () => {
   const MB5 = 5_000_000;
-  for (const shape of ["insightNoNewline", "insightTickedNoNewline", "insightFarNewline", "insightNoRule", "insightRuleLast", "spansInLongLine", "openSpansInLongLine"]) {
-    const text = SHAPES[shape]!(MB5);
-    const t = performance.now();
-    speakableText(text);
-    expect(performance.now() - t).toBeLessThan(3000);
+  for (const shape of ["markSpans", "markBrackets", "markPrompt", "markReal", "markRealLines", "markOddRuns", "markTable", "markBox", "markFence", "markFences", "markOpenFences", "markQuoted", "insightNoNewline", "insightTickedNoNewline", "insightFarNewline", "insightNoRule", "insightRuleLast", "spansInLongLine", "openSpansInLongLine"]) {
+    test(shape, () => {
+      const text = SHAPES[shape]!(MB5);
+      const t = performance.now();
+      speakableText(text);
+      expect(performance.now() - t).toBeLessThan(3000);
+    }, 20_000);
   }
 });
