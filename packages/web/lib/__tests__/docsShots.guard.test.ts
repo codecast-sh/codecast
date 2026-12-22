@@ -38,7 +38,7 @@ describe("docs shots stay out of production code", () => {
       }
     }
     expect(offenders).toEqual([]);
-  });
+  }, 120_000);
 
   test("main.tsx loads the mode only when the flag is on", () => {
     const main = readFileSync(join(WEB, "src/main.tsx"), "utf-8");

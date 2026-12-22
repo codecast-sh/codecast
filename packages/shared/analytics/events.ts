@@ -194,6 +194,14 @@ export const CODECAST_EVENTS = defineCatalog({
     voice_beats: COUNT,
     lost_pct: COUNT,
     jitter_ms: COUNT,
+    // Why a person was not heard, when nothing else says: beats a voice arrived
+    // and decoded to nothing while its person talked (`soundless`), beats it
+    // arrived at a player whose clock stood still (`stopped`), and, of the beats
+    // this side's own microphone was open, those that sent any sound.
+    soundless_beats: COUNT,
+    stopped_beats: COUNT,
+    mic_open_beats: COUNT,
+    mic_sound_beats: COUNT,
   },
   // This side's own microphone not reaching the room while it reads open
   // (web lib/calls/remoteAudio): `ended`, the sender holds a capture that has

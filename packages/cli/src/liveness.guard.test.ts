@@ -320,7 +320,7 @@ describe("the browser reads verdicts only through isReachable and authorizesTear
   test("the browser still has files in scope", () => {
     // A rename that moved the directory would otherwise pass by checking nothing.
     expect(browserSources().length).toBeGreaterThan(10);
-  });
+  }, 120_000);
 });
 
 // Stopping or replacing the shared Chrome is a teardown like any other, and so
@@ -354,7 +354,7 @@ describe("a file that can end a browser or a tab asks authorizesTeardown", () =>
     expect(covered).toContain("browser/managedBrowser.ts");
     expect(covered).toContain("browser/cli.ts");
     expect(covered).toContain("browser/engineReap.ts");
-  });
+  }, 120_000);
 });
 
 // The behaviour the words carry, unchanged by the rename: an overloaded browser

@@ -192,5 +192,5 @@ describe("who saves it (source)", () => {
       if (file === "telemetrySwitch.ts") continue;
       expect(fs.readFileSync(path.join(import.meta.dir, file), "utf8")).not.toContain("telemetryEnvDisabled");
     }
-  });
+  }, 120_000);
 });

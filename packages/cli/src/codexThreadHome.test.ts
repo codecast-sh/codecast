@@ -125,13 +125,15 @@ describe("a profile that is the machine's signed-in account when its thread is r
     });
   });
 
-  test("two copies of one thread at once both complete, leave the whole rollout and no temp file behind", async () => {
+  test("copies of one thread at once all complete, leave the whole rollout and no temp file behind", async () => {
     const big = "x".repeat(79) + "\n";
     const text = big.repeat(60_000); // ~4.8 MB, enough for the two copies to overlap
     const source = writeRollout(machine.home, THREAD, text);
     const logged: string[] = [];
     const copies = await Promise.all([1, 2, 3].map(() => copyThreadRollouts(machine.home, profileDir("work"), THREAD, (line) => logged.push(line))));
-    expect(copies).toEqual([1, 1, 1]);
+    // One that looks after another has finished finds the whole rollout there and copies nothing.
+    expect(copies).toContain(1);
+    expect(copies.filter((n) => n !== 0 && n !== 1)).toEqual([]);
     expect(logged).toEqual([]);
     const dir = path.dirname(path.join(profileDir("work"), path.relative(machine.home, source)));
     expect(fs.readdirSync(dir)).toEqual([path.basename(source)]);

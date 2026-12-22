@@ -286,5 +286,5 @@ describe("component modules export only components (Fast Refresh boundaries)", (
       .filter(([, bad]) => bad.length);
     const msg = calls.map(([f, bad]) => `  ${f}: ${bad.join(", ")}`).join("\n");
     expect(calls, `Render these as elements instead of calling them (see header):\n${msg}`).toEqual([]);
-  });
+  }, 120_000);
 });

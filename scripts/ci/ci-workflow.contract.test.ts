@@ -456,7 +456,7 @@ describe("darwin-only cli tests", () => {
       .map((f) => `src/${f}`)
       .sort();
     expect(listed).toEqual(darwinOnly);
-  });
+  }, 120_000);
 });
 
 

@@ -4,7 +4,7 @@
 // change cannot pick its own way past pull request, CI and the person's card by editing the files that say so. The
 // library change flow's start routes on it, and that start is decided before the run, so the run carries, and its
 // card draws, only the path it takes.
-import { spawnSync } from "../proc.js";
+import { execFileAsync, spawnSync } from "../proc.js";
 import { parseCondition, evalCondition } from "./condition.js";
 import { parseWorkflowSource } from "./parser.js";
 import { BUILTIN_WORKFLOW_TEMPLATES } from "./templates.js";
@@ -37,11 +37,23 @@ function git(cwd: string, args: string[]): string | null {
   return r.status === 0 ? String(r.stdout) : null;
 }
 
+async function gitAsync(cwd: string, args: string[]): Promise<string | null> {
+  try {
+    return String((await execFileAsync("git", ["-C", cwd, ...args], { encoding: "utf-8" })).stdout);
+  } catch {
+    return null;
+  }
+}
+
+/** Yields each git read it needs and takes its output back, so one set of rules serves a caller that may block
+ *  (startFacts) and the daemon, whose loop must not (safeStartFactsAsync). */
+type GitReads<T> = Generator<string[], T, string | null>;
+
 /** The default branch as origin has it (origin/HEAD, else origin/main), or null when this checkout has neither. */
-function defaultRef(cwd: string): string | null {
-  const head = git(cwd, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])?.trim();
+function* defaultRef(): GitReads<string | null> {
+  const head = (yield ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])?.trim();
   const ref = head || "origin/main";
-  return git(cwd, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]) ? ref : null;
+  return (yield ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]) ? ref : null;
 }
 
 const isTable = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x);
@@ -51,9 +63,9 @@ const isTable = (x: unknown): x is Record<string, unknown> => !!x && typeof x ==
  * newer cast writes elsewhere in the file never stops a run here. Null when the file is not there. Throws
  * StartFactsError when the file is not TOML, or the table or a key it needs is not what it must be.
  */
-function readTable(cwd: string, ref: string, rel: string, table: string[], keys: string[], allowed: (key: string, v: string) => boolean = () => true): Record<string, string> | null {
+function* readTable(ref: string, rel: string, table: string[], keys: string[], allowed: (key: string, v: string) => boolean = () => true): GitReads<Record<string, string> | null> {
   const where = `${ref}:${rel}`;
-  const text = git(cwd, ["show", where]);
+  const text = yield ["show", where];
   if (text === null) return null;
   const refuse = (why: string) => new StartFactsError(`${where}: ${why}: fix it on ${ref.replace(/^origin\//, "")} before shipping from here`);
   let at: unknown;
@@ -78,6 +90,18 @@ function readTable(cwd: string, ref: string, rel: string, table: string[], keys:
   return out;
 }
 
+function* readFacts(): GitReads<Record<string, string>> {
+  const ref = yield* defaultRef();
+  if (!ref) return { ship_mode: "pr" };
+  const declared = (yield* readTable(ref, ".codecast/workspace.toml", ["ship"], ["mode"], (_k, v) => v === "pr" || v === "direct"))?.mode;
+  if (declared !== "direct") return { ship_mode: "pr" };
+  const workflows = (yield ["ls-tree", "--name-only", `${ref}:.github/workflows`]) ?? "";
+  const commands = (yield* readTable(ref, ".codecast/line.toml", ["line", "commands"], ["check", "ship"])) ?? {};
+  const mode = shipModeOf(declared, workflows.split("\n").some((f) => /\.ya?ml$/.test(f.trim())), commands.ship ?? "");
+  if (mode === "pr") return { ship_mode: "pr" };
+  return { ship_mode: "direct", land_check: commands.check?.trim() ?? "", land_ship: commands.ship?.trim() ?? "" };
+}
+
 /**
  * The facts a checkout gives a run whose start routes on them, read from its default branch. One it cannot read (no
  * origin, no default branch) is a pull request repository. A direct one also carries the check and ship commands its
@@ -85,15 +109,10 @@ function readTable(cwd: string, ref: string, rel: string, table: string[], keys:
  * Only `[ship] mode` and `[line.commands]` are read; a StartFactsError says one of those cannot be.
  */
 export function startFacts(cwd: string): Record<string, string> {
-  const ref = defaultRef(cwd);
-  if (!ref) return { ship_mode: "pr" };
-  const declared = readTable(cwd, ref, ".codecast/workspace.toml", ["ship"], ["mode"], (_k, v) => v === "pr" || v === "direct")?.mode;
-  if (declared !== "direct") return { ship_mode: "pr" };
-  const workflows = git(cwd, ["ls-tree", "--name-only", `${ref}:.github/workflows`]) ?? "";
-  const commands = readTable(cwd, ref, ".codecast/line.toml", ["line", "commands"], ["check", "ship"]) ?? {};
-  const mode = shipModeOf(declared, workflows.split("\n").some((f) => /\.ya?ml$/.test(f.trim())), commands.ship ?? "");
-  if (mode === "pr") return { ship_mode: "pr" };
-  return { ship_mode: "direct", land_check: commands.check?.trim() ?? "", land_ship: commands.ship?.trim() ?? "" };
+  const reads = readFacts();
+  let step = reads.next();
+  while (!step.done) step = reads.next(git(cwd, step.value));
+  return step.value;
 }
 
 /**
@@ -110,6 +129,20 @@ export function factsFor(graph: WorkflowGraph, cwd: string): Record<string, stri
 export function safeStartFacts(cwd: string): Record<string, string> {
   try {
     return startFacts(cwd);
+  } catch (err) {
+    if (err instanceof StartFactsError) return {};
+    throw err;
+  }
+}
+
+/** safeStartFacts for the daemon: each git read waits off the event loop. On a loaded machine one takes seconds, and
+ *  the daemon asks for every folder it keeps warm. */
+export async function safeStartFactsAsync(cwd: string): Promise<Record<string, string>> {
+  try {
+    const reads = readFacts();
+    let step = reads.next();
+    while (!step.done) step = reads.next(await gitAsync(cwd, step.value));
+    return step.value;
   } catch (err) {
     if (err instanceof StartFactsError) return {};
     throw err;
