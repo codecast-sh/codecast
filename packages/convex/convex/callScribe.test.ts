@@ -1,5 +1,6 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { anyApi } from "convex/server";
+import { callParticipantKind } from "@codecast/shared/contracts";
 import { handleScribe } from "./callScribe";
 import { setupRecordingTests, scribeRequest as request, mockScribeAsr } from "./callRecordings.testkit";
 
@@ -23,7 +24,9 @@ describe("server transcription", () => {
       const ctx = { runQuery: t.query.bind(t), runMutation: t.mutation.bind(t) } as any;
       expect((await handleScribe(ctx, request("wrong"))).status).toBe(401);
       const [job] = await (await handleScribe(ctx, request("test"))).json();
-      expect(JSON.parse(Buffer.from(job.token.split(".")[1], "base64url").toString()).video)
+      const claims = JSON.parse(Buffer.from(job.token.split(".")[1], "base64url").toString());
+      expect(callParticipantKind(claims.sub)).toBe("agent");
+      expect(claims.video)
         .toMatchObject({ hidden: true, room, canPublish: false, canSubscribe: true });
       const turn = { job: job.job, speaker: String(ana), seq: 1, start: 10 };
       const requests = mockScribeAsr(original);

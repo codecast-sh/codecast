@@ -21,6 +21,7 @@ import {
   AUTO_RECORD_ATTEMPTS,
   AUTO_RECORD_RETRY_MS,
   noteRecordedPeople,
+  peopleInRoom,
   RECORDING_OUTAGE_TTL_MS,
   RECORDING_POLL_FAST_MS,
   recordingConfigured,
@@ -134,7 +135,7 @@ export const autoRecordHuddle = internalAction({
     if (!cfg) return;
     let present = 0;
     try {
-      present = (await listParticipants(cfg, args.room_key)).length;
+      present = peopleInRoom(await listParticipants(cfg, args.room_key)).length;
     } catch (err) {
       console.warn(`[callRecordings] default recording could not ask LiveKit about ${args.room_key}:`, err);
     }

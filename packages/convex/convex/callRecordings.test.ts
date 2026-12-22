@@ -224,12 +224,15 @@ describe("a team that records every huddle", () => {
     const { t, team, ana, room, as } = await seed();
     await recordsHuddles(t, team, true);
     const since = Date.now() - 1000;
-    // LiveKit's room is still empty: nothing starts, and it looks again.
-    world.setParticipants([]);
-    await auto(t, room, team, since);
-    expect(await rows(t)).toHaveLength(0);
-    expect(await scheduledAuto(t)).toHaveLength(1);
-    await cancelAuto(t);
+    // A worker can connect before anyone publishes a microphone.
+    const scribe = { identity: "agent-scribe-test", hidden: true, kind: 0, tracks: [] };
+    for (const participants of [[], [scribe]]) {
+      world.setParticipants(participants);
+      await auto(t, room, team, since);
+      expect(await rows(t)).toHaveLength(0);
+      expect(await scheduledAuto(t)).toHaveLength(1);
+      await cancelAuto(t);
+    }
 
     world.setParticipants([{ identity: String(ana), name: "Ana", tracks: [] }]);
     await auto(t, room, team, since);
