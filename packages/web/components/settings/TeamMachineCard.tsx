@@ -9,7 +9,7 @@ import { useMutation } from "convex/react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { toast } from "sonner";
 import { Check, Loader2, Pencil, Server } from "lucide-react";
-import { pickLinuxUser, teamMachineGitIdentity } from "@codecast/shared/contracts/teamHosts";
+import { pickLinuxUser } from "@codecast/shared/contracts/teamHosts";
 import { useInboxStore } from "../../store/inboxStore";
 import { ConsequentialSwitch } from "../consequential/ConsequentialSwitch";
 import { teamMachineJoinLedger } from "../consequential/ledgers";
@@ -17,7 +17,7 @@ import { ConfirmButton } from "../integrations/parts";
 import { Avatar } from "../tasks/TaskCommentStream";
 import { DeviceDot } from "../DeviceBadge";
 import { LoginCodePaste } from "../LoginCodePaste";
-import { membershipPhase, myMembership, type TeamMachine, type TeamMachineMember } from "../../lib/teamMachines";
+import { commitsAs, membershipPhase, myMembership, type TeamMachine, type TeamMachineMember } from "../../lib/teamMachines";
 import { Button } from "../ui/button";
 import { useMountEffect } from "../../hooks/useMountEffect";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "../ui/dropdown-menu";
@@ -106,12 +106,6 @@ function AdminDaemonDown({ m }: { m: TeamMachine }) {
       Admin daemon down{waiting ? ` · ${waiting} waiting` : ""}
     </span>
   );
-}
-
-/** What the box commits as for this person: the server's own rule, so the confirm shows what the join writes. */
-export function commitsAs(me: any): string {
-  const id = teamMachineGitIdentity({ name: me.name, github: me.github_username, github_id: me.github_id, email: me.email, hide_email: me.hide_email });
-  return id.email ? `${id.name} <${id.email}>` : `${id.name ?? "your account"}, no email`;
 }
 
 function MyControl({ m, mine, me }: { m: TeamMachine; mine: TeamMachineMember | undefined; me: any }) {
