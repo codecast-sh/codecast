@@ -123,6 +123,26 @@ describe("a daemon older than the pins", () => {
     expect(tables.agent_tasks[0].status).toBe("scheduled");
   });
 
+  test("is refused a trigger whose definition names a client it cannot launch, and follows the definition when it is edited", async () => {
+    const { ctx, tables } = await seed([scheduled({ agent_type: undefined, agent_definition: "scout" })]);
+    tables.agent_definitions = [{ _id: "ad1", user_id: ME, workspace: `user:${ME}`, name: "scout", description: "d", agent: "opencode" }];
+    expect(await claim(ctx)).toBeNull();
+    expect(tables.agent_tasks[0].last_run_summary).toContain("older than this trigger");
+    // The definition now names claude: the same trigger runs on the old daemon.
+    tables.agent_definitions[0].agent = "claude";
+    tables.agent_tasks[0].run_at = Date.now() - 1000;
+    expect(await claim(ctx)).not.toBeNull();
+    expect(tables.agent_tasks[0].status).toBe("running");
+  });
+
+  test("still claims a definition that names no client, and one a client was typed over", async () => {
+    for (const task of [scheduled({ agent_type: undefined, agent_definition: "scout" }), scheduled({ agent_type: "claude", agent_definition: "scout" })]) {
+      const { ctx, tables } = await seed([task]);
+      tables.agent_definitions = [{ _id: "ad1", user_id: ME, workspace: `user:${ME}`, name: "scout", description: "d", agent: task.agent_type ? "opencode" : undefined }];
+      expect(await claim(ctx)).not.toBeNull();
+    }
+  });
+
   test("a daemon that honors pins claims it", async () => {
     const { ctx, tables } = await seed([scheduled({ cc_account: "work" })]);
     const claimed = await claim(ctx, { run_pins: true });

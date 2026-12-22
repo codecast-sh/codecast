@@ -38,7 +38,7 @@ import { workspaceHasFeature } from "./lib/teamFeatureGuard";
 import { HOSTED_TITLE_MAX_CHARS } from "@codecast/shared/contracts/assistant";
 import { type TaskCtx, recordPrecheckSkip, rewriterOf, roleTriggerRunnerOf, handRoleTriggersToRunner, refreshArmedTriggerKind, patchTask, nextRecurringRun, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, tasksOriginatedBy, cancelTasksOriginatingFrom, reactivateTasksCanceledOnKill, projectRunsInline, scheduleProjectFire } from "./lib/agentTaskRows";
 import { claimRunSourceFields, triggerFrameFor, completedTaskRunFields, nextArmingAfterRun } from "./lib/roleRouteUp";
-import { pinsOf, refuseOldDaemonClaim, refusePinInSession, refuseTaskAgent } from "./lib/agentTaskPins";
+import { definitionClientOf, pinsOf, refuseOldDaemonClaim, refusePinInSession, refuseTaskAgent } from "./lib/agentTaskPins";
 import { triggerNeedsNewDaemon } from "@codecast/shared/contracts/triggerAgent";
 import { DEFAULT_MAX_RETRIES, assertRoutineAllowed, HostedThreads, NewTaskArgs, insertTask, ensureRoleEventTrigger, assertPrecheckModeFits, triggerWorkspaceKey, storedEventFilter, requireProjectMayWatch } from "./lib/triggerInsert";
 export { refreshArmedTriggerKind, patchTask, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, cancelTasksOriginatingFrom, reactivateTasksCanceledOnKill }; // 10 min
@@ -1000,7 +1000,10 @@ export const claimTask = mutation({
     if (await cloudTriggerConversation(ctx, task)) return null;
     if (await roleTriggerHeld(ctx, task)) return null;
     if (projectRunsInline(task)) return null;
-    if (!args.run_pins && !task.originating_conversation_id && triggerNeedsNewDaemon(task)) return refuseOldDaemonClaim(ctx, task, offCadence(task, Date.now() + 3_600_000));
+    // A definition that names the client decides it while the trigger names none, so it is read at the claim: an
+    // edit to the definition after `trigger add` moves the gate with it.
+    const defClient = !task.agent_type && task.agent_definition ? await definitionClientOf(ctx, task.user_id, task.agent_definition) : undefined;
+    if (!args.run_pins && !task.originating_conversation_id && triggerNeedsNewDaemon({ ...task, agent_type: task.agent_type ?? defClient })) return refuseOldDaemonClaim(ctx, task, offCadence(task, Date.now() + 3_600_000));
     // A role trigger whose session another account now runs: whatever moved
     // the session, the firing is that account's, so the trigger goes to it
     // and its daemon claims it on its next poll (roleTriggerRunnerOf).

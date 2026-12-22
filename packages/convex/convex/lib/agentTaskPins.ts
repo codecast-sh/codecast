@@ -3,7 +3,8 @@
 // about who pays, so a run never starts on another account because a machine could not read it.
 import { isHostedAgentType } from "@codecast/shared/contracts";
 import { OLD_DAEMON_PIN_ERROR, triggerAgentRefusal } from "@codecast/shared/contracts/triggerAgent";
-import type { Doc } from "../_generated/dataModel";
+import type { Doc, Id } from "../_generated/dataModel";
+import { heldKeysFor, workspaceKey } from "./access";
 import { type TaskCtx, patchTask, projectRunsInline } from "./agentTaskRows";
 
 /** Throws the reason this agent, mode and pin cannot run. A hosted routine's agent is not a local client, and a row
@@ -46,4 +47,21 @@ export function pinsOf(args: { cc_account?: string | null; claude_profile?: stri
 export async function refuseOldDaemonClaim(ctx: TaskCtx, task: Doc<"agent_tasks">, retry: Record<string, unknown>): Promise<null> {
   await patchTask(ctx, task, { ...retry, last_run_summary: `Failed: ${OLD_DAEMON_PIN_ERROR}`, last_run_failed: true });
   return null;
+}
+
+// The client a trigger's `--as` definition names, read when the run is claimed. A trigger that names a definition and
+// no agent stores no agent_type, so what runs follows the definition as it is now, edited or not.
+/** The `agent` of the definition `name` the user can see (their personal one first, as `agent_definitions.resolve`
+ *  orders them), or undefined when it names none or does not exist. */
+export async function definitionClientOf(ctx: { db: any }, userId: Id<"users">, name: string): Promise<string | undefined> {
+  const personal = workspaceKey({ type: "personal", userId });
+  const keys = await heldKeysFor(ctx as any, userId);
+  for (const key of [personal, ...[...keys].filter((k) => k !== personal)]) {
+    const row: any | null = await ctx.db
+      .query("agent_definitions")
+      .withIndex("by_workspace_name", (q: any) => q.eq("workspace", key).eq("name", name))
+      .first();
+    if (row) return row.agent ?? undefined;
+  }
+  return undefined;
 }
