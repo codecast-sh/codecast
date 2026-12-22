@@ -63,7 +63,10 @@ describe("parseUsageSourceResponse", () => {
     expect(parseUsageSourceResponse(one({ label: "x".repeat(80) }), now).ok).toBe(true);
     expect(reason(one({ label: "red\u001b[31m" }))).toContain("bad label");
     expect(reason(one({ label: "a\nb" }))).toContain("bad label");
-    expect(reason(one({ label: "a‮b" }))).toContain("bad label");
+    // the bidirectional controls, zero-width and directional marks, and the line and paragraph separators
+    for (const c of ["\u202a", "\u202e", "\u2066", "\u2069", "\u200b", "\u200c", "\u200d", "\u200e", "\u200f", "\u061c", "\u2028", "\u2029", "\u0085", "\u007f"]) {
+      expect(reason(one({ label: `a${c}b` }))).toContain("bad label");
+    }
     expect(reason(one({ label: 5 }))).toContain("bad label");
     expect(reason(one({ id: "" }))).toContain("bad id");
     expect(reason(one({ id: "a b" }))).toContain("bad id");
