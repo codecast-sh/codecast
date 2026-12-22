@@ -13,8 +13,7 @@
 // is routed through the org as a race (people in decision_inbox, roles on a
 // ladder that may recommend, a holder that may answer under a grant), it is
 // bound to a task and station, and it may sit in a stack (decisionStacks.ts).
-import { namerFor } from "./lib/personNaming";
-import { lineFeedHoldsTask } from "./lib/lineFeed";
+import { namerFor } from "./lib/personNaming"; import { lineFeedHoldsTask } from "./lib/lineFeed";
 import { fireRoleNeedsInput } from "./lib/roleRouteUp";
 import { mutation, query, internalMutation } from "./functions";
 import { v } from "convex/values";
