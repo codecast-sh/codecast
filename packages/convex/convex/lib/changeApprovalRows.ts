@@ -10,6 +10,7 @@ import { normalizeRepository, repositoryOwner } from "@codecast/shared/contracts
 import { optionIsShip, shipOption } from "./taskVerdicts";
 import { emitNotification } from "../notificationRouter";
 import { mayBeJudged } from "./judgedDiff";
+import { runWorkflowOf } from "./runGraph";
 
 export type ApprovalGate = {
   installation_id: number;
@@ -322,13 +323,24 @@ export async function approvalCardRefusal(
 }
 
 /**
+ * Whether a run lands its change with no pull request, on a landing check that takes only a Ship the person gave
+ * themself. Its script station recorded the landing commit (`run.landing`, `cast flow record-landing`), or one session
+ * drives the whole landing: its flow has no script station (a segment's generated exit steps are none), and the
+ * session has a helper of its own that posts the person's card (`subagent_of`). A driver reports no landing commit.
+ */
+async function landsOnOwnShip(ctx: { db: any }, run: Doc<"workflow_runs">): Promise<boolean> {
+  if (run.landing) return true;
+  const nodes = (await runWorkflowOf(ctx, run))?.nodes ?? [];
+  if (nodes.some((n) => n.type === "command" && !n.segment_exit)) return false;
+  return nodes.some((n) => n.backend === "session" && nodes.some((h) => h.subagent_of === n.id));
+}
+
+/**
  * Why a Ship a session relays for its person (`cast decide answer --for-human`, `via`) would not land the change its
  * card is about, refused so the card stays open for the person instead of being asked again; null for any other answer.
- * The card is a landing's when its run recorded a landing commit (`run.landing`, `cast flow record-landing`): the
- * repository fast-forwards main to that commit with no pull request, and its landing check takes only a Ship the person
- * gave themself. The run is the one the card gates, else its task's unmerged run, since that landing check reads every
- * card on the task: a driver's, which no gate takes up, or one another session posted. A relayed Revise or Drop lands
- * nothing and stands.
+ * The run is the one the card gates, else its task's unmerged run, since that landing check reads every card on the
+ * task: a driver's, which no gate takes up, or one another session posted. A relayed Revise or Drop lands nothing and
+ * stands.
  */
 export async function relayedShipRefusal(
   ctx: { db: any },
@@ -340,7 +352,7 @@ export async function relayedShipRefusal(
   const task: Doc<"tasks"> | null = !row.workflow_run_id && row.task_id ? await ctx.db.get(row.task_id) : null;
   const runId = row.workflow_run_id ?? task?.workflow_run_id;
   const run: Doc<"workflow_runs"> | null = runId ? await ctx.db.get(runId) : null;
-  if (!run?.landing || (task && run.status === "completed")) return null;
+  if (!run || (task && run.status === "completed") || !(await landsOnOwnShip(ctx, run))) return null;
   return `Your human answers this one on the card: its Ship lands a change, and the landing counts only a Ship they give themself, so one you pass on would only have them asked again. Nothing was recorded and the card is still open. Point them to ${row.short_id ?? "the card"} and leave it to them.`;
 }
 
