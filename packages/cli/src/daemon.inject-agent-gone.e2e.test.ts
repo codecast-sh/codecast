@@ -27,17 +27,19 @@ async function pane(name: string, agent: string, body: string, ps1: string): Pro
 }
 const screen = (name: string) => tmuxRun(["capture-pane", "-p", "-J", "-t", name]).stdout?.toString() ?? "";
 const COMPOSER = "printf 'Ready\\n\\n❯ '";
+// Spelled out: a Mac's `clear` leaves the scrollback, where the composer the line was typed into would still be read.
+const CLEAR = "printf '\\033[H\\033[2J\\033[3J'";
 
 for (const [label, ps1] of [["a ❯ theme", "❯ "], ["a plain shell", "$ "]] as const) {
   test.skipIf(!Bun.which("tmux"))(`an agent that exits as it takes the message, leaving ${label}, did not get it`, async () => {
-    const target = await pane(`gone-${ps1 === "$ " ? "plain" : "glyph"}`, "claude", `${COMPOSER}; read -r line; clear`, ps1);
+    const target = await pane(`gone-${ps1 === "$ " ? "plain" : "glyph"}`, "claude", `${COMPOSER}; read -r line; ${CLEAR}`, ps1);
     const failed = await injectViaTmux(target, "please look at the build", "claude").then(() => null, (error: Error) => error);
     expect(failed?.message).toContain("SESSION_EXITED");
   }, 60_000);
 }
 
 test.skipIf(!Bun.which("tmux"))("a live agent whose transcript quotes a crash keeps the message it took", async () => {
-  const target = await pane("alive", "claude", `${COMPOSER}; read -r line; clear; echo "the build exited with code 1: panic: core dumped"; echo '● thinking (esc to interrupt)'; sleep 60`, "$ ");
+  const target = await pane("alive", "claude", `${COMPOSER}; read -r line; ${CLEAR}; echo "the build exited with code 1: panic: core dumped"; echo '● thinking (esc to interrupt)'; sleep 60`, "$ ");
   await injectViaTmux(target, "please look at the build", "claude");
   expect(screen("alive")).toContain("core dumped");
 }, 60_000);
