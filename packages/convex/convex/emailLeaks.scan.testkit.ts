@@ -35,7 +35,8 @@ import ts from "typescript";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { ROOT, Tree, type Source, schemaFieldTables } from "./emailLeaks.tree.testkit";
-import { Analysis, COPIERS, type V, isFunctionNode, literalHandler, registrationOf, returnsOf } from "./emailLeaks.rows.testkit";
+import { Analysis } from "./emailLeaks.rows.testkit";
+import { COPIERS, type V, isFunctionNode, literalHandler, registrationOf, returnsOf } from "./emailLeaks.names.testkit";
 
 export { ROOT };
 
