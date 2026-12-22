@@ -77,8 +77,11 @@ convex.codecast.sh {
 }
 
 # The hop to the webhook intake. No answer in 3 s, or none at all, drops the
-# connection, which the site above takes as the sign to use the backend.
-http://127.0.0.1:3221 {
+# connection, which the site above takes as the sign to use the backend. The
+# address names no host on purpose: requests arrive for convex.codecast.sh, and
+# Caddy answers a host it has no site for with an empty 200, which GitHub takes
+# as delivered.
+http://:3221 {
 	bind 127.0.0.1
 	reverse_proxy 127.0.0.1:3220 {
 		transport http {

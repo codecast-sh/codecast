@@ -44,18 +44,19 @@ Needs SSH to `convex-prod` with sudo. Nothing in Cloudflare, AWS or the GitHub A
    sleep 15; curl -s 127.0.0.1:3220/healthz
    ```
    Go on only with `200`, `"sent":1` and `"failed":0`. `failed` means the secret is wrong; `stalled` or `waiting` means the function is missing or the backend is not answering (`sudo docker compose logs`).
-4. **Switch Caddy over.** Every open connection through Caddy closes once, so every client's websocket reconnects at the same moment. No request is refused.
+4. **Switch Caddy over, with the script.** Put `../Caddyfile` from the repo here as `Caddyfile.new`, then:
    ```bash
-   sudo cp -p "$LIVE" "$LIVE.before-intake"
-   sudo docker cp Caddyfile.new codecast-caddy:/tmp/Caddyfile.new     # ../Caddyfile from the repo
-   sudo docker exec codecast-caddy caddy validate --adapter caddyfile --config /tmp/Caddyfile.new
-   sudo sh -c "cat Caddyfile.new > '$LIVE'"                           # keeps the inode; mv would not reach the container
-   sudo docker exec codecast-caddy grep -c 3221 /etc/caddy/Caddyfile  # not 0
-   sudo docker kill --signal=USR1 codecast-caddy
-   sudo docker logs --since 1m codecast-caddy 2>&1 | grep -i 'reload'  # "successfully reloaded config from file"
+   sudo ./switch.sh "$LIVE"
    ```
-   There is no `caddy reload`: the admin endpoint is off. If the log says the signal was ignored, `sudo docker restart -t 2 codecast-caddy` does it, with a gap of a second or so.
-5. **Watch.** `healthz` should show `accepted` rising by about 20 a second, `oldest_s` of a few seconds and `failed` at 0.
+   It goes on only while each step proves where a delivery ended up, and it puts the old file back by itself when one does not, or when the session drops:
+   - before: a signed ping reaches the backend's own route, and the backend says how many deliveries it stored per minute;
+   - after the reload: a signed ping to the public address is on the intake's disk and goes on to the backend within 10 s;
+   - with the intake stopped for a moment: the ping reaches the backend's own route, so the fallback works here;
+   - for five minutes: undone if the backend stores less than half of the earlier rate twice in a row, or the intake stalls.
+
+   It ends with `SWITCHED` or `RESTORED`. Every open connection through Caddy closes once per reload, so every client's websocket reconnects at the same moment: stay away from the evening peak. There is no `caddy reload`, since the admin endpoint is off; the script sends `USR1`.
+
+Never take a 200 as proof. Caddy answers a request that no site matches with an empty 200, and a wrong route loses every delivery that way while GitHub lists them as delivered.
 
 ## Undoing it
 
@@ -64,4 +65,4 @@ Needs SSH to `convex-prod` with sudo. Nothing in Cloudflare, AWS or the GitHub A
 
 ## Tests
 
-`node --test intake.test.mjs` runs in CI. `caddy.test.mjs` runs the real Caddyfile and needs `CADDY_BIN`; run it whenever the route or the host's Caddy version changes.
+`node --test intake.test.mjs` runs in CI. `caddy.test.mjs` (the real Caddyfile, over HTTPS, by its real name) and `switch.test.mjs` need `CADDY_BIN`; run them whenever the route, the script or the host's Caddy version changes.
