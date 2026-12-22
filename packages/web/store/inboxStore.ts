@@ -12,7 +12,7 @@ import { parseStagePinRef, stagePinRowId } from "@codecast/shared/contracts/stag
 import type { InitiativeMetric } from "@codecast/shared/contracts/initiative";
 import { captureError } from "../lib/analytics";
 import type { ResourceOffloadIntent } from "@codecast/shared/contracts/resourceOffloadIntent";
-import type { CloudPlacementProgress, RewindFilesOp, RewindStagedMark } from "@codecast/shared/contracts";
+import type { ClientModelPreference, ModelPreferences, CloudPlacementProgress, RewindFilesOp, RewindStagedMark } from "@codecast/shared/contracts";
 import type { RoleIcon } from "@codecast/shared/contracts/roleIcon";
 import { approvesSecretRead, cleanSecretEdit, type SecretMeta, type SecretMetaEdit } from "@codecast/shared/contracts/secrets";
 import type { AccessInput, AccessSummary } from "@codecast/shared/contracts/secretAccess";
@@ -7993,6 +7993,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   revokeDeviceEnrollment: (teamId: string, enrollmentId: string) => void;
   restoreDeviceEnrollment: (teamId: string, enrollmentId: string) => void;
   setDefaultModel: (agentClient: string, model: string | null) => void;
+  setModelPreference: (agentClient: string, preference: ClientModelPreference | null) => void;
   updateNotificationSettings: (patch: { notifications_enabled?: boolean; notification_preferences?: Record<string, any>; muted_members?: string[]; muted_projects?: string[]; muted_folders?: string[]; machine_wide_presence?: boolean; sessions_read_dms?: boolean }) => void;
   /** "Only my top priorities" (convex priorityFocus.set): one workspace's line, a top N or null for All. */
   setPriorityFocus: (workspace: string, top: number | null) => void;
@@ -16627,6 +16628,17 @@ const inboxStoreConfig = (set: any, get: any) => ({
     if (model === null) delete next[agentClient];
     else next[agentClient] = model;
     (this.currentUser as any).default_models = next;
+  }),
+
+  // One client's starred, hidden and ordered models (users.model_preferences,
+  // applied by applyModelPreference in both apps). Paints currentUser now; the
+  // server validates and bounds the write, and a refusal puts the old list back.
+  setModelPreference: action(function (this: Draft, agentClient: string, preference: ClientModelPreference | null) {
+    if (!this.currentUser) return;
+    const next: ModelPreferences = { ...((this.currentUser as any).model_preferences ?? {}) };
+    if (preference) next[agentClient] = preference;
+    else delete next[agentClient];
+    (this.currentUser as any).model_preferences = next;
   }),
 
   // The viewer's settings on the users row. currentUser is a localFirst
