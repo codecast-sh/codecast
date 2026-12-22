@@ -3,9 +3,35 @@
 // so the Convex bundler does not deploy it. emailLeaks.scan.testkit.ts walks the tree and asks it.
 import ts from "typescript";
 import { join } from "node:path";
-import { type Target, functionNamed } from "./emailLeaks.shared.testkit";
 import { ROOT, Tree, type Source, type Tables, tablesInType, unionOf, unwrap, validatorTable } from "./emailLeaks.tree.testkit";
-import { type Def, type Seed, type V, ADDERS, ASSIGNMENTS, CALLBACK_METHODS, COPIERS, DB_ONLY, DB_READERS, HARMLESS_CONSTRUCTORS, HARMLESS_FUNCTIONS, HARMLESS_OBJECTS, KNOWN_ID_SOURCES, KNOWN_METHODS, LIST_KEEPERS, MAX_DEPTH, PREDICATE_METHODS, QUERY_METHODS, STRING_METHODS, fnOf, isFunctionDecl, isFunctionLiteral, isFunctionNode, hold, localFunctionsIn, joinV, literalHandler, paramTakesRow, rank, registrationOf, returnsOf, rootIdentifier, typedV } from "./emailLeaks.names.testkit";
+
+/** What a value is: a users row or a list of them (R), something that holds one (H), something that may be one (U), or neither. */
+export type V = "R" | "H" | "U" | null;
+const rank = (v: V) => (v === "R" ? 3 : v === "H" ? 2 : v === "U" ? 1 : 0);
+const joinV = (...vs: V[]): V => vs.reduce<V>((a, b) => (rank(b) > rank(a) ? b : a), null);
+
+type Def =
+  | { kind: "init"; expr: ts.Expression; type?: ts.TypeNode }
+  | { kind: "field"; source: ts.Expression; prop: string }
+  | { kind: "rest"; source: ts.Expression }
+  | { kind: "element"; source: ts.Expression; index?: number }
+  | { kind: "param"; type?: ts.TypeNode }
+  | { kind: "callback"; receiver: ts.Expression; method: string }
+  // `out.push(x)`, `seen.add(x)`, `byId.set(k, x)`, `out.key = x`: what `out` holds now includes x.
+  | { kind: "added"; value: ts.Expression };
+
+const LIST_KEEPERS = new Set(["filter", "slice", "sort", "toSorted", "toReversed", "reverse", "concat", "flat", "find", "findLast", "at", "pop", "shift", "splice", "values", "reduce", "flatMap"]);
+const CALLBACK_METHODS = new Set(["map", "filter", "find", "findLast", "forEach", "flatMap", "some", "every", "reduce", "findIndex", "sort", "toSorted", "then"]);
+const DB_READERS = new Set(["collect", "first", "unique", "take", "paginate", "order", "filter", "withIndex", "withSearchIndex"]);
+// Methods only a query has: a receiver of one that the scan cannot trace to a table is unresolved, not passed.
+const DB_ONLY = new Set(["collect", "first", "unique", "take", "paginate", "order", "withIndex", "withSearchIndex"]);
+// What puts a value into a variable without a declaration: `out.push(x)` adds each argument, `byId.set(k, x)` its second.
+const ADDERS = new Map<string, number>([["push", 0], ["unshift", 0], ["add", 0], ["set", 1], ["splice", 2]]);
+const ASSIGNMENTS = new Set([ts.SyntaxKind.EqualsToken, ts.SyntaxKind.QuestionQuestionEqualsToken, ts.SyntaxKind.BarBarEqualsToken, ts.SyntaxKind.AmpersandAmpersandEqualsToken]);
+export const COPIERS = new Set(["Object.assign", "structuredClone", "JSON.stringify", "Object.entries", "Object.values", "Object.fromEntries"]);
+// Ids that come from a library the scan cannot read.
+const KNOWN_ID_SOURCES = new Map([["getAuthUserId", "users"]]);
+const MAX_DEPTH = 4;
 
 /** The facts of one file's unit (a top-level statement) the analysis reads: definitions by name and the args validators. */
 export class Analysis {
@@ -15,15 +41,12 @@ export class Analysis {
   private handled = new Set<ts.Node>();
   private memo = new Map<string, V>();
   private busy = new Set<string>();
-  private cuts = 0;
   private fnMemo = new Map<ts.Node, V>();
 
   /** `registered`: the call that registers `unit` as its handler, when the unit is a function the call names by identifier. */
-  constructor(private tree: Tree, private src: Source, private fields: Map<string, Set<string>>, private depth: number, unit: ts.Node, registered?: ts.CallExpression, seeds?: Seed[]) {
+  constructor(private tree: Tree, private src: Source, private fields: Map<string, Set<string>>, private depth: number, unit: ts.Node, registered?: ts.CallExpression) {
     if (registered) this.registerArgs(registered, unit as ts.FunctionLikeDeclaration);
     this.collect(unit);
-    // A named callback called with rows: its parameters are what the caller passes.
-    if (seeds && ts.isFunctionLike(unit)) unit.parameters.forEach((p, i) => { if (ts.isIdentifier(p.name) && seeds[i]?.v) this.add(p.name.text, { kind: "seed", seed: seeds[i] }); });
   }
 
   /** The args validators of a registered function, and the name its handler calls them (`args`, or a destructuring of it). */
@@ -78,7 +101,6 @@ export class Analysis {
       // `let person: Doc<"users"> | null;` says what person is, whatever is assigned to it later.
       else if (ts.isVariableDeclaration(n) && !n.initializer && n.type && ts.isIdentifier(n.name) && !ts.isForInStatement(n.parent.parent) && !ts.isForOfStatement(n.parent.parent)) this.add(n.name.text, { kind: "param", type: n.type });
       else if (ts.isBinaryExpression(n) && ASSIGNMENTS.has(n.operatorToken.kind)) this.bindAssignment(n);
-      else if (ts.isFunctionDeclaration(n) && n.name && n !== unit) this.add(n.name.text, { kind: "fn", node: n });
       else if (ts.isForOfStatement(n) && ts.isVariableDeclarationList(n.initializer)) {
         const d = n.initializer.declarations[0];
         if (d) this.bindFor(d.name, n.expression);
@@ -226,7 +248,7 @@ export class Analysis {
     if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression)) {
       const m = e.expression.name.text;
       const recv = unwrap(e.expression.expression);
-      if (m === "get" && (e.arguments.length === 1 || e.arguments.length === 2) && this.isDb(recv)) return this.tableOfGet(e, depth + 1);
+      if (m === "get" && (e.arguments.length === 1 || e.arguments.length === 2) && /(^|\.)db$/.test(recv.getText())) return this.tableOfGet(e, depth + 1);
       const q = this.queryTable(e);
       if (typeof q === "string") return new Set([q]);
       if (LIST_KEEPERS.has(m) || m === "get") return this.rowTable(recv, depth + 1);
@@ -307,28 +329,21 @@ export class Analysis {
   }
 
   /** The function a name stands for, here or imported. */
-  functionNamed(name: string): Target | null {
-    return functionNamed(this.tree, this.src, name);
+  functionNamed(name: string): { node: ts.Node; src: Source } | null {
+    const local = this.src.defs.get(name);
+    if (local) return { node: fnOf(local), src: this.src };
+    const imp = this.src.imports.get(name);
+    if (!imp) return null;
+    const other = this.tree.load(imp.file);
+    const def = other?.defs.get(imp.name);
+    return other && def ? { node: fnOf(def), src: other } : null;
   }
 
   // ---- rows ----
 
-  /** A cycle or a depth limit answers null, and whatever was computed on that answer is not final, so it is not kept. */
-  private cut(): null {
-    this.cuts++;
-    return null;
-  }
-
-  /** Whether a function found this deep in an expression is followed. Past the limit the outermost analysis and the two inside it go on, and the answer is not kept. */
-  private follows(depth: number): boolean {
-    if (this.depth + depth < MAX_DEPTH + 4) return true;
-    this.cut();
-    return this.depth <= 2;
-  }
-
   /** What an expression is. */
   verdict(e: ts.Expression, depth = 0): V {
-    if (depth > 12) return this.cut();
+    if (depth > 12) return null;
     // `[] as Doc<"users">[]` says what it is, whatever it holds.
     if (ts.isAsExpression(e) || ts.isTypeAssertionExpression(e)) {
       const doc = tablesInType(e.type, "Doc", this.src);
@@ -345,26 +360,20 @@ export class Analysis {
       return null;
     }
     if (ts.isArrayLiteralExpression(e)) {
-      return joinV(...e.elements.map((x) => (ts.isSpreadElement(x) ? this.verdict(x.expression, d) : this.verdict(x, d))));
+      return joinV(...e.elements.map((x) => (ts.isSpreadElement(x) ? this.verdict(x.expression, d) : this.hold(this.verdict(x, d)))));
     }
     if (ts.isObjectLiteralExpression(e)) {
       return joinV(...e.properties.map((p) => {
-        if (ts.isPropertyAssignment(p)) return hold(this.verdict(p.initializer, d));
-        if (ts.isShorthandPropertyAssignment(p)) return hold(this.verdictOfName(p.name.text, depth));
-        if (ts.isSpreadAssignment(p)) return hold(this.verdict(p.expression, d));
+        if (ts.isPropertyAssignment(p)) return this.hold(this.verdict(p.initializer, d));
+        if (ts.isShorthandPropertyAssignment(p)) return this.hold(this.verdictOfName(p.name.text, depth));
+        if (ts.isSpreadAssignment(p)) return this.hold(this.verdict(p.expression, d));
         return null;
       }));
     }
     if (ts.isPropertyAccessExpression(e)) {
       const base = this.verdict(e.expression, d);
       // A field of a row is not a row. A field of something that holds one may be, unless the object is spelled out.
-      // `.page` of a paginated users query is its rows.
-      if (e.name.text === "page" && (base === "R" || base === "U")) return base;
-      // A field of the args object is a validated value, not a row.
-      if (ts.isIdentifier(unwrap(e.expression)) && this.argsNames.has((unwrap(e.expression) as ts.Identifier).text)) return null;
-      if (base !== "H" || /(^_|_)id$|^_creationTime$/.test(e.name.text)) return null; // an id or a time is never a row
-      const m = this.member(e.expression, e.name.text, d);
-      return m === undefined ? "H" : m; // undefined: the object is not spelled out, so the field may be a row
+      return base === "H" ? this.member(e.expression, e.name.text, d) ?? "H" : null;
     }
     if (ts.isElementAccessExpression(e)) {
       const base = this.verdict(e.expression, d);
@@ -414,10 +423,6 @@ export class Analysis {
       const out: V[] = [];
       const defs = this.defs.get(e.text) ?? [];
       if (defs.length === 0) return undefined;
-      // A parameter the caller passed an object literal for: what that object says of this member.
-      // One it passed without saying what is in it says nothing of a member: a holder's field is taken for a scalar.
-      const seeded = defs.find((x): x is Extract<Def, { kind: "seed" }> => x.kind === "seed");
-      if (seeded) return seeded.seed.fields ? seeded.seed.fields.get(name) ?? seeded.seed.rest ?? null : null;
       for (const def of defs) {
         if (def.kind !== "init") return undefined;
         const m = this.member(def.expr, name, d);
@@ -443,37 +448,43 @@ export class Analysis {
     return undefined;
   }
 
+  /** A row placed inside an object or an array literal is held. */
+  private hold(v: V): V {
+    return v === "R" ? "H" : v;
+  }
+
   private verdictOfName(name: string, depth: number): V {
-    if (this.memo.has(name)) return this.memo.get(name)!;
-    if (this.busy.has(name)) return this.cut();
-    this.busy.add(name);
-    const cutsBefore = this.cuts;
+    const key = name;
+    if (this.memo.has(key)) return this.memo.get(key)!;
+    if (this.busy.has(key)) return null;
+    this.busy.add(key);
     const vs: V[] = [];
     for (const d of this.defs.get(name) ?? []) {
       if (d.kind === "init") {
-        const typed = typedV(tablesInType(d.type, "Doc", this.src));
-        vs.push(typed !== undefined ? typed : this.verdict(d.expr, depth + 1));
+        // A declared `Doc<"signals">` says what the row is, whatever it was got with.
+        const doc = tablesInType(d.type, "Doc", this.src);
+        vs.push(doc ? (doc.has("users") ? (doc.size === 1 ? "R" : "U") : null) : this.verdict(d.expr, depth + 1));
       }
-      else if (d.kind === "param") vs.push(typedV(tablesInType(d.type, "Doc", this.src)) ?? null);
-      else if (d.kind === "rest") vs.push(this.verdict(d.source, depth + 1));
+      else if (d.kind === "param") {
+        const doc = tablesInType(d.type, "Doc", this.src);
+        vs.push(doc && doc.has("users") ? (doc.size === 1 ? "R" : "U") : null);
+      } else if (d.kind === "rest") vs.push(this.verdict(d.source, depth + 1));
       else if (d.kind === "element") {
         const one = this.tupleElement(d.source, d.index);
         vs.push(this.verdict(one ?? d.source, depth + 1));
       }
       else if (d.kind === "field") {
         const base = this.verdict(d.source, depth + 1);
-        const m = base === "H" ? this.member(d.source, d.prop, depth + 1) : null; // what the spelled-out object says of this member
-        vs.push(base === "H" ? (m === undefined ? "H" : m) : d.prop === "page" && (base === "R" || base === "U") ? base : null);
+        vs.push(base === "H" ? "H" : null);
       } else if (d.kind === "added") vs.push(this.verdict(d.value, depth + 1));
-      else if (d.kind === "seed") vs.push(d.seed.v);
       else if (d.kind === "callback") {
         const base = this.verdict(d.receiver, depth + 1);
         vs.push(d.method === "for-of-entry" ? (base === "R" || base === "H" ? "H" : base) : base === "R" ? "R" : base);
       }
     }
-    this.busy.delete(name);
+    this.busy.delete(key);
     const v = joinV(...vs);
-    if (this.cuts === cutsBefore) this.memo.set(name, v);
+    this.memo.set(key, v);
     return v;
   }
 
@@ -483,16 +494,8 @@ export class Analysis {
     if (ts.isPropertyAccessExpression(c)) {
       const m = c.name.text;
       const recv = unwrap(c.expression);
-      // `Users.load(...)` of `import * as Users`: the function of that file.
-      const nsFile = ts.isIdentifier(recv) ? this.src.namespaces.get(recv.text) : undefined;
-      if (nsFile) {
-        const other = this.tree.load(nsFile);
-        const def = other?.defs.get(m);
-        if (other && def && this.follows(depth)) return this.verdictOfFunction(fnOf(def), other);
-        return null;
-      }
       // ctx.db.get(id): a users row when the id is one.
-      if (m === "get" && (e.arguments.length === 1 || e.arguments.length === 2) && this.isDb(recv)) {
+      if (m === "get" && (e.arguments.length === 1 || e.arguments.length === 2) && /(^|\.)db$/.test(recv.getText())) {
         const t = this.tableOfGet(e, 0);
         // Not a users row when users is not among the tables it can be, one when it is the only one, else unknown.
         return !t ? "U" : !t.has("users") ? null : t.size === 1 ? "R" : "U";
@@ -513,12 +516,9 @@ export class Analysis {
         return this.verdict(recv, d) ? "U" : null; // a callback named elsewhere is not followed
       }
       if (m === "get" && e.arguments.length === 1) return this.verdict(recv, d); // a Map of rows
-      if (m === "concat") return joinV(this.verdict(recv, d), ...e.arguments.map((a) => this.verdict(a, d)));
       if (m === "map" || m === "flatMap") return this.verdictOfCallback(e, recv, d);
       if (LIST_KEEPERS.has(m)) return this.verdict(recv, d);
       if (m === "all" && ts.isIdentifier(recv) && recv.text === "Promise") return e.arguments[0] ? this.verdict(e.arguments[0], d) : null;
-      // `allSettled` answers { status, value } objects, so the rows are held, not bare.
-      if ((m === "allSettled" || m === "race" || m === "any") && ts.isIdentifier(recv) && recv.text === "Promise") return e.arguments[0] ? hold(this.verdict(e.arguments[0], d)) : null;
       if (m === "from" && ts.isIdentifier(recv) && recv.text === "Array") return e.arguments[0] ? this.verdict(e.arguments[0], d) : null;
       // ctx.runQuery(api.module.name, ...): what that function returns
       if (/^run(Query|Mutation|Action)$/.test(m) && e.arguments[0]) return this.verdictOfApiRef(e.arguments[0], depth);
@@ -526,19 +526,8 @@ export class Analysis {
     }
     if (ts.isIdentifier(c)) {
       if (c.text === "Promise" ) return null;
-      // A function declared inside the handler: what its returns are, judged here, with its parameters' own types.
-      const local = this.localFunctions(c.text);
-      if (local) return this.verdictOfLocal(c.text, local, d);
       const target = this.functionNamed(c.text);
-      if (target && this.follows(depth)) {
-        // Called with a row, its parameter is that row: `pick(roster, handle)` of `(list, h) => list.find(...)` hands one back.
-        const seeds = e.arguments.map((a): Seed => (this.rowArg(a) ? this.seedOf(a) : { v: null }));
-        if (seeds.some((x) => x.v) && ts.isFunctionLike(target.node)) {
-          const sub = new Analysis(this.tree, target.src, this.fields, this.depth + 1, target.node, undefined, seeds);
-          return joinV(...returnsOf(target.node as ts.FunctionLikeDeclaration).map((r) => sub.verdict(r)));
-        }
-        return this.verdictOfFunction(target.node, target.src);
-      }
+      if (target && this.depth + depth < MAX_DEPTH + 4) return this.verdictOfFunction(target.node, target.src);
     }
     return null;
   }
@@ -549,7 +538,7 @@ export class Analysis {
     while (ts.isCallExpression(e)) {
       const c = e.expression;
       if (!ts.isPropertyAccessExpression(c)) return undefined;
-      if (c.name.text === "query" && this.isDb(c.expression)) {
+      if (c.name.text === "query" && /(^|\.)db$/.test(unwrap(c.expression).getText())) {
         const a = e.arguments[0];
         if (a && ts.isStringLiteralLike(a)) return a.text;
         // A table passed in: it is not users when its declared type (a union of table names) leaves users out.
@@ -602,155 +591,10 @@ export class Analysis {
   }
 
   private verdictOfCallback(call: ts.CallExpression, recv: ts.Expression, depth: number): V {
-    const cb = call.arguments[0] ? unwrap(call.arguments[0]) : undefined;
-    if (!cb) return null;
-    // `rows.map(withRole)`, `ids.map(load)`: a function named elsewhere is followed when the scan can find it, else a maybe-row.
-    if (ts.isIdentifier(cb)) return this.verdictOfNamedCallback(cb.text, recv, depth);
-    if (!(ts.isArrowFunction(cb) || ts.isFunctionExpression(cb))) return this.verdict(recv, depth + 1) ? "U" : null;
-    return joinV(...returnsOf(cb).map((r) => this.verdict(r, depth + 1)));
-  }
-
-  /** The functions a name stands for when it is declared inside the unit (`const load = async (id) => ...`, `function load(id) {...}`), or null. */
-  private localFunctions(name: string): ts.FunctionLikeDeclaration[] | null {
-    return localFunctionsIn(this.defs.get(name) ?? []);
-  }
-
-  private localBusy = new Set<string>();
-  private verdictOfLocal(name: string, fns: ts.FunctionLikeDeclaration[], depth: number): V {
-    if (this.localBusy.has(name)) return this.cut();
-    this.localBusy.add(name);
-    const v = joinV(...fns.map((f) => {
-      // A declared `Promise<Doc<"agent_tasks">[]>` says what the helper hands back, whatever its branches do.
-      const typed = typedV(tablesInType(f.type, "Doc", this.src));
-      return typed !== undefined ? typed : joinV(...returnsOf(f).map((r) => this.verdict(r, depth + 1)));
-    }));
-    this.localBusy.delete(name);
-    return v;
-  }
-
-  /** A row or a list of rows, or an object or array spelled out here that holds one. A variable that only holds one somewhere (a scope, a roster object) is too vague. */
-  private rowArg(a: ts.Expression): boolean {
-    if (ts.isSpreadElement(a)) return false;
-    const v = this.verdict(a);
-    return v === "R" || (v === "H" && (ts.isObjectLiteralExpression(unwrap(a)) || ts.isArrayLiteralExpression(unwrap(a))));
-  }
-
-  private seedOf(a: ts.Expression): Seed {
-    const v = this.verdict(a);
-    const e = unwrap(a);
-    if (v !== "H" || !ts.isObjectLiteralExpression(e)) return { v };
-    const fields = new Map<string, V>();
-    let rest: V = null;
-    for (const p of e.properties) {
-      if (ts.isPropertyAssignment(p) && (ts.isIdentifier(p.name) || ts.isStringLiteralLike(p.name))) fields.set(p.name.text, this.verdict(p.initializer));
-      else if (ts.isShorthandPropertyAssignment(p)) fields.set(p.name.text, this.verdict(p.name));
-      else if (ts.isSpreadAssignment(p)) rest = joinV(rest, this.verdict(p.expression));
-    }
-    return { v, fields, rest };
-  }
-
-  private leakMemo = new Map<string, boolean>();
-  /** Whether a function called with these parameter verdicts hands a row back, spreads or copies one, or passes one to a call the scan cannot follow. */
-  private leaksParams(fn: ts.Node, src: Source, seeds: Seed[], depth: number): boolean {
-    if (!isFunctionDecl(fn) || !fn.body || this.depth + depth >= MAX_DEPTH + 4) return true;
-    const key = `${src.path}:${fn.pos}:${seeds.map((s) => s.v + (s.fields ? JSON.stringify([...s.fields]) + s.rest : "")).join(",")}`;
-    const known = this.leakMemo.get(key);
-    if (known !== undefined) return known;
-    this.leakMemo.set(key, false); // a call cycle leaks what the rest of it leaks
-    const sub = new Analysis(this.tree, src, this.fields, this.depth + depth + 1, fn, undefined, seeds);
-    const row = (e: ts.Expression) => sub.verdict(e) !== null;
-    // What it returns is the caller's business: verdictOfCall seeds the call the same way and follows the result.
-    let leak = false;
-    const walk = (n: ts.Node) => {
-      if (leak) return;
-      if ((ts.isSpreadElement(n) || ts.isSpreadAssignment(n)) && row(n.expression)) leak = true;
-      else if (ts.isObjectBindingPattern(n) && n.elements.some((el) => el.dotDotDotToken) && ts.isVariableDeclaration(n.parent) && n.parent.initializer && row(n.parent.initializer)) leak = true;
-      else if (ts.isCallExpression(n) && COPIERS.has(n.expression.getText()) && n.arguments.some(row)) leak = true;
-      else if ((ts.isCallExpression(n) || ts.isNewExpression(n)) && !COPIERS.has(n.expression.getText()) && sub.rowIntoUnknownCall(n)) leak = true;
-      if (!leak) ts.forEachChild(n, walk);
-    };
-    ts.forEachChild(fn.body, walk);
-    this.leakMemo.set(key, leak);
-    return leak;
-  }
-
-  private verdictOfNamedCallback(name: string, recv: ts.Expression, depth: number): V {
-    if (HARMLESS_FUNCTIONS.has(name)) return null; // rows.map(String)
-    const recvV = this.verdict(recv, depth + 1);
-    const local = this.localFunctions(name);
-    if (local) {
-      // The callback's parameter is the receiver's element: it is known only when its own type says so.
-      if (recvV && !local.every((f) => paramTakesRow(f, 0, this.src))) return "U";
-      return this.verdictOfLocal(name, local, depth);
-    }
-    const target = this.functionNamed(name);
-    if (target && ts.isFunctionLike(target.node) && this.follows(depth)) {
-      const sub = new Analysis(this.tree, target.src, this.fields, this.depth + 1, target.node, undefined, [{ v: recvV === "H" ? "R" : recvV }]); // a list that holds rows (the map of a get) has a row for each element
-      return joinV(...returnsOf(target.node as ts.FunctionLikeDeclaration).map((r) => sub.verdict(r)));
-    }
-    return recvV ? "U" : null;
-  }
-
-  /** Whether an expression is the database handle: `ctx.db`, `db`, or a name that was given one. */
-  private isDb(e: ts.Expression, depth = 0): boolean {
-    e = unwrap(e);
-    if (/(^|\.)db$/.test(e.getText())) return true;
-    if (!ts.isIdentifier(e) || depth > 3) return false;
-    const defs = this.defs.get(e.text) ?? [];
-    return defs.length > 0 && defs.every((d) => (d.kind === "init" && this.isDb(d.expr, depth + 1)) || (d.kind === "field" && d.prop === "db"));
-  }
-
-  /**
-   * The general rule. A call is unresolved when a value known to hold a users row is passed to it, or is its receiver,
-   * and the scan neither follows the call nor knows it to be harmless. Followed is a function of the tree whose
-   * parameter is declared as a users row (its own scan sees what it does with it), a method the scan models, a
-   * named callback it can find, a Map or Set, the naming helper's file. Harmless is the short lists at the top.
-   */
-  rowIntoUnknownCall(call: ts.CallExpression | ts.NewExpression): string | null {
-    const args = [...(call.arguments ?? [])];
-    const rowAt = args.map((a, i) => (this.rowArg(a) ? i : -1)).filter((i) => i >= 0);
-    const callee = unwrap(call.expression);
-    const recvRow = ts.isPropertyAccessExpression(callee) && this.verdict(callee.expression) === "R";
-    if (rowAt.length === 0 && !recvRow) return null;
-    const seeds = args.map((a, i): Seed => (rowAt.includes(i) ? this.seedOf(a) : { v: null }));
-    // A function of the tree is followed when its own scan sees the row (the parameter is declared as one) or
-    // when, called with the row, it hands none back, spreads none and passes none to a call the scan cannot follow.
-    const takes = (fn: ts.Node, src: Source) => isFunctionDecl(fn) && (rowAt.every((i) => paramTakesRow(fn, i, src)) || !this.leaksParams(fn, src, seeds, 1));
-    if (ts.isNewExpression(call)) return ts.isIdentifier(callee) && HARMLESS_CONSTRUCTORS.has(callee.text) ? null : "a constructor";
-    if (ts.isIdentifier(callee)) {
-      if (HARMLESS_FUNCTIONS.has(callee.text)) return null;
-      if (this.src.imports.get(callee.text)?.file.endsWith("/lib/personNaming.ts")) return null;
-      const local = this.localFunctions(callee.text);
-      if (local) return local.every((f) => takes(f, this.src)) ? null : "a local function that leaks the row";
-      const target = this.functionNamed(callee.text);
-      if (!target) return "a function the scan cannot find";
-      return takes(target.node, target.src) ? null : "a function that leaks the row";
-    }
-    if (!ts.isPropertyAccessExpression(callee)) return "a callee that is not a name";
-    const recv = unwrap(callee.expression);
-    const m = callee.name.text;
-    if (ts.isIdentifier(recv)) {
-      if (HARMLESS_OBJECTS[recv.text]?.has(m)) return null;
-      const nsFile = this.src.namespaces.get(recv.text);
-      if (nsFile) {
-        const other = this.tree.load(nsFile);
-        const def = other?.defs.get(m);
-        if (!other || !def) return "a namespace member the scan cannot find";
-        return takes(fnOf(def), other) ? null : "a namespace member that leaks the row";
-      }
-    }
-    // ctx.runQuery(api.module.name, ...): the callee is a registered function, scanned as its own unit.
-    if (/^run(Query|Mutation|Action)$/.test(m) && args[0] && /^(api|internal)\./.test(unwrap(args[0]).getText())) return null;
-    if (m === "runAfter" || m === "runAt") return args[1] && /^(api|internal)\./.test(unwrap(args[1]).getText()) ? null : "a scheduled call";
-    if (QUERY_METHODS.has(m) || STRING_METHODS.has(m)) return null;
-    if (!KNOWN_METHODS.has(m)) return "a method the scan does not model";
-    // A method that calls a named function with each element: the function has to be one the scan can find.
-    const cb = args[0] ? unwrap(args[0]) : undefined;
-    const callsBack = PREDICATE_METHODS.has(m) || m === "map" || m === "flatMap" || m === "reduce";
-    if (recvRow && cb && callsBack && ts.isIdentifier(cb) && HARMLESS_FUNCTIONS.has(cb.text)) return null;
-    if (recvRow && cb && callsBack && ts.isIdentifier(cb)) return this.localFunctions(cb.text) || this.functionNamed(cb.text) ? null : "a named callback the scan cannot find";
-    if (recvRow && cb && callsBack && !isFunctionLiteral(cb)) return "a callback that is not a function or a name";
-    return null;
+    const cb = call.arguments[0];
+    if (!cb || !(ts.isArrowFunction(cb) || ts.isFunctionExpression(cb))) return null;
+    const outs = returnsOf(cb).map((r) => this.verdict(r, depth + 1));
+    return this.hold(joinV(...outs));
   }
 
   /** The result of `api.module.fn` or `internal.module.fn`, read from the function itself. */
@@ -765,7 +609,7 @@ export class Analysis {
     const file = join(ROOT, ...parts.slice(0, -1)) + ".ts";
     const other = this.tree.load(file);
     const def = other?.defs.get(parts[parts.length - 1]);
-    if (!other || !def || !this.follows(depth)) return null;
+    if (!other || !def || this.depth + depth >= MAX_DEPTH + 4) return null;
     return this.verdictOfFunction(fnOf(def), other);
   }
 
@@ -780,3 +624,56 @@ export class Analysis {
     return v;
   }
 }
+
+/** The object argument of a call that registers a function (it has a `handler`), if it is one. */
+export function registrationOf(call: ts.CallExpression): ts.ObjectLiteralExpression | null {
+  const obj = call.arguments.find((a): a is ts.ObjectLiteralExpression => ts.isObjectLiteralExpression(a));
+  return obj?.properties.some((p) => p.name && (p.name as ts.Identifier).text === "handler") ? obj : null;
+}
+
+/** The function literal a handler is: itself, or the function argument of a wrapper call around it. */
+export function literalHandler(e: ts.Node | undefined): ts.FunctionLikeDeclaration | null {
+  if (!e) return null;
+  if (ts.isMethodDeclaration(e)) return e;
+  if (!ts.isExpression(e)) return null;
+  e = unwrap(e);
+  if (ts.isArrowFunction(e) || ts.isFunctionExpression(e)) return e;
+  if (ts.isCallExpression(e)) for (const a of e.arguments) { const f = literalHandler(a); if (f) return f; }
+  return null;
+}
+
+/** `out` of `out.list[0].x`: the variable a write or a push lands in. */
+export function rootIdentifier(e: ts.Expression): string | null {
+  e = unwrap(e);
+  while (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) e = unwrap(e.expression);
+  return ts.isIdentifier(e) ? e.text : null;
+}
+
+/** A top-level definition's function: the arrow, the declaration, or the handler of a registered function. */
+export function fnOf(def: ts.Node): ts.Node {
+  if (ts.isCallExpression(def)) {
+    const obj = def.arguments.find((a): a is ts.ObjectLiteralExpression => ts.isObjectLiteralExpression(a));
+    const handler = obj?.properties.find((p) => p.name && (p.name as ts.Identifier).text === "handler");
+    if (handler && ts.isPropertyAssignment(handler)) return handler.initializer;
+    if (handler && ts.isMethodDeclaration(handler)) return handler;
+    const fnArg = def.arguments.find((a) => ts.isArrowFunction(a) || ts.isFunctionExpression(a));
+    if (fnArg) return fnArg;
+  }
+  return def;
+}
+
+/** The expressions a function hands back, not looking into functions nested in it. */
+export function returnsOf(fn: ts.FunctionLikeDeclaration): ts.Expression[] {
+  if (!fn.body) return [];
+  if (!ts.isBlock(fn.body)) return [fn.body];
+  const out: ts.Expression[] = [];
+  const walk = (n: ts.Node) => {
+    if (ts.isFunctionLike(n)) return;
+    if (ts.isReturnStatement(n) && n.expression) out.push(n.expression);
+    ts.forEachChild(n, walk);
+  };
+  ts.forEachChild(fn.body, walk);
+  return out;
+}
+
+export const isFunctionNode = (n: ts.Node): n is ts.FunctionLikeDeclaration => ts.isArrowFunction(n) || ts.isFunctionExpression(n) || ts.isMethodDeclaration(n);

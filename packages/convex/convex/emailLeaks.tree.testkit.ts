@@ -68,25 +68,31 @@ export class Tree {
 // ---------------------------------------------------------------------------------------------------------------------
 // Ids and tables
 
-/** `v.id("users")` anywhere in a validator expression: the table, and whether it is a list of ids. */
-export function validatorTable(e: ts.Expression): { table: string; list: boolean } | null {
+/** `v.id("users")` anywhere in a validator expression: every table it can name, and whether it is a list of ids. */
+export function validatorTable(e: ts.Expression): { tables: Set<string>; list: boolean } | null {
   e = unwrap(e);
   if (!ts.isCallExpression(e)) return null;
   const callee = e.expression;
   if (!ts.isPropertyAccessExpression(callee) || !ts.isIdentifier(callee.expression) || callee.expression.text !== "v") return null;
   const name = callee.name.text;
   const a0 = e.arguments[0];
-  if (name === "id") return a0 && ts.isStringLiteralLike(a0) ? { table: a0.text, list: false } : null;
+  if (name === "id") return a0 && ts.isStringLiteralLike(a0) ? { tables: new Set([a0.text]), list: false } : null;
   if (name === "array") {
     const inner = a0 ? validatorTable(a0) : null;
-    return inner ? { table: inner.table, list: true } : null;
+    return inner ? { tables: inner.tables, list: true } : null;
   }
   if (name === "optional" || name === "nullable") return a0 ? validatorTable(a0) : null;
   if (name === "union") {
+    // Every id of the union counts: `v.union(v.id("users"), v.id("teams"))` can be either table.
+    const tables = new Set<string>();
+    let list = false;
     for (const arg of e.arguments) {
       const t = validatorTable(arg);
-      if (t) return t;
+      if (!t) continue;
+      for (const table of t.tables) tables.add(table);
+      list ||= t.list;
     }
+    return tables.size ? { tables, list } : null;
   }
   return null;
 }
@@ -113,7 +119,8 @@ export function schemaFieldTables(tree: Tree): Map<string, Set<string>> {
             const t = validatorTable(m.initializer);
             if (t) {
               const key = (m.name as ts.Identifier).text;
-              (out.get(key) ?? out.set(key, new Set()).get(key)!).add(t.table);
+              const into = out.get(key) ?? out.set(key, new Set()).get(key)!;
+              for (const table of t.tables) into.add(table);
             }
           }
           ts.forEachChild(m, visit);

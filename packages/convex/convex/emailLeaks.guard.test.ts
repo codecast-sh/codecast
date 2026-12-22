@@ -20,7 +20,13 @@
 // variable: the validators (`v.id("users")` in the args), the schema (a field such
 // as `m.user_id` is a users id in every table that has it), a type (`Id<"users">`,
 // `Doc<"users">`) and a helper's own return. Whatever it could not work out is
-// flagged as `unresolved`, not passed.
+// flagged as `unresolved`, not passed. That covers an id it cannot trace, a `handler:`
+// that is not a function written in place or named in the same file, an `args:` it cannot
+// read (`args: sharedArgs`, a spread of one), a `.then(named)` and a query held where its
+// table cannot be found. A variable counts as holding a row when anything is put in it: an
+// assignment (`=`, `??=`, `||=`, `&&=`), a `push`, `unshift`, `add`, `set` or `splice`, or
+// `new Map(...)` and `new Set(...)`. The two-argument `ctx.db.get("users", id)` is read by its
+// table name, and a `v.union` of ids keeps every table in it.
 // Every function with such a hit must be on ALLOWED (emailLeaks.allowlist.testkit.ts)
 // with the exact count and a reason, so a new read fails here until it goes through
 // the helper or is argued onto the list, and a second read in a listed function
@@ -32,8 +38,10 @@
 // is not followed), an address spelled by a computed key or built from parts, and
 // narrowing it does not understand (`"error" in access` leaves `access` a maybe-row).
 // It runs no type checker, because a program over this folder takes two minutes and
-// 6 GB. The price is over-reporting, never silence: those places are listed with a
-// reason read by hand.
+// 6 GB. The price is over-reporting: a shape it cannot follow is reported as
+// `unresolved` and listed, it is never passed. The three things named above as not seen
+// are the only silent ones known. Each entry on the list says whether its function was read in
+// full or judged from the flagged lines.
 import { expect, test } from "bun:test";
 import { ALLOWED, type Allowed } from "./emailLeaks.allowlist.testkit";
 import { scan, type Hit, type HitKind } from "./emailLeaks.scan.testkit";
@@ -88,6 +96,48 @@ Object.assign(PROBES, {
   returnConditional: fn("const me = await ctx.db.get(args.id);\nreturn me ? me : null;"),
   returnAction: fn("return await ctx.runQuery(api.users.getCurrentUser, {});", "{}", "action").replace(HEAD, HEAD + 'import { api } from "./_generated/api";\n'),
   returnTaskIsFine: fn("return await ctx.db.get(args.id);", '{ id: v.id("tasks") }'),
+  // The three queries of the third review, as written there: each hands a hidden address to a signed-out caller.
+  reviewLoopPush: fn('const members = await ctx.db.query("team_memberships").collect();\nconst out: any[] = [];\nfor (const m of members) {\n  const user = await ctx.db.get(m.user_id);\n  out.push({ role: m.role, user });\n}\nreturn out;', "{}"),
+  reviewLaterAssignment: fn("let person = null;\nperson = await ctx.db.get(args.id);\nreturn person;"),
+  reviewTwoArgumentGet: fn('return await ctx.db.get("users", args.id);'),
+  // What defines a variable: an assignment (also `??=`, also a `let` with no value), what is pushed, added or set into it.
+  assignNullish: fn("let person: any;\nperson ??= await ctx.db.get(args.id);\nreturn person;"),
+  assignTypedLet: fn('let person: Doc<"users"> | undefined;\nif (args.id) person = (globalThis as any).person;\nreturn person;'),
+  assignDestructured: fn("let a: any;\nlet b: any;\n[a, b] = await Promise.all([ctx.db.get(args.id), 1]);\nreturn a;"),
+  assignOtherTable: fn("let task = null;\ntask = await ctx.db.get(args.id);\nreturn task;", '{ id: v.id("tasks") }'),
+  addUnshift: fn('const out: any[] = [];\nout.unshift(await ctx.db.get(args.id));\nreturn out;'),
+  addSet: fn('const byId = new Map<string, any>();\nconst user = await ctx.db.get(args.id);\nbyId.set("k", user);\nreturn [...byId.values()];'),
+  addSetOfIds: fn('const seen = new Set<any>();\nseen.add(await ctx.db.get(args.id));\nreturn [...seen];'),
+  addMember: fn("const out: any = {};\nout.user = await ctx.db.get(args.id);\nreturn out;"),
+  addOtherTable: fn('const out: any[] = [];\nconst task = await ctx.db.get(args.id);\nout.push({ task });\nreturn out;', '{ id: v.id("tasks") }'),
+  addIdsThenGet: fn('const ids: any[] = [];\nids.push(args.id);\nconst rows: any[] = [];\nfor (const id of ids) rows.push(await ctx.db.get(id));\nreturn rows;'),
+  newMap: fn('const users = await ctx.db.query("users").collect();\nconst byId = new Map(users.map((u) => [u._id, u]));\nreturn byId.get(args.key);', "{ key: v.string() }"),
+  newSet: fn('const users = await ctx.db.query("users").collect();\nreturn [...new Set(users)];', "{}"),
+  newTyped: fn('const byId = new Map<string, Doc<"users">>();\nreturn byId.get(args.key);', "{ key: v.string() }"),
+  asTyped: fn('const out = [] as Doc<"users">[];\nreturn out;', "{}"),
+  // The two-argument get names its table.
+  getNamedUsers: fn('return await ctx.db.get("users", args.id);'),
+  getNamedTasks: fn('return await ctx.db.get("tasks", args.id);'),
+  // An id validator that is a union keeps every table of it.
+  unionWithUsers: fn("return await ctx.db.get(args.id);", '{ id: v.union(v.id("teams"), v.id("users")) }'),
+  unionWithUsersFirst: fn("return await ctx.db.get(args.id);", '{ id: v.optional(v.union(v.id("users"), v.id("teams"), v.null())) }'),
+  unionOfOthers: fn("return await ctx.db.get(args.id);", '{ id: v.union(v.id("tasks"), v.id("plans")) }'),
+  // What the scan cannot follow is unresolved, never passed.
+  handlerOpaque: `${HEAD}declare const handlers: any;\nexport const f = query({ args: { id: v.id("users") }, handler: handlers.read });\n`,
+  handlerFollowed: `${HEAD}const reader = async (ctx: any, args: any) => await ctx.db.get(args.id);\nexport const f = query({ args: { id: v.id("users") }, handler: reader });\n`,
+  handlerFollowedTask: `${HEAD}const reader = async (ctx: any, args: any) => await ctx.db.get(args.id);\nexport const f = query({ args: { id: v.id("tasks") }, handler: reader });\n`,
+  handlerWrapped: `${HEAD}declare const withAuth: (f: any) => any;\nexport const f = query({ args: { id: v.id("users") }, handler: withAuth(async (ctx: any, args: any) => await ctx.db.get(args.id)) });\n`,
+  argsShared: `${HEAD}const sharedArgs = { id: v.id("users") };\nexport const f = query({ args: sharedArgs, handler: async (ctx, args) => await ctx.db.get(args.id) });\n`,
+  argsSpread: `${HEAD}const sharedArgs = { id: v.id("users") };\nexport const f = query({ args: { ...sharedArgs }, handler: async (ctx, args) => await ctx.db.get(args.id) });\n`,
+  argsSharedUnused: `${HEAD}const sharedArgs = { id: v.id("users") };\nexport const f = query({ args: sharedArgs, handler: async (ctx) => ({ ok: true }) });\n`,
+  thenFollowed: fn("return ctx.db.get(args.id).then((u) => u);"),
+  thenField: fn("return ctx.db.get(args.id).then((u) => u?.name);"),
+  thenNamed: `${HEAD}declare const pick: (u: any) => any;\nexport const f = query({ args: { id: v.id("users") }, handler: async (ctx, args) => ctx.db.get(args.id).then(pick) });\n`,
+  thenCatch: fn("return await ctx.db.get(args.id).catch(() => null);"),
+  queryInVariable: fn('const q = ctx.db.query("users");\nreturn await q.collect();', "{}"),
+  queryInVariableOther: fn('const q = ctx.db.query("tasks");\nreturn await q.collect();', "{}"),
+  queryReassigned: fn('let q: any = ctx.db.query("users");\nq = q.order("desc");\nreturn await q.take(3);', "{}"),
+  queryAsParameter: `${HEAD}const readAll = (q: any) => q.collect();\nexport const f = query({ args: {}, handler: async (ctx) => readAll(ctx.db.query("users")) });\n`,
   // Spreads and copies of a row.
   spreadRow: fn("const user = await ctx.db.get(args.id);\nconst out = { ...user, extra: 1 };\nreturn Object.keys(out).length;"),
   spreadConditional: fn("const user = await ctx.db.get(args.id);\nconst out = { ...(user ? user : {}) };\nreturn Object.keys(out).length;"),
@@ -192,6 +242,52 @@ test("a public function that returns a users row is found, whatever the id or th
   ]) expect({ probe, kinds: kinds(probe) }).toEqual({ probe, kinds: ["return"] });
 });
 
+test("the three queries of the third review are found", () => {
+  for (const probe of ["reviewLoopPush", "reviewLaterAssignment", "reviewTwoArgumentGet"]) expect({ probe, kinds: kinds(probe) }).toEqual({ probe, kinds: ["return"] });
+});
+
+test("an assignment, a push, an add and a set define the variable, and a new Map or Set holds what it is built from", () => {
+  for (const probe of ["assignNullish", "assignTypedLet", "assignDestructured", "addUnshift", "addMember", "addIdsThenGet", "newMap", "newTyped", "asTyped"]) {
+    expect({ probe, kinds: kinds(probe) }).toEqual({ probe, kinds: ["return"] });
+  }
+  // A spread of what was added is a spread as well as a return.
+  for (const probe of ["addSet", "addSetOfIds", "newSet"]) expect({ probe, kinds: kinds(probe) }).toEqual({ probe, kinds: ["return", "spread"] });
+  for (const probe of ["assignOtherTable", "addOtherTable"]) expect({ probe, kinds: kinds(probe) }).toEqual({ probe, kinds: [] });
+});
+
+test("the two-argument get is read by its table name, and a union of ids keeps every table", () => {
+  expect(kinds("getNamedUsers")).toEqual(["return"]);
+  expect(kinds("getNamedTasks")).toEqual([]);
+  // Teams or users: it may be a users row, so it is flagged as that, not passed.
+  expect(kinds("unionWithUsers")).toEqual(["unresolved"]);
+  expect(kinds("unionWithUsersFirst")).toEqual(["unresolved"]);
+  expect(kinds("unionOfOthers")).toEqual([]);
+});
+
+test("a handler or args the scan cannot follow is unresolved, and one it can follow is followed", () => {
+  expect(kinds("handlerOpaque")).toEqual(["unresolved"]);
+  expect(kinds("handlerFollowed")).toEqual(["return"]);
+  expect(kinds("handlerFollowedTask")).toEqual([]);
+  expect(kinds("handlerWrapped")).toEqual(["return"]);
+  expect(kinds("argsShared")).toEqual(["unresolved"]);
+  expect(kinds("argsSpread")).toEqual(["unresolved"]);
+  expect(kinds("argsSharedUnused")).toEqual([]);
+});
+
+test("a promise chain is followed through then, and a callback named elsewhere is unresolved", () => {
+  expect(kinds("thenFollowed")).toEqual(["return"]);
+  expect(kinds("thenField")).toEqual([]);
+  expect(kinds("thenNamed")).toEqual(["unresolved"]);
+  expect(kinds("thenCatch")).toEqual(["return"]);
+});
+
+test("a query held in a variable is followed to its table, and one the scan cannot trace is unresolved", () => {
+  expect(kinds("queryInVariable")).toEqual(["return"]);
+  expect(kinds("queryInVariableOther")).toEqual([]);
+  expect(kinds("queryReassigned")).toEqual(["return"]);
+  expect(kinds("queryAsParameter")).toEqual(["unresolved"]);
+});
+
 test("a spread, a rest or a copy of a users row is found", () => {
   for (const probe of ["spreadRow", "spreadConditional", "spreadList", "spreadAwaited", "restRow", "copyAssign", "copyStringify"]) {
     expect({ probe, kinds: kinds(probe).includes("unresolved") }).toEqual({ probe, kinds: false });
@@ -232,4 +328,21 @@ test("a second read in a listed function, an unlisted one, and a stale entry all
   expect(problems(new Map(), allowed).stale).toHaveLength(1);
   // The same read counted per unit: two fields in one function are two.
   expect(hits("twoFields")).toHaveLength(2);
+});
+
+// Each of these gives an address to someone other than its owner today, so the surfaces PR of #602 has to move it.
+test("what reaches another person, another person's machine or a connected product is marked next", () => {
+  const reaches = [
+    "teamHosts.ts:accountGitIdentity", // claimMember returns the git identity to the daemon of whoever runs the machine
+    "teamHosts.ts:performJoinTeamHost", // the Linux user name comes from the part before the @ and list shows it
+    "sources/app.ts:callContext", // the address goes to the connected product in X-Codecast-Actor
+    "changes.ts:projectCommit", // the commit author's address on the team's changes page
+    "issueSync.ts:providerAssignee", // a teammate's addresses sent to the connected tracker
+    "issueSync.ts:taskPushContext",
+    "issueSync.ts:newTaskPushContext",
+    "orgProposals.ts:get", // enrichAuthor's name falls back to the address
+    "orgProposals.ts:readProposal",
+    "http.ts:(top level)", // /cli/search and /cli/feed answer with owner_email and author_email
+  ];
+  for (const unit of reaches) expect({ unit, kind: ALLOWED.get(unit)?.kind }).toEqual({ unit, kind: "next" });
 });
