@@ -210,6 +210,17 @@ describe("cast flow run --dry-run refuses what the real start refuses", () => {
     await bothRefuse(r, { cwd: linked, tasks: { "ct-7": { short_id: "ct-7" } } }, ["--task", "ct-7", "--branch", "feature"], `${tree} is the worktree an earlier run of this change made, which the run takes over, and this command runs in another checkout: run it again from ${r.root}`);
   });
 
+  test("an earlier run's worktree is on no branch and holds a commit or a file of its own", async () => {
+    const r = repo();
+    const tree = runTree(r.root, "ship-now-ct-7");
+    git(tree, "switch", "-q", "--detach");
+    const w = { cwd: r.root, tasks: { "ct-7": { short_id: "ct-7" } } };
+    fs.writeFileSync(path.join(tree, "a.txt"), "only here\n");
+    await bothRefuse(r, w, ["--task", "ct-7", "--branch", "feature"], `The run's worktree ${tree} is on no branch`);
+    git(tree, "commit", "-qam", "never pushed");
+    await bothRefuse(r, w, ["--task", "ct-7", "--branch", "feature"], `The run's worktree ${tree} is on no branch`);
+  });
+
   test("another run's worktree has the branch, its run live; once that run ended, a start releases it", async () => {
     const r = repo();
     runTree(r.root, "ship-now-ct-9");
@@ -247,6 +258,27 @@ describe("cast flow run --dry-run when nothing refuses", () => {
     expect(dry.out).toContain(`a start would detach your worktree ${author} from feature`);
     expect(dry.out).toContain("not checked, since only a start can tell:");
     expect(state(r.root, r.origin)).toBe(before);
+  });
+
+  test("an earlier run's worktree on no branch, at a commit of the branch or one origin's branch held, is named as released", async () => {
+    const r = repo();
+    const tree = runTree(r.root, "ship-now-ct-7");
+    git(tree, "switch", "-q", "--detach");
+    const goes = async () => {
+      const before = state(r.root, r.origin);
+      const dry = await run({ cwd: r.root, tasks: { "ct-7": { short_id: "ct-7" } } }, "--task", "ct-7", "--branch", "feature", "--dry-run");
+      expect({ code: dry.code, err: dry.err }).toEqual({ code: null, err: "" });
+      expect(dry.out).toContain(`release the earlier run's worktree ${tree}, which is on no branch and holds nothing of its own`);
+      expect(state(r.root, r.origin)).toBe(before);
+    };
+    await goes();
+    // The branch rewritten and pushed since: the tree's commit is only one origin once held.
+    git(r.root, "push", "-q", "origin", "feature");
+    git(r.root, "switch", "-q", "feature");
+    git(r.root, "commit", "-q", "--amend", "-m", "rewritten");
+    git(r.root, "push", "-q", "--force", "origin", "feature");
+    git(r.root, "switch", "-q", "main");
+    await goes();
   });
 
   test("a worktree whose directory is gone holds nothing, and is not pruned", async () => {

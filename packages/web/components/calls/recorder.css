@@ -133,6 +133,13 @@
   font-style: italic;
 }
 
+.rec-pill-untold {
+  margin-top: 3px;
+  font-size: var(--fs-meta);
+  color: var(--sol-red);
+  line-height: 1.35;
+}
+
 /* The meter: four bars driven by --level, written per animation frame by a ref
    callback. Nothing in React moves when this moves. */
 .rec-pill-level {

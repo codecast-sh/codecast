@@ -24,9 +24,9 @@ export async function canReadCall(
   t: Doc<"transcripts">,
   opts: { liveDoor?: boolean } = {},
 ): Promise<boolean> {
-  // A RECORDING IS ITS CREATOR'S until they say otherwise. No participant
-  // door (they are the only voice in it), and for the creator no team door
-  // and no feature gate — a person recording the meeting in the room around
+  // A RECORDING IS ITS CREATOR'S and the teammates it identified (its
+  // recorded_people: the Slack huddle it was announced in, a voice match), and for the
+  // creator no team door and no feature gate — a person recording the meeting in the room around
   // them has not published anything to anybody. `rec_shared` is the creator
   // having said otherwise: the recording was triaged into its team, and
   // teammates read it under the ordinary team door, feature gate included.

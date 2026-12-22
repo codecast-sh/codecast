@@ -42,6 +42,67 @@ async function world(extra: Record<string, unknown> = {}) {
   return { t, ids, as };
 }
 
+describe("who reads a recording (sd-7532)", () => {
+  const reads = async (t: any, ids: any, who: any) =>
+    t.run(async (ctx: any) => (await import("./callRooms")).canReadRoomlessCall(ctx, who, await ctx.db.get(ids.rec)));
+
+  test("correcting a voice match takes back the reading it gave", async () => {
+    const { t, ids, as } = await world();
+    await t.run((ctx) => ctx.db.patch(ids.rec, { recorded_people: [ids.mate] }));
+    expect(await reads(t, ids, ids.mate)).toBe(true);
+    await as(ids.owner).mutation(api.transcripts.assignSpeaker, { transcript_id: ids.rec, key: "spk:1", clear: true });
+    expect((await t.run((ctx) => ctx.db.get(ids.rec)))!.recorded_people).toEqual([]);
+    expect(await reads(t, ids, ids.mate)).toBe(false);
+  });
+
+  test("confirming a wrong match and then correcting it takes the reading back too", async () => {
+    const { t, ids, as } = await world();
+    await t.run((ctx) => ctx.db.patch(ids.rec, { recorded_people: [ids.mate] }));
+    await as(ids.owner).mutation(api.transcripts.confirmSpeaker, { transcript_id: ids.rec, key: "spk:1" });
+    expect(await reads(t, ids, ids.mate)).toBe(true);
+    await as(ids.owner).mutation(api.transcripts.assignSpeaker, { transcript_id: ids.rec, key: "spk:1", clear: true });
+    expect(await reads(t, ids, ids.mate)).toBe(false);
+  });
+
+  test("an identified teammate reads a recording but cannot open its public link; its recorder can", async () => {
+    const { t, ids } = await world();
+    await t.run((ctx) => ctx.db.patch(ids.rec, { recorded_people: [ids.mate] }));
+    const { writeObjectShareLink } = await import("./publicShare");
+    const link = (who: any) => t.run((ctx) => writeObjectShareLink(ctx as any, who, "call", String(ids.rec), "3f2b6c1e-8a4d-4e2b-9c1a-7d5e4f3a2b10"));
+    expect(await reads(t, ids, ids.mate)).toBe(true);
+    await expect(link(ids.mate)).rejects.toThrow(/Only the person who recorded this/);
+    expect((await t.run((ctx) => ctx.db.get(ids.rec)))!.share_token).toBeUndefined();
+    await link(ids.owner);
+    expect((await t.run((ctx) => ctx.db.get(ids.rec)))!.share_token).toBeTruthy();
+  });
+
+  test("a teammate who was in the recording's Slack huddle keeps reading it after a correction", async () => {
+    const { t, ids, as } = await world();
+    await t.run(async (ctx) => {
+      const huddle = await ctx.db.insert("slack_huddles", {
+        workspace_id: "W1", room_id: "R1", link_id: "x" as any, team_id: ids.team, slack_channel_id: "C1", thread_ts: "1.0",
+        participants: [], participant_history: ["U0BOB"], started_at: 1, seen_at: 1, updated_at: 1,
+      } as any);
+      await ctx.db.insert("slack_users", { workspace_id: "W1", slack_user_id: "U0BOB", name: "Bob", codecast_user_id: ids.mate, fetched_at: 1 } as any);
+      await ctx.db.patch(ids.rec, { recorded_people: [ids.mate], slack_huddle_id: huddle });
+    });
+    await as(ids.owner).mutation(api.transcripts.assignSpeaker, { transcript_id: ids.rec, key: "spk:1", clear: true });
+    expect((await t.run((ctx) => ctx.db.get(ids.rec)))!.recorded_people).toEqual([ids.mate]);
+  });
+
+  test("Only you takes the identified teammates out, and the speech pass adds nobody back", async () => {
+    const { t, ids, as } = await world();
+    await t.run((ctx) => ctx.db.patch(ids.rec, { recorded_people: [ids.mate] }));
+    await as(ids.owner).mutation(api.transcripts.setRecordingScope, { transcript_id: ids.rec });
+    const row = (await t.run((ctx) => ctx.db.get(ids.rec)))!;
+    expect(row.recorded_people).toEqual([]);
+    expect(row.rec_shared).toBe(false);
+    expect(await reads(t, ids, ids.mate)).toBe(false);
+    const { voiceReaders } = await import("./lib/speechPassSpeakers");
+    expect(voiceReaders(row, [{ key: "spk:1", user_id: ids.mate, source: "voice" } as any])).toEqual([]);
+  });
+});
+
 describe("assignSpeaker", () => {
   test("the creator names a voice and every read path follows", async () => {
     const { t, ids, as } = await world({ routes: [{ kind: "doc", target: "d1", mode: "after", sent_seq: 0 }] });
@@ -374,11 +435,67 @@ describe("runSpeechPipeline", () => {
       { key: "spk:0", source: "voice" },
       { key: "spk:1", user_id: ids.mate, source: "voice", score: 0.91 },
     ]);
+    // The teammate the voice match named may read it now; the stranger's suggestion was dropped.
+    expect(row.t.recorded_people).toEqual([ids.mate]);
     // The live route had the whole draft: it has the replacement too. The after route gets it.
     expect(row.t.routes.map((r) => r.sent_seq)).toEqual([0, 6]);
     expect(row.t.transcribe_status).toBe("done");
   });
-  test("a solo dictation enrolls its recorder only once they turned recognition on; never set is off", async () => {
+  test("the voice the recorder's input log heard on the microphone alone is named the recorder", async () => {
+    const { t, ids } = await world();
+    const audio = new Blob([new Uint8Array([1, 2, 3])], { type: "audio/webm" });
+    // 12 s at 50 ms hops: Bob on the computer's audio for 0-6 s, Ann (the recorder) on the microphone for 6-12 s.
+    const hops = 240;
+    const mic = new Uint8Array(hops).fill(51);
+    const system = new Uint8Array(hops).fill(51);
+    mic.fill(101, 120);
+    system.fill(101, 0, 120);
+    const b64 = (b: Uint8Array) => btoa(String.fromCharCode(...b));
+    const levelsBlob = new Blob([JSON.stringify({ v: 1, hop_ms: 50, mic: b64(mic), system: b64(system) })], { type: "application/json" });
+    const storageId = await t.run((ctx) => ctx.storage.store(audio));
+    const levelsId = await t.run((ctx) => ctx.storage.store(levelsBlob));
+    await t.run(async (ctx) => {
+      await ctx.db.patch(ids.rec, { recording_storage_id: storageId, track_levels_storage_id: levelsId, speakers: undefined });
+      await ctx.db.patch(ids.owner, { voice_id_enabled: true });
+      await ctx.db.insert("voiceprints", {
+        user_id: ids.mate, engine: "fake", vector: [1, 0], seconds: 5,
+        source: { transcript_id: ids.rec, key: "spk:0", kind: "assigned" }, created_at: 1,
+      });
+    });
+    const words: WordsSource = {
+      name: "fake-words",
+      words: async () => ({
+        words: [
+          { text: "can you hear me", start: 0.5, end: 5.5, key: "spk:0" },
+          { text: "yes loud and clear", start: 6.5, end: 11.5, key: "spk:1" },
+        ],
+        turns: [{ key: "spk:0", start: 0.5, end: 5.5 }, { key: "spk:1", start: 6.5, end: 11.5 }],
+      }),
+    };
+    // A wrong voice match putting Bob on the recorder's voice is overruled by the input.
+    const speakers: SpeakerEngine = {
+      name: "fake",
+      speakers: async ({ turns = [] }) => ({ turns, suggestions: { "spk:1": { user_id: ids.mate, score: 0.7 } } }),
+    };
+    const ctx = {
+      runQuery: (ref: any, args: any) => t.query(ref, args),
+      runMutation: (ref: any, args: any) => t.mutation(ref, args),
+      storage: {
+        get: async (id: Id<"_storage">) => (id === storageId ? audio : id === levelsId ? levelsBlob : null),
+        getUrl: async () => "https://storage.test/audio",
+      },
+    };
+    expect(await runSpeechPipeline(ctx, { _id: ids.rec }, { words, speakers, deadline: Date.now() + 600_000 })).toBe(true);
+    expect((await t.run((c) => c.db.get(ids.rec)))!.speakers).toEqual([
+      { key: "spk:0", source: "voice" },
+      { key: "spk:1", user_id: ids.owner, source: "track" },
+    ]);
+    const call: any = await t.withIdentity({ subject: `${ids.owner}|session` }).query(api.transcripts.webGetCall, { transcript_id: ids.rec });
+    expect(call.speakers[1]).toEqual({ key: "spk:1", user_id: ids.owner, source: "track" });
+    // The log can name someone sitting beside her, so her recognition being on learns nothing from it.
+    expect(await t.run(async (c) => (await c.db.system.query("_scheduled_functions").collect()).filter((f: any) => f.name.includes("enrollFromSpeaker")))).toEqual([]);
+  });
+  test("a recording's one voice only confirms its recorder's voice, never a first sample, and only once they turned recognition on", async () => {
     const { t, ids } = await world();
     const audio = new Blob([new Uint8Array([1, 2, 3])], { type: "audio/mp4" });
     const storageId = await t.run((ctx) => ctx.storage.store(audio));
@@ -390,14 +507,14 @@ describe("runSpeechPipeline", () => {
       storage: { get: async (id: Id<"_storage">) => (id === storageId ? audio : null), getUrl: async () => "https://storage.test/audio" },
     };
     const selfEnrolls = () =>
-      t.run(async (c) => (await c.db.system.query("_scheduled_functions").collect()).filter((f: any) => f.name.includes("enrollFromSpeaker")).length);
+      t.run(async (c) => (await c.db.system.query("_scheduled_functions").collect()).filter((f: any) => f.name.includes("enrollFromSpeaker")).map((f: any) => f.args[0].match_required));
     // Ann never touched the switch (no voice_id_enabled field at all).
     await t.run((c) => c.db.patch(ids.rec, { recording_storage_id: storageId, speakers: undefined }));
     expect(await runSpeechPipeline(ctx, { _id: ids.rec }, { words, speakers, deadline: Date.now() + 600_000 })).toBe(true);
-    expect(await selfEnrolls()).toBe(0);
-    // The same dictation recorded by Bob, who turned it on, gives him a first sample.
+    expect(await selfEnrolls()).toEqual([]);
+    // Recorded by Bob, who turned it on: the voice may be somebody else's, so it must match his.
     await t.run((c) => c.db.patch(ids.rec, { started_by: ids.mate, speakers: undefined }));
     expect(await runSpeechPipeline(ctx, { _id: ids.rec }, { words, speakers, deadline: Date.now() + 600_000 })).toBe(true);
-    expect(await selfEnrolls()).toBe(1);
+    expect(await selfEnrolls()).toEqual([true]);
   });
 });

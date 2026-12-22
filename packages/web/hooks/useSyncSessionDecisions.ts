@@ -19,7 +19,7 @@ const api = _api as any;
 // for, and `in_queue` says which rows are the viewer's own (inViewerQueue).
 
 /** The queue feed answers for every row in the viewer's queue, for one it holds there but for its ended session, for one
- *  the viewer parked, and for every observer suggestion (the viewer's own, outside the queue, sent while open). */
+ *  the viewer parked. Also prune cached suggestions from older clients. */
 export const QUEUE_SYNC = { isDelta: true, pruneAbsentScope: (r: SessionDecisionItem) => r.in_queue !== false || r.asker_ended === true || isParkedDecision(r) || r.status === "suggested" };
 
 // useQueryNoThrow because the queue only enriches the inbox — the app must

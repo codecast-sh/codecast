@@ -20,6 +20,13 @@
  *      A file that exists and that the stamp (step 6) does not record THIS
  *      device as having pushed is the host's own and is KEPT too
  *      (`kept:<path>:host-owned`), the rule step 3 applies to deletes.
+ *      The two ~/.aws files go by the host's AWS profile setting when it has
+ *      one: `awsPin` in the bundle ({ profiles, set_at }, set_at in server
+ *      time) against ~/.codecast/aws-profiles.json, the newest change this
+ *      host took. A bundle with an older setting, or with none while the host
+ *      has profiles of its own, writes neither (`kept:<path>:host-profile`),
+ *      so a second laptop cannot put the whole folder back. A bundle with the
+ *      newest one replaces a copy another laptop pushed, both files or neither.
  *   3. absent: a file the laptop no longer has is unlinked only when the
  *      stamp (step 6) says THIS device pushed it: a second laptop of the
  *      same user, or a login made on the host itself, is never deleted by a
@@ -209,6 +216,74 @@ def release_lock(token):
     except Exception:
         pass
 
+AWS_FILES = ("~/.aws/credentials", "~/.aws/config")
+AWS_PIN = os.path.join(CODECAST, "aws-profiles.json")
+
+def pin_of(v):
+    if not isinstance(v, dict) or isinstance(v.get("set_at"), bool) or not isinstance(v.get("set_at"), (int, float)):
+        return None
+    p = v.get("profiles")
+    if p is not None and not (isinstance(p, list) and p and all(isinstance(x, str) for x in p)):
+        return None
+    return {"profiles": p, "set_at": v["set_at"]}
+
+def host_pin():
+    if not os.path.lexists(AWS_PIN):
+        return None
+    # Unreadable is still a sign the host has a setting: only a push that carries one gets past it.
+    return pin_of(read_json(AWS_PIN)) or {"profiles": ["?"], "set_at": -1}
+
+def aws_blocked(mine, host):
+    if host is None:
+        return False
+    if mine is None:
+        return host["profiles"] is not None
+    return mine["set_at"] < host["set_at"] or (mine["set_at"] == host["set_at"] and mine["profiles"] != host["profiles"])
+
+def read_bytes(p):
+    try:
+        with open(p, "rb") as f:
+            return f.read()
+    except FileNotFoundError:
+        return None
+
+def put_back(dest, data):
+    if data is None:
+        if os.path.lexists(dest):
+            os.unlink(dest)
+    else:
+        write_atomic(dest, data, 0o600)
+
+def write_aws(todo, mine):
+    # Everything that can fail for want of room or a bad path happens before
+    # the first file moves; a failure after that puts every one back. The
+    # setting goes down first, so a push cut short never leaves the narrow
+    # files open to being replaced by another laptop's whole folder.
+    body = json.dumps(mine) + "\\n"
+    steps = [(AWS_PIN, body)] + todo
+    for dest, _ in steps:
+        check_components(dest)
+    before = [(dest, read_bytes(dest)) for dest, _ in steps]
+    staged = []
+    try:
+        for i, (dest, data) in enumerate(steps):
+            tmp = os.path.join(os.path.dirname(dest), ".cast-auth-%d-%d" % (os.getpid(), i))
+            staged.append((tmp, dest))
+            write_atomic(tmp, data, 0o600)
+        try:
+            for tmp, dest in staged:
+                os.replace(tmp, dest)
+        except Exception:
+            for dest, data in before:
+                put_back(dest, data)
+            raise
+    finally:
+        for tmp, _ in staged:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
 def main():
     raw = sys.stdin.read()
     try:
@@ -269,7 +344,33 @@ def main():
     trust_added = 0
     codex_touched = False
     try:
-        # 2. files
+        # 2. files. The aws pair first, when a profile setting is in play.
+        mine = pin_of(bundle.get("awsPin"))
+        blocked = aws_blocked(mine, host_pin())
+        if mine is not None or blocked:
+            aws = [f for f in files if isinstance(f, dict) and f.get("path") in AWS_FILES]
+            files = [f for f in files if not (isinstance(f, dict) and f.get("path") in AWS_FILES)]
+            if blocked:
+                kept.extend("%s:host-profile" % f["path"] for f in aws)
+                absent = [rel for rel in absent if rel not in AWS_FILES]
+            else:
+                try:
+                    # No laptop ever pushed it: the host's own, as below.
+                    own = [f["path"] for f in aws if os.path.lexists(home_path(f["path"])) and (not device_id or not owners.get(f["path"]))]
+                    if own:
+                        # The two only change together, so the other one stays as well, and says so.
+                        kept.extend("%s:%s" % (f["path"], "host-owned" if f["path"] in own else "pair-kept") for f in aws)
+                    elif aws or mine["profiles"] is None:
+                        if not all(isinstance(f.get("content"), str) for f in aws):
+                            raise ValueError("content is not a string")
+                        write_aws([(home_path(f["path"]), f["content"]) for f in aws], mine)
+                        written += len(aws)
+                        for f in aws:
+                            if device_id:
+                                owners[f["path"]] = device_id
+                except Exception as e:
+                    # By file, as below: the laptop's report looks each one up by its path.
+                    errors.extend("%s:%s" % (rel, e) for rel in ([f["path"] for f in aws] or ["~/.aws"]))
         for f in files:
             try:
                 rel = f.get("path")

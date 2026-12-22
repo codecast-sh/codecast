@@ -22,6 +22,7 @@
 import { execFileAsync, execSync } from "../proc.js";
 import { execFileSyncToFile, execFileToFile, halfMadeWorktree, ownCheckout } from "../worktreeLegacy.js";
 import { materializing } from "./materializeSlot.js";
+import { DiskFullError, worktreeDiskRefusal } from "../diskFull.js";
 import { WIP_SNAPSHOT_SUBJECT } from "../wipSnapshot.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -165,6 +166,12 @@ async function acquireWorkspaceUnlocked(repoRoot: string, name: string, opts: Ac
       return { workspace: ws, created: false };
     }
   }
+
+  // Anything past here makes a tree, and a disk short of room takes none (diskFull.ts diskRoomShort): refused before
+  // the pool or git writes anything, unless a run already under way needs it to finish. Attaching to a ready tree
+  // above writes nothing, so it goes on.
+  const full = opts.despiteDiskHold ? null : worktreeDiskRefusal(repoRoot);
+  if (full) throw new DiskFullError(full);
 
   // A branch already named for this workspace is checked out as it stands (an ended run's, released with its
   // work committed): a pool slot is cut from main and its rename onto that branch fails half done (ct-99146).

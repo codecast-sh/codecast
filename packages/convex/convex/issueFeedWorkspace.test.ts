@@ -1,6 +1,6 @@
 // Issue sync feed rows follow the task's workspace: a row lands in a team's
 // feed only when the task is filed in that team's workspace. Runs the real
-// inbound path (applyRemote) for every provider, then the backfill.
+// inbound path (applyRemote) for every provider.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { convexTest } from "convex-test";
 import { getFunctionName } from "convex/server";
@@ -24,11 +24,10 @@ async function world() {
   const t = convexTest(schema, allModules);
   const ids = await t.run(async (ctx) => {
     const team = await ctx.db.insert("teams", { name: "Acme", created_at: NOW, invite_code: "acme" } as any);
-    const other = await ctx.db.insert("teams", { name: "Other", created_at: NOW, invite_code: "other" } as any);
     const user = await ctx.db.insert("users", { name: "Ana", email: "ana@acme.dev", active_team_id: team } as any);
     await ctx.db.insert("team_memberships", { user_id: user, team_id: team, role: "admin", joined_at: 1, visibility: "full" } as any);
     const project = await ctx.db.insert("projects", { user_id: user, team_id: team, workspace: `team:${team}`, short_id: "pj-1", title: "Widgets", status: "active" } as any);
-    return { team, other, user, project };
+    return { team, user, project };
   });
   let n = 0;
   const task = (fields: Record<string, unknown>) => t.run((ctx) => ctx.db.insert("tasks", {
@@ -119,60 +118,4 @@ test("delegation starts a session only on a task the source's owner can open", a
   expect(await started({ user_id: teammate, workspace: `user:${teammate}` })).toBe(0);
   expect(await started({ user_id: teammate, workspace: `team:${w.ids.team}` })).toBe(1);
   expect(await started({ workspace: `user:${w.ids.user}` })).toBe(1);
-});
-
-describe("issueFeedWorkspaceBackfill", () => {
-  async function seeded() {
-    const w = await world();
-    const { team, other, user } = w.ids;
-    const gone = await w.task({ team_id: team, workspace: `team:${team}` });
-    const tasks = {
-      ours: await w.task({ team_id: team, workspace: `team:${team}` }),
-      unstamped: await w.task({ team_id: team }),
-      personal: await w.task({ team_id: team, workspace: `user:${user}` }),
-      elsewhere: await w.task({ team_id: team, workspace: `team:${other}` }),
-      gone,
-    };
-    const rows = await w.t.run(async (ctx) => {
-      await ctx.db.delete(gone);
-      let n = 0;
-      const row = (fields: Record<string, unknown>) => ctx.db.insert("external_events", {
-        team_id: team, kind: "issue_edited", title: "t", dedupe_key: `k${++n}`, created_at: NOW + n, ...fields,
-      } as any);
-      const issue = (provider: Provider, id: Id<"tasks">) => row({ source: provider, issue: { provider, key: "ISS-1" }, task_id: id, task_ids: [id] });
-      return {
-        ours: await issue("linear", tasks.ours),
-        unstamped: await issue("github", tasks.unstamped),
-        // A commit that names a personal task is git activity, not an issue row.
-        commit: await row({ source: "github", kind: "commit", task_id: tasks.personal, task_ids: [tasks.personal] }),
-        personal: await issue("linear", tasks.personal),
-        elsewhere: await issue("kaneo", tasks.elsewhere),
-        gone: await issue("github", tasks.gone),
-      };
-    });
-    const run = (args: Record<string, unknown> = {}) => w.t.action(internal.issueFeedWorkspaceBackfill.run, { numItems: 2, ...args } as any);
-    const left = async () => (await w.events()).map((e) => String(e._id)).sort();
-    return { ...w, rows, run, left };
-  }
-  const kept = (rows: Record<string, unknown>) => [rows.ours, rows.unstamped, rows.commit].map(String).sort();
-
-  test("defaults to a dry run: counts by team and provider across pages, and writes nothing", async () => {
-    const { run, left, rows, ids } = await seeded();
-    const out = await run();
-    expect(out).toMatchObject({ dryRun: true, issueRows: 5, scanned: 6 });
-    expect([...out.found].sort((a, b) => a.provider.localeCompare(b.provider))).toEqual([
-      { team_id: ids.team, provider: "github", otherWorkspace: 0, taskGone: 1 },
-      { team_id: ids.team, provider: "kaneo", otherWorkspace: 1, taskGone: 0 },
-      { team_id: ids.team, provider: "linear", otherWorkspace: 1, taskGone: 0 },
-    ]);
-    expect(await left()).toEqual(Object.values(rows).map(String).sort());
-  });
-
-  test("the real run removes those rows only, and a second run finds none", async () => {
-    const { run, left, rows } = await seeded();
-    expect((await run({ dryRun: false })).found).toHaveLength(3);
-    expect(await left()).toEqual(kept(rows));
-    expect((await run({ dryRun: false })).found).toEqual([]);
-    expect(await left()).toEqual(kept(rows));
-  });
 });

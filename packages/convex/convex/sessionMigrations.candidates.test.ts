@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { collectMigrationCandidates, heldReason, movabilityFacts } from "./sessionMigrations";
+import { annotateHeld, collectMigrationCandidates, heldReason, movabilityFacts, performCreateBatch, resolveSelector } from "./sessionMigrations";
 import { makeFakeDb, schemaIndexes } from "./testDb";
 import schema from "./schema";
 
@@ -106,5 +106,51 @@ describe("collectMigrationCandidates", () => {
     const ctx = { db: makeFakeDb({ conversations: [...conversations, person], managed_sessions, workflow_runs }, { indexes: schemaIndexes(schema as any) }) } as any;
     const facts = await movabilityFacts(ctx, USER, conversations);
     expect(heldReason(conversations[0] as any, facts)).toContain("workflow step");
+  });
+
+  // Convex fails a query past 4,096 calls, and every live worker cost several.
+  test("thousands of live sessions stay under the call limit, running ones movable and unread ones named", async () => {
+    const now = Date.now();
+    const COUNT = 5_000;
+    const conversations = Array.from({ length: COUNT }, (_, i) => ({
+      _id: `conversations_${i}`, _creationTime: i, user_id: USER, owner_device_id: "elsewhere", status: "active",
+      is_subagent: true, parent_conversation_id: `conversations_parent${i}`, workflow_run_id: `workflow_runs_${i}`, standing_role_id: "org_roles_1",
+    }));
+    const managed_sessions = conversations.map((c, i) => ({
+      _id: `managed_sessions_${i}`, user_id: USER, conversation_id: c._id, last_heartbeat: now - 1000,
+      ...(i < 10 ? { agent_status: "working" } : { agent_status: "hibernated", hibernated_at: now - i }),
+    }));
+    const db = makeFakeDb({ conversations, managed_sessions, workflow_runs: [], org_template_instances: [] });
+    let calls = 0;
+    const ctx = { db: { get: (id: any) => { calls++; return db.get(id); }, query: (t: any) => { calls++; return db.query(t); } } } as any;
+    const found = await annotateHeld(ctx, USER, await collectMigrationCandidates(ctx, USER, [{ device_id: LAPTOP }]));
+    expect(calls).toBeLessThan(3_000);
+    const held = new Map(found.map((c: any) => [c._id, c.held]));
+    for (let i = 0; i < 10; i++) expect(held.get(`conversations_${i}`)).toBeNull();
+    expect(held.size).toBe(COUNT);
+    expect(held.get("conversations_4999")).toContain("too many live sessions");
+  });
+
+  // The cap comes before the selector's match, so what it leaves out is said.
+  test("a selector finds sessions past the page's cap, narrows by label first, and names any it could not check", async () => {
+    const now = Date.now();
+    const world = (count: number) => {
+      const conversations = Array.from({ length: count }, (_, i) => ({
+        _id: `conversations_${i}`, _creationTime: i, user_id: USER, owner_device_id: "elsewhere", status: "active", project_path: i >= count - 100 ? "/src/target" : "/src/other",
+      }));
+      const managed_sessions = conversations.map((c, i) => ({ _id: `managed_sessions_${i}`, user_id: USER, conversation_id: c._id, last_heartbeat: now - 1000, agent_status: "hibernated", hibernated_at: now - i }));
+      return { db: makeFakeDb({ conversations, managed_sessions, workflow_runs: [], devices: [{ _id: "devices_1", user_id: USER, device_id: LAPTOP, last_seen: now }] }) } as any;
+    };
+    const devices = [{ device_id: LAPTOP }];
+    const found = await resolveSelector(world(700), USER, devices, { project: "target" }) as any;
+    expect(found.conversations).toHaveLength(100);
+    expect(found.unchecked).toEqual([]);
+
+    const last = await collectMigrationCandidates(world(5_000), USER, devices, { only: new Set(["conversations_4999"]) });
+    expect(last.map((c) => c.project_path)).toEqual(["/src/target"]);
+
+    const batch = await performCreateBatch(world(1_600), USER, { selector: { project: "target" }, to_device_id: LAPTOP, dry_run: true });
+    expect(batch.skipped).toHaveLength(100);
+    expect(batch.skipped.every((s) => s.reason.includes("too many live sessions"))).toBe(true);
   });
 });

@@ -4,7 +4,8 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { SNIPPET_CATALOG } from "@codecast/shared/contracts";
+import { personEnv } from "./sessionIdentity.js";
+import { SNIPPET_CATALOG, STABLE_ENV_MODE, STABLE_ENV_GLOBAL, STABLE_ENV_EXCLUDE, STABLE_ENV_CONVERSATION_ID } from "@codecast/shared/contracts";
 import { refreshStableCache } from "./stableContext.js";
 
 const scratchHomes: string[] = [];
@@ -34,9 +35,12 @@ function runCli(
   extraEnv: Record<string, string> = {},
 ): Promise<CliResult> {
   return new Promise((resolve, reject) => {
+    // The outer session's launch overrides and identity do not belong to this home.
+    const env = personEnv();
+    for (const key of [STABLE_ENV_MODE, STABLE_ENV_GLOBAL, STABLE_ENV_EXCLUDE, STABLE_ENV_CONVERSATION_ID]) delete env[key];
     const child = spawn(process.execPath, [processEntry, ...args], {
       env: {
-        ...process.env,
+        ...env,
         HOME: home,
         CODECAST_DIR: path.join(home, ".codecast"),
         NO_COLOR: "1",

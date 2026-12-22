@@ -25,6 +25,7 @@ export function liveFactsOf(s: {
   open_tasks?: unknown[] | null;
   open_tasks_at?: number | null;
   loop_state?: LiveFactsRow["loop_state"];
+  activity?: { at: number } | null;
 }): LiveFactsRow {
   return {
     status: s.status ?? "active",
@@ -47,6 +48,7 @@ export function liveFactsOf(s: {
     open_tasks: s.open_tasks ?? null,
     open_tasks_at: s.open_tasks_at ?? null,
     loop_state: s.loop_state ?? null,
+    activity: s.activity ?? null,
   };
 }
 

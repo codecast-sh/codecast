@@ -17,7 +17,7 @@ import { featuresAllLedger, shareInFullLedger } from "../consequential/ledgers";
 import { useAgentFeatureChoice, useAvailableAgentFeatures } from "../../hooks/useAgentFeatureChoice";
 import { useSetupFeatures } from "../../hooks/useSetupFeatures";
 import { useOsPermission } from "../../hooks/useOsPermissions";
-import { requestOsPermission } from "../../lib/osPermissions";
+import { isPermissionActionable, requestOsPermission } from "../../lib/osPermissions";
 import { teamVisibilityOption } from "../../lib/teamVisibility";
 import { NATIVE_APP_LINKS, trackNativeAppClick } from "../../lib/nativeApps";
 import { deviceDisplayName, useDevices } from "../DeviceBadge";
@@ -145,6 +145,7 @@ function AgentsAction({ variant, label, onAct }: ActionProps) {
 
 function NotificationsAction({ variant, label, onAct }: ActionProps) {
   const { readiness, refresh } = useOsPermission("notifications");
+  if (!isPermissionActionable(readiness)) return null;
   return (
     <Button
       variant={variant}

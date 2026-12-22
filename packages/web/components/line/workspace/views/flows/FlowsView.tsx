@@ -30,7 +30,7 @@ import { lineWorkspaceHref } from "../../../../../lib/line/lineWorkspaceUrl";
 import { FlowPageContext } from "../../../../../lib/line/flowPageContext";
 import { lineSettingsHref } from "../../../../../lib/lineSettings";
 import { ageShort } from "../../../../../lib/lineFlow";
-import { FlowExplorer } from "../../../widgets/FlowStationPanel";
+import { FlowReader } from "../../../widgets/FlowOutline";
 import { FlowRunCard } from "../../../widgets/FlowFence";
 import { ConsequentialSwitch } from "../../../../consequential/ConsequentialSwitch";
 import { EntityIdPill } from "../../../../EntityIdPill";
@@ -403,7 +403,7 @@ function PoolFlow({ selection, select, workspace, space }: LineViewProps) {
           )}
         </header>
         {picked.description ? <p className="flv-desc">{picked.description}</p> : null}
-        <div className="lw-flow flv-diagram"><FlowExplorer flow={picked} /></div>
+        <FlowReader key={picked.slug} flow={picked} pool={flows} />
 
         <div className="flv-facts">
           {entry?.base ? <Fact label="Extends"><FlowChip flow={flowBySlug(flows, entry.base)} slug={entry.base} onPick={pick} /></Fact> : null}
@@ -485,7 +485,7 @@ function FlowOverview({ owner, workspace, select, href, space }: LineViewProps &
         <span className="flv-where">{steps?.label ?? flow.steps}</span>
         <button type="button" className="flv-steps" onClick={() => select({ view: "line", graph: flow.steps })} data-flow-steps={flow.steps}>Open steps</button>
       </header>
-      {steps ? <div className="lw-flow flv-diagram"><FlowExplorer flow={steps} /></div> : null}
+      {steps ? <FlowReader key={steps.slug} flow={steps} pool={library} /> : null}
     </article>
   );
 }
