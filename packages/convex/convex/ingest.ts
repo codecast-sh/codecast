@@ -30,7 +30,7 @@ import { withoutOptedOut } from "./lib/ingestOptOut";
 import { purgeOptedOutPage } from "./lib/optOutPurge";
 import { purgeReplayMoments } from "./lib/optOutMoments";
 import { countKey, moveGroupCount, type GroupCounts } from "./lib/groupCounts";
-import { rowOptedOut } from "./lib/telemetryOptOut";
+import { rowOptedOut, schedulePurgePage } from "./lib/telemetryOptOut";
 import { appSourceIn, refreshAppManifestSoon } from "./lib/appSource";
 import { markConnectionLost } from "./lib/sourceHealth";
 import { linkReplayToGroup, upsertReplayManifest } from "./lib/replayWrites";
@@ -997,9 +997,20 @@ export async function recordReplayIssues(ctx: any, source: Doc<"event_sources">,
  * the opt-out off again stops the run, so turning it off mid-run keeps the rest.
  */
 export const purgeOptedOut = internalMutation({
-  args: { user_id: v.id("users") },
+  args: { user_id: v.id("users"), watch: v.optional(v.id("_scheduled_functions")) },
   handler: async (ctx, args): Promise<void> => {
-    if (await purgeOptedOutPage(ctx, args.user_id, Date.now())) await ctx.scheduler.runAfter(0, internal.ingest.purgeOptedOut, args);
+    const more = await purgeOptedOutPage(ctx, args.user_id, Date.now());
+    // This page ran, so the retry its predecessor left behind (lib/telemetryOptOut.ts) is not needed. A page that throws keeps it.
+    if (args.watch) await ctx.scheduler.cancel(args.watch);
+    if (more) await schedulePurgePage(ctx, args.user_id);
+  },
+});
+
+/** The retry behind a purge page that never ran (lib/telemetryOptOut.ts): the page again, with a later retry behind it. */
+export const purgeRetry = internalMutation({
+  args: { user_id: v.id("users"), attempt: v.number() },
+  handler: async (ctx, args): Promise<void> => {
+    await schedulePurgePage(ctx, args.user_id, args.attempt);
   },
 });
 
@@ -1030,7 +1041,7 @@ export const backfillOptedOutPurge = internalMutation({
     const limit = Math.max(1, Math.min(Math.floor(args.limit ?? 100), 200));
     const page = await ctx.db.query("users").paginate({ cursor: args.cursor ?? null, numItems: limit });
     const optedOut = page.page.filter((u) => rowOptedOut(u));
-    if (!dry) for (const u of optedOut) await ctx.scheduler.runAfter(0, internal.ingest.purgeOptedOut, { user_id: u._id });
+    if (!dry) for (const u of optedOut) await schedulePurgePage(ctx, u._id);
     if (args.auto && !page.isDone) await ctx.scheduler.runAfter(0, internal.ingest.backfillOptedOutPurge, { dry_run: dry, auto: true, cursor: page.continueCursor, limit });
     const out = { dry_run: dry, scanned: page.page.length, opted_out: optedOut.length, scheduled: dry ? 0 : optedOut.length, done: page.isDone };
     console.log(JSON.stringify({ backfillOptedOutPurge: out }));

@@ -69,7 +69,7 @@ import { releaseDeadParentChildrenLater } from "./lib/deadParentRelease";
 import { provisionalTitle } from "./lib/provisionalTitle";
 import { deviceBeatChanged } from "./lib/deviceBeat";
 import { normalizeUsername } from "./lib/username";
-import { rowOptedOut } from "./lib/telemetryOptOut";
+import { rowOptedOut, schedulePurgePage } from "./lib/telemetryOptOut";
 import {
   CURRENT_USER_GRANT_KEY,
   CURRENT_USER_VIEW_CONTRACT_ID,
@@ -1434,7 +1434,7 @@ export const setTelemetryOptOut = mutation({
     const was = rowOptedOut(await ctx.db.get(userId));
     await ctx.db.patch(userId, { telemetry_opt_out: args.enabled || undefined });
     // Turning it on removes what is already stored of this person, a page at a time (lib/optOutPurge.ts).
-    if (args.enabled && !was) await ctx.scheduler.runAfter(0, internal.ingest.purgeOptedOut, { user_id: userId });
+    if (args.enabled && !was) await schedulePurgePage(ctx, userId);
   },
 });
 
