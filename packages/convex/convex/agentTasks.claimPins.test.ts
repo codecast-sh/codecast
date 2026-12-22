@@ -3,6 +3,7 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { api } from "./_generated/api";
 import { OLD_DAEMON_PIN_ERROR } from "@codecast/shared/contracts/triggerAgent";
+import { insertTask } from "./lib/triggerInsert";
 import { T0, TOKEN, pinWorld, taskOf } from "./pinWorld.testkit";
 
 setDefaultTimeout(60_000);
@@ -16,32 +17,39 @@ const define = (w: any, name: string, fields: Record<string, unknown>) =>
   w.t.run((ctx: any) => ctx.db.insert("agent_definitions", { user_id: w.ids.user, workspace: `user:${w.ids.user}`, short_id: `ad-${name}`, name, description: "d", created_at: 1, ...fields }));
 
 describe("a retried claim", () => {
-  test("hands back the pins the first answer held, the parked run's and not the trigger's", async () => {
+  test("hands back the run's own pins, from the one place the first answer took them", async () => {
     const w = await pinWorld([run]);
-    const id = await parkedTask(w, { cc_account: "other" });
+    const id = await parkedTask(w, { cc_account: "work" });
     const first = await claim(w, id, { run_pins: true });
+    // The first answer was lost and the owner has since moved the pin: the retry is the owner's, as the next claim would be.
+    await w.t.run((ctx: any) => ctx.db.patch(id, { cc_account: "spare" }));
     const retry = await claim(w, id, { run_pins: true });
-    expect(first.cc_account).toBe("work");
-    expect(retry).toMatchObject({ cc_account: "work", parked_run_session_uuid: PARKED });
+    expect(first).toMatchObject({ cc_account: "work", parked_run_session_uuid: PARKED });
+    expect(retry.cc_account).toBe("spare");
+    expect(retry.parked_run_session_uuid).toBeUndefined();
   });
 });
 
 describe("a daemon older than the pins", () => {
-  test("is refused a parked run whose session is pinned, though the trigger itself holds no pin", async () => {
+  test("is refused a parked run held to a pin, and not one whose pin the owner took off", async () => {
     const w = await pinWorld([run]);
-    const id = await parkedTask(w);
-    expect(await claim(w, id)).toBeNull();
-    expect((await w.row(id)).last_run_summary).toBe(`Failed: ${OLD_DAEMON_PIN_ERROR}`);
-    expect((await claim(w, id, { run_pins: true })).cc_account).toBe("work");
+    const pinned = await parkedTask(w, { cc_account: "work" });
+    expect(await claim(w, pinned)).toBeNull();
+    expect((await w.row(pinned)).last_run_summary).toBe(`Failed: ${OLD_DAEMON_PIN_ERROR}`);
+    expect((await claim(w, pinned, { run_pins: true })).cc_account).toBe("work");
+    const unpinned = await parkedTask(w, { short_id: "tr-2", cc_account: undefined });
+    expect(await claim(w, unpinned)).not.toBeNull();
   });
 
-  test("still resumes a parked run that began unpinned, even when the trigger has been pinned since", async () => {
-    const w = await pinWorld([{ session_id: PARKED }]);
-    const id = await parkedTask(w, { cc_account: "added-later" });
-    // The run resumes unpinned, so there is nothing a daemon without pins could get wrong.
-    const claimed = await claim(w, id);
+  test("resumes a run a person moved off the pin, which carries no pin of the trigger's", async () => {
+    const w = await pinWorld([{ session_id: PARKED, cc_account: "spare", cc_account_auto: false }]);
+    const id = await parkedTask(w, { cc_account: "work" });
+    const claimed = await claim(w, id, { run_pins: true });
     expect(claimed).toMatchObject({ parked_run_session_uuid: PARKED });
     expect(claimed.cc_account).toBeUndefined();
+    // The run carries no pin of the trigger's, so a daemon that knows no pins can take it too.
+    const old = await parkedTask(w, { short_id: "tr-2", cc_account: "work" });
+    expect(await claim(w, old)).toMatchObject({ parked_run_session_uuid: PARKED });
   });
 
   test("is refused a trigger whose definition is read-only on a client without the fence, and one with limits it cannot hold", async () => {
@@ -61,6 +69,17 @@ describe("a daemon older than the pins", () => {
   });
 });
 
+describe("a trigger written by any path", () => {
+  const made = (w: any, args: Record<string, unknown>) => w.t.run((ctx: any) => insertTask(ctx, w.ids.user, { title: "t", prompt: "p", schedule_type: "once", run_at: T0, ...args } as any));
+
+  test("is checked for what its client can hold where the row is inserted, not only by the mutation that asked", async () => {
+    const w = await pinWorld([]);
+    await expect(made(w, { agent_type: "codex", cc_account: "work" })).rejects.toThrow(/take no Claude account/);
+    await expect(made(w, { agent_type: "codex", mode: "propose" })).rejects.toThrow(/cannot be fenced read-only/);
+    await expect(made(w, { agent_type: "claude", cc_account: "work" })).resolves.toBeTruthy();
+  });
+});
+
 describe("a firing that launches nothing", () => {
   test("a precheck skip drops the parked session, so the next firing starts new and unpinned triggers do not resume the old one", async () => {
     const w = await pinWorld([]);
@@ -70,19 +89,5 @@ describe("a firing that launches nothing", () => {
     expect((await w.row(id)).parked_run_session_uuid).toBeUndefined();
     await w.t.run((ctx: any) => ctx.db.patch(id, { run_at: T0 - 1 }));
     expect((await claim(w, id, { run_pins: true })).parked_run_session_uuid).toBeUndefined();
-  });
-});
-
-describe("a parked run whose trigger changed agent meanwhile", () => {
-  test("is not resumed: the claim answers the new agent's pins, with no parked session, and the row forgets it", async () => {
-    const w = await pinWorld([run]);
-    const id = await parkedTask(w, { agent_type: "codex", cc_account: undefined });
-    const claimed = await claim(w, id, { run_pins: true });
-    expect(claimed.parked_run_session_uuid).toBeUndefined();
-    expect(claimed.cc_account).toBeUndefined();
-    expect((await w.row(id)).parked_run_session_uuid).toBeUndefined();
-    // A claude trigger keeps resuming it.
-    const same = await parkedTask(w, { short_id: "tr-2", agent_type: "claude", cc_account: undefined });
-    expect(await claim(w, same, { run_pins: true })).toMatchObject({ parked_run_session_uuid: PARKED, cc_account: "work" });
   });
 });

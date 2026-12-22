@@ -178,15 +178,21 @@ export function runPinsOf(
   return patch;
 }
 
-/** The account and profile a parked run resumes under: the ones its own conversation started with, whatever the trigger
- *  says now. A run whose conversation holds a fixed pin resumes on it, one that began unpinned resumes unpinned, and a run
- *  whose conversation has not synced is the trigger's own pins. */
-export async function parkedRunPins(ctx: TaskCtx, task: Pick<Doc<"agent_tasks">, "user_id" | "parked_run_session_uuid">): Promise<Record<string, unknown>> {
+/** Whether a run parked at a limit is still the one the trigger starts, and what its claim then carries. The owner's change
+ *  wins: a trigger that now runs another client, or holds another account or profile than the run did (a pin added,
+ *  moved or taken off), drops the parked session and starts fresh on the new settings (undefined). A run a person moved
+ *  off the trigger's pin by hand is theirs: it resumes, on the pin its own conversation holds (the returned override,
+ *  which takes the trigger's pins off the claim). A run whose conversation has not synced yet is the trigger's own. */
+export async function parkedRunKept(ctx: TaskCtx, task: Pick<Doc<"agent_tasks">, "user_id" | "parked_run_session_uuid" | "cc_account" | "claude_profile">, client: string | null): Promise<Record<string, unknown> | undefined> {
   const uuid = task.parked_run_session_uuid;
-  if (!uuid) return {};
+  if (!uuid || (client !== "claude" && client !== null)) return undefined;
   const conv = await ctx.db.query("conversations").withIndex("by_session_id", (q: any) => q.eq("session_id", uuid)).filter((q: any) => q.eq(q.field("user_id"), task.user_id)).first();
   if (!conv) return {};
-  return conv.cc_pin_fixed === true ? { cc_account: conv.cc_account, claude_profile: conv.claude_profile } : { cc_account: undefined, claude_profile: undefined };
+  const same = (conv.cc_account || undefined) === (task.cc_account || undefined) && (conv.claude_profile || undefined) === (task.claude_profile || undefined);
+  if (conv.cc_pin_fixed === true) return same ? {} : undefined;
+  const pinned = !!(task.cc_account || task.claude_profile);
+  if (!pinned) return {};
+  return conv.cc_account && conv.cc_account_auto !== true ? { cc_account: undefined, claude_profile: undefined } : undefined;
 }
 
 // Resolve a spawned run's conversation (session_id IS the uuid the daemon

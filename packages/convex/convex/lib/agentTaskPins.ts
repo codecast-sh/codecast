@@ -5,7 +5,7 @@ import { isHostedAgentType } from "@codecast/shared/contracts";
 import { OLD_DAEMON_PIN_ERROR, type TriggerAgentChoice, type TriggerDefinitionLimits, runSummaryForOthers, triggerAgentRefusal, triggerClientOf, triggerNeedsNewDaemon } from "@codecast/shared/contracts/triggerAgent";
 import type { Doc, Id } from "../_generated/dataModel";
 import { heldKeysFor, workspaceKey } from "./access";
-import { type TaskCtx, parkedRunPins, patchTask, projectRunsInline, rewriterOf } from "./agentTaskRows";
+import { type TaskCtx, parkedRunKept, patchTask, projectRunsInline, rewriterOf } from "./agentTaskRows";
 
 /** Throws the reason this agent, mode and pin cannot run. A hosted routine's agent is not a local client, and a row
  *  that sets none of them has nothing to check. */
@@ -76,15 +76,14 @@ export async function definitionClientOf(ctx: { db: any }, userId: Id<"users">, 
 }
 
 /** The trigger as a claim hands it to the daemon, and what the run it starts or resumes may do. One answer for the first
- *  claim, a retried one and the old-daemon check, so they cannot differ on it. A run parked at a limit resumes on the pins
- *  of its own conversation, whatever the trigger says now (parkedRunPins), and only while the trigger still runs claude:
- *  a parked session id means nothing to another client, so it is dropped and the next run starts new. */
+ *  claim, a retried one and the old-daemon check, so they cannot differ on it. A run parked at a limit is resumed only
+ *  while it is still what the trigger starts (parkedRunKept): otherwise the parked session is dropped and the run starts
+ *  fresh on the trigger's settings as they are now. */
 export async function claimView(ctx: TaskCtx, task: Doc<"agent_tasks">) {
   const definition = task.agent_definition ? await definitionOf(ctx, task.user_id, task.agent_definition) : undefined;
   const agent = task.agent_type ?? definition?.agent;
-  const client = triggerClientOf(agent);
-  const parked = client === "claude" || client === null ? task.parked_run_session_uuid : undefined;
-  return { row: { ...task, parked_run_session_uuid: parked, ...(parked ? await parkedRunPins(ctx, task) : {}) }, agent, definition };
+  const kept = await parkedRunKept(ctx, task, triggerClientOf(agent));
+  return { row: { ...task, parked_run_session_uuid: kept ? task.parked_run_session_uuid : undefined, ...kept }, agent, definition };
 }
 
 /** A claim by a daemon that did not say it honors pins, of a trigger the newer clients made (its agent, possibly the one its
