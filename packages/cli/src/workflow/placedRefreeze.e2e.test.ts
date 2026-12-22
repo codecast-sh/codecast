@@ -195,6 +195,57 @@ describe("a placed run's refreeze", () => {
       expect([w.onBox(), readFrozenChange(w.runDir)?.tip]).toEqual([change.tip, change.tip]);
     }, 180_000);
 
+    describe("and pushed", () => {
+      /** The run's rebase is on origin's branch too, as the PR and Merge stations push it. `m.txt` is what main moved. */
+      async function pushedWorld(name: string) {
+        const w = await rebasedWorld(name);
+        git(w.tree, "push", "-q", "--force", "origin", `HEAD:refs/heads/${w.branch}`);
+        /** The session's fix to a.txt, pushed on the rebase from another checkout. */
+        const pushFix = () => {
+          git(w.laptop, "fetch", "-q", "origin", w.branch);
+          const there = path.join(sandbox, `${name}-there`);
+          git(w.laptop, "worktree", "add", "-q", "--detach", there, "FETCH_HEAD");
+          write(there, "a.txt", "one\nfixed\nthree\n");
+          git(there, "commit", "-qam", "the fix");
+          git(there, "push", "-q", "origin", `HEAD:refs/heads/${w.branch}`);
+          return git(there, "rev-parse", "HEAD");
+        };
+        return { ...w, pushFix };
+      }
+
+      test("a fix to a line main changed, committed in the worktree and pushed, is the change", async () => {
+        const w = await pushedWorld("pushown");
+        write(w.tree, "m.txt", "suits the new main\n");
+        git(w.tree, "commit", "-qam", "adapt");
+        git(w.tree, "push", "-q", "origin", `HEAD:refs/heads/${w.branch}`);
+        const adapted = git(w.tree, "rev-parse", "HEAD");
+        const { change } = await refreezeSessionChange(w.box, w.runDir, w.tree);
+        expect([change.tip, w.onBox(), w.read("m.txt")]).toEqual([adapted, adapted, "suits the new main\n"]);
+      }, 180_000);
+
+      for (const committed of [false, true]) {
+        test(`an edit to a line main changed, ${committed ? "committed" : "left uncommitted"} in the worktree, goes on a fix pushed from elsewhere`, async () => {
+          const w = await pushedWorld(committed ? "pushcom" : "pushun");
+          write(w.tree, "m.txt", "suits the new main\n");
+          if (committed) git(w.tree, "commit", "-qam", "adapt");
+          const fix = w.pushFix();
+          const { change } = await refreezeSessionChange(w.box, w.runDir, w.tree);
+          expect(git(w.box, "rev-parse", `${change.tip}^`)).toBe(fix);
+          expect(["a.txt", "m.txt"].map(w.read)).toEqual(["one\nfixed\nthree\n", "suits the new main\n"]);
+        }, 180_000);
+      }
+
+      test("a pushed commit the session then drops in the worktree stays dropped", async () => {
+        const w = await pushedWorld("pushdrop");
+        write(w.tree, "b.txt", "dropped later\n");
+        git(w.tree, "commit", "-qam", "dropped later");
+        git(w.tree, "push", "-q", "origin", `HEAD:refs/heads/${w.branch}`);
+        git(w.tree, "reset", "-q", "--hard", w.rebased);
+        const { change } = await refreezeSessionChange(w.box, w.runDir, w.tree);
+        expect([change.tip, w.read("b.txt")]).toEqual([w.rebased, "base\n"]);
+      }, 180_000);
+    });
+
     test("it stays as it is when the session sends nothing back", async () => {
       const w = await rebasedWorld("rebnone");
       const { change } = await refreezeSessionChange(w.box, w.runDir, w.tree);
