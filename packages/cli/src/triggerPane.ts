@@ -182,3 +182,12 @@ export function awaitsRunTranscript(conversationId: string, hasTranscript: (sess
   }
   return false;
 }
+
+/** The trigger a transcript is a run of, as the create call's field: matched by the run's session when the scheduler
+ *  knew it, else by the prompt the run was started with, which is the first user message of its transcript. A client
+ *  whose session id is unknown up front (everything but Claude) is linked this way. */
+export function runLink(sessionId: string, messages: ReadonlyArray<{ role?: string; content?: string }>): { agentTaskId?: string } {
+  const first = messages.find((m) => m.role === "user");
+  const agentTaskId = triggerRunTaskId(sessionId, first?.content);
+  return agentTaskId ? { agentTaskId } : {};
+}

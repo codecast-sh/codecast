@@ -369,7 +369,7 @@ import { restoreMissingConversations } from "./conversationCacheRestore.js";
 import { folderOnThisMachine } from "@codecast/shared/team/folderLists";
 import { parseOrphanProcessIdentity } from "./orphanProcessIdentity.js";
 import { TaskScheduler } from "./taskScheduler.js";
-import { awaitsRunTranscript, forgetTriggerRun, runningTriggerRuns, triggerRunTaskId } from "./triggerPane.js";
+import { awaitsRunTranscript, forgetTriggerRun, runLink, runningTriggerRuns, triggerRunTaskId } from "./triggerPane.js";
 import { hasTmux, isTmuxSessionMissingError, joinText, listCodecastPanesAsync, runTmux, runTmuxSync, tmuxRunAsync } from "./tmux.js";
 import { classifyTmuxLiveness } from "./tmuxLiveness.js";
 import { hasSessionServer, listEveryServer, sessionServerSockets, sessionSocketName, socketOfTmuxEnv, withTmuxSession } from "./tmuxRoute.js";
@@ -13519,7 +13519,7 @@ async function processCursorSessionPass(
         userId,
         teamId,
         sessionId,
-        agentType: "cursor",
+        agentType: "cursor", ...runLink(sessionId, messages),
         projectPath: workspacePath,
         title,
         startedAt: firstMessageTimestamp,
@@ -13582,7 +13582,7 @@ async function processCursorSessionPass(
         userId,
         teamId,
         sessionId,
-        agentType: "cursor",
+        agentType: "cursor", ...runLink(sessionId, messages),
         projectPath: workspacePath,
         title,
         startedAt: firstMessageTimestamp,
@@ -13688,7 +13688,7 @@ async function processCursorTranscriptFilePass(
           userId,
           teamId,
           sessionId,
-          agentType: "cursor",
+          agentType: "cursor", ...runLink(sessionId, messages),
           projectPath,
           slug: undefined,
           title,
@@ -13757,7 +13757,7 @@ async function processCursorTranscriptFilePass(
           userId,
           teamId,
           sessionId,
-          agentType: "cursor",
+          agentType: "cursor", ...runLink(sessionId, messages),
           projectPath,
           slug: undefined,
           title,
@@ -14107,7 +14107,7 @@ async function processCodexSessionPass(
           userId,
           teamId,
           sessionId,
-          agentType: "codex",
+          agentType: "codex", ...runLink(sessionId, messages),
           title,
           startedAt: firstMsgTimestamp,
         });
@@ -14228,7 +14228,7 @@ async function processGeminiSessionPass(
           userId,
           teamId,
           sessionId,
-          agentType: "gemini",
+          agentType: "gemini", ...runLink(sessionId, allMessages),
           projectPath: undefined,
           slug: undefined,
           title,
@@ -14301,7 +14301,7 @@ async function processGeminiSessionPass(
           userId,
           teamId,
           sessionId,
-          agentType: "gemini",
+          agentType: "gemini", ...runLink(sessionId, allMessages),
           title,
           startedAt: allMessages[0]?.timestamp,
         });
@@ -14518,7 +14518,7 @@ async function processOpencodeSessionPass(
             userId,
             teamId,
             sessionId,
-            agentType: "opencode",
+            agentType: "opencode", ...runLink(sessionId, allMessages),
             projectPath: cwd,
             slug: undefined,
             title,
@@ -14909,7 +14909,7 @@ async function processTranscriptDeltaSessionPass(
             userId,
             teamId,
             sessionId,
-            agentType: client,
+            agentType: client, ...runLink(sessionId, allMessages),
             projectPath,
             slug: undefined,
             ...(parentConversationId ? { title: ingest.metadata.agentName } : deltaSessionTitle(ingest.metadata, allMessages, mirror)),
@@ -14980,7 +14980,7 @@ async function processTranscriptDeltaSessionPass(
         try {
           const finishCreate = captureTranscriptMapping(sessionId,conversationCache);
           conversationId = await syncService.createConversation({
-            userId, teamId, sessionId, agentType: client, ...deltaSessionTitle(ingest.metadata, allMessages, mirror), startedAt: allMessages[0]?.timestamp,
+            userId, teamId, sessionId, agentType: client, ...runLink(sessionId, allMessages), ...deltaSessionTitle(ingest.metadata, allMessages, mirror), startedAt: allMessages[0]?.timestamp,
           });
           conversationId = finishCreate(conversationId);
           conversationCache[sessionId] = conversationId;
