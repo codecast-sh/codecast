@@ -251,11 +251,16 @@ describe.skipIf(process.platform !== "darwin")("production watchdog process", ()
       await prepare(home, `http://127.0.0.1:${server.port}`, ownCommand);
       const dir = path.join(home, ".codecast");
       fs.writeFileSync(path.join(dir, "daemon.pid"), String(child.pid));
-      fs.writeFileSync(path.join(dir, "daemon.state"), JSON.stringify({ runtimeVersion: "0.0.1", runtimePid: 1, lastHeartbeatTick: Date.now() }));
+      fs.writeFileSync(path.join(dir, "daemon.state"), JSON.stringify({ runtimeVersion: "0.0.1", lastHeartbeatTick: Date.now() - 5_000 }));
       const result = await run(process.execPath, [path.join(import.meta.dir, "test-helpers/watchdogRecovery.ts")], home);
       expect(result, result.stderr).toMatchObject({ code: 0 });
       expect(child.signalCode).toBeNull();
       expect(child.exitCode).toBeNull();
+      // Its own tick over the same old version says the daemon itself is old
+      // (a rollback, say): the next pass upgrades it.
+      fs.writeFileSync(path.join(dir, "daemon.state"), JSON.stringify({ runtimeVersion: "0.0.1", lastHeartbeatTick: Date.now() + 2_000 }));
+      await run(process.execPath, [path.join(import.meta.dir, "test-helpers/watchdogRecovery.ts")], home);
+      expect(child.signalCode).toBe("SIGTERM");
     } finally {
       child.kill("SIGKILL");
       server.stop(true);
@@ -289,7 +294,7 @@ describe.skipIf(process.platform !== "darwin")("production watchdog process", ()
       await prepare(home, `http://127.0.0.1:${server.port}`, scenario === "previous pid" ? ownCommand : undefined);
       fs.writeFileSync(path.join(home, "fixture-pid"), String(incumbent.pid));
       if (scenario === "previous pid") {
-        fs.writeFileSync(path.join(home, ".codecast", "daemon.state"), JSON.stringify({ runtimeVersion: "0.0.1", runtimePid: 1 }));
+        fs.writeFileSync(path.join(home, ".codecast", "daemon.state"), JSON.stringify({ runtimeVersion: "0.0.1", lastHeartbeatTick: Date.now() - 5_000 }));
       }
       fs.writeFileSync(path.join(home, ".codecast", "daemon.pid"), String(incumbent.pid));
       fs.writeFileSync(path.join(home, ".codecast", "daemon.version"), "0.0.1");
