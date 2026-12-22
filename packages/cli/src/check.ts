@@ -56,7 +56,6 @@ import { EVICTED_LINE, repoOf, startWhenSlotFrees, withRoomNow } from "./checkCa
 import { diskVersionsPath, missingRoots, filesNotAsChecked, treeTypeScript, unlistedChanges } from "./checkFreshness.js";
 export * from "./checkCapacity.js";
 import { readCheckConfig, type CheckProject } from "./checkConfig.js";
-import { seedBuildInfo } from "./checkSeed.js";
 
 export * from "./checkConfig.js";
 export { readBuildInfo, filesNotAsChecked, unlistedChanges, missingRoots } from "./checkFreshness.js";
@@ -570,7 +569,8 @@ export async function runWatcher(root: string, project: string, tsconfig: string
   // footprint's figure is a lifetime peak, so the sample at the pass's end (onDone) misses nothing; one a minute keeps a
   // long pass's peak current for admission. RSS (off macOS) is a figure of the moment, so it is sampled more often.
   const sampler = setInterval(() => { if (state.inProgress) sample(); }, process.platform === "darwin" ? 60_000 : 5_000);
-  const donor = seedBuildInfo(root, project);
+  const { seedBuildInfo } = await import("./checkSeed.js"); // only a watcher seeds: off the daemon's boot graph
+  const donor = seedBuildInfo(root, project, own);
   if (donor) console.log(`seeded the first pass from ${donor}`);
   // Incremental: a restarted watcher (the slot cap stops idle ones) and a
   // seeded worktree re-check only what changed since the recorded pass.
