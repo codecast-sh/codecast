@@ -59,6 +59,8 @@ import { track as trackEvent } from "../analytics";
 import { bindRoomChannels } from "./roomChannels";
 import { attachAudio, audioElementCount, clearAudio, detachAudio, markAudioBlocked, playRoomAudio, rebuildRoomAudio, repairOwnMic, roomBlocked, startAudioWatch } from "./remoteAudio";
 import { announceScreenShare } from "./shareBanner";
+import { traceScribeAsk, traceScribeSeat } from "./scribeTrace";
+import { beginSeat, endSeat, isDeliberateRoom, joinSeatOnPurpose } from "./deliberateRoom";
 import { focusExistingHuddle, huddleInOtherWindow } from "./huddleWindow";
 import { getMicLevel, startLevelMeter, stopLevelMeter } from "./localMicLevel";
 import { peekOsPermissions, permissionHint, refreshOsPermissions } from "../osPermissions";
@@ -84,9 +86,6 @@ let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 // the newer call. Without this, join A → join B while A awaits connects TWO
 // SFU rooms and leaks A's live mic.
 let callGen = 0;
-// The room a PERSON joined on purpose (JoinOpts.intent or .handoff), if any.
-// Auto-scribe reads it: a walkie's background seat never transcribes.
-let deliberateRoomKey: string | null = null;
 
 // React binds the live Convex client here (useCallSync); everything below
 // no-ops politely until it has.
@@ -453,13 +452,13 @@ async function joinCallHere(roomKey: string, opts?: JoinOpts): Promise<void> {
     // seat is taken and the room is connected — and everything the gesture
     // means is still ahead of it: open the mic, restore the camera, and tell
     // the room that a person walked in on purpose.
-    if (opts?.intent === "deliberate" || opts?.handoff) deliberateRoomKey = roomKey;
+    if (opts?.intent === "deliberate" || opts?.handoff) joinSeatOnPurpose(roomKey);
     if (opts?.intent === "deliberate") await applyDeliberateJoin(roomKey, opts);
     return;
   }
   const rejoin = !!opts?.rejoin;
   if (!rejoin) {
-    deliberateRoomKey = opts?.intent === "deliberate" || opts?.handoff ? roomKey : null;
+    beginSeat(roomKey, opts?.intent === "deliberate" || !!opts?.handoff);
     // A fresh seat starts unstamped; `controlJoin` records the stamp if this
     // join carries one.
     walkieJoinedSeat = null;
@@ -738,6 +737,7 @@ async function joinCallHere(roomKey: string, opts?: JoinOpts): Promise<void> {
     if (superseded(r)) return;
     startLevelMeter(room);
     setCall({ phase: "connected", reconnecting: false });
+    traceScribeSeat(roomKey, isDeliberateRoom(roomKey), rejoin);
     markAudioBlocked(roomBlocked(r));
     startAudioWatch(() => room);
     if (!rejoin) soundCallJoin();
@@ -863,7 +863,7 @@ export function setCallOutlivesWindow(on: boolean): void {
 // rather than drawing that seat as its own call (lib/faces/ownSeat).
 async function yieldRoomToOtherWindow(onOtherDevice: string | null = null): Promise<void> {
   callGen++;
-  deliberateRoomKey = null;
+  endSeat(currentRoomKey);
   walkieJoinedSeat = null;
   callOutlivesWindow = false;
   await stopScribe({ keepLive: true });
@@ -909,7 +909,7 @@ async function leaveCallHere(shown?: string, hangup = true): Promise<void> {
   const roomKey = currentRoomKey ?? useInboxStore.getState().call.roomKey ?? shown ?? null;
   noteLeft(roomKey);
   callGen++;
-  deliberateRoomKey = null;
+  endSeat(roomKey);
   walkieJoinedSeat = null;
   // THE SEAT GOES FIRST. Hanging up is a fact about the person, and the row is
   // how everyone else learns it; the scribe's local teardown below is this
@@ -1516,19 +1516,18 @@ export async function cancelOutgoing(inviteId: string): Promise<void> {
 // on the ROOM (calls.setRoomTranscribeOff) so the next client to look does
 // not start it straight back up.
 
-export function isDeliberateRoom(roomKey: string | null): boolean {
-  return !!roomKey && deliberateRoomKey === roomKey;
-}
-
 let autoScribeInFlight: Promise<unknown> | null = null;
 
 /** Ask to scribe the room this window is connected to. Idempotent and quiet:
  *  the server answers observer/off with no pipes opened, and a refusal is
  *  not this window's news (the huddle works without a transcript). */
 export function autoScribe(roomKey: string): void {
-  if (!convex || !room || currentRoomKey !== roomKey || autoScribeInFlight) return;
+  if (!convex || !room || currentRoomKey !== roomKey || autoScribeInFlight) {
+    return traceScribeAsk(roomKey, !convex ? "no_convex" : !room ? "no_room" : currentRoomKey !== roomKey ? "other_room" : "in_flight");
+  }
   autoScribeInFlight = startScribe({ convex, room, roomKey, routes: [], auto: true })
-    .catch(() => false)
+    .then((ok) => traceScribeAsk(roomKey, ok ? "scribe" : "not_scribe"))
+    .catch((err) => traceScribeAsk(roomKey, "error", err))
     .finally(() => {
       autoScribeInFlight = null;
     });
