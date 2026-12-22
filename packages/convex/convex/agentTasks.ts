@@ -38,7 +38,7 @@ import { workspaceHasFeature } from "./lib/teamFeatureGuard";
 import { HOSTED_TITLE_MAX_CHARS } from "@codecast/shared/contracts/assistant";
 import { type TaskCtx, recordPrecheckSkip, rewriterOf, roleTriggerRunnerOf, handRoleTriggersToRunner, refreshArmedTriggerKind, patchTask, nextRecurringRun, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, tasksOriginatedBy, cancelTasksOriginatingFrom, reactivateTasksCanceledOnKill, projectRunsInline, scheduleProjectFire } from "./lib/agentTaskRows";
 import { claimRunSourceFields, triggerFrameFor, completedTaskRunFields, nextArmingAfterRun } from "./lib/roleRouteUp";
-import { definitionClientOf, pinsOf, refuseOldDaemonClaim, refusePinInSession, refuseTaskAgent } from "./lib/agentTaskPins";
+import { definitionClientOf, pinsOf, refuseOldDaemonClaim, refusePinInSession, refuseTaskAgentFor } from "./lib/agentTaskPins";
 import { triggerNeedsNewDaemon } from "@codecast/shared/contracts/triggerAgent";
 import { DEFAULT_MAX_RETRIES, assertRoutineAllowed, HostedThreads, NewTaskArgs, insertTask, ensureRoleEventTrigger, assertPrecheckModeFits, triggerWorkspaceKey, storedEventFilter, requireProjectMayWatch } from "./lib/triggerInsert";
 export { refreshArmedTriggerKind, patchTask, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, cancelTasksOriginatingFrom, reactivateTasksCanceledOnKill }; // 10 min
@@ -544,7 +544,7 @@ export const createTask = mutation({
     if (!auth) throw new Error("Unauthorized");
     const { api_token: _token, originating_session_ref, created_by_session_ref, ...rest } = args;
     const taskArgs: NewTaskArgs = rest;
-    refuseTaskAgent(rest);
+    await refuseTaskAgentFor(ctx, auth.userId, rest);
     await requireTriggerConversations(ctx, auth.userId, rest);
     if (rest.created_by_conversation_id && !(await accessibleConversationId(ctx, auth.userId, rest.created_by_conversation_id))) {
       delete taskArgs.created_by_conversation_id;
@@ -2014,7 +2014,7 @@ export const webCreate = mutation({
     }
     const original = copy_pins_from ? await ctx.db.get(copy_pins_from) : null;
     const copy = { ...args, ...(original && String(original.user_id) === String(userId) ? pinsOf(original) : {}) };
-    refuseTaskAgent(copy);
+    await refuseTaskAgentFor(ctx, userId, copy);
     return await insertTask(ctx, userId, { ...copy, title });
   },
 });
@@ -2260,7 +2260,7 @@ export async function applyTaskUpdate(
   // "" clears a pin. What the row will be is what must be runnable: another agent, a read-only mode or a pin each change that.
   if (args.cc_account !== undefined) patch.cc_account = args.cc_account.trim() || undefined;
   if (args.claude_profile !== undefined) patch.claude_profile = args.claude_profile.trim() || undefined;
-  if (["agent_type", "mode", "cc_account", "claude_profile"].some((k) => k in patch)) refuseTaskAgent({ ...task, ...patch } as any);
+  if (["agent_type", "mode", "cc_account", "claude_profile", "agent_definition"].some((k) => k in patch)) await refuseTaskAgentFor(ctx, task.user_id, { ...task, ...patch, existing: !["agent_type", "mode", "agent_definition"].some((k) => k in patch) } as any);
   if (args.project_path !== undefined) patch.project_path = args.project_path || undefined;
   if (args.max_runtime_ms !== undefined) patch.max_runtime_ms = args.max_runtime_ms;
   // "" removes the gate — `cast trigger update tr-42 --precheck ""`.

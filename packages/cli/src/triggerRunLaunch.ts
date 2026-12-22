@@ -36,8 +36,12 @@ export function buildRunLaunch(
   // `cast trigger add --as`: the definition picks the client, model and effort
   // unless the trigger pinned them; its tool policy and prompt are appended
   // below through the same flags safe mode uses.
-  const requested = task.agent_type ? triggerClientOf(task.agent_type) : undefined;
-  if (requested === null) throw new Error(triggerAgentRefusal({ agent_type: task.agent_type }) ?? `Unknown agent "${task.agent_type}"`);
+  // A stored value that names no client ran as claude before clients were chosen here, and keeps doing so (only a new add
+  // or an update refuses it), with a line on the log.
+  const named = task.agent_type ? triggerClientOf(task.agent_type) : undefined;
+  const warnings: string[] = [];
+  if (named === null) warnings.push(`the trigger's agent "${task.agent_type}" names no client, so the run uses claude as it always has. Set it with cast trigger update --agent`);
+  const requested = named === null ? "claude" : named;
   const launch = resolveAgentLaunch(definition, {
     agent: requested ?? undefined,
     model: task.model || undefined,
@@ -48,6 +52,10 @@ export function buildRunLaunch(
   // read-only before this check has always run unfenced, and still does.
   const refusal = triggerAgentRefusal({ agent_type: client, mode: task.mode, cc_account: task.cc_account, claude_profile: task.claude_profile, existing: true, definition });
   if (refusal) throw new Error(refusal);
+  // What a Codex run armed this way has always run without. Said on the log each firing, so it is not a surprise.
+  if (client === "codex" && (task.mode === "propose" || definition?.mode === "propose" || definition?.tools?.length || definition?.disallowed_tools?.length)) {
+    warnings.push("codex cannot hold this trigger's read-only mode or its definition's tool limits, so the run is not fenced, as it never was. Run it as claude to keep them");
+  }
   if (client !== "claude" && client !== "codex") return buildClientRunLaunch(task, config, client, launch, definition);
   const agentType = client;
   // Build agent command args (will be passed to the script, which quotes them via "$(cat promptFile)")
@@ -118,7 +126,7 @@ export function buildRunLaunch(
     modelAlias: resolvePrintModelAlias(launchClient, launch.model),
     requestedEffort: launch.effort,
   });
-  return { agent: client, agentBin, extraAgentArgs, runSessionUuid, warnings: [] };
+  return { agent: client, agentBin, extraAgentArgs, runSessionUuid, warnings };
 }
 
 /** The headless run of a client that is neither Claude nor Codex: its binary and argv from the client table

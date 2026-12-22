@@ -77,8 +77,9 @@ describe("a run on any local client", () => {
 
   it("does not run a read-only definition unfenced on a client that has no fence", () => {
     const definition = { name: "auditor", agent: "codex", mode: "propose" } as any;
-    // The definition names the client, the trigger itself is not read-only: the definition's limit still holds.
-    expect(() => buildRunLaunch(task({ agent_type: undefined, agent_definition: "auditor" }), {} as any, definition)).toThrow(/codex runs cannot be fenced read-only.*"auditor" is read-only/);
+    // A codex trigger stored before this check ran unfenced and still does (its launch says so). The clients that
+    // were never launched here have no such past, so the definition's limit holds on them.
+    expect(buildRunLaunch(task({ agent_type: undefined, agent_definition: "auditor" }), {} as any, definition).warnings.join(" ")).toContain("not fenced");
     for (const agent of ["opencode", "cursor", "gemini", "grok", "pi"]) {
       expect(() => buildRunLaunch(task({ agent_type: agent, agent_definition: "auditor" }), {} as any, { ...definition, agent })).toThrow(/read-only/);
     }
@@ -103,9 +104,28 @@ describe("a run on any local client", () => {
     expect(buildRunLaunch(task({ agent_type: "gemini", agent_definition: "scout" }), {} as any, definition).agent).toBe("gemini");
   });
 
-  it("refuses an agent that names no client, and a hosted one", () => {
-    expect(() => buildRunLaunch(task({ agent_type: "nope" }), {} as any)).toThrow(/Unknown agent "nope"/);
+  it("keeps running a stored value that names no client as claude, with a line on the log, and refuses a hosted one", () => {
+    const stored = buildRunLaunch(task({ agent_type: "gpt-5" }), {} as any);
+    expect(stored.agent).toBe("claude");
+    expect(stored.warnings.join(" ")).toContain('"gpt-5" names no client, so the run uses claude as it always has');
+    expect(buildRunLaunch(task({ agent_type: "claude" }), {} as any).warnings).toEqual([]);
     expect(() => buildRunLaunch(task({ agent_type: undefined }), {} as any, { name: "x", agent: "codecast" } as any)).toThrow(/not on a machine/);
+  });
+
+  it("reads the stored spelling: case, spaces and claude-code are claude, and Codex is codex", () => {
+    for (const agent_type of ["Claude", " claude ", "Claude-Code", "claude_code"]) expect(buildRunLaunch(task({ agent_type }), {} as any).agent).toBe("claude");
+    expect(buildRunLaunch(task({ agent_type: "Codex" }), {} as any).agent).toBe("codex");
+  });
+
+  it("keeps running a stored codex trigger whose definition is read-only or limits tools, and says it is not fenced", () => {
+    const limited = { name: "auditor", mode: "propose", tools: ["Read"], disallowed_tools: ["Bash"] } as any;
+    const launch = buildRunLaunch(task({ agent_type: "codex", agent_definition: "auditor" }), {} as any, limited);
+    expect(launch.agent).toBe("codex");
+    expect(launch.warnings.join(" ")).toContain("codex cannot hold this trigger's read-only mode or its definition's tool limits");
+    expect(buildRunLaunch(task({ agent_type: "codex", mode: "propose" }), {} as any).warnings.join(" ")).toContain("not fenced");
+    expect(buildRunLaunch(task({ agent_type: "codex" }), {} as any).warnings).toEqual([]);
+    // A client that never ran as anything else still refuses what it cannot hold.
+    expect(() => buildRunLaunch(task({ agent_type: "cursor", agent_definition: "auditor" }), {} as any, limited)).toThrow(/cannot be fenced read-only/);
   });
 
   it("refuses a read-only run on a client with no fence, and keeps running an old codex one", () => {

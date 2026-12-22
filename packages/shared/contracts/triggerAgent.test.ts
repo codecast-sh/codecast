@@ -73,9 +73,12 @@ describe("triggerAgentNotes", () => {
 describe("a definition's limits", () => {
   it("count as the run's own: a read-only definition needs a fence, a tool list needs a client that holds it", () => {
     expect(triggerAgentRefusal({ agent_type: "codex", definition: { name: "auditor", mode: "propose" } })).toContain('the definition "auditor" is read-only');
-    // A Codex row armed read-only before the check keeps running, a read-only definition on it does not.
+    // A Codex row stored before the check, read-only or with a read-only definition, keeps running (its launch says it
+    // is not fenced). A new add or an update to codex does not get that.
     expect(triggerAgentRefusal({ agent_type: "codex", mode: "propose", existing: true })).toBeNull();
-    expect(triggerAgentRefusal({ agent_type: "codex", mode: "propose", existing: true, definition: { name: "a", mode: "propose" } })).not.toBeNull();
+    expect(triggerAgentRefusal({ agent_type: "codex", mode: "propose", existing: true, definition: { name: "a", mode: "propose", tools: ["Read"] } })).toBeNull();
+    expect(triggerAgentRefusal({ agent_type: "codex", definition: { name: "a", mode: "propose" } })).not.toBeNull();
+    expect(triggerAgentRefusal({ agent_type: "cursor", existing: true, definition: { name: "a", mode: "propose" } })).not.toBeNull();
     expect(triggerAgentRefusal({ agent_type: "claude", definition: { name: "a", mode: "propose", tools: ["Read"], disallowed_tools: ["Bash"] } })).toBeNull();
     expect(triggerAgentRefusal({ agent_type: "cursor", definition: { tools: ["Read"] } })).toContain("no tool allowlist");
     expect(triggerAgentRefusal({ agent_type: "pi", definition: { tools: ["read"] } })).toBeNull();
@@ -108,5 +111,18 @@ describe("triggerNeedsNewDaemon", () => {
     expect(triggerNeedsNewDaemon({ agent_type: "opencode" })).toBe(true);
     expect(triggerNeedsNewDaemon({ cc_account: "work" })).toBe(true);
     expect(triggerNeedsNewDaemon({ claude_profile: "claude-go" })).toBe(true);
+  });
+});
+
+describe("what a tool allowlist does on each client", () => {
+  it("says the allowlist is enforced only on pi, and that claude only pre-approves", () => {
+    const refusal = triggerAgentRefusal({ agent_type: "cursor", definition: { name: "reader", tools: ["Read"] } })!;
+    expect(refusal).toContain('"reader"');
+    expect(refusal).toContain("only pi enforces an allowlist");
+    expect(refusal).toContain("on claude the allowed tools only pre-approve");
+    expect(refusal).not.toContain("run it as claude");
+    expect(triggerAgentRefusal({ agent_type: "claude", definition: { tools: ["Read"] } })).toBeNull();
+    expect(triggerAgentNotes({ agent_type: "claude", agent_definition: "reader", definition: { tools: ["Read"] } }).join(" ")).toContain("pre-approved, not as a limit");
+    expect(triggerAgentNotes({ agent_type: "pi", agent_definition: "reader", definition: { tools: ["Read"] } }).join(" ")).not.toContain("pre-approved");
   });
 });

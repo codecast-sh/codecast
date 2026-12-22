@@ -2,14 +2,14 @@
 // CLI and the apps share, contracts/triggerAgent) and what a daemon too old to honor them is told. A pin is a choice
 // about who pays, so a run never starts on another account because a machine could not read it.
 import { isHostedAgentType } from "@codecast/shared/contracts";
-import { OLD_DAEMON_PIN_ERROR, triggerAgentRefusal } from "@codecast/shared/contracts/triggerAgent";
+import { OLD_DAEMON_PIN_ERROR, type TriggerDefinitionLimits, triggerAgentRefusal } from "@codecast/shared/contracts/triggerAgent";
 import type { Doc, Id } from "../_generated/dataModel";
 import { heldKeysFor, workspaceKey } from "./access";
 import { type TaskCtx, patchTask, projectRunsInline } from "./agentTaskRows";
 
 /** Throws the reason this agent, mode and pin cannot run. A hosted routine's agent is not a local client, and a row
  *  that sets none of them has nothing to check. */
-export function refuseTaskAgent(choice: { agent_type?: string | null; mode?: string | null; cc_account?: string | null; claude_profile?: string | null }): void {
+export function refuseTaskAgent(choice: { agent_type?: string | null; mode?: string | null; cc_account?: string | null; claude_profile?: string | null; existing?: boolean; definition?: TriggerDefinitionLimits | null }): void {
   if (isHostedAgentType(choice.agent_type)) return;
   const refusal = triggerAgentRefusal(choice);
   if (refusal) throw new Error(refusal);
@@ -51,9 +51,9 @@ export async function refuseOldDaemonClaim(ctx: TaskCtx, task: Doc<"agent_tasks"
 
 // The client a trigger's `--as` definition names, read when the run is claimed. A trigger that names a definition and
 // no agent stores no agent_type, so what runs follows the definition as it is now, edited or not.
-/** The `agent` of the definition `name` the user can see (their personal one first, as `agent_definitions.resolve`
- *  orders them), or undefined when it names none or does not exist. */
-export async function definitionClientOf(ctx: { db: any }, userId: Id<"users">, name: string): Promise<string | undefined> {
+/** The definition `name` the user can see (their personal one first, as `agent_definitions.resolve` orders them): the
+ *  client it names and what it limits, or undefined when it does not exist. */
+export async function definitionOf(ctx: { db: any }, userId: Id<"users">, name: string): Promise<(TriggerDefinitionLimits & { agent?: string }) | undefined> {
   const personal = workspaceKey({ type: "personal", userId });
   const keys = await heldKeysFor(ctx as any, userId);
   for (const key of [personal, ...[...keys].filter((k) => k !== personal)]) {
@@ -61,7 +61,23 @@ export async function definitionClientOf(ctx: { db: any }, userId: Id<"users">, 
       .query("agent_definitions")
       .withIndex("by_workspace_name", (q: any) => q.eq("workspace", key).eq("name", name))
       .first();
-    if (row) return row.agent ?? undefined;
+    if (row) return { name, agent: row.agent ?? undefined, mode: row.mode, tools: row.tools, disallowed_tools: row.disallowed_tools, subagents: row.subagents };
   }
   return undefined;
+}
+
+/** The `agent` of the definition `name`, or undefined when it names none or does not exist. */
+export async function definitionClientOf(ctx: { db: any }, userId: Id<"users">, name: string): Promise<string | undefined> {
+  return (await definitionOf(ctx, userId, name))?.agent;
+}
+
+/** refuseTaskAgent with the trigger's definition read in: a read-only mode or tool limits the definition carries must
+ *  hold on the client the run lands on, which the definition may name itself when the trigger names none. */
+export async function refuseTaskAgentFor(
+  ctx: { db: any },
+  userId: Id<"users">,
+  choice: { agent_type?: string | null; mode?: string | null; cc_account?: string | null; claude_profile?: string | null; agent_definition?: string | null; existing?: boolean },
+): Promise<void> {
+  const definition = choice.agent_definition ? await definitionOf(ctx, userId, choice.agent_definition) : undefined;
+  refuseTaskAgent({ ...choice, agent_type: choice.agent_type || definition?.agent, definition });
 }

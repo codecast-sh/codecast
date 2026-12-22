@@ -1,0 +1,53 @@
+// What an update or add refuses once the trigger's definition is read in, and what a stored trigger keeps doing.
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { api } from "./_generated/api";
+import { TOKEN, pinWorld, taskOf } from "./pinWorld.testkit";
+import { triggerAgentRefusal, triggerClientOf } from "@codecast/shared/contracts/triggerAgent";
+
+setDefaultTimeout(60_000);
+
+describe("the definition counts when a trigger is updated or added", () => {
+  test("an update to codex on a trigger with a read-only definition is refused, with the definition's name", async () => {
+    const w = await pinWorld([]);
+    await w.t.mutation(api.agentDefinitions.upsert, { api_token: TOKEN, name: "auditor", description: "d", mode: "propose" });
+    const id = await w.t.run((ctx: any) => ctx.db.insert("agent_tasks", taskOf(w.ids.user, { agent_type: undefined, agent_definition: "auditor" })));
+    await expect(w.t.mutation(api.agentTasks.updateTask, { api_token: TOKEN, task_id: id, agent_type: "codex" })).rejects.toThrow(/definition "auditor" is read-only/);
+    expect((await w.row(id)).agent_type).toBeUndefined();
+    await w.t.mutation(api.agentTasks.updateTask, { api_token: TOKEN, task_id: id, agent_type: "claude" });
+  });
+
+  test("pointing a trigger at a read-only definition is refused on a client that cannot fence, and a definition that names codex counts", async () => {
+    const w = await pinWorld([]);
+    await w.t.mutation(api.agentDefinitions.upsert, { api_token: TOKEN, name: "auditor", description: "d", mode: "propose" });
+    await w.t.mutation(api.agentDefinitions.upsert, { api_token: TOKEN, name: "coder", description: "d", agent: "codex", mode: "propose" });
+    const id = await w.t.run((ctx: any) => ctx.db.insert("agent_tasks", taskOf(w.ids.user, { agent_type: "gemini" })));
+    await expect(w.t.mutation(api.agentTasks.updateTask, { api_token: TOKEN, task_id: id, agent_definition: "auditor" })).rejects.toThrow(/cannot be fenced read-only/);
+    const free = await w.t.run((ctx: any) => ctx.db.insert("agent_tasks", taskOf(w.ids.user, { short_id: "tr-2", agent_type: undefined })));
+    await expect(w.t.mutation(api.agentTasks.updateTask, { api_token: TOKEN, task_id: free, agent_definition: "coder" })).rejects.toThrow(/codex runs cannot be fenced read-only/);
+  });
+
+  test("a stored codex trigger with a read-only definition keeps taking edits that do not change what it runs", async () => {
+    const w = await pinWorld([]);
+    await w.t.mutation(api.agentDefinitions.upsert, { api_token: TOKEN, name: "auditor", description: "d", mode: "propose" });
+    const id = await w.t.run((ctx: any) => ctx.db.insert("agent_tasks", taskOf(w.ids.user, { agent_type: "codex", agent_definition: "auditor", cc_account: undefined })));
+    await w.t.mutation(api.agentTasks.updateTask, { api_token: TOKEN, task_id: id, title: "renamed", cc_account: "" });
+    expect((await w.row(id)).title).toBe("renamed");
+  });
+});
+
+describe("what a stored agent value runs as", () => {
+  test("case, spaces and claude-code do not change the client, and a value naming none is not a client", () => {
+    for (const v of ["Claude", " claude ", "Claude-Code", "CLAUDE_CODE", "cowork", "", undefined, null]) expect(triggerClientOf(v as any)).toBe("claude");
+    expect(triggerClientOf("Codex")).toBe("codex");
+    expect(triggerClientOf(" OpenCode ")).toBe("opencode");
+    expect(triggerClientOf("gpt-5")).toBeNull();
+  });
+
+  test("only a stored codex run keeps going unfenced, and only an existing one", () => {
+    const limits = { definition: { name: "d", mode: "propose", tools: ["Read"], disallowed_tools: ["Bash"] } };
+    expect(triggerAgentRefusal({ agent_type: "codex", mode: "propose", existing: true, ...limits })).toBeNull();
+    expect(triggerAgentRefusal({ agent_type: "codex", mode: "propose", ...limits })).toContain("cannot be fenced read-only");
+    expect(triggerAgentRefusal({ agent_type: "cursor", mode: "propose", existing: true })).toContain("cannot be fenced read-only");
+    expect(triggerAgentRefusal({ agent_type: "gemini", existing: true, definition: { tools: ["Read"] } })).toContain("takes no tool allowlist");
+  });
+});

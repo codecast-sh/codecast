@@ -40,10 +40,12 @@ export const TRIGGER_CLIENT_SUPPORT: Record<LocalAgentClientId, TriggerClientSup
 const ALIASES: Record<string, LocalAgentClientId> = { claude_code: "claude", cowork: "claude" };
 
 /** The client a trigger's `agent_type` names, or null for a value that names none. An unset one is claude, as the
- *  scheduler has always read it. */
+ *  scheduler has always read it. Case, surrounding spaces and the `claude-code` spelling do not matter: `add` took the
+ *  value as typed, so a stored "Claude-Code" is claude. */
 export function triggerClientOf(agentType: string | null | undefined): LocalAgentClientId | null {
-  if (agentType === undefined || agentType === null || agentType === "") return "claude";
-  const key = ALIASES[agentType] ?? agentType;
+  const raw = (agentType ?? "").trim().toLowerCase();
+  if (raw === "") return "claude";
+  const key = ALIASES[raw] ?? ALIASES[raw.replace(/-/g, "_")] ?? raw;
   return Object.prototype.hasOwnProperty.call(TRIGGER_CLIENT_SUPPORT, key) ? (key as LocalAgentClientId) : null;
 }
 
@@ -62,7 +64,9 @@ export interface TriggerAgentChoice {
   mode?: string | null;
   cc_account?: string | null;
   claude_profile?: string | null;
-  /** The trigger already exists: a Codex run it armed read-only has always run unfenced, and keeps running. */
+  /** The trigger already exists: a Codex run it armed read-only, or with a definition that is read-only or limits its
+   *  tools, has always run unfenced, and keeps running (the launch says so on the trigger's log). Only a new add or an
+   *  update to codex is refused. */
   existing?: boolean;
   /** The `--as` definition the run launches as: what it limits (read-only, a tool list) must hold on the client it
    *  runs on, or the run does not start. */
@@ -100,16 +104,17 @@ export function triggerAgentRefusal(choice: TriggerAgentChoice): string | null {
   const defName = def?.name ? ` "${def.name}"` : "";
   const defReadOnly = def?.mode === "propose";
   const readOnly = choice.mode === "propose" || defReadOnly;
-  if (readOnly && !support.readOnlyFence && !(choice.existing && client === "codex" && !defReadOnly)) {
+  const legacyCodex = choice.existing === true && client === "codex";
+  if (readOnly && !support.readOnlyFence && !legacyCodex) {
     return defReadOnly
       ? `${client} runs cannot be fenced read-only (the tool fence is claude's) and the definition${defName} is read-only: run it as claude, or set the definition's mode to apply`
       : `${client} runs cannot be fenced read-only (the tool fence is claude's): drop --safe, or run it as claude`;
   }
   // A tool list is a limit on what the run may do, so a client that cannot hold it does not run it unlimited.
-  if (def?.tools?.length && !support.definitionTools) {
-    return `${client} takes no tool allowlist, so the limits of the definition${defName} cannot hold: run it as claude, or drop its tools`;
+  if (def?.tools?.length && !support.definitionTools && !legacyCodex) {
+    return `${client} takes no tool allowlist, so the limits of the definition${defName} cannot hold: only pi enforces an allowlist (on claude the allowed tools only pre-approve, they do not limit), so run it as pi, or drop the definition's tools`;
   }
-  if (def?.disallowed_tools?.length && !support.readOnlyFence) {
+  if (def?.disallowed_tools?.length && !support.readOnlyFence && !legacyCodex) {
     return `${client} takes no tool denylist, so the limits of the definition${defName} cannot hold: run it as claude, or drop its disallowed tools`;
   }
   return null;
@@ -127,6 +132,7 @@ export function triggerAgentNotes(choice: { agent_type?: string | null; agent_de
   }
   if (choice.agent_definition) {
     if (choice.definition?.subagents?.length && client !== "claude") notes.push(`${client} cannot start the definition's helpers, so they do not apply`);
+    if (client === "claude" && choice.definition?.tools?.length) notes.push("claude takes the definition's allowed tools as pre-approved, not as a limit: the run can still use other tools");
     if (!support.definitionPrompt) notes.push(`${client} has no system prompt flag, so the definition's prompt does not apply`);
   }
   return notes;
