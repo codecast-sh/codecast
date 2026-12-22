@@ -371,7 +371,6 @@ export const LEFT_OUT: Record<string, string> = {
   data_deletions: "the record of each delete; it must outlive the data",
   access_log: "the audit log; it must outlive the data",
   deleted_sessions: "tombstones that stop a daemon re-uploading a deleted transcript",
-  temporary_sessions: "the temporary-session state row; the temporary delete (lib/temporarySessions) removes it, last, and a permanent one goes with its session in deleteSessionAsOwner",
   users: "accounts belong to people, not to the team; retireTeam repoints their team",
   team_subscriptions: "billing records",
   user_send_daily: "per-person counts, no content",

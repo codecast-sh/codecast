@@ -55,6 +55,9 @@ export const CONVERSATION_ROW_TABLES: ReadonlyArray<readonly [string, string] | 
   ["managed_sessions", "by_conversation_id"],
   ["session_browser_tabs", "by_conversation"],
   ["reply_streams", "by_conversation"],
+  // The temporary-session state row, or the stamp a commit trailer left on a session that never was one: it names the session
+  // and means nothing without it, so every delete of a session takes it (a temporary session's own delete removes its row last, itself).
+  ["temporary_sessions", "by_conversation"],
   // Notes it told a priority's session carry its words and a line copied from it (lib/priorityNotes).
   ["priority_notes", "by_source_conversation", "source_conversation_id"],
 ];

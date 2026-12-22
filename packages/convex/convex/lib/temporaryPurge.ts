@@ -24,7 +24,8 @@ const ownerRows = (table: string, index: string, field = "user_id"): PurgeNode =
 
 /** The tables a temporary session's delete purges, for a parent of `{ _id, user_id }`. `sessionIds` are every id the session held. */
 export function temporaryPlan(sessionIds: ReadonlyArray<string>): PurgeNode[] {
-  const shared = conversationRowPlan().filter((n) => !(n.table in TEMPORARY_TRACES) || ALSO_PURGED.has(n.table));
+  // The state row is the delete's own and goes last (lib/temporarySessions), after the pass that purges these.
+  const shared = conversationRowPlan().filter((n) => n.table !== "temporary_sessions" && (!(n.table in TEMPORARY_TRACES) || ALSO_PURGED.has(n.table)));
   const bySession = (table: string, index: string): PurgeNode[] => sessionIds.map((sid) => ({ table, index, field: "session_id", value: () => sid }));
   return [
     ...shared,
