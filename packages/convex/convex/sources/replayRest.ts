@@ -38,6 +38,7 @@ import { REPLAY_REST_NO_MORE, VENDOR_REFRESH_RETRY, replayCutAt } from "@codecas
 import { replaysBucketFromEnv } from "../lib/r2";
 import { importExternalCore } from "../lib/replayImport";
 import { patchReplay } from "../lib/replayIndex";
+import { deleteHeldObjects } from "../lib/replayWrites";
 import { readDomChunkEvents, readReplayChunks, storeReplayDom } from "../lib/replayChunks";
 import { connFor, fetchRecordingEvents, locateBlobAfter } from "./posthog";
 import type { R2Bucket } from "../lib/r2";
@@ -52,6 +53,9 @@ const REST_RATE_LIMIT_MS = 60_000;
 export const begin = internalMutation({
   args: { replay_id: v.id("replays"), carry_key: v.string(), next_blob: v.number(), blobs: v.number(), after_t: v.optional(v.number()) },
   handler: async (ctx, args) => {
+    // A recording a drop turned into a stub (an opted-out person) gets no chain: the carry the caller stored goes, and nothing is written to the row.
+    const stub = await ctx.db.get(args.replay_id);
+    if (stub?.opted_out_at !== undefined) return await deleteHeldObjects(ctx, [args.carry_key]);
     const now = Date.now();
     const gen = now;
     // updated_at too: a client redraws a replay row only when it moves (web useSyncOps replaySig).
@@ -132,7 +136,8 @@ export const stepRow = internalQuery({
   args: { replay_id: v.id("replays") },
   handler: async (ctx, args) => {
     const row = await ctx.db.get(args.replay_id);
-    if (!row || !row.import_rest) return null;
+    // A stub names no chain: a step of one that a drop overtook reads nothing from the vendor.
+    if (!row || !row.import_rest || row.opted_out_at !== undefined) return null;
     return {
       import_rest: row.import_rest,
       source_id: row.source_id,

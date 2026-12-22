@@ -37,7 +37,7 @@ import {
 import { mintReplayCap, replayCapKey } from "./lib/replayCap";
 import { patchReplay, replayIndexFields, replayIndexStale } from "./lib/replayIndex";
 import { recordMomentEvents } from "./moments";
-import { ensureReplay, findReplay, linkReplayToGroup, recordReplayChunk, recordReplayStyle, upsertReplayManifest } from "./lib/replayWrites";
+import { ensureReplay, findReplay, linkReplayToGroup, recordReplayChunk, recordReplayStyle, refuseOptedOutImport, refuseSave, upsertReplayManifest } from "./lib/replayWrites";
 import { domChunkMeta, lastCaptureTimestamp, readDomChunkSpan, readReplayChunks } from "./lib/replayChunks";
 import { applyIssues, domArgs, importExternalArgs, importExternalCore, importShrinks, summarize } from "./lib/replayImport";
 import { browseCore, detailCore, LIST_MAX, listCore, readableReplay, replayView, writeReplayTimeline } from "./lib/replayReads";
@@ -442,9 +442,12 @@ export const checkCaptureLength = mutation({
 
 /** Open (or find) the row an import fills, so its short id can head the timeline. */
 export const openImport = internalMutation({
-  args: { source_id: v.id("event_sources"), external_id: v.string(), started_at: v.optional(v.number()) },
-  handler: async (ctx, args): Promise<{ replay_id: Id<"replays">; short_id: string }> => {
+  args: { source_id: v.id("event_sources"), external_id: v.string(), started_at: v.optional(v.number()), user_id: v.optional(v.string()), held_keys: v.optional(v.array(v.string())) },
+  handler: async (ctx, args): Promise<{ replay_id: Id<"replays">; short_id: string; opted_out?: true }> => {
     const source = await sourceOrThrow(ctx, args.source_id);
+    // A person who opted out of telemetry, or a recording already dropped for one: nothing is opened or filled in.
+    const stub = await refuseOptedOutImport(ctx, source, args.external_id, args.user_id, Date.now(), args.held_keys);
+    if (stub) return { replay_id: stub._id, short_id: stub.short_id, opted_out: true };
     const known = await findReplay(ctx, source._id, args.external_id);
     const row = known ?? (await ensureReplay(ctx, source, args.external_id, args.started_at ?? Date.now(), { capped: false }))!;
     // A recording new to codecast is part of what the source sent, on the day it was recorded (ingest countLanded).
@@ -481,9 +484,11 @@ export const saveImported = internalMutation({
   handler: async (ctx, args): Promise<{ saved: boolean }> => {
     const now = Date.now();
     const row = await ctx.db.get(args.replay_id);
-    if (args.expect_gen !== undefined && row?.import_rest?.gen !== args.expect_gen) return { saved: false };
-    if (args.expect_gen === undefined && row && importShrinks(row, args)) return { saved: false };
-    if (!row) return { saved: false };
+    // A row a drop turned into a stub is refused first, so a later part of a chain that was overtaken still removes what it stored.
+    // A live row with a stale generation or a shrinking copy is not: what it stored may be the row's own keys.
+    if (!row || row.opted_out_at !== undefined) return await refuseSave(ctx, row, [...args.chunk_keys, ...(args.dom_chunk_keys ?? []), args.import_rest?.carry_key, args.read_to?.carry_key]);
+    if (args.expect_gen !== undefined && row.import_rest?.gen !== args.expect_gen) return { saved: false };
+    if (args.expect_gen === undefined && importShrinks(row, args)) return { saved: false };
     await writeReplayTimeline(ctx, args.replay_id, args.timeline_md, now);
     const length = Math.max(args.duration_ms, args.vendor_length_ms ?? 0, row?.facts?.length_ms ?? 0);
     await patchReplay(ctx, row, {
@@ -529,10 +534,11 @@ export const importExternal = internalAction({
 export const importedReplays = internalQuery({
   args: { source_id: v.id("event_sources"), external_ids: v.array(v.string()) },
   handler: async (ctx, args) => {
-    const out: Record<string, { replay_id: Id<"replays">; short_id: string; imported: boolean }> = {};
+    const out: Record<string, { replay_id: Id<"replays">; short_id: string; imported: boolean; opted_out?: true }> = {};
     for (const id of args.external_ids.slice(0, LIST_MAX)) {
       const row = await findReplay(ctx, args.source_id, id);
-      if (row) out[id] = { replay_id: row._id, short_id: row.short_id, imported: !needsVendorImport(row) };
+      // The stub of an opted-out person's recording counts as imported: a backfill or an open must not read it from the vendor again.
+      if (row) out[id] = { replay_id: row._id, short_id: row.short_id, imported: row.opted_out_at !== undefined || !needsVendorImport(row), ...(row.opted_out_at !== undefined ? { opted_out: true as const } : {}) };
     }
     return out;
   },

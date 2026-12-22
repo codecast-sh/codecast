@@ -20,7 +20,7 @@ export async function withoutOptedOut(ctx: Ctx, source: Doc<"event_sources">, it
   const kept: IngestItem[] = [];
   for (const item of items) {
     if (!out.has(userIdOf(item) ?? "")) kept.push(item);
-    else if (item.type === "replay") await dropOptedOutReplay(ctx, source, item.replay_id, now);
+    else if (item.type === "replay") await dropOptedOutReplay(ctx, source, item.replay_id, now, item.user?.id);
   }
   return kept;
 }

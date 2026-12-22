@@ -69,7 +69,7 @@ import { releaseDeadParentChildrenLater } from "./lib/deadParentRelease";
 import { provisionalTitle } from "./lib/provisionalTitle";
 import { deviceBeatChanged } from "./lib/deviceBeat";
 import { normalizeUsername } from "./lib/username";
-import { rowOptedOut } from "./lib/telemetryOptOut";
+import { rowOptedOut, schedulePurgePage } from "./lib/telemetryOptOut";
 import {
   CURRENT_USER_GRANT_KEY,
   CURRENT_USER_VIEW_CONTRACT_ID,
@@ -1425,13 +1425,16 @@ export const updatePrivacySettings = mutation({
   },
 });
 
-/** Settings > Profile: stop this person's telemetry reaching the server (lib/telemetryOptOut.ts). Off is the field absent. */
+/** Settings > Profile: stop this person's telemetry reaching the server (lib/telemetryOptOut.ts), and on, remove what is already stored. Off is the field absent. */
 export const setTelemetryOptOut = mutation({
   args: { enabled: v.boolean() },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
+    const was = rowOptedOut(await ctx.db.get(userId));
     await ctx.db.patch(userId, { telemetry_opt_out: args.enabled || undefined });
+    // Turning it on removes what is already stored of this person, a page at a time (lib/optOutPurge.ts).
+    if (args.enabled && !was) await schedulePurgePage(ctx, userId);
   },
 });
 

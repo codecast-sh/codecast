@@ -27,6 +27,10 @@ import { resolveWorkspaceProject } from "./lib/projectRef";
 import { withCiRun } from "@codecast/shared/contracts/volumeWatch";
 import { announceDeploy, releaseSha } from "./ingestDeploys";
 import { withoutOptedOut } from "./lib/ingestOptOut";
+import { purgeOptedOutPage } from "./lib/optOutPurge";
+import { purgeReplayMoments } from "./lib/optOutMoments";
+import { countKey, moveGroupCount, type GroupCounts } from "./lib/groupCounts";
+import { rowOptedOut, schedulePurgePage } from "./lib/telemetryOptOut";
 import { appSourceIn, refreshAppManifestSoon } from "./lib/appSource";
 import { markConnectionLost } from "./lib/sourceHealth";
 import { linkReplayToGroup, upsertReplayManifest } from "./lib/replayWrites";
@@ -282,7 +286,8 @@ export const removeSourcePreview = query({
     const open = groups.filter((g) => g.status === "open");
     const tasked = groups.filter((g) => g.signal_task_id);
     const watches = await ctx.db.query("metric_watches").withIndex("by_source", (q) => q.eq("source_id", row._id)).take(cap + 1);
-    const replays = await ctx.db.query("replays").withIndex("by_source_started", (q) => q.eq("source_id", row._id)).take(cap + 1);
+    // The stub of a recording dropped for an opted-out person is not a recording the source holds.
+    const replays = await ctx.db.query("replays").withIndex("by_source_live", (q) => q.eq("source_id", row._id).eq("opted_out_at", undefined)).take(cap + 1);
     const calls = await ctx.db.query("app_calls").withIndex("by_source_created", (q) => q.eq("source_id", row._id)).take(cap + 1);
     return {
       source: row.short_id,
@@ -987,13 +992,72 @@ export async function recordReplayIssues(ctx: any, source: Doc<"event_sources">,
   return { groups, transitions };
 }
 
+/**
+ * A person's telemetry opt-out, turned on (users.setTelemetryOptOut): one page of what they already left here is
+ * removed (lib/optOutPurge.ts) and the next is scheduled until nothing is left. A page that finds the person gone or
+ * the opt-out off again stops the run, so turning it off mid-run keeps the rest.
+ */
+export const purgeOptedOut = internalMutation({
+  args: { user_id: v.id("users"), watch: v.optional(v.id("_scheduled_functions")) },
+  handler: async (ctx, args): Promise<void> => {
+    const more = await purgeOptedOutPage(ctx, args.user_id, Date.now());
+    // This page ran, so the retry its predecessor left behind (lib/telemetryOptOut.ts) is not needed. A page that throws keeps it.
+    if (args.watch) await ctx.scheduler.cancel(args.watch);
+    if (more) await schedulePurgePage(ctx, args.user_id);
+  },
+});
+
+/** The retry behind a purge page that never ran (lib/telemetryOptOut.ts): the page again, with a later retry behind it. */
+export const purgeRetry = internalMutation({
+  args: { user_id: v.id("users"), attempt: v.number() },
+  handler: async (ctx, args): Promise<void> => {
+    await schedulePurgePage(ctx, args.user_id, args.attempt);
+  },
+});
+
+/**
+ * The moment a dropped recording's save opened, with its judge runs, agent reviews and stored bodies
+ * (lib/optOutMoments.ts). lib/replayWrites dropOptedOutReplay schedules it for a row the ingest door or an import
+ * refusal turned into a stub: the stub names no person, so the purge's own read never finds the row again.
+ */
+export const purgeRecordingMoments = internalMutation({
+  args: { source_id: v.id("event_sources"), short_id: v.string() },
+  handler: async (ctx, args): Promise<void> => {
+    await purgeReplayMoments(ctx, args.source_id, args.short_id);
+  },
+});
+
+/**
+ * The purge for people who opted out before the opt-out deleted stored data (users.setTelemetryOptOut schedules it
+ * only when the switch goes on): one purgeOptedOut run for every user with the opt-out set, a page of users per call.
+ * Dry by default, so a first run only counts. `auto` schedules the next page. Idempotent: a purge of a person who has
+ * nothing left finds nothing, so a rerun changes nothing that is already right. Run after the deploy:
+ *   packages/convex/run.sh ingest:backfillOptedOutPurge '{"auto":true}'
+ *   packages/convex/run.sh ingest:backfillOptedOutPurge '{"dry_run":false,"auto":true}'
+ */
+export const backfillOptedOutPurge = internalMutation({
+  args: { dry_run: v.optional(v.boolean()), auto: v.optional(v.boolean()), cursor: v.optional(v.string()), limit: v.optional(v.number()) },
+  handler: async (ctx, args): Promise<{ dry_run: boolean; scanned: number; opted_out: number; scheduled: number; done: boolean }> => {
+    const dry = args.dry_run ?? true;
+    const limit = Math.max(1, Math.min(Math.floor(args.limit ?? 100), 200));
+    const page = await ctx.db.query("users").paginate({ cursor: args.cursor ?? null, numItems: limit });
+    const optedOut = page.page.filter((u) => rowOptedOut(u));
+    if (!dry) for (const u of optedOut) await schedulePurgePage(ctx, u._id);
+    if (args.auto && !page.isDone) await ctx.scheduler.runAfter(0, internal.ingest.backfillOptedOutPurge, { dry_run: dry, auto: true, cursor: page.continueCursor, limit });
+    const out = { dry_run: dry, scanned: page.page.length, opted_out: optedOut.length, scheduled: dry ? 0 : optedOut.length, done: page.isDone };
+    console.log(JSON.stringify({ backfillOptedOutPurge: out }));
+    return out;
+  },
+});
+
 /** A recording's issues from the action that read it (replays.assemble, replays.importExternal, the regroup pass). */
 export const applyReplayIssues = internalMutation({
   args: { replay_id: v.id("replays"), issues_json: v.string() },
   handler: async (ctx, args): Promise<{ groups: number; transitions: number }> => {
     const replay = await ctx.db.get(args.replay_id);
     const source = replay ? await ctx.db.get(replay.source_id) : null;
-    if (!replay || !source) return { groups: 0, transitions: 0 };
+    // A recording dropped for an opted-out person while its assembly ran stays a bare stub: no issue is filed on it.
+    if (!replay || !source || replay.opted_out_at !== undefined) return { groups: 0, transitions: 0 };
     return recordReplayIssues(ctx, source, replay, JSON.parse(args.issues_json) as ReplayIssue[], Date.now());
   },
 });
@@ -1300,21 +1364,7 @@ export const dailyUpkeep = internalMutation({
 
 // ── Exact group counts per status ──
 
-type GroupCounts = { open: number; resolved: number; ignored: number };
-type GroupStatusName = Doc<"event_groups">["status"];
-
-/** Which count a status lands in: muted is a kind of ignored. */
-function countKey(status: GroupStatusName): keyof GroupCounts {
-  return status === "resolved" ? "resolved" : status === "ignored" || status === "muted" ? "ignored" : "open";
-}
-
-/** A person's triage moved one group from one status to another: the counts follow at once, and the next recount confirms them. */
-export function moveGroupCount(counts: GroupCounts, from: GroupStatusName, to: GroupStatusName): GroupCounts {
-  const a = countKey(from);
-  const b = countKey(to);
-  if (a === b) return counts;
-  return { ...counts, [a]: Math.max(0, counts[a] - 1), [b]: counts[b] + 1 };
-}
+export { moveGroupCount };
 
 /** Groups one recount page reads. */
 const RECOUNT_PAGE = 200;

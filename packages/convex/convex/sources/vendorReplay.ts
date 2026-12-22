@@ -101,6 +101,8 @@ export async function importVendorRecording(
 ): Promise<ImportOutcome> {
   const known = await ctx.runQuery(internal.replays.importedReplays, { source_id: input.source_id, external_ids: [input.external_id] });
   const existing = known[input.external_id];
+  // The stub of an opted-out person's recording: nothing is read from the vendor, with or without `force`.
+  if (existing?.opted_out) return { replay_id: existing.replay_id, short_id: existing.short_id, imported: false, truncated: false };
   if (existing?.imported && !opts.force) return { replay_id: existing.replay_id, short_id: existing.short_id, imported: false, truncated: false };
   // A current copy that stops short of the recording is read on from where it stopped, never again from its start (that would replace an hour of it with fifteen minutes).
   if (existing?.imported && opts.rest && input.provider === "posthog") {
