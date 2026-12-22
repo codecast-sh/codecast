@@ -111,10 +111,14 @@ export function restrictionAfter(issue: { deleted?: boolean; remote_updated_at: 
 const SESSION_TITLE_CHARS = 80;
 /** Rows one step of the cleaning reads, so that a task with a long history is cleaned in several short transactions (docs S14). */
 export const SWEEP_ROWS = 2000;
-/** Bytes of rows one step reads as well: a history row holds two descriptions, so a count of rows alone says little of what a transaction takes. */
-export const SWEEP_BYTES = 4_000_000;
+/**
+ * UTF-8 bytes of rows one step reads as well, counted as stored (a Japanese description is three bytes a character, a history row holds
+ * two). Convex stops a transaction at 16 MiB read, and a row may be 1 MiB: a page is `SWEEP_PAGE` rows, so a step ends before it
+ * has read more than this and one page (8 MiB at the very worst, about 2 MiB of the longest descriptions Jira allows).
+ */
+export const SWEEP_BYTES = 2 * 1024 * 1024;
 /** Rows one read takes, so that the bytes are counted between reads. */
-const SWEEP_PAGE = 50;
+const SWEEP_PAGE = 8;
 /** The people whose notifications one step of the cleaning goes through. */
 const SWEEP_RECIPIENTS = 10;
 
@@ -141,7 +145,11 @@ export async function redactRestricted(ctx: any, task: Doc<"tasks">, at: number,
   const ext: any = task.external;
   if (!ext) return { redacted: false };
   if (ext.restricted) {
-    if (at > (ext.restricted_at ?? 0)) await ctx.db.patch(task._id, { external: { ...ext, restricted_at: at } });
+    // A newer read of a task already held also starts its cleaning again: a step that failed ends the chain, and this is what restarts it.
+    if (at > (ext.restricted_at ?? 0)) {
+      await ctx.db.patch(task._id, { external: { ...ext, restricted_at: at } });
+      await startSweep(ctx, task, titlesOf(ext).size > 0);
+    }
     return { redacted: false };
   }
   const gone = contentOf(task);
@@ -166,7 +174,7 @@ export async function redactRestricted(ctx: any, task: Doc<"tasks">, at: number,
   const field_ts = without(ext.field_ts);
   // What waited to be pushed is sent after the lift: not a field that went, whose value is no longer here to send.
   const waiting = [...new Set<string>([...(ext.push_fields ?? []), ...(ext.push_queued ?? []), ...(ext.push_after_lift ?? [])])].filter((f) => !goneFields.has(f));
-  const { assignee_label: _a, state_name: _s, seen: _n, from_jira: _j, last_error: _e, field_ts: _t, pushed_over: _o, push_lease: _l, push_fields: _f, push_queued: _q, push_after_lift: _w, lifted_at: _u, ...rest } = ext;
+  const { assignee_label: _a, state_name: _s, seen: _n, from_jira: _j, last_error: _e, field_ts: _t, pushed_over: _o, push_lease: _l, push_fields: _f, push_queued: _q, push_after_lift: _w, lifted_at: _u, sent: _sent, ...rest } = ext;
   await ctx.db.patch(task._id, {
     ...(gone.title ? { title: placeholder } : {}),
     ...(gone.description ? { description: undefined } : {}),
@@ -209,9 +217,13 @@ export async function redactRestricted(ctx: any, task: Doc<"tasks">, at: number,
 
   await ctx.db.insert("task_history", { task_id: task._id, actor_type: "system", action: "sync_restricted", created_at: now });
   // The copies (comments, history, events, notifications) are cleaned in scheduled steps that count rows and bytes: this transaction marks and redacts the task alone.
-  await ctx.scheduler.runAfter(0, internal.issuePush.sweepCopies, { task_id: task._id, sweep: { stage: "comments", title: titles.size > 0, before: task.source === "import" ? { title: true, description: true, labels: true } : {} } });
+  await startSweep(ctx, task, titles.size > 0);
   return { redacted: true };
 }
+
+/** Begins the cleaning of the copies of a task (scheduled steps, `sweepRestricted`); safe to begin again over a cleaning that ran or died half way. */
+const startSweep = async (ctx: any, task: Doc<"tasks">, title: boolean) =>
+  await ctx.scheduler.runAfter(0, internal.issuePush.sweepCopies, { task_id: task._id, sweep: { stage: "comments", title, before: task.source === "import" ? { title: true, description: true, labels: true } : {} } });
 
 /** Where the cleaning of the copies of a restricted task stands: the table it is in, the page it reached, and what it carries between pages. */
 export type Sweep = { stage: "comments" | "history" | "events" | "notifications"; cursor?: number; strict?: boolean; before?: Record<string, boolean>; after?: string; title?: boolean; page?: number };
@@ -273,7 +285,8 @@ export async function sweepRestricted(ctx: any, task: Doc<"tasks">, sweep: Sweep
       return stage === "history" ? own.gt("_creationTime", cursor) : strict ? own.gt("created_at", cursor) : own.gte("created_at", cursor);
     }).take(want);
     budget -= rows.length + 1;
-    for (const row of rows) bytes += JSON.stringify(row).length;
+    const pageBytes = rows.reduce((sum, row) => sum + new TextEncoder().encode(JSON.stringify(row)).length, 0);
+    bytes += pageBytes;
     const stamp = (row: any): number => (stage === "history" ? row._creationTime : row.created_at);
     const done = rows.length < want;
     const end = rows.length ? stamp(rows[rows.length - 1]) : cursor;
@@ -302,14 +315,15 @@ export async function sweepRestricted(ctx: any, task: Doc<"tasks">, sweep: Sweep
       }
     }
     if (!done) {
-      // A page that ended inside rows of one time and read nothing newer: the next one is twice as long (up to the step's rows), and only a time held by more rows than that is gone past.
+      // A page that ended inside rows of one time and read nothing newer: the next one is twice as long (up to the step's rows, and while it
+      // stays inside the step's bytes), and only a time held by more rows than that is gone past.
       const stuck = stage !== "history" && end === cursor;
-      state = { ...state, before, cursor: end, strict: stuck && want >= maxRows, page: stuck ? Math.min((state.page ?? SWEEP_PAGE) * 2, maxRows) : undefined };
+      state = { ...state, before, cursor: end, strict: stuck && (want >= maxRows || pageBytes * 2 > SWEEP_BYTES), page: stuck ? Math.min((state.page ?? SWEEP_PAGE) * 2, maxRows) : undefined };
       continue;
     }
     const next = advance();
     if (!next) return null;
-    state = { ...next, before };
+    state = next;
   }
   return state;
 }
