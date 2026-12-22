@@ -1,6 +1,6 @@
 # Local CI on the direct path (.codecast/flows/change.cast): CI's own checks (scripts/ci/local.ts), run on this machine
 # on the change the round froze, beside Check and the review. Nothing lands red from here:
-#   exit 0  green; or no verdict (a step hung or timed out, the run has no worktree here), carried on, since CI on main
+#   exit 0  green; or no verdict (a step hung or timed out, the run has no worktree here, the disk is short of room), carried on, since CI on main
 #           judges the change once it lands; or back from a fix that changed nothing, when no test that failed is shown
 #           to be the change's (scripts/ci/local-main-check.ts asks main's CI, then runs each failing file on main)
 #   exit 1  red: the session the change came from fixes it, and Local CI runs again; back from a fix that changed
@@ -55,7 +55,12 @@ if ! git merge-base --is-ancestor "${onto}" HEAD 2>/dev/null; then
   head_sha="$(git rev-parse HEAD)"
   : > "${scratch_log}"
   drop_scratch
-  if cast ws acquire "${scratch}" --branch "codecast/${scratch}" --no-ports >> "${scratch_log}" 2>&1 \
+  cast ws acquire "${scratch}" --branch "codecast/${scratch}" --no-ports >> "${scratch_log}" 2>&1
+  acquired=$?
+  # Exit 3: the disk is short of room and refused the tree (diskFull.ts). Run as committed instead, the change would be
+  # tested on its older base, on a disk that cannot hold the run either, so Local CI gives no verdict and says why.
+  [ "${acquired}" -eq 3 ] && carry "Local CI did not run: $(grep -m1 -o 'no new worktree.*' "${scratch_log}"). CI on main judges the change once it lands."
+  if [ "${acquired}" -eq 0 ] \
     && scratch_dir="$(cast ws path "${scratch}" 2>/dev/null)" && [ -n "${scratch_dir}" ] && cd "${scratch_dir}"; then
     trap drop_scratch EXIT
     trap 'exit 143' TERM INT
