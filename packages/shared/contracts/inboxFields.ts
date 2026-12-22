@@ -68,7 +68,7 @@ export const INBOX_FACT_FIELDS = [
 // again. A convex test pins this set to what those three functions write.
 export const INBOX_ROW_FIELDS = [
   "_id", "session_id", "user_id", "team_id", "status", "tool_call_open_at", "is_private", "team_visibility", "team_answered_by", "team_answered_at",
-  "title", "subtitle", "started_at", "history_import", "agent_type", "model", "effort", "cc_account", "codex_account", "transcript_revision",
+  "title", "subtitle", "started_at", "history_import", "agent_type", "model", "effort", "transcript_revision",
   "project_path", "git_root", "git_branch", "git_remote_url", "worktree_name", "worktree_branch",
   // A staged "Rewind to here" in the checkout (treeSnapshots.reportRewindStaged): the
   // conversation header reads it live from the row, for a fork's parent too.
@@ -121,13 +121,15 @@ export const INBOX_ROW_FIELDS = [
 
 // The fields only the session's OWNER's row carries (stampInboxViewerFields):
 // the Claude provider profile and its model are the owner's machine-local
-// setup, so a teammate's row for the same session has neither. They are not
+// setup, so a teammate's row for the same session has neither. The same goes
+// for the Claude and Codex account the session runs on: a profile is often
+// named for the login's address. They are not
 // INBOX_ROW_FIELDS on purpose: sync-log cargo fans a raw column change out to
 // everyone who can see the session, and would land them on a teammate's row.
 // The server strips both from a non-owner's cargo (syncLog.projectAction), and
 // the client is a second layer: a change to either refetches the row instead
 // (planSessions), which is viewer-aware.
-export const INBOX_OWNER_ROW_FIELDS = ["claude_profile", "claude_profile_model", "codex_profile", "codex_profile_model", "opencode_profile", "opencode_profile_model"] as const;
+export const INBOX_OWNER_ROW_FIELDS = ["claude_profile", "claude_profile_model", "codex_profile", "codex_profile_model", "opencode_profile", "opencode_profile_model", "cc_account", "codex_account"] as const;
 
 // The row fields only a row under the owners model carries (underOwnersModel),
 // so an un-flagged row has exactly the shape it had before the model: the

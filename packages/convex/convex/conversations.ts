@@ -1151,8 +1151,8 @@ export function conversationForAccess<T extends Record<string, any>>(
     return summary as T;
   }
   if (access === "team") {
-    // Owner-only: the transfer row, and the provider profile named on the owner's machine.
-    const { peer_transfer: _transfer, claude_profile: _profile, claude_profile_model: _profileModel, codex_profile: _codexProfile, codex_profile_model: _codexProfileModel, opencode_profile: _opencodeProfile, opencode_profile_model: _opencodeProfileModel, ...teamConversation } = conversation;
+    // Owner-only: the transfer row, and the provider profile and account named on the owner's machine (a profile is often named for the login's address).
+    const { peer_transfer: _transfer, claude_profile: _profile, claude_profile_model: _profileModel, codex_profile: _codexProfile, codex_profile_model: _codexProfileModel, opencode_profile: _opencodeProfile, opencode_profile_model: _opencodeProfileModel, cc_account: _ccAccount, codex_account: _codexAccount, ...teamConversation } = conversation;
     // Rows written before the write boundary normalized remotes can still hold userinfo.
     return withNormalizedRemotes(teamConversation) as T;
   }
@@ -2257,7 +2257,8 @@ export const getProjectInfo = query({
       // conversation row is the only durable record.
       effort: conv.effort ?? null,
       // Same for the Claude account: a resume re-sources its token file, else it hops to the keychain.
-      cc_account: conv.cc_account ?? null,
+      // The profile is often named for the login's address: only the session's own person gets it.
+      ...(conv.user_id === userId ? { cc_account: conv.cc_account ?? null } : {}),
       // The owner's machine-local profile: a teammate who can read the session never gets it.
       ...(conv.user_id === userId ? { claude_profile: conv.claude_profile, claude_profile_model: conv.claude_profile_model, codex_profile: conv.codex_profile, codex_profile_model: conv.codex_profile_model, opencode_profile: conv.opencode_profile, opencode_profile_model: conv.opencode_profile_model } : {}),
       cc_account_auto: conv.cc_account_auto === true, // the machine's pin, not a person's: yields when spent (chooseLaunchAccount)
@@ -8002,7 +8003,6 @@ export const debugConversationVisibility = query({
       convOwner: convOwner ? {
         _id: convOwner._id,
         name: convOwner.name,
-        email: convOwner.email,
         team_id: convOwner.team_id,
       } : null,
       convTeam: convTeam ? { _id: convTeam._id, name: convTeam.name } : null,
@@ -8607,6 +8607,8 @@ export async function stampInboxViewerFields(
   if (conv.claude_profile && conv.user_id.toString() === viewerId.toString()) Object.assign(row, { claude_profile: conv.claude_profile, claude_profile_model: conv.claude_profile_model ?? null });
   if (conv.codex_profile && conv.user_id.toString() === viewerId.toString()) Object.assign(row, { codex_profile: conv.codex_profile, codex_profile_model: conv.codex_profile_model ?? null });
   if (conv.opencode_profile && conv.user_id.toString() === viewerId.toString()) Object.assign(row, { opencode_profile: conv.opencode_profile, opencode_profile_model: conv.opencode_profile_model ?? null });
+  // The Claude account a session is pinned to (its setup-token) and the Codex account its process is signed in as (null when it never recorded one, which is not the machine's current login). A profile is often named for the login's address, so only the session's own person gets them, explicitly null so a cleared pin clears in an open tab.
+  if (conv.user_id.toString() === viewerId.toString()) Object.assign(row, { cc_account: conv.cc_account ?? null, codex_account: conv.codex_account ?? null });
   // A team session (the team owns it): this viewer's own triage replaces the
   // row's stamps, and the row says so.
   row.team_session = !!myOwnerRow?.team_id;
@@ -9066,14 +9068,6 @@ async function enrichInboxSessionRow(
     team_answered_by: (conv as any).team_answered_by ?? null,
     team_answered_at: (conv as any).team_answered_at ?? null,
     owner_device_id: (conv as any).owner_device_id ?? null,
-    // The saved Claude account this session is pinned to (its setup-token),
-    // null when it runs on the machine's login. The park card names the
-    // account that actually hit the limit from it.
-    cc_account: conv.cc_account ?? null,
-    // The Codex account the process is signed in as. Null when the session
-    // never recorded one: that is not the machine's current login, which a
-    // switch can change out from under a still-running process.
-    codex_account: conv.codex_account ?? null,
     // Second-party owner (the member responsible for steering; see schema).
     // author/owner display names are stamped by computeInboxSessions, which
     // caches the user docs across rows.
@@ -9255,8 +9249,6 @@ async function buildSubagentChildRow(child: any, maps: InboxSessionMaps, now: nu
     agent_team_name: child.agent_team_name ?? null,
     agent_name: child.agent_name ?? null,
     owner_device_id: child.owner_device_id ?? null,
-    cc_account: child.cc_account ?? null,
-    codex_account: child.codex_account ?? null,
     cloud_placement: child.cloud_placement ?? null,
     cloud_workspace: child.cloud_workspace ?? null,
     cloud_seed: child.cloud_seed ?? null, local_mirror: child.local_mirror ?? null,
