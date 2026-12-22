@@ -8,7 +8,7 @@ import { setUsageSource } from "./usageSources";
 import type { ExternalReading } from "./externalUsage";
 import { buildGatewayUsageRows } from "./gatewayUsageRows";
 import { pointCodecastDir } from "./test-helpers/codecastDir";
-import { buildOtherProviderUsage, renderAccountUsage } from "./usageCommand";
+import { buildAccountUsage, buildOtherProviderUsage, renderAccountUsage } from "./usageCommand";
 import type { UsageSourceInfo } from "./usageSources";
 
 const now = Date.parse("2026-12-22T12:00:00Z");
@@ -186,6 +186,43 @@ describe("rows for a profile source", () => {
   test("a failed read replaces the no-key row with the failure's reason", () => {
     const [row] = buildExternalUsageRows(buildGatewayUsageRows([go], {}, {}, now, ctx), inputs({ sources: [profSrc("s", "go")], profileIds: new Set(["go"]), cache: { s: { fetched_at: now - M, reason: "the source refused the key (HTTP 401)" } } }), now, ctx);
     expect(row).toMatchObject({ name: "go", reading: "unknown", reason: "the source refused the key (HTTP 401)", source: "s", worst: null });
+  });
+});
+
+describe("a source mapped to the claude agent", () => {
+  const plain = new Proxy({}, { get: () => "" }) as Record<string, string>;
+  const logins = () => buildAccountUsage([
+    { name: "work", email: "a@x.test", active: true, usage: { fetched_at: now, session: { percent: 100, resets_at: now + H }, weekly: { percent: 50, resets_at: now + 50 * H } } },
+    { name: "home", email: "b@x.test", usage: { fetched_at: now, session: { percent: 10, resets_at: now + H }, weekly: { percent: 5, resets_at: now + 50 * H } } },
+  ] as never, now);
+  const ext = () => buildExternalUsageRows([], inputs({ sources: [agentSrc("team", "claude")], cache: { team: good([acct("a", "Shared seat", 1), acct("b", "Other seat", 2)]) } }), now, ctx);
+
+  test("keeps the row's provider and source, and keeps it out of the saved logins' group and count", () => {
+    const rows = ext();
+    expect(rows.map((r) => [r.provider, r.source, r.switch_target])).toEqual([["claude", "team", false], ["claude", "team", false]]);
+    const text = renderAccountUsage([...logins(), ...rows], now, plain);
+    // the footer counts the saved logins only
+    expect(text).toMatch(/\d of 2 accounts are auto-switch targets/);
+    expect(text).not.toMatch(/of 4 accounts/);
+    const [loginPart, sourcePart] = text.split("Claude (usage sources)");
+    expect(loginPart).toContain("work");
+    expect(loginPart).not.toContain("Shared seat");
+    expect(sourcePart).toContain("Shared seat");
+    expect(sourcePart).toContain("Other seat");
+    expect(sourcePart).not.toContain("auto-switch targets");
+    expect(sourcePart).not.toContain("cast accounts");
+  });
+
+  test("with no saved logins the rows still list under their own heading, with no switch hints", () => {
+    const text = renderAccountUsage(ext(), now, plain);
+    expect(text.split("\n")[0]).toBe("Claude (usage sources)");
+    expect(text).not.toContain("auto-switch");
+    expect(text).not.toContain("cast accounts");
+  });
+
+  test("a source mapped to codex still lists with the Codex rows", () => {
+    const rows = buildExternalUsageRows([], inputs({ sources: [agentSrc("team", "codex")], cache: { team: good([acct("a", "Shared seat")]) } }), now, ctx);
+    expect(renderAccountUsage(rows, now, plain).split("\n")[0]).toBe("Codex");
   });
 });
 
