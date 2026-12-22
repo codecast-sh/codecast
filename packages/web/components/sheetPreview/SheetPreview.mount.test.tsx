@@ -179,3 +179,30 @@ test("the sheet tabs move with the arrow keys, and only the picked one is a tab 
   expect(tabs()[0].getAttribute("aria-selected")).toBe("true");
   expect(document.body.textContent).toContain("2 more sheets not shown");
 });
+
+test("the grid owns its plain keys, so a one-letter shortcut does not fire with focus in it", async () => {
+  const { keyBelongsElsewhere } = await import("../../shortcuts/keyOwnership");
+  mount(<SheetPreviewGrid tab={tab()} height={300} />);
+  press(cellAt(1, 1));
+  expect(document.querySelector(".sheet-preview-scroll")!.hasAttribute("data-owns-keys")).toBe(true);
+  expect(keyBelongsElsewhere(cellAt(1, 1))).toBe(true);
+  expect(keyBelongsElsewhere(document.getElementById("elsewhere"))).toBe(false);
+});
+
+test("a press that hits no cell, a scrollbar, leaves the words selected elsewhere alone", () => {
+  mount(<SheetPreviewGrid tab={tab()} height={300} />);
+  window.getSelection()!.selectAllChildren(document.getElementById("elsewhere")!);
+  press(document.querySelector(".sheet-preview-scroll")!);
+  expect(window.getSelection()!.toString()).toContain("words elsewhere");
+  press(cellAt(1, 1));
+  expect(window.getSelection()!.toString()).not.toContain("words elsewhere");
+});
+
+test("the footer counts the columns the grid draws, against the columns the file holds", () => {
+  data = { tabs: [tab({ totalCols: 150 })], omittedSheets: 0 };
+  mount(<SheetPreview url="https://example.com/a.csv" name="a.csv" />);
+  expect(document.body.textContent).toContain("Showing 3 of 150 columns");
+  data = { tabs: [tab({ totalCols: 3 })], omittedSheets: 0 };
+  mount(<SheetPreview url="https://example.com/a.csv" name="a.csv" />);
+  expect(document.body.textContent).not.toContain("columns");
+});

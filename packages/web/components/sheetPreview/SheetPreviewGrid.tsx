@@ -106,10 +106,11 @@ export const SheetPreviewGrid = memo(function SheetPreviewGrid({ tab, height }: 
   };
   const onPointerDown = (e: React.PointerEvent) => {
     if (e.button !== 0 || (e.target as HTMLElement).closest("a")) return;
-    // Words selected elsewhere on the page are not what this click is about, and must not win the next copy.
-    window.getSelection()?.removeAllRanges();
+    // A press on the scrollbar or the blank edge of the grid hits no cell and leaves the page as it is.
     const el = (e.target as HTMLElement).closest("[data-r]") as HTMLElement | null;
     if (!el) return;
+    // Words selected elsewhere on the page are not what this click is about, and must not win the next copy.
+    window.getSelection()?.removeAllRanges();
     const r = Number(el.dataset.r);
     const c = Number(el.dataset.c);
     // The row number selects its whole row, the column letter its whole column.
@@ -233,6 +234,7 @@ export const SheetPreviewGrid = memo(function SheetPreviewGrid({ tab, height }: 
       className="sheet-preview-scroll"
       style={{ maxHeight: height }}
       tabIndex={0}
+      data-owns-keys
       role="region"
       aria-label={tab.name}
       onScroll={onScroll}
