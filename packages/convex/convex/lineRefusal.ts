@@ -30,7 +30,8 @@ function gapWords(pool: PoolGap, lead: any, project: any, flow: string): string 
   return `no line machine can run ${flow} now: ${pool.out.map(outWords).join(", ")}`;
 }
 
-const outWords = ({ device, missing }: MachineOut) => `${placeName(device)} ${missing ? `has no ${agentDisplayName(missing.agent)} sign-in (\`${missing.login}\` there)` : "is offline"}`;
+// A held machine is named as held too: signing in there, or bringing it back, does not make it take runs.
+const outWords = ({ device, missing }: MachineOut) => `${placeName(device)} ${device.line_hold ? "is held by an operator and " : ""}${missing ? `has no ${agentDisplayName(missing.agent)} sign-in (\`${missing.login}\` there)` : "is offline"}`;
 
 // A machine offering 0 runs is not what fills the line, whatever still works there. Its daemon does not say why it
 // offers none (a full disk, a spent account, its own governor), so only an operator's hold is named. The machines that
