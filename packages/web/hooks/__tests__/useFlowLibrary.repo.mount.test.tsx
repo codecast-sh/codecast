@@ -1,0 +1,109 @@
+// A workspace's Flows page lists the flows its repositories run (hooks/useFlowLibrary.ts). Union's page showed
+// codecast's stock Ship as its Default with 115 running, while its repository's own `change` (one driver session) was
+// what every one of those runs ran.
+import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test";
+import React, { act } from "react";
+import { JSDOM } from "jsdom";
+import type { RepoFlow } from "@codecast/shared/contracts/repoFlows";
+import { replaceGlobals } from "../../test-helpers/globals";
+import { closeDomWindow } from "../../test-helpers/domGlobals";
+
+const dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>", { url: "https://local.codecast.sh/", pretendToBeVisual: true });
+const restoreGlobals = replaceGlobals({
+  window: dom.window,
+  document: dom.window.document,
+  navigator: dom.window.navigator,
+  HTMLElement: dom.window.HTMLElement,
+  Element: dom.window.Element,
+  Node: dom.window.Node,
+  IS_REACT_ACT_ENVIRONMENT: true,
+});
+const { createRoot } = await import("react-dom/client");
+afterAll(() => { closeDomWindow(dom); restoreGlobals(); });
+
+// The feeders are live Convex subscriptions; the hooks paint from the store, which is seeded directly.
+const realSyncCollection = { ...(await import("../useSyncCollection")) };
+mock.module("../useSyncCollection", () => ({ ...realSyncCollection, useSyncCollection: () => ({ ready: true }) }));
+
+const { useInboxStore } = await import("../../store/inboxStore");
+const { useFlowLibrary } = await import("../useFlowLibrary");
+const { useNamedFlow } = await import("../useFlowObject");
+const { SHIPPED_FLOWS } = await import("../../lib/line/shippedFlows.generated");
+
+const UM = "union-ai/union-mobile";
+const own = (slug: string, label: string, over: Partial<RepoFlow> = {}): RepoFlow => ({
+  slug, name: slug, kind: "line", label, description: `${label}'s words`, takes: ["task", "branch"],
+  nodes: [{ id: "start", label: "start", type: "start" }, { id: "drive", label: "Drive the landing", type: "agent" }, { id: "done", label: "Merged", type: "exit" }] as RepoFlow["nodes"],
+  edges: [{ from: "start", to: "drive" }, { from: "drive", to: "done" }], ...over,
+});
+const main = (space: string, repository: string, flows: RepoFlow[]) => ({ _id: `main:${space}:${repository}`, root: `main:${repository}`, repository, space, flows, updated_at: 1 });
+const byId = (rows: any[]) => Object.fromEntries(rows.map((r) => [r._id, r]));
+const run = (id: string, over: Record<string, unknown>) => ({ _id: id, workspace: "team:t1", status: "running", workflow_name: "change", created_at: 1, updated_at: 1, ...over });
+const seed = (repoFlows: any[], runs: any[] = [], workflows: any[] = []) => useInboxStore.setState({ currentUser: { _id: "u1" }, teams: [{ _id: "t1" }], repoFlows: byId(repoFlows), workflowRuns: byId(runs), workflows: byId(workflows) } as any);
+
+type Library = ReturnType<typeof useFlowLibrary>;
+async function mounted<T>(read: () => T): Promise<T> {
+  let out: T;
+  const Probe = () => { out = read(); return null; };
+  const root = createRoot(document.getElementById("root")!);
+  await act(async () => root.render(React.createElement(Probe)));
+  await act(async () => root.unmount());
+  return out!;
+}
+const library = (space = "team:t1") => mounted<Library>(() => useFlowLibrary(space));
+const lines = (l: Library) => l.lib.lines.map((e) => [e.flow.slug, e.flow.label, e.flow.where, e.flow.repository ?? null]);
+
+beforeEach(() => seed([]));
+
+describe("a workspace's flow library", () => {
+  test("a repository's own change takes the stock one's place, with its runs", async () => {
+    seed([main("team:t1", UM, [own("change", "Drive")])], [run("r1", { repository: UM }), run("r2", {})]);
+    const l = await library();
+    expect(lines(l).filter(([slug]) => slug === "change")).toEqual([["change", "Drive", "repo", UM]]);
+    expect(l.flows.some((f) => f.slug === "change" && f.where === "shipped")).toBe(false);
+    // A run from before runs said their repository counts on it too.
+    expect(l.runsOf.get("change")?.map((r) => r._id).sort()).toEqual(["r1", "r2"]);
+    // A flow named in a conversation reads the same pool.
+    expect((await mounted(() => { useInboxStore.setState({ activeTeamId: "t1" } as any); return useNamedFlow("change"); })).flow?.where).toBeDefined();
+  });
+
+  test("a workspace whose repositories have no flows of their own reads the stock library", async () => {
+    const l = await library();
+    expect(l.flows.find((f) => f.slug === "change")).toMatchObject({ label: "Ship", where: "shipped" });
+    expect(l.flows.every((f) => !f.repository)).toBe(true);
+    // Another workspace's repository, and a checkout's own report, are not this one's.
+    seed([main("team:t2", UM, [own("change", "Drive")]), { _id: "c1", root: "/um", repository: UM, flows: [own("change", "Old branch")], updated_at: 9 }]);
+    expect((await library()).flows.find((f) => f.slug === "change")?.where).toBe("shipped");
+  });
+
+  test("two repositories' flows of one name are both there, each with its own runs", async () => {
+    seed([main("team:t1", UM, [own("change", "Drive")]), main("team:t1", "acme/app", [own("change", "Acme's change"), own("tidy", "Tidy")])],
+      [run("um", { repository: UM }), run("acme", { repository: "acme/app" }), run("other", { repository: "acme/none" })]);
+    const l = await library();
+    expect(lines(l).filter(([, , where]) => where === "repo")).toEqual([["change", "Acme's change", "repo", "acme/app"], [`change@${UM}`, "Drive", "repo", UM], ["tidy", "Tidy", "repo", "acme/app"]]);
+    expect(l.runsOf.get("change")?.map((r) => r._id)).toEqual(["acme"]);
+    expect(l.runsOf.get(`change@${UM}`)?.map((r) => r._id)).toEqual(["um"]);
+    // A run of a third repository ran neither, and the page's totals still hold it.
+    expect([...l.runsOf.values()].flat().map((r) => r._id).sort()).toEqual(["acme", "other", "um"]);
+  });
+
+  test("a repository's flow is what it says it is, not what a published row of its name says", async () => {
+    seed([main("team:t1", UM, [own("change", "Drive")])], [], [{ _id: "w1", workspace: "team:t1", user_id: "u1", slug: "change", name: "change", source: 'digraph change { graph [kind="line", extends="fix.cast"] }', nodes: [{ id: "x", label: "X", type: "agent" }], edges: [], updated_at: 5 }]);
+    const e = (await library()).lib.lines.find((x) => x.flow.slug === "change");
+    expect(e).toMatchObject({ base: null, flow: { label: "Drive", where: "repo" } });
+    // The published row is still what a team makes live.
+    expect(e?.live_id).toBe("w1");
+  });
+
+  test("a repository's variant sits under the flow it extends", async () => {
+    const base = SHIPPED_FLOWS.find((f) => f.kind === "line" && f.slug !== "change" && f.slug !== "personal")!.slug;
+    seed([main("team:t1", UM, [own("um-fix", "Our fix", { base })])]);
+    expect((await library()).lib.lines.find((e) => e.flow.slug === base)?.variants.map((v) => v.flow.label)).toEqual(["Our fix"]);
+  });
+
+  test("a personal workspace keeps the personal Ship for its other repositories", async () => {
+    seed([main("user:u1", "me/app", [own("change", "Mine")])]);
+    const l = await library("user:u1");
+    expect(l.flows.filter((f) => ["change", "personal"].includes(f.slug)).map((f) => [f.slug, f.where]).sort()).toEqual([["change", "repo"], ["personal", "shipped"]]);
+  });
+});

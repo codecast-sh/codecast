@@ -105,3 +105,83 @@ describe("a checkout's own flows", () => {
     expect(await s.read(s.ana, "/repo")).toEqual([]);
   });
 });
+
+describe("what a repository's default branch holds", () => {
+  /** Ana and Bo in one team; Ana's rule files the repository there, shared unless `shared` is false. */
+  async function team({ shared = true } = {}) {
+    const s = await seed();
+    const team = await s.t.run(async (ctx) => {
+      const id = await ctx.db.insert("teams", { name: "Union", invite_code: "x", created_at: Date.now() } as any);
+      for (const u of [s.ana, s.bo]) await ctx.db.insert("team_memberships", { user_id: u, team_id: id, role: "member", joined_at: Date.now() } as any);
+      for (const u of [s.ana, s.bo]) await ctx.db.insert("directory_team_mappings", { user_id: u, path_prefix: "/um", repository: REPO, team_id: id, auto_share: shared, created_at: Date.now() } as any);
+      return id;
+    });
+    const now = Date.now();
+    const main = (label: string, ago: number, over: Record<string, unknown> = {}) =>
+      s.t.mutation(api.repoFlows.reportDefaultBranch, { api_token: "tok-ana", root: "/um", repository: REPO, hash: label, flows: label ? [flow(label)] : [], committed_at: now - ago, ...over });
+    const space = (u: string, team_id?: string) => s.t.withIdentity({ subject: `${u}|test` }).query(api.repoFlows.forWorkspace, team_id ? { team_id } : {});
+    return { ...s, team, main, space };
+  }
+
+  test("the newest commit stands, whoever reports it and in whatever order", async () => {
+    const s = await team();
+    await s.main("Old", 9_000);
+    await s.main("Drive", 1_000, { api_token: "tok-bo", root: "/um-bo" });
+    // A clone that has not fetched since never puts the old flow back.
+    expect(await s.main("Old", 9_000)).toEqual({ ok: true, older: true });
+    const rows = await s.space(s.ana, s.team);
+    expect(rows.map((r: any) => [r.repository, r.space, r.flows[0].label])).toEqual([[REPO, `team:${s.team}`, "Drive"]]);
+  });
+
+  test("a stale checkout's own report never shows for the workspace, and its own session still reads it", async () => {
+    const s = await team();
+    await s.main("Drive", 1_000);
+    await s.report("/um-old", "h1", [flow("Stock")]);
+    expect(s.labels(await s.space(s.ana, s.team))).toEqual(["Drive"]);
+    expect(s.labels(await s.read(s.ana, "/um-old"))).toEqual(["Stock"]);
+    expect(s.labels(await s.read(s.ana, "/um-unreported"))).toEqual(["Drive"]);
+  });
+
+  test("a teammate reads a shared repository's; nobody outside the team does", async () => {
+    const s = await team();
+    await s.main("Drive", 1_000);
+    expect(s.labels(await s.space(s.bo, s.team))).toEqual(["Drive"]);
+    const cy = await s.t.run((ctx) => ctx.db.insert("users", { name: "Cy", email: "cy@example.com" } as any));
+    expect(await s.space(cy, s.team)).toEqual([]);
+    // It is the team's, not in the reporter's personal workspace too.
+    expect(await s.space(s.ana)).toEqual([]);
+  });
+
+  test("a repository its rule keeps private shows in the team's workspace to its owner alone", async () => {
+    const s = await team({ shared: false });
+    await s.main("Mine", 1_000);
+    expect(s.labels(await s.space(s.ana, s.team))).toEqual(["Mine"]);
+    expect(await s.space(s.bo, s.team)).toEqual([]);
+  });
+
+  test("a repository whose default branch has no flows shows none, whatever a branch holds", async () => {
+    const s = await team();
+    await s.report("/um-branch", "h1", [flow("Trying")]);
+    await s.main("", 1_000);
+    expect(await s.space(s.ana, s.team)).toEqual([]);
+  });
+
+  test("until a machine reports the default branch, the newest checkout with flows stands in, without the cuts", async () => {
+    const s = await team();
+    await s.report("/um", "h1", [flow("Drive"), { ...flow("Ship"), slug: "personal", decided_from: "personal" }]);
+    setSystemTime(new Date(Date.now() + 60_000));
+    await s.report("/um-empty", "h2", []);
+    setSystemTime();
+    expect((await s.space(s.ana, s.team)).map((r: any) => r.flows.map((f: any) => f.label))).toEqual([["Drive"]]);
+    expect(await s.space(s.ana)).toEqual([]);
+  });
+
+  test("each repository of a workspace has its row; one filed nowhere is personal", async () => {
+    const s = await team();
+    await s.main("Drive", 1_000);
+    await s.main("Mine", 1_000, { root: "/mine", repository: "ana/notes" });
+    await s.report("/other", "h3", [flow("Side")]);
+    expect((await s.space(s.ana)).map((r: any) => [r.repository, r.flows[0].label])).toEqual([["ana/notes", "Mine"]]);
+    expect(s.labels(await s.space(s.ana, s.team))).toEqual(["Drive"]);
+  });
+});

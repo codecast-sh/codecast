@@ -38,6 +38,8 @@ export type LibraryEntry = {
   /** Against its base; null for a root, or when the base's stations are not held. */
   change: VariantChange | null;
   variants: LibraryEntry[];
+  /** The published row a team makes live (a live flow runs a row, never a checkout's file); null when it has none. */
+  live_id: string | null;
 };
 
 export type FlowLibrary = { lines: LibraryEntry[]; segments: AppFlow[] };
@@ -131,10 +133,12 @@ export function flowLibrary(pool: ReadonlyArray<AppFlow>, rows: ReadonlyArray<Li
   const entries = new Map<string, LibraryEntry>();
   for (const [slug, flow] of flows) {
     const row = rowOf.get(slug);
-    const base = row ? flowBaseOf(row) : null;
+    // A repository's own flow says what it extends itself: a published row of its name is another copy.
+    const own = !!flow.repository;
+    const base = own ? flow.base ?? null : row ? flowBaseOf(row) : null;
     const baseRow = base ? rowOf.get(base) : undefined;
     const inTree = !!base && flows.has(base) && base !== slug;
-    entries.set(slug, { flow, base: inTree ? base : null, spine: slug === spineSlug, change: inTree && row && baseRow ? variantChange(baseRow, row) : null, variants: [] });
+    entries.set(slug, { flow, base: inTree ? base : null, spine: slug === spineSlug, change: !own && inTree && row && baseRow ? variantChange(baseRow, row) : null, variants: [], live_id: flow.workflowId ?? (own && !flow.runs_as ? row?._id ?? null : null) });
   }
   const byName = (a: LibraryEntry, b: LibraryEntry) => a.flow.label.localeCompare(b.flow.label);
   for (const e of entries.values()) if (e.base) entries.get(e.base)!.variants.push(e);
