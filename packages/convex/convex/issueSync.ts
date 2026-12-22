@@ -1000,6 +1000,8 @@ export const newTaskPushContext = internalQuery({
       .withIndex("by_project", (q: any) => q.eq("project_id", task.project_id))
       .first();
     if (!source || source.status !== "active" || !source.push_new_tasks) return null;
+    // The project alone does not place a task: it goes only to a source in its own workspace.
+    if (task.workspace !== source.workspace) return null;
     const { assignee_emails, assignee_login } = await providerAssignee(ctx, task.assignee);
     const parent = task.parent_id ? await ctx.db.get(task.parent_id) : null;
     return {
