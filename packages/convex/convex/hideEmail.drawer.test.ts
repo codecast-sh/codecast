@@ -145,6 +145,15 @@ describe("the account a review ran under", () => {
 });
 
 describe("the git identity on a team machine", () => {
+  test("an account made after July 2017 commits under its id and login, which is what links the commit to it", async () => {
+    const w = await hideWorld(true);
+    await w.t.run(async (ctx) => { await ctx.db.patch(w.mia, { github_username: "miagh", github_id: "98765" } as any); });
+    const mine: any = await w.as(w.mia).query((api as any).teamHosts.memberGitIdentity, {});
+    expect(mine.email).toBe("98765+miagh@users.noreply.github.com");
+    await w.t.run(async (ctx) => { await ctx.db.patch(w.mia, { github_id: undefined } as any); });
+    expect((await w.as(w.mia).query((api as any).teamHosts.memberGitIdentity, {}) as any).email).toBe("miagh@users.noreply.github.com");
+  });
+
   test("a person who hides gets her display name and the setup's fallback address, and only her own daemon is told the address to replace", async () => {
     const hidden = await hideWorld(true);
     const mine: any = await hidden.as(hidden.mia).query((api as any).teamHosts.memberGitIdentity, {});

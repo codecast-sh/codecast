@@ -35,6 +35,13 @@ const CHECKOUT_DEPTH = 2;
 const MAX_CHECKOUTS = 200;
 /** A failed apply is tried again after this long, not on every beat. */
 const RETRY_MS = 60 * 60_000;
+/** A settled member's identity is read again this often: hiding the address (or showing it) changes the email commits go out under. */
+const RECHECK_MS = 10 * 60_000;
+
+/** Whether this beat looks at the member's git: an hour after a failure, ten minutes after a settled apply. */
+export function memberGitDue(settled: boolean, lastTryAt: number, now: number): boolean {
+  return now - lastTryAt >= (settled ? RECHECK_MS : RETRY_MS);
+}
 
 export interface MemberGitDeps {
   platform: NodeJS.Platform;
@@ -48,11 +55,13 @@ export interface MemberGitDeps {
   /** The https origin when the App answers for this remote here, else undefined (cloud/gitCredential.ts appCloneOrigin). */
   appOrigin: (remote: string) => Promise<string | undefined>;
   log: (m: string) => void;
+  /** The identity the last apply wrote (JSON): the same one again changes nothing, so a settled member is not re-applied. */
+  lastIdentity?: string;
 }
 
 export type MemberGitResult =
   | { applied: false; reason: string }
-  | { applied: true; switched: string[] };
+  | { applied: true; switched: string[]; identity: string };
 
 /** The git checkouts in a home: directories holding `.git`, at most CHECKOUT_DEPTH down, skipping dot directories. */
 export function findCheckouts(home: string, depth = CHECKOUT_DEPTH): string[] {
@@ -105,27 +114,30 @@ export async function applyMemberGit(deps: MemberGitDeps): Promise<MemberGitResu
   // and commits pushed under it cannot be re-attributed, so this waits for the next try.
   const identity = await deps.identity();
   if (!identity.name || !identity.email) throw new Error("the account has no name and email to commit under");
+  const written = JSON.stringify(identity);
+  if (deps.lastIdentity === written) return { applied: false, reason: "unchanged" };
   const { memberGitScript } = await import("../browser/sharedHost.js");
   const out = await deps.runScript(memberGitScript(deps.user, identity, { keepExistingIdentity: true, replaceEmail: identity.replace_email }));
   if (!out.includes('"v":1')) throw new Error(`memberGitScript did not finish: ${out.slice(-300)}`);
   const switched = await switchCoveredOrigins(findCheckouts(deps.home), deps.appOrigin, deps.log);
-  return { applied: true, switched };
+  return { applied: true, switched, identity: written };
 }
 
 let settledFor: string | undefined;
+let settledIdentity: string | undefined;
 let running = false;
 let lastTryAt = 0;
 
 /**
  * The daemon's entry, called after every heartbeat: applies the member's git
- * once per process for this box's key, and again an hour after a failure.
+ * for this box's key, again an hour after a failure, and again when the account's identity changed (every ten minutes it is read).
  * Never throws and never blocks the beat.
  */
 export function ensureMemberGit(log: (m: string) => void, now = Date.now()): void {
   if (process.platform !== "linux" || running) return;
   const marker = readTeamHostMarker();
   const key = marker?.key;
-  if (!key || settledFor === key || now - lastTryAt < RETRY_MS) return;
+  if (!key || !memberGitDue(settledFor === key, lastTryAt, now)) return;
   running = true;
   lastTryAt = now;
   void applyMemberGit({
@@ -141,9 +153,11 @@ export function ensureMemberGit(log: (m: string) => void, now = Date.now()): voi
     },
     appOrigin: async (remote) => (await import("../cloud/gitCredential.js")).appCloneOrigin(remote),
     log,
+    lastIdentity: settledFor === key ? settledIdentity : undefined,
   })
     .then((r) => {
       settledFor = key;
+      if (r.applied) settledIdentity = r.identity;
       if (r.applied) log(`[MEMBER-GIT] git set up for this member${r.switched.length ? `; ${r.switched.length} origin(s) moved to https` : ""}`);
     })
     .catch((err) => log(`[MEMBER-GIT] failed, retrying in an hour: ${String(err).slice(0, 300)}`))
