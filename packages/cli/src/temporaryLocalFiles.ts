@@ -23,9 +23,8 @@
 // expired session on a write newer than its expiry, so a file that holds one holds work the server
 // never took. The newest message timestamp in the end of the file decides (temporaryMessageTime.ts):
 // Claude and Codex also write rows with no work in them on exit, and those must not keep the file for
-// good. A file with no readable message timestamp is judged by its mtime. A tombstone written before the server recorded the expiry
-// time has no `expired_at`: the bound is then taken from the delete time (writeCutoff), and
-// with neither the file is left.
+// good. A file with no readable message timestamp is judged by its mtime. A tombstone with no `last_message_at` (no message ever reached the
+// server, or the server could not date one) or no `expired_at` gives no bound, and the file is left (writeCutoff).
 
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -67,8 +66,10 @@ export interface FileDeps {
   claudeDirsUnreadable?: () => boolean;
   /** This machine's own record of which conversation a session id belongs to (the daemon's conversations.json): the entry for the id, `null` when there is none, "unreadable" when the record cannot be read. Without it nothing is proven and every file stays. */
   localConversation?: (sessionId: string) => { conversation: string | null } | "unreadable";
-  /** Whether this machine only guessed the link of the id to the conversation (a folder-only match, a lone new transcript, an entry restored from the server). A link that was guessed proves nothing. Without it nothing is proven and every file stays. */
-  guessedLink?: (sessionId: string, conversationId: string) => "guessed" | "none" | "unreadable";
+  /** Whether this machine KNOWS the id belongs to the conversation (provenLinks.ts: it assigned the id, or the agent runs in the pane it opened for the conversation). No entry, an entry for another conversation and a file that cannot be read all leave the files. Without it nothing is proven and every file stays. */
+  provenLink?: (sessionId: string, conversationId: string) => "proven" | "none" | "unreadable";
+  /** The session's files have been dealt with: its proof is not needed any more. */
+  forgetProven?: (sessionId: string) => void;
   codexHome: () => string;
   /** The folder of saved Codex profiles, each profile's home a folder in it. Its homes are searched like the machine's. Absent: none. */
   codexProfilesDir?: () => string;
@@ -103,24 +104,20 @@ export interface Cutoff {
   lastMessage?: true;
 }
 
-/** The time after which a write may hold work the server never took: the recorded expiry, less clock skew. A tombstone with no recorded expiry
- *  (one from before the server wrote it) gives no bound and the file is left: the delete time cannot stand in for it, since a purge that ran
- *  days late would put a file written well after the expiry before the bound. Delete now does not depend on this: it expires the session
- *  at once and the expiry is recorded with it (expireTemporary), so its tombstone always carries one.
- *
- *  When the tombstone holds the time of the last message the server took (`last_message_at`, a message's own timestamp: the machine's clock, like
- *  the file's rows, so no skew between the two), that time alone sets the bound: it plus TRAILING_ROWS_MS, never later than the expiry (a row
- *  written after the expiry is always left). The expiry less skew is not a floor then. A machine that was offline for the last 30 minutes of
+/** The time after which a write may hold work the server never took. It takes both the recorded expiry and the time of the last message the
+ *  server took (`last_message_at`, a message's own timestamp: the machine's clock, like the file's rows, so no skew between the two): that time
+ *  plus TRAILING_ROWS_MS, never later than the expiry (a row written after the expiry is always left). A tombstone without either gives no bound and
+ *  the file is left. Without a last message time the server holds nothing to compare the file with: a machine that never reached the server (offline
+ *  for the whole session) has a file full of work the server never took, and the expiry less skew would have deleted it. A message another machine wrote, or one dated by a clock ahead
+ *  of this one's, moves the bound later and towards deleting: the row names no machine, so that limit stands. A machine that was offline for the last 30 minutes of
  *  work has a newest message well past what the server took and before the expiry, and the floor would have deleted it. Rows an agent writes after
  *  its last message (exit rows, summaries, token counts, titles) are no work or come within two minutes: of 350 recent Claude and Codex transcripts
  *  on a working machine none had a timestamped row more than two minutes after its last message, and the Claude rows after it carry no timestamp.
- *  A row of an unknown type with a timestamp past the bound keeps its file, which is the safe side.
- *  Without the field (an older tombstone) the recorded expiry less the SERVER-to-machine clock skew is the bound. */
+ *  A row of an unknown type with a timestamp past the bound keeps its file, which is the safe side. */
 export function writeCutoff(info: SessionInfo): Cutoff | null {
   if (info.expired_at !== undefined) {
     const last = info.last_message_at;
     if (typeof last === "number" && Number.isFinite(last)) return { after: Math.min(last + TRAILING_ROWS_MS, info.expired_at), lastMessage: true };
-    return { after: info.expired_at - CLOCK_SKEW_MS };
   }
   return null;
 }
@@ -155,19 +152,20 @@ interface FileContext {
  *  leaves it. The server names the conversation it purged under the id, and the machine's conversations.json (the daemon's record of which
  *  conversation each session id synced into) must link the id to that same conversation. A tombstone with no conversation, an id with no entry
  *  and an id linked to another conversation leave the file for good: the files cannot be shown to be that session's own, and an id a kept or
- *  ordinary conversation took points at that one. A link the machine only guessed (guessed-links.json) proves nothing and leaves the file for good.
+ *  ordinary conversation took points at that one. The link must also be one the machine KNOWS (proven-links.json: it assigned the id, or the agent
+ *  runs in the pane it opened for the conversation): a link it merely holds, whatever way it was made, proves nothing and leaves the file for good.
  *  A record that cannot be read is tried again. Null: proven. */
-export function unprovenOwner(sessionId: string, info: SessionInfo, deps: Pick<FileDeps, "localConversation" | "guessedLink">): { action: "left" | "busy"; reason: string } | null {
+export function unprovenOwner(sessionId: string, info: SessionInfo, deps: Pick<FileDeps, "localConversation" | "provenLink">): { action: "left" | "busy"; reason: string } | null {
   if (!info.conversation_id) return { action: "left", reason: "the server's record names no conversation for this id, so nothing shows the file is the deleted session's own" };
   const local = deps.localConversation?.(sessionId);
   if (!local) return { action: "left", reason: "this machine has no way to tell which conversation the id belongs to, so nothing shows the file is the deleted session's own" };
   if (local === "unreadable") return { action: "busy", reason: "this machine's record of its sessions (conversations.json) cannot be read, so it is tried again" };
   if (local.conversation === null) return { action: "left", reason: "this machine's record of its sessions has no entry for the id, so nothing shows the file is the deleted session's own" };
   if (local.conversation !== info.conversation_id) return { action: "left", reason: "this machine's record links the id to another conversation than the deleted one" };
-  const guess = deps.guessedLink?.(sessionId, local.conversation);
-  if (!guess) return { action: "left", reason: "this machine has no way to tell whether the link of the id was only a guess, so nothing shows the file is the deleted session's own" };
-  if (guess === "unreadable") return { action: "busy", reason: "this machine's record of the links it only guessed cannot be read, so it is tried again" };
-  if (guess === "guessed") return { action: "left", reason: "this machine linked the id to the conversation on a guess (it never saw the process in the conversation's pane), so nothing shows the file is the deleted session's own" };
+  const proof = deps.provenLink?.(sessionId, local.conversation);
+  if (!proof) return { action: "left", reason: "this machine has no way to tell whether it knows the link of the id, so nothing shows the file is the deleted session's own" };
+  if (proof === "unreadable") return { action: "busy", reason: "this machine's record of the links it knows (proven-links.json) cannot be read, so it is tried again" };
+  if (proof === "none") return { action: "left", reason: "this machine never saw the id assigned to the conversation or its process in the conversation's pane, so nothing shows the file is the deleted session's own" };
   return null;
 }
 
@@ -183,7 +181,7 @@ export async function removeFile(root: string, file: string, agent: Agent, ctx: 
   let real: string;
   try { real = fs.realpathSync(file); } catch { return { agent, action: "refused", target: file, reason: "does not resolve" }; }
   if (!within(root, real)) return { agent, action: "refused", target: file, reason: "resolves outside the agent directory" };
-  if (!ctx.cutoff) return { agent, action: "left", target: file, reason: "expiry unknown, so it may hold work the server never took" };
+  if (!ctx.cutoff) return { agent, action: "left", target: file, reason: "the server holds no time for the last message (or no expiry), so the file may hold work the server never took" };
   // The last message decides; the file's mtime counts too when a row cannot be read or dated, or no message time can be found.
   const mtimeMs = Number(stat.mtimeNs / 1_000_000n);
   const written = lastWorkTime(file, agent === "codex" ? "codex" : "claude", mtimeMs);

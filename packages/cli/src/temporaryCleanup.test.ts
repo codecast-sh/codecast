@@ -56,7 +56,9 @@ type Page = Awaited<ReturnType<CleanupDeps["fetchPage"]>>;
 
 /** The server's list the way it arrives: expired ids first, then the deleted ones in two pages of their own. A request records its cursor. */
 function server(expired: string[], deleted: (string | { session_id: string; conversation_id?: string; agent_type?: string; expired_at?: number; deleted_at?: number; last_message_at?: number })[], opts: { fail?: () => boolean; cursors?: (string | null)[] } = {}) {
-  const rows = deleted.map((d) => (typeof d === "string" ? { session_id: d, conversation_id: CONV, deleted_at: 98, expired_at: EXPIRED_AFTER } : { conversation_id: CONV, deleted_at: 98, expired_at: EXPIRED_AFTER, ...d }));
+  // The server holds a last message where the old expiry-less-skew bound sat, unless the row names `last_message_at` itself.
+  const withLast = <T extends { expired_at?: number }>(row: T) => (row.expired_at !== undefined && !("last_message_at" in row) ? { ...row, last_message_at: row.expired_at - 7 * 60_000 } : row);
+  const rows = deleted.map((d) => withLast(typeof d === "string" ? { session_id: d, conversation_id: CONV, deleted_at: 98, expired_at: EXPIRED_AFTER } : { conversation_id: CONV, deleted_at: 98, expired_at: EXPIRED_AFTER, ...d }));
   const half = Math.ceil(rows.length / 2);
   return async (cursor: string | null): Promise<Page> => {
     opts.cursors?.push(cursor);
@@ -73,7 +75,7 @@ function setup(fetchPage: CleanupDeps["fetchPage"], extra: Partial<CleanupDeps["
   const deps: CleanupDeps = {
     signedIn: async () => true,
     fetchPage,
-    files: { localConversation: () => ({ conversation: CONV }), guessedLink: () => "none", claudeConfigDirs: () => [claude], codexHome: () => codex, isRunning: () => false, isHeld: async () => false, opencodeRunning: async () => false, ...extra },
+    files: { localConversation: () => ({ conversation: CONV }), provenLink: () => "proven", claudeConfigDirs: () => [claude], codexHome: () => codex, isRunning: () => false, isHeld: async () => false, opencodeRunning: async () => false, ...extra },
     log: (line) => lines.push(line),
     now: () => clock,
     ...more,
@@ -160,7 +162,7 @@ describe("the daemon cleanup", () => {
     const { deps, lines } = setup(server([], [{ session_id: DELETED, expired_at: expiredAt }]));
     expect(await runTemporaryCleanup(deps)).toMatchObject({ deleted: 0, left: 1 });
     expect(fs.existsSync(file)).toBe(true);
-    expect(lines.some((l) => l.startsWith("left claude") && l.includes("after the session expired"))).toBe(true);
+    expect(lines.some((l) => l.startsWith("left claude") && l.includes("newer than the last one the server held"))).toBe(true);
   });
 
   test("a session of an agent this cleanup does not handle is logged as left, and a Claude file with its exact id still goes", async () => {
@@ -201,7 +203,7 @@ describe("the daemon cleanup", () => {
   test("an unreachable server keeps the saved list gating the sync, and deletes no file: the list may name an id a live session took since", async () => {
     const file = transcript(DELETED);
     const second = transcript(EXPIRED);
-    applyServerTombstones({ deleted: [{ session_id: DELETED, deleted_at: 98, expired_at: EXPIRED_AFTER }] });
+    applyServerTombstones({ deleted: [{ session_id: DELETED, deleted_at: 98, expired_at: EXPIRED_AFTER, last_message_at: EXPIRED_AFTER - 7 * 60_000 }] });
     const down = setup(async () => { throw new Error("offline"); });
     expect(await runTemporaryCleanup(down.deps)).toEqual({ refreshed: false, deleted: 0, left: 0, waiting: 0 });
     expect(isDeletedTombstone(DELETED)).toBe(true);
@@ -215,7 +217,7 @@ describe("the daemon cleanup", () => {
 
   test("a list that never ends is not read as a finished one: nothing is pruned and no file goes", async () => {
     const file = transcript(DELETED);
-    applyServerTombstones({ deleted: [{ session_id: DELETED, deleted_at: 98, expired_at: EXPIRED_AFTER }] });
+    applyServerTombstones({ deleted: [{ session_id: DELETED, deleted_at: 98, expired_at: EXPIRED_AFTER, last_message_at: EXPIRED_AFTER - 7 * 60_000 }] });
     let pages = 0;
     const endless = setup(async () => { pages++; return { expired: [], deleted: [], next: JSON.stringify({ source: "deleted", cursor: `p${pages}` }) } as Page; });
     expect(await runTemporaryCleanup(endless.deps)).toEqual({ refreshed: false, deleted: 0, left: 0, waiting: 0 });
@@ -227,7 +229,7 @@ describe("the daemon cleanup", () => {
 
   test("an id the server stopped listing (an ordinary session took it) is not touched, and its transcript syncs again", async () => {
     const file = transcript(DELETED);
-    applyServerTombstones({ deleted: [{ session_id: DELETED, deleted_at: 98, expired_at: EXPIRED_AFTER }] });
+    applyServerTombstones({ deleted: [{ session_id: DELETED, deleted_at: 98, expired_at: EXPIRED_AFTER, last_message_at: EXPIRED_AFTER - 7 * 60_000 }] });
     expect(await runTemporaryCleanup(setup(server([], [])).deps)).toMatchObject({ refreshed: true, deleted: 0 });
     expect(fs.existsSync(file)).toBe(true);
     expect(isDeletedTombstone(DELETED)).toBe(false);
@@ -304,7 +306,7 @@ describe("a tombstone with no recorded expiry time", () => {
     const { deps, lines } = setup(server([], [{ session_id: DELETED, expired_at: undefined, deleted_at: clock - 3_600_000 }]));
     expect(await runTemporaryCleanup(deps)).toMatchObject({ deleted: 0, left: 1 });
     expect(fs.existsSync(file)).toBe(true);
-    expect(lines.some((l) => l.startsWith("left claude") && l.includes("expiry unknown"))).toBe(true);
+    expect(lines.some((l) => l.startsWith("left claude") && l.includes("no time for the last message"))).toBe(true);
   });
 });
 

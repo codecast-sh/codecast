@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { CLOCK_SKEW_MS, RECENT_WRITE_MS, createRemover, type FileDeps, type SessionInfo } from "./temporaryLocalFiles.js";
+import { CLOCK_SKEW_MS, RECENT_WRITE_MS, TRAILING_ROWS_MS, createRemover, type FileDeps, type SessionInfo } from "./temporaryLocalFiles.js";
 import type { OpencodeStore } from "./temporaryOpencode.js";
 
 // Every store here is a SQLite file in a temp dir, read by the real code. The `opencode` command is a stub that
@@ -50,12 +50,14 @@ beforeEach(() => {
 const EXPIRED: SessionInfo = { expired_at: Date.now() - RECENT_WRITE_MS, conversation_id: "conv-purged" };
 const touch = (file: string, id: string, at: number) => { const db = new Database(file); db.run("UPDATE session SET time_updated = ? WHERE id = ?", [at, id]); db.close(); };
 
+/** What the tests mean by a tombstone with an expiry: the server holds a last message exactly where the old expiry-less-skew bound sat, unless the test names `last_message_at` itself (undefined included). */
+const withLast = (info: SessionInfo): SessionInfo => (info.expired_at !== undefined && !("last_message_at" in info) ? { ...info, last_message_at: info.expired_at - CLOCK_SKEW_MS - TRAILING_ROWS_MS } : info);
 function run(extra: Partial<FileDeps> = {}, info: SessionInfo = EXPIRED) {
   const calls: string[][] = [];
   const stores = (): OpencodeStore[] => [{ path: machine, profile: null }, { path: profile, profile: "work" }];
   const deps: FileDeps = {
     localConversation: () => ({ conversation: "conv-purged" }),
-    guessedLink: () => "none",
+    provenLink: () => "proven",
     claudeConfigDirs: () => [],
     codexHome: () => path.join(scratch, "no-codex"),
     isRunning: () => false,
@@ -72,7 +74,7 @@ function run(extra: Partial<FileDeps> = {}, info: SessionInfo = EXPIRED) {
     },
     ...extra,
   };
-  return { calls, remove: () => createRemover(deps).remove(OC, { conversation_id: "conv-purged", ...info }) };
+  return { calls, remove: () => createRemover(deps).remove(OC, withLast({ conversation_id: "conv-purged", ...info })) };
 }
 
 describe("an OpenCode session of the machine store", () => {
@@ -231,7 +233,7 @@ describe("a session written after the expiry holds work the server never took", 
   test("no known expiry or delete time leaves the session, and the command never runs", async () => {
     addSession(machine, OC);
     const { calls, remove } = run({}, {});
-    expect(await remove()).toEqual([expect.objectContaining({ agent: "opencode", action: "left", reason: expect.stringContaining("expiry unknown") })]);
+    expect(await remove()).toEqual([expect.objectContaining({ agent: "opencode", action: "left", reason: expect.stringContaining("no time for the last message") })]);
     expect(calls).toEqual([]);
     expect(has(machine, OC)).toBe(true);
   });
@@ -240,7 +242,7 @@ describe("a session written after the expiry holds work the server never took", 
     const expiredAt = Date.now() - 10 * RECENT_WRITE_MS;
     const info = { expired_at: expiredAt };
     addSession(machine, OC, { updated: expiredAt + 60_000 });
-    expect(await run({}, info).remove()).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("after the session expired") })]);
+    expect(await run({}, info).remove()).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("newer than the last one the server held") })]);
     // 23 hours after the expiry, the case the review reproduced.
     touch(machine, OC, expiredAt + 23 * 3_600_000 - RECENT_WRITE_MS);
     const late = run({}, { expired_at: expiredAt - 24 * 3_600_000 });
@@ -267,7 +269,7 @@ describe("a session written after the expiry holds work the server never took", 
     const deletedAt = Date.now() - 2 * RECENT_WRITE_MS;
     addSession(machine, OC, { updated: deletedAt - 3 * 24 * 3_600_000 });
     const { calls, remove } = run({}, { deleted_at: deletedAt });
-    expect(await remove()).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("expiry unknown") })]);
+    expect(await remove()).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("no time for the last message") })]);
     expect(calls).toEqual([]);
     expect(has(machine, OC)).toBe(true);
   });
@@ -324,8 +326,8 @@ describe("Delete now soon after a message: the last message the server held boun
 
   test("a session written a few seconds after the last message the server held is deleted, and left without that time", async () => {
     addSession(machine, OC, { updated: lastMessage + 30_000 });
-    const without = run({}, { expired_at: expiredAt });
-    expect(await without.remove()).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("written after the session expired") })]);
+    const without = run({}, { expired_at: expiredAt, last_message_at: undefined });
+    expect(await without.remove()).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("no time for the last message") })]);
     expect(without.calls).toEqual([]);
     const withTime = run({}, { expired_at: expiredAt, last_message_at: lastMessage });
     expect(await withTime.remove()).toEqual([expect.objectContaining({ action: "deleted" })]);
@@ -363,15 +365,15 @@ describe("the machine's own record has to prove the OpenCode session is the dele
     expect(calls).toEqual([]);
   });
 
-  test("a link the machine only guessed leaves it, a guess record that cannot be read waits, and the command never runs", async () => {
+  test("a link the machine does not know leaves it, a record that cannot be read waits, and the command never runs", async () => {
     addSession(machine, OC);
-    const guessed = run({ guessedLink: () => "guessed" });
-    expect(await guessed.remove()).toEqual([expect.objectContaining({ agent: "opencode", action: "left", reason: expect.stringContaining("on a guess") })]);
-    const unreadable = run({ guessedLink: () => "unreadable" });
-    expect(await unreadable.remove()).toEqual([expect.objectContaining({ agent: "opencode", action: "busy", reason: expect.stringContaining("guessed") })]);
-    const none = run({ guessedLink: undefined });
+    const unknown = run({ provenLink: () => "none" });
+    expect(await unknown.remove()).toEqual([expect.objectContaining({ agent: "opencode", action: "left", reason: expect.stringContaining("never saw the id assigned") })]);
+    const unreadable = run({ provenLink: () => "unreadable" });
+    expect(await unreadable.remove()).toEqual([expect.objectContaining({ agent: "opencode", action: "busy", reason: expect.stringContaining("proven-links.json") })]);
+    const none = run({ provenLink: undefined });
     expect(await none.remove()).toEqual([expect.objectContaining({ agent: "opencode", action: "left" })]);
-    expect([...guessed.calls, ...unreadable.calls, ...none.calls]).toEqual([]);
+    expect([...unknown.calls, ...unreadable.calls, ...none.calls]).toEqual([]);
     expect(has(machine, OC)).toBe(true);
   });
 

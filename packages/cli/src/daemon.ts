@@ -10581,7 +10581,7 @@ function saveConversationCache(cache: ConversationCache): void {
     const stat = fs.statSync(cacheFile);
     conversationCacheMemo = { data: cache, mtimeMs: stat.mtimeMs, size: stat.size };
     // Sessions the cache gains belong to their conversation's server: pinned now, nothing on a single-server machine (servers/boot.ts).
-    void import("./servers/boot.js").then((m) => m.pinCachedSessions(cache)).catch(() => {});
+    void import("./servers/boot.js").then((m) => m.pinCachedSessions(cache)).catch(() => {}); void import("./provenLinks.js").then((m) => m.dropMovedLinks(cache)).catch(() => {});
   } catch {
     conversationCacheMemo = null;
   }
@@ -14446,7 +14446,7 @@ async function processOpencodeSessionPass(
         });
       }
 
-      if (matchedStartedConversation && await import("./localConversationMap.js").then((m) => m.markGuessedLink(sessionId, matchedStartedConversation!)).then(() => true, () => false)) { // matched by folder alone: a guess, recorded before the link
+      if (matchedStartedConversation) {
         conversationId = matchedStartedConversation;
         const tmuxEntry = startedSessionTmux.get(matchedStartedConversation);
         conversationCache[sessionId] = conversationId;
@@ -14712,7 +14712,7 @@ async function matchStartedStub(client: AgentClientId, sessionId: string, projec
   if (entries.length === 0) return null;
   const assigned = matchStartedConversation(entries, { sessionId });
   if (assigned) {
-    log(`Matched ${client} session ${sessionId.slice(0, 8)} to conversation ${assigned.slice(0, 12)} via assigned session id`);
+    log(`Matched ${client} session ${sessionId.slice(0, 8)} to conversation ${assigned.slice(0, 12)} via assigned session id`); void import("./provenLinks.js").then((m) => m.recordProvenLink(sessionId, assigned)).catch(() => {}); // the daemon assigned the id
     return { conversationId: assigned };
   }
   const proc = await findSessionProcess(sessionId, client).catch(() => null);
@@ -14728,8 +14728,8 @@ async function matchStartedStub(client: AgentClientId, sessionId: string, projec
     }
   }
   const conversationId = matchStartedConversation(entries, { sessionId: client === "claude" ? sessionId : undefined, tmuxSessionName, projectPath: proc ? null : projectPath });
-  if (!conversationId || (!tmuxSessionName && !(await import("./localConversationMap.js").then((m) => m.markGuessedLink(sessionId, conversationId)).then(() => true, () => false)))) return null; // a folder-only match is a guess: recorded before the link, and no link when it cannot be
-  log(`Matched ${client} session ${sessionId.slice(0, 8)} to conversation ${conversationId.slice(0, 12)} via ${tmuxSessionName ? `tmux ${tmuxSessionName}` : "projectPath fallback"}`);
+  if (!conversationId) return null;
+  log(`Matched ${client} session ${sessionId.slice(0, 8)} to conversation ${conversationId.slice(0, 12)} via ${tmuxSessionName ? `tmux ${tmuxSessionName}` : "projectPath fallback"}`); if (tmuxSessionName && !proc?.byFolder) void import("./provenLinks.js").then((m) => m.recordProvenLink(sessionId, conversationId)).catch(() => {}); // the agent runs in the pane this daemon opened for the conversation (a match by folder and start time is no proof)
   return { conversationId };
 }
 
@@ -15059,7 +15059,7 @@ interface ClaudeSessionInfo {
   pid: number;
   tty: string;
   sessionId: string;
-  termProgram?: string;
+  termProgram?: string; byFolder?: boolean; // byFolder: found by its folder and start time, which is a guess
 }
 
 function normalizeTty(tty: string): string {
@@ -15817,7 +15817,7 @@ async function findSessionProcessImpl(sessionId: string, agentType: AgentClientI
             });
 
             if (unclaimed.length === 1) {
-              const result = { pid: unclaimed[0].pid, tty: unclaimed[0].tty, sessionId };
+              const result = { pid: unclaimed[0].pid, tty: unclaimed[0].tty, sessionId, byFolder: true };
               cacheSessionProcess(sessionId, result);
               log(`Found session ${shortId(sessionId)} via CWD match: pid=${unclaimed[0].pid}, cwd=${projectCwd}`);
               return result;
@@ -15840,7 +15840,7 @@ async function findSessionProcessImpl(sessionId: string, agentType: AgentClientI
               }
 
               if (bestCandidate && bestDelta < 300_000) {
-                const result = { pid: bestCandidate.pid, tty: bestCandidate.tty, sessionId };
+                const result = { pid: bestCandidate.pid, tty: bestCandidate.tty, sessionId, byFolder: true };
                 cacheSessionProcess(sessionId, result);
                 log(`Found session ${shortId(sessionId)} via CWD+timing match: pid=${bestCandidate.pid}, delta=${Math.round(bestDelta / 1000)}s`);
                 return result;
@@ -24906,7 +24906,7 @@ async function discoverAndLinkSession(
     // Fall back to single candidate only if process wasn't found at all —
     // if it was found in a different tmux session, it belongs to another conversation
     if (!linkedSessionId && candidates.length === 1 && !foundInOtherTmux) {
-      linkedSessionId = await import("./localConversationMap.js").then((m) => m.markGuessedLink(candidates[0], conversationId)).then(() => candidates[0], () => null); // a guess: recorded before the link, and no link when it cannot be
+      linkedSessionId = candidates[0];
     }
     if (linkedSessionId) {
       await link(linkedSessionId, "JSONL discovery");
@@ -25034,7 +25034,7 @@ interface CachedProcessInfo {
   pid: number;
   tty: string;
   tmuxTarget?: string;
-  termProgram?: string;
+  termProgram?: string; byFolder?: boolean;
   lastVerified: number;
   // When this mapping was FILLED (not last revalidated): the reference point a
   // newer hook-written registry registration supersedes (see
@@ -25102,7 +25102,7 @@ export function cacheSessionProcess(sessionId: string, info: ClaudeSessionInfo, 
     pid: info.pid,
     tty: info.tty,
     tmuxTarget,
-    termProgram,
+    termProgram, byFolder: info.byFolder ?? (prior?.pid === info.pid ? prior.byFolder : undefined),
     lastVerified: Date.now(),
     filledAt: Date.now(),
   });
@@ -25152,7 +25152,7 @@ export async function getCachedSessionProcess(sessionId: string): Promise<Claude
     cached.lastVerified = Date.now();
   }
   if (!cached.tty) cached.tty = await ttyOfPid(cached.pid);
-  return { pid: cached.pid, tty: cached.tty, sessionId, termProgram: cached.termProgram };
+  return { pid: cached.pid, tty: cached.tty, sessionId, termProgram: cached.termProgram, byFolder: cached.byFolder };
 }
 
 async function validateProcessCache(): Promise<void> {

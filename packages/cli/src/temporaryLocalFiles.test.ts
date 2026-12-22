@@ -33,11 +33,13 @@ const transcript = (id = ID, project = "proj") => put(path.join(world.claude, "p
 const rollout = (id = ID) => put(path.join(world.codex, "sessions", "2026", "12", "21", `rollout-2026-12-21T10-00-00-${id}.jsonl`));
 
 function deps(extra: Partial<FileDeps> = {}): FileDeps {
-  return { localConversation: () => ({ conversation: CONV }), guessedLink: () => "none", claudeConfigDirs: () => [world.claude], codexHome: () => world.codex, codexProfilesDir: () => world.profiles, isRunning: () => false, isHeld: async () => false, opencodeRunning: async () => false, ...extra };
+  return { localConversation: () => ({ conversation: CONV }), provenLink: () => "proven", claudeConfigDirs: () => [world.claude], codexHome: () => world.codex, codexProfilesDir: () => world.profiles, isRunning: () => false, isHeld: async () => false, opencodeRunning: async () => false, ...extra };
 }
 /** A session that expired after its files were last written (they are 20 minutes old), the way a recorded tombstone says so. */
 const EXPIRED_AFTER_WRITES: SessionInfo = { expired_at: Date.now() - RECENT_WRITE_MS, conversation_id: CONV };
-const remove = (id: string, extra: Partial<FileDeps> = {}, info: SessionInfo = {}) => createRemover(deps(extra)).remove(id, { ...EXPIRED_AFTER_WRITES, ...info });
+/** What the tests mean by a tombstone with an expiry: the server holds a last message exactly where the old expiry-less-skew bound sat, unless the test names `last_message_at` itself (undefined included). */
+const withLast = (info: SessionInfo): SessionInfo => (info.expired_at !== undefined && !("last_message_at" in info) ? { ...info, last_message_at: info.expired_at - CLOCK_SKEW_MS - TRAILING_ROWS_MS } : info);
+const remove = (id: string, extra: Partial<FileDeps> = {}, info: SessionInfo = {}) => createRemover(deps(extra)).remove(id, withLast({ ...EXPIRED_AFTER_WRITES, ...info }));
 
 describe("a deleted session's own files go", () => {
   test("the Claude transcript and the Codex rollout are deleted, and another session's files stay", async () => {
@@ -382,7 +384,7 @@ describe("a file written after the session expired holds work the server never t
     fs.utimesSync(before, new Date(expiredAt - 2 * CLOCK_SKEW_MS), new Date(expiredAt - 2 * CLOCK_SKEW_MS));
     const out = await remove(ID, {}, { expired_at: expiredAt });
     expect(out).toEqual(expect.arrayContaining([
-      expect.objectContaining({ agent: "claude", action: "left", reason: expect.stringContaining("after the session expired") }),
+      expect.objectContaining({ agent: "claude", action: "left", reason: expect.stringContaining("newer than the last one the server held") }),
       expect.objectContaining({ agent: "codex", action: "deleted" }),
     ]));
     expect(fs.existsSync(after)).toBe(true);
@@ -410,7 +412,7 @@ describe("a tombstone written before the server recorded the expiry time", () =>
     setMtime(rolled, deletedAt - 30 * 24 * 3_600_000);
     const out = await createRemover(deps()).remove(ID, { conversation_id: CONV, deleted_at: deletedAt });
     expect(out.map((o) => `${o.agent}:${o.action}`).sort()).toEqual(["claude:left", "codex:left"]);
-    expect(out[0].reason).toContain("expiry unknown");
+    expect(out[0].reason).toContain("no time for the last message");
     expect(fs.existsSync(old) && fs.existsSync(rolled)).toBe(true);
   });
 
@@ -418,14 +420,15 @@ describe("a tombstone written before the server recorded the expiry time", () =>
     const expiredAt = Date.now() - 4 * 24 * 3_600_000;
     const late = transcript();
     setMtime(late, expiredAt + 2 * 3_600_000);
-    expect(await createRemover(deps()).remove(ID, { conversation_id: CONV, deleted_at: expiredAt + 3 * 24 * 3_600_000 })).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("expiry unknown") })]);
+    expect(await createRemover(deps()).remove(ID, { conversation_id: CONV, deleted_at: expiredAt + 3 * 24 * 3_600_000 })).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("no time for the last message") })]);
     expect(fs.existsSync(late)).toBe(true);
-    // The same file with the expiry recorded is left too, since it was written after it.
-    expect(await createRemover(deps()).remove(ID, { conversation_id: CONV, expired_at: expiredAt, deleted_at: expiredAt + 3 * 24 * 3_600_000 })).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("written after the session expired") })]);
+    // The expiry without a last message time is no bound either, and with the time the file is left for being written after it.
+    expect(await createRemover(deps()).remove(ID, { conversation_id: CONV, expired_at: expiredAt, deleted_at: expiredAt + 3 * 24 * 3_600_000 })).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("no time for the last message") })]);
+    expect(await createRemover(deps()).remove(ID, withLast({ conversation_id: CONV, expired_at: expiredAt, deleted_at: expiredAt + 3 * 24 * 3_600_000 }))).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("newer than the last one the server held") })]);
   });
 
-  test("a recorded expiry time is the only bound, whatever the delete time says", () => {
-    expect(writeCutoff({ expired_at: 1_000_000, deleted_at: 9_999_999_999 })).toEqual({ after: 1_000_000 - CLOCK_SKEW_MS });
+  test("an expiry time alone is no bound, whatever the delete time says: the last message time is needed too", () => {
+    expect(writeCutoff({ expired_at: 1_000_000, deleted_at: 9_999_999_999 })).toBeNull();
     expect(writeCutoff({ deleted_at: 5_000_000_000 })).toBeNull();
   });
 
@@ -433,7 +436,7 @@ describe("a tombstone written before the server recorded the expiry time", () =>
     const t = transcript();
     const r = rollout();
     const out = await createRemover(deps()).remove(ID, { conversation_id: CONV });
-    expect(out).toEqual([expect.objectContaining({ agent: "claude", action: "left", reason: expect.stringContaining("expiry unknown") }), expect.objectContaining({ agent: "codex", action: "left", reason: expect.stringContaining("expiry unknown") })]);
+    expect(out).toEqual([expect.objectContaining({ agent: "claude", action: "left", reason: expect.stringContaining("no time for the last message") }), expect.objectContaining({ agent: "codex", action: "left", reason: expect.stringContaining("no time for the last message") })]);
     expect(fs.existsSync(t) && fs.existsSync(r)).toBe(true);
     expect(await createRemover(deps()).remove(ID, { conversation_id: CONV })).toEqual(out);
   });
@@ -565,7 +568,7 @@ describe("the last message decides whether the file holds work the server never 
 
     test(`${kind}: a message written after the expiry keeps the file`, async () => {
       const file = fileOf(kind, rowsOf[kind](expiredAt + 60_000, expiredAt + 120_000));
-      expect(await remove(ID, {}, { expired_at: expiredAt })).toEqual([expect.objectContaining({ agent: kind, action: "left", reason: expect.stringContaining("after the session expired") })]);
+      expect(await remove(ID, {}, { expired_at: expiredAt })).toEqual([expect.objectContaining({ agent: kind, action: "left", reason: expect.stringContaining("newer than the last one the server held") })]);
       expect(fs.existsSync(file)).toBe(true);
     });
 
@@ -628,7 +631,7 @@ describe("Delete now soon after a message: the last message the server held boun
   test("a session deleted a minute after its last message is cleaned up: the rows after the message are inside the allowance", async () => {
     const file = claudeFile(user(lastMessage), trailing(lastMessage + 30_000));
     // Without the time of the last message the file is newer than the expiry less its skew: left, as before.
-    expect(await remove(ID, {}, { expired_at: expiredAt })).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("written after the session expired") })]);
+    expect(await remove(ID, {}, { expired_at: expiredAt })).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("newer than the last one the server held") })]);
     expect(fs.existsSync(file)).toBe(true);
     expect(await remove(ID, {}, { expired_at: expiredAt, last_message_at: lastMessage })).toEqual([expect.objectContaining({ action: "deleted" })]);
     expect(fs.existsSync(file)).toBe(false);
@@ -662,16 +665,15 @@ describe("Delete now soon after a message: the last message the server held boun
     expect(fs.existsSync(file)).toBe(false);
   });
 
-  test("the bound: the last message plus the allowance, never past the expiry, and the expiry less skew alone without the field", () => {
-    const base = expiredAt - CLOCK_SKEW_MS;
-    expect(writeCutoff({ expired_at: expiredAt })).toEqual({ after: base });
+  test("the bound: the last message plus the allowance, never past the expiry, and no bound at all without the field", () => {
+    expect(writeCutoff({ expired_at: expiredAt })).toBeNull();
     expect(writeCutoff({ expired_at: expiredAt, last_message_at: expiredAt - 4 * 60_000 })).toEqual({ after: expiredAt - 4 * 60_000 + TRAILING_ROWS_MS, lastMessage: true });
     expect(writeCutoff({ expired_at: expiredAt, last_message_at: lastMessage })).toEqual({ after: expiredAt, lastMessage: true });
     expect(writeCutoff({ expired_at: expiredAt, last_message_at: expiredAt + 60_000 })).toEqual({ after: expiredAt, lastMessage: true });
     // An old last message sets the bound by itself, below the expiry less skew.
     const old = expiredAt - 3 * 60 * 60_000;
     expect(writeCutoff({ expired_at: expiredAt, last_message_at: old })).toEqual({ after: old + TRAILING_ROWS_MS, lastMessage: true });
-    expect(writeCutoff({ expired_at: expiredAt, last_message_at: Number.NaN })).toEqual({ after: base });
+    expect(writeCutoff({ expired_at: expiredAt, last_message_at: Number.NaN })).toBeNull();
     // Without an expiry the field is no bound at all: nothing can be named, and the file is left.
     expect(writeCutoff({ deleted_at: 5_000_000_000, last_message_at: 4_999_000_000 })).toBeNull();
   });
@@ -707,7 +709,7 @@ describe("a Codex profile's home holds copies of a thread, and they go like the 
     expect(fs.existsSync(held)).toBe(true);
     const late = put(path.join(world.profiles, "late", "sessions", `rollout-2026-12-21T10-00-00-${ID}.jsonl`), `${JSON.stringify({ timestamp: new Date().toISOString(), type: "response_item", payload: { type: "message", role: "user", content: [] } })}\n`);
     fs.rmSync(held);
-    expect(await remove(ID)).toEqual([expect.objectContaining({ action: "left", target: late, reason: expect.stringContaining("written after the session expired") })]);
+    expect(await remove(ID)).toEqual([expect.objectContaining({ action: "left", target: late, reason: expect.stringContaining("newer than the last one the server held") })]);
   });
 
   test("a running agent for the session holds the profile copies too", async () => {

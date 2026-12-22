@@ -43,56 +43,6 @@ export function localConversationEntry(sessionId: string): { conversation: strin
   }
 }
 
-// ── Links this machine only guessed ─────────────────────────────────────────
-// conversations.json says which conversation a session id belongs to, and the cleanup of a deleted temporary session takes that as proof the
-// session's files were that conversation's own. Most links are proven: the daemon assigned the id, matched the pane, started or resumed that
-// exact id, or minted the conversation from the transcript itself. A few are guesses (a started session matched to a transcript by its folder
-// alone, a lone new transcript in a folder, an entry restored from the server for a live session). A guess is recorded here, in a file beside
-// conversations.json, before the link is made, and the cleanup leaves the files of a guessed id. The file holds the conversation each id was
-// last guessed to belong to.
-const GUESSED_FILE = "guessed-links.json";
-
-/** Whether the link of a session id to a conversation was a guess. A file that is there and cannot be read or parsed is "unreadable", never "none". */
-export function guessedLinkState(sessionId: string, conversationId: string, configDir = defaultConfigDir()): "guessed" | "none" | "unreadable" {
-  let text: string;
-  try { text = fs.readFileSync(path.join(configDir, GUESSED_FILE), "utf-8"); } catch (err) {
-    const code = (err as NodeJS.ErrnoException)?.code;
-    return code === "ENOENT" || code === "ENOTDIR" ? "none" : "unreadable";
-  }
-  try {
-    const parsed: unknown = JSON.parse(text);
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return "unreadable";
-    if (!Object.hasOwn(parsed, sessionId)) return "none";
-    const value = (parsed as Record<string, unknown>)[sessionId];
-    // Anything but another conversation's name is read as a guess: the safe side.
-    return typeof value === "string" && value !== conversationId ? "none" : "guessed";
-  } catch {
-    return "unreadable";
-  }
-}
-
-/** Record that a session id is about to be linked to a conversation on a guess. Call it before the link is written, and make the link only when it
- *  returns: it throws when the mark cannot be written, and a file already there that cannot be read is never overwritten (the marks in it
- *  would be lost). Atomic, so a reader never sees half a file. */
-export function markGuessedLink(sessionId: string, conversationId: string, configDir = defaultConfigDir()): void {
-  const file = path.join(configDir, GUESSED_FILE);
-  let marks: Record<string, unknown> = {};
-  try {
-    const parsed: unknown = JSON.parse(fs.readFileSync(file, "utf-8"));
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new Error(`${GUESSED_FILE} is not a map`);
-    marks = parsed as Record<string, unknown>;
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException)?.code;
-    if (code !== "ENOENT") throw err;
-  }
-  if (marks[sessionId] === conversationId) return;
-  marks[sessionId] = conversationId;
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.mkdirSync(configDir, { recursive: true });
-  fs.writeFileSync(tmp, JSON.stringify(marks), { mode: 0o600 });
-  fs.renameSync(tmp, file);
-}
-
 /** What the server said about one session the last time something asked
  *  (/cli/session-links): its conversation, and whether its team can read it. */
 export interface CachedSessionLink {

@@ -110,7 +110,7 @@ export async function runTemporaryCleanup(deps: CleanupDeps): Promise<CleanupRes
       result.waiting++;
       markBusy(id, now());
     } else if (!outcomes.length) markNotFound(id, now());
-    else markHandled(id, now());
+    else { markHandled(id, now()); deps.files.forgetProven?.(id); }
   }
   return result;
 }
@@ -183,7 +183,8 @@ export async function realCleanupDeps(probes: { psLines?: () => Promise<string |
     import("./remote/convexClient.js"),
   ]);
   const { defaultConfigDir } = await import("./config/configDir.js");
-  const { localConversationEntry, guessedLinkState } = await import("./localConversationMap.js");
+  const { localConversationEntry } = await import("./localConversationMap.js");
+  const { provenLinkState, forgetProvenLink } = await import("./provenLinks.js");
   const clientOf = probes.client ?? (() => convexClient({ timeoutMs: 30_000 }));
   const { registeredOpencodeStores, opencodeDbPath } = await import("./opencodeStorage.js");
   const isRunning = createIsRunning({
@@ -209,7 +210,8 @@ export async function realCleanupDeps(probes: { psLines?: () => Promise<string |
       claudeDirsUnreadable: () => claudeConfigDirsChecked().unreadable,
       // The proof a file is the deleted session's own: the machine's own record of which conversation each session id synced into.
       localConversation: (id) => localConversationEntry(id),
-      guessedLink: (id, conversation) => guessedLinkState(id, conversation),
+      provenLink: (id, conversation) => provenLinkState(id, conversation),
+      forgetProven: forgetProvenLink,
       codexHome: () => machineCodexHome(),
       // Where codexAccounts.ts keeps each saved profile's home (`codex-accounts/<name>`), which a thread copied for resume (codexThreadHome.ts) also lands in.
       codexProfilesDir: () => path.join(defaultConfigDir(), "codex-accounts"),

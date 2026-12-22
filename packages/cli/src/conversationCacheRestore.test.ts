@@ -1,12 +1,5 @@
-import { afterAll, describe, expect, test } from "bun:test";
-import * as fs from "node:fs";
-import * as path from "node:path";
+import { describe, expect, test } from "bun:test";
 import { restoreMissingConversations } from "./conversationCacheRestore.js";
-import { guessedLinkState } from "./localConversationMap.js";
-import { isolateCodecastDir } from "./test-helpers/codecastDir.js";
-
-const isolated = isolateCodecastDir("restore-conversations-");
-afterAll(() => isolated.restore());
 
 describe("restoreMissingConversations", () => {
   const isLive = (id: string) => id === "s-live" || id === "s-mapped";
@@ -30,16 +23,5 @@ describe("restoreMissingConversations", () => {
     const rows = [{ session_id: "s-gone", conversation_id: "jx7gone" }, { session_id: "s-live" }];
     expect(restoreMissingConversations(rows, cache, isLive)).toBe(0);
     expect(cache).toEqual({});
-  });
-
-  test("a restored entry is a link this machine never saw made: it is recorded as a guess, and a mark that cannot be written leaves the row out", () => {
-    const cache: Record<string, string> = {};
-    expect(restoreMissingConversations([{ session_id: "s-live", conversation_id: "jx7live" }], cache, isLive)).toBe(1);
-    expect(guessedLinkState("s-live", "jx7live")).toBe("guessed");
-    fs.writeFileSync(path.join(isolated.dir, "guessed-links.json"), "{ not json");
-    const other: Record<string, string> = {};
-    expect(restoreMissingConversations([{ session_id: "s-mapped", conversation_id: "jx7other" }], other, isLive)).toBe(0);
-    expect(other).toEqual({});
-    fs.rmSync(path.join(isolated.dir, "guessed-links.json"));
   });
 });

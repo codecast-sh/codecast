@@ -87,7 +87,7 @@ export async function deleteOpencodeSession(id: string, deps: Pick<FileDeps, "op
   if (profile) return { agent, action: "left", target: storeName(profile.store), reason: "a profile store belongs to its profile and is not touched" };
   const machine = holding[0];
   if (machine.children) return { agent, action: "left", target: storeName(machine.store), reason: "the session has child sessions and the delete command would remove them too" };
-  if (!cutoff) return { agent, action: "left", target: storeName(machine.store), reason: "expiry unknown, so it may hold work the server never took" };
+  if (!cutoff) return { agent, action: "left", target: storeName(machine.store), reason: "the server holds no time for the last message (or no expiry), so it may hold work the server never took" };
   if (machine.updated > cutoff.after) return { agent, action: "left", target: storeName(machine.store), reason: writtenAfterReason(cutoff) };
   if (await deps.opencodeRunning()) return { agent, action: "busy", target: storeName(machine.store), reason: "an opencode process runs, or that could not be checked" };
   if (now - machine.updated < recentMs) return { agent, action: "busy", target: storeName(machine.store), reason: "the session was written a moment ago" };

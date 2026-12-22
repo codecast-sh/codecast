@@ -8,12 +8,6 @@
 // this daemon runs, so a live session the file lacks takes its entry from there.
 // An entry the file already holds is never replaced: the file stays the record,
 // and the server only fills gaps in it.
-//
-// A restored entry is a link this machine never saw made (the server's row may itself have come from a guess), so it is recorded as a guess
-// before it is written (guessed-links.json, localConversationMap.ts), and the cleanup of a deleted temporary session leaves the files of such
-// an id. A row whose mark cannot be written is not restored.
-
-import { markGuessedLink } from "./localConversationMap.js";
 
 /** Fills `cache` (and `mirror`, the daemon's live copy) from `rows`; returns how many it added. */
 export function restoreMissingConversations(
@@ -25,7 +19,6 @@ export function restoreMissingConversations(
   let added = 0;
   for (const row of rows) {
     if (!row.conversation_id || cache[row.session_id] || !isLive(row.session_id)) continue;
-    try { markGuessedLink(row.session_id, row.conversation_id); } catch { continue; }
     cache[row.session_id] = row.conversation_id;
     if (mirror) mirror[row.session_id] = row.conversation_id;
     added++;

@@ -1,0 +1,192 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { randomUUID } from "node:crypto";
+import "./test-helpers/noFileWriter.js";
+import { defaultConfigDir } from "./config/configDir.js";
+import { strictStub } from "./test-helpers/strictStub.js";
+
+// What the daemon writes down when it starts a session's link, run for real: each kind of start goes through the daemon's own match (a Codex
+// transcript turns up for a conversation the daemon started), and the cleanup then runs on the tombstone the server would list. Only a link the
+// daemon KNOWS gets its files deleted: the id it assigned, or the agent in the pane it opened. A folder match, an upgrade from an older daemon's
+// files, a lost conversations.json and a damaged proven-links.json all keep the files, and the link itself is made exactly as without the record.
+setDefaultTimeout(60_000);
+const dir = defaultConfigDir();
+const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "daemon-proven-"));
+process.env.HOME = path.join(scratch, "home");
+process.env.CODECAST_CODEX_HOME = path.join(scratch, "codex");
+const H = 3_600_000;
+const T0 = Date.now();
+const ASSIGNED = randomUUID();
+const COMPARED = [randomUUID(), randomUUID(), randomUUID()];
+const started = (projectPath: string, extra: object = {}) => ({ tmuxSession: `cc-codex-${projectPath.slice(1)}`, projectPath, startedAt: Date.now() - 1000, agentType: "codex", ...extra });
+fs.mkdirSync(dir, { recursive: true });
+fs.writeFileSync(path.join(dir, "started-sessions.json"), JSON.stringify({
+  "T-assigned": started("/assigned", { sessionId: ASSIGNED }),
+  "T-pane": started("/pane"),
+  "T-folder": started("/folder"),
+  "T-process-by-folder": started("/byfolder"),
+  "T-upgrade": started("/upgrade"),
+  "T-lost": started("/lost"),
+  "T-damaged": started("/damaged"),
+  ...Object.fromEntries(COMPARED.map((id, i) => [`T-cmp-${i}`, started(`/cmp${i}`, { sessionId: id })])),
+}));
+const d = await import("./daemon.js");
+const { provenLinkState, flushProvenLinks, resetProvenLinks } = await import("./provenLinks.js");
+const { runTemporaryCleanup, realCleanupDeps } = await import("./temporaryCleanup.js");
+const { applyServerTombstones, forgetTombstoneCache } = await import("./temporaryTombstones.js");
+const proven = path.join(dir, "proven-links.json");
+afterAll(() => { d.setActiveConfigForTests(null); fs.rmSync(scratch, { recursive: true, force: true }); });
+beforeAll(() => d.setActiveConfigForTests({ sync_mode: "all" } as any));
+beforeEach(() => { resetProvenLinks(); fs.rmSync(proven, { force: true, recursive: true }); forgetTombstoneCache(); fs.rmSync(path.join(dir, "temporary-tombstones.json"), { force: true }); });
+const queue = strictStub<any>("RetryQueue", { getPendingOperations: () => [], hasPendingConversation: () => false, add: () => "queued" });
+
+function server(answer = "conv-minted") {
+  const calls: unknown[][] = [];
+  const s = new Proxy({} as any, { get: (_t, m) => (typeof m === "symbol" || m === "then" ? undefined : async (...a: any[]) => { calls.push([m, m === "addMessages" ? a[0].conversationId : a[0]?.sessionId ?? a[0]]); return m === "createConversation" ? answer : undefined; }) });
+  return { calls, s };
+}
+/** A Codex rollout the way the agent wrote it an hour ago, in the machine's Codex home. */
+function rollout(cwd: string, id = randomUUID()) {
+  const file = path.join(process.env.CODECAST_CODEX_HOME!, "sessions", "2026", "12", "21", `rollout-2026-12-21T10-00-00-${id}.jsonl`);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const at = new Date(T0 - H).toISOString();
+  fs.writeFileSync(file, [{ type: "session_meta", timestamp: at, payload: { id, cwd, source: "cli" } }, { type: "response_item", timestamp: at, payload: { type: "message", id: "m1", role: "user", content: [{ type: "input_text", text: "hello" }] } }].map((r) => JSON.stringify(r)).join("\n") + "\n");
+  const old = new Date(Date.now() - H);
+  fs.utimesSync(file, old, old);
+  return { id, file };
+}
+async function sync(r: { id: string; file: string }, answer?: string) {
+  const w = server(answer);
+  const cache: Record<string, string> = {};
+  await d.processCodexSession(r.file, r.id, w.s, "user", undefined, cache, queue, {}, {}, () => {});
+  flushProvenLinks();
+  const old = new Date(Date.now() - H);
+  fs.utimesSync(r.file, old, old);
+  return { cache, calls: w.calls };
+}
+/** The server lists the session as hard-deleted: one tombstone, and a cleanup run on this machine. */
+async function purge(id: string, conversation: string, extra: object = {}) {
+  const row = { session_id: id, conversation_id: conversation, deleted_at: Date.now() - 1_800_000, expired_at: Date.now() - 1_800_000, last_message_at: Date.now() - H, agent_type: "codex", ...extra };
+  const deps = await realCleanupDeps({ psLines: async () => "", lsof: async () => ({ code: 1, stdout: "", stderr: "" }), client: async () => ({ token: "t", client: { query: async () => ({ deleted: [row], next: null }) } }) as any });
+  const log: string[] = [];
+  await runTemporaryCleanup({ ...deps, log: (l) => log.push(l) });
+  return log;
+}
+const holdsLink = (id: string, conversation: string) => { const m = JSON.parse(fs.readFileSync(path.join(dir, "conversations.json"), "utf-8")); return m[id] === conversation; };
+
+describe("the starts the daemon knows", () => {
+  test("the id it assigned: linked, written down, and the files go when the server purges the session", async () => {
+    const r = rollout("/assigned", ASSIGNED);
+    const { cache } = await sync(r);
+    expect(cache[ASSIGNED]).toBe("T-assigned");
+    expect(provenLinkState(ASSIGNED, "T-assigned")).toBe("proven");
+    expect(JSON.parse(fs.readFileSync(proven, "utf-8"))[ASSIGNED].conversation).toBe("T-assigned");
+    const log = await purge(ASSIGNED, "T-assigned");
+    expect(fs.existsSync(r.file), log.join("\n")).toBe(false);
+    // The entry has done its work.
+    flushProvenLinks();
+    resetProvenLinks();
+    expect(provenLinkState(ASSIGNED, "T-assigned")).toBe("none");
+  });
+
+  test("the agent in the pane it opened: linked, written down, and the files go", async () => {
+    const r = rollout("/pane");
+    d.cacheSessionProcess(r.id, { pid: process.pid, tty: "/dev/pts/9", sessionId: r.id, termProgram: "test" }, "cc-codex-pane:0.0");
+    const { cache } = await sync(r);
+    expect(cache[r.id]).toBe("T-pane");
+    expect(provenLinkState(r.id, "T-pane")).toBe("proven");
+    await purge(r.id, "T-pane");
+    expect(fs.existsSync(r.file)).toBe(false);
+  });
+});
+
+describe("the starts it only guesses", () => {
+  test("a folder match is linked as before, and never written down: the files stay", async () => {
+    const r = rollout("/folder");
+    const { cache } = await sync(r);
+    expect(cache[r.id]).toBe("T-folder");
+    expect(provenLinkState(r.id, "T-folder")).toBe("none");
+    expect(fs.existsSync(proven)).toBe(false);
+    const log = await purge(r.id, "T-folder");
+    expect(fs.existsSync(r.file)).toBe(true);
+    expect(log.join("\n")).toContain("never saw the id assigned");
+  });
+
+  test("a process found by its folder and start time, in a pane of the daemon's, is no proof either", async () => {
+    const r = rollout("/byfolder");
+    d.cacheSessionProcess(r.id, { pid: process.pid, tty: "/dev/pts/9", sessionId: r.id, termProgram: "test", byFolder: true }, "cc-codex-byfolder:0.0");
+    const { cache } = await sync(r);
+    expect(cache[r.id]).toBe("T-process-by-folder");
+    expect(provenLinkState(r.id, "T-process-by-folder")).toBe("none");
+    await purge(r.id, "T-process-by-folder");
+    expect(fs.existsSync(r.file)).toBe(true);
+  });
+
+  test("a conversation the server already held for the id is stored as before, and is no proof", async () => {
+    const r = rollout("/nowhere");
+    const { cache } = await sync(r, "conv-the-server-had");
+    expect(cache[r.id]).toBe("conv-the-server-had");
+    expect(provenLinkState(r.id, "conv-the-server-had")).toBe("none");
+    await purge(r.id, "conv-the-server-had");
+    expect(fs.existsSync(r.file)).toBe(true);
+  });
+});
+
+describe("what an older daemon or a damaged record leaves", () => {
+  test("a link only conversations.json holds (a session from before this version) keeps its files, whatever that link was", async () => {
+    const r = rollout("/upgrade");
+    d.cacheSessionProcess(r.id, { pid: process.pid, tty: "/dev/pts/9", sessionId: r.id, termProgram: "test" }, "cc-codex-upgrade:0.0");
+    await sync(r);
+    fs.rmSync(proven, { force: true });
+    resetProvenLinks();
+    expect(holdsLink(r.id, "T-upgrade")).toBe(true);
+    await purge(r.id, "T-upgrade");
+    expect(fs.existsSync(r.file)).toBe(true);
+  });
+
+  test("a conversations.json that was lost after the link keeps the files, though the link was proven", async () => {
+    const r = rollout("/lost", randomUUID());
+    d.cacheSessionProcess(r.id, { pid: process.pid, tty: "/dev/pts/9", sessionId: r.id, termProgram: "test" }, "cc-codex-lost:0.0");
+    await sync(r);
+    expect(provenLinkState(r.id, "T-lost")).toBe("proven");
+    fs.writeFileSync(path.join(dir, "conversations.json"), "{ not json");
+    await purge(r.id, "T-lost");
+    expect(fs.existsSync(r.file)).toBe(true);
+    fs.rmSync(path.join(dir, "conversations.json"));
+    await purge(r.id, "T-lost", { deleted_at: Date.now() - 1_700_000 });
+    expect(fs.existsSync(r.file)).toBe(true);
+  });
+
+  test("a damaged proven-links.json keeps the files, and says so in the log", async () => {
+    const r = rollout("/damaged");
+    d.cacheSessionProcess(r.id, { pid: process.pid, tty: "/dev/pts/9", sessionId: r.id, termProgram: "test" }, "cc-codex-damaged:0.0");
+    await sync(r);
+    fs.writeFileSync(proven, "{ not json");
+    resetProvenLinks();
+    const log = await purge(r.id, "T-damaged");
+    expect(fs.existsSync(r.file), log.join("\n")).toBe(true);
+    expect(log.join("\n")).toContain("proven-links.json");
+  });
+});
+
+describe("syncing is as without the record", () => {
+  // The same kind of start three times: with no proven-links.json, with a damaged one and with one that cannot be written (a folder in its place).
+  test("a start links with the same server calls and the same entry whether the record is missing, damaged or cannot be written", async () => {
+    const seen: { cache: unknown; calls: unknown }[] = [];
+    for (const [i, id] of COMPARED.entries()) {
+      fs.rmSync(proven, { force: true, recursive: true });
+      if (i === 1) fs.writeFileSync(proven, "{ not json");
+      if (i === 2) fs.mkdirSync(proven);
+      resetProvenLinks();
+      const { cache, calls } = await sync(rollout(`/cmp${i}`, id));
+      const norm = (v: unknown) => JSON.parse(JSON.stringify(v).replaceAll(id, "ID").replaceAll(`T-cmp-${i}`, "CONV"));
+      seen.push({ cache: norm(cache), calls: norm(calls) });
+      expect(Object.values(cache)).toEqual([`T-cmp-${i}`]);
+    }
+    expect(seen[1]).toEqual(seen[0]);
+    expect(seen[2]).toEqual(seen[0]);
+    expect((seen[0].calls as unknown[][]).some((c) => c[0] === "createConversation")).toBe(false);
+  });
+});
