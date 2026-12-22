@@ -805,7 +805,9 @@ ask only). In codecast's own change flow it waits up to 3 hours
 (`direct_typecheck`), and says so on its station while it does (`cast flow
 waiting`): the run's page shows the wait and the asks so far, and the step's
 output ends with how long it waited. The line names what the program needs beside what each
-machine has free. Only when no machine could hold it even when empty does it stop at once, with those numbers. When a queue stayed full, the line before
+machine has free. Only when no machine could hold it even when empty does it stop at once, with those numbers; a
+machine it could not look at (a failed lookup, one that is stopped or silent) is waited for. Type errors found on any
+machine fail the change at once, whatever the hosts say of the rest. When a queue stayed full, the line before
 the stop's says how many live watchers held it, how many were mid-pass, and how
 many were idle. At its own deadline, short of
 the station's timeout (an hour in the check segment), it stops any ask still running and exits 2 itself, because a

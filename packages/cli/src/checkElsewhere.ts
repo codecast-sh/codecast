@@ -84,7 +84,7 @@ export type Tried = {
 
 export type ElsewhereResult =
   | { exit: 0 | 1; machine: string; tried: Tried[] }
-  | { exit: 2; tried: Tried[]; /** With no machine tried: why, in the stop's words. */ none?: string };
+  | { exit: 2; tried: Tried[]; /** With no machine tried: why, in the stop's words. */ none?: string; /** Every machine that could ever take it was looked at. */ allSeen?: true };
 
 export interface ElsewhereDeps {
   /** Every host cast would pick on its own, with its room (runHostRoom). */
@@ -92,7 +92,7 @@ export interface ElsewhereDeps {
   /** Why this machine may send nothing to a cloud host (a profile or the team turned them off), or null. */
   refusal: () => string | null;
   /** Add one of this person's own hosts for checks, none of `have` (hosts/adopt.ts adoptForCheck). */
-  adopt: (have: string[]) => Promise<{ adopted?: { id: string }; why?: string }>;
+  adopt: (have: string[]) => Promise<{ adopted?: { id: string }; why?: string; noOther?: true }>;
   /** `cast check <projects>` on that host through `cast run`, waiting at most `maxWaitS`. */
   run: (host: string, projects: string[], maxWaitS: number) => Promise<{ code: number; /** Why it failed, as it said itself (failureSaid). */ said?: string }>;
   note: (line: string) => void;
@@ -151,6 +151,7 @@ export async function checkElsewhere(projects: string[], needGb: number, deps: E
   const refusal = deps.refusal();
   if (refusal) return { exit: 2, tried, none: `no other machine was asked: ${refusal.trim().split("\n")[0]!.replace(/\.$/, "")}` };
   let none: string | undefined;
+  let allSeen: true | undefined;
   const looked = new Set<string>();
   const added = new Set<string>();
   for (;;) {
@@ -183,7 +184,8 @@ export async function checkElsewhere(projects: string[], needGb: number, deps: E
     }
     // One more only when every one it has is full, a single one at a time: each puts this machine's key on that host.
     if (!tried.every((t) => t.full) || budgetS - elapsedS() < MIN_HOST_WAIT_S) break;
-    const { adopted, why } = await deps.adopt([...looked]);
+    const { adopted, why, noOther } = await deps.adopt([...looked]);
+    if (noOther) allSeen = true;
     if (!adopted && why) {
       if (tried.length) deps.note(`every host is full, and no other was added: ${why}`);
       else none = `${NO_HOST}, and none was added: ${why}`;
@@ -191,7 +193,7 @@ export async function checkElsewhere(projects: string[], needGb: number, deps: E
     if (!adopted || looked.has(adopted.id)) break;
     added.add(adopted.id);
   }
-  return { exit: 2, tried, ...(none ? { none } : {}) };
+  return { exit: 2, tried, ...(none ? { none } : {}), ...(allSeen && { allSeen }) };
 }
 
 /** The program is too big for this machine even when nothing else runs on it. */
@@ -244,6 +246,7 @@ export const realDeps = (root: string, note: (line: string) => void): ElsewhereD
     return [...hosts, ...(await checkHostRoom()).filter((c) => !hosts.some((h) => h.id === c.id))];
   },
   adopt: async (have) => {
+    if (process.env.CAST_RUN_LOCAL_HOST) return { why: "CAST_RUN_LOCAL_HOST stands in for every host" };
     const r = await (await import("./hosts/adopt.js")).adoptForCheck(note, have);
     // A line of its own, which flow-check.sh repeats where the run record keeps it.
     if (r.adopted) console.error(`cast: adopted: ${r.adopted.machine} may now send typechecks, and nothing else, to ${r.adopted.host} (undo there: \`cast hosts rm ${r.adopted.id}\`)`);
@@ -348,7 +351,7 @@ export async function checkRefusedElsewhere(
     if (live) deps.note(`typecheck queue held by ${live}`);
     const here = whys.length === 1 ? whys[0]! : refused.map((x) => `${x.project}: ${hereWhy(x.failure)}`).join(", ");
     // Room mends only what lacked it: each kind of dead watcher keeps the remedy cast check gives for it (summarize).
-    const unfit = refused.every((x) => neverHere(x.failure.detail.short)) && result.tried.every((t) => t.tooSmall);
+    const unfit = refused.every((x) => neverHere(x.failure.detail.short)) && !!result.allSeen && result.tried.every((t) => t.tooSmall);
     const remedies = unfit ? [ADD_BIGGER] : noRoom || busy || slow ? [MAKE_ROOM] : [];
     for (const kind of ["heap", "no-node", "died"] as const) {
       const hint = summarize(refused.filter((x) => x.failure.kind === kind)).hint;

@@ -6,9 +6,15 @@
 
 import { fmt } from "./colors.js";
 
-export async function runCheckCommand(projects: string[], o: { fresh?: boolean; json?: boolean; changedSince?: string; all?: boolean; elsewhere?: boolean }): Promise<void> {
+/** Stand-ins for the watchers and the hosts, for a test that runs the whole command. */
+export interface StandIn {
+  ask?: typeof import("./checkBun.js").askCheck;
+  hosts?: typeof import("./checkElsewhere.js").realDeps;
+}
+
+export async function runCheckCommand(projects: string[], o: { fresh?: boolean; json?: boolean; changedSince?: string; all?: boolean; elsewhere?: boolean }, standIn: StandIn = {}): Promise<void> {
   const { logWatcherEvent, repoRoot, resolveProjects, watchDir } = await import("./check.js");
-  const { askCheck } = await import("./checkBun.js");
+  const askCheck = standIn.ask ?? (await import("./checkBun.js")).askCheck;
   const { gitPaths, projectsForAsk, projectsTouching } = await import("./checkAffected.js");
   const root = repoRoot();
   // What the ask named against what it resolved to, so an audit can tell a bare ask from a named one.
@@ -59,7 +65,9 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
   const note = (line: string) => { beat?.said(line); if (!o.json) muted(line); };
   // This run needs all of these programs: making room for one never stops another.
   const protect = new Set(wanted.map((t) => watchDir(root, t.name)));
-  const { checkRefusedElsewhere, realDeps, sendUnfit, waitHere } = await import("./checkElsewhere.js");
+  const elsewhere = await import("./checkElsewhere.js");
+  const { checkRefusedElsewhere, sendUnfit, waitHere } = elsewhere;
+  const realDeps = standIn.hosts ?? elsewhere.realDeps;
   const { learnedP95, repoOf, shortHere } = await import("./checkCapacity.js");
   const { readChecker } = await import("./checkConfig.js");
   const needOf = (project: string) => learnedP95(repoOf(root), project);
@@ -113,14 +121,18 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
   // a machine with room, and its verdict is the answer.
   // JSON stays this machine's own answer: another machine's output streams as text.
   let nowhere: import("./checkElsewhere.js").Nowhere | null = null;
+  const red = (xs: typeof outcomes) => xs.some((x) => "errors" in x && x.errors > 0);
   if (o.elsewhere && !o.json) {
     nowhere = sent ? await sent.done : null;
-    // Type errors there are the verdict, and with no machine for those the rest cannot make one.
-    if (!nowhere?.unfit && !unfit.some((x) => "errors" in x && x.errors > 0)) {
+    // With no machine for those the rest cannot make a verdict.
+    if (!nowhere?.unfit && !red(unfit)) {
       const rest = await checkRefusedElsewhere(root, outcomes, realDeps(root, note), needOf);
       nowhere = nowhere && rest ? { words: `${nowhere.words}. Also: ${rest.words}`, exit: nowhere.exit } : nowhere ?? rest;
     }
     outcomes.push(...unfit);
+    // Type errors anywhere are the verdict, whatever the hosts said of the rest: flow-check.sh would ask again for the
+    // unjudged ones alone and pass the change on their answer.
+    if (red(outcomes)) nowhere = null;
   }
   beat?.stop();
   const { exit, hint } = summarize(outcomes, phantomExamples);

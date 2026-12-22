@@ -12,7 +12,7 @@ import { checkProject, eventsPath, readWatchState, watchDir, watcherIdentity, wr
 import { QUEUE_PLACE_MS } from "./checkCapacity.js";
 import { CheckFailure, summarize, type GivenUp, type ProjectOutcome } from "./checkOutcome.js";
 import { isolateCodecastDir, type IsolatedCodecastDir } from "./test-helpers/codecastDir.js";
-import { checkElsewhere, checkRefusedElsewhere, ELSEWHERE_BUDGET_S, failureSaid, HERE_BUDGET_MS, JOB_NEED_GB, noRoomWhy, remoteCheckArgv, sendUnfit, stopGivenUp, waitHere, type ElsewhereDeps } from "./checkElsewhere.js";
+import { checkElsewhere, checkRefusedElsewhere, ELSEWHERE_BUDGET_S, failureSaid, HERE_BUDGET_MS, JOB_NEED_GB, noRoomWhy, realDeps, remoteCheckArgv, sendUnfit, stopGivenUp, waitHere, type ElsewhereDeps } from "./checkElsewhere.js";
 import { parseRunArgs } from "./run/cli.js";
 import { BUILTIN_JOBS } from "./run/client.js";
 import type { HostRoom } from "./run/cli.js";
@@ -401,6 +401,7 @@ describe("a program this machine could not hold with every watcher stopped goes 
 
   test("too big for every machine even when empty, it says needed against what each has and gives up the ones being checked here", async () => {
     const { deps } = machines([{ id: "i-a", info: small }], {});
+    deps.adopt = async () => ({ why: "none", noOther: true });
     const sent = sendUnfit("/wt", tooBig(never), deps, () => null);
     const slow = sent.orEnd(() => new Promise(() => {})).catch((e) => e);
     const nowhere = await sent.done;
@@ -411,6 +412,16 @@ describe("a program this machine could not hold with every watcher stopped goes 
     let started = false;
     await sent.orEnd(async () => { started = true; }).catch(() => {});
     expect(started).toBe(false);
+  });
+
+  test("not having been able to look for another machine is no proof that none is big enough", async () => {
+    for (const hosts of [[], [{ id: "i-small", info: small }]] as HostRoom[][]) {
+      const { deps } = machines(hosts, {});
+      deps.adopt = async () => ({ why: "your machines could not be listed" });
+      expect((await sendUnfit("/wt", tooBig(never), deps, () => null).done)!.unfit).toBeUndefined();
+      deps.adopt = async () => ({ why: "none", noOther: true });
+      expect((await sendUnfit("/wt", tooBig(never), deps, () => null).done)!.unfit).toBe(true);
+    }
   });
 
   test("a machine that could hold it once it is less busy, or whose size is unknown, is worth waiting for", async () => {
@@ -424,14 +435,26 @@ describe("a program this machine could not hold with every watcher stopped goes 
     ];
     for (const [why, host, exit] of big) {
       const { deps } = machines([host, { id: "i-small", info: small }], { "i-a": exit });
+      deps.adopt = async () => ({ why: "none", noOther: true });
       expect([why, (await sendUnfit("/wt", tooBig(never), deps, () => null).done)!.unfit]).toEqual([why, undefined]);
     }
     // This machine itself, squeezed now but big enough when empty.
     const { deps } = machines([{ id: "i-small", info: small }], {});
+    deps.adopt = async () => ({ why: "none", noOther: true });
     const nowhere = await sendUnfit("/wt", tooBig(), deps, () => null).done;
     expect(nowhere!.unfit).toBeUndefined();
     expect(nowhere!.words).toContain("this one (can free 4.7 GB now, needs 5.1 GB); i-small (7.6 GB in total, needs 9.0 GB). Free memory on one");
   });
+});
+
+test("with CAST_RUN_LOCAL_HOST standing in for every host, no real one is ever added", async () => {
+  const before = process.env.CAST_RUN_LOCAL_HOST;
+  process.env.CAST_RUN_LOCAL_HOST = "/tmp/none";
+  try {
+    expect(await realDeps("/wt", () => {}).adopt([])).toEqual({ why: "CAST_RUN_LOCAL_HOST stands in for every host" });
+  } finally {
+    if (before === undefined) delete process.env.CAST_RUN_LOCAL_HOST; else process.env.CAST_RUN_LOCAL_HOST = before;
+  }
 });
 
 describe("flow-check stops asking inside its station's timeout", () => {

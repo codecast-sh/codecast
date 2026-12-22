@@ -66,7 +66,26 @@ describe("adoptForCheck: a machine with no host, or none with room, adds one of 
     const rows = [row("a"), row("b"), row("c"), row("d")];
     const c = check(rows, { registered: () => [{ id: "i-b" }] as any, removed: () => ["i-c"] });
     expect((await c.run(["i-a"])).adopted?.id).toBe("i-d");
-    expect(await c.run(["i-a", "i-d"])).toEqual({ why: "none of your other machines is another running AWS host open to checks" });
+    expect((await c.run(["i-a", "i-d"])).why).toBe("none of your other machines is another running AWS host open to checks");
+  });
+
+  test("noOther only once every machine open to checks was looked at or can never take one; a failure that may pass is not that", async () => {
+    const aws = (code: string) => () => { throw new AwsCliFailed(`An error occurred (${code}) when calling the DescribeInstances operation: no`); };
+    const at = (over: object) => () => ({ state: "running" as const, address: "1.2.3.4", mac: false, sshOpen: true, ...over });
+    const said = async (rows: HostDeviceRow[], over: Partial<CheckAdoptDeps> = {}, have: string[] = ["i-a"]) => (await check(rows, over).run(have)).noOther ?? false;
+    expect(await said([row("a")])).toBe(true);
+    expect(await said([], {}, [])).toBe(true);
+    expect(await said([row("a"), row("b")], { removed: () => ["i-b"] })).toBe(true);
+    expect(await said([row("a"), row("b", {}, { reserved_for: "CI" })])).toBe(true);
+    for (const never of [{ mac: true }, { sshOpen: false }, { state: "missing" as const, address: undefined }]) expect(await said([row("a"), row("b")], { look: at(never) })).toBe(true);
+
+    expect(await said([row("a")], { devices: async () => { throw new Error("offline"); } })).toBe(false);
+    for (const code of ["RequestLimitExceeded", "UnauthorizedOperation"]) expect(await said([row("a"), row("b")], { look: aws(code) })).toBe(false);
+    expect(await said([row("a"), row("b")], { grant: () => { throw new Error("no"); } })).toBe(false);
+    expect(await said([row("a"), row("b")], { look: at({ state: "stopped" }) })).toBe(false);
+    expect(await said([row("a"), row("b", { state: "stopped" })])).toBe(false);
+    // One saved for checks that went silent is not in `have`, whatever became of it.
+    expect(await said([row("a"), row("b")], { up: (async () => { throw new Error("no answer"); }) as never })).toBe(false);
   });
 
   test("with no AWS access it stops at the first host, touches nothing, and says so without AWS's own words", async () => {
@@ -91,7 +110,8 @@ describe("adoptForCheck: a machine with no host, or none with room, adds one of 
       [{ state: "running", mac: true, sshOpen: true }, "a is a Mac"],
     ] as const) {
       const c = check([row("a")], { look: () => look });
-      expect(await c.run()).toEqual({ why });
+      const r = await c.run();
+      expect([r.why, r.adopted]).toEqual([why, undefined]);
       expect(c.calls).toEqual([]);
     }
   });
