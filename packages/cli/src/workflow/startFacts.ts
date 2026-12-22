@@ -46,6 +46,14 @@ async function gitAsync(cwd: string, args: string[]): Promise<string | null> {
   }
 }
 
+/** The default branch of a checkout as origin has it (defaultRef), without blocking. */
+export async function defaultRefAsync(cwd: string): Promise<string | null> {
+  const reads = defaultRef();
+  let step = reads.next();
+  while (!step.done) step = reads.next(await gitAsync(cwd, step.value));
+  return step.value;
+}
+
 /** Yields each git read it needs and takes its output back, so one set of rules serves a caller that may block
  *  (startFacts) and the daemon, whose loop must not (safeStartFactsAsync). */
 type GitReads<T> = Generator<string[], T, string | null>;
