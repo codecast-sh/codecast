@@ -83,6 +83,10 @@ export const agentTaskTables = {
 
     mode: v.union(v.literal("propose"), v.literal("apply")),
     max_runtime_ms: v.optional(v.number()),
+    // A watch runs its recurring gate under load. Keep its alert until a run
+    // happens, independently of whether the owner reads the notification.
+    watch: v.optional(v.boolean()),
+    watch_alert_id: v.optional(v.id("notifications")),
     // `cast trigger add --precheck "<shell command>"`: a gate the daemon runs
     // in project_path before a scheduled or recurring run. Exit 0 runs the
     // trigger; anything else records a skipped run and spends no session.
@@ -210,6 +214,7 @@ export const agentTaskTables = {
     .index("by_share_token", ["share_token"])
     .index("by_user_status", ["user_id", "status"])
     .index("by_user_run_at", ["user_id", "run_at"])
+    .index("by_watch_status_run_at", ["watch", "status", "run_at"])
     .index("by_status_run_at", ["status", "run_at"])
     // The hosted routines a deployment with no cloud wake host still fires.
     .index("by_hosted_status_run_at", ["hosted_home", "status", "run_at"])
@@ -259,6 +264,7 @@ export const agentTaskTables = {
       claude_profile: v.optional(v.string()),
       project_path: v.optional(v.string()),
       max_runtime_ms: v.optional(v.number()),
+      watch: v.optional(v.boolean()),
       precheck: v.optional(v.string()),
       precheck_mode: v.optional(v.union(v.literal("changes"), v.literal("state"))),
       role_focus: v.optional(v.string()),

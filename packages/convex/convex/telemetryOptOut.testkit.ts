@@ -16,9 +16,32 @@ export function bucketEnv(): void {
   process.env.REPLAYS_R2_SECRET_ACCESS_KEY = "rs";
 }
 
-export async function world() {
+const made: Array<ReturnType<typeof convexTest>> = [];
+
+/**
+ * Lets every job an earlier test's backend still has due finish (a page schedules the next), so nothing of it lands in
+ * the next test's bucket. Files that share one process (`bun test` over several of them) would otherwise see each
+ * other's deletes. Each file's afterEach has put the real fetch back by now, so these jobs get a bucket that answers
+ * and records nothing, and none of their deletes goes to the network.
+ */
+async function settleEarlier(): Promise<void> {
+  globalThis.fetch = (async () => new Response(null, { status: 204 })) as unknown as typeof fetch;
+  for (const t of made.splice(0)) {
+    for (let i = 0; i < 50; i++) {
+      await new Promise((r) => setTimeout(r, 5));
+      await t.finishInProgressScheduledFunctions();
+      const jobs = await t.run(async (ctx) => await ctx.db.system.query("_scheduled_functions").collect());
+      if (!jobs.some((j) => j.state.kind === "inProgress" || (j.state.kind === "pending" && j.scheduledTime <= Date.now() + 5))) break;
+    }
+  }
+}
+
+/** `limits` makes the backend refuse what Convex refuses (16 MiB read in a transaction and the rest), for the tests of how much a page reads. */
+export async function world(opts: { limits?: boolean } = {}) {
+  await settleEarlier();
   bucketEnv();
-  const t = convexTest(schema, allModules);
+  const t = opts.limits ? convexTest({ schema, modules: allModules, transactionLimits: true }) : convexTest(schema, allModules);
+  made.push(t);
   // Neither person has opted out yet: what the server holds of them was kept while the setting was off.
   const { quiet, loud } = await t.run(async (ctx) => ({
     quiet: await ctx.db.insert("users", { name: "Quin", email: "Quin@acme.dev" } as any),

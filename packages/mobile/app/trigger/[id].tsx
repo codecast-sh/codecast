@@ -256,6 +256,11 @@ export default function TriggerScreen() {
             <SectionLabel>{`Precheck${t.schedule_type === 'event' ? ' · not run for events' : ''}`}</SectionLabel>
             <RNView style={[styles.card, styles.promptCard]}>
               <RNText style={[styles.mono, styles.precheck]} selectable>{t.precheck}</RNText>
+              {t.watch ? (
+                <RNText style={[styles.dimSmall, t.watch_alert_id ? { color: Theme.yellow } : null]}>
+                  {t.watch_alert_id ? 'Watch overdue' : 'Watch on'}
+                </RNText>
+              ) : null}
               <RNText style={styles.dimSmall}>Exit 0 runs it · any other exit skips the run</RNText>
               {t.last_precheck_skip_at ? (
                 <RNText style={[styles.dimSmall, { color: Theme.yellow }]}>

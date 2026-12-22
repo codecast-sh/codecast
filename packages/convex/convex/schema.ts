@@ -589,6 +589,8 @@ export default defineSchema({
     // Opt-in features; default off. Enforced server-side at each feature's
     // access chokepoint (teamFeatures.requireTeamFeature), hidden client-side.
     features: v.optional(teamFeaturesValidator),
+    // Time with Org switched off does not count toward a role watch outage.
+    org_enabled_at: v.optional(v.number()),
     // Managed policy (shared/contracts/managedPolicy.ts), set by an admin in
     // Team settings > Managed devices. Enforced server side for the team's
     // workspace and for every device enrolled in the team (lib/teamPolicyGuard),

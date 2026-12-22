@@ -2,10 +2,10 @@
 // CLI and the apps share, contracts/triggerAgent) and what a daemon too old to honor them is told. A pin is a choice
 // about who pays, so a run never starts on another account because a machine could not read it.
 import { isHostedAgentType } from "@codecast/shared/contracts";
-import { OLD_DAEMON_PIN_ERROR, type TriggerDefinitionLimits, runSummaryForOthers, triggerAgentRefusal } from "@codecast/shared/contracts/triggerAgent";
+import { OLD_DAEMON_PIN_ERROR, type TriggerDefinitionLimits, runSummaryForOthers, triggerAgentRefusal, triggerNeedsNewDaemon } from "@codecast/shared/contracts/triggerAgent";
 import type { Doc, Id } from "../_generated/dataModel";
 import { heldKeysFor, workspaceKey } from "./access";
-import { type TaskCtx, patchTask, projectRunsInline } from "./agentTaskRows";
+import { type TaskCtx, patchTask, projectRunsInline, rewriterOf } from "./agentTaskRows";
 
 /** Throws the reason this agent, mode and pin cannot run. A hosted routine's agent is not a local client, and a row
  *  that sets none of them has nothing to check. */
@@ -53,15 +53,6 @@ export function pinsOf(args: { cc_account?: string | null; claude_profile?: stri
   };
 }
 
-/** A daemon that did not say it honors pins and the newer clients claimed this trigger: the run is not started and the
- *  failure is on the trigger's log. The schedule is left alone, because the trigger is any machine's to run and another
- *  machine on a newer codecast must still find it due; the note is written once, not on every poll of the old one. */
-export async function refuseOldDaemonClaim(ctx: TaskCtx, task: Doc<"agent_tasks">): Promise<null> {
-  const summary = `Failed: ${OLD_DAEMON_PIN_ERROR}`;
-  if (task.last_run_summary !== summary || task.last_run_failed !== true) await patchTask(ctx, task, { last_run_summary: summary, last_run_failed: true });
-  return null;
-}
-
 // The client a trigger's `--as` definition names, read when the run is claimed. A trigger that names a definition and
 // no agent stores no agent_type, so what runs follows the definition as it is now, edited or not.
 /** The definition `name` the user can see (their personal one first, as `agent_definitions.resolve` orders them): the
@@ -84,6 +75,28 @@ export async function definitionClientOf(ctx: { db: any }, userId: Id<"users">, 
   return (await definitionOf(ctx, userId, name))?.agent;
 }
 
+/** A claim by a daemon that did not say it honors pins, of a trigger the newer clients made (its agent, possibly the one its
+ *  definition names now, or its pin): the run is not started and the failure is on the trigger's log. The schedule is left
+ *  alone, because the trigger is any machine's to run and another one on a newer codecast must still find it due. The note
+ *  is written once, not on every poll of the old one. */
+export async function refusedForOldDaemon(ctx: TaskCtx, task: Doc<"agent_tasks">, runPins: boolean | undefined): Promise<boolean> {
+  if (runPins || task.originating_conversation_id) return false;
+  const defClient = !task.agent_type && task.agent_definition ? await definitionClientOf(ctx, task.user_id, task.agent_definition) : undefined;
+  if (!triggerNeedsNewDaemon({ ...task, agent_type: task.agent_type ?? defClient })) return false;
+  const summary = `Failed: ${OLD_DAEMON_PIN_ERROR}`;
+  if (task.last_run_summary !== summary || task.last_run_failed !== true) await patchTask(ctx, task, { last_run_summary: summary, last_run_failed: true });
+  return true;
+}
+
+/** A copy of a trigger takes its pins from the original (when it is the caller's own), never from the client: the web
+ *  names no account. What the copy is must be runnable. */
+export async function copiedWithPins<T extends { agent_type?: string | null; mode?: string | null; agent_definition?: string | null }>(ctx: { db: any }, userId: Id<"users">, args: T, from: Id<"agent_tasks"> | undefined): Promise<T> {
+  const original = from ? await ctx.db.get(from) : null;
+  const copy = { ...args, ...(original && String(original.user_id) === String(userId) ? pinsOf(original) : {}) };
+  await refuseTaskAgentFor(ctx, userId, copy);
+  return copy;
+}
+
 /** refuseTaskAgent with the trigger's definition read in: a read-only mode or tool limits the definition carries must
  *  hold on the client the run lands on, which the definition may name itself when the trigger names none. */
 export async function refuseTaskAgentFor(
@@ -93,4 +106,28 @@ export async function refuseTaskAgentFor(
 ): Promise<void> {
   const definition = choice.agent_definition ? await definitionOf(ctx, userId, choice.agent_definition) : undefined;
   refuseTaskAgent({ ...choice, agent_type: choice.agent_type || definition?.agent, definition });
+}
+
+// What a trigger runs and where are one account's (ct-96220): the precheck is
+// a shell command its daemon runs, the home and target are the sessions it
+// lands in, and the prompt, agent, checkout and permissions are what a run
+// starts with. Anyone who may manage a trigger still pauses, cancels, runs,
+// reschedules and retitles it; a person changing what it runs must be the
+// account rewriterOf names. The server's own rewrites of a role's routines
+// (a prompt brought up to date) are not a person's and pass.
+const RUN_FIELD_WORDS: Record<string, string> = {
+  watch: "watch priority", precheck: "precheck", precheck_mode: "precheck", originating_conversation_id: "the session it runs in", target_conversation_id: "the thread it posts to",
+  prompt: "prompt", agent_type: "agent", model: "model", agent_definition: "agent definition", cc_account: "account", claude_profile: "profile", project_path: "checkout", mode: "permissions",
+  created_device_id: "machine",
+};
+
+export async function assertMayRewrite(ctx: TaskCtx, task: Doc<"agent_tasks">, changed: string[], userId: Id<"users">): Promise<void> {
+  const words = [...new Set(changed.map((k) => RUN_FIELD_WORDS[k]).filter(Boolean))];
+  if (!words.length) return;
+  const rewriter = await rewriterOf(ctx, task);
+  if (String(rewriter.userId) === String(userId)) return;
+  const what = words.join(", ");
+  throw new Error(rewriter.seat
+    ? `Only the account running this role's session can change its ${what}: it runs on that machine`
+    : `Only the trigger's owner can change its ${what}: it runs on their machine`);
 }

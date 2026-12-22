@@ -15568,6 +15568,11 @@ async function ttyOfPid(pid: number): Promise<string> {
 }
 
 async function rejectsForeignProcess(sessionId: string, pid: number, via: string, registeredAtSec?: number): Promise<boolean> {
+  return (await foreignProcessVerdict(sessionId, pid, via, registeredAtSec)) !== null;
+}
+
+/** Null when `pid` may be this session's; "unconfirmed" when it is foreign by the claim index alone (settleForeignVerdict). */
+async function foreignProcessVerdict(sessionId: string, pid: number, via: string, registeredAtSec?: number): Promise<"confirmed" | "unconfirmed" | null> {
   const ledger = launchTokenLedger();
   const identity = await describeProcessIdentity(pid);
   // A pid the OS handed to a new process after the registration bound it to
@@ -15575,18 +15580,21 @@ async function rejectsForeignProcess(sessionId: string, pid: number, via: string
   // names no session of its own (ct-49537).
   if (registrationPredatesProcess(registeredAtSec, identity.processStartSec)) {
     log(`[IDENTITY] pid=${pid} (${via}) started after session ${shortId(sessionId)} was bound to it — reused pid, not using it`);
-    return true;
+    return "confirmed";
   }
-  const { verdict, declared, reason } = judgeProcessIdentity({
-    sessionId,
-    ...identity,
-    staleLaunchToken: (token) => ledger.isStaleToken(token),
+  const facts = { sessionId, ...identity, staleLaunchToken: (token: string) => ledger.isStaleToken(token) };
+  if (judgeProcessIdentity(facts).verdict !== "foreign") return null;
+  const { verdict, declared, reason, confirmed } = await (await import("./foreignVerdict.js")).settleForeignVerdict({
+    ...facts, pid, isHookRegistration, registryDir: path.join(CONFIG_DIR, "session-registry"), freshClaims: () => hookClaimsForPid(pid, { fresh: true }),
   });
-  if (verdict !== "foreign") return false;
+  if (verdict !== "foreign") { // the index is behind: the next lookup refreshes it in the background
+    hookClaimsIndexedAt = Math.min(hookClaimsIndexedAt, 1);
+    return null;
+  }
   log(reason === "stale-token"
     ? `[IDENTITY] pid=${pid} (${via}) is a superseded launch of ${shortId(sessionId)} — not using it`
     : `[IDENTITY] pid=${pid} (${via}) runs session ${shortId(declared!)}, not ${shortId(sessionId)} — not using it`);
-  return true;
+  return confirmed ? "confirmed" : "unconfirmed";
 }
 
 // The last SessionStart claim of a session whose process was found dead, kept
@@ -15629,12 +15637,13 @@ async function findSessionProcessImpl(sessionId: string, agentType: AgentClientI
           try { fs.unlinkSync(registryFile); } catch {}
         } else if ((await execAsync(`ps -o comm= -p ${pid} 2>/dev/null`)).stdout.trim()) {
           // Alive and a claude-like process.
+          const foreign = agentType !== "codex" && await foreignProcessVerdict(sessionId, pid, "registry", typeof reg.ts === "number" ? reg.ts : undefined);
           if (agentType === "codex") {
             log(`Ignoring registry candidate for codex session ${shortId(sessionId)} (pid=${pid})`);
-          } else if (await rejectsForeignProcess(sessionId, pid, "registry", typeof reg.ts === "number" ? reg.ts : undefined)) {
+          } else if (foreign) {
             // The pid lives on but runs another session now (a reused pid, or an
             // in-process switch): this registration is stale, not this session's.
-            try { fs.unlinkSync(registryFile); } catch {}
+            if (foreign === "confirmed") try { fs.unlinkSync(registryFile); } catch {}
           } else {
           const result = { pid, tty, sessionId, termProgram };
           cacheSessionProcess(sessionId, result);

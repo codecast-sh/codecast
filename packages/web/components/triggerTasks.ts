@@ -94,6 +94,8 @@ export type TaskRow = {
   // `cast trigger add --precheck`: the shell gate run before each scheduled or
   // recurring firing, and the newest firing it refused.
   precheck?: string;
+  watch?: boolean;
+  watch_alert_id?: string;
   last_precheck_skip_at?: number;
   last_precheck_skip_reason?: string;
   last_run_source?: string;

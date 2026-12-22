@@ -517,6 +517,12 @@ export default function TriggerDetailPage() {
                 </p>
                 {/* What the gate does, as label and value rows. */}
                 <dl className="mt-1.5 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-meta">
+                  {t.watch && (
+                    <>
+                      <dt className="text-sol-text-dim">Watch</dt>
+                      <dd className={t.watch_alert_id ? "text-sol-yellow" : "text-sol-text-muted"}>{t.watch_alert_id ? "Overdue" : "On"}</dd>
+                    </>
+                  )}
                   <dt className="text-sol-text-dim">Exit 0</dt><dd className="text-sol-text-muted">Runs the trigger</dd>
                   <dt className="text-sol-text-dim">Other exit</dt><dd className="text-sol-text-muted">Skipped run</dd>
                   <dt className="text-sol-text-dim">Manual, event</dt><dd className="text-sol-text-muted">Not checked</dd>
