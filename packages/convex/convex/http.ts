@@ -1124,7 +1124,7 @@ http.route({
 
     try {
       const body = await request.json();
-      const { api_token, project_path, tags, search, limit, offset, touching } = body;
+      const { api_token, id, project_path, tags, search, limit, offset, touching } = body;
 
       if (!api_token) {
         return new Response(JSON.stringify({ error: "Missing api_token" }), {
@@ -1135,6 +1135,7 @@ http.route({
 
       const result = await ctx.runMutation(api.decisions.list, {
         api_token,
+        id,
         touching,
         project_path,
         tags,

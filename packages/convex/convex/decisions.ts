@@ -207,6 +207,8 @@ export const list = mutation({
       files: v.array(v.string()),
       conversation_ids: v.array(v.string()),
     })),
+    // One decision, by full id or the 7-character prefix the list prints.
+    id: v.optional(v.string()),
     project_path: v.optional(v.string()),
     tags: v.optional(v.array(v.string())),
     search: v.optional(v.string()),
@@ -217,6 +219,12 @@ export const list = mutation({
     const result = await verifyApiToken(ctx, args.api_token);
     if (!result) {
       return { error: "Unauthorized" };
+    }
+
+    if (args.id) {
+      const found = await findReadableDecision(ctx, result.userId, args.id);
+      if (!found) return { error: `No decision ${args.id} you can read` };
+      return { decisions: [formatDecision(found)], count: 1 };
     }
 
     const limit = args.limit ?? 20;

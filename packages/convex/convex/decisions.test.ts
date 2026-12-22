@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { makeFakeDb } from "./testDb";
 import { hashToken } from "./apiTokens";
-import { create } from "./decisions";
+import { create, list } from "./decisions";
 
 // `cast decisions add --session`: the session places the decision (its team,
 // and so its workspace) only when the caller can read that session.
@@ -50,5 +50,17 @@ describe("decisions.create", () => {
     const row = c.db._tables.decisions[0];
     expect(row.workspace).toBe(`team:${TEAM_A}`);
     expect(row.conversation_id).toBe("conv_ana");
+  });
+});
+
+describe("decisions.list by id", () => {
+  test("finds one decision by the prefix the list prints, however many are newer, and none the caller cannot read", async () => {
+    const c = await ctx();
+    const row = (id: string, workspace: string, created_at: number) => ({ _id: id, user_id: ANA, workspace, title: id, rationale: "why", created_at });
+    c.db._tables.decisions.push(row("qd7oldd000", `team:${TEAM_A}`, 1), row("qd7bensss0", `team:${TEAM_B}`, 2));
+    for (let i = 0; i < 250; i++) c.db._tables.decisions.push(row(`qd9${i}`, `team:${TEAM_A}`, 10 + i));
+    const byId = (id: string) => (list as any)._handler(c, { api_token: TOKEN, id });
+    expect((await byId("qd7oldd")).decisions.map((d: any) => d.id)).toEqual(["qd7oldd000"]);
+    expect(await byId("qd7bens")).toEqual({ error: "No decision qd7bens you can read" });
   });
 });
