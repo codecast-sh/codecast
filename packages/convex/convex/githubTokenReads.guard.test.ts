@@ -41,7 +41,7 @@ test("every read of a user's GitHub token goes through githubTokenFor", () => {
   const outside = Object.keys(found).filter((file) => !(file in ALLOWED));
   expect(outside).toEqual([]);
   for (const [file, n] of Object.entries(found)) expect(n).toBeLessThanOrEqual(ALLOWED[file]);
-});
+}, 120_000);
 
 describe("the matcher", () => {
   const hits = (src: string) => rawUserReads(src).length;

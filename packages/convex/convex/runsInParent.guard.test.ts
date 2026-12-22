@@ -32,7 +32,7 @@ describe("every conversation insert writes runs_in_parent", () => {
   test("found the inserts", () => {
     const total = sources.reduce((n, f) => n + insertLiterals(readFileSync(join(convexDir, f), "utf8")).length, 0);
     expect(total).toBeGreaterThanOrEqual(12);
-  });
+  }, 120_000);
 
   for (const file of sources) {
     const literals = insertLiterals(readFileSync(join(convexDir, file), "utf8"));

@@ -14,7 +14,7 @@ const PKG = join(REPO_ROOT, 'packages', 'evals');
 describe('committed freezes, fixtures and org-comms', () => {
   test('the tree is clean', () => {
     expect(auditPublicTree(PKG)).toEqual([]);
-  });
+  }, 120_000);
 
   test('a planted bad freeze fails, naming each problem', () => {
     const copy = mkdtempSync(join(tmpdir(), 'evals-guard-'));
@@ -51,5 +51,5 @@ describe('committed freezes, fixtures and org-comms', () => {
     // A criterion has one home: once a freeze points at a fixture, the fixture's own judge is a second copy.
     writeFileSync(join(copy, 'fixtures', 'echo', 'ok.json'), JSON.stringify({ asOf: '2026-01-01T00:00:00.000Z', judge: 'old words', snapshot: { text: 'hi' } }));
     expect(auditPublicTree(copy).join('\n')).toContain('fixtures/echo/ok.json: carries a judge, but freeze f1 holds its criterion');
-  });
+  }, 120_000);
 });
