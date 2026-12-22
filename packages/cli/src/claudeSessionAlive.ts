@@ -4,16 +4,17 @@ import { execFileSync } from "./proc.js";
 
 // ── Is a Claude session's process alive? ────────────────────────────────────
 // Claude Code registers each live process in <config dir>/sessions/<pid>.json
-// with the session it runs now and its start (`procStart`, `ps lstart` read in
-// UTC). The file can outlive its process (a SIGKILLed parent left one behind
+// with the session it runs now and its start (`procStart`: `ps lstart` read in
+// UTC on macOS, the start field of /proc/<pid>/stat in clock ticks on Linux).
+// The file can outlive its process (a SIGKILLed parent left one behind
 // in the pl-1134 spike), and a pid is reused, so the process counts only while
-// the pid is alive and still has that start. A start `ps` cannot read is taken
+// the pid is alive and still has that start. A start that cannot be read is taken
 // as a match: the callers hold work back while a session runs, and wrongly
 // holding costs a wait where wrongly releasing starts a second copy.
 export interface ProcessProbe {
   alive(pid: number): boolean;
-  /** `ps lstart` in UTC, or null when ps could not say. */
-  startOf(pid: number): string | null;
+  /** The process's start in the form `registered` has (clock ticks, or `ps lstart` in UTC), or null when the system could not say. */
+  startOf(pid: number, registered: string): string | null;
 }
 
 const liveProcessProbe: ProcessProbe = {
@@ -25,8 +26,10 @@ const liveProcessProbe: ProcessProbe = {
       return false; // ESRCH, or EPERM: another user's process under a reused pid
     }
   },
-  startOf(pid) {
+  startOf(pid, registered) {
     try {
+      // Field 22, counted after the command name, which may hold spaces and parentheses.
+      if (/^\d+$/.test(registered)) return fs.readFileSync(`/proc/${pid}/stat`, "utf-8").split(") ").pop()!.split(" ")[19] ?? null;
       const out = execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], {
         encoding: "utf-8",
         timeout: 3000,
@@ -58,7 +61,7 @@ export function claudeSessionProcessAlive(sessionsDir: string, sessionId: string
     }
     if (reg.sessionId !== sessionId || typeof reg.pid !== "number" || !probe.alive(reg.pid)) continue;
     if (typeof reg.procStart !== "string") return true;
-    const start = probe.startOf(reg.pid);
+    const start = probe.startOf(reg.pid, reg.procStart);
     if (start === null || sameStart(start, reg.procStart)) return true;
   }
   return false;
