@@ -70,7 +70,7 @@ export function SheetPreview({ url, name, size, height = 448, actions, failure }
   // The columns the grid draws are as wide as its widest row; the file may hold more past the cap.
   const drawnCols = tab.rows.reduce((n, r) => Math.max(n, r?.length ?? 0), 0);
   const note = [
-    omittedSheets > 0 ? t("{count} more sheets not shown", { count: omittedSheets.toLocaleString() }) : "",
+    omittedSheets > 0 ? t("{count, plural, one {# more sheet not shown} other {# more sheets not shown}}", { count: omittedSheets }) : "",
     tab.totalRows > tab.rows.length ? t("Showing {shown} of {total} rows", { shown: tab.rows.length.toLocaleString(), total: tab.totalRows.toLocaleString() }) : "",
     tab.totalCols > SHEET_PREVIEW_MAX_COLS ? t("Showing {shown} of {total} columns", { shown: drawnCols.toLocaleString(), total: tab.totalCols.toLocaleString() }) : "",
   ].filter(Boolean).join(" · ");

@@ -78,5 +78,8 @@ export const commonZhCN: Record<string, string> = {
   "This workbook is password protected": "此工作簿受密码保护",
   "Showing {shown} of {total} rows": "显示 {total} 行中的 {shown} 行",
   "Showing {shown} of {total} columns": "显示 {total} 列中的 {shown} 列",
-  "{count} more sheets not shown": "另有 {count} 个工作表未显示",
+  "{count, plural, one {# more sheet not shown} other {# more sheets not shown}}": "{count, plural, other {另有 # 个工作表未显示}}",
+  "Took too long to open": "打开超时",
+  "Download": "下载",
+  "Save {name}": "保存 {name}",
 };

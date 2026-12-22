@@ -16,7 +16,7 @@ import { VaultFileHeader } from "./VaultFileHeader";
 import { CodeFileBar } from "../code/CodeFileBar";
 import { useVaultEntryState } from "./useVaultEntry";
 import { isWorkbookName } from "../sheetPreview/kind";
-import { LazySheetPreview } from "../sheetPreview/LazySheetPreview";
+import { VaultSheetView } from "./VaultSheetView";
 
 /** Bytes, in the unit a person would say out loud. */
 function formatSize(bytes: number): string {
@@ -161,22 +161,7 @@ export const VaultFileView = memo(function VaultFileView({ path, line }: { path:
     }
     if (isSheet) {
       // The capability the URL carries can still be on its way; the ticker above asks again until it lands.
-      return (
-        <div className="rounded border border-sol-border/30 overflow-hidden">
-          <Suspense fallback={null}>
-            <LazySheetPreview
-              key={sheetKey}
-              url={heldSheetUrl}
-              name={title}
-              size={size}
-              height="70vh"
-              failure={({ message }) => (
-                <FileUnavailable path={path} icon={<FileWarning className="w-8 h-8 text-sol-yellow opacity-70" />} title={message} onRetry={() => setSheetEpoch((n) => n + 1)} />
-              )}
-            />
-          </Suspense>
-        </div>
-      );
+      return <VaultSheetView key={sheetKey} path={path} title={title} url={heldSheetUrl} size={size} onRetry={() => setSheetEpoch((n) => n + 1)} />;
     }
     if (kind === "text") {
       if (!readFailed) {
