@@ -30,7 +30,23 @@ describe("the real running check", () => {
     expect(await check()(ID)).toBe(true);
     register("99999999-8888-4777-8666-555555555555");
     expect(await check()(ID)).toBe(false);
-    fs.writeFileSync(registry, "{ not json");
+  });
+
+  test("a record that cannot be told is a thread the daemon may hold: anything but a missing file counts as running", async () => {
+    register("99999999-8888-4777-8666-555555555555");
+    expect(await check()(ID)).toBe(false);
+    for (const broken of ["{ not json", "", "[]", "null", "\"text\"", "12", "{\"half\": {\"threadId\": "]) {
+      fs.writeFileSync(registry, broken);
+      expect(await check()(ID)).toBe(true);
+    }
+    // A record that is a directory cannot be read: EISDIR, not "missing".
+    fs.rmSync(registry, { force: true });
+    fs.mkdirSync(registry);
+    try { expect(await check()(ID)).toBe(true); } finally { fs.rmSync(registry, { recursive: true }); }
+    // Only a file that is not there holds no thread.
+    expect(await check()(ID)).toBe(false);
+    // A readable record of other threads, with entries that name none, holds none of ours.
+    fs.writeFileSync(registry, JSON.stringify({ a: null, b: { updatedAt: 1 }, c: { threadId: "99999999-8888-4777-8666-555555555555" } }));
     expect(await check()(ID)).toBe(false);
   });
 
@@ -77,11 +93,17 @@ describe("a `ps` that failed knows nothing", () => {
 
 describe("an OpenCode process", () => {
   const running = async (lines: string) => createOpencodeRunning({ psLines: async () => lines })();
-  test("any process named opencode counts, its args never carry a session id", async () => {
+  test("opencode anywhere in a process line counts, in any case: its args never carry a session id", async () => {
     expect(await running("/usr/local/bin/opencode\nvim notes.md")).toBe(true);
     expect(await running("opencode --port 4096")).toBe(true);
     expect(await running("/home/u/.opencode/bin/opencode run x")).toBe(true);
-    expect(await running("vim notes.md\nnode /srv/opencoder.js")).toBe(false);
+    // The desktop app, a wrapper and a hidden folder carry the name in other shapes. Not telling them apart is the safe side.
+    for (const line of ["/Applications/OpenCode.app/Contents/MacOS/OpenCode", "node /usr/lib/opencode-cli/bin.js serve", "/opt/.opencode/bin/oc", "OPENCODE_SERVER=1 bun run", "node /srv/opencoder.js"]) expect(await running(`vim notes.md\n${line}`)).toBe(true);
+  });
+
+  test("a machine with no such process is free, and a failed ps is not", async () => {
+    expect(await running("vim notes.md\nnode /srv/server.js\n/usr/bin/zsh")).toBe(false);
+    expect(await createOpencodeRunning({ psLines: async () => null })()).toBe(true);
   });
 });
 

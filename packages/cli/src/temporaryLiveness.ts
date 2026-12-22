@@ -1,7 +1,7 @@
 // Does an agent still hold a deleted temporary session on this machine?
 //
 // Four signs, each for the agents that leave it:
-//   - Claude registers its process under <config dir>/sessions (claudeSessionProcessAlive).
+//   - Claude registers its process under <config dir>/sessions (claudeSessionProcessState: a folder or a registration that cannot be read is unknown, so held).
 //   - Any agent that takes the session id on its command line (`claude --resume <id>`,
 //     `codex resume <id>`) shows it in `ps`.
 //   - A Codex app-server thread that the daemon registered (app-server-threads.json, which
@@ -15,14 +15,14 @@
 // OpenCode's process never carries its id: any `opencode` process makes its sessions busy,
 // and so does a recent write in its store (temporaryOpencode.ts).
 //
-// Every check fails closed: when `ps` or `lsof` cannot answer (missing, timeout, output too
+// Every check fails closed: when `ps`, `lsof` or an agent record cannot answer (missing, unreadable, timeout, output too
 // large), the session counts as held and is tried again later. Leaving a file is cheap, deleting
 // one under a running agent is not.
 
 import * as fs from "node:fs";
 
 export interface LivenessDeps {
-  /** A Claude process registered for the session. */
+  /** A Claude process registered for the session, or that cannot be told (an unreadable registry): true both ways. */
   claudeAlive: (sessionId: string) => boolean;
   /** Every process's command line, one per line. Null: `ps` failed, so nothing is known. */
   psLines: () => Promise<string | null>;
@@ -37,28 +37,34 @@ export interface LsofResult {
   stderr: string;
 }
 
-/** The thread ids in the daemon's app-server record, lowercased. An unreadable record holds none. */
-export function registeredCodexThreads(file: string): Set<string> {
-  try {
-    const raw = JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, { threadId?: unknown } | null>;
-    return new Set(Object.values(raw ?? {}).flatMap((r) => (typeof r?.threadId === "string" ? [r.threadId.toLowerCase()] : [])));
-  } catch { return new Set(); }
+/** The thread ids in the daemon's app-server record, lowercased. Only a record that is not there (ENOENT) holds none. A record that
+ *  cannot be read, does not parse or is not a record gives null: the daemon may hold a thread in it, so the answer is "unknown". */
+export function registeredCodexThreads(file: string): Set<string> | null {
+  let raw: string;
+  try { raw = fs.readFileSync(file, "utf8"); } catch (err) { return (err as NodeJS.ErrnoException)?.code === "ENOENT" ? new Set() : null; }
+  let json: unknown;
+  try { json = JSON.parse(raw); } catch { return null; }
+  if (typeof json !== "object" || json === null || Array.isArray(json)) return null;
+  return new Set(Object.values(json as Record<string, { threadId?: unknown } | null>).flatMap((r) => (typeof r?.threadId === "string" ? [r.threadId.toLowerCase()] : [])));
 }
 
 export function createIsRunning(deps: LivenessDeps): (sessionId: string) => Promise<boolean> {
   return async (sessionId) => {
     if (deps.claudeAlive(sessionId)) return true;
-    if (registeredCodexThreads(deps.codexRegistryFile()).has(sessionId.toLowerCase())) return true;
+    const threads = registeredCodexThreads(deps.codexRegistryFile());
+    if (threads === null || threads.has(sessionId.toLowerCase())) return true;
     const lines = await deps.psLines();
     return lines === null || lines.includes(sessionId);
   };
 }
 
-/** Any `opencode` process, or `ps` that cannot say. OpenCode's args never carry a session id, so one running process holds every session in doubt. */
+/** `opencode` anywhere in a process line, in any case (the CLI, `OpenCode.app`, `opencode-cli`, a `.opencode` folder), or `ps` that cannot say.
+ *  OpenCode's args never carry a session id, so one running process holds every session in doubt. A line that only mentions the name holds them
+ *  too: that is the safe side of a name nobody has confirmed for every install. */
 export function createOpencodeRunning(deps: Pick<LivenessDeps, "psLines">): () => Promise<boolean> {
   return async () => {
     const lines = await deps.psLines();
-    return lines === null || /(^|[\s/\\])opencode(\.exe)?(\s|$)/m.test(lines);
+    return lines === null || /opencode/i.test(lines);
   };
 }
 

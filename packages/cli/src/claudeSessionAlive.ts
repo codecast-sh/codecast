@@ -63,3 +63,35 @@ export function claudeSessionProcessAlive(sessionsDir: string, sessionId: string
   }
   return false;
 }
+
+/** What the cleanup of a deleted temporary session needs to know: a live process of the session, none, or that it cannot be told.
+ *  Only a `sessions` folder that is not there (ENOENT) means none. A folder that cannot be listed is unknown, and so is a
+ *  `<pid>.json` that cannot be read or parsed while the pid in its name is alive (a registration being written, or a file
+ *  from a Claude that is up): a dead pid in the name makes one broken old file mean nothing, so it does not hold every session
+ *  for good. `claudeSessionProcessAlive` keeps its answers for its other callers, which hold work back and fail open. */
+export function claudeSessionProcessState(sessionsDir: string, sessionId: string, probe: ProcessProbe = liveProcessProbe): "alive" | "none" | "unknown" {
+  let names: string[];
+  try {
+    names = fs.readdirSync(sessionsDir);
+  } catch (err) {
+    return (err as NodeJS.ErrnoException)?.code === "ENOENT" ? "none" : "unknown";
+  }
+  let unknown = false;
+  for (const name of names) {
+    if (!/^\d+\.json$/.test(name)) continue;
+    let reg: { pid?: unknown; sessionId?: unknown; procStart?: unknown } | null = null;
+    try {
+      const parsed: unknown = JSON.parse(fs.readFileSync(path.join(sessionsDir, name), "utf-8"));
+      if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) reg = parsed;
+    } catch { /* unreadable: decided below */ }
+    if (!reg) {
+      if (probe.alive(Number.parseInt(name, 10))) unknown = true;
+      continue;
+    }
+    if (reg.sessionId !== sessionId || typeof reg.pid !== "number" || !probe.alive(reg.pid)) continue;
+    if (typeof reg.procStart !== "string") return "alive";
+    const start = probe.startOf(reg.pid);
+    if (start === null || sameStart(start, reg.procStart)) return "alive";
+  }
+  return unknown ? "unknown" : "none";
+}

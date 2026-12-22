@@ -1,0 +1,89 @@
+import { afterAll, beforeEach, describe, expect, test } from "bun:test";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { claudeSessionProcessAlive, claudeSessionProcessState, type ProcessProbe } from "./claudeSessionAlive.js";
+
+const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "claude-session-state-"));
+afterAll(() => fs.rmSync(scratch, { recursive: true, force: true }));
+
+const ID = "11111111-2222-4333-8444-555555555555";
+let dir: string;
+let n = 0;
+beforeEach(() => { dir = path.join(scratch, `sessions${n++}`); });
+const reg = (pid: number, body: unknown = { pid, sessionId: ID }) => { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, `${pid}.json`), typeof body === "string" ? body : JSON.stringify(body)); };
+const probe = (alive: number[], start: string | null = null): ProcessProbe => ({ alive: (pid) => alive.includes(pid), startOf: () => start });
+
+describe("the strict answer for the cleanup: only a folder that is not there means no process", () => {
+  test("no sessions folder is no process, an empty one too", () => {
+    expect(claudeSessionProcessState(dir, ID, probe([]))).toBe("none");
+    fs.mkdirSync(dir, { recursive: true });
+    expect(claudeSessionProcessState(dir, ID, probe([]))).toBe("none");
+  });
+
+  test("a live process registered for the session is alive, a dead one or another session's is none", () => {
+    reg(100);
+    reg(200, { pid: 200, sessionId: "99999999-8888-4777-8666-555555555555" });
+    expect(claudeSessionProcessState(dir, ID, probe([100]))).toBe("alive");
+    expect(claudeSessionProcessState(dir, ID, probe([200]))).toBe("none");
+    expect(claudeSessionProcessState(dir, ID, probe([]))).toBe("none");
+  });
+
+  test("a folder that cannot be listed is unknown, not none", () => {
+    fs.mkdirSync(path.dirname(dir), { recursive: true });
+    fs.writeFileSync(dir, "a file where the folder should be"); // ENOTDIR on readdir
+    expect(claudeSessionProcessState(dir, ID, probe([]))).toBe("unknown");
+    const unreadable = path.join(scratch, "unreadable");
+    fs.mkdirSync(unreadable);
+    fs.chmodSync(unreadable, 0o000);
+    try {
+      if (process.getuid?.() !== 0) expect(claudeSessionProcessState(unreadable, ID, probe([]))).toBe("unknown");
+    } finally { fs.chmodSync(unreadable, 0o700); }
+  });
+
+  test("a registration that cannot be read or parsed is unknown while the pid in its name lives, and nothing once that pid is dead", () => {
+    for (const broken of ["{ half", "", "null", "[]", "7"]) {
+      reg(300, broken);
+      expect(claudeSessionProcessState(dir, ID, probe([300]))).toBe("unknown");
+      expect(claudeSessionProcessState(dir, ID, probe([]))).toBe("none");
+    }
+    // A registration that is a directory cannot be read either.
+    fs.rmSync(path.join(dir, "300.json"));
+    fs.mkdirSync(path.join(dir, "300.json"));
+    expect(claudeSessionProcessState(dir, ID, probe([300]))).toBe("unknown");
+    expect(claudeSessionProcessState(dir, ID, probe([]))).toBe("none");
+  });
+
+  test("one broken old file does not hide a live process of the session beside it", () => {
+    reg(300, "{ half");
+    reg(400);
+    expect(claudeSessionProcessState(dir, ID, probe([400]))).toBe("alive");
+    expect(claudeSessionProcessState(dir, ID, probe([300, 400]))).toBe("alive");
+  });
+
+  test("a start time that ps cannot read counts as the same process, a different start does not", () => {
+    reg(500, { pid: 500, sessionId: ID, procStart: "Mon Dec 21 10:00:00 2026" });
+    expect(claudeSessionProcessState(dir, ID, probe([500], null))).toBe("alive");
+    expect(claudeSessionProcessState(dir, ID, probe([500], "Mon Dec 21 10:00:00 2026"))).toBe("alive");
+    expect(claudeSessionProcessState(dir, ID, probe([500], "Tue Dec 22 08:00:00 2026"))).toBe("none");
+  });
+
+  test("files that are not <pid>.json are not registrations", () => {
+    reg(600);
+    fs.renameSync(path.join(dir, "600.json"), path.join(dir, "notes.json"));
+    expect(claudeSessionProcessState(dir, ID, probe([600]))).toBe("none");
+  });
+});
+
+describe("what the other callers get is unchanged", () => {
+  test("an unreadable folder and a broken registration are still skipped, as before", () => {
+    fs.mkdirSync(path.dirname(dir), { recursive: true });
+    fs.writeFileSync(dir, "x");
+    expect(claudeSessionProcessAlive(dir, ID, probe([]))).toBe(false);
+    fs.rmSync(dir);
+    reg(300, "{ half");
+    expect(claudeSessionProcessAlive(dir, ID, probe([300]))).toBe(false);
+    reg(400);
+    expect(claudeSessionProcessAlive(dir, ID, probe([400]))).toBe(true);
+  });
+});

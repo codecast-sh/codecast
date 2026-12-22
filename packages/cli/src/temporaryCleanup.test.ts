@@ -300,6 +300,24 @@ describe("the real dependencies", () => {
   });
 });
 
+describe("the real running check reads Claude's registry strictly", () => {
+  test("a sessions folder that cannot be listed holds every session, a missing one holds none", async () => {
+    const home = path.join(scratch, "home-claude-registry");
+    const previous = process.env.HOME;
+    process.env.HOME = home;
+    try {
+      const deps = await realCleanupDeps({ psLines: async () => "vim notes.md", lsof: async () => ({ code: 1, stdout: "", stderr: "" }) });
+      const id = crypto.randomUUID();
+      fs.mkdirSync(path.join(home, ".claude"), { recursive: true });
+      expect(await deps.files.isRunning(id)).toBe(false);
+      fs.writeFileSync(path.join(home, ".claude", "sessions"), "not a folder");
+      expect(await deps.files.isRunning(id)).toBe(true);
+    } finally {
+      process.env.HOME = previous;
+    }
+  });
+});
+
 describe("the local log", () => {
   test("lines go to a file in the codecast dir, and the file stays bounded", () => {
     for (let i = 0; i < 4000; i++) appendCleanupLog(`deleted claude /tmp/x/${"a".repeat(80)} of session ${i}`);

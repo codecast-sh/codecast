@@ -141,7 +141,7 @@ async function lsofOf(file: string): Promise<LsofResult> {
  *  `probes` replaces the two process probes, so a test never runs them against the real machine. */
 export async function realCleanupDeps(probes: { psLines?: () => Promise<string | null>; lsof?: (file: string) => Promise<LsofResult> } = {}): Promise<CleanupDeps> {
   const ps = probes.psLines ?? psLines;
-  const [{ claudeConfigDirs }, { claudeSessionProcessAlive }, { machineCodexHome }, { convexClient }, proc] = await Promise.all([
+  const [{ claudeConfigDirs }, { claudeSessionProcessState }, { machineCodexHome }, { convexClient }, proc] = await Promise.all([
     import("./claudeConfigDirs.js"),
     import("./claudeSessionAlive.js"),
     import("./codexAuthDecode.js"),
@@ -150,7 +150,7 @@ export async function realCleanupDeps(probes: { psLines?: () => Promise<string |
   ]);
   const { registeredOpencodeStores, opencodeDbPath } = await import("./opencodeStorage.js");
   const isRunning = createIsRunning({
-    claudeAlive: (id) => claudeConfigDirs().some((dir) => claudeSessionProcessAlive(path.join(dir, "sessions"), id)),
+    claudeAlive: (id) => claudeConfigDirs().some((dir) => claudeSessionProcessState(path.join(dir, "sessions"), id) !== "none"),
     psLines: ps,
     codexRegistryFile: () => codecastPath("app-server-threads.json"),
   });
