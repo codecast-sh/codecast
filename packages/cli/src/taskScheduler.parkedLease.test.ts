@@ -79,6 +79,14 @@ describe("the pane of a run pinned to an account", () => {
     expect(await resumePinOf(down, "conv-free")).toBeNull();
   });
 
+  it("is remembered as a profile when the trigger pins one, and never as an account of that name", async () => {
+    await fire({ claude_profile: "claude-go" }, false, undefined, { prefix: "", pinned: "profile claude-go", account: null }, async () => "conv-profile");
+    const down = { pinForResume: async () => null, getProjectInfo: async () => { throw new Error("down"); } } as never;
+    expect(await resumePinOf(down, "conv-profile")).toBeNull();
+    const { conversationClaudeProfile } = await import("./claudeProfileLaunch.js");
+    expect(await conversationClaudeProfile(down, "conv-profile")).toEqual({ id: "claude-go" });
+  });
+
   it("is marked live for the OAuth refresh gate under that account, and not when it holds none", async () => {
     const mark = spyOn(liveGate, "markClaudeSessionLive").mockImplementation(() => {});
     try {
