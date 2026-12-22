@@ -578,7 +578,7 @@ export const RoomThread = memo(function RoomThread({
       : allMuted
         ? "Listening, but everyone is muted."
         : "Listening. Words show up here.");
-  const listeningShort = scribeError ?? (soloMuted ? "Your mic is muted" : allMuted ? "Everyone is muted" : "Nothing said yet");
+  const listeningShort = scribeError ?? (soloMuted ? "Your mic is muted" : allMuted ? "Everyone is muted" : "No transcript yet");
   const spokenHidden = density === "hidden" && passages.length > 0;
 
   return (
