@@ -159,7 +159,7 @@ export class LiveSyncJobs {
   /** Watch-only's "overwrite with the host's": park the edits made here under a backup ref, then let the host's land over them. */
   private async overwrite(job: Job): Promise<void> {
     if (!job.dir) return;
-    const snap = await createWipSnapshot(job.dir, { hurry: true });
+    const snap = await createWipSnapshot(job.dir);
     if (snap) await execFileAsync("git", ["-C", job.dir, "update-ref", `refs/codecast/backup/mirror-${this.now()}`, snap.sha]);
     job.state.base = (await runSide<SnapshotResult>({ op: "snapshot", cwd: job.dir, scope: this.scope(job) })).tree;
     job.status = "starting";

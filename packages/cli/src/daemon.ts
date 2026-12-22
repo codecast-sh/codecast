@@ -10234,8 +10234,8 @@ async function executeRemoteCommand(
           },
           lastTurnEnd: lastStop,
           snapshotsOff: readConfig()?.wip_snapshots_enabled === false,
-          recordLastTurn: lastStop ? () => takeTurnSnapshot(root, new Map([[parsed.conversation_id, lastStop]]), { hurry: true }) : undefined,
-          advanceChain: async () => { await createTurnSnapshot(root, { hurry: true }); },
+          recordLastTurn: lastStop ? () => takeTurnSnapshot(root, new Map([[parsed.conversation_id, lastStop]])) : undefined,
+          advanceChain: async () => { await createTurnSnapshot(root); },
           log,
         }));
         break;
@@ -22143,7 +22143,7 @@ function requestTurnSnapshot(sessionId: string, turnCompletedAt: number): void {
     const turns = new Map([[target.conversationId, turnCompletedAt]]);
     const timer = setTimeout(() => {
       pendingTurnSnapshots.delete(root);
-      void takeTurnSnapshot(root, turns);
+      void takeTurnSnapshot(root, turns, { queue: true });
     }, TURN_SNAPSHOT_COALESCE_MS);
     pendingTurnSnapshots.set(root, { timer, turns });
   })().catch((e) => log(`[WIP] turn snapshot request error: ${(e as Error)?.message ?? e}`));
@@ -22178,7 +22178,7 @@ function requestPromptSnapshot(sessionId: string): void {
   })().catch((e) => log(`[WIP] prompt snapshot error: ${(e as Error)?.message ?? e}`));
 }
 
-async function takeTurnSnapshot(root: string, turns: Map<string, number>, opts: { hurry?: boolean } = {}): Promise<void> {
+async function takeTurnSnapshot(root: string, turns: Map<string, number>, opts: { queue?: boolean } = {}): Promise<void> {
   try {
     const snap = await createTurnSnapshot(root, opts);
     if (!snap) return;
