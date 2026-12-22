@@ -138,11 +138,7 @@ export type Deps = {
 };
 
 /** The check, from the last run's local-ci.json to an exit code: 0 the change goes on, 1 red. */
-export async function check(last: { green?: boolean; failing?: readonly CiFailure[] } | null, onto: string, deps: Deps): Promise<0 | 1> {
-  if (!last) {
-    deps.log("The fix changed nothing in the change, and Local CI's last run left no verdict to check (no readable local-ci.json), so Local CI does not hold the change, and CI on main judges it once it lands.");
-    return 0;
-  }
+export async function check(last: { green?: boolean; failing?: readonly CiFailure[] }, onto: string, deps: Deps): Promise<0 | 1> {
   if (last.green || !last.failing?.length) {
     deps.log("The fix changed nothing in the change, and Local CI already judged this head with nothing failing, so Local CI does not hold the change.");
     return 0;
@@ -367,9 +363,8 @@ if (import.meta.main) {
   }
   const logDir = join(dirname(json), "local-main");
   mkdirSync(logDir, { recursive: true });
-  let last = null;
-  try { last = JSON.parse(readFileSync(json, "utf8")); } catch {}
-  check(last, onto, {
+  // local_ci.sh calls this only when the last run left a readable verdict; anything else throws here, never a pass.
+  check(JSON.parse(readFileSync(json, "utf8")), onto, {
     revList: (ref, n) => git(["rev-list", "-n", String(n), ref])?.split("\n").filter(Boolean) ?? [],
     ciShow: (sha) => { const out = cast(["ci", "show", sha, "--json"], join(logDir, "ci-show.log")); try { return out ? JSON.parse(out) : null; } catch { return null; } },
     runOnMain: (files, sha, reruns) => runOnMain(files, sha, reruns, scratch, logDir),
