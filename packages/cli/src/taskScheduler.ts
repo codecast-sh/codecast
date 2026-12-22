@@ -116,8 +116,8 @@ interface TaskSchedulerConfig {
   registerRun?: RegisterTriggerRun;
 }
 
-/** What a run is launched as. Read from the row the claim returned and never from the polled copy. */
-const CLAIMED_ONLY = ["cc_account", "claude_profile", "agent_type", "mode", "agent_definition"] as const;
+/** What a run is launched as, and the parked session it resumes. Read from the row the claim returned and never from the polled copy. */
+const CLAIMED_ONLY = ["cc_account", "claude_profile", "agent_type", "mode", "agent_definition", "parked_run_session_uuid"] as const;
 
 export class TaskScheduler {
   private daemonId: string;
