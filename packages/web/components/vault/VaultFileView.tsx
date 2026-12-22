@@ -15,6 +15,8 @@ import { bufferKey, useCodeStore } from "../../store/codeStore";
 import { VaultFileHeader } from "./VaultFileHeader";
 import { CodeFileBar } from "../code/CodeFileBar";
 import { useVaultEntryState } from "./useVaultEntry";
+import { isWorkbookName } from "../sheetPreview/kind";
+import { LazySheetPreview } from "../sheetPreview/LazySheetPreview";
 
 /** Bytes, in the unit a person would say out loud. */
 function formatSize(bytes: number): string {
@@ -100,6 +102,24 @@ export const VaultFileView = memo(function VaultFileView({ path, line }: { path:
     if (unreachable) void useVaultStore.getState().reconnect();
     else setAttempt((n) => n + 1);
   };
+  // A workbook's URL needs the vault capability, which is minted on first ask; look again until held.
+  const [, askAgain] = useState(0);
+  const [sheetEpoch, setSheetEpoch] = useState(0);
+  // A workbook on this machine reads as a grid, built here from the daemon's bytes. A vault on
+  // another machine mirrors text only, so its workbooks keep "No preview".
+  const isSheet = kind === "binary" && !isRemote && isWorkbookName(path);
+  const sheetSrc = isSheet && endpoint && vaultId ? vaultAssetUrl(endpoint, vaultId, path) : null;
+  const waitingForUrl = isSheet && !!endpoint && !!vaultId && !sheetSrc;
+  // The address carries a capability that is renewed now and then; the grid keeps the one it was
+  // opened with until the file changes or a retry, so a renewal does not read the file again.
+  const sheetKey = `${path}@${entry?.mtime ?? ""}#${sheetEpoch}`;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const heldSheetUrl = useMemo(() => sheetSrc, [sheetKey, !!sheetSrc]);
+  useWatchEffect(() => {
+    if (!waitingForUrl) return;
+    const timer = setInterval(() => askAgain((n) => n + 1), 400);
+    return () => clearInterval(timer);
+  }, [waitingForUrl, path]);
   const missing = entryState === "missing";
   // A text path with nothing on disk, in a vault this machine writes: the
   // editor stays (CodeFileView opens an empty buffer under that name, created
@@ -138,6 +158,25 @@ export const VaultFileView = memo(function VaultFileView({ path, line }: { path:
       if (/\.pdf$/i.test(path)) {
         return <iframe src={assetSrc} title={title} className="w-full h-[70vh] rounded border border-sol-border/30" />;
       }
+    }
+    if (isSheet) {
+      // The capability the URL carries can still be on its way; the ticker above asks again until it lands.
+      return (
+        <div className="rounded border border-sol-border/30 overflow-hidden">
+          <Suspense fallback={null}>
+            <LazySheetPreview
+              key={sheetKey}
+              url={heldSheetUrl}
+              name={title}
+              size={size}
+              height="70vh"
+              failure={({ message }) => (
+                <FileUnavailable path={path} icon={<FileWarning className="w-8 h-8 text-sol-yellow opacity-70" />} title={message} onRetry={() => setSheetEpoch((n) => n + 1)} />
+              )}
+            />
+          </Suspense>
+        </div>
+      );
     }
     if (kind === "text") {
       if (!readFailed) {

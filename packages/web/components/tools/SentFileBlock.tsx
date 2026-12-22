@@ -11,7 +11,7 @@
 // the human it sent something, so a card explaining "42 MB, too large to
 // attach" beats a tool block that silently shows nothing.
 
-import { memo, useCallback, useState } from "react";
+import { memo, Suspense, useCallback, useState } from "react";
 import { fileKind, formatFileSize, fileTypeLabel, isPreviewableKind, type FileKind, type SentFileData } from "@codecast/shared/files";
 import { useStorageImageUrl } from "../../hooks/useStorageImageUrl";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
@@ -19,6 +19,8 @@ import { useImageGallery } from "../ImageGallery";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { CodeBlock } from "../CodeBlock";
 import { useRecordConversationDownload } from "../../lib/accessLogOpen";
+import { isSheetPreviewable } from "../sheetPreview/kind";
+import { LazySheetPreview } from "../sheetPreview/LazySheetPreview";
 
 export type { SentFileData };
 
@@ -132,7 +134,9 @@ const FileCard = memo(function FileCard({ file, soloFile }: { file: SentFileData
 
   const label = fileTypeLabel(file.name, file.media_type);
   const size = file.size ? formatFileSize(file.size) : "";
-  const previewable = isPreviewableKind(kind) && !!url;
+  // A workbook or delimited file reads as a grid, built on this device by a chunk that loads on open.
+  const asSheet = isSheetPreviewable(file.name, file.media_type);
+  const previewable = (isPreviewableKind(kind) || asSheet) && !!url;
   const isMarkdown = file.media_type === "text/markdown";
 
   const meta = [label, size].filter(Boolean).join(" · ");
@@ -194,7 +198,14 @@ const FileCard = memo(function FileCard({ file, soloFile }: { file: SentFileData
       {open && url && kind === "audio" && (
         <audio src={url} controls className="w-full border-t border-sol-border px-3 py-2" />
       )}
-      {open && url && kind === "text" && (
+      {open && url && asSheet && (
+        <div className="border-t border-sol-border bg-sol-bg-alt">
+          <Suspense fallback={null}>
+            <LazySheetPreview url={url} name={file.name} size={file.size} height={448} actions={<DownloadButton url={url} name={file.name} />} />
+          </Suspense>
+        </div>
+      )}
+      {open && url && kind === "text" && !asSheet && (
         <div className="border-t border-sol-border bg-sol-bg-alt">
           <TextPreview url={url} name={file.name} kind={isMarkdown ? "markdown" : "code"} />
         </div>
