@@ -59,7 +59,10 @@ export type FlowOutline = {
   rules: OutlineRule[];
 };
 
-type Graph = { nodes: ReadonlyArray<FlowNodeIn>; edges: ReadonlyArray<FlowEdgeIn>; own_results?: boolean };
+type Graph = { nodes: ReadonlyArray<FlowNodeIn>; edges: ReadonlyArray<FlowEdgeIn>; own_results?: boolean; description?: string | null };
+
+/** A flow of one stage: the flow's description is what that stage does, said whole on the stage. */
+export const loneStage = (flow: Pick<Graph, "nodes" | "edges">): boolean => foldFlow(flow.nodes, flow.edges).stations.length === 1;
 /** A segment's purpose by its flow's slug, from the pool: for a published flow, whose nodes carry no description. */
 export type SegmentWords = (slug: string) => string | null;
 
@@ -320,6 +323,7 @@ function buildOutline(flow: Graph, stations: FlowStations, segmentWords: Segment
   };
 
   const stages = mainIds.map((id) => topStage(stationById.get(id)!));
+  if (flow.description && stages.length === 1 && folded.stations.length === 1) stages[0].does = flow.description;
   const drawn = new Set<string>();
   const mark = (ss: OutlineStage[]) => { for (const x of ss) { drawn.add(segmentTopOf(x.id)); drawn.add(x.id); mark(x.inner); } };
   mark(stages);

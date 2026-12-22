@@ -9,11 +9,11 @@ import { createHash } from "node:crypto";
 import { writeFileAtomicAsync } from "../fsAtomic.js";
 import { execFileAsync } from "../proc.js";
 import { repositoryKeyOfRemote } from "@codecast/shared/contracts";
-import type { RepoFlow, RepoFlowsReport } from "@codecast/shared/contracts/repoFlows";
+import type { DefaultBranchFlowsReport, RepoFlow, RepoFlowsReport } from "@codecast/shared/contracts/repoFlows";
 import { flowGraphAttr } from "@codecast/shared/contracts/flowPool";
 import { joinsPool, repoFlowsDir } from "./flowPool.js";
-import { parseWorkflowSource } from "./parser.js";
-import { decideStart, safeStartFacts, safeStartFactsAsync } from "./startFacts.js";
+import { parseWorkflowSource, type ReadFile } from "./parser.js";
+import { decideStart, defaultRefAsync, safeStartFacts, safeStartFactsAsync } from "./startFacts.js";
 import { BUILTIN_WORKFLOW_TEMPLATES } from "./templates.js";
 import { flowSnapshot } from "./shippedFlows.js";
 
@@ -27,17 +27,25 @@ export function repoFlowsReport(root: string, remote: string | null, facts = saf
   const repository = repositoryKeyOfRemote(remote);
   if (!repository) return null;
   const dir = repoFlowsDir(root);
+  const files = (dir ? fs.readdirSync(dir) : []).map((f) => path.join(dir!, f));
+  const flows = flowsOf(files, facts);
+  return { root, repository, hash: hashOf({ root, repository, flows }), flows };
+}
+
+const hashOf = (x: unknown) => createHash("sha256").update(JSON.stringify(x)).digest("hex").slice(0, 16);
+
+/** The flows a `.codecast/flows` of these files gives, then the shipped ones `facts` decide another way. */
+function flowsOf(files: string[], facts: Record<string, string>, read: ReadFile = (f) => fs.readFileSync(f, "utf-8"), parserRead?: ReadFile): RepoFlow[] {
   const flows: RepoFlow[] = [];
-  for (const f of dir ? fs.readdirSync(dir).filter((f) => f.endsWith(".cast")).sort() : []) {
-    const file = path.join(dir!, f);
-    const src = fs.readFileSync(file, "utf-8");
+  for (const file of files.filter((f) => f.endsWith(".cast")).sort()) {
+    const src = read(file);
     // A draft is its session's alone (poolFlows).
-    if (flowGraphAttr(src, "draft")) continue;
+    if (src === null || flowGraphAttr(src, "draft")) continue;
     let snap: ReturnType<typeof flowSnapshot>;
     // A graph that does not parse has nothing to draw.
-    try { snap = flowSnapshot(f.replace(/\.cast$/, ""), src, "repo", file, facts, { words: true }); } catch { continue; }
+    try { snap = flowSnapshot(path.basename(file, ".cast"), src, "repo", file, facts, { words: true, read: parserRead }); } catch { continue; }
     if (!snap.nodes.length) continue;
-    flows.push({ slug: snap.slug, name: snap.name, kind: snap.kind, label: snap.label, description: snap.description, takes: snap.takes, nodes: snap.nodes as RepoFlow["nodes"], edges: snap.edges });
+    flows.push({ slug: snap.slug, name: snap.name, kind: snap.kind, label: snap.label, description: snap.description, takes: snap.takes, nodes: snap.nodes as RepoFlow["nodes"], edges: snap.edges, ...(snap.extends ? { base: snap.extends } : {}) });
   }
   // A shipped flow whose start this checkout decides another way (its ship mode) runs here as that path alone: the
   // picker shows it so, marked as the library's own (web flowPool buildPool).
@@ -48,18 +56,64 @@ export function repoFlowsReport(root: string, remote: string | null, facts = saf
     const snap = flowSnapshot(slug, src, "repo", null, facts);
     flows.push({ slug: snap.slug, name: snap.name, kind: snap.kind, label: snap.label, description: snap.description, takes: snap.takes, nodes: snap.nodes as RepoFlow["nodes"], edges: snap.edges, decided_from: slug, facts: { ship_mode: facts.ship_mode } });
   }
-  const hash = createHash("sha256").update(JSON.stringify({ root, repository, flows })).digest("hex").slice(0, 16);
-  return { root, repository, hash, flows };
+  return flows;
+}
+
+/** Rounds of reads a graph's files may take: each finds what the last one's files name. */
+const READ_ROUNDS = 12;
+
+/**
+ * The flows the default branch holds, whatever this checkout stands on: what a workspace's pages show for the
+ * repository, since a checkout left behind main reports its own old graph. Read from `ref` through git, with the
+ * commit's time, by which the server keeps the newest of what a repository's machines report. Null when a read fails:
+ * half a flow is never reported.
+ */
+export async function defaultBranchFlows(root: string, remote: string | null, commit: string): Promise<DefaultBranchFlowsReport | null> {
+  const repository = repositoryKeyOfRemote(remote);
+  const at = Number(await gitOut(root, ["show", "-s", "--format=%ct", commit]));
+  // The whole tree's paths, so a file that is not there is told from one git could not read.
+  const tree = await gitRaw(root, ["ls-tree", "-r", "-z", "--name-only", "--full-tree", commit]);
+  if (!repository || !at || tree === null) return null;
+  const tracked = new Set(tree.split("\0").filter(Boolean));
+  const relOf = (abs: string) => path.relative(root, abs).split(path.sep).join("/");
+  const texts = new Map<string, string>();
+  const wanted = new Set<string>();
+  const read: ReadFile = (abs) => {
+    const rel = relOf(abs);
+    // A flow the team published is read where this machine keeps it, outside the repository (parser.ts resolveFlowSource).
+    if (rel.startsWith("../")) return fs.existsSync(abs) && fs.statSync(abs).isFile() ? fs.readFileSync(abs, "utf-8") : null;
+    if (!tracked.has(rel)) return null;
+    if (!texts.has(rel)) wanted.add(rel);
+    return texts.get(rel) ?? null;
+  };
+  const files = [...tracked].filter((f) => /^\.codecast\/flows\/[^/]+\.cast$/.test(f)).map((f) => path.join(root, f));
+  const facts = await safeStartFactsAsync(root);
+  // The parser reads synchronously: each pass names the files it lacks, git fetches them, and the next pass reads on.
+  for (let round = 0; round < READ_ROUNDS; round++) {
+    const flows = flowsOf(files, facts, read, read);
+    if (!wanted.size) return { root, repository, hash: hashOf({ repository, flows }), committed_at: at * 1000, flows };
+    const got = await Promise.all([...wanted].map(async (rel) => [rel, await gitRaw(root, ["show", `${commit}:${rel}`])] as const));
+    wanted.clear();
+    for (const [rel, text] of got) {
+      if (text === null) return null;
+      texts.set(rel, text);
+    }
+  }
+  return null;
+}
+
+/** A git read's whole output, or null when it failed. */
+async function gitRaw(cwd: string, args: string[]): Promise<string | null> {
+  try {
+    return String((await execFileAsync("git", ["-C", cwd, ...args], { encoding: "utf-8", timeout: 10_000, maxBuffer: 32 * 1024 * 1024 })).stdout);
+  } catch {
+    return null;
+  }
 }
 
 /** One git read, without holding the event loop: this runs in the daemon's warmer too. */
 async function gitOut(cwd: string, args: string[]): Promise<string | null> {
-  try {
-    const { stdout } = await execFileAsync("git", ["-C", cwd, ...args], { encoding: "utf-8", timeout: 5_000 });
-    return stdout.trim() || null;
-  } catch {
-    return null;
-  }
+  return (await gitRaw(cwd, args))?.trim() || null;
 }
 
 /**
@@ -86,4 +140,29 @@ export async function reportRepoFlows(cwd: string, post: (report: RepoFlowsRepor
     await writeFileAtomicAsync(mark, report.hash);
   }
   return "sent";
+}
+
+/**
+ * Send the default branch's flows (defaultBranchFlows) when they changed since this machine last sent them, or a day
+ * ago. Every worktree of a clone shares its remote refs, so the mark is the clone's, and it holds the commit read: a
+ * session start on a main that has not moved costs three git reads.
+ */
+export async function reportDefaultBranchFlows(cwd: string, post: (report: DefaultBranchFlowsReport) => Promise<boolean>, cacheDir: string, now = Date.now()): Promise<"sent" | "unchanged" | "skipped"> {
+  const root = await gitOut(cwd, ["rev-parse", "--show-toplevel"]);
+  const common = root && (await gitOut(root, ["rev-parse", "--git-common-dir"]));
+  const ref = root && (await defaultRefAsync(root));
+  const commit = ref && (await gitOut(root!, ["rev-parse", `${ref}^{commit}`]));
+  if (!root || !common || !commit) return "skipped";
+  const file = path.join(cacheDir, `${hashOf(path.resolve(root, common))}.main`);
+  let mark: { commit?: string; hash?: string; sent?: number } = {};
+  try { mark = JSON.parse(await fs.promises.readFile(file, "utf8")); } catch { /* never sent */ }
+  const fresh = now - (mark.sent ?? 0) < RESEND_MS;
+  if (fresh && mark.commit === commit) return "unchanged";
+  const report = await defaultBranchFlows(root, await gitOut(root, ["remote", "get-url", "origin"]), commit);
+  if (!report) return "skipped";
+  const same = fresh && mark.hash === report.hash;
+  if (!same && !(await post(report))) return "skipped";
+  await fs.promises.mkdir(cacheDir, { recursive: true });
+  await writeFileAtomicAsync(file, JSON.stringify({ commit, hash: report.hash, sent: same ? mark.sent : now }));
+  return same ? "unchanged" : "sent";
 }

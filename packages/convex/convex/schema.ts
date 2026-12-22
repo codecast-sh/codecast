@@ -8401,6 +8401,23 @@ export default defineSchema({
     // A session in a checkout that never reported reads its repository's newest report.
     .index("by_user_repository_updated", ["user_id", "repository", "updated_at"]),
 
+  // The own flows a repository's default branch holds (repoFlows.ts reportDefaultBranch), one row per workspace key
+  // that may read them and repository: the team's when the reporter's folder rule shares the checkout, else the
+  // person's own, `team_id` then saying which team's page it is filed on. `committed_at` is the commit's time: the
+  // newest stands. `flows` is shaped as checkout_flows', checked by the mutation's validator.
+  repository_flows: defineTable({
+    user_id: v.id("users"),
+    workspace: v.string(),
+    team_id: v.optional(v.id("teams")),
+    repository: v.string(),
+    hash: v.string(),
+    flows: v.array(v.any()),
+    committed_at: v.number(),
+    updated_at: v.number(),
+  })
+    .index("by_user", ["user_id"])
+    .index("by_workspace_repository", ["workspace", "repository"]),
+
   workflows: defineTable({
     user_id: v.id("users"),
     team_id: v.optional(v.id("teams")),
@@ -8664,6 +8681,9 @@ export default defineSchema({
     })),
     goal_override: v.optional(v.string()),
     project_path: v.optional(v.string()),
+    // The repository the run works in (`owner/name`), from what the person's sessions recorded in its folder: whose
+    // own flow of a shared name it ran (web flowOfRun). Unset when no session there saw a remote.
+    repository: v.optional(v.string()),
     primary_session_id: v.optional(v.string()),
     primary_conversation_id: v.optional(v.id("conversations")),
     // The session that ran `cast workflow run`: session nodes spawn under it
