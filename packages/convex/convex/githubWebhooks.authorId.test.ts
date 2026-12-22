@@ -69,7 +69,7 @@ function setup(opts: { rowLogin: string; existingPr?: boolean }) {
         pull_request: {
           id: 555, number: 12, title: "A change", body: "", draft: false, user: { login: who.githubLogin, id: who.githubId },
           head: { sha: SHA, ref: "fix-thing" }, base: { sha: "def", ref: "main" },
-          created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z",
+          created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
         },
       };
     },
