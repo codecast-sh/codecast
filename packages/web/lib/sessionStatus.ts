@@ -157,6 +157,11 @@ export type StatusRow = {
   has_pending?: boolean | null;
   pending_since?: number | null;
   person_waiting_since?: number | null;
+  // What the server holds a queued message back for (shared queueWaitSince).
+  start_queue_key?: number | null;
+  cloud_placement?: string | null;
+  migration_batch_id?: string | null;
+  turn_completed_at?: number | null;
   session_error?: string | null;
   pending_api_error?: boolean | null;
   pending_api_error_kind?: string | null;

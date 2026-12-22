@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { notTheMachine } from "../../shared/contracts/__fixtures__/notTheMachine";
 import { keepsPinAt, machineNoticeClosed, machineWaitDetail, machineWaitTitle, undeliveredLine, waitingByMachine, waitingFirst } from "./machineWait";
 import { sessionCardLine } from "./sessionCardLine";
 import { statusFailure, sessionStatusOf } from "./sessionStatus";
@@ -43,6 +44,27 @@ describe("a card whose machine does not serve it", () => {
 
   test("a machine that serves the session is still delivering", () => {
     expect(undeliveredLine(row({ person_waiting_since: NOW - 5 * MIN, agent_status: "idle", last_heartbeat: NOW, daemon_alive_until: NOW + MIN, updated_at: NOW, is_unresponsive: false }), NOW)).toBeNull();
+  });
+
+  // A person's five hour old message, on a parked row and on one that declared nothing.
+  for (const [why, held] of notTheMachine(NOW)) test(`the message is not called undelivered when ${why}`, () => {
+    for (const pin of [{}, { thread_state: null, thread_state_status: null }]) {
+      const r = row({ person_waiting_since: NOW - 5 * HOUR, ...pin });
+      expect(undeliveredLine(r, NOW)).toBe("Message not delivered · 5h");
+      expect(undeliveredLine({ ...r, ...held }, NOW)).toBeNull();
+      expect(sessionCardLine({ row: { ...r, ...held }, status: "needs_you", now: NOW }).reason ?? "").not.toContain("not delivered");
+      expect(waitingByMachine([{ ...r, ...held }], new Set(["mac"]), NOW)).toEqual([]);
+    }
+  });
+
+  test("a message queued behind a turn counts from the end of that turn", () => {
+    expect(undeliveredLine(row({ person_waiting_since: NOW - 5 * HOUR, turn_completed_at: NOW - HOUR }), NOW)).toBe("Message not delivered · 1h");
+  });
+
+  test("a session at a prompt or an account banner holds its own queue", () => {
+    const r = row({ person_waiting_since: NOW - 5 * HOUR });
+    expect(undeliveredLine({ ...r, agent_status: "permission_blocked", last_heartbeat: NOW }, NOW)).toBeNull();
+    expect(undeliveredLine({ ...r, pending_api_error: true }, NOW)).toBeNull();
   });
 });
 

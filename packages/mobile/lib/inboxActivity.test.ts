@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import type { InboxSession } from '@codecast/web/store/inboxStore';
+import { notTheMachine } from '../../shared/contracts/__fixtures__/notTheMachine';
 import { activityLineParts, splitDormant } from './inboxActivity';
 import { dormantSplitSig, movedWeight } from '@codecast/web/lib/railActivity';
 
@@ -127,6 +128,12 @@ describe('the under-lines say what web says', () => {
     // Both apps redraw on this signature alone, so the clock has to move it.
     expect(dormantSplitSig(roster as never, [fresh], NOW + 60_000)).toBe(dormantSplitSig(roster as never, [fresh], NOW));
     expect(dormantSplitSig(roster as never, [fresh], NOW + 20 * 60_000)).not.toBe(dormantSplitSig(roster as never, [fresh], NOW));
+  });
+
+  for (const [why, extra] of notTheMachine(NOW)) test(`neither the machine nor the message is blamed when ${why}`, () => {
+    const held = parked(id('held'), { owner_device_id: 'desk', has_pending: true, pending_since: NOW - 5 * HOUR, updated_at: NOW - 5 * HOUR, ...extra });
+    const roster = { ...state, sessions: { [held._id]: held }, machineRoster: [{ device_id: 'desk', label: 'macOS - desk', display_name: 'Studio Mac' }] };
+    expect(activityLineParts(splitDormant(roster, [held], NOW).activity.get(held._id)!, NOW).words).not.toContain('delivering');
   });
 
   test('nothing visible to wake it is the stalled line, in the warning colour with the alert glyph', () => {

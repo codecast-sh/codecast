@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { notTheMachine } from "./__fixtures__/notTheMachine";
 import { dormantWakeOf } from "./dormantWake";
 import { MACHINE_WAIT_SHOWN_MS, machineWaits, machineWaitSince } from "./machineWait";
 import { sessionActivity } from "./sessionActivity";
@@ -62,14 +63,8 @@ describe("dormantWakeOf: a message its machine has not taken", () => {
 
   // The session's own doing, or the server's, and never the machine's: read by
   // the sleeping line and the machine's notice through one rule.
-  for (const [what, extra] of [
-    ["its turn ended a minute ago", { turn_completed_at: NOW - 60_000 }],
-    ["it pinned its state a minute ago", { thread_state_at: NOW - 60_000 }],
-    ["it took another turn a minute ago", { last_turn_at: NOW - 60_000 }],
-    ["a cloud host is being prepared for it", { cloud_placement: "pending" }],
-    ["it is moving between machines", { migration_batch_id: "b" }],
-  ] as const) test(`a five hour old message is not the machine's fault when ${what}`, () => {
-    expect(dormantWakeOf({ ...held, ...extra }, [], [], NOW)).toEqual({ kind: "arriving" });
+  for (const [why, extra] of notTheMachine(NOW)) test(`a five hour old message is not the machine's fault when ${why}`, () => {
+    expect(["arriving", "queued"]).toContain(dormantWakeOf({ ...held, ...extra }, [], [], NOW).kind);
     const notice = machineWaits([{ ...held, ...extra, owner_device_id: "desk" }], (r) => machineWaitSince({ ...r, has_pending_messages: r.has_pending }), NOW);
     expect(notice).toEqual([]);
   });
