@@ -2835,14 +2835,11 @@ export class SyncService {
     );
   }
 
-  /** `cast trigger add --as`: the definition a spawned run launches as. */
+  /** `cast trigger add --as`: the definition a spawned run launches as. Null means it no longer exists. A read that
+   *  fails throws: the answer decides what the run may do (a read-only mode lives in it), so no guess stands in. */
   async resolveAgentDefinition(name: string): Promise<any | null> {
-    if (!this.apiToken) return null;
-    try {
-      return await this.client.query("agentDefinitions:resolve" as any, { api_token: this.apiToken, name });
-    } catch {
-      return null;
-    }
+    if (!this.apiToken) throw new Error("not signed in");
+    return await this.client.query("agentDefinitions:resolve" as any, { api_token: this.apiToken, name });
   }
 
   async renewTaskLease(taskId: string, daemonId: string): Promise<boolean | null> {

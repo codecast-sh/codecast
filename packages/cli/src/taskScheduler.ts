@@ -108,6 +108,9 @@ interface TaskSchedulerConfig {
   registerRun?: RegisterTriggerRun;
 }
 
+/** What a run is launched as. Read from the row the claim returned and never from the polled copy. */
+const CLAIMED_ONLY = ["cc_account", "claude_profile", "agent_type", "mode", "agent_definition"] as const;
+
 export class TaskScheduler {
   private daemonId: string;
   private syncService: SyncService;
@@ -271,7 +274,9 @@ export class TaskScheduler {
     this.log(`Claimed task "${task.title}" (${task._id})`);
     // The firing is the claimed row, not the polled copy: a pin, an agent or a mode edited between the poll and the
     // claim is on it, and the launch must not run the older one (a pin is a choice about who pays).
-    task = { ...task, ...claimed };
+    // An unset field is absent from the claimed row, so a spread alone would keep the polled value of a pin, an agent,
+    // a mode or a definition that was taken off in between: those come from the claimed row only.
+    task = { ...task, ...claimed, ...Object.fromEntries(CLAIMED_ONLY.map((k) => [k, claimed[k]])) };
 
     // The claimed row's message is the one this firing carries (claimTask
     // clears it unless the firing continues a woken one); the polled copy may
@@ -339,8 +344,20 @@ export class TaskScheduler {
 
     let definition: AgentDefinitionSpec | undefined;
     if (task.agent_definition) {
-      definition = (await this.syncService.resolveAgentDefinition(task.agent_definition)) ?? undefined;
-      if (!definition) this.log(`agent definition "${task.agent_definition}" not found; running task "${task.title}" without it`, "warn");
+      // A run never starts without the definition it was armed with: it may be what makes the run read-only. A read
+      // that fails is retried by the usual path, and a definition that is gone fails the run with the reason.
+      let reason: string | undefined;
+      try {
+        definition = (await this.syncService.resolveAgentDefinition(task.agent_definition)) ?? undefined;
+        if (!definition) reason = `agent definition "${task.agent_definition}" no longer exists. Restore it, or point the trigger at another with cast trigger update`;
+      } catch (err) {
+        reason = `could not read agent definition "${task.agent_definition}" (${err instanceof Error ? err.message : String(err)}), so the run did not start without it`;
+      }
+      if (reason) {
+        this.log(`Cannot launch task "${task.title}": ${reason}`, "error");
+        await this.syncService.failTaskRun(task._id, this.daemonId, reason);
+        return false;
+      }
     }
     // The agent, its flags and the account it runs on are settled before anything is written: a run that cannot be
     // launched as the trigger asks fails here, on the trigger's log, and starts on nothing else.

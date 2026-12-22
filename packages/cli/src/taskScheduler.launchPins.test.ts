@@ -71,4 +71,34 @@ describe("a run that cannot launch as its trigger asks", () => {
     await scheduler.poll();
     expect(calls.failed[0].error).toContain("cannot be fenced read-only");
   });
+
+  it("takes a pin off the claimed row only: one removed between the poll and the claim is not used", async () => {
+    pointCodecastDir(fs.mkdtempSync(path.join(os.tmpdir(), "pins-")));
+    const polled = { ...spawnTask("task-pin-removed", dir), agent_type: "claude", cc_account: "removed-after-the-poll" };
+    const { scheduler, calls } = makeScheduler([polled], { claimResult: ({ cc_account: _gone, ...t }) => ({ ...t, claude_profile: "pin-test-absent" }) });
+    await scheduler.poll();
+    expect(calls.failed).toHaveLength(1);
+    expect(calls.failed[0].error).toContain('"pin-test-absent" is not on this machine');
+    expect(calls.failed[0].error).not.toContain("removed-after-the-poll");
+  });
+
+  it("does not start a run whose definition cannot be read, and fails it so the usual retry applies", async () => {
+    const task = { ...spawnTask("task-def-unread", dir), agent_type: "claude", agent_definition: "auditor", mode: "propose" };
+    const { scheduler, calls } = makeScheduler([task], { claimResult: (t) => t, definition: async () => { throw new Error("offline"); } });
+    await scheduler.poll();
+    expect(calls.failed).toHaveLength(1);
+    expect(calls.failed[0].error).toContain('could not read agent definition "auditor" (offline)');
+    expect(calls.failed[0].error).toContain("did not start without it");
+    expect(scheduler.running.size).toBe(0);
+    expect(fs.existsSync(promptFile(task._id))).toBe(false);
+  });
+
+  it("fails a run whose definition is gone, naming the way out", async () => {
+    const task = { ...spawnTask("task-def-gone", dir), agent_type: "claude", agent_definition: "auditor" };
+    const { scheduler, calls } = makeScheduler([task], { claimResult: (t) => t, definition: async () => null });
+    await scheduler.poll();
+    expect(calls.failed[0].error).toContain('agent definition "auditor" no longer exists');
+    expect(calls.failed[0].error).toContain("cast trigger update");
+    expect(fs.existsSync(promptFile(task._id))).toBe(false);
+  });
 });
