@@ -304,7 +304,7 @@ describe("a message delivered to a pane already showing the dialog", () => {
     constructor(readonly reason: string, readonly screen: string) { super(reason); }
   }
 
-  function setup(enabled: boolean, over: { transcript?: boolean; followTimesOut?: boolean; account?: string; fleetStore?: string; projectPath?: string } = {}) {
+  function setup(enabled: boolean, over: { transcript?: boolean; followTimesOut?: boolean; copy?: boolean; after?: string; account?: string; fleetStore?: string; projectPath?: string } = {}) {
     const original = transcript((id) => [ownerRow(id, FIRST)]);
     const copyId = "44444444-0000-4000-8000-000000000009";
     const events: string[] = [];
@@ -321,8 +321,8 @@ describe("a message delivered to a pane already showing the dialog", () => {
       press: async (_target: string, isRow: (line: string) => boolean) => {
         const row = screen.split("\n").find(isRow);
         events.push(`pressed ${row?.replace(/^\s*❯?\s*/, "")}`);
-        screen = screen === REFUSED ? CONFIRM : PROMPT;
-        if (screen === PROMPT) fs.writeFileSync(path.join(original.dir, `${copyId}.jsonl`), "{}\n");
+        screen = screen === REFUSED ? CONFIRM : (over.after ?? PROMPT);
+        if (screen === PROMPT && over.copy !== false) fs.writeFileSync(path.join(original.dir, `${copyId}.jsonl`), "{}\n");
         return true;
       },
       findTranscript: async () => (over.transcript === false ? null : { path: original.file }),
@@ -364,6 +364,19 @@ describe("a message delivered to a pane already showing the dialog", () => {
 
   test("a copy that is not followed within the wait holds that delivery", async () => {
     const { deps } = setup(true, { followTimesOut: true });
+    const held = await settleAccountCopyDialog(deps).catch((e) => e);
+    expect(held).toBeInstanceOf(Held);
+  });
+
+  test("a session that carries on under its own id lets the message in without waiting out the follow", async () => {
+    const { deps, original } = setup(true, { copy: false, followTimesOut: true });
+    // Another session of the same project, already writing before the dialog was answered.
+    fs.writeFileSync(path.join(original.dir, "55555555-0000-4000-8000-000000000001.jsonl"), "{}\n");
+    await settleAccountCopyDialog({ ...deps, waitMs: 60_000, settleMs: 20 });
+  });
+
+  test("a session on its own id whose prompt is not idle holds that delivery", async () => {
+    const { deps } = setup(true, { copy: false, after: "✶ Working… (5s)\n❯ \n" });
     const held = await settleAccountCopyDialog(deps).catch((e) => e);
     expect(held).toBeInstanceOf(Held);
   });
