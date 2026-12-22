@@ -20,6 +20,13 @@ export const ROWS10: Array<[name: string, text: string, said: string]> = [
   ["1 in an open fence, between two spans", nl(Z, F, `so \`run()\`</think>\`run()\` does it`), START],
   ["1 in an open fence, between two quotes", nl(Z, F, `"Hi there!"</think>"Hi there!"`), START],
   ["1 a longer run opens the answer, a note is said", nl(`${F}sh`, "ls", `${F}</think>\`\`\`\`sh`, "code()", "````", "", "Done here it is."), CUT],
+  // Ashot's two lines of the review of a1479d340, word for word, in a fence the reasoning left open.
+  ["1 a closer between two quoted phrases", nl(Z, F, `They said "no."</think>"Yes" is the answer.`), START],
+  ["1 a closer between two backtick phrases", nl(Z, F, "`bun test .`</think>`bun test`"), START],
+  ["1 the first quote closes an earlier string", nl(Z, F, `They said "no "</think>" Yes" is the answer.`), START],
+  ["1 a real string after another", nl("Use this:", F, `x = "a" + "</think>";`, F, "Then go."), "Use this:\nThen go."],
+  ["1 a list of strings", nl("Use this:", F, `["a", "</think>"]`, F, "Then go."), "Use this:\nThen go."],
+  ["1 a string with an escape", nl("Use this:", F, `x = '</think>\\n'`, F, "Then go."), "Use this:\nThen go."],
   ["1 a quote after a word opens no string", nl(Z, F, `the word don'</think>' here`, F, "After words here."), START],
   ["1 a string closed by its quote and a word is no string", nl(Z, F, `x = "</think>"rest`, F, "After words here."), START],
   ["1 a string stays a mention", nl("Use this:", F, `x = "</think>";`, F, "After words here."), "Use this:\nAfter words here."],
