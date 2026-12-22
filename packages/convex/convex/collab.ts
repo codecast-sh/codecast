@@ -1,4 +1,4 @@
-import { personNameFor } from "./lib/personNaming";
+import { nameColumn, namerFor, personNameFor } from "./lib/personNaming";
 import { mutation, query } from "./functions";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
@@ -213,10 +213,12 @@ export const collabRequests = query({
     const shown = grants
       .filter((g: any) => runner ? g.status === "requested" || g.status === "granted" : g.status === "requested" && String(g.tagged_by) === String(userId))
       .sort((a: any, b: any) => b.updated_at - a.updated_at);
-    const runnerName = runner ? null : await ctx.db.get(conversation.user_id).then((u: any) => u?.name || u?.github_username || "the session's owner");
+    const owner = runner ? null : await ctx.db.get(conversation.user_id);
+    const runnerName = runner ? null : (owner ? await nameColumn(namerFor(ctx, userId), owner) : undefined) || owner?.github_username || "the session's owner";
     return await Promise.all(shown.map(async (g: any) => {
       // A request an @-tag made (sessionTags.ts): who tagged them, so the card offers Bring in.
       const by = g.status === "requested" && g.tagged_by ? await ctx.db.get(g.tagged_by) : null;
+      const byName = by ? await nameColumn(namerFor(ctx, userId), by as any) : undefined;
       return {
         grant_id: g._id,
         grantee_user_id: g.grantee_user_id,
@@ -224,7 +226,7 @@ export const collabRequests = query({
         grantee_image: g.grantee_image,
         status: g.status,
         updated_at: g.updated_at,
-        ...(g.status === "requested" && g.tagged_by ? { tagged_by: String(g.tagged_by), tagged_by_name: (by as any)?.name || (by as any)?.github_username || "Someone", can_bring_in: runner, ...(runnerName ? { runner_name: runnerName } : {}) } : {}),
+        ...(g.status === "requested" && g.tagged_by ? { tagged_by: String(g.tagged_by), tagged_by_name: byName || (by as any)?.github_username || "Someone", can_bring_in: runner, ...(runnerName ? { runner_name: runnerName } : {}) } : {}),
       };
     }));
   },

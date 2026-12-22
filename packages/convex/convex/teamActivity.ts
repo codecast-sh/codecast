@@ -2,7 +2,7 @@ import { internalMutation, query } from "./functions";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { canTeamMemberReadSummary, isTeamMember } from "./privacy";
-import { personNamer } from "./lib/personNaming";
+import { nameColumn, personNamer } from "./lib/personNaming";
 
 export const recordTeamActivity = internalMutation({
   args: {
@@ -147,7 +147,7 @@ export const getTeamActivityFeed = query({
           ...event,
           actor: actor ? {
             _id: actor._id,
-            name: actor.name,
+            name: await nameColumn(namer, actor),
             display_name: actor.name?.trim() ? undefined : await namer.name(actor),
             email: await namer.address(actor),
           } : null,

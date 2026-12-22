@@ -51,7 +51,7 @@ import { identityFieldsOf } from "./lib/sessionIdentityFields";
 import { conversationProjectRoot, knownCheckoutRoots } from "./projectPaths";
 import { refuseRoleCharterWrite } from "./lib/roleCharter";
 import { publicPersonLabel } from "./lib/personLabel";
-import { emailFor, teamViewer } from "./lib/personNaming";
+import { emailFor, nameColumn, namerFor, teamViewer } from "./lib/personNaming";
 import { withPublicEntryAuthors } from "./lib/commentAuthors";
 export { canAccessDoc };
 
@@ -252,7 +252,7 @@ async function buildWebDocList(
   const userMap = new Map<string, { name?: string; image?: string; github_username?: string }>();
   for (const uid of userIds) {
     const u = await ctx.db.get(uid as Id<"users">);
-    if (u) userMap.set(uid, { name: u.name, image: u.image || (u as any).github_avatar_url, github_username: (u as any).github_username });
+    if (u) userMap.set(uid, { name: await nameColumn(namerFor(ctx, userId), u), image: u.image || (u as any).github_avatar_url, github_username: (u as any).github_username });
   }
 
   const planIds = new Set<string>();
@@ -923,7 +923,7 @@ async function enrichPage(
   const userMap = new Map<string, any>();
   for (const uid of userIds) {
     const u = await ctx.db.get(uid as Id<"users">);
-    if (u) userMap.set(uid, { name: u.name, image: u.image || (u as any).github_avatar_url, github_username: (u as any).github_username });
+    if (u) userMap.set(uid, { name: await nameColumn(namerFor(ctx, userId), u), image: u.image || (u as any).github_avatar_url, github_username: (u as any).github_username });
   }
 
   const planIds = new Set<string>();
@@ -990,7 +990,7 @@ export const webGetByIds = query({
       const uid = d.user_id ? String(d.user_id) : null;
       if (!uid || userMap.has(uid)) continue;
       const u = await ctx.db.get(uid as Id<"users">);
-      if (u) userMap.set(uid, { name: u.name, image: u.image || (u as any).github_avatar_url, github_username: (u as any).github_username });
+      if (u) userMap.set(uid, { name: await nameColumn(namerFor(ctx, userId), u), image: u.image || (u as any).github_avatar_url, github_username: (u as any).github_username });
     }
     const planMap = new Map<string, { short_id: string; status: string }>();
     const docToPlan = new Map<string, { short_id: string; status: string }>();
@@ -1586,13 +1586,14 @@ export const mentionSearch = query({
         if (count >= perType) break;
         const u = await ctx.db.get(m.user_id);
         if (!u) continue;
-        const name = (u.name || "").toLowerCase();
+        const shown = (await nameColumn(namerFor(ctx, userId), u)) || ""; // matched and labelled as the reader may read it
+        const name = shown.toLowerCase();
         const username = (u.github_username || "").toLowerCase();
         if (q && !name.includes(q) && !username.includes(q)) continue;
         results.push({
           id: String(u._id),
           type: "person",
-          label: u.name || u.github_username || "Unknown",
+          label: shown || u.github_username || "Unknown",
           sublabel: u.github_username ? `@${u.github_username}` : emailFor(u, viewer) ?? undefined,
           image: u.image || u.github_avatar_url,
           shortId: u.github_username ? `@${u.github_username}` : undefined,

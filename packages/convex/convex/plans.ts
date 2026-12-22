@@ -49,6 +49,7 @@ import { mergePlanEntries, recalcProgress } from "./lib/planProgress";
 import { filePlanUnderProject, sessionDefaultProject } from "./lib/planFiling";
 import { messagingPolicyValidator } from "./lib/messagingPolicyValidator";
 import { publicPersonLabel } from "./lib/personLabel";
+import { nameColumn, namerFor } from "./lib/personNaming";
 import { withPublicEntryAuthors } from "./lib/commentAuthors";
 export { canAccessPlan };
 
@@ -1467,7 +1468,7 @@ export const webGet = query({
       sessions,
       doc_content,
       comments,
-      author: author ? { name: author.name, image: author.image } : null,
+      author: author ? { name: await nameColumn(namerFor(ctx, userId), author), image: author.image } : null,
     };
   },
 });
