@@ -11,7 +11,7 @@ import { deviceDisplayName, type DeviceClaudeProfileInventory } from '@codecast/
 import type { ClaudeProfileLooks } from '@codecast/shared/contracts/claudeProfileLook';
 import type { AgentProfileLooks } from '@codecast/shared/contracts/agentProfile';
 import type { DeviceCodexProfileInventory } from '@codecast/shared/contracts/codexProfile';
-import type { DeviceOpencodeProfileInventory } from '@codecast/shared/contracts/opencodeProfile';
+import { opencodeStoreNote, type DeviceOpencodeProfileInventory } from '@codecast/shared/contracts/opencodeProfile';
 import { AgentProfileLookRows, ClaudeProfileLookRows } from '@/components/ClaudeProfileLookRows';
 
 /**
@@ -38,6 +38,8 @@ export type Device = {
   codex_profiles?: DeviceCodexProfileInventory;
   opencode_profiles?: DeviceOpencodeProfileInventory;
   agent_profile_looks?: AgentProfileLooks;
+  /** An OpenCode store here has neither generation's tables (opencodeStoreNote words it). */
+  opencode_store_unreadable?: boolean;
 };
 
 /** Naming lives in the shared contract so the phone and the web agree. */
@@ -121,6 +123,11 @@ export function DevicesSection({ showTitle = true }: { showTitle?: boolean } = {
                       {d.online ? 'Online' : `Last seen ${relativeSeen(d.last_seen)}`}
                       {d.local_project_roots.length > 0 ? ` · ${d.local_project_roots.length} checkouts` : ''}
                     </RNText>
+                    {opencodeStoreNote(d) && (
+                      <RNText style={[styles.sub, { color: Theme.yellow }]} numberOfLines={2}>
+                        {opencodeStoreNote(d)}
+                      </RNText>
+                    )}
                   </RNView>
                   <RNView style={[styles.dot, { backgroundColor: d.online ? Theme.green : Theme.textMuted0 }]} />
                 </RNView>
