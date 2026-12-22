@@ -24,7 +24,7 @@ describe("sshHostIntent", () => {
 
 describe("sshRouteLines", () => {
   const facts: SshRouteFacts = {
-    name: "pl1327-a", needle: "pl1327-a", saved: null, isSelf: false, deviceId: "d1",
+    name: "pl1327-a", saved: null, isSelf: false, deviceId: "d1",
     cloudHost: { instance_id: "i-1", managed_by: "mac" }, registered: [], checkHosts: [], keyExists: () => true,
     sshCommand: (h) => sshCommandTo(toRemoteHost(h)), managedHere: false, managerName: "Main Mac",
   };
@@ -72,6 +72,14 @@ describe("sshRouteLines", () => {
 
   test("the managing machine with no entry of its own reads as a sentence", () => {
     expect(route({ managedHere: true })).toContain("codecast has no key recorded for it here. An entry in ~/.ssh/config is not checked. This machine manages it.");
+  });
+
+  test("the commands it prints name the machine by the id every command takes, whatever part of its name was typed", () => {
+    const cloud = { ...facts, name: "Cloud Linux", deviceId: "2f0a9c3e-77aa-4b1c-9d00-1234567890ab" };
+    const [saved, noKey] = sshRouteLines(cloud);
+    expect(saved).toContain("cast devices ssh-host 2f0a9c3e <host>");
+    expect(noKey).toContain('cast spawn --subagent --device 2f0a9c3e -- "<task>"');
+    expect(sshRouteLines({ ...cloud, checkHosts: [host] })[1]).toContain("--device 2f0a9c3e --");
   });
 
   test("another host's entry is no route", () => {
