@@ -20,6 +20,7 @@ export type VoiceStats = {
   concealedSamples?: number;
   silentConcealedSamples?: number;
   totalSamplesDuration?: number;
+  totalAudioEnergy?: number;
   jitter?: number;
 };
 
@@ -37,6 +38,10 @@ export type CallQualitySummary = {
   voice_beats: number;
   lost_pct: number;
   jitter_ms: number;
+  soundless_beats: number;
+  stopped_beats: number;
+  mic_open_beats: number;
+  mic_sound_beats: number;
 };
 
 /** Opus plays at 48 kHz whatever was captured, and the decoder counts
@@ -63,6 +68,10 @@ export type CallQuality = {
   mic: MicKind;
   filter: FilterKind;
   filterStalls: number;
+  soundlessBeats: number;
+  stoppedBeats: number;
+  micOpenBeats: number;
+  micSoundBeats: number;
 };
 
 export function newCallQuality(now = Date.now()): CallQuality {
@@ -79,6 +88,10 @@ export function newCallQuality(now = Date.now()): CallQuality {
     mic: "none",
     filter: "browser",
     filterStalls: 0,
+    soundlessBeats: 0,
+    stoppedBeats: 0,
+    micOpenBeats: 0,
+    micSoundBeats: 0,
   };
 }
 
@@ -105,15 +118,19 @@ function totalsOf(s: VoiceStats, speaking: boolean): Totals {
  * packets moved since the last beat: a muted microphone stops sending, and the
  * decoder covering that quiet is not a fault. A beat counts only when the one
  * before it was speaking too, so the beat an unmute lands in, part quiet and
- * part voice, is left out with the quiet.
+ * part voice, is left out with the quiet. `soundless` and `stopped` are an
+ * arriving voice that did not decode to sound while its person talked, and one
+ * whose <audio> element's clock stood still.
  */
 export function noteVoices(
   q: CallQuality,
-  voices: { identity: string; speaking: boolean; stats: VoiceStats | null }[],
+  voices: { identity: string; speaking: boolean; stats: VoiceStats | null; soundless?: boolean; stopped?: boolean }[],
 ): void {
   const seen = new Set<string>();
   for (const v of voices) {
     seen.add(v.identity);
+    if (v.speaking && v.soundless) q.soundlessBeats += 1;
+    if (v.speaking && v.stopped) q.stoppedBeats += 1;
     if (!v.stats) continue;
     const now = totalsOf(v.stats, v.speaking);
     const prev = q.last.get(v.identity);
@@ -144,6 +161,14 @@ export function noteMic(q: CallQuality, mic: MicKind, filter: FilterKind, filter
   q.filterStalls = Math.max(q.filterStalls, filterStalls);
 }
 
+/** One beat of this side's own open microphone, and whether what it sent held
+ *  any sound: packets leave at the same rate either way. */
+export function noteSent(q: CallQuality, sound: boolean | null): void {
+  if (sound === null) return;
+  q.micOpenBeats += 1;
+  if (sound) q.micSoundBeats += 1;
+}
+
 /** The call's summary, or null for one too short to say anything. */
 export function summarizeCall(q: CallQuality, now = Date.now()): CallQualitySummary | null {
   const seconds = Math.round((now - q.startedAt) / 1000);
@@ -160,5 +185,9 @@ export function summarizeCall(q: CallQuality, now = Date.now()): CallQualitySumm
     voice_beats: q.voiceBeats,
     lost_pct: packets > 0 ? Math.round((q.lost / packets) * 1000) / 10 : 0,
     jitter_ms: Math.round(q.jitterS * 1000),
+    soundless_beats: q.soundlessBeats,
+    stopped_beats: q.stoppedBeats,
+    mic_open_beats: q.micOpenBeats,
+    mic_sound_beats: q.micSoundBeats,
   };
 }

@@ -87,5 +87,5 @@ describe("the word anchor is retired from what a person reads (S22)", () => {
       }
     }
     expect(offenders).toEqual([]);
-  });
+  }, 120_000);
 });

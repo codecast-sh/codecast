@@ -220,8 +220,7 @@ export const requestToJoin = mutation({
     if (existing) await ctx.db.patch(existing._id, { status: "pending", created_at: Date.now(), decided_at: undefined, decided_by: undefined });
     else await ctx.db.insert("team_join_requests", { team_id: team._id, user_id: user._id, status: "pending", created_at: Date.now() });
     const admins = (await ctx.db.query("team_memberships").withIndex("by_team_id", (q) => q.eq("team_id", team._id)).collect()).filter((m) => m.role === "admin");
-    const address = emailHidden(user) ? undefined : user.email; // the admins' notification is stored text: no address for a person who hides it
-    const who = user.name && address ? `${user.name} (${address})` : user.name || address || user.github_username || "Someone";
+    const who = personNameFor(user, null); // stored on every admin's notification: no address, ever
     for (const admin of admins) {
       await ctx.scheduler.runAfter(0, internal.notificationRouter.emit, {
         event_type: "team_join_request" as const,

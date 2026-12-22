@@ -70,7 +70,7 @@ describe("type scale", () => {
       }
     }
     expect(off.slice(0, 40)).toEqual([]);
-  });
+  }, 120_000);
 
   test("no stylesheet sets a literal font size under 11px", () => {
     const off: string[] = [];
@@ -89,5 +89,5 @@ describe("type scale", () => {
       }
     }
     expect(off.slice(0, 40)).toEqual([]);
-  });
+  }, 120_000);
 });

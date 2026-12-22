@@ -788,10 +788,12 @@ In time means 20 minutes for one project and 25 for all of them, since they are
 asked in turn: the ones the 25 run out for go to a host unasked, unless a
 watcher here already has their answer. The watcher here whose pass outlived the
 wait is then stopped, unless that pass ended meanwhile or someone else asked for
-it. A machine with no host registered first finds one (`adoptForCheck`):
-another machine of the same person, never a teammate's, that is a running AWS
+it. A program this machine could not hold even with every watcher stopped waits in
+no line here: it goes to a host at once, while the rest are checked here. A
+machine with no host registered, or whose every host is full or silent, adds one more, one
+at a time until one has room (`adoptForCheck`): another machine of the same person, never a teammate's, that is a running AWS
 host with its SSH already open. Nothing is started, rebooted or opened for it.
-It is saved for typechecks alone (`~/.codecast/browser/check-hosts.json`), not in
+Each is saved for typechecks alone (`~/.codecast/browser/check-hosts.json`), not in
 the host registry, so no login, home mirror or session goes there. The run's
 output names the machine, the host and the undo (`cast hosts rm <id>`, which is
 remembered), and with no AWS access there the stop says so. Where cloud hosts
@@ -802,7 +804,10 @@ rather than ending the run (a watcher that died or a missing tool gets one more
 ask only). In codecast's own change flow it waits up to 3 hours
 (`direct_typecheck`), and says so on its station while it does (`cast flow
 waiting`): the run's page shows the wait and the asks so far, and the step's
-output ends with how long it waited. When a queue stayed full, the line before
+output ends with how long it waited. The line names what the program needs beside what each
+machine has free. Only when no machine could hold it even when empty does it stop at once, with those numbers; a
+machine it could not look at (a failed lookup, one that is stopped or silent) is waited for. Type errors found on any
+machine fail the change, whatever the hosts say of the rest: found here, they also cancel the run on a host and add none. When a queue stayed full, the line before
 the stop's says how many live watchers held it, how many were mid-pass, and how
 many were idle. At its own deadline, short of
 the station's timeout (an hour in the check segment), it stops any ask still running and exits 2 itself, because a

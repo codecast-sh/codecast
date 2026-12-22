@@ -127,7 +127,7 @@ import {
   type Workspace,
 } from "./resolveWorkspace.js";
 import { listProfiles, saveProfile, verifyActiveIdentity, switchFleetTo, launchProfileName, deleteProfile, getAccountsHeartbeatPayload, CcAccountError, accountLaunchInfo, accountTokenInfo, writeAccountToken, removeAccountToken, ensureProfileStore, profileStoreDir, adoptProfileStoreCredential, auditProfileIdentities, repairProfileIdentities, credentialHealth, readActiveCredential, type ProfileAudit } from "./ccAccounts.js";
-import { buildAllProviderUsage, buildUsageReport, loadUsageProfiles, renderAccountUsage, renderUsageReport, usageKeyCommand, withOtherProviders } from "./usageCommand.js";
+import { buildAllProviderUsage, buildUsageReport, loadUsageProfiles, renderAccountUsage, renderUsageReport, mountUsageSubcommands, withOtherProviders } from "./usageCommand.js";
 import { recoveryModeOf, titleLine, type RecoveryMode } from "@codecast/shared/contracts";
 import { TRIGGER_PRECHECK_MODES, triggerPrecheckMode, type TriggerPrecheckMode } from "@codecast/shared/contracts";
 import { agentDisplayName, CHEAP_MODEL, normalizeSubagentCaps, ordinal } from "@codecast/shared/contracts";
@@ -4720,12 +4720,12 @@ async function runUsageCommand(options: { json?: boolean; all?: boolean }): Prom
   console.log(renderUsageReport(report, c));
 }
 
-program
+mountUsageSubcommands(program
   .command("usage")
   .description("Show the active Claude account's usage-limit windows (5h session, 7d) and what a limit hit means for sessions here, plus other providers' accounts (Codex); --all for every saved account")
   .option("--all", "One row per account, any provider: its session/weekly/monthly windows with percent and reset, or why they are unknown")
   .option("--json", "machine-readable report (with --all, one object per account)")
-  .action(runUsageCommand).addCommand(usageKeyCommand());
+  .action(runUsageCommand));
 
 accountsCmd
   .command("verify")
@@ -5725,7 +5725,7 @@ Whenever a failure has a next action, the last stderr line is "cast: hint: <next
   .option("--changed-since <ref>", "Only the projects whose program holds a file changed since <ref> (committed or not)")
   .option("--all", "Every project, whatever this tree changed")
   .option("--json", "Machine-readable: { project, errors, diagnostics } per project")
-  .option("--elsewhere", "When this machine has no room for a project's typecheck, its pass is too slow or its watcher dies, check it on a host with room (cast run hosts; with none registered it finds a running AWS host of yours, for checks alone) and answer with that verdict; with none, exit 2 (no room here), 75 (queue full or pass still running here) or 70 (watcher died) names every machine tried")
+  .option("--elsewhere", "When this machine has no room for a project's typecheck, its pass is too slow or its watcher dies, check it on a host with room (cast run hosts; with none registered, or every one full or silent, it adds running AWS hosts of yours one at a time, for checks alone) and answer with that verdict; with none, exit 2 (no room here), 75 (queue full or pass still running here) or 70 (watcher died) names every machine tried")
   .action(async (projects: string[], o: { fresh?: boolean; json?: boolean; changedSince?: string; all?: boolean; elsewhere?: boolean }) => {
     const { runCheckCommand } = await import("./checkCommand.js");
     await runCheckCommand(projects, o);

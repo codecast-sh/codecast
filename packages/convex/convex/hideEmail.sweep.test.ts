@@ -39,8 +39,9 @@ test("a co-owner of her session is not given her address either", async () => {
   expect(unknown.map((k) => `${k} -> ${r.leaks.get(k)}`)).toEqual([]);
 });
 
-// What the person's own address is stored for: the code mailed to her, and the job that mails it.
-const OWN_ADDRESS_STORED = [/^work_email_codes\.email=/, /^JOB .*deliverWorkEmailCode\./, /^JOB .*sendPasswordChanged\./];
+// What the person's own address is stored for: the code mailed to her, and the job that mails it. An invite is mailed to
+// the address it was written for, which the invitee typed or was given, and goes to nobody else.
+const OWN_ADDRESS_STORED = [/^work_email_codes\.email=/, /^JOB .*deliverWorkEmailCode\./, /^JOB .*sendPasswordChanged\./, /^JOB emails\/send:sendTeamInvite\.(\d+\.)?to=/];
 
 test("no public mutation stores her address or hands it to a teammate", async () => {
   const sw = await sweepWorld();

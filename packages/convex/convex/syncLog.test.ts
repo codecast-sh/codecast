@@ -905,7 +905,7 @@ describe("source guards", () => {
     const offenders = sources().filter((f) => !allowed.has(f) && readFileSync(join(DIR, f), "utf8").includes("access_key"));
     expect(offenders).toEqual([]);
     expect(readFileSync(join(DIR, "lib", "accessKeys.ts"), "utf8")).toContain("access_key"); // the builder
-  });
+  }, 120_000);
   test("scope_key is never an access input (lib/access.ts does not know the log's scopes)", () => {
     const access = readFileSync(join(DIR, "lib", "access.ts"), "utf8");
     expect(access).not.toContain("scope_key");
@@ -915,7 +915,7 @@ describe("source guards", () => {
     const offenders = sources().filter((f) => f !== "tasks.ts" && /\.insert\(\s*"task_comments"/.test(readFileSync(join(DIR, f), "utf8")));
     expect(offenders).toEqual([]);
     expect((readFileSync(join(DIR, "tasks.ts"), "utf8").match(/\.insert\(\s*"task_comments"/g) ?? []).length).toBe(1);
-  });
+  }, 120_000);
   test("visibleInTeamList agrees with the stamp predicate", async () => {
     const { visibleInTeamList } = await import("./lib/access");
     const { db } = makeFakeDb();

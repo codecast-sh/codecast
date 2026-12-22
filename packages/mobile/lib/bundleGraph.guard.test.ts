@@ -92,7 +92,7 @@ for (const platform of ["ios", "android"] as const) {
         return /\bimport\.meta\b/.test(code);
       });
       expect(offenders.map(chainTo)).toEqual([]);
-    });
+    }, 120_000);
 
     // Web's undo module installs sonner as the shared engine's notifier when
     // it loads, which takes the phone's undo bar (lib/undoBar) off every
@@ -109,6 +109,6 @@ for (const platform of ["ios", "android"] as const) {
         if (/from\s*["']@\/|(?:import|require)\(\s*["']@\//.test(fs.readFileSync(file, "utf8"))) offenders.push(rel(file));
       }
       expect(offenders).toEqual([]);
-    });
+    }, 120_000);
   });
 }

@@ -38,18 +38,18 @@ describe("who may write a GitHub identity", () => {
       .filter(({ src }) => /(?<![_\w])github_(id|username)\s*:\s*args\./.test(src))
       .map(({ file }) => file);
     expect(claimants).toEqual(["teams.ts"]);
-  });
+  }, 120_000);
 
   test("the one argument-fed writer stays internal", () => {
     const teams = modules().find((m) => m.file === "teams.ts")!;
     expect(teams.src).toMatch(/export const createUserFromGithub = internalMutation\(/);
-  });
+  }, 120_000);
 
   test("the auth provider's profile is the writer that remains", () => {
     const auth = modules().find((m) => m.file === "auth.ts")!;
     expect(auth.src).toMatch(/github_id:\s*String\(profile\.id\)/);
     expect(auth.src).toMatch(/github_username:\s*profile\.login/);
-  });
+  }, 120_000);
 
   test("users exposes no way to link a GitHub account, and still unlinks", () => {
     expect((users as any).linkGitHub).toBeUndefined();

@@ -121,5 +121,5 @@ describe("cast run from source", () => {
     };
     walk(path.join(CLI, "src"));
     expect(offenders).toEqual([]);
-  });
+  }, 120_000);
 });

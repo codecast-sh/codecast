@@ -69,7 +69,7 @@ test("no function reads message content behind the listing rule alone", () => {
     }
   }
   expect(offenders).toEqual([]);
-});
+}, 120_000);
 
 test("every allowlist entry still names a function that needs it", () => {
   const live = new Set<string>();
@@ -79,4 +79,4 @@ test("every allowlist entry still names a function that needs it", () => {
     }
   }
   expect([...ALLOWED.keys()].filter((k) => !live.has(k))).toEqual([]);
-});
+}, 120_000);

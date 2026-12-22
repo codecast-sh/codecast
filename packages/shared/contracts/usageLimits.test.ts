@@ -249,6 +249,16 @@ describe("describeDecision — why the account changed", () => {
   test("no decision recorded yet explains nothing", () => {
     expect(describeDecision(undefined)).toBeNull();
   });
+
+  test("a text for anyone but the machine's owner names no account and says the owner decides", () => {
+    for (const kind of ["switch", "propose", "continue", "exhausted"] as const) {
+      const s = describeDecision({ kind, at: now, from_email: "claude6@x.com", target_email: "fresh@x.com", target_name: "fresh@x.com", pegged_window: "Session (5h)", parked_count: 2 }, { owner: false })!;
+      expect(s).not.toMatch(/@x\.com|fresh/);
+      expect(s).toContain("the active account");
+    }
+    const ask = describeDecision({ kind: "propose", at: now, from_email: "claude6@x.com", target_email: "fresh@x.com", parked_count: 1 }, { owner: false })!;
+    expect(ask).toContain("waiting for the machine's owner to approve the switch");
+  });
 })
 
 describe("recoveryModeOf — off is the default", () => {

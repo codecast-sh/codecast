@@ -10,7 +10,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { machineCap } from "./machineCaps.js";
 import { thisMachineTooSmall } from "./repoNeed.js";
-import { CheckFailure } from "./checkOutcome.js";
+import { CheckFailure, type ShortHere } from "./checkOutcome.js";
 import { WAITING_JOBS_LIMIT } from "@codecast/shared/contracts";
 import { isPidAlive } from "./workspace/chrome.js";
 import { admissionBudget, coldReservationBytes, expectedBytes, floorBytes, learnedSizes, machineFor, roomBytes, wholeBytes, type FloorBasis, machineMemoryProbe, memoryMarginBytes, underPressure, watcherCeilingBytes, budgetBytes, fitsBudget, fmtGb, holdBytes, percentile, procTable, readPeaks, reservationBytes, treeRssBytes, usablePeaks, type MachineMemory, type Peak, type ProcTable } from "./watcherMemory.js";
@@ -90,6 +90,20 @@ export function withRoomNow(failure: CheckFailure, root: string, project: string
 
 export function neverFitsWords(project: string, f: MemoryFloor): string {
   return `this machine can never hold the ${project} typecheck: its ${fmtGb(f.totalBytes)} of memory leaves at most ${fmtGb(f.wholeBytes)} for one watcher once ${fmtGb(f.marginBytes)} is kept free, and ${project} needs ${fmtGb(f.needBytes)} (${BASIS[f.basis]}). Check it on a machine with at least ${fmtGb(machineFor(f.needBytes))} of memory`;
+}
+
+/**
+ * What a project needs against the most this machine could give it with every watcher stopped, when that is too little;
+ * null when it may fit, when its watcher is already up, or off Linux (MemoryFloor). `cast check --elsewhere` sends such
+ * a project to a host at once: queued here it only waited (f68a7744, 7.6 GB, stopped all 4 Ship runs it had; ct-113748).
+ */
+export function shortHere(root: string, target: CheckProject): ShortHere | null {
+  const state = readWatchState(watchDir(root, target.name));
+  if (state && isPidAlive(state.pid)) return null;
+  const floor = machineCapacity(root, target.name).floor;
+  if (!floor) return null;
+  const roomBytes = Math.min(floor.wholeBytes, floor.roomBytes ?? floor.wholeBytes);
+  return floor.needBytes > roomBytes ? { needBytes: floor.needBytes, roomBytes, wholeBytes: floor.wholeBytes } : null;
 }
 
 /** The repository a tree checks out: its main checkout, else itself. */

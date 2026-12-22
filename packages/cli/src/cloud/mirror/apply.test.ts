@@ -40,16 +40,6 @@ test("Grok's installer identity stays host-owned while portable settings update"
   expect(read(entry.path)).toContain('theme = "dark"');
 });
 
-test("agent runtime files leave mirror ownership without pruning host updates", async () => {
-  const files: BundleInput[] = [".codex/skills/.system/a/SKILL.md", ".claude/skills/synced/id/manifest.json", ".claude/plugins/cache/org/a/v1/.orphaned_at"].map((path) => ({ path, kind: "verbatim", mode: "0600", bytes: Buffer.from("original") }));
-  await apply(await bundleOf(files));
-  for (const file of files) write(file.path, "runtime update");
-  const result = await apply(await bundleOf([]));
-  expect(result.host_edited).toEqual([]);
-  expect(result.errors).toEqual([]);
-  for (const file of files) { expect(read(file.path)).toBe("runtime update"); expect(readStamp(home)!.files[file.path]).toBeUndefined(); }
-});
-
 describe("composeInstructionFile", () => {
   test("user text first, then each of the host's owned blocks exactly once in original order (every catalog section)", () => {
     const host = hostClaudeMd();

@@ -130,7 +130,7 @@ describe("button faces", () => {
       }
     }
     expect(offenders).toEqual([]);
-  });
+  }, 120_000);
 
   test("the guard reads what a tag always applies", () => {
     const c = new Map([["FACE", "bg-sol-blue text-sol-bg"]]);

@@ -24,7 +24,7 @@ beforeEach(() => {
 afterEach(() => fs.rmSync(home, { recursive: true, force: true }));
 
 test("agent-managed skills and plugin runtime markers do not travel to another host", async () => {
-  const runtime = [".codex/skills/.system/a/SKILL.md", ".claude/skills/synced/id/manifest.json", ".claude/plugins/cache/org/a/v1/.orphaned_at", ".claude/plugins/cache/org/a/v1/.in_use/123"];
+  const runtime = [".codex/skills/.system/a/SKILL.md", ".claude/skills/synced/id/manifest.json", ".claude/plugins/cache/org/a/v1/.orphaned_at", ".claude/plugins/cache/org/a/v1/.in_use/123", ".codex/packages/standalone/current/codex-package.json", ".codex/app-server-daemon/settings.json"];
   for (const file of runtime) write(file, "runtime");
   write(".claude/plugins/cache/org/a/v1/SKILL.md", "portable plugin");
   const inventory = await collectMirrorFiles({ home, hostHome: "/home/u" });

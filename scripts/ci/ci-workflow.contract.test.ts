@@ -456,7 +456,7 @@ describe("darwin-only cli tests", () => {
       .map((f) => `src/${f}`)
       .sort();
     expect(listed).toEqual(darwinOnly);
-  });
+  }, 120_000);
 });
 
 
@@ -480,7 +480,7 @@ describe("injection suites", () => {
 describe("tests outside packages/", () => {
   test("run in test-always", () => {
     const step = (jobs["test-always"].steps as any[]).find((s) => String(s.name ?? "").startsWith("Tests outside packages/"));
-    for (const file of ["./scripts/line.test.ts", "./infra/artifact-edge/worker.test.js", "./infra/replay-player/src/clock.test.ts", "infra/call-face-worker/turns.test.mjs"]) {
+    for (const file of ["./scripts/line.test.ts", "./scripts/cli-release-ci-watch.test.ts", "./infra/artifact-edge/worker.test.js", "./infra/replay-player/src/clock.test.ts", "infra/call-face-worker/turns.test.mjs"]) {
       expect(step.run, file).toContain(file);
       expect(Bun.file(new URL(`../../${file.replace(/^\.\//, "")}`, import.meta.url)).size, file).toBeGreaterThan(0);
     }

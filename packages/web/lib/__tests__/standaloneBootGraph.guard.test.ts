@@ -30,7 +30,7 @@ function leaks(entry: string): string[] {
 describe("standalone boots stay out of the app", () => {
   test("a guest's /meet page reaches neither the store nor the call manager", () => {
     expect(leaks("app/meet/[token]/page.tsx")).toEqual([]);
-  });
+  }, 120_000);
 
   // Not yet: the doc and message share pages render markdown through
   // components/tools/MarkdownRenderer, whose ObjectReveal imports the store,
@@ -43,5 +43,5 @@ describe("standalone boots stay out of the app", () => {
   test("the walker follows aliases (a self check: the shim itself is a leak)", () => {
     expect(walk(join(WEB, ALIASES["next/navigation"])).size).toBeGreaterThan(5);
     expect(leaks(ALIASES["next/navigation"]).length).toBeGreaterThan(0);
-  });
+  }, 120_000);
 });

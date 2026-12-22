@@ -58,6 +58,7 @@ import { standingReportsToFields } from "./lib/standingSeat";
 import { stampSeatOwners } from "./sessionOwners";
 import { doorArgs, sharedOwnersReads, withOwnersAudit } from "./lib/ownersAudit";
 import { enqueueKillAndResume, resolveRestartTarget } from "./conversations";
+import { carriedModel } from "./lib/startQueue";
 import { performSetThreadState } from "./lib/threadStateWrite";
 import { performReparentSessionToDevice } from "./devices";
 import { ACTIVE_AGENT_STATUSES, isBootstrapPrompt, normalizeThreadState, parseThreadStateStatus } from "@codecast/shared/contracts";
@@ -2036,9 +2037,8 @@ export async function reseatRole(ctx: any, userId: Id<"users">, role: any, conv:
     if (retiring) await ctx.db.patch(retiring._id, { status: "decommissioned", updated_at: now });
     await ctx.db.patch(conv._id, { standing_role_id: undefined, anchor_id: undefined, acting_user_id: undefined, updated_at: now });
     await ctx.db.patch(role._id, { previous_standing_conversation_id: conv._id, updated_at: now });
-    const seat = "fresh" in to
-      // A backend a device can start (not the hosted assistant's).
-      ? { project_path: conv.project_path ?? undefined, model: conv.model ?? anchor?.model ?? undefined, agent_type: BACKENDS.has(conv.agent_type) ? conv.agent_type : undefined,
+    const seat = "fresh" in to // agent_type: a backend a device can start (not the hosted assistant's)
+      ? { project_path: conv.project_path ?? undefined, model: carriedModel(conv, anchor?.model), agent_type: BACKENDS.has(conv.agent_type) ? conv.agent_type : undefined,
         fresh: true, host_user_id: conv.user_id, target_device_id: await onlineDeviceOf(ctx, conv) }
       : { adopt_conversation_id: String(to.adopt._id), host_user_id: to.adopt.user_id };
     const reread = await ctx.db.get(role._id);

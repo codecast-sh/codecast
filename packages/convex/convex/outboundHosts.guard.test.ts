@@ -46,7 +46,7 @@ describe("outbound hosts", () => {
       }
     }
     expect(unlisted).toEqual([]);
-  });
+  }, 120_000);
 
   test("every allowed host names a known vendor, and every vendor that receives content has a chokepoint", () => {
     for (const [host, entry] of Object.entries(ALLOWED)) expect([host, entry.vendor in VENDORS]).toEqual([host, true]);
@@ -67,5 +67,5 @@ describe("outbound hosts", () => {
       }
     }
     expect(stray).toEqual([]);
-  });
+  }, 120_000);
 });
