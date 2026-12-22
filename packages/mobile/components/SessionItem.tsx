@@ -8,6 +8,7 @@ import { apiErrorBadge } from '@codecast/web/lib/apiErrorBadge';
 import { resolveImageThumbs } from '@codecast/web/lib/uiPrefDefaults';
 import { useAckAssignment } from '@codecast/web/hooks/useAckAssignment';
 import { threadStateView } from '@codecast/web/lib/threadState';
+import { undeliveredLine } from '@codecast/web/lib/machineWait';
 import { gestureHandler } from '@/lib/gestureHandler';
 import { sessionRowPropsEqual } from '@/lib/sessionRowEqual';
 import * as Haptics from 'expo-haptics';
@@ -224,7 +225,10 @@ export function SessionItem({ session, isUnread, selected, onPress, onLongPress,
   // agree on the headline and on when a state has gone stale. Read at render
   // rather than on a ticker: a row re-renders on every list update, and the
   // freshness only drives a colour.
-  const stateView = threadStateView(session, session.message_count ?? 0, Date.now());
+  const needsYou = placedBucket === 'needs_input' || placedState === 'needs_input';
+  const stateView = threadStateView(session, session.message_count ?? 0, Date.now(), needsYou ? 'blocked' : undefined);
+  // A message the machine has not taken is what the row needs the person for, so it takes the line (web's card).
+  const undelivered = pendingSend ? null : undeliveredLine(session, Date.now());
   // Where this session's work is on its way to production (web lib/ship/sessionShip): the same words as the web card.
   const ship = useSessionShip(session._id);
   // Parked on an account banner (signed out, out of usage): the same amber
@@ -347,7 +351,9 @@ export function SessionItem({ session, isUnread, selected, onPress, onLongPress,
           <RNText maxFontSizeMultiplier={1.2} style={{ fontSize: 11, color: Theme.textSecondary }}>{roleSessions} {roleSessions === 1 ? 'session' : 'sessions'}</RNText>
         </Pressable>
       )}
-      {compact ? null : stateView ? (
+      {compact ? null : undelivered ? (
+        <RNText style={[styles.summaryText, { color: Theme.orange }]} numberOfLines={1}>{withLead}{undelivered}</RNText>
+      ) : stateView ? (
         // The agent's pinned "where this stands" line (cast state) replaces the
         // generated summary, same rule as the web card. It dims once the
         // thread has run far past the write, so a neglected line stops
@@ -358,20 +364,20 @@ export function SessionItem({ session, isUnread, selected, onPress, onLongPress,
       ) : null}
       {/* A phone row carries one line of detail: the agent's pinned state,
           else the generated summary, else what the person last asked. */}
-      {!compact && !stateView && (session.idle_summary || session.subtitle) ? (
+      {!compact && !undelivered && !stateView && (session.idle_summary || session.subtitle) ? (
         <RNText style={styles.summaryText} numberOfLines={1}>
           {withLead}{(session.idle_summary || session.subtitle)!.replace(/^\s*[-*•]\s+/, '')}
         </RNText>
       ) : null}
 
-      {!compact && !stateView && !(session.idle_summary || session.subtitle) && userMessage && (
+      {!compact && !undelivered && !stateView && !(session.idle_summary || session.subtitle) && userMessage && (
         <RNText style={styles.userMessage} numberOfLines={1}>
           {withLead}<RNText style={styles.userMessageCaret}>&gt; </RNText>
           {userMessage}
         </RNText>
       )}
 
-      {!compact && ownersModel && !stateView && !(session.idle_summary || session.subtitle) && !userMessage ? (
+      {!compact && ownersModel && !undelivered && !stateView &&!(session.idle_summary || session.subtitle) && !userMessage ? (
         <RowWithOwner session={session} line {...place} />
       ) : null}
       {/* The priority chip is extra information: it rides the bottom chip

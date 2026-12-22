@@ -76,6 +76,25 @@ function genParkedWake(tag: string, row: Record<string, unknown>, updated_at: nu
   }
 }
 
+// A machine that stopped serving the session with messages queued behind it,
+// also from its own stream: who waits, since when, and what the session had
+// declared (rowMachineWaitHeld). True when the row drew one. A teammate draws
+// none: a rider with queued work folds with its lead (computeFold), against
+// what the fold tests say of queued rows, and that is not this rule's to settle.
+function genMachineAway(tag: string, row: Record<string, unknown>, epoch: number): boolean {
+  const rng = tagRng(`away:${tag}`);
+  if (row.agent_team_name || !chance(rng, 0.12)) return false;
+  const since = epoch - pick(rng, [GEN_MIN, 20 * GEN_MIN, 5 * GEN_HOUR, 70 * GEN_HOUR, 73 * GEN_HOUR]);
+  row.has_pending_messages = true;
+  if (chance(rng, 0.85)) row.pending_since = since;
+  if (chance(rng, 0.2)) row.person_waiting_since = since;
+  row.thread_state_status = pick(rng, ["dormant", "dormant", "done", "blocked", null]);
+  row.thread_state_at = since - GEN_HOUR;
+  row.last_turn_at = row.thread_state_at as number + (chance(rng, 0.7) ? -GEN_MIN : GEN_MIN);
+  row.last_turn_origin = pick(rng, ["machine", "machine", "person"]);
+  return true;
+}
+
 // ── Shared-module rows (facts already on the row) ───────────────────────────
 
 // `leadTag` names an earlier row this one may join as an agent-team teammate
@@ -112,6 +131,7 @@ export function genProjectableRow(rng: Rng, epoch: number, tag: string, leadTag?
   genUserRest(tag, updated_at, row);
   if (chance(rng, 0.3)) row.last_turn_allows_park = chance(rng, 0.6);
   genParkedWake(tag, row, updated_at);
+  if (genMachineAway(tag, row, epoch)) { row.is_unresponsive = true; row.is_idle = false; row.agent_status = "stopped"; }
   return row;
 }
 

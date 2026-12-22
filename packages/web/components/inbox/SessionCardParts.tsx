@@ -163,8 +163,11 @@ export function CardStatusSignals({
   dismissed,
   isPendingWorking,
   isRowRestarting,
+  unresponsive = !!session.is_unresponsive,
 }: {
   session: InboxSession;
+  /** False for a row whose pin stands while its machine is away (keepsPinAt). */
+  unresponsive?: boolean;
   showBlockedBadge: boolean;
   isWorking: boolean;
   isLive: boolean;
@@ -183,10 +186,10 @@ export function CardStatusSignals({
             {session.session_error && session.pending_api_error_kind !== "safety" && (
               <span className="flex-shrink-0 w-1.5 h-1.5 rounded-full bg-sol-red" title={session.session_error} />
             )}
-            {session.is_unresponsive && !session.session_error && (
+            {unresponsive && !session.session_error && (
               <span className="flex-shrink-0 w-1.5 h-1.5 rounded-full bg-sol-orange" title="Session unresponsive" />
             )}
-            {session.has_pending && !session.is_unresponsive && !isPendingWorking && !isRowRestarting && (
+            {session.has_pending && !unresponsive && !isPendingWorking && !isRowRestarting && (
               <span className="flex-shrink-0 w-1.5 h-1.5 rounded-full bg-sol-yellow" title="Message pending" />
             )}
             {/* Settled with content gets the gray idle dot. Keyed on !isLive (now

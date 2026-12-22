@@ -2,6 +2,7 @@
 // search and the long-press sheet. SessionItem.tsx re-exports them.
 import { Theme } from '@/constants/Theme';
 import { agentStatusAt } from '@codecast/web/lib/liveness';
+import { keepsPinAt, undeliveredLine } from '@codecast/web/lib/machineWait';
 import { agentDisplayName, isHostedAgentType, worktreeOfPath } from '@codecast/shared/contracts';
 import { MOBILE_AGENT_TINT } from '@codecast/shared/render/mobileSessionStyle';
 import { conversationTitle } from '@codecast/web/components/simple/lane';
@@ -90,7 +91,9 @@ export function statusColor(session: SessionData, now = Date.now()): string {
 export function statusLabel(session: SessionData): string | null {
   if (session.session_error) return "error";
   if (session.agent_status === "permission_blocked") return "blocked";
-  if (session.is_unresponsive) return "unresponsive";
+  // A row whose pin stands has no fault to name, and an undelivered message is said on its line.
+  const now = Date.now();
+  if (session.is_unresponsive && !keepsPinAt(session, now) && !undeliveredLine(session, now)) return "unresponsive";
   return null;
 }
 
