@@ -2,7 +2,7 @@
 // inbox rows, and the rail split each dormant row's under-line reads.
 import type { Doc } from "../_generated/dataModel";
 import { classifyRetirement, type WorkState } from "../inboxFilters";
-import { agentOwnerOfRow, isSessionActivityFresh, personWorkState, queuedWords, trustedStatusAt, underOwnersModel, type InboxBucket, type SessionActivity } from "@codecast/shared/contracts";
+import { agentOwnerOfRow, deviceDisplayName, isSessionActivityFresh, personWorkState, queuedWords, trustedStatusAt, underOwnersModel, type InboxBucket, type SessionActivity } from "@codecast/shared/contracts";
 import { childrenRunningOf, sessionActivity as railActivityOf } from "@codecast/shared/contracts/sessionActivity";
 import { canAnswer, LIVE_RUN_STATUSES, runShipsChange, selectSessionRun, shipOfLiveRun, type GateDecision, type ShipRunFacts } from "@codecast/shared/contracts/shipRun";
 import { sessionActivityWords } from "@codecast/shared/contracts/sessionActivityWords";
@@ -80,6 +80,10 @@ export async function dormantRailActivities(ctx: { db: any }, sessions: any[], n
     const pr = ownPr ? `#${ownPr.number}` : null;
     const children = childrenOf.get(id) ?? [];
     const running = children.filter((c) => childrenRunningOf([c], now) > 0);
+    // Named only for a row with a queued message, whose words say its machine is not taking it.
+    const machine = s.has_pending && s.owner_device_id
+      ? await ctx.db.query("devices").withIndex("by_user_device", (q: any) => q.eq("user_id", s.user_id).eq("device_id", s.owner_device_id)).first()
+      : null;
     const a = railActivityOf({
       row: s,
       triggers,
@@ -89,6 +93,7 @@ export async function dormantRailActivities(ctx: { db: any }, sessions: any[], n
       runShips,
       runName: run && !runShips ? run.workflow_name?.trim() || null : null,
       ownPr,
+      machineName: machine ? deviceDisplayName(machine) : null,
       prEnded: (p) => !!p.repository && ended.has(prKey(p.repository, p.number)),
       now,
     });

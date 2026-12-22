@@ -285,6 +285,13 @@ describe("dormantRailActivities — cast sessions splits Dormant as the rail doe
     expect(rail.get("shipper")).toEqual({ state: "shipping", flavor: null, words: "Deploying" });
   });
 
+  test("a row its machine has not taken a message for names the machine and the wait", async () => {
+    const sessions = [dormant("held", { user_id: "u1", owner_device_id: "desk", has_pending: true, pending_since: NOW - 5 * HOUR, updated_at: NOW - 5 * HOUR })];
+    const devices = [{ user_id: "u1", device_id: "desk", label: "macOS - desk", display_name: "Studio Mac", platform: "darwin" }];
+    const rail = await dormantRailActivities({ db: db([], devices) }, sessions, NOW);
+    expect(rail.get("held")).toEqual({ state: "sleeping", flavor: "waiting", words: "Studio Mac isn't delivering · 5h" });
+  });
+
   test("the tally puts it on the row, and leaves work_state as it was", () => {
     const rail = new Map([["conversations_1", { state: "sleeping" as const, flavor: "waiting", words: "waiting on @ashot" }]]);
     const { rows } = tallyInboxRows([session()].map(stamped), { showAll: false, stateFilter: null, labelByConv, railActivity: rail });

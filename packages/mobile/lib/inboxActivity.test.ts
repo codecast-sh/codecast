@@ -111,6 +111,13 @@ describe('the under-lines say what web says', () => {
     expect(line(SCHEDULED)).toMatchObject({ words: 'Distill new huddles', right: 'in 44m', warn: false, waiting: null });
   });
 
+  test('a session whose machine has not taken its message names the machine and the wait, with no warning', () => {
+    const held = parked(id('held'), { owner_device_id: 'desk', has_pending: true, pending_since: NOW - 5 * HOUR, updated_at: NOW - 5 * HOUR });
+    const roster = { ...state, sessions: { [held._id]: held }, machineRoster: [{ device_id: 'desk', label: 'macOS - desk', display_name: 'Studio Mac' }] };
+    const activity = splitDormant(roster, [held], NOW).activity.get(held._id)!;
+    expect(activityLineParts(activity, NOW)).toMatchObject({ label: 'What wakes this session', words: "Studio Mac isn't delivering", right: 'since 5h', warn: false, alert: false });
+  });
+
   test('nothing visible to wake it is the stalled line, in the warning colour with the alert glyph', () => {
     const stalled = line(STALLED);
     expect(stalled).toMatchObject({ label: 'Nothing wakes this session', words: 'nothing scheduled', warn: true, alert: true });
