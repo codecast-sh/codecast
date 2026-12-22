@@ -63,6 +63,16 @@ export function settleFailedAppends<S>(
  *  caption strip or a recording pill, never the transcript itself. */
 const TAIL = 6;
 
+/** How long a microphone whose recognizer was refused waits for the next try:
+ *  5 s, doubling to a minute. One refused key must not cost that person the
+ *  rest of the huddle, and a deployment that refuses every key must not be
+ *  asked every few seconds. */
+export function failedRetryMs(failures: number): number {
+  return Math.min(5_000 * 2 ** (failures - 1), 60_000);
+}
+/** How long after a drop (token expiry, a transient loss) the pipe reopens. */
+const DROPPED_RETRY_MS = 1_000;
+
 /** Opens one recognizer for one microphone, with the engine's clock and events. */
 export type AsrPipeOpener = (o: { convex: ConvexHandle; roomKey: string; clock: () => number; events: AsrPipeEvents }) => AsrPipe;
 
@@ -114,8 +124,10 @@ export type ScribeEngine = {
   /** Put a microphone on the run. `key` is the caller's handle for it and the
    *  only thing `detach` needs. A repeat attach with the same track is
    *  ignored; with a different track it replaces the pipe, because a
-   *  restarted microphone keeps its publication and stops its old track. */
-  attach(key: string, track: MediaStreamTrack, speakerId: string, speakerName: string): void;
+   *  restarted microphone keeps its publication and stops its old track. A
+   *  key waiting to reopen on this same track is left to its wait. Returns
+   *  whether a pipe was opened. */
+  attach(key: string, track: MediaStreamTrack, speakerId: string, speakerName: string): boolean;
   /** The same, for a microphone with no MediaStreamTrack to read (the phone):
    *  `open` builds the pipe, and runs again when a dropped pipe reopens, as
    *  long as `alive` says the mic it reads is still open. */
@@ -150,10 +162,11 @@ export function createScribeEngine(): ScribeEngine {
   // stops the old track without an `ended` event) must reopen on the new
   // one, or the pipe hears silence for the rest of the huddle.
   const pipeSources = new Map<string, unknown>();
-  // Bumped when a caller finishes a key on purpose (finishPipe), so a reopen
-  // that a drop scheduled before then does not bring the pipe back.
-  const finishedAt = new Map<string, number>();
-  let finishes = 0;
+  // Keys whose pipe dropped or was refused, waiting to open a fresh one on the
+  // same source. Detaching or finishing the key calls the reopen off.
+  const reopening = new Map<string, { source: unknown; timer: ReturnType<typeof setTimeout> }>();
+  // Refusals in a row per key, cleared by its next words.
+  const failures = new Map<string, number>();
   let lastSpeechEndMs = 0;
   let anySegmentsSinceFlush = false;
   let addressedSinceFlush = false;
@@ -187,7 +200,15 @@ export function createScribeEngine(): ScribeEngine {
       });
   }
 
+  function cancelReopen(key: string) {
+    const waiting = reopening.get(key);
+    if (!waiting) return;
+    clearTimeout(waiting.timer);
+    reopening.delete(key);
+  }
+
   function detach(key: string) {
+    cancelReopen(key);
     const pipe = pipes.get(key);
     if (!pipe) return;
     pipe.close();
@@ -201,8 +222,8 @@ export function createScribeEngine(): ScribeEngine {
     mediaTrack: MediaStreamTrack,
     speakerId: string,
     speakerName: string,
-  ): void {
-    attachSource(key, mediaTrack, (o) => openAsrPipe({ ...o, track: mediaTrack }), () => mediaTrack.readyState === "live", speakerId, speakerName);
+  ): boolean {
+    return attachSource(key, mediaTrack, (o) => openAsrPipe({ ...o, track: mediaTrack }), () => mediaTrack.readyState === "live", speakerId, speakerName);
   }
 
   function attachSource(
@@ -212,12 +233,11 @@ export function createScribeEngine(): ScribeEngine {
     alive: () => boolean,
     speakerId: string,
     speakerName: string,
-  ): void {
-    if (!convex) return;
-    if (pipes.has(key)) {
-      if (pipeSources.get(key) === source) return;
-      detach(key);
-    }
+  ): boolean {
+    if (!convex) return false;
+    if (reopening.get(key)?.source === source) return false;
+    if (pipes.has(key) && pipeSources.get(key) === source) return false;
+    detach(key);
     // Dropping a pipe from the map IS closing it — they were two functions
     // doing almost the same thing, and the "almost" was the bug: a forgotten
     // pipe still holds a recognizer and, since capture starts at open(), an
@@ -229,6 +249,15 @@ export function createScribeEngine(): ScribeEngine {
     const forget = () => {
       if (pipes.get(key) === pipe) detach(key);
     };
+    const reopenIn = (ms: number) => {
+      if (!status.active || pipes.get(key) !== pipe) return forget();
+      forget();
+      const timer = setTimeout(() => {
+        reopening.delete(key);
+        if (status.active && alive()) attachSource(key, source, open, alive, speakerId, speakerName);
+      }, ms);
+      reopening.set(key, { source, timer });
+    };
     const pipe: AsrPipe = open({
       convex,
       roomKey,
@@ -239,6 +268,7 @@ export function createScribeEngine(): ScribeEngine {
         },
         onUtterance: ({ text, t0, t1 }) => {
           anySegmentsSinceFlush = true;
+          if (failures.delete(key)) emit({ error: null });
           if (pacing?.addressed(text)) addressedSinceFlush = true;
           if (!firstUnflushedAt) firstUnflushedAt = Date.now();
           emit({ tail: [...status.tail, { speaker: speakerName, text }].slice(-TAIL) });
@@ -247,24 +277,17 @@ export function createScribeEngine(): ScribeEngine {
         onError: (message) => emit({ error: message }),
         onFailed: (message) => {
           emit({ error: message });
-          forget();
+          const refused = (failures.get(key) ?? 0) + 1;
+          failures.set(key, refused);
+          reopenIn(failedRetryMs(refused));
         },
-        onDropped: () => {
-          if (!status.active) return forget();
-          // Token expiry or transient drop: reopen this pipe fresh.
-          forget();
-          const finishedBefore = finishedAt.get(key);
-          setTimeout(() => {
-            if (status.active && !pipes.has(key) && alive() && finishedAt.get(key) === finishedBefore) {
-              attachSource(key, source, open, alive, speakerId, speakerName);
-            }
-          }, 1000);
-        },
+        onDropped: () => reopenIn(DROPPED_RETRY_MS),
       },
     });
     pipes.set(key, pipe);
     pipeSources.set(key, source);
     emit({ trackCount: pipes.size });
+    return true;
   }
 
   return {
@@ -275,14 +298,15 @@ export function createScribeEngine(): ScribeEngine {
     getStatus: () => status,
     elapsed: nowMs,
     attach,
-    attachPcm: (key, open, speakerId, speakerName, alive = () => true) => attachSource(key, open, open, alive, speakerId, speakerName),
+    attachPcm: (key, open, speakerId, speakerName, alive = () => true) => void attachSource(key, open, open, alive, speakerId, speakerName),
     detach,
     async finishPipe(key) {
-      finishedAt.set(key, ++finishes);
+      cancelReopen(key);
       const pipe = pipes.get(key);
       if (!pipe) return;
       await pipe.finish().catch(() => {});
-      if (pipes.get(key) === pipe) detach(key);
+      // Its own pipe, or a reopen scheduled by a drop while it finished.
+      if (pipes.get(key) === pipe || !pipes.has(key)) detach(key);
     },
 
     async start(opts) {
@@ -314,6 +338,7 @@ export function createScribeEngine(): ScribeEngine {
       lease = !!opts.lease;
       lastBeatAt = startedAt;
       failedAppends = [];
+      failures.clear();
       emit({ active: true, transcriptId, error: null, tail: [], startedAt });
 
       // The gap watcher: flush the live routes when nobody has spoken for
@@ -382,7 +407,7 @@ export function createScribeEngine(): ScribeEngine {
       }
       // One last try for words an append lost; the run is over after this.
       if (failedAppends.length) append(failedAppends.splice(0));
-      for (const key of [...pipes.keys()]) detach(key);
+      for (const key of [...pipes.keys(), ...reopening.keys()]) detach(key);
       if (gapTimer) clearInterval(gapTimer);
       gapTimer = null;
       pacing = null;
