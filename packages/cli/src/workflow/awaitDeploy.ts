@@ -21,7 +21,7 @@ export { ciGateOf, type CiGate };
 import { castVersionNeeded, landsConfig, republishLanded, withMergedTree, type Published } from "./republishLanded.js";
 
 /** One deploy of a target, as the targets read lists its history. */
-export type TargetDeploy = { short_id: string; status: string; sha?: string | null; created_at?: number; live_at?: number | null; finished_at?: number | null; note?: string | null };
+export type TargetDeploy = { short_id: string; status: string; sha?: string | null; created_at?: number; live_at?: number | null; finished_at?: number | null; note?: string | null; /** GitHub had no runner for it, so it tried nothing. */ no_runner?: boolean };
 export type DeployTargetRow = {
   name: string;
   paths?: string[];
@@ -40,7 +40,7 @@ export type TargetState =
   | { target: string; state: "live"; deploy: TargetDeploy }
   | { target: string; state: "failed"; deploy: TargetDeploy }
   | { target: string; state: "deploying"; deploy: TargetDeploy }
-  | { target: string; state: "waiting" };
+  | { target: string; state: "waiting"; /** The deploy no runner took, which the server sends again. */ unrun?: string };
 
 /** How often a Deploy station asks origin again when a fetch fails, and how long it waits between. */
 const FETCH_RETRY = { tries: 3, delayMs: 5000 };
@@ -418,6 +418,8 @@ export async function awaitDeploy(input: { sha: string; base: string; plan: Depl
           s = { target: d.target, state: "waiting" };
           if (ended.get(d.target)) { sent.delete(d.target); ended.delete(d.target); }
         }
+        // A deploy GitHub had no runner for tried nothing, and the server sends an auto target's commit again by itself.
+        if (s.state === "failed" && s.deploy.no_runner && d.how === "auto") s = { target: d.target, state: "waiting", unrun: s.deploy.short_id };
         states.set(d.target, s);
       }
       const failed = [...states.values()].filter((s): s is Extract<TargetState, { state: "failed" }> => s.state === "failed");
@@ -483,7 +485,7 @@ export async function awaitDeploy(input: { sha: string; base: string; plan: Depl
         else if (d.how === "merge") said.set(d.target, { words: `Merge sent it before the merge, but no recorded deploy carries ${short} yet: its send failed or was not recorded (the run's merge.log says which)` });
         else if (d.how === "release") said.set(d.target, d.action === "send" ? { words: `asking for a deploy of ${short}` } : { words: `waiting for the next \`cast deploy ${d.target}\` or a change run that sends it`, detail: unsentSince(rows.find((r) => r.name === d.target), d.target) });
         else if (d.how === "push") said.set(d.target, { words: `waiting for its push deploy to carry ${short}` });
-        else said.set(d.target, { words: `waiting for the server to send ${short} once main CI is green` });
+        else said.set(d.target, { words: s.state === "waiting" && s.unrun ? `GitHub had no runner free for ${s.unrun}; waiting for the server to send ${short} again` : `waiting for the server to send ${short} once main CI is green` });
       }
       if (started) io.clock.save(clock);
       if (batch.length) {
