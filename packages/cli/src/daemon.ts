@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import "./bunIsolation.js";
-import { scopePane } from "./memoryScope.js";
+import { reportMemoryKill, scopePane } from "./memoryScope.js";
 import { LOGIN_PATH_FILENAME } from "./loginShellPath.js";
 import { parsePollMessage, pollDeclineText, pollMenuSteps, selectDialogOption } from "./pollMessage.js";
 import { ClaudeSdkBackend, SdkQuestionOpenError } from "./claudeSdk/backend.js";
@@ -591,9 +591,9 @@ function tmuxExecSync(args: string[], opts?: { timeout?: number; killSignal?: st
 
 /** Type a launch line (typedLaunchLine) once the shell shows it whole, then Enter (typeLineIntoShell); a pane that never takes it closes. */
 async function typeIntoPane(target: string, command: string, conversationId?: string): Promise<void> {
-  await scopePane(target, async (args) => (await tmuxExec(args)).stdout, (message) => {
+  await scopePane(target, async (args) => (await tmuxExec(args)).stdout, (message, agentAlive) => {
     log(message, "warn");
-    if (conversationId) syncServiceRef?.setSessionError(conversationId, message, { force: true }).catch(logConvexFailure);
+    if (conversationId && syncServiceRef) reportMemoryKill(syncServiceRef, conversationId, message, agentAlive).catch(logConvexFailure);
   });
   await typeLineIntoShell(target, typedLaunchLine(command), { tmux: async (args) => (await tmuxExec(args)).stdout }).catch(async (err) => {
     log(`[LAUNCH] ${err instanceof Error ? err.message : String(err)}; closing it`, "warn");
@@ -33398,7 +33398,7 @@ async function main(): Promise<void> {
         });
       });
     }),
-    memoryError: (id, message) => void syncService.setSessionError(id, message, { force: true }).catch(logConvexFailure),
+    memoryError: (id, message, agentAlive) => void reportMemoryKill(syncService, id, message, agentAlive).catch(logConvexFailure),
     turnError: (convId, sessionId, err) => log(`[claude-sdk] turn for ${shortId(sessionId)} ended on ${err.kind}: ${err.message.slice(0, 200)}`),
     resumeAccount: async (convId, saved) => {
       // The same answer the tmux resume asks for (buildClaudeResumeCommand).

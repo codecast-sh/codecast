@@ -1,23 +1,73 @@
 import { expect, spyOn, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
-import { execFileSync } from "./proc.js";
+import { execFileSync, spawn } from "./proc.js";
 import * as scopes from "./memoryScope.js";
 import { ciPlaces, memoryLimits, killedProcess, scopePane, spawnScoped, type Limits } from "./memoryScope.js";
 
 const MiB = 1024 ** 2;
 const GiB = 1024 * MiB;
+const limitsOf = (...args: Parameters<typeof memoryLimits>) => {
+  const limits = memoryLimits(...args)!;
+  return [limits.total / GiB, limits.limit / GiB];
+};
 test("reserve space for the daemon, watchers and OS before dividing the budget", () => {
-  expect(memoryLimits("agent", 128 * GiB, 0).limit).toBe(16 * GiB);
-  expect(memoryLimits("ci", 128 * GiB, 0).limit).toBe(32 * GiB);
-  const limits = memoryLimits("agent", 32 * GiB, 7 * GiB);
-  expect(limits.total / GiB).toBeCloseTo(13.8);
-  expect(limits.limit).toBe(limits.total);
-  expect(memoryLimits("ci", 32 * GiB, 0, { ciGiB: 5, totalGiB: 8 }).limit).toBe(5 * GiB);
-  expect(memoryLimits("agent", 32 * GiB, 0, { agentGiB: 10, totalGiB: 8 }).limit).toBe(8 * GiB);
+  expect(limitsOf("agent", 128 * GiB, 0)).toEqual([64, 16]);
+  expect(limitsOf("ci", 128 * GiB, 0)[1]).toBeCloseTo(64 / 3);
+  const [total, limit] = limitsOf("agent", 32 * GiB, 7 * GiB);
+  expect(total).toBeCloseTo(13.8);
+  expect(limit).toBe(total!);
+  expect(limitsOf("ci", 32 * GiB, 0, { ciGiB: 5, totalGiB: 8 })).toEqual([8, 5]);
+  expect(limitsOf("agent", 32 * GiB, 0, { agentGiB: 10, totalGiB: 8 })).toEqual([8, 8]);
+});
+
+test("the shared limit grows as the host drains, never shrinks, and never opens too small to work in", () => {
+  const ram = 30.81 * GiB;
+  expect(limitsOf("agent", ram, 13 * GiB)[0]).toBeCloseTo(7.03, 1);
+  expect(limitsOf("agent", ram, 2 * GiB, {}, 7 * GiB)[0]).toBeCloseTo(15.4, 1);
+  expect(limitsOf("agent", ram, 19 * GiB, {}, 15 * GiB)[0]).toBe(15);
+  // 1.03 and 2.70 GiB before: less than one agent and one Local CI run use.
+  expect(memoryLimits("agent", ram, 19 * GiB)).toBeUndefined();
+  expect(memoryLimits("ci", 123 * GiB, 100 * GiB)).toBeUndefined();
+});
+
+test("a pinned size holds on a busy host, and one that cannot work is refused out loud", () => {
+  const ram = 30.81 * GiB;
+  const refused: string[] = [];
+  const refuse = (message: string) => { refused.push(message); };
+  for (const outside of [0, 13 * GiB, 19 * GiB]) {
+    expect(limitsOf("agent", ram, outside, { totalGiB: 13 }, 0, refuse)[0]).toBe(13);
+  }
+  expect(refused).toEqual([]);
+  expect(limitsOf("agent", ram, 0, { totalGiB: 30 }, 0, refuse)[0]).toBeCloseTo(15.4, 1);
+  expect(limitsOf("agent", ram, 0, { totalGiB: 1 }, 0, refuse)[0]).toBeCloseTo(15.4, 1);
+  expect(limitsOf("ci", ram, 0, { totalGiB: 13, ciGiB: 0.5 }, 0, refuse)[1]).toBeCloseTo(13 / 3);
+  expect(refused.map(message => message.split(" ").slice(0, 3).join(" "))).toEqual(["Ignoring totalGiB 30", "Ignoring totalGiB 1", "Ignoring ciGiB 0.5"]);
+});
+
+test("ordinary agents leave room for Local CI at the default sizes", () => {
+  // Agent trees measured up to 1.38 GiB. The first slice is offload-2 at rest, the second a busy one.
+  const [, ci] = limitsOf("ci", 30.81 * GiB, 0, { totalGiB: 13.22 });
+  expect(Math.floor((13.22 - 5 * 1.38) / ci!)).toBe(1);
+  const [small, smallCi] = limitsOf("ci", 30.81 * GiB, 14 * GiB);
+  expect(Math.floor((small! - 1.38) / smallCi!)).toBe(1);
+});
+
+test("a kill inside a working agent is a line in its conversation, not a failed session", async () => {
+  const calls: unknown[][] = [];
+  const sync = {
+    addMessage: async (message: { role: string; content: string }) => { calls.push(["line", message.role, message.content]); return ""; },
+    setSessionError: async (...args: unknown[]) => { calls.push(["error", ...args]); },
+  };
+  await scopes.reportMemoryKill(sync, "c1", "Linux killed python3.", true);
+  await scopes.reportMemoryKill(sync, "c1", "Linux killed claude.", false);
+  expect(calls).toEqual([
+    ["line", "system", "Linux killed python3. The agent is still running."],
+    ["error", "c1", "Linux killed claude.", { force: true }],
+  ]);
 });
 
 test("match a kernel victim only to its own scope", () => {
@@ -51,7 +101,7 @@ async function isolated(run: (limits: Limits) => Promise<void>) {
 }
 
 // Refuse to allocate unless both kernel limits are already in effect.
-function workload(kind: "agent" | "ci", limits: Limits, script: string) {
+function workload(kind: "agent" | "ci", limits: Limits, script: string, report: scopes.MemoryReport = () => {}) {
   const check = `set -e
     dir=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)
     test "$(basename "$(dirname "$dir")")" = ${limits.slice}
@@ -62,7 +112,7 @@ function workload(kind: "agent" | "ci", limits: Limits, script: string) {
     set +e`;
   return spawnScoped(kind, "bash", ["-c", check + "\n" + script], {
     stdio: ["pipe", "pipe", "inherit"],
-  }, () => {}, limits);
+  }, report, limits);
 }
 const hog = (mb: number) => `python3 -c 'x=bytearray(${mb}*1024*1024)'`;
 real("a killed test leaves its agent alive and names the victim", () => isolated(async limits => {
@@ -197,6 +247,54 @@ real("Local CI records the memory failure in the station output", () => isolated
   } finally { launch.mockRestore(); }
 }), 15000);
 
+linux("placement needs a user manager that outlives the last login", () => {
+  const dir = mkdtempSync(join(tmpdir(), "linger-"));
+  try {
+    if (existsSync(runtime + "/bus")) expect(scopes.managerProblem(dir)).toContain("loginctl enable-linger " + userInfo().username);
+    writeFileSync(join(dir, userInfo().username), "");
+    expect(scopes.managerProblem(dir)).toBe(existsSync(runtime + "/bus") ? undefined : "This user has no systemd manager.");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+real("a kill says whether the agent itself is still there", () => isolated(async limits => {
+  const heard: boolean[] = [];
+  // Real agents are recognized by the name they run under.
+  const child = workload("agent", limits, `(exec -a claude sleep 4) & ${hog(80)}; wait`, (_, alive) => heard.push(alive));
+  await once(child, "exit");
+  await child.memoryResult;
+  const gone = workload("agent", limits, "exec -a claude " + hog(80), (_, alive) => heard.push(alive));
+  await once(gone, "exit");
+  await gone.memoryResult;
+  expect(heard).toEqual([true, false]);
+}), 15000);
+
+real("a new launch raises a slice sized while the host was busy, and none lowers it", () => isolated(async limits => {
+  const max = () => Number(readFileSync(`/sys/fs/cgroup/user.slice/user-${process.getuid!()}.slice/user@${process.getuid!()}.service/${limits.slice}/memory.max`, "utf8"));
+  const seen: number[] = [];
+  for (const total of [96, 160, 96]) {
+    const child = spawnScoped("agent", "bash", ["-c", "read -r _"], { stdio: ["pipe", "ignore", "inherit"] }, undefined, { ...limits, total: total * MiB });
+    for (let i = 0; i < 300 && !readFileSync("/proc/" + child.pid + "/cgroup", "utf8").includes(limits.slice); i++) await Bun.sleep(10);
+    seen.push(max() / MiB);
+    child.stdin!.end();
+    await child.memoryResult;
+  }
+  expect(seen).toEqual([96, 160, 160]);
+}), 15000);
+
+real("the observer lets go of a scope that ends by itself", () => isolated(async limits => {
+  const watches = () => readdirSync("/proc/self/fdinfo").reduce((sum, fd) => {
+    try { return sum + (readFileSync("/proc/self/fdinfo/" + fd, "utf8").match(/^inotify wd/gm)?.length ?? 0); } catch { return sum; }
+  }, 0);
+  const before = watches();
+  const child = spawn("sleep", ["1"], { stdio: "ignore" });
+  // As scopePane does, nobody keeps the finish function.
+  await scopes.placeNewProcess(child.pid!, "agent", () => {}, limits);
+  expect(watches()).toBeGreaterThan(before);
+  await once(child, "exit");
+  for (let i = 0; i < 200 && watches() > before; i++) await Bun.sleep(10);
+  expect(watches()).toBe(before);
+}), 15000);
+
 linux("only an explicit boolean opt-in enables new agents and Local CI", async () => {
   const dir = mkdtempSync(join(tmpdir(), "memory-off-"));
   const oldDir = process.env.CODECAST_DIR;
@@ -211,7 +309,7 @@ linux("only an explicit boolean opt-in enables new agents and Local CI", async (
         expect(scopes.configuredLimits(kind)).toBeUndefined();
       }
     }
-    writeFileSync(file, '{"enabled":true}');
+    writeFileSync(file, '{"enabled":true,"totalGiB":2}'); // pinned, so a busy host cannot decide this test
     expect(scopes.configuredLimits("agent")).toBeDefined();
     expect(scopes.configuredLimits("ci")).toBeDefined();
     process.env.CAST_MEMORY_LIMITS = "off";

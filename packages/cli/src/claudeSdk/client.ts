@@ -9,7 +9,7 @@ import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
 import * as net from "node:net";
 import * as crypto from "node:crypto";
-import { spawnScoped } from "../memoryScope.js";
+import { spawnScoped, type MemoryReport } from "../memoryScope.js";
 import { execFileAsync } from "../proc.js";
 import { LAUNCHD_LABEL_ENV, startLaunchdJobAsync, stopLaunchdJob } from "../launchdJob.js";
 import { sdkHostDir, sdkHostPaths, writeFileAtomic, type SdkHostPaths } from "./paths.js";
@@ -262,7 +262,7 @@ export class SdkHostClient extends EventEmitter<SdkHostClientEvents> {
 }
 
 export interface LaunchHostOptions {
-  memoryError?: (message: string) => void;
+  memoryError?: MemoryReport;
   /** argv that runs cast itself: [cmd, ...prefixArgs] from resolveCastInvocation. */
   castArgv: string[];
   /** The account and provider-key shell prefix the tmux launch line starts with ("" for none). */
