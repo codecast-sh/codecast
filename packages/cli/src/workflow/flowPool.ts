@@ -109,9 +109,11 @@ export function repoFlowsDir(cwd: string): string | null {
 /**
  * The pool as this checkout sees it: the repo's flows first, then the shipped ones it does not override, then the
  * published ones (`pushed`) neither names, each slug once. A draft (an import its session has not made general yet)
- * is offered only to that session (`session`, its id or short id).
+ * is offered only to that session (`session`, its id or short id). Each flow is listed as a run here takes it, by the
+ * checkout's `facts`: a direct repository's change shows its direct stages. The daemon reads them itself
+ * (safeStartFactsAsync), since the default blocks on git.
  */
-export function poolFlows(cwd: string, session?: string | null, published: ReadonlyArray<PushedPoolRow> = [], cacheRoot = defaultFlowsCache()): PoolFlow[] {
+export function poolFlows(cwd: string, session?: string | null, published: ReadonlyArray<PushedPoolRow> = [], cacheRoot = defaultFlowsCache(), facts = safeStartFacts(cwd)): PoolFlow[] {
   const out: PoolFlow[] = [];
   // A run of a flow the library retired left a row of that name behind, which nothing shadows any more: it never joins.
   const pushed = published.filter((row) => !retiredFlowLine(row.slug));
@@ -125,8 +127,6 @@ export function poolFlows(cwd: string, session?: string | null, published: Reado
   const team = [...newest.values()].filter((row) => row.source && !Object.prototype.hasOwnProperty.call(BUILTIN_WORKFLOW_TEMPLATES, row.slug));
   writeTeamFlowIndex(new Map(team.map((row) => [row.slug, materializePushedFlow(row, cacheRoot)] as const)), cacheRoot);
   const own = new Set<string>();
-  // Each flow is listed as a run here takes it: a direct repository's change shows its direct stages.
-  const facts = safeStartFacts(cwd);
   if (dir) {
     for (const f of fs.readdirSync(dir).filter((f) => f.endsWith(".cast")).sort()) {
       const slug = f.replace(/\.cast$/, "");
