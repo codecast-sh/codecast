@@ -11,6 +11,7 @@ import { solVar, tint } from "../sheets/cellPaint";
 import { PALETTE_HEX } from "../sheets/paletteHex";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { FILL_PCT, useReadsOnFill, type ReadsOn } from "./readableInk";
+import { isNumberText } from "./numberText";
 import { rangeOf, rangeText, type Pos, type Sel } from "./selection";
 import type { SheetPreviewTab } from "./parse";
 
@@ -313,8 +314,7 @@ function cellStyle(look: CellStyle | undefined, text: string, readsOn: ReadsOn, 
   const style: CSSProperties = {};
   if (left !== undefined) style.left = left;
   if (top !== undefined) style.top = top;
-  const numeric = /^[-+(]?[$€£¥₹]?\d[\d,.]*(?:[eE][-+]?\d+)?%?\)?$/.test(text) || /^\d{1,2}:\d{2}/.test(text);
-  style.textAlign = look?.al ?? (numeric ? "right" : "left");
+  style.textAlign = look?.al ?? (isNumberText(text) ? "right" : "left");
   if (!look) return style;
   if (look.b) style.fontWeight = 600;
   if (look.i) style.fontStyle = "italic";
