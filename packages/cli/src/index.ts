@@ -15,7 +15,7 @@ import { probeDaemonPid, readDaemonPid } from "./daemonPid.js";
 import type { GroupDeps } from "./commandGroups.js";
 import { activateGroup, groupTokenInArgv, registerGroupStubs } from "./commandGroupActivation.js";
 import { repoRootFor } from "./gitPlane.js";
-import { scrubAgentEnv } from "./agentEnv.js";
+import { osUserName, scrubAgentEnv } from "./agentEnv.js";
 import { CODECAST_HOOK_SCRIPTS, CODECAST_SKILL_NAMES, ORCH_AGENT_FILES, ORCH_MARKER, ORCH_SKILL_REL } from "./codecastOwned.js";
 import { isOlderBackendRefusal } from "./castApi.js";
 import type { LoopFreezeState } from "./loopFreezeState.js";
@@ -251,7 +251,6 @@ import { defaultConfigDir } from "./config/configDir.js";
 import { readLocalConversationMap } from "./localConversationMap.js";
 import { clearTaskPulse, clearTaskPulseIfBound, readTaskPulseFor, recordTaskFiled, recordTaskStart, writeTaskPulse } from "./taskPulse.js";
 import type { MachineCapKey } from "./machineCaps.js";
-import { osUserName } from "./osUser.js";
 
 /**
  * How a daemon started outside launchd and systemd is spawned. It runs from the filesystem root, as a launchd daemon
