@@ -2228,6 +2228,7 @@ export class SyncService {
           opencode_profile: result.opencode_profile ?? null,
           opencode_profile_model: result.opencode_profile_model ?? null,
           ...(result.cc_account_auto === true ? { cc_account_auto: true } : {}),
+          ...(result.cc_pin_fixed === true ? { cc_pin_fixed: true } : {}),
           execution_protocol_state: result.execution_protocol_state ?? null,
         };
       });

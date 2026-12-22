@@ -425,7 +425,10 @@ export class ClaudeSdkBackend {
       // The transcript and its model and effort are found under the folder the session ran in.
       const base = { ...binding.spec, sessionId: binding.sessionId, resume };
       const spec = { ...(resume ? this.withResumeModelEffort(base) : base), cwd: placed.cwd };
-      const { account, pinBy: accountPinBy } = await this.deps.resumeAccount(conversationId, binding.account);
+      const answered = await this.deps.resumeAccount(conversationId, binding.account);
+      // An answer that names no pin (the server could not be asked) leaves the one the session started with.
+      const { account } = answered;
+      const accountPinBy = answered.pinBy ?? (account === binding.account ? binding.accountPinBy : undefined);
       const { accountPinBy: _held, ...rest } = binding;
       this.bindings.set(conversationId, { ...rest, hostId: spec.sessionId, spec, account, ...(accountPinBy ? { accountPinBy } : {}) });
       this.save();

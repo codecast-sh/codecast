@@ -85,7 +85,7 @@ import { collectClaudeProviderProfileDirs, ensureClaudeProfileInventoryFresh, pe
 import type { CodexProfileChoice, ResolvedCodexProfile } from "./codexProfileLaunch.js";
 import type { CodexProfileServers } from "./codexProfileServers.js";
 import type { CodexHomePin } from "./profileShared.js";
-import { accountProblem, launchAccountOf } from "./profileShared.js";
+import { accountProblem, launchAccountOf, sdkResumeAccount, sdkStartAccount } from "./profileShared.js";
 export { buildAppServerStreamingTailMessages };
 import { reconcileClaudeSettingsModel } from "./claudeDefaultModel.js";
 import { formatHarnessChange, harnessCauseEnv, markHarnessChangesSent, removeHarnessFile, unsentHarnessChanges, withHarnessCause, writeHarnessFile, type HarnessChange } from "./harness.js";
@@ -6357,7 +6357,7 @@ async function startClaudeSdkSession(o: {
   launchToken: string;
   account?: string;
   /** The machine chose `account` (cc_account_auto), so a spent account yields (chooseLaunchAccount). */
-  accountPinBy?: "machine";
+  accountPinBy?: "machine" | "task";
   claudeProfile?: ClaudeProfileChoice;
   /** Where Claude wrote this session, when it already did (found by id, not guessed from cwd). */
   transcriptPath?: string;
@@ -6502,7 +6502,7 @@ async function switchConversationBackend(conversationId: string, sessionIdHint: 
         assignedClaudeSessionId: sessionId,
         hasCodexPermissionMode: false,
       });
-      const pin = await syncServiceRef?.pinForResume(conversationId).catch(() => null);
+      const pin = await sdkStartAccount(syncServiceRef, conversationId);
       await startClaudeSdkSession({
         conversationId,
         sessionId,
@@ -6511,8 +6511,7 @@ async function switchConversationBackend(conversationId: string, sessionIdHint: 
         binaryArgs: sanitizeBinaryArgs(binaryArgs),
         stableEnvVars: /^[a-z0-9]+$/i.test(conversationId) ? { [STABLE_ENV_CONVERSATION_ID]: conversationId } : {},
         launchToken: launchTokenLedger().issue(`cc-claude-${conversationId.slice(-12)}`, sessionId),
-        account: pin?.cc_account ?? undefined, claudeProfile: profile ?? undefined,
-        ...(pin?.cc_account_auto ? { accountPinBy: "machine" as const } : {}),
+        ...pin, claudeProfile: profile ?? undefined,
         transcriptPath: transcript?.agentType === "claude" ? transcript.path : undefined,
       });
     },
@@ -33394,9 +33393,7 @@ async function main(): Promise<void> {
     turnError: (convId, sessionId, err) => log(`[claude-sdk] turn for ${shortId(sessionId)} ended on ${err.kind}: ${err.message.slice(0, 200)}`),
     resumeAccount: async (convId, saved) => {
       // The same answer the tmux resume asks for (buildClaudeResumeCommand).
-      const pin = await syncService.pinForResume(convId).catch(() => null);
-      if (!pin) return { account: saved };
-      return { account: pin.cc_account ?? undefined, ...(pin.cc_pin_fixed ? { pinBy: "task" as const } : pin.cc_account_auto ? { pinBy: "machine" as const } : {}) };
+      return sdkResumeAccount(syncService, convId, saved);
     },
     mayResume: async (convId, sessionId, userInitiated) => !backendSwitchHeld(convId, sessionId) && resumeAllowed(sessionId, convId, userInitiated ? { userInitiated: true } : undefined),
     resumeCwd: async (convId, sessionId, cwd) => { const placed = await resolveResumeCwdOrRefuse({ recordedCwd: cwd, conversationId: convId }); return placed ? { cwd: placed } : { refused: await refuseResumeNoLocalCheckout(sessionId, convId, cwd) }; },

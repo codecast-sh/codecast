@@ -85,6 +85,32 @@ export async function launchAccountOf(conversationId: string | undefined, accoun
   return launch;
 }
 
+/** The pin a resume reads for a conversation: the server's answer for a parked row (accountSwitch.pinForResume), else the
+ *  raw row's. Either one carries `cc_pin_fixed`, which marks the pin as a trigger's and not a person's, so a resume that
+ *  cannot launch on it fails and never lands on the machine's own login. */
+export async function resumePinOf(
+  sync: { pinForResume(id: string): Promise<ResumePin | null>; getProjectInfo(id: string): Promise<ResumePin | null> } | null | undefined,
+  conversationId: string,
+): Promise<ResumePin | null> {
+  if (!sync) return null;
+  return (await sync.pinForResume(conversationId).catch(() => null)) ?? (await sync.getProjectInfo(conversationId).catch(() => null));
+}
+export type ResumePin = { cc_account: string | null; cc_account_auto?: boolean; cc_pin_fixed?: boolean };
+/** Who chose a pin: the trigger (never replaced), the machine (yields when spent) or a person. */
+export const pinByOf = (pin: ResumePin | null | undefined): "task" | "machine" | undefined => (pin?.cc_pin_fixed ? "task" : pin?.cc_account_auto ? "machine" : undefined);
+
+/** The account an SDK session starts on: the pin's, and who chose it (a trigger's pin is never replaced). */
+export async function sdkStartAccount(sync: Parameters<typeof resumePinOf>[0], conversationId: string): Promise<{ account?: string; accountPinBy?: "machine" | "task" }> {
+  const pin = await resumePinOf(sync, conversationId);
+  return { account: pin?.cc_account ?? undefined, ...(pinByOf(pin) ? { accountPinBy: pinByOf(pin) } : {}) };
+}
+
+/** The account an SDK session resumes on: the same answer, else the one it was started with. */
+export async function sdkResumeAccount(sync: Parameters<typeof resumePinOf>[0], conversationId: string, saved: string | undefined): Promise<{ account?: string; pinBy?: "machine" | "task" }> {
+  const pin = await resumePinOf(sync, conversationId);
+  return pin ? { account: pin.cc_account ?? undefined, ...(pinByOf(pin) ? { pinBy: pinByOf(pin) } : {}) } : { account: saved };
+}
+
 /** A preflight for a command that is about to stop a session (switch_claude_backend): why the pin the server holds for its conversation may not launch, or undefined. Reads the pin only when the conversation belongs to an extra server. */
 export async function accountProblem(server: { pinForResume?: (conversationId: string) => Promise<{ cc_account: string | null } | null> } | null | undefined, conversationId: string): Promise<string | undefined> {
   if (!(await import("./servers/router.js")).router.current) return undefined;
