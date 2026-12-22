@@ -761,7 +761,15 @@ function writeConfig(config: Config): void {
   writeStoredConfig(CONFIG_FILE, config);
 }
 
-function logCliError(command: string, error: string): void {
+/** Waits for `pending`, but never longer than `ms`: a failure path that exits right after must not hang on a slow server. */
+async function withCap(pending: Promise<unknown>, ms = 1_000): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([pending.catch(() => {}), new Promise<void>((resolve) => { timer = setTimeout(resolve, ms); })]);
+  clearTimeout(timer);
+}
+
+/** Resolves once the report is sent (or uploads are off). Callers that exit right after pass it to `withCap`. */
+function logCliError(command: string, error: string): Promise<void> {
   const LOG_FILE = path.join(CONFIG_DIR, "daemon.log");
   const timestamp = new Date().toISOString();
   const line = `[${timestamp}] [CLI ERROR] ${command}: ${error}\n`;
@@ -773,19 +781,9 @@ function logCliError(command: string, error: string): void {
   const config = readConfig();
   if (config?.auth_token && config?.convex_url) {
     const siteUrl = config.convex_url.replace(".cloud", ".site");
-    fetch(`${siteUrl}/cli/log`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        api_token: config.auth_token,
-        level: "error",
-        message: `[CLI] ${command}: ${error}`,
-        metadata: { command, error },
-        cli_version: getVersion(),
-        platform: process.platform,
-      }),
-    }).catch(() => {});
+    return import("./telemetrySwitch.js").then((m) => m.postCliLog(siteUrl, config.auth_token!, "error", `[CLI] ${command}: ${error}`, { metadata: { command, error }, cli_version: getVersion() }));
   }
+  return Promise.resolve();
 }
 
 interface FullReadResult {
@@ -1068,6 +1066,14 @@ function ensureDaemonRunning(): void {
   }
   try {
     startDaemonQuiet();
+  } catch {}
+}
+
+// A launchd or systemd daemon never sees this shell's CODECAST_TELEMETRY_DISABLED, so the commands that start it (cast start,
+// cast restart, first-run onboarding) save the choice in daemon.state for the daemon to read. No other command writes it.
+async function saveTelemetryEnvChoice(): Promise<void> {
+  try {
+    (await import("./telemetrySwitch.js")).saveEnvChoice(path.join(CONFIG_DIR, "log-queue.json"));
   } catch {}
 }
 
@@ -1784,6 +1790,7 @@ async function runOnboarding(config: Config): Promise<void> {
     console.log("CODECAST_NO_AUTOSTART is set: not starting the daemon here; whatever supervises it starts it.");
   } else if (!isDaemonRunning()) {
     console.log("Starting daemon...");
+    await saveTelemetryEnvChoice();
     startDaemon();
   }
 
@@ -4899,6 +4906,7 @@ program
   .action(async (options: any) => {
     const startedAt = Date.now();
     recordLoginShellPath(CONFIG_DIR);
+    await saveTelemetryEnvChoice();
     startDaemon();
     if (!daemonSupportedOnPlatform() || messagingOnly(readConfig())) process.exit(1); // startDaemon printed why; a script needs the failing status
     // Ensure autostart is configured so daemon restarts on reboot/crash
@@ -5124,6 +5132,7 @@ program
     }
     const startedAt = Date.now();
     recordLoginShellPath(CONFIG_DIR);
+    await saveTelemetryEnvChoice();
     // Under the user unit nothing stops first: see restartUserDaemonUnit.
     const viaUnit = userUnitRestarts();
     if (!viaUnit) stopDaemon();
@@ -8157,7 +8166,7 @@ program
 
       if (!response.ok) {
         const text = await response.text();
-        logCliError("resume", `HTTP ${response.status}: ${text.slice(0, 200)}`);
+        await withCap(logCliError("resume", `HTTP ${response.status}: ${text.slice(0, 200)}`));
         console.error(`Server error: ${response.status}`);
         process.exit(1);
       }
@@ -8167,7 +8176,7 @@ program
       try {
         result = JSON.parse(responseText);
       } catch {
-        logCliError("resume", `Invalid JSON response: ${responseText.slice(0, 200)}`);
+        await withCap(logCliError("resume", `Invalid JSON response: ${responseText.slice(0, 200)}`));
         console.error("Server returned invalid response");
         process.exit(1);
       }
@@ -23361,9 +23370,9 @@ if (!isStableContextFastPath && !isCredentialHelperFastPath(process.argv) && !pr
   }
 });
 
-program.on("command:*", (operands) => {
+program.on("command:*", async (operands) => {
   if (operands.length > 0) {
-    logCliError("unknown-command", `Unknown command: ${operands.join(" ")}`);
+    await withCap(logCliError("unknown-command", `Unknown command: ${operands.join(" ")}`));
     console.error(`error: unknown command '${operands.join(" ")}'`);
     process.exit(1);
   }
