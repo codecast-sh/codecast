@@ -126,7 +126,9 @@ export async function preparePlacedChange(projectPath: string, runDir: string, p
     if (err instanceof UnpushedCommitsError) throw err;
     throw new Error(`Could not fetch ${placed.branch} from origin into ${projectPath}: ${err instanceof Error ? err.message.trim().split("\n").pop() : err}`);
   }
-  const change: FrozenChange = { ...placed, tip, pushed: true, ...(runId ? { run: runId } : {}) };
+  // Origin held this tip: without that on record, the first fix sent back had the whole frozen change replayed onto it
+  // as the worktree's own work (flowChange.ts branchCarry, ct-116871).
+  const change: FrozenChange = { ...placed, tip, remote_tip: tip, pushed: true, ...(runId ? { run: runId } : {}) };
   const { putChangeInWorktree } = await import("./flowChange.js");
   await putChangeInWorktree(projectPath, change.worktree, earlier, change, opts.task ?? change.worktree, async () => {
     // No port: no station of a change runs a dev server of its own, and `cast dev` takes a free one if asked (ct-101923).
