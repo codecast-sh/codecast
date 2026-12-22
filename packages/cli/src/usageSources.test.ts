@@ -4,8 +4,12 @@ import * as os from "os";
 import * as path from "path";
 import { spawn } from "child_process";
 import { pointCodecastDir } from "./test-helpers/codecastDir";
+import { loadScaledMs } from "./test-helpers/machineLoad";
 import { MAX_USAGE_SOURCES, listUsageSources, readUsageSources, removeUsageSource, setUsageSource, usageSourcesPath } from "./usageSources";
 
+/** How many sources each of the two writers in the lock test holds (both halves fit under the cap), and how often it fills its half. */
+const HALF = 9;
+const ROUNDS = 6;
 const KEY = ["usage", "source", "key", "0123456789"].join("-");
 
 describe("usage source store", () => {
@@ -138,17 +142,30 @@ describe("usage source store", () => {
     expect(JSON.parse(fs.readFileSync(usageSourcesPath(), "utf8"))).toMatchObject({ version: 1, note: "mine", sources: { a: {}, b: {} } });
   });
 
-  test("two commands adding at the same time lose no entry", async () => {
+  test("two commands writing at the same time lose no entry", async () => {
+    // Each process fills and empties its half of the list over and over and looks after every write that what it wrote before is
+    // still there: without the lock the other process's write drops some of it. They start together, once both have loaded.
     const script = path.join(dir, "adder.ts");
-    fs.writeFileSync(script, `import { setUsageSource } from ${JSON.stringify(path.join(import.meta.dir, "usageSources.ts"))};
-const [prefix, count] = [process.argv[2]!, Number(process.argv[3])];
-for (let i = 0; i < count; i++) setUsageSource(prefix + i, { url: "https://usage.example.com/v1", maps_to: { kind: "agent", id: "codex" } });
+    fs.writeFileSync(script, `import * as fs from "fs";
+import { listUsageSources, removeUsageSource, setUsageSource } from ${JSON.stringify(path.join(import.meta.dir, "usageSources.ts"))};
+const [prefix, other] = [process.argv[2]!, process.argv[3]!];
+const own = () => listUsageSources().sources.map((s) => s.name).filter((n) => n.startsWith(prefix)).length;
+fs.writeFileSync(${JSON.stringify(dir)} + "/ready-" + prefix, "");
+while (!fs.existsSync(${JSON.stringify(dir)} + "/ready-" + other)) Bun.sleepSync(1);
+for (let round = 0; round < ${ROUNDS}; round++) {
+  for (let i = 0; i < ${HALF}; i++) {
+    setUsageSource(prefix + i, { url: "https://usage.example.com/v1", maps_to: { kind: "agent", id: "codex" } });
+    if (own() !== i + 1) process.exit(3);
+  }
+  if (round < ${ROUNDS} - 1) for (let i = 0; i < ${HALF}; i++) removeUsageSource(prefix + i);
+}
 `);
-    const run = (prefix: string) => new Promise<number | null>((resolve) => {
-      const child = spawn(process.execPath, [script, prefix, "9"], { env: { ...process.env, CODECAST_DIR: dir }, stdio: "ignore" });
+    const run = (prefix: string, other: string) => new Promise<number | null>((resolve) => {
+      const child = spawn(process.execPath, [script, prefix, other], { env: { ...process.env, CODECAST_DIR: dir }, stdio: "ignore" });
       child.on("exit", resolve);
     });
-    expect(await Promise.all([run("a"), run("b")])).toEqual([0, 0]);
-    expect(listUsageSources().sources.map((s) => s.name).sort()).toEqual([...Array.from({ length: 9 }, (_, i) => `a${i}`), ...Array.from({ length: 9 }, (_, i) => `b${i}`)].sort());
-  }, 60_000);
+    expect(await Promise.all([run("a", "b"), run("b", "a")])).toEqual([0, 0]);
+    const names = (prefix: string) => Array.from({ length: HALF }, (_, i) => `${prefix}${i}`);
+    expect(listUsageSources().sources.map((s) => s.name).sort()).toEqual([...names("a"), ...names("b")].sort());
+  }, loadScaledMs(60_000));
 });
