@@ -110,8 +110,13 @@ export function replayObjectKeys(row: Pick<Doc<"replays">, "chunk_keys" | "dom_c
  * upload URL and writes nothing. A recording whose row names anyone but `userId` stays. A caller that already
  * holds the row passes it (`opts.row`), so a duplicate row cannot be mistaken for it. `opts.uncapped` opens the stub
  * of an import a person asked for even when the source's window of new recordings is full.
+ *
+ * The stub names no user, so the purge's by_user_started read never finds it again: the moment its save opened, with
+ * the judges' runs, reviews and stored bodies, is removed here, by a scheduled mutation (ingest.purgeRecordingMoments)
+ * because a delete in this function would make every dispatch action that reaches the ingest batch a row-deleting one.
+ * The purge passes `opts.momentsPurged` when it removes them itself.
  */
-export async function dropOptedOutReplay(ctx: WriteCtx, source: Doc<"event_sources">, externalId: string, now: number, userId?: string, opts: { row?: Doc<"replays">; uncapped?: boolean } = {}): Promise<void> {
+export async function dropOptedOutReplay(ctx: WriteCtx, source: Doc<"event_sources">, externalId: string, now: number, userId?: string, opts: { row?: Doc<"replays">; uncapped?: boolean; momentsPurged?: boolean } = {}): Promise<void> {
   const row = opts.row ?? (await findReplay(ctx, source._id, externalId));
   if (row?.opted_out_at !== undefined) return;
   // The ingest key and a replay id are all a caller holds: a recording that names anyone else, by id or only by email, is not theirs to clear.
@@ -145,6 +150,7 @@ export async function dropOptedOutReplay(ctx: WriteCtx, source: Doc<"event_sourc
   // The converter's saved state of a long vendor import sits in the same bucket.
   const keys = replayObjectKeys(row);
   await ctx.db.replace(row._id, stub);
+  if (!opts.momentsPurged) await ctx.scheduler.runAfter(0, internal.ingest.purgeRecordingMoments, { source_id: row.source_id, short_id: row.short_id });
   if (!keys.length) return;
   await ctx.scheduler.runAfter(0, internal.replays.deleteChunks, { keys, attempt: 0 });
   await ctx.scheduler.runAfter(LATE_UPLOAD_SWEEP_MS, internal.replays.deleteChunks, { keys, attempt: 0 });
@@ -171,7 +177,10 @@ export async function refuseOptedOutImport(ctx: WriteCtx, source: Doc<"event_sou
   if (named) await dropOptedOutReplay(ctx, source, externalId, now, userId, { uncapped: true });
   const row = await findReplay(ctx, source._id, externalId);
   if (!row || !(named || row.opted_out_at !== undefined)) return null;
-  await deleteHeldObjects(ctx, heldKeys);
+  // A live row that names someone else stays (dropOptedOutReplay left it), and its DOM chunks and saved state are
+  // stored under keys the capture's own content names: a forced import of the same capture holds those very keys.
+  const live = new Set(row.opted_out_at === undefined ? replayObjectKeys(row) : []);
+  await deleteHeldObjects(ctx, heldKeys.filter((k) => !live.has(k)));
   return row;
 }
 

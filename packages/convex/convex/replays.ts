@@ -484,9 +484,11 @@ export const saveImported = internalMutation({
   handler: async (ctx, args): Promise<{ saved: boolean }> => {
     const now = Date.now();
     const row = await ctx.db.get(args.replay_id);
-    if (args.expect_gen !== undefined && row?.import_rest?.gen !== args.expect_gen) return { saved: false };
-    if (args.expect_gen === undefined && row && importShrinks(row, args)) return { saved: false };
+    // A row a drop turned into a stub is refused first, so a later part of a chain that was overtaken still removes what it stored.
+    // A live row with a stale generation or a shrinking copy is not: what it stored may be the row's own keys.
     if (!row || row.opted_out_at !== undefined) return await refuseSave(ctx, row, [...args.chunk_keys, ...(args.dom_chunk_keys ?? []), args.import_rest?.carry_key, args.read_to?.carry_key]);
+    if (args.expect_gen !== undefined && row.import_rest?.gen !== args.expect_gen) return { saved: false };
+    if (args.expect_gen === undefined && importShrinks(row, args)) return { saved: false };
     await writeReplayTimeline(ctx, args.replay_id, args.timeline_md, now);
     const length = Math.max(args.duration_ms, args.vendor_length_ms ?? 0, row?.facts?.length_ms ?? 0);
     await patchReplay(ctx, row, {

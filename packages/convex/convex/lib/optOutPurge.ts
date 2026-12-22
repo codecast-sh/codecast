@@ -41,7 +41,7 @@ async function purgeReplays(ctx: Ctx, userId: Id<"users">, budget: number, now: 
   const rows: Doc<"replays">[] = await ctx.db.query("replays").withIndex("by_user_started", (q: any) => q.eq("user.id", String(userId))).take(Math.max(1, Math.floor(budget / COST.replay)));
   for (const row of rows) {
     const source: Doc<"event_sources"> | null = await ctx.db.get(row.source_id);
-    if (source) await dropOptedOutReplay(ctx, source, row.external_id, now, String(userId), { row });
+    if (source) await dropOptedOutReplay(ctx, source, row.external_id, now, String(userId), { row, momentsPurged: true });
     else await ctx.db.delete(row._id); // its source was removed: nothing can sign a chunk for it, so no stub is needed
     // dropOptedOutReplay blanks the cached timeline in place (it runs inside the ingest batch); here it can go.
     for (const t of await ctx.db.query("replay_timelines").withIndex("by_replay", (q: any) => q.eq("replay_id", row._id)).collect()) await ctx.db.delete(t._id);

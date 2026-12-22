@@ -28,6 +28,7 @@ import { withCiRun } from "@codecast/shared/contracts/volumeWatch";
 import { announceDeploy, releaseSha } from "./ingestDeploys";
 import { withoutOptedOut } from "./lib/ingestOptOut";
 import { purgeOptedOutPage } from "./lib/optOutPurge";
+import { purgeReplayMoments } from "./lib/optOutMoments";
 import { countKey, moveGroupCount, type GroupCounts } from "./lib/groupCounts";
 import { appSourceIn, refreshAppManifestSoon } from "./lib/appSource";
 import { markConnectionLost } from "./lib/sourceHealth";
@@ -998,6 +999,18 @@ export const purgeOptedOut = internalMutation({
   args: { user_id: v.id("users") },
   handler: async (ctx, args): Promise<void> => {
     if (await purgeOptedOutPage(ctx, args.user_id, Date.now())) await ctx.scheduler.runAfter(0, internal.ingest.purgeOptedOut, args);
+  },
+});
+
+/**
+ * The moment a dropped recording's save opened, with its judge runs, agent reviews and stored bodies
+ * (lib/optOutMoments.ts). lib/replayWrites dropOptedOutReplay schedules it for a row the ingest door or an import
+ * refusal turned into a stub: the stub names no person, so the purge's own read never finds the row again.
+ */
+export const purgeRecordingMoments = internalMutation({
+  args: { source_id: v.id("event_sources"), short_id: v.string() },
+  handler: async (ctx, args): Promise<void> => {
+    await purgeReplayMoments(ctx, args.source_id, args.short_id);
   },
 });
 
