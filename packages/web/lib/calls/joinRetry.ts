@@ -58,3 +58,7 @@ export function repeatFailedAsk(roomKey: string, join: () => Promise<void>): Pro
   failedAsk = null;
   return ask ? ask.run() : join();
 }
+
+/** The one failure with nothing to repeat: the call a ring was for is over,
+ *  and pressing on would open a new one with nobody in it. */
+export const CALL_OVER = "That call already ended";

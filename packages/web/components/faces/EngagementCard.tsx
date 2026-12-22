@@ -1,5 +1,6 @@
 import { useInboxStore } from "../../store/inboxStore";
 import { tActive } from "@codecast/shared/i18n";
+import { CALL_OVER } from "../../lib/calls/joinRetry";
 import { ENGINE_CARD_ACTIONS, sentence, type CardActions, type Incoming, type Live, type RingIn, type RingOut } from "../../lib/faces/cardActions";
 // THE ENGAGEMENT CARD: the one transient control card the row needs (pl-756 F2).
 //
@@ -262,9 +263,11 @@ export function EngagementCard({
           <>
             <Line stage="failed" title={card.failed}>{card.failed}</Line>
             <div className="walkie-strip-actions">
-              <button type="button" className="walkie-strip-join" data-card-action="retry" onClick={() => actions.retry(card)}>
-                {tActive("Try again")}
-              </button>
+              {card.failed !== CALL_OVER && (
+                <button type="button" className="walkie-strip-join" data-card-action="retry" onClick={() => actions.retry(card)}>
+                  {tActive("Try again")}
+                </button>
+              )}
               <button type="button" className="walkie-strip-snooze" data-card-action="dismiss" onClick={() => actions.end(card)}>
                 {tActive("Dismiss")}
               </button>

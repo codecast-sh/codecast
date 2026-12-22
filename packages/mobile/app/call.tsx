@@ -6,6 +6,7 @@ import { api } from "@codecast/convex/convex/_generated/api";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Haptics from "expo-haptics";
 import { Ionicons } from "@expo/vector-icons";
+import { CALL_OVER } from "@codecast/web/lib/calls/joinRetry";
 import { TRANSCRIPT_SHARED_WORDS } from "@codecast/web/lib/calls/roomRecordingEnd";
 import { useRoomDescription } from "@codecast/web/hooks/useCallRoom";
 import { Text } from "@/components/Themed";
@@ -109,7 +110,7 @@ export default function CallScreen() {
           <Text style={styles.errorTitle}>Couldn't join</Text>
           <Text style={styles.errorText}>{call.error ?? "Something went wrong."}</Text>
           <View style={styles.errorActions}>
-            {call.roomKey && (
+            {call.roomKey && call.error !== CALL_OVER && (
               <Pressable
                 onPress={() => {
                   void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);

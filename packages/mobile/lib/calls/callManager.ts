@@ -15,7 +15,7 @@
 import { Room, RoomEvent, Track, ConnectionState } from "livekit-client";
 import type { Participant, RemoteParticipant, LocalParticipant } from "livekit-client";
 import { getLivekit, ensureLivekitGlobals, callsNativeAvailable } from "./livekitNative";
-import { forgetFailedAsk, isConnectionLoss, rememberFailedAsk, repeatFailedAsk, untilConnected } from "@codecast/web/lib/calls/joinRetry";
+import { CALL_OVER, forgetFailedAsk, isConnectionLoss, rememberFailedAsk, repeatFailedAsk, untilConnected } from "@codecast/web/lib/calls/joinRetry";
 import { bindCallReactions, unbindCallReactions } from "@codecast/web/lib/calls/callReactionStore";
 
 const MOBILE_AUDIO_PUBLISH = {
@@ -372,7 +372,9 @@ export async function joinCall(roomKey: string, opts: JoinOpts = {}): Promise<vo
               ? "Could not reach the huddle"
               : humanizeConvexError(err, "Could not join the huddle").slice(0, 160),
       });
-      rememberFailedAsk(roomKey, () => joinCall(roomKey, opts));
+      // Without CallKit: it ends its call when a join fails, so on a second
+      // try nobody else starts the audio session.
+      rememberFailedAsk(roomKey, () => joinCall(roomKey, { ...opts, callKitManaged: false }));
     }
     convex.mutation(api.calls.leaveRoom, { room_key: roomKey }).catch(() => {});
   } finally {
@@ -540,7 +542,7 @@ async function roomStillLive(roomKey: string): Promise<boolean> {
   return !!(live as any)?.[roomKey]?.length;
 }
 
-export async function acceptInvite(inviteId: string, roomKey: string, opts: JoinOpts = {}): Promise<void> {
+export async function acceptInvite(inviteId: string, roomKey: string, opts: JoinOpts = {}, again = false): Promise<void> {
   // Accepting while in ANOTHER live call must not destroy that call on
   // failure: remember it, and restore it if the ring turns out expired — an
   // error banner over a still-flowing call would also kill its heartbeat
@@ -549,6 +551,8 @@ export async function acceptInvite(inviteId: string, roomKey: string, opts: Join
   const switching =
     prior.roomKey !== roomKey &&
     (prior.phase === "connected" || prior.phase === "connecting");
+  // CallKit ends its call when a join fails (see joinCall's own retry).
+  const retryOpts = { ...opts, callKitManaged: false };
   forgetFailedAsk();
   emit({ phase: "connecting", roomKey, error: null, stalled: false });
   try {
@@ -563,9 +567,11 @@ export async function acceptInvite(inviteId: string, roomKey: string, opts: Join
     // and the caller is usually still sitting in the room waiting. So a late
     // answer joins anyway when the call is genuinely still going — which is
     // what answering a phone means. Only a call nobody is in ends the attempt.
-    if (res?.expired && !(await roomStillLive(roomKey))) {
+    // Asked too when the answer is repeated after a failed join: the invite
+    // reads accepted by then, whether or not the caller waited.
+    if ((res?.expired || again) && !(await roomStillLive(res?.room_key ?? roomKey))) {
       if (switching) emit({ ...prior });
-      else emit({ phase: "error", error: "That call already ended" });
+      else emit({ phase: "error", error: CALL_OVER });
       return;
     }
     // Release the old seat immediately — joinCall tears down its media, but
@@ -575,10 +581,13 @@ export async function acceptInvite(inviteId: string, roomKey: string, opts: Join
     }
     // Join the room the server ACCEPTED — a re-ring can move an invite. An
     // expired ring names no room, so fall back to the one we were rung into.
-    await joinCall(res?.room_key ?? roomKey, opts);
+    const answered = res?.room_key ?? roomKey;
+    await joinCall(answered, opts);
+    if (snap.phase === "error") rememberFailedAsk(answered, () => acceptInvite(inviteId, answered, retryOpts, true));
   } catch (err: any) {
-    if (switching) emit({ ...prior });
-    else emit({ phase: "error", error: humanizeConvexError(err, "Could not join").slice(0, 160) });
+    if (switching) return emit({ ...prior });
+    emit({ phase: "error", error: humanizeConvexError(err, "Could not join").slice(0, 160) });
+    rememberFailedAsk(roomKey, () => acceptInvite(inviteId, roomKey, retryOpts, true));
   }
 }
 

@@ -57,7 +57,7 @@ import { callTakenOverBy, shouldRejoinAfterDisconnect } from "./callHandoff";
 import { track as trackEvent } from "../analytics";
 import { bindRoomChannels } from "./roomChannels";
 import { attachAudio, audioElementCount, clearAudio, detachAudio, markAudioBlocked, playRoomAudio, rebuildRoomAudio, repairOwnMic, roomBlocked, startAudioWatch } from "./remoteAudio";
-import { forgetFailedAsk, isConnectionLoss, rememberFailedAsk, repeatFailedAsk, untilConnected } from "./joinRetry";
+import { CALL_OVER, forgetFailedAsk, isConnectionLoss, rememberFailedAsk, repeatFailedAsk, untilConnected } from "./joinRetry";
 import { watchStall } from "./joinStall";
 import { announceScreenShare } from "./shareBanner";
 import { traceScribeAsk, traceScribeSeat } from "./scribeTrace";
@@ -1407,7 +1407,7 @@ export function releaseRing(invite: { _id: unknown }): void {
   st.syncTable("myCalls", { ...cur, incoming: [...(cur.incoming ?? []), invite] });
 }
 
-async function acceptInviteHere(inviteId: string, roomKey: string): Promise<void> {
+async function acceptInviteHere(inviteId: string, roomKey: string, again = false): Promise<void> {
   forgetFailedAsk();
   if (huddleInOtherWindow() && await focusExistingHuddle()) return;
   if (!convex) return;
@@ -1436,9 +1436,11 @@ async function acceptInviteHere(inviteId: string, roomKey: string): Promise<void
     // there is wrong twice over — the call was still ringing, and the caller
     // is usually still in the room waiting. Answer late and you join anyway
     // whenever the call is genuinely still going; only an empty room ends it.
-    if (res?.expired && !(await roomStillLive(roomKey))) {
+    // Asked too when the answer is repeated after a failed join: the invite
+    // reads accepted by then, whether or not the caller waited.
+    if ((res?.expired || again) && !(await roomStillLive(res?.room_key ?? roomKey))) {
       if (switching) setCall({ ...prior });
-      else setCall({ phase: "error", error: "That call already ended" });
+      else setCall({ phase: "error", error: CALL_OVER });
       return;
     }
     // Release the old seat immediately — joinCall tears down its media, but
@@ -1450,10 +1452,13 @@ async function acceptInviteHere(inviteId: string, roomKey: string): Promise<void
     // new room after the toast captured the old key. Answering a ring is the
     // most deliberate join there is — somebody called and they picked up — so
     // the mic opens and the camera comes back the way they left it.
-    await joinCall(res?.room_key ?? roomKey, { intent: "deliberate" });
+    const answered = res?.room_key ?? roomKey;
+    await joinCall(answered, { intent: "deliberate" });
+    if (useInboxStore.getState().call.phase === "error") rememberFailedAsk(answered, () => acceptInviteHere(inviteId, answered, true));
   } catch (err: any) {
-    if (switching) setCall({ ...prior });
-    else setCall({ phase: "error", error: humanizeConvexError(err, "Could not join the huddle") });
+    if (switching) return setCall({ ...prior });
+    setCall({ phase: "error", error: humanizeConvexError(err, "Could not join the huddle") });
+    rememberFailedAsk(roomKey, () => acceptInviteHere(inviteId, roomKey, true));
   }
 }
 
