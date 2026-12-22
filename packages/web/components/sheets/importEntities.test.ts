@@ -1,11 +1,11 @@
-// A file can spend 240 KB on 47 MB of `&lt;`, so the text a cell, a name or a formula holds is cut before it is
-// unescaped, never after. These tests assert on what was unescaped (the longest text handed to the unescaper) and
+// A file can spend 240 KB on 47 MB of `&lt;`, so what the preview keeps of a cell, a name or a formula is cut before
+// it is unescaped, never after. The editor's import keeps a cell whole, a piece at a time, under one text budget. These tests assert on what was unescaped (the longest text handed to the unescaper) and
 // on what was kept, not on time or memory.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { SHEET_PREVIEW_MAX_SLOTS, SHEET_PREVIEW_ZIP } from "../sheetPreview/limits";
 import { scanned } from "../sheetPreview/__tests__/entitySpy";
 import { workbookOf } from "../sheetPreview/__tests__/xlsxFixture";
-import { readXlsx, SheetFileError, textOf, unescape, unescapeUpTo } from "./importFile";
+import { readXlsx, SheetFileError, textOf, unescape, unescapeUpTo, unescapeWhole } from "./importFile";
 import { readXlsxPreview } from "./xlsxPreview";
 
 setDefaultTimeout(30_000);
@@ -53,7 +53,7 @@ describe("a text run, shared string, inline string, value and name", () => {
     expect(seen.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(CELL * 10);
   });
 
-  test("a shared string stops at the cell's text limit, even one no cell uses", async () => {
+  test("a shared string stops at the cell's text limit in the preview, even one no cell uses, and is whole in the import", async () => {
     const book = workbookOf([{ name: "S", xml: cell("", "<v>1</v>") }], { parts: { "xl/sharedStrings.xml": `<sst><si><t>${LT(2_000_000)}</t></si></sst>` } });
     const used = workbookOf([{ name: "S", xml: cell(' t="s"', "<v>0</v>") }], { parts: { "xl/sharedStrings.xml": `<sst><si><t>${LT(2_000_000)}</t></si></sst>` } });
     for (const bytes of [book, used]) {
@@ -66,12 +66,12 @@ describe("a text run, shared string, inline string, value and name", () => {
       expect(longest(seen)).toBeLessThanOrEqual(CELL * 10);
       if (bytes === used) {
         expect(shown).toBe("<".repeat(preview.cellChars));
-        expect(imported).toBe("<".repeat(CELL));
+        expect(imported).toBe("<".repeat(2_000_000));
       }
     }
   });
 
-  test("an inline string stops at the cell's text limit", async () => {
+  test("an inline string stops at the cell's text limit in the preview and is whole in the import", async () => {
     const bytes = workbookOf([{ name: "S", xml: cell(' t="inlineStr"', `<is><t>${LT(2_000_000)}</t></is>`) }]);
     let shown = "";
     let imported = "";
@@ -81,10 +81,10 @@ describe("a text run, shared string, inline string, value and name", () => {
     });
     expect(longest(seen)).toBeLessThanOrEqual(CELL * 10);
     expect(shown).toBe("<".repeat(preview.cellChars));
-    expect(imported).toBe("<".repeat(CELL));
+    expect(imported).toBe("<".repeat(2_000_000));
   });
 
-  test("the value of a text, an error and a number cell stops at the cell's text limit", async () => {
+  test("the value of a text, an error and a number cell stops at the cell's text limit in the preview and is whole in the import", async () => {
     for (const attrs of [' t="str"', ' t="e"', ""]) {
       const bytes = workbookOf([{ name: "S", xml: cell(attrs, `<v>${LT(2_000_000)}</v>`) }]);
       let shown = "";
@@ -95,14 +95,39 @@ describe("a text run, shared string, inline string, value and name", () => {
       });
       expect(longest(seen)).toBeLessThanOrEqual(CELL * 10);
       expect(shown).toBe("<".repeat(preview.cellChars));
-      // The editor keeps what a number cell holds as the text it wrote, up to the same limit.
-      expect(imported).toBe(attrs === "" ? LT(2_000_000).slice(0, CELL) : "<".repeat(CELL));
+      // The editor keeps what a number cell holds as the text it wrote.
+      expect(imported).toBe(attrs === "" ? LT(2_000_000) : "<".repeat(2_000_000));
     }
   });
 
-  test("a long run of digits in a number cell is cut to the cell's text limit", async () => {
-    const imported = (await readXlsx(workbookOf([{ name: "S", xml: cell("", `<v>${"7".repeat(1_000_000)}</v>`) }])))[0].grid[0][0];
-    expect(imported).toBe("7".repeat(CELL));
+  test("the import refuses a workbook past its text budget, and never cuts a cell to fit", async () => {
+    const shared = { parts: { "xl/sharedStrings.xml": `<sst><si><t>${LT(40_000)}</t></si></sst>` } };
+    const books = [
+      workbookOf([{ name: "S", xml: cell(' t="s"', "<v>0</v>") }], shared),
+      workbookOf([{ name: "S", xml: cell(' t="inlineStr"', `<is><r><t>${LT(20_000)}</t></r><r><t>${LT(20_000)}</t></r></is>`) }]),
+      workbookOf([{ name: "S", xml: cell(' t="str"', `<v>${LT(40_000)}</v>`) }]),
+      workbookOf([{ name: "S", xml: cell("", `<v>${"7".repeat(40_000)}</v>`) }]),
+    ];
+    for (const bytes of books) {
+      expect((await readXlsx(bytes, 40_000))[0].grid[0][0]).toHaveLength(40_000);
+      const e = await readXlsx(bytes, 39_999).then(() => null, (err: unknown) => err);
+      expect(e).toBeInstanceOf(SheetFileError);
+      expect((e as SheetFileError).code).toBe("too-large");
+      expect((e as SheetFileError).message).toContain("more text than a sheet can hold");
+    }
+    // The budget is the workbook's: a shared string and an inline one spend from the same room.
+    const two = workbookOf([{ name: "S", xml: cell(' t="inlineStr"', `<is><t>${LT(100)}</t></is>`) }], shared);
+    await readXlsx(two, 40_100);
+    expect(await readXlsx(two, 40_099).then(() => null, (err: unknown) => err)).toBeInstanceOf(SheetFileError);
+  });
+
+  test("a text kept whole is unescaped a piece at a time, and a piece never ends inside an entity", async () => {
+    // Seven raw characters a letter, so a cut at any round number falls inside an entity.
+    const raw = "&#x41;b".repeat(100_000);
+    let out = "";
+    const seen = await scanned(() => (out = unescapeWhole(raw, { left: 1_000_000 })));
+    expect(out).toBe("Ab".repeat(100_000));
+    expect(longest(seen)).toBeLessThanOrEqual(65_536);
   });
 
   test("a sheet's name stops at 255 characters in the import and 64 in the preview", async () => {

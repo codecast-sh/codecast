@@ -202,6 +202,31 @@ export function unescapeUpTo(raw: string, max: number): string {
   const last = out.charCodeAt(max - 1);
   return out.slice(0, last >= 0xd800 && last <= 0xdbff ? max - 1 : max);
 }
+/** Characters of text an import may still keep, across the workbook. The editor's import never cuts a cell, so past this it refuses the file. */
+export type TextRoom = { left: number };
+const spend = (kept: string, room: TextRoom) => {
+  room.left -= kept.length;
+  if (room.left < 0) throw tooMany("text");
+  return kept;
+};
+/** Raw characters unescaped at a time when a text is kept whole: unescaping 47 MB of `&lt;` in one go takes a gigabyte. */
+const PIECE = 65_536;
+const RUNS_JOINED = 4_096;
+/** A text a file wrote, unescaped and kept whole. It is read a piece at a time, and a piece never ends inside an entity. */
+export function unescapeWhole(raw: string, room: TextRoom): string {
+  if (raw.length <= PIECE) return spend(unescape(raw), room);
+  const out: string[] = [];
+  for (let at = 0; at < raw.length; ) {
+    let piece = raw.slice(at, at + PIECE);
+    if (at + PIECE < raw.length) {
+      const amp = piece.lastIndexOf("&");
+      if (amp > 0 && /^&#?[0-9a-z]*$/i.test(piece.slice(amp))) piece = piece.slice(0, amp);
+    }
+    at += piece.length;
+    out.push(spend(unescape(piece), room));
+  }
+  return out.join("");
+}
 /** The longest a sheet's name is kept, in characters (Excel's own is 31). */
 const NAME_MAX = 255;
 /** Raw characters a formula or a rule's text may take. Excel's own limit is 8,192 characters, and a longer one is refused, never cut: a cut formula is another formula. */
@@ -223,7 +248,7 @@ export const attr = (tag: string, name: string) => {
  * 32,767 characters. A count past one of these is refused with the import's own error, never cut short,
  * because a list cut short would give a cell another cell's string or format.
  */
-export const LIMIT = { sharedStrings: 1_000_000, formats: 65_490, sheets: 1_000, items: 100_000, arrays: 10_000, styledCells: 2_000_000, gridSlots: 10_000_000, cellText: 32_767, textRuns: 100_000 } as const;
+export const LIMIT = { sharedStrings: 1_000_000, formats: 65_490, sheets: 1_000, items: 100_000, arrays: 10_000, styledCells: 2_000_000, gridSlots: 10_000_000, cellText: 32_767, textRuns: 100_000, importText: 100_000_000 } as const;
 
 const tooMany = (what: string) => new SheetFileError(`This workbook has more ${what} than a sheet can hold`, "too-large");
 
@@ -237,23 +262,48 @@ function listOf<T>(xml: string, re: RegExp, max: number, what: string, pick: (m:
   return out;
 }
 
-/** All text runs of a string item (<si>), joined: rich text keeps its words. Reads at most a cell's worth of characters and runs. */
-export function textOf(xml: string, max: number = LIMIT.cellText): string {
+/** The raw text of each run of a string item (<si>), in order. A phonetic guide is skipped whole, and a tag that never closes ends the text. */
+function* runsOf(xml: string): Generator<string> {
   const open = /<(rPh|t)(?:\s[^<>]*)?>/g;
-  let out = "";
-  let runs = 0;
   for (let m = open.exec(xml); m; m = open.exec(xml)) {
-    // A phonetic guide is skipped whole, and a tag that never closes ends the text.
     const end = xml.indexOf(m[1] === "t" ? "</t>" : "</rPh>", open.lastIndex);
-    if (end < 0) break;
-    if (m[1] === "t") {
-      // What is left of the cell's room bounds the raw text of this run, so the cell as a whole stays under the cap.
-      out += unescapeUpTo(xml.slice(open.lastIndex, end), max - out.length);
-      if (out.length >= max || ++runs >= LIMIT.textRuns) break;
-    }
+    if (end < 0) return;
+    if (m[1] === "t") yield xml.slice(open.lastIndex, end);
     open.lastIndex = end;
   }
-  return out.length > max ? out.slice(0, max) : out;
+}
+
+// Both readers below collect the runs and join them once: adding each run to a string keeps an object for every one.
+
+/** All text runs of a string item, joined: rich text keeps its words. Reads at most a cell's worth of characters and runs, for the preview. */
+export function textOf(xml: string, max: number = LIMIT.cellText): string {
+  const out: string[] = [];
+  let left = max;
+  let runs = 0;
+  for (const raw of runsOf(xml)) {
+    // What is left of the cell's room bounds the raw text of this run, so the cell as a whole stays under the cap.
+    const run = unescapeUpTo(raw, left);
+    if (run) out.push(run);
+    left -= run.length;
+    if (left <= 0 || ++runs >= LIMIT.textRuns) break;
+  }
+  return out.join("");
+}
+
+/** The same runs kept whole, for the editor's import: our own export writes a cell of any length, and it has to come back as it went out. */
+export function wholeTextOf(xml: string, room: TextRoom): string {
+  const out: string[] = [];
+  let runs: string[] = [];
+  for (const raw of runsOf(xml)) {
+    if (raw) runs.push(unescapeWhole(raw, room));
+    // Joined as it goes, so a cell of millions of one-letter runs does not hold a list of them all.
+    if (runs.length >= RUNS_JOINED) {
+      out.push(runs.join(""));
+      runs = [];
+    }
+  }
+  out.push(runs.join(""));
+  return out.join("");
 }
 
 /** Built-in Excel number formats: dates (14 to 22, 45 to 47), percents (9, 10), currency (5 to 8, 44). */
@@ -488,8 +538,9 @@ function colIndexOf(ref: string): number {
   return n;
 }
 
-export async function readXlsx(bytes: Uint8Array): Promise<ImportedTable[]> {
-  return readWorkbook(bytes);
+/** `maxText` is the characters of text the whole workbook may hold before it is refused. */
+export async function readXlsx(bytes: Uint8Array, maxText: number = LIMIT.importText): Promise<ImportedTable[]> {
+  return readWorkbook(bytes, { left: maxText });
 }
 
 /** A workbook opened: its parts' text, its settings and the tables its cells refer to. */
@@ -506,11 +557,12 @@ export type OpenedWorkbook = {
 };
 
 /** The strings of a sharedStrings part. A self-closed <si/> is an empty string, and still takes its place in the list. */
-function sharedStringsOf(xml: string): string[] {
-  return listOf(xml, /<si(?:\s[^>\/]*)?(?:\/>|>([\s\S]*?)<\/si>)/g, LIMIT.sharedStrings, "shared strings", (m) => textOf(m[1] ?? ""));
+function sharedStringsOf(xml: string, room?: TextRoom): string[] {
+  return listOf(xml, /<si(?:\s[^>\/]*)?(?:\/>|>([\s\S]*?)<\/si>)/g, LIMIT.sharedStrings, "shared strings", (m) => (room ? wholeTextOf(m[1] ?? "", room) : textOf(m[1] ?? "")));
 }
 
-export async function openWorkbook(bytes: Uint8Array, limits: ZipLimits, want?: (name: string) => boolean): Promise<OpenedWorkbook> {
+/** With `room` the shared strings are kept whole and spend from it; without, each stops at a cell's worth of text. */
+export async function openWorkbook(bytes: Uint8Array, limits: ZipLimits, want?: (name: string) => boolean, room?: TextRoom): Promise<OpenedWorkbook> {
   const files = await unzip(bytes, limits, want);
   const text = (name: string) => {
     const b = files.get(name);
@@ -540,7 +592,7 @@ export async function openWorkbook(bytes: Uint8Array, limits: ZipLimits, want?: 
   return {
     text,
     date1904: /<workbookPr\s[^>]*date1904="(?:1|true)"/.test(wb),
-    shared: sharedStringsOf(text("xl/sharedStrings.xml") ?? ""),
+    shared: sharedStringsOf(text("xl/sharedStrings.xml") ?? "", room),
     kinds: styleKinds(stylesXml),
     stylesXml,
     sheets,
@@ -613,8 +665,8 @@ export function readFrozen(xml: string, maxRows: number, maxCols: number): { row
   return rows || cols ? { rows, cols } : undefined;
 }
 
-async function readWorkbook(bytes: Uint8Array): Promise<ImportedTable[]> {
-  const { text, shared, kinds, stylesXml, sheets, moreSheets } = await openWorkbook(bytes, IMPORT_ZIP_LIMITS);
+async function readWorkbook(bytes: Uint8Array, room: TextRoom): Promise<ImportedTable[]> {
+  const { text, shared, kinds, stylesXml, sheets, moreSheets } = await openWorkbook(bytes, IMPORT_ZIP_LIMITS, undefined, room);
   if (moreSheets) throw new SheetFileError("This workbook has more sheets than can be imported", "too-large");
   const dxfs = dxfLooks(stylesXml);
   const tables: ImportedTable[] = [];
@@ -660,9 +712,9 @@ async function readWorkbook(bytes: Uint8Array): Promise<ImportedTable[]> {
       let input: string;
       if (formula) input = `=${formula}`;
       else if (type === "s") input = keepAsText(shared[Number(v)] ?? "");
-      else if (type === "inlineStr") input = keepAsText(textOf(body));
+      else if (type === "inlineStr") input = keepAsText(wholeTextOf(body, room));
       else if (type === "b") input = v === "1" ? "TRUE" : "FALSE";
-      else if (type === "str" || type === "e") input = unescapeUpTo(v ?? "", LIMIT.cellText);
+      else if (type === "str" || type === "e") input = unescapeWhole(v ?? "", room);
       else if (v !== undefined && kinds.has(Number(attr(tag, "s") ?? -1))) {
         const n = Number(v);
         const kind = kinds.get(Number(attr(tag, "s")));
@@ -679,7 +731,7 @@ async function readWorkbook(bytes: Uint8Array): Promise<ImportedTable[]> {
           const sym = kinds.symbols?.get(Number(attr(tag, "s"))) ?? "$";
           input = n < 0 ? `-${sym}${-n}` : `${sym}${n}`;
         }
-      } else input = (v ?? "").slice(0, LIMIT.cellText);
+      } else input = v && v.length > LIMIT.cellText ? spend(v, room) : v ?? "";
       // Text that would read as a formula stays text.
       if (!formula && input.startsWith("=")) input = `'${input}`;
       if (input === "") continue;
