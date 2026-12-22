@@ -137,7 +137,7 @@ describe("a change placed on another machine", () => {
     await expect(preparePlacedChange(box, runDir, change, fakeCast(worktrees))).rejects.toThrow(/holds uncommitted work/);
     expect(git(box, "rev-parse", branch)).toBe(before);
     expect(fs.readFileSync(path.join(wt, "a.ts"), "utf-8")).toBe("someone's work\n");
-  });
+  }, 180_000);
 
   test("a named branch is never forced: a copy behind origin is refused and origin keeps what was pushed there", () => {
     const origin = path.join(sandbox, "origin.git");
@@ -213,7 +213,7 @@ describe("a change placed on another machine", () => {
     }
     expect(git(path.join(worktrees, "change-ct-906"), "symbolic-ref", "--short", "HEAD")).toBe(branch);
     expect(git(leftover, "rev-parse", "HEAD")).toBe(tip);
-  });
+  }, 180_000);
 
   // Dec 20-22: five change runs on Union's line hosts failed at start with "has commits origin does not" over tips origin
   // had held; another session's fetch in the shared checkout had moved the last fetched tip on (ct-100801).

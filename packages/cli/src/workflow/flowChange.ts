@@ -38,7 +38,7 @@ import { execFileAsync } from "../proc.js";
 import { git, gitTry } from "../wipSnapshot.js";
 import { BRIEF_TREE, branchChangePaths, claimedByOtherRuns, leftOutWhy, NO_BRANCH, restoreHeld, sessionMatches, setHeldAside, UNPROVEN, type FrozenChange } from "./flowChangeFile.js";
 import { frozenUnder, readRebaseChain } from "./rebaseRecord.js";
-import { originSupersedes, originTip } from "./originBranch.js";
+import { originHeld, originSupersedes, originTip } from "./originBranch.js";
 import { ownLinesOf } from "./ownLines.js";
 import { shippingUnpushed, unpushedCommits } from "./unpushedCommits.js";
 import { worktreeMovedWords } from "@codecast/shared/contracts/runRestart";
@@ -580,16 +580,27 @@ async function carryOntoFreeze(root: string, before: FrozenChange, change: Froze
 
 /**
  * Every head the run's own stations put on origin's branch since it started, so origin held each: the PR station's
- * push and what it stands for (pr.json `head_sha`, `local_sha`, the round's `rebases`), and the rebases Merge and the
- * PR station pushed (rebase.json's chain).
+ * push and what it stands for (pr.json `head_sha`, `local_sha`, the round's `rebases`), and the rebases stations
+ * recorded (rebase.json's chain) as far as origin had them. A station records a rebase before it pushes it, and a
+ * landing's never goes on the change's branch, so a link alone proves nothing: the chain counts up to its last head
+ * origin held (originHeld), each being the one before it moved.
  */
-function pushedHeads(runDir: string, branch: string): string[] {
+async function pushedHeads(root: string, runDir: string, branch: string): Promise<string[]> {
   const read = (file: string): Record<string, any> | null => { try { return JSON.parse(fs.readFileSync(path.join(runDir, file), "utf-8")); } catch { return null; } };
   const pr = read("pr.json");
   const mine = pr?.branch === branch ? pr : null;
-  const links = [...((mine?.rebases ?? []) as Array<{ from?: unknown; to?: unknown }>), ...readRebaseChain(runDir)];
-  const heads = [mine?.head_sha, mine?.local_sha, ...links.flatMap((r) => [r.from, r.to])];
+  const rebases = (mine?.rebases ?? []) as Array<{ from?: unknown; to?: unknown }>;
+  const links = readRebaseChain(runDir);
+  const chain = links.length ? [links[0].from, ...links.map((l) => l.to)] : [];
+  while (chain.length && !(await originHeld(root, branch, chain[chain.length - 1], []))) chain.pop();
+  const heads = [mine?.head_sha, mine?.local_sha, ...rebases.flatMap((r) => [r.from, r.to]), ...chain];
   return [...new Set(heads.filter((h): h is string => typeof h === "string" && !!h))];
+}
+
+/** What the run's worktree holds at `top` over `under`, a recorded rebase of the change as last frozen (frozenUnder), as if made on that freeze. */
+async function workOnFreeze(root: string, before: FrozenChange, under: string, top: string): Promise<string> {
+  if (under === before.tip) return top;
+  return top === under ? before.tip : replayCarry(root, under, top, before.tip, "the change as last frozen");
 }
 
 /**
@@ -604,21 +615,27 @@ function pushedHeads(runDir: string, branch: string): string[] {
  * branch here that sits on none of those, while origin moved off its tip at the last freeze, was rebased: the run
  * cannot tell its own commits from origin's, and refuses. With nothing recorded at all, origin held nothing of the
  * branch until someone pushed it, and only what the branch here adds over the branch as the run found it is the run's own. Nothing is pushed: the PR station
- * pushes the branch. A worktree rewritten off the last freeze is the change as it stands. A conflict refuses, and
- * nothing moves.
+ * pushes the branch. A worktree the run's station rebased is the change as last frozen, moved; one rewritten off the
+ * last freeze otherwise is the change as it stands. A conflict refuses, and nothing moves.
  */
 async function branchCarry(root: string, runDir: string, before: FrozenChange, head: string, top: string): Promise<{ tip: string; remote_tip?: string }> {
   const remote = await originTip(root, before.branch);
   if (!remote) return { tip: top };
   const seen = { remote_tip: remote };
+  const against = `origin's ${before.branch} at ${remote.slice(0, 10)}`;
+  const pushed = await pushedHeads(root, runDir, before.branch);
   if (!(await isAncestor(root, before.tip, head))) {
+    // Rebased by the run's own station, which recorded it, and origin moved since: the worktree is the change as last
+    // frozen with its work on top, so what origin lacks of both goes on origin's tip, as if it had never moved (ct-116871).
+    const under = await frozenUnder(runDir, before.tip, head, (base, at) => isAncestor(root, base, at));
+    if (under && ![before.tip, before.remote_tip, ...pushed].includes(remote)) return branchCarry(root, runDir, before, before.tip, await workOnFreeze(root, before, under, top));
     // Rewritten off the last freeze: the worktree is the change, unless origin has superseded it since. Union's PR
     // station moves the worktree onto origin's tip without a freeze; the session then rebases and pushes again from its
     // own checkout, and the worktree's copy is the stale one (ct-102179).
     if (!(await originSupersedes(root, before.branch, head, remote))) return { tip: top, ...seen };
-    return { tip: top === head ? remote : await replayCarry(root, head, top, remote, `origin's ${before.branch} at ${remote.slice(0, 10)}`), ...seen };
+    return { tip: top === head ? remote : await replayCarry(root, head, top, remote, against), ...seen };
   }
-  const recorded = [...new Set([...(before.remote_tip ? [before.remote_tip] : []), ...pushedHeads(runDir, before.branch)])];
+  const recorded = [...new Set([...(before.remote_tip ? [before.remote_tip] : []), ...pushed])];
   // What this checkout fetched since the last freeze; with no time recorded for it, nothing counts.
   const since = before.frozen_at ? Math.floor(before.frozen_at / 1000) : Infinity;
   const fetched = ((await gitTry(root, ["reflog", "show", "-n", "50", "--date=unix", "--format=%H %gd", `refs/remotes/origin/${before.branch}`])) ?? "").split("\n");
@@ -651,7 +668,7 @@ async function branchCarry(root: string, runDir: string, before: FrozenChange, h
   // What origin's tip already holds is not replayed: from rises to where the two last met, when that is above it.
   const met = await gitTry(root, ["merge-base", remote, top]);
   if (met && met !== from && (await isAncestor(root, from, met))) from = met;
-  return { tip: from === top ? remote : await replayCarry(root, from, top, remote, `origin's ${before.branch} at ${remote.slice(0, 10)}`), ...seen };
+  return { tip: from === top ? remote : await replayCarry(root, from, top, remote, against), ...seen };
 }
 
 /** Whether a change is frozen again from a checkout (the session's own edits, or a checkout's), not read off its branch. */
@@ -723,7 +740,7 @@ export async function refreezeSessionChange(root: string, runDir: string, worktr
       if (!under) throw new WorktreeMovedError(head, before.tip, before.branch);
       await refuseCommittedCredentials(root, under, head);
       // What the worktree holds over that rebase is the session's own, carried as if made on the change as last frozen.
-      const own = under === before.tip ? top : top === under ? before.tip : await replayCarry(root, under, top, before.tip, "the change as last frozen");
+      const own = await workOnFreeze(root, before, under, top);
       change = before.source === "checkout" ? await refreezeCheckoutChange(root, before, branchWas, opts.roster, opts.since) : await refreezeOwnChange(root, runDir, before, branchWas, opts.since);
       // The freeze moved the branch to its tip, or left it (a change that came back landed): anywhere else, something committed.
       left = await branchAt();
