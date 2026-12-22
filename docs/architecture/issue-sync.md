@@ -28,6 +28,7 @@ external: {
   remote_updated_at: number,   // provider updatedAt of the last inbound we applied
   synced_at: number,           // when we last touched the provider in either direction
   field_ts?: Record<string, number>, // S3: last LOCAL write time per synced field
+  held_fields?: string[],      // S5: fields edited while the task was outside its issue's workspace
   assignee_label?: string,     // provider assignee display when unmapped to a user
   state_name?: string,         // provider state name as last seen (Linear only)
   last_error?: string,
@@ -219,6 +220,10 @@ the same issue again does not bump `updated_at` or push the row through the
 sync log. `external.last_error` is the last push's verdict and only the next
 push clears it; an inbound never does.
 
+A field in `external.held_fields` (S5) is ours until it is sent: no inbound
+event or reconcile writes it, whatever its time. The other fields, and inbound
+comments, keep following the issue.
+
 ## S4. Echo and loop prevention
 
 ![Inbound webhooks and the 15 minute reconcile go through applyRemote, which never pushes; local edits go through patchTask, which schedules pushTask; the echo of our own push writes nothing](../diagrams/issue-sync-loop.svg)
@@ -264,6 +269,24 @@ loads the task and its connection, and issues one provider write per call:
   (`linearApi.LinearGraphqlError`), not its terse `message`.
 - GitHub: `PATCH /repos/{repo}/issues/{n}` with title, body, state,
   state_reason, labels, assignees.
+
+A push follows the task's workspace. Every push asks one check where it reads
+the content (`lib/issueSyncAccess.taskMaySync`): the task's `workspace` must be
+its source's, or, when it has no source, that of the connection the push would
+go through: the team's key for a team's connection, the owner's for a personal
+one. `team_id` only routes, so it never decides this. A missing or unknown
+workspace, or no connection, is a no.
+
+- A new task is not created at the provider, and a comment is skipped. Neither
+  is queued, so nothing is replayed later.
+- A field push is held: the names of its fields, never their values, go to
+  `external.held_fields` (`issuePush.hold`), and inbound leaves them alone (S3).
+- When the task's workspace changes (`lib/access.tasksMoved`, from a session's
+  visibility and from the `teamScopeSweep` repair) and it is back where it
+  syncs, `issuePush.resume` pushes the held fields once, as they stand then.
+  Ours wins over what the provider did to them meanwhile.
+- A completed push takes its fields off the list. One that fails leaves them,
+  and the next push of the task carries them too.
 
 `issueSync.pushComment` posts one comment (`commentCreate` or
 `POST /issues/{n}/comments`) and writes the id back.

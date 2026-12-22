@@ -169,6 +169,7 @@ jobs:
         run: |
           bun test ./scripts/line.test.ts ./scripts/cli-release-ci-watch.test.ts ./infra/artifact-edge/worker.test.js ./infra/replay-player/src/clock.test.ts
           node --test infra/call-face-worker/turns.test.mjs
+          node --experimental-strip-types --test infra/call-scribe/turns.test.mjs
 
   build:
     needs: [code_paths]
