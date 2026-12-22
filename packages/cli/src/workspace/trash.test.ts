@@ -4,14 +4,19 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { spawn } from "../proc.js";
 import { pollUntil } from "../test-helpers/pollUntil.js";
-import { SWEEPING_PREFIX, SWEEP_RETRY_MS, TRASH_GRACE_MS, deleteInBackground, lowPriorityRemove, moveToTrash, removeAtLowPriority, sweepTrashAtLowPriority, sweepTrashDetached } from "./trash.js";
+import { SWEEPING_PREFIX, SWEEP_LOCK_MAX_MS, SWEEP_RETRY_MS, TRASH_GRACE_MS, sweepLockPath, deleteInBackground, lowPriorityRemove, moveToTrash, removeAtLowPriority, sweepTrashAtLowPriority, sweepTrashDetached } from "./trash.js";
 
 let dir: string;
+let lockDir: string;
 beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), "ws-trash-"));
+  lockDir = fs.mkdtempSync(path.join(os.tmpdir(), "ws-trash-lock-"));
+  process.env.CODECAST_TRASH_SWEEP_LOCK_DIR = lockDir;
 });
 afterEach(() => {
+  delete process.env.CODECAST_TRASH_SWEEP_LOCK_DIR;
   fs.rmSync(dir, { recursive: true, force: true });
+  fs.rmSync(lockDir, { recursive: true, force: true });
 });
 
 function makeTree(name: string): string {
@@ -184,4 +189,52 @@ test("a background delete hands one tree to the platform's priority tool, and de
   const trashed = moveToTrash(makeTree("alpha"));
   deleteInBackground(trashed, (_f, _a, onMissing) => onMissing());
   await pollUntil(() => !fs.existsSync(trashed), "the in-process fallback deletes the tree");
+});
+
+/** A pid that is certainly not running: a child that has already exited. */
+async function deadPid(): Promise<number> {
+  const child = spawn("true", [], { stdio: "ignore" });
+  await new Promise((resolve) => child.on("exit", resolve));
+  return child.pid!;
+}
+
+test("while one delete runs, another sweep on the same filesystem claims nothing and starts no rm", async () => {
+  age(moveToTrash(makeTree("first")), TRASH_GRACE_MS + 60_000);
+  const spawned: string[][] = [];
+  // The first sweep's rm is "still running": it reports this test process's pid, which is alive.
+  expect(sweepTrashDetached(dir, (_f, args) => { spawned.push(args); return process.pid; })).toHaveLength(1);
+  expect(fs.readFileSync(sweepLockPath(dir)!, "utf8")).toBe(String(process.pid));
+
+  const second = moveToTrash(makeTree("second"));
+  age(second, TRASH_GRACE_MS + 60_000);
+  for (const claim of fs.readdirSync(dir).filter((n) => n.startsWith(SWEEPING_PREFIX))) age(path.join(dir, claim), SWEEP_RETRY_MS + 60_000);
+  expect(sweepTrashDetached(dir, (_f, args) => { spawned.push(args); return 1; })).toEqual([]);
+  deleteInBackground(second, (_f, args) => { spawned.push(args); return 1; });
+  expect(await sweepTrashAtLowPriority(dir, async (_f, args) => { spawned.push(args); })).toEqual({ swept: [], young: expect.any(Array) });
+  expect(spawned).toHaveLength(1);
+  expect(fs.existsSync(second)).toBe(true);
+});
+
+test("a sweep takes over the lock of a delete that has ended, and of one stuck past the cap", async () => {
+  const lock = sweepLockPath(dir)!;
+  fs.writeFileSync(lock, String(await deadPid()));
+  age(moveToTrash(makeTree("a")), TRASH_GRACE_MS + 60_000);
+  expect(sweepTrashDetached(dir, () => 4242)).toHaveLength(1);
+  expect(fs.readFileSync(lock, "utf8")).toBe("4242");
+
+  fs.writeFileSync(lock, String(process.pid));
+  age(lock, SWEEP_LOCK_MAX_MS + 60_000);
+  age(moveToTrash(makeTree("b")), TRASH_GRACE_MS + 60_000);
+  expect(sweepTrashDetached(dir, () => 4343)).toHaveLength(1);
+});
+
+test("a sweep with nothing left running hands the lock back", async () => {
+  age(moveToTrash(makeTree("a")), TRASH_GRACE_MS + 60_000);
+  expect(sweepTrashDetached(dir, () => undefined)).toHaveLength(1);
+  expect(fs.existsSync(sweepLockPath(dir)!)).toBe(false);
+  expect(sweepTrashDetached(dir, () => 1)).toEqual([]);
+  expect(fs.existsSync(sweepLockPath(dir)!)).toBe(false);
+  age(moveToTrash(makeTree("b")), TRASH_GRACE_MS + 60_000);
+  expect((await sweepTrashAtLowPriority(dir, async (_f, args) => { for (const p of args.slice(args.indexOf("--") + 1)) fs.rmSync(p, { recursive: true, force: true }); })).swept).toHaveLength(1);
+  expect(fs.existsSync(sweepLockPath(dir)!)).toBe(false);
 });
