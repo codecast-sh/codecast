@@ -13,6 +13,7 @@ import { jiraAdapter } from "./lib/issueProviders/jira";
 import { canonicalDescription, normalizeJiraIssue, scopedId, siteKey, textHash } from "./lib/issueProviders/jiraMapping";
 import { CONN, EMAIL, TOKEN, adf, alive, fakeJira, issue, sid, transition } from "./lib/issueProviders/jira.testkit";
 import type { TaskPushInfo } from "./lib/issueProviders/types";
+import { settle, tracked } from "./jira.settle.testkit";
 
 const KEY = "test-connection-secrets-key";
 const NOW = Date.parse("2026-12-10T12:00:00Z");
@@ -26,7 +27,8 @@ beforeEach(() => {
   delete process.env.ISSUE_SYNC_ALLOWED_PRIVATE_HOSTS;
   log = spyOn(console, "error").mockImplementation(() => {});
 });
-afterEach(() => {
+afterEach(async () => {
+  await settle();
   log.mockRestore();
   setSystemTime();
   globalThis.fetch = realFetch;
@@ -59,7 +61,7 @@ describe("a description Jira holds that would not come back whole", () => {
   const panel = doc({ type: "panel", attrs: { panelType: "info" }, content: [para(text("Heads up"))] });
 
   async function world() {
-    const t = convexTest(schema, allModules);
+    const t = tracked(convexTest(schema, allModules));
     const a = await t.run(async (ctx: any) => {
       const team = await ctx.db.insert("teams", { name: "alpha", created_at: NOW, invite_code: "alpha" });
       const user = await ctx.db.insert("users", { name: "alpha", email: `alpha-${EMAIL}`, active_team_id: team });

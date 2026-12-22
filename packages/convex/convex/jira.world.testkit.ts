@@ -8,6 +8,7 @@ import { encryptConnectionSecret } from "./tokenConnectors";
 import { serializeEndpoint } from "./lib/issueEndpoint";
 import { normalizeJiraComment, normalizeJiraIssue, scopedId, siteKey } from "./lib/issueProviders/jiraMapping";
 import { CONN, EMAIL, TOKEN } from "./lib/issueProviders/jira.testkit";
+import { tracked } from "./jira.settle.testkit";
 
 export const KEY = "test-connection-secrets-key";
 export const NOW = Date.parse("2026-12-10T12:00:00Z");
@@ -15,7 +16,7 @@ export const ACME = "https://acme.atlassian.net";
 export const jt = (ms: number) => new Date(ms).toISOString().replace("Z", "+0000");
 
 export async function world() {
-  const t = convexTest(schema, allModules);
+  const t = tracked(convexTest(schema, allModules));
   /** A team on the site at `base`, with a source for `project` of it and one more person, who is on the team and in the Jira account list by email. */
   const mk = async (name: string, base: string = ACME, project = "10000", push = true) => await t.run(async (ctx: any) => {
     const team = await ctx.db.insert("teams", { name, created_at: NOW, invite_code: name });

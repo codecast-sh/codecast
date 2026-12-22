@@ -10,6 +10,7 @@ import { serializeEndpoint } from "./lib/issueEndpoint";
 import { normalizeJiraComment, normalizeJiraIssue } from "./lib/issueProviders/jiraMapping";
 import { jiraAdapter } from "./lib/issueProviders/jira";
 import { CONN as CONNECTED, EMAIL, TOKEN, adf, alive, fakeJira, issue, sid, type JiraCall } from "./lib/issueProviders/jira.testkit";
+import { settle, tracked } from "./jira.settle.testkit";
 
 const KEY = "test-connection-secrets-key";
 const NOW = Date.parse("2026-12-10T12:00:00Z");
@@ -22,7 +23,8 @@ beforeEach(() => {
   process.env.CONNECTION_SECRETS_KEY = KEY;
   delete process.env.ISSUE_SYNC_ALLOWED_PRIVATE_HOSTS;
 });
-afterEach(() => {
+afterEach(async () => {
+  await settle();
   setSystemTime();
   globalThis.fetch = realFetch;
   delete process.env.CONNECTION_SECRETS_KEY;
@@ -30,7 +32,7 @@ afterEach(() => {
 
 /** Two teams on two sites. Both sources are project 10000 and both sites hold an issue 10001 with a comment 9001. */
 async function world() {
-  const t = convexTest(schema, allModules);
+  const t = tracked(convexTest(schema, allModules));
   const team = async (name: string, site: string) => await t.run(async (ctx: any) => {
     const teamId = await ctx.db.insert("teams", { name, created_at: NOW, invite_code: name });
     const user = await ctx.db.insert("users", { name, email: `${name}-${EMAIL}`, active_team_id: teamId });

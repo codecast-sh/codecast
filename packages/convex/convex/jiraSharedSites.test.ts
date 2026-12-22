@@ -11,6 +11,7 @@ import { serializeEndpoint } from "./lib/issueEndpoint";
 import { bareId, browseBase, normalizeJiraComment, normalizeJiraIssue, scopedId, siteKey } from "./lib/issueProviders/jiraMapping";
 import { jiraAdapter } from "./lib/issueProviders/jira";
 import { CONN, EMAIL, TOKEN, adf, alive, fakeJira, issue } from "./lib/issueProviders/jira.testkit";
+import { settle, tracked } from "./jira.settle.testkit";
 
 const KEY = "test-connection-secrets-key";
 const NOW = Date.parse("2026-12-10T12:00:00Z");
@@ -25,7 +26,8 @@ beforeEach(() => {
   delete process.env.ISSUE_SYNC_ALLOWED_PRIVATE_HOSTS;
   log = spyOn(console, "error").mockImplementation(() => {});
 });
-afterEach(() => {
+afterEach(async () => {
+  await settle();
   log.mockRestore();
   setSystemTime();
   globalThis.fetch = realFetch;
@@ -33,7 +35,7 @@ afterEach(() => {
 });
 
 async function world() {
-  const t = convexTest(schema, allModules);
+  const t = tracked(convexTest(schema, allModules));
   /** A team on the site at `base`, with a source for `project` of it. */
   const mk = async (name: string, base: string, project = "10000") => await t.run(async (ctx: any) => {
     const team = await ctx.db.insert("teams", { name, created_at: NOW, invite_code: name });
@@ -177,6 +179,8 @@ describe("a comment posted to an issue that moved", () => {
     const w = await world();
     const a = await w.mk("alpha", ACME);
     await w.apply(a.source, issue());
+    // What the import scheduled runs before the fake Jira of this test is put in, not against it.
+    await settle();
     const f = fakeJira(alive((c) => (c.method === "POST" && c.path.endsWith("/comment") ? { status: 201, body: { id: "9100" } } : c.path.endsWith("/10001") ? { body: issue({ key: "OPS-1" }, { project: { id: "20000" } }) } : undefined)));
     globalThis.fetch = f.fetch;
     const ext = (await w.tasks())[0].external;
@@ -186,7 +190,10 @@ describe("a comment posted to an issue that moved", () => {
 });
 
 describe("a pull that checks the issues it holds", () => {
-  const held = (w: Awaited<ReturnType<typeof world>>, who: any) => w.apply(who.source, issue());
+  const held = async (w: Awaited<ReturnType<typeof world>>, who: any) => {
+    await w.apply(who.source, issue());
+    await settle();
+  };
 
   test("a chunk Jira answers 400 to (none of its ids is visible) costs the source neither its sync mark nor the pull's continuation", async () => {
     const w = await world();

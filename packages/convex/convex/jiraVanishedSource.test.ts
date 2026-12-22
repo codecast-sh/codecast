@@ -10,6 +10,7 @@ import { task as kaneoTask, COLUMNS } from "./lib/issueProviders/kaneo.testkit";
 import { normalizeJiraIssue } from "./lib/issueProviders/jiraMapping";
 import { alive, fakeJira, issue } from "./lib/issueProviders/jira.testkit";
 import { KEY, NOW, jt, world } from "./jira.world.testkit";
+import { settle, tracked } from "./jira.settle.testkit";
 
 const realFetch = globalThis.fetch;
 const refs = () => (internal as any).kaneoWebhooks;
@@ -19,7 +20,8 @@ beforeEach(() => {
   delete process.env.ISSUE_SYNC_ALLOWED_PRIVATE_HOSTS;
   log = spyOn(console, "error").mockImplementation(() => {});
 });
-afterEach(() => {
+afterEach(async () => {
+  await settle();
   log.mockRestore();
   setSystemTime();
   globalThis.fetch = realFetch;
@@ -89,7 +91,7 @@ describe("the same for a provider whose ids are one row each, whatever the works
   const read = (over: Record<string, any>) => normalizeKaneoTask(kaneoTask(over), { ...CTX, now: Date.now() });
 
   test("a source that is gone applies to nothing: the lookup by id alone is not made for it", async () => {
-    const t = convexTest(schema, allModules);
+    const t = tracked(convexTest(schema, allModules));
     const a = await t.run(async (ctx: any) => {
       const team = await ctx.db.insert("teams", { name: "alpha", created_at: NOW, invite_code: "alpha" });
       const user = await ctx.db.insert("users", { name: "alpha", email: "alpha@acme.dev", active_team_id: team });

@@ -13,6 +13,7 @@ import { serializeEndpoint } from "./lib/issueEndpoint";
 import { jiraWebhook } from "./lib/jiraHttp";
 import { jiraAdapter } from "./lib/issueProviders/jira";
 import { BASE, CONN, EMAIL, sid, SECRETS, TOKEN, adf, alive, fakeJira, issue, type JiraCall } from "./lib/issueProviders/jira.testkit";
+import { settle, tracked } from "./jira.settle.testkit";
 
 const KEY = "test-connection-secrets-key";
 const NOW = Date.parse("2026-12-10T12:00:00Z");
@@ -24,7 +25,8 @@ beforeEach(() => {
   process.env.CONNECTION_SECRETS_KEY = KEY;
   delete process.env.ISSUE_SYNC_ALLOWED_PRIVATE_HOSTS;
 });
-afterEach(() => {
+afterEach(async () => {
+  await settle();
   setSystemTime();
   globalThis.fetch = realFetch;
   delete process.env.CONNECTION_SECRETS_KEY;
@@ -33,7 +35,7 @@ afterEach(() => {
 
 /** A workspace with a team connection to Jira and one synced project. */
 async function world(sourceOver: Record<string, any> = {}) {
-  const t = convexTest(schema, allModules);
+  const t = tracked(convexTest(schema, allModules));
   const ids = await t.run(async (ctx) => {
     const team = await ctx.db.insert("teams", { name: "Acme", created_at: NOW, invite_code: "acme" } as any);
     const user = await ctx.db.insert("users", { name: "Ana", email: EMAIL, active_team_id: team } as any);
