@@ -32,7 +32,7 @@ describe("item 4: only temporary tombstones are listed", () => {
     expect(out.deleted.map((d) => d.session_id)).toEqual(["temp-1"]);
   });
 
-  test("an expired session lists its earlier ids too, and so does one whose delete has begun", async () => {
+  test("an expired session lists its earlier ids too, and one whose delete has begun is not listed until its tombstones are", async () => {
     const w = await setup();
     const a = await temporary(w, 3 * HOUR, { session_id: "stub-a" });
     await w.t.run((ctx: any) => ctx.db.patch(a, { session_id: "real-a" }));
@@ -42,10 +42,10 @@ describe("item 4: only temporary tombstones are listed", () => {
     const first = await allPages(w, 500);
     expect(first.expired.map((e) => e.session_id).sort()).toEqual(["plain-b", "real-a", "stub-a"]);
     expect(first.expired.every((e) => typeof e.delete_at === "number")).toBe(true);
-    // The delete has begun on b: it is still listed, with the moment it was due.
+    // The delete has begun on b: it may still end as a kept session, so it is not advertised (its re-sync is refused all the same).
     await w.t.run(async (ctx: any) => ctx.db.patch((await ctx.db.query("temporary_sessions").withIndex("by_conversation", (q: any) => q.eq("conversation_id", b)).first())._id, { phase: "deleting" }));
     const second = await allPages(w, 500);
-    expect(second.expired.map((e) => e.session_id)).toContain("plain-b");
+    expect(second.expired.map((e) => e.session_id).sort()).toEqual(["real-a", "stub-a"]);
   });
 
   test("a list longer than a page is read through the cursor, nothing twice and nothing missed", async () => {
