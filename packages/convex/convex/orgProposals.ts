@@ -342,7 +342,7 @@ async function enrichAuthor(ctx: Ctx, author: ProposalRow["author"], readerId: I
       return role ? { ...author, name: role.name, handle: role.handle, short_id: role.short_id, avatar: role.avatar ?? undefined, icon: role.icon ?? undefined } : author;
     }
     const user: any = await ctx.db.get(author.id as Id<"users">);
-    return user ? { ...author, name: user.name ?? await namerFor(ctx, readerId).name(user) } : author;
+    return user ? { ...author, name: await namerFor(ctx, readerId).name(user) } : author;
   } catch {
     return author;
   }
