@@ -11203,7 +11203,7 @@ async function runTranscriptPass(sessionId: string, file: string, run: () => Pro
     transcriptRetries.delete(sessionId);
     try {
       await pruneAcceptedTranscript(file);
-      if (!(await import("./temporaryTombstones.js").then((m) => m.gateDeletedTranscript(sessionId, file)))) await run();
+      if (!(await import("./temporaryTombstones.js").then((m) => m.gateDeletedTranscript(sessionId, file)).catch(() => false))) await run();
       if (transcriptRetries.has(sessionId)) throw new TranscriptIngestRetry(`Transcript ${sessionId} retains unread data`);
     } finally { transcriptRetries.delete(sessionId); }
   }));
@@ -12821,7 +12821,7 @@ async function processSessionFilePass(
       if (!conversationId && !subagentTranscript) conversationId = await followCopy(filePath, sessionId, actualProjectPath, conversationCache, titleCache) ?? conversationId;
       let matchedStartedConversation: string | null = null;
       if (!conversationId && !subagentTranscript && !parentConversationId) {
-        matchedStartedConversation = (await matchStartedStub("claude", sessionId, actualProjectPath))?.conversationId ?? null;
+        matchedStartedConversation = (await matchStartedStub("claude", sessionId, actualProjectPath, filePath))?.conversationId ?? null;
       }
 
       // Re-check after async gap: discoverAndLinkSession may have linked during findSessionProcess/findTmuxPaneForTty
@@ -13926,7 +13926,7 @@ async function processCodexSessionPass(
         const firstMessageTimestamp = messages[0]?.timestamp;
         const firstUserMessage = messages.find(msg => msg.role === "user");
         const agentTaskId = triggerRunTaskId(sessionId, firstUserMessage?.content);
-        const matchedStartedConversation = (await matchStartedStub("codex", sessionId, projectPath))?.conversationId ?? null;
+        const matchedStartedConversation = (await matchStartedStub("codex", sessionId, projectPath, filePath))?.conversationId ?? null;
         if (matchedStartedConversation) {
           const tmuxEntry = startedSessionTmux.get(matchedStartedConversation);
           conversationId = await adoptStartedStub("codex", matchedStartedConversation, sessionId, projectPath, conversationCache);
@@ -14707,7 +14707,7 @@ export function isGrokInternalSessionDir(updatesPath: string): boolean {
 // conversations; fall back to a unique cwd match only when no process is found
 // (a process in a tmux we did not start belongs to someone else). A trigger run has its own row and is never a stub's
 // session: with its process unseen under load, the cwd fallback bound one to a person's waiting session (ct-116046).
-async function matchStartedStub(client: AgentClientId, sessionId: string, projectPath: string | undefined): Promise<{ conversationId: string } | null> {
+async function matchStartedStub(client: AgentClientId, sessionId: string, projectPath: string | undefined, file?: string): Promise<{ conversationId: string } | null> {
   if (startedSessionTmux.size === 0 || triggerRunTaskId(sessionId)) return null;
   const entries = Array.from(startedSessionTmux.entries()).filter(([, entry]) => entry.agentType === client);
   if (entries.length === 0) return null;
@@ -14732,8 +14732,10 @@ async function matchStartedStub(client: AgentClientId, sessionId: string, projec
   const conversationId = matchStartedConversation(entries, { sessionId: client === "claude" ? sessionId : undefined, tmuxSessionName, projectPath: proc ? null : projectPath });
   if (!conversationId) return null;
   log(`Matched ${client} session ${sessionId.slice(0, 8)} to conversation ${conversationId.slice(0, 12)} via ${tmuxSessionName ? `tmux ${tmuxSessionName}` : "projectPath fallback"}`);
-  // The agent runs in the pane this daemon opened for the conversation (a match by folder and start time is no proof).
-  if (tmuxSessionName && !proc?.byFolder) void import("./provenLinks.js").then((m) => m.recordProvenLink(sessionId, conversationId)).catch(() => {});
+  // The agent runs in the pane this daemon opened for the conversation. That proves the link only when the transcript began after the pane was
+  // started (a session resumed in the pane carries older rows), and a match by folder and start time proves nothing.
+  const paneStartedAt = startedSessionTmux.get(conversationId)?.startedAt;
+  if (tmuxSessionName && !proc?.byFolder) void import("./provenLinks.js").then((m) => m.recordPaneLink(sessionId, conversationId, file, paneStartedAt)).catch(() => {});
   return { conversationId };
 }
 
@@ -14847,7 +14849,7 @@ async function processTranscriptDeltaSessionPass(
         // A cloud agent codecast started is bound when it is created (the
         // registry's bindSession); any other is not a pane codecast launched,
         // so it never takes over a local session started in the same folder.
-        const matchedStartedConversation = mirror ? null : (await matchStartedStub(client, sessionId, projectPath))?.conversationId ?? null;
+        const matchedStartedConversation = mirror ? null : (await matchStartedStub(client, sessionId, projectPath, filePath))?.conversationId ?? null;
         if (matchedStartedConversation) {
           conversationId = await adoptStartedStub(client, matchedStartedConversation, sessionId, projectPath, conversationCache);
         } else {
@@ -24720,7 +24722,7 @@ export function startedSessionGuard(
   return now - entry.startedAt < STARTED_SESSION_BOOT_WINDOW_MS ? "skip_booting" : "replace_stale";
 }
 
-async function discoverAndLinkSession(
+export async function discoverAndLinkSession(
   conversationId: string,
   tmuxSession: string,
   cwd: string,
@@ -24777,7 +24779,9 @@ async function discoverAndLinkSession(
     if (entry.sessionId) {
       const probe = await probeStartedPane(entry);
       if (probe.state === "ready") {
-        await link(entry.sessionId, "prompt readiness");
+        const assigned = entry.sessionId;
+        void import("./provenLinks.js").then((m) => m.recordProvenLink(assigned, conversationId)).catch(() => {}); // the daemon assigned this id to the conversation, which is not so for a link by "JSONL discovery"
+        await link(assigned, "prompt readiness");
         return;
       }
       if (probe.state === "fatal" || probe.state === "gone") {

@@ -7,8 +7,9 @@ import { defaultConfigDir } from "./config/configDir.js";
 // no entry, an entry for another conversation and a file that cannot be read all leave the transcript where it is.
 //
 // An entry is written where the daemon is certain: it assigned the id to the conversation, or the agent runs in the pane the daemon opened for
-// that conversation (matchStartedStub). Nothing is seeded from conversations.json, and a start that was only guessed (a folder match, a lone new
-// transcript, a conversation the server already held for the id) never gets one.
+// that conversation and its transcript began after that pane did (matchStartedStub, recordPaneLink). Nothing is seeded from conversations.json,
+// and a start that was only guessed (a folder match, a lone new transcript, a conversation the server already held for the id, an older
+// session a person resumed in the pane) never gets one.
 //
 // Writing an entry never blocks, delays or changes a link: the map lives in memory and is written to disk two seconds after the last change,
 // atomically, and a write that fails is logged once and the changes are dropped (so the file is kept later, never deleted on a record the disk
@@ -101,12 +102,53 @@ export function forgetProvenLink(sessionId: string): void {
 }
 
 /** Whether this machine knows the id belongs to the conversation. "unreadable": the file is there and cannot be read. */
-export function provenLinkState(sessionId: string, conversationId: string): "proven" | "none" | "unreadable" {
+export function provenLinkState(sessionId: string, conversationId: string, now = Date.now()): "proven" | "none" | "unreadable" {
   try {
     const m = load();
     if (m.unreadable) return "unreadable";
-    return m.map[sessionId]?.conversation === conversationId ? "proven" : "none";
+    const entry = m.map[sessionId];
+    return entry?.conversation === conversationId && now - entry.at <= KEEP_MS ? "proven" : "none";
   } catch { return "unreadable"; }
+}
+
+/** How much of a transcript's head is read to date it, and how far ahead of this machine's clock a row may be dated before the dating is unclear. */
+const HEAD_BYTES = 256 * 1024;
+const CLOCK_SLACK_MS = 5 * 60 * 1000;
+
+/** Whether the transcript itself began after `startedAt` (when the pane was started for the conversation): every dated row of its head is at
+ *  or after it, and there is one. A session resumed in the pane, a fork and a compaction all carry older rows, so one old row says no. A file
+ *  that cannot be read, a row that does not parse, a date that does not parse, a date ahead of this machine's clock, no dated row at all and
+ *  an unknown start all say no too: what is unclear is not proof. */
+export function transcriptBeganAfter(file: string | undefined, startedAt: number | undefined, now = Date.now()): boolean {
+  if (!file || typeof startedAt !== "number" || !Number.isFinite(startedAt) || startedAt <= 0) return false;
+  let text: string;
+  try {
+    const fd = fs.openSync(file, "r");
+    try {
+      const buf = Buffer.alloc(HEAD_BYTES);
+      text = buf.subarray(0, fs.readSync(fd, buf, 0, HEAD_BYTES, 0)).toString("utf-8");
+    } finally { fs.closeSync(fd); }
+  } catch { return false; }
+  const lines = text.split("\n");
+  lines.pop(); // the row the read stopped inside, or the one being written
+  let dated = 0;
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    let row: { timestamp?: unknown; payload?: { timestamp?: unknown } | null };
+    try { row = JSON.parse(line); } catch { return false; }
+    for (const stamp of [row?.timestamp, row?.payload?.timestamp]) {
+      if (stamp === undefined) continue;
+      const at = typeof stamp === "string" ? Date.parse(stamp) : NaN;
+      if (!(at >= startedAt) || at > now + CLOCK_SLACK_MS) return false;
+      dated++;
+    }
+  }
+  return dated > 0;
+}
+
+/** The agent runs in the pane the daemon opened for the conversation: written down only when its transcript began after the pane did. */
+export function recordPaneLink(sessionId: string, conversationId: string, file: string | undefined, paneStartedAt: number | undefined, now = Date.now()): void {
+  if (transcriptBeganAfter(file, paneStartedAt, now)) recordProvenLink(sessionId, conversationId, now);
 }
 
 /** The id was linked to another conversation than the one written down for it: the entry goes. Called when conversations.json is saved. */
