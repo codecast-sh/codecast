@@ -27,7 +27,7 @@ import {
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { issueProviderValidator, issueSyncSourceKindValidator } from "./issueSyncSchema";
-import { pushInOrder, pushStateOf, pushesInOrder, retryPush, stampLost, withPending } from "./issuePush";
+import { heldAfter, pushInOrder, pushStateOf, pushesInOrder, retryPush, stampLost, withHeld, withPending } from "./issuePush";
 import {
   kindFromDiff,
   normalizeGithubComment,
@@ -60,7 +60,7 @@ import { recordTaskChange, type TaskChangeBy, type TaskFieldChange } from "./lib
 import { linkedTaskMoved, movesCriticalPath } from "./lib/priorityLinks";
 import { verifyApiToken } from "./apiTokens";
 import { resolveTaskSpawnDevice } from "./spawn";
-import { connectionReaches, githubDeliveryServesSource, hasPersonalConnection, linearDeliveryServesSource } from "./lib/issueSyncAccess";
+import { connectionReaches, githubDeliveryServesSource, hasPersonalConnection, isAuthFailure, linearDeliveryServesSource, parentIssueId, sourceOf, taskMaySync } from "./lib/issueSyncAccess";
 import { teamTaskStatuses } from "@codecast/shared/tasks";
 import { mintProjectShortId } from "./lib/projectShortId";
 import { fireTriggers, maybeDelegate, recordFeedEvent } from "./lib/issueSyncDelegation";
@@ -594,7 +594,8 @@ async function linkParent(
   }
   const next = want ? String(want._id) : "";
   if (next === current) return "same";
-  // A local reparent pushed after this event was emitted wins (S3).
+  // A local reparent pushed after this event was emitted wins (S3), and so does one waiting to be sent (S5).
+  if (task.external?.held_fields?.includes("parent_id")) return "same";
   if (issue.remote_updated_at < (task.external?.field_ts?.parent_id ?? 0)) return "same";
 
   if (want) {
@@ -664,6 +665,8 @@ async function updateTaskFromIssue(
   const diff: TaskDiff = issue.deleted
     ? (task.status === "dropped" || task.status === "done" ? {} : { status: "dropped" })
     : adapterFor(issue.provider).diff(task, issue, { assignee: assigneeId ? String(assigneeId) : undefined });
+  // A field edited here that waits to be sent is ours until it goes (S5).
+  for (const field of task.external.held_fields ?? []) delete diff[field as keyof TaskDiff];
 
   const external = externalFor(issue, source, now, task.external);
   if (Object.keys(diff).length === 0 && externalFacts(external) === externalFacts(task.external)) {
@@ -751,7 +754,8 @@ export const taskPushContext = internalQuery({
   handler: async (ctx, args) => {
     const task = await ctx.db.get(args.task_id);
     if (!task?.external) return null;
-    const source = task.external.source_id ? await ctx.db.get(task.external.source_id) : null;
+    const source = await sourceOf(ctx, task);
+    if (!(await taskMaySync(ctx, task, source))) return { external: task.external, held: true as const };
     const teamId = task.team_id ?? source?.team_id;
 
     // The team's own name for this status, which beats position when picking
@@ -782,18 +786,6 @@ export const taskPushContext = internalQuery({
     };
   },
 });
-
-/**
- * The provider id of the parent task's issue, when the parent has one on the
- * same provider; null when the task has no parent, and undefined when the
- * parent has no twin there (nothing to say to the provider).
- */
-async function parentIssueId(ctx: any, task: any): Promise<string | null | undefined> {
-  if (!task.parent_id) return null;
-  const parent = await ctx.db.get(task.parent_id);
-  const ext = parent?.external;
-  return ext && ext.provider === task.external?.provider ? ext.id : undefined;
-}
 
 /**
  * The provider-side identity of our assignee: every email the user is known
@@ -851,6 +843,11 @@ async function pushNow(ctx: any, args: { task_id: Id<"tasks">; fields: string[];
   // A retry writes what the task holds now, and leaves a field a later push has written since to that push.
   args = withPending(ext, args);
   if (args.since !== undefined && args.fields.length === 0) return { skipped: "superseded" };
+  if (info.held) {
+    await ctx.runMutation(internal.issuePush.hold, { task_id: args.task_id, fields: args.fields });
+    return { skipped: "held" };
+  }
+  args = withHeld(ext, args);
   const built = { marks: ext.read_n ?? {}, lease, fields: args.fields };
   let conn: ProviderConn | null = null;
   try {
@@ -858,7 +855,13 @@ async function pushNow(ctx: any, args: { task_id: Id<"tasks">; fields: string[];
     if (!conn) return { skipped: "no_connection" };
 
     const outcome = await adapterFor(ext.provider).pushTask(ctx, conn, info, new Set(args.fields));
-    if ("skipped" in outcome) return { skipped: outcome.skipped };
+    if ("skipped" in outcome) {
+      // The provider has no such field: nothing is left to hold for it.
+      if (outcome.skipped === "nothing_to_push" && ext.held_fields?.length) {
+        await ctx.runMutation(internal.issueSync.stampPushed, { task_id: args.task_id, fields: args.fields, built, error: ext.last_error });
+      }
+      return { skipped: outcome.skipped };
+    }
     if (outcome.refused) {
       // The rest of the push landed; the task says which labels did not
       // and why, instead of the whole write dying on one label. The
@@ -917,7 +920,7 @@ export const stampPushed = internalMutation({
     const field_ts = { ...(task.external.field_ts ?? {}) };
     for (const field of args.fields) field_ts[field] = now;
     await ctx.db.patch(args.task_id, {
-      external: { ...task.external, field_ts, ...stampSeen(task.external, args), synced_at: now, last_error: args.error },
+      external: { ...task.external, field_ts, ...stampSeen(task.external, args), ...(await heldAfter(ctx, task, args.fields)), synced_at: now, last_error: args.error },
     });
     if (args.refused_labels?.length) {
       await history(ctx, args.task_id, "sync_refused", "labels", undefined, args.refused_labels.join(", "));
@@ -932,7 +935,9 @@ export const commentPushContext = internalQuery({
     if (!comment || comment.external) return null;
     const task = await ctx.db.get(comment.task_id);
     if (!task?.external) return null;
-    const source = task.external.source_id ? await ctx.db.get(task.external.source_id) : null;
+    const source = await sourceOf(ctx, task);
+    // Never queued: a comment written while the task is elsewhere stays here (S5).
+    if (!(await taskMaySync(ctx, task, source))) return null;
     return {
       text: comment.text,
       author: comment.author,
@@ -1001,7 +1006,7 @@ export const newTaskPushContext = internalQuery({
       .first();
     if (!source || source.status !== "active" || !source.push_new_tasks) return null;
     // The project alone does not place a task: it goes only to a source in its own workspace.
-    if (task.workspace !== source.workspace) return null;
+    if (!(await taskMaySync(ctx, task, source))) return null;
     const { assignee_emails, assignee_login } = await providerAssignee(ctx, task.assignee);
     const parent = task.parent_id ? await ctx.db.get(task.parent_id) : null;
     return {
@@ -1111,10 +1116,6 @@ export const markSourceSynced = internalMutation({
     await ctx.db.patch(args.source_id, patch);
   },
 });
-
-function isAuthFailure(message: string): boolean {
-  return /\b(401|403)\b|no_connection|unauthorized|authentication|invalid_grant|reconnect/i.test(message);
-}
 
 /**
  * Pull a source and apply every issue through applyRemote (S6).
