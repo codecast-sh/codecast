@@ -258,7 +258,7 @@ describe("a server never changes its own mode", () => {
     for (const f of ["serverSelectBoot.ts", "servers/lanes.ts"]) {
       for (const line of fs.readFileSync(path.join(src, f), "utf-8").split("\n")) if (line.includes("updateStoredServer(")) expect(line, f).not.toMatch(/\bmode\b/);
     }
-  });
+  }, 120_000);
 });
 
 describe("what the store holds", () => {

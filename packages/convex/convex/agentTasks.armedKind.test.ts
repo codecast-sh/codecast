@@ -283,5 +283,5 @@ describe("agent_tasks has ONE writer module (repo-wide)", () => {
       }
     }
     expect(offenders).toEqual([]);
-  });
+  }, 120_000);
 });

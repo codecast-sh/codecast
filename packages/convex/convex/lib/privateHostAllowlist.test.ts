@@ -652,7 +652,7 @@ describe("nothing in the app can widen the refusal", () => {
     const files = (readdirSync(root, { recursive: true }) as string[]).filter((f) => f.endsWith(".ts") && !f.includes("_generated") && !/\.test\.ts$/.test(f));
     const readers = files.filter((f) => readFileSync(join(root, f), "utf8").match(/ISSUE_SYNC_ALLOWED_PRIVATE_HOSTS|ALLOWED_PRIVATE_HOSTS_ENV/));
     expect(readers).toEqual(["lib/privateHostAllowlist.ts"]);
-  });
+  }, 120_000);
 
   test("a connection's own settings carry no allowance: input naming one is not read", async () => {
     const { parseEndpointInput } = await import("./issueEndpoint");

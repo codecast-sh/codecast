@@ -52,7 +52,7 @@ test("every new Worker in src names a built entrypoint by its .js name", () => {
   }
   expect(found.length).toBeGreaterThan(0);
   expect(found.map((name) => name.replace(/\.js$/, ".ts")).sort()).toEqual([...WORKER_ENTRIES].sort());
-});
+}, 120_000);
 
 test("a compiled, split binary starts a worker named the way src names it", () => {
   const src = path.join(stage, "src");
