@@ -443,7 +443,7 @@ export const goneAfter = (issue: NormalizedIssue): { gone?: true } => ((issue.pr
  * continuation of one chain reads the same round and a pull finishing between
  * two of them cannot move the window.
  */
-export const roundFor = (source: any): number | undefined => source.comment_round ?? (source.provider === "kaneo" || source.provider === "jira" ? 0 : undefined);
+export const roundFor = (source: any): number | undefined => source.comment_round ?? (source.provider === "kaneo" ? 0 : undefined);
 
 /**
  * The fields of `external` that say WHAT the provider holds, as opposed to

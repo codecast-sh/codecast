@@ -250,6 +250,13 @@ describe("a pull that checks the issues it holds", () => {
     }
     expect((await w.src(a.source)).last_error).toBeUndefined();
     expect(asked.size).toBe(1001);
+    // The last window was short, so the next pull starts from the first task again.
+    expect((await w.src(a.source)).held_after).toBeUndefined();
+    asked.clear();
+    setSystemTime(Date.now() + 240_000);
+    await w.t.action(internal.issueSync.reconcileSources, {});
+    expect(asked.has("20000")).toBe(true);
+    expect((await w.src(a.source)).held_after).toBeGreaterThan(0);
   }, 60_000);
 });
 

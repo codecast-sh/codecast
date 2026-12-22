@@ -915,7 +915,7 @@ dropped, marked gone (`external.gone`), and no push or comment is sent for it an
 project (the route passes the project a delivery names to the handler, which holds the tasks and decides). A reconcile says
 so too, since a moved issue leaves the project's search without a word: after each pull the adapter asks Jira for the held issues
 that are outside the project (`id in (<up to 50 ids>) AND project != <id>`, at most 1000 held tasks a pull, so at most 20
-queries, taking the next window of 1000 each pull when a source holds more, up to 15000 read) and applies those as gone. The
+queries, and a source that holds more goes on in the next pull from where this one stopped, `held_after`) and applies those as gone. The
 check runs only when the pull is whole (never between the pages of one that goes on) and a chunk Jira answers with an error
 (it answers 400 when none of the ids of a `id in` search is visible) is logged without content and skipped: the rest goes on,
 the pull's sync mark moves and nothing is marked gone on the strength of a check that failed. A push of a field and a comment

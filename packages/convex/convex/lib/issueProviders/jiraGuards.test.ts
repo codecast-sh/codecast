@@ -166,8 +166,11 @@ describe("the issues we hold that Jira moved to another project", () => {
     return {
       gone,
       ctx: {
-        runQuery: async () => held,
-        runMutation: async (_ref: unknown, args: any) => { gone.push(args); return { applied: true }; },
+        runMutation: async (_ref: unknown, args: any) => {
+          if (args.issue_id === undefined) return held;
+          gone.push(args);
+          return { applied: true };
+        },
       },
     };
   };

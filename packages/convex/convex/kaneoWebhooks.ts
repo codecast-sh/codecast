@@ -47,8 +47,6 @@ const refs = () => (internal as any).kaneoWebhooks;
 
 /** The most tasks one source is checked for at a pull: a board is read in at most 10 pages of 100. */
 export const HELD_TASKS_MAX = 1000;
-/** The most held tasks a source is read for when it holds more than a window of them. */
-const HELD_SCAN_MAX = 15_000;
 
 /** What the route needs to judge a delivery: the source's project and its secret, still encrypted. */
 export const webhookTarget = internalQuery({
@@ -266,7 +264,6 @@ export const heardFrom = internalMutation({
   },
 });
 
-/** The issue a Jira id stands for, as the issue we hold marked as gone, with the task and the source that holds it. Null when we hold none. */
 /** The task of a Jira issue in the source's workspace. Two teams on one site may each hold the issue, so the id alone is not the task. */
 async function jiraTaskOf(ctx: QueryCtx, sourceId: Id<"issue_sync_sources">, issueId: string) {
   const source = await ctx.db.get(sourceId);
@@ -275,6 +272,7 @@ async function jiraTaskOf(ctx: QueryCtx, sourceId: Id<"issue_sync_sources">, iss
   return tasks.find((t) => t.workspace === source.workspace) ?? null;
 }
 
+/** The issue a Jira id stands for, as the issue we hold marked as gone, with the task and the source that holds it. Null when we hold none. */
 export const heldJiraIssue = internalQuery({
   args: { source_id: v.id("issue_sync_sources"), issue_id: v.string() },
   handler: async (ctx, args): Promise<{ task_id: string; source_id?: string; issue: NormalizedIssue } | null> => {
@@ -284,18 +282,26 @@ export const heldJiraIssue = internalQuery({
   },
 });
 
-/** The Jira issues a source holds that are not already gone: a reconcile asks Jira which of them now sit in another project. */
-export const heldJiraBySource = internalQuery({
-  args: { source_id: v.id("issue_sync_sources"), round: v.optional(v.number()) },
+/**
+ * The next Jira issues of a source to ask about (held, not already gone): a reconcile asks Jira which of them now sit in
+ * another project. A source that holds more than a pull asks about is read a window at a time, in the order its tasks were
+ * made: the source keeps where the window ended (`held_after`) and the next pull goes on from there, so every held issue
+ * has its turn and no pull reads more than a window.
+ */
+export const nextHeldJira = internalMutation({
+  args: { source_id: v.id("issue_sync_sources") },
   handler: async (ctx, args): Promise<Array<{ id: string; project_id?: string }>> => {
-    const held = () => ctx.db.query("tasks").withIndex("by_external_source", (q) => q.eq("external.source_id", args.source_id).eq("external.gone", undefined));
-    let tasks = await held().take(HELD_TASKS_MAX + 1);
-    if (tasks.length > HELD_TASKS_MAX) {
-      // More than a pull asks about: each pull takes the next window, so every held issue is asked about in turn (the count a Convex query may read caps the rest).
-      const all = await held().take(HELD_SCAN_MAX);
-      const at = ((args.round ?? 0) % Math.ceil(all.length / HELD_TASKS_MAX)) * HELD_TASKS_MAX;
-      tasks = all.slice(at, at + HELD_TASKS_MAX);
-    }
+    const source = await ctx.db.get(args.source_id);
+    if (!source) return [];
+    const window = (after: number) =>
+      ctx.db
+        .query("tasks")
+        .withIndex("by_external_source", (q) => q.eq("external.source_id", args.source_id).eq("external.gone", undefined).gt("_creationTime", after))
+        .take(HELD_TASKS_MAX);
+    let tasks = await window(source.held_after ?? 0);
+    if (!tasks.length && source.held_after !== undefined) tasks = await window(0);
+    const next = tasks.length === HELD_TASKS_MAX ? tasks[tasks.length - 1]._creationTime : undefined;
+    if (next !== source.held_after) await ctx.db.patch(source._id, { held_after: next });
     return tasks.filter((t) => t.external?.provider === "jira").map((t) => ({ id: t.external!.id, project_id: t.external!.project_id }));
   },
 });

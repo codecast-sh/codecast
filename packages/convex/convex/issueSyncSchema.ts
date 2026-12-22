@@ -76,6 +76,8 @@ export const issueSyncTables = {
     last_synced_at: v.optional(v.number()),
     /** Pulls completed, counted by markSourceSynced: the step a provider that reads part of the source each time rotates by. */
     comment_round: v.optional(v.number()),
+    /** Jira: the creation time of the last held task a pull asked about, when the source holds more than one pull asks about. */
+    held_after: v.optional(v.number()),
     last_webhook_at: v.optional(v.number()),
     last_error: v.optional(v.string()),
     delegate_label: v.optional(v.string()),
