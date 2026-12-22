@@ -76,6 +76,7 @@ export async function insertSwitchCommands(
   waitingOnPrimaryDevices: string[];
   commandIds: Id<"daemon_commands">[];
   sentIds: Id<"conversations">[];
+  restartIds: Map<Id<"conversations">, Id<"daemon_commands">>;
 }> {
   const onlineById = new Map(opts.online.map((d) => [d.device_id, d]));
   const deviceFor = (deviceId: string): Doc<"devices"> | undefined =>
@@ -96,6 +97,7 @@ export async function insertSwitchCommands(
   // caller's painted client id when it sent one (the server echo then
   // replaces that bubble) or the shared minute-bucketed id otherwise (a
   // racing CLI run and a double-click collapse into one send).
+  const restartIds = new Map<Id<"conversations">, Id<"daemon_commands">>();
   const sentIds: Id<"conversations">[] = [];
   let messaged = 0;
   const sendContinue = async (conv: Doc<"conversations">) => {
@@ -274,6 +276,7 @@ export async function insertSwitchCommands(
     // sends the same client id the daemon would, paced the same way.
     const paced = opts.continueBlocked ? restart : [];
     const commandId = commandIds[commandIds.length - 1];
+    if (!switchRequested) for (const c of restart) restartIds.set(c._id, commandId);
     // Callers that drive this with a fake db (the recovery tests) pass no
     // scheduler. A present runAfter is the production mutation ctx.
     const runAfter = (ctx as { scheduler?: { runAfter?: (delayMs: number, fn: any, args: any) => Promise<unknown> } }).scheduler?.runAfter;
@@ -291,5 +294,5 @@ export async function insertSwitchCommands(
       );
     }
   }
-  return { devices: commandIds.length, routed, restarted, messaged, unswitchable, unswitchableDevices, waitingOnPrimaryDevices, commandIds, sentIds };
+  return { devices: commandIds.length, routed, restarted, messaged, unswitchable, unswitchableDevices, waitingOnPrimaryDevices, commandIds, sentIds, restartIds };
 }

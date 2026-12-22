@@ -8,7 +8,7 @@
 // write it, never the message or heartbeat paths, whose writes would contend.
 import type { Doc, Id } from "../_generated/dataModel";
 import { blockedAt, earliestUsageResetAt } from "../ccAccountsShared";
-import { isUsageExhausted, type CcUsage } from "@codecast/shared/contracts";
+import { DAEMON_COMMAND_TTL_MS, isUsageExhausted, type CcUsage } from "@codecast/shared/contracts";
 import { hasModelRoom } from "./modelRoom";
 
 /** How long after a check came due a pass must start to answer for it: long
@@ -44,6 +44,10 @@ export async function readRecoveryPass(
     .first();
 }
 
+export type RecoveryDelivery = {
+  sentIds: Id<"conversations">[];
+  restartIds?: Map<Id<"conversations">, Id<"daemon_commands">>;
+};
 type Park = Doc<"conversations">;
 type Account = { email?: string; usage?: CcUsage | null };
 type Turn = NonNullable<Doc<"recovery_passes">["turns"]>[number];
@@ -64,6 +68,20 @@ export function recoveryTurns(pass: Doc<"recovery_passes"> | null, now: number, 
     if (t.account && active?.email && t.account !== active.email) return true;
     return c.agent_type !== "codex" && isUsageExhausted(active?.usage, now);
   };
+  // Only a confirmed expiry proves that a restart never ran. Read each
+  // command once even when it covered a whole batch.
+  async function candidates(ctx: { db: any }, parks: Park[], started?: number) {
+    const expired = new Map<Id<"daemon_commands">, Promise<boolean>>();
+    const ready = await Promise.all(parks.map(async (c) => {
+      if (eligible(c, started)) return true;
+      const t = turns.get(c._id);
+      if (!t?.command_id || now - t.at < DAEMON_COMMAND_TTL_MS || (started !== undefined && t.at >= started)) return false;
+      const id = t.command_id;
+      if (!expired.has(id)) expired.set(id, ctx.db.get(id).then((cmd: Doc<"daemon_commands"> | null) => cmd?.error === "expired_ttl"));
+      return expired.get(id);
+    }));
+    return parks.filter((_, i) => ready[i]);
+  }
   // A staged release checks only whether this probe already sent the row.
   const waiting = (c: Park, since: number) => (turns.get(c._id)?.at ?? -1) < since || blockedAt(c) > since;
   const recoveredModel = (c: Park, family: string) => {
@@ -71,10 +89,10 @@ export function recoveryTurns(pass: Doc<"recovery_passes"> | null, now: number, 
     return !!t?.reset_at && t.at >= blockedAt(c) && t.reset_at <= now &&
       (!c.cc_account || c.cc_account_auto) && hasModelRoom(claude?.usage, family, now);
   };
-  async function record(ctx: { db: any }, blocked: Park[], considered: Park[], sentIds: Park["_id"][], target?: Account) {
+  async function record(ctx: { db: any }, blocked: Park[], considered: Park[], delivery: RecoveryDelivery, target?: Account) {
     if (!pass || !considered.length) return;
     const stopped = new Set(blocked.map((c) => c._id));
-    const sent = new Set(sentIds);
+    const sent = new Set(delivery.sentIds);
     for (const id of turns.keys()) if (!stopped.has(id)) turns.delete(id);
     for (const c of considered) {
       const account = target ?? accountFor(c);
@@ -83,11 +101,13 @@ export function recoveryTurns(pass: Doc<"recovery_passes"> | null, now: number, 
         reset_at: account && earliestUsageResetAt([account], now),
       };
       if (!sent.has(c._id)) turn.skipped = true;
+      // A replacement never earns another expiry retry in the same window.
+      if (eligible(c)) turn.command_id = delivery.restartIds?.get(c._id);
       turns.set(c._id, turn);
     }
     await ctx.db.patch(pass._id, { turns: [...turns.values()] });
   }
-  return { eligible, waiting, recoveredModel, record };
+  return { candidates, waiting, recoveredModel, record };
 }
 
 /**
