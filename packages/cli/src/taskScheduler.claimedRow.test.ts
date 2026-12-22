@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { dir, installSchedulerHarness, makeScheduler, spawnTask } from "./test-helpers/taskSchedulerHarness.js";
+import * as fs from "node:fs";
 import { type IsolatedCodecastDir, isolateCodecastDir } from "./test-helpers/codecastDir.js";
 import * as spawnModule from "./delivery/spawnAgentTmux.js";
 import * as tmux from "./tmux.js";
@@ -10,7 +11,13 @@ import * as runLaunch from "./triggerRunLaunch.js";
 installSchedulerHarness();
 let home: IsolatedCodecastDir;
 beforeEach(() => { home = isolateCodecastDir("claimed-"); });
-afterEach(() => home.restore());
+// Each run writes its prompt and script under /tmp, named by the last six characters of the task id.
+const written = new Set<string>();
+afterEach(() => {
+  home.restore();
+  for (const id of written) for (const ext of ["txt", "sh"]) fs.rmSync(`/tmp/codecast-task-${id.slice(-6)}.${ext}`, { force: true });
+  written.clear();
+});
 
 const PARKED = "11111111-2222-3333-4444-555555555555";
 const POLLED: Record<string, unknown> = {
@@ -25,6 +32,7 @@ const POLLED: Record<string, unknown> = {
 /** Launches `polled` with a claim that answers `claimed` as the wire carries it, and returns what the launch was built from. */
 async function launchOf(key: string, claimed: Record<string, unknown>) {
   const polled = { ...spawnTask(`task-claimed-${key}`, dir), [key]: POLLED[key] };
+  written.add(`task-claimed-${key}`);
   const wire = JSON.parse(JSON.stringify({ ...polled, ...claimed, status: "running" }));
   const { scheduler } = makeScheduler([polled], { claimResult: () => wire });
   const seen: { task: any; args: string[]; agent: string }[] = [];

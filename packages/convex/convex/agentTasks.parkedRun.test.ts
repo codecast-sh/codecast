@@ -26,6 +26,15 @@ describe("the parked session id", () => {
     expect((await claim(w, id, "d2")).parked_run_session_uuid).toBe(PARKED);
   });
 
+  // An agent this codecast does not know runs as claude (triggerClientOf answers null), so its parked run is still the trigger's.
+  test("stays on the claim of a trigger whose stored agent names no client", async () => {
+    const w = await pinWorld([]);
+    const id = await parkedTask(w, { agent_type: "gpt-5" });
+    expect((await claim(w, id)).parked_run_session_uuid).toBe(PARKED);
+    const other = await parkedTask(w, { short_id: "tr-2", agent_type: "gemini" });
+    expect((await claim(w, other)).parked_run_session_uuid).toBeUndefined();
+  });
+
   test("goes when the run is alive, when it ends and when a started run fails", async () => {
     const w = await pinWorld([]);
     const alive = await parkedTask(w);

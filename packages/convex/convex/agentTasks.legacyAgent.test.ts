@@ -36,6 +36,15 @@ describe("the definition counts when a trigger is updated or added", () => {
     // the legacy row and is refused.
     await expect(w.t.mutation(api.agentTasks.updateTask, { api_token: TOKEN, task_id: id, cc_account: "" })).rejects.toThrow(/cannot be fenced read-only/);
   });
+
+  test("a trigger that stores exactly codex and was armed read-only takes an edit of something else, and one that stores it another way is refused", async () => {
+    const w = await pinWorld([]);
+    const at = (short_id: string, agent_type: string) => w.t.run((ctx: any) => ctx.db.insert("agent_tasks", taskOf(w.ids.user, { short_id, agent_type, mode: "propose", cc_account: "work" })));
+    const legacy = await at("tr-1", "codex");
+    await w.t.mutation(api.agentTasks.updateTask, { api_token: TOKEN, task_id: legacy, cc_account: "" });
+    expect((await w.row(legacy)).cc_account).toBeUndefined();
+    await expect(w.t.mutation(api.agentTasks.updateTask, { api_token: TOKEN, task_id: await at("tr-2", "Codex"), cc_account: "" })).rejects.toThrow(/cannot be fenced read-only/);
+  });
 });
 
 describe("what a stored agent value runs as", () => {
