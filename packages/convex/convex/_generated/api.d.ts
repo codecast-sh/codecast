@@ -252,6 +252,7 @@ import type * as githubApi from "../githubApi.js";
 import type * as githubApp from "../githubApp.js";
 import type * as githubIntake from "../githubIntake.js";
 import type * as githubIssuesApi from "../githubIssuesApi.js";
+import type * as githubMissedDeliveries from "../githubMissedDeliveries.js";
 import type * as githubPrPayload from "../githubPrPayload.js";
 import type * as githubWebhooks from "../githubWebhooks.js";
 import type * as goals from "../goals.js";
@@ -1459,6 +1460,7 @@ declare const fullApi: ApiFromModules<{
   githubApp: typeof githubApp;
   githubIntake: typeof githubIntake;
   githubIssuesApi: typeof githubIssuesApi;
+  githubMissedDeliveries: typeof githubMissedDeliveries;
   githubPrPayload: typeof githubPrPayload;
   githubWebhooks: typeof githubWebhooks;
   goals: typeof goals;
