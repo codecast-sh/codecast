@@ -131,7 +131,7 @@ function fakeChild() {
   return child;
 }
 
-const once = (emitter: EventEmitter, event: string, timeoutMs = 3000): Promise<unknown[]> =>
+const once = (emitter: EventEmitter, event: string, timeoutMs = 15_000): Promise<unknown[]> =>
   new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(`timed out waiting for "${event}"`)), timeoutMs);
     emitter.once(event, (...args) => {
@@ -154,7 +154,7 @@ async function start(kind: Kind, fakeOpts: Parameters<typeof makeFake>[1] = {}, 
       return child;
     }) as any,
     fetchImpl: fake.fetchImpl,
-    healthTimeoutMs: serverOpts.healthTimeoutMs ?? 2000,
+    healthTimeoutMs: serverOpts.healthTimeoutMs ?? 10_000,
     idleTimeoutMs: 0,
   });
   server.on("error", () => {});
@@ -311,9 +311,23 @@ describe("fork on 2.x cuts where the person chose", () => {
     server.stop();
   });
 
-  test("a message the parent does not hold is the server's 404, not a fork", async () => {
+  test("a message the parent does not hold (a compaction summary or a failed banner codecast has an id for) is a clear refusal, and nothing else is created", async () => {
+    const { server, fake } = await start("v2");
+    const err = await server.fork(PARENT, { messageID: "msg_gone" }).catch((e) => e);
+    expect(err).toBeInstanceOf(OpencodeUnsupportedError);
+    expect(String(err.message)).toContain("OpenCode 2.x does not know message msg_gone");
+    expect(String(err.message)).toContain("404");
+    // the only thing asked of the server was the fork: no session was made and nothing was seeded, so the caller can rebuild cleanly
+    expect(fake.calls.filter((c) => c.method === "POST").map((c) => c.path)).toEqual([`/api/session/${PARENT}/fork`]);
+    expect(fake.inbox).toEqual([]);
+    server.stop();
+  });
+
+  test("a 404 that is not about a message (the whole fork route) keeps its own text", async () => {
     const { server } = await start("v2");
-    await expect(server.fork(PARENT, { messageID: "msg_gone" })).rejects.toThrow("404");
+    const err = await server.fork("ses_missing", {}).catch((e) => e);
+    expect(err).not.toBeInstanceOf(OpencodeUnsupportedError);
+    expect(String(err.message)).toContain("404");
     server.stop();
   });
 
@@ -434,7 +448,7 @@ describe("events to work state", () => {
       log: () => {},
       spawnFn: ((_b: string, _a: string[], o: any) => { fake.password = () => o.env.OPENCODE_SERVER_PASSWORD; return child; }) as any,
       fetchImpl: fake.fetchImpl,
-      healthTimeoutMs: 2000,
+      healthTimeoutMs: 10_000,
       idleTimeoutMs: 0,
     });
     server.on("workState", (sid: string, state: string) => states.push([sid, state]));

@@ -143,7 +143,17 @@ export const OPENCODE_V2: OpencodeDialect = {
   async fork(call, sessionId, opts) {
     // A fork lives where its parent lives: 2.x has no directory on the fork route.
     if (opts.directory) throw new OpencodeUnsupportedError("OpenCode 2.x cannot fork a session into another directory");
-    const answer = unwrap(await call<unknown>("POST", `/api/session/${encodeURIComponent(sessionId)}/fork`, opts.messageID ? { before: opts.messageID } : {}), "a fork");
+    const answer = unwrap(
+      await call<unknown>("POST", `/api/session/${encodeURIComponent(sessionId)}/fork`, opts.messageID ? { before: opts.messageID } : {}).catch((err) => {
+        // codecast's id for a message can be one OpenCode 2.x no longer holds (a compaction summary, a failed-turn banner).
+        // Say so, instead of leaving a bare 404 in the log: nothing was forked, and the caller falls back to rebuilding.
+        if (opts.messageID && (err as { status?: number }).status === 404) {
+          throw new OpencodeUnsupportedError(`OpenCode 2.x does not know message ${opts.messageID} in session ${sessionId} (it answered 404), so it could not fork before it and no fork was made`);
+        }
+        throw err;
+      }),
+      "a fork",
+    );
     const forked = sessionOf(answer, "a fork");
     // The fork's own record says where it was cut. A fork that cut somewhere else than asked is never handed back as the person's fork.
     const fork = isRecord(answer) && isRecord(answer.fork) ? answer.fork : undefined;

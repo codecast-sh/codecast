@@ -631,7 +631,7 @@ export class OpencodeServer extends EventEmitter {
     });
     if (!resp.ok) {
       const text = await resp.text().catch(() => "");
-      throw new Error(`opencode ${method} ${path} → ${resp.status} ${text.slice(0, 200)}`);
+      throw Object.assign(new Error(`opencode ${method} ${path} → ${resp.status} ${text.slice(0, 200)}`), { status: resp.status });
     }
     return (await resp.json()) as T;
   };
