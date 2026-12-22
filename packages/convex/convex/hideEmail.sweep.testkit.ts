@@ -29,14 +29,19 @@ export async function sweepWorld(opts: { hide?: boolean; coOwner?: boolean } = {
   const w = await hideWorld(opts.hide !== false);
   const ids: Record<string, any> = { users: w.mia, teams: w.team };
   const ws = `team:${w.team}`;
+  // Whose rows are being made: the hider's first (every field that names a person names her), then the viewer's own,
+  // so what a person reads about their own machines and sessions is swept with her address and her profile name in it.
+  let owner: any = w.mia;
+  const LOCAL = /^(cc_account|codex_account|claude_profile|codex_profile|opencode_profile|profile|account|account_label)$/;
   const stringFor = (k: string, table: string) =>
     k === "workspace" || new RegExp("scope_key|access_" + "key").test(k) ? ws
       : /^(share_token|token)$/.test(k) ? `tok-0001-aaaa-bbbb-${table}`
       : k === "slug" ? "slug1" : k === "owner_key" ? "ok1" : k === "short_id" ? "xx-1"
       : k === "room_key" ? ws
-      : /user_id|actor_id|author_id|assignee|created_by/.test(k) ? String(w.mia)
+      : /user_id|actor_id|author_id|assignee|created_by/.test(k) ? String(owner)
+      : LOCAL.test(k) && table ? (owner === w.mia ? "mia.cole" : "own-profile") // a profile or account named after the part before the @, which is what a machine makes of a login
       : /color/.test(k) ? "#fff"
-      : /email/.test(k) ? (table ? MIA : "nobody@none.dev") // every stored address field holds the hider's, so an answer that returns one is found; an argument is only an address somebody typed
+      : /email/.test(k) ? (table ? (owner === w.mia ? MIA : "max.viewer@example.dev") : "nobody@none.dev") // every stored address field holds the hider's, so an answer that returns one is found; an argument is only an address somebody typed
       : k === "doc_id" ? `compose:${ids.conversations ?? "x"}` : "x";
   const synth = (val: Kind | undefined, k: string, table: string, depth = 0): any => {
     switch (kindOf(val)) {
@@ -46,7 +51,7 @@ export async function sweepWorld(opts: { hide?: boolean; coOwner?: boolean } = {
       case "boolean": return !/private|hidden|deleted|archived|is_bot|dismissed/.test(k);
       case "null": return null;
       case "literal": return val!.value;
-      case "id": return ids[val!.tableName];
+      case "id": return val!.tableName === "users" ? owner : ids[val!.tableName];
       case "array": { if (depth > 4) return []; const e = synth(val!.element, k, table, depth + 1); return e === undefined ? [] : [e]; }
       case "record": return {};
       case "object": {
@@ -73,7 +78,7 @@ export async function sweepWorld(opts: { hide?: boolean; coOwner?: boolean } = {
       if (optional && SKIP_OPTIONAL.test(k)) continue;
       const r = synth(x, k, table); if (r !== undefined) o[k] = r;
     }
-    if (table === "conversations") Object.assign(o, { is_private: false, team_visibility: "full", user_id: w.mia, team_id: w.team, status: "active", updated_at: now, message_count: 3, title: "x", session_id: "sx" });
+    if (table === "conversations") Object.assign(o, { is_private: false, team_visibility: "full", user_id: owner, team_id: w.team, status: "active", updated_at: now, message_count: 3, title: "x", session_id: "sx" });
     return o;
   };
   await w.t.run((ctx: any) => ctx.db.patch(w.team, { features: Object.fromEntries(FEATURES.map((k) => [k, true])) }));
@@ -87,6 +92,28 @@ export async function sweepWorld(opts: { hide?: boolean; coOwner?: boolean } = {
     }
   }
   const filled = Object.keys(ids).length;
+  // The viewer's own rows: a second row of every table that filled, owned by the teammate who asks.
+  owner = w.max;
+  for (const t of order) {
+    if (!ids[t] || !tables[t] || SKIP(t)) continue;
+    for (const minimal of [false, true]) {
+      try { const r = rowFor(t, minimal); await w.t.run((ctx: any) => ctx.db.insert(t, r)); break; } catch { /* the minimal row */ }
+    }
+  }
+  owner = w.mia;
+  // A pooled copy of her account on the teammate's machine, under the profile name a machine derives from her login,
+  // with the decision and the session that name it, and her own machine holding the account as `mia.cole`.
+  await w.t.run(async (ctx: any) => {
+    const share = await ctx.db.insert("account_shares", { user_id: w.mia, provider: "claude", email: MIA, holder_device_id: "mia-mac", team_id: w.team, shared_at: 1 });
+    const host = await ctx.db.insert("team_hosts", { team_id: w.team, name: "Box", host_key: "hk", admin_user_id: w.ada, admin_device_id: "ada-box", admin_linux_user: "ada", platform: "linux", created_at: 1 });
+    await ctx.db.insert("team_host_members", { host_id: host, user_id: w.max, linux_user: "max", device_id: "max-box", status: "ready", requested_at: 1 });
+    const usage = { fetched_at: now, session: { percent: 10, resets_at: now + 3_600_000 } };
+    await ctx.db.insert("devices", { user_id: w.max, device_id: "max-box", last_seen: now, provider_key_pubkey: "pk", cc_recovery_ask: true,
+      cc_accounts: { active_email: MIA, active_since: now - 1000, profiles: [{ name: "pool-mia.cole", email: MIA, pool_share_id: String(share), token: { expires_at: now + 1e9 }, usage }] },
+      cc_auto_switch_state: { last_decision: { kind: "propose", at: now, target_name: "pool-mia.cole", target_email: MIA, from_email: MIA, parked_count: 1 } } });
+    await ctx.db.insert("devices", { user_id: w.mia, device_id: "mia-mac", last_seen: now, cc_accounts: { active_email: MIA, profiles: [{ name: "mia.cole", email: MIA, token: { expires_at: now + 1e9 }, usage }] } });
+    await ctx.db.insert("account_pool_copies", { share_id: share, user_id: w.max, device_id: "max-box", sealed: { provider: "claude", epk: "e", iv: "i", ct: "c" }, token_stored_at: now, pubkey: "pk", sealed_at: 1 });
+  });
   const seeded = await markerCounts(w.t); // what the fill itself put there: only more than this was stored by a function
   const former = await w.t.run((ctx: any) => ctx.db.insert("users", { name: "Former", email: "former.mate@example.dev", team_id: w.team }));
   const people: Record<Viewer, any> = { teammate: w.max, former, stranger: w.out, anon: null, hider: w.mia };

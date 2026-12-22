@@ -65,13 +65,13 @@ export const ALLOWED = new Map<string, Allowed>([
   ["accountSwitch.ts:codexResetCreditOffer", account(2)],
   ["accountSwitch.ts:completeLoginFlow", account(2)],
   ["accountSwitch.ts:enqueueMintFlow", account(3)],
-  ["accountSwitch.ts:listAccountProfiles", account(1)],
+  ["accountSwitch.ts:listAccountProfiles", account(5)], // each read through the viewer's PoolMasks: a pooled copy whose sharer hides the login reads as their name,
   ["accountSwitch.ts:recordManualRecovery", account(3)],
   ["accountSwitch.ts:recoveryDecision", account(4)],
   ["accountSwitch.ts:removeAccountProfile", account(3)],
   ["accountSwitch.ts:reportMintFlow", account(2)],
-  ["accountSwitch.ts:requestAccountSwitch", account(10)],
-  ["accountSwitch.ts:requestLoginFlow", account(3)],
+  ["accountSwitch.ts:requestAccountSwitch", account(11)], // the target the person sent, resolved back from a pooled copy's label to the real login,
+  ["accountSwitch.ts:requestLoginFlow", account(5)], // the answer names a pooled copy by its sharer when they hide the login, the daemon is sent the real one,
   ["accountSwitch.ts:spentTargetRefusal", account(6)],
   ["accountSwitch.ts:switchAheadCheck", account(7)],
   ["accountSwitch.ts:throttleContinueCheck", account(4)], // compares the owner's own logins to pick which stopped sessions may go on
@@ -233,6 +233,8 @@ export const ALLOWED = new Map<string, Allowed>([
   ["lib/personWait.ts:nameOf", name(1)],
   ["lib/personalShares.ts:ensurePersonalShares", account(1)],
   ["lib/personalShares.ts:ownTokenEmails", account(2)],
+  ["lib/poolLogins.ts:(top level)", account(7)], // the masking itself: a pooled copy's login and profile name in, the sharer's name out
+  ["lib/poolLogins.ts:poolMasks", account(5)], // reads the pooled copies of a viewer's machines and asks loginFor which logins the viewer may not read
   ["lib/recoveryPass.ts:recoveryTurns", account(3)], // kept on the owner's own recovery_passes row, which no query returns
   ["lib/replayWrites.ts:namesSomeone", tracked(1)],
   ["lib/roleRouteUp.ts:roleCardOf", row(2, "lists of project and plan rows")],
@@ -246,7 +248,7 @@ export const ALLOWED = new Map<string, Allowed>([
   ["lib/whiskEvents.ts:mailFilterAdmits", mail(1)],
   ["lib/whiskEvents.ts:parseWhiskMailEnvelope", mail(2)],
   ["lineTimeline.ts:page", tracked(1)],
-  ["lineTrial.ts:trialQuota", account(5)],
+  ["lineTrial.ts:trialQuota", account(6)], // the name goes through the viewer's PoolMasks, and only to the person who turned the trial on,
   ["liveComments.ts:notifyLiveComments", read(1, "an object with the conversation id the comment was sent to")],
   ["mailCli.ts:connectionRefusal", other(2, "the person's own mail connection address, in their own error")],
   ["managedDevices.ts:adminOverview", other(1, "the address a device's MDM profile reported when it enrolled, not a person's row: the person's own is read through the namer")],
@@ -385,7 +387,7 @@ export const ALLOWED = new Map<string, Allowed>([
   ["teamDiscovery.ts:setDiscoverable", match(2)],
   ["teamDiscovery.ts:teamsForMyDomain", match(1)],
   ["teamHosts.ts:accountGitIdentity", other(1, "the git identity a member commits under on a team machine: the person's own address when they show it, a no-reply address for one who hides it")],
-  ["teamHosts.ts:listTeamHostsFor", other(2, "the Claude login on a machine's fleet row: a flag for everyone, the address only to its own person")],
+  ["teamHosts.ts:listTeamHostsFor", split(other(3, "the Claude login on a machine's fleet row: a flag for everyone, the address only to its own person and, for a pooled copy whose sharer hides the login, as their name"), named(1))],
   ["teamHosts.ts:performJoinTeamHost", other(1, "the part before the @ names the Linux user for a person who shows their address, never for one who hides it")],
   ["teamHosts.ts:poolAccountsOf", account(2)],
   ["teamHosts.ts:poolExpected", account(2)],

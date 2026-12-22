@@ -3,5 +3,11 @@
 // fails the sweep's own test below it. A testkit (two dots), so the Convex bundler does not deploy it.
 export const KNOWN_LEAKS: string[] = [];
 
-/** The stored values that still hold it, by table and path (`*` for a position in a list). */
-export const KNOWN_STORED: string[] = [];
+/** The stored values that still hold it, by table and path (`*` for a position in a list). Label code writes these
+ *  today, and the next change moves it onto the helper. */
+export const KNOWN_STORED: string[] = [
+  "pending_messages.content",
+  "plans.entries.*.author",
+  "project_updates.author",
+  "task_comments.author",
+];
