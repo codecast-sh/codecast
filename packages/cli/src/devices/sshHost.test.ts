@@ -34,7 +34,7 @@ describe("sshRouteLines", () => {
   test("no key here: says so, names who manages it, and never offers the label as the way in", () => {
     const [saved, noKey] = sshRouteLines(facts);
     expect(saved).toContain("gives no access");
-    expect(noKey).toContain("This machine has no key for it; Main Mac manages it.");
+    expect(noKey).toContain("codecast has no key recorded for it here. An entry in ~/.ssh/config is not checked. Main Mac manages it.");
     // A label typed by hand does not make a route either.
     expect(sshRouteLines({ ...facts, saved: "box" })).toEqual(["pl1327-a: ssh box", noKey!]);
   });
@@ -66,17 +66,23 @@ describe("sshRouteLines", () => {
 
   test("a key file that is gone is said to be gone, on the managing machine as on any other", () => {
     const gone = { registered: [host], keyExists: () => false };
-    expect(route(gone)).toContain("The key file codecast saved for it is gone from this machine (/k); Main Mac manages it.");
-    expect(route({ ...gone, managedHere: true, managerName: "This Mac" })).toContain("is gone from this machine (/k), which is the one that manages it.");
+    expect(route(gone)).toContain("The key file codecast saved for it is gone from this machine (/k).");
+    expect(route({ ...gone, managedHere: true })).toContain("is gone from this machine (/k).");
+  });
+
+  test("the managing machine with no entry of its own reads as a sentence", () => {
+    expect(route({ managedHere: true })).toContain("codecast has no key recorded for it here. An entry in ~/.ssh/config is not checked. This machine manages it.");
   });
 
   test("another host's entry is no route", () => {
     const other = { ...host, id: "i-2" };
-    expect(route({ registered: [other], checkHosts: [other] })).toContain("no key for it");
+    expect(route({ registered: [other], checkHosts: [other] })).toContain("no key recorded for it");
   });
 
-  test("this machine, and a machine that is no cloud host, claim nothing about keys", () => {
+  test("this machine says so, and a machine that is no cloud host never lets its label pass for a working route", () => {
     expect(route({ isSelf: true })).toBe("That is this machine.");
-    expect(sshRouteLines({ ...facts, cloudHost: null })).toHaveLength(1);
+    expect(sshRouteLines({ ...facts, saved: "Main-Mac", cloudHost: null })).toEqual([
+      "pl1327-a: ssh Main-Mac", "codecast keeps no key record for this machine, so it cannot say whether ssh to it works from here.",
+    ]);
   });
 });

@@ -405,7 +405,7 @@ export function registerDevicesCommand(program: Command): void {
 
   devices
     .command("ssh-host <device> [host]")
-    .description("How to reach a machine over ssh, for attach commands: no host prints the saved one and whether this machine has a key for it, a host sets it, --clear removes it; an admin may set a team agent box's")
+    .description("How to reach a machine over ssh, for attach commands: no host prints the saved one and whether codecast has a key for it here, a host sets it, --clear removes it; an admin may set a team agent box's")
     .option("--clear", "Remove the saved ssh host")
     .action(async (needle: string, host: string | undefined, o: { clear?: boolean }) => {
       const intent = sshHostIntent(host, o);

@@ -65,8 +65,8 @@ export function sshRouteLines(f: SshRouteFacts): string[] {
   if (f.checkHosts.some((h) => isIt(h) && hasKey(h))) {
     return [saved, `This machine has a key for it that cast check put there for typechecks only. Using it for anything else is a person's choice: ask them. ${withoutSsh}`];
   }
-  if (!host && !f.cloudHost) return [saved];
-  const missing = host?.keyPath ? `The key file codecast saved for it is gone from this machine (${host.keyPath})` : "This machine has no key for it";
-  const holder = f.managedHere ? ", which is the one that manages it" : f.managerName ? `; ${f.managerName} manages it` : "; another machine manages it";
-  return [saved, `${missing}${holder}. Letting this machine in is a person's choice: ask them, and never push a key of your own with an AWS login. ${withoutSsh}`];
+  if (!host && !f.cloudHost) return [saved, "codecast keeps no key record for this machine, so it cannot say whether ssh to it works from here."];
+  const missing = host?.keyPath ? `The key file codecast saved for it is gone from this machine (${host.keyPath}).` : "codecast has no key recorded for it here.";
+  const manager = f.managedHere ? "This machine manages it." : f.managerName ? `${f.managerName} manages it.` : "Another machine manages it.";
+  return [saved, `${missing} An entry in ~/.ssh/config is not checked. ${manager} If you have no way in, letting this machine in is a person's choice: ask them, and never push a key of your own with an AWS login. ${withoutSsh}`];
 }
