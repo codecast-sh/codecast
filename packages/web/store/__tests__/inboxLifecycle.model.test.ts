@@ -135,6 +135,10 @@ function projectableRow(f: Facts): ProjectableInboxRow {
     updated_at: f.updatedAt,
     message_count: f.msgs,
     has_pending_messages: f.queued,
+    // Every send in this model is the person's own, so the queue is theirs
+    // (lib/queueWait.ts): a pin never holds over it.
+    pending_since: f.queued ? f.updatedAt : null,
+    person_waiting_since: f.queued ? f.updatedAt : null,
     inbox_stashed_at: f.stashedAt,
     inbox_pinned_at: f.pinnedAt,
     inbox_snoozed_until: f.snoozedUntil,
