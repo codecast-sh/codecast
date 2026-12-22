@@ -87,5 +87,5 @@ export function lostStamp(ext: any, args: { fields: string[]; built?: { lease?: 
 
 /** What a read that rewrites `external` keeps of the push in progress. */
 export function pushStateOf(prev: any) {
-  return { push_lease: prev?.push_lease, push_fields: prev?.push_fields, push_queued: prev?.push_queued };
+  return { push_lease: prev?.push_lease, push_fields: prev?.push_fields, push_queued: prev?.push_queued, push_after_lift: prev?.push_after_lift };
 }

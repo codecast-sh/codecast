@@ -49,7 +49,7 @@ import {
   canonicalLabels,
   canonicalTitle,
   isRestrictedIssue,
-  labelsOfSeen,
+  digestsOfSeen,
   labelsSeen,
   normalizeJiraComment,
   normalizeJiraIssue,
@@ -176,7 +176,10 @@ export const jiraAdapter: IssueProviderAdapter = {
     // A field a push has in flight shows a value the read cannot judge. A field Jira still holds as we last saw it (or as our push
     // wrote it) brings nothing new: ours stays, the one a refused push could not send, the one a failed push waits to send, the status
     // an In review that the workflow cannot hold stands on. Once Jira's moves it applies, as on Kaneo, whoever else edited the field.
-    return dropUnmoved(diff, task, issue);
+    const applied = dropUnmoved(diff, task, issue);
+    // The read that lifts a level: a label a person put on the task while it was restricted stays next to Jira's, and is pushed after.
+    if (task.external?.restricted && applied.labels !== undefined) applied.labels = [...new Set([...issue.labels, ...(task.labels ?? [])])];
+    return applied;
   },
 
   // Jira's description now stands on the task, so the two no longer differ and the note that said they do goes.
@@ -235,11 +238,11 @@ export const jiraAdapter: IssueProviderAdapter = {
       // Only what was added or removed since we last saw Jira's set goes out, so a label someone added there meanwhile is not taken off.
       // A task with no record has only what Jira shows now to compare with.
       const heldNow = (Array.isArray(head?.fields?.labels) ? head.fields.labels : []).filter((l: unknown): l is string => typeof l === "string");
-      const base = new Set<string>(ext.seen?.labels !== undefined ? labelsOfSeen(ext.seen.labels) : heldNow);
+      const known = ext.seen?.labels !== undefined ? digestsOfSeen(ext.seen.labels) : new Set(heldNow.map(textHash));
       const ours = new Set(canonicalLabels(info.labels));
-      const add = [...ours].filter((l) => !base.has(l));
-      const remove = [...base].filter((l) => !ours.has(l));
-      if (add.length > 0 || remove.length > 0) update = { labels: [...add.map((l) => ({ add: l })), ...remove.map((l) => ({ remove: l }))] };
+      const add = [...ours].filter((l) => !known.has(textHash(l)));
+      const remove = heldNow.filter((l: string) => known.has(textHash(l)) && !ours.has(l));
+      if (add.length > 0 || remove.length > 0) update = { labels: [...add.map((l) => ({ add: l })), ...remove.map((l: string) => ({ remove: l }))] };
       // What WE hold, not what Jira holds now: a label someone added there is then news to the next read, which brings it in, and
       // the next edit of ours leaves it alone instead of taking it off as a label we dropped.
       seen.labels = labelsSeen([...ours]);

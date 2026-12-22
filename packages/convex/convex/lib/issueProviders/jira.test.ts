@@ -5,7 +5,7 @@ import { createHmac } from "node:crypto";
 import { OutboundUrlError } from "../outboundUrlGuard";
 import { jiraAdapter } from "./jira";
 import { JiraApiError } from "./jiraApi";
-import { canonicalDescription, normalizeJiraIssue, textHash } from "./jiraMapping";
+import { canonicalDescription, labelsSeen, normalizeJiraIssue, textHash } from "./jiraMapping";
 import { CONN, adf, alive, fakeJira, issue, sid, transition, type JiraCall } from "./jira.testkit";
 import type { NewTaskInfo, TaskPushInfo } from "./types";
 
@@ -45,7 +45,7 @@ describe("pushTask", () => {
     const jira = play();
     const out = await jiraAdapter.pushTask({}, CONN, info({ title: "Fix\nthe sync", description: "Some **bold** words", labels: ["needs review", "bug"] }), new Set(["title", "description", "labels"]));
     // A push says what Jira holds of each field it wrote (docs S14), so the read that follows is no edit.
-    expect(out).toEqual({ pushed: true, seen: { title: textHash("Fix the sync"), description: textHash(canonicalDescription("Some **bold** words")), labels: "bug needs-review" } });
+    expect(out).toEqual({ pushed: true, seen: { title: textHash("Fix the sync"), description: textHash(canonicalDescription("Some **bold** words")), labels: labelsSeen(["bug", "needs-review"]) } });
     expect(writes(jira)).toEqual(["PUT /issue/10001"]);
     const body = jira.calls.find((c) => c.method === "PUT")!.body;
     const fields = body.fields;

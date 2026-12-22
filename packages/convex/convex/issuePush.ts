@@ -15,6 +15,16 @@ export async function handOff(ctx: any, taskId: any, next: { lease: number; fiel
   await ctx.scheduler.runAfter(0, internal.issueSync.pushTask, { task_id: taskId, fields: next.fields, lease: next.lease });
 }
 
+/** A push of a restricted task: nothing is sent, and what was asked for waits for the lift (lib/issueRestricted `afterLift`). */
+export const holdForLift = internalMutation({
+  args: { task_id: v.id("tasks"), fields: v.array(v.string()) },
+  handler: async (ctx, args) => {
+    const task = await ctx.db.get(args.task_id);
+    if (!task?.external?.restricted) return;
+    await ctx.db.patch(args.task_id, { external: { ...task.external, push_after_lift: [...new Set([...(task.external.push_after_lift ?? []), ...args.fields])] } });
+  },
+});
+
 /** Take the task's lease, or leave `fields` queued behind the push that holds it. */
 export const begin = internalMutation({
   args: { task_id: v.id("tasks"), fields: v.array(v.string()), claim: v.optional(v.number()) },

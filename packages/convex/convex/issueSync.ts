@@ -29,7 +29,8 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { issueProviderValidator, issueSyncSourceKindValidator } from "./issueSyncSchema";
 import { handOff, pushInOrder, pushStateOf, pushesInOrder, retryPush, stampLost, withPending } from "./issuePush";
 import { beginPush } from "./lib/pushLease";
-import { readWrote, redactRestricted } from "./lib/issueRestricted";
+import { linkedFieldTs, pushedAfterCreate } from "./lib/issueCreate";
+import { afterLift, keepReplaced, readWrote, redactRestricted, restrictionAfter } from "./lib/issueRestricted";
 import {
   kindFromDiff,
   normalizeGithubComment,
@@ -229,8 +230,7 @@ function externalFor(
     // it (stampPushed): an inbound proves the provider can reach us, not that
     // our write reached the provider, and wiping it here would both hide the
     // failure and cost a write on every reconcile that saw the issue.
-    // A deletion of an issue that was restricted leaves it restricted: nothing it held comes back with the deletion.
-    ...(issue.deleted && prev?.restricted ? { restricted: true, restricted_at: prev.restricted_at } : {}),
+    ...restrictionAfter(issue, prev),
     last_error: issue.clears_error && prev?.last_error?.includes(issue.clears_error) ? undefined : prev?.last_error,
   };
 }
@@ -539,7 +539,8 @@ export async function applyRemoteInner(ctx: any, args: ApplyArgs) {
   let task = await taskByExternal(ctx, issue.provider, issue.id, source?.workspace);
   // An issue under a security level is no issue of the team's to read: one not held is not imported, one held is taken out and left.
   if (issue.restricted && !issue.deleted) {
-    if (task) await redactRestricted(ctx, task, issue.remote_updated_at, now);
+    // A read that was fetched before the level was lifted (or at that time) is older news than the lift.
+    if (task && issue.remote_updated_at > (task.external?.lifted_at ?? 0)) await redactRestricted(ctx, task, issue.remote_updated_at, now);
     return { skipped: "restricted" };
   }
   // A read that was fetched before the level was set (or at that same time) is older news than what was taken out.
@@ -693,7 +694,7 @@ async function updateTaskFromIssue(
 
   const external = {
     ...externalFor(issue, source, now, task.external),
-    ...optional("from_jira", readWrote(issue.provider, task.external?.from_jira, { title: diff.title, description: diff.description, labels: diff.labels })),
+    ...optional("from_jira", readWrote(issue.provider, task.external?.from_jira, { title: diff.title, description: diff.description, labels: diff.labels }, task.labels ?? [])),
   };
   if (Object.keys(diff).length === 0 && externalFacts(external) === externalFacts(task.external)) {
     return diff;
@@ -713,7 +714,9 @@ async function updateTaskFromIssue(
   const fields = ([...(["status", "title", "assignee", "priority"] as const), ...traced] as const).filter((f) => diff[f] !== undefined);
   await recordTaskChange(ctx, task._id, SYNC, fields.map((f): TaskFieldChange => [f, task[f], diff[f]]), now);
   await ctx.db.patch(task._id, patch);
+  if (issue.provider === "jira") await keepReplaced(ctx, task, diff, now);
   if (movesCriticalPath(task, patch)) await linkedTaskMoved(ctx, task, patch);
+  if (task.external?.restricted && !issue.deleted) await afterLift(ctx, task, await ctx.db.get(task._id), diff);
 
   if (diff.status && task.plan_id) {
     await recalcPlanProgress(ctx, task.plan_id, task._id, diff.status);
@@ -824,7 +827,10 @@ export const pushTask = internalAction({
   args: { task_id: v.id("tasks"), fields: v.array(v.string()), lease: v.optional(v.number()), attempt: v.optional(v.number()), since: v.optional(v.number()) },
   handler: async (ctx, args): Promise<PushResult> => {
     const info: any = await ctx.runQuery(internal.issueSync.taskPushContext, { task_id: args.task_id });
-    if (!info) return { skipped: "no_external" };
+    if (!info) {
+      await ctx.runMutation(internal.issuePush.holdForLift, { task_id: args.task_id, fields: args.fields });
+      return { skipped: "no_external" };
+    }
     return pushesInOrder(info.external.provider) ? await pushInOrder<PushResult>(ctx, args, pushNow) : await pushNow(ctx, args, info);
   },
 });

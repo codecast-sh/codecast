@@ -301,7 +301,7 @@ export type DiffableTask = {
   priority?: string;
   assignee?: string;
   labels?: string[];
-  external?: { field_ts?: Record<string, number>; assignee_label?: string; seen?: Record<string, string>; gone?: boolean };
+  external?: { field_ts?: Record<string, number>; assignee_label?: string; seen?: Record<string, string>; gone?: boolean; restricted?: boolean };
 };
 
 /** Does the provider show anyone on the issue at all? */

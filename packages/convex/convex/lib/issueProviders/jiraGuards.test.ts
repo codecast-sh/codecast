@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { jiraAdapter } from "./jira";
 import { myself } from "./jiraApi";
-import { canonicalDescription, textHash } from "./jiraMapping";
+import { canonicalDescription, labelsSeen, textHash } from "./jiraMapping";
 import { CONN, adf, alive, fakeJira, issue, sid, type JiraCall } from "./jira.testkit";
 import type { NewTaskInfo, TaskPushInfo } from "./types";
 
@@ -116,7 +116,7 @@ describe("an issue created at Jira is never lost", () => {
     expect(out.then).toEqual(["status"]);
     expect(jira.calls.map((c) => `${c.method} ${c.path.replace("/rest/api/3", "")}`).filter((c) => !c.endsWith("/myself"))).toEqual(["GET /project/10000", "POST /issue"]);
     // What the create wrote is what the task has seen there, so the first read is no edit.
-    expect(out.issue.seen).toMatchObject({ title: textHash("New thing"), labels: "x" });
+    expect(out.issue.seen).toMatchObject({ title: textHash("New thing"), labels: labelsSeen(["x"]) });
     // A status of "open" is what a new issue has: nothing is left to push.
     const open: any = await jiraAdapter.createIssue({}, CONN, source, fresh({ status: "open" }));
     expect(open.then).toBeUndefined();

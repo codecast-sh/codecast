@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } f
 import { internal } from "./_generated/api";
 import { dropUnmoved } from "./lib/issueMapping";
 import { pushesInOrder } from "./lib/pushLease";
-import { canonicalDescription, textHash } from "./lib/issueProviders/jiraMapping";
+import { canonicalDescription, labelsSeen, textHash } from "./lib/issueProviders/jiraMapping";
 import { adf, alive, fakeJira, issue, transition } from "./lib/issueProviders/jira.testkit";
 import { KEY, NOW, jt, world } from "./jira.world.testkit";
 import { settle } from "./jira.settle.testkit";
@@ -107,7 +107,7 @@ describe("a push records what Jira holds, and the first read does too", () => {
     const seen = (await row()).external.seen;
     expect(seen.title).toBe(textHash("Renamed"));
     expect(seen.status).toBe("s-31");
-    expect(seen.labels).toBe("bug");
+    expect(seen.labels).toBe(labelsSeen(["bug"]));
     expect(j.state.accepted.sort()).toEqual(["labels", "status", "title"]);
   });
 
@@ -381,7 +381,7 @@ describe("labels go out as what was added and what was removed since Jira was la
     expect(j.state.puts[0].update.labels).toEqual([{ add: "bug" }, { remove: "old" }]);
     expect(j.state.fields.labels.sort()).toEqual(["bug", "from-jira"]);
     // What is recorded is what we hold, so Jira's extra label is news to the next read, which brings it in.
-    expect((await row()).external.seen.labels).toBe("bug");
+    expect((await row()).external.seen.labels).toBe(labelsSeen(["bug"]));
     setSystemTime(Date.now() + 60_000);
     await w.apply(a.source, issue({}, { labels: ["bug", "from-jira"], updated: jt(Date.now()) }));
     expect((await row()).labels.sort()).toEqual(["bug", "from-jira"]);

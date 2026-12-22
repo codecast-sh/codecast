@@ -31,10 +31,13 @@ export function textHash(text: string): string {
   return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(16);
 }
 
-/** What `seen.labels` holds: the label set, sorted. A label has no spaces in Jira, so a space tells them apart. */
-export const labelsSeen = (labels: readonly string[]): string => [...new Set(labels)].sort().join(" ");
-/** The set `labelsSeen` wrote. */
-export const labelsOfSeen = (seen: string): string[] => seen.split(" ").filter(Boolean);
+/**
+ * What `seen.labels` holds: a digest of each label, sorted. The record compares sets and never keeps the names, so a label of an
+ * issue that is later restricted is nowhere in plain text (docs S14).
+ */
+export const labelsSeen = (labels: readonly string[]): string => [...new Set(labels.map(textHash))].sort().join(" ");
+/** The digests `labelsSeen` wrote. */
+export const digestsOfSeen = (seen: string | undefined): Set<string> => new Set((seen ?? "").split(" ").filter(Boolean));
 
 /** The note a task carries when its issue could not be read: a good read of the issue takes it away. */
 export const UNREADABLE_NOTE = "Jira says this issue is not there for this account";

@@ -40,6 +40,10 @@ export const taskExternalValidator = v.object({
   restricted_at: v.optional(v.number()),
   /** Per content field, a digest of what the last read of the issue wrote there: what a restriction takes out (lib/issueRestricted). */
   from_jira: v.optional(v.record(v.string(), v.string())),
+  /** The time of the read that lifted the level: a restricted read of the same time or before cannot take it back. */
+  lifted_at: v.optional(v.number()),
+  /** The fields that waited to be pushed when the level was set, or were edited under it: pushed once it is lifted. */
+  push_after_lift: v.optional(v.array(v.string())),
   push_fields: v.optional(v.array(v.string())),
   push_queued: v.optional(v.array(v.string())),
   assignee_label: v.optional(v.string()),
