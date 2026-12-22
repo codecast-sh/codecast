@@ -3,82 +3,98 @@
 //
 //   decision → its task (filed from a session, a call, or by hand)
 //            → the session the task was filed from, else the session that asked
-//            → up through every parent that spawned it, to the first session a person drove
-//            → the last thing that person typed there before the work began.
+//            → up through whatever started it (lib/originatorChain), to the first session a person typed in
+//            → the last thing they typed there before the work began.
 //
-// Every read is bounded: a few gets per hop, at most MAX_HOPS hops, and the
-// prompt index (only rows a person could have typed) read lazily until the
-// first typed row. A batch shares one memo, so cards under one lead read its
-// prompts once. Text is read only from what the viewer may open: a
-// conversation (canAccessConversation), a call (canReadCall), a task's body
-// (canAccessTask).
+// A person's words are the ones the send log holds (user_sends, lib/userSend):
+// it names each message a person wrote and leaves out what a program sent in
+// their name. Text is read only from what the viewer may open: a conversation
+// (canAccessConversation), a call (canReadCall), a task's body (canAccessTask).
 
-import type { Id } from "../_generated/dataModel";
+import type { Doc, Id } from "../_generated/dataModel";
 import { canAccessConversation, canAccessTask } from "./access";
 import { canReadCall } from "./callReadAccess";
-import { isUserMessageNoise, ownText } from "./userSend";
-import { isNavigableUserMessage, stripContextTags } from "../userMessagesFilter";
-import { stripPastedContent } from "@codecast/shared/contracts";
+import { chainLoader, walkOriginatorChain, type ChainHop, type ChainStop } from "./originatorChain";
+import { classifyUserSend, isProgramLaunched, isUserMessageNoise, sendQueuedBy, sendText } from "./userSend";
+import { isRunLog, stripPastedContent } from "@codecast/shared/contracts";
 import { ORIGIN_TEXT_CAP, type DecisionOrigin, type DecisionOriginHop, type DecisionOriginRaw } from "@codecast/shared/contracts/decisionOrigin";
 
 type Ctx = { db: any };
+type Conv = Doc<"conversations">;
 
-const MAX_HOPS = 6;
-/** Prompt rows read looking for the person's words before a moment. */
-const PROMPT_SCAN = 30;
+/** Rows read looking for the person's words in one session. */
+const SCAN = 30;
 
 const cap = (s: string) => (s.length > ORIGIN_TEXT_CAP ? { text: s.slice(0, ORIGIN_TEXT_CAP), truncated: true as const } : { text: s });
 
-/** The session this one came from: the one that launched it, or the one it carries on after an agent switch. */
-function cameFrom(c: any): Id<"conversations"> | null {
-  return (c?.spawned_by_conversation_id ?? c?.parent_conversation_id ?? null) as Id<"conversations"> | null;
-}
+/** A session that carries on another's work for the same person: an agent switch, a plan handed to a fresh session, a fork. */
+const carriesOn = (c: Conv) => c.parent_message_uuid === "agent-switch" || c.parent_message_uuid === "plan-handoff" || !!c.forked_from;
 
-/** Whether a program started the session. An agent switch (`cast switch`) points at the session it carries on, so it
- *  is launched only when that one was: its copied history then opens with a brief, else with a person's words. */
-async function isLaunched(ctx: Ctx, conv: any): Promise<boolean> {
-  let c = conv;
-  for (let i = 0; i < MAX_HOPS && c?.parent_message_uuid === "agent-switch" && c.parent_conversation_id; i++) c = await ctx.db.get(c.parent_conversation_id);
-  return !!cameFrom(c);
-}
+/** Claude Code opens a handed-off plan's session with the plan itself. */
+const PLAN_OPENER = "Implement the following plan";
 
-/** A person's own words in a prompt row, or null when a program or the harness wrote it. */
-function typedText(m: any): string | null {
-  if (m.role !== "user" || m.is_encrypted || m.queued === "program") return null;
-  if (m.tool_results?.length) return null;
-  const content: string = m.content ?? "";
-  if (!isNavigableUserMessage(m) || isUserMessageNoise(content)) return null;
-  const own = stripPastedContent(stripContextTags(ownText(content))).trim();
-  return own || null;
-}
+type Words = { user_id: Id<"users">; text: string; at: number; message_id: Id<"messages"> };
+/** A person's words, null when there are none, or "capped" when the read stopped before it could say. */
+type Found = Words | null | "capped";
 
-/** A person's words, null when the conversation has none, or "capped" when the scan stopped before it could say. */
-type Words = { m: any; text: string } | null | "capped";
-
-/** The first typed row in one direction of the prompt index, read one row at a time and never past PROMPT_SCAN. */
-async function firstTyped(q: AsyncIterable<any>): Promise<Words> {
+async function firstOf(rows: AsyncIterable<any>, read: (row: any) => Words | null | Promise<Words | null>): Promise<Found> {
   let n = 0;
-  for await (const m of q) {
-    const text = typedText(m);
-    if (text) return { m, text };
-    if (++n >= PROMPT_SCAN) return "capped";
+  for await (const row of rows) {
+    const words = await read(row);
+    if (words) return words;
+    if (++n >= SCAN) return "capped";
   }
   return null;
 }
 
-/** A conversation's prompt rows, those a person could have typed, by time. */
-function promptRange(ctx: Ctx, conv: any, bound: (q: any) => any = (q) => q) {
-  return conv.nav_prompts_indexed_at !== undefined
+/** The send log's words, nearest first. A picked option is an answer, not something the person typed. */
+const logged = (ctx: Ctx, conv: Conv, order: "asc" | "desc", bound: (q: any) => any): Promise<Found> =>
+  firstOf(ctx.db.query("user_sends").withIndex("by_conversation_timestamp", (q: any) => bound(q.eq("conversation_id", conv._id))).order(order), (s: Doc<"user_sends">) => {
+    const text = s.decision?.picked ? "" : stripPastedContent(s.text).trim();
+    return text ? { user_id: s.user_id, text, at: s.timestamp, message_id: s.message_id } : null;
+  });
+
+/**
+ * What a person typed at the terminal of a session the log takes for a program's (lib/userSend isProgramLaunched):
+ * one that carries theirs on, or their own that ran a workflow. A message that came through the queue is the log's to
+ * name, and a copied history is the first session's.
+ */
+async function atTerminal(ctx: Ctx, conv: Conv, order: "asc" | "desc", after: number, until: number): Promise<Found> {
+  const from = conv.fork_status ? Math.max(after, conv._creationTime) : after;
+  if (until <= from) return null;
+  const bound = (q: any) => q.gt("timestamp", from).lte("timestamp", until);
+  const rows = conv.nav_prompts_indexed_at !== undefined
     ? ctx.db.query("messages").withIndex("by_conversation_nav_prompt", (q: any) => bound(q.eq("conversation_id", conv._id).eq("nav_prompt", true)))
     : ctx.db.query("messages").withIndex("by_conversation_role_timestamp", (q: any) => bound(q.eq("conversation_id", conv._id).eq("role", "user")));
+  return firstOf(rows.order(order), async (m: Doc<"messages">) => {
+    if (m.client_id || m.from_user_id || m.is_encrypted || !m.content) return null;
+    if (isUserMessageNoise(m.content) || m.content.trimStart().startsWith(PLAN_OPENER)) return null;
+    const send = classifyUserSend(conv, m);
+    if (!send || (await sendQueuedBy(ctx, conv._id, null, m, m.timestamp))) return null;
+    const text = stripPastedContent(sendText(m.content).text).trim();
+    return text ? { user_id: send.user_id, text, at: m.timestamp, message_id: m._id } : null;
+  });
 }
 
-/** The last thing a person typed in a conversation at or before `before`, else the first thing typed by `until`.
- *  A capped look back says so: older words may stand behind it, so later ones are not known to be the start. */
-async function personWords(ctx: Ctx, conv: any, before: number, until: number): Promise<Words> {
-  const back = await firstTyped(promptRange(ctx, conv, (q) => q.lte("timestamp", before)).order("desc"));
+/** The last thing a person typed in a session by `before`, else the first by `until`. */
+async function personWords(ctx: Ctx, conv: Conv, launched: boolean, before: number, until: number): Promise<Found> {
+  const terminal = !launched && (isProgramLaunched(conv) || carriesOn(conv));
+  const pick = (a: Found, b: Found, later: boolean): Found => {
+    if (!a || a === "capped") return b && b !== "capped" ? b : a ?? b;
+    if (!b || b === "capped") return a;
+    return a.at > b.at === later ? a : b;
+  };
+  const back = pick(
+    await logged(ctx, conv, "desc", (q) => q.lte("timestamp", before)),
+    terminal ? await atTerminal(ctx, conv, "desc", 0, before) : null,
+    true,
+  );
   if (back || until <= before) return back;
-  return firstTyped(promptRange(ctx, conv, (q) => q.gt("timestamp", before).lte("timestamp", until)).order("asc"));
+  return pick(
+    await logged(ctx, conv, "asc", (q) => q.gt("timestamp", before).lte("timestamp", until)),
+    terminal ? await atTerminal(ctx, conv, "asc", before, until) : null,
+    false,
+  );
 }
 
 async function nameOf(ctx: Ctx, userId: Id<"users"> | undefined): Promise<string | undefined> {
@@ -87,16 +103,63 @@ async function nameOf(ctx: Ctx, userId: Id<"users"> | undefined): Promise<string
   return u ? (u.name ?? u.github_username ?? u.email?.split("@")[0]) : undefined;
 }
 
-/** A conversation's newest prompt rows, newest first, read once per batch; `whole` when they are all it has. */
-type Recent = { rows: Array<{ m: any; text: string | null }>; whole: boolean };
+/** A session and what started it, up to the first with nothing above it; `launched[i]` when a program started hop i. */
+type Walk = { hops: ChainHop<Conv>[]; launched: boolean[]; stopped?: ChainStop };
 
-/** One batch's shared reads: each decision's origin by (task, asking session, moment), and each conversation's newest prompts,
- *  so cards from many workers under one lead read the lead's prompts once whatever moment each one asks about. */
-export type OriginMemo = { origins: Map<string, Promise<DecisionOrigin>>; recent: Map<string, Promise<Recent>>; scans: number };
-export const newOriginMemo = (): OriginMemo => ({ origins: new Map(), recent: new Map(), scans: 0 });
+/** One batch's shared reads: each origin by (task, asking session, moment), and each session's walk, which cards of
+ *  one session or one lead share. */
+export type OriginMemo = { origins: Map<string, Promise<DecisionOrigin>>; walks: Map<string, Promise<Walk | null>> };
+export const newOriginMemo = (): OriginMemo => ({ origins: new Map(), walks: new Map() });
+
+/** Whether a program started the session, by its own links. The pointer to a run a person's session started itself
+ *  (the Workflow tool) and to a parent a person dragged it under later are not launches. */
+async function launchedHere(ctx: Ctx, conv: Conv): Promise<boolean> {
+  if (isRunLog(conv)) return true;
+  const run = conv.workflow_run_id ? await ctx.db.get(conv.workflow_run_id) : null;
+  const ranItself = !!run && String(run.primary_conversation_id) === String(conv._id);
+  return isProgramLaunched({
+    ...conv,
+    ...(carriesOn(conv) || conv.adopted_at ? { parent_conversation_id: undefined } : {}),
+    ...(ranItself ? { workflow_run_id: undefined } : {}),
+  });
+}
+
+/** The walk up from a session, read whole whoever asks; what the viewer may read is decided per hop by the caller. */
+function walkOf(ctx: Ctx, id: Id<"conversations">, memo: OriginMemo): Promise<Walk | null> {
+  const key = String(id);
+  let walk = memo.walks.get(key);
+  if (!walk) {
+    walk = (async (): Promise<Walk | null> => {
+      const base = chainLoader<Conv>(ctx, async () => true);
+      // A parent a person dragged the session under did not start it.
+      const load = async (cid: string) => {
+        const c = await base.conversation(cid);
+        return c?.adopted_at ? { ...c, parent_conversation_id: undefined } : c;
+      };
+      const start = await load(key);
+      if (!start) return null;
+      const { hops, stopped } = await walkOriginatorChain<Conv>({ ...base, conversation: load }, start);
+      const launched: boolean[] = [];
+      // One that carries a session on is a program's when that one was.
+      for (let i = hops.length - 1; i >= 0; i--) launched[i] = (await launchedHere(ctx, hops[i].conversation)) || (carriesOn(hops[i].conversation) && !!launched[i + 1]);
+      return { hops, launched, ...(stopped ? { stopped } : {}) };
+    })();
+    memo.walks.set(key, walk);
+  }
+  return walk;
+}
+
+/** When a session's work left the one above it: the trigger or run that started it was made, the fork was cut, else the session began. */
+async function leftAt(ctx: Ctx, { conversation: c, link }: ChainHop<Conv>): Promise<number> {
+  const made = link === "agent_task" ? c.agent_task_id : link === "workflow_run" ? c.workflow_run_id : undefined;
+  const at = made ? (await ctx.db.get(made))?._creationTime : link === "forked_from" ? c.fork_cutoff_timestamp : undefined;
+  return Math.min(at ?? c._creationTime, c._creationTime);
+}
+
+type Row = { task_id?: Id<"tasks">; conversation_id: Id<"conversations">; created_at: number };
 
 /** The decision's origin, memoized per (task, asking session, moment): two cards of one session can follow different words. */
-export function decisionOrigin(ctx: Ctx, row: { task_id?: Id<"tasks">; conversation_id: Id<"conversations">; created_at: number }, viewerId: Id<"users">, memo: OriginMemo = newOriginMemo()): Promise<DecisionOrigin> {
+export function decisionOrigin(ctx: Ctx, row: Row, viewerId: Id<"users">, memo: OriginMemo = newOriginMemo()): Promise<DecisionOrigin> {
   const key = `${row.task_id ?? ""}|${row.conversation_id}|${row.created_at}`;
   const hit = memo.origins.get(key);
   if (hit) return hit;
@@ -105,28 +168,11 @@ export function decisionOrigin(ctx: Ctx, row: { task_id?: Id<"tasks">; conversat
   return p;
 }
 
-/** The person's words at `before` in a conversation, answered from its newest prompts (read once per batch); only a
- *  moment older than that window reads the index again, and then lazily, stopping at the first typed row. */
-async function wordsOnce(ctx: Ctx, conv: any, before: number, until: number, memo: OriginMemo): Promise<Words> {
-  const key = String(conv._id);
-  let recent: Promise<Recent> | undefined = memo.recent.get(key);
-  if (!recent) {
-    memo.scans++;
-    recent = promptRange(ctx, conv).order("desc").take(PROMPT_SCAN).then((ms: any[]): Recent => ({ rows: ms.map((m) => ({ m, text: typedText(m) })), whole: ms.length < PROMPT_SCAN }));
-    memo.recent.set(key, recent!);
-  }
-  const { rows, whole }: Recent = await recent!;
-  const at = rows.find((r) => r.text && r.m.timestamp <= before);
-  if (at) return { m: at.m, text: at.text! };
-  if (!whole) return personWords(ctx, conv, before, until);
-  // The window is the whole history and nothing was typed by the moment: the first thing typed after it, up to `until`.
-  for (let i = rows.length - 1; i >= 0; i--) if (rows[i].text && rows[i].m.timestamp > before && rows[i].m.timestamp <= until) return { m: rows[i].m, text: rows[i].text! };
-  return null;
-}
+const sessionHop = (conv: Conv, launched: boolean, readable: boolean): DecisionOriginHop =>
+  ({ kind: "session", conversation_id: String(conv._id), title: readable ? conv.title : undefined, launched, readable });
 
-async function resolve(ctx: Ctx, row: { task_id?: Id<"tasks">; conversation_id: Id<"conversations">; created_at: number }, viewerId: Id<"users">, memo: OriginMemo): Promise<DecisionOrigin> {
-  const hops: DecisionOriginHop[] = [];
-  const task = row.task_id ? await ctx.db.get(row.task_id) : null;
+async function resolve(ctx: Ctx, row: Row, viewerId: Id<"users">, memo: OriginMemo): Promise<DecisionOrigin> {
+  const task: Doc<"tasks"> | null = row.task_id ? await ctx.db.get(row.task_id) : null;
   const taskHop: DecisionOriginHop | null = task ? { kind: "task", short_id: task.short_id, title: task.title, source: task.source } : null;
 
   // A task filed from a call: the call is where it started. A call is its creator's until shared (canReadCall), so a
@@ -143,56 +189,46 @@ async function resolve(ctx: Ctx, row: { task_id?: Id<"tasks">; conversation_id: 
   }
 
   // The session the work began in: the one the task was filed from, else the one that asked.
-  let convId: Id<"conversations"> | null = (task?.created_from_conversation as Id<"conversations"> | undefined) ?? row.conversation_id;
+  const filedFrom = task?.created_from_conversation as Id<"conversations"> | undefined;
+  const walk = await walkOf(ctx, filedFrom ?? row.conversation_id, memo);
   let before = task ? task._creationTime : row.created_at;
   let raw: DecisionOriginRaw | null = null;
-  // The search stopped at a limit (hops, or a scan cap) rather than at the chain's start.
-  let exhausted = false;
-  const chain: DecisionOriginHop[] = [];
-  const seen = new Set<string>();
-  for (let i = 0; convId && i < MAX_HOPS && !seen.has(String(convId)); i++) {
-    seen.add(String(convId));
-    const conv = await ctx.db.get(convId);
-    if (!conv) break;
+  // The search stopped at a limit (the walk's depth, a scan's cap) rather than at the chain's start.
+  let exhausted = walk?.stopped === "depth_cap";
+  const hops: DecisionOriginHop[] = [];
+  for (const [i, hop] of (walk?.hops ?? []).entries()) {
+    const conv = hop.conversation;
     const readable = await canAccessConversation(ctx, viewerId, conv);
-    const parent = cameFrom(conv);
-    const launched = await isLaunched(ctx, conv);
-    chain.unshift({ kind: "session", conversation_id: String(conv._id), title: readable ? conv.title : undefined, launched, readable });
-    if (!readable) break;
-    // A program started this session, so its words are a brief: look in the session that launched it, at the moment it did.
+    hops.unshift(sessionHop(conv, walk!.launched[i], readable));
+    if (!readable) { exhausted = false; break; }
     // The asking session may have been started on a task filed earlier: there, what the person typed up to the card counts.
-    const until = String(convId) === String(row.conversation_id) ? row.created_at : before;
-    const own = launched ? null : await wordsOnce(ctx, conv, before, until, memo);
+    const own = await personWords(ctx, conv, walk!.launched[i], before, conv._id === row.conversation_id ? row.created_at : before);
     if (own === "capped") { exhausted = true; break; }
     if (own) {
       raw = {
         kind: "message",
         ...cap(own.text),
-        by_user_id: String(own.m.from_user_id ?? conv.user_id),
-        by_name: await nameOf(ctx, own.m.from_user_id ?? conv.user_id),
-        at: own.m.timestamp,
+        by_user_id: String(own.user_id),
+        by_name: await nameOf(ctx, own.user_id),
+        at: own.at,
         conversation_id: String(conv._id),
         conversation_title: conv.title,
-        message_id: String(own.m._id),
+        message_id: String(own.message_id),
       };
       break;
     }
-    before = conv._creationTime;
-    convId = parent;
+    before = Math.min(before, await leftAt(ctx, hop));
   }
-  if (!raw && convId && !seen.has(String(convId)) && chain.length >= MAX_HOPS) exhausted = true;
-  hops.push(...chain);
   if (taskHop) {
     // The task sits where it was filed: after the session it came from, before the session that asked.
-    const filedFrom = task?.created_from_conversation ? String(task.created_from_conversation) : null;
-    const at = filedFrom ? hops.findIndex((h) => h.kind === "session" && h.conversation_id === filedFrom) : -1;
+    const at = filedFrom ? hops.findIndex((h) => h.kind === "session" && h.conversation_id === String(filedFrom)) : -1;
     hops.splice(at >= 0 ? at + 1 : hops.length, 0, taskHop);
     // A task filed elsewhere than the asking session: the asking session follows it.
-    if (filedFrom && filedFrom !== String(row.conversation_id) && !hops.some((h) => h.kind === "session" && h.conversation_id === String(row.conversation_id))) {
-      const asker = await ctx.db.get(row.conversation_id);
+    if (filedFrom && !hops.some((h) => h.kind === "session" && h.conversation_id === String(row.conversation_id))) {
+      const asker = await walkOf(ctx, row.conversation_id, memo);
       if (asker) {
-        const readable = await canAccessConversation(ctx, viewerId, asker);
-        hops.push({ kind: "session", conversation_id: String(asker._id), title: readable ? asker.title : undefined, launched: await isLaunched(ctx, asker), readable });
+        const conv = asker.hops[0].conversation;
+        hops.push(sessionHop(conv, asker.launched[0], await canAccessConversation(ctx, viewerId, conv)));
       }
     }
   }
