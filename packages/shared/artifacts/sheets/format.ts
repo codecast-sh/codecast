@@ -112,10 +112,39 @@ export function isNumericValue(v: Scalar): boolean {
  */
 /** The section of a format code a value uses (positive;negative), and the color it names ([Red], [Blue], ...). */
 function codeSection(v: number, code: string): { section: string; color?: string } {
-  const raw = code.split(";")[v < 0 && code.includes(";") ? 1 : 0] ?? code;
+  const parts = splitSections(code);
+  // Positive; negative; zero (when there is a third); the last is text.
+  const raw = parts[v < 0 && parts.length > 1 ? 1 : v === 0 && parts.length > 2 ? 2 : 0] ?? code;
   const color = raw.match(/\[(red|blue|green|yellow|magenta|cyan)\]/i)?.[1]?.toLowerCase();
-  // Colors and conditions ([Red], [>100]) drop out; elapsed-time units ([h], [mm]) are part of the format.
-  return { section: raw.replace(/\[(?![hms]+\])[^\]]*\]/gi, ""), color };
+  const section = raw
+    // A currency symbol ([$EUR-407], [$£-809]) is text; with no symbol ([$-409]) it only names a locale.
+    .replace(/\[\$([^\]-]*)[^\]]*\]/g, (_m, sym: string) => (sym ? `"${sym}"` : ""))
+    // Colors and conditions ([Red], [>100]) drop out; elapsed-time units ([h], [mm]) are part of the format.
+    .replace(/\[(?![hms]+\])[^\]]*\]/gi, "")
+    // _x leaves the width of x blank and *x repeats x to fill the cell: neither has a place in text.
+    .replace(/_(.)|\*(.)/g, "");
+  return { section, color };
+}
+
+/** A format code's sections, split on the semicolons that are not inside quotes or after a backslash. */
+function splitSections(code: string): string[] {
+  const out: string[] = [];
+  let cur = "";
+  let quoted = false;
+  for (let i = 0; i < code.length; i++) {
+    const ch = code[i];
+    if (ch === '"') quoted = !quoted;
+    if (!quoted && ch === "\\" && i + 1 < code.length) {
+      cur += ch + code[++i];
+      continue;
+    }
+    if (!quoted && ch === ";") {
+      out.push(cur);
+      cur = "";
+    } else cur += ch;
+  }
+  out.push(cur);
+  return out;
 }
 
 /** The color a custom code paints a value in ("#,##0;[Red](#,##0)" makes negatives red), if any. */
@@ -124,14 +153,17 @@ export function codeColor(v: number, code: string): string | undefined {
 }
 
 export function formatWithCode(v: number, code: string): string {
-  const { section } = codeSection(v, code);
-  const useAbs = v < 0 && code.includes(";");
+  let { section } = codeSection(v, code);
+  const useAbs = v < 0 && splitSections(code).length > 1;
   const n = useAbs ? Math.abs(v) : v;
   // A section with no digit placeholder is plain text: it shows as written.
   if (!/[0#?]/.test(section.replace(/"[^"]*"/g, "")) && !/[ymdhs]/i.test(section.replace(/"[^"]*"/g, ""))) return strip(section);
   if (/[ymdhs]/i.test(section.replace(/"[^"]*"/g, "")) && !/[0#]/.test(section)) return formatDateCode(n, section);
-  const literalPrefix = section.match(/^[^0#.,%]*/)?.[0] ?? "";
-  const literalSuffix = section.match(/[^0#.,%]*$/)?.[0] ?? "";
+  // A ? holds a digit's place when there is none to show, as # does.
+  const quotedOut = section.replace(/"[^"]*"/g, (q) => q.replace(/\?/g, "\u0001"));
+  section = quotedOut.replace(/\?/g, "#").replace(/\u0001/g, "?");
+  const literalPrefix = section.match(/^(?:"[^"]*"|\\.|[^0#.,%"\\])*/)?.[0] ?? "";
+  const literalSuffix = section.match(/(?:"[^"]*"|\\.|[^0#.,%"\\])*$/)?.[0] ?? "";
   let core = section.slice(literalPrefix.length, section.length - literalSuffix.length);
   const percent = section.includes("%");
   // Each comma after the last digit placeholder divides by 1,000 ("#,##0.0,," shows millions).
@@ -155,6 +187,8 @@ export function formatWithCode(v: number, code: string): string {
   }
   const minInt = intSpec.replace(/[^0]/g, "").length;
   if (minInt === 0 && /^-?0(\.|$)/.test(body) && dp > 0) body = body.replace(/^(-?)0\./, "$1.");
+  // With no 0 to hold a place, a value that rounds to nothing shows nothing ("$ -" for a zero in an accounting code).
+  else if (minInt === 0 && dp === 0 && /^-?0$/.test(body)) body = "";
   return strip(literalPrefix) + body + (percent ? "%" : "") + strip(literalSuffix.replace(/%/g, ""));
 }
 
@@ -166,7 +200,7 @@ function formatDateCode(serial: number, code: string): string {
   const d = serialToDate(serial);
   const ampm = /AM\/PM/i.test(code);
   // [h], [mm], [ss]: elapsed time that keeps counting past a day (a 29:45 timesheet total).
-  const tokens = code.match(/"[^"]*"|\[h+\]|\[m+\]|\[s+\]|yyyy|yy|mmmm|mmm|mm|m|dddd|ddd|dd|d|hh|h|ss|s|AM\/PM|./gi) ?? [];
+  const tokens = code.match(/"[^"]*"|\\.|_.|\*.|\[h+\]|\[m+\]|\[s+\]|yyyy|yy|mmmm|mmm|mm|m|dddd|ddd|dd|d|hh|h|ss|s|AM\/PM|./gi) ?? [];
   let out = "";
   let lastWasHour = false;
   for (let i = 0; i < tokens.length; i++) {
@@ -174,6 +208,8 @@ function formatDateCode(serial: number, code: string): string {
     const lower = t.toLowerCase();
     const nextIsSecond = tokens.slice(i + 1).find((x) => /[a-z]/i.test(x))?.toLowerCase().startsWith("s");
     if (t.startsWith('"')) out += t.slice(1, -1);
+    else if (t.startsWith("\\")) out += t.slice(1);
+    else if (t.startsWith("_") || t.startsWith("*")) continue;
     else if (/^\[[hms]+\]$/i.test(t)) {
       const secs = Math.round(serial * 86400);
       const unit = lower[1];
