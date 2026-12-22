@@ -102,6 +102,16 @@ function make(seed: number): { doc: string; prose: string[]; code: string[] } {
       const m = cm();
       return { text: `- Run ${a}:\n${sp(6)}run ${m}`, prose: [a], code: [m] };
     },
+    () => {
+      // A fence that opens after words on its line (or after a bullet, a task box, a letter), its closer ahead.
+      const a = pm();
+      const m = cm();
+      const m2 = cm();
+      const lead = r.pick([`Here ${a} it is:`, `**Fix ${a}:**`, `Run ${a}:`, "- [ ]", "•", "a.", "1)"]);
+      const said = lead.includes(a);
+      const info = r.pick(["", "ts", "bash"]);
+      return { text: `${lead} ${F3}${info}\nconst ${m} = 1;\nfoo(${m2});\n${F3}`, prose: said ? [a] : [], code: [m, m2] };
+    },
   ];
   const picked: Part[] = [];
   const count = 3 + r.int(6);
@@ -134,5 +144,10 @@ describe("speakableText over random documents", () => {
     expect(docs).toMatch(/^## Step \w+\n {4,}run/m); // indented code under a heading
     expect(docs).toMatch(/^- Run \w+:\n {6}run/m); // under a list item
     expect(docs.split("\n").some((l) => /^const /.test(l))).toBe(true); // a body at column 0
+    expect(docs).toMatch(/^Here \w+ it is: ```/m); // a fence after words
+    expect(docs).toMatch(/^\*\*Fix \w+:\*\* ```/m);
+    expect(docs).toMatch(/^- \[ \] ```/m);
+    expect(docs).toMatch(/^• ```/m);
+    expect(docs).toMatch(/^a\. ```/m);
   });
 });

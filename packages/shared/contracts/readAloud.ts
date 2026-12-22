@@ -16,11 +16,19 @@
 //   its alt text;
 // - markdown marks (headings, emphasis, lists, quotes, rules) go, while a
 //   heading or a list item keeps a full stop so the voice pauses;
-// - ids and secrets go: uuids, commit hashes, long mixed tokens (also dotted,
-//   slashed or inside one-line JSON), any URL with user info. A path reads as
-//   its last segment, inline code reads only when it is short. Dates, word
-//   lists ("read/write/execute") and model names stay as they are;
-//   a red cross and a green check read as "failed" and "passed".
+// - ids and secrets go: uuids (also inside a longer word), commit hashes, the
+//   known key prefixes, long mixed tokens (also dotted, slashed or inside
+//   one-line JSON), any URL with user info. A path reads as its last segment,
+//   inline code reads only when it is short. Dates, word lists
+//   ("read/write/execute", "Postgres16/MySQL8/SQLite") and model names stay as
+//   they are; a cross and a check mark read as "failed" and "passed";
+// - a fence that opens after words on its line ("Here it is: ```ts") is a
+//   fence: the words are said, the code is not.
+//
+// Time is linear in the message: only the first INPUT_MAX characters are
+// looked at (a cut is said, READ_ALOUD_CUT_NOTE), a line is handled in pieces
+// of LINE_MAX, and no pattern pairs an opener with a closer by searching to
+// the end of the message for each one.
 //
 // Only a message's own `content` is ever passed in: tool results and tool
 // inputs live in other fields and never reach this function.
@@ -34,11 +42,21 @@ export const READ_ALOUD_CHUNK_CHARS = 1200;
 export const READ_ALOUD_MAX_CHUNKS = 6;
 /** Inline code at most this long reads aloud, longer is dropped. */
 const INLINE_CODE_MAX = 30;
+/** The most of a message that is looked at. The voice reads far less than this (READ_ALOUD_MAX_CHUNKS of READ_ALOUD_CHUNK_CHARS). */
+const INPUT_MAX = 48_000;
+/** The longest line handed on whole: a longer one is cut at a space, which reads the same. */
+const LINE_MAX = 600;
+/** The longest paragraph read as one unit: a longer run of lines is read in parts. */
+const PARA_MAX = 1800;
 
 // ── Block level ───────────────────────────────────────────────────────────
 
 /** A fence opens on a line of its own or on a list item's line ("- ```"), at any indent: models nest them. */
 const FENCE_OPEN = /^((\s*)(?:(?:[-*+]|\d{1,3}[.)])\s+)?)(`{3,}|~{3,})(.*)$/;
+/** A line that ends in a run of backticks and an optional language word: a fence opening after words ("Here it is: ```ts", "- [ ] ```"). */
+const FENCE_AFTER_WORDS = /^(.*?\S)\s*(`{3,})\s*([\w+#.-]*)\s*$/;
+/** What a list marker, a task box or a bullet leaves of the words before a fence. */
+const LEAD_MARK = /^(?:(?:[•◦▪‣·]|[A-Za-z][.)]|[-*+]|\d{1,3}[.)])(?:\s+|$))*(?:\[[ xX]\](?:\s+|$))?/;
 const QUOTE_PREFIX = /^(?:\s{0,3}>\s?)+/;
 /** Four spaces or a tab: an indented code block, when nothing above it continues a paragraph or a list item. */
 const INDENTED = /^(?: {4}|\t)/;
@@ -49,18 +67,79 @@ const SETEXT_UNDERLINE = /^\s{0,3}=+\s*$/;
 const LINK_DEFINITION = /^\s{0,3}\[[^\]]+\]:\s+\S+.*$/;
 const LIST_ITEM = /^\s*(?:([-*+])|(\d{1,3})[.)])\s+(.*)$/;
 const TASK_MARK = /^\[[ xX]\]\s+/;
-/** Whole blocks a machine wrote around the prose: reminders, thinking, tool calls. */
-const MACHINE_BLOCKS =
-  /<(system-reminder|thinking|antml:[\w-]+|function_calls|function_results|tool_use|tool_result|command-[\w-]+|local-command-[\w-]+|task-notification|bash-[\w-]+)(?:\s[^<>]*)?>[\s\S]*?<\/\1>/gi;
+/** The opening tag of a block a machine wrote around the prose: reminders, thinking, tool calls. */
+const MACHINE_OPEN =
+  /<(system-reminder|thinking|antml:[\w-]+|function_calls|function_results|tool_use|tool_result|command-[\w-]+|local-command-[\w-]+|task-notification|bash-[\w-]+)(?:\s[^<>]*)?>/gi;
 /** Preformatted output (logs, listings): never prose. An unclosed one runs to the end. */
-const PRE_BLOCK = /<pre(?:\s[^<>]*)?>[\s\S]*?(?:<\/pre>|$)/gi;
-const HTML_COMMENT = /<!--[\s\S]*?-->/g;
+const PRE_OPEN = /<pre(?:\s[^<>]*)?>/gi;
 const HTML_TAG = /<\/?[A-Za-z][\w:-]*(?:\s[^<>]*)?\/?>/g;
-/** An insight box: its header line, its body and the closing rule. */
-const INSIGHT_BLOCK = /`?[★⭐]\s*Insight[^\n]*\n[\s\S]*?\n`?─{5,}`?/g;
+/** An insight box: its header line, and the closing rule after its body. */
+const INSIGHT_OPEN = /`?[★⭐]\s*Insight[^\n]*\n/g;
+const INSIGHT_CLOSE = /\n`?─{5,}`?/g;
 const BOX_DRAWING = /[─-╿]/g;
 /** Pictographs, dingbats, regional flags and the joiners that glue them. */
 const EMOJI = /[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE0F}\u{200D}\u{20E3}]/gu;
+
+/**
+ * Cut each block that starts at `open` and ends at the first `close(match)`
+ * after it, putting `replace` there. An opener with no closer is left as it is
+ * (or, `toEnd`, runs to the end). Once a closer is missing for an opener it is
+ * missing for every later one, so the text is searched to its end once per
+ * kind, not once per opener.
+ */
+function cutBlocks(text: string, open: RegExp, close: (m: RegExpExecArray) => RegExp, replace: string, toEnd = false): string {
+  const parts: string[] = [];
+  const missing = new Set<string>();
+  let copied = 0;
+  let from = 0;
+  for (;;) {
+    open.lastIndex = from;
+    const m = open.exec(text);
+    if (!m) break;
+    const end = m.index + m[0].length;
+    const c = close(m);
+    const key = c.source;
+    let cm: RegExpExecArray | null = null;
+    if (!missing.has(key)) {
+      c.lastIndex = end;
+      cm = c.exec(text);
+      if (!cm) missing.add(key);
+    }
+    if (!cm && toEnd) {
+      parts.push(text.slice(copied, m.index), replace);
+      return parts.join("");
+    }
+    if (!cm) {
+      from = end;
+      continue;
+    }
+    parts.push(text.slice(copied, m.index), replace);
+    copied = from = cm.index + cm[0].length;
+  }
+  parts.push(text.slice(copied));
+  return parts.join("");
+}
+
+/** A line cut into pieces of at most `max`, at a space when there is one. */
+function cutLong(line: string, max: number): string[] {
+  if (line.length <= max) return [line];
+  const pieces: string[] = [];
+  let at = 0;
+  while (line.length - at > max) {
+    let cut = line.lastIndexOf(" ", at + max);
+    if (cut <= at + max / 2) {
+      cut = at + max;
+      // Never between the halves of a surrogate pair.
+      const c = line.charCodeAt(cut - 1);
+      if (c >= 0xd800 && c <= 0xdbff) cut -= 1;
+    }
+    pieces.push(line.slice(at, cut));
+    at = cut;
+    while (line[at] === " ") at++;
+  }
+  if (at < line.length) pieces.push(line.slice(at));
+  return pieces;
+}
 
 /** The cells of a table row, outer pipes dropped. */
 function tableCells(line: string): string[] {
@@ -86,8 +165,14 @@ function endSentence(s: string): string {
 // ── Inline level ──────────────────────────────────────────────────────────
 
 const HEX_SHA = /^(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}$/i;
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+/** What a service's keys start with. The rest of the word decides: a short or plain tail ("sk-learn", "npm_config") is language. */
+const KEY_PREFIX = /^(?:sk-|[sp]k_(?:live|test)_|rk_(?:live|test)_|gh[pousr]_|github_pat_|glpat-|gldt-|xox[abprs]-|xapp-|hf_|AIza|ya29\.|shpat_|shpss_|whsec_|npm_|dop_v1_|SG\.)/;
+const AWS_KEY_ID = /^(?:AKIA|ASIA)[A-Z0-9]{16}$/;
+/** A word of a list of names: "Postgres16", "MySQL8", "OpenIDConnect", "SQLite". A secret's pieces do not read this way. */
+const NAME_WORD = /^(?:[A-Z][a-z]+|[A-Z](?=[A-Z][a-z])|[a-z]+(?=[A-Z])|[A-Z]{2,}(?=[A-Z][a-z]|\d|$)|\d+)+$/;
 const TOKENISH = /^[A-Za-z0-9+/_=-]+$/;
+const RUN_BREAKS = /[-_./:+=]+/;
 const PATHISH = /^[~.]{0,2}\/?(?:[\w.@+%-]+\/)+[\w.@+%-]*$/;
 /** Where a path starts: the root, home, or the working directory. Nothing else is told from a list of words. */
 const PATH_ANCHOR = /^(?:~|\.{1,2})?\//;
@@ -103,12 +188,22 @@ const randomRun = (r: string) => r.length >= 16 && /[A-Za-z]/.test(r) && /\d/.te
  * is a name made of short runs, a JWT or "ya29.a0Af..." has a long mixed one.
  */
 function secretLike(core: string): boolean {
-  if (UUID.test(core) || HEX_SHA.test(core)) return true;
-  if (core.split(/[-_./:+=]+/).some(randomRun)) return true;
-  // A long run is data whatever it holds.
-  if (TOKENISH.test(core) && !/[/]/.test(core) && core.length >= 48) return true;
-  // The tail of a cloud secret: mixed case with a digit or a plus, cut by slashes, not a path from the root.
-  return core.includes("/") && !PATH_ANCHOR.test(core) && core.length >= 24 && /[a-z]/.test(core) && /[A-Z]/.test(core) && /[\d+]/.test(core);
+  if (UUID.test(core) || HEX_SHA.test(core) || AWS_KEY_ID.test(core)) return true;
+  const key = KEY_PREFIX.exec(core);
+  if (key) {
+    const rest = core.slice(key[0].length);
+    if (rest.length >= 8 && (/\d/.test(rest) || rest.length >= 20)) return true;
+  }
+  const runs = core.split(RUN_BREAKS);
+  if (runs.some(randomRun)) return true;
+  if (TOKENISH.test(core) && !core.includes("/")) {
+    // A long run is data whatever it holds.
+    if (core.length >= 48) return true;
+    // Several pieces that are neither plain words nor plain numbers: a key cut by hyphens into short parts.
+    if (core.length >= 32 && /\d/.test(core) && runs.filter((r) => r.length >= 6 && (/\d/.test(r) || /[A-Z]/.test(r))).length >= 3) return true;
+  }
+  // The tail of a cloud secret: mixed case with a digit or a plus, cut by slashes, not a path from the root and not a list of names.
+  return core.includes("/") && !PATH_ANCHOR.test(core) && core.length >= 24 && /[a-z]/.test(core) && /[A-Z]/.test(core) && /[\d+]/.test(core) && !core.split("/").every((w) => NAME_WORD.test(w));
 }
 
 /** What one whitespace-separated word reads as: itself, its last path segment, or nothing for an id. */
@@ -126,19 +221,31 @@ function speakWord(core: string): string {
   return core;
 }
 
+const WORD_OPEN = "(\"'[“‘";
+const WORD_CLOSE = ")\"'],.;:!?”’";
+
+/** The marks before and after a word, and the word. */
+function splitWord(tok: string): [string, string, string] {
+  let a = 0;
+  while (a < tok.length && WORD_OPEN.includes(tok[a]!)) a++;
+  let b = tok.length;
+  while (b > a && WORD_CLOSE.includes(tok[b - 1]!)) b--;
+  return [tok.slice(0, a), tok.slice(a, b), tok.slice(b)];
+}
+
+/** The words of one run of text with single spaces: ids and secrets taken out, paths as their last part. */
 function speakWords(text: string): string {
   return text
-    .split(/(\s+)/)
+    .split(" ")
     .map((tok) => {
-      if (!tok || /^\s+$/.test(tok)) return tok;
-      const m = /^([("'[“‘]*)(.*?)([)"'\],.;:!?”’]*)$/.exec(tok);
-      if (!m) return tok;
-      const core = speakWord(m[2]!);
+      if (!tok) return tok;
+      const [before, word, after] = splitWord(tok);
+      const core = speakWord(word);
       // An id that goes keeps the sentence's punctuation behind it.
-      return core ? `${m[1]}${core}${m[3]}` : m[3]!.replace(/[)"'\]”’]/g, "");
+      return core ? `${before}${core}${after}` : after.replace(/[)"'\]”’]/g, "");
     })
-    .join("")
-    .replace(/\s+([,.;:!?])(?=\s|$)/g, "$1");
+    .join(" ")
+    .replace(/ +([,.;:!?])(?= |$)/g, "$1");
 }
 
 function urlSpoken(url: string): string {
@@ -157,11 +264,12 @@ const ENTITIES: Record<string, string> = { "&amp;": "&", "&lt;": "<", "&gt;": ">
 
 /** One line or paragraph of markdown as words. */
 function inlineText(raw: string): string {
-  let s = raw;
-  s = s.replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1");
-  s = s.replace(/\[([^\]]+)\]\((?:[^()]|\([^)]*\))*\)/g, "$1");
-  s = s.replace(/\[([^\]]+)\]\[[^\]]*\]/g, "$1");
-  s = s.replace(/\[\^[^\]]+\]/g, "");
+  let s = raw.replace(/\s+/g, " ");
+  // Each bracket pattern looks a bounded way ahead, so a run of "[" costs a bounded amount each.
+  s = s.replace(/!\[([^\]]{0,300})\]\([^)]{0,500}\)/g, "$1");
+  s = s.replace(/\[([^\]]{1,300})\]\((?:[^()]|\([^)]{0,200}\)){0,500}\)/g, "$1");
+  s = s.replace(/\[([^\]]{1,300})\]\[[^\]]{0,100}\]/g, "$1");
+  s = s.replace(/\[\^[^\]]{1,100}\]/g, "");
   s = s.replace(/<(https?:\/\/[^>\s]+)>/gi, "$1");
   // Inline code: short enough to be a word or a name, read as it is. A path or id is handled below.
   s = s.replace(/(`+)([^`]+?)\1/g, (_m, _ticks, code: string) => (code.trim().length <= INLINE_CODE_MAX ? code.trim() : ""));
@@ -172,8 +280,8 @@ function inlineText(raw: string): string {
   s = s.replace(/`+/g, "");
   s = s.replace(HTML_TAG, "");
   s = s.replace(/&(?:amp|lt|gt|quot|apos|nbsp|#39);/g, (e) => ENTITIES[e] ?? e);
-  // The two marks that carry a result keep it; every other pictograph goes.
-  s = s.replace(/\u274C/g, " failed ").replace(/\u2705/g, " passed ");
+  // The marks that carry a result keep it; every other pictograph goes.
+  s = s.replace(/[\u274C\u2717\u2718]/g, " failed ").replace(/[\u2705\u2713\u2714]/g, " passed ");
   s = s.replace(EMOJI, "").replace(BOX_DRAWING, "");
   return speakWords(s).replace(/\s+/g, " ").trim();
 }
@@ -190,14 +298,41 @@ const leading = (s: string) => s.length - s.trimStart().length;
  */
 type Fence = { ch: string; len: number; depth: number; listIndent: number; column: number; closer: number };
 
-/** Where a fence's closer is: the next line at the opener's quote depth, of the same mark, indented at most three spaces past the opener. */
-function findCloser(lines: readonly string[], depth: readonly number[], from: number, ch: string, len: number, column: number, at: number): number {
-  const close = new RegExp(`^${ch === "`" ? "`" : "~"}{${len},}\\s*$`);
+/** What the closer searches have found out, so a message full of unclosed fences is looked through once. */
+type CloserSearch = { budget: number; missing: Map<string, number> };
+
+/** A line that is nothing but a run of `ch` at least `len` long. */
+function closesFence(line: string, ch: string, len: number): boolean {
+  let i = 0;
+  while (line[i] === ch) i++;
+  return i >= len && !line.slice(i).trim();
+}
+
+/**
+ * Where a fence's closer is: the next line at the opener's quote depth, of the
+ * same mark, indented at most three spaces past the opener. A search that found
+ * none from some line finds none from any later line for the same kind of
+ * opener, and the searches together look at a bounded number of lines: past
+ * that a fence is taken as having no closer.
+ */
+function findCloser(search: CloserSearch, lines: readonly string[], depth: readonly number[], from: number, ch: string, len: number, column: number, at: number): number {
+  const key = `${ch}${len}:${column}:${at}`;
+  const missingFrom = search.missing.get(key);
+  if (missingFrom !== undefined && from >= missingFrom) return -1;
   for (let j = from; j < lines.length; j++) {
+    if (--search.budget < 0) return -1;
+    if (depth[j] !== at) continue;
     const line = lines[j]!.replace(/\t/g, "    ");
-    if (depth[j] === at && leading(line) <= column + 3 && close.test(line.trimStart())) return j;
+    if (leading(line) <= column + 3 && closesFence(line.trimStart(), ch, len)) return j;
   }
+  search.missing.set(key, from);
   return -1;
+}
+
+/** What is left to say of the words before a fence: the list mark and the task box are not. */
+function wordsBeforeFence(prefix: string): string {
+  const p = prefix.trim();
+  return p.slice(LEAD_MARK.exec(p)![0].length).trim();
 }
 
 /** The kind of line above, for what may start an indented code block under it. */
@@ -207,27 +342,38 @@ type Above = "blank" | "code" | "heading" | "item" | "text" | "other";
  * The words of an agent message, one paragraph, heading or list item per line.
  * Empty when nothing in it is prose (only code, only a table of ids).
  */
-export function speakableText(raw: string | null | undefined): string {
+export function speakableText(content: string | null | undefined): string {
+  let raw = content;
   if (!raw) return "";
+  // Only the start of a long message is looked at; the rest is said to be left out.
+  const cut = raw.length > INPUT_MAX;
+  if (cut) {
+    const at = raw.lastIndexOf("\n", INPUT_MAX);
+    raw = raw.slice(0, at > INPUT_MAX / 2 ? at : INPUT_MAX);
+  }
   // The CLI's own failure rows ("API Error: 529 ...") are state, not a reply.
   if (isApiErrorBanner(raw)) return "";
-  const text = raw
-    .replace(/\r\n?/g, "\n")
-    .replace(ANSI_RE, "")
-    .replace(MACHINE_BLOCKS, "\n")
-    .replace(PRE_BLOCK, "\n")
-    .replace(HTML_COMMENT, "")
-    .replace(INSIGHT_BLOCK, "");
+  let text = raw.replace(/\r\n?/g, "\n").replace(ANSI_RE, "");
+  text = cutBlocks(text, MACHINE_OPEN, (m) => new RegExp(`</${m[1]!.toLowerCase()}>`, "gi"), "\n");
+  text = cutBlocks(text, PRE_OPEN, () => /<\/pre>/gi, "\n", true);
+  text = cutBlocks(text, /<!--/g, () => /-->/g, "");
+  text = cutBlocks(text, INSIGHT_OPEN, () => INSIGHT_CLOSE, "");
   // Each line without its quote markers, and how deep the quote is: a fence
   // inside a quote is still a fence, and it ends where the quote does.
   const depth: number[] = [];
-  const lines = text.split("\n").map((l, i) => {
+  const lines: string[] = [];
+  for (const l of text.split("\n")) {
     const q = QUOTE_PREFIX.exec(l);
-    depth[i] = q ? (q[0].match(/>/g) ?? []).length : 0;
-    return q ? l.slice(q[0].length) : l;
-  });
+    const d = q ? (q[0].match(/>/g) ?? []).length : 0;
+    for (const piece of cutLong(q ? l.slice(q[0].length) : l, LINE_MAX)) {
+      depth.push(d);
+      lines.push(piece);
+    }
+  }
+  const search: CloserSearch = { budget: 200_000, missing: new Map() };
   const out: string[] = [];
   let para: string[] = [];
+  let paraChars = 0;
   let fence: Fence | null = null;
   let above: Above = "blank";
   /** Inside a list item: the column its text starts at, else -1. */
@@ -238,6 +384,7 @@ export function speakableText(raw: string | null | undefined): string {
     const t = inlineText(para.join(" "));
     if (t) out.push(t);
     para = [];
+    paraChars = 0;
   };
   const unit = (s: string, sentence = true) => {
     flush();
@@ -270,9 +417,25 @@ export function speakableText(raw: string | null | undefined): string {
       const marked = open[1]!.trim() !== "";
       const ch = open[3]![0]!;
       const column = open[1]!.replace(/\t/g, "    ").length;
-      fence = { ch, len: open[3]!.length, depth: depth[i]!, listIndent: marked ? column : 0, column, closer: findCloser(lines, depth, i + 1, ch, open[3]!.length, column, depth[i]!) };
+      fence = { ch, len: open[3]!.length, depth: depth[i]!, listIndent: marked ? column : 0, column, closer: findCloser(search, lines, depth, i + 1, ch, open[3]!.length, column, depth[i]!) };
       above = "other";
       continue;
+    }
+    // A fence that opens after words on its line, with its closer ahead: the words are said, the code is not.
+    const after = FENCE_AFTER_WORDS.exec(line);
+    if (after && !after[1]!.includes("```")) {
+      const column = leading(line.replace(/\t/g, "    "));
+      const closer = findCloser(search, lines, depth, i + 1, "`", after[2]!.length, column, depth[i]!);
+      if (closer >= 0) {
+        const words = wordsBeforeFence(after[1]!);
+        if (words) {
+          para.push(words);
+          flush();
+        } else flush();
+        fence = { ch: "`", len: after[2]!.length, depth: depth[i]!, listIndent: 0, column, closer };
+        above = "other";
+        continue;
+      }
     }
     // An indented code block: four spaces after a blank line (or another code line),
     // unless a list item's own continuation is what is indented.
@@ -314,9 +477,12 @@ export function speakableText(raw: string | null | undefined): string {
     }
     if (!leading(line)) listColumn = -1;
     para.push(line.trim());
+    paraChars += line.length;
+    if (paraChars > PARA_MAX) flush();
     above = "text";
   }
   flush();
+  if (cut && out.length) out.push(READ_ALOUD_CUT_NOTE);
   return out.join("\n");
 }
 
@@ -345,11 +511,41 @@ function hardSplit(piece: string, max: number): string[] {
   return parts;
 }
 
+const CJK_END = "\u3002\uFF01\uFF1F";
+const SENTENCE_CLOSERS = "\"')]";
+
 /**
- * A sentence ends at a CJK mark, or at . ! ? that is followed by a space or the
- * end of the line: "3.5", "foo.ts" and "codecast.sh" are not cut.
+ * The sentences of one line. A sentence ends at a CJK mark, or at . ! ? that is
+ * followed by a space or the end of the line: "3.5", "foo.ts" and "codecast.sh"
+ * are not cut.
  */
-const SENTENCE = /[^\n]*?(?:[\u3002\uFF01\uFF1F]+["')\]]*|[.!?]+["')\]]*(?=\s|$))\s*|[^\n]+$/g;
+function sentencesOf(line: string): string[] {
+  const sentences: string[] = [];
+  const n = line.length;
+  let start = 0;
+  let i = 0;
+  while (i < n) {
+    const c = line[i]!;
+    const cjk = CJK_END.includes(c);
+    if (!cjk && !(c === "." || c === "!" || c === "?")) {
+      i++;
+      continue;
+    }
+    let j = i;
+    while (j < n && (cjk ? CJK_END.includes(line[j]!) : ".!?".includes(line[j]!))) j++;
+    let k = j;
+    while (k < n && SENTENCE_CLOSERS.includes(line[k]!)) k++;
+    if (!cjk && k < n && !/\s/.test(line[k]!)) {
+      i = j;
+      continue;
+    }
+    sentences.push(line.slice(start, k));
+    while (k < n && /\s/.test(line[k]!)) k++;
+    start = i = k;
+  }
+  if (start < n) sentences.push(line.slice(start));
+  return sentences;
+}
 
 /** Said after the last chunk of a reply that was cut: the listener is told. */
 export const READ_ALOUD_CUT_NOTE = "The rest of this reply was not read.";
@@ -368,7 +564,7 @@ export function speakChunks(
   const pieces: string[] = [];
   for (const line of text.split("\n")) {
     if (!line.trim()) continue;
-    for (const sentence of line.match(SENTENCE) ?? [line]) {
+    for (const sentence of sentencesOf(line)) {
       const t = sentence.trim();
       if (!t) continue;
       if (t.length > max) pieces.push(...hardSplit(t, max));
@@ -399,7 +595,9 @@ export function speakChunks(
 
 /** What a voice reads for a stored message: its prose, in chunks. */
 export function readAloudChunks(content: string | null | undefined): { chunks: string[]; truncated: boolean } {
-  return speakChunks(speakableText(content));
+  const text = speakableText(content);
+  const { chunks, truncated } = speakChunks(text);
+  return { chunks, truncated: truncated || text.endsWith(READ_ALOUD_CUT_NOTE) };
 }
 
 // ── The server's answer ───────────────────────────────────────────────────

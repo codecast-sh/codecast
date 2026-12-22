@@ -151,3 +151,23 @@ describe("a reply that was cut says so", () => {
     expect(chunks.join(" ")).not.toContain(READ_ALOUD_CUT_NOTE);
   });
 });
+
+describe("a fence that opens after words on its line", () => {
+  const F = "`".repeat(3);
+  test.each([
+    ["words and a language", `Here it is: ${F}ts\nconst leak = 1;\n${F}\nAfter.`, "Here it is:\nAfter."],
+    ["bold words", `**Fix:** ${F}\nconst leak = 1;\n${F}\nAfter.`, "Fix:\nAfter."],
+    ["a task box", `- [ ] ${F}\nconst leak = 1;\n${F}\nAfter.`, "After."],
+    ["a bullet sign", `• ${F}\nconst leak = 1;\n${F}\nAfter.`, "After."],
+    ["a letter", `a. ${F}\nconst leak = 1;\n${F}\nAfter.`, "After."],
+    ["a list item with words", `- Run this: ${F}sh\nleak\n${F}\nAfter.`, "Run this:\nAfter."],
+    ["words in a paragraph", `First line\nthen the command: ${F}\nleak\n${F}\nAfter.`, "First line then the command:\nAfter."],
+  ])("%s", (_name, text, said) => {
+    expect(speakableText(text)).toBe(said);
+  });
+
+  test("with no closer ahead it is only words, and an inline triple stays inline", () => {
+    expect(speakableText(`Here it is: ${F}ts\nconst x = 1;`)).toContain("const x");
+    expect(speakableText(`Run ${F}npm i${F}`)).toBe("Run npm i");
+  });
+});
