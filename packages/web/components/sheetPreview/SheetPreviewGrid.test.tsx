@@ -52,6 +52,13 @@ describe("SheetPreviewGrid", () => {
     expect(out).toContain("text-align:center");
   });
 
+  test("a long cell holds a short stretch of text in the document, since the rest could never be seen", () => {
+    const out = html(tab({ rows: [["x".repeat(5_000)]], totalRows: 1, totalCols: 1 }));
+    expect(out.length).toBeLessThan(5_000);
+    expect(out).toContain("x".repeat(200));
+    expect(out).not.toContain("x".repeat(500));
+  });
+
   test("numbers align right, text left", () => {
     const out = html(tab({ rows: [["12.5%", "abc"]], totalRows: 1, totalCols: 2 }));
     expect(out).toMatch(/text-align:right[^>]*>12\.5%/);
