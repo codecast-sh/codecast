@@ -35,7 +35,7 @@ import { runValuesOf, triggerFormFields } from "./triggerFormFields";
 import { formRefusal, pinOf, readOnlyOffered } from "./triggerFormCheck";
 import { deriveInitial, parseDuration, type SchedKind } from "./triggerSchedule";
 import { FormRow, RunsOnRow } from "./TriggerFormRows";
-import { gestureToast } from "../../store/undoStack";
+import { gestureToast, gestureToastOnceSaved } from "../../store/undoStack";
 import { isRefusedDispatchError } from "../../store/mutativeMiddleware";
 import { isTriggerEditable } from "../../lib/triggerEditable";
 import {
@@ -141,7 +141,10 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
   const [submitting, setSubmitting] = useState(false);
   // The pin comes off with the save that carries it; the server's refusal (a limit only it holds) stays in the form.
   const [pinRemoved, setPinRemoved] = useState(false);
-  const [serverReason, setServerReason] = useState("");
+  const [refusedBy, setRefusedBy] = useState<{ reason: string; choice: string } | null>(null);
+  // What the server refused is that agent, mode and pin together: a change to any of them takes its sentence away.
+  const choice = JSON.stringify([agent, mode, pinRemoved]);
+  const serverReason = refusedBy?.choice === choice ? refusedBy.reason : "";
   // A new trigger spends agent runs: Set trigger opens the shared review and
   // only its confirm creates. Saving an edit stays one press.
   const [reviewing, setReviewing] = useState(false);
@@ -198,7 +201,7 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
   const submit = async () => {
     if (!valid || submitting) return;
     setSubmitting(true);
-    setServerReason("");
+    setRefusedBy(null);
     try {
       const args: TriggerEdit & Record<string, any> = triggerFormFields(init, { prompt, title, mode, agent, project }, { isEdit, hosted: hostedRoutine });
       if (kind === "on") {
@@ -223,8 +226,7 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
         // A definition's limits on the client are the server's to judge: what they refuse is awaited, so the form stays open with its text.
         if (editTask.agent_definition && ["agent_type", "mode", "cc_account", "claude_profile"].some((k) => k in args)) {
           // A write parked while offline is still on its way, so only a refusal keeps the form open.
-          await state.editTriggerChecked(editTask._id, args).catch((e: unknown) => { if (isRefusedDispatchError(e)) throw e; });
-          toast.success(t("Saved"));
+          await gestureToastOnceSaved(t("Saved"), () => state.editTriggerChecked(editTask._id, args).catch((e: unknown) => { if (isRefusedDispatchError(e)) throw e; }));
         } else gestureToast("Saved", () => state.editTrigger(editTask._id, args));
       } else {
         await create(copiedPin ? { ...args, copy_pins_from: seedTask._id } : args);
@@ -234,7 +236,7 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
     } catch (e) {
       // The server's refusal is the sentence to show, whoever the trigger is for, and the form keeps what was typed.
       const reason = serverErrorText(e);
-      setServerReason(reason);
+      setRefusedBy({ reason, choice });
       toast.error(isEdit ? "Failed to save" : "Failed to set trigger", reason ? { description: reason } : undefined);
     } finally {
       setSubmitting(false);

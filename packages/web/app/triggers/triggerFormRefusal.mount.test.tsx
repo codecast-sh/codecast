@@ -3,7 +3,8 @@
 // the same save, and a limit only the server holds is shown when the server says it. Read-only is offered only to a client
 // that can hold it. The saves go through the real store.
 import { afterEach, expect, test } from "bun:test";
-import { canUndo, getUndoHistory, undoEntry, _resetUndoStacks } from "@platform/engine";
+import { toast } from "sonner";
+import { canUndo, getUndoHistory, setUndoNotifier, undoEntry, _resetUndoStacks } from "@platform/engine";
 import { installModernDom } from "../../test-helpers/modernDom";
 
 installModernDom("https://app.test/triggers");
@@ -15,6 +16,7 @@ const { MemoryRouter } = await import("react-router");
 const { ConvexProvider } = await import("convex/react");
 const { offlineConvexClient } = await import("../../test-helpers/offlineConvex");
 const { useInboxStore } = await import("../../store/inboxStore");
+const { CODECAST_UNDO_NOTIFIER, undoEntryToastId } = await import("../../store/undoStack");
 const { TriggerForm } = await import("./page");
 const { TriggerRunsOn } = await import("../../components/triggers/TriggerRunsOn");
 const { triggerSig } = await import("../../hooks/useSyncTriggers");
@@ -124,6 +126,59 @@ test("a limit only the server holds is shown when it refuses, in the form, and t
   expect(f.row(TR)).toMatchObject({ agent_type: "claude", cc_account: "work", prompt: "Sweep" });
   expect(canUndo()).toBe(false);
   expect((useInboxStore.getState() as any).lastDispatchFailure ?? null).toBeNull();
+});
+
+test("what the server refused goes away when the agent, read-only or the pin changes, each on its own", async () => {
+  const REASON = 'codex runs cannot be read-only and the definition "auditor" is read-only. Run it as claude, or set the definition to apply';
+  const unpinned = { ...base, _id: TR, agent_definition: "auditor" };
+  const refused = async (editTask: any, before: (f: Awaited<ReturnType<typeof mount>>) => Promise<void>) => {
+    const f = await mount({ editTask });
+    answer(async () => { throw new Error(REFUSAL); });
+    await before(f);
+    await f.click(f.save());
+    await act(async () => { await until(() => f.alert() !== null); });
+    expect(f.alert()).toBe(REASON);
+    return f;
+  };
+  const byAgent = await refused(unpinned, (f) => f.click(f.button("codex")));
+  await byAgent.click(byAgent.button("claude"));
+  expect(byAgent.alert()).toBeNull();
+
+  const box = (f: Awaited<ReturnType<typeof mount>>) => f.host.querySelector('input[type="checkbox"]') as HTMLElement;
+  const byMode = await refused(unpinned, (f) => f.click(box(f)));
+  await byMode.click(box(byMode));
+  expect(byMode.alert()).toBeNull();
+
+  const byPin = await refused(audited, (f) => f.click(f.button("Remove the pin")));
+  await byPin.typeInto(byPin.prompt(), "Sweep twice");
+  expect(byPin.alert()).toBe(REASON); // the text was not what it refused
+  await byPin.click(byPin.button("Keep the pin"));
+  expect(byPin.alert()).toBeNull();
+});
+
+test("an edit the server has to judge says Saved with the same Undo as any other, once it is accepted and not before", async () => {
+  setUndoNotifier(CODECAST_UNDO_NOTIFIER);
+  const shown = () => (toast.getHistory() as Array<{ id: string | number; title?: unknown; action?: any }>);
+  const f = await mount({ editTask: audited });
+  let settle!: (v: unknown) => void;
+  answer(() => new Promise((resolve) => { settle = resolve; }));
+  const n = shown().length;
+  await f.click(f.button("Remove the pin"));
+  await f.click(f.save());
+  expect(shown().slice(n)).toEqual([]);
+  await act(async () => { settle(true); await until(() => f.closed.length > 0); });
+  expect(shown().slice(n)).toMatchObject([{ id: undoEntryToastId(getUndoHistory().items[0]!.id), title: "Saved" }]);
+  expect(shown().at(-1)!.action).toBeTruthy();
+});
+
+test("a refused edit raises no Saved", async () => {
+  const n = toast.getHistory().length;
+  const f = await mount({ editTask: audited });
+  answer(async () => { throw new Error(REFUSAL); });
+  await f.click(f.button("Remove the pin"));
+  await f.click(f.save());
+  await act(async () => { await until(() => f.alert() !== null); });
+  expect((toast.getHistory() as Array<{ title?: unknown }>).slice(n).map((t) => t.title)).toEqual(["Failed to save"]);
 });
 
 test("an edit the server has to judge closes on its answer and is one undo, and one parked offline is not called refused", async () => {
