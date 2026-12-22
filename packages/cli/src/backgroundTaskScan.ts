@@ -80,6 +80,7 @@ export function scanOpenBackgroundTasksInto(
       content?: unknown;
       attachment?: { prompt?: unknown; hookName?: unknown };
       message?: { role?: string; content?: unknown };
+      toolUseResult?: unknown;
     };
     try {
       d = JSON.parse(line);
@@ -121,6 +122,7 @@ export function scanOpenBackgroundTasksInto(
       closeNotifiedTasks(surface, open);
       continue;
     }
+    const soleResult = blocks.filter((b) => (b as { type?: string } | null)?.type === "tool_result").length === 1;
     for (const b of blocks) {
       if (!b || typeof b !== "object") continue;
       const block = b as { type?: string; id?: string; name?: string; input?: unknown; content?: unknown; text?: string; tool_use_id?: string };
@@ -132,7 +134,7 @@ export function scanOpenBackgroundTasksInto(
           : Array.isArray(block.content)
             ? block.content.map((c) => (c && typeof c === "object" ? String((c as { text?: unknown }).text ?? "") : "")).join(" ")
             : "";
-        const started = openTaskStart(text);
+        const started = openTaskStart(text, soleResult ? d.toolUseResult : undefined);
         const call = block.tool_use_id && pendingCalls ? pendingCalls.get(block.tool_use_id) : undefined;
         if (block.tool_use_id) pendingCalls?.delete(block.tool_use_id);
         if (started) {
