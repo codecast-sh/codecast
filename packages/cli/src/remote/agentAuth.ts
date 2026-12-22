@@ -31,6 +31,7 @@ import { MIRROR_EXCLUDED_ENV_VARS } from "../agentEnv.js";
 import { agentSpawnPath } from "../agentSpawnPath.js";
 import { codexAccessExpired, decodeCodexAuth } from "../codexAuthDecode.js";
 import { remapHome } from "../cloud/mirror/transform.js";
+import { awsProfileFiles, awsProfileNames, describeAwsProfiles, type AwsProfileSetting } from "./awsProfiles.js";
 import type { RemoteHost } from "./session-move.js";
 
 // ---------------------------------------------------------------------------
@@ -57,6 +58,8 @@ export interface AgentAuthBundle {
   claudeEnv?: Record<string, string>;
   /** Repo checkouts / move dirs to append `[projects."<path>"] trust_level = "trusted"` for in the host's ~/.codex/config.toml. */
   codexTrustPaths: string[];
+  /** The host's AWS profile setting, present once a person made or undid one: the receiver keeps the newest (agentAuthReceiver.py.ts). */
+  awsPin?: AwsProfileSetting;
 }
 
 export interface AuthGate {
@@ -390,9 +393,10 @@ export function collectGcloudLogin(home: string, env: NodeJS.ProcessEnv): AgentA
  * A host's login setting, stored on its registry entry: the logins left on the
  * laptop (`off`), or the only ones that travel (`only`). Missing means every
  * login, which is what hosts registered before the setting existed keep. The
- * Claude credential is not in it: it travels to every host.
+ * Claude credential is not in it: it travels to every host. `aws` narrows the
+ * aws login, while it travels, to named profiles (remote/awsProfiles.ts).
  */
-export type HostLogins = { off: string[] } | { only: string[] };
+export type HostLogins = ({ off: string[] } | { only: string[] }) & { aws?: AwsProfileSetting };
 
 /** The name a host's login setting calls this source by. */
 export const hostLoginName = (s: AgentAuthSource) => s.login ?? s.id;
@@ -421,26 +425,31 @@ export function parseHostLoginNames(list: string): string[] {
 export function hostLoginSetting(current: HostLogins | undefined, o: { off?: string; only?: string; on?: string; all?: boolean }): HostLogins | undefined {
   const given = (["off", "only", "on", "all"] as const).filter((k) => o[k] !== undefined && o[k] !== false);
   if (given.length > 1) throw new Error(`use one of --off, --only, --on and --all, not ${given.map((k) => `--${k}`).join(" and ")}`);
-  if (o.all) return { off: [] };
-  if (o.off !== undefined) return { off: parseHostLoginNames(o.off) };
-  if (o.only !== undefined) return { only: parseHostLoginNames(o.only) };
+  // Which logins travel and which AWS profiles are separate choices: none of these options widens aws back to every profile.
+  const aws = current?.aws ? { aws: current.aws } : {};
+  if (o.all) return { off: [], ...aws };
+  if (o.off !== undefined) return { off: parseHostLoginNames(o.off), ...aws };
+  if (o.only !== undefined) return { only: parseHostLoginNames(o.only), ...aws };
   if (o.on === undefined || !current) return current;
   const names = parseHostLoginNames(o.on);
-  return "only" in current ? { only: [...new Set([...current.only, ...names])] } : { off: current.off.filter((n) => !names.includes(n)) };
+  return "only" in current ? { only: [...new Set([...current.only, ...names])], ...aws } : { off: current.off.filter((n) => !names.includes(n)), ...aws };
 }
 
 /** One kept file from the receiver (session-move parseAgentAuthReceiverOutput's `kept`), as the line that says why and what to do. */
 export function keptLoginNote(kept: string): string {
   const owned = /^(.*) host-owned$/.exec(kept);
   if (owned) return `${owned[1]} kept: the host's own file, never pushed from this laptop (remove it there to let this laptop's login replace it)`;
+  const pinned = /^(.*) host-profile$/.exec(kept);
+  if (pinned) return `${pinned[1]} kept: the host was given its own AWS profiles by a newer change on another machine (cast hosts logins <host> shows and changes this machine's setting)`;
   return `${kept} — the host's copy is newer; run codex login on this machine to re-own the grant`;
 }
 
 /** The setting in a few words, for `cast hosts ls`. */
 export function describeHostLogins(logins: HostLogins | undefined): string {
   if (!logins) return "all";
-  if ("only" in logins) return logins.only.length ? `only ${logins.only.join(", ")}` : "none but claude";
-  return logins.off.length ? `all but ${logins.off.join(", ")}` : "all";
+  const aws = hostLoginTravels(logins, "aws") ? describeAwsProfiles(logins.aws) : "";
+  if ("only" in logins) return (logins.only.length ? `only ${logins.only.join(", ")}` : "none but claude") + aws;
+  return (logins.off.length ? `all but ${logins.off.join(", ")}` : "all") + aws;
 }
 
 /** The exact filenames the daemon's fs.watch reacts to, per source directory. */
@@ -544,6 +553,24 @@ function readIfFile(file: string): { text: string } | "missing" | "not a regular
   }
 }
 
+function localAwsText(home: string, env: NodeJS.ProcessEnv): [config: string | null, credentials: string | null] {
+  const text = (id: string) => {
+    const read = readIfFile(TOOL_AUTH_SOURCES.find((s) => s.id === id)!.localPath(home, env));
+    return typeof read === "string" ? null : read.text;
+  };
+  return [text("aws-config"), text("aws-credentials")];
+}
+
+export function readLocalAwsProfileNames(home: string, env: NodeJS.ProcessEnv = process.env): string[] {
+  return awsProfileNames(...localAwsText(home, env));
+}
+
+/** The aws login holding only `profiles`, by source id, or why it cannot be sent. */
+export function readHostAwsProfiles(profiles: readonly string[], home: string, env: NodeJS.ProcessEnv = process.env): { files: Record<string, string> } | { refused: string } {
+  const r = awsProfileFiles(...localAwsText(home, env), profiles);
+  return "refused" in r ? r : { files: { "aws-config": r.config, "aws-credentials": r.credentials } };
+}
+
 /**
  * Everything worth pushing right now. A source with no local file lands in
  * `absent`: the receiver removes the host's copy only when THIS device was
@@ -561,9 +588,13 @@ export function collectAgentAuthBundle(opts: CollectOptions): CollectedBundle {
   const absent: string[] = [];
   const skipped: Array<{ id: string; reason: string }> = [];
   const shipped = new Set<string>();
+  const awsSetting = hostLoginTravels(opts.logins, "aws") ? opts.logins?.aws : undefined;
+  const awsOnly = awsSetting?.profiles ? readHostAwsProfiles(awsSetting.profiles, opts.home, env) : undefined;
   for (const source of [...AGENT_AUTH_SOURCES, ...TOOL_AUTH_SOURCES]) {
     if (!hostLoginTravels(opts.logins, hostLoginName(source))) continue;
-    const read = readIfFile(source.localPath(opts.home, env));
+    const only = hostLoginName(source) === "aws" ? awsOnly : undefined;
+    if (only && "refused" in only) { skipped.push({ id: source.id, reason: only.refused }); continue; }
+    const read = only ? { text: only.files[source.id]! } : readIfFile(source.localPath(opts.home, env));
     if (read === "missing") { absent.push(source.remotePath); continue; }
     if (typeof read === "string") { skipped.push({ id: source.id, reason: read }); continue; }
     const text = source.read ? source.read(opts.home, env) : read.text;
@@ -581,12 +612,16 @@ export function collectAgentAuthBundle(opts: CollectOptions): CollectedBundle {
     shipped.add(source.id);
     files.push({ path: source.remotePath, content: gate.ship, mode: 0o600, ...(gate.lastRefresh !== undefined ? { last_refresh: gate.lastRefresh } : {}) });
   }
+  // One narrowed file without the other would leave the host's old one beside it: send both or neither.
+  const awsWhole = !awsOnly || (shipped.has("aws-config") && shipped.has("aws-credentials"));
+  if (!awsWhole) files.splice(0, files.length, ...files.filter((f) => !f.path.startsWith("~/.aws/")));
   if (hostLoginTravels(opts.logins, "gcloud")) files.push(...collectGcloudLogin(opts.home, env));
   const bundle: AgentAuthBundle = {
     origin: { user_id: opts.userId, device_id: opts.deviceId, pushed_at: new Date(now).toISOString() },
     files,
     absent,
     codexTrustPaths: [...(opts.codexTrustPaths ?? [])],
+    ...(awsSetting && awsWhole ? { awsPin: awsSetting } : {}),
   };
   let envSkipped: Array<{ key: string; reason: string }> = [];
   if (opts.withClaudeEnv !== false) {
@@ -611,6 +646,7 @@ export function bundleHash(bundle: AgentAuthBundle): string {
     absent: [...bundle.absent].sort(),
     claudeEnv: bundle.claudeEnv ? Object.keys(bundle.claudeEnv).sort().map((k) => [k, bundle.claudeEnv![k]]) : null,
     codexTrustPaths: [...bundle.codexTrustPaths].sort(),
+    ...(bundle.awsPin ? { awsPin: [bundle.awsPin.profiles, bundle.awsPin.set_at] } : {}),
   };
   return createHash("sha256").update(JSON.stringify(canonical)).digest("hex");
 }
