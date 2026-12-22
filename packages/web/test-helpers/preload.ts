@@ -13,9 +13,10 @@ import { dirname, join } from "node:path";
 
 // A mount test loads the app's modules inside its first test, and on a busy host with a cold disk that alone passes
 // bun's 5 s limit (20 s seen, ct-116973). The test is then torn down mid-body and reports "document is not defined".
-// bunfig.toml has no such setting. Under --parallel (CI) and for a file run alone this reaches every file; in one
-// serial run of many files bun applies it to the first only.
-setDefaultTimeout(60_000);
+// bunfig.toml has no such setting. This also overrides `bun test --timeout`, which a preload cannot read, so it is the
+// longest limit any web test run asks for; a test's own limit still wins. Under --parallel or --isolate (CI) and for a
+// file run alone it reaches every file; in one serial run of many files bun applies it to the first only.
+setDefaultTimeout(240_000);
 
 // The auth principal tracker (lib/authPrincipal) captures `localStorage` once,
 // when the store first loads. Bun has none, so a file that loads the store
