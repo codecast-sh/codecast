@@ -18,7 +18,6 @@ export type PinRow = LiveRow & {
   settle_verdict?: string | null;
 };
 export type WaitRow = PinRow & {
-  owner_device_id?: string | null;
   pending_api_error?: boolean | null;
   inbox_killed_at?: number | null;
   start_queue_key?: number | null;
@@ -26,6 +25,23 @@ export type WaitRow = PinRow & {
   migration_batch_id?: string | null;
   turn_completed_at?: number | null;
 };
+
+/** Since when a row waits on its machine at the reader's clock (machineWaitSince),
+ *  counting its queue from `pending_since`: the one start every line reads. */
+function waitSinceAt(row: WaitRow, now: number, pending_since = row.pending_since): number | null {
+  const facts = liveFactsOf(row);
+  return machineWaitSince({
+    ...facts,
+    ...deriveLiveAt(facts, now),
+    pending_since,
+    pending_api_error: row.pending_api_error,
+    inbox_killed_at: row.inbox_killed_at,
+    start_queue_key: row.start_queue_key,
+    cloud_placement: row.cloud_placement,
+    migration_batch_id: row.migration_batch_id,
+    turn_completed_at: row.turn_completed_at,
+  });
+}
 
 /** The row's machine does not serve it and only machines wait on it, so its
  *  dormant or done pin stands: nothing about this row failed. */
@@ -50,19 +66,19 @@ export function keepsPinAt(row: PinRow, now: number): boolean {
   });
 }
 
-/** When the message a row waits on was sent, if its machine has not taken it
- *  and that is what the row needs the person for: a person's message, or any
- *  message on a row with no pinned state to show instead. */
-export function undeliveredSince(row: PinRow, now: number): number | null {
-  if (!row.has_pending) return null;
-  const since = row.person_waiting_since ?? (row.thread_state_status ? null : row.pending_since ?? row.updated_at ?? null);
+/** Since when a message has waited on a row's machine, if the machine has not
+ *  taken it and that is what the row needs the person for: a person's message,
+ *  or any message on a row with no pinned state to show instead. */
+export function undeliveredSince(row: WaitRow, now: number): number | null {
+  if (!row.has_pending || (row.person_waiting_since == null && row.thread_state_status)) return null;
+  const since = waitSinceAt(row, now, row.person_waiting_since ?? row.pending_since);
   if (since == null || now - since < DELIVERY_GRACE_MS) return null;
   const live = deriveLiveAt(liveFactsOf(row), now);
   return live.is_unresponsive || (!!live.agent_status && DEAD_AGENT_STATUSES.has(live.agent_status)) ? since : null;
 }
 
 /** That row's card line: "Message not delivered · 5h". */
-export function undeliveredLine(row: PinRow, now: number): string | null {
+export function undeliveredLine(row: WaitRow, now: number): string | null {
   const since = undeliveredSince(row, now);
   return since == null ? null : `Message not delivered · ${compactAge(now - since)}`;
 }
@@ -70,22 +86,12 @@ export function undeliveredLine(row: PinRow, now: number): string | null {
 /** The sessions waiting on each machine in `mine` (the viewer's own roster),
  *  longest wait first; a machine is listed once a wait on it is long enough to
  *  be a problem (MACHINE_WAIT_SHOWN_MS). */
-export function waitingByMachine<Row extends WaitRow>(rows: Iterable<Row>, mine: ReadonlySet<string>, now: number): MachineWait<Row>[] {
+export function waitingByMachine<Row extends WaitRow & { owner_device_id?: string | null }>(rows: Iterable<Row>, mine: ReadonlySet<string>, now: number): MachineWait<Row>[] {
   return machineWaits(rows, (row) => {
     // Cheap checks first: this walks every row the store holds.
     if (!row.has_pending && !row.last_role_is_user) return null;
     if (!mine.has(row.owner_device_id!)) return null;
-    const facts = liveFactsOf(row);
-    return machineWaitSince({
-      ...facts,
-      ...deriveLiveAt(facts, now),
-      pending_api_error: row.pending_api_error,
-      inbox_killed_at: row.inbox_killed_at,
-      start_queue_key: row.start_queue_key,
-      cloud_placement: row.cloud_placement,
-      migration_batch_id: row.migration_batch_id,
-      turn_completed_at: row.turn_completed_at,
-    });
+    return waitSinceAt(row, now);
   }, now);
 }
 
