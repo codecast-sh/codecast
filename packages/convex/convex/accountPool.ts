@@ -23,7 +23,7 @@
 // pool profile's meter goes through poolUsageOverlay, which keeps the newer
 // of the holder's heartbeat and the drawing machine's probe.
 
-import { personNamer } from "./lib/personNaming";
+import { namerFor, personNamer } from "./lib/personNaming";
 import { mutation, query } from "./functions";
 import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -497,7 +497,7 @@ export const poolForDevice = query({
         share_id: share._id,
         email: share.email,
         name: poolProfileName(share.email),
-        contributor_name: contributor?.name ?? contributor?.email ?? "a teammate",
+        contributor_name: contributor ? await namerFor(ctx, userId).name(contributor) : "a teammate", // never an address the device's owner may not read
         tier: holder?.tier,
         subscription: holder?.subscription,
         token_stored_at: copy.token_stored_at,
