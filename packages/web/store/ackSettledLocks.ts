@@ -6,7 +6,9 @@
 // server's clock), and a decision's answer (store answerDecision): the server
 // drops an answer that comes late, after the decision settled on another rail
 // (convex guardClientResolution), so its answer on record is the truth, never
-// the late pick this window painted. The acknowledgement (inboxStore settleAckedLocks) marks each
+// the late pick this window painted, and Delete now's answer (store temporaryDelete settleDeleteNowAnswer): the hiding it paints is
+// stamped on this client's clock and the phase it paints is the countdown's, so neither sees an echo, and a lock held to
+// the end would keep a session hidden through a refusal or a revival by a new message. The acknowledgement (inboxStore settleAckedLocks) marks each
 // lock the write planted `acked`, and the first server value applied to that
 // field after the ack retires it (store syncProtocol), the exact echo or not:
 // the server had the change by then, so its answer is the truth (someone
@@ -18,7 +20,9 @@
 export const ACK_SETTLED_LOCK_FIELDS: Readonly<Record<string, readonly string[] | "every">> = {
   sessionOwners: ["people_ids", "role", "parent_session", "released_parent", "released_role"],
   // An adopt's parent link and stamp too: the server's adopted_at is its own clock.
-  sessions: ["owned_by_me", "implicit_owner", "org_role_id", "owner_session_id", "parent_conversation_id", "adopted_at", "parent_released_at"],
+  sessions: ["owned_by_me", "implicit_owner", "org_role_id", "owner_session_id", "parent_conversation_id", "adopted_at", "parent_released_at", "temporary_expired_at"],
+  conversations: ["temporary_expired_at"],
+  temporarySessions: ["phase"],
   priorities: "every",
   sessionDecisions: ["status", "answer_index", "answer_text", "answer_json", "resolved_at"],
 };

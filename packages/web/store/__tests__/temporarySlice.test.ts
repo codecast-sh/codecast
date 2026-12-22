@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { createOptionsFromStub, useInboxStore } from "../inboxStore";
 import { isTemporaryStub, markWhenCreated, setTemporaryMarkFailureReporter, startedTemporary } from "../temporarySlice";
 import { settledDeleteNow } from "../temporaryDelete";
+import { makeDispatchBinding } from "../../lib/dispatchBinding";
 import { declareViewNav } from "../viewNav";
 import type { TemporaryRow } from "@codecast/shared/contracts/temporarySessions";
 
@@ -28,10 +29,11 @@ describe("temporary sessions in the store", () => {
       temporarySessions: {}, temporarySettings: null, pending: {},
       sessions: { [ID]: { _id: ID, title: "One-off question" } }, conversations: { [ID]: { _id: ID } },
     } as any);
-    st()._setDispatch(async (action: string, args: any[]) => {
+    // The real binding: a Delete now answer is settled where the dispatch succeeds (settleDeleteNowAnswer).
+    st()._setDispatch(makeDispatchBinding(async ({ action, args }) => {
       calls.push({ action, args });
       return answer(action);
-    }, { owner });
+    }), { owner });
   });
   afterEach(() => st()._clearDispatch(owner));
 

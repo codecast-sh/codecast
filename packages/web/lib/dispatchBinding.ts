@@ -12,7 +12,8 @@ import { isChatRoomRefusal, releaseHeldAnswer, useInboxStore } from "../store/in
 import { isPermanentDispatchError } from "../store/mutativeMiddleware";
 import { dropRejectedOrgIntent } from "../store/orgSlice";
 import { PRIORITY_ACTIONS } from "../store/prioritiesSlice";
-import { offerRollbackToHost } from "../store/syncReplication";
+import { settleDeleteNowAnswer } from "../store/temporaryDelete";
+import { offerRollbackToHost, offerRowsToHost } from "../store/syncReplication";
 import { recordSessionCommandDispatchError, SESSION_COMMAND_ACTIONS } from "./sessionCommands";
 import { deadRecordingPress } from "./calls/recordingPress";
 import { storableActionArgs } from "./tabSafePath";
@@ -20,6 +21,9 @@ import { getWriteLog, recordWrite } from "../store/writeLog";
 import { captureError } from "./analytics";
 import { featureOffMessage } from "@platform/flags";
 import { TEAM_FEATURE_CATALOG } from "./teamFeatureRule";
+
+/** The temporary-session writes that paint a whole row (or the idle limit), which the engine's rollback does not tee back to the host (store temporarySlice). */
+const TEMPORARY_ROW_ACTIONS: ReadonlySet<string> = new Set(["markTemporary", "keepTemporary", "dismissTemporaryNotice", "setTemporaryIdle"]);
 
 /** The args of one `dispatch:dispatch` mutation call. */
 export type DispatchCallArgs = {
@@ -68,6 +72,8 @@ export function makeDispatchBinding(
         // answer (which it drops when it comes late): the locks it planted
         // settle on whatever the server answers since (store settleAckedLocks).
         if ((action === "applySessionOwners" || action === "answerDecision" || PRIORITY_ACTIONS.has(action)) && lockIds?.size) useInboxStore.getState().settleAckedLocks([...lockIds]);
+        if (action === "keepTemporary" && lockIds?.size) useInboxStore.getState().settleAckedLocks([...lockIds]);
+        if (action === "deleteTemporaryNow") settleDeleteNowAnswer(useInboxStore.getState(), args?.[0], res, lockIds);
         return res;
       },
       (err) => { settle({ err }); throw err; },
@@ -259,6 +265,12 @@ export function applyDispatchFailure(action: string, error: unknown, args?: unkn
       const before = useInboxStore.getState().pendingMessageStatus;
       useInboxStore.getState().rollbackRelease(args[0]);
       offerRollbackToHost(action, "pendingMessageStatus", "inflight", before);
+    }
+    // A refused temporary-session write painted a row (or the idle limit) with no lock, and the engine's rollback tees no row to the
+    // host, whose mirror would stay with no push coming. The rollback runs once this handler returns: offer what the window holds then.
+    if (TEMPORARY_ROW_ACTIONS.has(action) && Array.isArray(args)) {
+      const ids = action === "setTemporaryIdle" ? null : typeof args[0] === "string" ? [args[0]] : [];
+      setTimeout(() => offerRowsToHost(action, action === "setTemporaryIdle" ? "temporarySettings" : "temporarySessions", ids), 0);
     }
     // A refused daemon command has no echo coming: its painted row ends failed.
     if (SESSION_COMMAND_ACTIONS.has(action) && Array.isArray(args) && typeof args[0] === "string") {

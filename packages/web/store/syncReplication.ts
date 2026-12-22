@@ -222,6 +222,22 @@ export function offerRollbackToHost(actionName: string, key: string, field: stri
 }
 
 /**
+ * A refused write that painted whole rows (a new row, a removed one, a singleton) rolled back by the engine, which tees no removal
+ * and no whole-row restore: the host would keep the painted rows it mirrored, and no push is coming to move them, since the server
+ * never changed. Tell the host what this window holds now for them, after its rollback ran (`ids` names rows of a collection, null a
+ * singleton), as a plain write the host applies over its mirror. A no-op unless this window follows a host.
+ */
+export function offerRowsToHost(actionName: string, key: string, ids: readonly string[] | null): void {
+  const state = useInboxStore.getState() as any;
+  const followerTee = followerTees.get(state._setActionTee);
+  if (!followerTee) return;
+  const patches: any[] = ids
+    ? ids.map((id) => (state[key]?.[id] ? { op: "replace", path: [key, id], value: state[key][id] } : { op: "remove", path: [key, id] }))
+    : [{ op: "replace", path: [key], value: state[key] }];
+  if (patches.length > 0) followerTee(actionName, patches, state, {});
+}
+
+/**
  * The store as the host's runtime sees it: the engine plants a follower's
  * mirrored locks in _applyReplicatedFields, and a sibling's settle that came
  * before that mut (store/ackSettledLocks) is applied right after, so the

@@ -2,7 +2,6 @@
 // (temporaryControls.test.ts). Keep is one press. Delete now asks first with a destructive button, since it hides the session at
 // once and its rows go a day later, and the screen of the session is left. A refusal from the server (the agent still runs) reads out
 // in an alert, as does a refused mark after a create (the phone mounts no toaster, so the store's default toast would show nothing).
-import { isPrivateForTemporary } from '@codecast/shared/contracts/temporarySessions';
 import { useI18n } from '@codecast/web/hooks/useI18n';
 import { setTemporaryMarkFailureReporter } from '@codecast/web/store/temporarySlice';
 import { tActive } from '@codecast/shared/i18n';
@@ -11,14 +10,21 @@ import { temporaryErrorText } from '@codecast/web/lib/temporaryErrors';
 import { isConvexId } from '@codecast/web/lib/entityLinks';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { isParkedDispatchError } from '@codecast/web/store/mutativeMiddleware';
-import { settledDeleteNow } from '@codecast/web/store/temporaryDelete';
+import { setDeleteNowRefusalReporter, settledDeleteNow } from '@codecast/web/store/temporaryDelete';
+import { isPrivateForTemporary, permanentNotice } from '@codecast/shared/contracts/temporarySessions';
 import { appAlert } from '@/lib/popups';
 
 type SessionLike = { user_id?: unknown; parent_conversation_id?: unknown; is_subagent?: boolean; is_private?: boolean; team_visibility?: string | null; team_id?: unknown };
 type Translate = ReturnType<typeof useI18n>['t'];
-type Store = Pick<ReturnType<typeof useInboxStore.getState>, 'keepTemporary' | 'deleteTemporaryNow' | 'settleDeleteNow' | 'markTemporary' | 'dismissTemporaryNotice'>;
+type Store = Pick<ReturnType<typeof useInboxStore.getState>, 'keepTemporary' | 'deleteTemporaryNow' | 'markTemporary' | 'dismissTemporaryNotice'>;
 
 setTemporaryMarkFailureReporter((e) => appAlert(tActive('Could not make this session temporary'), temporaryErrorText(e)));
+
+// A Delete now the outbox sent again after its press was gone: the answer's refusal is told here, in the press's own words.
+setDeleteNowRefusalReporter((outcome) => appAlert(
+  tActive('Could not delete this session'),
+  outcome.status === 'busy' ? tActive("This session's agent is still running, so it cannot be deleted yet") : permanentNotice(tActive, outcome.reason),
+));
 
 const fail = (t: Translate) => (e: unknown) => {
   if (!isParkedDispatchError(e)) appAlert(t('Could not change this session'), temporaryErrorText(e, t));

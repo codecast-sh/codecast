@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { useInboxStore } from "../inboxStore";
-import { settledDeleteNow } from "../temporaryDelete";
+import { applyDispatchFailure, makeDispatchBinding } from "../../lib/dispatchBinding";
+import { setGestureChannelFactory } from "../gestureBridge";
+import { setFollowerTee } from "../syncReplication";
+import { setDeleteNowRefusalReporter, settledDeleteNow } from "../temporaryDelete";
+import { applyMutAsHost, recordingFollowerTee } from "./replicationTestKit";
 import type { TemporaryRow } from "@codecast/shared/contracts/temporarySessions";
 
 const ID = "k17temporaryconversationid000000";
@@ -12,44 +16,47 @@ const pushConversations = (over: Record<string, unknown> = {}) => st().syncTable
 const pushTemporary = (rows: TemporaryRow[]) => st().syncTable("temporarySessions", rows as any);
 const hiddenAt = () => ({ session: (st().sessions[ID] as any)?.temporary_expired_at ?? null, conversation: (st().conversations[ID] as any)?.temporary_expired_at ?? null });
 
+// What the server pushes after it answered Delete now. The dispatch is the real binding, because the lock ids the write planted reach
+// the settle only through it (lib/dispatchBinding), and the feeds spell the hiding as null the way the server's rows do.
+const owner = {};
+const bind = (answer: () => unknown) => st()._setDispatch(makeDispatchBinding(async () => answer()), { owner });
+const lockKeys = () => Object.keys(st().pending).filter((k) => k.includes(ID));
+const expiredPush = (at: number) => [row({ phase: "expired", expired_at: at, delete_at: at + 86_400_000 }), at] as const;
+const pushAll = (temp: TemporaryRow[], hiding: number | null) => { pushSessions({ temporary_expired_at: hiding }); pushConversations({ temporary_expired_at: hiding }); pushTemporary(temp); };
+const baseline = () => useInboxStore.setState({ temporarySessions: { [ID]: row() }, pending: {}, sessions: { [ID]: sessionRow() }, conversations: { [ID]: { _id: ID } }, currentSessionId: null } as any);
+
 describe("what a server push does after Delete now was answered", () => {
-  const owner = {};
   let answer: () => unknown;
-  beforeEach(() => {
-    answer = () => ({ status: "expired" });
-    useInboxStore.setState({ temporarySessions: { [ID]: row() }, pending: {}, sessions: { [ID]: sessionRow() }, conversations: { [ID]: { _id: ID } }, currentSessionId: null } as any);
-    st()._setDispatch(async () => answer(), { owner });
-  });
+  beforeEach(() => { answer = () => ({ status: "expired" }); baseline(); bind(() => answer()); });
   afterEach(() => st()._clearDispatch(owner));
 
-  const pushAll = (temp: TemporaryRow[], over: Record<string, unknown> = {}) => { pushSessions(over); pushConversations(over); pushTemporary(temp); };
-
-  it("busy: the session stays on its clock through the sessions and temporarySessions pushes that follow", async () => {
+  it("busy: the session stays on its clock through the pushes that follow, and no lock outlives them", async () => {
     answer = () => ({ status: "busy" });
     await expect(settledDeleteNow(st(), ID)).rejects.toThrow(/still running/);
-    pushAll([row()]);
+    pushAll([row()], null);
     expect(st().temporarySessions[ID]).toMatchObject({ phase: "active" });
     expect(hiddenAt()).toEqual({ session: null, conversation: null });
-    expect(Object.keys(st().pending).filter((k) => k.includes(ID))).toEqual([]);
+    expect(lockKeys()).toEqual([]);
   });
 
   it("permanent: the notice stays and the session stays in the lists through the pushes that follow", async () => {
     answer = () => ({ status: "permanent", reason: "plan" });
     await settledDeleteNow(st(), ID);
-    pushAll([row({ phase: "permanent", permanent_reason: "plan" })]);
+    pushAll([row({ phase: "permanent", permanent_reason: "plan" })], null);
     expect(st().temporarySessions[ID]).toMatchObject({ phase: "permanent", permanent_reason: "plan" });
     expect(hiddenAt()).toEqual({ session: null, conversation: null });
-    expect(Object.keys(st().pending).filter((k) => k.includes(ID))).toEqual([]);
+    expect(lockKeys()).toEqual([]);
   });
 
   it("expired, then a new message revives it on the server: the pushes bring it back here", async () => {
     await settledDeleteNow(st(), ID);
     expect(hiddenAt().session).toBeGreaterThan(0);
-    const at = Date.now() + 2500;
-    pushAll([row({ phase: "expired", expired_at: at, delete_at: at + 86_400_000 })], { temporary_expired_at: at });
+    const [temp, at] = expiredPush(Date.now() + 2500);
+    pushAll([temp], at);
     expect(st().temporarySessions[ID].phase).toBe("expired");
     expect(hiddenAt()).toEqual({ session: at, conversation: at });
-    pushAll([row()], { temporary_expired_at: null });
+    expect(lockKeys()).toEqual([]);
+    pushAll([row()], null);
     expect(st().temporarySessions[ID].phase).toBe("active");
     expect(hiddenAt()).toEqual({ session: null, conversation: null });
   });
@@ -59,15 +66,148 @@ describe("what a server push does after Delete now was answered", () => {
     answer = () => new Promise((r) => { release = r; });
     const done = settledDeleteNow(st(), ID);
     await new Promise((r) => setTimeout(r, 0));
-    pushAll([row()], { temporary_expired_at: null });
+    pushAll([row()], null);
     expect(st().temporarySessions[ID].phase).toBe("expired");
     expect(hiddenAt().session).toBeGreaterThan(0);
     release({ status: "expired" });
     await done;
-    const at = Date.now() + 2500;
-    pushAll([row({ phase: "expired", expired_at: at, delete_at: at + 86_400_000 })], { temporary_expired_at: at });
+    const [temp, at] = expiredPush(Date.now() + 2500);
+    pushAll([temp], at);
     expect(st().temporarySessions[ID].phase).toBe("expired");
     expect(hiddenAt()).toEqual({ session: at, conversation: at });
+  });
+});
+
+// A write nobody waits for: the press lost its answer (retries ran out, the window closed) and the outbox sends the write again,
+// through the same binding. There is no caller to settle it or to tell the person.
+describe("Delete now sent again with no press waiting", () => {
+  let answer: () => unknown;
+  let told: unknown[];
+  beforeEach(() => {
+    answer = () => ({ status: "expired" });
+    told = [];
+    setDeleteNowRefusalReporter((o) => told.push(o));
+    baseline();
+    bind(() => answer());
+  });
+  afterEach(() => { setDeleteNowRefusalReporter(null); st()._clearDispatch(owner); });
+
+  it("busy: the session goes back on its clock and the person is told once, in the press's words", async () => {
+    answer = () => ({ status: "busy" });
+    await st().deleteTemporaryNow(ID);
+    expect(st().temporarySessions[ID]).toMatchObject({ phase: "active" });
+    expect(hiddenAt()).toEqual({ session: null, conversation: null });
+    expect(told).toEqual([{ status: "busy" }]);
+    pushAll([row()], null);
+    expect(lockKeys()).toEqual([]);
+    expect(told).toHaveLength(1);
+  });
+
+  it("permanent: the row becomes the notice and the person is told once", async () => {
+    answer = () => ({ status: "permanent", reason: "plan" });
+    await st().deleteTemporaryNow(ID);
+    expect(st().temporarySessions[ID]).toMatchObject({ phase: "permanent", permanent_reason: "plan" });
+    expect(hiddenAt()).toEqual({ session: null, conversation: null });
+    expect(told).toEqual([{ status: "permanent", reason: "plan" }]);
+  });
+
+  it("expired: nothing to tell, and the locks still settle for the server's rows", async () => {
+    await st().deleteTemporaryNow(ID);
+    expect(told).toEqual([]);
+    const [temp, at] = expiredPush(Date.now() + 2500);
+    pushAll([temp], at);
+    expect(lockKeys()).toEqual([]);
+    expect(hiddenAt()).toEqual({ session: at, conversation: at });
+  });
+
+  it("a press that is waiting tells its own refusal, so the binding stays quiet", async () => {
+    answer = () => ({ status: "busy" });
+    await expect(settledDeleteNow(st(), ID)).rejects.toThrow(/still running/);
+    answer = () => ({ status: "permanent", reason: "task" });
+    baseline();
+    await settledDeleteNow(st(), ID);
+    expect(told).toEqual([]);
+  });
+
+  it("a press that gave up before the answer leaves no claim behind: the replayed answer is told", async () => {
+    answer = () => { throw new Error("Uncaught Error: refused"); };
+    await expect(settledDeleteNow(st(), ID)).rejects.toThrow();
+    baseline();
+    answer = () => ({ status: "busy" });
+    await st().deleteTemporaryNow(ID);
+    expect(told).toEqual([{ status: "busy" }]);
+  });
+});
+
+type Followed = { muts: any[]; settle: any };
+/** What a follower window sends the host for one press: its mirrored paint and release muts, and the settle it broadcasts on the answer. */
+async function followerDoes(press: () => Promise<unknown>, answer: () => unknown): Promise<Followed> {
+  const muts: any[] = [];
+  const gestures: any[] = [];
+  setGestureChannelFactory(() => ({ postMessage: (d: any) => gestures.push(structuredClone(d)), addEventListener() {}, removeEventListener() {}, close() {} }) as unknown as BroadcastChannel);
+  setFollowerTee(st(), recordingFollowerTee(muts));
+  bind(answer);
+  st()._setDispatchError(applyDispatchFailure);
+  try {
+    await press().catch(() => undefined);
+    // The failure handler offers what the window holds once the engine's rollback ran, a task later.
+    await new Promise((r) => setTimeout(r, 0));
+  } finally {
+    setFollowerTee(st(), null);
+    setGestureChannelFactory(null);
+    st()._clearDispatch(owner);
+    st()._setDispatchError(() => {});
+  }
+  return { muts, settle: gestures.find((g) => g.kind === "settle") };
+}
+
+// Two windows: a follower's press reaches the sync host as a mirrored paint under the host's own locks. The host hears of the answer
+// through the settle the follower broadcasts, and the server's pushes then retire those locks.
+describe("Delete now pressed in a follower window", () => {
+  const press = (outcome: unknown) => followerDoes(() => settledDeleteNow(st(), ID), () => outcome);
+  // The same store, reset to the host's side: the follower's paint arrives as a mut, and its settle as a gesture.
+  const hostHears = ({ muts, settle }: Followed) => {
+    baseline();
+    for (const m of muts.filter((x) => x.type === "mut")) applyMutAsHost(m.updates);
+    if (settle) st().applyGestureBridge(settle as any);
+  };
+  beforeEach(baseline);
+
+  it("the host holds the follower's paint under mirrored locks until the follower's settle arrives", async () => {
+    const heard = await press({ status: "busy" });
+    expect(heard.settle).toBeDefined();
+    baseline();
+    for (const m of heard.muts.filter((x) => x.type === "mut")) applyMutAsHost(m.updates);
+    expect(st().temporarySessions[ID].phase).toBe("expired");
+    expect(lockKeys().length).toBeGreaterThan(0);
+  });
+
+  it("busy: the host's session is back on its clock after the server's next pushes, with no lock left", async () => {
+    hostHears(await press({ status: "busy" }));
+    pushAll([row()], null);
+    expect(st().temporarySessions[ID]).toMatchObject({ phase: "active" });
+    expect(hiddenAt()).toEqual({ session: null, conversation: null });
+    expect(lockKeys()).toEqual([]);
+  });
+
+  it("permanent: the host shows the notice the server holds, and no lock is left", async () => {
+    hostHears(await press({ status: "permanent", reason: "plan" }));
+    pushAll([row({ phase: "permanent", permanent_reason: "plan" })], null);
+    expect(st().temporarySessions[ID]).toMatchObject({ phase: "permanent", permanent_reason: "plan" });
+    expect(hiddenAt()).toEqual({ session: null, conversation: null });
+    expect(lockKeys()).toEqual([]);
+  });
+
+  it("expired, then revived by a new message: the host follows the server both ways and no lock is left", async () => {
+    hostHears(await press({ status: "expired" }));
+    const [temp, at] = expiredPush(Date.now() + 2500);
+    pushAll([temp], at);
+    expect(st().temporarySessions[ID].phase).toBe("expired");
+    expect(hiddenAt()).toEqual({ session: at, conversation: at });
+    expect(lockKeys()).toEqual([]);
+    pushAll([row()], null);
+    expect(st().temporarySessions[ID].phase).toBe("active");
+    expect(hiddenAt()).toEqual({ session: null, conversation: null });
   });
 });
 
@@ -161,4 +301,106 @@ describe("the other controls and the pushes after their answer", () => {
   });
 
   function pushAll2(temp: TemporaryRow[], at: number) { pushSessions({ temporary_expired_at: at }); pushConversations({ temporary_expired_at: at }); pushTemporary(temp); }
+});
+
+// Keep, Make temporary, Dismiss and the idle limit have no answer to settle on: the host's mirror of a follower's press has to end
+// either way, refused (the follower's release reaches it) or answered (the server's pushes are the echo).
+describe("the other controls pressed in a follower window", () => {
+  const refuse = () => { throw new Error("Uncaught Error: refused"); };
+  const hostApplies = ({ muts, settle }: Followed) => {
+    for (const m of muts.filter((x) => x.type === "mut")) applyMutAsHost(m.updates);
+    if (settle) st().applyGestureBridge(settle as any);
+  };
+  const expiredAt = 5000;
+  const expiredBase = () => useInboxStore.setState({
+    temporarySessions: { [ID]: row({ phase: "expired", expired_at: expiredAt, delete_at: expiredAt + 86_400_000 }) }, pending: {},
+    sessions: { [ID]: sessionRow({ temporary_expired_at: expiredAt }) }, conversations: { [ID]: { _id: ID, temporary_expired_at: expiredAt } }, temporarySettings: { idle_ms: 3_600_000, default_idle_ms: 3_600_000 },
+  } as any);
+  const settingsLocks = () => Object.keys(st().pending).filter((k) => k.startsWith("temporarySettings"));
+
+  it("a refused Keep: the host's row and hiding come back and no lock is left", async () => {
+    expiredBase();
+    const sent = await followerDoes(() => st().keepTemporary(ID), refuse);
+    expiredBase();
+    hostApplies(sent);
+    expect(st().temporarySessions[ID]).toMatchObject({ phase: "expired" });
+    expect(hiddenAt()).toEqual({ session: expiredAt, conversation: expiredAt });
+    expect(lockKeys()).toEqual([]);
+  });
+
+  it("an answered Keep: the host follows the server's pushes and no lock is left", async () => {
+    expiredBase();
+    const sent = await followerDoes(() => st().keepTemporary(ID), () => null);
+    expiredBase();
+    hostApplies(sent);
+    pushAll([], null);
+    expect(st().temporarySessions[ID]).toBeUndefined();
+    expect(hiddenAt()).toEqual({ session: null, conversation: null });
+    expect(lockKeys()).toEqual([]);
+    const later = Date.now() + 5000;
+    pushAll([row({ phase: "expired", expired_at: later, delete_at: later + 86_400_000 })], later);
+    expect(st().temporarySessions[ID].phase).toBe("expired");
+    expect(hiddenAt()).toEqual({ session: later, conversation: later });
+  });
+
+  it("a refused mark: the host holds no row and no lock", async () => {
+    baseline();
+    useInboxStore.setState({ temporarySessions: {} } as any);
+    const sent = await followerDoes(() => st().markTemporary(ID), refuse);
+    baseline();
+    useInboxStore.setState({ temporarySessions: {} } as any);
+    hostApplies(sent);
+    expect(st().temporarySessions[ID]).toBeUndefined();
+    expect(lockKeys()).toEqual([]);
+  });
+
+  it("an answered mark: the host takes the server's row and no lock is left", async () => {
+    baseline();
+    useInboxStore.setState({ temporarySessions: {} } as any);
+    const sent = await followerDoes(() => st().markTemporary(ID), () => null);
+    baseline();
+    useInboxStore.setState({ temporarySessions: {} } as any);
+    hostApplies(sent);
+    pushTemporary([row({ created_at: Date.now() + 7 })]);
+    expect(st().temporarySessions[ID]).toMatchObject({ phase: "active" });
+    expect(lockKeys()).toEqual([]);
+    pushTemporary([]);
+    expect(st().temporarySessions[ID]).toBeUndefined();
+  });
+
+  it("a refused dismiss and an answered one leave the host no lock, and a notice can return after", async () => {
+    const notice = row({ phase: "permanent", permanent_reason: "task" });
+    const base = () => useInboxStore.setState({ temporarySessions: { [ID]: notice }, pending: {} } as any);
+    base();
+    const refused = await followerDoes(() => st().dismissTemporaryNotice(ID), refuse);
+    base();
+    hostApplies(refused);
+    expect(st().temporarySessions[ID]).toMatchObject({ phase: "permanent" });
+    expect(lockKeys()).toEqual([]);
+    base();
+    const answered = await followerDoes(() => st().dismissTemporaryNotice(ID), () => null);
+    base();
+    hostApplies(answered);
+    pushTemporary([]);
+    expect(lockKeys()).toEqual([]);
+    pushTemporary([row({ phase: "permanent", permanent_reason: "plan" })]);
+    expect(st().temporarySessions[ID]).toMatchObject({ phase: "permanent", permanent_reason: "plan" });
+  });
+
+  it("a refused idle limit and an answered one leave the host no lock, and another device's limit shows after", async () => {
+    expiredBase();
+    const refused = await followerDoes(() => st().setTemporaryIdle(4 * 3_600_000), refuse);
+    expiredBase();
+    hostApplies(refused);
+    expect(st().temporarySettings!.idle_ms).toBe(3_600_000);
+    expect(settingsLocks()).toEqual([]);
+    expiredBase();
+    const answered = await followerDoes(() => st().setTemporaryIdle(4 * 3_600_000), () => null);
+    expiredBase();
+    hostApplies(answered);
+    st().syncTable("temporarySettings", { idle_ms: 4 * 3_600_000, default_idle_ms: 3_600_000 } as any);
+    st().syncTable("temporarySettings", { idle_ms: 24 * 3_600_000, default_idle_ms: 3_600_000 } as any);
+    expect(st().temporarySettings!.idle_ms).toBe(24 * 3_600_000);
+    expect(settingsLocks()).toEqual([]);
+  });
 });

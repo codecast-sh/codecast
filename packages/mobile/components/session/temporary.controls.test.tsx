@@ -5,7 +5,8 @@
 // the idle limit is picked from a sheet; the new-session switch toggles; the list row's clock draws only while active.
 import { beforeAll, beforeEach, describe, expect, mock, test } from 'bun:test';
 import React from 'react';
-import { setActiveLocale, translate } from '@codecast/shared/i18n';
+import { setActiveLocale, tActive, translate } from '@codecast/shared/i18n';
+import { permanentNotice } from '@codecast/shared/contracts/temporarySessions';
 
 const host = (name: string) => name;
 mock.module('react-native', () => ({
@@ -158,19 +159,15 @@ describe('temporary chip', () => {
 
   test('a busy answer (not a throw) takes the paint back and reads out why; a permanent one shows the notice instead', async () => {
     state.temporarySessions = { [ID]: active };
-    const settled: unknown[] = [];
-    state.settleDeleteNow = (id: string, outcome: unknown) => { settled.push([id, outcome]); };
     state.deleteTemporaryNow = () => Promise.resolve({ status: 'busy' });
     press(byId(render(<TemporaryChip conversationId={ID} title="t" />).root, 'temporary-chip')[0]);
     TestRenderer.act(() => { sheets[0].items[1].onPress(); });
     TestRenderer.act(() => { alerts[0].buttons![1].onPress?.(); });
     await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
-    expect(settled).toEqual([[ID, { status: 'busy' }]]);
     expect(alerts[1].message).toContain('still running');
     state.deleteTemporaryNow = () => Promise.resolve({ status: 'permanent', reason: 'plan' });
     TestRenderer.act(() => { alerts[0].buttons![1].onPress?.(); });
     await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
-    expect(settled[1]).toEqual([ID, { status: 'permanent', reason: 'plan' }]);
     expect(alerts).toHaveLength(2);
   });
 
@@ -182,13 +179,10 @@ describe('temporary chip', () => {
       TestRenderer.act(() => { sheets[sheets.length - 1].items[1].onPress(); });
       TestRenderer.act(() => { alerts[alerts.length - 1].buttons![1].onPress?.(); });
     };
-    const settled: string[] = [];
-    state.settleDeleteNow = (_id: string, outcome: { status: string }) => { settled.push(outcome.status); };
     state.deleteTemporaryNow = () => Promise.resolve({ status: 'expired', delete_at: NOW });
     open();
     await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
     expect(left).toBe(1);
-    expect(settled).toEqual(['expired']);
     state.deleteTemporaryNow = () => Promise.resolve({ status: 'permanent', reason: 'plan' });
     open();
     await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
@@ -222,6 +216,43 @@ describe('notice bar', () => {
     expect(render(<TemporaryNoticeBar conversationId={ID} />).toJSON()).toBeNull();
     state.temporarySessions = { [ID]: active };
     expect(render(<TemporaryNoticeBar conversationId={ID} />).toJSON()).toBeNull();
+  });
+});
+
+// A Delete now the outbox sent again after its press was gone: the binding settles the answer (store temporaryDelete), and a refusal
+// nobody is waiting on reads out here, in an alert, since the phone mounts no toaster.
+describe('a Delete now sent again with no press waiting', () => {
+  test('a busy answer reads out why, and a permanent one names what kept the session', async () => {
+    const { settleDeleteNowAnswer } = await import('@codecast/web/store/temporaryDelete');
+    const settled: unknown[] = [];
+    const bus = { settleDeleteNow: (id: string, o: unknown) => { settled.push([id, o]); }, settleAckedLocks: () => {} };
+    settleDeleteNowAnswer(bus, ID, { status: 'busy' });
+    expect(alerts.at(-1)!.title).toBe('Could not delete this session');
+    expect(alerts.at(-1)!.message).toContain('still running');
+    settleDeleteNowAnswer(bus, ID, { status: 'permanent', reason: 'plan' });
+    expect(alerts.at(-1)!.message).toBe(permanentNotice(tActive, 'plan'));
+    const told = alerts.length;
+    settleDeleteNowAnswer(bus, ID, { status: 'expired' });
+    expect(alerts).toHaveLength(told);
+    expect(settled).toHaveLength(3);
+  });
+
+  test('a press that is waiting tells its own refusal, so the alert is not told twice', async () => {
+    const { settleDeleteNowAnswer } = await import('@codecast/web/store/temporaryDelete');
+    const bus = { settleDeleteNow: () => {}, settleAckedLocks: () => {} };
+    let answer!: (o: unknown) => void;
+    state.deleteTemporaryNow = () => new Promise((r) => { answer = r; });
+    state.temporarySessions = { [ID]: active };
+    press(byId(render(<TemporaryChip conversationId={ID} title="t" />).root, 'temporary-chip')[0]);
+    TestRenderer.act(() => { sheets[sheets.length - 1].items[1].onPress(); });
+    TestRenderer.act(() => { alerts[alerts.length - 1].buttons![1].onPress?.(); });
+    const before = alerts.length;
+    settleDeleteNowAnswer(bus, ID, { status: 'busy' });
+    expect(alerts).toHaveLength(before);
+    answer({ status: 'busy' });
+    await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+    expect(alerts).toHaveLength(before + 1);
+    expect(alerts.at(-1)!.message).toContain('still running');
   });
 });
 
@@ -318,7 +349,7 @@ describe('what a new session carries for who sees it', () => {
 
 describe('a refused mark after the create', () => {
   const stamped: string[] = [];
-  const store = (mark: () => Promise<unknown>) => ({ stampPostCreateTemporary: (id: string) => { stamped.push(id); }, clearPostCreateTemporary: () => {}, markTemporary: mark });
+  const store = (mark: () => Promise<unknown>) => ({ stampPostCreateTemporary: (id: string) => { stamped.push(id); }, clearPostCreateTemporary: () => {}, hasPostCreateTemporary: () => true, markTemporary: mark });
   const settle = async () => { for (let i = 0; i < 6; i++) await Promise.resolve(); };
 
   test('is told in an alert, in the person\'s language, since the phone mounts no toaster', async () => {
