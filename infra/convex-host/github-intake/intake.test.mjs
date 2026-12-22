@@ -10,7 +10,7 @@ import path from "node:path";
 import { afterEach, beforeEach, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { createIntake } from "./intake.mjs";
-import { SECRET, StandInBackend, deliver, sign, until, withoutIntake } from "./standin.testkit.mjs";
+import { SECRET, StandInBackend, deliver, sign, until, withRoute, withoutRoute } from "./standin.testkit.mjs";
 
 const LOAD_SECONDS = Number(process.env.LOAD_SECONDS ?? 8);
 const OUTAGE_SECONDS = Number(process.env.OUTAGE_SECONDS ?? 6);
@@ -102,9 +102,23 @@ test("a sender that hangs up mid-body does not take the service down", async () 
   assert.equal((await deliver(intake.port, "b")).status, 200);
 });
 
-test("Caddyfile.new is the live Caddyfile plus the intake, and nothing else", async () => {
-  const read = (file) => fs.readFile(new URL(file, import.meta.url), "utf8");
-  assert.equal(withoutIntake(await read("./Caddyfile.new")), await read("../Caddyfile"));
+test("the route goes into the live Caddyfile as it is, whatever else was changed there", async () => {
+  const live = withoutRoute(await fs.readFile(new URL("../Caddyfile", import.meta.url), "utf8"));
+  // A path added on the host and in no file here, as /calls/scribe was on 2026-12-22.
+  const changed = live.replace(" /cli/*\n", " /cli/* /added/on-the-host\n") + "\nother.example {\n\trespond 204\n}\n";
+  const file = path.join(dir, "Caddyfile");
+  for (const config of [live, changed]) {
+    await fs.writeFile(file, config);
+    const routed = withRoute(file);
+    assert.ok(routed.indexOf("handle @github_app_deliveries") < routed.indexOf("@http_actions path"));
+    assert.equal(withoutRoute(routed), config);
+    // Adding it twice changes nothing.
+    await fs.writeFile(file, routed);
+    assert.equal(withRoute(file), routed);
+  }
+  assert.ok(changed.includes("/added/on-the-host"));
+  await fs.writeFile(file, live.replace("@http_actions path", "@renamed path"));
+  assert.throws(() => withRoute(file), /no single @http_actions line/);
 });
 
 test("without a secret it does not start", async () => {
