@@ -155,6 +155,16 @@ describe("a co-owner of a pinned run's session", () => {
     expect(one.cc_account).toBe("work-account");
   });
 
+  test("a teammate with the team's grant, who owns nothing, reads no account of a pin a person moved, and the daemon read gives none either", async () => {
+    const { w } = await world();
+    await w.t.run((ctx: any) => ctx.db.patch(w.ids.convs[0], { cc_account: "work-account", cc_pin_fixed: false }));
+    const mate: any = await w.asMate.query(api.conversations.getConversation, { conversation_id: w.ids.convs[0] } as any);
+    expect(mate).not.toBeNull();
+    expect(leaks(mate)).toEqual([]);
+    const info: any = await w.t.query(api.conversations.getProjectInfo, { conversation_id: w.ids.convs[0], api_token: MATE_TOKEN });
+    expect(info.cc_account).toBeNull();
+  });
+
   test("the sync log hides the account from a teammate once a person has moved the pin too", () => {
     const row = { position: 1, entity_type: "conversations", entity_id: "c1", op: "upsert", access_owner: "owner", access_grants: ["team:t1"], patch: { title: "x", cc_account: "spare", cc_pin_fixed: false } } as any;
     expect(projectAction(row, { userId: "mate", heldKeys: new Set(["user:mate", "team:t1"]) }).patch).toEqual({ title: "x", cc_pin_fixed: false });
