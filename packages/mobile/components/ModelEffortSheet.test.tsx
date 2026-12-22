@@ -3,20 +3,27 @@
 // the eye-off count, and every control writes through the store the web picker
 // reads, so the two apps show one list.
 import { beforeAll, beforeEach, expect, mock, test } from 'bun:test';
+import { MODEL_CONTROL_SIZE, SHEET_BACKDROP_STRIP, heldSheetHeight, modelSheetMaxHeight } from '../lib/modelSheetLayout';
 import React from 'react';
 
 const host = (name: string) => name;
+// The window the sheet is drawn in, and the top safe area: a test sets them to try another phone.
+let screen = { width: 375, height: 667, fontScale: 1, scale: 2 };
+let topInset = 20;
+mock.module('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: topInset, bottom: 0, left: 0, right: 0 }) }));
 mock.module('react-native', () => ({
   View: host('View'), Text: host('Text'), TextInput: host('TextInput'), Image: host('Image'), ScrollView: host('ScrollView'),
   TouchableOpacity: host('TouchableOpacity'), Pressable: host('Pressable'),
   Platform: { OS: 'ios', select: (o: Record<string, unknown>) => o.ios ?? o.default },
   Dimensions: { get: () => ({ width: 402, height: 874 }) },
+  useWindowDimensions: () => screen,
   StyleSheet: { create: <T,>(s: T) => s, flatten: (s: unknown) => s, hairlineWidth: 1, absoluteFillObject: {} },
 }));
 mock.module('expo-haptics', () => ({ impactAsync: () => {}, ImpactFeedbackStyle: { Light: 'light' } }));
 mock.module('@expo/vector-icons', () => ({ Feather: host('Feather'), FontAwesome: host('FontAwesome') }));
 mock.module('@/components/Themed', () => ({ Text: host('Text'), TextInput: host('TextInput') }));
-mock.module('@/components/BottomSheet', () => ({ BottomSheet: ({ children }: { children: React.ReactNode }) => React.createElement('View', null, children) }));
+// The shell keeps the props it was given, so a test reads the cap the sheet asked for.
+mock.module('@/components/BottomSheet', () => ({ BottomSheet: ({ children, maxHeight }: { children: React.ReactNode; maxHeight?: number }) => React.createElement('BottomSheet', { maxHeight }, children) }));
 mock.module('@/components/ClaudeProfileSheetRows', () => ({ ClaudeProfileSheetRows: host('ProfileRows'), ClaudeProfileModelSheetRows: host('ProfileModelRows') }));
 
 let TestRenderer: typeof import('react-test-renderer');
@@ -49,7 +56,7 @@ beforeEach(() => {
 });
 
 let setOpen: (open: boolean) => void = () => {};
-function render() {
+function render(modelKey = 'default') {
   const Sheet = () => {
     const [open, setOpenState] = React.useState(true);
     setOpen = setOpenState;
@@ -57,7 +64,7 @@ function render() {
     const rail = rails.modelRail({ agentType: 'claude_code', launch: true, pref })!;
     return React.createElement(sheet.ModelEffortSheet, {
       visible: open, onClose: () => setOpenState(false), models: rail.models, hidden: rail.hidden, agentType: 'claude_code',
-      efforts: rail.efforts, modelKey: 'default', effortKey: null, onSelect: () => {},
+      efforts: rail.efforts, modelKey, effortKey: null, onSelect: () => {},
     });
   };
   let tree!: import('react-test-renderer').ReactTestRenderer;
@@ -65,10 +72,9 @@ function render() {
   mounted.push(tree);
   return tree;
 }
+// The model names in the order the sheet draws them: the listed rows, then the hidden ones when shown.
 const labels = (tree: import('react-test-renderer').ReactTestRenderer) =>
-  tree.root.findAll((n) => (n.type as unknown) === 'TouchableOpacity' && !!n.props.style && !n.props.accessibilityLabel).map((n) => n.findAllByType('Text' as never)[0]?.props.children as string)
-    // The effort pills are rows too: lower-case levels.
-    .filter((l) => l !== 'default' && !/ hidden$/.test(l) && !(contracts.AGENT_MODEL_CONFIG.claude.efforts as readonly string[]).includes(l));
+  tree.root.findAll((n) => (n.type as unknown) === 'Text' && n.props.testID === 'model-label').map((n) => n.props.children as string);
 const tool = (tree: import('react-test-renderer').ReactTestRenderer, label: string, index = 0) =>
   tree.root.findAll((n) => n.props.accessibilityLabel === label)[index]!;
 // The foot of the list: an eye and "N hidden".
@@ -78,6 +84,9 @@ const hiddenToggle = (tree: import('react-test-renderer').ReactTestRenderer) => 
   return found[0];
 };
 const texts = (n: import('react-test-renderer').ReactTestInstance) => n.findAllByType('Text' as never).map((t) => String(t.props.children).replace(/,/g, ''));
+const flat = (style: unknown): Record<string, any> => Object.assign({}, ...[style].flat(3).filter(Boolean));
+type Tree = import('react-test-renderer').ReactTestRenderer;
+const scroller = (tree: Tree) => tree.root.findByType('ScrollView' as never);
 const press = (el: { props: { onPress: () => void } }) => TestRenderer.act(() => { el.props.onPress(); });
 
 test('the pencil opens the arrangement controls, and star, hide and move write the preference', () => {
@@ -121,11 +130,9 @@ test('the hidden row says "N hidden", and a hidden row shows Show without arrang
   expect(JSON.stringify(tree.toJSON())).toContain('Fastest');
   press(tool(tree, 'Show', 0));
   expect(st().currentUser.model_preferences.claude.hidden.length).toBe(1);
-  // Nothing fades a hidden row: the row's style carries no opacity, and its hint is the listed rows' tone.
-  const flat = (style: unknown): Record<string, unknown> => Object.assign({}, ...[style].flat(3).filter(Boolean));
-  for (const n of tree.root.findAll((x) => (x.type as unknown) === 'TouchableOpacity' && !!x.props.style && texts(x).some((t) => t === 'Haiku' || t === 'Fable'))) {
-    expect(flat(n.props.style).opacity).toBeUndefined();
-  }
+  // Nothing fades a hidden row: no opacity on it or on what sits in it.
+  const faded = scroller(tree).findAll((x) => !!x.props.style && flat(x.props.style).opacity !== undefined && flat(x.props.style).opacity !== 1);
+  expect(faded.length).toBe(0);
 });
 
 test('an arrow that would change nothing is off: at an end, and across the line under the starred models', () => {
@@ -173,4 +180,171 @@ test('Move down on the last starred row puts it below the one under it, and is o
   expect(labels(tree)).toEqual(['Default', 'Haiku', 'Sonnet', 'Opus', 'Fable']);
   // Sonnet now ends the starred group: its Move down is off.
   expect(tool(tree, 'Move down', 1).props.accessibilityState.disabled).toBe(true);
+});
+
+// ---- A long list scrolls, and the sheet keeps its place while arranging ----
+
+const inside = (root: import('react-test-renderer').ReactTestInstance, node: import('react-test-renderer').ReactTestInstance) => {
+  for (let up = node.parent; up; up = up.parent) if (up === root) return true;
+  return false;
+};
+const content = (tree: Tree) => tree.root.findAll((n) => typeof n.props.onLayout === 'function' && (n.type as unknown) === 'View')[0]!;
+const layoutOf = (tree: Tree, height: number) => TestRenderer.act(() => { content(tree).props.onLayout({ nativeEvent: { layout: { height } } }); });
+
+test('the height rule: the window under the top inset and a strip of backdrop, never under a floor', () => {
+  // The smallest phone (375x667, 20 points of status bar): the sheet leaves the strip and the bar.
+  expect(modelSheetMaxHeight(667, 20)).toBe(667 - 20 - SHEET_BACKDROP_STRIP);
+  // A tall phone with a notch gets more room, a taller window more still.
+  expect(modelSheetMaxHeight(874, 59)).toBe(874 - 59 - SHEET_BACKDROP_STRIP);
+  expect(modelSheetMaxHeight(874, 59)).toBeGreaterThan(modelSheetMaxHeight(667, 20));
+  // There is always backdrop left to tap above the sheet.
+  for (const [h, top] of [[667, 20], [812, 47], [932, 59]]) expect(modelSheetMaxHeight(h, top) + top).toBeLessThan(h);
+  // A window too small to say anything better still gets a usable sheet.
+  expect(modelSheetMaxHeight(300, 20)).toBe(240);
+});
+
+test('the sheet asks the shell for the cap of its window, and a short list is only capped, never stretched', () => {
+  const tree = render();
+  const shell = tree.root.findByType('BottomSheet' as never);
+  expect(shell.props.maxHeight).toBe(modelSheetMaxHeight(667, 20));
+  // The content has no fixed height of its own while at rest: a short list keeps its natural height.
+  expect(flat(content(tree).props.style).height).toBeUndefined();
+  expect(flat(content(tree).props.style).minHeight).toBeUndefined();
+  screen = { ...screen, height: 874 }; topInset = 59;
+  const big = render();
+  expect(big.root.findByType('BottomSheet' as never).props.maxHeight).toBe(modelSheetMaxHeight(874, 59));
+  screen = { ...screen, height: 667 }; topInset = 20;
+});
+
+test('only the model rows scroll: the heading with the pencil and Effort stay outside the scroll view', () => {
+  st().setModelPreference('claude', { op: 'hide', key: 'fable' });
+  const tree = render();
+  const scroll = scroller(tree);
+  const rowsInScroll = tree.root.findAll((n) => n.props.testID === 'model-label').every((n) => inside(scroll, n));
+  expect(rowsInScroll).toBe(true);
+  expect(inside(scroll, hiddenToggle(tree))).toBe(true);
+  // The heading, the pencil and the effort section are not in it.
+  expect(inside(scroll, tool(tree, 'Arrange models'))).toBe(false);
+  const outside = (text: string) => tree.root.findAll((n) => (n.type as unknown) === 'Text' && n.props.children === text);
+  expect(outside('Model').length).toBe(1);
+  expect(inside(scroll, outside('Model')[0]!)).toBe(false);
+  expect(outside('Effort').length).toBe(1);
+  expect(inside(scroll, outside('Effort')[0]!)).toBe(false);
+  // The rows' scroll view is the part that gives way: it shrinks, keeps two rows, and takes the room a held height leaves.
+  const style = flat(scroll.props.style);
+  expect(style.flexShrink).toBe(1);
+  expect(style.minHeight).toBeGreaterThan(0);
+});
+
+test('the sheet holds its height while arranging, and lets go when arranging ends', () => {
+  const tree = render();
+  layoutOf(tree, 410);
+  expect(flat(content(tree).props.style).minHeight).toBeUndefined();
+  press(tool(tree, 'Arrange models'));
+  // The descriptions go and the content would shrink: the height measured at the press is the least it keeps.
+  expect(flat(content(tree).props.style).minHeight).toBe(410);
+  layoutOf(tree, 410);
+  expect(flat(content(tree).props.style).minHeight).toBe(410);
+  // Leaving restores the natural height, which is the same as at rest, so the pencil is where it was.
+  press(tool(tree, 'Done'));
+  expect(flat(content(tree).props.style).minHeight).toBeUndefined();
+  // Closing the sheet while arranging lets go too.
+  press(tool(tree, 'Arrange models'));
+  expect(flat(content(tree).props.style).minHeight).toBe(410);
+  TestRenderer.act(() => setOpen(false));
+  expect(flat(content(tree).props.style).minHeight).toBeUndefined();
+  expect(heldSheetHeight(true, null)).toBeUndefined();
+  expect(heldSheetHeight(false, 410)).toBeUndefined();
+  expect(heldSheetHeight(true, 410)).toBe(410);
+});
+
+test('the hidden list may grow the held sheet and the held height is not lowered by it', () => {
+  st().setModelPreference('claude', { op: 'hide', key: 'fable' });
+  const tree = render();
+  layoutOf(tree, 380);
+  press(tool(tree, 'Arrange models'));
+  press(hiddenToggle(tree));
+  // The list grew under the minimum: the minimum stays what was measured at the press.
+  layoutOf(tree, 470);
+  expect(flat(content(tree).props.style).minHeight).toBe(380);
+});
+
+test('hiding the model in use, or the default, is off and says why, and presses write nothing', () => {
+  st().setDefaultModel?.('claude', 'sonnet');
+  store.useInboxStore.setState({ currentUser: { _id: 'u_me', default_models: { claude: 'sonnet' } } } as any);
+  const tree = render('opus');
+  press(tool(tree, 'Arrange models'));
+  writes.length = 0;
+  const inUse = tool(tree, "Can't hide the model in use");
+  const pinned = tool(tree, "Can't hide your default");
+  for (const el of [inUse, pinned]) {
+    expect(el.props.accessibilityState.disabled).toBe(true);
+    expect(flat(el.props.style).opacity).toBeLessThan(1);
+    press(el);
+  }
+  expect(writes).toEqual([]);
+  expect(st().currentUser.model_preferences).toBeUndefined();
+  // Every other row keeps a working Hide.
+  const hides = tree.root.findAll((n) => n.props.accessibilityLabel === 'Hide');
+  expect(hides.length).toBe(2);
+  expect(hides.every((h) => h.props.accessibilityState.disabled === false)).toBe(true);
+  press(hides[0]!);
+  expect(writes.length).toBe(1);
+});
+
+test('each control is a 44 point square with no hit slop, and five of them fit beside no name at 375 wide', () => {
+  const tree = render();
+  const pencil = tool(tree, 'Arrange models');
+  expect(flat(pencil.props.style).width).toBeGreaterThanOrEqual(44);
+  expect(flat(pencil.props.style).height).toBeGreaterThanOrEqual(44);
+  expect(pencil.props.hitSlop).toBeUndefined();
+  press(pencil);
+  const controls = tree.root.findAll((n) => ['Star', 'Hide', 'Make default', 'Move up', 'Move down', 'Done'].includes(n.props.accessibilityLabel) && (n.type as unknown) === 'TouchableOpacity');
+  expect(controls.length).toBe(1 + 4 * 5);
+  for (const c of controls) {
+    expect(flat(c.props.style).width).toBeGreaterThanOrEqual(44);
+    expect(flat(c.props.style).height).toBeGreaterThanOrEqual(44);
+    expect(c.props.hitSlop).toBeUndefined();
+  }
+  expect(MODEL_CONTROL_SIZE).toBe(44);
+  // The five side by side, with their gaps, are narrower than the sheet's content on the smallest phone: the name sits above them.
+  const viewAbove = (n: import('react-test-renderer').ReactTestInstance) => { let up = n.parent!; while ((up.type as unknown) !== 'View') up = up.parent!; return up; };
+  const row = viewAbove(tool(tree, 'Star', 0));
+  const gap = flat(row.props.style).gap ?? 0;
+  expect(5 * 44 + 4 * gap).toBeLessThanOrEqual(375 - 40);
+  const names = viewAbove(row).findAll((n) => n.props.testID === 'model-label');
+  expect(names.length).toBe(1);
+  expect(viewAbove(row).findAll((n) => (n.type as unknown) === 'Text')[0] === names[0]).toBe(true);
+});
+
+test('while arranging a row is a plain View, so each control is its own element, and at rest the row is one button', () => {
+  const tree = render();
+  const rowsAtRest = tree.root.findAll((n) => (n.type as unknown) === 'TouchableOpacity' && n.findAll((c) => c.props.testID === 'model-label').length > 0);
+  expect(rowsAtRest.length).toBe(5);
+  press(tool(tree, 'Arrange models'));
+  // Fable's Star has no touchable above it but the control's own.
+  const star = tool(tree, 'Star', 0);
+  let touchables = 0;
+  for (let up: any = star.parent; up; up = up.parent) if ((up.type as unknown) === 'TouchableOpacity') touchables++;
+  expect(touchables).toBe(0);
+  // The rows being arranged are no touchable at all: only the Default row still picks.
+  const pickable = tree.root.findAll((n) => (n.type as unknown) === 'TouchableOpacity' && n.findAll((c) => c.props.testID === 'model-label').length > 0);
+  expect(pickable.length).toBe(1);
+  expect(pickable[0]!.props.disabled).toBeUndefined();
+});
+
+test('the pencil becomes a check mark named Done, in the same place, and Done ends arranging', () => {
+  const tree = render();
+  const pencil = tool(tree, 'Arrange models');
+  expect(pencil.findByType('Feather' as never).props.name).toBe('edit-2');
+  press(pencil);
+  expect(tree.root.findAll((n) => n.props.accessibilityLabel === 'Arrange models').length).toBe(0);
+  const done = tool(tree, 'Done');
+  expect(done.findByType('Feather' as never).props.name).toBe('check');
+  // The same element in the same row of the heading, the same 44 point box.
+  expect(flat(done.props.style).width).toBe(44);
+  expect(flat(done.props.style).height).toBe(44);
+  press(done);
+  expect(tree.root.findAll((n) => n.props.accessibilityLabel === 'Star').length).toBe(0);
+  expect(tool(tree, 'Arrange models')).toBeDefined();
 });

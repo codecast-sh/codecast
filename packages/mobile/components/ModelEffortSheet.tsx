@@ -1,5 +1,6 @@
-import { useEffect, useState, type ComponentProps } from 'react';
-import { StyleSheet, TouchableOpacity, View } from 'react-native';
+import { useEffect, useRef, useState, type ComponentProps } from 'react';
+import { ScrollView, StyleSheet, TouchableOpacity, View, useWindowDimensions } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { themedStyles, useTheme } from '@/constants/Theme';
 import { Text } from '@/components/Themed';
 import { Feather, FontAwesome } from '@expo/vector-icons';
@@ -9,6 +10,8 @@ import type { ModelOption } from '@codecast/shared/contracts';
 import { modelStepOp } from '@codecast/shared/contracts/modelPreferences';
 import { Theme } from '../constants/Theme';
 import { useDefaultModelPin, useModelPreference } from '@codecast/web/hooks/useModelPreferences';
+import { tActive } from '@codecast/shared/i18n';
+import { MODEL_CONTROL_SIZE, MODEL_ROWS_MIN_HEIGHT, heldSheetHeight, modelSheetMaxHeight } from '@/lib/modelSheetLayout';
 import { ClaudeProfileModelSheetRows, ClaudeProfileSheetRows, type ClaudeProfileScope } from '@/components/ClaudeProfileSheetRows';
 
 // The model/effort bottom sheet, shared by the session-header switcher chip
@@ -50,6 +53,14 @@ export function ModelEffortSheet({
   const Theme = useTheme();
   const [manage, setManage] = useState(false);
   const [showHidden, setShowHidden] = useState(false);
+  // The content's height at rest, kept up to date by its layout. Pressing the pencil
+  // holds it as the least height until arranging ends (the descriptions go, the
+  // sheet would shrink and the pencil, at its top, would move under the finger).
+  const measured = useRef<number | null>(null);
+  const [held, setHeld] = useState<number | null>(null);
+  const win = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+  const cap = modelSheetMaxHeight(win.height, insets.top);
   const prefs = useModelPreference(agentType);
   const { defaultKey, setDefault } = useDefaultModelPin(agentType);
   const shown = models.filter((m) => m.key !== 'default').map((m) => m.key);
@@ -59,8 +70,13 @@ export function ModelEffortSheet({
   useEffect(() => {
     if (visible) return;
     setManage(false);
+    setHeld(null);
     setShowHidden(false);
   }, [visible]);
+  const toggleManage = () => {
+    setHeld(manage ? null : measured.current);
+    setManage(!manage);
+  };
   const nameOf = (key: string) => [...models, ...hidden].find((m) => m.key === key)?.label ?? key;
 
   const pick = (sel: { model?: string; effort?: string }) => {
@@ -68,82 +84,104 @@ export function ModelEffortSheet({
     onClose();
     onSelect(sel);
   };
+  // Hiding the model in use, or the default, leaves its row listed, so it would look like nothing happened: the button is off and says why.
+  const hideBlock = (key: string) => key === modelKey ? tActive('Can\'t hide the model in use') : key === defaultKey ? tActive('Can\'t hide your default') : null;
 
   return (
-    <BottomSheet visible={visible} onClose={onClose}>
+    <BottomSheet visible={visible} onClose={onClose} maxHeight={cap}>
+      {/* One column that caps at the sheet and holds its arranging height; only the model rows scroll in it. */}
+      <View
+        style={[styles.content, { minHeight: heldSheetHeight(manage, held) }]}
+        onLayout={(e) => { measured.current = e.nativeEvent.layout.height; }}
+      >
       {profileScope && <ClaudeProfileSheetRows scope={profileScope} />}
       {profileScope?.profile ? <ClaudeProfileModelSheetRows scope={profileScope} onDone={onClose} /> : (
         <View style={styles.headingRow}>
           <Text style={styles.sectionLabel}>Model</Text>
           {!!agentType && (
-            <TouchableOpacity onPress={() => setManage((v) => !v)} hitSlop={10} accessibilityLabel="Arrange models" accessibilityState={{ selected: manage }}>
-              <Feather name="edit-2" size={14} color={manage ? Theme.cyan : Theme.textDim} />
+            <TouchableOpacity
+              style={styles.control}
+              onPress={toggleManage}
+              accessibilityLabel={manage ? tActive('Done') : 'Arrange models'}
+              accessibilityState={{ selected: manage }}
+            >
+              <Feather name={manage ? 'check' : 'edit-2'} size={manage ? 18 : 14} color={manage ? Theme.cyan : Theme.textDim} />
             </TouchableOpacity>
           )}
         </View>
       )}
+      <ScrollView style={styles.rows} showsVerticalScrollIndicator keyboardShouldPersistTaps="handled">
       {!profileScope?.profile && models.map((m) => {
         const active = m.key === modelKey;
         const arranged = manage && !!agentType && m.key !== 'default';
         // The default row names the model pinned as the default, as the web's does.
         const label = m.key === 'default' && defaultKey ? nameOf(defaultKey) : m.label;
         const hint = m.key === 'default' && defaultKey ? 'Your default' : m.hint;
+        // Arranging: a plain View, so each control is its own element for a screen reader
+        // (a disabled touchable around them would read as one disabled thing). The name
+        // sits above the five controls, which do not fit beside it at 44 points each.
+        if (arranged) {
+          const blocked = hideBlock(m.key);
+          return (
+            <View key={m.key} style={styles.arrangedRow}>
+              <Text testID="model-label" style={[styles.modelLabel, active && styles.modelLabelActive]}>{label}</Text>
+              <View style={styles.tools}>
+                <Tool name="star" on={!!prefs.pref?.starred?.includes(m.key)} label="Star" onPress={() => prefs.star(m.key, !prefs.pref?.starred?.includes(m.key))} />
+                <Tool name="eye-off" label={blocked ?? 'Hide'} disabled={!!blocked} onPress={() => { if (!blocked) prefs.hide(m.key, true); }} />
+                <Tool name="bookmark" on={m.key === defaultKey} label="Make default" disabled={!m.cliAlias} onPress={() => setDefault(m.key === defaultKey ? null : m.key)} />
+                <Tool name="arrow-up" label="Move up" disabled={!canStep(m.key, -1)} onPress={() => prefs.step(shown, m.key, -1)} />
+                <Tool name="arrow-down" label="Move down" disabled={!canStep(m.key, 1)} onPress={() => prefs.step(shown, m.key, 1)} />
+              </View>
+            </View>
+          );
+        }
         return (
           <TouchableOpacity
             key={m.key}
             style={styles.modelRow}
             activeOpacity={0.6}
-            disabled={manage && m.key !== 'default'}
             onPress={() => { if (!active) pick({ model: m.key }); else onClose(); }}
           >
             <View style={{ flex: 1 }}>
-              <Text style={[styles.modelLabel, active && styles.modelLabelActive]}>{label}</Text>
-              {!!hint && !manage && <Text style={styles.modelHint}>{hint}</Text>}
+              <Text testID="model-label" style={[styles.modelLabel, active && styles.modelLabelActive]}>{label}</Text>
+              {!!hint && <Text style={styles.modelHint}>{hint}</Text>}
             </View>
-            {arranged ? (
-              <View style={styles.tools}>
-                <Tool name="star" on={!!prefs.pref?.starred?.includes(m.key)} label="Star" onPress={() => prefs.star(m.key, !prefs.pref?.starred?.includes(m.key))} />
-                <Tool name="eye-off" label="Hide" onPress={() => prefs.hide(m.key, true)} />
-                <Tool name="bookmark" on={m.key === defaultKey} label="Make default" disabled={!m.cliAlias} onPress={() => setDefault(m.key === defaultKey ? null : m.key)} />
-                <Tool name="arrow-up" label="Move up" disabled={!canStep(m.key, -1)} onPress={() => prefs.step(shown, m.key, -1)} />
-                <Tool name="arrow-down" label="Move down" disabled={!canStep(m.key, 1)} onPress={() => prefs.step(shown, m.key, 1)} />
-              </View>
-            ) : (
-              <>
-                {m.key !== 'default' && prefs.pref?.starred?.includes(m.key) && <FontAwesome name="star" size={11} color={Theme.yellow} />}
-                {m.key !== 'default' && m.key === defaultKey && <Feather name="bookmark" size={12} color={Theme.textDim} />}
-                {active && <FontAwesome name="check" size={13} color={Theme.cyan} />}
-              </>
-            )}
+            {m.key !== 'default' && prefs.pref?.starred?.includes(m.key) && <FontAwesome name="star" size={11} color={Theme.yellow} />}
+            {m.key !== 'default' && m.key === defaultKey && <Feather name="bookmark" size={12} color={Theme.textDim} />}
+            {active && <FontAwesome name="check" size={13} color={Theme.cyan} />}
           </TouchableOpacity>
         );
       })}
       {!profileScope?.profile && hidden.length > 0 && (
         <>
-          <TouchableOpacity style={styles.hiddenToggle} onPress={() => setShowHidden((v) => !v)} hitSlop={6} accessibilityState={{ expanded: showHidden }}>
+          <TouchableOpacity style={styles.hiddenToggle} onPress={() => setShowHidden((v) => !v)} accessibilityState={{ expanded: showHidden }}>
             <Feather name="eye-off" size={13} color={Theme.textMuted} />
             <Text style={styles.hiddenCount}>{hidden.length} hidden</Text>
           </TouchableOpacity>
-          {(showHidden || manage) && hidden.map((m) => (
-            <TouchableOpacity
-              key={m.key}
-              style={styles.modelRow}
-              activeOpacity={0.6}
-              disabled={manage}
-              onPress={() => { if (m.key !== modelKey) pick({ model: m.key }); else onClose(); }}
-            >
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.modelLabel, m.key === modelKey && styles.modelLabelActive]}>{m.label}</Text>
+          {(showHidden || manage) && hidden.map((m) => {
+            const active = m.key === modelKey;
+            const body = (
+              <>
+                <Text testID="model-label" style={[styles.modelLabel, active && styles.modelLabelActive]}>{m.label}</Text>
                 {!!m.hint && !manage && <Text style={styles.modelHint}>{m.hint}</Text>}
-              </View>
-              <View style={styles.tools}>
-                {!manage && m.key === modelKey && <FontAwesome name="check" size={13} color={Theme.cyan} />}
+              </>
+            );
+            // The row is a View with its name and Show side by side, so Show is its own element for a screen reader.
+            return (
+              <View key={m.key} style={styles.hiddenRow}>
+                {manage ? <View style={{ flex: 1 }}>{body}</View> : (
+                  <TouchableOpacity style={{ flex: 1 }} activeOpacity={0.6} onPress={() => { if (!active) pick({ model: m.key }); else onClose(); }}>
+                    {body}
+                  </TouchableOpacity>
+                )}
+                {!manage && active && <FontAwesome name="check" size={13} color={Theme.cyan} />}
                 <Tool name="eye" label="Show" onPress={() => prefs.hide(m.key, false)} />
               </View>
-            </TouchableOpacity>
-          ))}
+            );
+          })}
         </>
       )}
+      </ScrollView>
       {/* A rail whose only stop is "default" is no choice at all — opencode
           has no effort flag, so its launch rail is exactly that. */}
       {efforts.some((e) => e !== 'default') && (
@@ -167,6 +205,7 @@ export function ModelEffortSheet({
           </View>
         </>
       )}
+      </View>
     </BottomSheet>
   );
 }
@@ -175,7 +214,7 @@ export function ModelEffortSheet({
 function Tool({ name, label, on = false, disabled = false, onPress }: { name: ComponentProps<typeof Feather>['name']; label: string; on?: boolean; disabled?: boolean; onPress: () => void }) {
   const Theme = useTheme();
   return (
-    <TouchableOpacity onPress={onPress} disabled={disabled} hitSlop={6} accessibilityLabel={label} accessibilityState={{ selected: on, disabled }} style={{ opacity: disabled ? 0.3 : 1 }}>
+    <TouchableOpacity onPress={onPress} disabled={disabled} accessibilityLabel={label} accessibilityState={{ selected: on, disabled }} style={[styles.control, disabled && { opacity: 0.3 }]}>
       <Feather name={name} size={16} color={on ? Theme.yellow : Theme.textMuted} />
     </TouchableOpacity>
   );
@@ -186,17 +225,43 @@ const styles = themedStyles((Theme) => StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    minHeight: MODEL_CONTROL_SIZE,
+  },
+  content: {
+    flexShrink: 1,
+  },
+  // The rows take what the fixed parts leave, and scroll in it.
+  rows: {
+    flexGrow: 1,
+    flexShrink: 1,
+    minHeight: MODEL_ROWS_MIN_HEIGHT,
+  },
+  // A control: a real 44 point square, so neighbours never share a hit area.
+  control: {
+    width: MODEL_CONTROL_SIZE,
+    height: MODEL_CONTROL_SIZE,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   tools: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 14,
+    gap: 4,
+  },
+  arrangedRow: {
+    paddingVertical: 4,
+  },
+  hiddenRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 2,
   },
   hiddenToggle: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    paddingVertical: 6,
+    minHeight: MODEL_CONTROL_SIZE,
   },
   hiddenCount: {
     fontSize: 12,
