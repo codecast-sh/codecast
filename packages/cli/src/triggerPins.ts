@@ -4,6 +4,7 @@
 // the launch prefix a pin resolves to is checked against the pin itself, and a mismatch is a failure.
 import { PIN_NEVER_FALLS_BACK } from "@codecast/shared/contracts/triggerAgent";
 import { launchAccountPrefix, pinnedAccountProblem } from "./ccAccounts.js";
+import { requireSourced } from "./providerKeyLaunch.js";
 
 export interface TriggerRunAccount {
   /** Put directly in front of the agent command. "" when the trigger pins nothing and the fleet's launch applies. */
@@ -45,7 +46,7 @@ export async function resolveRunAccount(
     const id = task.claude_profile;
     try {
       const launch = await deps.profileLaunch(id);
-      return { prefix: launch.prefix, account: launch.account, pinned: `profile ${id}` };
+      return { prefix: requireSourced(launch.prefix), account: launch.account, pinned: `profile ${id}` };
     } catch (err) {
       // The profile's own message names the id and says nothing about the machine; the trigger's way out differs.
       if ((err as Error)?.name === "ClaudeProfileUnavailableError") {
@@ -66,5 +67,5 @@ export async function resolveRunAccount(
   if (!prefix || account !== name) {
     throw new TriggerPinError(`Account "${name}" is signed out on this machine (sign in again: cast accounts signin ${name})`);
   }
-  return { prefix, account, pinned: `account ${name}` };
+  return { prefix: requireSourced(prefix), account, pinned: `account ${name}` };
 }

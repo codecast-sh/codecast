@@ -83,5 +83,14 @@ export function providerKeySourcePrefix(
  *  the command line, and a missing file is a clean no-op. Shared by every
  *  secret-by-file injection (provider keys, per-account Claude tokens). */
 export function sourceFilePrefix(file: string): string {
-  return `. ${file} 2>/dev/null || true; `;
+  return `. ${file} ${SOURCE_TOLERATED}`;
+}
+
+const SOURCE_TOLERATED = "2>/dev/null || true; ";
+
+/** The same launch fragment for a pin that must hold: a credential file that cannot be read stops the script, where
+ *  the tolerant form would carry on to whatever login the shell has (the keychain's), a choice about who pays that
+ *  nobody made. */
+export function requireSourced(prefix: string): string {
+  return prefix.replaceAll(` ${SOURCE_TOLERATED}`, ` || { echo "codecast: the pinned account's launch credential cannot be read, so the run did not start on another login" >&2; exit 1; }; `);
 }

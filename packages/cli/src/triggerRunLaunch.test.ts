@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { LOCAL_AGENT_CLIENTS } from "@codecast/shared/contracts";
 import { RUN_PROMPT_PLACEHOLDER, buildRunLaunch, buildRunScript, prepareRunLaunch } from "./triggerRunLaunch.js";
 import { TriggerPinError, resolveRunAccount, type PinDeps } from "./triggerPins.js";
+import { requireSourced, sourceFilePrefix } from "./providerKeyLaunch.js";
 
 const task = (extra: Record<string, unknown> = {}) => ({
   _id: "task1", title: "t", prompt: "p", schedule_type: "once", mode: "apply", agent_type: "claude", ...extra,
@@ -121,6 +122,17 @@ describe("a pinned account", () => {
     // a person's pin: a spent account never moves it (chooseLaunchAccount)
     expect(asked[0]).toBe("work");
     expect(asked[2]).toEqual({ pinBy: "person" });
+  });
+
+  it("makes the pin's credential file required, for an account and for a profile", async () => {
+    const tolerant = sourceFilePrefix("/cred/work.env");
+    const account = await resolveRunAccount({ cc_account: "work" }, warn, pins({ accountPrefix: (() => ({ prefix: tolerant, account: "work" })) as any }));
+    expect(account.prefix).toBe(requireSourced(tolerant));
+    expect(account.prefix).toContain("exit 1");
+    const profile = await resolveRunAccount({ claude_profile: "claude-go" }, warn, pins({ profileLaunch: async () => ({ prefix: tolerant, account: undefined }) as any }));
+    expect(profile.prefix).toContain("exit 1");
+    // an unpinned run keeps the tolerant launch it has always had
+    expect((await resolveRunAccount({}, warn, pins({ accountPrefix: (() => ({ prefix: tolerant })) as any }))).prefix).toBe(tolerant);
   });
 
   it("fails a pin the machine no longer has, with who pays in the message", async () => {

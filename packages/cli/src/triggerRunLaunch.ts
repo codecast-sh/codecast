@@ -182,6 +182,8 @@ export function buildRunScript(input: {
       : `${input.accountPrefix ?? ""}${agentBin} -p "$(cat ${promptFile})" ${quotedArgs}`;
   return [
     "#!/bin/bash",
+    // A pinned launch that cannot read its credential exits, which must not leave the prompt and script behind.
+    ...(input.accountPrefix?.includes("exit 1;") ? [`trap 'rm -f ${promptFile} ${scriptFile}' EXIT`] : []),
     "unset CLAUDECODE",
     // Another client may be running on this key (opencode on an Anthropic key): only Claude's and Codex's own
     // launches have always dropped it.
