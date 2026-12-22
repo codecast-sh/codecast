@@ -77,8 +77,9 @@ export const NOTE_MAX = 1000;
 
 export type LeaseAnswer =
   | { held: true; expires_at: number }
-  // `position`: the taker's place in line, the holder being 1st; `holder` is whoever is in front.
-  | { held: false; holder: string; since: number; expires_at: number; position?: number; stalled?: string }
+  // `position`: the taker's place in line, the holder being 1st; `holder` is whoever is in front. `joined`: this ask
+  // put the taker in line, so one that asked with a kept token knows its earlier place had been dropped.
+  | { held: false; holder: string; since: number; expires_at: number; position?: number; joined?: true; stalled?: string }
   | { released: boolean }
   // `until`: when a parked place stops being kept, if its holder has not asked again by then.
   | { parked: true; until: number }
@@ -214,7 +215,7 @@ export async function leaseCore(
     }
     const first = queued.find((w) => isPresent(w, now))!;
     const front = live ? { holder: row.holder, since: row.acquired_at } : { holder: `${first.holder} (next in line)`, since: first.since };
-    return { held: false, ...front, expires_at: row.expires_at, position };
+    return { held: false, ...front, expires_at: row.expires_at, position, ...(placed ? {} : { joined: true as const }) };
   }
   // Absent waiters ahead of the taker keep their places.
   const rest = queued.filter((_, i) => i !== at);

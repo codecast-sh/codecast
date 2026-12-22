@@ -216,7 +216,7 @@ describe("cast repo lease", () => {
       const token = readFileSync(file, "utf-8");
       expect(asked.length).toBeGreaterThan(0);
       expect(asked.filter(([op, t]) => op !== "take" || t !== token)).toEqual([]);
-      expect(said.at(-1)).toBe(`still in line for the lease on o/r: the place is kept in ${file} for the next run`);
+      expect(said.at(-1)).toBe(`still in line for the lease on o/r: the place is kept in ${file} for the next run, if it asks within fifteen minutes`);
 
       asked.length = 0;
       grant = true;
@@ -226,7 +226,7 @@ describe("cast repo lease", () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
-  test("--token-file: a refusal or a stop while waiting keeps no place", async () => {
+  test("--token-file: a refusal keeps no place; a stop while waiting leaves it in line, its token in the file", async () => {
     const dir = mkdtempSync(join(tmpdir(), "repo-lease-"));
     const file = join(dir, "lease-token");
     try {
@@ -244,8 +244,8 @@ describe("cast repo lease", () => {
       await pollUntil(() => s.ops.length >= 2, "a wait in line");
       signals.emit("SIGINT");
       expect(await running).toBe(130);
-      expect(s.ops.at(-1)).toBe("release");
-      expect(existsSync(file)).toBe(false);
+      expect(s.ops.filter((op) => op !== "take")).toEqual([]);
+      expect(readFileSync(file, "utf-8")).not.toBe("");
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
