@@ -33,3 +33,11 @@ export function readFleetState(): FleetState | null {
   } catch {}
   return null;
 }
+
+// What waits to restart: a running switch command registers its sessions until
+// its queue holds them, and the queue itself, whose module loads only on a switch.
+type RestartQueue = { readonly waiting: string[] };
+const restartQueues = new Set<RestartQueue>();
+export const trackSwitchQueue = (queue: RestartQueue): void => void restartQueues.add(queue);
+export const untrackSwitchQueue = (queue: RestartQueue): void => void restartQueues.delete(queue);
+export const waitingForRestart = (): string[] => [...new Set([...restartQueues].flatMap(queue => queue.waiting))];

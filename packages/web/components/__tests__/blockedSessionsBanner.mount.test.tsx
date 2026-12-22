@@ -10,7 +10,7 @@ const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { ConvexProvider } = await import("convex/react");
 const { offlineConvexClient } = await import("../../test-helpers/offlineConvex");
-const { useInboxStore } = await import("../../store/inboxStore");
+const { useInboxStore, placeInboxRows } = await import("../../store/inboxStore");
 const { settingsDataKey } = await import("../../lib/settingsData");
 const { MemoryRouter } = await import("react-router");
 const { BlockedSessionsBanner, SessionListPanel } = await import("../GlobalSessionPanel");
@@ -123,7 +123,7 @@ test("pressing Continue sends each machine's sessions to the account chosen for 
   });
 }, 60_000);
 
-test("sessions still queued when their continue stamp expires never read as blocked again", async () => {
+test("sessions still queued when their continue stamp expires read as working everywhere, not blocked", async () => {
   const now = Date.now();
   const ids = ["one", "two"].map((tag) => tag.padEnd(32, "0"));
   const before = useInboxStore.getState();
@@ -151,11 +151,18 @@ test("sessions still queued when their continue stamp expires never read as bloc
     watch.observe(host, { childList: true, subtree: true, characterData: true });
     await act(async () => useInboxStore.setState({ blockedReviveRequestedAt: Object.fromEntries(ids.map((id) => [id, now - 600_000])) }));
     expect(host.textContent).toContain("2 sessions waiting to restart");
-    expect(drawn.filter((text) => text.includes("blocked on usage"))).toEqual([]);
+    // The banner, the section and the cards' badges answer alike.
+    expect(drawn.filter((text) => /blocked on usage|Needs You|limit/.test(text))).toEqual([]);
+    expect(host.textContent).toContain("Working (2)");
+    const placed = () => placeInboxRows(useInboxStore.getState(), { scope: "mine" });
+    expect([placed().needsInput.length, placed().working.length]).toEqual([0, 2]);
     // The same rows with an empty queue are blocked, so the check above can fail.
     await act(async () => useInboxStore.setState(accounts([machine("Mac", "ashley")])));
     expect(host.textContent).not.toContain("waiting to restart");
     expect(host.textContent).toContain("blocked on usage");
+    expect(host.textContent).toContain("Needs You (2)");
+    expect(host.textContent).toContain("limit");
+    expect(placed().needsInput.length).toBe(2);
   } finally {
     watch.disconnect();
     await act(async () => root.unmount());

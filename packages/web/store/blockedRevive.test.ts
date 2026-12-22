@@ -1,6 +1,8 @@
 import { describe, expect, it } from "bun:test";
+import { settingsDataKey } from "../lib/settingsData";
 import {
   freshReviveRequestIds,
+  reviveStampsOf,
   showsBlockedBadge,
   BLOCKED_REVIVE_TTL_MS,
 } from "./inboxStore";
@@ -118,5 +120,39 @@ describe("showsBlockedBadge", () => {
 
   it("brings it back once the stamp expires", () => {
     expect(showsBlockedBadge(true, false, NOW - (BLOCKED_REVIVE_TTL_MS + 1_000), NOW)).toBe(true);
+  });
+});
+
+describe("reviveStampsOf", () => {
+  const row = (extra: object = {}) => ({ pending_api_error: true, pending_api_error_kind: "limit", ...extra });
+  const state = (devices: object[], extra: object = {}) => ({
+    currentUser: { _id: "me" },
+    settingsData: { [settingsDataKey("accountProfiles", "me")!]: { value: { devices } } },
+    blockedReviveRequestedAt: { stamped: NOW - 5_000, old: NOW - BLOCKED_REVIVE_TTL_MS - 1 } as Record<string, number>,
+    sessions: { queued: row(), review: row({ pending_api_error_kind: "safety" }), recovered: row({ pending_api_error: false }), old: row() },
+    ...extra,
+  });
+
+  it("a blocked session an online machine still queues stays in flight past the stamp", () => {
+    const stamps = reviveStampsOf(state([{ online: true, waiting_for_restart: ["queued", "old"] }]));
+    expect([...freshReviveRequestIds(stamps, NOW)].sort()).toEqual(["old", "queued", "stamped"]);
+    expect(showsBlockedBadge(true, false, stamps.old, NOW + 60 * 60_000)).toBe(false);
+  });
+
+  it("an offline machine's queue, a safety stop and a recovered session are not in flight", () => {
+    const stamps = reviveStampsOf(state([
+      { online: false, waiting_for_restart: ["old"] },
+      { online: true, waiting_for_restart: ["review", "recovered"] },
+    ]));
+    expect([...freshReviveRequestIds(stamps, NOW)]).toEqual(["stamped"]);
+  });
+
+  it("hands back the same object until an input changes, and the store's own with no queue", () => {
+    const s = state([{ online: true, waiting_for_restart: ["queued"] }]);
+    // A usage reading replaces the account rows and leaves the queue alone.
+    const reread = { ...s, settingsData: structuredClone(s.settingsData) };
+    expect(reviveStampsOf(reread)).toBe(reviveStampsOf(s));
+    const none = state([{ online: true }]);
+    expect(reviveStampsOf(none)).toBe(none.blockedReviveRequestedAt);
   });
 });

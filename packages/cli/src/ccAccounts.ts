@@ -33,7 +33,7 @@ import { attributeFingerprint } from "./ccMintIdentity.js";
 export { parseRateLimitFingerprint, parseScopedRateLimitWindow, type RateLimitFingerprint };
 import { renderProviderEnvFile, sourceFilePrefix } from "./providerKeyLaunch.js";
 import { defaultConfigDir } from "./config/configDir.js";
-import { FLEET_GATE_ACCOUNT, fleetStatePath, fleetStoreDir, readFleetState, type FleetState } from "./ccFleetState.js";
+import { FLEET_GATE_ACCOUNT, fleetStatePath, fleetStoreDir, readFleetState, waitingForRestart, type FleetState } from "./ccFleetState.js";
 export { FLEET_GATE_ACCOUNT, fleetStatePath, fleetStoreDir, readFleetState, type FleetState } from "./ccFleetState.js";
 import {
   ccCredentialFile,
@@ -3185,13 +3185,6 @@ export function invalidateAccountsCache(): void {
   accountsCache.invalidate();
   asyncAccountsCache.invalidate();
 }
-
-// Restart queues register here because the daemon loads their module only when a switch needs it.
-type RestartQueue = { readonly waiting: string[] };
-const restartQueues = new Set<RestartQueue>();
-export const trackSwitchQueue = (queue: RestartQueue): void => void restartQueues.add(queue);
-export const untrackSwitchQueue = (queue: RestartQueue): void => void restartQueues.delete(queue);
-export const waitingForRestart = (): string[] => [...restartQueues].flatMap(queue => queue.waiting);
 
 export async function getAccountsHeartbeatPayloadAsync(): Promise<AccountsHeartbeatPayload | null> {
   const inventory = await asyncAccountsCache.get();
