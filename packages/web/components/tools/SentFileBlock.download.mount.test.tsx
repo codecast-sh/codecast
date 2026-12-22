@@ -1,7 +1,7 @@
 // A file saved out of a conversation goes on the conversation's access log (a regulated team's record of what left
 // it), and the card's Download is the way a person saves one. Pressing it reports the file and the conversation.
 // Run: bun test components/tools/SentFileBlock.download.mount.test.tsx
-import { afterAll, beforeAll, expect, mock, test } from "bun:test";
+import { afterAll, beforeAll, expect, mock, setDefaultTimeout, test } from "bun:test";
 import { closeDomWindow } from "../../test-helpers/domGlobals";
 
 const STORAGE_URL = "https://convex.codecast.sh/api/storage/abc-123";
@@ -27,6 +27,8 @@ let dom: import("jsdom").JSDOM;
 const realFetch = globalThis.fetch;
 let realCreate: typeof document.createElement;
 
+// The setup loads jsdom and React, which takes longer than the 5 second default on a busy machine.
+setDefaultTimeout(120_000);
 beforeAll(async () => {
   const { JSDOM } = await import("jsdom");
   dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>", { url: "https://local.codecast.sh", pretendToBeVisual: true });

@@ -2,7 +2,7 @@
 // Download, beside what it says is missing, saving the file under its own name. The address the grid opened with
 // carries a capability that expires, so the press asks the vault for the address as it stands then.
 // Run: bun test components/vault/VaultSheetView.mount.test.tsx
-import { afterAll, beforeAll, beforeEach, expect, mock, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, expect, mock, setDefaultTimeout, test } from "bun:test";
 import { closeDomWindow } from "../../test-helpers/domGlobals";
 import type { SheetPreviewData } from "../sheetPreview/parse";
 
@@ -17,6 +17,8 @@ const analytics = await import("../../lib/analytics");
 mock.module("../../lib/analytics", () => ({ ...analytics, captureError: () => {} }));
 mock.module("../sheetPreview/useSheetPreview", () => ({ useSheetPreview: () => ({ status: "ready", data }) }));
 
+// The setup loads jsdom and React, which takes longer than the 5 second default on a busy machine.
+setDefaultTimeout(120_000);
 beforeAll(async () => {
   const { JSDOM } = await import("jsdom");
   dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>", { url: "https://local.codecast.sh", pretendToBeVisual: true });
