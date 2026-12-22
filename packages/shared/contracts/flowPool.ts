@@ -9,6 +9,15 @@ import { LIBRARY_FLOW_GRAPHS } from "./libraryFlowGraphs.generated";
 /** The id prefix a segment's stations take inside the graph that uses it (parser.ts SEGMENT_SEP). */
 export const SEGMENT_SEP = "__";
 
+/** The subagent that writes a station's decision: it reads the base presenter (presenter.md) before its own prompt. */
+export const PRESENTER_SUBAGENT = "presenter";
+
+/** The name a session calls a subagent node by: its id inside its segment, in Claude's agent-name form. */
+export function subagentName(id: string): string {
+  const at = id.lastIndexOf(SEGMENT_SEP);
+  return (at < 0 ? id : id.slice(at + SEGMENT_SEP.length)).replace(/_/g, "-");
+}
+
 export type FlowNodeIn = {
   id: string;
   label: string;
