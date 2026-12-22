@@ -32,6 +32,10 @@ function start(): void {
     const guarded = spawnSync(dryRunGuard, workerArgs, { stdio: "inherit", env: { ...process.env, DRY_RUN_GUARD: "" } });
     process.exit(guarded.status ?? 1);
   } else if (workerArgs[0] === "_worker") {
+    if (workerArgs[1] === "keychain-status") {
+      import("./keychainStatus.js").then(m => process.exit(m.keychainStatusExitCode())).catch(() => process.exit(1));
+      return;
+    }
     import("./workers/runtime.js").then(({ runWorker }) => runWorker(workerArgs.length === 2 ? workerArgs[1] : "")).catch(() => {
       process.stderr.write("worker startup failed\n");
       process.exit(64);

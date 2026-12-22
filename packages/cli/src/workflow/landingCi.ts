@@ -86,8 +86,8 @@ export function passed(r: Show, runner: string | null): boolean {
   return (r.runs ?? []).some((x) => x.kind === "runner" && (!runner || x.name === runner) && x.status === "completed" && x.conclusion === "success");
 }
 
-/** What the pool found on the tip's last landing run, as the session's brief. */
-export function redBrief(r: Show, a: Pick<LandingCiArgs, "tip" | "onto">, runner: string, head?: string): string {
+/** What the pool found on the tip's last landing run, as the session's brief; `foot` in place of where to read its logs. */
+export function redBrief(r: Show, a: Pick<LandingCiArgs, "tip" | "onto">, runner: string, head?: string, foot?: string): string {
   const failing = failingJobs(r);
   const lines = [head ?? `CI (${runner}) failed twice on this change rebased onto main at ${short(a.onto)} (${short(a.tip)}), so nothing landed.`, ""];
   for (const j of failing) {
@@ -95,7 +95,7 @@ export function redBrief(r: Show, a: Pick<LandingCiArgs, "tip" | "onto">, runner
     for (const f of (j.failing ?? []).slice(0, 10)) lines.push(`  ${f.file ?? "?"}${f.line ? `:${f.line}` : ""}  ${f.test ?? ""}${f.assertion ? `: ${f.assertion}` : ""}`);
   }
   if (!failing.length) lines.push("The verdict names no failing job.");
-  lines.push("", `A job's log: \`cast ci log ${a.tip} <job>\`. The whole verdict: \`cast ci show ${a.tip}\`.`);
+  lines.push("", foot ?? `A job's log: \`cast ci log ${a.tip} <job>\`. The whole verdict: \`cast ci show ${a.tip}\`.`);
   return lines.join("\n");
 }
 

@@ -6,7 +6,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { hibernationConcurrencyForTests as h, sessionParkStateForTests, trackSessionPaneForTests } from "./daemon.js";
-import { cleanupShimScript, writeShimScript } from "./test-helpers/fakeClaudeShim.js";
+import { cleanupShimScript, installNamedClaude, writeShimScript } from "./test-helpers/fakeClaudeShim.js";
 import { waitFor } from "./test-helpers/messagingHarness.js";
 import { hasTmux, tmuxRun } from "./tmux.js";
 
@@ -41,16 +41,10 @@ describe.skipIf(!hasTmux())("the pane of a resumed forked session", () => {
   beforeAll(() => {
     // The daemon roots its transcript lookups at process.env.HOME on each call.
     process.env.HOME = home;
-    fs.mkdirSync(bin);
     // The daemon runs the claude it finds on its own PATH, by absolute path on
     // macOS, so the stand-in leads that PATH too: the installed claude never runs.
     process.env.PATH = `${bin}:${realPath}`;
-    // bash runs through a link named claude, because ps names a script by its
-    // own file on Linux and by its interpreter on macOS.
-    const named = path.join(cwd, "named");
-    fs.mkdirSync(named);
-    fs.symlinkSync("/bin/bash", path.join(named, "claude"));
-    fs.writeFileSync(path.join(bin, "claude"), `#!/bin/bash\necho "$*" >> '${argsFile}'\nexec '${named}/claude' '${shim}'\n`, { mode: 0o755 });
+    installNamedClaude(bin, argsFile, shim);
     fs.mkdirSync(projectDir, { recursive: true });
     fs.writeFileSync(path.join(projectDir, `${forkedId}.jsonl`), `${JSON.stringify({
       type: "user", uuid: crypto.randomUUID(), parentUuid: null, sessionId: forkedId, cwd,

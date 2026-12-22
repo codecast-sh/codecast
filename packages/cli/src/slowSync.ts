@@ -46,8 +46,8 @@ export function reportSpawnTimeout(name: string, detail: string, timeoutMs: numb
 export function reportKeychainLock(locked: boolean): void {
   try {
     slowSyncSink?.(locked
-      ? "[KEYCHAIN-LOCKED] the login keychain is locked; keychain calls are skipped (each would put an unlock prompt on screen) until it is unlocked"
-      : "[KEYCHAIN-LOCKED] the login keychain is unlocked again; keychain calls resume");
+      ? "[KEYCHAIN-LOCKED] the login keychain is locked or unavailable. Skipping keychain calls"
+      : "[KEYCHAIN-LOCKED] the login keychain is available again. Resuming keychain calls");
   } catch {}
 }
 
