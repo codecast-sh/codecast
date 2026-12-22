@@ -23371,14 +23371,6 @@ if (!isStableContextFastPath && !isCredentialHelperFastPath(process.argv) && !pr
   }
 });
 
-program.on("command:*", async (operands) => {
-  if (operands.length > 0) {
-    await withCap(logCliError("unknown-command", `Unknown command: ${operands.join(" ")}`));
-    console.error(`error: unknown command '${operands.join(" ")}'`);
-    process.exit(1);
-  }
-});
-
 // Show help if no command provided
 if (process.argv.length <= 2) {
   program.outputHelp();
