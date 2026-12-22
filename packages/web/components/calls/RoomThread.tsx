@@ -8,9 +8,11 @@ import {
   callAnchorKey,
   callPathRef,
   hasVoiceSpeakers,
+  huddleSummaryFallback,
   humanizeConvexError,
   isMeetRoomKey,
   isRecRoomKey,
+  NO_TRANSCRIPT,
   sessionRoomConversationId,
   type CallAnchor,
 } from "@codecast/shared/contracts";
@@ -748,14 +750,10 @@ export const RoomThread = memo(function RoomThread({
           />
         ) : ended && !recording && passages.length > 0 ? (
           // A call with no spoken words has nothing a summary would cover:
-          // the empty one says "Nothing was said." below, and one with only
+          // the empty one says "No transcript." below, and one with only
           // typed lines needs no note over them.
           <p className="rt-note">
-            {call.summary_status === "skipped"
-              ? "Too short to summarize."
-              : call.summary_status === "failed"
-                ? "Summary generation failed."
-                : "Summary pending…"}
+            {huddleSummaryFallback(call.summary_status)}
           </p>
         ) : null}
 
@@ -783,7 +781,7 @@ export const RoomThread = memo(function RoomThread({
                 : "Nothing was transcribed."}
             </p>
           ) : ended ? (
-            <p className="rt-note">Nothing was said.</p>
+            <p className="rt-note">{NO_TRANSCRIPT}</p>
           ) : !emptyCard ? null : ownRoomId && !transcribing ? (
             // A session's own room: its agent joins the moment transcription
             // starts, so transcribing is the first act and adding is for a
