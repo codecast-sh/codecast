@@ -3,6 +3,7 @@ import { dir, installSchedulerHarness, makeScheduler, spawnTask } from "./test-h
 import { type IsolatedCodecastDir, isolateCodecastDir } from "./test-helpers/codecastDir.js";
 import * as spawnModule from "./delivery/spawnAgentTmux.js";
 import * as tmux from "./tmux.js";
+import * as runLaunch from "./triggerRunLaunch.js";
 
 // The server keeps a parked run's session id on the trigger until the run is alive, so a launch that fails (an account
 // signed out, no pane) is resumed again by the next claim. The daemon says "alive" with the first lease renewal.
@@ -13,27 +14,38 @@ afterEach(() => home.restore());
 
 const PARKED = "11111111-2222-3333-4444-555555555555";
 
-async function fire(shape: Record<string, unknown>, paneFails = false) {
+async function fire(shape: Record<string, unknown>, paneFails = false, onRenew?: (scheduler: any) => void, account?: Record<string, unknown>) {
   const task = { ...spawnTask("task-parked-lease", dir), mode: "apply", ...shape };
   const { scheduler, calls } = makeScheduler([task], { claimResult: (t) => t });
   const renewed: string[] = [];
-  scheduler.syncService.renewTaskLease = async (id: string) => { renewed.push(id); return true; };
+  scheduler.syncService.renewTaskLease = async (id: string) => { renewed.push(id); onRenew?.(scheduler); return true; };
+  const real = runLaunch.prepareRunLaunch;
+  const prepared = account ? spyOn(runLaunch, "prepareRunLaunch").mockImplementation(async (...args: Parameters<typeof real>) => ({ ...(await real(...args)), account } as any)) : null;
   const has = spyOn(tmux, "hasTmux").mockReturnValue(true);
   const pane = spyOn(spawnModule, "spawnAgentTmux").mockResolvedValue((paneFails ? { ok: false, reason: "no pane" } : { ok: true }) as any);
   try {
     await scheduler.executeTask(task);
+    var spawned = pane.mock.calls.map((c) => c[0] as { ccAccount?: string });
   } finally {
+    prepared?.mockRestore();
     pane.mockRestore();
     has.mockRestore();
     scheduler.stop?.();
   }
-  return { renewed, calls, task };
+  return { renewed, calls, task, spawned };
 }
 
 describe("the first beat of a resumed parked run", () => {
   it("renews the lease as soon as the pane is open, which tells the server the session id was taken", async () => {
     const f = await fire({ parked_run_session_uuid: PARKED });
     expect(f.renewed).toEqual([f.task._id]);
+  });
+
+  it("is sent once the run is tracked, because a daemon stopped in between would leave a live pane nothing watches", async () => {
+    const tracked: boolean[] = [];
+    const f = await fire({ parked_run_session_uuid: PARKED }, false, (scheduler) => tracked.push(scheduler.running.has("task-parked-lease")));
+    expect(f.renewed).toHaveLength(1);
+    expect(tracked).toEqual([true]);
   });
 
   it("is not sent when the pane does not open, so the server still holds the session id for the next claim", async () => {
@@ -44,5 +56,17 @@ describe("the first beat of a resumed parked run", () => {
 
   it("is left to the ordinary beat for a run that is not a resume", async () => {
     expect((await fire({})).renewed).toEqual([]);
+  });
+});
+
+describe("the pane of a run pinned to an account", () => {
+  const pinned = { prefix: "", pinned: "account work", account: "work" };
+
+  it("is tagged with the account at spawn, so the next reconcile of live sessions keeps the named entry", async () => {
+    expect((await fire({}, false, undefined, pinned)).spawned.map((r) => r.ccAccount)).toEqual(["work"]);
+  });
+
+  it("is tagged with none when the run holds no pin", async () => {
+    expect((await fire({})).spawned.map((r) => r.ccAccount)).toEqual([undefined]);
   });
 });
