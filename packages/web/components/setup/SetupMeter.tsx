@@ -118,7 +118,7 @@ export function SetupChecklist({ steps, team, done, total, onHide }: {
               <>
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-[13px] text-sol-text">{s.label}</span>
-                  <span className="block truncate font-mono text-meta text-sol-text-dim">{s.state}</span>
+                  <span className="block font-mono text-meta text-sol-text-dim">{s.state}</span>
                 </span>
                 <span className="flex-shrink-0">
                   {stepReady(steps, s) && <SetupStepAction step={s} team={team} look={s.key === next ? "strip" : "row"} />}
