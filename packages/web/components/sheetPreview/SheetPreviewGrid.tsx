@@ -21,6 +21,14 @@ const MAX_COL_W = 480;
 const OVERSCAN = 12;
 /** A file that freezes half the sheet would leave nothing to scroll. */
 const MAX_FROZEN = 5;
+/**
+ * Characters of a cell the document holds. A cell is one line high and at most
+ * MAX_COL_W wide, so the rest of a long text could never be seen, and a sheet
+ * of 5,000-character cells would otherwise put tens of megabytes in the page.
+ * The title (on hover) carries more, and copy always gives the whole text.
+ */
+const SHOWN_CHARS = 200;
+const TITLE_CHARS = 300;
 
 /** A frozen count from a file as a whole number of lines: "-5", "1.5" and "x" are damage, not a pane. */
 const wholeCount = (n: number | undefined, max: number) => (typeof n === "number" && Number.isFinite(n) && n > 0 ? Math.min(Math.floor(n), MAX_FROZEN, max) : 0);
@@ -189,6 +197,7 @@ export const SheetPreviewGrid = memo(function SheetPreviewGrid({ tab, height }: 
         {Array.from({ length: cols }, (_, ci) => {
           const c = ci + 1;
           const text = row[ci] ?? "";
+          const shown = text.length > SHOWN_CHARS ? text.slice(0, SHOWN_CHARS) : text;
           const look = tab.looks?.[(tab.lookRows?.[ri]?.[ci] ?? 0) - 1];
           const href = links.get(`${r}:${c}`);
           const inRange = !!range && r >= range.r0 && r <= range.r1 && c >= range.c0 && c <= range.c1;
@@ -196,13 +205,13 @@ export const SheetPreviewGrid = memo(function SheetPreviewGrid({ tab, height }: 
           const style: CSSProperties = cellStyle(look, text, fc ? leftOf[ci] : undefined, top);
           const cls = `${fc ? "sp-frozen-col " : ""}${frozen ? "sp-frozen-row " : ""}${fc && ci === frozenCols - 1 ? "sp-freeze-x " : ""}${lastFrozen ? "sp-freeze-y " : ""}${inRange ? "is-sel " : ""}${sel && sel.a.r === r && sel.a.c === c ? "is-active" : ""}`;
           return (
-            <td key={c} data-r={r} data-c={c} aria-colindex={c + 1} aria-selected={inRange} className={cls || undefined} style={style} title={text.length > 40 ? text.slice(0, 600) : undefined}>
+            <td key={c} data-r={r} data-c={c} aria-colindex={c + 1} aria-selected={inRange} className={cls || undefined} style={style} title={text.length > 40 ? text.slice(0, TITLE_CHARS) : undefined}>
               {href && text ? (
                 <a href={href} target="_blank" rel="noopener noreferrer nofollow">
-                  {text}
+                  {shown}
                 </a>
               ) : (
-                text
+                shown
               )}
             </td>
           );
