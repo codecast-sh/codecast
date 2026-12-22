@@ -3,10 +3,11 @@
  * human's Chrome (humanInput.ts): text becomes key presses unless it is a
  * secret's atomic insert, and a page load goes through as sent.
  */
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { CdpConnection } from "../cdp.js";
-import { AS_SENT, TEXT_FOCUS_PROBE } from "../humanInput.js";
+import { AS_SENT, humanInput, TEXT_FOCUS_PROBE } from "../humanInput.js";
 import { freePort } from "../instance.js";
+import { pollUntil } from "../../test-helpers/pollUntil.js";
 import { startBridgeHost, type RunningHost } from "./host.js";
 import { FakeExtension, TEST_TOKEN as TOKEN } from "./host.testutil.js";
 import { targetIdOfTab } from "./protocol.js";
@@ -97,6 +98,35 @@ describe("bridge host input to the human's Chrome", () => {
     const landed = ext.seen.filter((m) => m.op === "cdp" && (m.method === "Input.insertText" || /KeyDown|keyDown/.test(m.params?.type)));
     expect(landed.map((m) => m.params.text ?? m.params.key)).toEqual(["a", "b", " ", "é", "c", "d", "Escape"]);
     conn.close();
+  });
+
+  test("a page opened in a new tab, and a reload, wait for and count toward their site's spacing", async () => {
+    const h = await hostWithPacing();
+    const ext = await new FakeExtension([agentTab(7, "https://www.spaced-tabs.com/a")]).connect(h.port);
+    const { conn, sessionId } = await attach(h.port, 7);
+    const spy = spyOn(humanInput, "beforeNavigate");
+    // Holds each load until let go, so what reached Chrome shows whether it waited.
+    let letGo = () => {};
+    spy.mockImplementation(() => new Promise<void>((r) => (letGo = r)));
+    try {
+      for (const [method, params, session, url, reached] of [
+        ["Target.createTarget", { url: "https://www.spaced-tabs.com/b" }, undefined, "https://www.spaced-tabs.com/b", (m: any) => m.op === "tabs.create"],
+        ["Page.reload", {}, sessionId, "https://www.spaced-tabs.com/a", (m: any) => m.op === "cdp" && m.method === "Page.reload"],
+        ["Page.navigate", { url: "https://www.spaced-tabs.com/c" }, sessionId, "https://www.spaced-tabs.com/c", (m: any) => m.op === "cdp" && m.method === "Page.navigate"],
+      ] as const) {
+        spy.mockClear();
+        const done = conn.send(method, params, session);
+        await pollUntil(() => spy.mock.calls.length > 0, `${method} asks for its slot`);
+        expect(spy.mock.calls).toEqual([[url]]);
+        expect(ext.seen.some(reached)).toBe(false);
+        letGo();
+        await done;
+        expect(ext.seen.some(reached)).toBe(true);
+      }
+    } finally {
+      spy.mockRestore();
+      conn.close();
+    }
   });
 
   test("a page load, on the tab's own site too, reaches Chrome as the Page.navigate it was, and Chrome's own answer comes back", async () => {
