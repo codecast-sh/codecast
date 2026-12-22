@@ -9,7 +9,8 @@ import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
 import * as net from "node:net";
 import * as crypto from "node:crypto";
-import { execFileAsync, spawn } from "../proc.js";
+import { spawnScoped } from "../memoryScope.js";
+import { execFileAsync } from "../proc.js";
 import { LAUNCHD_LABEL_ENV, startLaunchdJobAsync, stopLaunchdJob } from "../launchdJob.js";
 import { sdkHostDir, sdkHostPaths, writeFileAtomic, type SdkHostPaths } from "./paths.js";
 import type { SdkLaunchSpec } from "./options.js";
@@ -261,6 +262,7 @@ export class SdkHostClient extends EventEmitter<SdkHostClientEvents> {
 }
 
 export interface LaunchHostOptions {
+  memoryError?: (message: string) => void;
   /** argv that runs cast itself: [cmd, ...prefixArgs] from resolveCastInvocation. */
   castArgv: string[];
   /** The account and provider-key shell prefix the tmux launch line starts with ("" for none). */
@@ -306,7 +308,7 @@ export async function launchSdkHost(spec: SdkLaunchSpec, opts: LaunchHostOptions
       // Not a launchd job: a label inherited from the daemon's own job must not read as the host's.
       const childEnv = { ...env };
       delete childEnv[LAUNCHD_LABEL_ENV];
-      const child = spawn(argv[0], argv.slice(1), { detached: true, stdio: ["ignore", log, log], env: childEnv as NodeJS.ProcessEnv });
+      const child = spawnScoped("agent", argv[0]!, argv.slice(1), { detached: true, stdio: ["ignore", log, log], env: childEnv as NodeJS.ProcessEnv }, opts.memoryError);
       childPid = child.pid;
       child.unref();
     } finally {
