@@ -232,10 +232,12 @@ export const REPLY_SETTLE_MS = 1_500;
 export type ReplyWatcher = {
   /**
    * Feed the conversation as the screen holds it. `ready` is false until its
-   * messages have loaded. Returns the ids to read now, in order, and when to
-   * look again (null when nothing is waiting to settle).
+   * messages have loaded. `notBefore` is when this conversation was opened: a
+   * message stamped at or before it is history even if it loads later (a cache
+   * that hydrates after the first look). Returns the ids to read now, in
+   * order, and when to look again (null when nothing is waiting to settle).
    */
-  observe(input: { conversationId: string | null; ready: boolean; messages: readonly WatchedMessage[] }): { read: string[]; recheckIn: number | null };
+  observe(input: { conversationId: string | null; ready: boolean; messages: readonly WatchedMessage[]; notBefore?: number }): { read: string[]; recheckIn: number | null };
   /** The conversation was left or the switch turned off: forget everything. */
   reset(): void;
 };
@@ -260,7 +262,7 @@ export function createReplyWatcher(opts: { now?: () => number; settleMs?: number
 
   return {
     reset,
-    observe({ conversationId, ready, messages }) {
+    observe({ conversationId, ready, messages, notBefore }) {
       if (conversationId !== conv) {
         reset();
         conv = conversationId;
@@ -268,7 +270,7 @@ export function createReplyWatcher(opts: { now?: () => number; settleMs?: number
       if (!conv || !ready) return { read: [], recheckIn: null };
       if (floor === null) {
         // First sight of this conversation: everything here is history.
-        floor = messages.reduce((m, x) => Math.max(m, x.timestamp), 0);
+        floor = messages.reduce((m, x) => Math.max(m, x.timestamp), notBefore ?? 0);
         for (const m of messages) baseline.add(m.id);
         return { read: [], recheckIn: null };
       }

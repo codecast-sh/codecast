@@ -123,7 +123,7 @@ test("Dictation is a plain switch above recognition: one press turns it on, one 
     const sw = () => m.q('button[aria-label="Dictation"]')!;
     assert.ok(sw(), "the row is there");
     const order = [...m.w.document.querySelectorAll('button[role="switch"]')].map((b: any) => b.getAttribute("aria-label"));
-    assert.deepEqual(order.slice(0, 2), ["Dictation", "Recognize my voice in recordings"]);
+    assert.deepEqual(order.slice(0, 4), ["Dictation", "Read aloud", "Read new replies", "Recognize my voice in recordings"]);
     assert.equal(sw().getAttribute("aria-checked"), "false");
     await m.press(sw());
     assert.deepEqual(writes, [true]);
@@ -160,5 +160,40 @@ test("a team without an OpenAI BAA is named on the Dictation row, the mic's line
   } finally {
     await m.done();
     useInboxStore.setState({ teams } as any);
+  }
+});
+
+test("Read aloud and Read new replies are two switches: the second needs the first and the first off clears both", async () => {
+  const m = await mount(false, 0);
+  try {
+    const { useInboxStore } = await import("../../../store/inboxStore");
+    const writes: string[] = [];
+    useInboxStore.setState({
+      setReadAloud: (mode: string) => {
+        writes.push(mode);
+        useInboxStore.setState({ currentUser: { ...useInboxStore.getState().currentUser, read_aloud: mode === "off" ? undefined : mode } } as any);
+        return Promise.resolve();
+      },
+    } as any);
+    const action = () => m.q('button[aria-label="Read aloud"]')!;
+    const auto = () => m.q('button[aria-label="Read new replies"]')!;
+    assert.equal(action().getAttribute("aria-checked"), "false", "off until the person turns it on");
+    assert.equal(auto().hasAttribute("disabled"), true, "new replies need the action first");
+    await m.press(action());
+    assert.deepEqual(writes, ["on"]);
+    assert.equal(auto().hasAttribute("disabled"), false);
+    assert.equal(auto().getAttribute("aria-checked"), "false", "the action alone never reads replies by itself");
+    await m.press(auto());
+    assert.deepEqual(writes, ["on", "auto"]);
+    assert.equal(auto().getAttribute("aria-checked"), "true");
+    await m.press(auto());
+    assert.deepEqual(writes, ["on", "auto", "on"]);
+    await m.press(auto());
+    await m.press(action());
+    assert.deepEqual(writes.slice(-1), ["off"]);
+    assert.equal(auto().getAttribute("aria-checked"), "false");
+    assert.equal(auto().hasAttribute("disabled"), true);
+  } finally {
+    await m.done();
   }
 });

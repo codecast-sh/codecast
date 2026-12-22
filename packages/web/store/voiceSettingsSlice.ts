@@ -5,6 +5,8 @@
 // the same name (convex/dispatch.ts).
 import { action, asyncAction } from "./mutativeMiddleware";
 
+export type ReadAloudMode = "off" | "on" | "auto";
+
 /** voiceprints.myVoiceprint, as the store holds it. */
 export type MyVoiceprint = { count: number; seconds: number; last_added_at: number | null };
 
@@ -21,6 +23,9 @@ export type VoiceSettingsSliceActions = {
   /** `currentUser.dictation_enabled` (dictation.setDictationEnabled): the
    *  composer mic shows only while it is on. */
   setDictationEnabled: (enabled: boolean) => Promise<unknown>;
+  /** `currentUser.read_aloud` (dictation.setReadAloud): "on" shows Read aloud on a
+   *  reply, "auto" also reads new replies as they arrive, "off" clears it. */
+  setReadAloud: (mode: ReadAloudMode) => Promise<unknown>;
   /** `currentUser.clear_sessions_on_pr` (dispatch setClearSessionsOnPr), null turns it off. */
   setClearSessionsOnPr: (mode: "merged" | "merged_or_closed" | null) => void;
   /** `currentUser.telemetry_opt_out` (dispatch setTelemetryOptOut, convex users.setTelemetryOptOut). Off is absent. */
@@ -52,6 +57,10 @@ export function createVoiceSettingsSlice(): VoiceSettingsSliceActions {
       if (this.currentUser) this.currentUser.dictation_enabled = enabled;
       return { enabled };
     }) as unknown as VoiceSettingsSliceActions["setDictationEnabled"],
+    setReadAloud: asyncAction(function (this: VoiceSettingsDraft, mode: ReadAloudMode) {
+      if (this.currentUser) this.currentUser.read_aloud = mode === "off" ? undefined : mode;
+      return mode;
+    }) as unknown as VoiceSettingsSliceActions["setReadAloud"],
     setClearSessionsOnPr: action(function (this: VoiceSettingsDraft, mode: "merged" | "merged_or_closed" | null) {
       if (this.currentUser) this.currentUser.clear_sessions_on_pr = mode ?? undefined;
     }) as unknown as VoiceSettingsSliceActions["setClearSessionsOnPr"],

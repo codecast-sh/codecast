@@ -345,6 +345,16 @@ describe("createReplyWatcher", () => {
     expect(w.observe({ conversationId: "c", ready: true, messages: [msg("b", 2, "Part one and two")] }).read).toEqual(["b"]);
   });
 
+  test("history that hydrates after the first look is not read when the open time says it is old", () => {
+    const { w, advance } = watch();
+    // First look: the cache is still empty. The conversation was opened at t=100.
+    w.observe({ conversationId: "c", ready: true, messages: [], notBefore: 100 });
+    const hydrated = [msg("a", 40), msg("b", 90), msg("c2", 101, "Fresh.")];
+    w.observe({ conversationId: "c", ready: true, messages: hydrated, notBefore: 100 });
+    advance(2000);
+    expect(w.observe({ conversationId: "c", ready: true, messages: hydrated, notBefore: 100 }).read).toEqual(["c2"]);
+  });
+
   test("older messages that load later (scrolling up) are not read", () => {
     const { w, advance } = watch();
     w.observe({ conversationId: "c", ready: true, messages: [msg("z", 100)] });
