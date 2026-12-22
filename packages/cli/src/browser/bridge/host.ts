@@ -69,6 +69,7 @@ import {
   targetIdOfTab, WEBAUTHN_REFUSAL, type BridgeGroup, type BridgeReply, type BridgeTab,
 } from "./protocol.js";
 import { eventMessage, RawJson, readEventFrame, readReplyFrame, replyId, replyMessage, TrafficMeter, UNRELAYED_EVENTS } from "./frames.js";
+import { TabDraw } from "./tabDraw.js";
 import { FrameSessions, type FrameOut, type FrameRoute } from "./frameSessions.js";
 import { COOKIE_READS, filterCookieReply, methodRefusal, needsScope, scopeRefusal, webHost } from "./guardrails.js";
 import { checkUrl, isInternalUrl, loadMachinePolicy, loadSitePolicy, type SitePolicy } from "../policy.js";
@@ -1273,8 +1274,11 @@ export async function startBridgeHost(opts: {
     for (const c of clients) for (const t of c.sessions.values()) if (t === tabId) n++;
     return n;
   };
+  const draw = new TabDraw((tabId, method, params) => extCall("cdp", { tabId, method, params }, 10_000), (tabId) => holders(tabId) > 0);
   const release = (tabId: number): void => {
-    if (holders(tabId) === 0) extRequest("detach", { tabId }, 10_000).catch(() => {});
+    if (holders(tabId) !== 0) return;
+    draw.forget(tabId);
+    extRequest("detach", { tabId }, 10_000).catch(() => {});
   };
 
   const targetInfo = (t: BridgeTab) => ({
@@ -1307,6 +1311,7 @@ export async function startBridgeHost(opts: {
   /** Drop every session bound to a tab (it closed, or the user cancelled). Returns the clients that held one. */
   const dropTab = (tabId: number, reason: string): Client[] => {
     sendFrames(frames.dropTab(tabId));
+    draw.forget(tabId);
     const held: Client[] = [];
     for (const c of clients) {
       for (const [sessionId, t] of [...c.sessions]) {
@@ -1328,7 +1333,7 @@ export async function startBridgeHost(opts: {
       // From here on every tab id is the host's (links.ts).
       event.tabId = tabIds.host(link.id, event.tabId);
       traffic.note(event.method, raw.length);
-      if (UNRELAYED_EVENTS.has(event.method)) return;
+      if (UNRELAYED_EVENTS.has(event.method) || draw.isOwnEvent(event.tabId, event.method)) return;
       if (FRAME_EVENTS.has(event.method) && (event.session || event.method !== "Page.frameNavigated")) {
         let params: any;
         try {
@@ -1386,6 +1391,7 @@ export async function startBridgeHost(opts: {
         // An event in a shape frames.ts does not read. Fan out to every
         // session bound to that tab, stamped with ITS id.
         const session = typeof msg.session === "string" ? msg.session : undefined;
+        if (draw.isOwnEvent(msg.tabId, msg.method)) return;
         if (FRAME_EVENTS.has(msg.method)) {
           onFrameEvent(msg.tabId, session, msg.method, msg.params);
           if (msg.method !== "Page.frameNavigated") return;
@@ -1679,7 +1685,9 @@ export async function startBridgeHost(opts: {
           if (method === "Input.insertText" && humanInputEnabled()) return (await humanInput.insertText(tabId, params ?? {}, send)) ?? {};
           await humanInput.beforeInput(tabId, method, params, send);
         }
-        const r = await extCall("cdp", { tabId, ...(frame ? { sessionId: frame.chrome } : {}), method, params: params ?? {} }, undefined, true);
+        if (!frame && !draw.forward(tabId, method)) return {};
+        const run = () => extCall("cdp", { tabId, ...(frame ? { sessionId: frame.chrome } : {}), method, params: params ?? {} }, undefined, true);
+        const r = await (method === "Page.captureScreenshot" && !frame ? draw.capture(tabId, run) : run());
         if (COOKIE_READS.has(method)) {
           const result = r.raw instanceof RawJson ? JSON.parse(r.raw.bytes.toString("utf-8")) : (r.result ?? {});
           return filterCookieReply(result, await scope());
