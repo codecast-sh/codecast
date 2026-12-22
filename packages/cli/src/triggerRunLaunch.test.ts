@@ -57,6 +57,17 @@ describe("a run on any local client", () => {
     expect(flags("antigravity", "default")).not.toContain("--dangerously-skip-permissions");
   });
 
+  it("sources the managed provider keys for the clients that read them, as a daemon session does", async () => {
+    const which = () => "/bin/x";
+    const providerKeys = (client: string) => (client === "opencode" || client === "pi" ? ". /keys/agent-provider-env.sh 2>/dev/null || true; " : "");
+    const prepared = await prepareRunLaunch(task({ agent_type: "opencode" }), {} as any, undefined, () => {}, { which, providerKeys });
+    expect(prepared.providerKeyPrefix).toContain("agent-provider-env.sh");
+    const script = buildRunScript({ agentType: "print", agentBin: prepared.launch.agentBin, extraAgentArgs: prepared.launch.extraAgentArgs, promptFile: "/tmp/p.txt", scriptFile: "/tmp/s.sh", providerKeyPrefix: prepared.providerKeyPrefix });
+    expect(script).toContain(`${prepared.providerKeyPrefix}opencode `);
+    expect((await prepareRunLaunch(task({ agent_type: "gemini" }), {} as any, undefined, () => {}, { which, providerKeys })).providerKeyPrefix).toBe("");
+    expect((await prepareRunLaunch(task({ agent_type: "pi" }), {} as any, undefined, () => {}, { which, providerKeys })).providerKeyPrefix).not.toBe("");
+  });
+
   it("says what a definition could not give the client", () => {
     const definition = { name: "reviewer", system_prompt: "Be brief", subagents: [{ name: "h", description: "d", prompt: "p" }] } as any;
     const launch = buildRunLaunch(task({ agent_type: "cursor", agent_definition: "reviewer" }), {} as any, definition);

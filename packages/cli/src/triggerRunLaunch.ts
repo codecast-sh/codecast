@@ -7,6 +7,8 @@ import { resolveAgentLaunch, type AgentDefinitionSpec, type LocalAgentClientId }
 import { triggerAgentRefusal, triggerClientOf } from "@codecast/shared/contracts/triggerAgent";
 import { agentSpawnPath } from "./agentSpawnPath.js";
 import { whichBin } from "./proc.js";
+import { defaultConfigDir } from "./config/configDir.js";
+import { providerKeySourcePrefix } from "./providerKeyLaunch.js";
 import { resolveRunAccount, type PinDeps, type TriggerRunAccount } from "./triggerPins.js";
 
 /** Where the prompt goes in the argv of a client run: the script reads it from the prompt file. */
@@ -172,6 +174,8 @@ export function buildRunScript(input: {
   scriptFile: string;
   runSessionUuid?: string;
   accountPrefix?: string;
+  /** Sourcing the managed provider keys, for the clients that read them (providerKeySourcePrefix). */
+  providerKeyPrefix?: string;
 }): string {
   const { agentType, agentBin, extraAgentArgs, promptFile, scriptFile, runSessionUuid } = input;
   const quote = (a: string) => `'${a.replace(/'/g, "'\\''")}'`;
@@ -181,7 +185,7 @@ export function buildRunScript(input: {
   const agentInvocation = agentType === "codex"
     ? `${agentBin} "$(cat ${promptFile})" ${quotedArgs}`
     : agentType === "print"
-      ? `${agentBin} ${printArgs}`
+      ? `${input.providerKeyPrefix ?? ""}${agentBin} ${printArgs}`
       : `${input.accountPrefix ?? ""}${agentBin} -p "$(cat ${promptFile})" ${quotedArgs}`;
   return [
     "#!/bin/bash",
@@ -206,6 +210,8 @@ export interface PreparedRunLaunch {
   scriptKind: "claude" | "codex" | "print";
   /** What the run launches on: the pin's account, or the fleet's when the trigger pins none (claude only). */
   account: TriggerRunAccount;
+  /** Sourcing the managed provider keys the way a daemon session does, for opencode and pi: "" for the rest. */
+  providerKeyPrefix: string;
 }
 
 /** A run's launch, settled in full before anything is written or started: the agent and its flags, and the account a
@@ -216,7 +222,7 @@ export async function prepareRunLaunch(
   config: Config,
   definition: AgentDefinitionSpec | undefined,
   warn: (msg: string) => void,
-  deps: { pins?: PinDeps; which?: (bin: string) => string | null } = {},
+  deps: { pins?: PinDeps; which?: (bin: string) => string | null; providerKeys?: (client: LocalAgentClientId) => string } = {},
 ): Promise<PreparedRunLaunch> {
   const launch = buildRunLaunch(task, config, definition);
   const scriptKind = launch.agent === "claude" ? "claude" : launch.agent === "codex" ? "codex" : "print";
@@ -225,5 +231,7 @@ export async function prepareRunLaunch(
   else if (scriptKind === "print" && !(deps.which ?? ((bin: string) => whichBin(bin, agentSpawnPath())))(launch.agentBin)) {
     throw new Error(`${launch.agentBin} is not installed on this machine, so the ${launch.agent} run did not start`);
   }
-  return { launch, scriptKind, account };
+  // A run of opencode or pi reads the keys codecast manages for them from a 0600 file, as a session the daemon starts does.
+  const providerKeyPrefix = scriptKind === "print" ? (deps.providerKeys ?? ((client) => providerKeySourcePrefix(client, defaultConfigDir())))(launch.agent) : "";
+  return { launch, scriptKind, account, providerKeyPrefix };
 }

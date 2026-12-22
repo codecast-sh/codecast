@@ -373,6 +373,7 @@ export class TaskScheduler {
       scriptFile,
       runSessionUuid,
       accountPrefix: launched.account.prefix,
+      providerKeyPrefix: launched.providerKeyPrefix,
     });
     fs.writeFileSync(scriptFile, scriptBody, { mode: 0o755 });
 
