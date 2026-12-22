@@ -9,8 +9,7 @@ import * as path from "node:path";
 import { spawnSync } from "node:child_process";
 import {
   ClaudeProfileLookupError,
-  ClaudeProfileUnavailableError,
-  FIXED_PROFILE_GONE,
+  ClaudeProfileUnavailableError, FIXED_PROFILE_GONE,
   claudeProfileLaunchFor,
   claudeProfileModelArgs,
   carriedClaudeProfile,
@@ -168,11 +167,8 @@ describe("a profile launch", () => {
   test("a vanished profile a trigger pinned says so on the session without its id, from the row or the start's own args", async () => {
     fs.rmSync(profileDir, { recursive: true });
     const svc = server({ claude_profile: "claude-go", cc_pin_fixed: true } as never);
-    await expect(claudeProfileLaunchFor(svc, "conv1", undefined, { claude_profile: "claude-go", cc_pin_fixed: true })).rejects.toThrow(ClaudeProfileUnavailableError);
-    // a start_session names the profile itself and carries the flag, as the queue sends it for a trigger's run
-    await expect(claudeProfileLaunchFor(svc, "conv1", { id: "claude-go" }, { cc_pin_fixed: true })).rejects.toThrow(ClaudeProfileUnavailableError);
+    for (const [requested, known] of [[undefined, { claude_profile: "claude-go", cc_pin_fixed: true }], [{ id: "claude-go" }, { cc_pin_fixed: true }]] as const) await expect(claudeProfileLaunchFor(svc, "conv1", requested, known)).rejects.toThrow(ClaudeProfileUnavailableError);
     expect(svc.sent).toEqual([["conv1", FIXED_PROFILE_GONE], ["conv1", FIXED_PROFILE_GONE]]);
-    expect(JSON.stringify(svc.sent)).not.toContain("claude-go");
   });
 
   test("a profile added a moment ago is found, without waiting out the discovery cache", async () => {
