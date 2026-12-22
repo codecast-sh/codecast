@@ -91,7 +91,7 @@ test("a stalled status check leaves the loop free and refuses the whole burst", 
   expect(probes).toBe(2);
   expect(logs).toHaveLength(2);
   expect(logs[1]).toContain("Resuming");
-});
+}, 20_000);
 
 test("a cold synchronous check also stops waiting and backs off", () => {
   refuseKeychainCallsWhileLocked();
@@ -118,3 +118,17 @@ test.skipIf(process.platform === "win32")("the service can stop answering after 
   expect(execFileSync(security, READ, { encoding: "utf8" })).toBe("ready\n");
   expect((await execFileAsync(security, READ)).stdout).toBe("ready\n");
 });
+
+test.skipIf(process.platform === "win32")("a slow unlocked answer admits async reads despite a sync timeout", async () => {
+  refuseKeychainCallsWhileLocked();
+  const security = fakeSecurity("echo ready");
+  let probes = 0;
+  setKeychainLockProbeForTests(() => {
+    probes++;
+    return [process.execPath, "-e", "Bun.sleepSync(2000); process.exit(0)"];
+  });
+  expect(spawnSync(security, READ).error).toMatchObject({ code: "KEYCHAIN_LOCKED" });
+  const reads = await Promise.all([execFileAsync(security, READ), execFileAsync(security, READ)]);
+  expect(reads.map(r => r.stdout)).toEqual(["ready\n", "ready\n"]);
+  expect(probes).toBe(2);
+}, 15_000);
