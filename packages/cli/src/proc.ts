@@ -66,6 +66,9 @@ export function withWindowsHide(args: unknown[]): unknown[] {
 export { SLOW_SYNC_SPAWN_MS } from "./slowSync.js";
 function describeSpawnArgs(args: unknown[]): string {
   const cmd = typeof args[0] === "string" ? args[0] : String(args[0]);
+  if (nodePath.basename(cmd) === "security" && Array.isArray(args[1]) && args[1][0] === "add-generic-password") {
+    return `${cmd} add-generic-password`;
+  }
   const list = Array.isArray(args[1]) ? ` ${(args[1] as unknown[]).join(" ")}` : "";
   return `${cmd}${list}`.slice(0, 200);
 }
