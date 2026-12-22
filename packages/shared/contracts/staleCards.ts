@@ -23,6 +23,7 @@ export type CardFacts = {
   status: "pending" | "answered" | "dismissed" | "withdrawn" | "checking" | "suggested";
   question: string;
   context_md?: string;
+  reask?: { previous?: string; since: string[] };
   created_at: number;
   resolved_at?: number;
   /** The task, else run, else session the card belongs to: a re-ask is the same question inside one group. */
@@ -87,12 +88,12 @@ function gatedPaths(line: string): string[] {
  * approved card did not already name. A gate the approved card never mentioned is not shown to be new (the paths may
  * have been there all along, as on sd-6694, whose whole change was the broker's prompts), so it does not count.
  */
-export function reaskHasNewReason(c: Pick<CardFacts, "context_md">, approved: Pick<CardFacts, "context_md">): boolean {
-  const since = reaskSinceLines(c.context_md);
+export function reaskHasNewReason(c: Pick<CardFacts, "context_md" | "reask">, approved: Pick<CardFacts, "context_md" | "reask">): boolean {
+  const since = c.reask?.since ?? reaskSinceLines(c.context_md);
   if (since.some((l) => FINDING.test(l))) return true;
-  const before = reaskSinceLines(approved.context_md).flatMap(gatedPaths);
+  const before = (approved.reask?.since ?? reaskSinceLines(approved.context_md)).flatMap(gatedPaths);
   if (!before.length) return false;
-  return since.flatMap(gatedPaths).some((p) => !(approved.context_md ?? "").includes(p));
+  return since.flatMap(gatedPaths).some((p) => !before.includes(p) && !(approved.context_md ?? "").includes(p));
 }
 
 const approvedBefore = (p: CardFacts, c: CardFacts) => p.id !== c.id && p.status === "answered" && isApproval(p.answer_label) && p.resolved_at !== undefined && p.resolved_at <= c.created_at;
@@ -109,7 +110,7 @@ export function classifyStaleCards(cards: readonly CardFacts[], now: number): St
     const push = (kind: StaleKind, from: number, after?: string) => out.push({ id: c.id, short_id: c.short_id, kind, from, until: Math.max(from, end), ...(after ? { after } : {}) });
 
     // The earlier approval it repeats: the one its "Asked again" line names, else an approved card with the same question.
-    const named = byShort.get(c.context_md?.match(REASK_HEAD)?.[1] ?? "");
+    const named = byShort.get(c.reask?.previous ?? c.context_md?.match(REASK_HEAD)?.[1] ?? "");
     const prev = named && approvedBefore(named, c)
       ? named
       : (byGroup.get(c.group) ?? []).find((p) => approvedBefore(p, c) && norm(p.question) === norm(c.question));
