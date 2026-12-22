@@ -11,6 +11,11 @@ const report = (name: string, r: { functions: number; calls: number; answered: n
 // makes the sweep find nothing, and finding nothing must not read as clean.
 const FLOOR = { tables: 395, functions: 820, answered: 5300, nonEmpty: 760 };
 
+test("no answer and no stored value is left on the known list", () => {
+  expect(KNOWN_LEAKS).toEqual([]);
+  expect(KNOWN_STORED).toEqual([]);
+});
+
 test("a person who hides her address is in no public query's answer, for anyone who asks", async () => {
   const sw = await sweepWorld();
   const r = await sweepQueries(sw);
