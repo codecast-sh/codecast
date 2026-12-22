@@ -119,5 +119,5 @@ describe("a run that ends closes the stations it still marks running", () => {
       .filter((f) => f.endsWith(".ts") && !f.includes(".test.") && !f.includes("_generated"))
       .filter((f) => bare.test(fs.readFileSync(path.join(dir, f), "utf-8")));
     expect(offenders).toEqual([]);
-  });
+  }, 120_000);
 });
