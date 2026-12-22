@@ -37,6 +37,7 @@ import { cardNoteLines, commentTargets, liveCardsOnPage } from "./lib/cardPageCo
 import { findConversationByAnyRef } from "./conversationSessionLookup";
 import { isTeamMember, isVisibilityShareable } from "./privacy";
 import { publicPersonLabel } from "./lib/personLabel";
+import { emailHidden, hidingAddresses, hidingNow, keptAddress } from "./lib/personNaming";
 import { withPublicAuthorNames } from "./lib/commentAuthors";
 import type { WorkspaceKey } from "./lib/accessKeys";
 import { pageWorkspace, stampPageWorkspace } from "./lib/pageWorkspace";
@@ -440,6 +441,7 @@ export const ownerPanel = internalQuery({
       .withIndex("by_artifact", (q) => q.eq("artifact_id", artifact._id))
       .collect();
     const teammates = await teammatesWhoCanSee(ctx, artifact);
+    const [hiding, hidingViewers] = [await hidingNow(ctx, comments.map((c) => c.author_user_id)), await hidingAddresses(ctx, viewers.map((w) => w.email))]; // today's setting, not the row's
     return {
       artifact_id: artifact._id,
       slug: artifact.slug,
@@ -461,13 +463,13 @@ export const ownerPanel = internalQuery({
       edit_url: artifact.edit_mode === "link" && artifact.edit_key ? `${artifactUrl(artifact.slug)}#ed=${artifact.edit_key}` : null,
       stats: { views: stats?.view_count ?? 0, last_viewed_at: stats?.last_viewed_at ?? null },
       viewers: viewers
-        .map((w) => ({ email: w.email, first_seen: w.first_seen, last_seen: w.last_seen, view_count: w.view_count }))
+        .map((w) => ({ email: hidingViewers.has(w.email) ? "Teammate" : w.email, first_seen: w.first_seen, last_seen: w.last_seen, view_count: w.view_count }))
         .sort((a, b) => b.last_seen - a.last_seen),
       comments: comments
         .map((c) => ({
           id: c._id,
           author_name: c.author_name,
-          author_email: c.author_email ?? null,
+          author_email: keptAddress(c.author_email, c.author_user_id, hiding, artifact.user_id),
           verified: !!c.author_user_id,
           parent_id: c.parent_comment_id ?? null,
           text: c.text,
@@ -1553,7 +1555,7 @@ export const submitComments = mutation({
     if (!budget.ok) return { error: "Too many comments on this page — try again shortly." };
     const author = identity ? identity.name : args.author_name.trim().slice(0, 80) || "anonymous";
     const email = identity
-      ? identity.user.email?.toLowerCase()
+      ? (emailHidden(identity.user) ? undefined : identity.user.email?.toLowerCase())
       : args.author_email?.trim().toLowerCase().slice(0, 254);
     const now = Date.now();
     const batchId = newSlug(10);
@@ -1671,10 +1673,11 @@ export const deliverPendingComments = mutation({
       // for the next send.
       .slice(0, 40);
     if (!pending.length) return { delivered: false, count: 0 };
+    const hiding = await hidingNow(ctx, pending.map((c) => c.author_user_id));
     const sent = await sendCommentsToSession(
       ctx,
       artifact,
-      pending.map((c) => ({ text: c.text, anchor: c.anchor, author_name: c.author_name, author_email: c.author_email, author_role: sendableRole(c, artifact.user_id, teammates)! })),
+      pending.map((c) => ({ text: c.text, anchor: c.anchor, author_name: c.author_name, author_email: keptAddress(c.author_email, c.author_user_id, hiding, artifact.user_id) ?? undefined, author_role: sendableRole(c, artifact.user_id, teammates)! })),
       await liveCardsOnPage(ctx, artifact),
     );
     if (!sent.ok) {
