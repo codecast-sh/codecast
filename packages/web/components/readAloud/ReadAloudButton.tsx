@@ -4,24 +4,16 @@
 // The words come from the stored message (shared speakableText), so code and
 // tool output are never read.
 import { Square, Volume2 } from "lucide-react";
-import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { useT } from "../../hooks/useI18n";
 import { CtxItem } from "../ui/context-menu";
 import { TOOLBAR_BTN } from "../conversation/toolbarStyles";
-import { openReadAloudSurface } from "../../lib/readAloud/player";
 import { toggleReadAloud, useReadAloudMode, useReadingThis } from "../../lib/readAloud/useReadAloud";
 
 type Props = { conversationId: string | undefined; messageId: string; content: string | undefined };
 
-function useSurface(conversationId: string | undefined) {
-  // The conversation is open for as long as one of its buttons is on screen.
-  useWatchEffect(() => (conversationId ? openReadAloudSurface(conversationId) : undefined), [conversationId]);
-}
-
 function Toolbar({ conversationId, messageId, content }: Props) {
   const t = useT();
   const playing = useReadingThis(messageId);
-  useSurface(conversationId);
   if (!conversationId) return null;
   const label = playing ? t("Stop reading") : t("Read aloud");
   return (
