@@ -7,7 +7,6 @@ import { settle } from "./jira.settle.testkit";
 import { jt, world } from "./jira.world.testkit";
 
 afterEach(settle);
-import { settle } from "./jira.settle.testkit";
 
 const keys = async (w: any) => (await w.scheduled()).map((s: any) => s.args?.[0]?.dedupe_key).filter(Boolean) as string[];
 
@@ -24,6 +23,14 @@ describe("the dedupe key of an issue event", () => {
     expect(found).toHaveLength(2);
     expect(new Set(found).size).toBe(2);
     expect(found.every((k) => k.startsWith("jira:team:"))).toBe(true);
+    // The rows the scheduled writes made: one per workspace, and a delivery repeated to both adds none.
+    await settle();
+    await w.apply(a.source, raw, [], undefined, { event_kind: "issue_edited" });
+    await w.apply(b.source, raw, [], undefined, { event_kind: "issue_edited" });
+    await settle();
+    const rows = (await w.t.run(async (ctx: any) => await ctx.db.query("external_events").collect())) as any[];
+    expect(rows.map((r) => String(r.team_id)).sort()).toEqual([String(a.team), String(b.team)].sort());
+    expect(new Set(rows.map((r) => r.dedupe_key)).size).toBe(2);
   });
 
   test("a provider whose ids belong to one workspace keeps the key without a workspace", async () => {
