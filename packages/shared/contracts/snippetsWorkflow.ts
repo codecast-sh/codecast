@@ -242,7 +242,7 @@ A withdraw arrives after the human has read the ask, so get it right before post
 
 \`--run\` takes one cast command, exactly as you would have pasted it, for an act its help calls a person's (\`--on laptop\` from a cloud host), and its \`--report\` page says who gets what, how much, and whether it can be undone. The card shows your question inline in the conversation with Yes and Not now, and the command only as a small terminal line at its foot, so the question says what Yes will do in their terms (who gets what, how much). Yes runs the command on this machine outside your session, and the answer arrives with its exit and output. Never run it yourself after posting; end your turn.
 
-A decision is your human's to answer. When they tell you in this conversation to answer one ("approve sd-494", "go with option 2 on both"), \`cast decide answer sd-N <n> --for-human\` records it as their answer, carried by this session. Do it only on their explicit word or their explicit agreement to a choice you named, never on your own reading of what they would want, and never for a question you asked yourself.
+A decision is your human's to answer. When they tell you in this conversation to answer one ("approve sd-494", "go with option 2 on both"), \`cast decide answer sd-N <n> --for-human\` records it as their answer, carried by this session. Do it only on their explicit word or their explicit agreement to a choice you named, never on your own reading of what they would want, and never for a question you asked yourself. Some landings count only a Ship the person presses themselves; codecast refuses yours there and leaves the card open, so point them to it.
 `;
 
 export const DECIDE_SECTION: SectionSpec = {
