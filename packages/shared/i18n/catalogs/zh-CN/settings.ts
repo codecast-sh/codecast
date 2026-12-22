@@ -182,5 +182,5 @@ export const settingsZhCN: Record<string, string> = {
   // Telemetry opt-out (Settings > Profile > Privacy)
   "Privacy": "隐私",
   "Turn off telemetry": "关闭遥测",
-  "Sync, heartbeats and anything the product needs to work stay on.": "同步、心跳以及产品正常运行所需的一切仍会保持开启。",
+  "Deletes your stored replays, error reports and daemon logs. Sync and heartbeats stay on.": "会删除你已存储的回放、错误报告和守护进程日志。同步和心跳保持开启。",
 };

@@ -594,6 +594,7 @@ export const OTHER_ROW_DELETES: Readonly<Record<string, string>> = {
   declineSecretAsk: "a secret_access_asks row, filed server-side by a request, as setSecretAccess",
   endSecretGive: "a secret_approvals give row, written server-side when a manager answers an access ask, as setSecretAskFirst",
   setVaultGroupMember: "a team_group_members row; the client holds a group's people inside its vaultGroups row, never member rows",
+  setTelemetryOptOut: "the viewer's daemon logs, recordings and error occurrences, deleted in pages once it turns on (ingest.purgeOptedOut); the server stored them from the viewer's own clients and no client collection holds those rows",
 };
 
 /**
