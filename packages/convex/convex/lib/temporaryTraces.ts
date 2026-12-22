@@ -10,6 +10,11 @@ type Ctx = { db: any };
 const first = async (ctx: Ctx, table: string, index: string, field: string, value: unknown): Promise<any | null> =>
   (await ctx.db.query(table).withIndex(index, (q: any) => q.eq(field, value)).first()) ?? null;
 
+/** A review note that names the session and was written elsewhere. A note of the session's own (a quote of its reply sent back
+ *  into it) goes with the session (lib/conversationRows), so it is no pointer. */
+const fromElsewhere = async (ctx: Ctx, index: string, field: string, id: unknown): Promise<boolean> =>
+  !!(await ctx.db.query("review_comments").withIndex(index, (q: any) => q.eq(field, id)).filter((q: any) => q.neq(q.field("conversation_id"), id)).first());
+
 const ARMED = new Set(["scheduled", "running", "paused"]);
 const QUEUED = ["pending", "injected", "held"];
 // Every status of a decision card but the observer's own suggestion: that one is derived from the session, written with no
@@ -94,8 +99,8 @@ export async function traceOf(ctx: Ctx, conv: Doc<"conversations">, earlierSessi
   if (await first(ctx, "pull_requests", "by_shepherd_conversation", "shepherd_conversation_id", id)) return "pull_request";
   if (await first(ctx, "projects", "by_default_session", "default_session_id", id)) return "project";
   // A review note of another session sent to it, a note answered in it (the thread's ask), and the round of a room it holds the floor of.
-  if (await first(ctx, "review_comments", "by_sent_conversation_answered", "sent_to_conversation_id", id)) return "message";
-  if (await first(ctx, "review_comments", "by_decision_waiting", "decision_session_id", id)) return "decision";
+  if (await fromElsewhere(ctx, "by_sent_conversation_answered", "sent_to_conversation_id", id)) return "message";
+  if (await fromElsewhere(ctx, "by_decision_waiting", "decision_session_id", id)) return "decision";
   if (await first(ctx, "chat_messages", "by_round_floor_session", "round.floor_session_id", String(id))) return "chat";
   if (await first(ctx, "pending_messages", "by_from_conversation", "from_conversation_id", id)) return "message";
   for (const status of QUEUED) {

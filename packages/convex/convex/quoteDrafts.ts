@@ -169,7 +169,8 @@ export async function stampQuotesSent(
     const row = await ownQuote(ctx, userId, clientId);
     if (!row) continue;
     if (row.sent_at === undefined) {
-      await makePermanent(ctx, conversationId, "message");
+      // A quote of the session's own reply sent back into it names nothing outside: the row goes with the session.
+      if (String(row.conversation_id) !== String(conversationId)) await makePermanent(ctx, conversationId, "message");
       await ctx.db.patch(row._id, { sent_at: now, sent_to_conversation_id: conversationId, sent_client_id: messageClientId });
     } else if (row.sent_client_id !== messageClientId) {
       continue;

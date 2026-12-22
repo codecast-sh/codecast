@@ -362,8 +362,9 @@ export async function sendNotesToSession(
   const clientId = `review-batch:${conversation._id}:${rows[0]?._id ?? opts.verdict ?? "review"}:${now}`;
   const waiting = await sessionWaiting(ctx, conversation._id, now);
   await enqueuePendingMessage(ctx, conversation, userId, { content, client_id: clientId, human: true });
-  // The notes now name the session (sent_to_conversation_id): it is no longer one to delete.
-  await makePermanent(ctx, conversation._id, "message");
+  // Notes written in another session now name this one (sent_to_conversation_id): it is no longer one to delete. A verdict
+  // with no notes, or notes of its own, name nothing outside.
+  if (rows.some((r) => String(r.conversation_id) !== String(conversation._id))) await makePermanent(ctx, conversation._id, "message");
   for (const row of rows) {
     await ctx.db.patch(row._id, {
       sent_at: now,
