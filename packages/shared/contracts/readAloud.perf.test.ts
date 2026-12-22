@@ -171,13 +171,15 @@ describe("a message cut at the limit says so", () => {
   });
 });
 
-test("block removal is linear on 5 MB of the shapes a scanner can be fed", () => {
+describe("block removal is linear on 5 MB of the shapes a scanner can be fed", () => {
   const MB5 = 5_000_000;
   for (const shape of ["bareOpeners", "openQuotes", "nestedOpeners", "nestedWithCloser", "quotedClosers", "escapedOpeners", "distinctNames", "insideTagLt", "backtickTags", "fencesAndTags", "leftoverClosers", "manyLeftovers", "bracketMarkers", "bracketCloseOnly", "harmonyOpens", "deepseekOpens", "specialTokens", "specialNoEnd", "longNameUnderscores", "longNameColons", "longNameHyphens", "longFamilyName", "manyLongNames", "barNames", "barLeftovers", "barTrailing", "barOpenThenMany", "harmonyNoEnd", "harmonyFunctionHeaders", "dsmlOpens", "dsmlClosed", "dsmlBars", "equalsNames", "kimiOpens", "kimiClosers", "cursorLines", "cursorIndentRun", "cursorBlankRun", "cursorThinking", "zeroWidth", "jsonEscapes", "doubleEscapes", "ampRuns", "strippedHarmony", "ctrlMarkers"]) {
-    const text = SHAPES[shape]!(MB5);
-    const t = performance.now();
-    stripMachineBlocks(text);
-    expect(performance.now() - t).toBeLessThan(2000);
+    test(shape, () => {
+      const text = SHAPES[shape]!(MB5);
+      const t = performance.now();
+      stripMachineBlocks(text);
+      expect(performance.now() - t).toBeLessThan(2000);
+    }, 20_000);
   }
 });
 
