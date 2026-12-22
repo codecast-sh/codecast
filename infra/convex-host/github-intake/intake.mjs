@@ -66,7 +66,7 @@ export async function createIntake({ dir, secret, backend, log = console.log, ..
   const lanes = { ci: newLane("ci"), main: newLane("main") };
 
   function newLane(name) {
-    return { name, queue: [], limit: cfg.batchCount, suspects: [], stalled: false, wake: () => {}, interrupt: () => {} };
+    return { name, queue: [], limit: cfg.batchCount, tries: 0, stalled: false, wake: () => {}, interrupt: () => {} };
   }
 
   function enqueue(name) {
@@ -180,6 +180,8 @@ export async function createIntake({ dir, secret, backend, log = console.log, ..
       return res.destroy();
     }
     stats.accepted++;
+    // switch.sh looks for its own ping here.
+    if (req.headers["x-github-event"] === "ping") log(`ping ${req.headers["x-github-delivery"]} on disk`);
     res.setHeader("Content-Type", "application/json");
     res.end('{"success":true,"queued":true}');
   });
@@ -243,12 +245,11 @@ export async function createIntake({ dir, secret, backend, log = console.log, ..
     return { names, deliveries };
   }
 
-  // A refused batch is halved until the delivery at fault stands alone, a
-  // suspect. If the ones behind it go through, the fault is its own and it is
-  // set aside. If three in a row are refused, or nothing is behind it, the
-  // fault may be the backend's (a deploy without the function, no secret):
-  // nothing is set aside, new deliveries go to the webhook route, and the lane
-  // keeps trying.
+  // A refused batch is halved until the delivery at fault stands alone, and is
+  // tried three times. Then an empty batch asks whose fault it is. If the
+  // backend takes that, the delivery is set aside. If not, the backend refuses
+  // everything (a deploy without the function, no secret): nothing is set
+  // aside, new deliveries go to the webhook route, and the lane keeps trying.
   async function runLane(lane) {
     let backoff = 0;
     let lastError = "";
@@ -258,13 +259,14 @@ export async function createIntake({ dir, secret, backend, log = console.log, ..
       backoff = Math.min(backoff ? backoff * 2 : 250, cfg.maxBackoffMs);
       await wait(lane, backoff);
     };
+    const settle = () => {
+      lastError = "";
+      backoff = 0;
+      lane.tries = 0;
+      lane.stalled = false;
+    };
     while (!stopped) {
       if (!lane.queue.length) {
-        if (lane.suspects.length) {
-          lane.queue.unshift(...lane.suspects.splice(0));
-          await pause("the last delivery is refused; trying it again");
-          continue;
-        }
         await wait(lane);
         continue;
       }
@@ -286,11 +288,19 @@ export async function createIntake({ dir, secret, backend, log = console.log, ..
           lane.limit = Math.ceil(names.length / 2);
           continue;
         }
-        lane.suspects.push(lane.queue.shift());
-        if (lane.suspects.length >= 3) {
-          lane.queue.unshift(...lane.suspects.splice(0));
-          lane.stalled = true;
-          await pause(`backend refuses deliveries: ${result.refused}`);
+        if (++lane.tries < 3) {
+          await pause(`${names[0]} refused: ${result.refused}`);
+          continue;
+        }
+        const empty = await send(lane, []);
+        if (stopped) return;
+        if (empty.outcomes) {
+          lane.queue.shift();
+          await setAside(names[0], `refused three times: ${result.refused}`);
+          settle();
+        } else {
+          lane.stalled = Boolean(empty.refused);
+          await pause(`backend refuses everything: ${empty.refused ?? empty.unavailable}`);
         }
         continue;
       }
@@ -299,11 +309,9 @@ export async function createIntake({ dir, secret, backend, log = console.log, ..
         if (DONE.has(result.outcomes[i])) await forget(name);
         else await setAside(name, result.outcomes[i]);
       }
-      for (const name of lane.suspects.splice(0)) await setAside(name, "refused on its own while others were stored");
+      for (const [i, d] of deliveries.entries()) if (d.event_type === "ping") log(`ping ${d.delivery_id} sent: ${result.outcomes[i]}`);
       if (lastError) log(`${lane.name}: deliveries are going through again, ${lane.queue.length} waiting`);
-      lastError = "";
-      backoff = 0;
-      lane.stalled = false;
+      settle();
       lane.limit = Math.min(lane.limit * 2, cfg.batchCount);
       stats.batches++;
       stats.sent += names.length;
@@ -312,7 +320,7 @@ export async function createIntake({ dir, secret, backend, log = console.log, ..
 
   function status() {
     const waiting = (lane) => ({
-      waiting: lane.queue.length + lane.suspects.length,
+      waiting: lane.queue.length,
       oldest_s: lane.queue.length ? Math.round((Date.now() - Number(lane.queue[0].split("-")[1])) / 1000) : 0,
       stalled: lane.stalled,
     });

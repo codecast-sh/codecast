@@ -10,7 +10,7 @@
 // delivery carries GitHub's own signature and is checked as the route checks
 // it. The service therefore holds no admin key.
 import { v } from "convex/values";
-import { mutation } from "./functions";
+import { internalQuery, mutation } from "./functions";
 import { storeDelivery } from "./githubWebhooks";
 import { isInstallationEvent, isStoredAppEvent } from "./lib/githubAppEvents";
 import { verifyGithubSignature } from "./lib/hmac";
@@ -37,6 +37,17 @@ export const storeDeliveries = mutation({
       outcomes.push(await storeOne(ctx, secret, delivery));
     }
     return outcomes;
+  },
+});
+
+/** How many deliveries were stored between two times, by the route or in batches. switch.sh compares before with after. */
+export const storedBetween = internalQuery({
+  args: { from: v.number(), to: v.number() },
+  handler: async (ctx, args): Promise<number> => {
+    let count = 0;
+    const rows = ctx.db.query("github_webhook_events").withIndex("by_creation_time", (q) => q.gte("_creationTime", args.from).lt("_creationTime", args.to));
+    for await (const _ of rows) count++;
+    return count;
   },
 });
 

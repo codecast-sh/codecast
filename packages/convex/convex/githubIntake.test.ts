@@ -106,6 +106,17 @@ describe("storeDeliveries", () => {
   });
 });
 
+test("storedBetween counts what either way in stored, inside the window", async () => {
+  const w = world();
+  await w.store([await checkRun("c1"), await checkRun("c2")]);
+  const d = await checkRun("c3");
+  await w.t.mutation(internal.githubWebhooks.storeWebhookEvent, { delivery_id: "c3", event_type: "check_run", action: "completed", payload: d.body });
+  const now = Date.now();
+  const count = (from: number, to: number) => w.t.query(internal.githubIntake.storedBetween, { from, to });
+  expect(await count(now - 60_000, now + 60_000)).toBe(3);
+  expect(await count(now - 60_000, now - 30_000)).toBe(0);
+});
+
 test("the service and this function agree: 60 deliveries go in over HTTP and come out stored once", async () => {
   const intakeModule: string = join(import.meta.dir, "../../../infra/convex-host/github-intake/intake.mjs");
   const { createIntake } = await import(intakeModule);
