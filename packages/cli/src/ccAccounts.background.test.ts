@@ -239,7 +239,7 @@ test("a partial profile save retries the launch store without spending the new t
   expect(JSON.parse(fs.readFileSync(path.join(store, ".credentials.json"), "utf8"))).toEqual(saved.credentials);
 });
 
-function fakeLogins(slowSnapshot = false) {
+function fakeLogins(slow?: "snapshot" | "delete") {
   process.env.CC_ACCOUNTS_FORCE_FILE = "0";
   process.env.CODECAST_CC_FLEET = "0";
   fs.writeFileSync(path.join(root, ".claude.json"), JSON.stringify({ oauthAccount: { accountUuid: "test-user" } }));
@@ -253,8 +253,11 @@ function fakeLogins(slowSnapshot = false) {
   ]);
   const run = proc.execFileAsync;
   const security = path.join(root, "security");
-  if (slowSnapshot) fs.writeFileSync(security, '#!/bin/sh\n/bin/sleep 2\nprintf "%s" "$8" > "$HOME/saved"\n', { mode: 0o755 });
-  const state = { unavailable: false, failRead: "", rotate: "", pending: 0, peak: 0, failWrite: "", writes: [] as string[], items, active };
+  if (slow === "snapshot") fs.writeFileSync(security, '#!/bin/sh\n/bin/sleep 2\nprintf "%s" "$8" > "$HOME/saved"\n', { mode: 0o755 });
+  // Only the slow removal test needs the real process gate and its status probe.
+  if (slow === "delete") fs.symlinkSync("/usr/bin/true", security);
+  const refuseDelete = new Set<string>();
+  const state = { refuseDelete, unavailable: false, failRead: "", rotate: "", pending: 0, peak: 0, failWrite: "", writes: [] as string[], items, active };
   spies.push(spyOn(proc, "execFileSync").mockImplementation(() => { throw new Error("sync keychain call"); }));
   spies.push(spyOn(proc, "keychainReadAsync").mockImplementation(async args => {
     state.peak = Math.max(state.peak, ++state.pending);
@@ -268,10 +271,17 @@ function fakeLogins(slowSnapshot = false) {
   }));
   spies.push(spyOn(proc, "execFileAsync").mockImplementation((async (file: string, args: string[], options: any) => {
     if (file === "/usr/bin/id") return { stdout: "test-owner\n" };
-    if (args[0] === "delete-generic-password") return run(security, args, options);
+    if (args[0] === "delete-generic-password") {
+      if (slow === "delete") await run(security, args, options);
+      const key = args[2]!;
+      if (!items.has(key)) throw Object.assign(new Error("missing"), { code: 44 });
+      if (refuseDelete.has(key)) throw Object.assign(new Error("inaccessible"), { code: 36 });
+      items.delete(key);
+      return { stdout: "" };
+    }
     const service = args[5]!;
     if (state.failWrite === service) throw new Error("unavailable");
-    if (slowSnapshot && service === "codecast-cc-account-test") await run(security, args, options);
+    if (slow === "snapshot" && service === "codecast-cc-account-test") await run(security, args, options);
     if (state.rotate && service === "codecast-cc-account-test") items.set(active, state.rotate);
     state.writes.push(service);
     items.set(service, args[7]!);
@@ -294,7 +304,7 @@ test.if(process.platform === "darwin")("a refused read never expires saved login
 
 test.if(process.platform === "darwin")("a switch saves the outgoing login before replacing it", async () => {
   const { switchFleetTo } = await import("./ccAccounts.js");
-  const state = fakeLogins(true);
+  const state = fakeLogins("snapshot");
   state.failWrite = "codecast-cc-account-test";
   await expect(switchFleetTo("other")).rejects.toThrow(/write/);
   expect(state.items.get(state.active)).toBe(credentials);
@@ -360,36 +370,25 @@ test.if(process.platform === "darwin")("a switch checks unrelated profiles toget
   expect(JSON.parse(state.items.get("codecast-cc-account-test")!).credentials).toEqual(JSON.parse(state.rotate));
 });
 
-function fakeDeletes(services: string[]) {
-  const security = path.join(root, "security");
-  for (const service of services) fs.writeFileSync(path.join(root, service), "fake");
-  fs.writeFileSync(security, `#!/bin/sh
-[ -f "$HOME/$3" ] || exit 44
-[ -f "$HOME/fail-$3" ] && exit 36
-/bin/rm "$HOME/$3"
-`, { mode: 0o755 });
-}
-
 test.if(process.platform === "darwin")("removal waits for a slow keychain and keeps the index until both items are gone", async () => {
   const { deleteProfile, profileStoreKeychainService } = await import("./ccAccounts.js");
   const { setKeychainLockProbeForTests } = await import("./keychainLock.js");
-  fakeLogins();
+  const { items, refuseDelete } = fakeLogins("delete");
   const services = ["codecast-cc-account-other", profileStoreKeychainService(profileStoreDir("other"))];
-  fakeDeletes(services);
+  items.set(services[1]!, credentials);
   proc.refuseKeychainCallsWhileLocked();
   setKeychainLockProbeForTests(() => [process.execPath, "-e", "Bun.sleepSync(2000); process.exit(0)"]);
   try {
     for (const service of [services[1]!, services[0]!]) {
-      const failure = path.join(root, "fail-" + service);
-      fs.writeFileSync(failure, "");
+      refuseDelete.add(service);
       await expect(deleteProfile("other")).rejects.toThrow();
       expect(JSON.parse(fs.readFileSync(index(), "utf8")).profiles.other).toBeDefined();
-      expect(fs.existsSync(path.join(root, service))).toBe(true);
-      fs.unlinkSync(failure);
+      expect(items.has(service)).toBe(true);
+      refuseDelete.delete(service);
     }
     await deleteProfile("other");
     expect(JSON.parse(fs.readFileSync(index(), "utf8")).profiles.other).toBeUndefined();
-    for (const service of services) expect(fs.existsSync(path.join(root, service))).toBe(false);
+    for (const service of services) expect(items.has(service)).toBe(false);
   } finally {
     proc.refuseKeychainCallsWhileLocked(false);
     setKeychainLockProbeForTests(null);
@@ -427,18 +426,17 @@ function daemonStoreFunction(name: string, deps: Record<string, unknown>) {
 
 async function refuseFirstStoreDelete() {
   const { profileStoreKeychainService, writeProfileStoreCredentialsAsync } = await import("./ccAccounts.js");
-  fakeLogins();
+  const { items, refuseDelete } = fakeLogins();
   const names = ["test", "other"];
   for (const name of names) await writeProfileStoreCredentialsAsync(name, credentials);
   const services = names.map(name => profileStoreKeychainService(profileStoreDir(name)));
-  fakeDeletes(services);
-  fs.writeFileSync(path.join(root, "fail-" + services[0]), "");
-  return services.map(service => path.join(root, service));
+  refuseDelete.add(services[0]!);
+  return { items, services };
 }
 
 test.if(process.platform === "darwin")("unsupported stores lose all launch files even if the first delete is refused", async () => {
   const { readProfileIndex } = await import("./ccAccounts.js");
-  const items = await refuseFirstStoreDelete();
+  const { items, services } = await refuseFirstStoreDelete();
   const logs: string[] = [];
   const ensure = daemonStoreFunction("ensureProfileStores", {
     readProfileIndex, deleteProfileStoreAsync, profileStoresInFlight: false, secureStorageSupport: null,
@@ -446,7 +444,7 @@ test.if(process.platform === "darwin")("unsupported stores lose all launch files
     storeBeatAction: () => "delete", log: (line: string) => logs.push(line),
   });
   await ensure("heartbeat");
-  expect(items.map(item => fs.existsSync(item))).toEqual([true, false]);
+  expect(services.map(service => items.has(service))).toEqual([true, false]);
   expect(logs.some(line => line.includes("test"))).toBe(true);
   for (const name of ["test", "other"]) {
     expect(fs.existsSync(accountLaunchFilePath(name))).toBe(false);
@@ -465,7 +463,7 @@ test.if(process.platform === "darwin")("wrong browser login cannot launch and na
 
 test.if(process.platform === "darwin")("verify keeps the recovered login and repairs later profiles after refused deletes", async () => {
   const { repairProfileIdentities, readProfileIndex, profileStoreKeychainService, writeProfileStoreCredentialsAsync } = await import("./ccAccounts.js");
-  const { items } = fakeLogins();
+  const { items, refuseDelete } = fakeLogins();
   const profiles = {
     test: { uuid: "test-user" }, other: { uuid: "other-user" }, home: { uuid: "home-user", login_expired_at: 1 },
     denied: { uuid: "denied-user" }, duplicate: { uuid: "duplicate-user" },
@@ -478,8 +476,8 @@ test.if(process.platform === "darwin")("verify keeps the recovered login and rep
     if (name !== "other") items.set(snapshotKey(name), snapshot);
     await writeProfileStoreCredentialsAsync(name, JSON.stringify(JSON.parse(items.get(snapshotKey(name))!).credentials));
   }
-  fakeDeletes(names.flatMap(name => [storeKey(name), snapshotKey(name)]));
-  for (const key of [storeKey("other"), snapshotKey("denied")]) fs.writeFileSync(path.join(root, "fail-" + key), "");
+  refuseDelete.add(storeKey("other"));
+  refuseDelete.add(snapshotKey("denied"));
   const fetchImpl = (async (_url: string, opts: RequestInit) => {
     const token = new Headers(opts.headers).get("Authorization");
     return Response.json({ account: { uuid: token === "Bearer other" ? "home-user" : "test-user" } });
@@ -488,7 +486,9 @@ test.if(process.platform === "darwin")("verify keeps the recovered login and rep
   expect(rows.find(row => row.name === "other")).toMatchObject({ repair: "removal-failed", moved_to: "home" });
   expect(rows.find(row => row.name === "denied")?.repair).toBe("removal-failed");
   expect(rows.find(row => row.name === "duplicate")?.repair).toBe("dropped-credential");
-  expect(fs.existsSync(path.join(root, snapshotKey("duplicate")))).toBe(false);
+  expect(items.has(snapshotKey("duplicate"))).toBe(false);
+  expect(items.has(storeKey("other"))).toBe(true);
+  expect(items.has(snapshotKey("denied"))).toBe(true);
   expect(readProfileIndex().profiles.home.login_expired_at).toBeUndefined();
   expect(JSON.parse(items.get(snapshotKey("home"))!).credentials.claudeAiOauth.accessToken).toBe("other");
   expect(await ensureProfileStoreAsync("home")).toBe("ready");
