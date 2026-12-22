@@ -3,22 +3,28 @@ import React, { useEffect, useRef, useState } from 'react';
 import { AppState, TouchableOpacity, View } from 'react-native';
 import { useIsFocused } from '@react-navigation/native';
 import { api } from '@codecast/convex/convex/_generated/api';
-import { totp, type SecretMeta, type SecretPayload } from '@codecast/shared/contracts/secrets';
+import { withPresence, NOT_CONFIRMED, type SecretMeta, type SecretPayload } from '@codecast/shared/contracts/secrets';
 import { useHeldSecrets, useSecretsLoaded } from '@codecast/web/hooks/useSyncSecrets';
 import { useTheme } from '@/constants/Theme';
 import { convex } from '@/lib/convex';
 import { confirmPresence } from '@/lib/presence';
 import { copyToClipboard } from '@/lib/clipboard';
-import { Text } from './Themed';
+import { Text, TextInput } from './Themed';
+import { useInboxStore } from '@codecast/web/store/inboxStore';
+import { vaultOtp } from '@/lib/vaultOtp';
+import { RequestCard } from './settings/VaultPage';
 
 export function VaultFence({ code }: { code: string }) {
   const theme = useTheme();
   const focused = useIsFocused();
   const { row, status } = vaultCard(useHeldSecrets(), useSecretsLoaded(), code);
+  if (row && focused && !row.locked && row.status === 'requested') return <RequestCard key={row._id} row={row} />;
   return (
     <View style={{ borderRadius: 12, borderColor: theme.borderLight, borderWidth: 1, backgroundColor: theme.bgAlt, padding: 12 }}>
       <Text style={{ fontWeight: '600' }}>{row?.name ?? 'Vault'}</Text>
-      {row && !status && focused
+      {row && focused && (row.locked || row.status === 'locked')
+        ? <AskAccess key={row._id} row={row} />
+        : row && !status && focused
         ? <Fields key={row._id + ':' + row.value_updated_at} row={row} />
         : <Text>{status}</Text>}
     </View>
@@ -32,7 +38,7 @@ async function readField(payload: SecretPayload, field: Field) {
     if (field === 'Username') return payload.username;
     if (field === 'Password') return payload.password;
     if (field === '2FA code' && payload.totp_seed) {
-      const { code, remaining } = await totp(payload.totp_seed);
+      const { code, remaining } = await vaultOtp(payload.totp_seed);
       return { code, remaining };
     }
   }
@@ -45,34 +51,45 @@ function Fields({ row }: { row: SecretMeta }) {
   const [shown, show] = useState<{ field: Field; text: string }>();
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState('');
+  const mounted = useRef(false);
   const generation = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => {
+    mounted.current = true;
     const sub = AppState.addEventListener('change', state => {
       if (state !== 'active') {
         show(undefined);
-        if (state === 'background') generation.current++;
+        generation.current++;
       }
     });
     return () => {
+      mounted.current = false;
       sub.remove();
       generation.current++;
       clearTimeout(timer.current);
     };
   }, []);
   const fields: Field[] = row.kind === 'login' ? ['Username', 'Password'] : [row.kind === 'file' ? 'Content' : 'Value'];
-  if (row.kind === 'login' && row.has_otp && globalThis.crypto?.subtle) fields.push('2FA code');
+  if (row.kind === 'login' && row.has_otp) fields.push('2FA code');
 
   async function press(field: Field, copy: boolean) {
     setFeedback('');
     if (!copy && shown?.field === field) return show(undefined);
-    const current = generation.current;
+    let current = generation.current;
     setBusy(true);
     try {
-      const grant = row.touch_id ? await confirmPresence('reveal', row._id) : undefined;
-      if (grant === null || current !== generation.current) return;
-      const result = await convex.action(api.secrets.reveal, { ref: row._id, grant });
-      if ('error' in result) throw new Error();
+      const result = await withPresence(
+        () => mounted.current && current === generation.current ? confirmPresence('reveal', row._id) : Promise.resolve(null),
+        async grant => {
+          if (!mounted.current) return null;
+          // A passkey handoff can background the app before the fetch starts.
+          current = generation.current;
+          return convex.action(api.secrets.reveal, { ref: row._id, grant });
+        },
+        !!row.touch_id,
+      );
+      if (!result || result === NOT_CONFIRMED) return setFeedback('Not confirmed');
+      if ('error' in result) return setFeedback(result.error);
       const value = await readField(result.payload, field);
       if (current !== generation.current || AppState.currentState !== 'active') return;
       if (value === undefined) return setFeedback(field + ' unavailable');
@@ -108,5 +125,35 @@ function Fields({ row }: { row: SecretMeta }) {
       </View>
     ))}
     {!!feedback && <Text accessibilityLiveRegion="polite">{feedback}</Text>}
+  </>;
+}
+
+function AskAccess({ row }: { row: SecretMeta }) {
+  const ask = useInboxStore(s => s.askSecretAccess);
+  const theme = useTheme();
+  const [why, setWhy] = useState('');
+  const [sent, setSent] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  if (sent || row.access_asks?.some(a => a.mine)) return <Text>Access requested</Text>;
+  async function submit() {
+    if (!why.trim() || busy) return;
+    setBusy(true);
+    try {
+      const res = await ask(row._id, why.trim());
+      if (res?.error) setError(res.error);
+      else setSent(true);
+    } catch {
+      setError('Couldn’t request access');
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <>
+    <TextInput placeholder="What it is for" value={why} onChangeText={setWhy} style={{ minHeight: 44 }} />
+    <TouchableOpacity accessibilityRole="button" disabled={busy || !why.trim()} onPress={submit} style={{ paddingVertical: 12 }}>
+      <Text style={{ color: why.trim() ? theme.blue : theme.textDim }}>Ask for access</Text>
+    </TouchableOpacity>
+    {!!error && <Text>{error}</Text>}
   </>;
 }
