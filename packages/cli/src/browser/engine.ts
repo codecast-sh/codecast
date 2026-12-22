@@ -255,6 +255,12 @@ export function tabNameOf(session: string): string | null {
   return i >= 0 ? baseSessionKey(session).slice(i + TAB_SEPARATOR.length) : null;
 }
 
+/** A reserved prefix identifies a browser even outside the command that selected it. */
+export function routedTab(session: string) {
+  const match = /^d_([a-z0-9]+)-(.*)$/.exec(tabNameOf(session) ?? "");
+  return match ? { destination: match[1], name: match[2] } : null;
+}
+
 /** The agent behind a session key: no mode suffix and no tab name. What
  *  liveness reads, so every named tab lives exactly as long as its agent. */
 export function ownerOfSessionKey(session: string): string {

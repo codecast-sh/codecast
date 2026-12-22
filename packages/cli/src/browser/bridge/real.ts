@@ -21,7 +21,7 @@ import { browserHome } from "../profile.js";
 import { isPidAlive } from "../../workspace/chrome.js";
 import { withFileLockSync } from "../../lockFile.js";
 import { armRecorder } from "../observe.js";
-import { isRealSession, requestTabName, type EngineOptions } from "../engine.js";
+import { routedTab, isRealSession, requestTabName, type EngineOptions } from "../engine.js";
 import { agentSetupLines } from "@codecast/shared/contracts";
 import { fmt } from "../../colors.js";
 import {
@@ -414,6 +414,22 @@ export async function bridgeEndpointIfConfigured(session?: string | null): Promi
   }
 }
 
+/** A background watch or cleanup can run while the CLI drives another machine. */
+export async function routedBridge(session: string): Promise<ProvenBridge> {
+  const route = routedTab(session);
+  if (!route || !isRealSession(session)) throw new Error("No browser route for this tab.");
+  if (route.destination === "host") {
+    const state = readBridgeState();
+    if (!state?.hostChrome) throw new Error("The cloud browser is offline.");
+    return proveBridgeHost(state);
+  }
+  const link = readLaptopLinks(undefined, ownUserId()).find(l => l.port.toString(36) === route.destination);
+  if (!link) throw new Error("The selected laptop is offline.");
+  const result = await probeLaptopLink(link);
+  if (result.mode !== "laptop") throw new Error(result.reason);
+  return result.bridge;
+}
+
 /**
  * The engine options that reach the browser behind a session key: a `-real`
  * key (engine.ts realSessionKey) drives the bridge, any other key drives the
@@ -431,7 +447,8 @@ export async function engineBrowserFor(session: string, bridge?: ProvenBridge): 
   if (!isRealSession(session)) return { session };
   // The session rides on the socket URL: the host scopes what this engine
   // discovers to the tabs granted to that session (bridge/host.ts).
-  const state = bridge ?? laptopBridge ?? (await proveBridgeHost(requireBridgeConfigured()));
+  const state = bridge ?? (routedTab(session) ? await routedBridge(session)
+    : laptopBridge ?? await proveBridgeHost(requireBridgeConfigured()));
   return { session, cdp: withSession(bridgeWsUrl(state), bridgeEndpoint(state, session)) };
 }
 
