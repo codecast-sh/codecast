@@ -687,7 +687,7 @@ export const processPRMetaEvent = internalMutation({
 
     const action = event.action ?? "";
     const requested = (prPayload.requested_reviewers ?? []).map((r: any) => r.login);
-    const authorId = await resolveActorUserIdForTeam(ctx, existing.team_id, existing.author_github_username, prPayload.user?.id);
+    const authorId = await resolveActorUserIdForTeam(ctx, existing.team_id, existing.author_github_username, prPayload.user?.id ?? existing.author_github_id);
     const links = await resolveTaskLinksFromText(ctx, { userId: authorId, teamId: existing.team_id }, prPayload.title, prPayload.body, prPayload.head?.ref);
 
     const patch: Record<string, any> = {

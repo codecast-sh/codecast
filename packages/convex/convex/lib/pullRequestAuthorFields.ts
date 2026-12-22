@@ -37,3 +37,18 @@ export function authorFieldsToWrite(row: AuthorOnRow, login: string, id: string 
   if (row?.author_github_id) return {};
   return { author_github_username: login };
 }
+
+const sameLogin = (a: unknown, b: unknown) => typeof a === "string" && typeof b === "string" && a !== "" && a.toLowerCase() === b.toLowerCase();
+
+/**
+ * Whether this codecast user is the author a pull request's row names: the one rule for who may not approve it, asked
+ * by the approval card when it picks people and again when one of them answers. The stored GitHub id decides when both
+ * sides have one, whatever logins they carry. A user with a GitHub login but no stored id cannot be told apart from an
+ * author known by id (their login may be from before a rename), so they count as the author: the rule fails closed, and
+ * their next GitHub sign-in stores the id. A row without an id goes by the login. A user with no GitHub account is no author.
+ */
+export function isAuthorOnRow(row: AuthorOnRow, user: { github_id?: string; github_username?: string } | null | undefined): boolean {
+  if (!row || !user) return false;
+  if (!row.author_github_id) return sameLogin(user.github_username, row.author_github_username);
+  return user.github_id ? String(user.github_id) === String(row.author_github_id) : !!user.github_username;
+}

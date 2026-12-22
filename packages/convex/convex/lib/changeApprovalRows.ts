@@ -3,6 +3,7 @@
 // Revise or Drop revoking it, and the re-post each of those owes. Plain functions over ctx.db so the modules that
 // write those moments (sessionDecisions, workflow_runs, orgLineMerge, githubWebhooks) call them inside their own
 // mutation, without importing the poster's module.
+import { isAuthorOnRow } from "./pullRequestAuthorFields";
 import type { Doc, Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
 import { normalizeRepository, repositoryOwner } from "@codecast/shared/contracts";
@@ -263,22 +264,13 @@ export async function settleCardApproval(
 
 /**
  * Whether this codecast user opened the pull request on GitHub (a bot account included): the rule that an author never
- * approves their own change asks it of the person answering, never of one account resolved from the author. The row's
- * stored GitHub id decides when it has one: the user whose own id equals it is the author, whatever login they carry
- * (after a rename), and a user with the row's login but another id is not (the login now belongs to someone else). A
- * user who has no stored id cannot be told apart by it, so on the row's login they count as the author: the answer
- * fails closed. A row without an id, from before it was stored, goes by the login alone. Several accounts can carry one
- * id or login, and each of them is the author. An author no account matches bars no one.
+ * approves their own change asks it of the person answering, never of one account resolved from the author, since
+ * several accounts can carry one id or login (lib/pullRequestAuthorFields isAuthorOnRow).
  */
 export async function isPrAuthor(ctx: { db: any }, repository: string, prNumber: number, userId: Id<"users"> | undefined): Promise<boolean> {
   if (!userId) return false;
   const pr: any = await ctx.db.query("pull_requests").withIndex("by_repository_number", (q: any) => q.eq("repository", normalizeRepository(repository)).eq("number", prNumber)).first();
-  if (!pr?.author_github_username) return false;
-  const user: any = await ctx.db.get(userId);
-  if (!user) return false;
-  const hasId = (id: unknown) => id !== undefined && id !== null && id !== "";
-  if (hasId(pr.author_github_id) && hasId(user.github_id)) return String(user.github_id) === String(pr.author_github_id);
-  return typeof user.github_username === "string" && user.github_username.toLowerCase() === String(pr.author_github_username).toLowerCase();
+  return isAuthorOnRow(pr, await ctx.db.get(userId));
 }
 
 /**

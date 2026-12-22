@@ -5,7 +5,7 @@
 // Ana's private session recorded. Nothing of Ana's may link, and a renamed author must still resolve.
 import { describe, expect, test } from "bun:test";
 import { getFunctionName } from "convex/server";
-import { processPROpenedEvent, processPRSynchronizeEvent, matchPRToConversation } from "./githubWebhooks";
+import { processPRMetaEvent, processPROpenedEvent, processPRSynchronizeEvent, matchPRToConversation } from "./githubWebhooks";
 import { updatePRCommits } from "./pull_requests";
 import { makeFakeDb } from "./testDb";
 
@@ -142,5 +142,26 @@ describe("a synchronize of a pull request by the new owner of an old login", () 
     f.send(RENAMED);
     await call(processPRSynchronizeEvent, f.ctx, { event_id: "event_1" });
     expect(f.linked()).toEqual(["conv_ana"]);
+  });
+});
+
+describe("an edit whose payload names no user", () => {
+  // The task its title names links only for an author codecast resolves, so the link says who was looked up.
+  const edited = async (rowId?: string) => {
+    const f = setup({ rowLogin: "ana", existingPr: true });
+    const db = f.ctx.db;
+    if (rowId) db._tables.pull_requests[0].author_github_id = rowId;
+    db._tables.tasks.push({ _id: "task_1", short_id: "ct-1", user_id: "ana", team_id: TEAM, workspace: "user:ana", title: "Ana's own" });
+    db._tables.github_webhook_events[0] = {
+      _id: "event_1", processed: false, action: "edited",
+      payload: JSON.stringify({ action: "edited", pull_request: { id: 555, number: 12, title: "ct-1", body: "", user: null, head: { sha: SHA, ref: "x" }, base: { sha: "def", ref: "main" } } }),
+    };
+    await call(processPRMetaEvent, f.ctx, { event_id: "event_1" });
+    return db._tables.pull_requests[0].task_ids ?? [];
+  };
+
+  test("the stored id decides, never the login someone else took", async () => {
+    expect(await edited("100")).toEqual(["task_1"]);
+    expect(await edited("200")).toEqual([]);
   });
 });

@@ -3,7 +3,8 @@
 // codecast accounts can carry one id or one login. Ana (id 100) renamed her account to "ana-now", and a stranger
 // (id 200) took "ana".
 import { describe, expect, test } from "bun:test";
-import { approvalCardRefusal } from "./lib/changeApprovalRows";
+import { approvalCardRefusal, settleCardApproval } from "./lib/changeApprovalRows";
+import { authorFromPayloadUser } from "./lib/pullRequestAuthorFields";
 import { countedWithoutRun } from "./lib/automaticReviewHold";
 import { makeFakeDb } from "./testDb";
 
@@ -50,6 +51,18 @@ describe("who the author is", () => {
     expect(await approve(world({ login: "ana", id: "200" }, [old, BO]), "u_old")).toStartWith(REFUSED);
   });
 
+  test("an author with no stored id stays the author when a webhook moves the row to their new login", async () => {
+    const db = world({ login: "ana" }, [{ _id: "u_old", name: "Ana", github_username: "ana" }, BO]);
+    expect(await approve(db, "u_old")).toStartWith(REFUSED);
+    await db.patch("pr1", authorFromPayloadUser({ login: "ana-now", id: 100 }));
+    expect(await approve(db, "u_old")).toStartWith(REFUSED);
+    expect(await approve(db, "u_bo")).toBeNull();
+  });
+
+  test("a user with no GitHub account can approve", async () => {
+    expect(await approve(world({ login: "ana-now", id: "100" }, [ANA, { _id: "u_cy", name: "Cy" }]), "u_cy")).toBeNull();
+  });
+
   test("a row without an id goes by the login, as before", async () => {
     const db = world({ login: "ana" }, [ANA, BO]);
     expect(await approve(db, "u_ana")).toStartWith(REFUSED);
@@ -85,6 +98,33 @@ describe("who the author is", () => {
 
   test("a pull request codecast does not hold bars no one", async () => {
     expect(await approve(world(null, [ANA, BO]), "u_ana")).toBeNull();
+  });
+});
+
+describe("settling an approval card", () => {
+  const HELD = "the automatic review called it a mechanism";
+  const settleAs = async (userId: string, approval: object) => {
+    const db = world({ login: "ana-now", id: "100" }, [ANA, BO]);
+    db._tables.change_approvals = [];
+    db._tables.workflow_runs = [{ _id: "run1", status: "completed" }];
+    db._tables.pull_requests[0].approval = { held: HELD };
+    const asked = ["u_ana", "u_bo"];
+    const card: any = {
+      _id: "d1", approval_card: true, conversation_id: "c1", options: [{ label: "Approve merge" }], asked_user_ids: asked,
+      approval: { asked, repository: REPO, pr_number: 7, judged_key: "k", files: [], held: true, ...approval },
+    };
+    await settleCardApproval({ db, scheduler: { runAfter: async () => {} } } as any, card, { status: "answered", answer_index: 0 }, { kind: "user", user_id: userId as any }, 10);
+    return { approvals: db._tables.change_approvals.length, held: db._tables.pull_requests[0].approval.held };
+  };
+
+  test("a renamed author's answer to a hold's card approves nothing and keeps the hold", async () => {
+    expect(await settleAs("u_ana", { reason: "held" })).toEqual({ approvals: 0, held: HELD });
+    expect(await settleAs("u_bo", { reason: "held" })).toEqual({ approvals: 1, held: undefined });
+  });
+
+  test("on a run's own card the author's answer counts, and still never clears the hold", async () => {
+    expect(await settleAs("u_ana", { reason: "judged", run_id: "run1" })).toEqual({ approvals: 1, held: HELD });
+    expect(await settleAs("u_bo", { reason: "judged", run_id: "run1" })).toEqual({ approvals: 1, held: undefined });
   });
 });
 

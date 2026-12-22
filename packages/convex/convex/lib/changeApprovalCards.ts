@@ -25,6 +25,7 @@ import { syncDecisionInbox } from "./decisionInbox";
 import { enqueuePendingMessage } from "../pendingMessages";
 import { findConversationByAnyRef } from "../conversationSessionLookup";
 import { isCam } from "./changeApprovalRows";
+import { isAuthorOnRow } from "./pullRequestAuthorFields";
 import { withdrawCore } from "../sessionDecisions";
 import { emitNotification } from "../notificationRouter";
 import { escalateIfWaitedOn } from "./cardWaiters";
@@ -56,17 +57,15 @@ async function memberNamed(ctx: { db: any }, teamId: Id<"teams"> | undefined, na
   return null;
 }
 
-/** Any codecast user the login names, a bot's included: who wrote the pull request, to keep them off its cards. */
-async function anyUserByLogin(ctx: { db: any }, login: string | null | undefined): Promise<Id<"users"> | null> {
-  if (!login) return null;
-  const u: any = await ctx.db.query("users").withIndex("by_github_username", (q: any) => q.eq("github_username", login)).first();
-  return u?._id ?? null;
-}
+/** Who wrote the pull request: what its row stores, and the login GitHub gives it now. */
+type CardAuthor = { author_github_username?: string; author_github_id?: string; current_login?: string };
 
 /** The pull request's author, when codecast knows them as a person on the team: never a bot, never a stranger. */
-async function teamAuthor(ctx: { db: any }, teamId: Id<"teams"> | undefined, login: string | null | undefined): Promise<Person | null> {
-  if (!login || !teamId) return null;
-  const u: any = await ctx.db.query("users").withIndex("by_github_username", (q: any) => q.eq("github_username", login)).first();
+async function teamAuthor(ctx: { db: any }, teamId: Id<"teams"> | undefined, author: CardAuthor): Promise<Person | null> {
+  if (!teamId) return null;
+  const byId: any = author.author_github_id ? await ctx.db.query("users").withIndex("by_github_id", (q: any) => q.eq("github_id", author.author_github_id)).first() : null;
+  const login = author.current_login ?? author.author_github_username;
+  const u: any = byId ?? (login ? await ctx.db.query("users").withIndex("by_github_username", (q: any) => q.eq("github_username", login)).first() : null);
   if (!u || u.is_bot) return null;
   const member = await ctx.db.query("team_memberships").withIndex("by_user_team", (q: any) => q.eq("user_id", u._id).eq("team_id", teamId)).first();
   return member ? { user_id: u._id, name: nameOfUser(u) } : null;
@@ -92,7 +91,7 @@ export async function cardPeople(ctx: { db: any }, a: {
   camAsked: boolean;
   requested_by?: string;
   area_owner?: { user_id: string; name: string };
-  author_login?: string;
+  author: CardAuthor;
   engineers: Array<{ user_id: string; name: string }>;
   engineerYes: { user_id: Id<"users"> } | null;
   /** Who installed codecast's app for the repository: the last one asked, so a card always reaches someone. */
@@ -100,20 +99,25 @@ export async function cardPeople(ctx: { db: any }, a: {
 }): Promise<Record<CardReason, Person>> {
   // The owners file names its person by codecast user id: one this deployment does not know is no owner.
   const owner = a.area_owner ? await personOf(ctx, a.area_owner.user_id) : null;
-  const author = await teamAuthor(ctx, a.teamId, a.author_login);
+  const author = await teamAuthor(ctx, a.teamId, a.author);
   const nobody: Person = { user_id: null, name: "a person" };
   const press: any = a.run?.pressed_approval_id ? await ctx.db.get(a.run.pressed_approval_id) : null;
   const presser = press ? await personOf(ctx, press.user_id) : null;
   const engineer = (p: Person | null) => !!p?.user_id && a.engineers.some((e) => e.user_id === String(p.user_id));
-  // On a pull request no run is behind, or about its hold, the author is asked nothing: whoever wrote it, codecast's user or not.
-  const writer = await anyUserByLogin(ctx, a.author_login);
-  const notWriter = (p: Person | null) => (p && writer && String(p.user_id) === String(writer) ? null : p);
-  const areaOwner = notWriter(owner);
+  // On a pull request no run is behind, or about its hold, the author is asked nothing: whoever wrote it, codecast's user or not:
+  // the rule their answer is judged by, so the card never asks someone it would refuse. A row with no id also goes by
+  // the login GitHub gives now.
+  const notWriter = async (p: Person | null): Promise<Person | null> => {
+    const u: any = p?.user_id ? await ctx.db.get(p.user_id) : null;
+    const wrote = isAuthorOnRow(a.author, u) || (!a.author.author_github_id && isAuthorOnRow({ author_github_username: a.author.current_login }, u));
+    return wrote ? null : p;
+  };
+  const areaOwner = await notWriter(owner);
   // No owner: the author when they are on the team (with a run behind it), else the workspace's admins (a bot's pull
   // request, a stranger's), else the installer.
-  const admins = areaOwner ? [] : (await workspaceAdmins(ctx, a.teamId)).filter((p) => notWriter(p));
+  const admins = areaOwner ? [] : (await Promise.all((await workspaceAdmins(ctx, a.teamId)).map(notWriter))).filter((p): p is Person => !!p);
   const adminCard: Person | null = admins.length ? { ...admins[0], also: admins.slice(1).map((p) => p.user_id!) } : null;
-  const installer = notWriter(a.installer ? await personOf(ctx, a.installer) : null);
+  const installer = await notWriter(a.installer ? await personOf(ctx, a.installer) : null);
   const runless = areaOwner ?? adminCard ?? installer ?? nobody;
   const area = a.run ? owner ?? author ?? adminCard ?? installer ?? nobody : runless;
   if (a.camAsked) {
