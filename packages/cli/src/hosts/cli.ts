@@ -26,10 +26,11 @@ import { Option, type Command } from "commander";
 import { fmt, icons } from "../colors.js";
 import { formatAgeShort } from "../publishCommand.js";
 import {
-  connectedRemoteHost, dialRemoteHost, ensureUp, hostState, inspectHost, isEc2Host, patchHost, probedRemoteHost, readHosts, stopHost, toRemoteHost, upsertHost, writeHosts,
+  connectedRemoteHost, dialRemoteHost, ensureUp, inspectHost, isEc2Host, patchHost, probedRemoteHost, readHosts, stopHost, toRemoteHost, upsertHost,
   type CloudHost, type HostState,
 } from "../browser/cloudHost.js";
 import { AGENT_BRIDGE_MIN_WATCHDOG } from "../cloud/agentBridge.js";
+import { registerHostRmCommand } from "./rmCommand.js";
 import { EC2_HOURLY_USD } from "./providers/aws.js";
 import { displayRefusal, hostHasSystemd, hostProvider, isMacHost } from "./providers/registry.js";
 import { normalizeReachFolder, reachHostRefusal, reachLine, readReachStatus, type ReachFolder, type ReachStatus } from "../cloud/reach.js";
@@ -1750,29 +1751,7 @@ export function buildHostsCommand(parent: Command): Command {
       console.log(`${OK} ${h.id}: autoscale ${policy.enabled ? `on, adds up to ${policy.max_extra} ${policy.size} host${policy.max_extra === 1 ? "" : "s"}` : "off"}`);
     });
 
-  hosts
-    .command("rm <id>")
-    .description("Forget a host — the registry entry only (and a Devbox's generated ssh files), the instance is untouched")
-    .option("--force", "Remove it even while it is awake")
-    .action(async (id: string, o: { force?: boolean }) => {
-      const rows = readHosts();
-      const h = rows.find((r) => r.id === id);
-      if (!h) die(`no host ${id} is registered`, "`cast hosts ls` to see what is");
-      if (!o.force) {
-        let state: HostState | null = null;
-        try { state = hostState(h).state; } catch { /* unreadable: let the removal through */ }
-        if (state === "running") {
-          die(
-            `${id} is awake — removing it now would leave it running and billing with nothing tracking it`,
-            "put it to sleep first (`cast hosts sleep`), or pass --force",
-          );
-        }
-      }
-      writeHosts(rows.filter((r) => r.id !== id));
-      const note = hostProvider(h).forget?.(h);
-      console.log(`${OK} forgot ${id} — the machine itself still exists; delete it at the provider if you meant that`);
-      if (note) console.log(fmt.muted(`  ${note}`));
-    });
+  registerHostRmCommand(hosts, die);
 
   return hosts;
 }
