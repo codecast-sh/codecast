@@ -1,5 +1,5 @@
 import { dom, w, restoreGlobals } from "../../__tests__/fixtures/composeDom";
-import { afterAll, afterEach, beforeEach, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 
 const toasts: string[] = [];
 mock.module("sonner", () => {
@@ -12,7 +12,7 @@ import { ConvexProvider } from "convex/react";
 import { useInboxStore } from "../../../store/inboxStore";
 import { closeDomWindow } from "../../../test-helpers/domGlobals";
 import { offlineConvexClient } from "../../../test-helpers/offlineConvex";
-import { _resetDictationForTests } from "@codecast/shared/contracts/dictation";
+import { _resetDictationForTests, createDictation, dictationRunning } from "@codecast/shared/contracts/dictation";
 import { _resetReadAloudForTests, readAloudState, stopReadAloud } from "../../../lib/readAloud/player";
 import { holdsMicrophoneWhile } from "../../../lib/dictation/crossWindow";
 import { applyVoiceMirror } from "../../../lib/calls/walkie";
@@ -382,3 +382,45 @@ test("at the day's limit a press is read by the browser voice and says so", asyn
 }, 40_000);
 
 
+
+// What another window is told when it asks "is a microphone open here". The
+// asker is a second copy of the module on the same channel (a window of its
+// own), the answer comes from this window's real dictation and walkie.
+describe("what another window is told about an open microphone", () => {
+  const FIELD: any = { getValue: () => "", getSelection: () => [0, 0], setValue: () => {} };
+  const pipe: any = { open: async () => ({ finish: async () => {}, close: () => {} }) };
+
+  async function otherWindow() {
+    const mod = await import("../../../lib/dictation/crossWindow?other-window");
+    mod._resetCrossWindowForTests(400);
+    return mod;
+  }
+
+  test("an open dictation here refuses a press elsewhere, and never a dictation starting there", async () => {
+    seed("on", []);
+    const runtime = await mount(<ReadAloudRuntime />);
+    const other = await otherWindow();
+    const d = createDictation(FIELD, pipe, () => {});
+    d.start();
+    await settle(50);
+    expect(dictationRunning()).toBe(true);
+    expect(await other.microphoneBusyElsewhere(true)).toBeTruthy();
+    expect(await other.microphoneBusyElsewhere(false)).toBeNull();
+    d.dispose();
+    expect(await other.microphoneBusyElsewhere(true)).toBeNull();
+    await runtime.unmount();
+  });
+
+  test("a hold-to-talk message being sent here refuses a press elsewhere, and never a dictation starting there", async () => {
+    seed("on", []);
+    const runtime = await mount(<ReadAloudRuntime />);
+    const other = await otherWindow();
+    const sending = { channelId: "c", roomKey: "r", clientId: "x", messageId: null, startedAt: 1, live: true };
+    await act(async () => applyVoiceMirror({ walkie: { sending }, call: null } as any));
+    expect(await other.microphoneBusyElsewhere(true)).toBeTruthy();
+    expect(await other.microphoneBusyElsewhere(false)).toBeNull();
+    await act(async () => applyVoiceMirror({ walkie: { sending: null }, call: null } as any));
+    expect(await other.microphoneBusyElsewhere(true)).toBeNull();
+    await runtime.unmount();
+  });
+});
