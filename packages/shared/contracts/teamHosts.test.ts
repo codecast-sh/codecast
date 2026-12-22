@@ -14,6 +14,8 @@ describe("pickLinuxUser", () => {
   test("a display name that is the address does not stand in for one a person hides", () => {
     expect(pickLinuxUser({ email: "cam.smith@union.ai", hide_email: true, name: "cam.smith@union.ai" }, [])).toBe("member");
     expect(teamMachineGitIdentity({ email: "cam.smith@union.ai", hide_email: true, name: "cam.smith@union.ai", github: "camgh" })).toEqual({ name: "camgh", email: "camgh@users.noreply.github.com" });
+    // An account made after July 2017 is linked by its id and login.
+    expect(teamMachineGitIdentity({ email: "cam.smith@union.ai", hide_email: true, name: "Cam", github: "camgh", github_id: "12345" })).toEqual({ name: "Cam", email: "12345+camgh@users.noreply.github.com" });
     expect(teamMachineGitIdentity({ email: "cam.smith@union.ai", hide_email: true, name: "cam.smith@union.ai" })).toEqual({ name: "Teammate", email: "codecast@local" });
     expect(teamMachineGitIdentity({ email: "cam.smith@union.ai", hide_email: true, name: "Cam Smith" })).toEqual({ name: "Cam Smith", email: "codecast@local" });
     // shown, the name is the person's own

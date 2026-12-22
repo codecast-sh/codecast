@@ -250,7 +250,7 @@ export const unregister = mutation({
  * commit as themselves, never the placeholder.
  */
 function accountGitIdentity(user: Doc<"users"> | null): { name?: string; email?: string } {
-  return teamMachineGitIdentity({ name: user?.name, github: user?.github_username, email: user?.email, hide_email: user?.hide_email });
+  return teamMachineGitIdentity({ name: user?.name, github: user?.github_username, github_id: user?.github_id, email: user?.email, hide_email: user?.hide_email });
 }
 
 export const memberGitIdentity = query({
