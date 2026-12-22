@@ -181,6 +181,8 @@ export interface HostGitScriptOptions {
   lockWaitSeconds?: number;
   /** Write `identity` only where ~/.gitconfig has no user.email of its own (none, or the placeholder). */
   keepExistingIdentity?: boolean;
+  /** With keepExistingIdentity: an existing email equal to this one is replaced anyway (an identity written from the account's address before it was hidden). */
+  replaceEmail?: string;
   /** Keep ssh's default keys (~/.ssh/id_*) offered beside the device key, for a user whose own key already works. */
   keepDefaultKeys?: boolean;
 }
@@ -259,6 +261,7 @@ GC="$HOME/.gitconfig"
 ID_NAME=${shq(name)}
 ID_EMAIL=${shq(email)}
 KEEP_ID=${opts.keepExistingIdentity ? 1 : 0}
+REPLACE_EMAIL=${shq(opts.replaceEmail ?? "")}
 REPO=${shq(opts.repoPath ?? "")}
 ORIGIN=${shq(opts.origin ?? "")}
 APP_ORIGIN=${shq(opts.appOrigin ?? "")}
@@ -331,7 +334,7 @@ git config --file "$GC" --get-all include.path | grep -Fxq "$HOST_GIT" || git co
 # since some gits skip the XDG file under --global once ~/.gitconfig exists);
 # an identity is still written to ~/.gitconfig.
 have_email=$(git config --file "$GC" --get user.email 2>/dev/null || git config --file "\${XDG_CONFIG_HOME:-$HOME/.config}/git/config" --get user.email 2>/dev/null)
-if [ "$KEEP_ID" = 1 ] && [ -n "$have_email" ] && [ "$have_email" != ${shq(PLACEHOLDER_EMAIL)} ]; then
+if [ "$KEEP_ID" = 1 ] && [ -n "$have_email" ] && [ "$have_email" != ${shq(PLACEHOLDER_EMAIL)} ] && [ "$have_email" != "$REPLACE_EMAIL" ]; then
   :
 elif [ -n "$ID_NAME" ] || [ -n "$ID_EMAIL" ]; then
   # A half nobody gave stays the host's own, else the placeholder's.

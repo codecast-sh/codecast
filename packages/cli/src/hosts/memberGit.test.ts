@@ -115,6 +115,22 @@ describe("applyMemberGit", () => {
     expect(git(placeholder, placeholder, "config", "--global", "--get", "user.email")).toBe("ada@example.com");
   }, 120_000);
 
+  test("a person who hides their address later: the identity written from it is replaced, one set to anything else stays", async () => {
+    const hidden = { name: "Ada Member", email: "codecast@local", replace_email: "ada@example.com" };
+    const written = tempHome();
+    git(written, written, "config", "--global", "user.name", "ada");
+    git(written, written, "config", "--global", "user.email", "ada@example.com");
+    await applyMemberGit(deps(written, { identity: async () => hidden }));
+    expect(git(written, written, "config", "--global", "--get", "user.email")).toBe("codecast@local");
+    expect(git(written, written, "config", "--global", "--get", "user.name")).toBe("Ada Member");
+
+    const own = tempHome();
+    git(own, own, "config", "--global", "user.name", "Ada at Work");
+    git(own, own, "config", "--global", "user.email", "ada@work.example");
+    await applyMemberGit(deps(own, { identity: async () => hidden }));
+    expect(git(own, own, "config", "--global", "--get", "user.email")).toBe("ada@work.example");
+  }, 120_000);
+
   test("without the account's name and email it writes nothing, so no commit goes out under the placeholder", async () => {
     const home = tempHome();
     const never = async () => { throw new Error("must not run"); };

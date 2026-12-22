@@ -44,7 +44,7 @@ export interface MemberGitDeps {
   /** Runs memberGitScript's text as this user and returns its stdout; throws on failure. */
   runScript: (script: string) => Promise<string>;
   /** The account's git name and email, as the join writes them (convex teamHosts.memberGitIdentity). */
-  identity: () => Promise<{ name?: string; email?: string }>;
+  identity: () => Promise<{ name?: string; email?: string; replace_email?: string }>;
   /** The https origin when the App answers for this remote here, else undefined (cloud/gitCredential.ts appCloneOrigin). */
   appOrigin: (remote: string) => Promise<string | undefined>;
   log: (m: string) => void;
@@ -99,13 +99,14 @@ export async function applyMemberGit(deps: MemberGitDeps): Promise<MemberGitResu
   // The admin is the box's provisioning user; its git is the box's own.
   if (deps.marker.admin === deps.user) return { applied: false, reason: "the admin user" };
   // The person's own name and email, as the join writes them, for a user with
-  // none (or the placeholder); an identity they set themselves stays. Without
-  // the account's, the script would leave a user with none on the placeholder,
+  // none (or the placeholder); an identity they set themselves stays, except
+  // the one written from their address before they hid it (replace_email).
+  // Without the account's, the script would leave a user with none on the placeholder,
   // and commits pushed under it cannot be re-attributed, so this waits for the next try.
   const identity = await deps.identity();
   if (!identity.name || !identity.email) throw new Error("the account has no name and email to commit under");
   const { memberGitScript } = await import("../browser/sharedHost.js");
-  const out = await deps.runScript(memberGitScript(deps.user, identity, { keepExistingIdentity: true }));
+  const out = await deps.runScript(memberGitScript(deps.user, identity, { keepExistingIdentity: true, replaceEmail: identity.replace_email }));
   if (!out.includes('"v":1')) throw new Error(`memberGitScript did not finish: ${out.slice(-300)}`);
   const switched = await switchCoveredOrigins(findCheckouts(deps.home), deps.appOrigin, deps.log);
   return { applied: true, switched };
