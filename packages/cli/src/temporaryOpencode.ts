@@ -22,7 +22,7 @@
 
 import * as fs from "node:fs";
 import { openOpencodeDb } from "./opencodeStorageQuery.js";
-import type { Cutoff, FileDeps, Outcome } from "./temporaryLocalFiles.js";
+import { writtenAfterReason, type Cutoff, type FileDeps, type Outcome } from "./temporaryLocalFiles.js";
 
 export interface OpencodeStore {
   path: string;
@@ -81,7 +81,7 @@ export async function deleteOpencodeSession(id: string, deps: Pick<FileDeps, "op
   const machine = holding[0];
   if (machine.children) return { agent, action: "left", target: storeName(machine.store), reason: "the session has child sessions and the delete command would remove them too" };
   if (!cutoff) return { agent, action: "left", target: storeName(machine.store), reason: "expiry unknown, so it may hold work the server never took" };
-  if (machine.updated > cutoff.after) return { agent, action: "left", target: storeName(machine.store), reason: cutoff.estimated ? "may have been written after the session expired (expiry estimated from the delete time), so it may hold work the server never took" : "written after the session expired, so it may hold work the server never took" };
+  if (machine.updated > cutoff.after) return { agent, action: "left", target: storeName(machine.store), reason: writtenAfterReason(cutoff) };
   if (await deps.opencodeRunning()) return { agent, action: "busy", target: storeName(machine.store), reason: "an opencode process runs, or that could not be checked" };
   if (now - machine.updated < recentMs) return { agent, action: "busy", target: storeName(machine.store), reason: "the session was written a moment ago" };
   if (!deps.runAgent) return { agent, action: "left", target: storeName(machine.store), reason: "holds many sessions in one database and the delete command is not available" };

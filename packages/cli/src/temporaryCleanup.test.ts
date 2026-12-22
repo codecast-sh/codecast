@@ -50,7 +50,7 @@ function put(file: string): string {
 type Page = Awaited<ReturnType<CleanupDeps["fetchPage"]>>;
 
 /** The server's list the way it arrives: expired ids first, then the deleted ones in two pages of their own. A request records its cursor. */
-function server(expired: string[], deleted: (string | { session_id: string; agent_type?: string; expired_at?: number; deleted_at?: number })[], opts: { fail?: () => boolean; cursors?: (string | null)[] } = {}) {
+function server(expired: string[], deleted: (string | { session_id: string; agent_type?: string; expired_at?: number; deleted_at?: number; last_message_at?: number })[], opts: { fail?: () => boolean; cursors?: (string | null)[] } = {}) {
   const rows = deleted.map((d) => (typeof d === "string" ? { session_id: d, deleted_at: 98, expired_at: EXPIRED_AFTER } : { deleted_at: 98, expired_at: EXPIRED_AFTER, ...d }));
   const half = Math.ceil(rows.length / 2);
   return async (cursor: string | null): Promise<Page> => {
@@ -166,6 +166,24 @@ describe("the daemon cleanup", () => {
     expect(fs.existsSync(file)).toBe(false);
     expect(lines.some((l) => l.startsWith("left other") && l.includes("gemini"))).toBe(true);
     expect(lines.some((l) => l.includes("no local file found"))).toBe(false);
+  });
+
+  test("the time of the last message the server held travels from the list to the bound: a Delete now a minute after a message is cleaned up", async () => {
+    const SOON = "eeeeeeee-0000-4000-8000-000000000001";
+    // The file holds a row 12 minutes ago, newer than the expiry less its skew, and the expiry was a minute after the last message.
+    const expiredAt = Date.now() - 11 * 60_000;
+    const file = path.join(claude, "projects", "proj", `${SOON}.jsonl`);
+    fs.writeFileSync(file, `${JSON.stringify({ type: "user", timestamp: new Date(expiredAt - 60_000).toISOString(), message: { role: "user", content: "hi" } })}\n`);
+    fs.utimesSync(file, OLD, OLD);
+    const without = setup(server([], [{ session_id: SOON, expired_at: expiredAt }]));
+    expect(await runTemporaryCleanup(without.deps)).toMatchObject({ deleted: 0, left: 1 });
+    expect(fs.existsSync(file)).toBe(true);
+    forgetTombstoneCache();
+    fs.rmSync(codecastPath("temporary-tombstones.json"), { force: true });
+    const withTime = setup(server([], [{ session_id: SOON, expired_at: expiredAt, last_message_at: expiredAt - 60_000 }]));
+    expect(await runTemporaryCleanup(withTime.deps)).toMatchObject({ deleted: 1, left: 0 });
+    expect(fs.existsSync(file)).toBe(false);
+    expect(deletedEntry(SOON)).toMatchObject({ last_message_at: expiredAt - 60_000 });
   });
 
   test("a shared store is left with a log line when no store is known", async () => {

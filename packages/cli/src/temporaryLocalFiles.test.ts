@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { TAIL_BYTES } from "./temporaryMessageTime.js";
-import { CLOCK_SKEW_MS, PURGE_LAG_MS, RECENT_WRITE_MS, SERVER_GRACE_MS, createRemover, isSafeSessionId, removeFile, writeCutoff, type FileDeps, type SessionInfo } from "./temporaryLocalFiles.js";
+import { CLOCK_SKEW_MS, PURGE_LAG_MS, RECENT_WRITE_MS, SERVER_GRACE_MS, TRAILING_ROWS_MS, createRemover, isSafeSessionId, removeFile, writeCutoff, type FileDeps, type SessionInfo } from "./temporaryLocalFiles.js";
 
 // Every agent directory here is a temp dir. No agent binary is ever run: the delete command is a stub.
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "temporary-files-"));
@@ -591,5 +591,57 @@ describe("the last message decides whether the file holds work the server never 
     const file = fileOf("claude", filler + claudeRows(expiredAt + 60_000, expiredAt + 90_000));
     expect(fs.statSync(file).size).toBeGreaterThan(TAIL_BYTES);
     expect(await remove(ID, {}, { expired_at: expiredAt })).toEqual([expect.objectContaining({ action: "left" })]);
+  });
+});
+
+describe("Delete now soon after a message: the last message the server held bounds what a file may hold", () => {
+  // The expiry is the server's clock, 12 minutes back, so a file written 20 minutes ago is quiet. The file's rows are the machine's clock.
+  const expiredAt = Date.now() - 12 * 60_000;
+  const lastMessage = expiredAt - 60_000;
+  const iso = (at: number) => new Date(at).toISOString();
+  const lines = (...rows: object[]) => rows.map((r) => JSON.stringify(r)).join("\n") + "\n";
+  const user = (at: number) => ({ type: "user", timestamp: iso(at), message: { role: "user", content: "hi" } });
+  const trailing = (at: number) => ({ type: "token-usage-row", timestamp: iso(at) }); // a type nobody listed, with a time: it counts by that time
+  const claudeFile = (...rows: object[]) => put(path.join(world.claude, "projects", "proj", `${ID}.jsonl`), lines(...rows));
+
+  test("a session deleted a minute after its last message is cleaned up: the rows after the message are inside the allowance", async () => {
+    const file = claudeFile(user(lastMessage), trailing(lastMessage + 30_000));
+    // Without the time of the last message the file is newer than the expiry less its skew: left, as before.
+    expect(await remove(ID, {}, { expired_at: expiredAt })).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("written after the session expired") })]);
+    expect(fs.existsSync(file)).toBe(true);
+    expect(await remove(ID, {}, { expired_at: expiredAt, last_message_at: lastMessage })).toEqual([expect.objectContaining({ action: "deleted" })]);
+    expect(fs.existsSync(file)).toBe(false);
+  });
+
+  test("a message after the last one the server held, past the allowance, keeps the file, and the log says which message", async () => {
+    const file = claudeFile(user(lastMessage), user(lastMessage + TRAILING_ROWS_MS + 1_000));
+    const out = await remove(ID, {}, { expired_at: expiredAt, last_message_at: lastMessage });
+    expect(out).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("newer than the last one the server held") })]);
+    expect(fs.existsSync(file)).toBe(true);
+  });
+
+  test("a row after the expiry is always left, however close to the last message", async () => {
+    const file = claudeFile(user(expiredAt - 10_000), trailing(expiredAt + 30_000));
+    expect(await remove(ID, {}, { expired_at: expiredAt, last_message_at: expiredAt - 10_000 })).toEqual([expect.objectContaining({ action: "left" })]);
+    expect(fs.existsSync(file)).toBe(true);
+  });
+
+  test("an older last message does not move the bound: the expiry rule stands, and its own log line", async () => {
+    const old = expiredAt - 2 * 60 * 60_000;
+    const file = claudeFile(user(old), user(expiredAt - CLOCK_SKEW_MS / 2));
+    expect(await remove(ID, {}, { expired_at: expiredAt, last_message_at: old })).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("written after the session expired") })]);
+    expect(fs.existsSync(file)).toBe(true);
+  });
+
+  test("the bound: the last message plus the allowance, never past the expiry, and the expiry rule alone without the field", () => {
+    const base = expiredAt - CLOCK_SKEW_MS;
+    expect(writeCutoff({ expired_at: expiredAt })).toEqual({ after: base, estimated: false });
+    expect(writeCutoff({ expired_at: expiredAt, last_message_at: expiredAt - 4 * 60_000 })).toEqual({ after: expiredAt - 4 * 60_000 + TRAILING_ROWS_MS, estimated: false, lastMessage: true });
+    expect(writeCutoff({ expired_at: expiredAt, last_message_at: lastMessage })).toEqual({ after: expiredAt, estimated: false, lastMessage: true });
+    expect(writeCutoff({ expired_at: expiredAt, last_message_at: expiredAt + 60_000 })).toEqual({ after: expiredAt, estimated: false, lastMessage: true });
+    expect(writeCutoff({ expired_at: expiredAt, last_message_at: expiredAt - 3 * 60 * 60_000 })).toEqual({ after: base, estimated: false });
+    expect(writeCutoff({ expired_at: expiredAt, last_message_at: Number.NaN })).toEqual({ after: base, estimated: false });
+    // Without an expiry the field is no bound at all: the estimate from the delete time stands.
+    expect(writeCutoff({ deleted_at: 5_000_000_000, last_message_at: 4_999_000_000 })).toEqual({ after: 5_000_000_000 - SERVER_GRACE_MS - PURGE_LAG_MS - CLOCK_SKEW_MS, estimated: true });
   });
 });

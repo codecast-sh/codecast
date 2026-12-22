@@ -298,3 +298,25 @@ describe("the store is read again right before the delete command", () => {
     expect(calls).toEqual([]);
   });
 });
+
+describe("Delete now soon after a message: the last message the server held bounds what the session may hold", () => {
+  const expiredAt = Date.now() - 12 * 60_000;
+  const lastMessage = expiredAt - 60_000;
+
+  test("a session written a few seconds after the last message the server held is deleted, and left without that time", async () => {
+    addSession(machine, OC, { updated: lastMessage + 30_000 });
+    const without = run({}, { expired_at: expiredAt });
+    expect(await without.remove()).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("written after the session expired") })]);
+    expect(without.calls).toEqual([]);
+    const withTime = run({}, { expired_at: expiredAt, last_message_at: lastMessage });
+    expect(await withTime.remove()).toEqual([expect.objectContaining({ action: "deleted" })]);
+    expect(withTime.calls).toEqual([["opencode", "session", "delete", OC]]);
+  });
+
+  test("a message in the store newer than the allowance keeps it, and the log says which message", async () => {
+    addSession(machine, OC, { updated: lastMessage, messageUpdated: lastMessage + 3 * 60_000 });
+    const { calls, remove } = run({}, { expired_at: expiredAt, last_message_at: lastMessage });
+    expect(await remove()).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("newer than the last one the server held") })]);
+    expect(calls).toEqual([]);
+  });
+});

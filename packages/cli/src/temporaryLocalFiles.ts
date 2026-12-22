@@ -39,6 +39,8 @@ export type Agent = "claude" | "codex" | "opencode";
 export interface SessionInfo {
   agent_type?: string;
   expired_at?: number;
+  /** The timestamp of the newest message the server held when it purged the session, as the agent wrote it (the machine's clock). */
+  last_message_at?: number;
   /** When the server began the hard delete. Stands in for `expired_at` on a tombstone written before that field existed. */
   deleted_at?: number;
 }
@@ -84,20 +86,44 @@ export const SERVER_GRACE_MS = 24 * 60 * 60 * 1000;
 /** How late the hard delete may begin after its day is up: the 5 minute sweep (convex/crons.ts) and a purge lease (PURGE_LEASE_MS in the same lib). */
 export const PURGE_LAG_MS = 15 * 60 * 1000;
 
+/** An agent writes a few rows after its last message (token counts, the end of the turn), within seconds. A file whose newest row is no more than this
+ *  after the last message the server holds has nothing the server missed, which is what lets Delete now, soon after a message, clean up. Two
+ *  minutes is wide for those rows and far narrower than a person coming back to the session. */
+export const TRAILING_ROWS_MS = 2 * 60 * 1000;
+
 /** A file written after `after` may hold work the server never took. Null: no bound can be named. */
 export interface Cutoff {
   after: number;
   /** The bound is estimated from the delete time, not the recorded expiry. */
   estimated: boolean;
+  /** The bound is the time of the last message the server held, not the expiry. Present only when true. */
+  lastMessage?: true;
 }
 
-/** The time after which a write may hold work the server never took. The recorded expiry when there is one. A tombstone from before
+/** The time after which a write may hold work the server never took. The recorded expiry (less clock skew) when there is one. A tombstone from before
  *  the server recorded it has only `deleted_at`: the expiry was at most `deleted_at - SERVER_GRACE_MS`, and at least that much minus
- *  the sweep's lag, so a file written later than that bound is left. With neither time, no bound exists and the file is left. */
+ *  the sweep's lag, so a file written later than that bound is left. With neither time, no bound exists and the file is left.
+ *
+ *  The recorded expiry is the SERVER's clock and the rows in a file are the MACHINE's, so it carries a few minutes of skew. When the tombstone
+ *  also holds the time of the last message the server took (`last_message_at`, a message's own timestamp: the machine's clock, like the file's
+ *  rows, so no skew between the two), the bound is that time plus TRAILING_ROWS_MS when that is later than the expiry less skew, but never later
+ *  than the expiry itself: a row written after the expiry is always left. Without the field (an older tombstone) the expiry rule stands alone. */
 export function writeCutoff(info: SessionInfo): Cutoff | null {
-  if (info.expired_at !== undefined) return { after: info.expired_at - CLOCK_SKEW_MS, estimated: false };
+  if (info.expired_at !== undefined) {
+    const base = info.expired_at - CLOCK_SKEW_MS;
+    const last = info.last_message_at;
+    const raised = typeof last === "number" && Number.isFinite(last) ? Math.min(last + TRAILING_ROWS_MS, info.expired_at) : base;
+    return raised > base ? { after: raised, estimated: false, lastMessage: true } : { after: base, estimated: false };
+  }
   if (info.deleted_at !== undefined) return { after: info.deleted_at - SERVER_GRACE_MS - PURGE_LAG_MS - CLOCK_SKEW_MS, estimated: true };
   return null;
+}
+
+/** Why a file or session newer than the bound is left, true for whichever bound was used. */
+export function writtenAfterReason(cutoff: Cutoff): string {
+  const why = "so it may hold work the server never took";
+  if (cutoff.lastMessage) return `has a message newer than the last one the server held (and the few rows an agent writes after it), ${why}`;
+  return cutoff.estimated ? `may have been written after the session expired (expiry estimated from the delete time), ${why}` : `written after the session expired, ${why}`;
 }
 
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -133,7 +159,7 @@ export async function removeFile(root: string, file: string, agent: Agent, ctx: 
   // The last message decides; the file's mtime counts too when a row cannot be read or dated, or no message time can be found.
   const mtimeMs = Number(stat.mtimeNs / 1_000_000n);
   const written = lastWorkTime(file, agent === "codex" ? "codex" : "claude", mtimeMs);
-  if (written > ctx.cutoff.after) return { agent, action: "left", target: file, reason: ctx.cutoff.estimated ? "may have been written after the session expired (expiry estimated from the delete time), so it may hold work the server never took" : "written after the session expired, so it may hold work the server never took" };
+  if (written > ctx.cutoff.after) return { agent, action: "left", target: file, reason: writtenAfterReason(ctx.cutoff) };
   if (ctx.now - mtimeMs < RECENT_WRITE_MS) return { agent, action: "busy", target: file, reason: "written a moment ago" };
   // Last of the checks, in this order: is an agent running, does a process hold the file, is it still the file seen at the start. `lsof` is the
   // slow one (it walks every process, seconds on a loaded machine), so it goes last and what it leaves open is only the time from its answer
