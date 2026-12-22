@@ -37,7 +37,8 @@ export async function upsertComment(ctx: any, taskId: Id<"tasks">, comment: Norm
       return false;
     }
     if (comment.deleted) return false;
-    if (!same(existing.text, comment.body)) await ctx.db.patch(existing._id, { text: comment.body });
+    // A comment of ours that was edited there holds the provider's text now, and is the provider's: a restriction takes it out.
+    if (!same(existing.text, comment.body)) await ctx.db.patch(existing._id, { text: comment.body, ...(existing.external?.ours ? { external: { ...existing.external, ours: undefined } } : {}) });
     return false;
   }
   if (comment.deleted || comment.restricted) return false;

@@ -270,7 +270,9 @@ async function jiraTaskOf(ctx: QueryCtx, sourceId: Id<"issue_sync_sources">, iss
   const source = await ctx.db.get(sourceId);
   if (!source) return null;
   const tasks = await ctx.db.query("tasks").withIndex("by_external", (q) => q.eq("external.provider", "jira").eq("external.id", issueId)).collect();
-  return tasks.find((t) => t.workspace === source.workspace) ?? null;
+  // A task whose workspace changed since (its session was made private) is still the source's own: only one that no workspace
+  // holds falls back to the source that linked it.
+  return tasks.find((t) => t.workspace === source.workspace) ?? tasks.find((t) => t.external?.source_id === sourceId) ?? null;
 }
 
 /** The issue a Jira id stands for, as the issue we hold marked as gone, with the task and the source that holds it. Null when we hold none. */
@@ -323,8 +325,9 @@ export const markJiraGone = internalMutation({
     const task = await jiraTaskOf(ctx, args.source_id, args.issue_id);
     const ext = task?.external;
     if (!task || !ext) return { skipped: "no_task" };
+    // The level comes out before anything else is asked: a task that is gone, or moved on since the caller looked, still holds what Jira said.
+    if (args.restricted_at !== undefined && ext.source_id === args.source_id) await redactRestricted(ctx, task, args.restricted_at, Date.now());
     if (ext.gone || ext.source_id !== args.source_id || ext.project_id !== args.project_id) return { skipped: "changed" };
-    if (args.restricted_at !== undefined) await redactRestricted(ctx, task, args.restricted_at, Date.now());
     await applyRemoteInner(ctx, { source_id: args.source_id, issue: goneJiraIssue((await ctx.db.get(task._id)) ?? task) } as any);
     return { applied: true };
   },

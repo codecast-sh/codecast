@@ -141,7 +141,10 @@ function assertInProject(conn: ProviderConn, head: any, ext: { project_id?: stri
 
 /** The note a task carries while its description is one codecast cannot write back and ours differs from Jira's. */
 const lossNote = (key: string, loss: string): string => `${key}: its description holds ${loss}, which codecast cannot write back, so the description was not sent: edit it in Jira`;
-const LOSS_NOTE = /\S+: its description holds [\s\S]*?edit it in Jira ?/;
+/** The note while a title or a description Jira changed since the last read is not overwritten: the next read brings Jira's in, and clears it. */
+const movedNote = (key: string, field: "title" | "description"): string => `${key}: its ${field} changed in Jira since it was last read, so the ${field} was not sent: edit it in Jira`;
+const LOSS_NOTE = /\S+: its description (?:holds|changed in Jira)[\s\S]*?edit it in Jira ?/;
+const MOVED_TITLE_NOTE = /\S+: its title changed in Jira[\s\S]*?edit it in Jira ?/;
 
 export const jiraAdapter: IssueProviderAdapter = {
   id: "jira",
@@ -168,6 +171,9 @@ export const jiraAdapter: IssueProviderAdapter = {
 
   diff(task, issue, resolved) {
     const diff = diffAgainstTask(task, issue, resolved);
+    // Jira's account id of the assignee is on record (`seen`), so an unassign is known without the name a restriction takes out.
+    const was = task.external?.seen?.assignee;
+    if (diff.assignee === undefined && was && issue.seen?.assignee === "" && task.assignee && !task.assignee.startsWith("agent:") && issue.remote_updated_at >= (task.external?.field_ts?.assignee ?? 0)) diff.assignee = null;
     // Our own write comes back in Jira's spelling. A value that is only ours in that spelling is no edit, so it
     // is left out and the task keeps what its person wrote.
     if (diff.title !== undefined && canonicalTitle(task.title ?? "") === issue.title) delete diff.title;
@@ -184,11 +190,15 @@ export const jiraAdapter: IssueProviderAdapter = {
 
   // Jira's description now stands on the task, so the two no longer differ and the note that said they do goes.
   async afterUpdate(ctx, task, _issue, applied) {
-    if (applied.description === undefined) return;
+    if (applied.description === undefined && applied.title === undefined) return;
     const now = await ctx.db.get(task._id);
     const note: string | undefined = now?.external?.last_error;
-    if (!note || !LOSS_NOTE.test(note)) return;
-    const rest = note.replace(LOSS_NOTE, "").trim();
+    if (!note) return;
+    let rest = note;
+    if (applied.description !== undefined) rest = rest.replace(LOSS_NOTE, "");
+    if (applied.title !== undefined) rest = rest.replace(MOVED_TITLE_NOTE, "");
+    rest = rest.trim();
+    if (rest === note.trim()) return;
     await ctx.db.patch(task._id, { external: { ...now.external, last_error: rest || undefined } });
   },
 
@@ -203,7 +213,7 @@ export const jiraAdapter: IssueProviderAdapter = {
     if (!["title", "description", "labels", "assignee", "status"].some((f) => want.has(f))) return { skipped: "nothing_to_push" };
     const id = bare(conn, ext.id);
     // One read first: where the issue lives now, its status, the labels and the description it holds, which a push must not destroy.
-    const head = await api.getIssue(conn, id, ["project", "status", "resolution", "description", "labels", "security", "issuerestriction"]);
+    const head = await api.getIssue(conn, id, ["project", "status", "resolution", "summary", "description", "labels", "security", "issuerestriction"]);
     // Raised after the task was last read: nothing of the task goes to an issue that is under a security level.
     if (isRestrictedIssue(head?.fields)) return { skipped: "restricted" };
     const key = String(head?.key ?? ext.identifier ?? "The issue");
@@ -213,9 +223,15 @@ export const jiraAdapter: IssueProviderAdapter = {
     let update: Record<string, unknown> | undefined;
     // What Jira holds of each field once this push is over, for the fields that really went through (or that Jira was found to hold already).
     const seen: Record<string, string> = {};
+    const summary = head?.fields?.summary;
     if (want.has("title") && canonicalTitle(info.title)) {
-      fields.summary = canonicalTitle(info.title);
-      seen.title = textHash(fields.summary as string);
+      if (ext.seen?.title !== undefined && typeof summary === "string" && textHash(summary) !== ext.seen.title && canonicalTitle(info.title) !== summary) {
+        // Jira's title moved off the one we last read: the usual rule gives it the win, and the next read brings it in.
+        notes.push(movedNote(key, "title"));
+      } else {
+        fields.summary = canonicalTitle(info.title);
+        seen.title = textHash(fields.summary as string);
+      }
     }
     // Markdown cannot say all that ADF can, and a PUT replaces the document whole: a description Jira holds that would not
     // come back whole from Markdown (a macro, a colour, a panel) is left as it is, and the other fields still go. While ours
@@ -230,13 +246,17 @@ export const jiraAdapter: IssueProviderAdapter = {
       // What Jira holds is recorded only where nothing is: a description it holds now that the last read did not see (an edit made
       // there since) stays unrecorded, so the next read brings it in instead of calling it known.
       if (ext.seen?.description === undefined) seen.description = textHash(jiraHolds);
+    } else if (want.has("description") && ext.seen?.description !== undefined && differs && textHash(jiraHolds) !== ext.seen.description) {
+      // Jira's description moved off the one we last read: the usual rule gives it the win, and the next read brings it in.
+      notes.push(movedNote(key, "description"));
     } else if (want.has("description") && !loss) {
       fields.description = info.description.trim() ? markdownToAdf(info.description) : null;
       seen.description = textHash(canonicalDescription(info.description));
     }
     if (want.has("labels")) {
       // Only what was added or removed since we last saw Jira's set goes out, so a label someone added there meanwhile is not taken off.
-      // A task with no record has only what Jira shows now to compare with.
+      // A task with no record has only what Jira shows now to compare with. The record holds digests: a label is removed only when
+      // Jira holds it and the record says we saw it.
       const heldNow = (Array.isArray(head?.fields?.labels) ? head.fields.labels : []).filter((l: unknown): l is string => typeof l === "string");
       const known = ext.seen?.labels !== undefined ? digestsOfSeen(ext.seen.labels) : new Set(heldNow.map(textHash));
       const ours = new Set(canonicalLabels(info.labels));

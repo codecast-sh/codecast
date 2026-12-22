@@ -151,14 +151,16 @@ async function sourceFor(ctx: any, provider: string, externalId: string) {
 }
 
 /** The task a provider id names. Where one id may be held in several workspaces (Jira), the one of `workspace`, and none when it holds none. */
-async function taskByExternal(ctx: any, provider: string, id: string, workspace?: string) {
+async function taskByExternal(ctx: any, provider: string, id: string, workspace?: string, sourceId?: Id<"issue_sync_sources">) {
   if (!id) return null;
   const rows = ctx.db
     .query("tasks")
     .withIndex("by_external", (q: any) => q.eq("external.provider", provider).eq("external.id", id));
   if (!adapterFor(provider as any).idsSharedAcrossWorkspaces) return await rows.first();
   // With no workspace to say whose it is, an id that several workspaces may hold names none of them.
-  return workspace ? (await rows.collect()).find((t: any) => t.workspace === workspace) ?? null : null;
+  // A task whose workspace changed since (its session was made private) is still the source's own, found by the source that linked it.
+  const held = workspace ? await rows.collect() : [];
+  return held.find((t: any) => t.workspace === workspace) ?? (sourceId ? held.find((t: any) => t.external?.source_id === sourceId) : null) ?? null;
 }
 
 /**
@@ -223,7 +225,6 @@ function externalFor(
     synced_at: now,
     field_ts: prev?.field_ts, ...pushStateOf(prev), ...goneAfter(issue),
     ...readAfter(issue, prev),
-    ...(prev?.from_jira ? { from_jira: prev.from_jira } : {}),
     assignee_label: issue.assignee_label,
     state_name: issue.state_name,
     // The error is the last PUSH's verdict, and only the next push may clear
@@ -536,7 +537,7 @@ export async function applyRemoteInner(ctx: any, args: ApplyArgs) {
   // A source removed while its pull or delivery was running is no workspace to read into: the lookup by id alone would take the
   // first task with that id in any workspace (a team that synced the project before and removed it holds one).
   if (args.source_id && !source) return { skipped: "no_source" };
-  let task = await taskByExternal(ctx, issue.provider, issue.id, source?.workspace);
+  let task = await taskByExternal(ctx, issue.provider, issue.id, source?.workspace, source?._id);
   // An issue under a security level is no issue of the team's to read: one not held is not imported, one held is taken out and left.
   if (issue.restricted && !issue.deleted) {
     // A read that was fetched before the level was lifted (or at that time) is older news than the lift.
@@ -713,10 +714,10 @@ async function updateTaskFromIssue(
   const traced = adapterFor(issue.provider).tracesDescription ? (["description", "labels"] as const) : [];
   const fields = ([...(["status", "title", "assignee", "priority"] as const), ...traced] as const).filter((f) => diff[f] !== undefined);
   await recordTaskChange(ctx, task._id, SYNC, fields.map((f): TaskFieldChange => [f, task[f], diff[f]]), now);
-  await ctx.db.patch(task._id, patch);
   if (issue.provider === "jira") await keepReplaced(ctx, task, diff, now);
-  if (movesCriticalPath(task, patch)) await linkedTaskMoved(ctx, task, patch);
+  await ctx.db.patch(task._id, patch);
   if (task.external?.restricted && !issue.deleted) await afterLift(ctx, task, await ctx.db.get(task._id), diff);
+  if (movesCriticalPath(task, patch)) await linkedTaskMoved(ctx, task, patch);
 
   if (diff.status && task.plan_id) {
     await recalcPlanProgress(ctx, task.plan_id, task._id, diff.status);
@@ -840,7 +841,7 @@ async function pushNow(ctx: any, args: { task_id: Id<"tasks">; fields: string[];
   // A retry writes what the task holds now, and leaves a field a later push has written since to that push.
   args = withPending(ext, args);
   if (args.since !== undefined && args.fields.length === 0) return { skipped: "superseded" };
-  const built = { marks: ext.read_n ?? {}, lease, fields: args.fields };
+  const built = { marks: ext.read_n ?? {}, lease, fields: args.fields, began: Date.now() };
   let conn: ProviderConn | null = null;
   try {
     conn = await connectionFor(ctx, ext.provider, info.team_id, info.user_id, ext.repo);
@@ -893,7 +894,7 @@ export const stampPushed = internalMutation({
     /** What the push wrote, in the provider's own form (a provider with no update time), so its echo reads as unchanged. */
     seen: v.optional(v.record(v.string(), v.string())),
     /** What the push began against: the read marks, so `seen` is kept only for a field no read has moved since, and the lease it held and the fields it was writing. */
-    built: v.optional(v.object({ marks: v.record(v.string(), v.number()), lease: v.optional(v.number()), fields: v.optional(v.array(v.string())) })),
+    built: v.optional(v.object({ marks: v.record(v.string(), v.number()), lease: v.optional(v.number()), fields: v.optional(v.array(v.string())), began: v.optional(v.number()) })),
     error: v.optional(v.string()),
     /** Labels the provider would not take; recorded in the task's history. */
     refused_labels: v.optional(v.array(v.string())),
@@ -904,7 +905,10 @@ export const stampPushed = internalMutation({
     const now = Date.now();
     if (await stampLost(ctx, task, args, now)) return; // a push whose lease a later one took over records nothing
     const field_ts = { ...(task.external.field_ts ?? {}) };
-    for (const field of args.fields) field_ts[field] = now;
+    // The time of our write is when the push began, for a provider whose reads are judged against it (Jira): Jira's `updated` is
+    // the time its own write took, and an edit made there while the push ran is later than the push began, not than it ended.
+    const wrote = task.external.provider === "jira" && args.built?.began !== undefined ? args.built.began : now;
+    for (const field of args.fields) field_ts[field] = wrote;
     await ctx.db.patch(args.task_id, {
       external: { ...task.external, field_ts, ...stampSeen(task.external, args), synced_at: now, last_error: args.error },
     });
@@ -1017,11 +1021,11 @@ export const setTaskExternal = internalMutation({
     // What the create could not set goes as an ordinary push scheduled here, with the link. The push holds the task's lease from this
     // step, so a read that comes before it runs leaves those fields alone (it would show them as the create left them), and the mark
     // a push leaves keeps a read after it from moving the task back.
-    const later = args.then ?? [];
+    const later = args.issue.provider === "jira" ? pushedAfterCreate(adapterFor("jira"), task, args.issue as NormalizedIssue, args.then ?? []) : (args.then ?? []);
     const linked = externalFor(args.issue as NormalizedIssue, source as SourceDoc | null, now);
     const begun = later.length ? beginPush(linked, later, now) : null;
     await ctx.db.patch(args.task_id, {
-      external: { ...(begun?.external ?? linked), ...(later.length ? { field_ts: Object.fromEntries(later.map((f) => [f, now])) } : {}) },
+      external: { ...(begun?.external ?? linked), ...optional("field_ts", linkedFieldTs(args.issue.provider, later, now)) },
       updated_at: now,
     });
     await history(ctx, args.task_id, "synced_to_provider", undefined, undefined, args.issue.identifier);
