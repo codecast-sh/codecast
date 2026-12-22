@@ -20,6 +20,13 @@ export const SHEET_PREVIEW_MAX_CELL_CHARS = 5_000;
 export const SHEET_PREVIEW_MAX_CELLS = 500_000;
 export const SHEET_PREVIEW_MAX_CHARS = 10_000_000;
 export const SHEET_PREVIEW_MAX_SHEETS = 50;
+/**
+ * Room a grid takes beyond its cells. A cell far to the right pads its whole row with empty slots, and a styled
+ * cell takes a row of look numbers whether it holds text or not, so 250,000 rows with one styled cell each cost
+ * as much as 25 million cells. Each padded slot and each style row spends from this, one slot being a word of
+ * memory. A fully filled 5,000 x 100 sheet (500,000 cells, all styled) takes 665,000 of it.
+ */
+export const SHEET_PREVIEW_MAX_SLOTS = 2_000_000;
 export const SHEET_PREVIEW_MAX_LINKS = 5_000;
 /**
  * A workbook is a zip. These bound what it may inflate to, whatever the
