@@ -60,6 +60,33 @@ describe("opencodeCountFor", () => {
     expect(opencodeCountFor(k, list("a", "b"), 4)).toBe(2);
   });
 
+  test("a fork never starts below its copied history, however many messages came after it", () => {
+    const k = key();
+    const copy = list("f1", "f2", "f3");
+    expect(opencodeCountCovers(k, copy, 4)).toBe(4);
+    const grown = Array.from({ length: 60 }, (_, i) => `m${i}`);
+    // the daemon sent 60 more, so the copy is no longer among the newest 32 it remembers
+    opencodeCountCovers(k, list(...copy.map((m) => m.uuid), ...grown), 63);
+    // none of those 32 is left (an undo) and the copy is: continue after it
+    expect(opencodeCountFor(k, list("f1", "f2", "f3", "x"), 63)).toBe(4);
+  });
+
+  test("a fork's floor holds when the remembered messages moved too, and the floor message itself may sit anywhere", () => {
+    const k = key();
+    opencodeCountCovers(k, list("f1", "f2", "f3"), 4);
+    opencodeCountCovers(k, list("f1", "f2", "f3", "a", "b"), 5);
+    // the copy shifted down by two new messages before it: the count moves with the remembered message
+    expect(opencodeCountFor(k, list("n", "m", "f1", "f2", "f3", "b", "c"), 5)).toBe(6);
+    // only the copy is left of what was remembered, and the count does not drop below the message after it
+    expect(opencodeCountFor(k, list("f1", "f2", "f3", "z"), 5)).toBe(4);
+  });
+
+  test("a fork whose copy is gone from the list too starts over like any session", () => {
+    const k = key();
+    opencodeCountCovers(k, list("f1", "f2"), 3);
+    expect(opencodeCountFor(k, list("x", "y"), 3)).toBe(0);
+  });
+
   test("only the newest messages are remembered, and a session that moved past all of them starts over", () => {
     const k = key();
     const long = Array.from({ length: 100 }, (_, i) => `m${i}`);

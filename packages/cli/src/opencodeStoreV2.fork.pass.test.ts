@@ -74,3 +74,59 @@ for (const [name, history] of [
     expect(s.batches.flat()).toEqual(added.map((m) => m.id));
   });
 }
+
+// A fork keeps the copied history apart from the newest messages the daemon remembers: however long the fork runs, the
+// copy is never sent again under its own ids (the conversation holds it under the parent's, so it would show twice).
+const pairs = (stem: string, from: number, count: number, at: number): TextMessage[] =>
+  Array.from({ length: count }, (_, i) => [
+    { id: `${stem}_p${from + i}`, role: "user" as const, text: `prompt ${from + i}`, at: at + (from + i) * 10 },
+    { id: `${stem}_a${from + i}`, role: "assistant" as const, text: `answer ${from + i}`, at: at + (from + i) * 10 + 5 },
+  ]).flat();
+
+for (const prompts of [18, 60]) {
+  test(`a fork that went on for ${prompts} prompts in 2.x and then got one in 1.x sends none of its copied history`, async () => {
+    const stem = `k${prompts}`;
+    const { id, db, s, cache } = await forkedStore(stem, copied(stem));
+    createV2Store(db);
+    let seq = importV1Session(db, { id, directory: "/repo", title: "fork" }, copied(stem));
+    await pass(id, s.syncService, cache);
+    s.batches.length = 0;
+    const in2x = pairs(stem, 1, prompts, 2000);
+    in2x.forEach((m, i) => addV2Text(db, id, m, seq + i));
+    seq += in2x.length;
+    await pass(id, s.syncService, cache);
+    // the last copied message goes again as the boundary, and then what is new
+    expect(s.batches.flat()).toEqual([`${stem}_5`, ...in2x.map((m) => m.id)]);
+    // back in 1.x for one prompt, which 2.x never sees
+    const last: TextMessage[] = [{ id: `${stem}_last`, role: "user", text: "typed in 1.x", at: 90_000 }, { id: `${stem}_lasta`, role: "assistant", text: "answer in 1.x", at: 90_010 }];
+    for (const m of last) addV1Message(db, { ...m, session: id });
+    s.batches.length = 0;
+    await pass(id, s.syncService, cache);
+    expect(s.batches.flat()).toEqual([in2x[in2x.length - 1].id, ...last.map((m) => m.id)]);
+    db.close();
+  });
+}
+
+test("a fork whose later messages are all undone goes on after its copied history, not from the start", async () => {
+  const stem = "u";
+  const { id, db, s, cache } = await forkedStore(stem, copied(stem));
+  createV2Store(db);
+  let seq = importV1Session(db, { id, directory: "/repo", title: "fork" }, copied(stem));
+  const in2x = pairs(stem, 1, 20, 2000);
+  in2x.forEach((m, i) => addV2Text(db, id, m, seq + i));
+  seq += in2x.length;
+  await pass(id, s.syncService, cache);
+  expect(s.batches.flat()).toEqual(in2x.map((m) => m.id));
+  // an undo in 2.x back to its fourth message removes the 36 after it, and so every one of the 32 the daemon remembers
+  for (const m of in2x.slice(4)) {
+    db.query("DELETE FROM session_part WHERE message_id = ?").run(m.id);
+    db.query("DELETE FROM session_message WHERE id = ?").run(m.id);
+  }
+  const fresh = pairs(stem, 100, 1, 5000);
+  fresh.forEach((m, i) => addV2Text(db, id, m, seq + i));
+  s.batches.length = 0;
+  await pass(id, s.syncService, cache);
+  // from the message after the copy, which is how a fork's count begins, and not a message of the copy among them
+  expect(s.batches.flat()).toEqual([...in2x.slice(0, 4), ...fresh].map((m) => m.id));
+  db.close();
+});
