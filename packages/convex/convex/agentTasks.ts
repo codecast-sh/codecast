@@ -2730,7 +2730,11 @@ export const reclaimStaleTasks = internalMutation({
     // Include a lost claim and a lease stranded on an offline machine. A
     // finished run settled above is evidence the watch actually ran.
     for (const task of dueWatches) {
-      if (task.watch_alert_id || !task.run_at || !task.interval_ms || now - task.run_at <= 3 * task.interval_ms) continue;
+      if (task.watch_alert_id || !task.run_at || !task.interval_ms) continue;
+      // Reclaim moves run_at forward without serving the original slot.
+      // A manual firing can instead be due before the next scheduled slot.
+      const dueAt = Math.min(task.run_at, task.cadence_slot_at ?? task.run_at);
+      if (now - dueAt <= 3 * task.interval_ms || await roleTriggerHeld(ctx, task)) continue;
       const detail = `Watch ${task.short_id ?? "trigger"} is more than three intervals overdue. Check its machine and project directory.`;
       const watch_alert_id = await notifyRunAttention(ctx, task, task.originating_conversation_id ?? task.created_by_conversation_id, "task_failed", detail, now, true);
       if (watch_alert_id) await ctx.db.patch(task._id, { watch_alert_id });
