@@ -7,6 +7,7 @@ import { isAuthorOnRow } from "./pullRequestAuthorFields";
 import type { Doc, Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
 import { normalizeRepository, repositoryOwner } from "@codecast/shared/contracts";
+import { PRESENTER_SUBAGENT, subagentName } from "@codecast/shared/contracts/flowPool";
 import { optionIsShip, shipOption } from "./taskVerdicts";
 import { emitNotification } from "../notificationRouter";
 import { mayBeJudged } from "./judgedDiff";
@@ -325,11 +326,12 @@ export async function approvalCardRefusal(
 /**
  * Whether a run's Ship card is read by a landing check that takes only a Ship the person gave themself: a script
  * station recorded the commit it lands (`run.landing`, `cast flow record-landing`), or a session of its flow has a
- * helper of its own that writes the person's card (`subagent_of`). The second is all there is to read on a flow that
- * asks before it pushes anything, and on one a single session drives, which reports no landing commit.
+ * presenter, the helper that writes the person's card (any other helper says nothing about the landing). The presenter
+ * is all there is to read on a flow that asks before it pushes anything, and on one a single session drives, which
+ * reports no landing commit.
  */
 async function landsOnOwnShip(ctx: { db: any }, run: Doc<"workflow_runs">): Promise<boolean> {
-  return !!run.landing || !!(await runWorkflowOf(ctx, run))?.nodes.some((n) => n.subagent_of);
+  return !!run.landing || !!(await runWorkflowOf(ctx, run))?.nodes.some((n) => n.subagent_of && subagentName(n.id) === PRESENTER_SUBAGENT);
 }
 
 /**

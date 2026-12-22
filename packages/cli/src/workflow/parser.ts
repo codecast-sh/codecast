@@ -4,12 +4,11 @@ import * as path from "path";
 import { createHash } from "crypto";
 import { conditionError } from "./condition";
 import { BUILTIN_WORKFLOW_TEMPLATES } from "./templates";
-import { SEGMENT_SEP, retiredFlowLine, segmentTopOf } from "@codecast/shared/contracts/flowPool";
+import { PRESENTER_SUBAGENT, SEGMENT_SEP, retiredFlowLine, segmentTopOf, subagentName } from "@codecast/shared/contracts/flowPool";
 import { Parser, tokenize, inlineRef, isStopExit, mentionsFailure, shapeOf, type Attr, type RawGraph, type ReadFile } from "./rawGraph";
 import { VARIANT_KEYS, applyOverrides, variantEdits, withGuides } from "./variantEdits";
 import { teamFlowFile } from "./teamFlowIndex";
 import { machineSlotProblem } from "../machineSlot.js";
-import { PRESENTER_SUBAGENT, subagentName } from "./subagents";
 
 export type { ReadFile };
 const readDisk: ReadFile = (abs) => (fs.existsSync(abs) && fs.statSync(abs).isFile() ? fs.readFileSync(abs, "utf-8") : null);

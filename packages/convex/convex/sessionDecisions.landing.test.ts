@@ -90,7 +90,7 @@ describe("--for-human on a landing card", () => {
     expect(row).toMatchObject(relayed(1));
   });
 
-  test("every other card takes a relayed answer: a run with no landing commit, a session flow that lands nothing, a merged run's task, a card that offers no Ship", async () => {
+  test("every other card takes a relayed answer: a run with no landing commit, a session flow that lands nothing, a session whose helper writes no card, a merged run's task, a card that offers no Ship", async () => {
     const direct = world("stations"); // codecast's own path to main records no landing commit
     const gated = await direct.card({ gate: "decide" });
     expect((await direct.relay(0)).error).toBeUndefined();
@@ -101,6 +101,12 @@ describe("--for-human on a landing card", () => {
     const reviewed = await review.card();
     expect((await review.relay(0)).error).toBeUndefined();
     expect(reviewed).toMatchObject(relayed(0));
+
+    const helped = world("decideFirst"); // a helper that reads logs says nothing about the landing
+    helped.tables.workflows[0].nodes = [{ id: "build", type: "agent", backend: "session" }, { id: "log_reader", type: "agent", subagent_of: "build" }];
+    const read = await helped.card();
+    expect((await helped.relay(0)).error).toBeUndefined();
+    expect(read).toMatchObject(relayed(0));
 
     const merged = world("driver");
     merged.run.status = "completed";
