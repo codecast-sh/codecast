@@ -160,7 +160,7 @@ import {
   maintainFleetStore,
   switchFleetTo,
   fleetStoreDir,
-  saveProfile,
+  snapshotActiveCredential,
   getAccountsHeartbeatPayloadAsync,
   autoSaveActiveProfile,
   migrateLegacyProfileNames,
@@ -183,8 +183,7 @@ import {
   profileStoreDir,
   readProfileStoreCredentialsAsync,
   readProfileSecretCredentialsAsync,
-  writeActiveCredential,
-  credentialIsFresher,
+  syncActiveProfileStore,
   readActiveOauth,
   ingestStatusLineUsage,
   extractSetupToken,
@@ -4879,13 +4878,9 @@ async function absorbProfileStores(): Promise<void> {
   if (!active) return;
   const activeHeld = liveClaudeSessions().some((s) => s.account === active);
   if (!activeHeld) return;
-  if (await absorbProfileStore(active)) {
-    const [snapshot, keychain] = await Promise.all([readProfileSecretCredentialsAsync(active), readActiveCredentialAsync()]);
-    if (snapshot && credentialIsFresher(snapshot, keychain)) {
-      writeActiveCredential(snapshot);
-      log(`[CC-STORE] keychain updated from the pair a session pinned to "${active}" rotated`);
-      pushCredentialToRemoteHosts("token_refresh").catch(() => {});
-    }
+  if (await syncActiveProfileStore(active)) {
+    log(`[CC-STORE] keychain updated from the pair a session pinned to "${active}" rotated`);
+    pushCredentialToRemoteHosts("token_refresh").catch(() => {});
   }
 }
 
@@ -5821,7 +5816,7 @@ async function maybeAutoSaveAccount(): Promise<void> {
     if (!key || autoSaveDecidedAccounts.has(key)) return;
     if (payload.active_email && payload.profiles.some((p) => p.email === payload.active_email)) return;
     autoSaveDecidedAccounts.add(key);
-    const saved = autoSaveActiveProfile();
+    const saved = await autoSaveActiveProfile();
     if (saved) {
       log(`[ACCOUNTS] Auto-saved active login as profile "${saved.name}"${saved.email ? ` (${saved.email})` : ""}`);
     }
@@ -8630,7 +8625,9 @@ async function executeRemoteCommand(
         if (typeof parsed.save_as === "string" && parsed.save_as) {
           try {
             await verifyActiveIdentity();
-            const meta = saveProfile(parsed.save_as);
+            const credential = await readActiveCredentialAsync(true);
+            if (!credential) throw new Error("No active Claude Code credential found");
+            const meta = await snapshotActiveCredential(parsed.save_as, credential);
             result = JSON.stringify({ saved: meta.name, email: meta.email ?? null });
             log(`[ACCOUNTS] Saved active account as profile "${meta.name}"${meta.email ? ` (${meta.email})` : ""}`);
             // Push the refreshed profile inventory upstream now — the Settings

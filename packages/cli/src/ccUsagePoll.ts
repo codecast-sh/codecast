@@ -164,7 +164,13 @@ export async function refreshUsageSnapshots(
       if (!viaSetupToken(key, name)) summary.skipped.push(name); // dead grant — keep last snapshot, no retry
       continue;
     }
-    const raw = await readProfileSecretAsync(name);
+    let raw: string | null;
+    try {
+      raw = await readProfileSecretAsync(name, true);
+    } catch {
+      summary.failed.push({ name, reason: "Could not read the saved login. Will retry on the next poll." });
+      continue;
+    }
     let profile: CcProfile | null = null;
     try {
       profile = raw ? parseProfile(raw) : null;
