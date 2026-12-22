@@ -27834,7 +27834,7 @@ async function launchBlankAgentPane(opts: {
 }
 
 /** How a start refused for its account is run again (accountStartHold.ts). */
-const refusedStartRun = { readConfig, forgetProcessedCommand, primedClaims, executeCommandBatch, started: (id: string) => startedSessionTmux.has(id) || !!claudeSdkBackend?.owns(id) };
+const refusedStartRun = { readConfig, forgetProcessedCommand, primedClaims, executeCommandBatch, started: (id: string) => startedSessionTmux.has(id) || !!claudeSdkBackend?.owns(id) || appServerConversations.has(id) };
 
 async function startFreshSessionForDelivery(
   conversationId: string,

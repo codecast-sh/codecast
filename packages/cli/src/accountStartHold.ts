@@ -204,6 +204,9 @@ export async function releaseAccountStart(conversationId: string, sync: SessionE
   }
   // The start said on the session why it did not come up.
   if (!daemon.started(conversationId)) throw new BlankStartHoldError("claude", "its start did not come up", "it is tried again within 5 minutes");
+  // A switch gave up waiting while this start's session was opening: it takes that session's place now, unless a kill came since.
+  const latest = refusedStart(conversationId);
+  if (latest && latest.id !== start.id) return releaseAccountStart(conversationId, sync, daemon, killsBefore);
   recordAccountStart(conversationId, null);
   return true;
 }

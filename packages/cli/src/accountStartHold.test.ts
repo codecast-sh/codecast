@@ -38,7 +38,7 @@ const spawnArgs = (account: string, more: object = {}) => ({
   cc_account: account, cc_account_required: true, ...more,
 });
 
-async function daemon(opts: { live?: object; worktree?: (root: string) => object | Promise<object>; pane?: () => Promise<void>; lookup?: () => Promise<void>; missingAgent?: () => Promise<void>; typing?: () => Promise<void>; sdk?: boolean; elsewhere?: boolean } = {}) {
+async function daemon(opts: { live?: object; worktree?: (root: string) => object | Promise<object>; pane?: () => Promise<void>; lookup?: () => Promise<void>; missingAgent?: () => Promise<void>; typing?: () => Promise<void>; sdk?: boolean; elsewhere?: boolean; codexServer?: boolean } = {}) {
   const typed: string[] = [];
   const panes: string[] = [];
   const errors: string[] = [];
@@ -46,6 +46,8 @@ async function daemon(opts: { live?: object; worktree?: (root: string) => object
   const claims: string[] = [];
   const cleared: string[] = [];
   const hosts: string[] = [];
+  /** The Codex app server's threads, by conversation. */
+  const threads = new Map<string, string>();
   /** The teardowns a kill ran, each with the panes open by then. */
   const kills: string[][] = [];
   const results: Record<string, unknown> = {};
@@ -63,7 +65,10 @@ async function daemon(opts: { live?: object; worktree?: (root: string) => object
     log: () => {}, logDelivery: () => {}, logConvexFailure: () => {}, commandLogContext: () => "", dropClaim: () => {}, holdClaim: () => {},
     cloudAgents: { start: async () => null, forConversation: () => null }, refuseMissingAgent: async () => { await opts.missingAgent?.(); }, stableLaunchOptions: () => null,
     launchScopeRefusal: () => null, claudeProfileLaunchFor: async () => null, hasTmux: () => true, isRemoteDevice: () => false, codexAppServerInstance: null,
-    teardownConversationBackendsLive: async () => ({}), replyStreamFragment: async () => "", waitingLaunchPrompt: async () => null,
+    teardownConversationBackendsLive: async (id: string) => { cut.startedSessionTmux.delete(id); return {}; },
+    appServerConversations: threads, registerAppServerConversation: (id: string, thread: string) => { threads.set(id, thread); },
+    readyCodexAppServer: async () => (opts.codexServer ? { threadStart: async () => ({ thread: { id: "thread-1" } }) } : null),
+    buildCodexStableContext: async () => null, startCodexThreadThenRecordStableContext: (start: () => Promise<unknown>) => start(), replyStreamFragment: async () => "", waitingLaunchPrompt: async () => null,
     markLaunched: () => {}, disclaimPrefix: () => "", chooseClaudeBackend: () => (opts.sdk ? "sdk" : "tmux"), ensureStableHookForLaunch: () => {},
     setTmuxSessionOption: async () => {}, stampCodexPaneAccount: async () => {}, touchHostActivity: () => {}, discoverAndLinkSession: async () => {},
     USER_RESUME: {}, STARTED_SESSION_BOOT_WINDOW_MS: 120_000, mayReconstituteResumeTranscript: () => true, claudeProfileProblem: async () => undefined, folderFetchFailures: { forgetConversation: () => {} },
@@ -104,7 +109,7 @@ async function daemon(opts: { live?: object; worktree?: (root: string) => object
       pinForResume: async () => { throw new Error("offline"); },
       getConversationOwnerInfo: async () => ({ ownerDeviceId: "device-2" }),
       claimConversationForStart: async () => ({ won: true }),
-      claimSession: async () => {}, registerManagedSession: async () => {},
+      claimSession: async () => {}, registerManagedSession: async () => {}, createSessionNotification: async () => {}, markSessionActive: async () => {}, updateSessionAgentStatus: async () => {},
     },
   });
   const batch = async (cmds: Array<{ id: string; command: string; args: string }>) => {
@@ -112,7 +117,7 @@ async function daemon(opts: { live?: object; worktree?: (root: string) => object
     await cut.executeCommandBatch(cmds, { convex_url: "https://x.convex.cloud", auth_token: "t" }, "TEST");
   };
   return {
-    typed, panes, hosts, errors, reports, claims, cleared, kills, results, restarting: cut.restartingSessionIds as Map<string, number>,
+    typed, panes, hosts, threads, errors, reports, claims, cleared, kills, results, restarting: cut.restartingSessionIds as Map<string, number>,
     deliver: () => cut.startFreshSessionForDelivery(conv) as Promise<{ tmuxSession: string; worktreePath?: string } | null>,
     start: (id: string, args: object) => batch([{ id, command: "start_session", args: JSON.stringify(args) }]),
     kill: (id: string, cause: string, ...others: string[]) => batch([conv, ...others].map((conversation_id, i) => (
@@ -526,11 +531,11 @@ describe("a saved start that never finishes running again", () => {
   afterEach(() => { replayStop.waitMs = waitMs; });
 
   /** A held spawn whose replay hangs in createWorktree, or as it types into its open pane, until `go`. */
-  const hung = async (at: "worktree" | "typing" = "worktree") => {
+  const hung = async (at: "worktree" | "typing" = "worktree", codexServer = false) => {
     const reached = Promise.withResolvers<void>();
     const go = Promise.withResolvers<void>();
     const hang = async () => { reached.resolve(); await go.promise; };
-    const d = await daemon(at === "typing" ? { typing: hang } : { worktree: async () => {
+    const d = await daemon(at === "typing" ? { typing: hang, codexServer } : { worktree: async () => {
       await hang();
       return { worktreeName: "w", worktreeBranch: "w", worktreePath: path.join(repo, "w"), portIndex: 1 };
     } });
@@ -594,6 +599,44 @@ describe("a saved start that never finishes running again", () => {
     expect(d.typed).toEqual([expect.stringMatching(/--model '?sonnet/)]);
     expect(d.reports.at(-1)).toEqual({ id: "cmd-2", error: undefined });
     expect(refusedStart(conv)).toBeNull();
+  });
+
+  for (const [to, more, command] of [
+    ["model", { agent_type: "claude", model: "sonnet" }, /--model '?sonnet/],
+    ["agent", { agent_type: "codex" }, /\bcodex\b/],
+  ] as const) test(`gives way to a switch of ${to} that gave up as its session was opening`, async () => {
+    const { d, go, delivery } = await hung("typing");
+    await d.start("cmd-2", { conversation_id: conv, project_path: repo, ...more });
+    expect(d.reports.at(-1)).toEqual({ id: "cmd-2", error: STILL_ENDING });
+    expect(d.panes).toHaveLength(1);
+    go();
+    expect(await delivery).not.toBeInstanceOf(Error);
+    // The old start came up first; the switch then replaced it, before the message went to either.
+    expect(d.typed).toEqual([expect.stringMatching(/--model '?opus/), expect.stringMatching(command)]);
+    expect(d.reports.slice(-2)).toEqual([{ id: "cmd-1", error: undefined }, { id: "cmd-2", error: undefined }]);
+    expect(refusedStart(conv)).toBeNull();
+  });
+
+  test("gives way to a switch to Codex on its app server, which has no pane", async () => {
+    const { d, go, delivery } = await hung("typing", true);
+    await d.start("cmd-2", { conversation_id: conv, project_path: repo, agent_type: "codex" });
+    go();
+    expect(await delivery).toBeNull();
+    expect(d.threads.get(conv)).toBe("thread-1");
+    expect(d.typed).toHaveLength(1);
+    expect(d.reports.at(-1)).toEqual({ id: "cmd-2", error: undefined });
+    expect(refusedStart(conv)).toBeNull();
+  });
+
+  test("does not start that switch when the session is killed since", async () => {
+    const { d, go, delivery } = await hung("typing");
+    await d.start("cmd-2", { conversation_id: conv, agent_type: "claude", project_path: repo, model: "sonnet" });
+    await d.kill("cmd-3", "killSession");
+    expect(d.reports.at(-1)).toEqual({ id: "cmd-3", error: undefined });
+    go();
+    expect(await delivery).toBeInstanceOf(BlankStartHoldError);
+    expect(d.panes).toHaveLength(1); // the one the kill tore down
+    expect(refusedStart(conv)?.id).toBe("cmd-2");
   });
 
   test("does not put its own start back over the switch's when it is refused as it ends", async () => {
