@@ -71,6 +71,8 @@ async function world(o: { release?: boolean; lines?: boolean; incidents?: boolea
     const team = await ctx.db.insert("teams", { name: "Acme", created_at: T0, features: { line: o.lines !== false, org: true, run_incidents: o.incidents !== false } });
     await ctx.db.insert("team_memberships", { user_id: me, team_id: team, role: "member", joined_at: T0 });
     const ws = `team:${team}`;
+    // The machine the runs below ran on, reporting now: a close resumes a run only on a machine that is there.
+    await ctx.db.insert("devices", { user_id: me, device_id: "laptop", label: "laptop", display_name: "Ana's Mac", platform: "darwin", last_seen: Date.now() });
     const release = o.release === false ? null : await ctx.db.insert("org_roles", {
       name: "Release", handle: "release", host_user_id: me, team_id: team, scope: { project_ids: [], plan_ids: [] }, status: "active", created_at: T0, updated_at: T0,
     });
@@ -556,6 +558,88 @@ describe("closing an incident", () => {
     expect(await t.run(async (ctx: any) => heldByIncident(ctx, await ctx.db.get(ids.runs[0])))).toBe(false);
     expect(await t.run(async (ctx: any) => heldByIncident(ctx, await ctx.db.get(ids.runs[1])))).toBe(true);
     expect((await t.run((ctx: any) => openFlowStopIncidents(ctx, ids.ws))).map((i) => [i.short_id, i.runs.map((r) => r.task_short_id)])).toEqual([["ct-901", ["ct-902"]]]);
+  });
+});
+
+describe("closing an incident leaves a run that cannot go on failed, and says why", () => {
+  const PR = { repository: "acme/app", number: 5528, first_head_sha: "a".repeat(40), head_sha: "a".repeat(40), at: T0 };
+  /** Two runs held by one incident; the first carries `run` and, when given, its pull request's row in `state`. */
+  async function held(o: { run?: Record<string, unknown>; state?: "open" | "closed" | "merged" } = {}) {
+    const w = await world();
+    if (o.run) await w.t.run((ctx: any) => ctx.db.patch(w.ids.runs[0], o.run));
+    if (o.state) await w.t.run((ctx: any) => ctx.db.insert("pull_requests", {
+      team_id: w.ids.team, github_pr_id: 1, repository: "acme/app", number: 5528, title: "Refresh", body: "", state: o.state, author_github_username: "ana", linked_session_ids: [], created_at: T0, updated_at: T0,
+    }));
+    await w.redMain(w.ids.runs[0]);
+    await w.redMain(w.ids.runs[1]);
+    const incident = await w.cause(w.ids.runs[0]);
+    const notes = (task: any) => w.t.run(async (ctx: any) => (await ctx.db.query("task_comments").withIndex("by_task_id", (q: any) => q.eq("task_id", task)).collect()).map((c: any) => c.text).filter((x: string) => x.startsWith("Not resumed")));
+    const sent = () => w.t.run(async (ctx: any) => (await ctx.db.query("daemon_commands").collect()).filter((c: any) => c.command === "run_workflow").map((c: any) => JSON.parse(c.args).workflow_run_id));
+    return { ...w, incident, notes, sent };
+  }
+
+  test("its machine is offline: no command waits for it, and the run does not read running", async () => {
+    const { t, ids, incident, close, get, notes, sent } = await held();
+    await t.run(async (ctx: any) => { for (const d of await ctx.db.query("devices").collect()) await ctx.db.patch(d._id, { last_seen: Date.now() - 10 * 60_000 }); });
+    await close(incident._id);
+    expect(await get(ids.runs[0])).toMatchObject({ status: "failed", fail_reason: expect.stringContaining("Stopped: ") });
+    expect(await sent()).toEqual([]);
+    expect(await notes(ids.tasks[0])).toEqual([`Not resumed when ${incident.short_id} closed: Ana's Mac, the machine it ran on, is offline. The run stays failed. Once it is back: \`cast workflow resume ct-901 --at land__wait_main\`.`]);
+  });
+
+  test("its machine was removed from the account: the same", async () => {
+    const { t, ids, incident, close, get, notes } = await held();
+    await t.run(async (ctx: any) => { for (const d of await ctx.db.query("devices").collect()) await ctx.db.delete(d._id); });
+    await close(incident._id);
+    expect(((await get(ids.runs[0])) as any).status).toBe("failed");
+    expect(await notes(ids.tasks[0])).toHaveLength(1);
+  });
+
+  test("ct-104339: its pull request was closed, so it stays failed; the run beside it resumes", async () => {
+    const { ids, incident, close, get, notes, sent } = await held({ run: { pr: PR }, state: "closed" });
+    await close(incident._id);
+    expect(((await get(ids.runs[0])) as any).status).toBe("failed");
+    expect(await notes(ids.tasks[0])).toEqual([`Not resumed when ${incident.short_id} closed: its pull request acme/app#5528 is closed. The run stays failed. If the change is still wanted, start a new run.`]);
+    expect(((await get(ids.runs[1])) as any).status).toBe("running");
+    expect(await sent()).toEqual([String(ids.runs[1])]);
+    expect(await notes(ids.tasks[1])).toEqual([]);
+  });
+
+  test("an open pull request resumes; one someone else merged does not; one the run merged itself does, since a failed deploy stops after the merge", async () => {
+    const merge = { sha: "b".repeat(40), branch: "x", into: "main", at: T0 };
+    for (const [state, run, status] of [["open", { pr: PR }, "running"], ["merged", { pr: PR }, "failed"], ["merged", { pr: PR, merge: { ...merge, outside: true } }, "failed"], ["merged", { pr: PR, merge }, "running"]] as const) {
+      const { ids, incident, close, get } = await held({ run, state });
+      await close(incident._id);
+      expect([state, ((await get(ids.runs[0])) as any).status]).toEqual([state, status]);
+    }
+  });
+
+  test("a pull request codecast holds no row of: the run resumes, and its machine is told to look", async () => {
+    const { t, ids, incident, close, get } = await held({ run: { pr: PR } });
+    await close(incident._id);
+    expect(((await get(ids.runs[0])) as any).status).toBe("running");
+    const told = async (run: any) => ((await t.mutation(api.workflow_runs.getForDaemon, { api_token: TOKEN, run_id: run })) as any).run.pr_unseen;
+    expect(await told(ids.runs[0])).toBe(true);
+    expect(await told(ids.runs[1])).toBeUndefined();
+  });
+
+  test("an incident reopened and closed again says it once", async () => {
+    const { t, ids, incident, close, notes } = await held({ run: { pr: PR }, state: "closed" });
+    await close(incident._id);
+    await t.run(async (ctx: any) => moveTaskStatus(ctx, await ctx.db.get(incident._id), "in_progress", { actorUserId: ids.me }));
+    await close(incident._id);
+    expect(await notes(ids.tasks[0])).toHaveLength(1);
+  });
+
+  test("its checkout is gone, which only its machine sees: the machine's refusal fails the run again and the task says so", async () => {
+    const { t, ids, incident, close, get, report, drain } = await held();
+    await close(incident._id);
+    expect(((await get(ids.runs[0])) as any).status).toBe("running");
+    await report(ids.runs[0], { current_node_id: "land__wait_main", run_status: "failed", fail_reason: "cannot resume on this machine: its checkout /w/cs-1 is gone" });
+    await drain();
+    expect(((await get(ids.runs[0])) as any).status).toBe("failed");
+    const said = await t.run(async (ctx: any) => (await ctx.db.query("task_comments").withIndex("by_task_id", (q: any) => q.eq("task_id", ids.tasks[0])).collect()).map((c: any) => c.text));
+    expect(said.filter((x: string) => x.includes("the checkout the run ran from is gone"))).toHaveLength(1);
   });
 });
 

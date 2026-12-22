@@ -1,5 +1,7 @@
 // Why a run failed, in the words the run row, the task and its stop card carry.
 import { failReasonWords, handedBackWords, roundsOutWords } from "@codecast/shared/contracts/lineWords";
+import * as fs from "fs";
+import { defaultExec, type Exec } from "../lineMerge.js";
 import { extractJsonOutput } from "./condition";
 import type { WorkflowGraph, WorkflowRunState } from "./types";
 
@@ -60,6 +62,23 @@ export function resumeRefused(run: { current_node_id?: string | null; runner_dev
     run_status: "failed" as const,
     fail_reason: `cannot resume on this machine: ${why}`,
   };
+}
+
+/**
+ * Why this machine cannot take a mid-run row up again, or null: its checkout is gone, or its pull request, which the
+ * server has no row of (`pr_unseen`), is no longer open. Asked before the run's graph is read, since a graph kept in
+ * the checkout goes with it. A pull request GitHub does not answer for stops nothing: the run's own stations ask again.
+ * `note` is what the run's task is told; a checkout gone has none, since the server says that itself (machineDeaths.ts).
+ */
+export function resumeBlocked(run: { pr_unseen?: boolean; pr?: { repository: string; number: number } | null }, projectPath: string, exec: Exec = defaultExec): { why: string; note?: string } | null {
+  if (!fs.existsSync(projectPath)) return { why: `its checkout ${projectPath} is gone` };
+  if (!run.pr_unseen || !run.pr) return null;
+  const { repository, number } = run.pr;
+  const read = exec("gh", ["pr", "view", String(number), "--repo", repository, "--json", "state", "--jq", ".state"], projectPath);
+  const state = read.status === 0 ? read.stdout.trim().toLowerCase() : "";
+  if (state !== "closed" && state !== "merged") return null;
+  const why = `its pull request ${repository}#${number} is ${state}`;
+  return { why, note: `Not resumed: ${why}. The run stays failed. If the change is still wanted, start a new run.` };
 }
 
 export const quotedTitle =(context: Record<string, string>, fallback: string) => {
