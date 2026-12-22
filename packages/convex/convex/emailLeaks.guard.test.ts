@@ -56,6 +56,15 @@
 //   - what a function called where it is written returns (`(async () => await ctx.db.get(id))()`).
 //   - a row pushed into a list that is not a name (`(groups[key] ??= []).push(u)`).
 //   - what a helper from an npm package hands back (`asyncMap(ids, (id) => ctx.db.get(id))` of convex-helpers).
+//   - a row got through `Array.fromAsync(ids, (id) => ctx.db.get(id))`: only `Promise.all` and `allSettled` are followed.
+//   - a row picked apart by a function of the tree through a key held in a variable (`pick(u, ["email"])` with
+//     `o[k]` inside): the call is followed, the computed key is not read as an address.
+//   - an internal function (`internalQuery`, `internalMutation`, `internalAction`) that returns a users row: only a public
+//     function's return is a leak here, and what an internal function hands to a caller is read where the caller uses it.
+//   - a table whose rows hold an address in a field of their own, read and returned whole: `devices` (`cc_accounts`),
+//     `account_shares`, `commits`, `replays` and `artifact_comments` (`author_email`). Only a users row and a literal
+//     `.email`-like field read by name are found, so a whole row of these tables is not. The sweep
+//     (hideEmail.sweep.test.ts) seeds their address fields and reads every public query's answer for them.
 //   - a function registered through an object (`b.query({ ... })`): only a `query`, `mutation` or `action` called by
 //     its name is a public function here.
 //   - an id of a table the scan cannot tell because the argument is `v.any()`. A row got with it is only
@@ -253,6 +262,14 @@ Object.assign(PROBES, {
   silentCalledInPlace: fn("return await (async () => await ctx.db.get(args.id))();"),
   silentPushIntoGroup: fn('const g: any = {};\nconst u = await ctx.db.get(args.id);\n(g["k"] ??= []).push(u);\nreturn g;'),
   silentPackageHelper: fn('return await asyncMap(args.ids, (id) => ctx.db.get(id));', '{ ids: v.array(v.id("users")) }').replace(HEAD, `${HEAD}import { asyncMap } from "convex-helpers";\n`),
+  silentFromAsync: fn('return await Array.fromAsync(args.ids, (id) => ctx.db.get(id));', '{ ids: v.array(v.id("users")) }'),
+  silentPickByKey: `${HEAD}const pick = (o: any, keys: string[]) => Object.fromEntries(keys.map((k) => [k, o[k]]));\nexport const f = query({ args: { id: v.id("users") }, handler: async (ctx, args) => {\nconst u = await ctx.db.get(args.id);\nreturn pick(u, ["email"]);\n} });\n`,
+  silentInternalRow: fn("return await ctx.db.get(args.id);", '{ id: v.id("users") }', "internalQuery"),
+  silentWholeDevices: fn('return await ctx.db.query("devices").collect();', "{}"),
+  silentWholeShares: fn('return await ctx.db.query("account_shares").collect();', "{}"),
+  silentWholeCommits: fn('return await ctx.db.query("commits").collect();', "{}"),
+  silentWholeReplays: fn('return await ctx.db.query("replays").collect();', "{}"),
+  silentWholeComments: fn('return await ctx.db.query("artifact_comments").collect();', "{}"),
   silentBuilderObject: `${HEAD}const b = { query };\nexport const f = b.query({ args: { id: v.id("users") }, handler: async (ctx, args) => await ctx.db.get(args.id) });\n`,
   cycleOrder: fn('let x: any = null;\nlet y: any = await ctx.db.get(args.id);\ny = x;\nx = y;\nconst first = { ...y };\nreturn { ...x };'),
   cycleOrderB: fn('let x: any = null;\nlet y: any = await ctx.db.get(args.id);\ny = x;\nx = y;\nconst first = { ...x };\nreturn { ...y };'),
@@ -530,7 +547,7 @@ test("a function called deep inside an expression is followed, whatever wraps it
 });
 
 test("what stays silent is exactly what the header names, and nothing else is claimed", () => {
-  for (const name of ["silentComputedKey", "silentHolderIntoCall", "silentHolderReceiver", "silentAnyValidator", "silentRunWithRow", "silentRunAfterRow", "silentPickFromHolder", "silentSink", "silentLongChain", "silentCalledInPlace", "silentPushIntoGroup", "silentPackageHelper", "silentBuilderObject", "anyParameterStore"]) {
+  for (const name of ["silentComputedKey", "silentHolderIntoCall", "silentHolderReceiver", "silentAnyValidator", "silentRunWithRow", "silentRunAfterRow", "silentPickFromHolder", "silentSink", "silentLongChain", "silentCalledInPlace", "silentPushIntoGroup", "silentPackageHelper", "silentBuilderObject", "silentFromAsync", "silentPickByKey", "silentInternalRow", "silentWholeDevices", "silentWholeShares", "silentWholeCommits", "silentWholeReplays", "silentWholeComments", "anyParameterStore"]) {
     expect({ name, kinds: kinds(name) }).toEqual({ name, kinds: [] });
   }
 });
