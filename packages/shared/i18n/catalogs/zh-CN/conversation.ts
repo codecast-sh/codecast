@@ -114,7 +114,7 @@ export const conversationZhCN: Record<string, string> = {
   "Unstar": "取消星标",
   "Hide": "隐藏",
   "Show": "显示",
-  "Hidden models": "已隐藏的模型",
+  "{count} hidden": "已隐藏 {count} 个",
   "Search {count} models…": "搜索 {count} 个模型…",
   "No models match \"{search}\"": "没有匹配“{search}”的模型",
 };
