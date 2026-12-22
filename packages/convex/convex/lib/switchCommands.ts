@@ -75,6 +75,7 @@ export async function insertSwitchCommands(
   // account on them would not help, so they are not unswitchable.
   waitingOnPrimaryDevices: string[];
   commandIds: Id<"daemon_commands">[];
+  sentIds: Id<"conversations">[];
 }> {
   const onlineById = new Map(opts.online.map((d) => [d.device_id, d]));
   const deviceFor = (deviceId: string): Doc<"devices"> | undefined =>
@@ -95,6 +96,7 @@ export async function insertSwitchCommands(
   // caller's painted client id when it sent one (the server echo then
   // replaces that bubble) or the shared minute-bucketed id otherwise (a
   // racing CLI run and a double-click collapse into one send).
+  const sentIds: Id<"conversations">[] = [];
   let messaged = 0;
   const sendContinue = async (conv: Doc<"conversations">) => {
     // An automatic continue still waiting to land already asks for the retry.
@@ -108,6 +110,7 @@ export async function insertSwitchCommands(
       content: "continue",
       client_id: opts.continueClientIds?.[conv._id] ?? blockedContinueClientId(conv._id, opts.now),
     });
+    sentIds.push(conv._id);
     messaged++;
   };
 
@@ -238,6 +241,7 @@ export async function insertSwitchCommands(
       }
     }
     if (restart.length === 0 && !(switchRequested && !isRemote)) continue;
+    sentIds.push(...restart.map((c) => c._id));
     restarted += restart.length;
     commandIds.push(
       await ctx.db.insert("daemon_commands", {
@@ -287,5 +291,5 @@ export async function insertSwitchCommands(
       );
     }
   }
-  return { devices: commandIds.length, routed, restarted, messaged, unswitchable, unswitchableDevices, waitingOnPrimaryDevices, commandIds };
+  return { devices: commandIds.length, routed, restarted, messaged, unswitchable, unswitchableDevices, waitingOnPrimaryDevices, commandIds, sentIds };
 }

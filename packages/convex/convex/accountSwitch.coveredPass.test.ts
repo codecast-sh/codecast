@@ -78,7 +78,7 @@ const MAC = "mac";
 
 afterEach(() => setSystemTime());
 
-function fleet(o: { parks: Record<string, number>; spent?: string[]; codexParks?: number; stuck?: number; healthy?: boolean }) {
+function fleet(o: { parks: Record<string, number>; spent?: string[]; codexParks?: number; stuck?: number; healthy?: boolean; loseFirstCommand?: boolean; checks?: number }) {
   let now = START;
   const usage = (percent: number) => ({
     fetched_at: now, session: { percent, resets_at: START + 3 * HOUR }, weekly: { percent, resets_at: START + 48 * HOUR },
@@ -121,10 +121,11 @@ function fleet(o: { parks: Record<string, number>; spent?: string[]; codexParks?
   const sent: Record<string, number> = {};
   let commands = 0;
   const land = () => {
-    const resumed: string[] = tables.pending_messages.map((m) => m.conversation_id);
+    const resumed: string[] = tables.pending_messages.filter((m) => !m.lost).map((m) => m.conversation_id);
     for (const cmd of tables.daemon_commands) {
       const args = JSON.parse(cmd.args);
       if (args.conversation_ids?.length) commands++;
+      if (o.loseFirstCommand && commands === 1) continue;
       for (const id of args.conversation_ids ?? []) resumed.push(id);
       const accounts = devices.find((d) => d.device_id === cmd.target_device_id)!.cc_accounts;
       if (args.profile) Object.assign(accounts, { active_email: `${args.profile}@x.com`, launch_profile: args.profile, active_since: now });
@@ -136,7 +137,7 @@ function fleet(o: { parks: Record<string, number>; spent?: string[]; codexParks?
     for (const c of conversations.slice(o.stuck ?? 0)) if (resumed.includes(c._id)) Object.assign(c, { pending_api_error: false, pending_api_error_kind: undefined });
   };
   // Four checks that came due ten minutes ago and start together.
-  for (let i = 0; i < 4; i++) queue.push({ at: START, name: "accountSwitch:autoSwitchCheck", args: { user_id: "users_owner", due_at: START - 10 * 60_000 + i } });
+  for (let i = 0; i < (o.checks ?? 4); i++) queue.push({ at: START, name: "accountSwitch:autoSwitchCheck", args: { user_id: "users_owner", due_at: START - 10 * 60_000 + i } });
   const run = async (hours = 2) => {
     while (queue.length) {
       queue.sort((a, b) => a.at - b.at);
@@ -160,7 +161,7 @@ function fleet(o: { parks: Record<string, number>; spent?: string[]; codexParks?
   const followUps = () => booked.filter((b) => b.args.due_at === undefined).map((b) => b.args.device_id ?? "person").sort();
   const hostChecks = () => booked.filter((b) => b.args.due_at !== undefined).map((b) => b.args.device_id).sort();
   const wake = (hours: number) => queue.push({ at: START + hours * HOUR, name: "accountSwitch:autoSwitchCheck", args: { user_id: "users_owner" } });
-  return { run, stopped, followUps, hostChecks, ran, booked, sent, queue, wake, conversations, commands: () => commands };
+  return { run, stopped, followUps, hostChecks, ran, booked, sent, queue, wake, conversations, devices, tables, commands: () => commands };
 }
 
 describe("a burst past the cap of one pass", () => {
@@ -195,6 +196,9 @@ describe("a burst past the cap of one pass", () => {
   for (const machine of ["host", MAC]) for (const stuck of [29, 30]) {
     test(`${stuck} sessions that never clear on ${machine} hold up nobody and are not restarted in a loop`, async () => {
       const f = fleet({ parks: { [machine]: 60 }, stuck });
+      await f.run(1);
+      const before = { ...f.sent };
+      f.wake(2); // A refreshed meter before the first reset.
       await f.run(24);
       expect(f.followUps()).toHaveLength(1);
       // The host sends two groups of 30. The laptop sends 30, then a probe
@@ -203,10 +207,6 @@ describe("a burst past the cap of one pass", () => {
       expect(Object.keys(f.sent)).toHaveLength(60);
       expect(f.stopped()).toBe(stuck);
       expect(Math.max(...Object.values(f.sent))).toBeLessThanOrEqual(2);
-      expect(f.queue).toHaveLength(0);
-      const before = { ...f.sent };
-      f.wake(25);
-      await f.run(26);
       expect(f.sent).toEqual(before);
       expect(f.queue).toHaveLength(0);
     });
@@ -270,5 +270,83 @@ describe("a burst past the cap of one pass", () => {
     expect(f.stopped()).toBe(60);
     expect(f.followUps()).toEqual(["host"]);
     expect(f.booked.at(-1)!.at).toBeGreaterThan(START + 2 * HOUR);
+  });
+});
+
+describe("later recovery evidence", () => {
+  for (const account of ["active", "alternate"]) test(`a model week resets on the ${account} account after a pass sent nothing`, async () => {
+    const f = fleet({ parks: { host: 40 }, healthy: true, checks: 1 });
+    for (const c of f.conversations.slice(0, 30)) {
+      f.tables.messages.push({ conversation_id: c._id, role: "assistant", content: "You've hit your Fable limit · resets Nov 24 at 2am (America/Los_Angeles). /model to switch models.", timestamp: c.updated_at });
+    }
+    const profiles = f.devices[1].cc_accounts.profiles;
+    for (const p of profiles) p.usage.weekly_scoped = { label: "Fable", percent: 100, resets_at: START + 8 * HOUR };
+    const window = profiles[account === "active" ? 0 : 1].usage.weekly_scoped;
+    window.resets_at = START + HOUR;
+    await f.run(0.5);
+    expect(f.sent.conversations_0).toBeUndefined();
+    window.percent = 1;
+    window.resets_at = START + 7 * 24 * HOUR;
+    f.wake(2);
+    await f.run(2.5);
+    expect(f.conversations.slice(0, 30).filter((c) => f.sent[c._id])).toHaveLength(30);
+  });
+
+  test("a pending continue that disappears before delivery leaves its park eligible", async () => {
+    const f = fleet({ parks: { [MAC]: 40 }, healthy: true, checks: 1 });
+    f.devices[0].cc_accounts.fleet_store = false;
+    f.devices[0].cc_accounts.launch_profile = undefined;
+    f.tables.pending_messages.push({ conversation_id: "conversations_0", content: "continue", status: "pending", lost: true });
+    await f.run(0.5);
+    expect(f.sent.conversations_0).toBeUndefined();
+    f.wake(1);
+    await f.run(2);
+    expect(f.sent.conversations_0).toBe(1);
+  });
+
+  test("a switch skips an offline owner on a reserved laptop and retries when the owner returns", async () => {
+    const f = fleet({ parks: { [MAC]: 40 }, checks: 1 });
+    Object.assign(f.devices[0], { reserved_for: "personal" });
+    f.conversations[0].owner_device_id = "offline";
+    await f.run(0.5);
+    expect(f.sent.conversations_0).toBeUndefined();
+    f.devices.push({ ...f.devices[0], _id: "devices_offline", device_id: "offline", is_remote: true, cc_accounts: { fleet_store: false, profiles: [] } });
+    f.wake(1);
+    await f.run(2);
+    expect(f.sent.conversations_0).toBe(1);
+    expect(f.queue).toHaveLength(0);
+  });
+
+  test("a different active account can resume a park after an earlier continue", async () => {
+    const f = fleet({ parks: { host: 1 }, healthy: true, stuck: 1, checks: 1 });
+    await f.run(0.5);
+    Object.assign(f.devices[1].cc_accounts, { launch_profile: "open", active_email: "open@x.com", active_since: START + HOUR });
+    f.wake(1.5);
+    await f.run(2);
+    expect(f.commands()).toBe(2);
+  });
+
+  test("a lost restart can retry after the recorded reset even with a fresh window on the meter", async () => {
+    const f = fleet({ parks: { host: 1 }, healthy: true, loseFirstCommand: true, checks: 1 });
+    await f.run();
+    expect(f.stopped()).toBe(1);
+    expect(f.commands()).toBe(1);
+    f.devices[1].cc_accounts.profiles[0].usage.session.resets_at = START + 8 * HOUR;
+    f.wake(4);
+    await f.run(5);
+    expect(f.commands()).toBe(2);
+    expect(f.stopped()).toBe(0);
+  });
+
+  test("a continue on a login that later runs out can switch to another login", async () => {
+    const f = fleet({ parks: { host: 1 }, healthy: true, stuck: 1, checks: 1 });
+    await f.run(0.5);
+    expect(f.commands()).toBe(1);
+    const accounts = f.devices[1].cc_accounts;
+    accounts.profiles[0].usage.session.percent = 100;
+    f.wake(1);
+    await f.run(2);
+    expect(accounts.active_email).toBe("open@x.com");
+    expect(f.commands()).toBe(2);
   });
 });
