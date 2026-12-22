@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it } from "bun:test";
 import { useInboxStore } from "../../store/inboxStore";
-import { verifyMissingArmed } from "../useSyncTriggers";
+import { FINISHED_HISTORY_CAP } from "@codecast/shared/contracts";
+import { applyCollectionFeed } from "../useSyncCollection";
+import { cappedHistorySince, historySyncOpts, verifyMissingArmed } from "../useSyncTriggers";
 
 // The app-wide trigger feed asks for armed triggers and a recent tail of
 // finished ones, so a run no longer re-sends the whole history. An armed row
@@ -46,5 +48,47 @@ describe("trigger feed keeps history", () => {
     verifyMissingArmed(client, [row(1, "scheduled"), row(2, "scheduled"), row(3, "scheduled")]);
     await flush();
     expect(asked).toEqual([]);
+  });
+});
+
+// The triggers page asks for the history, which the server cuts at the newest
+// FINISHED_HISTORY_CAP by creation. A trigger older than the cut leaves the
+// answer the moment it is cancelled, and must stay on the page.
+describe("the triggers page's history feed", () => {
+  const at = (n: number, status: string) => ({ ...row(n, status), _creationTime: n });
+  const finished = (count: number) => Array.from({ length: count }, (_, i) => at(100 + i, "completed"));
+  const push = (rows: any[]) => applyCollectionFeed("agentTasks", rows, undefined, historySyncOpts);
+  const tasks = () => (useInboxStore.getState() as any).agentTasks;
+  beforeEach(() => useInboxStore.setState({ agentTasks: {}, pending: {} } as any));
+
+  it("keeps an old trigger cancelled past the cut", async () => {
+    const full = finished(FINISHED_HISTORY_CAP);
+    push([at(1, "scheduled"), ...full]);
+    const { client } = fakeConvex({ [id(1)]: at(1, "cancelled") });
+    push(full);
+    verifyMissingArmed(client, full, cappedHistorySince(full)!);
+    await flush();
+    expect(tasks()[id(1)].status).toBe("cancelled");
+  });
+
+  it("drops a finished trigger deleted elsewhere inside the cut, and asks about nothing older", async () => {
+    const full = finished(FINISHED_HISTORY_CAP + 1);
+    push([at(2, "completed"), ...full]);
+    const deleted = full[50]!;
+    const answer = full.filter((r) => r !== deleted);
+    const { client, asked } = fakeConvex({});
+    push(answer);
+    verifyMissingArmed(client, answer, cappedHistorySince(answer)!);
+    await flush();
+    expect(asked).toEqual([deleted._id]);
+    expect(tasks()[deleted._id]).toBeUndefined();
+    expect(tasks()[id(2)]).toBeDefined();
+  });
+
+  it("a whole history is a snapshot: a row it lacks was deleted", () => {
+    push([at(1, "completed"), ...finished(3)]);
+    push(finished(3));
+    expect(tasks()[id(1)]).toBeUndefined();
+    expect(Object.keys(tasks())).toHaveLength(3);
   });
 });
