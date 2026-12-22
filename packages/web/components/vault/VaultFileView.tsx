@@ -161,7 +161,7 @@ export const VaultFileView = memo(function VaultFileView({ path, line }: { path:
     }
     if (isSheet) {
       // The capability the URL carries can still be on its way; the ticker above asks again until it lands.
-      return <VaultSheetView key={sheetKey} path={path} title={title} url={heldSheetUrl} size={size} onRetry={() => setSheetEpoch((n) => n + 1)} />;
+      return <VaultSheetView key={sheetKey} path={path} title={title} url={heldSheetUrl} endpoint={endpoint} vaultId={vaultId} size={size} onRetry={() => setSheetEpoch((n) => n + 1)} />;
     }
     if (kind === "text") {
       if (!readFailed) {

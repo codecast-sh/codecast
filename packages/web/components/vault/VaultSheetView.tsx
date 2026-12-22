@@ -3,10 +3,15 @@
 import { FileWarning } from "lucide-react";
 import { Suspense } from "react";
 import { LazySheetPreview } from "../sheetPreview/LazySheetPreview";
+import { freshVaultAssetUrl, type VaultEndpoint } from "../../lib/vault/client";
 import { SaveFileButton } from "../sheetPreview/SaveFileButton";
 import { FileUnavailable } from "./FileUnavailable";
 
-export function VaultSheetView({ path, title, url, size, onRetry }: { path: string; title: string; url: string | null; size?: number; onRetry: () => void }) {
+/**
+ * `url` is the address the grid opened with. Download does not reuse it: the capability in it expires, so the press
+ * asks the vault for the address as it stands then (`freshVaultAssetUrl`), minting a new capability when none is held.
+ */
+export function VaultSheetView({ path, title, url, endpoint, vaultId, size, onRetry }: { path: string; title: string; url: string | null; endpoint: VaultEndpoint | null; vaultId: string | null; size?: number; onRetry: () => void }) {
   return (
     <div className="rounded border border-sol-border/30 overflow-hidden">
       <Suspense fallback={null}>
@@ -15,7 +20,7 @@ export function VaultSheetView({ path, title, url, size, onRetry }: { path: stri
           name={title}
           size={size}
           height="70vh"
-          actions={url ? <SaveFileButton url={url} name={title} /> : undefined}
+          actions={url ? <SaveFileButton url={() => (endpoint && vaultId ? freshVaultAssetUrl(endpoint, vaultId, path) : null)} name={title} /> : undefined}
           failure={({ message }) => <FileUnavailable path={path} icon={<FileWarning className="w-8 h-8 text-sol-yellow opacity-70" />} title={message} onRetry={onRetry} />}
         />
       </Suspense>
