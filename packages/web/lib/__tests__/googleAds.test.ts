@@ -22,17 +22,18 @@ afterEach(() => {
   restoreGlobals = null;
 });
 
-function installBrowser(opts: { doNotTrack?: string } = {}) {
+function installBrowser(opts: { doNotTrack?: string; msDoNotTrack?: string; gpc?: boolean; windowDoNotTrack?: string; optOutMarker?: boolean } = {}) {
   scripts = [];
   gtagCalls = [];
   restoreGlobals?.();
   restoreGlobals = replaceGlobals({
-    navigator: { doNotTrack: opts.doNotTrack ?? null },
+    navigator: { doNotTrack: opts.doNotTrack ?? null, msDoNotTrack: opts.msDoNotTrack, globalPrivacyControl: opts.gpc },
+    localStorage: { getItem: (k: string) => (opts.optOutMarker && k === "codecast.telemetry-opt-out" ? "1" : null) },
     document: {
       createElement: () => ({ src: "", async: false }),
       head: { appendChild: (el: any) => scripts.push(el) },
     },
-    window: {},
+    window: { doNotTrack: opts.windowDoNotTrack },
   });
 }
 
@@ -63,6 +64,20 @@ describe("the ad tag stays off until it is configured", () => {
   test("loads nothing when the browser asks not to be tracked", () => {
     process.env.VITE_GOOGLE_ADS_SEND_TO = SEND_TO;
     installBrowser({ doNotTrack: "1" });
+    ads.initGoogleAds();
+    expect(scripts).toHaveLength(0);
+  });
+
+  // The tag honors every signal the PostHog and Sentry gate honors: Do Not Track in
+  // each spelling, Global Privacy Control, and the person's own opt-out.
+  test.each([
+    ["Global Privacy Control", { gpc: true }],
+    ["the old msDoNotTrack", { msDoNotTrack: "1" }],
+    ["window.doNotTrack", { windowDoNotTrack: "1" }],
+    ["the person's telemetry opt-out kept on this device", { optOutMarker: true }],
+  ])("loads nothing for %s", (_name, signal) => {
+    process.env.VITE_GOOGLE_ADS_SEND_TO = SEND_TO;
+    installBrowser(signal);
     ads.initGoogleAds();
     expect(scripts).toHaveLength(0);
   });
@@ -100,5 +115,15 @@ describe("once configured, it loads the tag and reports one conversion", () => {
     captureGtag();
     ads.reportSignupConversion();
     expect(gtagCalls).toHaveLength(0);
+  });
+
+  test("reports nothing for Global Privacy Control or the person's opt-out", () => {
+    for (const signal of [{ gpc: true }, { optOutMarker: true }]) {
+      installBrowser(signal);
+      process.env.VITE_GOOGLE_ADS_SEND_TO = SEND_TO;
+      captureGtag();
+      ads.reportSignupConversion();
+      expect(gtagCalls).toHaveLength(0);
+    }
   });
 });

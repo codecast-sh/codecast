@@ -17,6 +17,7 @@
 // here. Ad attributable sign ins all come through this page, so the number is
 // right for ads and undercounts total sign ins. Report it as the former.
 import { resolveOptOut } from "@platform/analytics/catalog";
+import { browserPrivacySignal, readTelemetryOptOutMarker } from "./telemetryOptOut";
 
 const META_ENV = (import.meta as any).env ?? {};
 
@@ -34,19 +35,15 @@ function adsId(): string | undefined {
 }
 
 // The catalog layer stays DOM free by design and asks its caller for this
-// signal, which is what @platform/analytics/web-runtime does for PostHog. Same
-// three reads here, so a browser that opts out of one opts out of both.
-function browserDoNotTrack(): boolean {
-  if (typeof navigator === "undefined") return false;
-  const nav = navigator as Navigator & { msDoNotTrack?: string };
-  const win = typeof window !== "undefined" ? (window as Window & { doNotTrack?: string }) : undefined;
-  return nav.doNotTrack === "1" || nav.msDoNotTrack === "1" || win?.doNotTrack === "1";
-}
-
+// signal, which is what @platform/analytics/web-runtime does for PostHog. The
+// ad tag honors the same browser signals (Do Not Track in each spelling, Global
+// Privacy Control) and the person's own telemetry opt-out kept on this device
+// (./telemetryOptOut), so a browser that opts out of one opts out of both.
 function measurable(): boolean {
   if (!sendTo() || !adsId()) return false;
   if (typeof window === "undefined" || typeof document === "undefined") return false;
-  return !resolveOptOut({ doNotTrack: browserDoNotTrack() }).optedOut;
+  if (readTelemetryOptOutMarker()) return false;
+  return !resolveOptOut({ doNotTrack: browserPrivacySignal() }).optedOut;
 }
 
 let started = false;

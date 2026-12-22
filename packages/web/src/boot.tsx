@@ -1,8 +1,9 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import { BrowserRouter } from "react-router";
-import { initAnalytics, reportRecoverableRenderError, setRegulatedData, setupErrorToasts } from "../lib/analytics";
+import { initAnalytics, reportRecoverableRenderError, setRegulatedData, setTelemetryOptOut, setupErrorToasts } from "../lib/analytics";
 import { watchRegulatedData } from "../lib/regulatedData";
+import { watchTelemetryOptOut } from "../lib/telemetryOptOutWatch";
 import { initGoogleAds } from "../lib/googleAds";
 import { armChunkReloadGuardReset, installStaleChunkReload } from "../lib/chunkReloadGuard";
 import { installIdleAnimationPause, isDesktop } from "../lib/desktop";
@@ -101,6 +102,10 @@ const idle: (cb: () => void) => void =
 // Not deferred: a team holding regulated health data must quiet the analytics
 // vendors before anything is sent (lib/analytics.ts setRegulatedData).
 watchRegulatedData(setRegulatedData);
+// The same off path for a person's own opt-out (users.telemetry_opt_out). The
+// browser also remembers it (lib/telemetryOptOut), so a load before the user
+// row arrives, or before sign-in, already starts quiet.
+watchTelemetryOptOut(setTelemetryOptOut);
 idle(() => void initAnalytics().catch(() => {}));
 
 // NOT deferred like the line above. Google reads the ad click id off the

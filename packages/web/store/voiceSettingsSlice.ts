@@ -1,4 +1,4 @@
-// Settings › Voice writes, and the clear-on-pr switch (convex prSessionClear.ts), which
+// Settings › Voice writes, the clear-on-pr switch (convex prSessionClear.ts) and the telemetry opt-out, which
 // shares the slice because the main store file is at its line cap. Both voice switches live on currentUser (localFirst) and
 // the sample counts in the myVoiceprint singleton (localFirst); each action
 // paints the draft in the same tick and rides `dispatch` to the side effect of
@@ -23,6 +23,8 @@ export type VoiceSettingsSliceActions = {
   setDictationEnabled: (enabled: boolean) => Promise<unknown>;
   /** `currentUser.clear_sessions_on_pr` (dispatch setClearSessionsOnPr), null turns it off. */
   setClearSessionsOnPr: (mode: "merged" | "merged_or_closed" | null) => void;
+  /** `currentUser.telemetry_opt_out` (dispatch setTelemetryOptOut, convex users.setTelemetryOptOut). Off is absent. */
+  setTelemetryOptOut: (enabled: boolean) => void;
 };
 
 type VoiceSettingsDraft = {
@@ -53,5 +55,8 @@ export function createVoiceSettingsSlice(): VoiceSettingsSliceActions {
     setClearSessionsOnPr: action(function (this: VoiceSettingsDraft, mode: "merged" | "merged_or_closed" | null) {
       if (this.currentUser) this.currentUser.clear_sessions_on_pr = mode ?? undefined;
     }) as unknown as VoiceSettingsSliceActions["setClearSessionsOnPr"],
+    setTelemetryOptOut: action(function (this: VoiceSettingsDraft, enabled: boolean) {
+      if (this.currentUser) this.currentUser.telemetry_opt_out = enabled || undefined;
+    }) as unknown as VoiceSettingsSliceActions["setTelemetryOptOut"],
   };
 }

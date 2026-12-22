@@ -178,4 +178,9 @@ export const settingsZhCN: Record<string, string> = {
   "Saving…": "保存中…",
   "Claim": "认领",
   "Could not claim username": "无法认领该用户名",
+
+  // Telemetry opt-out (Settings > Profile > Privacy)
+  "Privacy": "隐私",
+  "Turn off telemetry": "关闭遥测",
+  "Sync, heartbeats and anything the product needs to work stay on.": "同步、心跳以及产品正常运行所需的一切仍会保持开启。",
 };
