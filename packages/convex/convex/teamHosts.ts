@@ -255,7 +255,11 @@ function accountGitIdentity(user: Doc<"users"> | null): { name?: string; email?:
 
 export const memberGitIdentity = query({
   args: { api_token: v.optional(v.string()) },
-  handler: async (ctx, args) => accountGitIdentity(await ctx.db.get(await requireUserOrToken(ctx, args.api_token))),
+  handler: async (ctx, args) => {
+    const user = await ctx.db.get(await requireUserOrToken(ctx, args.api_token));
+    // Their own daemon only: the address a git identity written before they hid it carries, so it is replaced (never sent to the admin's daemon).
+    return { ...accountGitIdentity(user), replace_email: user?.hide_email ? user.email ?? undefined : undefined };
+  },
 });
 
 // ---------------------------------------------------------------------------
