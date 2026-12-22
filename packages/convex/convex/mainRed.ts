@@ -30,7 +30,7 @@ import type { CiRun } from "./ingest";
 import { MAIN_GREEN_EVENT, MAIN_RED_EVENT } from "@codecast/shared/contracts";
 import { parseFailures, type CiFailure } from "@codecast/shared/contracts/ciFailures";
 import {
-  aggregateJobs, culpritOf, fixedBy, greenAfter, jobGone, lastGreenFor, parseWorkflowJobs, placeRed,
+  aggregateJobs, culpritOf, fixedBy, greenAfter, jobGone, lastGreenFor, neverStarted, parseWorkflowJobs, placeRed,
   type JobRef, type JudgedRun, type MainRedPayload,
 } from "@codecast/shared/contracts/mainRed";
 
@@ -59,7 +59,8 @@ const RED_SHAS_KEPT = 50;
 const CANDIDATES_KEPT = 100;
 /**
  * Job conclusions that mean the job never ran. A job cancelled inside a finished run is not one: a person can only
- * cancel the whole run (NO_VERDICT drops that), so a cancelled job is one that hit its timeout-minutes, and failed.
+ * cancel the whole run (NO_VERDICT drops that), so a cancelled job is one that hit its timeout-minutes, and failed,
+ * unless GitHub never gave it a runner (neverStarted).
  */
 const NOT_RUN = new Set(["skipped", "neutral", "stale"]);
 const jobFailed = (conclusion: string | null) => isFailedConclusion(conclusion) || conclusion === "cancelled";
@@ -309,7 +310,7 @@ async function workflowFile(token: string, row: Doc<"main_ci_runs">): Promise<Re
   return parseWorkflowJobs(new TextDecoder().decode(bytes));
 }
 
-type RawJob = { id: string; name: string; conclusion: string | null; url?: string; started: number; completed: number };
+type RawJob = { id: string; name: string; conclusion: string | null; url?: string; started: number; completed: number; unstarted: boolean };
 
 function rawJobs(answer: any): RawJob[] {
   return (Array.isArray(answer?.jobs) ? answer.jobs : []).map((j: any) => ({
@@ -319,6 +320,7 @@ function rawJobs(answer: any): RawJob[] {
     ...(j?.html_url ? { url: String(j.html_url) } : {}),
     started: Date.parse(j?.started_at ?? ""),
     completed: Date.parse(j?.completed_at ?? ""),
+    unstarted: neverStarted(j ?? {}),
   }));
 }
 
@@ -332,22 +334,29 @@ async function judgeAttempt(ctx: any, row: Doc<"main_ci_runs">, ok: boolean): Pr
   const jobs = rawJobs(body);
   // Every job of the run, skipped ones included, when the page holds them all: what says a culprit's job left the workflow.
   const listed = body && jobs.length >= Number(body.total_count ?? jobs.length) ? jobs.map((j) => j.name) : null;
-  const ranJobs = jobs.filter((j) => j.conclusion && !NOT_RUN.has(j.conclusion));
+  const ranJobs = jobs.filter((j) => j.conclusion && !NOT_RUN.has(j.conclusion) && !j.unstarted);
   const ran = ranJobs.map((j) => ({ name: j.name, ok: !jobFailed(j.conclusion) }));
   const failedJobs = jobs.filter((j) => jobFailed(j.conclusion));
   // Which failed jobs only aggregate others (`verify` behind a timed-out job among them): the workflow file at the
-  // run's commit says, or timing when it cannot.
+  // run's commit says, or timing when it cannot. A job that never got a runner counts here, so an aggregate failing
+  // behind it is one, and is then dropped: it failed nothing of its own.
   const aggregates = failedJobs.length > 1 ? aggregateJobs(failedJobs, ranJobs, await workflowFile(token, row)) : new Set<string>();
-  const own = failedJobs.filter((j) => !aggregates.has(j.name));
+  const own = failedJobs.filter((j) => !aggregates.has(j.name) && !j.unstarted);
+  // A run red only for jobs that never got a runner, and the aggregates behind them, is green for the jobs that ran.
+  // On a rerun, a job the first attempt failed that got no runner this time was never retried: the run is unproven,
+  // and the next run of that job decides it (decideUnproven).
+  const runnerless = !ok && !own.length && failedJobs.some((j) => j.unstarted);
+  const untried = runnerless && row.attempt > 1 ? failedJobs.filter((j) => j.unstarted && row.failed.includes(j.name)).map((j) => j.name) : [];
   // A red run with no failed job read (its jobs unreadable, or a workflow that failed before any job) fails as the workflow.
-  const failed = own.length ? own.map((j) => j.name) : ok ? [] : [row.workflow];
+  const failed = own.length ? own.map((j) => j.name) : untried.length ? untried : ok || runnerless ? [] : [row.workflow];
   const settle = (verdict: "green" | "red" | "rerunning" | "unproven", failing: CiFailure[], extra: { reran?: boolean; rerun_refused?: string } = {}) =>
     ctx.runMutation(internal.mainRed.settle, {
       run: row._id, attempt: row.attempt, verdict, jobs: ran, failed, failing: kept(failing), reran: !!extra.reran,
       ...(listed ? { listed_jobs: listed } : {}),
       ...(extra.rerun_refused ? { rerun_refused: extra.rerun_refused } : {}),
     });
-  if (ok) return await settle("green", []);
+  if (ok || (runnerless && !untried.length)) return await settle("green", []);
+  if (untried.length) return await settle("unproven", row.failing.filter((f) => untried.includes(f.job)), { rerun_refused: `GitHub gave the rerun of ${untried.join(", ")} no runner` });
   const failing: CiFailure[] = [];
   for (const job of own.slice(0, LOGS_READ)) {
     const res = await gh(token, `/repos/${row.repository}/actions/jobs/${job.id}/logs`);
