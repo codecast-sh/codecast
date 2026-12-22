@@ -1,3 +1,4 @@
+import { cleanupImages, pageUuids, requestedUuids, type CleanupCounts } from "./lib/legacyImages";
 import { MAX_IMAGE_SIZE, UPLOADABLE_IMAGE_TYPES } from "@codecast/shared/files";
 import { internal } from "./_generated/api";
 import { httpAction, internalAction, internalMutation, internalQuery, type QueryCtx } from "./_generated/server";
@@ -125,8 +126,7 @@ export const getImageUrls = query({
 // generic upload URL and URL lookup above never grant deletion rights.
 export const upload = httpAction(async (ctx, request) => {
   const api_token = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
-  const who = api_token && await ctx.runQuery(internal.artifacts.verify, { api_token });
-  if (!who) return Response.json({ error: "Authentication required" }, { status: 401 });
+  if (!api_token || !await ctx.runQuery(internal.artifacts.verify, { api_token })) return Response.json({ error: "Authentication required" }, { status: 401 });
   const tooLarge = () => Response.json({ error: "Image exceeds 5 MB" }, { status: 413 });
   if (Number(request.headers.get("content-length")) > MAX_IMAGE_SIZE) return tooLarge();
   const body = await request.blob();
@@ -136,7 +136,7 @@ export const upload = httpAction(async (ctx, request) => {
   }
   const storageId = await ctx.storage.store(body);
   try {
-    const url = await ctx.runMutation(internal.images.recordUpload, { user_id: who.user_id, storage_id: storageId });
+    const url = await ctx.runMutation(internal.images.recordUpload, { api_token, storage_id: storageId });
     return Response.json({ storageId, url });
   } catch (error) {
     await ctx.storage.delete(storageId);
@@ -145,11 +145,14 @@ export const upload = httpAction(async (ctx, request) => {
 });
 
 export const recordUpload = internalMutation({
-  args: { user_id: v.id("users"), storage_id: v.id("_storage") },
+  args: { api_token: v.string(), storage_id: v.id("_storage") },
   handler: async (ctx, args): Promise<string> => {
+    // Account deletion can revoke access while the body is being stored.
+    const who = await verifyApiToken(ctx, args.api_token);
+    if (!who) throw new Error("Authentication required");
     const url = await ctx.storage.getUrl(args.storage_id);
     if (!url) throw new Error("Could not resolve image URL");
-    await ctx.db.insert("image_uploads", { ...args, url });
+    await ctx.db.insert("image_uploads", { user_id: who.userId, storage_id: args.storage_id, url, storage_uuid: url.split("/").pop()! });
     return url;
   },
 });
@@ -193,54 +196,30 @@ export const pageHtml = internalQuery({
   handler: (ctx, { slug }): Promise<Id<"_storage">> => pageStorageId(ctx, slug),
 });
 
-type Counts = { matched: number; unmatched: number; deleted: number };
-const legacyArgs = { slug: v.string(), storageIds: v.array(v.id("_storage")), dryRun: v.optional(v.boolean()) };
+const legacyArgs = { slug: v.string(), uuids: v.array(v.string()), dryRun: v.optional(v.boolean()) };
 
-function checkLimit(ids: string[]) {
-  if (ids.length > 100) throw new Error("At most 100 storage IDs per run");
-}
-
-// Operator only. Read the stored entry HTML even if the public page expired.
+// Only this action reads the page. An expired page still has its stored HTML.
 export const removeLegacy = internalAction({
   args: legacyArgs,
-  handler: async (ctx, { slug, storageIds, dryRun = true }): Promise<Counts> => {
-    checkLimit(storageIds);
+  handler: async (ctx, { slug, uuids, dryRun = true }): Promise<CleanupCounts> => {
+    requestedUuids(uuids);
     const htmlId: Id<"_storage"> = await ctx.runQuery(internal.images.pageHtml, { slug });
     const html = await ctx.storage.get(htmlId);
-    if (!html) throw new Error("Page HTML missing");
-    // Compare whole storage URLs. A prefix of a different address is
-    // insufficient, and the public URL token can differ from the database ID.
-    const urls = new Set((await html.text()).match(/https?:\/\/[^\s/"'<>]+\/api\/storage\/[^\s"'<>?#)]+/g) ?? []);
-    const ids = [...new Set(storageIds)];
-    const pageUrls: string[] = [];
-    for (const id of ids) {
-      const url = await ctx.storage.getUrl(id);
-      if (url && urls.has(url)) pageUrls.push(url);
-    }
-    return ctx.runMutation(internal.images.removeReferenced, {
-      slug, htmlId, storageIds: ids, pageUrls, dryRun,
-    });
+    const url = await ctx.storage.getUrl(htmlId);
+    if (!html || !url) throw new Error("Page HTML missing");
+    const page = pageUuids(await html.text(), new URL(url).origin);
+    return ctx.runMutation(internal.images.removeReferenced, { slug, htmlId, uuids, page, dryRun });
   },
 });
 
 export const removeReferenced = internalMutation({
-  args: { ...legacyArgs, htmlId: v.id("_storage"), pageUrls: v.array(v.string()) },
-  handler: async (ctx, { slug, htmlId, storageIds, pageUrls, dryRun = true }): Promise<Counts> => {
-    checkLimit(storageIds);
+  args: { ...legacyArgs, htmlId: v.id("_storage"), page: v.array(v.string()) },
+  handler: async (ctx, { slug, htmlId, uuids, page, dryRun = true }): Promise<CleanupCounts> => {
     if (await pageStorageId(ctx, slug) !== htmlId) throw new Error("Page changed during cleanup");
-    const urls = new Set(pageUrls);
-    const ids = new Set(storageIds);
-    let matched = 0;
-    for (const id of ids) {
-      const url = await ctx.storage.getUrl(id);
-      if (!url || !urls.has(url)) continue;
-      const file = await ctx.db.system.get(id);
-      if (!file?.contentType?.startsWith("image/")) continue;
-      const owned = await ctx.db.query("image_uploads").withIndex("by_storage_id", q => q.eq("storage_id", id)).first();
-      if (owned) continue;
-      matched++;
-      if (!dryRun) await ctx.storage.delete(id);
-    }
-    return { matched, unmatched: ids.size - matched, deleted: dryRun ? 0 : matched };
+    const url = await ctx.storage.getUrl(htmlId);
+    if (!url) throw new Error("Page HTML missing");
+    const hasOwner = async (id: string) => !!await ctx.db.query("image_uploads")
+      .withIndex("by_uuid", q => q.eq("storage_uuid", id)).first();
+    return cleanupImages(ctx.storage, hasOwner, new URL(url).origin, page, uuids, dryRun);
   },
 });
