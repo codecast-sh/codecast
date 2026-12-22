@@ -2477,6 +2477,8 @@ async function refreshEnabledSnippets(config: Record<string, any>): Promise<void
   if (config.orch_enabled) await installOrchestration(true);
   if (config.skills_enabled) await installSkillsSnippet(true);
   await syncHooks(config);
+  // Last: it trusts codecast's Codex hooks as they now stand on disk.
+  await import("./codexHookTrust.js").then((m) => m.syncCodexHookTrust(os.homedir())).catch((err) => console.error(`codex hook trust: ${err instanceof Error ? err.message : String(err)}`));
 }
 
 function uninstallOrchestration(): void {

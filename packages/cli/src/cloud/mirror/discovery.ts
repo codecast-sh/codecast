@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { isCodecastHookCommand, isCodecastOwnedHomePath } from "../../codecastOwned.js";
+import { CODEX_HOOK_APPROVAL_REL, isCodecastHookCommand, isCodecastOwnedHomePath } from "../../codecastOwned.js";
 import type { Config } from "../../config/types.js";
 import type { TouchLedger } from "./ledger.js";
 import { INSTALLABLE_CLIENTS } from "../../remote/agentAuth.js";
@@ -165,7 +165,7 @@ export const CONTEXT_DENYLIST: readonly string[] = [
   ".codex/attachments", ".codex/generated_images", ".codex/visualizations", ".codex/ambient-suggestions",
   ".codex/.codex-global-state.json", ".codex/.codex-global-state.json.bak", ".codex/chrome-native-hosts-v2.json",
   ".codex/realtime-voice-continuity.json", ".grok/sessions", ".grok/active_sessions.json", ".grok/agent_id",
-  ".codex/.personality_migration", ".codex/.sandbox_migration", ".codex/version.json",
+  ".codex/.personality_migration", ".codex/.sandbox_migration", ".codex/version.json", CODEX_HOOK_APPROVAL_REL,
   ".grok/logs", ".grok/memtrace", ".grok/relocations", ".grok/upload_queue", ".grok/models_cache.json",
   ".grok/.metadata_version", ".grok/last-copy.txt", ".grok/grove/pin_gc_orphans.json", ".grok/slash-mru.json", ".grok/tip_cursor.json", ".grok/trusted_folders.toml", ".grok/version.json",
   ".cursor/extensions", ".cursor/projects", ".cursor/chats", ".cursor/ai-tracking", ".cursor/worktrees", ".cursor/snapshots",
