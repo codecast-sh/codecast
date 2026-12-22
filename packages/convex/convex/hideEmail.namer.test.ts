@@ -29,6 +29,17 @@ for (const hide of [false, true]) {
       });
     });
 
+    test("a display name that is the address counts as the address, the way personNameFor reads it", async () => {
+      const w = await hideWorld(hide);
+      await w.t.run(async (ctx) => {
+        await ctx.db.patch(w.mia, { name: MIA } as any);
+        const mia: any = await ctx.db.get(w.mia);
+        expect(await personNamer(ctx, w.max).name(mia)).toBe(calledByTeammate(hide));
+        expect(await personNamer(ctx, w.out).name(mia)).toBe("Teammate");
+        expect(await personNamer(ctx, w.mia).name(mia)).toBe(MIA);
+      });
+    });
+
     test("a person who shows a name or a GitHub username is named without reading any membership", async () => {
       const w = await hideWorld(hide);
       await w.t.run(async (ctx) => {
