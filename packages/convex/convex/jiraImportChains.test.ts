@@ -392,3 +392,13 @@ test("a first request that meets the limit, with no page to go on from, is a pla
   expect({ wait: s.import_wait, error: s.last_error }).toEqual({ wait: undefined, error: expect.stringContaining("429") });
   expect(await importJobs(w)).toHaveLength(0);
 });
+
+test("the import goes on after the wait Jira asked for, and not before", async () => {
+  const w = await world();
+  const a = await w.mk("alpha");
+  paged(3, (_c, p) => p === 1, "600");
+  await holding(async () => { await w.t.action(internal.issueSync.importSource, { source_id: a.source }); });
+  const jobs = (await w.t.run(async (ctx: any) => await ctx.db.system.query("_scheduled_functions").collect())).filter((f: any) => f.name.includes("importSource") && f.state.kind === "pending");
+  expect(jobs).toHaveLength(1);
+  expect(Math.round((jobs[0].scheduledTime - Date.now()) / 1000)).toBe(600);
+});

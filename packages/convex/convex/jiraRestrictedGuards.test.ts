@@ -38,12 +38,12 @@ describe("what a restriction drops from the task's external record, and what it 
     const { w, a, task, row } = await held();
     await w.patch(task._id, { description: "Typed here" });
     const before = (await row()).external;
-    expect(Object.keys(before.from_jira).sort()).toEqual(["description", "labels", "labels_ever", "title", "titles_ever"]);
+    expect(Object.keys(before.from_jira).sort()).toEqual(["description", "descriptions_ever", "labels", "labels_ever", "title", "titles_ever"]);
     tick();
     await w.apply(a.source, secret());
     const after = (await row()).external;
     // The title and the labels were Jira's and went: nothing of them is recorded but the digests that find a copy of them. The description is the person's, and its record stays.
-    expect(Object.keys(after.from_jira ?? {}).sort()).toEqual(["description", "labels_ever", "titles_ever"]);
+    expect(Object.keys(after.from_jira ?? {}).sort()).toEqual(["description", "descriptions_ever", "labels_ever", "titles_ever"]);
     expect(Object.keys(after.seen ?? {}).sort()).toEqual(["assignee", "description", "status"]);
   });
 

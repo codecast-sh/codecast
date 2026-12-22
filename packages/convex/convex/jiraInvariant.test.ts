@@ -52,7 +52,10 @@ const TASK_STATUS: Record<Status, string> = { back: "backlog", todo: "open", pro
 const MOVES: Record<string, Status> = { "10": "back", "11": "todo", "31": "prog", "41": "done" };
 const NOTE = /nn\d+n\d+x/;
 const created = new Set([29, 83, 197]);
-const backlogStart = new Set([29, 197]);
+/** The status a project starts a new issue in, for a task made here: a backlog, or a status counted as in progress. Nobody moved it, so the task stays open. */
+const startsIn: Record<number, Status> = { 29: "back", 197: "back", 83: "prog" };
+/** The tasks whose issue was made but whose read right after the create failed. */
+const madeReadFails = new Set([197]);
 const counts: Record<string, number> = {};
 const count = (k: string, by = 1) => { counts[k] = (counts[k] ?? 0) + by; };
 
@@ -67,7 +70,7 @@ async function run(seed: number, steps: number) {
   let n = 0;
   const jtoken = (kind: string) => { const t = `j${kind}${seed}n${n++}x`; jiraTokens.add(t); return t; };
   const ptoken = (kind: string) => { const t = `p${kind}${seed}n${n++}x`; personTokens.add(t); return t; };
-  const j: Jira = madeHere ? { summary: ptoken("t"), description: "", labels: [], restricted: false, updated: clock, status: backlogStart.has(seed) ? "back" : "todo" } : { summary: jtoken("t"), description: jtoken("d"), labels: [jtoken("l")], restricted: false, updated: clock, status: "todo" };
+  const j: Jira = madeHere ? { summary: ptoken("t"), description: "", labels: [], restricted: false, updated: clock, status: startsIn[seed] ?? "todo" } : { summary: jtoken("t"), description: jtoken("d"), labels: [jtoken("l")], restricted: false, updated: clock, status: "todo" };
   let fail = false;
   // The request of the running operation (a push or a pull) that Jira answers with a rate limit or a refusal: its place among them, and the count so far.
   let refuseNth = 0;
@@ -85,6 +88,9 @@ async function run(seed: number, steps: number) {
   // A push (the one a local edit schedules too) that read the issue while it was restricted and the task not yet: it took the task out at once,
   // with the time Jira gives the issue's last change.
   let sawLevel = false;
+  // The status the issue was made in is still the one Jira holds: nobody moved it, here or there.
+  let startKept = true;
+  let failMadeRead = madeReadFails.has(seed);
   const puts: any[] = [];
   let moves = 0;
   // What Jira held after each write of the push that is running: a read fetched between two of its writes shows one of these.
@@ -104,17 +110,19 @@ async function run(seed: number, steps: number) {
       posted.push(JSON.stringify(c.body));
       return { status: 201, body: { id: `cm${n++}` } };
     }
+    if (c.method === "GET" && c.path === "/rest/api/3/issue/10001" && failMadeRead) { failMadeRead = false; return { status: 500, body: {} }; }
     if (c.method === "GET" && c.path === "/rest/api/3/issue/10001") {
       // Only a push's read asks for the level; the look at the project that posting a comment takes (a retry of it may run in any later step) takes nothing out.
       if (j.restricted && String(c.query.get("fields") ?? "").includes("security")) sawLevel = true;
       return { body: raw() };
     }
     if (c.method === "GET" && c.path === "/rest/api/3/project/10000") return { body: { id: "10000", key: "ENG", issueTypes: [{ id: "10002", name: "Task", subtask: false, hierarchyLevel: 0 }] } };
-    if (c.method === "GET" && c.path.endsWith("/transitions")) return { body: { transitions: [...(backlogStart.has(seed) ? [transition("10", "Backlog", "Backlog", "new")] : []), transition("11", "Back", "To Do", "new"), transition("31", "Start", "In Progress", "indeterminate"), transition("41", "Finish", "Done", "done")] } };
+    if (c.method === "GET" && c.path.endsWith("/transitions")) return { body: { transitions: [...(startsIn[seed] === "back" ? [transition("10", "Backlog", "Backlog", "new")] : []), transition("11", "Back", "To Do", "new"), transition("31", "Start", "In Progress", "indeterminate"), transition("41", "Finish", "Done", "done")] } };
     if (fail && c.method !== "GET") return { status: 429, body: {} };
     if (c.method === "POST" && c.path === "/rest/api/3/issue") { j.updated = clock; return { status: 201, body: { id: "10001", key: "ENG-7" } }; }
     if (c.method === "POST" && c.path.endsWith("/transitions")) {
       j.status = MOVES[c.body.transition.id];
+      startKept = false;
       j.updated = clock + 100;
       moves++;
       mid.push({ ...j, labels: [...j.labels] });
@@ -170,14 +178,15 @@ async function run(seed: number, steps: number) {
     count("runs from a task made here");
   } else await w.apply(a.source, raw());
   const [{ _id: id }] = await w.tasks();
-  if (backlogStart.has(seed)) {
-    // The first read of an issue made from a task that nobody moved: it starts in the workflow's backlog, which is no move of anyone's.
+  if (startsIn[seed]) {
+    // The first read of an issue made from a task that nobody moved: it starts in the workflow's first status (a backlog, or one counted as in
+    // progress), which is no move of anyone's. The read right after the create may have failed too, and the first read then records it.
     clock += 1000;
     setSystemTime(clock);
     await w.apply(a.source, raw());
     const first = await w.task(id);
-    if (first.status !== "open") throw new Error(`seed ${seed}: the open task became ${first.status} at the first read of its issue`);
-    count("f: first reads of a backlog start checked");
+    if (first.status !== "open") throw new Error(`seed ${seed}: the open task became ${first.status} at the first read of its issue (${startsIn[seed]})`);
+    count("f: first reads of a start in another status checked");
   }
   const snapshots: Jira[] = [{ ...j, labels: [...j.labels] }];
   const row = () => w.task(id);
@@ -300,8 +309,15 @@ async function run(seed: number, steps: number) {
       const task = await row();
       const which = r.below(6);
       if (which >= 4) { const st = (["open", "in_progress", "done"] as const)[r.below(3)]; await edit("status", st); statusOurs = true; count("status edits here"); }
-      else if (which === 0) { const t = ptoken("t"); await edit("title", t); lastLocal.title = t; }
-      else if (which === 1) { const t = ptoken("d"); await edit("description", t); lastLocal.description = t; }
+      else if (which === 0 || which === 1) {
+        const [field, key] = which === 0 ? (["title", "summary"] as const) : (["description", "description"] as const);
+        // Now and then, while the task is not held, a person puts back a text Jira had earlier (an undo): it is Jira's whoever typed it last, and goes with a level.
+        const earlier = snapshots.map((x) => x[key]).filter((x) => jiraTokens.has(x));
+        const back = earlier.length > 0 && !modelRestricted && r.chance(0.35) ? earlier[r.below(earlier.length)] : undefined;
+        const t = back ?? ptoken(which === 0 ? "t" : "d");
+        await edit(field, t);
+        if (back) { delete lastLocal[field]; count(`${field}s put back to a text of Jira's`); } else lastLocal[field] = t;
+      }
       else if (which === 2) { const t = ptoken("l"); await edit("labels", [...(task.labels ?? []), t]); lastLocal[`label ${t}`] = t; }
       else if (which === 3 && (task.labels ?? []).length > 0) {
         const gone = (task.labels as string[])[r.below(task.labels.length)];
@@ -313,7 +329,7 @@ async function run(seed: number, steps: number) {
     } else if (pick < 26) {
       op = "jira edit";
       const which = r.below(4);
-      if (which === 3) { const to = (["todo", "prog", "done"] as const).filter((x) => x !== j.status); j.status = to[r.below(to.length)]; count("status moves in Jira"); }
+      if (which === 3) { const to = (["todo", "prog", "done"] as const).filter((x) => x !== j.status); j.status = to[r.below(to.length)]; startKept = false; count("status moves in Jira"); }
       else if (which === 0) j.summary = jtoken("t");
       else if (which === 1) j.description = jtoken("d");
       else if (r.chance(0.7) || j.labels.length === 0) j.labels = [...j.labels, jtoken("l")];
@@ -442,10 +458,10 @@ async function run(seed: number, steps: number) {
       if (out?.skipped) count(`reads skipped (${out.skipped})`);
       // (f) the status of a task nobody here edited is Jira's after a read of the issue as it stands.
       const now = await row();
-      if (!late && !out?.skipped && !statusOurs && !j.restricted && !now.external.restricted && j.status === "back") {
-        // A task made here, open, whose issue starts in a backlog status: nobody moved either, so the first read leaves it open.
-        count("f: reads of a backlog start checked");
-        if (now.status !== "open") throw new Error(`seed ${seed} step ${step}: the open task became ${now.status} after a read of the backlog status its issue started in`);
+      if (!late && !out?.skipped && !statusOurs && !j.restricted && !now.external.restricted && startsIn[seed] && startKept && j.status === startsIn[seed]) {
+        // A task made here, open, whose issue starts in a backlog or an in-progress status: nobody moved either, so the first read leaves it open.
+        count("f: reads of a start in another status checked");
+        if (now.status !== "open") throw new Error(`seed ${seed} step ${step}: the open task became ${now.status} after a read of the status its issue started in`);
       } else if (!late && !out?.skipped && !statusOurs && !j.restricted && !now.external.restricted) {
         count("f: reads of the status checked");
         if (now.status !== TASK_STATUS[j.status]) throw new Error(`seed ${seed} step ${step}: the status ${now.status} here after a read of ${j.status} in Jira that nobody here edited`);
@@ -568,7 +584,7 @@ async function run(seed: number, steps: number) {
   const same = (x: string[] | undefined, y: string[]) => [...(x ?? [])].sort().join(" ") === [...y].sort().join(" ");
   if (end.title !== j.summary) throw new Error(`seed ${seed}: the title ${end.title} here and ${j.summary} in Jira differ for good`);
   if ((end.description ?? "") !== j.description) throw new Error(`seed ${seed}: the description ${end.description} here and ${j.description} in Jira differ for good`);
-  const backlogLeft = j.status === "back" && end.status === "open";
+  const backlogLeft = !!startsIn[seed] && startKept && j.status === startsIn[seed] && end.status === "open";
   if (end.status !== TASK_STATUS[j.status] && !backlogLeft && !end.external.last_error) throw new Error(`seed ${seed}: the status ${end.status} here and ${j.status} in Jira differ for good, and no note says why`);
   if (end.status !== TASK_STATUS[j.status] && !backlogLeft) count("runs that ended with a note on the status");
   if (!same(end.labels, j.labels)) throw new Error(`seed ${seed}: the labels ${JSON.stringify(end.labels)} here and ${JSON.stringify(j.labels)} in Jira differ for good`);
@@ -599,7 +615,9 @@ test("random steps keep the four promises, over several runs", async () => {
   expect(counts["h: titles typed after a half push checked"]).toBeGreaterThan(0);
   expect(counts["k: older reads checked"]).toBeGreaterThan(0);
   expect(counts["unanswered writes"]).toBeGreaterThan(2);
-  expect(counts["f: first reads of a backlog start checked"]).toBe(2);
+  expect(counts["titles put back to a text of Jira's"]).toBeGreaterThan(0);
+  expect(counts["descriptions put back to a text of Jira's"]).toBeGreaterThan(0);
+  expect(counts["f: first reads of a start in another status checked"]).toBe(3);
   expect(counts["notes written while restricted"]).toBeGreaterThan(3);
   expect(counts["comments asked while restricted"]).toBeGreaterThan(3);
   expect(counts["comments asked that reached Jira"]).toBeGreaterThan(10);

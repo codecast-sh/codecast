@@ -4,7 +4,7 @@ import { internal } from "./_generated/api";
 import { adf, alive, fakeJira, issue } from "./lib/issueProviders/jira.testkit";
 import { KEY, NOW, jt, world } from "./jira.world.testkit";
 import { settle } from "./jira.settle.testkit";
-import { SECRET, deliver, held, jira, open, tick } from "./jiraLift.testkit";
+import { LEVEL, SECRET, deliver, edit, held, jira, open, push, tick } from "./jiraLift.testkit";
 
 const realFetch = globalThis.fetch;
 let log: ReturnType<typeof spyOn>;
@@ -130,4 +130,83 @@ test("a label added in Jira that nobody read, when a push of the labels went out
   // The read of that same state: the push replaced nothing, so it is news.
   await w.apply(a.source, open({ labels: ["hr", "later"], updated: j.f.updated }));
   expect([...((await row()).labels ?? [])].sort()).toEqual(["hr", "later"]);
+});
+
+/** A task made here, open, whose issue Jira creates in `first` status and with `lead` as its assignee; the read right after the create answers or fails. */
+async function made(first: { id: string; name: string; key: string }, o: { lead?: any; readFails?: boolean } = {}) {
+  const w = await world();
+  const a = await w.mk("alpha");
+  setSystemTime(NOW);
+  const id = await w.local(a, { status: "open" });
+  if (o.lead) await w.person(a, "Lead", "lead@example.com");
+  const status = { id: first.id, name: first.name, statusCategory: { key: first.key } };
+  let reads = 0;
+  const fake = fakeJira(alive((c) => {
+    if (c.path === "/rest/api/3/project/10000") return { body: { id: "10000", key: "ENG", issueTypes: [{ id: "1", name: "Task", subtask: false, hierarchyLevel: 0 }] } };
+    // The issue is made at NOW, and the link comes half a second later.
+    if (c.method === "POST" && c.path === "/rest/api/3/issue") { setSystemTime(NOW + 500); return { status: 201, body: { id: "10001", key: "ENG-7" } }; }
+    if (c.method === "GET" && c.path === "/rest/api/3/issue/10001") {
+      if (o.readFails && reads++ === 0) return { status: 500, body: {} };
+      return { body: { id: "10001", key: "ENG-7", fields: { status, assignee: o.lead ?? null, updated: jt(NOW) } } };
+    }
+    if (c.method === "GET" && c.path.endsWith("/transitions")) return { body: { transitions: [] } };
+    return undefined;
+  }));
+  globalThis.fetch = fake.fetch;
+  await w.t.action(internal.issueSync.pushNewTask, { task_id: id });
+  await settle();
+  tick();
+  // The first read is the issue as it was made (a reconcile or a delivery that came before anything changed).
+  const read = (fields: any = {}) => w.apply(a.source, issue({}, { description: null, status, assignee: o.lead ?? null, updated: jt(NOW), ...fields }));
+  return { w, a, id, read };
+}
+const START = { first: { id: "1", name: "Backlog", key: "new" }, going: { id: "3", name: "In Progress", key: "indeterminate" } };
+const DONE = { id: "20", name: "Done", statusCategory: { key: "done" } };
+const LEAD = { accountId: "lead-1", displayName: "Project Lead", emailAddress: "lead@example.com" };
+
+for (const [name, first] of [["backlog", START.first], ["in progress", START.going]] as const) for (const readFails of [false, true]) {
+  test(`an open task whose issue starts in ${name}${readFails ? ", the read after the create failing," : ""} stays open at the first read, and a move in Jira after it moves the task`, async () => {
+    const { w, id, read } = await made(first, { readFails });
+    await read();
+    expect((await w.task(id)).status).toBe("open");
+    tick();
+    await read({ status: DONE, updated: jt(Date.now()) });
+    expect((await w.task(id)).status).toBe("done");
+  });
+}
+
+for (const readFails of [false, true]) test(`a project that gives a new issue its lead as assignee${readFails ? ", the read after the create failing," : ""} leaves the task unassigned at the first read`, async () => {
+  const { w, id, read } = await made(START.first, { lead: LEAD, readFails });
+  // The first read comes after the link (a reconcile a minute later), and Jira has changed nothing.
+  await read({ updated: jt(Date.now()) });
+  expect((await w.task(id)).assignee).toBeUndefined();
+});
+
+test("a push that finds the level before any read keeps Jira's time for it, so the read that lifts the level a little later is not taken for an older one", async () => {
+  const { w, a, task, row } = await held();
+  const level = Date.now() + 60_000;
+  const j = jira({ summary: SECRET, description: adf("The details"), labels: ["hr"], security: LEVEL, updated: jt(level) });
+  await edit(w, a, task._id, "title", "Mine");
+  // Our clock runs well past the time Jira gave the issue's last change.
+  tick(600_000);
+  await push(w, task._id, ["title"]);
+  expect((await row()).external.restricted).toBe(true);
+  expect((await row()).external.restricted_at).toBe(level);
+  expect(j.puts).toHaveLength(0);
+  // Jira lifts the level at a time after the one it found and before our clock.
+  await w.apply(a.source, open({ updated: jt(level + 120_000) }));
+  expect((await row()).external.restricted).toBeUndefined();
+});
+
+test("a read of the same time as one fetched before the push ended, that still shows what the push replaced, is not news: the record of it stays through reads", async () => {
+  const { w, a, task, row } = await held();
+  const j = jira({ summary: SECRET, description: adf("The details"), labels: ["hr"] });
+  await edit(w, a, task._id, "title", "New title");
+  tick();
+  await push(w, task._id, ["title"]);
+  expect(j.f.summary).toBe("New title");
+  // A read of the issue after the push, of the same time as a read fetched before the push ended that still shows what it replaced.
+  await w.apply(a.source, open({ summary: "New title", updated: j.f.updated }));
+  await w.apply(a.source, open({ summary: SECRET, updated: j.f.updated }));
+  expect((await row()).title).toBe("New title");
 });
