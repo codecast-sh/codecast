@@ -74,6 +74,7 @@ import { PoolReads, poolUsageOverlay } from "./accountPool";
 import { deliverSessionNotificationToParties } from "./lib/sessionNotify";
 import { canOwnerOrTeamAccess } from "./privacy";
 import { recoveryFleet } from "./lib/hostRecovery";
+import { claimRecoveryPass } from "./lib/recoveryPass";
 import { withSafetyBlock, describeDecision, peggedWindowLabel, oauthApprovalCode, fleetModels, DAEMON_COMMAND_TTL_MS, isUsageExhausted, exhaustedLabel, peggedWindow, formatCountdown, standingLabel } from "@codecast/shared/contracts";
 import { spendCapsOf } from "./lib/spendCaps";
 import { runsOnClaudeProfile } from "./sessionLaunch";
@@ -1287,7 +1288,7 @@ export const throttleContinueCheck = internalMutation({
         // and lands on its exhausted branch, booked at the next known reset,
         // or on a switch where one is allowed.
         await writeState({ limit_probe: undefined, throttle_check_at: undefined });
-        await ctx.scheduler.runAfter(0, internal.accountSwitch.autoSwitchCheck, { user_id: args.user_id });
+        await ctx.scheduler.runAfter(0, internal.accountSwitch.autoSwitchCheck, { user_id: args.user_id, due_at: now });
         return { acted: "probe_reparked", dismissed, probe: probe.conversation_id };
       }
       if (step.step === "settling") {
@@ -1728,17 +1729,27 @@ export const switchAheadCheck = internalMutation({
  */
 export const autoSwitchCheck = internalMutation({
   // device_id: the pass for one cloud host on its own fleet store
-  // (recoveryFleet). The person's pass hands each such host a pass of its own
-  // and leaves those hosts' Claude parks to it.
-  args: { user_id: v.id("users"), device_id: v.optional(v.string()) },
+  // (recoveryFleet). The person's pass hands each such host that has parks a
+  // pass of its own and leaves those hosts' Claude parks to it.
+  // due_at: when an event-driven check came due; one pass covers every check
+  // due before it (claimRecoveryPass).
+  args: { user_id: v.id("users"), device_id: v.optional(v.string()), due_at: v.optional(v.number()) },
   handler: async (ctx, args) => {
     const now = Date.now();
+    if (!(await claimRecoveryPass(ctx, args, now))) return { acted: "covered" };
     const { online, primary: laptop } = await listOnlineDevices(ctx, args.user_id, now);
     const ownFleetHosts = new Set(online.filter(runsOwnFleet).map((d) => d.device_id));
     const hostPass = !!args.device_id;
+    const listedAll = await listBlockedConversations(ctx, args.user_id, false);
     if (!hostPass) {
-      for (const device_id of ownFleetHosts) {
-        await ctx.scheduler.runAfter(0, internal.accountSwitch.autoSwitchCheck, { user_id: args.user_id, device_id });
+      // Only a host with something to recover, or an ended incident to clear
+      // off its row, needs a pass: one for each of 15 idle hosts on every park
+      // was most of the scheduler's work in the 2026-12-21 backlog.
+      const parkedOn = new Set([...listedAll.blocked, ...listedAll.skipped].filter((c) => c.agent_type !== "codex").map((c) => c.owner_device_id));
+      for (const { device_id, cc_auto_switch_state: host } of online) {
+        if (!ownFleetHosts.has(device_id)) continue;
+        if (!parkedOn.has(device_id) && !host?.exhausted_at && host?.last_decision?.kind !== "propose") continue;
+        await ctx.scheduler.runAfter(0, internal.accountSwitch.autoSwitchCheck, { user_id: args.user_id, device_id, due_at: now });
       }
     }
     // Every re-check this pass books is for the same machine.
@@ -1780,7 +1791,6 @@ export const autoSwitchCheck = internalMutation({
       c.agent_type !== "codex" && !!c.owner_device_id && ownFleetHosts.has(c.owner_device_id)
         ? c.owner_device_id === args.device_id
         : !hostPass;
-    const listedAll = await listBlockedConversations(ctx, args.user_id, false);
     const listed = { blocked: listedAll.blocked.filter(inThisPass), skipped: listedAll.skipped.filter(inThisPass) };
     // A worker stopped on a limit is evidence about the account, and its
     // parent is the session to recover (workerParks): the parent stands in
@@ -1815,7 +1825,10 @@ export const autoSwitchCheck = internalMutation({
     // (2026-11-21). Otherwise, with switching on, it moves alone onto an
     // account whose meter proves room on that model (pinModelLimitParks); with
     // none, it waits for its reset or a model change on its card.
-    const split = await splitModelLimitParks(ctx, limitBlocked.filter((c) => c.agent_type !== "codex"), await runningClaudeModels(ctx, args.user_id, now));
+    // The models come from the busiest sessions, whose writes fail this commit,
+    // so they are read only when a park needs them.
+    const claudeParks = limitBlocked.filter((c) => c.agent_type !== "codex");
+    const split = await splitModelLimitParks(ctx, claudeParks, claudeParks.length ? await runningClaudeModels(ctx, args.user_id, now) : []);
     const claudeLimit = split.fleet;
     const pinned = allowSwitch ? await pinModelLimitParks(ctx, args.user_id, { parks: split.minority, online, primary, now }) : [];
     const authParks = blocked.filter((c) => c.pending_api_error_kind === "auth" && recentEnough(c) &&
