@@ -131,7 +131,7 @@ describe("the account a review ran under", () => {
   test("goes to the person whose machine ran it, and everyone else reads the machine", async () => {
     const w = await hideWorld(true);
     await w.t.run(async (ctx) => {
-      await ctx.db.insert("devices", { user_id: w.mia, device_id: "mia-mac", last_seen: Date.now() } as any);
+      await ctx.db.insert("devices", { user_id: w.mia, device_id: "mia-mac", last_seen: Date.now(), cc_accounts: { active_email: MIA, profiles: [{ name: "mia.cole", email: MIA, token: { expires_at: Date.now() + 1e9 } }] } } as any);
       await ctx.db.insert("devices", { user_id: w.max, device_id: "max-box", last_seen: Date.now() } as any);
     });
     const run = { account: MIA, claim_device: "mia-mac" };
