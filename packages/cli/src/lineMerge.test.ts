@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { extractSessionTrailer, splitSessionTrailer } from "@codecast/shared/blame";
-import { checksGreen, defaultExec, fetchOrigin, landedSha, mergeBranch, mergePullRequest, runMergeStep, squashBody, type Exec, type MergeCheck } from "./lineMerge";
+import { checksGreen, defaultExec, fetchOrigin, landedSha, mergeBranch, mergePullRequest, runMergeStep, squashBody, undoneChanges, type Exec, type MergeCheck } from "./lineMerge";
 
 // The line's merge step (the-line.md L12), driven with a scripted git/gh and
 // a scripted server: what it merges, what it leaves to a person, and that a
@@ -282,6 +282,149 @@ describe("mergeBranch", () => {
       expect(reason).toContain("old.txt from ");
       expect(r.git(r.origin, "rev-parse", "main")).toBe(main);
     } finally { r.done(); }
+  });
+
+  // ct-116574: deleting a backfill 4a5ade60a had added also took its two lines out of Convex's generated api.d.ts, which
+  // set that file back to its exact earlier content, and Land refused the change three times.
+  describe("a Convex module that landed recently, with its lines in the generated api.d.ts", () => {
+    const API = "convex/_generated/api.d.ts";
+    const moduleFile = (name: string) => `convex/${name}.ts`;
+    const api = (names: string[], header = "/* eslint-disable */") => [header,
+      ...names.map((n) => `import type * as ${n.replace("/", "_")} from "../${n}.js";`),
+      "declare const fullApi: ApiFromModules<{",
+      ...names.map((n) => `  ${n.includes("/") ? `"${n}"` : n}: typeof ${n.replace("/", "_")};`),
+      "}>;", ""].join("\n");
+    type Files = Record<string, string | null>;
+    /** `files` (null deletes) as one commit in `work`. */
+    const change = (r: ReturnType<typeof gitRepo>, files: Files, message: string) => {
+      for (const [file, text] of Object.entries(files)) {
+        if (text === null) { r.git(r.work, "rm", "-q", file); continue; }
+        mkdirSync(dirname(join(r.work, file)), { recursive: true });
+        writeFileSync(join(r.work, file), text);
+        r.git(r.work, "add", file);
+      }
+      r.git(r.work, "commit", "-q", "-m", message);
+      return r.git(r.work, "rev-parse", "HEAD");
+    };
+    const land = (r: ReturnType<typeof gitRepo>, files: Files, message: string) => {
+      const sha = change(r, files, message);
+      r.git(r.work, "push", "-q", "origin", "HEAD:main");
+      return sha;
+    };
+    /** Everything on `b` as one commit on the default branch's head, its tree as it was: what a stale tree lands. */
+    const squashOntoMain = (r: ReturnType<typeof gitRepo>) => {
+      r.git(r.work, "fetch", "-q", "origin");
+      r.git(r.work, "reset", "-q", "--soft", "origin/main");
+      r.git(r.work, "commit", "-q", "-m", "fix: b, squashed");
+    };
+    const merge = (r: ReturnType<typeof gitRepo>) => {
+      r.git(r.work, "push", "-q", "-f", "origin", "b");
+      return mergeBranch({ cwd: r.work, branch: "b", into: "main", pr_url: null });
+    };
+    const expectHeld = (r: ReturnType<typeof gitRepo>, ...named: string[]) => {
+      const main = r.git(r.origin, "rev-parse", "main");
+      const out = merge(r);
+      expect(out.kind).toBe("left");
+      for (const n of named) expect(out.kind === "left" ? out.reason : "").toContain(n);
+      expect(r.git(r.origin, "rev-parse", "main")).toBe(main);
+    };
+    /** Main holds `users`; `b` starts here unless a test lands more first. */
+    const withApi = () => {
+      const r = gitRepo();
+      land(r, { [moduleFile("users")]: "users\n", [API]: api(["users"]) }, "add users");
+      return r;
+    };
+    const branch = (r: ReturnType<typeof gitRepo>) => r.git(r.work, "checkout", "-q", "-b", "b");
+    const onMain = (r: ReturnType<typeof gitRepo>) => r.git(r.work, "checkout", "-q", "-B", "side", "origin/main");
+
+    test("a branch that deletes the modules and only their generated lines lands", () => {
+      const r = withApi();
+      try {
+        land(r, { [moduleFile("backfill")]: "backfill\n", [moduleFile("lib/walk")]: "walk\n", [API]: api(["backfill", "users", "lib/walk"]), "docs.md": "docs\n" }, "add backfill");
+        branch(r);
+        change(r, { [moduleFile("backfill")]: null, [moduleFile("lib/walk")]: null, [API]: api(["users"]) }, "backfill is done");
+        expect(merge(r).kind).toBe("merged");
+        expect(r.git(r.origin, "ls-tree", "-r", "--name-only", "main").split("\n")).toEqual(["a.txt", API, moduleFile("users"), "docs.md"]);
+      } finally { r.done(); }
+    });
+
+    test("a stale tree that drops someone else's module and its generated lines is held, whether its commits are read or squashed away", () => {
+      const r = withApi();
+      try {
+        branch(r);
+        const head = change(r, { "b.txt": "fix\n" }, "fix: b");
+        onMain(r);
+        const theirs = land(r, { [moduleFile("theirs")]: "theirs\n", [API]: api(["theirs", "users"]) }, "add theirs");
+        r.git(r.work, "checkout", "-q", "b");
+        squashOntoMain(r);
+        const landing = r.git(r.work, "rev-parse", "HEAD");
+        const held = [{ file: API, commit: theirs }, { file: moduleFile("theirs"), commit: theirs }];
+        expect(undoneChanges(defaultExec, r.work, theirs, landing, { head })).toEqual(held);
+        expect(undoneChanges(defaultExec, r.work, theirs, landing)).toEqual(held);
+        expectHeld(r, `${API} from `, `${moduleFile("theirs")} from `);
+      } finally { r.done(); }
+    });
+
+    test("a landing that keeps main's other work is held with both files named when the branch's own commits never deleted the module", () => {
+      const r = withApi();
+      try {
+        branch(r);
+        const head = change(r, { "b.txt": "fix\n" }, "fix: b");
+        onMain(r);
+        const theirs = land(r, { [moduleFile("theirs")]: "theirs\n", [API]: api(["theirs", "users"]), "docs.md": "docs\n" }, "add theirs");
+        const landing = change(r, { [moduleFile("theirs")]: null, [API]: api(["users"]), "b.txt": "fix\n" }, "fix: b, landed");
+        expect(undoneChanges(defaultExec, r.work, theirs, landing, { head })).toEqual([{ file: API, commit: theirs }, { file: moduleFile("theirs"), commit: theirs }]);
+      } finally { r.done(); }
+    });
+
+    test("a branch that deletes its own module is held when its generated file also loses another module's lines", () => {
+      const r = withApi();
+      try {
+        land(r, { [moduleFile("backfill")]: "backfill\n", [API]: api(["backfill", "users"]), "docs.md": "docs\n" }, "add backfill");
+        land(r, { [moduleFile("theirs")]: "theirs\n", [API]: api(["backfill", "theirs", "users"]), "docs.md": "docs\nmore\n" }, "add theirs");
+        branch(r);
+        change(r, { [moduleFile("backfill")]: null, [API]: api(["users"]) }, "backfill is done");
+        expectHeld(r, `${API} from `);
+      } finally { r.done(); }
+    });
+
+    test("the same, where the stale tree drops the other module's file too", () => {
+      const r = withApi();
+      try {
+        land(r, { [moduleFile("backfill")]: "backfill\n", [API]: api(["backfill", "users"]), "docs.md": "docs\n" }, "add backfill");
+        branch(r);
+        change(r, { [moduleFile("backfill")]: null, [API]: api(["users"]) }, "backfill is done");
+        onMain(r);
+        land(r, { [moduleFile("theirs")]: "theirs\n", [API]: api(["backfill", "theirs", "users"]) }, "add theirs");
+        r.git(r.work, "checkout", "-q", "b");
+        squashOntoMain(r);
+        expectHeld(r, `${API} from `, `${moduleFile("theirs")} from `);
+      } finally { r.done(); }
+    });
+
+    test("a stale tree that deletes its own module and drops a file main added since is held", () => {
+      const r = withApi();
+      try {
+        land(r, { [moduleFile("backfill")]: "backfill\n", [API]: api(["backfill", "users"]), "docs.md": "docs\n" }, "add backfill");
+        branch(r);
+        change(r, { [moduleFile("backfill")]: null, [API]: api(["users"]) }, "backfill is done");
+        onMain(r);
+        land(r, { "notes.md": "notes\n" }, "add notes");
+        r.git(r.work, "checkout", "-q", "b");
+        squashOntoMain(r);
+        expectHeld(r, `${API} from `, "notes.md from ");
+      } finally { r.done(); }
+    });
+
+    test("a generated file with any other change set back is held, though the branch deleted the module", () => {
+      const r = withApi();
+      try {
+        land(r, { [moduleFile("backfill")]: "backfill\n", [API]: api(["backfill", "users"], "/* eslint-disable */ // codegen 2"), "docs.md": "docs\n" }, "add backfill, new codegen");
+        branch(r);
+        change(r, { [moduleFile("backfill")]: null, [API]: api(["users"]) }, "backfill is done");
+        expectHeld(r, `${API} from `);
+      } finally { r.done(); }
+    });
   });
 
   test("a branch whose files the default branch also changed is left, naming them, and nothing is pushed", () => {
