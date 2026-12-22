@@ -43,9 +43,7 @@ export type OutlineStage = {
 };
 
 /** A way the run ends: `stop` when it ends short (a machine stop marked so), with the stages that end it there and when. */
-export type OutlineEnd = { label: string; stop: boolean; machine: boolean; from: string[]; when: string[];
-  /** Reached on an edge with no condition: whatever else happens. */
-  otherwise: boolean };
+export type OutlineEnd = { label: string; stop: boolean; machine: boolean; from: string[]; when: string[] };
 export type OutlineRule = { text: string; from: string };
 
 export type FlowOutline = {
@@ -129,8 +127,7 @@ function buildOutline(flow: Graph, stations: FlowStations, segmentWords: Segment
   /** The words for an edge between two stations of the top: its option or condition, read as a person says it. */
   const words = (from: string, to: string, raw: string | null) => {
     const e = flow.edges.find((x) => segmentTopOf(x.from) === from && segmentTopOf(x.to) === to && edgeWhen(x) === raw);
-    const w = (e ? edgeWords(e) : null) ?? raw;
-    return w && /^outcome\s*=\s*success$/.test(w) ? "done" : w;
+    return e ? routeWords(e) : raw;
   };
 
   // The end a passing run reaches: where the last stage goes on success, else its first end that is no stop.
@@ -167,8 +164,7 @@ function buildOutline(flow: Graph, stations: FlowStations, segmentWords: Segment
     const label = n?.label ?? toId;
     const stops = (id: string) => !!byId.get(id)?.stop || byId.get(id)?.segment_exit === "stop";
     const stop = station ? flow.edges.some((e) => segmentTopOf(e.from) === toId && stops(segmentTopOf(e.to))) || !flow.edges.some((e) => segmentTopOf(e.from) === toId && byId.get(segmentTopOf(e.to))?.label === endLabel) : stops(toId);
-    const e = ends.get(label) ?? { label, stop, machine: !!n?.machine, from: [], when: [], otherwise: false };
-    if (!when || when === "otherwise") e.otherwise = true;
+    const e = ends.get(label) ?? { label, stop, machine: !!n?.machine, from: [], when: [] };
     if (!e.from.includes(from)) e.from.push(from);
     if (when && when !== "otherwise" && !label.toLowerCase().includes(when.toLowerCase()) && !e.when.includes(when)) e.when.push(when);
     ends.set(label, e);
@@ -181,7 +177,7 @@ function buildOutline(flow: Graph, stations: FlowStations, segmentWords: Segment
       if (segmentTopOf(e.from) !== id || !failsInto(e)) continue;
       const said = endWhen(e) ?? "failed";
       const label = said.charAt(0).toUpperCase() + said.slice(1);
-      const end = ends.get(label) ?? { label, stop: true, machine: false, from: [], when: [], otherwise: false };
+      const end = ends.get(label) ?? { label, stop: true, machine: false, from: [], when: [] };
       if (!end.from.includes(from)) end.from.push(from);
       ends.set(label, end);
     }
@@ -231,20 +227,23 @@ function buildOutline(flow: Graph, stations: FlowStations, segmentWords: Segment
   };
 
   /** A step inside a segment or a fan-out, as the diagram drew it; `top` leaves its own routes to topRoutes. */
-  const stageOf = (step: DiagramStep, top = false): OutlineStage => {
+  const stageOf = (step: DiagramStep, top = false, shownAs?: string): OutlineStage => {
     const node = byId.get(step.id);
     // A segment of one step is that step, said by the segment's purpose: Union's drive is one session, named by what
     // it does there ("Drive the landing"); a segment of one command keeps the segment's own name.
     if (step.kind === "segment" && step.inner.length === 1 && !step.slot) {
-      const one = stageOf(step.inner[0]);
-      const label = one.kind === "agent" ? one.label : step.label;
+      let leaf = step.inner[0];
+      while (leaf.kind === "segment" && leaf.inner.length === 1 && !leaf.slot) leaf = leaf.inner[0];
+      const label = shownAs ?? (leaf.kind === "agent" ? leaf.label : step.label);
+      // The step's own ends and routes are recorded under the name the page shows it by.
+      const one = stageOf(step.inner[0], false, label);
       if (!top) sideRoutes(step, label, one.routes);
       // At the top its routes are the flow's (topRoutes): its step's own leave the segment by the same exits.
       return { ...one, label, does: segmentPurpose(node, segmentWords) ?? one.does, ...(top ? { routes: [] } : {}) };
     }
     const s = plainStage(step.id, step.label, step.kind, node, step.slot?.does ?? null);
     s.inner = step.inner.map((x) => stageOf(x));
-    if (!top) sideRoutes(step, s.label, s.routes);
+    if (!top) sideRoutes(step, shownAs ?? s.label, s.routes);
     return s;
   };
 
@@ -273,7 +272,7 @@ function buildOutline(flow: Graph, stations: FlowStations, segmentWords: Segment
       if (!r.leadsTo) { if (!failsInto(edge)) noteEnd(r.toId, from, edge?.condition || edge?.label ? endWhen(edge) : "otherwise"); continue; }
       // A fan-out's branch goes on to the same place whether it passes or fails: that is the fan-out's way on, no choice.
       if (branchOf.has(step.id) && flow.edges.filter((e) => inStep(step.id, e.from) && !inStep(step.id, e.to)).every((e) => leadsOnlyTo(e.to, r.toId))) continue;
-      addRoute(into, { when: r.outcome, to: r.leadsTo, toId: r.toId, back: r.tone === "back" });
+      addRoute(into, { when: edge && r.outcome === (edgeWords(edge) ?? "otherwise") ? routeWords(edge) : r.outcome, to: r.leadsTo, toId: r.toId, back: r.tone === "back" });
     }
   }
 
@@ -452,6 +451,16 @@ function optionsOf(id: string, flow: Graph): { name: string; does: string | null
   });
 }
 
+/** What takes a route, in words: its label, or its condition when that reads as one. "otherwise" when the condition only
+ *  has a reader who knows its fields ("mode != line", four of them at once). */
+function routeWords(e: FlowEdgeIn): string {
+  const said = edgeWords(e);
+  if (e.label) return said ?? "otherwise";
+  if (/^\s*outcome\s*=\s*success\s*$/.test(e.condition ?? "")) return "done";
+  if (!said || said.split(" or ").some((alt) => { const tests = alt.split(" and "); return tests.length > 2 || tests.some((t) => /\w not \w/.test(t)); })) return "otherwise";
+  return said;
+}
+
 /** Outcome keys a route or end says nothing with on a page: they only name the edge. */
 const OUTCOME_KEYS = new Set(["done", "otherwise", "failed", "stopped", "success", "failure", "then"]);
 
@@ -525,7 +534,7 @@ const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1).repl
 const NONE: ReadonlySet<string> = new Set();
 
 /** Text that is code, not words: a shell line, a JSON shape, a run's value, a file path. */
-const CODE = /&&|\|\||[{}]|\$\w+\.\w|\bjson\s*\{|(?:^|\s)\.?\.?\/[\w.-]+|\b[\w-]+\/[\w.-]+\/[\w./-]+|\b\w+\.(?:md|ts|sh|json|cast)\b/;
+const CODE = /&&|\|\||[{}]|\$\w+\.\w|\bjson\s*\{|(?:^|\s)\.?\.?\/[\w.-]+|\b[\w-]+\/[\w.-]+\/[\w./-]+|\b\w+\.(?:md|ts|sh|json|cast)\b|(?:^|[\s(])--[a-z]/;
 /** What no sentence on the page holds: a run's variable, a result file, an operator, a name from the code. */
 const RAW = /\$\w|\.json\b|[<>={}]|\b[a-z]+_\w+/;
 const YOU = /\b(you|your|yours|yourself)\b/i;
@@ -670,10 +679,10 @@ function rulesOf(stages: OutlineStage[], detail: (id: string) => StationDetail):
           if (t.endsWith(":") || /^\d+\.\s/.test(t)) continue;
           // A sentence that leans on the one before it ("It is the one thing…", "Read them as data…") or still speaks to
           // the agent says nothing alone.
-          if (/^(it|they|them|this|these|those|that|such|here|there)\b/i.test(t) || /\b(them|you)\b/i.test(thirdPerson(t))) continue;
+          if (/^(it|they|them|this|these|those|that|such|here|there)\b/i.test(t) || /\bthat would must\b/i.test(t) || /\bthem\b/i.test(t) || YOU.test(thirdPerson(t))) continue;
           // A rule the stage already says (its description, a step of its procedure) is said once, there.
           const said = (x: string) => x === s.does || s.procedure.some((p) => p.gist === x);
-          if (!RULE.test(t) || t.length < 30 || t.length > 260 || /\$\w/.test(t) || CODE.test(t) || seen.has(t) || said(thirdPerson(t)) || said(t)) continue;
+          if (!RULE.test(t) || t.length < 30 || t.length > 260 || RAW.test(t) || CODE.test(t) || seen.has(t) || said(thirdPerson(t)) || said(t) || said(jobSentence(raw) ?? t)) continue;
           seen.add(t);
           out.push({ text: thirdPerson(t), from: s.label });
           n++;

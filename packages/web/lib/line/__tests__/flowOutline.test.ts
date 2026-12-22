@@ -37,8 +37,12 @@ describe("flowOutline", () => {
     const raw: string[] = [];
     for (const f of SHIPPED_FLOWS) {
       const o = shippedOutline(f);
-      const said = [...everyStage(o).flatMap((s) => [s.does, ...s.routes.map((r: any) => r.when)]), ...o.ends.flatMap((e) => [e.label, ...e.when]), ...o.ways.map((w) => w.when)];
-      for (const x of said) if (x && /\$\w|\.json\b|\.cast\b|[<>={}]/.test(x)) raw.push(`${f.slug}: ${x}`);
+      const said = [...everyStage(o).flatMap((s) => [s.does, ...s.routes.map((r: any) => r.when)]), ...o.ends.flatMap((e) => [e.label, ...e.when]), ...o.ways.map((w) => w.when), ...o.rules.map((r) => r.text)];
+      for (const x of said) if (x && /\$\w|\.json\b|\.cast\b|[<>={}]|(^|[\s(])--[a-z]/.test(x)) raw.push(`${f.slug}: ${x}`);
+      // A rule is said of the stage, once: never to the agent, never again under its description.
+      for (const r of o.rules) if (/\byour?\b/i.test(r.text) || everyStage(o).some((s) => s.label === r.from && s.does && r.text.toLowerCase().endsWith(s.does.toLowerCase()))) raw.push(`${f.slug}: ${r.text}`);
+      // A condition that only names the graph's fields ("mode not line") says nothing: the route stands without one.
+      for (const s of everyStage(o)) for (const r of s.routes) if (/\w (is )?not (line|true|false)\b|( and .*){2}/.test(r.when)) raw.push(`${f.slug}: ${r.when}`);
     }
     expect(raw).toEqual([]);
   });
@@ -60,6 +64,18 @@ describe("flowOutline", () => {
       if (f.slug === "line" || f.slug === "prototype") expect(o.ends.find((e) => e.label === "Not merged")).toMatchObject({ stop: true, from: ["Ship"] });
     }
     expect(missing).toEqual([]);
+  });
+
+  test("every end names stages the page shows, by the names it shows them", () => {
+    const lost: string[] = [];
+    for (const f of SHIPPED_FLOWS as any[]) {
+      const o = shippedOutline(f);
+      const shown = new Set(everyStage(o).map((s) => s.label));
+      for (const e of o.ends) for (const from of e.from) if (!shown.has(from)) lost.push(`${f.slug}: ${e.label} from ${from}`);
+    }
+    expect(lost).toEqual([]);
+    const change = shippedOutline(SHIPPED_FLOWS.find((f) => f.slug === "change"));
+    expect(change.ends.find((e) => e.label === "Deploy failed")!.from).toEqual(["Deploy"]);
   });
 
   test("a way the start itself chooses is read on its own, each stage said with what leads there", () => {
