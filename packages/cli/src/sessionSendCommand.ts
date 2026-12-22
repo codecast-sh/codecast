@@ -1,9 +1,9 @@
-import type { Command } from "commander";
+import { Option, type Command } from "commander";
 import { c } from "./colors.js";
 import { stdinText } from "./sendBody.js";
-import { sendArrivalPhrase, type SendArrival } from "@codecast/shared/contracts";
+import { sendArrivalPhrase, SESSION_MESSAGE_INTENTS, type SendArrival, type SessionMessageIntent } from "@codecast/shared/contracts";
 
-type SendOptions = { from?: string; raw?: boolean; wake?: boolean; done?: boolean; fyi?: boolean; status?: boolean; json?: boolean; cancel?: boolean | string };
+type SendOptions = { from?: string; raw?: boolean; wake?: boolean; done?: boolean; fyi?: boolean; intent?: SessionMessageIntent; status?: boolean; json?: boolean; cancel?: boolean | string };
 type SendIo = {
   currentSession(): string | null;
   post(path: string, body: Record<string, unknown>): Promise<any>;
@@ -65,11 +65,17 @@ export function registerSessionSendCommand(program: Command, io: SendIo): void {
     .option("--wake", "Deliver even when the target was killed")
     .option("--done", "Close the exchange: the recipient must not reply")
     .option("--fyi", "For information: the recipient need not reply")
+    // A received message shows intent="inform", so agents pass the same word back.
+    .addOption(new Option("--intent <intent>", "inform is --fyi, done is --done, request asks for a reply").choices(SESSION_MESSAGE_INTENTS).hideHelp())
     .option("--status", "Show your recent sends to this session: when each was typed in and delivered")
     .option("--json", "With --status: the rows as JSON (created_at, status, typed_in_at, delivered_at, reason, intent, preview)")
     .option("--cancel [ref]", "Cancel your sends to this session that are still queued, or just the one with this ref")
     .option("--raw", "Deliver the text exactly as typed, without the session-message wrapper, for the agent's own slash commands (/model opus, /effort high). Own sessions only.")
     .action(async (sessionId: string, text: string | undefined, options: SendOptions) => {
+      if (options.intent) {
+        if (options.done || options.fyi) throw new Error("--intent says the same as --done and --fyi; pass one of them");
+        options = { ...options, done: options.intent === "done", fyi: options.intent === "inform" };
+      }
       if (options.cancel !== undefined) {
         if (text !== undefined) throw new Error("--cancel takes no message text");
         const extra = (["done", "fyi", "raw", "wake", "status", "json"] as const).find((flag) => options[flag]);
