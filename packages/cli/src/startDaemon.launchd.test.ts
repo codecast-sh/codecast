@@ -5,6 +5,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { stopOutdatedPids, type RestartDeps } from "./daemonRestart.js";
+import { versionStampPredates } from "./daemonPid.js";
 import { buildWatchdogShellScript, WATCHDOG_HEARTBEAT_STALE_MS } from "./supervision.js";
 
 // `cast start` on a machine with the LaunchAgent installed must make launchd
@@ -158,12 +159,20 @@ describe("a macOS restart ends on the new code", () => {
   type Daemon = { pid: number; code: string; startedAt: number };
 
   function machine(opts: { running?: boolean; messagingOnly?: boolean; kickstartFails?: boolean; pended?: boolean; psFails?: boolean; noUpdate?: boolean; bootMs?: number;
+    /** The old daemon stops responding during the download: SIGTERM does nothing and it saves no more state. */
+    freezes?: boolean;
+    /** A daemon started from now on boots but never reaches Convex, or never gets as far as saving state. */
+    replacement?: "offline" | "stuck";
     duringDownload?: (m: { die(): void; start(): void }) => void; afterSwap?: (m: { die(): void; start(): void }) => void } = {}) {
     let now = 1_000_400;
-    let published: { code: string; tick: number } | null = null;
+    let published: { code: string; tick: number; connected: boolean } | null = null;
+    let first: Daemon | null = null;
+    let frozen = false;
     // A booting daemon publishes its build and first tick, then ticks on.
     const stamp = () => {
-      if (daemon && now >= daemon.startedAt + (opts.bootMs ?? 1500)) published = { code: daemon.code, tick: now };
+      if (!daemon || now < daemon.startedAt + (opts.bootMs ?? 1500)) return published;
+      const old = daemon === first;
+      if (old ? !frozen : opts.replacement !== "stuck") published = { code: daemon.code, tick: now, connected: old || !opts.replacement };
       return published;
     };
     const startedAt = (pid: number) => opts.psFails || daemon?.pid !== pid ? null : Math.floor(daemon.startedAt / 1000) * 1000;
@@ -177,12 +186,15 @@ describe("a macOS restart ends on the new code", () => {
     const start = () => { if (!daemon) starts.push(daemon = { pid: ++nextPid, code: disk, startedAt: now }); };
     const die = () => { daemon = null; };
     if (opts.running !== false) start();
+    first = daemon;
     starts.length = 0;
     now += 60_000;
     stamp();
-    const proc = { platform: "darwin", getuid: () => 501, env: {}, exitCode: 0, kill: (pid: number) => {
+    const proc = { platform: "darwin", getuid: () => 501, env: {}, exitCode: 0, exit: (code: number) => { proc.exitCode = code; }, kill: (pid: number, signal?: string) => {
       signals.push(pid);
       if (daemon?.pid !== pid) return;
+      if (frozen && daemon === first && signal !== "SIGKILL") return;
+      if (signal !== "SIGKILL" && published) published = { ...stamp()!, connected: false }; // a clean stop says so
       die();
       if (loaded && !opts.pended && !opts.kickstartFails) start(); // KeepAlive
     } };
@@ -198,7 +210,11 @@ describe("a macOS restart ends on the new code", () => {
       isDaemonRunning: () => daemon !== null,
       stopOutdatedPids: (previous: Set<number>, installedAt: number | null, given: RestartDeps) =>
         stopOutdatedPids(previous, installedAt, { ...given, kill: proc.kill, startedAt, now: () => now }),
-      readDaemonState: () => ({ lastHeartbeatTick: stamp()?.tick }),
+      readDaemonState: () => ({ lastHeartbeatTick: stamp()?.tick, timestamp: stamp()?.tick, connected: stamp()?.connected }),
+      versionStampPredates: (tick: number | undefined, pid: number) => versionStampPredates(tick, pid, startedAt),
+      setTimeout: (fn: () => void, ms: number) => { now += ms; queueMicrotask(fn); },
+      fmt: { success: String, error: String },
+      printDaemonLogTail: () => {},
       waitForPidExit: (pid: number, ms: number) => { if (daemon?.pid === pid) now += ms; return daemon?.pid !== pid; },
       stopDaemon: () => { loaded = false; die(); },
       spawnSync: (file: string, args: string[]) => {
@@ -216,6 +232,8 @@ describe("a macOS restart ends on the new code", () => {
         now += 1000;
         opts.duringDownload?.({ die, start });
         now += 1000;
+        stamp();
+        frozen = !!opts.freezes;
         disk = NEW;
         opts.afterSwap?.({ die, start });
         now += 100;
@@ -244,7 +262,7 @@ describe("a macOS restart ends on the new code", () => {
     };
     for (const name of ["recordLoginShellPath", "saveTelemetryEnvChoice", "refreshEnabledSnippets", "ensureAutostart", "ensureConfigDir"]) deps[name] = () => {};
 
-    const functions = ["bounceDaemonIfBuildChanged", "daemonPids", "readInstalledBuildId", "stopOutdatedDaemon", "launchAgentStaysLoaded", "kickstartManagedDaemon", "startDaemon"]
+    const functions = ["bounceDaemonIfBuildChanged", "daemonPids", "readInstalledBuildId", "stopOutdatedDaemon", "launchAgentStaysLoaded", "kickstartManagedDaemon", "startDaemon", "waitForDaemonHealthy", "finishWithHealthWait"]
       .map(name => functionBlock(source, name).text).join("\n");
     const at = source.indexOf('program\n  .command("restart")');
     const action = source.slice(at, source.indexOf("\n\nconst daemonCmd", at));
@@ -253,7 +271,7 @@ describe("a macOS restart ends on the new code", () => {
     const cli = new Function(...Object.keys(deps), `${code}; return { restart, bounce: bounceDaemonIfBuildChanged };`)(...Object.values(deps));
     return {
       out, signals, starts, exitCode: () => proc.exitCode, daemon: () => daemon,
-      restart: () => cli.restart(undefined, {}),
+      restart: (options = {}) => cli.restart(undefined, options),
       // What `cast update` and an automatic update do around the bounce.
       update: async (): Promise<boolean> => {
         const previous = new Set(daemon ? [daemon.pid] : []);
@@ -301,6 +319,32 @@ describe("a macOS restart ends on the new code", () => {
       expect(m.starts.map(d => d.code)).toEqual([NEW]);
       expect(m.exitCode()).toBe(0);
     }
+  });
+
+  // The old daemon runs through the download and keeps saving "connected", so
+  // only what the daemon running afterwards saved can answer --wait.
+  test("cast restart --wait answers for the daemon that is running afterwards", async () => {
+    const wait = { wait: true, timeout: "45" };
+    for (const freezes of [true, false]) {
+      for (const [replacement, said] of [["stuck", "waiting for first state write"], ["offline", "Convex not connected yet"]] as const) {
+        const m = machine({ freezes, replacement });
+        await m.restart(wait);
+        expect(m.daemon()?.code).toBe(NEW);
+        expect(m.out.at(-1)).toContain("not healthy after 45s");
+        expect(m.out.at(-1)).toContain(said);
+        expect(m.exitCode()).toBe(1);
+      }
+      const m = machine({ freezes });
+      await m.restart(wait);
+      expect(m.out.at(-1)).toContain(`running (pid ${m.daemon()!.pid}), Convex connected`);
+      expect(m.exitCode()).toBe(0);
+    }
+    // It came up on the new code during the update and was left running.
+    const kept = machine({ afterSwap: ({ die, start }) => { die(); start(); } });
+    await kept.restart(wait);
+    expect(kept.signals).toEqual([]);
+    expect(kept.out.at(-1)).toContain("Convex connected");
+    expect(kept.exitCode()).toBe(0);
   });
 
   test("a start launchd refuses is reported, not called a restart", async () => {

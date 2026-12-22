@@ -1207,10 +1207,11 @@ function formatBytesShort(n: number): string {
 }
 
 // Block until the daemon is running AND connected to Convex, or the timeout
-// lapses. `startedAfterMs` guards against trusting a state file left behind by
-// the PREVIOUS daemon instance: saveDaemonState stamps `timestamp` on every
-// write, so requiring a stamp newer than the (re)start moment proves the state
-// (including `connected`) was written by the instance we just launched. This is
+// lapses. The state file may have been left behind by the PREVIOUS daemon, which
+// can run on well into the command (through an update's download), so a state
+// counts only when it was written after the running daemon's process started, as
+// well as after `startedAfterMs`: saveDaemonState stamps `timestamp` on every
+// write. This is
 // the productized form of the "poll `cast status | grep` in a shell loop"
 // ritual that every restart-and-verify workflow used to hand-roll.
 async function waitForDaemonHealthy(timeoutMs: number, startedAfterMs: number): Promise<{ ok: boolean; detail: string }> {
@@ -1219,7 +1220,8 @@ async function waitForDaemonHealthy(timeoutMs: number, startedAfterMs: number): 
   while (Date.now() < deadline) {
     const pid = getDaemonPid();
     const state = readDaemonState();
-    const fresh = ((state as any)?.timestamp ?? 0) >= startedAfterMs;
+    const savedAt = state?.timestamp ?? 0;
+    const fresh = pid !== null && savedAt >= startedAfterMs && !versionStampPredates(savedAt, pid);
     if (!pid) last = "daemon not running";
     else if (!fresh) last = `daemon up (pid ${pid}), waiting for first state write`;
     else if (state?.authExpired) return { ok: false, detail: state.removedBy ? removedDeviceMessage(state.removedBy) : "auth expired — run `cast auth`" };

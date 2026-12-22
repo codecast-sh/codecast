@@ -40,6 +40,7 @@ export function processStartedAtMs(pid: number): number | null {
  * daemon writes its version and its first heartbeat tick in one save, so a tick
  * from before this process started belongs to its predecessor, and the process
  * is still booting. Its own next tick ends that, whatever version it runs.
+ * The time of any other save tells the same about the state it holds.
  *
  * A state with no tick comes from a daemon too old to write one: false. When ps
  * does not answer, macOS holds off (it always has ps, so this is a busy

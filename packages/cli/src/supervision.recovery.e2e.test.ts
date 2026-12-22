@@ -85,8 +85,6 @@ describe("watchdog recovery with continuing log activity", () => {
     expect(daemonTickStale(DAEMON_HEARTBEAT_BUSY_GRACE_MS + 1, 8 * 3_600_000, 0)).toBe(false);
   });
 
-  // A wedged verdict kills only on the SECOND consecutive pass that sees the
-  // same unmoved tick (supervision.ts watchdogKillVerdict): the first arms.
   test("a watchdog bootstrap starts the daemon once even when RunAtLoad wins the race", async () => {
     const home = fixture();
     const agents = path.join(home, "Library", "LaunchAgents");
@@ -104,6 +102,8 @@ esac
     expect(fs.readFileSync(path.join(home, "starts"), "utf8").trim().split("\n")).toEqual(["run-at-load"]);
   }, 30_000);
 
+  // A wedged verdict kills only on the SECOND consecutive pass that sees the
+  // same unmoved tick (supervision.ts watchdogKillVerdict): the first arms.
   test.skipIf(process.platform !== "darwin")("resident shell arms on the first wedged pass, recovers on the second, then leaves a restored heartbeat alone", async () => {
     const home = fixture();
     const now = Math.floor(Date.now() / 1000) * 1000;
