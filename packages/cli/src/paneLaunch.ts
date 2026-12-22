@@ -20,9 +20,24 @@
 // it canonical, and the terminal itself echoes typed keys then, so a check made
 // in that state would read the terminal's echo of keys nobody has consumed yet.
 
+import { randomUUID } from "node:crypto";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { shellQuote } from "./shellQuote.js";
 import { execFile } from "./proc.js";
+import { agentLaunchLine } from "./shellQuote.js";
 import { tmuxLiteralArg } from "./tmuxPaste.js";
 import { TmuxDeliveryUncertainError } from "./tmuxDeliveryJournal.js";
+
+/** Source long commands from a private, self-removing script to fit the terminal line buffer. */
+export function paneLaunchLine(command: string, dir: string): string {
+  if (Buffer.byteLength(command) <= PANE_TYPED_LINE_MAX) return command;
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const file = path.join(dir, `${randomUUID()}.sh`);
+  fs.writeFileSync(file, `rm -f ${shellQuote(file)}\n${command}\n`, { mode: 0o600 });
+  return `. ${shellQuote(file)}`;
+}
+const PANE_TYPED_LINE_MAX = 512;
 
 /** Runs one tmux command and resolves to its stdout. */
 export type PaneTmux = (args: string[]) => Promise<string>;
@@ -82,6 +97,7 @@ interface PaneLook { screen: string; readsKeys: boolean | null }
  * it whole on its prompt line. Throws LAUNCH_NOT_TAKEN when it never does.
  */
 export async function typeLineIntoShell(target: string, line: string, deps: PaneLaunchDeps, timing: PaneLaunchTiming = PANE_LAUNCH_TIMING): Promise<void> {
+  line = agentLaunchLine(line);
   const pause = deps.pause ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const now = deps.now ?? Date.now;
   const readsKeys = deps.readsKeys ?? ttyReadsKeys;

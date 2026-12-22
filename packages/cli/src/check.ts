@@ -38,6 +38,7 @@
  * by the path of its directory or tsconfig.
  */
 
+import { spawnScoped } from "./memoryScope.js";
 import { entryArgv } from "./bunIsolation.js";
 import { codecastPath } from "./codecastDir.js";
 import { CHECK_CONFIG_REL_PATH } from "./checkConfigPath.js";
@@ -715,7 +716,7 @@ export function startCheckProcess(root: string, { name, tsconfig }: CheckProject
   if (startLaunchdJob({ label, argv: [command!, ...args], plistPath: path.join(dir, "watcher.plist"), logPath: logPath(dir) })) return;
   const log = fs.openSync(logPath(dir), "a");
   try {
-    const child = spawn(command!, args, { detached: true, stdio: ["ignore", log, log] });
+    const child = spawnScoped("shared", command!, args, { detached: true, stdio: ["ignore", log, log] });
     child.unref();
   } finally {
     fs.closeSync(log);
