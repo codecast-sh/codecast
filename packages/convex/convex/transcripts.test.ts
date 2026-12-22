@@ -939,9 +939,9 @@ describe("a running huddle reads to whoever its door admits", () => {
 
 // ── Recording scope: private shelf, team triage ───────────────────────────
 //
-// A recording is born private to its creator, listed on their personal shelf
-// whatever team it was routed to, and reaches teammates only after the
-// creator files it into a team (setRecordingScope). These tests walk the
+// A recording is born its creator's, listed on their personal shelf whatever
+// team it was routed to. It reaches the teammates it identified, and the rest
+// of a team only after the creator files it there (setRecordingScope). These tests walk the
 // whole gate: the list, the detail read, the share, the unshare.
 describe("recording scope and triage", () => {
   const REC = "rec:1f8e7d6c-1234-4abc-9def-0123456789ab";

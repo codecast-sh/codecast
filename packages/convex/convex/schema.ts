@@ -8263,10 +8263,10 @@ export default defineSchema({
       ),
     ),
     // A recording (`rec:` room key) or a meeting bot's call (`meet:`) its
-    // creator shared into a team. Absent or
-    // false is every recording's birth state: private to the creator, whatever
-    // team_id says (team_id is routing, never access — canReadCall is the
-    // gate). Meaningless on huddles, which have the room's own rules.
+    // creator shared into a team. Absent, a recording's birth state: its
+    // creator reads it, and so do the teammates it identifies (recorded_people).
+    // False: the creator chose "Only you", so identifying adds nobody. team_id
+    // never grants a read (canReadCall does). Meaningless on huddles, which have the room's own rules.
     rec_shared: v.optional(v.boolean()),
     // A huddle started private (call_room_state.private). Its record belongs
     // to the people who were in it: whoever spoke, was filmed or started it,
