@@ -259,8 +259,11 @@ export function personNamer(ctx: { db: any }, userId: unknown): Namer {
       return emailFor(person, isSelf(person, { userId }) ? { userId } : await viewer(person));
     },
     async name(person) {
-      const shown = person?.name?.trim() || person?.github_username;
-      return shown || personNameFor(person, person?.email?.trim() ? await viewer(person) : null);
+      // A name that is an address is no name: the viewer decides it like the address itself (personNameFor).
+      const name = person?.name?.trim();
+      if (name && !ADDRESS.test(name)) return name;
+      if (!name && person?.github_username) return person.github_username;
+      return personNameFor(person, name || person?.email?.trim() ? await viewer(person) : null);
     },
   };
 }
@@ -343,6 +346,15 @@ export async function hidingAddresses(ctx: { db: any }, emails: Iterable<string>
     }
   }
   return out;
+}
+
+/** A login on a shared account (a pool share), as this reader may read it. When the login is the account address of the
+ *  person who shared it and the reader may not read that person's address, the person's name stands in. A login that is
+ *  not their account address (a work account they sign in to) is left as it is: it is not theirs to hide. */
+export async function loginFor(namer: Namer, login: string, sharer: PersonRow): Promise<string> {
+  const own = sharer?.email?.trim().toLowerCase();
+  if (!own || login.trim().toLowerCase() !== own) return login;
+  return (await namer.address(sharer)) ? login : namer.name(sharer);
 }
 
 /** What a row kept as the author's address, for a reader: nothing once the author hides it, unless the reader is the author. */

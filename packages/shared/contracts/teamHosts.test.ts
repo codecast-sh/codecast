@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { formatTeamHostMarker, parseTeamHostMarker, pickLinuxUser } from "./teamHosts";
+import { formatTeamHostMarker, parseTeamHostMarker, pickLinuxUser, teamMachineGitIdentity } from "./teamHosts";
 
 describe("pickLinuxUser", () => {
   test("GitHub login first, then the email's name, lowercased into a valid login", () => {
@@ -9,6 +9,14 @@ describe("pickLinuxUser", () => {
     // A person who hides their address is never named by the part before its @.
     expect(pickLinuxUser({ email: "Cam.Smith@union.ai", hide_email: true }, [])).toBe("member");
     expect(pickLinuxUser({ email: "Cam.Smith@union.ai", hide_email: true, name: "Cam Smith" }, [])).toBe("cam");
+  });
+
+  test("a display name that is the address does not stand in for one a person hides", () => {
+    expect(pickLinuxUser({ email: "cam.smith@union.ai", hide_email: true, name: "cam.smith@union.ai" }, [])).toBe("member");
+    expect(teamMachineGitIdentity({ email: "cam.smith@union.ai", hide_email: true, name: "cam.smith@union.ai", github: "camgh" })).toEqual({ name: "camgh", email: "camgh@users.noreply.github.com" });
+    expect(teamMachineGitIdentity({ email: "cam.smith@union.ai", hide_email: true, name: "cam.smith@union.ai" })).toEqual({ name: "Teammate", email: undefined });
+    // shown, the name is the person's own
+    expect(teamMachineGitIdentity({ email: "cam.smith@union.ai", name: "cam.smith@union.ai" }).name).toBe("cam.smith@union.ai");
   });
 
   test("a taken or reserved name gets a number; a valid free request wins", () => {

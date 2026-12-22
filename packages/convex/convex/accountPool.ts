@@ -36,6 +36,7 @@ export { normalizeEmail };
 import { dayStartUtc } from "./lib/userSend";
 import { isCiReservation } from "@codecast/shared/contracts";
 import { Share } from "./lib/personalShares";
+import { loginFor, namerFor } from "./lib/personNaming";
 
 type Ctx = { db: any };
 
@@ -495,9 +496,11 @@ export const poolForDevice = query({
       const holder = holderProfile(ownShare ? sealerFor(share, devices, now) : await holderDevice(ctx, share, now), share.email);
       copies.push({
         share_id: share._id,
+        // The login stays: the daemon installs the account and reports its usage under it. The profile's display name is
+        // built from the part before the @, so a contributor who hides theirs is named by their name instead.
         email: share.email,
-        name: poolProfileName(share.email),
-        contributor_name: contributor ? await namerFor(ctx, userId).name(contributor) : "a teammate", // never an address the device's owner may not read
+        name: poolProfileName(await loginFor(namerFor(ctx, userId), share.email, contributor)),
+        contributor_name: contributor?.name ?? contributor?.email ?? "a teammate",
         tier: holder?.tier,
         subscription: holder?.subscription,
         token_stored_at: copy.token_stored_at,
@@ -718,7 +721,10 @@ export const listPool = query({
       }
       return names.get(key)!;
     };
+    const namer = namerFor(ctx, userId);
     const rowFor = async (share: Share, memberIds: Set<string>) => {
+      const sharer = await ctx.db.get(share.user_id);
+      const login = await loginFor(namer, share.email, sharer); // a hider's own address is named by them, not shown
       const holder = holderProfile(await holderDevice(ctx, share), share.email);
       const copies = await ctx.db.query("account_pool_copies").withIndex("by_share", (q: any) => q.eq("share_id", share._id)).collect();
       const days = await ctx.db
@@ -736,17 +742,17 @@ export const listPool = query({
       return {
         _id: share._id,
         // The natural key the web's optimistic share stub carries (rowKey).
-        share_key: poolShareKey(share.email, share.team_id),
+        share_key: login === share.email ? poolShareKey(share.email, share.team_id) : `${share._id}|${share.team_id ?? "personal"}`,
         team_id: share.team_id ?? null,
         user_id: share.user_id,
         contributor_name: await nameOf(share.user_id),
         mine: share.user_id === userId,
-        email: share.email,
+        email: login,
         pools: share.pools ?? [],
         // Personal rows: the machines it is narrowed to, or null for all of them.
         device_ids: share.device_ids ?? null,
         holder_device_id: share.holder_device_id,
-        profile_name: holder?.name ?? null,
+        profile_name: holder?.name ? await loginFor(namer, holder.name, sharer) : null,
         tier: holder?.tier ?? null,
         subscription: holder?.subscription ?? null,
         usage: holder?.usage ?? null,

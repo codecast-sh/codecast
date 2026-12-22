@@ -47,6 +47,10 @@ function slugLinuxUser(raw: string | undefined | null): string | null {
   return slug && isLinuxUserName(slug) ? slug : null;
 }
 
+// A display name that is an address (the sign-in fills it in) is no name for a person who hides theirs.
+const nameOf = (person: { name?: string | null; hide_email?: boolean | null }) =>
+  person.hide_email && /[^\s@]+@[^\s@]+/.test(person.name ?? "") ? undefined : person.name;
+
 /**
  * The Linux user a person gets on a machine: the one they asked for when it
  * is valid and free, else their GitHub login, else the name part of their
@@ -61,7 +65,7 @@ export function pickLinuxUser(
   const free = (n: string) => !used.has(n) && !RESERVED_LINUX_USERS.has(n);
   const requested = person.requested?.trim();
   if (requested && isLinuxUserName(requested) && free(requested)) return requested;
-  const base = slugLinuxUser(person.github) ?? slugLinuxUser(person.hide_email ? null : person.email?.split("@")[0]) ?? slugLinuxUser(person.name?.split(/\s+/)[0]) ?? "member";
+  const base = slugLinuxUser(person.github) ?? slugLinuxUser(person.hide_email ? null : person.email?.split("@")[0]) ?? slugLinuxUser(nameOf(person)?.split(/\s+/)[0]) ?? "member";
   if (free(base)) return base;
   for (let i = 2; ; i++) if (free(`${base}${i}`)) return `${base}${i}`;
 }
@@ -97,7 +101,7 @@ export function formatTeamHostMarker(m: Required<TeamHostMarker>): string {
 export function teamMachineGitIdentity(
   person: { name?: string | null; github?: string | null; email?: string | null; hide_email?: boolean | null },
 ): { name?: string; email?: string } {
-  const name = person.name?.trim() || undefined;
+  const name = nameOf(person)?.trim() || undefined;
   const github = person.github?.trim() || undefined;
   if (person.hide_email) return { name: name ?? github ?? "Teammate", email: github ? `${github}@users.noreply.github.com` : undefined };
   const email = person.email ?? undefined;
