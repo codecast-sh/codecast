@@ -2,7 +2,7 @@
 // text, or an Excel workbook (.xlsx, one table per worksheet, with formulas,
 // shared strings and date formats). No dependency: an .xlsx is a zip of XML,
 // read here with the browser's DecompressionStream.
-import { formatValue, parseRectA1, parseTable, serialToDate, shiftFormula, type CellStyle, type CondRule, type ImpliedFormat, type ImportTable, type PaletteColor, type Rect } from "@codecast/shared/artifacts/sheets";
+import { parseRectA1, parseTable, serialToDate, shiftFormula, type CellStyle, type CondRule, type ImportTable, type PaletteColor, type Rect } from "@codecast/shared/artifacts/sheets";
 import { PALETTE_HEX } from "./paletteHex";
 
 export type ImportedTable = ImportTable;
@@ -12,12 +12,11 @@ export const IMPORT_ACCEPT = ".csv,.tsv,.txt,.xlsx,text/csv,text/tab-separated-v
 
 const MAX_ROWS = 50_000;
 /** The largest sheet Excel has: a reference past it is damage, and padding a row out to it would eat the tab. */
-const SHEET_MAX_ROWS = 1_048_576;
-const SHEET_MAX_COLS = 16_384;
-/** Text one preview cell keeps; a cell holding a megabyte is not something to draw. */
-const PREVIEW_CELL_CHARS = 5_000;
-/** Hyperlinks one preview sheet keeps. */
-const PREVIEW_MAX_LINKS = 5_000;
+export const SHEET_MAX_ROWS = 1_048_576;
+export const SHEET_MAX_COLS = 16_384;
+/** <col> tags read per sheet, and the columns the editor keeps a width for: a sheet can repeat the tag, and a reader must not follow every copy. */
+const MAX_COL_TAGS = 2_000;
+const IMPORT_WIDTH_COLS = 1_000;
 
 export async function readSheetFile(file: File): Promise<ImportedTable[]> {
   const base = file.name.replace(/\.[^.]+$/, "") || "Imported";
@@ -68,6 +67,17 @@ export class SheetFileError extends Error {
 /** An Excel password protects a workbook by wrapping it in an OLE2 container, not a zip. */
 const OLE_MAGIC = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
 
+/** Whether the bytes hold `word` written as UTF-16LE, the way an OLE directory names a stream. */
+function hasUtf16(bytes: Uint8Array, word: string): boolean {
+  const first = word.charCodeAt(0);
+  for (let i = bytes.indexOf(first); i >= 0 && i + word.length * 2 <= bytes.length; i = bytes.indexOf(first, i + 1)) {
+    let k = 1;
+    while (k < word.length && bytes[i + k * 2] === word.charCodeAt(k) && bytes[i + k * 2 + 1] === 0) k++;
+    if (k === word.length && bytes[i + 1] === 0) return true;
+  }
+  return false;
+}
+
 async function unzip(bytes: Uint8Array, limits: ZipLimits, want?: (name: string) => boolean): Promise<Map<string, Uint8Array>> {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   // End of central directory: scan back for its signature.
@@ -79,7 +89,11 @@ async function unzip(bytes: Uint8Array, limits: ZipLimits, want?: (name: string)
     }
   }
   if (eocd < 0) {
-    if (OLE_MAGIC.every((b, i) => bytes[i] === b)) throw new SheetFileError("This workbook is password protected", "encrypted");
+    if (OLE_MAGIC.every((b, i) => bytes[i] === b)) {
+      // Only a protected .xlsx is an OLE container with this stream; an old .xls renamed to .xlsx is not protected, just unreadable.
+      if (hasUtf16(bytes, "EncryptedPackage")) throw new SheetFileError("This workbook is password protected", "encrypted");
+      throw new SheetFileError("This file isn't a valid .xlsx", "invalid");
+    }
     throw new SheetFileError("This file isn't a valid .xlsx", "invalid");
   }
   const count = view.getUint16(eocd + 10, true);
@@ -153,13 +167,19 @@ async function inflate(raw: Uint8Array, max: number): Promise<Uint8Array> {
 
 // ── Workbook XML ────────────────────────────────────────────────────────────
 
-const unescape = (s: string) =>
+export const unescape = (s: string) =>
   s.replace(/&(lt|gt|amp|quot|apos|#\d+|#x[0-9a-f]+);/gi, (_m, e: string) =>
     e === "lt" ? "<" : e === "gt" ? ">" : e === "amp" ? "&" : e === "quot" ? '"' : e === "apos" ? "'" : String.fromCodePoint(e[1] === "x" || e[1] === "X" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10)),
   );
-const attr = (tag: string, name: string) => tag.match(new RegExp(`\\s${name}="([^"]*)"`))?.[1];
+const ATTR_RE = new Map<string, RegExp>();
+/** An attribute's value in a tag's text (which starts with a space). The expressions are kept: a sheet reads this once per cell. */
+export const attr = (tag: string, name: string) => {
+  let re = ATTR_RE.get(name);
+  if (!re) ATTR_RE.set(name, (re = new RegExp(`\\s${name}="([^"]*)"`)));
+  return tag.match(re)?.[1];
+};
 /** All text runs of a string item (<si>), joined: rich text keeps its words. */
-const textOf = (xml: string) => [...xml.replace(/<rPh[\s\S]*?<\/rPh>/g, "").matchAll(/<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/g)].map((m) => unescape(m[1])).join("");
+export const textOf = (xml: string) => [...xml.replace(/<rPh[\s\S]*?<\/rPh>/g, "").matchAll(/<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/g)].map((m) => unescape(m[1])).join("");
 
 /** Built-in Excel number formats: dates (14 to 22, 45 to 47), percents (9, 10), currency (5 to 8, 44). */
 const DATE_FMT_IDS = new Set([14, 15, 16, 17]);
@@ -167,9 +187,18 @@ const TIME_FMT_IDS = new Set([18, 19, 20, 21, 45, 46, 47]);
 const DATETIME_FMT_IDS = new Set([22]);
 /** Excel's built-in number formats the sheet has a format for. */
 const BUILTIN_FORMATS: Record<number, CellStyle> = {
-  2: { nf: "number", dp: 2 },
+  // 0 and 0.00 do not group thousands, so they are codes, not the sheet's grouped number format.
+  1: { nf: "custom", code: "0" },
+  2: { nf: "custom", code: "0.00" },
   3: { nf: "number", dp: 0 },
   4: { nf: "number", dp: 2 },
+  37: { nf: "custom", code: "#,##0_);(#,##0)" },
+  38: { nf: "custom", code: "#,##0_);[Red](#,##0)" },
+  39: { nf: "custom", code: "#,##0.00_);(#,##0.00)" },
+  40: { nf: "custom", code: "#,##0.00_);[Red](#,##0.00)" },
+  41: { nf: "custom", code: '_(* #,##0_);_(* \\(#,##0\\);_(* "-"_);_(@_)' },
+  42: { nf: "custom", code: '_("$"* #,##0_);_("$"* \\(#,##0\\);_("$"* "-"_);_(@_)' },
+  43: { nf: "custom", code: '_(* #,##0.00_);_(* \\(#,##0.00\\);_(* "-"??_);_(@_)' },
   10: { nf: "percent", dp: 2 },
   11: { nf: "scientific", dp: 2 },
   48: { nf: "scientific", dp: 1 },
@@ -178,10 +207,10 @@ const BUILTIN_FORMATS: Record<number, CellStyle> = {
 const PERCENT_FMT_IDS = new Set([9, 10]);
 const CURRENCY_FMT_IDS = new Set([5, 6, 7, 8, 44]);
 
-type CellKind = "date" | "time" | "datetime" | "percent" | "currency";
+export type CellKind = "date" | "time" | "datetime" | "percent" | "currency";
 
 /** What each cell style shows a number as, so an import types it the same way ("12%", "$1,200", a date). */
-type Styles = Map<number, CellKind> & { symbols?: Map<number, string>; looks?: Map<number, CellStyle> };
+export type Styles = Map<number, CellKind> & { symbols?: Map<number, string>; looks?: Map<number, CellStyle> };
 
 /** The palette color nearest an Excel ARGB, among fills or text colors; none for the defaults (white fill, black text). */
 export function snapColor(argb: string | undefined, as: "fill" | "text"): PaletteColor | undefined {
@@ -234,6 +263,15 @@ function styleLooks(stylesXml: string, xfs: string[]): Map<number, CellStyle> {
   return looks;
 }
 
+/** The currency a number format code shows: the symbol, and whether it follows the number. [$EUR-407] names a symbol; [$-409] names only a locale, so it shows none. */
+function currencyIn(code: string | undefined): { sym: string; after: boolean } | undefined {
+  if (!code) return undefined;
+  const firstDigit = code.search(/[0#]/);
+  for (const m of code.matchAll(/\[\$([^\]-]*)[^\]]*\]/g)) if (m[1]) return { sym: m[1], after: firstDigit >= 0 && m.index! > firstDigit };
+  const bare = code.replace(/\[\$[^\]]*\]/g, "").match(/[$€£¥₹]/);
+  return bare ? { sym: bare[0], after: false } : undefined;
+}
+
 function styleKinds(stylesXml: string | undefined): Styles {
   const out: Styles = new Map<number, CellKind>();
   out.symbols = new Map();
@@ -264,17 +302,21 @@ function styleKinds(stylesXml: string | undefined): Styles {
     } else if (PERCENT_FMT_IDS.has(id) || bare.includes("%")) {
       out.set(i, "percent");
       if (code || id === 10) look({ nf: "percent", dp: code ? dp : 2 });
-    } else if (CURRENCY_FMT_IDS.has(id) || /[$€£¥₹]/.test(code ?? "")) {
+    } else if (CURRENCY_FMT_IDS.has(id) || currencyIn(code)) {
       out.set(i, "currency");
-      // The symbol the format shows ("€" in "€"#,##0.00), so the import reads as the same money.
-      const sym = code?.match(/[$€£¥₹]/)?.[0];
+      // The symbol the format shows ("€" in "€"#,##0.00, "EUR" in #,##0.00 [$EUR-407]), so the import reads as the same money.
+      const shown = currencyIn(code);
+      const sym = shown?.sym;
       if (sym) out.symbols!.set(i, sym);
       // Negatives in parentheses, or Excel's aligned accounting layout (_( and * ), read as accounting.
       const accounting = !!code && (/;\s*\(/.test(code) || /_\(|\*\s/.test(code)) || id === 44;
       look({ nf: accounting ? "accounting" : "currency", dp: code ? dp : id === 7 || id === 8 || id === 44 ? 2 : 0, ...(sym && sym !== "$" ? { cur: sym } : {}) });
+      // Anything the currency format does beyond a symbol straight before the number (a symbol after it, a space or a word between, a section for negatives) is the code's to print.
+      const plainBefore = !!code && /^(?:"[^"]*"|\[\$[^\]]*\]|[$€£¥₹])[#,0.]+$/.test(code.trim());
+      if (code && !accounting && !plainBefore) look({ nf: "custom", code });
     } else if (BUILTIN_FORMATS[id]) look(BUILTIN_FORMATS[id]);
     else if (code && /E\+/i.test(bare)) look({ nf: "scientific", dp });
-    else if (code && /^[#,0.]+$/.test(code.trim())) look({ nf: "number", dp });
+    else if (code && /^[#,0.]+$/.test(code.trim())) look(code.includes(",") ? { nf: "number", dp } : { nf: "custom", code });
     else if (code && code !== "General") look({ nf: "custom", code });
   });
   return out;
@@ -339,135 +381,136 @@ export async function readXlsx(bytes: Uint8Array): Promise<ImportedTable[]> {
   return readWorkbook(bytes);
 }
 
-/** What a read-only preview of a workbook may hold; the rest is counted, not kept. */
-export type PreviewLimits = { rows: number; cols: number; zip: ZipLimits };
-
-/** A sheet as a preview shows it: display text per cell (cached values, never formulas), capped, with the true extent. */
-export type PreviewTable = ImportedTable & { rows: number; cols: number; links?: Array<{ col: number; row: number; href: string }> };
-
-/**
- * A workbook for reading only. Cells hold the text Excel showed (the value it
- * cached, run through the cell's number format), so a formula is never read,
- * let alone run. Only the parts a sheet needs are inflated, under the zip
- * limits, and only links to http(s) and mailto addresses are kept.
- */
-export async function readXlsxPreview(bytes: Uint8Array, limits: PreviewLimits): Promise<PreviewTable[]> {
-  return (await readWorkbook(bytes, limits)) as PreviewTable[];
-}
-
-/** Whether a link a file carries is one a person may be sent to: a web page or a mail address. */
-export function safeLink(href: string | undefined): string | undefined {
-  if (!href) return undefined;
-  const t = href.trim();
-  return /^(https?:\/\/|mailto:)/i.test(t) && !/[\u0000-\u001f\s]/.test(t) ? t : undefined;
-}
-
-/** The hyperlinks of a sheet that point outside the file, kept only when they are safe addresses. */
-function linksOf(xml: string, relsXml: string | undefined, limits: PreviewLimits): NonNullable<PreviewTable["links"]> {
-  const targets = new Map<string, string>();
-  for (const m of (relsXml ?? "").matchAll(/<Relationship\s[^>]*>/g)) {
-    if (!/TargetMode="External"/i.test(m[0])) continue;
-    const href = safeLink(unescape(attr(m[0], "Target") ?? ""));
-    if (href) targets.set(attr(m[0], "Id") ?? "", href);
-  }
-  const out: NonNullable<PreviewTable["links"]> = [];
-  for (const h of xml.matchAll(/<hyperlink\s[^>]*>/g)) {
-    const href = targets.get(attr(h[0], "r:id") ?? "");
-    const rect = parseRectA1(attr(h[0], "ref") ?? "");
-    if (!href || !rect) continue;
-    for (let row = rect.r0; row <= Math.min(rect.r1, limits.rows); row++) {
-      for (let col = rect.c0; col <= Math.min(rect.c1, limits.cols); col++) {
-        if (out.length >= PREVIEW_MAX_LINKS) return out;
-        out.push({ col, row, href });
-      }
-    }
-  }
-  return out;
-}
-
-const DAY_1904_OFFSET = 1462;
-const IMPLIED_BY_KIND: Record<CellKind, ImpliedFormat> = {
-  date: { nf: "date" },
-  datetime: { nf: "datetime" },
-  time: { nf: "time" },
-  percent: { nf: "percent" },
-  currency: { nf: "currency" },
+/** A workbook opened: its parts' text, its settings and the tables its cells refer to. */
+export type OpenedWorkbook = {
+  text: (name: string) => string | undefined;
+  date1904: boolean;
+  shared: string[];
+  kinds: Styles;
+  stylesXml: string | undefined;
+  /** Every <sheet> the workbook lists, in order, with the part it points to. */
+  sheets: Array<{ name: string; part: string; hidden: boolean }>;
 };
 
-/** One cell's display text from what the file stored: its cached value, formatted by its cell style. */
-function previewText(type: string | undefined, v: string | undefined, body: string, shared: string[], kinds: Styles, style: number, date1904: boolean): string {
-  if (type === "s") return shared[Number(v)] ?? "";
-  if (type === "inlineStr") return textOf(body);
-  if (type === "b") return v === "1" ? "TRUE" : "FALSE";
-  if (type === "str" || type === "e" || type === "d") return unescape(v ?? "");
-  if (v === undefined || v === "") return "";
-  const n = Number(v);
-  if (!Number.isFinite(n)) return unescape(v);
-  const kind = kinds.get(style);
-  const look = kinds.looks?.get(style);
-  const serial = date1904 && (kind === "date" || kind === "datetime" || look?.nf === "custom") ? n + DAY_1904_OFFSET : n;
-  const sym = kinds.symbols?.get(style);
-  return formatValue(serial, look, kind ? { ...IMPLIED_BY_KIND[kind], ...(sym ? { cur: sym } : {}) } : undefined);
+/** The strings of a sharedStrings part. A self-closed <si/> is an empty string, and still takes its place in the list. */
+function sharedStringsOf(xml: string): string[] {
+  return [...xml.matchAll(/<si(?:\s[^>\/]*)?(?:\/>|>([\s\S]*?)<\/si>)/g)].map((m) => textOf(m[1] ?? ""));
 }
 
-async function readWorkbook(bytes: Uint8Array, preview?: PreviewLimits): Promise<ImportedTable[]> {
-  const files = await unzip(bytes, preview?.zip ?? IMPORT_ZIP_LIMITS, preview ? (name) => /^xl\/(workbook\.xml|styles\.xml|sharedStrings\.xml|_rels\/workbook\.xml\.rels|worksheets\/.+)$/.test(name) : undefined);
+export async function openWorkbook(bytes: Uint8Array, limits: ZipLimits, want?: (name: string) => boolean): Promise<OpenedWorkbook> {
+  const files = await unzip(bytes, limits, want);
   const text = (name: string) => {
     const b = files.get(name);
     return b ? new TextDecoder().decode(b) : undefined;
   };
   const wb = text("xl/workbook.xml");
   if (!wb) throw new SheetFileError("This file isn't a valid .xlsx", "invalid");
-  const date1904 = /<workbookPr\s[^>]*date1904="(?:1|true)"/.test(wb);
-  const shared = [...(text("xl/sharedStrings.xml") ?? "").matchAll(/<si>([\s\S]*?)<\/si>/g)].map((m) => textOf(m[1]));
-  const kinds = styleKinds(text("xl/styles.xml"));
-  const dxfs = dxfLooks(text("xl/styles.xml"));
+  const stylesXml = text("xl/styles.xml");
   // Sheet name -> part path, through the workbook's relationships.
   const rels = new Map<string, string>();
   for (const m of (text("xl/_rels/workbook.xml.rels") ?? "").matchAll(/<Relationship\s[^>]*>/g)) {
     const target = attr(m[0], "Target") ?? "";
     rels.set(attr(m[0], "Id") ?? "", target.startsWith("/") ? target.slice(1) : `xl/${target}`);
   }
-  const tables: ImportedTable[] = [];
+  const sheets: OpenedWorkbook["sheets"] = [];
   for (const m of wb.matchAll(/<sheet\s[^>]*>/g)) {
-    // A sheet the author hid is left out of a read-only view, as Excel leaves it out of the tabs.
-    if (preview && /\sstate="(?:hidden|veryHidden)"/.test(m[0])) continue;
-    const name = unescape(attr(m[0], "name") ?? `Sheet${tables.length + 1}`);
-    const part = rels.get(attr(m[0], "r:id") ?? "") ?? "";
-    const xml = text(part);
+    sheets.push({ name: unescape(attr(m[0], "name") ?? `Sheet${sheets.length + 1}`), part: rels.get(attr(m[0], "r:id") ?? "") ?? "", hidden: /\sstate="(?:hidden|veryHidden)"/.test(m[0]) });
+  }
+  return {
+    text,
+    date1904: /<workbookPr\s[^>]*date1904="(?:1|true)"/.test(wb),
+    shared: sharedStringsOf(text("xl/sharedStrings.xml") ?? ""),
+    kinds: styleKinds(stylesXml),
+    stylesXml,
+    sheets,
+  };
+}
+
+/** One cell as the sheet part wrote it, with where it sits. */
+export type RawCell = { row: number; col: number; tag: string; body: string };
+
+/**
+ * The cells of a sheet part, in file order. A cell without a reference sits
+ * after the one before it, a row without a number after the row before it, as
+ * the format allows. A position no sheet can hold is damage or an attack and
+ * is not yielded.
+ */
+export function* cellsOf(xml: string): Generator<RawCell> {
+  let prevRow = 0;
+  for (const r of xml.matchAll(/<row\b([^>]*?)(?:\/>|>([\s\S]*?)<\/row>)/g)) {
+    const given = Number(attr(` ${r[1]}`, "r"));
+    const rowAt = Number.isInteger(given) && given > 0 ? given : prevRow + 1;
+    prevRow = rowAt;
+    let prevCol = 0;
+    for (const c of (r[2] ?? "").matchAll(/<c(\s[^>]*?)?(?:\/>|>([\s\S]*?)<\/c>)/g)) {
+      const tag = c[1] ?? "";
+      const ref = attr(tag, "r");
+      const letters = ref?.match(/^[A-Za-z]+/)?.[0];
+      const col = letters ? colIndexOf(letters.toUpperCase()) : prevCol + 1;
+      const refRow = Number(ref?.match(/\d+$/)?.[0]);
+      const row = refRow > 0 ? refRow : rowAt;
+      prevCol = col;
+      if (row > SHEET_MAX_ROWS || col > SHEET_MAX_COLS) continue;
+      yield { row, col, tag, body: c[2] ?? "" };
+    }
+  }
+}
+
+/**
+ * Column widths in px (Excel counts characters, about 7px each), for columns up
+ * to `maxCol`. A <col> tag names a range, and a file can name any range any
+ * number of times: the numbers are read as whole columns inside the sheet,
+ * the first width a column gets is the one it keeps, and only so many tags are read.
+ */
+export function readWidths(xml: string, maxCol: number): Array<{ col: number; w: number }> {
+  const px = new Uint16Array(maxCol + 1);
+  let tags = 0;
+  for (const c of xml.matchAll(/<col\s[^>]*>/g)) {
+    if (++tags > MAX_COL_TAGS) break;
+    const width = Number(attr(c[0], "width"));
+    const lo = Number(attr(c[0], "min"));
+    if (!(width > 0) || !Number.isFinite(lo) || !/customWidth="(?:1|true)"/.test(c[0])) continue;
+    const hi = Number(attr(c[0], "max"));
+    const w = Math.min(1_800, Math.round(width * 7));
+    for (let i = Math.max(1, Math.floor(lo)), end = Math.min(maxCol, Number.isFinite(hi) ? Math.floor(hi) : Math.floor(lo)); i <= end; i++) if (!px[i]) px[i] = w;
+  }
+  const out: Array<{ col: number; w: number }> = [];
+  for (let col = 1; col <= maxCol; col++) if (px[col]) out.push({ col, w: px[col] });
+  return out;
+}
+
+/** Frozen rows and columns, as whole counts inside the sheet: a file's "-5", "1.5" or "x" is damage, and a count past the sheet freezes all of it. */
+export function readFrozen(xml: string, maxRows: number, maxCols: number): { rows: number; cols: number } | undefined {
+  const pane = xml.match(/<pane\s[^>]*state="frozen"[^>]*>/)?.[0] ?? "";
+  const whole = (v: string | undefined, max: number) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? Math.min(Math.floor(n), max) : 0;
+  };
+  const rows = whole(attr(pane, "ySplit"), maxRows);
+  const cols = whole(attr(pane, "xSplit"), maxCols);
+  return rows || cols ? { rows, cols } : undefined;
+}
+
+async function readWorkbook(bytes: Uint8Array): Promise<ImportedTable[]> {
+  const { text, shared, kinds, stylesXml, sheets } = await openWorkbook(bytes, IMPORT_ZIP_LIMITS);
+  const dxfs = dxfLooks(stylesXml);
+  const tables: ImportedTable[] = [];
+  for (const sheet of sheets) {
+    const xml = text(sheet.part);
     if (!xml) continue;
     const grid: string[][] = [];
     const styles: NonNullable<ImportTable["styles"]> = [];
-    /** A preview's true extent: cells past its caps are counted, not kept. */
-    let maxRow = 0;
-    let maxCol = 0;
     /** Blocks an array formula fills: Excel writes their values as cells, which the sheet recomputes instead. */
     const arrays: Rect[] = [];
     /** Shared formulas: Excel writes the first of a run in full and the rest by its id; each copy shifts from the first. */
     const sharedF = new Map<string, { text: string; col: number; row: number }>();
-    for (const c of xml.matchAll(/<c\s([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
-      const tag = ` ${c[1]}`;
-      const ref = attr(tag, "r");
-      if (!ref) continue;
-      const row = Number(ref.match(/\d+$/)?.[0]);
-      if (!row || row > (preview ? SHEET_MAX_ROWS : MAX_ROWS)) continue;
-      const col = colIndexOf(ref);
-      // A reference no sheet can hold is damage or an attack: padding a row out to it would eat the tab.
-      if (col > SHEET_MAX_COLS) continue;
-      const body = c[2] ?? "";
+    for (const { row, col, tag, body } of cellsOf(xml)) {
+      if (row > MAX_ROWS) continue;
       const type = attr(tag, "t");
-      if (preview) {
-        // A cell that holds nothing does not stretch the sheet.
-        if (body.includes("<v") || body.includes("<is")) {
-          maxRow = Math.max(maxRow, row);
-          maxCol = Math.max(maxCol, col);
-        }
-        if (row > preview.rows || col > preview.cols) continue;
-      }
       const look = kinds.looks?.get(Number(attr(tag, "s") ?? 0));
       if (look) styles.push({ col, row, style: look });
-      if (!preview && arrays.some((a) => col >= a.c0 && col <= a.c1 && row >= a.r0 && row <= a.r1)) continue;
-      const fTag = preview ? null : body.match(/<f(\s[^>]*?)?(?:\/>|>([\s\S]*?)<\/f>)/);
+      if (arrays.some((a) => col >= a.c0 && col <= a.c1 && row >= a.r0 && row <= a.r1)) continue;
+      const fTag = body.match(/<f(\s[^>]*?)?(?:\/>|>([\s\S]*?)<\/f>)/);
       const si = fTag ? attr(` ${fTag[1] ?? ""}`, "si") : undefined;
       const arrayRef = fTag && attr(` ${fTag[1] ?? ""}`, "t") === "array" ? parseRectA1(attr(` ${fTag[1] ?? ""}`, "ref") ?? "") : null;
       // The anchor (this cell) keeps the formula; the rest of its block is skipped above.
@@ -481,8 +524,7 @@ async function readWorkbook(bytes: Uint8Array, preview?: PreviewLimits): Promise
       }
       const v = body.match(/<v>([\s\S]*?)<\/v>/)?.[1];
       let input: string;
-      if (preview) input = previewText(type, v, body, shared, kinds, Number(attr(tag, "s") ?? 0), date1904).slice(0, PREVIEW_CELL_CHARS);
-      else if (formula) input = `=${formula}`;
+      if (formula) input = `=${formula}`;
       else if (type === "s") input = keepAsText(shared[Number(v)] ?? "");
       else if (type === "inlineStr") input = keepAsText(textOf(body));
       else if (type === "b") input = v === "1" ? "TRUE" : "FALSE";
@@ -505,17 +547,17 @@ async function readWorkbook(bytes: Uint8Array, preview?: PreviewLimits): Promise
         }
       } else input = v ?? "";
       // Text that would read as a formula stays text.
-      if (!preview && !formula && input.startsWith("=")) input = `'${input}`;
+      if (!formula && input.startsWith("=")) input = `'${input}`;
       if (input === "") continue;
       while (grid.length < row) grid.push([]);
       const line = grid[row - 1];
       while (line.length < col) line.push("");
       line[col - 1] = input;
     }
-    const merges = preview ? [] : [...xml.matchAll(/<mergeCell\s[^>]*>/g)].map((mc) => parseRectA1(attr(mc[0], "ref") ?? "")).filter((r): r is Rect => !!r);
+    const merges = [...xml.matchAll(/<mergeCell\s[^>]*>/g)].map((mc) => parseRectA1(attr(mc[0], "ref") ?? "")).filter((r): r is Rect => !!r);
     // Dropdowns with their choices written out ("a,b,c"); a list read from a range has nothing to carry over.
     const lists: NonNullable<ImportTable["lists"]> = [];
-    for (const dv of preview ? [] : xml.matchAll(/<dataValidation\s([^>]*)>([\s\S]*?)<\/dataValidation>/g)) {
+    for (const dv of xml.matchAll(/<dataValidation\s([^>]*)>([\s\S]*?)<\/dataValidation>/g)) {
       const head = ` ${dv[1]}`;
       const values = (unescape(dv[2].match(/<formula1>([\s\S]*?)<\/formula1>/)?.[1] ?? "").match(/^"([\s\S]*)"$/)?.[1] ?? "").split(",").map((v) => v.trim()).filter(Boolean);
       if (attr(head, "type") !== "list" || !values.length) continue;
@@ -526,7 +568,7 @@ async function readWorkbook(bytes: Uint8Array, preview?: PreviewLimits): Promise
       }
     }
     const dates: NonNullable<ImportTable["dates"]> = [];
-    for (const dv of preview ? [] : xml.matchAll(/<dataValidation\s([^>]*)>/g)) {
+    for (const dv of xml.matchAll(/<dataValidation\s([^>]*)>/g)) {
       const head = ` ${dv[1]}`;
       if (attr(head, "type") !== "date") continue;
       const strict = attr(head, "showErrorMessage") === "1" && (attr(head, "errorStyle") ?? "stop") === "stop";
@@ -535,18 +577,10 @@ async function readWorkbook(bytes: Uint8Array, preview?: PreviewLimits): Promise
         if (rect) dates.push({ rect, strict });
       }
     }
-    const conds = preview ? [] : condsOf(xml, dxfs);
-    // Frozen panes and column widths (Excel counts width in characters, about 7px each).
-    const pane = xml.match(/<pane\s[^>]*state="frozen"[^>]*>/)?.[0] ?? "";
-    const frozen = pane ? { rows: Number(attr(pane, "ySplit") ?? 0), cols: Number(attr(pane, "xSplit") ?? 0) } : undefined;
-    const widths: NonNullable<ImportTable["widths"]> = [];
-    for (const c of xml.matchAll(/<col\s[^>]*>/g)) {
-      const [min, max, w] = [attr(c[0], "min"), attr(c[0], "max"), attr(c[0], "width")].map(Number);
-      if (!min || !w || !/customWidth="(?:1|true)"/.test(c[0])) continue;
-      for (let i = min; i <= Math.min(max || min, min + 200); i++) widths.push({ col: i, w: Math.round(w * 7) });
-    }
-    const links = preview ? linksOf(xml, text(part.replace(/([^/]+)$/, "_rels/$1.rels")), preview) : [];
-    tables.push({ name, grid, ...(preview ? { rows: maxRow, cols: maxCol, ...(links.length ? { links } : {}) } : {}), ...(frozen && (frozen.rows || frozen.cols) ? { frozen } : {}), ...(widths.length ? { widths } : {}), ...(styles.length ? { styles } : {}), ...(merges.length ? { merges } : {}), ...(lists.length ? { lists } : {}), ...(dates.length ? { dates } : {}), ...(conds.length ? { conds } : {}) });
+    const conds = condsOf(xml, dxfs);
+    const frozen = readFrozen(xml, SHEET_MAX_ROWS, SHEET_MAX_COLS);
+    const widths = readWidths(xml, IMPORT_WIDTH_COLS);
+    tables.push({ name: sheet.name, grid, ...(frozen ? { frozen } : {}), ...(widths.length ? { widths } : {}), ...(styles.length ? { styles } : {}), ...(merges.length ? { merges } : {}), ...(lists.length ? { lists } : {}), ...(dates.length ? { dates } : {}), ...(conds.length ? { conds } : {}) });
   }
   if (!tables.length) throw new Error("This workbook has no sheets");
   return tables;

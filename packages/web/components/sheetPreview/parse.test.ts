@@ -113,11 +113,20 @@ describe("hostile files", () => {
   });
 
   test("a password protected workbook says so", async () => {
-    const ole = new Uint8Array(512);
+    const ole = new Uint8Array(1024);
     ole.set([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
+    // A protected .xlsx holds a stream named EncryptedPackage, written in UTF-16LE.
+    ole.set([...("EncryptedPackage")].flatMap((ch) => [ch.charCodeAt(0), 0]), 512);
     await expect(parseSheetPreview(ole, "locked.xlsx")).rejects.toMatchObject({ code: "encrypted" });
     const flagged = zipOf({ "xl/workbook.xml": { body: "<workbook/>", flags: 1 } });
     await expect(parseSheetPreview(flagged, "locked.xlsx")).rejects.toMatchObject({ code: "encrypted" });
+  });
+
+  test("an old .xls renamed .xlsx is unreadable, not password protected", async () => {
+    const ole = new Uint8Array(1024);
+    ole.set([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
+    ole.set([...("Workbook")].flatMap((ch) => [ch.charCodeAt(0), 0]), 512);
+    await expect(parseSheetPreview(ole, "old.xlsx")).rejects.toMatchObject({ code: "invalid" });
   });
 
   test("a damaged file is a SheetFileError, not a crash", async () => {
@@ -150,6 +159,13 @@ describe("delimited files", () => {
     const latin1 = new Uint8Array([...enc("name\ncaf"), 0xe9]);
     expect(await rowsOf(latin1, "a.csv")).toEqual([["name"], ["café"]]);
     expect(decodeDelimited(new Uint8Array([0xff, 0xfe, 0x61, 0x00, 0x2c, 0x00, 0x62, 0x00]))).toBe("a,b");
+  });
+
+  test("a comma inside quotes does not make the separator; a sep= line names it and is not data", async () => {
+    expect(await rowsOf(enc('"a,b,c,d";x;y\n1;2;3\n'), "a.csv")).toEqual([["a,b,c,d", "x", "y"], ["1", "2", "3"]]);
+    const marked = await parseSheetPreview(enc("sep=;\nname;note\nAnn;hi, there\n"), "a.csv");
+    expect(marked.tabs[0].rows).toEqual([["name", "note"], ["Ann", "hi, there"]]);
+    expect(marked.tabs[0].totalRows).toBe(2);
   });
 
   test("a formula in a csv is text, and leading zeros stay", async () => {
