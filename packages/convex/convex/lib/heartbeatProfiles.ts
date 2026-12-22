@@ -27,8 +27,8 @@ export async function recordProfileReports(
 
 /** The restart queue arrives beside the account inventory, because a server
  *  that does not know the field rejects a heartbeat carrying it inside. A
- *  malformed queue is ignored so presence still updates. */
+ *  malformed or empty queue is ignored so presence still updates. */
 export function withRestartQueue<T extends object>(accounts: T | undefined, waiting: unknown): T | undefined {
-  const valid = Array.isArray(waiting) && waiting.every((id) => typeof id === "string");
+  const valid = Array.isArray(waiting) && waiting.length > 0 && waiting.every((id) => typeof id === "string");
   return accounts && valid ? { ...accounts, waiting_for_restart: waiting } : accounts;
 }

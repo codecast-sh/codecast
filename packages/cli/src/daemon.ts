@@ -151,7 +151,7 @@ import {
   paneOnCurrentFleet,
   type LiveClaudeSession,
 } from "./ccLiveGate.js";
-import { readFleetState, trackSwitchQueue, untrackSwitchQueue } from "./ccFleetState.js";
+import { readFleetState, trackSwitchQueue, untrackSwitchQueue, waitingForRestart } from "./ccFleetState.js";
 import {
   ACCOUNT_LAUNCH_UNSET,
   adoptPushedCredential,
@@ -161,7 +161,6 @@ import {
   switchFleetTo,
   fleetStoreDir,
   snapshotActiveCredential,
-  accountHeartbeatFields,
   getAccountsHeartbeatPayloadAsync,
   autoSaveActiveProfile,
   migrateLegacyProfileNames,
@@ -5991,7 +5990,10 @@ async function sendHeartbeat(): Promise<void> {
         // the web can render the account switcher. Recomputed when the
         // backing files change (mtime-keyed cache), so CLI-side saves and
         // fresh /logins surface on the next beat.
-        ...await accountHeartbeatFields(),
+        cc_accounts: (await getAccountsHeartbeatPayloadAsync()) ?? undefined,
+        // Beside cc_accounts, never inside: a server that does not know a key
+        // in there rejects the whole heartbeat, the machine's presence with it.
+        waiting_for_restart: waitingForRestart(),
         // Codex (ChatGPT) account inventory — same shape as cc_accounts
         // (names/emails/plans + per-account usage, never tokens). Recomputed
         // when its backing files change (mtime-keyed cache).

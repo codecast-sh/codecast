@@ -33,7 +33,7 @@ import { attributeFingerprint } from "./ccMintIdentity.js";
 export { parseRateLimitFingerprint, parseScopedRateLimitWindow, type RateLimitFingerprint };
 import { renderProviderEnvFile, sourceFilePrefix } from "./providerKeyLaunch.js";
 import { defaultConfigDir } from "./config/configDir.js";
-import { FLEET_GATE_ACCOUNT, fleetStatePath, fleetStoreDir, readFleetState, waitingForRestart, type FleetState } from "./ccFleetState.js";
+import { FLEET_GATE_ACCOUNT, fleetStatePath, fleetStoreDir, readFleetState, type FleetState } from "./ccFleetState.js";
 export { FLEET_GATE_ACCOUNT, fleetStatePath, fleetStoreDir, readFleetState, type FleetState } from "./ccFleetState.js";
 import {
   ccCredentialFile,
@@ -3188,15 +3188,6 @@ export function invalidateAccountsCache(): void {
 
 export function getAccountsHeartbeatPayloadAsync(): Promise<AccountsHeartbeatPayload | null> {
   return asyncAccountsCache.get();
-}
-
-// Older heartbeat routes ignore new top-level fields. An unknown key inside
-// cc_accounts rejects the entire heartbeat, including the machine's presence.
-export async function accountHeartbeatFields() {
-  const inventory = await getAccountsHeartbeatPayloadAsync();
-  if (!inventory) return {};
-  const waiting = waitingForRestart();
-  return { cc_accounts: inventory, waiting_for_restart: waiting.length ? waiting : undefined };
 }
 
 /** A cached snapshot as the heartbeat may send it. `source` and `polled_at` are
