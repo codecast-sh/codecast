@@ -284,6 +284,20 @@ test("one delivery the backend cannot store is set aside, the rest go through, a
   await until(() => backend.stored.has("d-13"), "it arrives");
 });
 
+test("many deliveries that each fail on their own, fresh or retried, never block the ones behind them", async () => {
+  await backend.down();
+  const intake = await start({ maxBackoffMs: 20 });
+  const bad = range(5, "bad");
+  for (const id of [...bad, ...range(5)]) await deliver(intake.port, id);
+  backend.handle = (deliveries) => (deliveries.some((d) => d.delivery_id.startsWith("bad")) ? [200, { status: "error", errorMessage: "boom" }] : undefined);
+  await backend.up();
+  await until(async () => backend.stored.size === 5 && (await files("failed")).length === 5, "the good arrive, the bad are set aside");
+  await intake.requeueFailed();
+  for (const id of range(5, "late")) assert.equal((await deliver(intake.port, id)).status, 200);
+  await until(async () => backend.stored.size === 10 && (await files("failed")).length === 5, "the same after a retry");
+  assert.equal(intake.status().ci.stalled, false);
+});
+
 test("a delivery whose signature the backend rejects is kept, not deleted", async () => {
   backend.handle = (deliveries) => [200, { status: "success", value: deliveries.map(() => "bad_signature") }];
   const intake = await start();
