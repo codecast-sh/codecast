@@ -31,6 +31,11 @@ export function textHash(text: string): string {
   return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(16);
 }
 
+/** What `seen.labels` holds: the label set, sorted. A label has no spaces in Jira, so a space tells them apart. */
+export const labelsSeen = (labels: readonly string[]): string => [...new Set(labels)].sort().join(" ");
+/** The set `labelsSeen` wrote. */
+export const labelsOfSeen = (seen: string): string[] => seen.split(" ").filter(Boolean);
+
 /** The note a task carries when its issue could not be read: a good read of the issue takes it away. */
 export const UNREADABLE_NOTE = "Jira says this issue is not there for this account";
 
@@ -236,6 +241,21 @@ function siteOf(self: unknown): string {
   }
 }
 
+/**
+ * What Jira holds of each field now, as a record to compare later (docs S14): a read leaves our value alone while Jira's is the one
+ * we last saw, and our own push records what it wrote in the same form. A field the answer does not carry has no record.
+ */
+function seenOf(f: any): Record<string, string> | undefined {
+  const out: Record<string, string> = {};
+  if (typeof f.summary === "string") out.title = textHash(f.summary);
+  if (f.description !== undefined) out.description = textHash(adfToMarkdown(f.description));
+  // The id Jira gives a status, which a rename does not change. The create does not know it, so a task just made holds none.
+  if (f.status?.id !== undefined) out.status = String(f.status.id);
+  if (Array.isArray(f.labels)) out.labels = labelsSeen(f.labels.filter((l: unknown): l is string => typeof l === "string"));
+  if (f.assignee !== undefined) out.assignee = f.assignee?.accountId ? String(f.assignee.accountId) : "";
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 export type JiraNormalizeOpts = { deleted?: boolean; actor?: string; now?: number; site?: string };
 
 export function normalizeJiraIssue(raw: any, opts: JiraNormalizeOpts = {}): NormalizedIssue {
@@ -259,8 +279,7 @@ export function normalizeJiraIssue(raw: any, opts: JiraNormalizeOpts = {}): Norm
     project_id: f.project?.id !== undefined ? scopedId(host, f.project.id) : undefined,
     title: String(f.summary ?? ""),
     description: adfToMarkdown(f.description),
-    // What Jira holds of the description now, so a description of ours that was never sent (Jira's holds what Markdown cannot carry) is not replaced by an unchanged one.
-    seen: f.description !== undefined ? { description: textHash(adfToMarkdown(f.description)) } : undefined,
+    seen: seenOf(f),
     clears_error: UNREADABLE_NOTE,
     status: jiraStatusFor(status?.statusCategory?.key, status?.name, f.resolution?.name),
     state_name: typeof status?.name === "string" ? status.name : undefined,

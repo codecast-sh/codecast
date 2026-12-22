@@ -1,5 +1,5 @@
 // One push at a time per task, for a provider whose write carries no version
-// (issue-sync.md S13). Kaneo takes a PATCH and says nothing about order: two
+// (issue-sync.md S13, S14). Kaneo and Jira take a write and say nothing about order: two
 // pushes of one task in flight can land in either order, and Kaneo then holds
 // the older value while `seen` records the newer one. So a push takes a lease
 // on the task before it reads the task's values, a push that finds the lease
@@ -8,7 +8,7 @@
 // The pure half: what the task holds while a push runs (`issuePush.ts` runs it).
 
 /** Providers whose pushes take the lease. The rest keep a plain push. */
-const ORDERED_PUSH_PROVIDERS = new Set(["kaneo"]);
+const ORDERED_PUSH_PROVIDERS = new Set(["kaneo", "jira"]);
 export const pushesInOrder = (provider: string | undefined): boolean => ORDERED_PUSH_PROVIDERS.has(provider ?? "");
 
 /** A push that has held the lease this long is taken to be dead (an action runs for minutes at most). */

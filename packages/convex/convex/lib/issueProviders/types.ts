@@ -63,6 +63,8 @@ export type AdapterExternal = {
   team_id?: string;
   /** The provider's container id for the issue (a Kaneo project). */
   project_id?: string;
+  /** What the provider held per synced field at the last look or push of ours (issue-sync.md S13, S14). */
+  seen?: Record<string, string>;
 };
 
 /** What `issueSync.taskPushContext` hands a push: our task, in the provider's terms. */
@@ -91,8 +93,8 @@ export type PushOutcome =
   /** Nothing was sent, and why (a reason code the engine returns as `skipped`). */
   | { skipped: string };
 
-/** `note`: what the create could not do after the issue existed (a status no transition reaches), kept on the task as a push's would be. */
-export type CreateOutcome = { issue: NormalizedIssue; note?: string } | { skipped: string };
+/** `then`: the fields still to push once the task is linked (a status no create call can set), scheduled in the step that links. */
+export type CreateOutcome = { issue: NormalizedIssue; then?: string[] } | { skipped: string };
 
 /** What a normalizer may be told beyond the payload: GitHub needs the repository, a comment needs its issue. */
 export type NormalizeOpts = { repo?: string; issue_id?: string; deleted?: boolean; actor?: string; now?: number };

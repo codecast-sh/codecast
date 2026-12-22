@@ -21,10 +21,9 @@ import { internal } from "../../_generated/api";
 import type { TokenCredential } from "../../tokenConnectors";
 import { verifyHmacHex } from "../hmac";
 import { scrubbingErrors } from "../issueEndpoint";
-import { pushingFields } from "../pushLease";
 import { OutboundUrlError } from "../outboundUrlGuard";
 import { MAX_PUSH_RETRIES, retryDelay } from "../pushRetry";
-import { diffAgainstTask, type NormalizedComment, type NormalizedIssue } from "../issueMapping";
+import { diffAgainstTask, dropUnmoved, type NormalizedComment, type NormalizedIssue } from "../issueMapping";
 import * as api from "./kaneoApi";
 import { reloaded, remembered, rememberedUnless } from "./kaneoCache";
 import { sweepMissing } from "./kaneoSweep";
@@ -152,9 +151,6 @@ export const kaneoAdapter: IssueProviderAdapter = {
     // Labels are not synced from Kaneo (kaneoMapping), so its empty list must
     // never read as "clear them".
     const { labels: _labels, ...diff } = diffAgainstTask(task, issue, resolved);
-    // A field a push is writing or has waiting shows a value in flight: the
-    // read after the lease ends judges it (lib/pushLease).
-    for (const field of pushingFields(task.external)) delete (diff as Record<string, unknown>)[field];
     // Kaneo stamps no update time, so every read is "newer" than any local
     // edit and the engine's freshness gate cannot protect one. What can: a
     // field applies only when Kaneo's value moved off the one we last saw
@@ -162,17 +158,10 @@ export const kaneoAdapter: IssueProviderAdapter = {
     // Kaneo that has not changed, and the echo of our own push meets the value
     // the push recorded; neither writes. A task with no record yet applies
     // whatever differs, as before.
-    const seen = task.external?.seen;
-    if (!seen || !issue.seen) return diff;
-    const out: Record<string, unknown> = { ...diff };
     // A task that was gone and is on the board again was dropped here, and `seen` still holds the status it
     // had: its status comes back from Kaneo. Anything else a person changed meanwhile stays (afterUpdate pushes it).
     const reopened = !!task.external?.gone && task.status === "dropped";
-    for (const field of Object.keys(out)) {
-      if (field === "status" && reopened) continue;
-      if (issue.seen[field] !== undefined && issue.seen[field] === seen[field]) delete out[field];
-    }
-    return out as typeof diff;
+    return dropUnmoved(diff, task, issue, reopened ? new Set(["status"]) : undefined);
   },
 
   // A task that came back to the board keeps what a person changed here while it was gone, and those

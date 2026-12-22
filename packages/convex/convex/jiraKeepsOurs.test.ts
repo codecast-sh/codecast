@@ -9,7 +9,7 @@ import { allModules } from "./testModules.testkit";
 import { encryptConnectionSecret } from "./tokenConnectors";
 import { serializeEndpoint } from "./lib/issueEndpoint";
 import { adfLoss } from "./lib/issueProviders/adfLoss";
-import { CREATE_DEADLINE_MS, jiraAdapter, withDeadline } from "./lib/issueProviders/jira";
+import { jiraAdapter } from "./lib/issueProviders/jira";
 import { canonicalDescription, normalizeJiraIssue, scopedId, siteKey, textHash } from "./lib/issueProviders/jiraMapping";
 import { CONN, EMAIL, TOKEN, adf, alive, fakeJira, issue, sid, transition } from "./lib/issueProviders/jira.testkit";
 import type { TaskPushInfo } from "./lib/issueProviders/types";
@@ -198,60 +198,5 @@ describe("an assignee that could not be set", () => {
   test("a rate limit is not given up on: it is thrown, for the retry", async () => {
     globalThis.fetch = route({ status: 429, body: {} }).fetch;
     await expect(jiraAdapter.pushTask({}, CONN, pushInfo({ assignee_emails: ["ada@acme.dev"] }), new Set(["assignee"]))).rejects.toThrow();
-  });
-});
-
-describe("the work a create does after the issue exists", () => {
-  test("has one deadline, and past it the id is still returned", async () => {
-    expect(CREATE_DEADLINE_MS).toBeLessThan(20_000);
-    expect(await withDeadline(Promise.resolve(7), 1_000)).toBe(7);
-    let late: (v: number) => void = () => {};
-    const hung = new Promise<number>((resolve) => { late = resolve; });
-    await expect(withDeadline(hung, 5)).rejects.toThrow("deadline");
-    late(1);
-    // A failure that comes after the deadline is nobody's unhandled rejection.
-    await expect(withDeadline(new Promise<number>((_, reject) => setTimeout(() => reject(new Error("boom")), 20)), 5)).rejects.toThrow("deadline");
-    await new Promise((r) => setTimeout(r, 40));
-  });
-
-  test("a status no transition reaches is kept on the task as a note, and a later read does not move the task back", async () => {
-    const t = convexTest(schema, allModules);
-    const a = await t.run(async (ctx: any) => {
-      const team = await ctx.db.insert("teams", { name: "alpha", created_at: NOW, invite_code: "alpha" });
-      const user = await ctx.db.insert("users", { name: "alpha", email: `alpha-${EMAIL}`, active_team_id: team });
-      await ctx.db.insert("team_memberships", { user_id: user, team_id: team, role: "admin", joined_at: NOW - 1, visibility: "full" });
-      const project = await ctx.db.insert("projects", { user_id: user, team_id: team, workspace: `team:${team}`, short_id: "pj-a", title: "alpha", status: "active" });
-      await ctx.db.insert("app_installations", {
-        provider: "jira", team_id: team, connected_by: user, access_token_enc: await encryptConnectionSecret(TOKEN, KEY),
-        endpoint_enc: await encryptConnectionSecret(serializeEndpoint({ ...CONN.endpoint!, base_url: ACME }), KEY),
-        endpoint_has: { base_url: true, headers: true }, config: { email: EMAIL }, granted_scopes: [], created_at: NOW, updated_at: NOW,
-      });
-      const source = await ctx.db.insert("issue_sync_sources", {
-        provider: "jira", kind: "jira_project", external_id: scopedId(siteKey(ACME), "10000"), external_key: "ENG", name: "alpha", project_id: project, user_id: user,
-        team_id: team, workspace: `team:${team}`, status: "active", auto_spawn: false, push_new_tasks: true, created_at: NOW, updated_at: NOW,
-      });
-      const task = await ctx.db.insert("tasks", {
-        user_id: user, team_id: team, workspace: `team:${team}`, project_id: project, short_id: "ct-1", title: "Fix the sync", task_type: "task", status: "in_progress",
-        priority: "medium", source: "human", created_at: NOW, updated_at: NOW, attempt_count: 0, retry_count: 0, max_retries: 3,
-      });
-      return { source, task };
-    });
-    const fresh = () => issue({}, { updated: jt(Date.now() - 5_000) });
-    globalThis.fetch = fakeJira(alive((c) => {
-      if (c.path.includes("/project/")) return { body: { id: "10000", issueTypes: [{ id: "2", name: "Task" }] } };
-      if (c.method === "POST" && c.path === "/rest/api/3/issue") return { status: 201, body: { id: "10001", key: "ENG-7" } };
-      if (c.path.endsWith("/transitions")) return { body: { transitions: [] } };
-      if (c.path.endsWith("/10001")) return { body: fresh() };
-      return undefined;
-    })).fetch;
-    expect(await t.action(internal.issueSync.pushNewTask, { task_id: a.task } as any)).toEqual({ created: "ENG-7" });
-    const after = async () => (await t.run(async (ctx: any) => await ctx.db.get(a.task))) as any;
-    expect((await after()).external.last_error).toContain("ENG-7");
-    expect((await after()).status).toBe("in_progress");
-    // Jira reads To Do again, as it did before: ours stands, with its note.
-    const i = normalizeJiraIssue(fresh(), { now: Date.now(), site: ACME });
-    await t.mutation(internal.issueSync.applyRemote, { source_id: a.source, issue: i, comments: [] } as any);
-    expect((await after()).status).toBe("in_progress");
-    expect((await after()).external.last_error).toContain("ENG-7");
   });
 });

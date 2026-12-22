@@ -461,6 +461,25 @@ export function externalFacts(ext: any): string {
 }
 
 /**
+ * What a read of a provider with no per-field version may not apply (Kaneo and Jira). A field a push is writing or has
+ * waiting shows a value in flight (lib/pushLease), and a field the provider still holds as we last saw it (`seen`, from a read
+ * or from our own push) brings nothing new, so a local value that never reached it stays. A field the provider moved applies,
+ * which makes the provider the winner when both sides changed one field since `seen`. A task with no record applies
+ * whatever differs. `keep` names fields the caller applies whatever `seen` says.
+ */
+export function dropUnmoved<D extends TaskDiff>(diff: D, task: DiffableTask, issue: NormalizedIssue, keep: ReadonlySet<string> = new Set()): D {
+  for (const field of pushingFields(task.external)) delete (diff as Record<string, unknown>)[field];
+  const seen = task.external?.seen;
+  if (!seen || !issue.seen) return diff;
+  const out: Record<string, unknown> = { ...diff };
+  for (const field of Object.keys(out)) {
+    if (keep.has(field)) continue;
+    if (issue.seen[field] !== undefined && issue.seen[field] === seen[field]) delete out[field];
+  }
+  return out as D;
+}
+
+/**
  * What a push's stamp records as seen at the provider: the pushed value of each
  * field no read has moved since the push began. `built` carries the read marks
  * as they stood then. A read that landed while the push was in flight was

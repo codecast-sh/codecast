@@ -4,6 +4,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { jiraAdapter } from "./jira";
 import { myself } from "./jiraApi";
+import { canonicalDescription, textHash } from "./jiraMapping";
 import { CONN, adf, alive, fakeJira, issue, sid, type JiraCall } from "./jira.testkit";
 import type { NewTaskInfo, TaskPushInfo } from "./types";
 
@@ -51,14 +52,15 @@ describe("a description Jira holds that Markdown cannot write back", () => {
       expect(out.refused.note).toContain(kind);
       expect(out.refused.note).toContain("ENG-7");
       expect(writes(jira)).toEqual(["PUT /issue/10001"]);
-      const sent = jira.calls.find((c) => c.method === "PUT")!.body.fields;
-      expect(sent).toEqual({ summary: "New title", labels: ["bug"] });
+      const body = jira.calls.find((c) => c.method === "PUT")!.body;
+      expect(body.fields).toEqual({ summary: "New title" });
+      expect(body.update).toEqual({ labels: [{ add: "bug" }] });
     });
   }
 
   test("a description with nothing to lose is written, and the same push says nothing", async () => {
     const jira = holding({ description: adf("Plain words") });
-    expect(await jiraAdapter.pushTask({}, CONN, info({ description: "New **words**" }), new Set(["description"]))).toEqual({ pushed: true });
+    expect(await jiraAdapter.pushTask({}, CONN, info({ description: "New **words**" }), new Set(["description"]))).toEqual({ pushed: true, seen: { description: textHash(canonicalDescription("New **words**")) } });
     expect(jira.calls.find((c) => c.method === "PUT")!.body.fields.description.type).toBe("doc");
   });
 
@@ -71,7 +73,7 @@ describe("a description Jira holds that Markdown cannot write back", () => {
 
   test("a description that was cleared in Jira is empty to write over, not a loss", async () => {
     const jira = holding({ description: null });
-    expect(await jiraAdapter.pushTask({}, CONN, info({ description: "Fresh" }), new Set(["description"]))).toEqual({ pushed: true });
+    expect(await jiraAdapter.pushTask({}, CONN, info({ description: "Fresh" }), new Set(["description"]))).toEqual({ pushed: true, seen: { description: textHash(canonicalDescription("Fresh")) } });
     expect(writes(jira)).toEqual(["PUT /issue/10001"]);
   });
 });
@@ -107,17 +109,17 @@ describe("an issue created at Jira is never lost", () => {
   const types = (list: any[]) => (call: JiraCall) => (call.path === "/rest/api/3/project/10000" ? { body: { id: "10000", issueTypes: list } } : undefined);
   const created = (call: JiraCall) => (call.method === "POST" && call.path === "/rest/api/3/issue" ? { status: 201, body: { id: "10001", key: "ENG-7" } } : undefined);
 
-  test("a failed status move or read after the create still returns the id, so the task is linked", async () => {
-    for (const failing of ["transitions", "read"] as const) {
-      holding({}, (call) => created(call) ?? types([{ id: "3", name: "Task", hierarchyLevel: 0 }])(call)
-        ?? (failing === "transitions" && call.path.endsWith("/transitions") ? { status: 503, body: {} } : undefined)
-        ?? (failing === "read" && call.method === "GET" && call.path === "/rest/api/3/issue/10001" ? { status: 503, body: {} } : undefined));
-      const out: any = await jiraAdapter.createIssue({}, CONN, source, fresh());
-      expect(out.issue).toMatchObject({ provider: "jira", id: sid("10001"), identifier: "ENG-7", team_key: "ENG", project_id: sid("10000") });
-      // A status that was not moved says so, on the task, as a refused push does. A read that failed leaves what the create returned.
-      if (failing === "transitions") expect(out.note).toContain("the status was not moved");
-      else expect(out.issue.title).toBe("New thing");
-    }
+  test("the create ends with the id: no status move and no read-back stand between it and the link, and the status is left to a push", async () => {
+    const jira = holding({}, (call) => created(call) ?? types([{ id: "3", name: "Task", hierarchyLevel: 0 }])(call));
+    const out: any = await jiraAdapter.createIssue({}, CONN, source, fresh({ description: "Body", labels: ["x"], assignee_emails: [] }));
+    expect(out.issue).toMatchObject({ provider: "jira", id: sid("10001"), identifier: "ENG-7", team_key: "ENG", project_id: sid("10000"), title: "New thing", labels: ["x"] });
+    expect(out.then).toEqual(["status"]);
+    expect(jira.calls.map((c) => `${c.method} ${c.path.replace("/rest/api/3", "")}`).filter((c) => !c.endsWith("/myself"))).toEqual(["GET /project/10000", "POST /issue"]);
+    // What the create wrote is what the task has seen there, so the first read is no edit.
+    expect(out.issue.seen).toMatchObject({ title: textHash("New thing"), labels: "x" });
+    // A status of "open" is what a new issue has: nothing is left to push.
+    const open: any = await jiraAdapter.createIssue({}, CONN, source, fresh({ status: "open" }));
+    expect(open.then).toBeUndefined();
   });
 
   test("the type is a base-level one that is no sub-task, and the one called Task when there is one", async () => {

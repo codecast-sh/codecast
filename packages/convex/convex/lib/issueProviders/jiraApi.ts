@@ -165,8 +165,8 @@ export const listComments = async (conn: ProviderConn, idOrKey: string, startAt:
 export const createComment = async (conn: ProviderConn, idOrKey: string, body: unknown, io: JiraIo = {}) =>
   call<any>(conn, "POST", `/issue/${seg(idOrKey)}/comment`, { body, properties: [{ key: "sd.public.comment", value: { internal: true } }] }, io);
 
-export const updateIssue = async (conn: ProviderConn, idOrKey: string, fields: Record<string, unknown>, io: JiraIo = {}) =>
-  call<void>(conn, "PUT", `/issue/${seg(idOrKey)}`, { fields }, io);
+export const updateIssue = async (conn: ProviderConn, idOrKey: string, fields: Record<string, unknown>, io: JiraIo = {}, update?: Record<string, unknown>) =>
+  call<void>(conn, "PUT", `/issue/${seg(idOrKey)}`, update ? { fields, update } : { fields }, io);
 
 export const assignIssue = async (conn: ProviderConn, idOrKey: string, accountId: string | null, io: JiraIo = {}) =>
   call<void>(conn, "PUT", `/issue/${seg(idOrKey)}/assignee`, { accountId }, io);

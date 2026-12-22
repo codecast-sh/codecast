@@ -28,6 +28,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { issueProviderValidator, issueSyncSourceKindValidator } from "./issueSyncSchema";
 import { pushInOrder, pushStateOf, pushesInOrder, retryPush, stampLost, withPending } from "./issuePush";
+import { beginPush } from "./lib/pushLease";
 import {
   kindFromDiff,
   normalizeGithubComment,
@@ -980,20 +981,25 @@ export const newTaskPushContext = internalQuery({
 });
 
 export const setTaskExternal = internalMutation({
-  args: { task_id: v.id("tasks"), issue: normalizedIssueValidator, source_id: v.id("issue_sync_sources"), note: v.optional(v.string()) },
+  args: { task_id: v.id("tasks"), issue: normalizedIssueValidator, source_id: v.id("issue_sync_sources"), then: v.optional(v.array(v.string())) },
   handler: async (ctx, args) => {
     const task = await ctx.db.get(args.task_id);
     if (!task || task.external) return;
     const source = await ctx.db.get(args.source_id);
     const now = Date.now();
-    // A status the provider would not take stays ours, as after a push that was refused: the push's mark keeps a later
-    // read of the unchanged issue from moving the task back, and the note says why the two differ.
-    const refused = args.note ? { field_ts: { status: now }, last_error: args.note.slice(0, 500) } : {};
+    // What the create could not set goes as an ordinary push scheduled here, with the link. The push holds the task's lease from this
+    // step, so a read that comes before it runs leaves those fields alone (it would show them as the create left them), and the mark
+    // a push leaves keeps a read after it from moving the task back.
+    const later = args.then ?? [];
+    const linked = externalFor(args.issue as NormalizedIssue, source as SourceDoc | null, now);
+    const begun = later.length ? beginPush(linked, later, now) : null;
     await ctx.db.patch(args.task_id, {
-      external: { ...externalFor(args.issue as NormalizedIssue, source as SourceDoc | null, now), ...refused },
+      external: { ...(begun?.external ?? linked), ...(later.length ? { field_ts: Object.fromEntries(later.map((f) => [f, now])) } : {}) },
       updated_at: now,
     });
     await history(ctx, args.task_id, "synced_to_provider", undefined, undefined, args.issue.identifier);
+    // In the step that links, so a crash after it cannot lose the push: the scheduler keeps what a mutation scheduled.
+    if (begun) await ctx.scheduler.runAfter(0, internal.issueSync.pushTask, { task_id: args.task_id, fields: later, lease: begun.lease });
   },
 });
 
@@ -1011,13 +1017,13 @@ export const pushNewTask = internalAction({
 
       const created = await adapterFor(source.provider).createIssue(ctx, conn, source, info);
       if ("skipped" in created) return { skipped: created.skipped };
-      const { issue, note } = created;
+      const { issue, then } = created;
 
       await ctx.runMutation(internal.issueSync.setTaskExternal, {
         task_id: args.task_id,
         issue,
         source_id: source._id,
-        note,
+        then,
       });
       return { created: issue.identifier };
     } catch (error) {

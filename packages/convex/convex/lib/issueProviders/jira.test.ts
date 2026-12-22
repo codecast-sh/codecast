@@ -5,7 +5,7 @@ import { createHmac } from "node:crypto";
 import { OutboundUrlError } from "../outboundUrlGuard";
 import { jiraAdapter } from "./jira";
 import { JiraApiError } from "./jiraApi";
-import { normalizeJiraIssue } from "./jiraMapping";
+import { canonicalDescription, normalizeJiraIssue, textHash } from "./jiraMapping";
 import { CONN, adf, alive, fakeJira, issue, sid, transition, type JiraCall } from "./jira.testkit";
 import type { NewTaskInfo, TaskPushInfo } from "./types";
 
@@ -44,11 +44,15 @@ describe("pushTask", () => {
   test("title, description and labels go in one write, the description as ADF and the labels in Jira's spelling", async () => {
     const jira = play();
     const out = await jiraAdapter.pushTask({}, CONN, info({ title: "Fix\nthe sync", description: "Some **bold** words", labels: ["needs review", "bug"] }), new Set(["title", "description", "labels"]));
-    expect(out).toEqual({ pushed: true });
+    // A push says what Jira holds of each field it wrote (docs S14), so the read that follows is no edit.
+    expect(out).toEqual({ pushed: true, seen: { title: textHash("Fix the sync"), description: textHash(canonicalDescription("Some **bold** words")), labels: "bug needs-review" } });
     expect(writes(jira)).toEqual(["PUT /issue/10001"]);
-    const fields = jira.calls.find((c) => c.method === "PUT")!.body.fields;
+    const body = jira.calls.find((c) => c.method === "PUT")!.body;
+    const fields = body.fields;
     expect(fields.summary).toBe("Fix the sync");
-    expect(fields.labels).toEqual(["needs-review", "bug"]);
+    // Labels go as the ones added and removed, never the whole set.
+    expect(fields.labels).toBeUndefined();
+    expect(body.update).toEqual({ labels: [{ add: "needs-review" }, { add: "bug" }] });
     expect(fields.description).toMatchObject({ version: 1, type: "doc" });
     expect(JSON.stringify(fields.description)).toContain('"strong"');
   });
@@ -68,14 +72,14 @@ describe("pushTask", () => {
 
   test("a status moves by the transition that leads to it, and only that one is run", async () => {
     const jira = play({ transitions: [transition("11", "Start", "In Progress", "indeterminate"), transition("31", "Finish", "Done", "done")] });
-    expect(await jiraAdapter.pushTask({}, CONN, info({ status: "done" }), new Set(["status"]))).toEqual({ pushed: true });
+    expect(await jiraAdapter.pushTask({}, CONN, info({ status: "done" }), new Set(["status"]))).toEqual({ pushed: true, seen: { status: "s-31" } });
     expect(writes(jira)).toEqual(["POST /issue/10001/transitions"]);
     expect(jira.calls.find((c) => c.method === "POST")!.body).toEqual({ transition: { id: "31" } });
   });
 
-  test("an issue already in the wanted category is left as it is", async () => {
+  test("an issue already in the wanted category is left as it is, and the push says which status Jira holds", async () => {
     const jira = play({ transitions: [transition("31", "Finish", "Done", "done")] });
-    expect(await jiraAdapter.pushTask({}, CONN, info({ status: "open" }), new Set(["status"]))).toEqual({ skipped: "nothing_to_push" });
+    expect(await jiraAdapter.pushTask({}, CONN, info({ status: "open" }), new Set(["status"]))).toEqual({ pushed: true, seen: { status: "1" } });
     expect(writes(jira)).toEqual([]);
   });
 

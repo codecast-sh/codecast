@@ -36,8 +36,7 @@ import { verifyHmacHex } from "../hmac";
 import { scrubEndpoint, scrubbingErrors } from "../issueEndpoint";
 import { OutboundUrlError } from "../outboundUrlGuard";
 import { MAX_PUSH_RETRIES, retryDelay } from "../pushRetry";
-import { diffAgainstTask, type NormalizedComment, type NormalizedIssue } from "../issueMapping";
-import { pushingFields } from "../pushLease";
+import { diffAgainstTask, dropUnmoved, type NormalizedComment, type NormalizedIssue } from "../issueMapping";
 import { adfLoss } from "./adfLoss";
 import { adfToMarkdown } from "./adfToMarkdown";
 import * as api from "./jiraApi";
@@ -49,6 +48,8 @@ import {
   canonicalDescription,
   canonicalLabels,
   canonicalTitle,
+  labelsOfSeen,
+  labelsSeen,
   normalizeJiraComment,
   normalizeJiraIssue,
   pickTransition,
@@ -108,20 +109,24 @@ async function accountFor(conn: ProviderConn, issueId: string, emails: string[])
 }
 
 /**
- * Move the issue to our category by a transition, or say why not. Returns the
- * note for the task when nothing was moved, and undefined when it was or
- * there was nothing to do.
+ * Move the issue to our category by a transition, or say why not. `reached` is the status Jira holds once this is done
+ * (the one the transition leads to, or the one it was already in), so a push can record it. It is missing when nothing was
+ * moved and nothing was left as wanted, and `note` says why.
  */
-async function moveStatus(conn: ProviderConn, issueId: string, wanted: string, statusName: string | undefined, read?: any): Promise<{ moved: boolean; note?: string }> {
+async function moveStatus(conn: ProviderConn, issueId: string, wanted: string, statusName: string | undefined, read?: any): Promise<{ moved: boolean; note?: string; reached?: string }> {
   const now = read ?? await api.getIssue(conn, issueId, ["status", "resolution"]);
   const status = now?.fields?.status;
   const current = { name: status?.name, categoryKey: status?.statusCategory?.key, resolution: now?.fields?.resolution?.name };
   const choice = pickTransition(await api.listTransitions(conn, issueId), wanted, current, statusName);
   if ("transition" in choice) {
     await api.doTransition(conn, issueId, choice.transition.id);
-    return { moved: true };
+    const to = choice.transition.to?.id ?? choice.transition.to?.name;
+    return { moved: true, reached: to !== undefined ? String(to) : undefined };
   }
-  if ("same" in choice) return { moved: false };
+  if ("same" in choice) {
+    const held = status?.id ?? status?.name;
+    return { moved: false, reached: held !== undefined ? String(held) : undefined };
+  }
   return { moved: false, note: scrubEndpoint(`${now?.key ?? "The issue"}: ${choice.why}`, conn.endpoint, [conn.token]).slice(0, 480) };
 }
 
@@ -131,19 +136,6 @@ function assertInProject(conn: ProviderConn, head: any, ext: { project_id?: stri
   if (ext.project_id && now !== undefined && scopedId(siteOf(conn), now) !== ext.project_id) {
     throw new Error(`${String(head?.key ?? ext.identifier ?? "The issue")} now lives in another Jira project than the one imported, so nothing was sent to it: import its new project, or move it back`);
   }
-}
-
-/** How long a create may spend on moving the new issue and reading it back (the engine's deferral of an early delivery is 20 s). */
-export const CREATE_DEADLINE_MS = 10_000;
-
-/** What `work` gives, or a rejection once `ms` have passed. The work is not cancelled, and its late failure is not unhandled. */
-export function withDeadline<T>(work: Promise<T>, ms: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  work.catch(() => undefined);
-  const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error("deadline passed")), ms);
-  });
-  return Promise.race([work, late]).finally(() => clearTimeout(timer));
 }
 
 /** The note a task carries while its description is one codecast cannot write back and ours differs from Jira's. */
@@ -179,14 +171,11 @@ export const jiraAdapter: IssueProviderAdapter = {
     // is left out and the task keeps what its person wrote.
     if (diff.title !== undefined && canonicalTitle(task.title ?? "") === issue.title) delete diff.title;
     if (diff.description !== undefined && canonicalDescription(task.description ?? "") === (issue.description ?? "")) delete diff.description;
-    // A description a push has in flight shows a value the read cannot judge, and one that was refused (Jira's holds what Markdown cannot
-    // carry) is still ours: while Jira's is the one we last saw there, a read brings nothing new, so ours stays. Once Jira's moves, the
-    // normal rules apply and what ours held is in the task's history.
-    if (pushingFields(task.external).has("description")) delete diff.description;
-    const seen = task.external?.seen?.description;
-    if (diff.description !== undefined && seen !== undefined && issue.seen?.description === seen) delete diff.description;
     if (diff.labels !== undefined && canonicalLabels(task.labels).slice().sort().join("\n") === canonicalLabels(issue.labels).slice().sort().join("\n")) delete diff.labels;
-    return diff;
+    // A field a push has in flight shows a value the read cannot judge. A field Jira still holds as we last saw it (or as our push
+    // wrote it) brings nothing new: ours stays, the one a refused push could not send, the one a failed push waits to send, the status
+    // an In review that the workflow cannot hold stands on. Once Jira's moves it applies, as on Kaneo, whoever else edited the field.
+    return dropUnmoved(diff, task, issue);
   },
 
   // Jira's description now stands on the task, so the two no longer differ and the note that said they do goes.
@@ -209,14 +198,19 @@ export const jiraAdapter: IssueProviderAdapter = {
     if (ext.gone) return { skipped: "gone" };
     if (!["title", "description", "labels", "assignee", "status"].some((f) => want.has(f))) return { skipped: "nothing_to_push" };
     const id = bare(conn, ext.id);
-    // One read first: where the issue lives now, its status, and the description it holds, which a push must not destroy.
-    const head = await api.getIssue(conn, id, ["project", "status", "resolution", "description"]);
+    // One read first: where the issue lives now, its status, the labels and the description it holds, which a push must not destroy.
+    const head = await api.getIssue(conn, id, ["project", "status", "resolution", "description", "labels"]);
     const key = String(head?.key ?? ext.identifier ?? "The issue");
     assertInProject(conn, head, ext);
     const notes: string[] = [];
     const fields: Record<string, unknown> = {};
-    let seen: Record<string, string> | undefined;
-    if (want.has("title") && canonicalTitle(info.title)) fields.summary = canonicalTitle(info.title);
+    let update: Record<string, unknown> | undefined;
+    // What Jira holds of each field once this push is over, for the fields that really went through (or that Jira was found to hold already).
+    const seen: Record<string, string> = {};
+    if (want.has("title") && canonicalTitle(info.title)) {
+      fields.summary = canonicalTitle(info.title);
+      seen.title = textHash(fields.summary as string);
+    }
     // Markdown cannot say all that ADF can, and a PUT replaces the document whole: a description Jira holds that would not
     // come back whole from Markdown (a macro, a colour, a panel) is left as it is, and the other fields still go. While ours
     // differs from it the note stays on the task (every push says it again), and `seen` records the description Jira holds so
@@ -227,26 +221,39 @@ export const jiraAdapter: IssueProviderAdapter = {
     const differs = info.description !== jiraHolds && canonicalDescription(info.description) !== jiraHolds;
     if (loss && differs) {
       notes.push(lossNote(key, loss));
-      seen = { description: textHash(jiraHolds) };
+      seen.description = textHash(jiraHolds);
     } else if (want.has("description") && !loss) {
       fields.description = info.description.trim() ? markdownToAdf(info.description) : null;
+      seen.description = textHash(canonicalDescription(info.description));
     }
-    if (want.has("labels")) fields.labels = canonicalLabels(info.labels);
+    if (want.has("labels")) {
+      // Only what was added or removed since we last saw Jira's set goes out, so a label someone added there meanwhile is not taken off.
+      // A task with no record has only what Jira shows now to compare with.
+      const heldNow = (Array.isArray(head?.fields?.labels) ? head.fields.labels : []).filter((l: unknown): l is string => typeof l === "string");
+      const base = new Set<string>(ext.seen?.labels !== undefined ? labelsOfSeen(ext.seen.labels) : heldNow);
+      const ours = new Set(canonicalLabels(info.labels));
+      const add = [...ours].filter((l) => !base.has(l));
+      const remove = [...base].filter((l) => !ours.has(l));
+      if (add.length > 0 || remove.length > 0) update = { labels: [...add.map((l) => ({ add: l })), ...remove.map((l) => ({ remove: l }))] };
+      seen.labels = labelsSeen([...heldNow.filter((l: string) => !remove.includes(l)), ...add]);
+    }
     let wrote = false;
-    if (Object.keys(fields).length > 0) {
-      await api.updateIssue(conn, id, fields);
+    if (Object.keys(fields).length > 0 || update) {
+      await api.updateIssue(conn, id, fields, {}, update);
       wrote = true;
     }
     if (want.has("assignee")) {
       try {
         if (info.assignee_cleared) {
           await api.assignIssue(conn, id, null);
+          seen.assignee = "";
           wrote = true;
         } else {
           // Only a person whose email Jira shows can be matched. Anyone else is left as they are.
           const account = await accountFor(conn, id, info.assignee_emails);
           if (account) {
             await api.assignIssue(conn, id, account);
+            seen.assignee = account;
             wrote = true;
           }
         }
@@ -260,10 +267,17 @@ export const jiraAdapter: IssueProviderAdapter = {
       const moved = await moveStatus(conn, id, info.status, info.status_name, head);
       if (moved.note) notes.push(moved.note);
       if (moved.moved) wrote = true;
+      // A move that was refused leaves Jira where it was. A task that has recorded nothing of its status yet (one just made here) takes
+      // the status Jira held when this push looked, so a read of the same issue is not taken for Jira's move.
+      const held = head?.fields?.status?.id;
+      if (moved.reached !== undefined) seen.status = moved.reached;
+      else if (ext.seen?.status === undefined && held !== undefined) seen.status = String(held);
     }
+    const recorded = Object.keys(seen).length > 0 ? seen : undefined;
     const note = notes.join(" ").slice(0, 480);
-    if (note) return { pushed: true, refused: { labels: [], note: scrubEndpoint(note, conn.endpoint, [conn.token]) }, seen };
-    return wrote ? { pushed: true } : { skipped: "nothing_to_push" };
+    if (note) return { pushed: true, refused: { labels: [], note: scrubEndpoint(note, conn.endpoint, [conn.token]) }, seen: recorded };
+    // A push that wrote nothing still says what Jira holds when that is what the task asked for (a status the issue is already in).
+    return wrote || recorded ? { pushed: true, seen: recorded } : { skipped: "nothing_to_push" };
   },
 
   // A rate limit, a server error, a timeout or a dropped connection says "not now": the same fields are pushed
@@ -289,35 +303,24 @@ export const jiraAdapter: IssueProviderAdapter = {
     const account = info.assignee_emails.length > 0 ? await accountForNew(conn, projectId, info.assignee_emails) : undefined;
     if (account) fields.assignee = { accountId: account };
     const created = await api.createIssue(conn, fields);
-    // From here the issue exists at Jira. Whatever fails after this must not lose its id, or the task stays unlinked and the next
-    // reconcile imports the issue a second time: moving it on and reading it back are best effort, and the id is what is returned.
-    const site = conn.endpoint?.base_url;
+    // From here the issue exists at Jira, and the task is linked at once from what the create returned: a reconcile or a delivery that comes
+    // before the status is moved finds the link instead of importing the issue a second time. The status goes as an ordinary push the engine
+    // schedules in the same step as the link (`then`), so it takes the lease, records what it did, says on the task why it could not, and is
+    // still there to run if this action dies right after the link.
     const made = {
       id: created.id,
       key: created.key,
-      fields: { summary: fields.summary, labels: fields.labels ?? [], project: { id: projectId, key: source.external_key }, updated: new Date().toISOString(), status: { name: "To Do", statusCategory: { key: "new" } } },
+      fields: {
+        summary: fields.summary,
+        description: fields.description,
+        labels: fields.labels ?? [],
+        assignee: account ? { accountId: account } : null,
+        project: { id: projectId, key: source.external_key },
+        updated: new Date().toISOString(),
+        status: { name: "To Do", statusCategory: { key: "new" } },
+      },
     };
-    // One deadline over both steps: the create call is the last the engine's deferral of an early webhook waits for, and a
-    // call that outlasts it would let that delivery import the issue a second time. Past it the link is made with what the create returned.
-    const wantsMove = info.status !== "open";
-    const finish = async (): Promise<{ issue: NormalizedIssue; note?: string }> => {
-      let note: string | undefined;
-      try {
-        note = (await moveStatus(conn, String(created.id), info.status, undefined)).note;
-      } catch (error) {
-        note = scrubEndpoint(`${created.key}: the status was not moved (${error instanceof Error ? error.message : "Jira refused it"})`, conn.endpoint, [conn.token]).slice(0, 480);
-      }
-      try {
-        return { issue: normalizeJiraIssue(await api.getIssue(conn, String(created.id), JIRA_FIELDS), { site }), note };
-      } catch {
-        return { issue: normalizeJiraIssue(made, { site }), note };
-      }
-    };
-    try {
-      return await withDeadline(finish(), CREATE_DEADLINE_MS);
-    } catch {
-      return { issue: normalizeJiraIssue(made, { site }), note: wantsMove ? `${created.key}: Jira was slow to answer, so the status was not confirmed` : undefined };
-    }
+    return { issue: normalizeJiraIssue(made, { site: conn.endpoint?.base_url }), then: info.status !== "open" ? ["status"] : undefined };
   },
 
   async pushComment(conn, ext, text) {
