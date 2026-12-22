@@ -9,6 +9,7 @@ import { pushReceiptTables } from "./pushReceiptsSchema";
 import { projectRepoLinkTables } from "./projectRepoLinksSchema";
 import { conversationPageTables } from "./conversationPagesSchema";
 import { temporarySessionTables } from "./temporarySessionsSchema";
+import { pullRequestAuthorFields } from "./lib/pullRequestAuthorFields";
 import { defineSchema, defineTable } from "convex/server";
 import { authTables } from "@convex-dev/auth/server";
 import { v } from "convex/values";
@@ -4209,6 +4210,7 @@ export default defineSchema({
       v.literal("merged")
     ),
     author_github_username: v.string(),
+    ...pullRequestAuthorFields,
     head_ref: v.optional(v.string()),
     base_ref: v.optional(v.string()),
     linked_session_ids: v.array(v.id("conversations")),

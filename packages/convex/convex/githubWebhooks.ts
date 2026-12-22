@@ -1780,7 +1780,7 @@ export const getAuthorTokenForPR = internalQuery({
   handler: async (ctx, args): Promise<string | null> => {
     const pr = await ctx.db.get(args.pr_id);
     if (!pr || pr.linked_session_ids.length === 0) return null;
-    const authorId: Id<"users"> | null = await resolveActorUserIdForTeam(ctx, pr.team_id, pr.author_github_username);
+    const authorId: Id<"users"> | null = await resolveActorUserIdForTeam(ctx, pr.team_id, pr.author_github_username, pr.author_github_id);
     if (!authorId) return null;
     for (const sessionId of pr.linked_session_ids) {
       const conversation = await ctx.db.get(sessionId);
@@ -1899,6 +1899,7 @@ export const matchPRToConversation = internalMutation({
       body: args.body,
       state: "open" as const,
       author_github_username: args.author_username,
+      ...(args.author_github_id ? { author_github_id: args.author_github_id } : {}),
       author_avatar_url: args.author_avatar_url,
       head_ref: args.head_ref,
       base_ref: args.base_ref,
