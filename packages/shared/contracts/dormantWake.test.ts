@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { dormantWakeOf } from "./dormantWake";
+import { MACHINE_WAIT_SHOWN_MS, machineWaits, machineWaitSince } from "./machineWait";
 import { sessionActivity } from "./sessionActivity";
 import { sessionActivityWords } from "./sessionActivityWords";
 
@@ -25,5 +26,57 @@ describe("dormantWakeOf: a session waiting in the work queue", () => {
     const a = sessionActivity({ row: queued, triggers: [], queuePlace: 1, now: NOW });
     expect(a).toMatchObject({ state: "sleeping", flavor: "queued", wake: { kind: "queued", place: 1 } });
     expect(sessionActivityWords(a, NOW)).toBe("Queued · 1st");
+  });
+});
+
+// A parked session whose machine is stuck stays out of Needs You while only
+// machines wait on it (ct-116717), so its line must not say it is back to the
+// person now: the message in its queue wakes it.
+describe("dormantWakeOf: a message its machine has not taken", () => {
+  const held = { has_pending: true, pending_since: NOW - 5 * 3_600_000, agent_status: "stopped", updated_at: NOW - 5 * 3_600_000, thread_state: "Waiting on the reviewer" };
+
+  test("the message is the wake, with no warning and no return time", () => {
+    expect(dormantWakeOf(held, [], [], NOW)).toEqual({ kind: "undelivered", machine: null, since: held.pending_since });
+    const a = sessionActivity({ row: held, triggers: [], machineName: "Studio Mac", now: NOW });
+    expect(a).toMatchObject({ state: "sleeping", flavor: "waiting", wake: { kind: "undelivered", machine: "Studio Mac" } });
+    expect(sessionActivityWords(a, NOW)).toBe("Studio Mac isn't delivering · 5h");
+    expect(sessionActivityWords(sessionActivity({ row: { ...held, pending_since: null }, triggers: [], now: NOW }), NOW)).toBe("its machine isn't delivering");
+    expect(dormantWakeOf({ ...held, has_pending: false }, [], [], NOW).kind).toBe("claim");
+  });
+
+  // A stopped session on a healthy machine takes seconds to come back for a
+  // message, and a cloud host minutes to boot, so the line names the machine
+  // only when the machine's own notice would.
+  test("a message just queued is on its way, and names the machine only once the machine reads as stuck", () => {
+    const queuedAt = (ms: number) => ({ ...held, pending_since: NOW - ms, updated_at: NOW - ms, daemon_alive_until: NOW + 60_000 });
+    for (const ms of [5_000, 60_000, 90_000, 5 * 60_000, MACHINE_WAIT_SHOWN_MS - 1]) {
+      expect(dormantWakeOf(queuedAt(ms), [], [], NOW)).toEqual({ kind: "arriving" });
+      const a = sessionActivity({ row: queuedAt(ms), triggers: [], machineName: "Studio Mac", now: NOW });
+      expect(a).toMatchObject({ state: "sleeping", flavor: "waiting", on: null, wake: { kind: "arriving" } });
+      expect(sessionActivityWords(a, NOW)).toBe("a message is on its way");
+    }
+    expect(dormantWakeOf(queuedAt(MACHINE_WAIT_SHOWN_MS), [], [], NOW).kind).toBe("undelivered");
+    // A queue older than the field is judged by when the row last moved.
+    expect(dormantWakeOf({ ...queuedAt(5_000), pending_since: null }, [], [], NOW)).toEqual({ kind: "arriving" });
+  });
+
+  // The session's own doing, or the server's, and never the machine's: read by
+  // the sleeping line and the machine's notice through one rule.
+  for (const [what, extra] of [
+    ["its turn ended a minute ago", { turn_completed_at: NOW - 60_000 }],
+    ["it pinned its state a minute ago", { thread_state_at: NOW - 60_000 }],
+    ["it took another turn a minute ago", { last_turn_at: NOW - 60_000 }],
+    ["a cloud host is being prepared for it", { cloud_placement: "pending" }],
+    ["it is moving between machines", { migration_batch_id: "b" }],
+  ] as const) test(`a five hour old message is not the machine's fault when ${what}`, () => {
+    expect(dormantWakeOf({ ...held, ...extra }, [], [], NOW)).toEqual({ kind: "arriving" });
+    const notice = machineWaits([{ ...held, ...extra, owner_device_id: "desk" }], (r) => machineWaitSince({ ...r, has_pending_messages: r.has_pending }), NOW);
+    expect(notice).toEqual([]);
+  });
+
+  test("a wake the server sees still speaks first", () => {
+    const onWorker = { ...held, parked_wake_kind: "worker", updated_at: NOW };
+    expect(dormantWakeOf(onWorker, [], [], NOW)).toEqual({ kind: "worker" });
+    expect(sessionActivity({ row: onWorker, triggers: [], machineName: "Studio Mac", now: NOW })).toMatchObject({ since: null, wake: { kind: "worker" } });
   });
 });
