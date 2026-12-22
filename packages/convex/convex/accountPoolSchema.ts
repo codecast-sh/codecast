@@ -78,5 +78,7 @@ export const accountPoolTables = {
     user_id: v.id("users"),
     device_id: v.optional(v.string()),
     started_at: v.number(),
+    // The parks a pass on this machine already gave their turn, and when.
+    turns: v.optional(v.array(v.object({ id: v.id("conversations"), at: v.number() }))),
   }).index("by_user_device", ["user_id", "device_id"]),
 };
