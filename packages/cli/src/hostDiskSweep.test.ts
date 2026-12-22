@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { beforeEach, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -8,6 +8,11 @@ import { LANDED_REF } from "./remote/session-move.js";
 import { moveToTrash, SWEEPING_PREFIX, TRASH_GRACE_MS, TRASH_PREFIX } from "./workspace/trash.js";
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf-8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } }).trim();
+
+// The slow-rm test leaves its delete running past its own end; a lock dir per test keeps it from holding the next one's.
+beforeEach(() => {
+  process.env.CODECAST_TRASH_SWEEP_LOCK_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "host-sweep-lock-"));
+});
 
 function world() {
   const work = fs.mkdtempSync(path.join(os.tmpdir(), "host-sweep-"));
@@ -45,7 +50,7 @@ test("move clones: an unused clean one goes; in use, dirty, stashed or host-comm
   const unrecorded = path.join(work, "repo-mv-ffff");
   execFileSync("git", ["clone", "-q", repo, unrecorded]);
 
-  const r = await sweepHostDisk({ workDir: work, inUsePaths: [path.join(used, "sub")], log: () => {} });
+  const r = await sweepHostDisk({ processCwds: async () => [], processArgs: async () => [], workDir: work, inUsePaths: [path.join(used, "sub")], log: () => {} });
   expect(r.released).toEqual([clean]);
   expect(Object.fromEntries(r.kept.map((k) => [path.basename(k.path), k.reason]))).toEqual({
     "repo-mv-cccc": "uncommitted changes", "repo-mv-dddd": "commits made on this host", "repo-mv-eeee": "stashed work", "repo-mv-ffff": "no record of what the move landed",
@@ -64,7 +69,7 @@ test("worktrees are swept in checkouts kept outside ~/work too", async () => {
   git(checkout, "commit", "-qm", "base");
   const wt = path.join(checkout, ".codecast", "worktrees", "done");
   git(checkout, "worktree", "add", "-q", "-b", "done", wt);
-  const r = await sweepHostDisk({ workDir: work, checkouts: [checkout], inUsePaths: [], log: () => {} });
+  const r = await sweepHostDisk({ processCwds: async () => [], processArgs: async () => [], workDir: work, checkouts: [checkout], inUsePaths: [], log: () => {} });
   expect(r.released.concat(r.kept.map((k) => k.path))).toContain(wt);
 });
 
@@ -84,7 +89,7 @@ test("a line run's worktree goes once no live run works in it; what it left unco
   const failed = tree("agentwatch-ct-1", "run_failed");
   const live = tree("agentwatch-ct-2", "run_live");
   const { runTreesInUseVia } = await import("./worktreeGc.js");
-  const r = await sweepHostDisk({ workDir: work, inUsePaths: [], runTreesInUse: runTreesInUseVia(async () => new Set(["run_live"])), log: () => {} });
+  const r = await sweepHostDisk({ processCwds: async () => [], processArgs: async () => [], workDir: work, inUsePaths: [], runTreesInUse: runTreesInUseVia(async () => new Set(["run_live"])), log: () => {} });
   expect(r.released).toEqual([failed]);
   // The released tree's trash is listed as kept while its detached rm still runs.
   expect(r.kept.filter((k) => !path.basename(k.path).startsWith(TRASH_PREFIX))).toEqual([{ path: live, reason: "a live run works in it" }]);
@@ -105,7 +110,7 @@ test("a tree the sweep releases counts as released while its idle-priority delet
     fs.mkdirSync(path.join(repo, ".git", "cast-line", "agentwatch-ct-3", "runs"), { recursive: true });
     fs.writeFileSync(path.join(repo, ".git", "cast-line", "agentwatch-ct-3", "runs", "run_done.json"), JSON.stringify({ run_id: "run_done", context: { worktree: "agentwatch-ct-3" } }));
     const { runTreesInUseVia } = await import("./worktreeGc.js");
-    const r = await sweepHostDisk({ workDir: work, inUsePaths: [], runTreesInUse: runTreesInUseVia(async () => new Set()), log: () => {} });
+    const r = await sweepHostDisk({ processCwds: async () => [], processArgs: async () => [], workDir: work, inUsePaths: [], runTreesInUse: runTreesInUseVia(async () => new Set()), log: () => {} });
     expect(r.released).toEqual([wt]);
     expect(fs.readdirSync(path.dirname(wt)).filter((n) => n.startsWith("_trash-"))).toHaveLength(1);
     expect(r.kept).toEqual([]);
@@ -132,7 +137,7 @@ test("a destroyed worktree is deleted once its grace is over, with no git probe;
   // A claim an acquire's detached rm is still deleting is kept, and said so.
   const claimed = path.join(root, `${SWEEPING_PREFIX}c1`);
   fs.mkdirSync(claimed, { recursive: true });
-  const r = await sweepHostDisk({ workDir: work, inUsePaths: [], log: () => {} });
+  const r = await sweepHostDisk({ processCwds: async () => [], processArgs: async () => [], workDir: work, inUsePaths: [], log: () => {} });
   expect(r.released).toEqual([old]);
   expect(r.kept).toEqual(expect.arrayContaining([
     { path: fresh, reason: "destroyed under 5 min ago" },
@@ -158,6 +163,7 @@ test("a worktree that vanishes while the sweep reads its neighbours stops nothin
   // The names are read by the time the first tree asks who sits in it: whichever of the others comes next has gone.
   let vanished = "";
   const processCwds = async () => {
+    if (vanished) return [];
     const names = fs.readdirSync(root).filter((n) => !n.startsWith(TRASH_PREFIX));
     vanished = path.join(root, names[1]);
     fs.rmSync(vanished, { recursive: true });
@@ -182,7 +188,7 @@ test("trash left under a worktree that is kept goes too (codecast-browser, 2026-
   const past = new Date(Date.now() - TRASH_GRACE_MS - 60_000);
   fs.utimesSync(old, past, past);
   const fresh = destroyed("b");
-  const r = await sweepHostDisk({ workDir: work, inUsePaths: [parent], log: () => {} });
+  const r = await sweepHostDisk({ processCwds: async () => [], processArgs: async () => [], workDir: work, inUsePaths: [parent], log: () => {} });
   expect(r).toEqual({ released: [old], kept: [{ path: fresh, reason: "destroyed under 5 min ago" }] });
   expect([fs.existsSync(old), fs.existsSync(fresh), fs.existsSync(parent)]).toEqual([false, true, true]);
 });
@@ -197,7 +203,7 @@ test("trash under a parent outside .codecast/worktrees goes when the main checko
   const past = new Date(Date.now() - TRASH_GRACE_MS - 60_000);
   fs.utimesSync(old, past, past);
   expect(fs.existsSync(path.join(repo, ".codecast"))).toBe(false);
-  const r = await sweepHostDisk({ workDir: work, inUsePaths: [], log: () => {} });
+  const r = await sweepHostDisk({ processCwds: async () => [], processArgs: async () => [], workDir: work, inUsePaths: [], log: () => {} });
   expect(r).toEqual({ released: [old], kept: [] });
   expect([fs.existsSync(old), fs.existsSync(parent)]).toEqual([false, true]);
 });
@@ -222,7 +228,7 @@ test("a repository with a linked worktree beside it in the work folder has each 
   for (const tool of ["ionice", "taskpolicy"]) fs.writeFileSync(path.join(bin, tool), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
   process.env.PATH = `${bin}:${PATH}`;
   try {
-    const r = await sweepHostDisk({ workDir: work, inUsePaths: [], log: () => {} });
+    const r = await sweepHostDisk({ processCwds: async () => [], processArgs: async () => [], workDir: work, inUsePaths: [], log: () => {} });
     expect(r.released).toEqual([done]);
     expect(r.kept.map((k) => k.path).sort()).toEqual([...fresh].sort());
   } finally {
@@ -245,7 +251,7 @@ test("a clean workspace a live session acquired, or a process works in, stays; o
   const acquired = await mk("guest-reply-base", "live-session");
   const busy = await mk("guest-reply-edit", "ended-session");
   const done = await mk("finished", "ended-session");
-  const r = await sweepHostDisk({
+  const r = await sweepHostDisk({ processArgs: async () => [],
     workDir: work, inUsePaths: [repo], liveSessionIds: new Set(["live-session"]),
     processCwds: async () => [path.join(busy, "outreach")], log: () => {},
   });
@@ -263,7 +269,7 @@ test("a deploy target's kept tree stays while no deploy runs in it, so the next 
   const { acquireWorkspace } = await import("./workspace/lifecycle.js");
   const purpose = { kind: "deploy-tree" as const, pid: 1, started_at: 0 };
   const tree = (await acquireWorkspace(repo, "deploy-production", { branch: "codecast/deploy-production", purpose, skipPool: true, skipSetup: true, skipHooks: true, noPorts: true })).workspace.path;
-  const r = await sweepHostDisk({ workDir: work, inUsePaths: [repo], liveSessionIds: new Set(), processCwds: async () => [], log: () => {} });
+  const r = await sweepHostDisk({ processArgs: async () => [], workDir: work, inUsePaths: [repo], liveSessionIds: new Set(), processCwds: async () => [], log: () => {} });
   expect(r.kept.map((k) => [path.basename(k.path), k.reason])).toContainEqual(["deploy-production", "a deploy target's kept tree"]);
   expect(r.released).toEqual([]);
   expect(fs.existsSync(tree)).toBe(true);
