@@ -1,6 +1,7 @@
 // One HTTP request from codecast to a connected product (sources/app.ts):
 // signed for its source, bearer secret attached when the connection holds one,
 // redirects refused, time and size capped, failures named in the product's words.
+import { internal } from "../_generated/api";
 import type { Doc } from "../_generated/dataModel";
 import type { FetchLike } from "../tokenConnectors";
 import { tokenHttp } from "./tokenHttp";
@@ -25,6 +26,21 @@ export interface AppSigner {
 
 /** The signer of a source row. */
 export const signerOf = (source: Pick<Doc<"event_sources">, "short_id" | "workspace">): AppSigner => ({ source: source.short_id, workspace: source.workspace });
+
+/**
+ * Tell a source what its signed app answered in one poll (lib/sourceHealth noteSignatureAnswer): whether any call was
+ * accepted, then the refusal the poll ended on. Accepted calls write only when they end a run of refusals.
+ */
+export async function noteSigned(
+  ctx: { runMutation: (ref: any, args: any) => Promise<any> },
+  source: Doc<"event_sources">,
+  heard: { answered?: boolean; refusal?: string },
+  at: number,
+): Promise<void> {
+  const note = (refusal?: string) => ctx.runMutation(internal.ingest.sourceSignatureAnswer, { source_id: source._id, at, ...(refusal ? { refusal } : {}) });
+  if (heard.answered && source.signature_refused_since !== undefined) await note();
+  if (heard.refusal) await note(heard.refusal);
+}
 
 /**
  * One request to the product, signed by codecast for `sign`'s source, with

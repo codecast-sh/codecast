@@ -40,6 +40,7 @@ import {
   gitTry,
   parseSnapshotTrailer,
 } from "./wipSnapshot.js";
+import { keyedSerial } from "./invalidateSync.js";
 
 export const CHAIN_DEPTH_CAP = 400;
 /** How many changed paths a snapshot carries by name; the count is always exact. */
@@ -155,17 +156,7 @@ function clearStaleLock(lock: string): void {
 
 // One snapshot at a time per checkout: two turn ends landing together must
 // not race on the index file.
-const inflight = new Map<string, Promise<unknown>>();
-async function serialized<T>(key: string, fn: () => Promise<T>): Promise<T> {
-  const prev = inflight.get(key) ?? Promise.resolve();
-  const run = prev.catch(() => {}).then(fn);
-  inflight.set(key, run);
-  try {
-    return await run;
-  } finally {
-    if (inflight.get(key) === run) inflight.delete(key);
-  }
-}
+const serialized = keyedSerial();
 
 /**
  * Entries the persistent index must not carry into the next pass, unless HEAD

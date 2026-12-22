@@ -217,6 +217,10 @@ describe("what other people and presence hold about the session", () => {
   test("presence keeps its row and loses the pointer, and a person's open-session pointer is cleared", async () => {
     const w = await setup();
     const conv = await temporary(w, 3 * HOUR);
+    const sibling = await insert(w, "conversations", { user_id: w.me, session_id: "sib" });
+    const pass = await insert(w, "recovery_passes", {
+      user_id: w.me, started_at: 1, turns: [{ id: conv, at: 1, account: "me@x.org" }, { id: sibling, at: 1 }],
+    });
     const presence = await insert(w, "user_presence", { user_id: w.mate, viewing_conversation_id: conv, last_seen: 5, last_input_at: 7 });
     const state = await insert(w, "client_state", { user_id: w.me, current_conversation_id: String(conv) });
     await sweep(w.t);
@@ -225,6 +229,7 @@ describe("what other people and presence hold about the session", () => {
     expect(await convOf(w.t, conv)).toBeNull();
     const p = await w.t.run((ctx: any) => ctx.db.get(presence));
     expect(p).toMatchObject({ last_seen: 5, last_input_at: 7 });
+    expect((await w.t.run((ctx: any) => ctx.db.get(pass))).turns).toEqual([{ id: sibling, at: 1 }]);
     expect(p.viewing_conversation_id).toBeUndefined();
     expect((await w.t.run((ctx: any) => ctx.db.get(state))).current_conversation_id).toBeUndefined();
   });

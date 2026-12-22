@@ -82,7 +82,7 @@ describe("the launch fragment", () => {
     const tmuxCheck = source.indexOf('error = "tmux is not installed";', sdk);
     const append = source.indexOf("cmdText += await replyStreamFragment(agentType, getConfiguredAgentArgs(agentType, config));", start);
     const prompt = source.indexOf("const launchPrompt = agentType", start);
-    const typed = source.indexOf("await typeIntoPane(tmuxSession, cmdText);", start);
+    const typed = source.indexOf("await typeIntoPane(tmuxSession, cmdText, conversationId);", start);
     expect([start, sdk, tmuxCheck, append, prompt, typed].every((i) => i > 0)).toBe(true);
     expect(sdk < tmuxCheck && tmuxCheck < append && append < prompt && prompt < typed).toBe(true);
     // Its definition, start_session, the resume command and the one blank launcher.

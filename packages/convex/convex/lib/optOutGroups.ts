@@ -17,10 +17,16 @@
 // its updated_at plus an hour: a transition stamped outside that window stays, pointing at a group that is gone.
 //
 // The proof reads rows too (the group's samples, aliases and the source's events in that window), so each group's
-// proof is charged to the page's budget (PROOF_ROWS_PER_UNIT rows a unit). A page stops taking groups once the budget is
-// spent and leaves the rest for the next one, but always finishes the first, so a page never does zero work.
+// proof is charged to the page's budget (PROOF_ROWS_PER_UNIT rows a unit, a sample SAMPLE_READ_UNITS). A page stops
+// taking groups once the budget is spent and leaves the rest for the next one, but always finishes the first, so a page
+// never does zero work. A group whose proof would not fit what is left waits for the next page too.
+//
+// A sample is the one big row (a stack, a context, tags): at the caps of the ingest door it holds SAMPLE_MAX_BYTES, and
+// a page that read 20 of them for a proof beside the 50 it found by the person's index went past the 16 MiB a Convex
+// transaction may read. The caps count characters while Convex counts bytes, so SAMPLE_MAX_BYTES counts a character at
+// its widest, and the page's charge for a sample comes from it.
 import type { Doc, Id } from "../_generated/dataModel";
-import { GROUP_RULES } from "@codecast/shared/contracts/ingest";
+import { GROUP_RULES, INGEST_LIMITS as L } from "@codecast/shared/contracts/ingest";
 import { patchReplay } from "./replayIndex";
 import { GROUP_USERS_MAX, tallyFields, tallyJson, tallyOf, withTally } from "./groupWrite";
 import { userKeys } from "./groupPeople";
@@ -29,6 +35,19 @@ import { deleteUntaskedSignals, dropGroupsFromStats } from "./groupCounts";
 type Ctx = { db: any; scheduler: any };
 /** Cost units: a sample is a row and its group's counts, an alias is a row. */
 export const COST = { sample: 2, alias: 1 } as const;
+/**
+ * The most bytes one stored occurrence can hold. A character is up to 3 bytes of UTF-8, and JSON writes a control
+ * character as 6 (tags are stored as JSON, whose size is capped per key and value, not as a whole). The first term is
+ * the message, stack, url and the six names (user id, email, name, replay id, release, environment); the second is
+ * the context, the third the tags with their quoting; the last is the row's own fields and ids.
+ */
+export const SAMPLE_MAX_BYTES = 3 * (L.message_chars + L.stack_chars + L.url_chars + 6 * L.name_chars) + 3 * L.object_chars + L.object_keys * (6 * (L.name_chars + L.tag_value_chars) + 6) + 1024;
+/** Bytes of sample reads one cost unit stands for: a page's whole budget (100 units) is 4 MiB of them, so with the proof of its first group on top a page stays well under Convex's 16 MiB of reads. */
+export const READ_UNIT_BYTES = 40 * 1024;
+/** Cost units a sample read is charged. */
+export const SAMPLE_READ_UNITS = Math.ceil(SAMPLE_MAX_BYTES / READ_UNIT_BYTES);
+/** What a sample the page found costs: its read, or the writes it brings, whichever is more. */
+const SAMPLE_UNITS = Math.max(COST.sample, SAMPLE_READ_UNITS);
 /** Rows of the source's events read in a group's window to find its transitions: past this the group is not proven alone and stays. */
 const TRANSITIONS_READ = 200;
 /** Rows a group's proof reads for one cost unit: reads are cheaper than the writes a unit is made of, but not free (Convex stops a mutation that reads too many). */
@@ -75,25 +94,32 @@ async function dropAliases(ctx: Ctx, groupId: Id<"event_groups">, keys: Iterable
 
 type Proof = { samples: Doc<"event_samples">[]; transitions: Doc<"external_events">[] };
 
-/** Whether nothing but this person's occurrences made the group: the proof a group may go, and the rows read to find out. Reads, writes nothing. */
-async function theirsAlone(ctx: Ctx, group: Doc<"event_groups">, userId: Id<"users">, keys: ReadonlySet<string>): Promise<{ proof: Proof | null; reads: number }> {
-  let reads = 2;
+/**
+ * Whether nothing but this person's occurrences made the group: the proof a group may go, and the cost units its reads
+ * are charged. Reads, writes nothing. `later` when the group's samples would cost more than `room` units: the page
+ * leaves it for the next one.
+ */
+async function theirsAlone(ctx: Ctx, group: Doc<"event_groups">, userId: Id<"users">, keys: ReadonlySet<string>, room: number): Promise<{ proof: Proof | null; units: number } | "later"> {
+  let rows = 2;
   const live = await withTally(ctx, group);
   // A group that counted more than the samples it keeps holds occurrences of others: no sample is read to find out (a full set of them is megabytes).
-  if (group.kind !== "error" || !live.count || live.count > GROUP_RULES.samples_per_group || live.signal_task_id || live.fix_conversation_id || live.promotion_due || live.external) return { proof: null, reads };
+  if (group.kind !== "error" || !live.count || live.count > GROUP_RULES.samples_per_group || live.signal_task_id || live.fix_conversation_id || live.promotion_due || live.external) return { proof: null, units: Math.ceil(rows / PROOF_ROWS_PER_UNIT) };
+  if ((live.count + 1) * SAMPLE_READ_UNITS > room) return "later";
   const samples: Doc<"event_samples">[] = await ctx.db.query("event_samples").withIndex("by_group_at", (q: any) => q.eq("group_id", group._id)).take(GROUP_RULES.samples_per_group + 1);
-  reads += samples.length;
-  if (samples.length !== live.count || samples.some((s) => s.user?.id !== String(userId))) return { proof: null, reads };
+  const charged = () => samples.length * SAMPLE_READ_UNITS + Math.ceil(rows / PROOF_ROWS_PER_UNIT);
+  if (samples.length !== live.count || samples.some((s) => s.user?.id !== String(userId))) return { proof: null, units: charged() };
   const aliases: Doc<"event_group_users">[] = await ctx.db.query("event_group_users").withIndex("by_group_user", (q: any) => q.eq("group_id", group._id)).take(ALIASES_READ + 1);
-  reads += aliases.length;
-  if (aliases.length > ALIASES_READ || aliases.some((a) => !keys.has(a.user_key))) return { proof: null, reads };
+  rows += aliases.length;
+  // The keys of the samples read here, not only of the page's: a page boundary can split a group's samples that carry different names.
+  const theirs = new Set([...keys, ...samples.flatMap((s) => userKeys(s.user))]);
+  if (aliases.length > ALIASES_READ || aliases.some((a) => !theirs.has(a.user_key))) return { proof: null, units: charged() };
   const events: Doc<"external_events">[] = await ctx.db
     .query("external_events")
     .withIndex("by_source_created", (q: any) => q.eq("source_id", group.source_id).gte("created_at", group.first_seen - HOUR_MS).lte("created_at", group.updated_at + HOUR_MS))
     .take(TRANSITIONS_READ + 1);
-  reads += events.length;
-  if (events.length > TRANSITIONS_READ) return { proof: null, reads };
-  return { proof: { samples, transitions: events.filter((e) => e.group_id === group._id) }, reads };
+  rows += events.length;
+  if (events.length > TRANSITIONS_READ) return { proof: null, units: charged() };
+  return { proof: { samples, transitions: events.filter((e) => e.group_id === group._id) }, units: charged() };
 }
 
 /** A proven group removed with everything of its own: samples, aliases, tally, transitions, signals, its place in the source's counters, and the links recordings hold to it. */
@@ -116,7 +142,7 @@ async function deleteGroup(ctx: Ctx, group: Doc<"event_groups">, proof: Proof): 
 
 /** One page of the person's occurrences removed, group by group. Answers the cost units it spent. */
 export async function purgeSamples(ctx: Ctx, userId: Id<"users">, user: { email?: string; name?: string } | null, budget: number): Promise<number> {
-  const limit = Math.max(1, Math.floor(budget / COST.sample));
+  const limit = Math.max(1, Math.floor(budget / SAMPLE_UNITS));
   const rows: Doc<"event_samples">[] = await ctx.db.query("event_samples").withIndex("by_user_at", (q: any) => q.eq("user.id", String(userId))).take(limit);
   const byGroup = new Map<Id<"event_groups">, Doc<"event_samples">[]>();
   for (const s of rows) byGroup.set(s.group_id, [...(byGroup.get(s.group_id) ?? []), s]);
@@ -124,13 +150,13 @@ export async function purgeSamples(ctx: Ctx, userId: Id<"users">, user: { email?
   for (const [groupId, samples] of byGroup) {
     // The rows of the groups left over stay and are found again by the next page. The first group is always taken.
     if (spent >= budget) break;
-    spent += samples.length * COST.sample;
     const group: Doc<"event_groups"> | null = await ctx.db.get(groupId);
     const keys = new Set([...accountKeys(userId, user), ...samples.flatMap((s) => userKeys(s.user))]);
-    const { proof, reads } = group ? await theirsAlone(ctx, group, userId, keys) : { proof: null, reads: 0 };
-    spent += Math.ceil(reads / PROOF_ROWS_PER_UNIT);
-    if (group && proof) {
-      await deleteGroup(ctx, group, proof);
+    const found = group ? await theirsAlone(ctx, group, userId, keys, spent === 0 ? Infinity : budget - spent - samples.length * SAMPLE_UNITS) : { proof: null, units: 0 };
+    if (found === "later") return Math.max(spent, budget);
+    spent += samples.length * SAMPLE_UNITS + found.units;
+    if (group && found.proof) {
+      await deleteGroup(ctx, group, found.proof);
       continue;
     }
     for (const s of samples) await ctx.db.delete(s._id);

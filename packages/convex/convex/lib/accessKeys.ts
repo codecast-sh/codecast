@@ -328,6 +328,19 @@ export async function makePermanent(ctx: Ctx, conversationId: unknown, reason: P
   return true;
 }
 
+/** A doc, a plan or a task is about to store a session's id where no index reaches (an entry, a doc's writer, a verdict). The session is made
+ *  permanent, and the fact stays on the session: the row can later move to a team or workspace the delete's check does not read, so the
+ *  check asks the session first (traceOf). `conv` is what the reference resolved to; a short id resolves to nothing, so the person's own
+ *  sessions holding it are looked up. */
+export async function nameOutside(ctx: Ctx, userId: unknown, ref: string | undefined, conv: { _id: unknown } | null | undefined, reason: "doc" | "plan" | "task"): Promise<void> {
+  const named = conv ? [conv] : !ref ? [] : (await ctx.db.query("conversations").withIndex("by_short_id", (q: any) => q.eq("short_id", ref)).take(50)).filter((c: any) => String(c.user_id) === String(userId));
+  for (const { _id } of named) {
+    await makePermanent(ctx, _id, reason);
+    const row = await ctx.db.get(_id);
+    if (row && !row.named_outside) await ctx.db.patch(_id, { named_outside: reason });
+  }
+}
+
 /** The reaper (managedSessions.reapStaleManagedSessions) keeps a dead row of a temporary session that was mid-turn (lib/temporaryHold) and
  *  does not look at it again once its scan has passed it. When the session stops being temporary that hold has no reason left, so the
  *  rows the reaper would have taken, a daemon's rows with no beat for its hour, go here: one indexed read, only where a session turns permanent. */

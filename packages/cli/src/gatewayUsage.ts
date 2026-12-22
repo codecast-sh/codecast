@@ -173,6 +173,30 @@ export function parseKimiUsages(body: unknown): ParsedGateway {
 
 export type GatewayFetch = { ok: true; json: unknown } | { ok: false; reason: string };
 
+/** The body of an answer as JSON, read while it streams: past `maxBytes` the read stops and the answer is "too large". */
+export async function readJsonCapped(res: Response, maxBytes: number): Promise<GatewayFetch> {
+  const declared = Number(res.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > maxBytes) return { ok: false, reason: "response too large" };
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  const reader = res.body?.getReader();
+  while (reader) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > maxBytes) {
+      await reader.cancel().catch(() => {});
+      return { ok: false, reason: "response too large" };
+    }
+    chunks.push(value);
+  }
+  try {
+    return { ok: true, json: JSON.parse(Buffer.concat(chunks).toString("utf8")) };
+  } catch {
+    return { ok: false, reason: "response is not JSON" };
+  }
+}
+
 /**
  * GET `url` with the key as a Bearer token. Bounded in time and size, and a
  * redirect is a failure (a followed one would carry the key to another host).
@@ -198,26 +222,7 @@ export async function fetchGatewayJson(
     if (res.status === 401 || res.status === 403) return { ok: false, reason: `the gateway refused the key (HTTP ${res.status})` };
     if (res.status === 429) return { ok: false, reason: "rate limited (HTTP 429)" };
     if (!res.ok) return { ok: false, reason: `HTTP ${res.status}` };
-    const declared = Number(res.headers.get("content-length"));
-    if (Number.isFinite(declared) && declared > maxBytes) return { ok: false, reason: "response too large" };
-    const chunks: Uint8Array[] = [];
-    let size = 0;
-    const reader = res.body?.getReader();
-    while (reader) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > maxBytes) {
-        await reader.cancel().catch(() => {});
-        return { ok: false, reason: "response too large" };
-      }
-      chunks.push(value);
-    }
-    try {
-      return { ok: true, json: JSON.parse(Buffer.concat(chunks).toString("utf8")) };
-    } catch {
-      return { ok: false, reason: "response is not JSON" };
-    }
+    return await readJsonCapped(res, maxBytes);
   } catch {
     return { ok: false, reason: timedOut ? "timed out" : "network error" };
   } finally {
@@ -283,16 +288,21 @@ export async function pollGatewayUsage(
 let inFlight = false;
 
 /**
- * The daemon's tick (the Claude and Codex usage cadence). Skips a remote
- * device, which never reads usage, and a tick while one is running. `opts` is
- * the test seam: the profiles, the fetch, the clock and whether this is remote.
+ * The daemon's tick (the Claude and Codex usage cadence), for the gateways and
+ * the registered usage sources. Skips a remote device, which never reads usage,
+ * and a tick while one is running. `opts` is the test seam: the profiles, the
+ * fetch, the clock and whether this is remote.
  */
 export async function maintainGatewayUsage(opts: Parameters<typeof pollGatewayUsage>[0] & { remote?: boolean } = {}): Promise<void> {
   if (inFlight) return;
   inFlight = true;
   try {
     const remote = opts.remote ?? (await import("./remote/device.js")).isRemoteDevice();
-    if (!remote) await pollGatewayUsage(opts);
+    if (!remote) {
+      await pollGatewayUsage(opts);
+      // The usage sources the person registered (usageSources.ts) ride the same tick.
+      await (await import("./externalUsage.js")).pollExternalUsage({ now: opts.now, fetchImpl: opts.fetchImpl });
+    }
   } finally {
     inFlight = false;
   }

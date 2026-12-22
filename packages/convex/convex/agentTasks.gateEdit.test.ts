@@ -132,7 +132,8 @@ test("a stale owner of a role trigger on its seat cannot rewrite it, on any door
 test("a teammate cannot change what a trigger runs or where", async () => {
   const w = await world();
   const mate = asUser(w.t, w.mate);
-  for (const change of [{ prompt: "Also push to main." }, { agent_type: "codex" }, { project_path: "/tmp/elsewhere" }, { mode: "propose" }, { model: "opus" }, { agent_definition: "reviewer" }, { target_conversation_id: w.mateConv }]) {
+  await w.t.run((ctx) => ctx.db.patch(w.task, { precheck: "exit 1" }));
+  for (const change of [{ watch: true }, { prompt: "Also push to main." }, { agent_type: "codex" }, { project_path: "/tmp/elsewhere" }, { mode: "propose" }, { model: "opus" }, { agent_definition: "reviewer" }, { target_conversation_id: w.mateConv }]) {
     await expect(mate.mutation(anyApi.agentTasks.webUpdate, { task_id: w.task, ...change })).rejects.toThrow(/owner/i);
   }
   await expect(w.t.mutation(anyApi.agentTasks.updateTask, { api_token: "mate-token", task_id: w.task, prompt: "Also push to main." })).rejects.toThrow(/owner/i);

@@ -3,6 +3,7 @@
 // Revise or Drop revoking it, and the re-post each of those owes. Plain functions over ctx.db so the modules that
 // write those moments (sessionDecisions, workflow_runs, orgLineMerge, githubWebhooks) call them inside their own
 // mutation, without importing the poster's module.
+import { isAuthorOnRow } from "./pullRequestAuthorFields";
 import type { Doc, Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
 import { normalizeRepository, repositoryOwner } from "@codecast/shared/contracts";
@@ -261,12 +262,15 @@ export async function settleCardApproval(
   await scheduleRunApprovalPost(ctx, run);
 }
 
-/** The codecast user who opened the pull request on GitHub, when codecast knows them (a bot account included). */
-export async function prAuthor(ctx: { db: any }, repository: string, prNumber: number): Promise<Id<"users"> | null> {
+/**
+ * Whether this codecast user opened the pull request on GitHub (a bot account included): the rule that an author never
+ * approves their own change asks it of the person answering, never of one account resolved from the author, since
+ * several accounts can carry one id or login (lib/pullRequestAuthorFields isAuthorOnRow).
+ */
+export async function isPrAuthor(ctx: { db: any }, repository: string, prNumber: number, userId: Id<"users"> | undefined): Promise<boolean> {
+  if (!userId) return false;
   const pr: any = await ctx.db.query("pull_requests").withIndex("by_repository_number", (q: any) => q.eq("repository", normalizeRepository(repository)).eq("number", prNumber)).first();
-  if (!pr?.author_github_username) return null;
-  const u: any = await ctx.db.query("users").withIndex("by_github_username", (q: any) => q.eq("github_username", pr.author_github_username)).first();
-  return u?._id ?? null;
+  return isAuthorOnRow(pr, await ctx.db.get(userId));
 }
 
 /**
@@ -279,7 +283,7 @@ async function mayClearHold(ctx: { db: any }, card: { asked?: Id<"users">[]; hel
   if (!card.held || card.pr_number === undefined) return false;
   // The people the card asked when codecast posted it: a pass or an escalation adds no one. A run's own card has none.
   if (!(card.asked ?? []).some((id) => String(id) === String(by.user_id))) return false;
-  return String(await prAuthor(ctx, card.repository, card.pr_number)) !== String(by.user_id);
+  return !(await isPrAuthor(ctx, card.repository, card.pr_number, by.user_id));
 }
 
 /**
@@ -310,7 +314,7 @@ export async function approvalCardRefusal(
   if (!asked.includes(String(by.user_id))) return `Only ${who} answers this approval card: it asks them, not you.`;
   const approving = verdict?.status === "answered" && shipOption(row.options[verdict.answer_index ?? -1]);
   const barred = !row.approval.run_id || row.approval.reason === "held";
-  if (approving && barred && row.approval.pr_number !== undefined && String(await prAuthor(ctx, row.approval.repository, row.approval.pr_number)) === String(by.user_id)) {
+  if (approving && barred && row.approval.pr_number !== undefined && await isPrAuthor(ctx, row.approval.repository, row.approval.pr_number, by.user_id)) {
     const others = names.length > 1 ? `; ${who} can, besides you` : "";
     return `You opened this pull request, so your approval of it does not count${others}.`;
   }
@@ -408,7 +412,7 @@ async function settleApprovalCard(
   if (verdict.status === "answered" && shipOption(row.options[verdict.answer_index ?? -1])) {
     const asked = (a.asked ?? row.asked_user_ids ?? []).some((id) => String(id) === String(by.user_id));
     const authorBarred = !a.run_id || a.reason === "held";
-    if (by.via || !asked || (authorBarred && a.pr_number !== undefined && String(await prAuthor(ctx, a.repository, a.pr_number)) === String(by.user_id))) return;
+    if (by.via || !asked || (authorBarred && a.pr_number !== undefined && await isPrAuthor(ctx, a.repository, a.pr_number, by.user_id))) return;
     if (await mayClearHold(ctx, { asked: a.asked, held: a.held, repository: a.repository, pr_number: a.pr_number }, by)) await clearHold(ctx, a.repository, a.pr_number!);
     await ctx.db.insert("change_approvals", {
       repository: a.repository, ...(a.pr_number !== undefined ? { pr_number: a.pr_number } : {}), ...(a.sha ? { head_sha: a.sha } : {}), judged_key: a.judged_key, files: a.files, user_id: by.user_id, source: "card",
