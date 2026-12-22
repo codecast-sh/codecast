@@ -6413,8 +6413,7 @@ export default defineSchema({
     conversation_id: v.id("conversations"),
     user_id: v.id("users"),
     granted_by: v.id("users"),
-    // `bring_in`: an owner brought a tagged teammate in (sessionTags.ts); Revoke takes it back with the send grant.
-    source: v.union(v.literal("mention"), v.literal("bring_in")),
+    source: v.literal("mention"),
     comment_id: v.optional(v.string()),
     created_at: v.number(),
   }).index("by_conversation_user", ["conversation_id", "user_id"]),
@@ -6430,8 +6429,6 @@ export default defineSchema({
       v.literal("denied"),
       v.literal("revoked")
     ),
-    // A request someone's @-tag made for a teammate who cannot see the session (sessionTags.ts): who tagged them.
-    tagged_by: v.optional(v.id("users")),
     // Snapshot of the requester so the approve/deny card renders without a join.
     grantee_name: v.optional(v.string()),
     grantee_image: v.optional(v.string()),
