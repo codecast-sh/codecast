@@ -21,7 +21,7 @@ export type DecisionOriginRaw =
       message_id: string;
     }
   | { kind: "call"; call_id: string; title?: string; summary?: string; at: number }
-  | { kind: "task"; text: string; truncated?: boolean; by_name?: string; at: number; task_short_id?: string };
+  | { kind: "task"; text: string; truncated?: boolean; by_name?: string; /** An agent filed it: the words are its own, whoever's account it ran on. */ by_agent?: true; at: number; task_short_id?: string };
 
 /** One step between the raw thing and the decision, oldest first. */
 export type DecisionOriginHop =
@@ -43,7 +43,7 @@ export const ORIGIN_TEXT_CAP = 6000;
 export function originByline(raw: DecisionOriginRaw): string {
   if (raw.kind === "message") return [raw.by_name ?? "A person", raw.conversation_title ? `in ${raw.conversation_title}` : null].filter(Boolean).join(" ");
   if (raw.kind === "call") return raw.title ? `Call: ${raw.title}` : "A call";
-  return `${raw.by_name ?? "Someone"} filed ${raw.task_short_id ?? "the task"}`;
+  return `${raw.by_agent ? "An agent" : raw.by_name ?? "Someone"} filed ${raw.task_short_id ?? "the task"}`;
 }
 
 /** The raw words as one line, for a row too narrow for the whole of them. */

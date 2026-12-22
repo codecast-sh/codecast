@@ -8,6 +8,7 @@ import schema from "./schema";
 import { hashToken } from "./apiTokens";
 import { allModules } from "./testModules.testkit";
 import { recRoomKey } from "@codecast/shared/contracts";
+import { originByline } from "@codecast/shared/contracts/decisionOrigin";
 
 setDefaultTimeout(60_000);
 
@@ -288,4 +289,45 @@ test("a chain longer than the walk says the search ran out, rather than that no 
   });
   expect(o.raw).toBeNull();
   expect(o.exhausted).toBe(true);
+});
+
+/** A card on a task an agent filed from its own trigger run; the asking session is Ana's, and `pick` types in it. */
+async function agentFiled(pick?: string, description: string | undefined = "The sweep's write-up.") {
+  const { t, ana } = await seed();
+  return t.run(async (ctx: any) => {
+    const { decisionOrigin } = await import("./lib/decisionOrigin");
+    const sweep = await ctx.db.insert("conversations", conv(ana, "sess-sweep", "Nightly sweep", 1, { cli_flags: "--print" }) as any);
+    const task = await ctx.db.insert("tasks", { user_id: ana, title: "Slow index", short_id: "ct-1", status: "open", source: "agent", created_from_conversation: sweep, description, created_at: 1, updated_at: 1, workspace: `user:${String(ana)}` } as any);
+    const asker = await ctx.db.insert("conversations", conv(ana, "sess-pick", "Slow index", 1) as any);
+    const t0 = await startOf(ctx, asker);
+    if (pick) await says(ctx, ana, asker, pick, t0 + 1_000);
+    const o: any = await decisionOrigin(ctx, { task_id: task, conversation_id: asker, created_at: t0 + 5_000 }, ana);
+    return { o, path: o.hops.map((h: any) => h.short_id ?? h.title) };
+  });
+}
+
+test("a task an agent filed is the agent's, never credited to the account it ran on", async () => {
+  const { o, path } = await agentFiled();
+  expect(o.raw).toMatchObject({ kind: "task", text: "The sweep's write-up.", by_agent: true });
+  expect(o.raw.by_name).toBeUndefined();
+  expect(originByline(o.raw)).toBe("An agent filed ct-1");
+  expect(path).toEqual(["Nightly sweep", "ct-1", "Slow index"]);
+});
+
+test("a person who picked up a task an agent filed is its source: the words they typed in the asking session", async () => {
+  const { o, path } = await agentFiled("Pick up ct-1 and show me two options before changing the index.");
+  expect(o.raw).toMatchObject({ kind: "message", by_name: "Ana", text: "Pick up ct-1 and show me two options before changing the index." });
+  expect(path).toEqual(["Nightly sweep", "ct-1", "Slow index"]);
+});
+
+test("a session dragged under another still names what the person typed at its terminal since", async () => {
+  const [o] = await originsOf([5_000], async (ctx, ana, session) => {
+    const lead = await session("Lead");
+    const c = await session("Mine", { parent_conversation_id: lead, adopted_at: 2 }), t0 = await startOf(ctx, c);
+    await says(ctx, ana, c, "Fix the login page first please.", t0 + 1_000);
+    await program(ctx, c, "Now change the pricing page to 20% off and ask me.", t0 + 2_000, { client_id: undefined });
+    return c;
+  });
+  expect(o.raw?.text).toBe("Now change the pricing page to 20% off and ask me.");
+  expect(launched(o)).toEqual([false]);
 });
