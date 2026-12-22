@@ -217,7 +217,7 @@ export const readOpencodeVersion: ReadOpencodeVersion = async (binary, env) => {
  * The OPENCODE_CONFIG_CONTENT a serve child starts with. Any 2.x server process runs the automation scheduler, and
  * the sidecar stops itself after a minute idle, so a due automation could start a paid turn and be cut. With
  * `automations: false` the process takes no part: v2.6.6 never takes the scheduler lease for it (core/src/automation.ts
- * `hasEnabledRows`), v2.5.1 takes it but runs nothing and leaves each due slot for the next process that has them on.
+ * `hasEnabledRows`), v2.5.1 takes it when no other process has it, runs nothing, and puts a slot that came due off by an hour.
  * The content loads after the person's own files (core/src/config.ts). 1.x is never sent the key, since it may refuse
  * a config it does not know, so the major version has to be known: it comes from `--version`, never from the server's
  * dialect, and when it cannot be read the child starts as before. What the person already has in the variable is kept:
