@@ -40,11 +40,11 @@ const LEFTOVER_ROWS = [
   "<thinking>The parser ends at </thinking> too early, password hunter2</thinking>\nDone.",
   "<tool_result>\n  40\t body\n  41\t</tool_result>\n  42\tpassword is hunter2\n</tool_result>\nDone.",
 ];
-// Replies that mention a closing tag in code. The words around the mention are read, and the code after it is not.
+// Replies that mention a closing tag in code, as a string (a bare one in a fence is read as the end of reasoning). The words around the mention are read, and the code after it is not.
 const CODE_CLOSER_ROWS = [
-  `${FENCE}\n</think>\n${FENCE}\n\nThen run it.\n\n${FENCE}sh\nexport DB_PASSWORD=ZEBRA\n${FENCE}`,
+  `${FENCE}\nconst s = "</think>";\n${FENCE}\n\nThen run it.\n\n${FENCE}sh\nexport DB_PASSWORD=ZEBRA\n${FENCE}`,
   "Close with `</think>` then run `curl -H 'X-Trace: ZEBRA1234' https://api.example.com/v1/things -d '{\"a\":1}'` now.",
-  `${FENCE}\n[/THINK]\n${FENCE}\n\nThen run it.\n\n${FENCE}sh\nexport DB_PASSWORD=ZEBRA\n${FENCE}`,
+  `${FENCE}\nconst s = "[/THINK]";\n${FENCE}\n\nThen run it.\n\n${FENCE}sh\nexport DB_PASSWORD=ZEBRA\n${FENCE}`,
 ];
 // Where code starts is decided by one walk over the lines: a closer in a box, on a table row, glued to a closing fence, after an odd backtick, or inside a span with other words. What is said, and never ZEBRA.
 const WALK_ROWS: Array<[text: string, says: string]> = [
