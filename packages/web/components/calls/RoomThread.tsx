@@ -13,6 +13,7 @@ import {
   isMeetRoomKey,
   isRecRoomKey,
   NO_TRANSCRIPT,
+  recordedWordsLine,
   sessionRoomConversationId,
   type CallAnchor,
 } from "@codecast/shared/contracts";
@@ -101,6 +102,9 @@ export type RoomThreadCall = {
   summary: string | null;
   action_items: string[];
   summary_status?: string | null;
+  transcribe_status?: string | null;
+  transcribe_error?: string | null;
+  last_seq?: number;
   notes?: CallNotes | null;
   notes_status?: string | null;
   routes: RoomThreadRoute[];
@@ -579,6 +583,7 @@ export const RoomThread = memo(function RoomThread({
         ? "Listening, but everyone is muted."
         : "Listening. Words show up here.");
   const listeningShort = scribeError ?? (soloMuted ? "Your mic is muted" : allMuted ? "Everyone is muted" : "No transcript yet");
+  const wordsLine = ended && !recording && call ? recordedWordsLine(call) : null;
   const spokenHidden = density === "hidden" && passages.length > 0;
 
   return (
@@ -757,6 +762,9 @@ export const RoomThread = memo(function RoomThread({
           </p>
         ) : null}
 
+        {/* Lines are here and more should be: still being read, or lost. */}
+        {wordsLine && !empty && <p className="rt-note" title={call?.transcribe_error ?? undefined}>{wordsLine}</p>}
+
         {/* The tasks pulled from the call, under its recap on the page. */}
         {surface === "page" && call && (call.summary || callTasks.length > 0) && <CallTasks call={call} tasks={callTasks} />}
 
@@ -781,7 +789,7 @@ export const RoomThread = memo(function RoomThread({
                 : "Nothing was transcribed."}
             </p>
           ) : ended ? (
-            <p className="rt-note">{NO_TRANSCRIPT}</p>
+            <p className="rt-note" title={call?.transcribe_error ?? undefined}>{wordsLine ?? NO_TRANSCRIPT}</p>
           ) : !emptyCard ? null : ownRoomId && !transcribing ? (
             // A session's own room: its agent joins the moment transcription
             // starts, so transcribing is the first act and adding is for a

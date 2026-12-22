@@ -155,12 +155,8 @@ describe.skipIf(!ffmpeg)("readAudioPiece", () => {
     const pieces: AudioPiece[] = [];
     for (let from: number | null = 0; from !== null; from = pieces.at(-1)!.next) pieces.push((await readAudioPiece(source(talk), from, limits))!);
     expect(pieces).toHaveLength(3);
-    const ends = pieces.map((p) => p.at(p.durationMs) / 1000);
-    expect(ends[0]).toBeWithin(7, 8.05);
-    expect(ends[1]).toBeWithin(15, 17.05);
-    expect(pieces.reduce((n, p) => n + p.durationMs, 0)).toBeWithin(19_950, 20_100);
-    // A piece starts where the last one ended.
-    pieces.slice(1).forEach((p, i) => expect(Math.abs(p.at(0) / 1000 - ends[i])).toBeLessThan(0.03));
+    const spans = pieces.map((p) => p.heard(0, p.durationMs)!);
+    [0, 7, 8, 15, 17, 20].forEach((s, i) => expect(spans[i >> 1][i % 2 ? "t1" : "t0"] / 1000).toBeWithin(s - 0.1, s + 0.1));
     for (const [i, p] of pieces.entries()) {
       const file = path.join(dir, `piece-${i}.m4a`);
       fs.writeFileSync(file, p.bytes);
@@ -178,17 +174,33 @@ describe.skipIf(!ffmpeg)("readAudioPiece", () => {
   test("sound is told from silence", async () => {
     const p = (await readAudioPiece(source(talk), 0, { maxMs: 60_000, maxBytes: 1 << 22 }))!;
     expect(p.next).toBeNull();
-    expect(p.audible(1_000, 3_000)).toBe(true);
-    expect(p.audible(15_200, 16_800)).toBe(false);
-    expect(p.audible(14_000, 16_800)).toBe(true);
+    expect(p.heard(1_000, 3_000)).not.toBeNull();
+    expect(p.heard(15_200, 16_800)).toBeNull();
+    expect(p.heard(14_000, 16_800)!.t1).toBeWithin(14_950, 15_100);
     const still = make("still.mp4", ["-i", talk, "-c:v", "copy", "-c:a", "aac", "-af", "volume=0"]);
     expect((await readAudioPiece(source(still), 0, limits))!.bytes).toHaveLength(0);
+  });
+
+  test("a long silence is left out, and the sound after it keeps its time", async () => {
+    // Sound from 5 to 6, a click at 20, and sound from 40 to 42 of a minute.
+    const sparse = make("sparse.m4a", [
+      "-f", "lavfi", "-i", "anoisesrc=r=48000:d=60:a=0.2:c=pink:seed=1",
+      "-af", "volume='between(t,5,6)+between(t,20,20.01)+between(t,40,42)':eval=frame", "-ac", "2", "-c:a", "aac", "-b:a", "128k",
+    ]);
+    const p = (await readAudioPiece(source(sparse), 0, { maxMs: 60_000, maxBytes: 1 << 22 }))!;
+    expect(p.durationMs).toBeWithin(6_900, 7_300);
+    const file = path.join(dir, "sparse-piece.m4a");
+    fs.writeFileSync(file, p.bytes);
+    expect(decodes(file)).toBe(true);
+    // A line that runs a little into the next stretch ends with its own.
+    const [one, two] = [p.heard(900, 4_100)!, p.heard(2_500, 7_000)!];
+    expect([one.t0, one.t1, two.t0, two.t1].map((ms) => Math.round(ms / 100) / 10)).toEqual([5, 6, 40, 42].map((s) => expect.closeTo(s, 0)));
   });
 
   test("a sound track that starts late in the film keeps the film's clock", async () => {
     const late = make("late.mp4", ["-i", talk, "-itsoffset", "3", "-i", talk, "-map", "0:v", "-map", "1:a", "-c", "copy"]);
     const p = (await readAudioPiece(source(late), 0, limits))!;
-    expect(p.at(1_000)).toBeWithin(3_950, 4_050);
+    expect(p.heard(1_000, 2_000)!.t0).toBeWithin(3_950, 4_050);
   });
 
   test("past the end, and with no sound track, there is no piece", async () => {

@@ -647,6 +647,12 @@ test("the header's Add offers the call's Scribe first while it is absent, from a
   scribeLive = undefined;
 });
 
+test.each([[undefined, "No transcript."], ["pending", "Transcribing the recording."], ["failed", "The recording could not be transcribed."]])("an ended call whose recording is %p says: %s", async (transcribe_status, words) => {
+  const r = await render(<RoomThread roomKey={ROOM} call={call({ status: "ended", segments: [], summary: null, transcribe_status, transcribe_error: "Why." })} rows={[]} liveTranscriptId={null} surface="page" />);
+  expect([...r.container.querySelectorAll(".rt-note")].map((n) => n.textContent)).toEqual([words]);
+  await r.unmount();
+});
+
 test("the pinned listening line stays while no words have arrived, whatever was typed earlier", async () => {
   useInboxStore.setState({
     currentUser: { _id: "u-me" },

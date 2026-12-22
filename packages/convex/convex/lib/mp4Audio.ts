@@ -353,16 +353,14 @@ export async function extractAudioTrack(src: ByteSource, opts: { maxBytes?: numb
 
 /** One stretch of a file's sound, as a file of its own. */
 export type AudioPiece = {
-  /** The m4a. Empty when the stretch holds no sound at all. */
+  /** The m4a, its long silences left out. Empty when nothing is heard. */
   bytes: Uint8Array;
   /** How long the piece plays. */
   durationMs: number;
-  /** Where a moment of the piece sits in the whole file, in ms from the file's
-   *  start. The piece plays its frames back to back; the file may not. */
-  at(pieceMs: number): number;
-  /** Is there enough sound between two moments of the piece to be somebody
-   *  speaking? True where the frames cannot be read (not AAC-LC). */
-  audible(fromMs: number, toMs: number): boolean;
+  /** The sound between two moments of the piece, as where it starts and ends
+   *  in the whole file (ms from the file's start). Null when there is too
+   *  little of it to be somebody speaking. */
+  heard(fromMs: number, toMs: number): { t0: number; t1: number } | null;
   /** Where the next piece starts (a frame number), null at the end. */
   next: number | null;
 };
@@ -371,6 +369,13 @@ export type AudioPiece = {
  *  voice in a call sits 30 dB and more above it; a muted room far below. */
 const AUDIBLE_DB = -60;
 const AUDIBLE_MS = 100;
+/** The quiet kept on each side of a stretch of sound. A longer silence is cut
+ *  out of the piece: handed one, a transcriber fills it with invented words
+ *  and goes on inventing over the speech that follows. */
+const QUIET_KEPT_MS = 1_000;
+/** A line's edge may reach this far into the next stretch of sound without
+ *  being taken to belong to it: the transcriber's times are that loose. */
+const EDGE_MS = 300;
 /** A piece ends at the quietest moment in its last stretch, so that a cut
  *  falls between words. */
 const CUT_SEARCH_MS = 60_000;
@@ -378,7 +383,8 @@ const CUT_QUIET_MS = 400;
 
 /**
  * The next piece of a file's sound from frame `from`: at most `maxMs` long and
- * `maxBytes` big, ending where the sound is quietest. Null when the file has
+ * `maxBytes` big, ending where the sound is quietest. Frames of a kind that
+ * cannot be measured (not AAC-LC) count as sound. Null when the file has
  * no audio track, or no frames from there on.
  */
 export async function readAudioPiece(src: ByteSource, from: number, opts: { maxMs: number; maxBytes: number }): Promise<AudioPiece | null> {
@@ -426,25 +432,52 @@ export async function readAudioPiece(src: ByteSource, from: number, opts: { maxM
 
   let count = sizes.length;
   if (from + count < tables.sampleCount) count = quietestCut(levels, Math.ceil(CUT_SEARCH_MS / frameMs), Math.ceil(CUT_QUIET_MS / frameMs));
-  const kept = sizes.slice(0, count);
-  const total = kept.reduce((n, l) => n + l, 0);
   const next = from + count < tables.sampleCount ? from + count : null;
-  const frameAt = (ms: number) => Math.max(0, Math.min(count - 1, Math.floor(ms / frameMs)));
 
+  // The stretches of sound, and the frames that play them with a little quiet
+  // around each.
+  const quiet = Math.ceil(QUIET_KEPT_MS / frameMs);
+  const stretches: Array<{ first: number; last: number; loud: number }> = [];
+  for (let i = 0; i < count; i++) {
+    if (!loud[i]) continue;
+    const s = stretches.at(-1);
+    if (s && i - s.last <= 2 * quiet) Object.assign(s, { last: i, loud: s.loud + 1 });
+    else stretches.push({ first: i, last: i, loud: 1 });
+  }
+  const spoken = stretches.filter((s) => s.loud * frameMs >= AUDIBLE_MS);
+  const frames: number[] = [];
+  const stretchOf: number[] = [];
+  spoken.forEach((s, n) => {
+    for (let i = Math.max(s.first - quiet, (frames.at(-1) ?? -1) + 1); i <= Math.min(s.last + quiet, count - 1); i++) {
+      frames.push(i);
+      stretchOf.push(n);
+    }
+  });
+
+  const kept = frames.map((i) => sizes[i]);
+  const total = kept.reduce((n, l) => n + l, 0);
+  const sound: Uint8Array[] = [];
+  for (let i = 0, o = 0, f = 0; i < count; o += sizes[i++]) if (frames[f] === i && ++f) sound.push(data.subarray(o, o + sizes[i]));
   const head = m4aType();
   const movie = (dataAt: number) => pieceMovie(moov, { mvhd, trak, stbl, stsd }, kept, ticks, timescale, dataAt);
   const dataAt = head.length + movie(0).length + MDAT_HEADER;
+  const fileMs = (i: number) => Math.max(0, Math.round((starts.at(from + i) / timescale) * 1000 + shift));
   return {
-    bytes: loud.slice(0, count).some(Boolean) ? concat([head, movie(dataAt), mdatHeaderOf(total), data.subarray(0, total)]) : new Uint8Array(0),
-    durationMs: Math.round(count * frameMs),
-    at: (ms) => {
-      const i = frameAt(ms);
-      return Math.max(0, Math.round((starts.at(from + i) / timescale) * 1000 + shift + Math.min(frameMs, ms - i * frameMs)));
-    },
-    audible: (fromMs, toMs) => {
-      let heard = 0;
-      for (let i = frameAt(fromMs); i <= frameAt(toMs); i++) if (loud[i]) heard += frameMs;
-      return heard >= Math.min(AUDIBLE_MS, toMs - fromMs);
+    bytes: frames.length ? concat([head, movie(dataAt), mdatHeaderOf(total), ...sound]) : new Uint8Array(0),
+    durationMs: Math.round(frames.length * frameMs),
+    heard: (fromMs, toMs) => {
+      const parts = new Map<number, { first: number; last: number; ms: number }>();
+      const end = Math.min(frames.length, Math.max(Math.floor(fromMs / frameMs) + 1, Math.ceil(toMs / frameMs)));
+      for (let f = Math.max(0, Math.floor(fromMs / frameMs)); f < end; f++) {
+        if (!loud[frames[f]]) continue;
+        const part = parts.get(stretchOf[f]) ?? { first: frames[f], last: 0, ms: 0 };
+        parts.set(stretchOf[f], Object.assign(part, { last: frames[f], ms: part.ms + frameMs }));
+      }
+      const all = [...parts.values()];
+      const most = Math.max(0, ...all.map((p) => p.ms));
+      if (most < Math.min(AUDIBLE_MS, toMs - fromMs) || !most) return null;
+      const own = all.filter((p) => p.ms >= Math.min(EDGE_MS, most));
+      return { t0: fileMs(own[0].first), t1: Math.round(fileMs(own.at(-1)!.last) + frameMs) };
     },
     next,
   };

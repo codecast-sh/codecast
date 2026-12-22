@@ -154,12 +154,13 @@ describe("a huddle nobody transcribed", () => {
       user_id: ana, title: "After a call", prompt: "read it", status: "scheduled", schedule_type: "event", event_filter: { event_type: "call_ended" },
       mode: "propose", run_at: Date.now(), run_count: 0, retry_count: 0, created_at: 1, updated_at: 1,
     }));
-    // Speech at 2 to 6 s and 20 to 30 s of the film; nothing between.
+    // Speech at 2 to 6 s and 20 to 30 s of the film. The transcriber is sent
+    // that and a second of quiet around each, 18 s in all.
     answer = () => [
-      { start: 2, end: 6, text: "Hello there." },
-      { start: 9, end: 14, text: "Thanks for watching!" },
-      { start: 20, end: 30, text: long },
-      { start: 31, end: 33, text: "you", no_speech_prob: 0.9, avg_logprob: -1.4 },
+      { start: 1, end: 5, text: "Hello there." },
+      { start: 5.2, end: 6.8, text: "Thanks for watching!" },
+      { start: 7, end: 17, text: long },
+      { start: 17.2, end: 18, text: "you", no_speech_prob: 0.9, avg_logprob: -1.4 },
     ];
     const call = await recorded(s, { lateMs: 5_000 });
     // The file is still saving: nothing has ended, and nothing is read yet.
@@ -176,7 +177,7 @@ describe("a huddle nobody transcribed", () => {
     expect(row).toMatchObject({ transcribe_status: "done", summary_status: "done", title: "Friday ship", private: true });
     expect(row.participants).toBeUndefined();
     expect(row.recorded_words).toBeUndefined();
-    expect(asr).toHaveLength(1);
+    expect(asr.map((a) => Math.round(a.seconds))).toEqual([18]);
     expect(await scheduled(t, "transcripts:generateSummary")).toHaveLength(1);
     expect(await scheduled(t, "transcripts:deliverRoutes")).toHaveLength(1);
     expect(await scheduled(t, "chat:postCallDigest")).toHaveLength(1);
