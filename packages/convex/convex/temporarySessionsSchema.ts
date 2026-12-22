@@ -58,6 +58,10 @@ export const temporarySessionTables = {
     // A trace written while the delete was running (phase "deleting"): the first reason. The delete stops at its next pass,
     // before it removes the conversation, and the session is permanent (lib/temporarySessions rescueDeleting).
     rescue_reason: v.optional(v.string()),
+    // The ids of the last presses this row applied (Make temporary, Keep, Delete now) and when a new message last revived it, so
+    // a write sent again is told from a new press (lib/temporaryPress).
+    presses: v.optional(v.array(v.string())),
+    revived_at: v.optional(v.number()),
   })
     .index("by_conversation", ["conversation_id"])
     // The tombstone read of an expired session (lib/deletedSessions).

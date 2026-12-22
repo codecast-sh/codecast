@@ -7,12 +7,13 @@ import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { dismissObserverSuggestionCore, setAskObserverFor } from "./lib/askObserver";
 import { setClearSessionsOnPrFor } from "./prSessionClear";
+import { parsePress } from "./lib/temporaryPress";
 
 type Ctx = { db: any; scheduler?: any; runMutation?: (fn: any, args: any) => Promise<any> };
 type PhoneKinds = { text_decisions?: boolean; text_blocked?: boolean; text_deploy_failed?: boolean; text_from_team?: boolean };
 const PHONE_KINDS = ["text_decisions", "text_blocked", "text_deploy_failed", "text_from_team"] as const;
 
-export const SETTINGS_SIDE_EFFECTS: Record<string, (ctx: Ctx, userId: unknown, args: any) => Promise<any>> = {
+export const SETTINGS_SIDE_EFFECTS: Record<string, (ctx: Ctx, userId: unknown, args: any, result?: any) => Promise<any>> = {
   // Settings › Voice (store setVoiceIdEnabled / deleteMyVoiceprints).
   setVoiceIdEnabled: async (ctx, _userId, [enabled]: [boolean]) => ctx.runMutation!(api.voiceprints.setVoiceIdEnabled, { enabled: !!enabled }),
   deleteMyVoiceprints: async (ctx) => ctx.runMutation!(api.voiceprints.deleteMyVoiceprints, {}),
@@ -43,21 +44,27 @@ export const SETTINGS_SIDE_EFFECTS: Record<string, (ctx: Ctx, userId: unknown, a
   // Temporary sessions (store temporarySlice): the session's own header and menu, the Recently expired view and Settings. Each runs
   // the public mutation of the same name (sessionDelete.ts), which holds every rule (owner only, never a running agent, the day of grace).
   // A stub id that has not become a conversation yet normalizes to nothing and the write is dropped: the store only dispatches a real one.
-  markTemporary: async (ctx, _userId, [conversationId]: [string]) => {
+  // The press of the button rides in the action's result (the store's return value, kept unchanged in the outbox), so a write sent again
+  // is told from a new press (lib/temporaryPress). A client that sends none is applied as before. The answer names what the server
+  // holds when it ignored a replay, so the window settles its paint to it.
+  markTemporary: async (ctx, _userId, [conversationId]: [string], result?: any) => {
     const id = ctx.db.normalizeId("conversations", String(conversationId));
-    if (id) await ctx.runMutation!(api.sessionDelete.markTemporary, { conversation_id: id });
+    const press = parsePress(result?.press);
+    if (id) return ctx.runMutation!(api.sessionDelete.markTemporary, { conversation_id: id, ...(press ? { press } : {}) });
   },
-  keepTemporary: async (ctx, _userId, [conversationId]: [string]) => {
+  keepTemporary: async (ctx, _userId, [conversationId]: [string], result?: any) => {
     const id = ctx.db.normalizeId("conversations", String(conversationId));
-    if (id) await ctx.runMutation!(api.sessionDelete.keepTemporary, { conversation_id: id });
+    const press = parsePress(result?.press);
+    if (id) return ctx.runMutation!(api.sessionDelete.keepTemporary, { conversation_id: id, ...(press ? { press } : {}) });
   },
   // Delete now answers "busy" (its agent runs), "permanent" (something points at it) or "expired" without throwing: a throw here
   // would roll back this whole transaction, undoing the stop of a hosted runner and the make-permanent the mutation just committed.
   // The outcome goes back to the store (the action's result), which takes its paint back for a refusal.
-  deleteTemporaryNow: async (ctx, _userId, [conversationId]: [string]) => {
+  deleteTemporaryNow: async (ctx, _userId, [conversationId]: [string], result?: any) => {
     const id = ctx.db.normalizeId("conversations", String(conversationId));
     if (!id) return null;
-    return ctx.runMutation!(api.sessionDelete.deleteTemporaryNow, { conversation_id: id });
+    const press = parsePress(result?.press);
+    return ctx.runMutation!(api.sessionDelete.deleteTemporaryNow, { conversation_id: id, ...(press ? { press } : {}) });
   },
   dismissTemporaryNotice: async (ctx, _userId, [conversationId]: [string]) => {
     const id = ctx.db.normalizeId("conversations", String(conversationId));

@@ -10,6 +10,7 @@ import { CONVERSATION_ROW_TABLES, conversationRowEffects } from "./lib/conversat
 import { dropPrioritySession } from "./lib/prioritySessionCount";
 import { isRegulatedTeam } from "./lib/accessLog";
 import { mayDeleteRegulated, startDeletion } from "./regulatedDeletion";
+import { pressApplied, pressIsStale, withPress, type Press } from "./lib/temporaryPress";
 import { DEFAULT_IDLE_MS, MAX_IDLE_MS, MIN_IDLE_MS, PURGE_LEASE_MS, deleteTemporarySessionRows, expireTemporary, idleMsFor, keepTemporary as keepTemporarySession, markTemporary as markTemporarySession } from "./lib/temporarySessions";
 import { temporaryRowOf } from "./lib/accessKeys";
 
@@ -145,35 +146,47 @@ async function ownTemporaryRow(ctx: any, conversationId: Id<"conversations">) {
   return { userId, row };
 }
 
+/** The press of the button (lib/temporaryPress): absent from a client older than the field, which is then applied as before. */
+const pressArg = v.optional(v.object({ id: v.string(), at: v.number() }));
+
 export const markTemporary = mutation({
-  args: { conversation_id: v.id("conversations") },
+  args: { conversation_id: v.id("conversations"), press: pressArg },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
     const conv = await ctx.db.get(args.conversation_id);
     if (!conv) throw new Error("Conversation not found");
-    return markTemporarySession(ctx, userId, conv);
+    return markTemporarySession(ctx, userId, conv, args.press as Press | undefined);
   },
 });
 
 /** Keep a temporary session, idle or inside its day after expiry: it is an ordinary session from now on. */
 export const keepTemporary = mutation({
-  args: { conversation_id: v.id("conversations") },
+  args: { conversation_id: v.id("conversations"), press: pressArg },
   handler: async (ctx, args) => {
     const { userId, row } = await ownTemporaryRow(ctx, args.conversation_id);
-    await keepTemporarySession(ctx, userId, row);
-    return { phase: "permanent" as const };
+    const kept = await keepTemporarySession(ctx, userId, row, args.press as Press | undefined);
+    return { phase: kept.ignored ? ((await ctx.db.get(row._id))?.phase ?? "permanent") : ("permanent" as const), ...(kept.ignored ? { ignored: true as const } : {}) };
   },
 });
 
 /** Delete now: skips the idle wait, never the day of grace (the session is hidden at once and its rows go a day later,
  *  so a mistake can still be Kept) and never a session whose agent is running. */
 export const deleteTemporaryNow = mutation({
-  args: { conversation_id: v.id("conversations") },
+  args: { conversation_id: v.id("conversations"), press: pressArg },
   handler: async (ctx, args) => {
-    const { row } = await ownTemporaryRow(ctx, args.conversation_id);
+    const { row: found } = await ownTemporaryRow(ctx, args.conversation_id);
+    let row = found;
+    const press = args.press as Press | undefined;
     if (row.phase === "permanent") return { status: "permanent" as const, reason: row.permanent_reason };
     if (row.phase === "expired" || row.phase === "deleting") return { status: "expired" as const, delete_at: row.delete_at };
+    // An active row: a Delete now this row applied before, or one older than the new message that revived the session, is sent again.
+    // It must not hide the session again and restart its day, so the answer says the session is live (the window settles to it).
+    if (pressApplied(row, press) || pressIsStale(press, row.revived_at, Date.now())) return { status: "revived" as const };
+    if (press) {
+      await ctx.db.patch(row._id, { presses: withPress(row, press) });
+      row = (await ctx.db.get(row._id)) as Doc<"temporary_sessions">;
+    }
     const outcome = await expireTemporary(ctx, row, Date.now(), { force: true });
     const after = await ctx.db.get(row._id) as Doc<"temporary_sessions"> | null;
     return { status: outcome === "expired" ? ("expired" as const) : outcome === "permanent" ? ("permanent" as const) : ("busy" as const), delete_at: after?.delete_at, reason: after?.permanent_reason };
