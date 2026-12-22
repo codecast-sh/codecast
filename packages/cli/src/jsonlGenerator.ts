@@ -675,6 +675,8 @@ export interface GenerateCodexJsonlOptions {
   sessionId?: string;
   /** Where the regenerated session runs. See generatedSessionCwd. */
   cwd?: string;
+  /** The provider the resuming machine's Codex is set to (codexProviderIn): Codex resumes on the one the transcript names. */
+  modelProvider?: string;
 }
 
 export function normalizeCodexCallId(id: string): string {
@@ -702,7 +704,7 @@ export function generateCodexJsonl(
     payload: {
       id: sessionId, timestamp: startTime, cwd,
       originator: "codex_cli_rs", cli_version: "0.94.0", source: "cli",
-      // No model_provider: Codex resumes on the one named here over the machine's own.
+      model_provider: options.modelProvider ?? "openai",
       base_instructions: { text: "You are Codex, a coding agent.", source: "built-in" },
     },
   });
