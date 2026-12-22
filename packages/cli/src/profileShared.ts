@@ -86,34 +86,31 @@ export async function launchAccountOf(conversationId: string | undefined, accoun
   return launch;
 }
 
-/** The server could not say whether this conversation's pin is a trigger's, and this machine has no record of it. Retryable (a
- *  message stays queued and is tried again): the session never runs on the machine's own login meanwhile. */
-export class PinLookupError extends Error {
-  constructor() {
-    super("Could not read this session's account pin from the server. Check the connection and try again.");
-    this.name = "PinLookupError";
-  }
-}
-
 export type ResumePin = { cc_account: string | null; cc_account_auto?: boolean; cc_pin_fixed?: boolean };
 type PinServer = {
   pinForResume(id: string): Promise<ResumePin | null>;
   getProjectInfo?(id: string, opts?: { strict?: boolean }): Promise<ResumePin | null>;
 };
 
-/** The trigger pins this machine last heard, by conversation: only a fixed pin is written, for the one case that needs it. */
+/** The trigger pins this machine knows, by conversation: only a fixed pin is written. A run's own machine writes it when it
+ *  registers the run (rememberFixedPin), and every read of the server writes what it hears. */
 const fixedPins = createProfileAnswers<ResumePin>({
   memoFile: "claude-fixed-pins.json",
   fromRow: (row) => (row.cc_pin_fixed && row.cc_account ? { id: row.cc_account } : null),
-  lookupError: () => new PinLookupError(),
+  lookupError: () => new Error("unreachable: a read that fails with nothing remembered answers none"),
 });
+
+/** A trigger's run was registered as `conversationId` on `account`: remember it, for the day the server cannot be read. */
+export function rememberFixedPin(conversationId: string, account: string): void {
+  fixedPins.record(null, conversationId, { id: account });
+}
 
 /** The pin a resume reads for a conversation: the server's answer for a parked row (accountSwitch.pinForResume), else the
  *  raw row's (`known`: a row the caller read, null for none, undefined for one that could not be read). Either one carries
  *  `cc_pin_fixed`, which marks the pin as a trigger's and not a person's, so a resume that cannot launch on it fails and
- *  never lands on the machine's own login. A pin neither read can say is unknown, not none: it falls back to the fixed pin
- *  this machine last heard, and with none throws PinLookupError, unless the machine has launched this conversation before
- *  with no profile (its profile memo holds an answer) and so has never run it as a trigger's pinned run. */
+ *  never lands on the machine's own login. A pin neither read can say is unknown, not none: it is the fixed pin this machine
+ *  remembers for the conversation, which launches or stops as a fixed pin does. A conversation it remembers none for
+ *  answers none, as it always did (an ordinary session is not held back by a server that cannot be reached). */
 export async function resumePinOf(sync: PinServer | null | undefined, conversationId: string, known?: ResumePin | null): Promise<ResumePin | null> {
   if (!sync) return known ?? null;
   const row = (await sync.pinForResume(conversationId).catch(() => null)) ?? (known !== undefined ? known : await sync.getProjectInfo?.(conversationId, { strict: true }).catch(() => undefined));
@@ -122,8 +119,7 @@ export async function resumePinOf(sync: PinServer | null | undefined, conversati
     return row;
   }
   if (row === null) return null;
-  const seen = memoProfileOf(CLAUDE_PROFILE_MEMO, conversationId) !== undefined;
-  const kept = await fixedPins.conversationProfile(sync as never, conversationId, undefined, seen ? null : undefined);
+  const kept = await fixedPins.conversationProfile(sync as never, conversationId, undefined, null);
   return kept ? { cc_account: kept.id, cc_pin_fixed: true } : null;
 }
 /** Who chose a pin: the trigger (never replaced), the machine (yields when spent) or a person. */

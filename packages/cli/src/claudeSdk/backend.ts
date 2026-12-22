@@ -65,6 +65,7 @@ export interface ClaudeSdkBackendDeps {
    * the card; `opened` records the card's id on the host.
    */
   permission: (conversationId: string, sessionId: string, request: SdkPermissionRequest, settled: AbortSignal, opened: (cardId: string) => void) => Promise<SdkPermissionAnswer | null>;
+  memoryError?: (conversationId: string, message: string, agentAlive: boolean) => void;
   turnError: (conversationId: string, sessionId: string, error: SdkTurnError) => void;
   /** The host is gone: Claude exited, or the host died. The binding stays, so the next delivery resumes. `abandonedCards` are cards it left open that nothing can answer now. */
   stopped: (conversationId: string, sessionId: string, reason: string, abandonedCards?: string[]) => void;
@@ -306,7 +307,7 @@ export class ClaudeSdkBackend {
   }
 
   private async launch(conversationId: string, spec: SdkLaunchSpec, account?: string, accountPinBy?: AccountPinBy): Promise<SdkHostClient> {
-    const client = await launchSdkHost(spec, { castArgv: this.deps.castArgv(), shellPrefix: await this.deps.shellPrefix(account, spec.agent ?? "claude", accountPinBy, spec), dir: this.dir, log: this.deps.log, noLaunchd: this.launchOpts.noLaunchd, startTimeoutMs: this.launchOpts.startTimeoutMs });
+    const client = await launchSdkHost(spec, { memoryError: (message, agentAlive) => this.deps.memoryError?.(conversationId, message, agentAlive), castArgv: this.deps.castArgv(), shellPrefix: await this.deps.shellPrefix(account, spec.agent ?? "claude", accountPinBy, spec), dir: this.dir, log: this.deps.log, noLaunchd: this.launchOpts.noLaunchd, startTimeoutMs: this.launchOpts.startTimeoutMs });
     this.adopt(conversationId, client);
     // Up means Claude answered initialize. A Claude that never does (a stuck MCP server, a login
     // wait) is a failed start, so the caller falls back to tmux or retries, instead of every

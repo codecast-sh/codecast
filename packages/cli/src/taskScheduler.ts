@@ -1,5 +1,6 @@
 import { governor } from "./loadGovernor.js";
 import { exec } from "./proc.js";
+import { reportMemoryKill } from "./memoryScope.js";
 import { codecastPath } from "./codecastDir.js";
 import { promisify } from "util";
 import * as fs from "fs";
@@ -16,6 +17,7 @@ import { launchTokenLedger } from "./launchToken.js";
 import type { Config } from "./config/types.js";
 import type { AgentDefinitionSpec } from "@codecast/shared/contracts";
 import { markClaudeSessionLive } from "./ccLiveGate.js";
+import { rememberFixedPin } from "./profileShared.js";
 import type { PreparedRunLaunch } from "./triggerRunLaunch.js";
 import { precheckFingerprint, runTriggerPrecheck } from "./precheckRunner.js";
 import { buildTriggerFrame } from "./triggerFrame.js";
@@ -426,7 +428,10 @@ export class TaskScheduler {
       // Live from here, not from track(): the run may message its parent, and be answered, while its pane still opens.
       markTriggerRun({ tmuxSession, runSessionUuid }, true);
       const registered = this.untilAnswered(`register the run of task ${task._id}`, () => this.registerRun!(run))
-        .then((conversationId) => { if (conversationId && noteRunConversation(run.sessionId, conversationId)) this.saveRuns(); })
+        .then((conversationId) => {
+          if (conversationId && launched.account.pinned && launched.account.account) rememberFixedPin(conversationId, launched.account.account); // a resume that cannot read the server still knows
+          if (conversationId && noteRunConversation(run.sessionId, conversationId)) this.saveRuns();
+        })
         .catch(() => {});
       await Promise.race([registered, new Promise((r) => setTimeout(r, this.registerWaitMs))]);
     }
@@ -441,7 +446,11 @@ export class TaskScheduler {
         // alive in the same pane name reports for nothing (ct-49532).
         launchToken: launchTokenLedger().issue(tmuxSession),
       },
-      { config: this.config, log: this.log },
+      { config: this.config, log: this.log, memoryError: (message, agentAlive) => {
+        this.log(message, "warn");
+        const id = liveRunTasks.get(runSessionUuid ?? promptKey)?.conversationId;
+        if (id) void reportMemoryKill(this.syncService, id, message, agentAlive).catch(() => {});
+      } },
     );
     if (!spawn.ok) {
       markTriggerRun({ tmuxSession, runSessionUuid }, false);

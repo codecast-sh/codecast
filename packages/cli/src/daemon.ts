@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import "./bunIsolation.js";
+import { reportMemoryKill, scopePane } from "./memoryScope.js";
 import { LOGIN_PATH_FILENAME } from "./loginShellPath.js";
 import { parsePollMessage, pollDeclineText, pollMenuSteps, selectDialogOption } from "./pollMessage.js";
 import { ClaudeSdkBackend, SdkQuestionOpenError } from "./claudeSdk/backend.js";
@@ -110,7 +111,7 @@ import { readInputIdleMs } from "./inputIdle.js";
 import { folderFetchGate } from "./folderFetchGate.js";
 import { startHostWorkTicks } from "./hostWorkTicks.js";
 import { execGitIn, getCheckoutLocation, getGitLocation, repoCheckoutRoot } from "./gitLocation.js";
-import { copyAgentAuthToRemoteAsync, copyCredentialToRemoteAsync, copyProviderKeysToRemoteAsync, currentBranch, listScalewayHosts, readPushableCredentialAsync, remoteHome, shq, type RemoteHost } from "./remote/session-move.js";
+import { copyAgentAuthToRemoteAsync, copyCredentialToRemoteAsync, copyProviderKeysToRemoteAsync, currentBranch, listScalewayHosts, readPushableCredentialAsync, remoteHome, type RemoteHost } from "./remote/session-move.js";
 import { AGENT_AUTH_WATCH_FILES, agentAuthHostKey, agentAuthPushGroups, keptLoginNote, agentAuthWatchDirs, assertNoLaptopPaths, bundleHash, collectAgentAuthBundle, describeBundle, laptopHome, planAgentAuthPush, primeGhToken } from "./remote/agentAuth.js";
 import { reachableCredentialHosts, dialRemoteHost, dialsWithoutWaking, hostForDevice, noteDialError, reachableRemoteHost, readHosts, sshReachable, toRemoteHost, type CloudHost } from "./browser/cloudHost.js";
 import {
@@ -152,7 +153,6 @@ import {
 } from "./ccLiveGate.js";
 import { readFleetState } from "./ccFleetState.js";
 import {
-  startAccountProblem,
   ACCOUNT_LAUNCH_UNSET,
   adoptPushedCredential,
   FLEET_GATE_ACCOUNT,
@@ -262,7 +262,7 @@ import {
 } from "./daemonMarkers.js";
 import { agentSpawnPath } from "./agentSpawnPath.js";
 import { claudeMissingError } from "./stableClaudeBinary.js";
-import { deadStartedPaneShell, EXITED_AGENT_SHELLS, typeLineIntoShell, wholeSessionKillBlock } from "./paneLaunch.js";
+import { deadStartedPaneShell, EXITED_AGENT_SHELLS, paneLaunchLine, typeLineIntoShell, wholeSessionKillBlock } from "./paneLaunch.js";
 import { claudeBannerText, extractCwd, extractGrokCwd, extractMuseCwd, extractSummaryTitle, extractTeamInfo, isGrokInternalSession, parseSessionFile, parseTranscriptFor, type ParsedMessage } from "./parser.js";
 import { codexLaunchFlags, extractCodexCwd, extractCodexForkRoot, extractCodexSessionMetadata, isCodexProgramLaunch } from "./codexSessionMeta.js";
 import { headlessRunStaysOutOfInbox, inheritedConversationOfHeadless, repairLeakedHeadlessRunsOnStart } from "./headlessRuns.js";
@@ -590,23 +590,20 @@ function tmuxExecSync(args: string[], opts?: { timeout?: number; killSignal?: st
 }
 
 /** Type a launch line (typedLaunchLine) once the shell shows it whole, then Enter (typeLineIntoShell); a pane that never takes it closes. */
-async function typeIntoPane(target: string, command: string): Promise<void> {
+async function typeIntoPane(target: string, command: string, conversationId?: string): Promise<void> {
+  await scopePane(target, async (args) => (await tmuxExec(args)).stdout, (message, agentAlive) => {
+    log(message, "warn");
+    if (conversationId && syncServiceRef) reportMemoryKill(syncServiceRef, conversationId, message, agentAlive).catch(logConvexFailure);
+  });
   await typeLineIntoShell(target, typedLaunchLine(command), { tmux: async (args) => (await tmuxExec(args)).stdout }).catch(async (err) => {
     log(`[LAUNCH] ${err instanceof Error ? err.message : String(err)}; closing it`, "warn");
     await killTmuxSessionAndTree(target.split(":")[0], "launch-not-taken").catch(() => {});
     throw err;
   });
 }
-/** The line to type into a starting shell for `command`: the command itself when short, else a `. script` line (see typeIntoPane). Any terminal's line buffer is as small as a tmux pane's. */
 export function typedLaunchLine(command: string): string {
-  if (Buffer.byteLength(command) <= PANE_TYPED_LINE_MAX) return command;
-  const dir = path.join(CONFIG_DIR, LAUNCH_SCRIPTS_DIRNAME);
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const file = path.join(dir, `${randomUUID()}.sh`);
-  fs.writeFileSync(file, `rm -f ${shq(file)}\n${command}\n`, { mode: 0o600 });
-  return `. ${shq(file)}`;
+  return paneLaunchLine(command, path.join(CONFIG_DIR, LAUNCH_SCRIPTS_DIRNAME));
 }
-const PANE_TYPED_LINE_MAX = 512;
 // paneContentAfterLaunchEcho finds a script-launched command by this name in its echo.
 const LAUNCH_SCRIPTS_DIRNAME = "launch-scripts";
 
@@ -7219,12 +7216,11 @@ async function executeRemoteCommand(
           // guarded and idempotent — and the owner==local case never reaches it.
           if (command === "kill_session") {
             const sessionIdHint = typeof parsedArgs?.session_id === "string" && parsedArgs.session_id ? parsedArgs.session_id : undefined;
+            await (await import("./accountStartHold.js")).killAccountStart(convId, parsedArgs.cause);
             const swept = await killLocalPanesForConversation(convId, sessionIdHint, "OWNER");
-            // The owner runs the real teardown, but the local delivery/resume
-            // caches are OURS and would otherwise survive the kill and suppress
-            // (or resurrect) the next message. Always clear them — and always say
-            // so: a silent swept-0 is indistinguishable from the command never
-            // arriving, which is how this path stayed invisible.
+            // The owner runs the real teardown, but the local delivery/resume caches are OURS and would otherwise survive the
+            // kill and suppress (or resurrect) the next message. Always clear them — and always say so: a silent swept-0 is
+            // indistinguishable from the command never arriving, which is how this path stayed invisible.
             await clearConversationDeliveryAndResumeState(convId, sessionIdHint, "OWNER");
             log(swept > 0
               ? `[OWNER] kill_session for ${String(convId).slice(0, 12)} swept ${swept} local pane(s) and cleared in-flight resume state before deferring to the owner`
@@ -7531,7 +7527,7 @@ async function executeRemoteCommand(
         break;
       }
       case "start_session": {
-        const parsed = commandArgs ? JSON.parse(commandArgs) : {};
+        const parsed = await (await import("./accountStartHold.js")).startArgs(commandId, commandArgs, syncServiceRef);
         const startSteps = stepTimer();
         // A hosted conversation runs in codecast's backend; no machine starts it.
         if (isHostedAgentType(parsed.agent_type)) {
@@ -7780,14 +7776,7 @@ async function executeRemoteCommand(
 
         // Before the old backend is torn down or a worktree made, so a refused start leaves both as they were.
         if ((error = await refuseMissingAgent(agentType, "start_session", conversationId))) break;
-        const accountProblem = startAccountProblem(parsed);
-        if (accountProblem) {
-          // Whoever may see the session reads its error: a trigger's pin names no account there, the log keeps it.
-          error = parsed.cc_pin_fixed === true ? "Not started: the account this trigger is pinned to is not saved on this machine" : `Not started: ${accountProblem}`;
-          log(`[REMOTE] start_session refused: ${accountProblem}`);
-          if (conversationId) syncServiceRef?.setSessionError(conversationId, error).catch(logConvexFailure);
-          break;
-        }
+        if ((error = (await import("./accountStartHold.js")).refuseAccountStart(commandId, parsed, conversationId, syncServiceRef, log))) break;
         const claudeProfile = agentType === "claude" ? await claudeProfileLaunchFor(syncServiceRef, conversationId, requestedClaudeProfile(parsed)) : null; // throws, backend untouched, when the profile is not here
         const codexLaunch = agentType === "codex" ? await import("./codexProfileLaunch.js") : null;
         const codexProfile = codexLaunch ? await codexLaunch.codexProfileLaunchFor(syncServiceRef, conversationId, codexLaunch.requestedCodexProfile(parsed)) : null; // the same for Codex
@@ -7813,7 +7802,6 @@ async function executeRemoteCommand(
             await clearConversationDeliveryAndResumeState(conversationId, undefined, "RECONFIG");
           }
         }
-
 
         let worktreeResult: WorktreeResult | null = null;
 
@@ -8045,6 +8033,7 @@ async function executeRemoteCommand(
             try {
               // A start replaces whatever host ran the conversation, on purpose.
               turnClaims().releaseConversation(conversationId);
+              (await import("./accountStartHold.js")).requireNotStopped(conversationId);
               await startClaudeSdkSession({
                 conversationId,
                 sessionId: assignedClaudeSessionId,
@@ -8096,14 +8085,14 @@ async function executeRemoteCommand(
         if (launchPrompt) cmdText += launchPrompt.fragment;
 
         try {
-          // Kill-before-create makes start_session idempotent: clicking the folder
-          // switcher repeatedly just keeps respawning into the latest cwd.
+          // Kill-before-create makes start_session idempotent: clicking the folder switcher repeatedly just keeps
+          // respawning into the latest cwd.
           if (conversationId) {
-            // Belt-and-suspenders: also kill an untracked tmux that happens to use
-            // this agent's deterministic name. The teardown above already handled
-            // the tracked backend, started-session registry, and delivery state.
+            // Belt-and-suspenders: also kill an untracked tmux that happens to use this agent's deterministic name. The
+            // teardown above already handled the tracked backend, started-session registry, and delivery state.
             try { await tmuxExec(["kill-session", "-t", tmuxSession]); } catch {}
           }
+          (await import("./accountStartHold.js")).requireNotStopped(conversationId);
           await tmuxExec(["new-session", "-d", ...TMUX_SIZE_ARGS, "-s", tmuxSession, "-c", cwd], { timeout: 5000 });
           // Tag the tmux so warm-restart can rebuild startedSessionTmux from `tmux ls`.
           if (conversationId) {
@@ -8112,11 +8101,9 @@ async function executeRemoteCommand(
           await setTmuxSessionOption(tmuxSession, "@codecast_agent_type", agentType).catch(() => {});
           await setTmuxSessionOption(tmuxSession, "@codecast_project_path", cwd).catch(() => {});
           if (agentType === "claude") {
-            // The OAuth refresh gate: this pane holds the machine's active
-            // credential unless it was pinned to a dormant profile's store. The
-            // stamp carries the same account name accountSourcePrefix exports as
-            // CODECAST_CC_ACCOUNT, so the gate survives a daemon restart even for
-            // panes started by an older build (ct-49526).
+            // The OAuth refresh gate: this pane holds the machine's active credential unless it was pinned to a dormant
+            // profile's store. The stamp carries the same account name accountSourcePrefix exports as CODECAST_CC_ACCOUNT,
+            // so the gate survives a daemon restart even for panes started by an older build (ct-49526).
             if (launchedAccount) {
               await setTmuxSessionOption(tmuxSession, "@codecast_cc_account", launchedAccount).catch(() => {});
             }
@@ -8129,7 +8116,7 @@ async function executeRemoteCommand(
               transcript: path.join(claudeProfile?.projectsDir ?? path.join(process.env.HOME || "", ".claude", "projects"), claudeProjectDirName(cwd), `${assignedClaudeSessionId}.jsonl`),
             }, launchPrompt.text);
           }
-          await typeIntoPane(tmuxSession, cmdText);
+          await typeIntoPane(tmuxSession, cmdText, conversationId);
           const resultObj: Record<string, any> = { tmux_session: tmuxSession, agent_type: agentType, project_path: cwd };
           if (worktreeResult) {
             resultObj.worktree_name = worktreeResult.worktreeName;
@@ -8553,6 +8540,7 @@ async function executeRemoteCommand(
         // A kill wins over a backend switch in progress: the switch stops without starting the other
         // side, and the kill waits for it to let go so a resume behind this kill (a Restart) can run.
         await cancelBackendSwitch(conversationId, sessionIdHint);
+        if ((error = await (await import("./accountStartHold.js")).killAccountStart(conversationId, parsed.cause))) break;
         const switchKill = parsed.switch_agent === true || pendingAgentSwitches.has(conversationId);
         const killed = switchKill
           ? await killConversationBackendsForAgentSwitch(conversationId, sessionIdHint)
@@ -9568,33 +9556,34 @@ async function executeRemoteCommand(
             }
           }
 
-          // resume_session is only triggered by explicit user actions (kill & restart,
-          // repair). Always fall through to blank session — the user is asking us to restart,
-          // not silently give up. Clear any stale fatal reason so it doesn't block future
-          // auto-resume attempts either.
+          // resume_session is only triggered by explicit user actions (kill & restart, repair): never give up silently.
+          // Clear any stale fatal reason so it doesn't block future auto-resume attempts either.
           if (!reconstituted) {
             resumeFatalReasons.delete(sessionId);
-          }
-
-          if (!reconstituted) {
             const existingStarted = startedSessionTmux.get(conversationId);
             if (existingStarted && startedSessionGuard(existingStarted, false) === "skip_booting") {
               log(`[REMOTE] Fresh session ${existingStarted.tmuxSession} already started for ${conversationId.slice(0, 12)}, skipping duplicate`);
               result = JSON.stringify({ started_fresh: true, tmux_session: existingStarted.tmuxSession, deduplicated: true });
               break;
             }
+            // Refused for its account, it starts as it was asked to, never blank. A hold thrown here is the command's error.
+            if ((await import("./accountStartHold.js")).refusedStart(conversationId)) {
+              restartingSessionIds.delete(sessionId);
+              await (await import("./accountStartHold.js")).releaseAccountStart(conversationId, syncServiceRef, refusedStartRun);
+              await clearConversationDeliveryAndResumeState(conversationId, undefined, "resume_session_refused_start");
+              result = JSON.stringify({ started_fresh: true, tmux_session: startedSessionTmux.get(conversationId)?.tmuxSession });
+              break;
+            }
             const blankAgentType = resumeAgentType || "claude";
             log(`[REMOTE] Starting blank ${blankAgentType} session in ${cwd}`);
             try {
               const { entry: { tmuxSession, sessionId: blankSessionId } } = await launchBlankAgentPane({ conversationId, agentType: blankAgentType, cwd, config });
-              // Same redelivery contract as the resume branches above: a first
-              // message that exhausted its budget against the old pane, or on
-              // the previous owner, has to reach this one.
+              // Same redelivery contract as the resume branches above: a first message that
+              // exhausted its budget against the old pane, or on the previous owner, has to reach this one.
               await clearConversationDeliveryAndResumeState(conversationId, undefined, "resume_session_blank");
               result = JSON.stringify({ started_fresh: true, tmux_session: tmuxSession });
-              // A blank pane links to the conversation only once a prompt shows up
-              // in it; this line names the new session so a pane that never links
-              // can be traced back to here.
+              // A blank pane links to the conversation only once a prompt shows up in it; this
+              // line names the new session so a pane that never links can be traced back to here.
               log(`[REMOTE] Started fresh session ${tmuxSession} for conversation ${conversationId.slice(0, 12)} newSid=${blankSessionId?.slice(0, 8) ?? "-"} (the old session could not be resumed)`, "warn");
             } catch (spawnErr) {
               error = `Failed to start fresh session: ${spawnErr instanceof Error ? spawnErr.message : String(spawnErr)}`;
@@ -10421,6 +10410,8 @@ async function executeRemoteCommand(
   } catch (err) {
     error = err instanceof Error ? err.message : String(err);
   }
+
+  if (command === "start_session" && result && !error) (await import("./accountStartHold.js")).recordAccountStart(JSON.parse(commandArgs || "{}").conversation_id, null); // up: a saved start is spent
 
   // The outcome, beside the "Executing command" line. Bodies are logged only
   // for session lifecycle commands: other results can carry tokens.
@@ -27076,7 +27067,7 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
     const launchLine = resumeLaunchLine({ agentType, cwd, pane: tmuxSession, sessionId, resumeAccountPrefix, resumeCmd, profiled: !!opencodeProfile });
     const releaseSpawn = await accountLifecycleGate.acquireResume(agentType);
     try {
-      await typeIntoPane(tmuxSession, launchLine);
+      await typeIntoPane(tmuxSession, launchLine, conversationId);
       if (agentType === "claude") {
         await new Promise(resolve => setTimeout(resolve, CLAUDE_SPAWN_CREDENTIAL_GRACE_MS));
       }
@@ -27812,6 +27803,7 @@ async function launchBlankAgentPane(opts: {
   if (raced) return { entry: raced, started: false };
 
   await tmuxExec(["new-session", "-d", ...TMUX_SIZE_ARGS, "-s", tmuxSession, "-c", cwd], { timeout: 5000 });
+  (await import("./accountStartHold.js")).recordAccountStart(conversationId, null);
   // Tagged so findLiveTmuxForConversation and warm restarts find it; an
   // untagged pane is orphaned and a later fresh start spawns a duplicate.
   await setTmuxSessionOption(tmuxSession, "@codecast_conversation_id", conversationId).catch(() => {});
@@ -27822,7 +27814,7 @@ async function launchBlankAgentPane(opts: {
     markClaudeSessionLive(tmuxSession, account.account); await setTmuxSessionOption(tmuxSession, FLEET_STORE_OPTION, fleetStoreStamp(account.prefix)).catch(() => {});
   }
   await stampCodexPaneAccount(agentType, tmuxSession, conversationId);
-  await typeIntoPane(tmuxSession, cmdText);
+  await typeIntoPane(tmuxSession, cmdText, conversationId);
   const entry: StartedSessionInfo = { tmuxSession, projectPath: cwd, startedAt: Date.now(), agentType, sessionId, ...(account.opencodeProfile ? { opencodeProfile: account.opencodeProfile } : {}) };
   startedSessionTmux.set(conversationId, entry);
   discoverAndLinkSession(conversationId, tmuxSession, cwd).catch(err => {
@@ -27831,9 +27823,13 @@ async function launchBlankAgentPane(opts: {
   return { entry, started: true };
 }
 
+/** How a start refused for its account is run again (accountStartHold.ts). */
+const refusedStartRun = { readConfig, forgetProcessedCommand, primedClaims, executeCommandBatch, started: (id: string) => startedSessionTmux.has(id) || !!claudeSdkBackend?.owns(id) || appServerConversations.has(id) };
+
 async function startFreshSessionForDelivery(
   conversationId: string,
 ): Promise<StartedSessionInfo | null> {
+  const killsBefore = (await import("./accountStartHold.js")).accountStartKills(conversationId);
   const verdict = await freshDeliveryStartVerdict(conversationId);
   if (verdict.kind === "reuse") return verdict.entry;
   if (verdict.kind === "held") {
@@ -27842,16 +27838,14 @@ async function startFreshSessionForDelivery(
   }
   // Blank in its checkout, an isolated hand works outside its worktree: held until the conversation starts again.
   const isolatedOnly = blankStartRefusal(conversationId);
-  if (isolatedOnly) {
+  if (isolatedOnly && !(await import("./accountStartHold.js")).refusedStart(conversationId)) {
     syncServiceRef?.setSessionError(conversationId, `Not started: ${isolatedOnly}. Start it again to send its message.`).catch(() => {});
     throw new BlankStartHoldError("claude", isolatedOnly);
   }
 
-  // Before spawning ANOTHER blank session, consult tmux for a live one already
-  // tagged with this conversation. Guards against the double-start where the
-  // in-memory cache lost track of a running session (resume fallback, restart
-  // reload) and a redundant session would otherwise be created and the live one
-  // orphaned.
+  // Before spawning ANOTHER blank session, consult tmux for a live one already tagged with this conversation.
+  // Guards against the double-start where the in-memory cache lost track of a running session (resume fallback,
+  // restart reload) and a redundant session would otherwise be created and the live one orphaned.
   const reusable = await findLiveTmuxForConversation(conversationId);
   if (reusable) {
     startedSessionTmux.set(conversationId, reusable);
@@ -27862,6 +27856,8 @@ async function startFreshSessionForDelivery(
   }
 
   const config = readConfig();
+  // Refused for its account, it starts as it was asked to (account, worktree, model, definition), never blank.
+  if (await (await import("./accountStartHold.js")).releaseAccountStart(conversationId, syncServiceRef, refusedStartRun, killsBefore)) return startedSessionTmux.get(conversationId) ?? null;
   let projectPath: string | null = null;
   let declaredAgentType: AgentClientId | null = null;
   let exportData: Awaited<ReturnType<typeof fetchExport>> | undefined;
@@ -33394,6 +33390,7 @@ async function main(): Promise<void> {
         });
       });
     }),
+    memoryError: (id, message, agentAlive) => void reportMemoryKill(syncService, id, message, agentAlive).catch(logConvexFailure),
     turnError: (convId, sessionId, err) => log(`[claude-sdk] turn for ${shortId(sessionId)} ended on ${err.kind}: ${err.message.slice(0, 200)}`),
     resumeAccount: async (convId, saved) => {
       // The same answer the tmux resume asks for (buildClaudeResumeCommand).
@@ -34143,8 +34140,8 @@ async function main(): Promise<void> {
               async setSessionOption({ tmuxSession, name, value }) {
                 await setTmuxSessionOption(tmuxSession, name, value);
               },
-              async launchLiteral({ tmuxSession, command }) {
-                await typeIntoPane(`${tmuxSession}:0.0`, command);
+              async launchLiteral({ tmuxSession, command, conversationId }) {
+                await typeIntoPane(`${tmuxSession}:0.0`, command, conversationId);
               },
               async listCandidates({ expectedTmuxSession }) {
                 let names: string[];

@@ -6,6 +6,7 @@ import * as spawnModule from "./delivery/spawnAgentTmux.js";
 import * as tmux from "./tmux.js";
 import * as runLaunch from "./triggerRunLaunch.js";
 import * as liveGate from "./ccLiveGate.js";
+import { resumePinOf } from "./profileShared.js";
 
 // The server keeps a parked run's session id on the trigger until the run is alive, so a launch that fails (an account
 // signed out, no pane) is resumed again by the next claim. The daemon says "alive" with the first lease renewal.
@@ -17,10 +18,11 @@ afterEach(() => { home.restore(); for (const ext of ["txt", "sh"]) fs.rmSync(`/t
 
 const PARKED = "11111111-2222-3333-4444-555555555555";
 
-async function fire(shape: Record<string, unknown>, paneFails = false, onRenew?: (scheduler: any) => void, account?: Record<string, unknown>) {
+async function fire(shape: Record<string, unknown>, paneFails = false, onRenew?: (scheduler: any) => void, account?: Record<string, unknown>, register?: () => Promise<string>) {
   const task = { ...spawnTask("task-parked-lease", dir), mode: "apply", ...shape };
   const { scheduler, calls } = makeScheduler([task], { claimResult: (t) => t });
   const renewed: string[] = [];
+  if (register) (scheduler as any).registerRun = register;
   scheduler.syncService.renewTaskLease = async (id: string) => { renewed.push(id); onRenew?.(scheduler); return true; };
   const real = runLaunch.prepareRunLaunch;
   const prepared = account ? spyOn(runLaunch, "prepareRunLaunch").mockImplementation(async (...args: Parameters<typeof real>) => ({ ...(await real(...args)), account } as any)) : null;
@@ -67,6 +69,14 @@ describe("the pane of a run pinned to an account", () => {
 
   it("is tagged with the account at spawn, so the next reconcile of live sessions keeps the named entry", async () => {
     expect((await fire({}, false, undefined, pinned)).spawned.map((r) => r.ccAccount)).toEqual(["work"]);
+  });
+
+  it("is remembered under its conversation once registered, so a resume that cannot read the server keeps it a trigger's", async () => {
+    await fire({}, false, undefined, pinned, async () => "conv-run");
+    const down = { pinForResume: async () => null, getProjectInfo: async () => { throw new Error("down"); } } as never;
+    expect(await resumePinOf(down, "conv-run")).toEqual({ cc_account: "work", cc_pin_fixed: true });
+    await fire({}, false, undefined, undefined, async () => "conv-free");
+    expect(await resumePinOf(down, "conv-free")).toBeNull();
   });
 
   it("is marked live for the OAuth refresh gate under that account, and not when it holds none", async () => {
