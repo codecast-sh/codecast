@@ -59,7 +59,43 @@ const WALK_ROWS: Array<[text: string, says: string]> = [
   ["ZEBRA1 is the customer, use `bun test</think>The answer is `bar`.", "The start of this reply was not read."],
   ["The customer ZEBRA1 churned.\n\n| a | b |\n|---|---|\n| 1 | 2 </think> |\n\nAnswer here.", "The start of this reply was not read. Answer here."],
   ["The customer ZEBRA1 churned.\n\n★ Insight ─────\nWe stop here </think>\n─────\n\nAnswer here.", "The start of this reply was not read. Answer here."],
-  ["The customer ZEBRA1 churned.\n\nRun `curl -H \"X-Trace: ZEBRA2\"\n  </think> --data x` link now.", "The start of this reply was not read."],
+  ["The customer ZEBRA1 churned.\n\nRun `curl -H \"X-Trace: ZEBRA2\"\n  </think> --data x` link now.", "The start of this reply was not read."],  // Round 9, the privacy review's shapes:
+  // the privacy review: a fence left open in the reasoning, the closer, then a fence after words
+  [`ZEBRA plan.\n${FENCE}\nls\n</think>\nRun this: ${FENCE}bash\nnpm i\n${FENCE}\nDone.`, "The start of this reply was not read."],
+  // after a bullet
+  [`- ZEBRA plan.\n- ${FENCE}\nls\n</think>\nRun this: ${FENCE}bash\nnpm i\n${FENCE}\nDone.`, "The start of this reply was not read."],
+  // after a checkbox
+  [`- ZEBRA plan.\n- [ ] ${FENCE}\nls\n</think>\nRun this: ${FENCE}bash\nnpm i\n${FENCE}\nDone.`, "The start of this reply was not read."],
+  // after bold text
+  [`ZEBRA plan.\n**Plan** ${FENCE}\nls\n</think>\nRun this: ${FENCE}bash\nnpm i\n${FENCE}\nDone.`, "The start of this reply was not read."],
+  // the closer and a fence on one line
+  [`ZEBRA plan.\n${FENCE}\nls\n</think>${FENCE}ts\nrun x\n${FENCE}\nDone.`, "The start of this reply was not read."],
+  // no fence left open at all
+  [`ZEBRA plan.\n${FENCE}\nls\n</think>\n${FENCE}\nDone.`, "The start of this reply was not read."],
+  // a closer between two spans
+  ["ZEBRA so I return `x`</think>`y` is right.", "The start of this reply was not read. y is right."],
+  // a long span that holds the closer
+  [`ZEBRA ${"w ".repeat(30)}\`${"c".repeat(700)}</think>${"c".repeat(100)}\` rest of it.\n\nAnswer.`, "The start of this reply was not read. Answer. The rest of this reply was not read."],
+  // a quoted closer inside a [REASONING] block
+  [`[REASONING]ZEBRA "[/REASONING]" more[/REASONING]\n\nAnswer.`, "The rest of this reply was not read."],
+  // an opener inside an opener
+  [`[REASONING]ZEBRA1 [REASONING] b[/REASONING]\n\nAnswer.`, "The rest of this reply was not read."],
+  // assistantfinal named inside the analysis
+  [`analysisZEBRA the word assistantfinal marks it. more ZEBRAassistantfinalAnswer here.`, "The start of this reply was not read. Answer here."],
+  // words before a final channel
+  ["ZEBRA hmm<|channel|>final<|message|>Answer<|return|>", "The start of this reply was not read. <|channel|>final<|message|>Answer<|return|>"],
+  // a warning label that looks like a link definition
+  ["[WARNING]: this migration deletes the users table, take a backup first.", "[WARNING]: this migration deletes the users table, take a backup first."],
+  // an end of turn token at the end
+  ["All good, tests pass.<|im_end|>", "All good, tests pass."],
+  // Ashot's table of the review of 43dac6d37, one row each, at the real call:
+  [`The customer ZEBRA1 churned.\n\n</think>\nRun this: ${FENCE}sh\nrun ZEBRA2\n\nmore ZEBRA3\n${FENCE}\n\nDone.`, "The start of this reply was not read. Run this: Done."],
+  ["The customer is ZEBRA1, so I will say `bun test`</think>`bun test` is the command.", "The start of this reply was not read. bun test is the command."],
+  [`ZEBRA1 plan.\n${FENCE}sh\nls ZEBRA2\n</think>\nRun this: ${FENCE}sh\nrun ZEBRA3\n${FENCE}\nDone.`, "The start of this reply was not read."],
+  [`It is ZEBRA1 and don\`t say it, ${"more words of the plan go on here ".repeat(20)}</think> Answer words.`, "The start of this reply was not read."],
+  ['[REASONING]The customer is ZEBRA1 and I end with "[/REASONING]" before ZEBRA2.[/REASONING]\n\nAnswer here.', "The rest of this reply was not read."],
+  ["Hmm ZEBRA1 here [/REASONING] Answer words.", "The start of this reply was not read. Answer words."],
+  ["Let me see.\n[Tool call] Read file\n  path: ZEBRA1\n\nDone.", "Let me see. Done."],
 ];
 const MACHINE_OPEN = `Checking now.\n<tool_result>${"SECRET-OUTPUT ".repeat(50)}`;
 
