@@ -344,6 +344,25 @@ describe.skipIf(process.getuid?.() === 0)("a folder that cannot be read is tried
   });
 });
 
+describe.skipIf(process.getuid?.() === 0)("an unlink that fails is tried again, not final", () => {
+  test("the session is waiting with its tries counted, nothing is marked handled, and a later run deletes once the folder allows it", async () => {
+    const file = transcript(DELETED);
+    const proj = path.dirname(file);
+    const { deps, lines } = setup(server([], [DELETED]));
+    fs.chmodSync(proj, 0o500);
+    try {
+      expect(await runTemporaryCleanup(deps)).toMatchObject({ deleted: 0, left: 0, waiting: 1 });
+    } finally { fs.chmodSync(proj, 0o700); }
+    expect(fs.existsSync(file)).toBe(true);
+    expect(deletedEntry(DELETED)).toMatchObject({ busy_tries: 1 });
+    expect(deletedEntry(DELETED)?.handled_at).toBeUndefined();
+    expect(lines.some((l) => l.startsWith("busy claude") && l.includes("could not remove"))).toBe(true);
+    clock += BUSY_RETRY_MS;
+    expect(await runTemporaryCleanup(deps)).toMatchObject({ deleted: 1, waiting: 0 });
+    expect(fs.existsSync(file)).toBe(false);
+  });
+});
+
 describe("the real running check reads Claude's registry strictly", () => {
   test("a sessions folder that cannot be listed holds every session, a missing one holds none", async () => {
     const home = path.join(scratch, "home-claude-registry");

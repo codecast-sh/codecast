@@ -89,15 +89,16 @@ describe("an OpenCode session of the machine store", () => {
     expect(has(machine, OC)).toBe(true);
   });
 
-  test("a failing command, and one that cannot start, leave the session", async () => {
+  test("a failing command, a timeout and one that cannot start leave the session and are tried again", async () => {
     addSession(machine, OC);
-    expect(await run({ runAgent: async () => ({ code: 1, output: "" }) }).remove()).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("exited 1") })]);
+    expect(await run({ runAgent: async () => ({ code: 1, output: "" }) }).remove()).toEqual([expect.objectContaining({ action: "busy", reason: expect.stringContaining("exited 1") })]);
     // A command that failed is never trusted to have removed the row, whatever the store says afterwards.
     const removedAnyway = run({ runAgent: async (_c, args) => { const db = new Database(machine); db.run("DELETE FROM session WHERE id = ?", [args[2]]); db.close(); return { code: 1, output: "" }; } });
-    expect(await removedAnyway.remove()).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("exited 1") })]);
+    expect(await removedAnyway.remove()).toEqual([expect.objectContaining({ action: "busy", reason: expect.stringContaining("exited 1") })]);
     addSession(machine, OC);
     const missing = Object.assign(new Error("gone"), { code: "ENOENT" });
-    expect(await run({ runAgent: async () => { throw missing; } }).remove()).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("ENOENT") })]);
+    expect(await run({ runAgent: async () => { throw missing; } }).remove()).toEqual([expect.objectContaining({ action: "busy", reason: expect.stringContaining("ENOENT") })]);
+    expect(await run({ runAgent: async () => ({ code: null, output: "" }) }).remove()).toEqual([expect.objectContaining({ action: "busy", reason: expect.stringContaining("without a code") })]);
   });
 
   test("with no delete command, or no known store, the database is left and the outcome says why", async () => {
@@ -121,12 +122,12 @@ describe("an OpenCode session of the machine store", () => {
     expect(has(machine, OC)).toBe(true);
   });
 
-  test("a store that is there but cannot be opened is left and logged, not read as holding nothing", async () => {
+  test("a store that is there but cannot be opened is busy and logged, not read as holding nothing and not final", async () => {
     fs.rmSync(machine);
     fs.mkdirSync(machine); // exists, and opening it as a database fails at once
     addSession(profile, OC);
     const { calls, remove } = run();
-    expect(await remove()).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("could not be read") })]);
+    expect(await remove()).toEqual([expect.objectContaining({ action: "busy", reason: expect.stringContaining("could not be read") })]);
     expect(calls).toEqual([]);
     expect(has(profile, OC)).toBe(true);
   });
@@ -137,17 +138,17 @@ describe("an OpenCode session of the machine store", () => {
     expect(await remove()).toEqual([expect.objectContaining({ action: "deleted" })]);
   });
 
-  test("a read-back that fails after an exit 0 is not a delete", async () => {
+  test("a read-back that fails after an exit 0 is not a delete, and is tried again", async () => {
     addSession(machine, OC);
     const { remove } = run({ runAgent: async () => { fs.rmSync(machine); fs.mkdirSync(machine); return { code: 0, output: "" }; } });
-    expect(await remove()).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("read back") })]);
+    expect(await remove()).toEqual([expect.objectContaining({ action: "busy", reason: expect.stringContaining("read back") })]);
   });
 
-  test("a store that cannot say whether it has children is left alone", async () => {
+  test("a store that cannot say whether it has children is busy: it is read again later", async () => {
     const old = makeStore(path.join(scratch, `w${n}-old`, "opencode.db"), { withParentColumn: false });
     addSession(old, OC);
     const { calls, remove } = run({ opencodeStores: () => [{ path: old, profile: null }] });
-    expect(await remove()).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("could not be read") })]);
+    expect(await remove()).toEqual([expect.objectContaining({ action: "busy", reason: expect.stringContaining("could not be read") })]);
     expect(calls).toEqual([]);
   });
 });
@@ -293,7 +294,7 @@ describe("the store is read again right before the delete command", () => {
   test("a store that cannot be read at that point stops it", async () => {
     addSession(machine, OC);
     const { calls, remove } = run({ opencodeRunning: async () => { fs.rmSync(machine); fs.mkdirSync(machine); return false; } });
-    expect(await remove()).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("could not be read") })]);
+    expect(await remove()).toEqual([expect.objectContaining({ action: "busy", reason: expect.stringContaining("could not be read again") })]);
     expect(calls).toEqual([]);
   });
 });

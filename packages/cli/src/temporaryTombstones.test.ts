@@ -10,6 +10,8 @@ import {
   markBusy,
   markHandled,
   BUSY_RETRY_MS,
+  BUSY_SLOW_AFTER,
+  BUSY_SLOW_RETRY_MS,
   unhandledDeleted,
 } from "./temporaryTombstones.js";
 
@@ -113,5 +115,29 @@ describe("temporary tombstones", () => {
     markBusy("busy-1", 1_000_000);
     expect(unhandledDeleted(1_000_000 + BUSY_RETRY_MS - 1)).toEqual(["free-1"]);
     expect(unhandledDeleted(1_000_000 + BUSY_RETRY_MS)).toEqual(["free-1", "busy-1"]);
+  });
+
+  test("a session busy again and again is retried more slowly, and still retried: the case is never lost", () => {
+    applyServerTombstones({ deleted: [{ session_id: "stuck-1" }] });
+    let at = 1_000_000;
+    for (let tries = 1; tries < BUSY_SLOW_AFTER; tries++) {
+      markBusy("stuck-1", at);
+      expect(unhandledDeleted(at + BUSY_RETRY_MS)).toEqual(["stuck-1"]);
+      at += BUSY_RETRY_MS;
+    }
+    markBusy("stuck-1", at); // the BUSY_SLOW_AFTER-th time in a row
+    expect(deletedEntry("stuck-1")?.busy_tries).toBe(BUSY_SLOW_AFTER);
+    expect(unhandledDeleted(at + BUSY_RETRY_MS)).toEqual([]);
+    expect(unhandledDeleted(at + BUSY_SLOW_RETRY_MS - 1)).toEqual([]);
+    expect(unhandledDeleted(at + BUSY_SLOW_RETRY_MS)).toEqual(["stuck-1"]);
+  });
+
+  test("the count of busy tries survives a refresh of the list and a restart", () => {
+    applyServerTombstones({ deleted: [{ session_id: "stuck-2" }] });
+    markBusy("stuck-2", 5);
+    markBusy("stuck-2", 6);
+    applyServerTombstones({ deleted: [{ session_id: "stuck-2", deleted_at: 9 }] });
+    forgetTombstoneCache();
+    expect(deletedEntry("stuck-2")?.busy_tries).toBe(2);
   });
 });

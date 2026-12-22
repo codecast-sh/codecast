@@ -246,12 +246,12 @@ describe.skipIf(asRoot)("a folder that exists and cannot be read is busy, never 
     expect(fs.existsSync(t)).toBe(true);
   });
 
-  test("a file the unlink cannot remove is left, and the outcome says so", async () => {
+  test("a file the unlink cannot remove is busy and tried again, and the outcome says so", async () => {
     const t = transcript();
     const dir = path.dirname(t);
     fs.chmodSync(dir, 0o500);
     try {
-      expect(await remove(ID)).toEqual([expect.objectContaining({ agent: "claude", action: "left", reason: expect.stringContaining("EACCES") })]);
+      expect(await remove(ID)).toEqual([expect.objectContaining({ agent: "claude", action: "busy", reason: expect.stringContaining("EACCES") })]);
     } finally { fs.chmodSync(dir, 0o700); }
     expect(fs.existsSync(t)).toBe(true);
   });

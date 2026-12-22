@@ -149,7 +149,8 @@ export async function removeFile(root: string, file: string, agent: Agent, ctx: 
   // by the final lstat changes the size or the modified time and is seen. One that lands between that lstat and the unlink, microseconds, goes
   // with the file. A swap of the file by a process of the user's own is seen the same way (a new inode), and unlink removes whatever is at the
   // path, never a link's target. Nobody else can write here, so no lock is taken.
-  try { fs.unlinkSync(file); } catch (err) { return { agent, action: "left", target: file, reason: `could not remove (${code(err) ?? "error"})` }; }
+  // An unlink that fails (EACCES, EPERM, EBUSY, a read-only folder) may work later: busy, never final. A file that is already gone is nothing to do.
+  try { fs.unlinkSync(file); } catch (err) { return isGone(err) ? null : { agent, action: "busy", target: file, reason: `could not remove (${code(err) ?? "error"}), so it is tried again` }; }
   return { agent, action: "deleted", target: file };
 }
 

@@ -17,6 +17,8 @@
 // change (a write, a child, a copy in another store, a row gone) stops it. The window left is the
 // command itself: the store is read, then `opencode session delete` opens it.
 // The deletion counts as done only once the row is gone from the store when read back.
+// A store that cannot be read, and a delete command that fails, times out or is not found, are "busy": tried again later (with the slower
+// retry of temporaryTombstones.ts), never final. What is final is a decision about the session: a profile store, children, a write after the bound.
 
 import * as fs from "node:fs";
 import { openOpencodeDb } from "./opencodeStorageQuery.js";
@@ -70,7 +72,8 @@ export async function deleteOpencodeSession(id: string, deps: Pick<FileDeps, "op
   if (!deps.opencodeStores) return { agent, action: "left", target: "opencode session store", reason: "the stores are not known here, so the session is left in its database" };
   let holding: Holding[];
   try { holding = holdersOf(id, deps.opencodeStores()); } catch {
-    return { agent, action: "left", target: "opencode session store", reason: "the store could not be read" };
+    // A store that is locked or cannot be opened now may open later: tried again, never final.
+    return { agent, action: "busy", target: "opencode session store", reason: "the store could not be read, so it is tried again" };
   }
   if (!holding.length) return null;
   const profile = holding.find((h) => h.store.profile !== null);
@@ -86,17 +89,18 @@ export async function deleteOpencodeSession(id: string, deps: Pick<FileDeps, "op
   try {
     if (signature(holdersOf(id, deps.opencodeStores())) !== signature(holding)) return { agent, action: "busy", target: storeName(machine.store), reason: "the session changed while it was checked" };
   } catch {
-    return { agent, action: "left", target: storeName(machine.store), reason: "the store could not be read again before the delete" };
+    return { agent, action: "busy", target: storeName(machine.store), reason: "the store could not be read again before the delete, so it is tried again" };
   }
   try {
     const result = await deps.runAgent("opencode", ["session", "delete", id]);
-    if (result.code !== 0) return { agent, action: "left", target: storeName(machine.store), reason: `opencode session delete exited ${result.code ?? "without a code"}` };
+    // A delete that timed out, exited non-zero or could not start (the binary not found, a locked store) may work next time.
+    if (result.code !== 0) return { agent, action: "busy", target: storeName(machine.store), reason: `opencode session delete exited ${result.code ?? "without a code"}, so it is tried again` };
   } catch (err) {
-    return { agent, action: "left", target: storeName(machine.store), reason: `opencode session delete failed (${(err as NodeJS.ErrnoException)?.code ?? "error"})` };
+    return { agent, action: "busy", target: storeName(machine.store), reason: `opencode session delete failed (${(err as NodeJS.ErrnoException)?.code ?? "error"}), so it is tried again` };
   }
   let after: Holding[];
   try { after = holdersOf(id, [machine.store]); } catch {
-    return { agent, action: "left", target: storeName(machine.store), reason: "opencode session delete exited 0 but the store could not be read back" };
+    return { agent, action: "busy", target: storeName(machine.store), reason: "opencode session delete exited 0 but the store could not be read back, so it is tried again" };
   }
   if (after.length) return { agent, action: "left", target: storeName(machine.store), reason: "opencode session delete exited 0 but the session is still in the store" };
   return { agent, action: "deleted", target: storeName(machine.store), reason: "through opencode session delete" };

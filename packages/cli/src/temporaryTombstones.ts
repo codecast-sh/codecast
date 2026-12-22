@@ -27,6 +27,9 @@ export interface DeletedEntry {
   handled_at?: number;
   /** When an agent last held the session's files: later tries go behind the ones not yet tried. */
   busy_at?: number;
+  /** How many times in a row the session was busy (an agent held it, a store or folder could not be read, a command failed): a session that stays
+   *  busy is retried more slowly, so one broken session does not cost a try on every run for ever. */
+  busy_tries?: number;
 }
 
 export interface TombstoneState {
@@ -42,6 +45,11 @@ export interface ServerTombstones {
 const FILE = "temporary-tombstones.json";
 /** A session an agent held is not looked at again for this long. */
 export const BUSY_RETRY_MS = 30 * 60 * 1000;
+/** After this many busy tries in a row the retry is slower: a session busy for this long is held by something long lived or broken. It is still tried, never given up. */
+export const BUSY_SLOW_AFTER = 6;
+export const BUSY_SLOW_RETRY_MS = 6 * 60 * 60 * 1000;
+
+const retryAfter = (entry: DeletedEntry) => ((entry.busy_tries ?? 0) >= BUSY_SLOW_AFTER ? BUSY_SLOW_RETRY_MS : BUSY_RETRY_MS);
 
 /** `saved` is the text on disk as last read or written (null: no file), so a save can tell whether anything changed. */
 let cached: { file: string; state: TombstoneState; saved: string | null } | null = null;
@@ -116,10 +124,10 @@ export function markHandled(sessionId: string, now = Date.now()): void {
 }
 
 /** The deleted ids whose local files have not been dealt with yet and are due, those an agent held least recently first: a few busy
- *  ids never starve the rest. An id an agent held within BUSY_RETRY_MS of `now` is not due. */
+ *  ids never starve the rest. An id an agent held within its retry time of `now` is not due (BUSY_RETRY_MS, and BUSY_SLOW_RETRY_MS once it was busy BUSY_SLOW_AFTER times in a row). */
 export function unhandledDeleted(now = Date.now()): string[] {
   return Object.entries(loadTombstones().deleted)
-    .filter(([, entry]) => entry.handled_at === undefined && (entry.busy_at === undefined || now - entry.busy_at >= BUSY_RETRY_MS))
+    .filter(([, entry]) => entry.handled_at === undefined && (entry.busy_at === undefined || now - entry.busy_at >= retryAfter(entry)))
     .sort(([, a], [, b]) => (a.busy_at ?? 0) - (b.busy_at ?? 0))
     .map(([id]) => id);
 }
@@ -130,6 +138,7 @@ export function markBusy(sessionId: string, now = Date.now()): void {
   const entry = state.deleted[sessionId];
   if (!entry) return;
   entry.busy_at = now;
+  entry.busy_tries = (entry.busy_tries ?? 0) + 1;
   saveTombstones(state);
 }
 
