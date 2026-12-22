@@ -1667,6 +1667,7 @@ interface DaemonState {
   watchdogRestarts?: number;
   lastHeartbeatTick?: number;
   runtimeVersion?: string;
+  runtimePid?: number;
   lastSelfHealRestart?: number;
   // Loop freeze budget, written by the 30s monitor tick so `cast health` can
   // print it without asking the daemon.
@@ -29118,27 +29119,18 @@ function spawnReplacement(): boolean {
   }
 }
 
-// Force launchd to relaunch this job via `kickstart -k` (kill + start). We do NOT
-// trust KeepAlive to notice our exit on its own: it has been observed to silently
-// not respawn after a self-heal exit, leaving the daemon dead for hours until a
-// manual kickstart. kickstart is an explicit imperative that works even when
-// KeepAlive is wedged, and because it SIGKILLs us externally it also doesn't depend
-// on our own exit timer firing — which matters when we're restarting precisely
-// because the timer subsystem is dead (post-sleep). Detached so it outlives our exit.
-// `-k` kills the current instance before starting; the brief sleep lets us flush
-// and (if timers are alive) exit gracefully first, but the kill makes restart happen
-// even if our own exit never does. Pure so the wiring (label, gui/$uid, -k) is testable
-// without spawning a real kickstart against the live daemon.
-export function buildLaunchdKickstartCommand(uid: number): string {
-  return `sleep 1; launchctl kickstart -k gui/${uid}/${DAEMON_LAUNCHD_LABEL}`;
+// A delayed kick must leave a successor started by KeepAlive alone. Only
+// timer self-heal needs an external kill because our own timers have died.
+export function buildLaunchdKickstartCommand(uid: number, force = false): string {
+  return `sleep 1; launchctl kickstart ${force ? "-k " : ""}gui/${uid}/${DAEMON_LAUNCHD_LABEL}`;
 }
 
-function requestLaunchdRestart(): boolean {
+function requestLaunchdRestart(force = false): boolean {
   if (platform !== "darwin" || !process.getuid) return false;
   try {
     const uid = process.getuid();
     persistLogQueue(); // SIGKILL skips exit handlers; flush queued logs first
-    spawn("sh", ["-c", buildLaunchdKickstartCommand(uid)], {
+    spawn("sh", ["-c", buildLaunchdKickstartCommand(uid, force)], {
       detached: true,
       stdio: "ignore",
     }).unref();
@@ -29152,16 +29144,13 @@ function requestLaunchdRestart(): boolean {
 // restart/update, forced update, disk version mismatch). Ownership decides the
 // mechanism, and ownership is read from launchd itself — never from the
 // environment, which self-spawned children inherit.
-function restartDaemonProcess(reason: string): void {
+function restartDaemonProcess(reason: string, stalledTimers = false): void {
   const job = readLaunchdDaemonJob();
   const managed = job.pid !== null && job.pid === process.pid;
   log(`Restarting daemon (${reason}); launchd job: ${job.loaded ? (managed ? "managed" : "loaded, not ours") : "absent"}`);
   if (managed) {
-    // kickstart -k kills us externally in ~1s, so the restart does not depend on
-    // our own timers (dead in the post-sleep self-heal case). The delayed exit
-    // below only matters if the kickstart never fires; when it works we are gone
-    // before the timer runs.
-    if (requestLaunchdRestart()) {
+    skipRespawn = true;
+    if (requestLaunchdRestart(stalledTimers) && stalledTimers) {
       setTimeout(() => process.exit(0), 2000);
       return;
     }
@@ -29236,7 +29225,7 @@ function selfHealIfTimersStalled(source: string): void {
   selfHealing = true;
   log(`[SELF-HEAL] event-loop timer stalled ${Math.round(monoStale / 1000)}s of loop time (${Math.round(stale / 1000)}s wall, timers dead, likely post-sleep), restarting via ${source}`);
   logLifecycle("self_heal_restart", `tick stalled ${Math.round(stale / 1000)}s, via ${source}`);
-  restartDaemonProcess(`event-loop timers stalled, via ${source}`);
+  restartDaemonProcess(`event-loop timers stalled, via ${source}`, true);
 }
 
 // Post-sleep watcher recovery. Distinct from selfHeal (which handles a dead *timer*):
@@ -31375,7 +31364,7 @@ async function main(): Promise<void> {
     log("⚠️  Sync is PAUSED via environment variable (CODE_CHAT_SYNC_PAUSED or CODECAST_PAUSED)");
   }
 
-  saveDaemonState({ connected: false, runtimeVersion: getVersion(), lastHeartbeatTick: Date.now() });
+  saveDaemonState({ connected: false, runtimeVersion: getVersion(), runtimePid: process.pid, lastHeartbeatTick: Date.now() });
 
   // Guarantee our supervisor exists. If an upgrade/login race left the watchdog
   // booted out, restore it now so the daemon is never left without a backstop.
@@ -35094,6 +35083,9 @@ export async function runWatchdog(): Promise<void> {
   if (mayUpgradeDaemon && daemonAlive && daemonPid > 0) {
     try {
       const state = readDaemonState();
+      // A successor claims daemon.pid before it publishes its own version.
+      // A version left by the previous process says nothing about this one.
+      if (state.runtimePid && state.runtimePid !== daemonPid) return;
       const daemonVersion = state.runtimeVersion;
       // If runtimeVersion is missing, daemon predates this field -- assume outdated if min_cli_version is set
       const needsKill = daemonVersion

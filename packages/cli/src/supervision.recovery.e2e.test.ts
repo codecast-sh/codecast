@@ -87,6 +87,23 @@ describe("watchdog recovery with continuing log activity", () => {
 
   // A wedged verdict kills only on the SECOND consecutive pass that sees the
   // same unmoved tick (supervision.ts watchdogKillVerdict): the first arms.
+  test("a watchdog bootstrap starts the daemon once even when RunAtLoad wins the race", async () => {
+    const home = fixture();
+    const agents = path.join(home, "Library", "LaunchAgents");
+    fs.mkdirSync(agents, { recursive: true });
+    fs.writeFileSync(path.join(agents, "sh.codecast.daemon.plist"), "fixture");
+    fs.writeFileSync(path.join(home, "bin", "launchctl"), `#!/bin/sh
+echo "$*" >> "$HOME/calls"
+case "$1" in
+  print) exit 1 ;;
+  bootstrap) echo run-at-load >> "$HOME/starts" ;;
+  kickstart) if [ "$2" = -k ] || [ ! -f "$HOME/starts" ]; then echo kick >> "$HOME/starts"; fi ;;
+esac
+`);
+    await watchdogPass(home, Date.now(), 0, 60_000);
+    expect(fs.readFileSync(path.join(home, "starts"), "utf8").trim().split("\n")).toEqual(["run-at-load"]);
+  }, 30_000);
+
   test.skipIf(process.platform !== "darwin")("resident shell arms on the first wedged pass, recovers on the second, then leaves a restored heartbeat alone", async () => {
     const home = fixture();
     const now = Math.floor(Date.now() / 1000) * 1000;
@@ -224,6 +241,27 @@ describe.skipIf(process.platform !== "darwin")("production watchdog process", ()
     expect(fs.readFileSync(watchdog, "utf-8")).toBe(buildWatchdogShellScript({ isBinary: false, watchdogCommand: "" }));
     const kickstarts = fs.readFileSync(path.join(home, "calls"), "utf-8").split("\n").filter((line) => line.startsWith("kickstart"));
     expect(kickstarts).toEqual(Array(failFirst ? 2 : 1).fill(`kickstart -k gui/${process.getuid!()}/sh.codecast.watchdog`));
+  }, 30_000);
+
+  test("the watchdog leaves a replacement booting over the previous daemon's version stamp alone", async () => {
+    const home = fixture();
+    const server = Bun.serve({ port: 0, fetch: () => Response.json({}) });
+    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+    try {
+      await prepare(home, `http://127.0.0.1:${server.port}`);
+      const dir = path.join(home, ".codecast");
+      const daemonCommand = [process.execPath, path.join(import.meta.dir, "daemon.ts"), "_daemon"].map(shellEscapeForSh).join(" ");
+      fs.writeFileSync(path.join(dir, "daemon-launcher.sh"), buildDaemonLauncherScript({ daemonCommand }));
+      fs.writeFileSync(path.join(dir, "daemon.pid"), String(child.pid));
+      fs.writeFileSync(path.join(dir, "daemon.state"), JSON.stringify({ runtimeVersion: "0.0.1", runtimePid: 1, lastHeartbeatTick: Date.now() }));
+      const result = await run(process.execPath, [path.join(import.meta.dir, "test-helpers/watchdogRecovery.ts")], home);
+      expect(result, result.stderr).toMatchObject({ code: 0 });
+      expect(child.signalCode).toBeNull();
+      expect(child.exitCode).toBeNull();
+    } finally {
+      child.kill("SIGKILL");
+      server.stop(true);
+    }
   }, 30_000);
 
   test("a foreign watchdog leaves a live older daemon running", async () => {
