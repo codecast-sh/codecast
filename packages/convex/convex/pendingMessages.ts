@@ -1141,7 +1141,7 @@ export async function performSessionSend(
     content: args.raw
       ? body
       : args.direct
-      ? ((await jointTurnBody(ctx, target._id, senderUser, body)) ?? formatUserMessage(senderName ?? "a teammate", body))
+      ? ((await jointTurnBody(ctx, target._id, senderUser, body)) ?? formatUserMessage(senderName ?? personNameFor(senderUser, null), body))
       : formatSessionMessage(fromShortId, body, { name: fromName, intent: args.intent }),
     image_storage_ids: args.image_storage_ids?.length ? args.image_storage_ids : undefined,
     client_id: args.client_id,
