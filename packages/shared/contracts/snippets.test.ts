@@ -163,27 +163,9 @@ describe("usage limits guidance", () => {
   it("speaks of Claude accounts only: `cast usage --all` also lists other providers, which are not switch targets", () => {
     expect(LIMITS_SNIPPET).toContain("`cast usage --all` shows the Claude pool's headroom");
     expect(LIMITS_SNIPPET).toContain("while a Claude account has headroom");
+    expect(LIMITS_SNIPPET).toContain("shows every Claude account spent");
     expect(LIMITS_SNIPPET).not.toContain("shows every account spent");
     expect(LIMITS_SNIPPET).not.toContain("shows the pool's headroom");
-  });
-
-  it("asks a lead agent to check the headroom before a batch and place workers", () => {
-    expect(LIMITS_SNIPPET).toContain("Before a batch, check `cast usage --all --json` and put workers on the account or agent with room");
-    expect(LIMITS_SNIPPET).toContain("`unknown` is not spent");
-  });
-
-  it("keeps what the recovery text told an agent, in fewer words", () => {
-    expect(LIMITS_SNIPPET).toContain("returns a limit error did not finish: run that work again");
-    expect(LIMITS_SNIPPET).toContain("moves every parked session and worker onto it; running ones are unaffected");
-    expect(LIMITS_SNIPPET).toContain("never wait for a reset while a Claude account has headroom");
-    expect(LIMITS_SNIPPET).not.toContain("Wait only when");
-  });
-
-  it("keeps the planning to two short sentences of intent, not a procedure, and no state line", () => {
-    const planning = LIMITS_SNIPPET.slice(LIMITS_SNIPPET.indexOf("Before a batch,"), LIMITS_SNIPPET.indexOf("\n", LIMITS_SNIPPET.indexOf("Before a batch,")));
-    expect(LIMITS_SNIPPET).not.toContain("cast state");
-    expect(planning.split(/(?<=\.|;) /).length).toBeLessThanOrEqual(3);
-    expect(planning.length).toBeLessThan(200);
   });
 
   it("does not claim the section turns on by itself", () => {

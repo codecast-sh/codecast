@@ -7,7 +7,7 @@
 
 import { defaultConfigDir, readConfigFile, sharedConfigFile } from "./config/sharedConfig.js";
 
-export const LIMITS_TIP = "tip: cast install limits tells your agents to keep working through usage limits and to put workers where there is room";
+export const LIMITS_TIP = "tip: cast install limits tells your agents to keep working through usage limits";
 
 type LimitsConfig = { limits_enabled?: boolean } | null;
 

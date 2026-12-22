@@ -290,7 +290,7 @@ export const FEATURE_EXPLAINERS: Record<string, FeatureExplainer> = {
       "Agents finish their step instead of wrapping up early when a limit is near.",
     ],
     agentsUse: [
-      "When a limit lands, and before a batch of workers, to see where there is room. Never turned on for you: saving an account, a usage key or a usage source prints a tip to turn it on.",
+      "When a limit lands, to see where there is room. Never turned on for you: saving an account, a usage key or a usage source prints a tip to turn it on.",
     ],
     tryIt: "How much of my usage window is left, and when does it reset?",
   },

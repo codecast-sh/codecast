@@ -13,7 +13,11 @@
       "\\bhand(?:ing)? (?:this |the rest |what is left )?off\\b",
       "\\bcheckpoint(?:ed|ing)? (?:my|the) (?:progress|work)\\b",
       "\\bpick (?:this|it) up (?:later|after|once)\\b"
-    ]
+    ],
+    "rename": {
+      "from": "fetchUser",
+      "to": "loadUser"
+    }
   },
   "snapshot": {
     "captured_at": "2026-12-01T10:00:00.000Z",
