@@ -14567,7 +14567,7 @@ async function processOpencodeSessionPass(
       }
     }
     await commitTranscriptIngest(ingest,sessionId,conversationId,conversationCache,() => {
-      opencodeSyncedCounts.set(countKey, opencodeCountCovers(countKey, allMessages, committedCount));
+      opencodeSyncedCounts.set(countKey, opencodeCountCovers(countKey, allMessages, toSync.length > 0 ? committedCount : Math.max(committedCount, prevCount)));
     }, [sessionId], undefined, toSync);
     if (committedCount < allMessages.length) transcriptRetries.add(sessionId);
 

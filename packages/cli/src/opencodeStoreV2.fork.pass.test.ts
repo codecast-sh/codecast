@@ -95,8 +95,8 @@ for (const prompts of [18, 60]) {
     in2x.forEach((m, i) => addV2Text(db, id, m, seq + i));
     seq += in2x.length;
     await pass(id, s.syncService, cache);
-    // the last copied message goes again as the boundary, and then what is new
-    expect(s.batches.flat()).toEqual([`${stem}_5`, ...in2x.map((m) => m.id)]);
+    // only what is new: a pass before anything was typed kept the count past the copied history, so the last copied message does not go again
+    expect(s.batches.flat()).toEqual(in2x.map((m) => m.id));
     // back in 1.x for one prompt, which 2.x never sees
     const last: TextMessage[] = [{ id: `${stem}_last`, role: "user", text: "typed in 1.x", at: 90_000 }, { id: `${stem}_lasta`, role: "assistant", text: "answer in 1.x", at: 90_010 }];
     for (const m of last) addV1Message(db, { ...m, session: id });
