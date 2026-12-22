@@ -106,7 +106,7 @@ export const normalizedCommentValidator = v.object({
   url: v.optional(v.string()),
   created_at: v.number(),
   updated_at: v.optional(v.number()),
-  deleted: v.optional(v.boolean()),
+  deleted: v.optional(v.boolean()), restricted: v.optional(v.boolean()),
 });
 
 /** How long an unlinked local comment with identical text is treated as ours (S4.4). */
@@ -586,6 +586,7 @@ async function linkParent(
   task: any,
   issue: NormalizedIssue,
 ): Promise<"same" | "moved" | "pending" | "refused"> {
+  if (adapterFor(issue.provider).keepsLocalParent) return "same";
   const current = task.parent_id ? String(task.parent_id) : "";
   let want: any = null;
   if (issue.parent_issue_id) {
@@ -710,19 +711,21 @@ async function upsertComment(ctx: any, taskId: Id<"tasks">, comment: NormalizedC
       q.eq("external.provider", comment.provider).eq("external.id", comment.id))
     .first();
 
+  const same = adapterFor(comment.provider).sameComment ?? ((x: string, y: string) => x === y);
   if (existing) {
+    if (comment.restricted) { if (!existing.external?.ours) await ctx.db.delete(existing._id); return false; }
     if (comment.deleted) return false;
-    if (existing.text !== comment.body) await ctx.db.patch(existing._id, { text: comment.body });
+    if (!same(existing.text, comment.body)) await ctx.db.patch(existing._id, { text: comment.body });
     return false;
   }
-  if (comment.deleted) return false;
+  if (comment.deleted || comment.restricted) return false;
 
   const recent = await ctx.db
     .query("task_comments")
     .withIndex("by_task_created", (q: any) =>
       q.eq("task_id", taskId).gte("created_at", Date.now() - COMMENT_LINK_WINDOW_MS))
     .collect();
-  const twin = recent.find((c: any) => !c.external && c.text === comment.body);
+  const twin = recent.find((c: any) => !c.external && same(c.text, comment.body));
   const external = {
     provider: comment.provider,
     id: comment.id,
@@ -953,7 +956,7 @@ export const stampComment = internalMutation({
   },
   handler: async (ctx, args) => {
     await ctx.db.patch(args.comment_id, {
-      external: { provider: args.provider, id: args.id, url: args.url, author: args.author },
+      external: { provider: args.provider, id: args.id, url: args.url, author: args.author, ours: true },
     });
   },
 });

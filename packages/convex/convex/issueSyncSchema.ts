@@ -47,6 +47,8 @@ export const taskCommentExternalValidator = v.object({
   id: v.string(),
   url: v.optional(v.string()),
   author: v.optional(v.string()),
+  /** Posted from here: a provider that reads it back as restricted (Jira's internal comments) must not take it away again. */
+  ours: v.optional(v.boolean()),
 });
 
 export const issueSyncSourceKindValidator = v.union(

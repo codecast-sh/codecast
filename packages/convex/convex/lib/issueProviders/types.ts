@@ -126,6 +126,11 @@ export interface IssueProviderAdapter {
    * override could only send it elsewhere.
    */
   readonly customEndpoint: boolean;
+  /**
+   * The provider carries no parent for an issue that we mirror, so a parent set here is ours: a read never moves or clears it
+   * (otherwise every read of a sub-task a person nested under another task would take it out again).
+   */
+  readonly keepsLocalParent?: boolean;
 
   /** The credential for a call, or null when no connection serves it. A refused refresh is thrown. */
   connect(ctx: any, scope: ProviderScope): Promise<ProviderConn | null>;
@@ -139,6 +144,8 @@ export interface IssueProviderAdapter {
   pushTask(ctx: any, conn: ProviderConn, info: TaskPushInfo, fields: ReadonlySet<string>): Promise<PushOutcome>;
   /** Create the issue for a task born on our side (S1.3 push_new_tasks). */
   createIssue(ctx: any, conn: ProviderConn, source: AdapterSource, info: NewTaskInfo): Promise<CreateOutcome>;
+  /** Whether a comment we hold and one the provider gives are one text, when the provider spells what we sent differently (default: equal strings). */
+  sameComment?(local: string, remote: string): boolean;
   /** Post a comment on an issue; null when the issue cannot be addressed (no repo, no number). */
   pushComment(conn: ProviderConn, ext: AdapterExternal, text: string): Promise<{ id: string; url?: string } | null>;
 

@@ -65,6 +65,8 @@ export type NormalizedComment = {
   created_at: number;
   updated_at?: number;
   deleted?: boolean;
+  /** Only some can see it at the provider (a role, a group, an internal note): it is not the team's, and one we hold is removed. */
+  restricted?: boolean;
 };
 
 /** The fields a provider issue can move on a task. Order is the diff order. */
@@ -431,7 +433,7 @@ export function readAfter(issue: NormalizedIssue, prev?: any): { seen?: Record<s
 }
 
 /** What `external` says of a task the provider no longer holds where we hold it (Kaneo only, whose pushes check it). */
-export const goneAfter = (issue: NormalizedIssue): { gone?: true } => (issue.provider === "kaneo" && issue.deleted ? { gone: true } : {});
+export const goneAfter = (issue: NormalizedIssue): { gone?: true } => ((issue.provider === "kaneo" || issue.provider === "jira") && issue.deleted ? { gone: true } : {});
 
 /**
  * The round a pull of `source` counts as. A provider that spreads its comment
