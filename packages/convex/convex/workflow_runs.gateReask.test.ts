@@ -4,6 +4,7 @@
 import { describe, expect, test } from "bun:test";
 import { answerCore, askCore } from "./sessionDecisions";
 import { pauseAtGateCore } from "./workflow_runs";
+import { classifyStaleCards } from "@codecast/shared/contracts/staleCards";
 import { reaskNote } from "./lib/gateReask";
 import { HOST, MATE, RUN, TASK, TEAM, NOW, seed, pause } from "./workflow_runs.gate.testkit";
 
@@ -86,6 +87,10 @@ describe("a re-asked gate card names the answer it follows (ct-109650)", () => {
     const again = tables.session_decisions[1];
     const expected = `The change and its proof.\n\nPrevious decision · Host answered "Ship" on ${first.short_id}.`;
     expect(again.context_md).toBe(expected);
+    const prior = { id: "first", short_id: first.short_id, status: "answered" as const, question: first.question, group: "task", created_at: 1, resolved_at: 2, answer_label: "Ship", resolved_by_person: true };
+    const next = { id: "again", status: "pending" as const, question: again.question, group: "task", created_at: 3, resolved_by_person: false, context_md: again.context_md, reask: again.reask };
+    expect(classifyStaleCards([prior, next], 4).map(c => c.kind)).toEqual(["reasked"]);
+    expect(classifyStaleCards([prior, { ...next, reask: { ...again.reask, since: ["The reviewer asked for changes"] } }], 4)).toEqual([]);
     // The gate asked once more of the same open card (a resumed runner) adds nothing.
     tables.workflow_runs[0].status = "running";
     await pauseAtGateCore(ctx, { userId: HOST }, { run_id: RUN as any, node_id: "decide", prompt: "Ship it?", choices: gateChoices, asker_session_id: "sess-card", reask_since: ["The prompt review asked for a revision"] });
