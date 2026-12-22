@@ -9,7 +9,7 @@ const report = (name: string, r: { functions: number; calls: number; answered: n
 
 // Counts it has to keep reaching. A floor, not a target: a fill or an argument builder that stops reaching functions
 // makes the sweep find nothing, and finding nothing must not read as clean.
-const FLOOR = { tables: 395, functions: 820, answered: 5300, nonEmpty: 760 };
+const FLOOR = { tables: 395, functions: 820, answered: 9000, nonEmpty: 1400 };
 
 test("no answer and no stored value is left on the known list", () => {
   expect(KNOWN_LEAKS).toEqual([]);
@@ -46,6 +46,23 @@ test("a person whose display name is her address is in no answer either", async 
   const unknown = found.filter((k) => !KNOWN_NAME_LEAKS.includes(k));
   expect(unknown.map((k) => `${k} -> ${r.leaks.get(k)}`)).toEqual([]);
   expect(KNOWN_NAME_LEAKS.filter((k) => !found.includes(k))).toEqual([]);
+});
+
+test("a person whose name was her address and who turned the setting on has none left, and is in no answer", async () => {
+  const sw = await sweepWorld({ viaSetting: true });
+  expect(await sw.w.t.run(async (ctx: any) => (await ctx.db.get(sw.w.mia)).name ?? null)).toBeNull();
+  const r = await sweepQueries(sw);
+  expect([...r.leaks].map(([k, v]) => `${k} -> ${v}`)).toEqual([]);
+});
+
+test("the push outbox is reached, and nothing a recipient with a push token is sent holds her address", async () => {
+  const sw = await sweepWorld({ viaSetting: true });
+  const r = await sweepMutations(sw);
+  const outbox = await sw.w.t.run(async (ctx: any) => (await ctx.db.query("push_outbox").collect()).length);
+  expect(outbox).toBeGreaterThanOrEqual(1);
+  const stored = (await storedMarkers(sw)).filter((s) => ![...OWN_ADDRESS_STORED, ...DRAWER_STORED].some((rx) => rx.test(s)));
+  expect(stored.filter((s) => /^push_outbox\./.test(s))).toEqual([]);
+  expect([...r.leaks].map(([k, v]) => `${k} -> ${v}`)).toEqual([]);
 });
 
 // What the person's own address is stored for: the code mailed to her, and the job that mails it. An invite is mailed to
