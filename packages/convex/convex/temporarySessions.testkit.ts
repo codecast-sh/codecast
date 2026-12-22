@@ -123,11 +123,11 @@ export const token = async (w: World, user: any = w.me, seed = "7") => {
 export const plain = (w: World, id: string, extra: Record<string, unknown> = {}) =>
   w.t.run((ctx: any) => ctx.db.insert("conversations", { user_id: w.me, agent_type: "claude_code", session_id: id, started_at: 1, updated_at: Date.now(), message_count: 1, status: "active", ...extra }));
 export const relink = (w: World, tok: string, conv: any, id: string) => w.t.mutation(api.conversations.updateSessionId, { api_token: tok, conversation_id: conv, session_id: id } as any);
-export const listPages = async (w: World): Promise<any[]> => {
+export const listPages = async (w: World, user: any = w.me): Promise<any[]> => {
   const out: any[] = [];
   let cursor: string | null = null;
   for (let i = 0; i < 20; i++) {
-    const page: any = await w.as(w.me).query(api.sessionDelete.temporaryTombstones, { limit: 500, ...(cursor ? { cursor } : {}) } as any);
+    const page: any = await w.as(user).query(api.sessionDelete.temporaryTombstones, { limit: 500, ...(cursor ? { cursor } : {}) } as any);
     out.push(...page.deleted);
     cursor = page.next;
     if (!cursor) return out;

@@ -11,7 +11,7 @@ import { releaseSubagentSlot, subagentEnded } from "./subagentFleet";
 import { leaveStartQueue } from "./lib/startQueue";
 import { cascadeTakesDown, finishedByRow, holdFactsOnServer, nestedGroupOf } from "./lib/closeAside";
 import { leadStillInClose, standsApartFromLead, stillHolds } from "@codecast/shared/contracts/closeCascade";
-import { releaseDeadParentChildrenLater } from "./lib/deadParentRelease";
+import { keepIdOffTemporaryList, releaseDeadParentChildrenLater } from "./lib/deadParentRelease";
 import { scheduleSessionWaiters } from "./lib/workerSettleTrigger";
 import { killRetires } from "./lib/prioritySessionRow";
 import { rideLeadStash } from "./lib/stashRide";
@@ -741,6 +741,7 @@ export async function deleteConversationBySessionIdCore(
   const done = msgs.length < 500;
   if (done) {
     await releaseDeadParentChildrenLater(ctx as any, conv);
+    await keepIdOffTemporaryList(ctx, conv);
     await ctx.db.delete(conv._id);
   }
   return { found: true, deleted: msgs.length, done };

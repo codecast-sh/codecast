@@ -97,7 +97,7 @@ import { isSessionOwner, ownerRowsForUser, ownPeerByItsSpawnersHuman, sessionOwn
 import { isTeamOwnedConversation, overlayViewerTriage, recordViewerTriage, refuseHidingTeamSession } from "./lib/viewerTriage";
 import { inboxMemoGet, inboxOwnersOf, ownersModelOnMemo, userMembershipsMemo, withInboxOwners } from "./lib/inboxOwners";
 import { CHILDREN_HORIZON, nestedOnParentCard, parentOwnedChildFields, sentOnParentCard, withAdoptedChildren } from "./lib/ownedChildRows";
-import { releaseDeadParentChildrenLater } from "./lib/deadParentRelease";
+import { keepIdOffTemporaryList, releaseDeadParentChildrenLater } from "./lib/deadParentRelease";
 import { hideConversationForViewer, mayHideForViewer, unhideConversationForViewer, viewerHiddenConversationIds } from "./inboxHides";
 import { approxMessageBytes, clipNavigatorRow, filterUserMessages, isImportNotice, isNavigableUserMessage, navPromptField, navPromptPatch, toNavigatorRow, type FilteredUserMessage } from "./userMessagesFilter";
 import {
@@ -7796,6 +7796,7 @@ export const deleteByProjectHash = mutation({
     if (!hasMoreMsgs) {
       const doc = await ctx.db.get(convId);
       if (doc) await releaseDeadParentChildrenLater(ctx, doc);
+      if (doc) await keepIdOffTemporaryList(ctx, doc);
       await ctx.db.delete(convId);
       return { deleted: 1, hasMore: false, conv_id: null };
     }

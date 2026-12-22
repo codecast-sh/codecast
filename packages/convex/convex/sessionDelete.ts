@@ -288,10 +288,10 @@ export const temporaryTombstones = query({
       const page = await ctx.db.query("deleted_sessions").withIndex("by_user_temporary", (q) => q.eq("user_id", userId).eq("temporary", true)).paginate({ cursor: at.cursor, numItems: Math.min(numItems, DELETED_PAGE) });
       // The holder check ran at purge, which misses tombstones written before it and ids linked since (updateSessionId): run it again
       // here, with the same rule. An id another conversation of this person holds or held is not listed, so the daemon neither erases its files nor stops its sync.
-      const deleted: { session_id: string; deleted_at: number; agent_type?: string; expired_at?: number; last_message_at?: number }[] = [];
+      const deleted: { session_id: string; conversation_id?: string; deleted_at: number; agent_type?: string; expired_at?: number; last_message_at?: number }[] = [];
       for (const r of page.page) {
         if (!(await idMayBeTombstoned(ctx, userId, r.session_id, r.conversation_id, LIST_HOLDER_READ_CAP))) continue;
-        deleted.push({ session_id: r.session_id, deleted_at: r.deleted_at, ...(r.agent_type ? { agent_type: r.agent_type } : {}), ...(r.expired_at !== undefined ? { expired_at: r.expired_at } : {}), ...(r.last_message_at !== undefined ? { last_message_at: r.last_message_at } : {}) });
+        deleted.push({ session_id: r.session_id, ...(r.conversation_id ? { conversation_id: r.conversation_id } : {}), deleted_at: r.deleted_at, ...(r.agent_type ? { agent_type: r.agent_type } : {}), ...(r.expired_at !== undefined ? { expired_at: r.expired_at } : {}), ...(r.last_message_at !== undefined ? { last_message_at: r.last_message_at } : {}) });
       }
       return { ...none, deleted, next: page.isDone ? null : JSON.stringify({ source: "deleted", cursor: page.continueCursor }) };
     }
