@@ -146,7 +146,7 @@ type SpeechGrant = { ok: true; chunks: string[]; truncated: boolean; conversatio
  *  switch on, an assistant message of a conversation the caller can read, not
  *  end-to-end encrypted, and a team the vendor may receive content from. */
 export const authForSpeech = internalMutation({
-  args: { message_id: v.id("messages") },
+  args: { message_id: v.id("messages"), chunk: v.number() },
   handler: async (ctx, args): Promise<SpeechGrant> => {
     const userId = await getAuthUserId(ctx);
     if (!userId) return no("signed_out");
@@ -161,6 +161,9 @@ export const authForSpeech = internalMutation({
     if (!chunks.length) return no("empty");
     const refusal = await vendorRefusalFromDb(ctx, { conversationId: conversation._id }, "openai");
     if (refusal) return no("refused", refusal);
+    // A chunk that is not there and a deployment with no key reach no vendor: they cost nothing.
+    if (!Number.isInteger(args.chunk) || args.chunk < 0 || args.chunk >= chunks.length) return no("empty");
+    if (!process.env.OPENAI_API_KEY) return no("unconfigured");
     // Counted last: a refusal above costs the vendor nothing, so it costs the allowance nothing.
     try {
       await checkRateLimit(ctx, userId, "readAloud.chunk", READ_ALOUD_CHUNKS_PER_DAY, 1, READ_ALOUD_WINDOW_MS);
@@ -178,7 +181,7 @@ export const authForSpeech = internalMutation({
 export const speakMessage = action({
   args: { message_id: v.id("messages"), chunk: v.number() },
   handler: async (ctx, args): Promise<SpeakChunkResult> => {
-    const grant: SpeechGrant = await ctx.runMutation(internal.dictation.authForSpeech, { message_id: args.message_id });
+    const grant: SpeechGrant = await ctx.runMutation(internal.dictation.authForSpeech, { message_id: args.message_id, chunk: args.chunk });
     if (!grant.ok) return grant;
     const input = Number.isInteger(args.chunk) ? grant.chunks[args.chunk] : undefined;
     if (!input) return no("empty");
