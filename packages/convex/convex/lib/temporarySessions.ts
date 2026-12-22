@@ -15,8 +15,8 @@ import { dropPrioritySession } from "./prioritySessionCount";
 import { priorityOfOwnSession } from "./prioritySessionRow";
 import { purgeChildren, type PurgeBudget, type PurgeCounts } from "./purgeTree";
 import { foldUsage } from "./usageDaily";
-import { makePermanent, restoreHidden, temporaryRowOf } from "./accessKeys";
-import { holdsTurn } from "./temporaryHold";
+import { dropDeadHeldRows, makePermanent, restoreHidden, temporaryRowOf } from "./accessKeys";
+import { holdsTurnNow } from "./temporaryHold";
 import { temporaryPlan } from "./temporaryPurge";
 import { scrubDerived } from "./temporaryScrub";
 import { fullTraceCheck } from "./temporaryFullTrace";
@@ -47,7 +47,7 @@ export async function idleMsFor(ctx: Ctx, userId: Id<"users">): Promise<number> 
 /** The agent is mid-turn, blocked mid-turn on a prompt, or holding background work, on any machine: its last status
  *  from a heartbeat, whatever the age of that heartbeat. A machine that went offline mid-turn (a closed laptop, a lost
  *  network) stops beating without saying it finished, so a stale heartbeat whose last status was active, "working" or
- *  "permission_blocked" counts as busy until the machine reports again: no expiry, no kill, no delete. A stale parked
+ *  "permission_blocked" counts as busy until the machine reports again (its device beat after the row's last one, lib/temporaryHold): no expiry, no kill, no delete. A stale parked
  *  or finished status ("idle", "stopped") is not. "waiting" is inferred from the transcript, trusted only while the
  *  heartbeat is fresh, and decays to idle after the status trust window (agentStatus.ts).
  *  Also running: a hosted turn (queued or running) and a session being placed on or held for a cloud machine, whose
@@ -56,12 +56,10 @@ export async function idleMsFor(ctx: Ctx, userId: Id<"users">): Promise<number> 
 export async function agentIsRunning(ctx: Ctx, conv: Doc<"conversations">, now: number, opts: { recentWrites?: boolean; queued?: boolean } = {}): Promise<boolean> {
   const rows = await ctx.db.query("managed_sessions").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conv._id)).collect();
   const waitingStale = now - (conv.updated_at ?? 0) > STATUS_TRUST_TTL_MS;
-  const beating = rows.some((m: any) => {
+  for (const m of rows) {
     const s = m.agent_status as string | undefined;
-    if (s === "waiting") return now - (m.last_heartbeat ?? 0) < HEARTBEAT_ALIVE_MS && !waitingStale;
-    return holdsTurn(s);
-  });
-  if (beating) return true;
+    if (s === "waiting" ? now - (m.last_heartbeat ?? 0) < HEARTBEAT_ALIVE_MS && !waitingStale : await holdsTurnNow(ctx, conv, m, now)) return true;
+  }
   if (conv.agent_type === "codecast") {
     for (const status of opts.queued === false ? ["running"] : ["running", "queued"]) {
       if (await ctx.db.query("assistant_turns").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conv._id).eq("status", status)).first()) return true;
@@ -155,6 +153,7 @@ async function rescueDeleting(ctx: Ctx, row: Doc<"temporary_sessions">): Promise
     expired_at: undefined, delete_at: undefined, status_before: undefined, inbox_killed_before: undefined, trace_scan: undefined, scrub_scan: undefined,
   });
   await restoreHidden(ctx, row);
+  await dropDeadHeldRows(ctx, row.conversation_id);
 }
 
 export type DeleteOutcome = "done" | "more" | "permanent" | "busy";
@@ -173,6 +172,9 @@ export async function deleteTemporarySessionRows(ctx: Ctx, row: Doc<"temporary_s
   const conv = await ctx.db.get(row.conversation_id);
   const ids = sessionIdsOf({ session_id: conv?.session_id ?? row.session_id }, [row.session_id, ...(row.earlier_session_ids ?? [])]);
   if (row.phase !== "deleting") {
+    // A busy session is looked at first: the check reads everything the person owns, and a session held by a quiet machine would
+    // otherwise repeat it from the start on every pass.
+    if (conv && (await agentIsRunning(ctx, conv, Date.now()))) { if (row.trace_scan) await ctx.db.patch(row._id, { trace_scan: undefined }); return "busy"; }
     if (conv) {
       const check = await fullTraceCheck(ctx, conv, ids, budget, row.trace_scan, row.created_at);
       if (check.trace) { await makePermanent(ctx, conv._id, check.trace); return "permanent"; }
@@ -181,7 +183,7 @@ export async function deleteTemporarySessionRows(ctx: Ctx, row: Doc<"temporary_s
       // a pull request) may have appeared since the first pass, and the flip below is what nothing can take back.
       const late = await traceOf(ctx, conv, ids);
       if (late) { await makePermanent(ctx, conv._id, late); return "permanent"; }
-      // Busy: the next look is a fresh check from the start, not the end of this one.
+      // The agent may have started during a long check: the flip below is what nothing can take back, so look once more.
       if (await agentIsRunning(ctx, conv, Date.now())) { await ctx.db.patch(row._id, { trace_scan: undefined }); return "busy"; }
     }
     await ctx.db.patch(row._id, { phase: "deleting", session_id: ids[0], earlier_session_ids: ids.slice(1), trace_scan: undefined });

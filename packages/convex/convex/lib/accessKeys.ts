@@ -323,8 +323,18 @@ export async function makePermanent(ctx: Ctx, conversationId: unknown, reason: P
     ...(reason === "kept" ? { notice_seen_at: now } : {}),
   });
   await restoreHidden(ctx, row);
+  await dropDeadHeldRows(ctx, row.conversation_id);
   return true;
 }
+
+/** The reaper (managedSessions.reapStaleManagedSessions) keeps a dead row of a temporary session that was mid-turn (lib/temporaryHold) and
+ *  does not look at it again once its scan has passed it. When the session stops being temporary that hold has no reason left, so the
+ *  rows the reaper would have taken, a daemon's rows with no beat for its hour, go here: one indexed read, only where a session turns permanent. */
+export async function dropDeadHeldRows(ctx: Ctx, conversationId: unknown, now: number = Date.now()): Promise<void> {
+  const rows = await ctx.db.query("managed_sessions").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conversationId)).take(20);
+  for (const s of rows) if (s.hosted === undefined && s.agent_status !== "hibernated" && now - (s.last_heartbeat ?? 0) >= DEAD_ROW_MS) await ctx.db.delete(s._id);
+}
+const DEAD_ROW_MS = 60 * 60 * 1000;
 
 /** A chat line that names a session: its mentions, the session that wrote it, the one it gives context from, a fork it
  *  started, or one it binds. Each such session stops being temporary. */
