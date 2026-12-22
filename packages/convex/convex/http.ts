@@ -46,6 +46,7 @@ import { claimFrontier } from "./lib/claimFrontier";
 import { withChatMessageIds } from "./chatMessageIds";
 import { heartbeatTailnetArg } from "./lib/heartbeatTailnet";
 import { recordProfileReports } from "./lib/heartbeatProfiles";
+import { recordHeartbeat } from "./lib/recordHeartbeat";
 import {
   serve as repoPublicServe,
   preflight as repoPublicPreflight,
@@ -2396,7 +2397,7 @@ http.route({
         });
       }
 
-      const result = await ctx.runMutation(api.users.daemonHeartbeat, {
+      const result = await recordHeartbeat(ctx, {
         api_token,
         version,
         platform,
