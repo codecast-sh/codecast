@@ -43,7 +43,7 @@ export async function readOpencodeIngest(file: string, sessionId: string) {
     try { read = readOpencodeSession(db,sessionId,{dbPath:file,strict:true,limits:{rows:100_000,bytes:INGEST_MAX_BYTES}}); }
     catch (error) { if (error instanceof OpencodeStoreUnreadableError) warnUnreadableOpencodeStore(file); throw error; }
     if (!read) return {content:'',sessionExists:false};
-    return {sessionExists:true,content:read.content ?? '',cwd:read.directory ?? undefined,parentSessionId:read.parentId && OPENCODE_SESSION_ID_RE.test(read.parentId) ? read.parentId : undefined,agentName:read.agent ?? undefined};
+    return {sessionExists:true,storeSource:read.source,content:read.content ?? '',cwd:read.directory ?? undefined,parentSessionId:read.parentId && OPENCODE_SESSION_ID_RE.test(read.parentId) ? read.parentId : undefined,agentName:read.agent ?? undefined};
   } finally { db.close(); }
 }
 /**

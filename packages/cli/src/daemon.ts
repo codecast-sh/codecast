@@ -222,7 +222,7 @@ import {
   OpencodeStorageWatcher,
   opencodeDbPath, opencodeCountKey, opencodeStoreProfileId, launchedInOpencodeStore, setOpencodeStoreHost,
   assembleOpencodeSession,
-  sessionExistsInOpencodeDb, sessionMissingFromOpencodeDb,
+  sessionExistsInOpencodeDb, sessionMissingFromOpencodeDb, opencodeCountSourceMoved,
   resolveOpencodeSessionCwd,
 } from "./opencodeStorage.js";
 import { OpencodeServer } from "./opencodeServer.js";
@@ -14458,7 +14458,7 @@ async function processOpencodeSessionPass(
       await pruneAcceptedTranscript(db,sessionId);
       return;
     }
-    if (transcriptCountReplaced(ingest,opencodeSyncedCounts.get(countKey) ?? 0)) opencodeSyncedCounts.delete(countKey);
+    if (transcriptCountReplaced(ingest,opencodeSyncedCounts.get(countKey) ?? 0) || opencodeCountSourceMoved(countKey, ingest.metadata.storeSource)) opencodeSyncedCounts.delete(countKey);
     const allMessages = ingest.messages;
     if (allMessages.length === 0) return;
     const cwd = ingest.metadata.cwd;

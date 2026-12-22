@@ -177,6 +177,19 @@ export function opencodeCountKey(dbPath: string, sessionId: string): string {
   return `${dbPath}\0${sessionId}`;
 }
 
+const countSources = new Map<string, string>();
+
+/** True when a session's messages now come from another table set than the last read's (an upgrade moved it from the
+ *  1.x tables to the 2.x ones). A synced count counts messages of one list, and the two sets do not hold the same
+ *  list (the 2.x import drops what the transcript does not show), so a count taken from the old list would skip
+ *  messages of the new one: the caller starts the session over, and its uuid upserts make that safe. */
+export function opencodeCountSourceMoved(countKey: string, source: string | undefined): boolean {
+  if (!source) return false;
+  const before = countSources.get(countKey);
+  countSources.set(countKey, source);
+  return before !== undefined && before !== source;
+}
+
 /** True when a started launch ran under the profile whose store `storeProfile` names (null: the machine's own
  *  OpenCode). A launch carries no profile field unless it ran under one, so absent means the machine. A watcher
  *  binds a fresh session to a started launch by cwd, and only to a launch of its own store's profile: a profile

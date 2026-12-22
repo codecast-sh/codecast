@@ -118,6 +118,12 @@ export function createV2Store(db: Database): void {
   for (const statement of OPENCODE_V2_DDL) db.run(statement);
 }
 
+/** A 2.x store as it was between migration 20260804233008 (session_v2, session_message) and 20261029002625
+ *  (session_part): assistant content is inline in `session_message.data` and the part table does not exist yet. */
+export function createEarlyV2Store(db: Database): void {
+  for (const statement of OPENCODE_V2_DDL) if (!statement.includes("session_part")) db.run(statement);
+}
+
 export function createV1Store(db: Database): void {
   db.run(OPENCODE_V1_DDL);
 }
@@ -139,4 +145,12 @@ export function addV2Part(db: Database, p: { message: string; session: string; o
   const callId = p.data.type === "tool" ? (p.data.id as string) : null;
   db.query("INSERT INTO session_part (message_id, session_id, ordinal, type, call_id, time_created, time_updated, data) VALUES (?,?,?,?,?,?,?,?)")
     .run(p.message, p.session, p.ordinal, p.data.type, callId, p.updated ?? 1000, p.updated ?? 1000, JSON.stringify(p.data));
+}
+
+/** A 1.x message with one text part. `synthetic` marks the part the way 1.x did (the user message holds nothing else). */
+export function addV1Message(db: Database, m: { id: string; session: string; role: "user" | "assistant"; text: string; at: number; synthetic?: boolean }): void {
+  db.query("INSERT INTO message (id, session_id, time_created, time_updated, data) VALUES (?,?,?,?,?)")
+    .run(m.id, m.session, m.at, m.at, JSON.stringify({ role: m.role, time: { created: m.at, ...(m.role === "assistant" ? { completed: m.at } : {}) } }));
+  db.query("INSERT INTO part (id, message_id, session_id, time_created, time_updated, data) VALUES (?,?,?,?,?,?)")
+    .run("prt_" + m.id, m.id, m.session, m.at, m.at, JSON.stringify({ type: "text", text: m.text, ...(m.synthetic ? { synthetic: true } : {}) }));
 }
