@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { addSpend, changedSince, checkCostUsd, checkMinutes, dirtySurfaces, readState, repCostsByModel, sourceHashes, spentToday, staleness, suggestedBudget, writeState } from './state';
+import { addSpend, changedSince, checkCostUsd, checkMinutes, dirtySurfaces, nextRepCosts, readState, repCostsByModel, sourceHashes, spentToday, staleness, suggestedBudget, writeState } from './state';
 import type { SurfaceMeta } from './surface';
 
 const meta = (id: string, route: 'call' | 'agent', sources: string[]): SurfaceMeta => ({ id, title: id, route, model: 'm', sources, reps: { check: 5 }, maxUsdPerRep: 0.01 });
@@ -188,5 +188,22 @@ describe('check cost and the budget status suggests', () => {
     // The 2026-10-01 sizing: all stale at 3 and 5 reps, and ask alone at 5.
     for (const estimate of [0, 0.004, 1, 3.47, 3.56, 5.94, 40]) expect(suggestedBudget(estimate)).toBeGreaterThanOrEqual(Math.max(1, estimate));
     expect(suggestedBudget(3.56)).toBeGreaterThan(3);
+  });
+});
+
+describe('the per-rep record a run leaves', () => {
+  const rep = (costUsd: number) => ({ model: 'claude-haiku-5-5', costUsd, realMs: 1000 });
+  const prev = { 'claude-haiku-5-5': { usd: 0.045, seconds: 1, peakUsd: 0.2 } };
+
+  test('a resume that reran only one costly crashed rep keeps the record, so the next estimate is not 5x over', () => {
+    expect(nextRepCosts(prev, [rep(0.25)], 'claude-haiku-5-5', 39)).toEqual(prev);
+  });
+
+  test('a run that made most of its set replaces the record', () => {
+    expect(nextRepCosts(prev, Array.from({ length: 30 }, () => rep(0.05)), 'claude-haiku-5-5', 39)['claude-haiku-5-5']!.usd).toBeCloseTo(0.05);
+  });
+
+  test('a model with no record yet takes whatever this run made', () => {
+    expect(nextRepCosts(undefined, [rep(0.25)], 'claude-haiku-5-5', 39)['claude-haiku-5-5']!.usd).toBeCloseTo(0.25);
   });
 });
