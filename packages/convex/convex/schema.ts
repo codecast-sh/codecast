@@ -3811,9 +3811,7 @@ export default defineSchema({
     // sign-in, expired, turned off for the account: CloudAgentSetupBlock),
     // heartbeat-reported, so Settings does not call it connected.
     cloud_agent_blocks: v.optional(cloudAgentBlocksValidator),
-    // An OpenCode store on this machine (its own or a profile's) has neither generation's tables, so its sessions
-    // cannot be read until codecast is updated. Heartbeat-reported; absent once readable, or from an older CLI.
-    opencode_store_unreadable: v.optional(v.boolean()),
+    opencode_store_unreadable: v.optional(v.boolean()), // an OpenCode store here (its own or a profile's) has no tables this codecast can read; from the heartbeat, absent once readable
     // Auto-switch on usage limits: limit-parked sessions switch this machine to the best saved profile and revive,
     // retrying until unblocked or every account is spent. Legacy per-machine form of users.cc_recovery_mode
     // (read only while that is unset); the heartbeat never writes these.
