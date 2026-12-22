@@ -471,6 +471,8 @@ export const daemonHeartbeat = mutation({
     managed_provider_ids: v.optional(v.array(v.string())),
     // What keeps this machine from reading each cloud agent provider (schema devices.cloud_agent_blocks).
     cloud_agent_blocks: v.optional(cloudAgentBlocksValidator),
+    // An OpenCode store here has neither generation's tables (schema devices.opencode_store_unreadable). False clears it.
+    opencode_store_unreadable: v.optional(v.boolean()),
     // Installed agent-feature snippets (by slug) + stable mode on this device.
     settings: v.optional(deviceSettingsValidator),
     // A newer release the daemon could update to; "" once it checked and found
@@ -675,6 +677,7 @@ export const daemonHeartbeat = mutation({
         ...(args.provider_key_pubkey !== undefined ? { provider_key_pubkey: args.provider_key_pubkey } : {}),
         ...(args.managed_provider_ids !== undefined ? { managed_provider_ids: args.managed_provider_ids } : {}),
         ...(args.cloud_agent_blocks !== undefined ? { cloud_agent_blocks: args.cloud_agent_blocks.length ? args.cloud_agent_blocks : undefined } : {}),
+        ...(args.opencode_store_unreadable !== undefined ? { opencode_store_unreadable: args.opencode_store_unreadable || undefined } : {}),
         ...(args.settings !== undefined ? { settings: args.settings } : {}),
         cli_version: args.version,
         ...(args.update_available !== undefined ? { update_available: args.update_available || undefined } : {}),
