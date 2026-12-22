@@ -2,17 +2,17 @@
 // CLI and the apps share, contracts/triggerAgent) and what a daemon too old to honor them is told. A pin is a choice
 // about who pays, so a run never starts on another account because a machine could not read it.
 import { isHostedAgentType } from "@codecast/shared/contracts";
-import { OLD_DAEMON_PIN_ERROR, definitionGoneReason, type TriggerAgentChoice, type TriggerDefinitionLimits, runSummaryForOthers, triggerAgentRefusal, triggerClientOf, triggerNeedsNewDaemon } from "@codecast/shared/contracts/triggerAgent";
+import { OLD_DAEMON_PIN_ERROR, definitionGoneReason, type TriggerAgentChoice, type TriggerDefinitionLimits, runSummaryForOthers, triggerAgentRefusal, triggerClientOf, triggerNeedsNewDaemon, triggerRefusalOf } from "@codecast/shared/contracts/triggerAgent";
 import type { Doc, Id } from "../_generated/dataModel";
 import { heldKeysFor, workspaceKey } from "./access";
 import { type TaskCtx, parkedRunKept, patchTask, projectRunsInline, rewriterOf } from "./agentTaskRows";
 
 /** Throws the reason this agent, mode and pin cannot run. A hosted routine's agent is not a local client, and a row
  *  that sets none of them has nothing to check. */
-export function refuseTaskAgent(choice: TriggerAgentChoice): void {
+export function refuseTaskAgent(choice: TriggerAgentChoice, plain = false): void {
   if (isHostedAgentType(choice.agent_type)) return;
-  const refusal = triggerAgentRefusal(choice);
-  if (refusal) throw new Error(refusal);
+  const refusal = triggerRefusalOf(choice); // an app's person reads the plain sentence, the command line the one that names its flags
+  if (refusal) throw new Error(plain ? refusal.plain : refusal.cli);
 }
 
 /** A trigger that runs inside a session (bound with --for, a project's main session, a role's seat) is a turn of that
@@ -108,7 +108,7 @@ export async function refusedForOldDaemon(ctx: TaskCtx, task: Doc<"agent_tasks">
 export async function copiedWithPins<T extends { agent_type?: string | null; mode?: string | null; agent_definition?: string | null }>(ctx: { db: any }, userId: Id<"users">, args: T, from: Id<"agent_tasks"> | undefined): Promise<T> {
   const original = from ? await ctx.db.get(from) : null;
   const copy = { ...args, ...(original && String(original.user_id) === String(userId) ? pinsOf(original) : {}) };
-  await refuseTaskAgentFor(ctx, userId, copy);
+  await refuseTaskAgentFor(ctx, userId, copy, true);
   return copy;
 }
 
@@ -118,9 +118,10 @@ export async function refuseTaskAgentFor(
   ctx: { db: any },
   userId: Id<"users">,
   choice: { agent_type?: string | null; mode?: string | null; cc_account?: string | null; claude_profile?: string | null; agent_definition?: string | null; existing?: boolean },
+  plain = false,
 ): Promise<void> {
   const definition = choice.agent_definition ? await definitionOf(ctx, userId, choice.agent_definition) : undefined;
-  refuseTaskAgent({ ...choice, agent_type: choice.agent_type || definition?.agent, storedAgent: choice.agent_type, definition });
+  refuseTaskAgent({ ...choice, agent_type: choice.agent_type || definition?.agent, storedAgent: choice.agent_type, definition }, plain);
 }
 
 // What a trigger runs and where are one account's (ct-96220): the precheck is

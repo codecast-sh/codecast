@@ -100,10 +100,10 @@ export function assertWatchFits(task: Pick<NewTaskArgs, "watch" | "schedule_type
   if (task.project_id && !task.project_spawn) throw new Error("A project watch needs --spawn to run its precheck.");
 }
 
-export async function insertTask(ctx: TaskCtx, userId: Id<"users">, args: NewTaskArgs) {
+export async function insertTask(ctx: TaskCtx, userId: Id<"users">, args: NewTaskArgs, opts: { plain?: boolean } = {}) {
   // Every row any writer inserts passes the one check a client's limits are held to: the one stored Codex run that keeps
   // going unfenced (agent_type exactly "codex", mode propose) is never one made from here on.
-  await refuseTaskAgentFor(ctx, userId, args);
+  await refuseTaskAgentFor(ctx, userId, args, opts.plain);
   const hosted = !!(await hostedHomeStamp(ctx, args.originating_conversation_id));
   assertWatchFits(args, hosted);
   assertPrecheckModeFits(args.schedule_type, args.precheck?.trim() ? args.precheck_mode : undefined);

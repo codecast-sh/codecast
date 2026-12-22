@@ -6,6 +6,7 @@ import {
   triggerAgentNotes,
   triggerPinLabel,
   triggerAgentRefusal,
+  triggerRefusalOf,
   triggerClientOf,
   triggerNeedsNewDaemon,
 } from "./triggerAgent";
@@ -131,5 +132,36 @@ describe("what a tool allowlist does on each client", () => {
     expect(triggerAgentRefusal({ agent_type: "claude", definition: { tools: ["Read"] } })).toBeNull();
     expect(triggerAgentNotes({ agent_type: "claude", agent_definition: "reader", definition: { tools: ["Read"] } }).join(" ")).toContain("pre-approved, not as a limit");
     expect(triggerAgentNotes({ agent_type: "pi", agent_definition: "reader", definition: { tools: ["Read"] } }).join(" ")).not.toContain("pre-approved");
+  });
+});
+
+describe("triggerRefusalOf", () => {
+  const choices = [
+    { agent_type: "nope" },
+    { agent_type: "claude", cc_account: "work", claude_profile: "claude-go" },
+    { agent_type: "codex", cc_account: "work" },
+    { agent_type: "claude", cc_account: "a b" },
+    { agent_type: "opencode", claude_profile: "claude-go" },
+    { agent_type: "claude", claude_profile: "Claude Go" },
+    { agent_type: "codex", mode: "propose" },
+    { agent_type: "codex", mode: "apply", definition: { name: "scout", mode: "propose" } },
+    { agent_type: "cursor", mode: "apply", definition: { name: "scout", tools: ["Read"] } },
+    { agent_type: "cursor", mode: "apply", definition: { name: "scout", disallowed_tools: ["Bash"] } },
+  ];
+
+  it("says each refusal as a kind, with the command line's sentence unchanged and a plain one that names no flag or command", () => {
+    const kinds = choices.map((c) => triggerRefusalOf(c)!.kind);
+    expect(kinds).toEqual(["unknown_agent", "two_pins", "account_client", "account_name", "profile_client", "profile_name", "read_only_client", "definition_read_only", "tools_client", "denylist_client"]);
+    for (const c of choices) {
+      const r = triggerRefusalOf(c)!;
+      expect(r.cli).toBe(triggerAgentRefusal(c)!);
+      expect(r.plain).not.toMatch(/--|cast |\bsee cast\b/);
+      expect(r.plain.length).toBeGreaterThan(10);
+    }
+    expect(triggerRefusalOf({ agent_type: "codex", cc_account: "work" })!.plain).toBe("codex runs take no Claude account. Remove the account, or run it as claude");
+  });
+
+  it("is null for what runs", () => {
+    expect(triggerRefusalOf({ agent_type: "claude", cc_account: "work", mode: "propose" })).toBeNull();
   });
 });

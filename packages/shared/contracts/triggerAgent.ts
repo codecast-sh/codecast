@@ -89,21 +89,35 @@ export interface TriggerDefinitionLimits {
 
 const ACCOUNT_NAME_RE = /^[a-z0-9][a-z0-9._-]{0,40}$/i;
 
-/** Why this choice cannot run, or null. The sentence names the client and what to change. */
-export function triggerAgentRefusal(choice: TriggerAgentChoice): string | null {
+/** What is wrong with a choice, as a kind each surface words itself. `cli` is the sentence for the command line (it
+ *  names `--account`, `cast accounts ls`); `plain` is the same thing for an app, naming no flag or command. */
+export type TriggerRefusalKind =
+  | "unknown_agent" | "two_pins" | "account_client" | "account_name" | "profile_client" | "profile_name"
+  | "read_only_client" | "definition_read_only" | "tools_client" | "denylist_client";
+export interface TriggerRefusal { kind: TriggerRefusalKind; cli: string; plain: string }
+
+/** Why this choice cannot run, as a kind and both wordings, or null. */
+export function triggerRefusalOf(choice: TriggerAgentChoice): TriggerRefusal | null {
   const client = triggerClientOf(choice.agent_type);
-  if (!client) return `Unknown agent "${choice.agent_type}". Use one of: ${triggerClientNames().join(", ")}`;
+  if (!client) {
+    const list = triggerClientNames().join(", ");
+    return { kind: "unknown_agent", cli: `Unknown agent "${choice.agent_type}". Use one of: ${list}`, plain: `"${choice.agent_type}" is not an agent a trigger can run. Use one of: ${list}` };
+  }
   const support = TRIGGER_CLIENT_SUPPORT[client];
   if (choice.cc_account && choice.claude_profile) {
-    return "A Claude account and a provider profile are two ways to pick who runs it: pass one of --account and --profile";
+    return {
+      kind: "two_pins",
+      cli: "A Claude account and a provider profile are two ways to pick who runs it: pass one of --account and --profile",
+      plain: "A Claude account and a provider profile are two ways to pick who runs it. Keep one",
+    };
   }
   if (choice.cc_account) {
-    if (!support.account) return `${client} runs take no Claude account: --account is for claude runs`;
-    if (!ACCOUNT_NAME_RE.test(choice.cc_account)) return `"${choice.cc_account}" is not an account name: see cast accounts ls`;
+    if (!support.account) return { kind: "account_client", cli: `${client} runs take no Claude account: --account is for claude runs`, plain: `${client} runs take no Claude account. Remove the account, or run it as claude` };
+    if (!ACCOUNT_NAME_RE.test(choice.cc_account)) return { kind: "account_name", cli: `"${choice.cc_account}" is not an account name: see cast accounts ls`, plain: `"${choice.cc_account}" is not an account name` };
   }
   if (choice.claude_profile) {
-    if (!support.profile) return `${client} runs take no Claude provider profile: --profile is for claude runs`;
-    if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(choice.claude_profile)) return `"${choice.claude_profile}" is not a profile id: see cast profiles ls`;
+    if (!support.profile) return { kind: "profile_client", cli: `${client} runs take no Claude provider profile: --profile is for claude runs`, plain: `${client} runs take no Claude provider profile. Remove the profile, or run it as claude` };
+    if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(choice.claude_profile)) return { kind: "profile_name", cli: `"${choice.claude_profile}" is not a profile id: see cast profiles ls`, plain: `"${choice.claude_profile}" is not a profile id` };
   }
   const def = choice.definition;
   const defName = def?.name ? ` "${def.name}"` : "";
@@ -112,17 +126,38 @@ export function triggerAgentRefusal(choice: TriggerAgentChoice): string | null {
   const legacyCodex = choice.existing === true && choice.storedAgent === "codex" && choice.mode === "propose" && !defReadOnly;
   if (readOnly && !support.readOnlyFence && !legacyCodex) {
     return defReadOnly
-      ? `${client} runs cannot be fenced read-only (the tool fence is claude's) and the definition${defName} is read-only: run it as claude, or set the definition's mode to apply`
-      : `${client} runs cannot be fenced read-only (the tool fence is claude's): turn read-only off, or run it as claude`;
+      ? {
+          kind: "definition_read_only",
+          cli: `${client} runs cannot be fenced read-only (the tool fence is claude's) and the definition${defName} is read-only: run it as claude, or set the definition's mode to apply`,
+          plain: `${client} runs cannot be read-only and the definition${defName} is read-only. Run it as claude, or set the definition to apply`,
+        }
+      : {
+          kind: "read_only_client",
+          cli: `${client} runs cannot be fenced read-only (the tool fence is claude's): turn read-only off, or run it as claude`,
+          plain: `${client} runs cannot be read-only. Turn read-only off, or run it as claude`,
+        };
   }
   // A tool list is a limit on what the run may do, so a client that cannot hold it does not run it unlimited.
   if (def?.tools?.length && !support.definitionTools) {
-    return `${client} takes no tool allowlist, so the limits of the definition${defName} cannot hold: only pi enforces an allowlist (on claude the allowed tools only pre-approve, they do not limit), so run it as pi, or drop the definition's tools`;
+    return {
+      kind: "tools_client",
+      cli: `${client} takes no tool allowlist, so the limits of the definition${defName} cannot hold: only pi enforces an allowlist (on claude the allowed tools only pre-approve, they do not limit), so run it as pi, or drop the definition's tools`,
+      plain: `${client} takes no tool allowlist, so the limits of the definition${defName} cannot hold. Run it as pi, or drop the definition's tools`,
+    };
   }
   if (def?.disallowed_tools?.length && !support.readOnlyFence) {
-    return `${client} takes no tool denylist, so the limits of the definition${defName} cannot hold: run it as claude, or drop its disallowed tools`;
+    return {
+      kind: "denylist_client",
+      cli: `${client} takes no tool denylist, so the limits of the definition${defName} cannot hold: run it as claude, or drop its disallowed tools`,
+      plain: `${client} takes no tool denylist, so the limits of the definition${defName} cannot hold. Run it as claude, or drop its disallowed tools`,
+    };
   }
   return null;
+}
+
+/** Why this choice cannot run, or null. The sentence names the client and what to change, in the command line's words. */
+export function triggerAgentRefusal(choice: TriggerAgentChoice): string | null {
+  return triggerRefusalOf(choice)?.cli ?? null;
 }
 
 /** What a client cannot do in a run that is still allowed: each is said at `trigger add`, in the words of what the

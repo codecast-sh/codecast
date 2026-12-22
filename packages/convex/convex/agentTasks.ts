@@ -2018,7 +2018,7 @@ export const webCreate = mutation({
         originating_conversation_id: home.conversation_id,
       });
     }
-    return await insertTask(ctx, userId, { ...(await copiedWithPins(ctx, userId, args, copy_pins_from)), title });
+    return await insertTask(ctx, userId, { ...(await copiedWithPins(ctx, userId, args, copy_pins_from)), title }, { plain: true });
   },
 });
 
@@ -2242,7 +2242,7 @@ export async function applyTaskUpdate(
   // "" clears a pin. What the row will be is what must be runnable: another agent, a read-only mode or a pin each change that.
   if (args.cc_account !== undefined) patch.cc_account = args.cc_account.trim() || undefined;
   if (args.claude_profile !== undefined) patch.claude_profile = args.claude_profile.trim() || undefined;
-  if (["agent_type", "mode", "cc_account", "claude_profile", "agent_definition"].some((k) => k in patch)) await refuseTaskAgentFor(ctx, task.user_id, { ...task, ...patch, existing: !["agent_type", "mode", "agent_definition"].some((k) => k in patch) } as any);
+  if (["agent_type", "mode", "cc_account", "claude_profile", "agent_definition"].some((k) => k in patch)) await refuseTaskAgentFor(ctx, task.user_id, { ...task, ...patch, existing: !["agent_type", "mode", "agent_definition"].some((k) => k in patch) } as any, actor.source === "web");
   if (args.project_path !== undefined) patch.project_path = args.project_path || undefined;
   if (args.max_runtime_ms !== undefined) patch.max_runtime_ms = args.max_runtime_ms;
   if (args.watch !== undefined) patch.watch = args.watch || undefined;
