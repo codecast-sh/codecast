@@ -261,22 +261,9 @@ function sleepSync(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-/**
- * Change ONLY the named fields of one registry entry, under a lock.
- *
- * Every other writer used to spread an entry it read at entry time, and
- * `ensureUp` reads its entry before a boot wait of up to three minutes plus
- * the ssh wait: a `cast hosts forward-agent --off` typed during that window
- * was silently reverted to on by the address write that followed, and a
- * fresh gitAccess dropped the same way. Re-reading inside a `wx` lockfile
- * and merging only the patch removes the lost-update window rather than
- * narrowing it. Returns the merged entry, or undefined (and writes nothing)
- * when no entry has that id.
- */
-export function patchHost(id: string, patch: Partial<CloudHost>): CloudHost | undefined {
-  const p = registryPath();
-  fs.mkdirSync(path.dirname(p), { recursive: true, mode: 0o700 });
-  const lock = registryLockPath();
+/** Run `body` holding a `wx` lockfile, for a small read, change and write that must not interleave with another process's. */
+export function withHostFileLock<T>(lock: string, body: () => T): T {
+  fs.mkdirSync(path.dirname(lock), { recursive: true, mode: 0o700 });
   let fd: number | undefined;
   for (let attempt = 0; fd === undefined; attempt++) {
     try {
@@ -292,6 +279,27 @@ export function patchHost(id: string, patch: Partial<CloudHost>): CloudHost | un
     }
   }
   try {
+    return body();
+  } finally {
+    try { fs.closeSync(fd); } catch { /* already closed */ }
+    try { fs.unlinkSync(lock); } catch { /* broken by another waiter */ }
+  }
+}
+
+/**
+ * Change ONLY the named fields of one registry entry, under a lock.
+ *
+ * Every other writer used to spread an entry it read at entry time, and
+ * `ensureUp` reads its entry before a boot wait of up to three minutes plus
+ * the ssh wait: a `cast hosts forward-agent --off` typed during that window
+ * was silently reverted to on by the address write that followed, and a
+ * fresh gitAccess dropped the same way. Re-reading inside a `wx` lockfile
+ * and merging only the patch removes the lost-update window rather than
+ * narrowing it. Returns the merged entry, or undefined (and writes nothing)
+ * when no entry has that id.
+ */
+export function patchHost(id: string, patch: Partial<CloudHost>): CloudHost | undefined {
+  return withHostFileLock(registryLockPath(), () => {
     const hosts = readHosts();
     const i = hosts.findIndex((h) => h.id === id);
     if (i === -1) return undefined;
@@ -301,10 +309,7 @@ export function patchHost(id: string, patch: Partial<CloudHost>): CloudHost | un
     hosts[i] = merged;
     writeHosts(hosts);
     return merged;
-  } finally {
-    try { fs.closeSync(fd); } catch { /* already closed */ }
-    try { fs.unlinkSync(lock); } catch { /* broken by another waiter */ }
-  }
+  });
 }
 
 /** An EC2 machine, in the person's account or codecast's: it has a state, sleeps and wakes. */
@@ -364,12 +369,14 @@ export async function ensureUp(
   // A public key to let in through the provider for each attempt and then
   // add to the host's authorized_keys: how a laptop that did not launch the
   // host gets in the first time (hosts/adopt.ts).
-  opts: { grantKey?: string } = {},
+  // runningAt: the address of a host known to be running. The host is left as
+  // it is: never started, rebooted, or its firewall opened, to get in.
+  opts: { grantKey?: string; runningAt?: string } = {},
 ): Promise<CloudHost> {
   const provider = hostProvider(host);
   if (!provider.start) return host;
 
-  const { address, wasRunning } = await provider.start(host, { onProgress, onPhase });
+  const { address, wasRunning } = opts.runningAt ? { address: opts.runningAt, wasRunning: true } : await provider.start(host, { onProgress, onPhase });
 
   // Running is not the same as accepting SSH: sshd comes up seconds later, and
   // a connection attempted in that window fails in a way that reads as a key
@@ -435,7 +442,7 @@ export async function ensureUp(
         // A running host whose OS hung (out of memory, a kernel stall) never
         // answers again on its own, and its daemon is dead with it: every
         // later wake would wait here and fail the same way. Restart it once.
-        if (!rebooted && provider.reboot && provider.impaired?.(host)) {
+        if (!opts.runningAt && !rebooted && provider.reboot && provider.impaired?.(host)) {
           onProgress(`${host.id} is running but its OS is not responding (instance status impaired); rebooting it`);
           provider.reboot(host);
           rebooted = true;
