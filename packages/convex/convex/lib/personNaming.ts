@@ -94,23 +94,16 @@ export function emailFor(person: PersonRow, viewer: EmailViewer): string | null 
 // viewer who may not read the address, the way publicStoredAuthor treats it.
 const ADDRESS = /[^\s@]+@[^\s@]+/;
 
-/** Whether a display name is the person's own address, or spells it in pieces: anything shaped like an address, and for
- *  a person who hides theirs also the part before the @ of their address or of one of their other addresses. */
+/** Whether a display name reads as the person's own address to anyone but them. A name a person chose is never deleted
+ *  or refused, so this is decided when it is read and turning the setting off gives every name back. Only a name that is
+ *  an address (it holds an @, the whole address included) or, for a person who hides theirs, one that spells
+ *  the part before the @ of an address of theirs when that part is no ordinary name (it holds a digit, dot, underscore,
+ *  plus or dash). A plain `Mia` for `mia@example.dev` stays: a name equal to a simple local part is a name. */
 export function nameIsOwnAddress(person: PersonRow, name: string | null | undefined): boolean {
   const n = name?.trim().toLowerCase();
   if (!n) return false;
-  if (ADDRESS.test(n)) return true;
-  return person?.hide_email === true && [person.email, ...(person.alternate_emails ?? [])].some((a) => a?.trim().toLowerCase().split("@")[0] === n);
-}
-
-/** The one rule for a hider's stored name: it never holds their own address. Every writer of `users.name` and every write
- *  that can make the name one (turning the setting on, moving or adding an address, a sign-in) clears the name through
- *  this after the write. A person who turns the setting off keeps no name and gets one back through the profile. */
-export async function clearAddressName(ctx: { db: any }, userId: unknown): Promise<boolean> {
-  const user = await ctx.db.get(userId);
-  if (user?.hide_email !== true || !nameIsOwnAddress(user, user.name)) return false;
-  await ctx.db.patch(userId, { name: undefined });
-  return true;
+  if (n.includes("@")) return true;
+  return person?.hide_email === true && /[0-9._+-]/.test(n) && [person.email, ...(person.alternate_emails ?? [])].some((a) => a?.trim().toLowerCase().split("@")[0] === n);
 }
 
 /** How a person is named to this viewer: their display name, then their GitHub
