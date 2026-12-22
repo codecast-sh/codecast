@@ -11,7 +11,7 @@ import * as path from "node:path";
 import { checkProject, eventsPath, readWatchState, watchDir, watcherIdentity, writeWatchState, type WatchState } from "./check.js";
 import { CheckFailure, summarize, type GivenUp, type ProjectOutcome } from "./checkOutcome.js";
 import { isolateCodecastDir, type IsolatedCodecastDir } from "./test-helpers/codecastDir.js";
-import { checkElsewhere, checkRefusedElsewhere, ELSEWHERE_BUDGET_S, HERE_BUDGET_MS, JOB_NEED_GB, noRoomWhy, remoteCheckArgv, stopGivenUp, waitHere, type ElsewhereDeps } from "./checkElsewhere.js";
+import { checkElsewhere, checkRefusedElsewhere, ELSEWHERE_BUDGET_S, failureSaid, HERE_BUDGET_MS, JOB_NEED_GB, noRoomWhy, remoteCheckArgv, stopGivenUp, waitHere, type ElsewhereDeps } from "./checkElsewhere.js";
 import { parseRunArgs } from "./run/cli.js";
 import { BUILTIN_JOBS } from "./run/client.js";
 import type { HostRoom } from "./run/cli.js";
@@ -23,7 +23,7 @@ const GB = 2 ** 30;
 const info = (over: Partial<HostInfoWire> = {}): HostInfoWire => ({ host: "h", cpus: 4, memAvailGb: 12, memTotalGb: 16, diskFreeGb: 80, load1: 0.5, active: 0, queued: 0, slots: 2, ...over });
 
 /** Fake machines: each host's room, and the exit its `cast check` gives. Records every run asked for. */
-function machines(hosts: HostRoom[], exits: Record<string, number>, opts: { secondsPerRun?: number } = {}) {
+function machines(hosts: HostRoom[], exits: Record<string, number>, opts: { secondsPerRun?: number; said?: string } = {}) {
   const runs: Array<{ host: string; projects: string[] }> = [];
   const waits: number[] = [];
   const notes: string[] = [];
@@ -33,7 +33,7 @@ function machines(hosts: HostRoom[], exits: Record<string, number>, opts: { seco
     hosts: async () => hosts,
     refusal: () => null,
     adopt: async () => ({}),
-    run: async (host, projects, maxWaitS) => { runs.push({ host, projects }); waits.push(maxWaitS); clock += Math.min(maxWaitS, opts.secondsPerRun ?? 0); return exits[host] ?? 70; },
+    run: async (host, projects, maxWaitS) => { runs.push({ host, projects }); waits.push(maxWaitS); clock += Math.min(maxWaitS, opts.secondsPerRun ?? 0); return { code: exits[host] ?? 70, ...(opts.said ? { said: opts.said } : {}) }; },
     note: (l) => notes.push(l),
     retire: async (p) => { retired.push(p); },
     elapsedS: () => clock,
@@ -280,6 +280,18 @@ describe("no machine has room: cast check names every machine tried", () => {
     expect(r!.exit).toBe(2);
     expect(runs).toEqual([]);
     expect("failure" in outcomes[0]!).toBe(true);
+  });
+
+  test("a run that failed on the host is named with the reason it gave there", async () => {
+    const { deps } = machines([{ id: "i-a", info: info() }], { "i-a": 70 }, { said: "host runner prep failed on i-a: exit 255" });
+    const r = await checkRefusedElsewhere("/wt", [refusedHere("web")], deps, () => null);
+    expect(r!.words).toContain("i-a (the run failed there (exit 70): host runner prep failed on i-a: exit 255)");
+
+    expect(failureSaid("cast: picked i-a\ncast: host runner prep failed on i-a: exit 255\ncast: hint: check it\n")).toBe("host runner prep failed on i-a: exit 255");
+    // The check's own reason beats what cast run said around it.
+    expect(failureSaid("cast: picked i-a\n\x1b[31m✗\x1b[39m web: the watcher died.\ncast: unjudged: web\ncast: run r-1 ended\n")).toBe("web: the watcher died");
+    expect(failureSaid("")).toBeUndefined();
+    expect(failureSaid(`cast: ${"x".repeat(500)}`)!.length).toBe(200);
   });
 
   test("a queue that only stayed full keeps its 75, so flow-check asks once more here, where it may fit by then", async () => {
