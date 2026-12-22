@@ -131,7 +131,8 @@ describe("a profile that is the machine's signed-in account when its thread is r
     const source = writeRollout(machine.home, THREAD, text);
     const logged: string[] = [];
     const copies = await Promise.all([1, 2, 3].map(() => copyThreadRollouts(machine.home, profileDir("work"), THREAD, (line) => logged.push(line))));
-    expect(copies).toEqual([1, 1, 1]);
+    // One that looks only once another has finished finds the rollout whole and copies nothing; a failed copy is logged.
+    expect(copies).toContain(1);
     expect(logged).toEqual([]);
     const dir = path.dirname(path.join(profileDir("work"), path.relative(machine.home, source)));
     expect(fs.readdirSync(dir)).toEqual([path.basename(source)]);
