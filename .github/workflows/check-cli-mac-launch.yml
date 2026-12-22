@@ -1,0 +1,134 @@
+name: Check the released CLI on an Apple silicon Mac
+
+# Starts the published darwin-arm64 binary and drives the agent's Chrome with it, once a day and on demand. The cut
+# (cut-cli-release.yml) cannot: on GitHub it runs on an Intel Mac, and on the signing Mac it skips the launch test,
+# which swaps the account's default keychain. It runs apart from the release so that a shortage of GitHub's arm64 Macs
+# never holds one. A red run here means the CLI people already have is broken on Apple silicon; a run cancelled
+# without starting means GitHub had no Mac.
+on:
+  schedule:
+    - cron: "20 9 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-cli-mac-launch
+  cancel-in-progress: true
+
+jobs:
+  launch:
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      CODECAST_NO_AUTO_UPDATE: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: ./.github/actions/setup-bun
+
+      - name: Download the released binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          latest=$(curl -fsSL --retry 3 https://dl.codecast.sh/latest.json)
+          cli="$RUNNER_TEMP/codecast-darwin-arm64"
+          curl -fsSL --retry 3 -o "$cli" "$(jq -er '.binaries["darwin-arm64"].url' <<<"$latest")"
+          echo "$(jq -er '.binaries["darwin-arm64"].sha256' <<<"$latest")  $cli" | shasum -a 256 -c -
+          chmod +x "$cli"
+          echo "CLI=$cli" >> "$GITHUB_ENV"
+          echo "RELEASE_VERSION=$(jq -er .version <<<"$latest")" >> "$GITHUB_ENV"
+
+      - name: Start it
+        shell: bash
+        run: |
+          set -euo pipefail
+          codesign --verify --strict --verbose=2 "$CLI"
+          actual=$("$CLI" --version | tr -d '[:space:]')
+          if [[ "$actual" != "$RELEASE_VERSION" ]]; then
+            echo "::error::the released darwin-arm64 binary reports version $actual, expected $RELEASE_VERSION"
+            exit 1
+          fi
+          cd packages/cli
+          bun scripts/verify-no-autoload.ts "$CLI"
+
+      - name: Launch the agent's Chrome
+        timeout-minutes: 8
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd packages/cli
+          browser_keychain="$RUNNER_TEMP/browser-test.keychain-db"
+          # The test swaps the user's default keychain and search list; a Mac
+          # that outlives the job gets both back in the removal step.
+          security default-keychain -d user | tr -d '" ' > "$RUNNER_TEMP/default-keychain-before"
+          security list-keychains -d user | tr -d '"' | xargs > "$RUNNER_TEMP/browser-keychains-before"
+          security create-keychain -p '' "$browser_keychain"
+          security unlock-keychain -p '' "$browser_keychain"
+          security default-keychain -d user -s "$browser_keychain"
+          security list-keychains -d user -s "$browser_keychain"
+          security add-generic-password -a Chrome -s 'Chrome Safe Storage' \
+            -w 'cast-browser-ci-test-only' -T /usr/bin/security \
+            -T '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' "$browser_keychain"
+          security find-generic-password -w -s 'Chrome Safe Storage' -a Chrome "$browser_keychain" > /dev/null
+          osascript > "$RUNNER_TEMP/browser-approval.log" 2>&1 <<'APPLESCRIPT' &
+          tell application "System Events"
+            repeat 600 times
+              if exists process "CoreServicesUIAgent" then
+                tell process "CoreServicesUIAgent"
+                repeat with dialogWindow in windows
+                  if exists button "Open" of dialogWindow then
+                    set labels to value of static texts of dialogWindow as text
+                    if labels contains "Chrome" and labels contains "downloaded from the Internet" then
+                      click button "Open" of dialogWindow
+                    end if
+                  end if
+                end repeat
+                end tell
+              end if
+              delay 0.2
+            end repeat
+          end tell
+          APPLESCRIPT
+          approval_pid=$!
+          trap 'kill -KILL "$approval_pid" 2>/dev/null || true; cat "$RUNNER_TEMP/browser-approval.log"' EXIT
+          bun scripts/test-browser-branding.ts "$CLI"
+
+      - name: Collect browser launch diagnostics
+        if: failure()
+        shell: bash
+        run: |
+          launchctl managername
+          ps -axww -o pid=,command= | grep '[C]hrome' || true
+          for pid in $(pgrep -x 'Google Chrome'); do
+            sample "$pid" 1 -file "$RUNNER_TEMP/chrome-$pid.sample.txt"
+            head -100 "$RUNNER_TEMP/chrome-$pid.sample.txt"
+          done
+          screencapture -x "$RUNNER_TEMP/browser-failure.png" || true
+          sudo /usr/bin/log show --last 5m --style compact --predicate '(process == "syspolicyd" OR process == "amfid" OR process == "Google Chrome") AND type != "activityCreateEvent"' | tail -100
+
+      - name: Keep browser failure evidence
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: browser-failure-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/browser-failure.png
+            ${{ runner.temp }}/chrome-*.sample.txt
+            ${{ runner.temp }}/browser-approval.log
+
+      - name: Remove the browser test keychain
+        if: always()
+        shell: bash
+        run: |
+          if [[ -s "$RUNNER_TEMP/default-keychain-before" ]]; then
+            security default-keychain -d user -s "$(cat "$RUNNER_TEMP/default-keychain-before")"
+          fi
+          if [[ -s "$RUNNER_TEMP/browser-keychains-before" ]]; then
+            # shellcheck disable=SC2046
+            security list-keychains -d user -s $(cat "$RUNNER_TEMP/browser-keychains-before")
+          fi
+          if [[ -f "$RUNNER_TEMP/browser-test.keychain-db" ]]; then
+            security delete-keychain "$RUNNER_TEMP/browser-test.keychain-db"
+          fi
