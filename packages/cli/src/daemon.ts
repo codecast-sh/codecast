@@ -151,7 +151,7 @@ import {
   paneOnCurrentFleet,
   type LiveClaudeSession,
 } from "./ccLiveGate.js";
-import { readFleetState } from "./ccFleetState.js";
+import { readFleetState, trackSwitchQueue, untrackSwitchQueue } from "./ccFleetState.js";
 import {
   ACCOUNT_LAUNCH_UNSET,
   adoptPushedCredential,
@@ -8742,6 +8742,9 @@ async function executeRemoteCommand(
           }
         }
 
+        // Waiting to restart from here: the gate and the teardowns can take minutes before the queue holds them.
+        const beforeQueue = { waiting: sendContinue ? [...conversationIds, ...followIds] : [] };
+        trackSwitchQueue(beforeQueue);
         const gateWaitStarted = Date.now();
         const releaseAccountSwitch = profile
           ? await accountLifecycleGate.acquireSwitch()
@@ -8848,12 +8851,14 @@ async function executeRemoteCommand(
             offered = continues.offer(
               [...conversationIds, ...followIds].map((convId) => ({ conversationId: convId, sessionId: sessionIds[convId], clientId: clientIdOf(convId) })),
             );
+            untrackSwitchQueue(beforeQueue);
             continued = await continues.drain();
           }
           // admission: the server's backup continue (enqueueSwitchContinue) leaves these to this queue.
           result = JSON.stringify({ switched, killed, continued, queued: offered.queued, finished: offered.finished, already: offered.already, admission: "room" });
           log(`[ACCOUNTS] switch_account done: switched=${switched ?? "none"} killed=${killed}/${conversationIds.length} continued=${continued} queued=${offered.queued} finished=${offered.finished} already=${offered.already} waiting=${continues.waiting.length}`);
         } finally {
+          untrackSwitchQueue(beforeQueue);
           releaseAccountSwitch();
         }
         break;
