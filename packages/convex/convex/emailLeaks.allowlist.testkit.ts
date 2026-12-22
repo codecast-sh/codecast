@@ -56,7 +56,7 @@ export const ALLOWED = new Map<string, Allowed>([
   ["accountPool.ts:fillUnmeasuredSharedUsage", account(8)],
   ["accountPool.ts:holderProfile", account(2)],
   ["accountPool.ts:listPool", split(name(1), other(5, "a pool share's login: read through loginFor, which names the person who shared it instead when the login is their own address and they hide it"))],
-  ["accountPool.ts:poolForDevice", split(account(7), next(1, "names a pool contributor to the device's owner by address when they have no name"))],
+  ["accountPool.ts:poolForDevice", split(account(7), named(1))],
   ["accountPool.ts:poolUsageOverlay", account(1)],
   ["accountPool.ts:sealerFor", account(1)],
   ["accountPool.ts:setAccountDevices", arg(1)],
@@ -221,7 +221,11 @@ export const ALLOWED = new Map<string, Allowed>([
   ["lib/issueProviders/kaneo.ts:memberFor", match(2)],
   ["lib/issueProviders/linear.ts:linearAdapter", tracker(4)],
   ["lib/issueSyncDelegation.ts:maybeDelegate", tracker(1)],
-  ["lib/mentionResolve.ts:slackPersonForHandle", match(1)],
+  ["lib/liveArtifactAccess.ts:userName", name(1)],
+  ["lib/mentionResolve.ts:resolveChatMentions", match(1)],
+  ["lib/mentionResolve.ts:resolveMentions", match(1)],
+  ["lib/mentionResolve.ts:slackPersonForHandle", match(5)],
+  ["lib/modelLimitPins.ts:modelPinTarget", account(1)],
   ["lib/modelLimitPins.ts:pinModelLimitParks", account(2)],
   ["lib/optOutGroups.ts:accountKeys", server(1, "the keys a telemetry group counted a person by, matched on the server when their data is deleted")],
   ["lib/orgActivity.ts:computeAreas", git(1)],
@@ -235,7 +239,7 @@ export const ALLOWED = new Map<string, Allowed>([
   ["lib/personalShares.ts:ensurePersonalShares", account(1)],
   ["lib/personalShares.ts:ownTokenEmails", account(2)],
   ["lib/poolLogins.ts:(top level)", account(12)], // the masking itself: a pooled copy's login and profile name in, the sharer's name out
-  ["lib/poolLogins.ts:poolMasks", account(11)], // reads the pooled copies of a viewer's machines and asks loginFor which logins the viewer may not read
+  ["lib/poolLogins.ts:poolMasks", account(10)], // reads the pooled copies of a viewer's machines and asks loginFor which logins the viewer may not read
   ["lib/recoveryPass.ts:recoveryTurns", account(3)], // kept on the owner's own recovery_passes row, which no query returns
   ["lib/replayWrites.ts:namesSomeone", tracked(1)],
   ["lib/roleRouteUp.ts:roleCardOf", row(2, "lists of project and plan rows")],

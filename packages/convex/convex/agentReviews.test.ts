@@ -10,6 +10,7 @@ import schema from "./schema";
 import { api, internal } from "./_generated/api";
 import { hashToken } from "./apiTokens";
 import { allModules } from "./testModules.testkit";
+import { shareTail } from "./lib/poolLogins";
 import { AGENT_FINDINGS_TURN } from "@codecast/shared/contracts/agentJudges";
 
 const TOKEN = "r".repeat(64);
@@ -150,13 +151,14 @@ describe("agent reviews", () => {
     const signedIn = async () => t.withIdentity({ subject: `${(await t.run((ctx) => ctx.db.query("devices").collect())).find((d: any) => d.device_id === "host-2")!.user_id}|session` });
     const accounts = async () => (await t.query(api.agentReviews.statusForCli, { ...scope, source: "app", batch: "b1" })).recent.map((r: any) => r.account);
     expect(await accounts()).toEqual(["p1"]);
-    await t.run(async (ctx) => {
+    const shareId = await t.run(async (ctx) => {
       const device = (await ctx.db.query("devices").collect()).find((d: any) => d.device_id === "host-2")!;
       const hider = await ctx.db.insert("users", { email: "mia.cole@example.dev", hide_email: true } as any);
       const share = await ctx.db.insert("account_shares", { user_id: hider, provider: "claude", email: "mia.cole@example.dev", holder_device_id: "x", shared_at: 1 } as any);
       await ctx.db.patch(device._id, { cc_accounts: { profiles: [{ name: "p1", email: "mia.cole@example.dev", pool_share_id: String(share) }] } } as any);
+      return String(share);
     });
-    expect(await accounts()).toEqual(["pool-teammate"]);
+    expect(await accounts()).toEqual([`pool-teammate-${shareTail(shareId)}`]);
     await t.run(async (ctx) => { for (const r of await ctx.db.query("agent_reviews").collect()) await ctx.db.patch(r._id, { claim_device: "elsewhere" }); });
     expect(await accounts()).toEqual(["the elsewhere account"]);
     // The judge's own page reads the same way.

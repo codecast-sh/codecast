@@ -3,6 +3,8 @@
 // sharer hides the login, ONE builder makes the labels that stand in for them, over every machine and share the viewer
 // has, and every reader and every resolver goes through it:
 //   - a login reads as the sharer's name, a profile as `pool-<name>`, a share that is gone as "a removed shared account"
+//   - a label is derived from its share (a hash of the share's id), never from its position among the viewer's shares,
+//     so un-sharing one account cannot move another's label onto it. An old label that no longer names a share is refused
 //   - a label is never equal to a real profile name or login on any of the viewer's machines, nor to another label
 //   - a label that is sent back resolves to the stored name, an exact real name always wins over a label, and a label
 //     that now names more than one account is refused, never guessed
@@ -16,6 +18,14 @@ type Ctx = { db: any };
 export const REMOVED_SHARE = "a removed shared account";
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const AMBIGUOUS = "That name no longer stands for one account on every machine. Open the account list again and pick the machine.";
+
+/** Six characters that stand for one share: a hash of its id, so the label never depends on which other shares exist. */
+export const shareTail = (id: string): string => {
+  let h = 0x811c9dc5;
+  for (const ch of String(id)) h = Math.imul(h ^ ch.charCodeAt(0), 0x01000193) >>> 0;
+  return h.toString(36).padStart(7, "0").slice(-6);
+};
+const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9._-]/g, "").slice(0, 30) || "account";
 
 type Copy = { device: string; name: string; email?: string; shareId: string; ordinal: number };
 
@@ -119,6 +129,10 @@ export class PoolMasks {
     const login = this.login(p);
     return { ...p, ...(p.email ? { email: login } : {}), ...(p.name ? { name: this.name(p.name, device) } : {}) };
   }
+  /** A model pin as this viewer may read it: the profile it holds and every profile it tried. */
+  pin<N extends { profile?: string; tried?: Array<{ profile: string; at: number }> }>(pin: N): N {
+    return { ...pin, ...(pin.profile ? { profile: this.account(pin.profile) } : {}), ...(pin.tried ? { tried: pin.tried.map((t) => ({ ...t, profile: this.account(t.profile) })) } : {}) };
+  }
   /** A recovery decision as stored, with its logins and profile names as this viewer may read them. */
   decision<D extends { target_email?: string; target_name?: string; from_email?: string } | undefined | null>(d: D, device?: string | null): D {
     if (!d || !this.active) return d;
@@ -157,36 +171,35 @@ export async function poolMasks(ctx: Ctx, viewerId: Id<"users"> | null): Promise
   // One label per share whose login this viewer may not read. A share that is gone while its copy is still on a machine
   // (un-shared, the daemon has not removed the copy yet) is masked too: the login is the sharer's, whoever they were.
   const namer = namerFor(ctx, viewerId);
-  type Shared = { id: string; acct: string; raw: string; base: string; order: number };
+  type Shared = { id: string; raw: string; base: string };
   const shares: Shared[] = [];
   for (const [id, share] of known) {
     if (!share) {
-      if (copies.some((c) => c.shareId === id)) { const raw = copies.find((c) => c.shareId === id && c.email)?.email ?? ""; shares.push({ id, acct: `gone|${raw.toLowerCase() || id}`, raw, base: REMOVED_SHARE, order: Number.MAX_SAFE_INTEGER }); }
+      if (copies.some((c) => c.shareId === id)) shares.push({ id, raw: copies.find((c) => c.shareId === id && c.email)?.email ?? "", base: REMOVED_SHARE });
       continue;
     }
     if (String(share.user_id) === String(viewerId)) continue;
     const label = await loginFor(namer, share.email, await ctx.db.get(share.user_id));
-    if (label !== share.email) shares.push({ id, acct: `${share.user_id}|${share.email.trim().toLowerCase()}`, raw: share.email, base: label, order: share._creationTime ?? 0 });
+    if (label !== share.email) shares.push({ id, raw: share.email, base: label });
   }
   if (!shares.length) return new PoolMasks();
-  shares.sort((a, b) => a.order - b.order || (a.id < b.id ? -1 : 1));
 
-  // Login labels: the sharer's name, numbered until it is free among the labels and the real logins and profile names.
+  // Login labels: `<sharer's name> (<hash of the share id>)`, one per share. The real logins and profile names a label
+  // could collide with are skipped by a number, which only a collision of ids can reach.
   const taken = new Set<string>([...rawOwners.keys(), ...realLogins]);
-  const loginOf = new Map<string, string>(); // share id -> label, one per account however many rows share it
-  const byAcct = new Map<string, string>();
+  const loginOf = new Map<string, string>(); // share id -> label
+  const baseOf = new Map<string, string>(); // share id -> the name the profile label is made of
   for (const s of shares) {
-    if (!byAcct.has(s.acct)) {
-      let label = s.base;
-      for (let n = 2; taken.has(label.toLowerCase()); n++) label = `${s.base} ${n}`;
-      taken.add(label.toLowerCase());
-      byAcct.set(s.acct, label);
-    }
-    loginOf.set(s.id, byAcct.get(s.acct)!);
+    const base = `${s.base} (${shareTail(s.id)})`;
+    let label = base;
+    for (let n = 2; taken.has(label.toLowerCase()); n++) label = `${base} ${n}`;
+    taken.add(label.toLowerCase());
+    loginOf.set(s.id, label);
+    baseOf.set(s.id, s.base === REMOVED_SHARE ? "removed" : s.base);
   }
 
-  // Profile labels: `pool-<name>` (what the daemon names a copy), a second copy of one share on a machine -2, free of
-  // every other profile's real name and of every label. A copy whose own name is already the label keeps it.
+  // Profile labels: `pool-<name>-<hash of the share id>` (a second copy of one share on a machine -2), free of every other
+  // profile's real name and of every label.
   const used = new Set<string>(loginOf.values());
   for (const l of loginOf.values()) used.add(l.toLowerCase());
   const profileOf = new Map<string, string>(); // `${share}#${ordinal}` -> label, the same on every machine
@@ -194,7 +207,7 @@ export async function poolMasks(ctx: Ctx, viewerId: Id<"users"> | null): Promise
   for (const c of copies) {
     const key = `${c.shareId}#${c.ordinal}`;
     if (!maskedShare.has(c.shareId) || profileOf.has(key)) continue;
-    const base = `pool-${loginOf.get(c.shareId)!.toLowerCase().replace(/[^a-z0-9._-]/g, "").slice(0, 30) || "account"}${c.ordinal > 1 ? `-${c.ordinal}` : ""}`;
+    const base = `pool-${slug(baseOf.get(c.shareId)!)}-${shareTail(c.shareId)}${c.ordinal > 1 ? `-${c.ordinal}` : ""}`;
     const free = (l: string) => !used.has(l) && [...(rawOwners.get(l) ?? [])].every((o) => o === c.shareId);
     let label = base;
     for (let n = 2; !free(label); n++) label = `${base}-${n}`;
@@ -216,14 +229,21 @@ export async function poolMasks(ctx: Ctx, viewerId: Id<"users"> | null): Promise
   return masks;
 }
 
-/** What an owner's own read of a session says about the account it is pinned to: the profile name, as this viewer may
- *  read it. Nothing for anyone else's session, whose row never holds it. */
-export async function ownerPinOverlay(ctx: Ctx, conversation: { user_id: unknown; cc_account?: string | null; cc_account_model_pin?: { profile?: string } | null }, viewerId: unknown): Promise<Record<string, unknown>> {
+/** Whether an account or pin names a pooled copy at all: a copy's profile name starts with `pool-` and so does its label,
+ *  so a session on anything else needs no read of the viewer's devices, memberships or shares. */
+export function namesPooledCopy(account: string | null | undefined, pin: { profile?: string; tried?: Array<{ profile: string }> } | null | undefined): boolean {
+  const pooled = (n: string | null | undefined) => !!n && n.toLowerCase().startsWith("pool-");
+  return pooled(account) || pooled(pin?.profile) || !!pin?.tried?.some((t) => pooled(t.profile));
+}
+
+/** What an owner's own read of a session says about the account it is pinned to: the profile name and the profiles the
+ *  pin tried, as this viewer may read them. Nothing for anyone else's session, whose row never holds it. */
+export async function ownerPinOverlay(ctx: Ctx, conversation: { user_id: unknown; cc_account?: string | null; cc_account_model_pin?: { profile?: string; tried?: Array<{ profile: string; at: number }> } | null }, viewerId: unknown): Promise<Record<string, unknown>> {
   const pin = conversation.cc_account_model_pin;
-  if (viewerId == null || String(viewerId) !== String(conversation.user_id) || (!conversation.cc_account && !pin?.profile)) return {};
+  if (viewerId == null || String(viewerId) !== String(conversation.user_id) || !namesPooledCopy(conversation.cc_account, pin)) return {};
   const masks = await poolMasks(ctx, viewerId as Id<"users">);
   if (!masks.active) return {};
-  return { ...(conversation.cc_account ? { cc_account: masks.account(conversation.cc_account) } : {}), ...(pin?.profile ? { cc_account_model_pin: { ...pin, profile: masks.account(pin.profile) } } : {}) };
+  return { ...(conversation.cc_account ? { cc_account: masks.account(conversation.cc_account) } : {}), ...(pin ? { cc_account_model_pin: masks.pin(pin) } : {}) };
 }
 
 const forGetDoc = new WeakMap<object, Map<string, Promise<PoolMasks>>>();
