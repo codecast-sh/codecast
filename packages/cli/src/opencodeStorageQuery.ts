@@ -344,11 +344,27 @@ export function queryOpencodeStoreDelta(db: OpencodeSql, watermark: number, kind
   return { globalMax, sessionIds: changed.map((row: { sid: string }) => row.sid) };
 }
 
-/** Which table set holds a session: 2.x wins when both do. null when neither does. */
+// One statement for a store holding both sets: where the session is, and when its newest message was made in each
+// set. Every term is a seek on a primary key or on (session_id, time_created, id), 1.x and 2.x alike, so a session costs
+// the same however long it is.
+const BOTH_SETS_SQL =
+  "SELECT EXISTS(SELECT 1 FROM session_v2 WHERE id = ?) AS in_v2, EXISTS(SELECT 1 FROM session WHERE id = ?) AS in_v1, " +
+  "(SELECT MAX(time_created) FROM session_message WHERE session_id = ?) AS at_v2, (SELECT time_created FROM message WHERE session_id = ? AND CASE WHEN json_valid(data) THEN json_extract(data, '$.summary') IS NOT 1 ELSE 1 END ORDER BY time_created DESC, id DESC LIMIT 1) AS at_v1";
+
+/** Which table set holds a session, null when neither does. The answer for every reader (poll, existence, directory,
+ *  lists, ingest), so they cannot disagree. A store with one set has one answer. In an upgraded file both hold an
+ *  imported session, and the person may go on in either: the 2.x import keeps a message's id and times, so an
+ *  untouched session reads the same in both and the answer is 2.x, and a copy that has a newer message is the one
+ *  that was continued, so it is the one read. A 1.x summary message does not count: the import folds it into the
+ *  compaction message, whose time is the prompt's, so it is newer in 1.x only because of how the import merged it. */
 export function opencodeSessionSource(db: OpencodeSql, sessionId: string, kind: OpencodeStoreKind = opencodeStoreKind(db)): "v2" | "v1" | null {
-  if (hasV2(kind) && db.query("SELECT 1 FROM session_v2 WHERE id = ? LIMIT 1").get(sessionId) != null) return "v2";
-  if (hasV1(kind) && db.query("SELECT 1 FROM session WHERE id = ? LIMIT 1").get(sessionId) != null) return "v1";
-  return null;
+  if (kind === "neither") return null;
+  if (kind !== "both") return db.query(`SELECT 1 FROM ${kind === "v2" ? V2_SESSIONS : V1_SESSIONS} WHERE id = ? LIMIT 1`).get(sessionId) != null ? kind : null;
+  const row = db.query(BOTH_SETS_SQL).get(sessionId, sessionId, sessionId, sessionId);
+  if (!row.in_v1 && !row.in_v2) return null;
+  if (!row.in_v1) return "v2";
+  if (!row.in_v2) return "v1";
+  return (row.at_v1 ?? -1) > (row.at_v2 ?? -1) ? "v1" : "v2";
 }
 
 export function opencodeSessionDirectory(db: OpencodeSql, sessionId: string): string | null | undefined {
