@@ -6,10 +6,12 @@
 //   - the session sits in the machine store alone (a profile store, #496, belongs to
 //     its profile: left, and the log says so),
 //   - it has no child session (the command also deletes children, which nobody asked for),
-//   - nothing in it moved lately (OpenCode's process never carries the id in its args,
-//     so a write in the store is the only sign that a TUI still holds the session).
+//   - no OpenCode process runs (its args never carry the id, so any one counts), and
+//     nothing in it moved lately (a write in the store is the other sign that a TUI holds
+//     the session).
 // The deletion counts as done only once the row is gone from the store when read back.
 
+import * as fs from "node:fs";
 import { openOpencodeDb } from "./opencodeStorageQuery.js";
 import type { FileDeps, Outcome } from "./temporaryLocalFiles.js";
 
@@ -26,12 +28,13 @@ interface Holding {
   children: boolean;
 }
 
-/** The stores that hold the session. A store that cannot be read throws: nothing is decided on a guess. */
+/** The stores that hold the session. A store that is there and cannot be opened throws: nothing is decided on a guess. A store file that does not exist holds nothing. */
 function holdersOf(id: string, stores: OpencodeStore[]): Holding[] {
   const out: Holding[] = [];
   for (const store of stores) {
+    if (!fs.existsSync(store.path)) continue;
     const db = openOpencodeDb(store.path);
-    if (!db) continue;
+    if (!db) throw new Error(`${store.path} could not be opened`);
     try {
       const row = db.query<{ time_updated: number | null }, [string]>("SELECT time_updated FROM session WHERE id = ?").get(id);
       if (!row) continue;
@@ -51,7 +54,7 @@ function holdersOf(id: string, stores: OpencodeStore[]): Holding[] {
 const storeName = (store: OpencodeStore) => (store.profile === null ? "opencode machine store" : `opencode profile store ${store.profile}`);
 
 /** Deal with one OpenCode session id. Null: no store holds it, so there is nothing to do. */
-export async function deleteOpencodeSession(id: string, deps: Pick<FileDeps, "opencodeStores" | "runAgent">, now: number, recentMs: number): Promise<Outcome | null> {
+export async function deleteOpencodeSession(id: string, deps: Pick<FileDeps, "opencodeStores" | "runAgent" | "opencodeRunning">, now: number, recentMs: number): Promise<Outcome | null> {
   const agent = "opencode" as const;
   if (!deps.opencodeStores) return { agent, action: "left", target: "opencode session store", reason: "the stores are not known here, so the session is left in its database" };
   let holding: Holding[];
@@ -63,6 +66,7 @@ export async function deleteOpencodeSession(id: string, deps: Pick<FileDeps, "op
   if (profile) return { agent, action: "left", target: storeName(profile.store), reason: "a profile store belongs to its profile and is not touched" };
   const machine = holding[0];
   if (machine.children) return { agent, action: "left", target: storeName(machine.store), reason: "the session has child sessions and the delete command would remove them too" };
+  if (await deps.opencodeRunning()) return { agent, action: "busy", target: storeName(machine.store), reason: "an opencode process runs, or that could not be checked" };
   if (now - machine.updated < recentMs) return { agent, action: "busy", target: storeName(machine.store), reason: "the session was written a moment ago" };
   if (!deps.runAgent) return { agent, action: "left", target: storeName(machine.store), reason: "holds many sessions in one database and the delete command is not available" };
   try {

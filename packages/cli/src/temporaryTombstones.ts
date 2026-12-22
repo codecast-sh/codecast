@@ -40,8 +40,11 @@ export interface ServerTombstones {
 }
 
 const FILE = "temporary-tombstones.json";
+/** A session an agent held is not looked at again for this long. */
+export const BUSY_RETRY_MS = 30 * 60 * 1000;
 
-let cached: { file: string; state: TombstoneState } | null = null;
+/** `saved` is the text on disk as last read or written (null: no file), so a save can tell whether anything changed. */
+let cached: { file: string; state: TombstoneState; saved: string | null } | null = null;
 
 const emptyState = (): TombstoneState => ({ version: 1, deleted: {} });
 
@@ -61,15 +64,19 @@ export function loadTombstones(): TombstoneState {
   const file = codecastPath(FILE);
   if (cached?.file === file) return cached.state;
   let state = emptyState();
-  try { state = parse(fs.readFileSync(file, "utf8")); } catch { /* none yet */ }
-  cached = { file, state };
+  let saved: string | null = null;
+  try { saved = fs.readFileSync(file, "utf8"); state = parse(saved); } catch { /* none yet */ }
+  cached = { file, state, saved };
   return state;
 }
 
+const serialize = (state: TombstoneState) => JSON.stringify(state, null, 2);
+
 export function saveTombstones(state: TombstoneState): void {
   const file = codecastPath(FILE);
-  cached = { file, state };
-  atomicWriteFile(file, JSON.stringify(state, null, 2), { mode: 0o600 });
+  const text = serialize(state);
+  cached = { file, state, saved: text };
+  atomicWriteFile(file, text, { mode: 0o600 });
 }
 
 /** Whether the server called the session deleted, the only state in which its local files may go. */
@@ -77,8 +84,9 @@ export function isDeletedTombstone(sessionId: string): boolean {
   return Object.hasOwn(loadTombstones().deleted, sessionId);
 }
 
-/** Fold a full read of the server's list into the saved state and save it. A handled entry the server no longer lists
- *  is dropped, so the file does not grow without end. Returns the state. */
+/** Fold a full read of the server's list into the saved state and save it when it changed. A handled entry the server no longer
+ *  lists is dropped, so the file does not grow without end. Call it only with a read that finished: a failed or unauthenticated
+ *  read must never reach it, since every handled id the list lacks is forgotten. Returns the state. */
 export function applyServerTombstones(list: ServerTombstones): TombstoneState {
   const state = loadTombstones();
   const listed = new Set<string>();
@@ -92,7 +100,7 @@ export function applyServerTombstones(list: ServerTombstones): TombstoneState {
     };
   }
   for (const [id, entry] of Object.entries(state.deleted)) if (entry.handled_at !== undefined && !listed.has(id)) delete state.deleted[id];
-  saveTombstones(state);
+  if (cached?.saved !== serialize(state)) saveTombstones(state);
   return state;
 }
 
@@ -105,10 +113,11 @@ export function markHandled(sessionId: string, now = Date.now()): void {
   saveTombstones(state);
 }
 
-/** The deleted ids whose local files have not been dealt with yet, those an agent held least recently first: a few busy ids never starve the rest. */
-export function unhandledDeleted(): string[] {
+/** The deleted ids whose local files have not been dealt with yet and are due, those an agent held least recently first: a few busy
+ *  ids never starve the rest. An id an agent held within BUSY_RETRY_MS of `now` is not due. */
+export function unhandledDeleted(now = Date.now()): string[] {
   return Object.entries(loadTombstones().deleted)
-    .filter(([, entry]) => entry.handled_at === undefined)
+    .filter(([, entry]) => entry.handled_at === undefined && (entry.busy_at === undefined || now - entry.busy_at >= BUSY_RETRY_MS))
     .sort(([, a], [, b]) => (a.busy_at ?? 0) - (b.busy_at ?? 0))
     .map(([id]) => id);
 }

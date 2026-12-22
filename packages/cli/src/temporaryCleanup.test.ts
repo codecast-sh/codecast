@@ -5,8 +5,8 @@ import * as path from "node:path";
 import { codecastPath } from "./codecastDir.js";
 import { isolateCodecastDir } from "./test-helpers/codecastDir.js";
 import { RECENT_WRITE_MS } from "./temporaryLocalFiles.js";
-import { appendCleanupLog, realCleanupDeps, runTemporaryCleanup, type CleanupDeps } from "./temporaryCleanup.js";
-import { deletedEntry, forgetTombstoneCache, isDeletedTombstone, unhandledDeleted } from "./temporaryTombstones.js";
+import { appendCleanupLog, realCleanupDeps, resetFailureLog, runTemporaryCleanup, type CleanupDeps } from "./temporaryCleanup.js";
+import { BUSY_RETRY_MS, deletedEntry, forgetTombstoneCache, isDeletedTombstone, markHandled, unhandledDeleted } from "./temporaryTombstones.js";
 
 const isolated = isolateCodecastDir("temporary-cleanup-");
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "temporary-cleanup-agents-"));
@@ -20,10 +20,16 @@ const EARLIER = "aaaaaaaa-0000-4000-8000-000000000002";
 const DELETED = "bbbbbbbb-0000-4000-8000-000000000001";
 const OLD = new Date(Date.now() - 2 * RECENT_WRITE_MS);
 
+/** Expired after every file here was written (they are 20 minutes old), as a tombstone the server recorded says. */
+const EXPIRED_AFTER = Date.now() - RECENT_WRITE_MS;
+
 let n = 0;
 let claude: string;
 let codex: string;
+let clock: number;
 beforeEach(() => {
+  clock = Date.now();
+  resetFailureLog();
   fs.rmSync(codecastPath("temporary-tombstones.json"), { force: true });
   forgetTombstoneCache();
   const root = path.join(scratch, `w${n++}`);
@@ -44,8 +50,8 @@ function put(file: string): string {
 type Page = Awaited<ReturnType<CleanupDeps["fetchPage"]>>;
 
 /** The server's list the way it arrives: expired ids first, then the deleted ones in two pages of their own. A request records its cursor. */
-function server(expired: string[], deleted: (string | { session_id: string; agent_type?: string; expired_at?: number })[], opts: { fail?: () => boolean; cursors?: (string | null)[] } = {}) {
-  const rows = deleted.map((d) => (typeof d === "string" ? { session_id: d, deleted_at: 98 } : { deleted_at: 98, ...d }));
+function server(expired: string[], deleted: (string | { session_id: string; agent_type?: string; expired_at?: number; deleted_at?: number })[], opts: { fail?: () => boolean; cursors?: (string | null)[] } = {}) {
+  const rows = deleted.map((d) => (typeof d === "string" ? { session_id: d, deleted_at: 98, expired_at: EXPIRED_AFTER } : { deleted_at: 98, expired_at: EXPIRED_AFTER, ...d }));
   const half = Math.ceil(rows.length / 2);
   return async (cursor: string | null): Promise<Page> => {
     opts.cursors?.push(cursor);
@@ -57,12 +63,15 @@ function server(expired: string[], deleted: (string | { session_id: string; agen
   };
 }
 
-function setup(fetchPage: CleanupDeps["fetchPage"], extra: Partial<CleanupDeps["files"]> = {}) {
+function setup(fetchPage: CleanupDeps["fetchPage"], extra: Partial<CleanupDeps["files"]> = {}, more: Partial<CleanupDeps> = {}) {
   const lines: string[] = [];
   const deps: CleanupDeps = {
+    signedIn: async () => true,
     fetchPage,
-    files: { claudeConfigDirs: () => [claude], codexHome: () => codex, isRunning: () => false, ...extra },
+    files: { claudeConfigDirs: () => [claude], codexHome: () => codex, isRunning: () => false, isHeld: async () => false, opencodeRunning: async () => false, ...extra },
     log: (line) => lines.push(line),
+    now: () => clock,
+    ...more,
   };
   return { deps, lines };
 }
@@ -109,8 +118,10 @@ describe("the daemon cleanup", () => {
     const { deps, lines } = setup(server([], [DELETED]), { isRunning: () => running });
     expect(await runTemporaryCleanup(deps)).toMatchObject({ deleted: 0, waiting: 1 });
     expect(fs.existsSync(file)).toBe(true);
-    expect(unhandledDeleted()).toEqual([DELETED]);
+    expect(unhandledDeleted(clock)).toEqual([]); // held: not due for 30 minutes
+    expect(unhandledDeleted(clock + BUSY_RETRY_MS)).toEqual([DELETED]);
     running = false;
+    clock += BUSY_RETRY_MS;
     expect(await runTemporaryCleanup(deps)).toMatchObject({ deleted: 1, waiting: 0 });
     expect(fs.existsSync(file)).toBe(false);
     expect(lines.some((l) => l.startsWith("busy "))).toBe(true);
@@ -184,18 +195,104 @@ describe("the daemon cleanup", () => {
   });
 });
 
+describe("what a failed or unauthenticated read must not do", () => {
+  test("a read that fails leaves the saved list alone: a handled entry is not pruned", async () => {
+    transcript(DELETED);
+    await runTemporaryCleanup(setup(server([], [DELETED])).deps);
+    expect(deletedEntry(DELETED)?.handled_at).toBeDefined();
+    const down = setup(async () => { throw new Error("the api token is not valid"); });
+    expect(await runTemporaryCleanup(down.deps)).toMatchObject({ refreshed: false });
+    expect(deletedEntry(DELETED)?.handled_at).toBeDefined();
+    forgetTombstoneCache();
+    expect(isDeletedTombstone(DELETED)).toBe(true);
+  });
+
+  test("without a token nothing runs: no read, no prune, no cleanup, even of a session the saved list calls deleted", async () => {
+    const file = transcript(DELETED);
+    await runTemporaryCleanup(setup(server([], [DELETED]), { isRunning: () => true }).deps);
+    const handled = transcript("cccccccc-0000-4000-8000-0000000000aa");
+    markHandled(DELETED);
+    forgetTombstoneCache();
+    let fetched = 0;
+    const out = setup(async () => { fetched++; return { expired: [], deleted: [], next: null } as Page; }, {}, { signedIn: async () => false });
+    expect(await runTemporaryCleanup(out.deps)).toEqual({ refreshed: false, deleted: 0, left: 0, waiting: 0 });
+    expect(fetched).toBe(0);
+    expect(deletedEntry(DELETED)).toBeDefined();
+    expect(fs.existsSync(file) && fs.existsSync(handled)).toBe(true);
+    expect(out.lines).toEqual([]);
+  });
+});
+
+describe("a session an agent holds is not retried at once", () => {
+  test("it waits 30 minutes, and the Codex tree is not walked meanwhile", async () => {
+    const file = rollout(DELETED);
+    let walks = 0;
+    const { deps } = setup(server([], [DELETED]), { isRunning: () => true, codexHome: () => (walks++, codex) });
+    expect(await runTemporaryCleanup(deps)).toMatchObject({ waiting: 1 });
+    expect(walks).toBe(1);
+    clock += BUSY_RETRY_MS - 1;
+    expect(await runTemporaryCleanup(deps)).toMatchObject({ waiting: 0 });
+    expect(walks).toBe(1);
+    clock += 1;
+    expect(await runTemporaryCleanup(deps)).toMatchObject({ waiting: 1 });
+    expect(walks).toBe(2);
+    expect(fs.existsSync(file)).toBe(true);
+  });
+
+  test("an unchanged list does not rewrite the saved file", async () => {
+    transcript(DELETED);
+    const { deps } = setup(server([], [DELETED]));
+    await runTemporaryCleanup(deps);
+    const saved = codecastPath("temporary-tombstones.json");
+    const old = new Date(Date.now() - 3_600_000);
+    fs.utimesSync(saved, old, old);
+    await runTemporaryCleanup(deps);
+    expect(fs.statSync(saved).mtimeMs).toBe(old.getTime());
+  });
+});
+
+describe("a tombstone with no recorded expiry time", () => {
+  test("its files are left, not deleted, and the log says why", async () => {
+    const file = transcript(DELETED);
+    const { deps, lines } = setup(server([], [{ session_id: DELETED, expired_at: undefined, deleted_at: clock - 3_600_000 }]));
+    expect(await runTemporaryCleanup(deps)).toMatchObject({ deleted: 0, left: 1 });
+    expect(fs.existsSync(file)).toBe(true);
+    expect(lines.some((l) => l.startsWith("left claude") && l.includes("estimated from the delete time"))).toBe(true);
+  });
+});
+
+describe("the failure log", () => {
+  test("a failure is logged again once six hours passed, not only the first of a streak", async () => {
+    const down = setup(async () => { throw new Error("offline"); });
+    await runTemporaryCleanup(down.deps);
+    clock += 4 * 3_600_000;
+    await runTemporaryCleanup(down.deps);
+    expect(down.lines.filter((l) => l.includes("could not read")).length).toBe(1);
+    clock += 4 * 3_600_000; // eight hours since the line, though only four since the last failure
+    await runTemporaryCleanup(down.deps);
+    expect(down.lines.filter((l) => l.includes("could not read")).length).toBe(2);
+  });
+});
+
 describe("the real dependencies", () => {
   test("the running check sees a Codex app-server thread the daemon holds, and the OpenCode stores are the machine's own", async () => {
     const home = path.join(scratch, "home");
     const previous = process.env.HOME;
     process.env.HOME = home;
     try {
-      const deps = await realCleanupDeps();
+      // No `ps` or `lsof` runs here: both probes are replaced.
+      const deps = await realCleanupDeps({ psLines: async () => "vim notes.md", lsof: async () => ({ code: 1, stdout: "", stderr: "" }) });
       const id = crypto.randomUUID();
       expect(await deps.files.isRunning(id)).toBe(false);
       fs.writeFileSync(codecastPath("app-server-threads.json"), JSON.stringify({ "conversation-1": { threadId: id, updatedAt: Date.now() } }));
       expect(await deps.files.isRunning(id)).toBe(true);
       expect(deps.files.opencodeStores?.()).toEqual([{ path: path.join(home, ".local", "share", "opencode", "opencode.db"), profile: null }]);
+      expect(await deps.files.isHeld("/x")).toBe(false);
+      expect(await deps.files.opencodeRunning()).toBe(false);
+      const failing = await realCleanupDeps({ psLines: async () => null, lsof: async () => ({ code: null, stdout: "", stderr: "" }) });
+      expect(await failing.files.isRunning(id)).toBe(true);
+      expect(await failing.files.isHeld("/x")).toBe(true);
+      expect(await failing.files.opencodeRunning()).toBe(true);
     } finally {
       process.env.HOME = previous;
       fs.rmSync(codecastPath("app-server-threads.json"), { force: true });

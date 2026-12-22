@@ -12,11 +12,14 @@
 // What this cleanup does not handle (another agent's files, Claude's per-session folder
 // of tool results and subagents) is left alone and the outcome says so.
 //
-// Nothing goes while an agent for the session runs (`isRunning`), or while the file
-// was written a moment ago. Both answers are "try again later", not "left for good".
+// Nothing goes while an agent for the session runs (`isRunning`), while a process holds the
+// file open (`isHeld`, which also answers "held" when it cannot tell), or while the file was
+// written a moment ago. All three answers are "try again later", not "left for good".
 // A file written after the session expired is left for good: the server revives an
 // expired session on a write newer than its expiry, so a file that moved since then holds
-// work the server never took.
+// work the server never took. A tombstone written before the server recorded the expiry
+// time has no `expired_at`: the bound is then taken from the delete time (writeCutoff), and
+// with neither the file is left.
 
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -28,6 +31,8 @@ export type Agent = "claude" | "codex" | "opencode";
 export interface SessionInfo {
   agent_type?: string;
   expired_at?: number;
+  /** When the server began the hard delete. Stands in for `expired_at` on a tombstone written before that field existed. */
+  deleted_at?: number;
 }
 const HANDLED_AGENT: Record<string, Agent> = { claude_code: "claude", codex: "codex", opencode: "opencode" };
 
@@ -49,6 +54,10 @@ export interface FileDeps {
   codexHome: () => string;
   /** An agent for this session runs on this machine. */
   isRunning: (sessionId: string) => boolean | Promise<boolean>;
+  /** A process holds this file open. Also true when that cannot be told (`lsof` missing or failing): fail closed. */
+  isHeld: (file: string) => Promise<boolean>;
+  /** An OpenCode process runs on this machine, or that cannot be told. Its args never carry a session id. */
+  opencodeRunning: () => Promise<boolean>;
   /** The agent's own delete command. Absent: the shared store is left alone. */
   runAgent?: (command: string, args: string[]) => Promise<RunResult>;
   /** The OpenCode stores to look in: the machine's and each profile's. Absent: OpenCode's database is left alone. */
@@ -58,6 +67,28 @@ export interface FileDeps {
 
 /** A transcript written within this long may still be held by an agent. */
 export const RECENT_WRITE_MS = 10 * 60 * 1000;
+/** Clocks of this machine and the server may differ: a file this close to the bound is left. */
+export const CLOCK_SKEW_MS = 5 * 60 * 1000;
+/** The day between a session's expiry and its hard delete. Mirrors GRACE_MS in packages/convex/convex/lib/temporarySessions.ts. */
+export const SERVER_GRACE_MS = 24 * 60 * 60 * 1000;
+/** How late the hard delete may begin after its day is up: the 5 minute sweep (convex/crons.ts) and a purge lease (PURGE_LEASE_MS in the same lib). */
+export const PURGE_LAG_MS = 15 * 60 * 1000;
+
+/** A file written after `after` may hold work the server never took. Null: no bound can be named. */
+export interface Cutoff {
+  after: number;
+  /** The bound is estimated from the delete time, not the recorded expiry. */
+  estimated: boolean;
+}
+
+/** The time after which a write may hold work the server never took. The recorded expiry when there is one. A tombstone from before
+ *  the server recorded it has only `deleted_at`: the expiry was at most `deleted_at - SERVER_GRACE_MS`, and at least that much minus
+ *  the sweep's lag, so a file written later than that bound is left. With neither time, no bound exists and the file is left. */
+export function writeCutoff(info: SessionInfo): Cutoff | null {
+  if (info.expired_at !== undefined) return { after: info.expired_at - CLOCK_SKEW_MS, estimated: false };
+  if (info.deleted_at !== undefined) return { after: info.deleted_at - SERVER_GRACE_MS - PURGE_LAG_MS - CLOCK_SKEW_MS, estimated: true };
+  return null;
+}
 
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -86,8 +117,14 @@ function realChildDir(root: string, dir: string): boolean {
   } catch { return false; }
 }
 
+interface FileContext {
+  now: number;
+  cutoff: Cutoff | null;
+  isHeld: FileDeps["isHeld"];
+}
+
 /** Decide on one candidate file and remove it when it is exactly a regular file inside `root`. */
-function removeFile(root: string, file: string, agent: Agent, now: number, expiredAt?: number): Outcome | null {
+async function removeFile(root: string, file: string, agent: Agent, ctx: FileContext): Promise<Outcome | null> {
   let stat: fs.Stats;
   try { stat = fs.lstatSync(file); } catch (err) { return code(err) === "ENOENT" || code(err) === "ENOTDIR" ? null : { agent, action: "refused", target: file, reason: `cannot inspect (${code(err) ?? "error"})` }; }
   if (stat.isSymbolicLink()) return { agent, action: "refused", target: file, reason: "is a symlink, never followed" };
@@ -95,22 +132,30 @@ function removeFile(root: string, file: string, agent: Agent, now: number, expir
   let real: string;
   try { real = fs.realpathSync(file); } catch { return { agent, action: "refused", target: file, reason: "does not resolve" }; }
   if (!within(root, real)) return { agent, action: "refused", target: file, reason: "resolves outside the agent directory" };
-  if (expiredAt !== undefined && stat.mtimeMs > expiredAt) return { agent, action: "left", target: file, reason: "written after the session expired, so it may hold work the server never took" };
-  if (now - stat.mtimeMs < RECENT_WRITE_MS) return { agent, action: "busy", target: file, reason: "written a moment ago" };
+  if (!ctx.cutoff) return { agent, action: "left", target: file, reason: "expiry unknown, so it may hold work the server never took" };
+  if (stat.mtimeMs > ctx.cutoff.after) return { agent, action: "left", target: file, reason: ctx.cutoff.estimated ? "may have been written after the session expired (expiry estimated from the delete time), so it may hold work the server never took" : "written after the session expired, so it may hold work the server never took" };
+  if (ctx.now - stat.mtimeMs < RECENT_WRITE_MS) return { agent, action: "busy", target: file, reason: "written a moment ago" };
+  if (await ctx.isHeld(file)) return { agent, action: "busy", target: file, reason: "a process holds it open, or that could not be checked" };
   // The lstat above and this unlink are two steps: a process of the same user could swap the file for a symlink in
   // between, and unlink removes the link itself, never its target. Nobody else can write here, so no lock is taken.
   try { fs.unlinkSync(file); } catch (err) { return { agent, action: "left", target: file, reason: `could not remove (${code(err) ?? "error"})` }; }
   return { agent, action: "deleted", target: file };
 }
 
-function claudeFiles(id: string, dirs: string[], now: number, expiredAt?: number): Outcome[] {
-  const out: Outcome[] = [];
+/** What the lookup found: a file to decide on, or an outcome that is already final (refused, left). */
+type Candidate = { root: string; file: string } | { outcome: Outcome };
+
+const present = (file: string) => { try { fs.lstatSync(file); return true; } catch (err) { return code(err) !== "ENOENT" && code(err) !== "ENOTDIR"; } };
+
+/** The Claude files of one session, looked up and not touched. */
+function claudeCandidates(id: string, dirs: string[]): Candidate[] {
+  const out: Candidate[] = [];
   for (const dir of dirs) {
     const root = realRoot(dir);
     if (!root) continue;
     const projects = path.join(root, "projects");
     if (!realChildDir(root, projects)) {
-      if (fs.existsSync(projects)) out.push({ agent: "claude", action: "refused", target: projects, reason: "projects is not a real directory inside the agent directory" });
+      if (fs.existsSync(projects)) out.push({ outcome: { agent: "claude", action: "refused", target: projects, reason: "projects is not a real directory inside the agent directory" } });
       continue;
     }
     let entries: fs.Dirent[] = [];
@@ -119,37 +164,37 @@ function claudeFiles(id: string, dirs: string[], now: number, expiredAt?: number
       const file = path.join(projects, entry.name, `${id}.jsonl`);
       if (entry.isSymbolicLink()) {
         // Looked at, never entered: a transcript behind a linked project folder is left where it is.
-        try { fs.lstatSync(file); out.push({ agent: "claude", action: "refused", target: file, reason: "project folder is a symlink, never followed" }); } catch { /* not there */ }
+        if (present(file)) out.push({ outcome: { agent: "claude", action: "refused", target: file, reason: "project folder is a symlink, never followed" } });
         continue;
       }
       if (!entry.isDirectory()) continue;
-      const outcome = removeFile(root, file, "claude", now, expiredAt);
-      if (outcome) out.push(outcome);
+      if (present(file)) out.push({ root, file });
       // The folder beside the transcript (tool results, subagents) holds more than one file and goes in no pass: left, and said.
       const folder = path.join(projects, entry.name, id);
-      try { if (fs.lstatSync(folder).isDirectory()) out.push({ agent: "claude", action: "left", target: folder, reason: "per-session folder of tool results and subagents, not removed" }); } catch { /* not there */ }
+      try { if (fs.lstatSync(folder).isDirectory()) out.push({ outcome: { agent: "claude", action: "left", target: folder, reason: "per-session folder of tool results and subagents, not removed" } }); } catch { /* not there */ }
     }
   }
   return out;
 }
 
-/** Every rollout file under a Codex sessions dir, by session id. Real directories only. */
-function walkRollouts(root: string, top: string, into: Map<string, string[]>): void {
+/** Every rollout file under a Codex sessions dir, by session id. Real directories only. Reads one directory at a time and lets the
+ *  event loop run between them, since a long history holds many thousands of files and the daemon shares this loop. */
+async function walkRollouts(root: string, top: string, into: Map<string, string[]>): Promise<void> {
   if (!realChildDir(root, top)) return;
   let seen = 0;
-  const visit = (dir: string, depth: number) => {
+  const visit = async (dir: string, depth: number): Promise<void> => {
     let entries: fs.Dirent[] = [];
-    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    try { entries = await fs.promises.readdir(dir, { withFileTypes: true }); } catch { return; }
     for (const entry of entries) {
       if (++seen > MAX_WALK_FILES) return;
       const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) { if (depth < 5) visit(full, depth + 1); continue; }
+      if (entry.isDirectory()) { if (depth < 5) await visit(full, depth + 1); continue; }
       const id = ROLLOUT.exec(entry.name)?.[1]?.toLowerCase();
       if (!id) continue;
       into.set(id, [...(into.get(id) ?? []), full]);
     }
   };
-  visit(top, 0);
+  await visit(top, 0);
 }
 
 export interface Remover {
@@ -160,16 +205,15 @@ export interface Remover {
 /** A remover for one pass over several sessions: the Codex tree is walked once, lazily. */
 export function createRemover(deps: FileDeps): Remover {
   const now = () => (deps.now ?? Date.now)();
-  let codex: { root: string; files: Map<string, string[]> } | null | undefined;
-  const codexIndex = () => {
-    if (codex !== undefined) return codex;
+  let codex: Promise<{ root: string; files: Map<string, string[]> } | null> | undefined;
+  const codexIndex = () => (codex ??= (async () => {
     const root = realRoot(deps.codexHome());
-    if (!root) return (codex = null);
+    if (!root) return null;
     const files = new Map<string, string[]>();
-    walkRollouts(root, path.join(root, "sessions"), files);
-    walkRollouts(root, path.join(root, "archived_sessions"), files);
-    return (codex = { root, files });
-  };
+    await walkRollouts(root, path.join(root, "sessions"), files);
+    await walkRollouts(root, path.join(root, "archived_sessions"), files);
+    return { root, files };
+  })());
 
   return {
     async remove(sessionId, info = {}) {
@@ -177,17 +221,21 @@ export function createRemover(deps: FileDeps): Remover {
       // The server names the agent: look for that agent's files only, and say so for one this cleanup does not handle.
       const known = info.agent_type ? HANDLED_AGENT[info.agent_type] : undefined;
       if (info.agent_type && !known) return [{ agent: "other", action: "left", target: `${info.agent_type} files`, reason: "this cleanup does not handle that agent's files" }];
-      const outcomes: Outcome[] = [];
-      const claude = !known || known === "claude" ? claudeFiles(sessionId, deps.claudeConfigDirs(), 0) : []; // a dry look: no deletion yet
-      const index = (!known || known === "codex") && UUID.test(sessionId) ? codexIndex() : null;
+      const claude = !known || known === "claude" ? claudeCandidates(sessionId, deps.claudeConfigDirs()) : [];
+      const index = (!known || known === "codex") && UUID.test(sessionId) ? await codexIndex() : null;
       const rollouts = index?.files.get(sessionId.toLowerCase()) ?? [];
       const opencode = (!known || known === "opencode") && OPENCODE_ID.test(sessionId);
       if (!claude.length && !rollouts.length && !opencode) return [];
       if (await deps.isRunning(sessionId)) return [{ agent: "unknown", action: "busy", reason: "an agent for this session runs on this machine" }];
-      if (claude.length) outcomes.push(...claudeFiles(sessionId, deps.claudeConfigDirs(), now(), info.expired_at));
-      if (index) for (const file of rollouts) outcomes.push(removeFile(index.root, file, "codex", now(), info.expired_at) ?? { agent: "codex", action: "none", target: file });
+      const ctx: FileContext = { now: now(), cutoff: writeCutoff(info), isHeld: deps.isHeld };
+      const outcomes: Outcome[] = [];
+      for (const c of claude) {
+        const outcome = "outcome" in c ? c.outcome : await removeFile(c.root, c.file, "claude", ctx);
+        if (outcome) outcomes.push(outcome);
+      }
+      if (index) for (const file of rollouts) outcomes.push((await removeFile(index.root, file, "codex", ctx)) ?? { agent: "codex", action: "none", target: file });
       if (opencode) {
-        const outcome = await deleteOpencodeSession(sessionId, deps, now(), RECENT_WRITE_MS);
+        const outcome = await deleteOpencodeSession(sessionId, deps, ctx.now, RECENT_WRITE_MS);
         if (outcome) outcomes.push(outcome);
       }
       return outcomes.filter((o) => o.action !== "none");

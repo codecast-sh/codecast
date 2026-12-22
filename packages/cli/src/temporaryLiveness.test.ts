@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { createIsRunning, type LivenessDeps } from "./temporaryLiveness.js";
+import { createFileHeld, createIsRunning, createOpencodeRunning, type LivenessDeps, type LsofResult } from "./temporaryLiveness.js";
 import { RECENT_WRITE_MS, createRemover } from "./temporaryLocalFiles.js";
 
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "temporary-liveness-"));
@@ -41,11 +41,84 @@ describe("the real running check", () => {
     fs.writeFileSync(file, "{}\n");
     const old = new Date(Date.now() - 2 * RECENT_WRITE_MS);
     fs.utimesSync(file, old, old);
-    const remover = () => createRemover({ claudeConfigDirs: () => [], codexHome: () => codex, isRunning: check() });
+    const remover = () => createRemover({ claudeConfigDirs: () => [], codexHome: () => codex, isRunning: check(), isHeld: async () => false, opencodeRunning: async () => false, now: () => Date.now() });
     register(ID);
-    expect(await remover().remove(ID)).toEqual([expect.objectContaining({ action: "busy" })]);
+    const info = { expired_at: Date.now() - RECENT_WRITE_MS };
+    expect(await remover().remove(ID, info)).toEqual([expect.objectContaining({ action: "busy" })]);
     expect(fs.existsSync(file)).toBe(true);
     fs.rmSync(registry);
-    expect(await remover().remove(ID)).toEqual([expect.objectContaining({ agent: "codex", action: "deleted" })]);
+    expect(await remover().remove(ID, info)).toEqual([expect.objectContaining({ agent: "codex", action: "deleted" })]);
+  });
+});
+
+describe("a `ps` that failed knows nothing", () => {
+  test("no answer from ps counts as running, so the session is tried again later", async () => {
+    expect(await check({ psLines: async () => null })(ID)).toBe(true);
+    expect(await createOpencodeRunning({ psLines: async () => null })()).toBe(true);
+  });
+
+  test("the cleanup waits on a session while ps fails, and deletes once ps answers", async () => {
+    const codex = path.join(scratch, "codex-ps");
+    const file = path.join(codex, "sessions", "2026", "12", "21", `rollout-2026-12-21T10-00-00-${ID}.jsonl`);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, "{}\n");
+    const old = new Date(Date.now() - 2 * RECENT_WRITE_MS);
+    fs.utimesSync(file, old, old);
+    fs.rmSync(registry, { force: true });
+    let ps: string | null = null;
+    const remover = () => createRemover({ claudeConfigDirs: () => [], codexHome: () => codex, isRunning: check({ psLines: async () => ps }), isHeld: async () => false, opencodeRunning: async () => false });
+    const info = { expired_at: Date.now() - RECENT_WRITE_MS };
+    expect(await remover().remove(ID, info)).toEqual([expect.objectContaining({ action: "busy" })]);
+    expect(fs.existsSync(file)).toBe(true);
+    ps = "vim notes.md";
+    expect(await remover().remove(ID, info)).toEqual([expect.objectContaining({ action: "deleted" })]);
+  });
+});
+
+describe("an OpenCode process", () => {
+  const running = async (lines: string) => createOpencodeRunning({ psLines: async () => lines })();
+  test("any process named opencode counts, its args never carry a session id", async () => {
+    expect(await running("/usr/local/bin/opencode\nvim notes.md")).toBe(true);
+    expect(await running("opencode --port 4096")).toBe(true);
+    expect(await running("/home/u/.opencode/bin/opencode run x")).toBe(true);
+    expect(await running("vim notes.md\nnode /srv/opencoder.js")).toBe(false);
+  });
+});
+
+describe("a process that holds the file open", () => {
+  const held = (r: Partial<LsofResult> | Error) => createFileHeld(async () => { if (r instanceof Error) throw r; return { code: 1, stdout: "", stderr: "", ...r }; })("/x");
+
+  test("a pid on stdout holds it, exit 1 with nothing printed frees it", async () => {
+    expect(await held({ code: 0, stdout: "4242\n" })).toBe(true);
+    expect(await held({ code: 1 })).toBe(false);
+  });
+
+  test("anything else is unknown and counts as held: a missing lsof, a timeout, a kill, an error message, another exit code", async () => {
+    expect(await held({ code: null })).toBe(true);
+    expect(await held({ code: 1, stderr: "lsof: status error on /x: No such file or directory" })).toBe(true);
+    expect(await held({ code: 1, stdout: "4242\n" })).toBe(true);
+    expect(await held({ code: 2 })).toBe(true);
+    expect(await held(Object.assign(new Error("spawn lsof ENOENT"), { code: "ENOENT" }))).toBe(true);
+  });
+
+  test("a Codex TUI resumed from the picker has no id in its args and is not in the app-server record, yet its open rollout holds the file back", async () => {
+    const codex = path.join(scratch, "codex-picker");
+    const file = path.join(codex, "sessions", "2026", "12", "21", `rollout-2026-12-21T10-00-00-${ID}.jsonl`);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, "{}\n");
+    const old = new Date(Date.now() - 2 * RECENT_WRITE_MS);
+    fs.utimesSync(file, old, old);
+    fs.rmSync(registry, { force: true });
+    let lsof: LsofResult = { code: 0, stdout: "31337\n", stderr: "" };
+    const asked: string[] = [];
+    const remover = () => createRemover({ claudeConfigDirs: () => [], codexHome: () => codex, isRunning: check({ psLines: async () => "codex\nvim notes.md" }), isHeld: createFileHeld(async (f) => (asked.push(f), lsof)), opencodeRunning: async () => false });
+    const info = { expired_at: Date.now() - RECENT_WRITE_MS };
+    expect(await remover().remove(ID, info)).toEqual([expect.objectContaining({ action: "busy" })]);
+    lsof = { code: null, stdout: "", stderr: "" }; // lsof is not installed
+    expect(await remover().remove(ID, info)).toEqual([expect.objectContaining({ action: "busy" })]);
+    expect(fs.existsSync(file)).toBe(true);
+    lsof = { code: 1, stdout: "", stderr: "" };
+    expect(await remover().remove(ID, info)).toEqual([expect.objectContaining({ action: "deleted" })]);
+    expect(asked.every((f) => f === file)).toBe(true);
   });
 });

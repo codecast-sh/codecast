@@ -9,6 +9,7 @@ import {
   isDeletedTombstone,
   markBusy,
   markHandled,
+  BUSY_RETRY_MS,
   unhandledDeleted,
 } from "./temporaryTombstones.js";
 
@@ -79,5 +80,25 @@ describe("temporary tombstones", () => {
     markBusy("a", 100);
     markBusy("b", 50);
     expect(unhandledDeleted()).toEqual(["c", "b", "a"]);
+  });
+
+  test("the file is written again only when the list changed it", () => {
+    const list = { deleted: [{ session_id: "del-4", deleted_at: 3 }] };
+    applyServerTombstones(list);
+    const file = codecastPath("temporary-tombstones.json");
+    const old = new Date(Date.now() - 3_600_000);
+    fs.utimesSync(file, old, old);
+    applyServerTombstones(list); // the same list again
+    expect(fs.statSync(file).mtimeMs).toBe(old.getTime());
+    applyServerTombstones({ deleted: [{ session_id: "del-4", deleted_at: 3 }, { session_id: "del-5" }] });
+    expect(fs.statSync(file).mtimeMs).toBeGreaterThan(old.getTime());
+    expect(deletedEntry("del-5")).toBeDefined();
+  });
+
+  test("an id an agent held is not due again for 30 minutes, the others are", () => {
+    applyServerTombstones({ deleted: [{ session_id: "busy-1" }, { session_id: "free-1" }] });
+    markBusy("busy-1", 1_000_000);
+    expect(unhandledDeleted(1_000_000 + BUSY_RETRY_MS - 1)).toEqual(["free-1"]);
+    expect(unhandledDeleted(1_000_000 + BUSY_RETRY_MS)).toEqual(["free-1", "busy-1"]);
   });
 });

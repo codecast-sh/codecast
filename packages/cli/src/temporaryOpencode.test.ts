@@ -53,6 +53,8 @@ function run(extra: Partial<FileDeps> = {}) {
     claudeConfigDirs: () => [],
     codexHome: () => path.join(scratch, "no-codex"),
     isRunning: () => false,
+    isHeld: async () => false,
+    opencodeRunning: async () => false,
     opencodeStores: stores,
     // The stub removes the session and its children from the machine store, like `opencode session delete`.
     runAgent: async (command, args) => {
@@ -111,6 +113,22 @@ describe("an OpenCode session of the machine store", () => {
     expect(has(machine, OC)).toBe(true);
   });
 
+  test("a store that is there but cannot be opened is left and logged, not read as holding nothing", async () => {
+    fs.rmSync(machine);
+    fs.mkdirSync(machine); // exists, and opening it as a database fails at once
+    addSession(profile, OC);
+    const { calls, remove } = run();
+    expect(await remove()).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("could not be read") })]);
+    expect(calls).toEqual([]);
+    expect(has(profile, OC)).toBe(true);
+  });
+
+  test("a store file that does not exist holds nothing, and the others are still read", async () => {
+    addSession(machine, OC);
+    const { remove } = run({ opencodeStores: () => [{ path: path.join(scratch, "nowhere", "opencode.db"), profile: "gone" }, { path: machine, profile: null }] });
+    expect(await remove()).toEqual([expect.objectContaining({ action: "deleted" })]);
+  });
+
   test("a store that cannot say whether it has children is left alone", async () => {
     const old = makeStore(path.join(scratch, `w${n}-old`, "opencode.db"), { withParentColumn: false });
     addSession(old, OC);
@@ -155,6 +173,15 @@ describe("a session OpenCode wrote lately is waited on", () => {
     const aged = new Database(machine);
     aged.run("UPDATE session SET time_updated = ?", [OLD]);
     aged.close();
+    expect(await run().remove()).toEqual([expect.objectContaining({ action: "deleted" })]);
+  });
+
+  test("any opencode process keeps its sessions, since no process carries a session id", async () => {
+    addSession(machine, OC);
+    const { calls, remove } = run({ opencodeRunning: async () => true });
+    expect(await remove()).toEqual([expect.objectContaining({ action: "busy", reason: expect.stringContaining("process") })]);
+    expect(calls).toEqual([]);
+    expect(has(machine, OC)).toBe(true);
     expect(await run().remove()).toEqual([expect.objectContaining({ action: "deleted" })]);
   });
 

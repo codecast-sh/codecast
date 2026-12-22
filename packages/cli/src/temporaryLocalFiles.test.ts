@@ -2,7 +2,7 @@ import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { RECENT_WRITE_MS, createRemover, isSafeSessionId, type FileDeps, type SessionInfo } from "./temporaryLocalFiles.js";
+import { CLOCK_SKEW_MS, PURGE_LAG_MS, RECENT_WRITE_MS, SERVER_GRACE_MS, createRemover, isSafeSessionId, writeCutoff, type FileDeps, type SessionInfo } from "./temporaryLocalFiles.js";
 
 // Every agent directory here is a temp dir. No agent binary is ever run: the delete command is a stub.
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "temporary-files-"));
@@ -30,9 +30,11 @@ const transcript = (id = ID, project = "proj") => put(path.join(world.claude, "p
 const rollout = (id = ID) => put(path.join(world.codex, "sessions", "2026", "12", "21", `rollout-2026-12-21T10-00-00-${id}.jsonl`));
 
 function deps(extra: Partial<FileDeps> = {}): FileDeps {
-  return { claudeConfigDirs: () => [world.claude], codexHome: () => world.codex, isRunning: () => false, ...extra };
+  return { claudeConfigDirs: () => [world.claude], codexHome: () => world.codex, isRunning: () => false, isHeld: async () => false, opencodeRunning: async () => false, ...extra };
 }
-const remove = (id: string, extra: Partial<FileDeps> = {}, info: SessionInfo = {}) => createRemover(deps(extra)).remove(id, info);
+/** A session that expired after its files were last written (they are 20 minutes old), the way a recorded tombstone says so. */
+const EXPIRED_AFTER_WRITES: SessionInfo = { expired_at: Date.now() - RECENT_WRITE_MS };
+const remove = (id: string, extra: Partial<FileDeps> = {}, info: SessionInfo = {}) => createRemover(deps(extra)).remove(id, { ...EXPIRED_AFTER_WRITES, ...info });
 
 describe("a deleted session's own files go", () => {
   test("the Claude transcript and the Codex rollout are deleted, and another session's files stay", async () => {
@@ -137,7 +139,7 @@ describe("a running session is never touched", () => {
 
   test("a file written a moment ago is held back even when no process is found", async () => {
     const t = put(path.join(world.claude, "projects", "proj", `${ID}.jsonl`), "{}\n", null);
-    const out = await remove(ID);
+    const out = await remove(ID, {}, { expired_at: Date.now() + 3_600_000 }); // expiry still ahead of the write, so only the recent write holds it
     expect(out).toEqual([expect.objectContaining({ agent: "claude", action: "busy" })]);
     expect(fs.existsSync(t)).toBe(true);
   });
@@ -187,7 +189,7 @@ describe("a file written after the session expired holds work the server never t
     const after = transcript();
     fs.utimesSync(after, new Date(expiredAt + 1000), new Date(expiredAt + 1000));
     const before = rollout();
-    fs.utimesSync(before, new Date(expiredAt - 1000), new Date(expiredAt - 1000));
+    fs.utimesSync(before, new Date(expiredAt - 2 * CLOCK_SKEW_MS), new Date(expiredAt - 2 * CLOCK_SKEW_MS));
     const out = await remove(ID, {}, { expired_at: expiredAt });
     expect(out).toEqual(expect.arrayContaining([
       expect.objectContaining({ agent: "claude", action: "left", reason: expect.stringContaining("after the session expired") }),
@@ -197,9 +199,72 @@ describe("a file written after the session expired holds work the server never t
     expect(fs.existsSync(before)).toBe(false);
   });
 
-  test("with no expiry time known the file goes as before", async () => {
+  test("a few minutes of clock skew count against the file: written just before the expiry still stays", async () => {
+    const expiredAt = Date.now() - 6 * RECENT_WRITE_MS;
+    const near = transcript();
+    fs.utimesSync(near, new Date(expiredAt - CLOCK_SKEW_MS / 2), new Date(expiredAt - CLOCK_SKEW_MS / 2));
+    expect(await remove(ID, {}, { expired_at: expiredAt })).toEqual([expect.objectContaining({ action: "left" })]);
+    expect(fs.existsSync(near)).toBe(true);
+  });
+});
+
+describe("a tombstone written before the server recorded the expiry time", () => {
+  const deletedAt = Date.now() - 2 * RECENT_WRITE_MS;
+  const bound = deletedAt - SERVER_GRACE_MS - PURGE_LAG_MS - CLOCK_SKEW_MS;
+  const setMtime = (file: string, at: number) => fs.utimesSync(file, new Date(at), new Date(at));
+
+  test("the bound comes from the delete time, a day of grace back: later writes stay, earlier ones go", async () => {
+    const late = transcript();
+    setMtime(late, deletedAt - SERVER_GRACE_MS + 60_000); // after the earliest the expiry could be
+    const inLag = rollout();
+    setMtime(inLag, deletedAt - SERVER_GRACE_MS - 60_000); // inside the lag the sweep may have had
+    const out = await createRemover(deps()).remove(ID, { deleted_at: deletedAt });
+    expect(out.map((o) => `${o.agent}:${o.action}`).sort()).toEqual(["claude:left", "codex:left"]);
+    expect(out[0].reason).toContain("estimated from the delete time");
+    expect(fs.existsSync(late) && fs.existsSync(inLag)).toBe(true);
+
+    setMtime(late, bound - 60_000);
+    setMtime(inLag, bound - 60_000);
+    const gone = await createRemover(deps()).remove(ID, { deleted_at: deletedAt });
+    expect(gone.map((o) => o.action)).toEqual(["deleted", "deleted"]);
+  });
+
+  test("a recorded expiry time wins over the delete time", () => {
+    expect(writeCutoff({ expired_at: 1_000_000, deleted_at: 9_999_999_999 })).toEqual({ after: 1_000_000 - CLOCK_SKEW_MS, estimated: false });
+    expect(writeCutoff({ deleted_at: 5_000_000_000 })).toEqual({ after: 5_000_000_000 - SERVER_GRACE_MS - PURGE_LAG_MS - CLOCK_SKEW_MS, estimated: true });
+  });
+
+  test("with neither time the file is left, and the outcome says the expiry is unknown", async () => {
     const t = transcript();
-    expect((await remove(ID))[0]).toMatchObject({ action: "deleted" });
+    const r = rollout();
+    const out = await createRemover(deps()).remove(ID, {});
+    expect(out).toEqual([expect.objectContaining({ agent: "claude", action: "left", reason: expect.stringContaining("expiry unknown") }), expect.objectContaining({ agent: "codex", action: "left", reason: expect.stringContaining("expiry unknown") })]);
+    expect(fs.existsSync(t) && fs.existsSync(r)).toBe(true);
+    expect(await createRemover(deps()).remove(ID)).toEqual(out);
+  });
+});
+
+describe("a file a process holds open is never removed", () => {
+  test("the Codex rollout and the Claude transcript are each checked, and a held one is busy", async () => {
+    const t = transcript();
+    const r = rollout();
+    const asked: string[] = [];
+    const out = await remove(ID, { isHeld: async (file) => (asked.push(file), file === r) });
+    expect(asked.sort()).toEqual([t, r].sort());
+    expect(out.map((o) => `${o.agent}:${o.action}`).sort()).toEqual(["claude:deleted", "codex:busy"]);
+    expect(fs.existsSync(r)).toBe(true);
     expect(fs.existsSync(t)).toBe(false);
+  });
+
+  test("it is asked last: a symlink, a recent write or a running agent never reach it", async () => {
+    const asked: string[] = [];
+    const isHeld = async (file: string) => (asked.push(file), false);
+    const recent = put(path.join(world.claude, "projects", "proj", `${ID}.jsonl`), "{}\n", null);
+    expect((await remove(ID, { isHeld }, { expired_at: Date.now() + 3_600_000 }))[0]).toMatchObject({ action: "busy" });
+    fs.rmSync(recent);
+    const t = transcript();
+    expect((await remove(ID, { isHeld, isRunning: () => true }))[0]).toMatchObject({ action: "busy" });
+    expect(asked).toEqual([]);
+    expect(fs.existsSync(t)).toBe(true);
   });
 });

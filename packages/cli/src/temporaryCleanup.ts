@@ -13,7 +13,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { codecastPath } from "./codecastDir.js";
 import { applyServerTombstones, deletedEntry, markBusy, markHandled, unhandledDeleted, type ServerTombstones } from "./temporaryTombstones.js";
-import { createIsRunning } from "./temporaryLiveness.js";
+import { createFileHeld, createIsRunning, createOpencodeRunning, type LsofResult } from "./temporaryLiveness.js";
 import { createRemover, type FileDeps, type Outcome } from "./temporaryLocalFiles.js";
 
 interface Page extends ServerTombstones {
@@ -23,6 +23,8 @@ interface Page extends ServerTombstones {
 export interface CleanupDeps {
   /** One page of the server's list, from the cursor given. Throws when the server cannot answer. */
   fetchPage: (cursor: string | null) => Promise<Page>;
+  /** This machine is signed in. Without a token the server cannot say whose list this is, so nothing runs: no read, no prune, no cleanup. */
+  signedIn: () => Promise<boolean>;
   files: FileDeps;
   log: (line: string) => void;
   now?: () => number;
@@ -33,7 +35,7 @@ export interface CleanupResult {
   refreshed: boolean;
   deleted: number;
   left: number;
-  /** Sessions kept for the next run: an agent still holds them. */
+  /** Sessions kept for a later run: an agent still holds them. */
   waiting: number;
 }
 
@@ -45,6 +47,11 @@ const LOG_FILE = "temporary-cleanup.log";
 const LOG_LIMIT_BYTES = 200 * 1024;
 const FAILURE_LOG_EVERY_MS = 6 * 60 * 60 * 1000;
 let lastFailureLogged = 0;
+
+/** For tests: a failure streak starts over. */
+export function resetFailureLog(): void {
+  lastFailureLogged = 0;
+}
 
 function describe(id: string, outcome: Outcome): string {
   const what = outcome.target ? ` ${outcome.target}` : "";
@@ -66,18 +73,23 @@ async function readAll(fetchPage: CleanupDeps["fetchPage"]): Promise<ServerTombs
 
 export async function runTemporaryCleanup(deps: CleanupDeps): Promise<CleanupResult> {
   const result: CleanupResult = { refreshed: false, deleted: 0, left: 0, waiting: 0 };
+  const now = deps.now ?? Date.now;
+  if (!(await deps.signedIn())) return result;
   try {
+    // Only a read that finished reaches the saved list: a failed one changes nothing, and so prunes nothing.
     applyServerTombstones(await readAll(deps.fetchPage));
     result.refreshed = true;
   } catch (err) {
     // The saved list still holds; files of sessions it already calls deleted are dealt with below.
-    const at = (deps.now ?? Date.now)();
-    if (at - lastFailureLogged >= FAILURE_LOG_EVERY_MS) deps.log(`could not read the tombstone list, using the saved one: ${(err as Error)?.message ?? err}`);
-    lastFailureLogged = at;
+    const at = now();
+    if (at - lastFailureLogged >= FAILURE_LOG_EVERY_MS) {
+      deps.log(`could not read the tombstone list, using the saved one: ${(err as Error)?.message ?? err}`);
+      lastFailureLogged = at;
+    }
   }
 
-  const remover = createRemover(deps.files);
-  for (const id of unhandledDeleted().slice(0, MAX_SESSIONS_PER_RUN)) {
+  const remover = createRemover({ ...deps.files, now });
+  for (const id of unhandledDeleted(now()).slice(0, MAX_SESSIONS_PER_RUN)) {
     const outcomes = await remover.remove(id, deletedEntry(id));
     if (!outcomes.length) deps.log(`no local file found for deleted session ${id}`);
     for (const outcome of outcomes) {
@@ -87,8 +99,8 @@ export async function runTemporaryCleanup(deps: CleanupDeps): Promise<CleanupRes
     }
     if (outcomes.some((o) => o.action === "busy")) {
       result.waiting++;
-      markBusy(id, (deps.now ?? Date.now)());
-    } else markHandled(id, (deps.now ?? Date.now)());
+      markBusy(id, now());
+    } else markHandled(id, now());
   }
   return result;
 }
@@ -106,15 +118,29 @@ export function appendCleanupLog(line: string, now = Date.now()): void {
   } catch { /* a log that cannot be written must not stop the cleanup */ }
 }
 
-async function psLines(): Promise<string> {
+async function psLines(): Promise<string | null> {
   const { execFileAsync } = await import("./proc.js");
   try {
     return (await execFileAsync("ps", ["-axww", "-o", "args="], { encoding: "utf-8", timeout: 5000, maxBuffer: 8 * 1024 * 1024 })).stdout;
-  } catch { return ""; }
+  } catch { return null; } // a `ps` that failed knows nothing: the caller treats the session as held
 }
 
-/** The real dependencies: this machine's agent directories, `ps`, the agent's own command, the person's server. */
-export async function realCleanupDeps(): Promise<CleanupDeps> {
+/** `lsof -w -t -- <file>`: exit 1 with no output is "nobody has it open". Anything else the liveness check reads as unknown. */
+async function lsofOf(file: string): Promise<LsofResult> {
+  const { execFileAsync } = await import("./proc.js");
+  try {
+    const { stdout, stderr } = await execFileAsync("lsof", ["-w", "-t", "--", file], { encoding: "utf-8", timeout: 5000, maxBuffer: 1024 * 1024 });
+    return { code: 0, stdout, stderr };
+  } catch (err) {
+    const e = err as { code?: unknown; stdout?: unknown; stderr?: unknown };
+    return { code: typeof e.code === "number" ? e.code : null, stdout: typeof e.stdout === "string" ? e.stdout : "", stderr: typeof e.stderr === "string" ? e.stderr : "" };
+  }
+}
+
+/** The real dependencies: this machine's agent directories, `ps`, `lsof`, the agent's own command, the person's server.
+ *  `probes` replaces the two process probes, so a test never runs them against the real machine. */
+export async function realCleanupDeps(probes: { psLines?: () => Promise<string | null>; lsof?: (file: string) => Promise<LsofResult> } = {}): Promise<CleanupDeps> {
+  const ps = probes.psLines ?? psLines;
   const [{ claudeConfigDirs }, { claudeSessionProcessAlive }, { machineCodexHome }, { convexClient }, proc] = await Promise.all([
     import("./claudeConfigDirs.js"),
     import("./claudeSessionAlive.js"),
@@ -125,18 +151,22 @@ export async function realCleanupDeps(): Promise<CleanupDeps> {
   const { registeredOpencodeStores, opencodeDbPath } = await import("./opencodeStorage.js");
   const isRunning = createIsRunning({
     claudeAlive: (id) => claudeConfigDirs().some((dir) => claudeSessionProcessAlive(path.join(dir, "sessions"), id)),
-    psLines,
+    psLines: ps,
     codexRegistryFile: () => codecastPath("app-server-threads.json"),
   });
   return {
+    signedIn: async () => Boolean((await convexClient({ timeoutMs: 30_000 }).catch(() => null))?.token),
     fetchPage: async (cursor) => {
       const { client, token } = await convexClient({ timeoutMs: 30_000 });
+      if (!token) throw new Error("not signed in");
       return client.query("sessionDelete:temporaryTombstones", { api_token: token, limit: 500, ...(cursor ? { cursor } : {}) });
     },
     files: {
       claudeConfigDirs: () => claudeConfigDirs(),
       codexHome: () => machineCodexHome(),
       isRunning,
+      isHeld: createFileHeld(probes.lsof ?? lsofOf),
+      opencodeRunning: createOpencodeRunning({ psLines: ps }),
       opencodeStores: () => [{ path: opencodeDbPath(), profile: null }, ...registeredOpencodeStores().map(([dbPath, profile]) => ({ path: dbPath, profile }))],
       runAgent: async (command, args) => {
         if (!proc.whichBin(command)) throw Object.assign(new Error("not installed"), { code: "ENOENT" });

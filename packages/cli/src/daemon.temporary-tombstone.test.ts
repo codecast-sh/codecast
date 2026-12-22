@@ -87,10 +87,11 @@ test("a session nobody tombstoned syncs as before", async () => {
 /** One cleanup run against a server that lists these ids as expired, the way the real list does before its deleted part. */
 async function cleanupListing(expired: string[], deleted: string[] = []): Promise<void> {
   await runTemporaryCleanup({
+    signedIn: async () => true,
     fetchPage: async (cursor) => cursor && JSON.parse(cursor).source === "deleted"
       ? { expired: [], deleted: deleted.map((session_id) => ({ session_id })), next: null }
       : { expired: expired.map((session_id) => ({ session_id, delete_at: 1 })), deleted: [], next: JSON.stringify({ source: "deleted", cursor: null }) },
-    files: { claudeConfigDirs: () => [path.join(scratch, "no-claude")], codexHome: () => path.join(scratch, "no-codex"), isRunning: () => false },
+    files: { claudeConfigDirs: () => [path.join(scratch, "no-claude")], codexHome: () => path.join(scratch, "no-codex"), isRunning: () => false, isHeld: async () => false, opencodeRunning: async () => false },
     log: () => {},
   });
 }
