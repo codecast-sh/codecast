@@ -279,7 +279,7 @@ import {
   choosePreferredCodexCandidate,
   collectAncestorPids,
   hasCodexSessionFileOpen,
-  isRecognizedAgentComm,
+  agentBinaryFromPsRow, isRecognizedAgentComm,
   headlessAgentOfCommand,
   isResumeInvocation,
   matchStartedConversation,
@@ -448,7 +448,7 @@ import { setBackgroundSessions, setGovernorBackground, holdForDelivery, isDelive
 import { BOOT_LOAD_RATIO_CAUTIOUS, bootPacingAfter, planBootPacing, type BootPacingPlan, type BootPacingTier } from "./bootPacing.js";
 import { followsCredentialStore, orcaPaneKeyOf, terminalProgramOf, terminalProgramOnTty, tmuxEnvNamesSession, tmuxSessionEnvUpdates, withoutSessionIds } from "./processEnv.js";
 import { latestJsonlPermissionModeFromFile, resumeEffortFlagFromFile, resumeModelFlagFromFile } from "./resumeCommand.js";
-import { CLAUDE_ONBOARDING_HOLD_REASON, isClaudeOnboardingScreen, noteOnboardingRelaunch, ONBOARDING_PANE_ERROR, backgroundAgentPanelOnPane, CLAUDE_COMPOSER_SCROLLED_ABOVE, CLAUDE_COMPOSER_SCROLLED_BELOW, CLAUDE_OVERPAINTED_RULE, CLAUDE_TURN_STATUS_LINE, composerScrolledPastCaret, composerTextStart, GLYPHLESS_PROMPT_CLIENTS, GROK_TRUST_PANE_CAPTURE_LINES, classifyGlyphlessClientPaneState, classifyLivePaneFor, classifyTmuxLiveState, claudeTurnRunningOnPane, glyphlessPromptPattern, isClaudeBypassWarning, isClaudeIdleResumeDialog, isClaudeRewindDialog, isIdleResumeOptionRow, isAgentLoginScreen, isCodexTrustDialog, isCodexUpdateDialog, isCursorTrustDialog, isGrokTrustDialog, isResumeCwdPicker, livenessFromTmuxState, paneReconcileObservation, usesPaneStatusReconcile, type TmuxLiveState, agentAtLoginScreen } from "./tmuxPaneState.js";
+import { CLAUDE_ONBOARDING_HOLD_REASON, isClaudeOnboardingScreen, noteOnboardingRelaunch, ONBOARDING_PANE_ERROR, backgroundAgentPanelOnPane, CLAUDE_COMPOSER_SCROLLED_ABOVE, CLAUDE_COMPOSER_SCROLLED_BELOW, composerScrolledPastCaret, composerTextStart, extractTmuxLiveRegion, GLYPHLESS_PROMPT_CLIENTS, GROK_TRUST_PANE_CAPTURE_LINES, classifyGlyphlessClientPaneState, classifyLivePaneFor, classifyTmuxLiveState, claudeTurnRunningOnPane, glyphlessPromptPattern, isClaudeBypassWarning, isClaudeIdleResumeDialog, isClaudeRewindDialog, isIdleResumeOptionRow, isAgentLoginScreen, isCodexTrustDialog, isCodexUpdateDialog, isCursorTrustDialog, isGrokTrustDialog, isResumeCwdPicker, livenessFromTmuxState, paneReconcileObservation, usesPaneStatusReconcile, type TmuxLiveState, agentAtLoginScreen } from "./tmuxPaneState.js";
 import {
   fetchExport,
   hasResumableMessages,
@@ -9251,7 +9251,7 @@ async function executeRemoteCommand(
               result = JSON.stringify({ forked: false, reason: "no_local_checkout" });
               break;
             }
-            const { jsonl, sessionId: importSessionId } = generateCodexJsonl(exportData, { sessionId: randomUUID(), cwd });
+            const { jsonl, sessionId: importSessionId } = generateCodexJsonl(exportData, { sessionId: randomUUID(), cwd, modelProvider: await (await import("./codexDefaultModel.js")).codexProviderIn((await import("./codexThreadHome.js")).ownHomeOf(codexProfilePool?.pinOf(conversationId))) });
             const { filePath: importPath } = writeCodexSession(jsonl, importSessionId, "codecast-fork", (await import("./codexThreadHome.js")).ownHomeOf(codexProfilePool?.pinOf(conversationId))); // a profile's fork history goes to its own home
             const importBytes = fs.statSync(importPath).size;
             setPosition(importPath, importBytes);
@@ -9464,7 +9464,7 @@ async function executeRemoteCommand(
                 let newSessionId: string;
                 let reconFilePath: string;
                 if (reconAgent === "codex") {
-                  ({ jsonl: reconJsonl, sessionId: newSessionId } = generateCodexJsonl(exportData, { sessionId, cwd }));
+                  ({ jsonl: reconJsonl, sessionId: newSessionId } = generateCodexJsonl(exportData, { sessionId, cwd, modelProvider: await (await import("./codexDefaultModel.js")).codexProviderIn() }));
                   ({ filePath: reconFilePath } = writeCodexSession(reconJsonl, newSessionId));
                 } else if (reconAgent === "grok") {
                   const files = generateGrokSession(exportData, { tailMessages: chooseClaudeAutoTrim(exportData), cwd });
@@ -15901,7 +15901,7 @@ async function findTmuxPaneForTty(tty: string, candidates: string[] = []): Promi
   return null;
 }
 
-import { autoDenyDeadline, COMPOSER_CARET_ROW, extractAssistantProseAbovePrompt, isAskUserQuestionMenu, isComposerRow, isMenuFooterRow, isTitledRule, limitDialogOnPane, liveSelectRows, parseInteractivePrompt, parseSelectDialog, resolveInteractiveQuestions, spendLimitDialogBanner, usageLimitMenuBanner, type InteractivePrompt } from "./interactivePrompt.js";
+import { autoDenyDeadline, extractAssistantProseAbovePrompt, isAskUserQuestionMenu, isComposerRow, limitDialogOnPane, liveSelectRows, parseInteractivePrompt, parseSelectDialog, resolveInteractiveQuestions, spendLimitDialogBanner, usageLimitMenuBanner, type InteractivePrompt } from "./interactivePrompt.js";
 export { autoDenyDeadline, extractAssistantProseAbovePrompt, limitDialogOnPane, menuFooterBelowOptions, parseInteractivePrompt, parseSelectDialog, spendLimitDialogBanner, usageLimitMenuBanner } from "./interactivePrompt.js";
 
 // A real AskUserQuestion's full tool_input (every question, header, option label AND
@@ -16606,92 +16606,6 @@ export function composerHoldsSplitPaste(composer: string, payload: string): bool
   return true;
 }
 
-// The Claude Code TUI renders its live UI (input box, or modal that replaces it) at the
-// very bottom of the pane, bracketed by box-drawing separator runs. Everything above
-// those separators is transcript — immutable history rendered as text — and must not
-// influence inject decisions. Extracting the live region first means scrollback can
-// never produce a false positive (the original bug: stale "Interrupted · What should
-// Claude do instead?" transcript matched forever).
-export function extractTmuxLiveRegion(paneContent: string): string {
-  const lines = paneContent.replace(/\s+$/, "").split("\n");
-  const TAIL = 25;
-  const tail = lines.slice(-TAIL);
-  const codexPrompt = tail.map((line) => /^\s*›(?:\s|$)/.test(line)).lastIndexOf(true);
-  if (codexPrompt >= 0) {
-    const beforePrompt = tail.slice(0, codexPrompt);
-    const queue = beforePrompt.map((line) => /^\s*• Messages to be submitted after next tool call \(press esc to interrupt and send immediately\)\s*$/.test(line)).lastIndexOf(true);
-    if (queue >= 0 && beforePrompt.slice(queue + 1).every((line) => !line.trim() || /^\s{2,}\S/.test(line))) {
-      return tail.slice(queue).join("\n");
-    }
-    const working = beforePrompt.map((line) => /^\s*• .+\([^\n]*esc to interrupt\)\s*$/.test(line)).lastIndexOf(true);
-    if (working >= 0 && beforePrompt.slice(working + 1).every((line) => !line.trim())) {
-      return tail.slice(working).join("\n");
-    }
-  }
-  const isSep = (line: string) => /^[─━]{20,}\s*$/.test(line) || isTitledRule(line) || CLAUDE_OVERPAINTED_RULE.test(line);
-  const sepIdx: number[] = [];
-  for (let i = 0; i < tail.length; i++) {
-    if (isSep(tail[i])) sepIdx.push(i);
-  }
-  // A composer box taller than the tail leaves only its bottom rule in it: a
-  // long typed draft renders in full, where a paste collapses to one chip line.
-  // The pane then read "unknown" with no ❯ in view, and every later message
-  // held until a person pressed Enter (jx76rqh, 2026-10-05). When nothing under
-  // that lone rule is a dialog and the nearest rule above it opens onto the
-  // composer caret, the box runs from there.
-  let rows = tail;
-  let boxTop = sepIdx.length >= 2 ? sepIdx[sepIdx.length - 2] : -1;
-  if (sepIdx.length === 1) {
-    const below = tail.slice(sepIdx[0] + 1);
-    if (!below.some((line) => /[❯›]/.test(line) || isMenuFooterRow(line))) {
-      const bottom = lines.length - tail.length + sepIdx[0];
-      for (let i = bottom - 1; i >= 0; i--) {
-        if (!isSep(lines[i])) continue;
-        // A composer scrolled past its ❯ row opens onto the end of its draft,
-        // not the caret; its own top rule names it.
-        if (COMPOSER_CARET_ROW.test(lines[i + 1] ?? "") || CLAUDE_COMPOSER_SCROLLED_ABOVE.test(lines[i])) { rows = lines; boxTop = i; }
-        break;
-      }
-    }
-  }
-  if (boxTop >= 0) {
-    // Input box: take the box body AND everything below the box (the footer).
-    // The footer is where Claude Code renders "esc to interrupt" while it is
-    // generating — and the input box (❯) stays visible the whole time for
-    // type-ahead. Slicing to `bot` (box body only) hid that marker, so a busy
-    // agent showing its input box was misclassified "idle" and we pasted into
-    // it; the queued text never submitted, never acked, and retried forever.
-    // Nothing but the live footer renders below the box, so this can't pull in
-    // scrollback (the reason the region is narrowed in the first place).
-    const top = boxTop;
-    // Claude Code v2.1.270 stopped printing "esc to interrupt" in that footer.
-    // The running turn's only marker is now its own status line, rendered
-    // above the box ("✶ Perambulating… (50s · ↓ 161 tokens)"). Carry that line
-    // in from anywhere below the newest transcript item (⏺): Claude Code renders
-    // queued messages, a "⎿ Tip:" line and notices like "✔ Update installed"
-    // between the two, and reading only the nearest line classified a busy pane
-    // idle, which licensed a second write of a message the agent had queued
-    // (2026-09-29, jx74ek4). It cannot be scrollback: the finished form reads
-    // differently, and everything above the newest ⏺ is left out.
-    let status: string[] = [];
-    for (let i = top - 1; i >= 0 && !/^⏺/.test(rows[i]); i--) {
-      if (CLAUDE_TURN_STATUS_LINE.test(rows[i])) { status = [rows[i]]; break; }
-    }
-    // The box's top rule stays in the region: it is how the classifier tells
-    // the composer row ("❯ 5) …", a typed draft) from a dialog's cursor row
-    // (isComposerRow).
-    return [...status, ...rows.slice(top)].join("\n");
-  }
-  if (sepIdx.length === 1) {
-    // Modal or busy indicator: one separator, content lives below it. The
-    // rule stays in, as for a box (isComposerRow).
-    return tail.slice(sepIdx[0]).join("\n");
-  }
-  // No separators visible — could be spinner-only or unusual UI. Use a tight tail
-  // (5 lines) so transcript text from older turns can't reach the classifier.
-  return tail.slice(-5).join("\n");
-}
-
 // Every tmux launch types `env -u CLAUDECODE … <agent> …` into a fresh shell,
 // so pane content ABOVE that echoed command is shell-startup noise, not agent
 // output. On a machine whose rc files print errors at startup (e.g. a bash
@@ -17295,7 +17209,8 @@ export function panePresenceFromProcesses(panePids: number[], procs: ProcRow[]):
     const roots = procs.filter(row => row.pid === pid);
     if (roots.length !== 1) { unknown = true; continue; }
     const tree = [roots[0], ...descendantRows(procs, pid)];
-    if (tree.some(row => isRecognizedAgentComm(row.command.trim().split(/\s+/)[0] ?? ""))) return "live";
+    const runsAgent = ([bin = "", script = ""]: string[]) => isRecognizedAgentComm(bin) || (/^(?:.*\/|-)?(?:ba|z|da|k|fi)?sh$/.test(bin) && agentBinaryFromPsRow("", script) !== null); // a wrapper script shows as `/bin/bash /path/to/claude`
+    if (tree.some(row => runsAgent(row.command.trim().split(/\s+/)))) return "live";
   }
   return unknown ? "unverifiable" : "exited";
 }
@@ -18003,6 +17918,7 @@ export type TmuxSubmitVerifyIO = {
   // length of a turn; other clients spin a glyph there. Only ever read as a
   // change from what the title said before the paste.
   paneTitle?: () => Promise<string | null>;
+  agentGone?: () => Promise<boolean>; // the process table shows no agent left in the pane
 };
 
 // Which source proved the submit. The loop asks them cheapest first — the pane
@@ -18097,7 +18013,9 @@ export async function verifyTmuxSubmitAfterPaste(
   io: TmuxSubmitVerifyIO,
   opts: TmuxSubmitVerifyOpts,
 ): Promise<TmuxSubmitVerifyResult> {
-  const result = await runTmuxSubmitVerify(io, opts);
+  let result = await runTmuxSubmitVerify(io, opts);
+  // A bare shell can look like a turn or a composer (a ❯ theme), so ask the processes before calling it delivered.
+  if ((result.outcome === "delivered" || result.outcome === "agent_prompt_stalled") && await io.agentGone?.()) result = { ...result, outcome: "exited", evidence: null };
   if (opts.sessionId) {
     recordTmuxSubmitVerdict(opts.sessionId, { outcome: result.outcome, evidence: result.evidence, at: Date.now() });
   }
@@ -19167,6 +19085,7 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
         return sessionId ? turnStartedAtFor(sessionId) : null;
       },
       paneTitle: paneTitleOf,
+      agentGone: async () => authorizesTeardown(await panePresenceVerdict(target)),
     },
     {
       prePaste,
@@ -26476,7 +26395,7 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
       let reconId: string;
       let result: { sessionId: string; filePath: string };
       if (reconAgentType === "codex") {
-        ({ jsonl, sessionId: reconId } = generateCodexJsonl(data, { sessionId, cwd: reconCwd }));
+        ({ jsonl, sessionId: reconId } = generateCodexJsonl(data, { sessionId, cwd: reconCwd, modelProvider: await (await import("./codexDefaultModel.js")).codexProviderIn() }));
         result = writeCodexSession(jsonl, reconId);
       } else if (reconAgentType === "grok") {
         // grok's bundle lives under the cwd's own directory; a synthetic
@@ -26552,6 +26471,7 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
     log(`[SECURITY] Refusing native fork for ${agentType}: ${localAgentClient(agentType).forkCmd ? `malformed parent id ${JSON.stringify(forkFromSessionId.slice(0, 80))}` : "no forkCmd"}`);
     return false;
   }
+  if (agentType === "codex" && sessionFile) learnSessionFile(forkFromSessionId ?? sessionId, sessionFile = { ...sessionFile, path: await (await import("./codexRebuiltTranscript.js")).resumableCodexTranscript(sessionFile.path) });
   const jsonlPath = isStoreOwnedResume ? "" : sessionFile!.path;
   const jsonlContent = isStoreOwnedResume ? "" : readFileHeadLines(jsonlPath);
 
@@ -26632,7 +26552,7 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
     effort: opts?.effort,
     forkFromSessionId,
     stableRulesFile,
-    args: getAgentArgs(config, agentType),
+    args: [getAgentArgs(config, agentType), agentType === "codex" && (await import("./codexRebuiltTranscript.js")).rebuiltProviderFlag(jsonlPath)].filter(Boolean).join(" "),
     permFlags: getPermissionFlags(agentType, config),
   });
   if (nonClaudeResumeCmd !== null) {
@@ -26729,7 +26649,7 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
       "command not found",
       "No such file or directory",
       "Session not found",
-      "No conversation found",
+      "No conversation found", "No saved session found with ID", "Failed to resume session from",
       "is not an object",
       "ENOENT",
     ];
@@ -26791,13 +26711,14 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
           // bare-shell exit is transient (an identical resume succeeds moments later once
           // any prior holder is gone), so the delivery loop's short-cooldown retry path
           // takes over instead of locking the session for 5 minutes.
-          if (authorizesTeardown(livenessFromTmuxState(classifyTmuxLiveState(extractTmuxLiveRegion(agentPane))))) {
+          const paneState = classifyTmuxLiveState(extractTmuxLiveRegion(agentPane));
+          if (authorizesTeardown(livenessFromTmuxState(paneState))) {
             await assertResumePaneReplaceable(tmuxSession);
             logDelivery(`Auto-resume EXITED for ${shortId}: resume dropped to a bare shell, aborting (transient). Pane: ${agentPane.slice(-200)}`);
             try { await tmuxExec(["kill-session", "-t", tmuxSession]); } catch {}
             return false;
           }
-          if (promptPattern.test(agentPane) && await isTmuxAgentAlive(tmuxSession)) {
+          if (paneState !== "starting" && !(agentType === "codex" && paneState === "unknown") && promptPattern.test(agentPane) && await isTmuxAgentAlive(tmuxSession)) {
             // A bare ❯/› also renders as the cursor of a blocking selection menu (e.g. Claude's
             // "Resume from summary?" prompt). Matching that would publish a false "connected" while
             // the agent is frozen awaiting a choice. Keep polling until the menu clears. Only guard
@@ -27075,7 +26996,7 @@ async function repairAndResumeSession(
         let targetSessionId = sessionId;
 
         if (isCodexSession) {
-          ({ jsonl } = generateCodexJsonl(exportData, { sessionId, cwd: projectPath }));
+          ({ jsonl } = generateCodexJsonl(exportData, { sessionId, cwd: projectPath, modelProvider: await (await import("./codexDefaultModel.js")).codexProviderIn() }));
         } else {
           const TOKEN_BUDGET = CLAUDE_AUTO_TRIM_TARGET_TOKENS;
           tailMessages = chooseClaudeTailMessagesForTokenBudget(exportData, TOKEN_BUDGET);
@@ -27116,7 +27037,7 @@ async function repairAndResumeSession(
             log(`Repaired JSONL for ${sessionId.slice(0, 8)} (${exportData.messages.length} messages, tail=${tailMessages})`);
           }
         } else if (isCodexSession) {
-          writeCodexSession(jsonl, sessionId, "rollout");
+          writeCodexSession(jsonl, sessionId);
           log(`Wrote new Codex session file for ${sessionId.slice(0, 8)}`);
         } else {
           const { filePath: repairFilePath } = writeClaudeCodeSession(jsonl, sessionId, projectPath, await claudeProfileProjectsDir(syncServiceRef, convId));
@@ -27654,7 +27575,7 @@ async function materializeSession(
         let matFilePath: string;
         if (codex) {
           let jsonl: string;
-          ({ jsonl, sessionId } = generateCodexJsonl(exportData, { sessionId: convSessionId, cwd: projectPath }));
+          ({ jsonl, sessionId } = generateCodexJsonl(exportData, { sessionId: convSessionId, cwd: projectPath, modelProvider: await (await import("./codexDefaultModel.js")).codexProviderIn() }));
           ({ filePath: matFilePath } = writeCodexSession(jsonl, sessionId));
         } else {
           let jsonl: string;
