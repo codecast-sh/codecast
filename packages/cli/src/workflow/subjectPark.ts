@@ -30,11 +30,11 @@ export function subjectSettled(row: any): boolean {
   return !!row && !row.is_killed && RESTING.includes(row.work_state || "idle");
 }
 
-/** Whether there is anything to park: settled, and still holding a live pane. An Agent SDK session has no pane, and
- *  its daemon can only answer no-live-pane, so it is never asked. `/cli/inbox` carries that host as `claude_backend`
- *  (convex lib/sessionsTally.ts tallyInboxRows), and the server refuses the ask for one. */
+/** An SDK host can park without a terminal. Require an idle host and let the daemon
+ * recheck ownership, pending deliveries and background work before stopping it. */
 export function parkable(row: any): boolean {
-  return subjectSettled(row) && row.is_live === true && row.agent_status !== "hibernated" && row.claude_backend !== "sdk";
+  if (!subjectSettled(row) || row.is_live !== true) return false;
+  return row.claude_backend === "sdk" ? row.agent_status === "idle" : row.agent_status !== "hibernated";
 }
 
 // The daemon refuses to park a session resumed in the last ten minutes, so asking more often only adds refusals.
