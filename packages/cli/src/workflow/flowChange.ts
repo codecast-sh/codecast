@@ -38,7 +38,7 @@ import { execFileAsync } from "../proc.js";
 import { git, gitTry } from "../wipSnapshot.js";
 import { BRIEF_TREE, branchChangePaths, claimedByOtherRuns, leftOutWhy, NO_BRANCH, restoreHeld, sessionMatches, setHeldAside, UNPROVEN, type FrozenChange } from "./flowChangeFile.js";
 import { frozenUnder, readRebaseChain } from "./rebaseRecord.js";
-import { originHeld, originSupersedes, originTip } from "./originBranch.js";
+import { originHeld, originSupersedes, originTip, rewoundFrom } from "./originBranch.js";
 import { ownLinesOf } from "./ownLines.js";
 import { shippingUnpushed, unpushedCommits } from "./unpushedCommits.js";
 import { worktreeMovedWords } from "@codecast/shared/contracts/runRestart";
@@ -625,10 +625,19 @@ async function branchCarry(root: string, runDir: string, before: FrozenChange, h
   const against = `origin's ${before.branch} at ${remote.slice(0, 10)}`;
   const pushed = await pushedHeads(root, runDir, before.branch);
   if (!(await isAncestor(root, before.tip, head))) {
-    // Rebased by the run's own station, which recorded it, and origin moved since: the worktree is the change as last
-    // frozen with its work on top, so what origin lacks of both goes on origin's tip, as if it had never moved (ct-116871).
+    // Rebased by the run's own station, which recorded it, and origin moved since (ct-116871).
     const under = await frozenUnder(runDir, before.tip, head, (base, at) => isAncestor(root, base, at));
-    if (under && ![before.tip, before.remote_tip, ...pushed].includes(remote)) return branchCarry(root, runDir, before, before.tip, await workOnFreeze(root, before, under, top));
+    if (under && ![before.tip, before.remote_tip, ...pushed].includes(remote)) {
+      // Origin's tip lacks the rebase: the worktree is the change as last frozen with its work on top, so what origin
+      // lacks of both goes on origin's tip, as if the worktree had never moved.
+      if (!(await isAncestor(root, under, remote))) return branchCarry(root, runDir, before, before.tip, await workOnFreeze(root, before, under, top));
+      // Origin's tip is on the rebase too: what the worktree holds past where the two part goes straight on it. Put
+      // back on the last freeze, an edit that suits the newer main would conflict with the older one.
+      if (!(await rewoundFrom(root, before.branch, head, remote))) {
+        const met = await git(root, ["merge-base", remote, top]);
+        return { tip: met === top ? remote : await replayCarry(root, met, top, remote, against), ...seen };
+      }
+    }
     // Rewritten off the last freeze: the worktree is the change, unless origin has superseded it since. Union's PR
     // station moves the worktree onto origin's tip without a freeze; the session then rebases and pushes again from its
     // own checkout, and the worktree's copy is the stale one (ct-102179).

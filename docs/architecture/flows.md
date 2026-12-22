@@ -375,9 +375,11 @@ origin stays off, and a commit origin already has is not applied twice. A
 branch here that sits on none of those while origin moved (rebased onto newer
 work) refuses; with none recorded at all, all the branch here adds over its
 common commit with origin is the run's own. In a worktree the run's station
-rebased (`rebase.json`), a tip origin moved to since replaces the rebased copy:
-what was made on top of the rebase is put back on the last freeze, and the
-run's own unpushed work is replayed from there by the same rule (ct-116871). A
+rebased (`rebase.json`), a tip origin moved to since that lacks the rebase
+replaces the rebased copy: what was made on top of the rebase is put back on the
+last freeze, and the run's own unpushed work is replayed from there by the same
+rule. A tip pushed on top of the rebase takes what the worktree alone holds
+directly (ct-116871). A
 change frozen from a checkout carries the edits on top of each later freeze
 (`frozen_tip`, its files in `carried`, apart from `paths`). The worktree is
 read once more before the reset; a write made while the refreeze ran is carried

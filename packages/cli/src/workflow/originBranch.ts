@@ -48,18 +48,23 @@ export async function originHeld(root: string, branch: string, sha: string, tips
 }
 
 /**
+ * Whether `branch` here once stood on origin's `remote` tip or past it and now stands at `sha`: the branch was rewound
+ * on purpose (a reset dropping a commit already pushed), and origin's copy would bring back what was dropped.
+ */
+export async function rewoundFrom(root: string, branch: string, sha: string, remote: string): Promise<boolean> {
+  const stood = new Set(((await gitTry(root, ["reflog", "show", "-n", "50", "--format=%H", `refs/heads/${branch}`])) ?? "").split("\n").filter(Boolean));
+  for (const was of stood) if (was !== sha && (await isAncestor(root, remote, was).catch(() => false))) return true;
+  return false;
+}
+
+/**
  * Whether origin's `remote` tip of `branch` is a newer copy of `sha`, so taking it drops nothing only this checkout
  * has: `sha` is under it, or origin once held `sha` (a tip this checkout fetched or pushed, in its remote-tracking
  * reflog) and was rewritten past it since, by the change's author rebasing and pushing from elsewhere. Never when the
- * branch here once stood on origin's tip or past it: then `sha` is the branch rewound on purpose (a reset dropping a
- * commit already pushed), and origin's copy would bring back what was dropped. A commit the checkout lacks, or a
- * reflog git cannot read, says no.
+ * branch here was rewound off it (rewoundFrom). A commit the checkout lacks, or a reflog git cannot read, says no.
  */
 export async function originSupersedes(root: string, branch: string, sha: string, remote: string): Promise<boolean> {
-  const under = (a: string, b: string) => isAncestor(root, a, b).catch(() => false);
-  const stood = new Set(((await gitTry(root, ["reflog", "show", "-n", "50", "--format=%H", `refs/heads/${branch}`])) ?? "").split("\n").filter(Boolean));
-  for (const was of stood) if (was !== sha && (await under(remote, was))) return false;
-  return originHeld(root, branch, sha, [remote]);
+  return !(await rewoundFrom(root, branch, sha, remote)) && (await originHeld(root, branch, sha, [remote]));
 }
 
 /** A branch here holds commits origin never had: moving it to origin's tip would drop them. */
