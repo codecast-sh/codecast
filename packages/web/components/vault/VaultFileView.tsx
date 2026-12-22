@@ -4,9 +4,10 @@
 
 import { memo, Suspense, useMemo, useState } from "react";
 import { lazyNamed } from "../../lib/lazyNamed";
+import { useStalled } from "../../hooks/useStalled";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { FileQuestion, FileWarning } from "lucide-react";
-import { FileUnavailable } from "./FileUnavailable";
+import { DaemonReconnecting, FileUnavailable } from "./FileUnavailable";
 import { VAULT_MAX_PREVIEW_BYTES, vaultFileKind } from "@codecast/shared/contracts";
 import { CODE_EDITOR_MAX_BYTES } from "../../lib/code/limits";
 import { readFailureLabel, vaultAssetUrl } from "../../lib/vault/client";
@@ -120,6 +121,9 @@ export const VaultFileView = memo(function VaultFileView({ path, line }: { path:
     const timer = setInterval(() => askAgain((n) => n + 1), 400);
     return () => clearInterval(timer);
   }, [waitingForUrl, path]);
+  // No address yet, for want of a daemon or of its capability. A long wait says so and offers Retry, as a
+  // text file does; the grid opens by itself if the address still comes.
+  const [sheetStalled, retrySheet] = useStalled(isSheet && !sheetSrc, sheetKey);
   const missing = entryState === "missing";
   // A text path with nothing on disk, in a vault this machine writes: the
   // editor stays (CodeFileView opens an empty buffer under that name, created
@@ -133,6 +137,16 @@ export const VaultFileView = memo(function VaultFileView({ path, line }: { path:
 
   const assetSrc =
     endpoint && vaultId && kind === "asset" ? vaultAssetUrl(endpoint, vaultId, path) : null;
+
+  const couldNotRead = (
+    <FileUnavailable
+      path={path}
+      icon={<FileWarning className="w-8 h-8 text-sol-yellow opacity-70" />}
+      title="Couldn't read"
+      detail={failReason ?? undefined}
+      onRetry={retryRead}
+    />
+  );
 
   const renderBody = () => {
     if (tooLarge) {
@@ -160,6 +174,8 @@ export const VaultFileView = memo(function VaultFileView({ path, line }: { path:
       }
     }
     if (isSheet) {
+      if (unreachable) return couldNotRead;
+      if (sheetStalled) return <DaemonReconnecting path={path} onRetry={retrySheet} />;
       // The capability the URL carries can still be on its way; the ticker above asks again until it lands.
       return <VaultSheetView key={sheetKey} path={path} title={title} url={heldSheetUrl} endpoint={endpoint} vaultId={vaultId} size={size} onRetry={() => setSheetEpoch((n) => n + 1)} />;
     }
@@ -176,13 +192,7 @@ export const VaultFileView = memo(function VaultFileView({ path, line }: { path:
       return size === 0 ? (
         <FileUnavailable path={path} icon={<FileQuestion className="w-8 h-8 text-sol-text-dim opacity-40" />} title="Empty file" />
       ) : (
-        <FileUnavailable
-          path={path}
-          icon={<FileWarning className="w-8 h-8 text-sol-yellow opacity-70" />}
-          title="Couldn't read"
-          detail={failReason ?? undefined}
-          onRetry={retryRead}
-        />
+        couldNotRead
       );
     }
     return (
