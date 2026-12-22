@@ -392,6 +392,17 @@ export async function hidingAddresses(ctx: { db: any }, emails: Iterable<string>
   return out;
 }
 
+/** Every address, lower case, that a person in `roster` who hides theirs holds: the primary and the alternates they proved.
+ *  `except` is a reader who may read their own. */
+export function hiddenAddressesOf(roster: Iterable<PersonRow & { _id?: unknown }>, except?: unknown): Set<string> {
+  const out = new Set<string>();
+  for (const p of roster) {
+    if (!p || !emailHidden(p) || (except != null && String(p._id) === String(except))) continue;
+    for (const a of [p.email, ...(p.alternate_emails ?? [])]) if (a?.trim()) out.add(a.trim().toLowerCase());
+  }
+  return out;
+}
+
 /** A login on a shared account (a pool share), as this reader may read it. When the sharer hides their address and the
  *  reader may not read it, every login that is an address (their own, another of theirs, a `+` alias, a work address)
  *  reads as the person's name, and so does the profile name a machine derives from their own address (the part before

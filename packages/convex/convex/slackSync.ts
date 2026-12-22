@@ -41,7 +41,7 @@ import {
   wakeMentionedParties,
 } from "./chat";
 import { externalAuthorValidator } from "./lib/externalAuthor";
-import { emailHidden, hidingAddresses, personNameFor, personNamer } from "./lib/personNaming";
+import { emailHidden, hiddenAddressesOf, hidingAddresses, personNameFor, personNamer } from "./lib/personNaming";
 import { chatAttachmentValidator, type ChatAttachment } from "./lib/chatAttachment";
 import { mirrorFiles, recoverLinkedFiles, slackFileLinkLines } from "./lib/slackFiles";
 import { slackApi } from "./lib/slackApi";
@@ -237,20 +237,17 @@ async function slackUserRow(ctx: ReadCtx, workspace: string, user: string): Prom
 async function teammateByEmail(ctx: ReadCtx, teamId: Id<"teams">, email: string | undefined): Promise<Id<"users"> | null> {
   if (!email) return null;
   const lower = email.trim().toLowerCase();
-  const candidates = await ctx.db
-    .query("users")
-    .withIndex("email", (q: any) => q.eq("email", lower))
-    .collect();
+  // The team's own people, by the address they signed up with or one they proved since, in whatever case it was kept.
+  const candidates = (await teamRoster(ctx, teamId)).filter((u) => [u.email, ...(u.alternate_emails ?? [])].some((a) => a?.trim().toLowerCase() === lower));
   const verified = [];
   for (const user of candidates) {
     if (user.is_bot) continue;
     const accounts = typeof user.emailVerificationTime === "number" ? [] : await ctx.db.query("authAccounts")
       .withIndex("userIdAndProvider", (q) => q.eq("userId", user._id)).collect();
-    if (typeof user.emailVerificationTime === "number" || accounts.some((account) =>
+    if (typeof user.emailVerificationTime === "number" || user.email?.trim().toLowerCase() !== lower || accounts.some((account) =>
       account.emailVerified?.trim().toLowerCase() === lower)) verified.push(user);
   }
-  if (verified.length !== 1) return null;
-  return await isTeamMember(ctx as any, verified[0]._id, teamId) ? verified[0]._id : null;
+  return verified.length === 1 ? verified[0]._id : null;
 }
 
 // The bridge identity a workspace speaks through. Minted once per installation
@@ -1597,7 +1594,8 @@ export const listSlackPeople = query({
     const people = [];
     const namer = personNamer(ctx, userId);
     const live = rows.filter((r) => !r.is_bot && !r.deleted);
-    const hiding = await hidingAddresses(ctx, live.filter((r) => !r.codecast_user_id).map((r) => r.email).filter((e: unknown): e is string => !!e));
+    const hiding = hiddenAddressesOf(await teamRoster(ctx, args.team_id), userId);
+    for (const e of await hidingAddresses(ctx, live.filter((r) => !r.codecast_user_id).map((r) => r.email).filter((x: unknown): x is string => !!x))) hiding.add(e.trim().toLowerCase());
     for (const r of live) {
       const teammate = r.codecast_user_id ? await ctx.db.get(r.codecast_user_id) : null;
       people.push({
@@ -1607,7 +1605,7 @@ export const listSlackPeople = query({
         real_name: r.real_name ?? null,
         avatar_url: r.avatar_url ?? null,
         // Slack's own directory address, withheld when the teammate it is linked to hides theirs, and when it is an address of a codecast account that hides it though the Slack person is not linked.
-        email: teammate ? (emailHidden(teammate) && String(teammate._id) !== String(userId) ? null : r.email ?? null) : r.email && !hiding.has(r.email) ? r.email : null,
+        email: (teammate && emailHidden(teammate) && String(teammate._id) !== String(userId)) || (r.email && hiding.has(r.email.trim().toLowerCase())) ? null : r.email ?? null,
         codecast_user_id: r.codecast_user_id ?? null,
         codecast_user_name: teammate ? await namer.name(teammate) : null,
         mapped_by: r.mapped_by ?? null,
@@ -2974,7 +2972,8 @@ export const pushContext = internalQuery({
     // reads as a name in Slack instead of a broken token.
     for (const written of extractMentionHandles(message.content)) {
       if (handleToSlack[written]) continue;
-      const person = await slackPersonForHandle(ctx, link.workspace_id, written);
+      const rosterTeam = (await ctx.db.get(link.installation_id))?.team_id;
+      const person = await slackPersonForHandle(ctx, link.workspace_id, written, rosterTeam ? await teamRoster(ctx, rosterTeam) : []);
       if (person) handleToSlack[written] = person.slack_user_id;
     }
     let via: string | null = null;
