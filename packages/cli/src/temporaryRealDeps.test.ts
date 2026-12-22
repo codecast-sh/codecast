@@ -139,3 +139,50 @@ describe.skipIf(process.getuid?.() === 0)("a Claude config dir that cannot be re
     expect(await deps.files.isRunning("12345678-1234-4234-8234-123456789012")).toBe(false);
   }, LIMIT);
 });
+
+describe("a Claude run by another user (root, sudo, a shared HOME)", () => {
+  const id = "22222222-3333-4444-8555-666666666666";
+  /** The registration Claude writes for pid `pid`, the signal `process.kill(pid, 0)` meets as `code`, and the session's file with the link this machine proved. */
+  async function removeWith(pid: number, code: "EPERM" | "ESRCH") {
+    const dir = path.join(process.env.HOME!, ".claude");
+    const file = path.join(dir, "projects", "p", `${id}.jsonl`);
+    fs.mkdirSync(path.join(dir, "sessions"), { recursive: true });
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(path.join(dir, "sessions", `${pid}.json`), JSON.stringify({ pid, sessionId: id, procStart: "123" }));
+    fs.writeFileSync(file, "{}\n");
+    const old = new Date(Date.now() - 3_600_000);
+    fs.utimesSync(file, old, old);
+    fs.writeFileSync(path.join(isolated.dir, "conversations.json"), JSON.stringify({ [id]: "conv-purged" }));
+    const { recordProvenLink, flushProvenLinks, resetProvenLinks } = await import("./provenLinks.js");
+    resetProvenLinks();
+    recordProvenLink(id, "conv-purged");
+    flushProvenLinks();
+    const realKill = process.kill;
+    // No process is signalled: the call for this pid answers as the system does for a process of another user, or for none.
+    process.kill = ((p: number, sig?: string | number) => {
+      if (p !== pid) return realKill.call(process, p, sig as number);
+      throw Object.assign(new Error(code), { code });
+    }) as typeof process.kill;
+    try {
+      const deps = await realCleanupDeps({ psLines: async () => "", lsof: async () => ({ code: 1, stdout: "", stderr: "" }) });
+      const { createRemover } = await import("./temporaryLocalFiles.js");
+      const out = await createRemover({ ...deps.files, codexHome: () => path.join(scratch, "no-codex") }).remove(id, { conversation_id: "conv-purged", expired_at: Date.now() - 1_800_000, last_message_at: Date.now() - 3_600_000 });
+      return { out, file, exists: fs.existsSync(file) };
+    } finally {
+      process.kill = realKill;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  test("a process the daemon may not signal (EPERM) is a running session: the cleanup keeps the file", async () => {
+    const { out, exists } = await removeWith(424242, "EPERM");
+    expect(exists).toBe(true);
+    expect(out.every((o) => o.action !== "deleted")).toBe(true);
+  }, LIMIT);
+
+  test("the same registration of a process that is gone (ESRCH) does not hold it: the file goes", async () => {
+    const { out, exists } = await removeWith(424243, "ESRCH");
+    expect(out).toContainEqual(expect.objectContaining({ agent: "claude", action: "deleted" }));
+    expect(exists).toBe(false);
+  }, LIMIT);
+});
