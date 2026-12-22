@@ -9,7 +9,6 @@ import {
   AGENT_PICKER_OPTIONS,
   agentDisplayName,
   isPinnableAgentId,
-  launchRailOptions,
   findModelOption,
   agentSupportsExecutionTransport,
   agentSupportsFork,
@@ -25,6 +24,7 @@ import {
   type AgentClientId,
   type CapabilityKindSupport,
 } from "./agentClients";
+import { launchRailOptions } from "./modelRail";
 import { pinnedAgentIds, pinnableAgentIds, pinnedLaunchOptions, pinnedPickerOptions } from "./agentPins";
 import { CAPABILITY_KINDS, type CapabilityKind } from "./capabilities";
 

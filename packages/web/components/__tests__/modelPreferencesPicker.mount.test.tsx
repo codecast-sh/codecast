@@ -177,6 +177,55 @@ test("a dynamic client: a starred inventory model joins the head, a hidden one l
   expect(keys()).toContain("anthropic/claude-sonnet-5");
 });
 
+test("a dynamic client whose machine reported no models: a hidden catalog model is still reached from the count", () => {
+  const roster = storeState.machineRoster;
+  storeState.machineRoster = [];
+  try {
+    renderMenu({ agentType: "opencode" });
+    const first = keys().find((k) => k !== "default")!;
+    React.act(() => root!.unmount());
+    root = null;
+    prefer("opencode", { hidden: [first] });
+    renderMenu({ agentType: "opencode" });
+    expect(keys()).not.toContain(first);
+    click(document.querySelector<HTMLElement>('button[aria-label="Hidden models"]')!);
+    expect(keys()).toContain(first);
+  } finally {
+    storeState.machineRoster = roster;
+  }
+});
+
+test("a caller that is not the picker gets the catalog's head, whatever the person hid", async () => {
+  const { useDynamicModels } = await import("../../hooks/useDynamicModels");
+  prefer("opencode", { hidden: ["anthropic/claude-sonnet-5"] });
+  const seen: Record<string, string[]> = {};
+  const Probe = () => {
+    seen.plain = useDynamicModels("opencode").featured.map((m) => m.key);
+    seen.picker = useDynamicModels("opencode", null, []).featured.map((m) => m.key);
+    return null;
+  };
+  root = createRoot(document.getElementById("root")!);
+  React.act(() => root!.render(React.createElement(Probe)));
+  expect(seen.plain).toContain("anthropic/claude-sonnet-5");
+  expect(seen.picker).not.toContain("anthropic/claude-sonnet-5");
+});
+
+test("a row takes no drop from across the line under the starred models", () => {
+  prefer("claude", { starred: ["opus"] });
+  renderMenu();
+  const fire = (el: HTMLElement, type: string) => {
+    const e = new Event(type, { bubbles: true, cancelable: true });
+    Object.defineProperty(e, "dataTransfer", { value: { setData() {}, types: ["codecast/model-row"], effectAllowed: "" } });
+    Object.defineProperty(e, "clientY", { value: 0 });
+    React.act(() => { el.dispatchEvent(e); });
+    return e;
+  };
+  fire(row("haiku"), "dragstart");
+  expect(fire(row("opus"), "dragover").defaultPrevented).toBe(false);
+  expect(fire(row("sonnet"), "dragover").defaultPrevented).toBe(true);
+  fire(row("haiku"), "dragend");
+});
+
 test("a starred model the inventory no longer lists shows nothing and the preference is kept", () => {
   prefer("opencode", { starred: ["ghost/model"] });
   renderMenu({ agentType: "opencode" });

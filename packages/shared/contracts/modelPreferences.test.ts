@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { AGENT_MODEL_CONFIG, featuredModelsFor, launchRailOptions, liveRailOptions } from "./agentClients";
+import { AGENT_MODEL_CONFIG } from "./agentClients";
+import { featuredModelsFor, launchRailOptions, liveRailOptions } from "./modelRail";
 import {
   MAX_MODEL_PREFERENCE_IDS,
   applyModelPreference,
@@ -169,6 +170,18 @@ describe("editing a preference", () => {
     expect(moveModelInOrder(pref, ["a", "b"], "a", "b")).toBe(pref);
     expect(moveModelInOrder(pref, ["a", "b"], "b", null)).toBe(pref);
     expect(moveModelInOrder(pref, ["a", "b"], "zzz", "a")).toBe(pref);
+  });
+
+  it("moves a model among its own kind only: starred rows stay above the rest", () => {
+    const pref = { starred: ["a", "b"] };
+    const shown = ["a", "b", "c", "d"];
+    expect(stepModelInOrder(pref, shown, "c", -1)).toBe(pref);
+    expect(stepModelInOrder(pref, shown, "b", 1)).toBe(pref);
+    expect(moveModelInOrder(pref, shown, "d", "a")).toBe(pref);
+    expect(moveModelInOrder(pref, shown, "a", null)).toBe(pref);
+    // The end of a kind is a place in it: after the last starred row, after the last plain one.
+    expect(stepModelInOrder(pref, shown, "a", 1)?.order).toEqual(["b", "a", "c", "d"]);
+    expect(stepModelInOrder(pref, shown, "c", 1)?.order).toEqual(["a", "b", "d", "c"]);
   });
 
   it("steps one place up or down, and stops at the ends", () => {

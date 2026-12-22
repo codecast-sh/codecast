@@ -12,7 +12,8 @@ import { parseStagePinRef, stagePinRowId } from "@codecast/shared/contracts/stag
 import type { InitiativeMetric } from "@codecast/shared/contracts/initiative";
 import { captureError } from "../lib/analytics";
 import type { ResourceOffloadIntent } from "@codecast/shared/contracts/resourceOffloadIntent";
-import type { ClientModelPreference, ModelPreferences, CloudPlacementProgress, RewindFilesOp, RewindStagedMark } from "@codecast/shared/contracts";
+import type { ClientModelPreference, ModelPreferences } from "@codecast/shared/contracts/modelPreferences";
+import type { CloudPlacementProgress, RewindFilesOp, RewindStagedMark } from "@codecast/shared/contracts";
 import type { RoleIcon } from "@codecast/shared/contracts/roleIcon";
 import { approvesSecretRead, cleanSecretEdit, type SecretMeta, type SecretMetaEdit } from "@codecast/shared/contracts/secrets";
 import type { AccessInput, AccessSummary } from "@codecast/shared/contracts/secretAccess";

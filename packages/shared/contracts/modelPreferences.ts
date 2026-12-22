@@ -150,6 +150,8 @@ export function toggleModelHidden(pref: ClientModelPreference | undefined, key: 
  * the keys a picker shows (`shown`, its listed order without "default"). The
  * shown order becomes the person's `order`; keys the picker does not show
  * (a model that left the inventory, a hidden one) keep their places after it.
+ * A model moves among its own kind only: starred rows always sort above the
+ * rest, so a move across that line would store an order the list never shows.
  */
 export function moveModelInOrder(
   pref: ClientModelPreference | undefined,
@@ -158,6 +160,10 @@ export function moveModelInOrder(
   beforeKey: string | null,
 ): ClientModelPreference | undefined {
   if (!shown.includes(key) || key === beforeKey) return pref;
+  const starred = new Set(pref?.starred ?? []);
+  const kind = shown.filter((k) => starred.has(k) === starred.has(key));
+  const end = shown[shown.indexOf(kind[kind.length - 1]) + 1] ?? null;
+  if (beforeKey !== end && (beforeKey === null || !kind.includes(beforeKey))) return pref;
   const rest = shown.filter((k) => k !== key);
   const at = beforeKey === null ? -1 : rest.indexOf(beforeKey);
   const next = at < 0 ? [...rest, key] : [...rest.slice(0, at), key, ...rest.slice(at)];

@@ -5,14 +5,14 @@
 // sees the same input on both. Relative imports only: the phone reaches this file.
 
 import { useCallback, useMemo } from "react";
+import { modelAgentKey } from "@codecast/shared/contracts";
 import {
-  modelAgentKey,
   moveModelInOrder,
   stepModelInOrder,
   toggleModelHidden,
   toggleModelStar,
   type ClientModelPreference,
-} from "@codecast/shared/contracts";
+} from "@codecast/shared/contracts/modelPreferences";
 import { useInboxStore } from "../store/inboxStore";
 
 /**

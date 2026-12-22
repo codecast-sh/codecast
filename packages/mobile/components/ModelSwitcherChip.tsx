@@ -6,7 +6,8 @@ import { Pressable,
 } from 'react-native';
 import { Text } from '@/components/Themed';
 import { Feather } from '@expo/vector-icons';
-import { AGENT_MODEL_CONFIG, cloudAgentLaunch, cloudAgentLaunchWords, launchRailOptions, liveRailOptions, modelAgentKey } from '@codecast/shared/contracts';
+import { AGENT_MODEL_CONFIG, cloudAgentLaunch, cloudAgentLaunchWords, modelAgentKey } from '@codecast/shared/contracts';
+import { launchRailOptions, liveRailOptions } from '@codecast/shared/contracts/modelRail';
 import { useDefaultModelPin, useModelPreference, modelKeepKeys } from '@codecast/web/hooks/useModelPreferences';
 import { canControlModel, commitModelChange, modelOptionKey, modelFitsAgent, effortGlyph } from '@codecast/web/lib/modelSwitch';
 import { ModelEffortSheet } from '@/components/ModelEffortSheet';

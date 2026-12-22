@@ -19,8 +19,6 @@
 
 import type { CapabilityKind } from "./capabilities";
 import type { DynamicKeyShape, ModelOption } from "./modelOptions";
-import type { ClientModelPreference } from "./modelPreferences";
-import { featuredWithPreference } from "./modelRail";
 import { ANTIGRAVITY_CLIENT } from "./antigravityClient";
 import { CLOUD_AGENT_PROVIDERS, cloudAgentLaunchModelOptions } from "./cloudAgents";
 import {
@@ -39,7 +37,6 @@ import {
   MUSE_EFFORT_LEVELS,
   isDynamicKeyOfShape,
   dynamicModelOption,
-  featuredModelOptions,
 } from "./modelOptions";
 
 /** The single named union for a supported agent client — the daemon's
@@ -222,7 +219,7 @@ export interface AgentModelConfig {
 /** The key shape a dynamic client's inventory uses, or null for a static
  *  client. `true` is the `provider/model` namespace (opencode, pi); "bare" a
  *  client's own catalog ids (antigravity's `agy models`). */
-function dynamicShape(cfg: AgentModelConfig | undefined): DynamicKeyShape | null {
+export function dynamicShape(cfg: AgentModelConfig | undefined): DynamicKeyShape | null {
   if (!cfg?.dynamic) return null;
   return cfg.dynamic === "bare" ? "bare" : "path";
 }
@@ -231,14 +228,6 @@ function dynamicShape(cfg: AgentModelConfig | undefined): DynamicKeyShape | null
 export function isDynamicKeyFor(agentType: string | undefined, key: string): boolean {
   const shape = dynamicShape(AGENT_MODEL_CONFIG[modelAgentKey(agentType)]);
   return !!shape && isDynamicKeyOfShape(key, shape);
-}
-
-/** The featured head of a dynamic client's picker from a device inventory, as
- *  the person arranged it (`pref`: modelPreferences.ts; `keep`: keys that stay). */
-export function featuredModelsFor(agentType: string | undefined, inventory: string[], pref?: ClientModelPreference | null, keep?: readonly string[]): ModelOption[] {
-  const cfg = AGENT_MODEL_CONFIG[modelAgentKey(agentType)];
-  const shape = dynamicShape(cfg);
-  return shape ? featuredWithPreference(featuredModelOptions(inventory, shape, cfg?.models ?? []), inventory, shape, cfg?.models ?? [], pref, keep) : [];
 }
 
 /** How the daemon tails a client's transcripts on disk. `json-store` is reserved
@@ -1283,7 +1272,11 @@ export function agentDisplayName(agentType: string | null | undefined): string {
   return AGENT_CLIENTS[fromConvexAgentType(agentType)].displayName;
 }
 
-export { hiddenInventoryModels, launchRailOptions, liveRailOptions, listedModels, type ModelRail } from "./modelRail";
+/** The options a picker lists: every catalog entry but the hidden ones (ModelOption.hidden).
+ *  The rails built on it, with a person's preferences applied, are in ./modelRail. */
+export function listedModels(cfg: Pick<AgentModelConfig, "models">): ModelOption[] {
+  return cfg.models.filter((m) => !m.hidden);
+}
 
 /** Web/conversation agent_type → registry client id (claude_code → claude). */
 export function modelAgentKey(agentType: string | undefined): AgentClientId {
