@@ -1843,7 +1843,7 @@ export const autoSwitchCheck = internalMutation({
     const parks = listed.blocked.filter(actable);
     // A dead login needs a switch. Leave those slots for sessions we can resume.
     const auth = parks.filter((c) => c.pending_api_error_kind === "auth");
-    const dead = !allowSwitch && splitAuthParks(auth, primary, attempts, now).dead.length;
+    const dead = allowSwitch ? 0 : splitAuthParks(auth, primary, attempts, now).dead.length;
     const candidates = dead ? parks.filter((c) => c.pending_api_error_kind !== "auth") : parks;
     const { taken, left } = capPass(await turns.candidates(ctx, candidates, args.sweep_at), MAX_REVIVE);
     const recordContinue = (rows: Doc<"conversations">[], res: RecoveryDelivery & { probe: { conversation_id: string } | null }) =>
