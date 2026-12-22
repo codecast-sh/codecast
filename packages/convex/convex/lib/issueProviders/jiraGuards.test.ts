@@ -113,7 +113,10 @@ describe("an issue created at Jira is never lost", () => {
         ?? (failing === "transitions" && call.path.endsWith("/transitions") ? { status: 503, body: {} } : undefined)
         ?? (failing === "read" && call.method === "GET" && call.path === "/rest/api/3/issue/10001" ? { status: 503, body: {} } : undefined));
       const out: any = await jiraAdapter.createIssue({}, CONN, source, fresh());
-      expect(out.issue).toMatchObject({ provider: "jira", id: sid("10001"), identifier: "ENG-7", team_key: "ENG", project_id: sid("10000"), title: "New thing" });
+      expect(out.issue).toMatchObject({ provider: "jira", id: sid("10001"), identifier: "ENG-7", team_key: "ENG", project_id: sid("10000") });
+      // A status that was not moved says so, on the task, as a refused push does. A read that failed leaves what the create returned.
+      if (failing === "transitions") expect(out.note).toContain("the status was not moved");
+      else expect(out.issue.title).toBe("New thing");
     }
   });
 

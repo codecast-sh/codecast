@@ -180,9 +180,9 @@ export async function listTransitions(conn: ProviderConn, idOrKey: string, io: J
 export const doTransition = async (conn: ProviderConn, idOrKey: string, transitionId: string, io: JiraIo = {}) =>
   call<void>(conn, "POST", `/issue/${seg(idOrKey)}/transitions`, { transition: { id: transitionId } }, io);
 
-/** Users the issue can be assigned to whose name or email matches `query`. */
-export const searchAssignable = async (conn: ProviderConn, idOrKey: string, query: string, io: JiraIo = {}) =>
-  call<any[]>(conn, "GET", `/user/assignable/search?issueKey=${encodeURIComponent(idOrKey)}&query=${encodeURIComponent(query)}&maxResults=10`, undefined, io);
+/** Users the issue (by its id) can be assigned to whose name or email matches `query`. */
+export const searchAssignable = async (conn: ProviderConn, issueId: string, query: string, io: JiraIo = {}) =>
+  call<any[]>(conn, "GET", `/user/assignable/search?issueId=${encodeURIComponent(issueId)}&query=${encodeURIComponent(query)}&maxResults=10`, undefined, io);
 
 /** The same, before an issue exists: whom the project's issues can be assigned to. */
 export const searchAssignableInProject = async (conn: ProviderConn, projectId: string, query: string, io: JiraIo = {}) =>

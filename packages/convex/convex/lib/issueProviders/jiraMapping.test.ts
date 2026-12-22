@@ -107,7 +107,7 @@ describe("a move that does not fit the workflow is not forced", () => {
 describe("a Jira id belongs to a site", () => {
   test("it is told by the host in lower case, port and all, and an id has the site it came from in front", () => {
     expect(siteKey("https://Acme.Atlassian.net/")).toBe("acme.atlassian.net");
-    expect(siteKey("https://jira.corp.example:8443/x")).toBe("jira.corp.example:8443");
+    expect(siteKey("https://jira.corp.example:8443")).toBe("jira.corp.example:8443");
     expect(siteKey("nonsense")).toBe("");
     expect(scopedId("acme.atlassian.net", 10001)).toBe("acme.atlassian.net:10001");
     expect(scopedId("acme.atlassian.net", "")).toBe("");

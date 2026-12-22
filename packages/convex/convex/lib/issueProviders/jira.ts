@@ -37,12 +37,15 @@ import { scrubEndpoint, scrubbingErrors } from "../issueEndpoint";
 import { OutboundUrlError } from "../outboundUrlGuard";
 import { MAX_PUSH_RETRIES, retryDelay } from "../pushRetry";
 import { diffAgainstTask, type NormalizedComment, type NormalizedIssue } from "../issueMapping";
+import { pushingFields } from "../pushLease";
 import { adfLoss } from "./adfLoss";
+import { adfToMarkdown } from "./adfToMarkdown";
 import * as api from "./jiraApi";
 import { markdownToAdf } from "./markdownToAdf";
 import {
   JIRA_FIELDS,
   bareId,
+  browseBase,
   canonicalDescription,
   canonicalLabels,
   canonicalTitle,
@@ -51,6 +54,7 @@ import {
   pickTransition,
   scopedId,
   siteKey,
+  textHash,
 } from "./jiraMapping";
 import type { IssueProviderAdapter, ProviderConn } from "./types";
 
@@ -121,10 +125,37 @@ async function moveStatus(conn: ProviderConn, issueId: string, wanted: string, s
   return { moved: false, note: scrubEndpoint(`${now?.key ?? "The issue"}: ${choice.why}`, conn.endpoint, [conn.token]).slice(0, 480) };
 }
 
+/** An issue that was moved to another project than the one imported is not written to, whatever the write is. */
+function assertInProject(conn: ProviderConn, head: any, ext: { project_id?: string; identifier?: string }) {
+  const now = head?.fields?.project?.id;
+  if (ext.project_id && now !== undefined && scopedId(siteOf(conn), now) !== ext.project_id) {
+    throw new Error(`${String(head?.key ?? ext.identifier ?? "The issue")} now lives in another Jira project than the one imported, so nothing was sent to it: import its new project, or move it back`);
+  }
+}
+
+/** How long a create may spend on moving the new issue and reading it back (the engine's deferral of an early delivery is 20 s). */
+export const CREATE_DEADLINE_MS = 10_000;
+
+/** What `work` gives, or a rejection once `ms` have passed. The work is not cancelled, and its late failure is not unhandled. */
+export function withDeadline<T>(work: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  work.catch(() => undefined);
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("deadline passed")), ms);
+  });
+  return Promise.race([work, late]).finally(() => clearTimeout(timer));
+}
+
+/** The note a task carries while its description is one codecast cannot write back and ours differs from Jira's. */
+const lossNote = (key: string, loss: string): string => `${key}: its description holds ${loss}, which codecast cannot write back, so the description was not sent: edit it in Jira`;
+const LOSS_NOTE = /\S+: its description holds [\s\S]*?edit it in Jira ?/;
+
 export const jiraAdapter: IssueProviderAdapter = {
   id: "jira",
   customEndpoint: true,
   keepsLocalParent: true,
+  idsSharedAcrossWorkspaces: true,
+  tracesDescription: true,
 
   async connect(ctx, scope) {
     const found = await ctx.runQuery(internal.tokenConnectors.tokenConnectionFor, {
@@ -148,8 +179,24 @@ export const jiraAdapter: IssueProviderAdapter = {
     // is left out and the task keeps what its person wrote.
     if (diff.title !== undefined && canonicalTitle(task.title ?? "") === issue.title) delete diff.title;
     if (diff.description !== undefined && canonicalDescription(task.description ?? "") === (issue.description ?? "")) delete diff.description;
+    // A description a push has in flight shows a value the read cannot judge, and one that was refused (Jira's holds what Markdown cannot
+    // carry) is still ours: while Jira's is the one we last saw there, a read brings nothing new, so ours stays. Once Jira's moves, the
+    // normal rules apply and what ours held is in the task's history.
+    if (pushingFields(task.external).has("description")) delete diff.description;
+    const seen = task.external?.seen?.description;
+    if (diff.description !== undefined && seen !== undefined && issue.seen?.description === seen) delete diff.description;
     if (diff.labels !== undefined && canonicalLabels(task.labels).slice().sort().join("\n") === canonicalLabels(issue.labels).slice().sort().join("\n")) delete diff.labels;
     return diff;
+  },
+
+  // Jira's description now stands on the task, so the two no longer differ and the note that said they do goes.
+  async afterUpdate(ctx, task, _issue, applied) {
+    if (applied.description === undefined) return;
+    const now = await ctx.db.get(task._id);
+    const note: string | undefined = now?.external?.last_error;
+    if (!note || !LOSS_NOTE.test(note)) return;
+    const rest = note.replace(LOSS_NOTE, "").trim();
+    await ctx.db.patch(task._id, { external: { ...now.external, last_error: rest || undefined } });
   },
 
   // Jira rewrites a comment we post (a one-line summary, a list as Jira writes it): the same text in its spelling is the same comment.
@@ -165,18 +212,23 @@ export const jiraAdapter: IssueProviderAdapter = {
     // One read first: where the issue lives now, its status, and the description it holds, which a push must not destroy.
     const head = await api.getIssue(conn, id, ["project", "status", "resolution", "description"]);
     const key = String(head?.key ?? ext.identifier ?? "The issue");
-    if (ext.project_id && head?.fields?.project?.id !== undefined && scopedId(siteOf(conn), head.fields.project.id) !== ext.project_id) {
-      throw new Error(`${key} now lives in another Jira project than the one imported, so nothing was sent to it: import its new project, or move it back`);
-    }
+    assertInProject(conn, head, ext);
     const notes: string[] = [];
     const fields: Record<string, unknown> = {};
+    let seen: Record<string, string> | undefined;
     if (want.has("title") && canonicalTitle(info.title)) fields.summary = canonicalTitle(info.title);
-    if (want.has("description")) {
-      // Markdown cannot say all that ADF can, and a PUT replaces the document whole: a description Jira holds that would not
-      // come back whole from Markdown (a macro, a colour, a panel) is left as it is, and the other fields still go.
-      const loss = adfLoss(head?.fields?.description);
-      if (loss) notes.push(`${key}: its description holds ${loss}, which codecast cannot write back, so the description was not sent: edit it in Jira`);
-      else fields.description = info.description.trim() ? markdownToAdf(info.description) : null;
+    // Markdown cannot say all that ADF can, and a PUT replaces the document whole: a description Jira holds that would not
+    // come back whole from Markdown (a macro, a colour, a panel) is left as it is, and the other fields still go. While ours
+    // differs from it the note stays on the task (every push says it again), and `seen` records the description Jira holds so
+    // that a read of it unchanged is not taken for an edit that replaces ours.
+    const loss = adfLoss(head?.fields?.description);
+    const jiraHolds = adfToMarkdown(head?.fields?.description);
+    const differs = canonicalDescription(info.description) !== jiraHolds;
+    if (loss && differs) {
+      notes.push(lossNote(key, loss));
+      seen = { description: textHash(jiraHolds) };
+    } else if (want.has("description") && !loss) {
+      fields.description = info.description.trim() ? markdownToAdf(info.description) : null;
     }
     if (want.has("labels")) fields.labels = canonicalLabels(info.labels);
     let wrote = false;
@@ -185,16 +237,22 @@ export const jiraAdapter: IssueProviderAdapter = {
       wrote = true;
     }
     if (want.has("assignee")) {
-      if (info.assignee_cleared) {
-        await api.assignIssue(conn, id, null);
-        wrote = true;
-      } else {
-        // Only a person whose email Jira shows can be matched. Anyone else is left as they are.
-        const account = await accountFor(conn, id, info.assignee_emails);
-        if (account) {
-          await api.assignIssue(conn, id, account);
+      try {
+        if (info.assignee_cleared) {
+          await api.assignIssue(conn, id, null);
           wrote = true;
+        } else {
+          // Only a person whose email Jira shows can be matched. Anyone else is left as they are.
+          const account = await accountFor(conn, id, info.assignee_emails);
+          if (account) {
+            await api.assignIssue(conn, id, account);
+            wrote = true;
+          }
         }
+      } catch (error) {
+        // A failure that waiting can help is thrown for the retry. One that would come back the same must not stop the status move after it, or leave the fields above written and the rest silently undone.
+        if (jiraAdapter.pushRetry!(error, 0) !== null) throw error;
+        notes.push(`${key}: the assignee was not changed (${error instanceof Error ? error.message : "Jira refused it"})`);
       }
     }
     if (want.has("status")) {
@@ -203,7 +261,7 @@ export const jiraAdapter: IssueProviderAdapter = {
       if (moved.moved) wrote = true;
     }
     const note = notes.join(" ").slice(0, 480);
-    if (note) return { pushed: true, refused: { labels: [], note: scrubEndpoint(note, conn.endpoint, [conn.token]) } };
+    if (note) return { pushed: true, refused: { labels: [], note: scrubEndpoint(note, conn.endpoint, [conn.token]) }, seen };
     return wrote ? { pushed: true } : { skipped: "nothing_to_push" };
   },
 
@@ -238,19 +296,36 @@ export const jiraAdapter: IssueProviderAdapter = {
       key: created.key,
       fields: { summary: fields.summary, labels: fields.labels ?? [], project: { id: projectId, key: source.external_key }, updated: new Date().toISOString(), status: { name: "To Do", statusCategory: { key: "new" } } },
     };
+    // One deadline over both steps: the create call is the last the engine's deferral of an early webhook waits for, and a
+    // call that outlasts it would let that delivery import the issue a second time. Past it the link is made with what the create returned.
+    const wantsMove = info.status !== "open";
+    const finish = async (): Promise<{ issue: NormalizedIssue; note?: string }> => {
+      let note: string | undefined;
+      try {
+        note = (await moveStatus(conn, String(created.id), info.status, undefined)).note;
+      } catch (error) {
+        note = scrubEndpoint(`${created.key}: the status was not moved (${error instanceof Error ? error.message : "Jira refused it"})`, conn.endpoint, [conn.token]).slice(0, 480);
+      }
+      try {
+        return { issue: normalizeJiraIssue(await api.getIssue(conn, String(created.id), JIRA_FIELDS), { site }), note };
+      } catch {
+        return { issue: normalizeJiraIssue(made, { site }), note };
+      }
+    };
     try {
-      await moveStatus(conn, String(created.id), info.status, undefined);
-      return { issue: normalizeJiraIssue(await api.getIssue(conn, String(created.id), JIRA_FIELDS), { site }) };
+      return await withDeadline(finish(), CREATE_DEADLINE_MS);
     } catch {
-      return { issue: normalizeJiraIssue(made, { site }) };
+      return { issue: normalizeJiraIssue(made, { site }), note: wantsMove ? `${created.key}: Jira was slow to answer, so the status was not confirmed` : undefined };
     }
   },
 
   async pushComment(conn, ext, text) {
     if (!ext.id || ext.gone || !text.trim()) return null;
-    const created = await api.createComment(conn, bare(conn, ext.id), markdownToAdf(text));
+    const id = bare(conn, ext.id);
+    assertInProject(conn, await api.getIssue(conn, id, ["project"]), ext);
+    const created = await api.createComment(conn, id, markdownToAdf(text));
     if (!created?.id) return null;
-    const base = conn.endpoint?.base_url;
+    const base = browseBase(conn.endpoint?.base_url);
     return { id: scopedId(siteOf(conn), created.id), ...(base ? { url: `${base}/browse/${encodeURIComponent(ext.identifier)}?focusedCommentId=${encodeURIComponent(String(created.id))}` } : {}) };
   },
 
@@ -301,17 +376,25 @@ export const jiraAdapter: IssueProviderAdapter = {
 
   // An issue moved to another project leaves the search of this one and says nothing: ask which of the issues we hold now sit
   // in a project that is not the source's (50 ids to a query, the most a page holds), and apply those as gone.
-  async afterPull(ctx, conn, source) {
+  async afterPull(ctx, conn, source, _seen, more) {
+    // Only when the pull is whole: a pull that goes on elsewhere has not said what it has read, and a failure here must not cost it its place.
+    if (more) return;
     const refs = (internal as any).kaneoWebhooks;
-    const held: Array<{ id: string; project_id?: string }> = await ctx.runQuery(refs.heldJiraBySource, { source_id: source._id });
+    const held: Array<{ id: string; project_id?: string }> = await ctx.runQuery(refs.heldJiraBySource, { source_id: source._id, round: (source as any).comment_round });
     const project = bare(conn, source.external_id);
     for (let at = 0; at < held.length; at += api.SEARCH_PAGE) {
       const chunk = held.slice(at, at + api.SEARCH_PAGE);
-      const jql = `id in (${chunk.map((h) => bare(conn, h.id)).join(",")}) AND project != ${project}`;
-      const found = await api.searchIssues(conn, jql, ["project"]);
-      for (const raw of Array.isArray(found?.issues) ? found.issues : []) {
-        const mine = chunk.find((h) => h.id === scopedId(siteOf(conn), raw.id));
-        if (mine) await ctx.runMutation(refs.markJiraGone, { source_id: source._id, issue_id: mine.id, project_id: mine.project_id });
+      try {
+        // Jira answers 400 when none of the ids exists or is visible (a chunk of issues all deleted), so a failed chunk marks nothing and the rest goes on.
+        const jql = `id in (${chunk.map((h) => bare(conn, h.id)).join(",")}) AND project != ${project}`;
+        const found = await api.searchIssues(conn, jql, ["project"]);
+        for (const raw of Array.isArray(found?.issues) ? found.issues : []) {
+          const mine = chunk.find((h) => h.id === scopedId(siteOf(conn), raw.id));
+          if (mine) await ctx.runMutation(refs.markJiraGone, { source_id: source._id, issue_id: mine.id, project_id: mine.project_id });
+        }
+      } catch (error) {
+        // Never the content of the error: it may hold the address or a message from Jira that names issues.
+        console.error(`jira afterPull ${String(source._id)}: a chunk of ${chunk.length} held issues could not be checked${error instanceof api.JiraApiError ? ` (${error.status})` : ""}`);
       }
     }
   },

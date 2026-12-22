@@ -93,6 +93,7 @@ export const normalizedIssueValidator = v.object({
   actor: v.optional(v.string()),
   deleted: v.optional(v.boolean()),
   seen: v.optional(v.record(v.string(), v.string())),
+  clears_error: v.optional(v.string()),
 });
 
 export const normalizedCommentValidator = v.object({
@@ -145,12 +146,14 @@ async function sourceFor(ctx: any, provider: string, externalId: string) {
     .first();
 }
 
-async function taskByExternal(ctx: any, provider: string, id: string) {
+/** The task a provider id names. Where one id may be held in several workspaces (Jira), the one of `workspace`, and none when it holds none. */
+async function taskByExternal(ctx: any, provider: string, id: string, workspace?: string) {
   if (!id) return null;
-  return await ctx.db
+  const rows = ctx.db
     .query("tasks")
-    .withIndex("by_external", (q: any) => q.eq("external.provider", provider).eq("external.id", id))
-    .first();
+    .withIndex("by_external", (q: any) => q.eq("external.provider", provider).eq("external.id", id));
+  if (!workspace || !adapterFor(provider as any).idsSharedAcrossWorkspaces) return await rows.first();
+  return (await rows.collect()).find((t: any) => t.workspace === workspace) ?? null;
 }
 
 /**
@@ -221,7 +224,7 @@ function externalFor(
     // it (stampPushed): an inbound proves the provider can reach us, not that
     // our write reached the provider, and wiping it here would both hide the
     // failure and cost a write on every reconcile that saw the issue.
-    last_error: prev?.last_error,
+    last_error: issue.clears_error && prev?.last_error?.includes(issue.clears_error) ? undefined : prev?.last_error,
   };
 }
 
@@ -523,7 +526,7 @@ export async function applyRemoteInner(ctx: any, args: ApplyArgs) {
   const { issue } = args;
   const now = Date.now();
   const source: SourceDoc | null = args.source_id ? await ctx.db.get(args.source_id) : null;
-  let task = await taskByExternal(ctx, issue.provider, issue.id);
+  let task = await taskByExternal(ctx, issue.provider, issue.id, source?.workspace);
   let created = false;
   let diff: TaskDiff = {};
 
@@ -679,7 +682,9 @@ async function updateTaskFromIssue(
   // the old category); the same rule every status write in tasks.ts applies.
   if (diff.status !== undefined && diff.status !== task.status) patch.status_id = undefined;
 
-  const fields = (["status", "title", "assignee", "priority"] as const).filter((f) => diff[f] !== undefined);
+  // A provider that cannot tell what a person had written in a description it replaces keeps the old text in the history.
+  const traced = adapterFor(issue.provider).tracesDescription ? (["description"] as const) : [];
+  const fields = ([...(["status", "title", "assignee", "priority"] as const), ...traced] as const).filter((f) => diff[f] !== undefined);
   await recordTaskChange(ctx, task._id, SYNC, fields.map((f): TaskFieldChange => [f, task[f], diff[f]]), now);
   await ctx.db.patch(task._id, patch);
   if (movesCriticalPath(task, patch)) await linkedTaskMoved(ctx, task, patch);
@@ -971,14 +976,17 @@ export const newTaskPushContext = internalQuery({
 });
 
 export const setTaskExternal = internalMutation({
-  args: { task_id: v.id("tasks"), issue: normalizedIssueValidator, source_id: v.id("issue_sync_sources") },
+  args: { task_id: v.id("tasks"), issue: normalizedIssueValidator, source_id: v.id("issue_sync_sources"), note: v.optional(v.string()) },
   handler: async (ctx, args) => {
     const task = await ctx.db.get(args.task_id);
     if (!task || task.external) return;
     const source = await ctx.db.get(args.source_id);
     const now = Date.now();
+    // A status the provider would not take stays ours, as after a push that was refused: the push's mark keeps a later
+    // read of the unchanged issue from moving the task back, and the note says why the two differ.
+    const refused = args.note ? { field_ts: { status: now }, last_error: args.note.slice(0, 500) } : {};
     await ctx.db.patch(args.task_id, {
-      external: externalFor(args.issue as NormalizedIssue, source as SourceDoc | null, now),
+      external: { ...externalFor(args.issue as NormalizedIssue, source as SourceDoc | null, now), ...refused },
       updated_at: now,
     });
     await history(ctx, args.task_id, "synced_to_provider", undefined, undefined, args.issue.identifier);
@@ -999,12 +1007,13 @@ export const pushNewTask = internalAction({
 
       const created = await adapterFor(source.provider).createIssue(ctx, conn, source, info);
       if ("skipped" in created) return { skipped: created.skipped };
-      const { issue } = created;
+      const { issue, note } = created;
 
       await ctx.runMutation(internal.issueSync.setTaskExternal, {
         task_id: args.task_id,
         issue,
         source_id: source._id,
+        note,
       });
       return { created: issue.identifier };
     } catch (error) {
@@ -1098,7 +1107,7 @@ async function pullSource(ctx: any, source: any, since?: number, resume: PullRes
       applyIssue,
     );
     await linkPending();
-    await adapter.afterPull?.(ctx, conn, source, seen);
+    await adapter.afterPull?.(ctx, conn, source, seen, !!next);
     return { applied, ...(next ? { next } : {}) };
   } catch (error) {
     // The token and a custom endpoint's address and headers never reach last_error (S11); an error with nothing to take out is rethrown as it was.

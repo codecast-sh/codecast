@@ -17,6 +17,23 @@ import type { NormalizedComment, NormalizedIssue } from "../issueMapping";
 import { adfToMarkdown } from "./adfToMarkdown";
 import { markdownToAdf } from "./markdownToAdf";
 
+/** A short digest of a text (53 bits, cyrb53): the task keeps it of Jira's description, and it is compared only for equality. */
+export function textHash(text: string): string {
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(16);
+}
+
+/** The note a task carries when its issue could not be read: a good read of the issue takes it away. */
+export const UNREADABLE_NOTE = "Jira says this issue is not there for this account";
+
 /** The fields a read asks Jira for, on a search and on one issue. */
 export const JIRA_FIELDS = ["summary", "description", "status", "resolution", "assignee", "labels", "updated", "created", "project", "comment"] as const;
 
@@ -29,12 +46,33 @@ export const MAX_SUMMARY_CHARS = 255;
 // engine looks a task or a comment up by provider and id alone, so an id kept bare would let one team's
 // source on one site overwrite another team's task from another. The site (host and port, lower case) is
 // part of every project, issue and comment id we store (`acme.atlassian.net:10001`) and is taken off before
-// any call to Jira or comparison with what Jira says.
+// any call to Jira or comparison with what Jira says. A site is told apart by its host, its port AND its path:
+// a token with scopes reaches Jira through `https://api.atlassian.com/ex/jira/<cloudId>`, where every
+// customer has the same host, and a proxy in front of a site may keep it under a path. The ids are cut at the
+// last colon, and a Jira id is digits, so a key with colons (a port) or slashes (a path) is safe in them.
 
-/** The site an address names: the host and port in lower case, which is what tells two Jira sites apart. */
+/** The site an address names: the host with its port, in lower case without a trailing dot, and the path with no trailing slash. */
 export function siteKey(address: string | undefined): string {
   try {
-    return new URL(String(address)).host.toLowerCase();
+    const url = new URL(String(address));
+    if (url.protocol !== "https:" && url.protocol !== "http:") return "";
+    const host = url.hostname.toLowerCase().replace(/\.+$/, "");
+    if (!host) return "";
+    return `${host}${url.port ? `:${url.port}` : ""}${url.pathname.replace(/\/+$/, "")}`;
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * The site's own address, which a person can open, from the address calls go to. A site reached under a path
+ * (a gateway, a proxy) has none that we know: the page of an issue is not at `<gateway>/browse/KEY`, so
+ * there is no link rather than a wrong one.
+ */
+export function browseBase(address: string | undefined): string {
+  try {
+    const url = new URL(String(address));
+    return (url.protocol === "https:" || url.protocol === "http:") && url.pathname.replace(/\/+$/, "") === "" ? url.origin : "";
   } catch {
     return "";
   }
@@ -186,11 +224,13 @@ export const canonicalDescription = (markdown: string): string => adfToMarkdown(
 
 /* ---------------- Normalize ---------------- */
 
-/** The site address a `self` link of Jira's own names, so the issue's page can be linked. */
+/** The address calls to the site go to, from a `self` link of Jira's own (everything before `/rest/`). */
 function siteOf(self: unknown): string {
   try {
     const url = new URL(String(self));
-    return url.protocol === "https:" || url.protocol === "http:" ? url.origin : "";
+    if (url.protocol !== "https:" && url.protocol !== "http:") return "";
+    const rest = url.pathname.indexOf("/rest/");
+    return url.origin + (rest >= 0 ? url.pathname.slice(0, rest) : "");
   } catch {
     return "";
   }
@@ -213,12 +253,15 @@ export function normalizeJiraIssue(raw: any, opts: JiraNormalizeOpts = {}): Norm
     provider: "jira",
     id: scopedId(host, raw?.id),
     identifier: key || String(raw?.id ?? ""),
-    url: site && key ? `${site}/browse/${encodeURIComponent(key)}` : "",
+    url: browseBase(site) && key ? `${browseBase(site)}/browse/${encodeURIComponent(key)}` : "",
     number: Number.isFinite(number) ? number : undefined,
     team_key: typeof f.project?.key === "string" ? f.project.key : undefined,
     project_id: f.project?.id !== undefined ? scopedId(host, f.project.id) : undefined,
     title: String(f.summary ?? ""),
     description: adfToMarkdown(f.description),
+    // What Jira holds of the description now, so a description of ours that was never sent (Jira's holds what Markdown cannot carry) is not replaced by an unchanged one.
+    seen: f.description !== undefined ? { description: textHash(adfToMarkdown(f.description)) } : undefined,
+    clears_error: UNREADABLE_NOTE,
     status: jiraStatusFor(status?.statusCategory?.key, status?.name, f.resolution?.name),
     state_name: typeof status?.name === "string" ? status.name : undefined,
     // Jira's priority is a scheme of its own per site: it is left alone both ways.

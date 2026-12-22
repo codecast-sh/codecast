@@ -39,7 +39,7 @@ describe("the requests", () => {
       "PUT /rest/api/3/issue/10001/assignee",
       "GET /rest/api/3/issue/10001/transitions?expand=transitions.fields",
       "POST /rest/api/3/issue/10001/transitions",
-      "GET /rest/api/3/user/assignable/search?issueKey=10001&query=ada%40acme.dev&maxResults=10",
+      "GET /rest/api/3/user/assignable/search?issueId=10001&query=ada%40acme.dev&maxResults=10",
       "GET /rest/api/3/project/10000",
       "GET /rest/api/3/project/search?startAt=50&maxResults=50&orderBy=name",
       "POST /rest/api/3/issue",

@@ -60,7 +60,7 @@ export async function handleJiraDelivery(ctx: any, args: JiraDelivery): Promise<
     if (siteKey(conn.endpoint?.base_url) !== site) throw new Error("This source belongs to another Jira site than the one connected: reconnect that site, or remove the source and import the project again");
     await ctx.runMutation(refs.heardFrom, { source_id: source._id });
     // A task held under another source is that source's, whatever the delivery says.
-    const held: Held = await ctx.runQuery(refs.heldJiraIssue, { issue_id: issueId });
+    const held: Held = await ctx.runQuery(refs.heldJiraIssue, { source_id: source._id, issue_id: issueId });
     if (held && held.source_id !== String(source._id)) return { skipped: "foreign_task" };
     // A delivery for an issue of another project, that we do not hold, is not this source's. (One we hold may have moved out of it.)
     if (!held && args.project !== undefined && scopedId(site, args.project) !== source.external_id) return { skipped: "other_project" };

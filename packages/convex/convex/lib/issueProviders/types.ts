@@ -91,7 +91,8 @@ export type PushOutcome =
   /** Nothing was sent, and why (a reason code the engine returns as `skipped`). */
   | { skipped: string };
 
-export type CreateOutcome = { issue: NormalizedIssue } | { skipped: string };
+/** `note`: what the create could not do after the issue existed (a status no transition reaches), kept on the task as a push's would be. */
+export type CreateOutcome = { issue: NormalizedIssue; note?: string } | { skipped: string };
 
 /** What a normalizer may be told beyond the payload: GitHub needs the repository, a comment needs its issue. */
 export type NormalizeOpts = { repo?: string; issue_id?: string; deleted?: boolean; actor?: string; now?: number };
@@ -132,6 +133,16 @@ export interface IssueProviderAdapter {
    */
   readonly keepsLocalParent?: boolean;
 
+  /**
+   * One provider id may be held by tasks of several workspaces (two teams on one Jira site, where an issue can move from
+   * one team's project to the other's). A lookup by id then picks the task of the source's workspace, and a source never
+   * writes to, or rebinds, a task of another workspace.
+   */
+  readonly idsSharedAcrossWorkspaces?: boolean;
+
+  /** A description a read replaces is recorded in the task's history with the text it replaced (a push can be refused here, so ours may never have been sent). */
+  readonly tracesDescription?: boolean;
+
   /** The credential for a call, or null when no connection serves it. A refused refresh is thrown. */
   connect(ctx: any, scope: ProviderScope): Promise<ProviderConn | null>;
 
@@ -170,7 +181,7 @@ export interface IssueProviderAdapter {
    * listed all of it, and absent otherwise. A provider whose board does not say
    * when an issue left it (Kaneo) checks the ones it holds that are missing.
    */
-  afterPull?(ctx: any, conn: ProviderConn, source: AdapterSource & { _id: Id<"issue_sync_sources"> }, seen?: string[]): Promise<void>;
+  afterPull?(ctx: any, conn: ProviderConn, source: AdapterSource & { _id: Id<"issue_sync_sources"> }, seen?: string[], more?: boolean): Promise<void>;
 
   /**
    * After an inbound read changed (or confirmed) a task we hold: `task` is the row as it was before,
