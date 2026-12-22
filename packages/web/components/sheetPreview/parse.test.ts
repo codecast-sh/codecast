@@ -28,7 +28,7 @@ describe("workbook preview", () => {
       { styles: STYLES },
     );
     const [row] = await rowsOf(bytes, "a.xlsx");
-    expect(row[0]).toBe("2024-01-06");
+    expect(row[0]).toBe("1/6/2024");
     expect(row[1]).toBe("26%");
     expect(row[2]).toBe("€1,234.50");
     expect(row[3]).toBe("6 Jan 2024");

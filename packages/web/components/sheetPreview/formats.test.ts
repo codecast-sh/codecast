@@ -75,11 +75,32 @@ describe("codes that print raw characters", () => {
 describe("dates", () => {
   test("the 1904 offset applies to dates, not to every custom format", async () => {
     const pr = '<workbookPr date1904="1"/>';
-    expect(await show([[1.5, "0.00"], [1.5, "#,##0.0"], [0, 14], [0, "yyyy-mm-dd"]], pr)).toEqual(["1.50", "1.5", "1904-01-01", "1904-01-01"]);
+    expect(await show([[1.5, "0.00"], [1.5, "#,##0.0"], [0, 14], [0, "yyyy-mm-dd"]], pr)).toEqual(["1.50", "1.5", "1/1/1904", "1904-01-01"]);
   });
 
   test("a serial before March 1900 is the day Excel shows, not the one before", async () => {
     // Excel counts a 29 February 1900 that did not exist, so its 1 to 59 are a day later than the calendar's.
-    expect(await show([[1, 14], [59, 14], [61, 14], [45297, 14]])).toEqual(["1900-01-01", "1900-02-28", "1900-03-01", "2024-01-06"]);
+    expect(await show([[1, 14], [59, 14], [61, 14], [45297, 14]])).toEqual(["1/1/1900", "2/28/1900", "3/1/1900", "1/6/2024"]);
+  });
+
+  // 45297.3965625 is 6 January 2024, 9:31:03.
+  test("a built-in date or time reads the way Excel prints it, though the file names it by number only", async () => {
+    const at = 45297.3965625;
+    expect(await show([14, 15, 16, 17, 18, 19, 20, 21, 22, 45].map((id) => [at, id]))).toEqual(["1/6/2024", "6-Jan-24", "6-Jan", "Jan-24", "9:31 AM", "9:31:03 AM", "9:31", "9:31:03", "1/6/2024 9:31", "31:03"]);
+    expect(await show([[1.24, 46], [328.7 / 86_400, 47], [328.96 / 86_400, 47]])).toEqual(["29:45:36", "05:28.7", "05:29.0"]);
+  });
+
+  test("a date code of the file's own is followed as written, the ones close to the sheet's date included", async () => {
+    expect(await show([[45297, "yy-mm-dd"], [45297, "yyyy-m-d"], [45297, "dd/mm/yyyy"], [0.3965625, "h:mm"], [1.24, "[h]:mm"]])).toEqual(["24-01-06", "2024-1-6", "06/01/2024", "9:31", "29:45"]);
+  });
+
+  test("a date Excel has no day for keeps the plain form", async () => {
+    expect(await show([[-0.5, 20], [2_958_466, 14]])).toEqual(["-12:00", "10000-01-01"]);
+  });
+
+  test("the editor's import still types a built-in date the sheet's one way", async () => {
+    const styles = `<styleSheet><cellXfs count="1"><xf numFmtId="14"/></cellXfs></styleSheet>`;
+    const [table] = await readXlsx(workbookOf([{ name: "S", xml: `<sheetData><row r="1"><c r="A1" s="0"><v>45297</v></c></row></sheetData>` }], { styles }));
+    expect(table.grid[0][0]).toBe("2024-01-06");
   });
 });

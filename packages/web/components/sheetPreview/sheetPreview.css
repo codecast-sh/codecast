@@ -10,6 +10,9 @@
   font-variant-numeric: tabular-nums;
   color: var(--sol-text);
 }
+.sheet-preview-frame { position: relative; }
+/* Columns continue past this edge; the scrollbar that would say so is often hidden. */
+.sheet-preview-frame[data-more-right]::after { content: ""; position: absolute; inset: 0 var(--sp-bar-x, 0) var(--sp-bar-y, 0) auto; width: 28px; z-index: 5; pointer-events: none; background: linear-gradient(to right, transparent, var(--sp-bg)); }
 .sheet-preview-scroll { position: relative; overflow: auto; background: var(--sp-bg); outline: none; overscroll-behavior: contain; }
 .sheet-preview-scroll:focus-visible { box-shadow: inset 0 0 0 1px var(--sp-sel); }
 .sheet-preview-table { border-collapse: separate; border-spacing: 0; table-layout: fixed; }
@@ -34,5 +37,5 @@
 .sheet-preview-table tr.sp-gap td { padding: 0; border: 0; background: transparent; height: auto; }
 .sheet-preview-tabs { display: flex; gap: 2px; padding: 4px; overflow-x: auto; border-top: 1px solid var(--sp-line); background: var(--sp-head-bg); }
 .sheet-preview-tabs button { height: 24px; padding: 0 10px; border-radius: 6px; font-size: 12px; white-space: nowrap; color: var(--sol-text-muted); }
-.sheet-preview-tabs button:hover { background: var(--sol-bg-alt); color: var(--sol-text); }
-.sheet-preview-tabs button[aria-selected="true"] { background: var(--sol-bg-alt); color: var(--sol-text); font-weight: 600; }
+.sheet-preview-tabs button:hover { background: color-mix(in srgb, var(--sol-text) 7%, var(--sp-head-bg)); color: var(--sol-text); }
+.sheet-preview-tabs button[aria-selected="true"] { background: color-mix(in srgb, var(--sol-text) 16%, var(--sp-head-bg)); color: var(--sol-text); font-weight: 600; }
