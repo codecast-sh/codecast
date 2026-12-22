@@ -163,7 +163,7 @@ describe("a running session is never touched", () => {
     transcript();
     const asked: string[] = [];
     await remove(ID, { isRunning: (id) => (asked.push(id), false) });
-    expect(asked).toEqual([ID]);
+    expect(asked).toEqual([ID, ID]); // once before anything is decided, once after lsof
   });
 });
 
@@ -262,6 +262,74 @@ describe("a tombstone written before the server recorded the expiry time", () =>
     expect(out).toEqual([expect.objectContaining({ agent: "claude", action: "left", reason: expect.stringContaining("expiry unknown") }), expect.objectContaining({ agent: "codex", action: "left", reason: expect.stringContaining("expiry unknown") })]);
     expect(fs.existsSync(t) && fs.existsSync(r)).toBe(true);
     expect(await createRemover(deps()).remove(ID)).toEqual(out);
+  });
+});
+
+describe("what happens while the checks run is looked at again right before the unlink", () => {
+  test("a write that lands while lsof runs keeps the file: the size and the time differ", async () => {
+    const t = transcript();
+    const out = await remove(ID, { isHeld: async (file) => { fs.appendFileSync(file, "{\"type\":\"user\"}\n"); return false; } });
+    expect(out).toEqual([expect.objectContaining({ agent: "claude", action: "busy", reason: expect.stringContaining("changed") })]);
+    expect(fs.existsSync(t)).toBe(true);
+  });
+
+  test("a touch that changes only the modified time keeps it", async () => {
+    const t = transcript();
+    const later = new Date(Date.now() - RECENT_WRITE_MS - 60_000);
+    const out = await remove(ID, { isHeld: async (file) => { fs.utimesSync(file, later, later); return false; } });
+    expect(out).toEqual([expect.objectContaining({ action: "busy" })]);
+    expect(fs.existsSync(t)).toBe(true);
+  });
+
+  test("a file swapped for another one (a new inode) keeps it, even with the same size and time", async () => {
+    const t = transcript();
+    const out = await remove(ID, { isHeld: async (file) => { const copy = `${file}.new`; fs.copyFileSync(file, copy); fs.utimesSync(copy, fs.statSync(file).mtime, fs.statSync(file).mtime); fs.renameSync(copy, file); return false; } });
+    expect(out).toEqual([expect.objectContaining({ action: "busy" })]);
+    expect(fs.existsSync(t)).toBe(true);
+  });
+
+  test("a symlink put in place of the file keeps it, and its target stays", async () => {
+    const t = transcript();
+    const target = put(path.join(world.outside, "precious.jsonl"), "keep\n");
+    const out = await remove(ID, { isHeld: async (file) => { fs.rmSync(file); fs.symlinkSync(target, file); return false; } });
+    expect(out).toEqual([expect.objectContaining({ action: "busy" })]);
+    expect(fs.lstatSync(t).isSymbolicLink()).toBe(true);
+    expect(fs.readFileSync(target, "utf8")).toBe("keep\n");
+  });
+
+  test("an agent that starts while lsof runs keeps the file: the running check is asked again after it", async () => {
+    const t = transcript();
+    const r = rollout();
+    let asked = 0;
+    const out = await remove(ID, { isRunning: () => ++asked > 1 });
+    expect(out.map((o) => `${o.agent}:${o.action}`).sort()).toEqual(["claude:busy", "codex:busy"]);
+    expect(fs.existsSync(t) && fs.existsSync(r)).toBe(true);
+  });
+
+  test("a running check that fails the second time keeps the file", async () => {
+    const t = transcript();
+    let asked = 0;
+    const out = await remove(ID, { isRunning: () => { if (++asked > 1) throw new Error("ps failed"); return false; } });
+    expect(out).toEqual([expect.objectContaining({ action: "busy" })]);
+    expect(fs.existsSync(t)).toBe(true);
+  });
+
+  test("a file that is gone by then is nothing to remove, and nothing else is touched", async () => {
+    const t = transcript();
+    const other = transcript(OTHER);
+    const out = await remove(ID, { isHeld: async (file) => { fs.rmSync(file); return false; } });
+    expect(out).toEqual([]);
+    expect(fs.existsSync(t)).toBe(false);
+    expect(fs.existsSync(other)).toBe(true);
+  });
+
+  test("with nothing changed it is removed, and the order is: held, running, the same file, unlink", async () => {
+    const t = transcript();
+    const order: string[] = [];
+    const out = await remove(ID, { isRunning: () => (order.push("running"), false), isHeld: async () => (order.push("held"), false) });
+    expect(out).toEqual([expect.objectContaining({ action: "deleted" })]);
+    expect(order).toEqual(["running", "held", "running"]);
+    expect(fs.existsSync(t)).toBe(false);
   });
 });
 

@@ -127,13 +127,18 @@ function realChildDir(root: string, dir: string): boolean {
 interface FileContext {
   now: number;
   cutoff: Cutoff | null;
+  sessionId: string;
   isHeld: FileDeps["isHeld"];
+  isRunning: FileDeps["isRunning"];
 }
+
+/** What identifies a file and its last write: a different value is a different file or a write since. */
+const fingerprint = (s: fs.BigIntStats) => `${s.dev}:${s.ino}:${s.size}:${s.mtimeNs}`;
 
 /** Decide on one candidate file and remove it when it is exactly a regular file inside `root`. */
 async function removeFile(root: string, file: string, agent: Agent, ctx: FileContext): Promise<Outcome | null> {
-  let stat: fs.Stats;
-  try { stat = fs.lstatSync(file); } catch (err) { return code(err) === "ENOENT" || code(err) === "ENOTDIR" ? null : { agent, action: "refused", target: file, reason: `cannot inspect (${code(err) ?? "error"})` }; }
+  let stat: fs.BigIntStats;
+  try { stat = fs.lstatSync(file, { bigint: true }); } catch (err) { return code(err) === "ENOENT" || code(err) === "ENOTDIR" ? null : { agent, action: "refused", target: file, reason: `cannot inspect (${code(err) ?? "error"})` }; }
   if (stat.isSymbolicLink()) return { agent, action: "refused", target: file, reason: "is a symlink, never followed" };
   if (!stat.isFile()) return { agent, action: "refused", target: file, reason: "is not a regular file" };
   let real: string;
@@ -141,12 +146,21 @@ async function removeFile(root: string, file: string, agent: Agent, ctx: FileCon
   if (!within(root, real)) return { agent, action: "refused", target: file, reason: "resolves outside the agent directory" };
   if (!ctx.cutoff) return { agent, action: "left", target: file, reason: "expiry unknown, so it may hold work the server never took" };
   // The last message decides; the file's mtime counts too when a row cannot be read or dated, or no message time can be found.
-  const written = lastWorkTime(file, agent === "codex" ? "codex" : "claude", stat.mtimeMs);
+  const mtimeMs = Number(stat.mtimeNs / 1_000_000n);
+  const written = lastWorkTime(file, agent === "codex" ? "codex" : "claude", mtimeMs);
   if (written > ctx.cutoff.after) return { agent, action: "left", target: file, reason: ctx.cutoff.estimated ? "may have been written after the session expired (expiry estimated from the delete time), so it may hold work the server never took" : "written after the session expired, so it may hold work the server never took" };
-  if (ctx.now - stat.mtimeMs < RECENT_WRITE_MS) return { agent, action: "busy", target: file, reason: "written a moment ago" };
+  if (ctx.now - mtimeMs < RECENT_WRITE_MS) return { agent, action: "busy", target: file, reason: "written a moment ago" };
   if (await ctx.isHeld(file)) return { agent, action: "busy", target: file, reason: "a process holds it open, or that could not be checked" };
-  // The lstat above and this unlink are two steps: a process of the same user could swap the file for a symlink in
-  // between, and unlink removes the link itself, never its target. Nobody else can write here, so no lock is taken.
+  // lsof can take seconds, and an agent may start or write meanwhile. Ask whether one runs again, then look at the file again, and
+  // go straight to the unlink: nothing asynchronous sits between that lstat and the unlink. A failed check counts as running.
+  let running: boolean;
+  try { running = await ctx.isRunning(ctx.sessionId); } catch { running = true; }
+  if (running) return { agent, action: "busy", target: file, reason: "an agent for this session started while the file was checked" };
+  let again: fs.BigIntStats;
+  try { again = fs.lstatSync(file, { bigint: true }); } catch (err) { return code(err) === "ENOENT" || code(err) === "ENOTDIR" ? null : { agent, action: "busy", target: file, reason: `cannot inspect it again (${code(err) ?? "error"})` }; }
+  if (!again.isFile() || fingerprint(again) !== fingerprint(stat)) return { agent, action: "busy", target: file, reason: "changed while it was checked" };
+  // What is left is the gap between this lstat and the unlink itself, a few microseconds, and a process of the same user that swaps the
+  // file in it: unlink then removes whatever is at the path, never a link's target. Nobody else can write here, so no lock is taken.
   try { fs.unlinkSync(file); } catch (err) { return { agent, action: "left", target: file, reason: `could not remove (${code(err) ?? "error"})` }; }
   return { agent, action: "deleted", target: file };
 }
@@ -245,7 +259,7 @@ export function createRemover(deps: FileDeps): Remover {
       const refusedDirs = index?.refused ?? [];
       if (!claude.length && !rollouts.length && !refusedDirs.length && !opencode) return other;
       if (await deps.isRunning(sessionId)) return [...other, { agent: "unknown", action: "busy", reason: "an agent for this session runs on this machine" }];
-      const ctx: FileContext = { now: now(), cutoff: writeCutoff(info), isHeld: deps.isHeld };
+      const ctx: FileContext = { now: now(), cutoff: writeCutoff(info), sessionId, isHeld: deps.isHeld, isRunning: deps.isRunning };
       const outcomes: Outcome[] = [];
       for (const c of claude) {
         const outcome = "outcome" in c ? c.outcome : await removeFile(c.root, c.file, "claude", ctx);
