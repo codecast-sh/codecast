@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import * as proc from "./proc.js";
-import { accountLaunchFilePath, activeAccountIdentity, activeAccountSummary, deleteProfileStoreAsync, ensureProfileStoreAsync, getAccountsHeartbeatPayload, getAccountsHeartbeatPayloadAsync, invalidateAccountsCache, profileStoreDir, writeProfileStoreCredentials } from "./ccAccounts.js";
+import { refreshActiveCredential, refreshProfileCredential, accountLaunchFilePath, activeAccountIdentity, activeAccountSummary, deleteProfileStoreAsync, ensureProfileStoreAsync, getAccountsHeartbeatPayload, getAccountsHeartbeatPayloadAsync, invalidateAccountsCache, profileStoreDir, writeProfileStoreCredentials } from "./ccAccounts.js";
 
 let root: string;
 let savedEnv: Record<string, string | undefined>;
@@ -152,4 +152,87 @@ test.skipIf(process.platform !== "darwin")("a Keychain timeout never overwrites 
   await expect(ensureProfileStoreAsync("test")).rejects.toThrow("Keychain timed out");
   expect(commands).not.toHaveBeenCalled();
   expect(fs.existsSync(accountLaunchFilePath("test"))).toBe(false);
+});
+
+test.skipIf(process.platform !== "darwin")("a slow unlocked keychain saves a rotated profile in both stores", async () => {
+  const { setKeychainLockProbeForTests } = await import("./keychainLock.js");
+  process.env.CC_ACCOUNTS_FORCE_FILE = "0";
+  const security = path.join(root, "security");
+  fs.writeFileSync(security, '#!/bin/sh\nprintf "%s" "$8" > "$HOME/$6"\n', { mode: 0o755 });
+  const run = proc.execFileAsync;
+  spies.push(spyOn(proc, "execFileSync").mockImplementation(() => { throw new Error("unexpected sync write"); }));
+  spies.push(spyOn(proc, "keychainReadAsync").mockImplementation(async args =>
+    args.includes("codecast-cc-account-test") ? snapshot : credentials));
+  spies.push(spyOn(proc, "execFileAsync").mockImplementation(((file: string, args: string[], options: any) =>
+    run(path.basename(file) === "security" ? security : file, args, options)) as typeof run));
+  let exchanges = 0;
+  const fetchImpl = (async () => {
+    exchanges++;
+    return Response.json({ access_token: "new-access", refresh_token: "new-refresh", expires_in: 3600 });
+  }) as unknown as typeof fetch;
+  proc.refuseKeychainCallsWhileLocked();
+  setKeychainLockProbeForTests(() => [process.execPath, "-e", "Bun.sleepSync(2000); process.exit(0)"]);
+  try {
+    expect((await refreshProfileCredential("test", { fetchImpl })).refreshed).toBe(true);
+    expect(exchanges).toBe(1);
+    const read = (file: string) => JSON.parse(fs.readFileSync(path.join(root, file), "utf8"));
+    expect(read("codecast-cc-account-test").credentials.claudeAiOauth.refreshToken).toBe("new-refresh");
+    const store = fs.readdirSync(root).find(file => file.startsWith("Claude Code-credentials-"));
+    expect(read(store!).claudeAiOauth.refreshToken).toBe("new-refresh");
+  } finally {
+    proc.refuseKeychainCallsWhileLocked(false);
+    setKeychainLockProbeForTests(null);
+  }
+}, 30_000);
+
+test.skipIf(process.platform !== "darwin")("a refresh waits for account metadata and retries a failed save without another exchange", async () => {
+  process.env.CC_ACCOUNTS_FORCE_FILE = "0";
+  let lookupFails = true;
+  let exchanges = 0;
+  const fetchImpl = (async () => {
+    exchanges++;
+    return Response.json({ access_token: "renewed", refresh_token: "replacement", expires_in: 3600 });
+  }) as unknown as typeof fetch;
+  const sync = spyOn(proc, "execFileSync").mockImplementation(() => { throw new Error("unexpected sync read"); });
+  const reads = spyOn(proc, "keychainReadAsync").mockImplementation(async args => {
+    if (args.includes("-w")) return credentials;
+    if (lookupFails) throw Object.assign(new Error("timeout"), { code: "ETIMEDOUT" });
+    return '"acct"<blob>="original-owner"';
+  });
+  const writes: string[][] = [];
+  const save = spyOn(proc, "execFileAsync").mockImplementation((async (_file: string, args: string[]) => {
+    writes.push(args);
+    if (writes.length === 1) throw new Error("unavailable");
+    return { stdout: "", stderr: "" };
+  }) as any);
+  spies.push(sync, reads, save);
+  expect((await refreshActiveCredential({ fetchImpl })).refreshed).toBe(false);
+  expect(exchanges).toBe(0);
+  lookupFails = false;
+  expect(await refreshActiveCredential({ fetchImpl })).toMatchObject({ refreshed: false, dead: false });
+  expect((await refreshActiveCredential({ fetchImpl })).refreshed).toBe(true);
+  expect(exchanges).toBe(1);
+  expect(writes).toHaveLength(2);
+  expect(writes[1]).toEqual(writes[0]);
+  expect(writes[1]![3]).toBe("original-owner");
+  expect(JSON.parse(writes[1]![7]!).claudeAiOauth.refreshToken).toBe("replacement");
+  expect(sync).not.toHaveBeenCalled();
+});
+
+test("a partial profile save retries the launch store without spending the new token", async () => {
+  let exchanges = 0;
+  const fetchImpl = (async () => {
+    exchanges++;
+    return Response.json({ access_token: "renewed", refresh_token: "replacement", expires_in: 7200 });
+  }) as unknown as typeof fetch;
+  const store = profileStoreDir("test");
+  fs.mkdirSync(path.dirname(store), { recursive: true });
+  fs.writeFileSync(store, "blocks mkdir");
+  expect(await refreshProfileCredential("test", { fetchImpl })).toMatchObject({ refreshed: false, dead: false });
+  const saved = JSON.parse(fs.readFileSync(path.join(root, "cc-accounts", "test.json"), "utf8"));
+  expect(saved.credentials.claudeAiOauth.refreshToken).toBe("replacement");
+  fs.unlinkSync(store);
+  expect((await refreshProfileCredential("test", { fetchImpl })).refreshed).toBe(true);
+  expect(exchanges).toBe(1);
+  expect(JSON.parse(fs.readFileSync(path.join(store, ".credentials.json"), "utf8"))).toEqual(saved.credentials);
 });
