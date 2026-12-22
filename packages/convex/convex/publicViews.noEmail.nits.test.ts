@@ -59,7 +59,7 @@ describe("a found sender is compared with whitespace collapsed", () => {
 });
 
 describe("the system's own sender of a session-message", () => {
-  const SYSTEM = `<session-message from="jx12345" name="${SYSTEM_SENDER}">\nbuild is green\n</session-message>`;
+  const SYSTEM = `<session-message from="unknown" name="${SYSTEM_SENDER}">\nbuild is green\n</session-message>`;
   const PERSON = `<session-message from="jx12345" name="nora.keen">\nstatus?\n</session-message>`;
   const names = transcriptNamesOf([{ email: "nora.keen@example.dev" }]);
 
@@ -76,6 +76,18 @@ describe("the system's own sender of a session-message", () => {
   test("a user-message from a person called codecast is not exempt", () => {
     const named = transcriptNamesOf([{ email: "codecast@example.dev" }]);
     expect(publicTranscriptText(wrapped("codecast"), "shared", named)).toContain(`from="${NEUTRAL}"`);
+  });
+
+  test("a nameless person whose address starts with codecast is their label, not the system, whoever the sender id", () => {
+    const nameless = transcriptNamesOf([{ email: "codecast@example.dev" }]);
+    for (const from of ["unknown", "jx12345"]) {
+      const text = `<session-message from="${from}" name="${SYSTEM_SENDER}">\nhi\n</session-message>`;
+      const shown = publicTranscriptText(text, "shared", nameless);
+      expect(shown).toContain(`name="${NEUTRAL}"`);
+      expect(shown).not.toContain(`name="${SYSTEM_SENDER}"`);
+    }
+    // And the system's own message reads as written when no account is called that.
+    expect(publicTranscriptText(SYSTEM, "shared", names)).toBe(SYSTEM);
   });
 
   test("the strict preview reader keeps it too, and the team reads the text as stored", async () => {
