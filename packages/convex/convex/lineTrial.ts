@@ -790,17 +790,17 @@ export async function trialQuota(ctx: Ctx, project: Doc<"projects">, devices: re
   for (const device of devices) {
     const row: Doc<"devices"> | null = await ctx.db.query("devices").withIndex("by_user_device", (q: any) => q.eq("user_id", by).eq("device_id", device)).first();
     if (!row) continue;
+    const masks = await poolMasks(ctx, viewerId); // a pooled copy is named for its sharer when they hide the login
     for (const provider of providers.length ? providers : ["claude"]) {
       const accounts = provider === "codex" ? row.codex_accounts : row.cc_accounts;
       if (!accounts) continue;
       const fleet = provider === "codex" ? { email: accounts.active_email, profile: undefined as string | undefined } : fleetAccount(accounts, now);
       const profile = accounts.profiles.find((p) => (fleet.profile ? p.name === fleet.profile : !!fleet.email && p.email === fleet.email));
       const usage = profile?.usage ?? null;
-      const masks = await poolMasks(ctx, viewerId, [row]); // a pooled copy is named for its sharer when they hide the login
       out.push({
         device: row.label || device,
         provider: provider as "claude" | "codex",
-        account: ownLogin ? masks.name(profile?.name) ?? masks.email(fleet.email) ?? "unknown" : `the ${row.label || device} account`,
+        account: ownLogin ? masks.name(profile?.name, row.device_id) ?? masks.email(fleet.email) ?? "unknown" : `the ${row.label || device} account`,
         percent: worstUsagePercent(usage, now),
         windows: usage ? labeledUsageWindows(usage).map((w) => ({ label: w.label, percent: livePercent(w, now), ...(w.resets_at ? { resets_at: w.resets_at } : {}) })) : [],
         fetched_at: usage?.fetched_at ?? null,

@@ -17,6 +17,8 @@ import { query } from "./_generated/server";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import type { ChangeEntity, ChangeScope } from "./changeLog";
 import { accessStampFromDoc, authorizedFor, heldKeysFor, isUserGrant, type AccessStamp } from "./lib/accessKeys";
+import { poolMasks, type PoolMasks } from "./lib/poolLogins";
+import type { Id } from "./_generated/dataModel";
 export { accessStampFromDoc, authorizedFor, type AccessStamp };
 
 export type SyncScopeKey = string; // "user:<id>" | "team:<id>"
@@ -713,6 +715,7 @@ export async function readRangePage(
   let hasMore = rows.length > limit;
   const actions: RangeAction[] = [];
   let bytes = 0;
+  let masks: PoolMasks | undefined;
   for (let i = 0; i < page.length; i++) {
     const row = page[i];
     const pending = isLifecycleEntity(row.entity_type) ? null : await db
@@ -730,6 +733,14 @@ export async function readRangePage(
       break;
     }
     bytes += size;
+    // The account a session is pinned to is a profile named on the owner's machine: a pooled copy of a login its sharer hides reads as its label, as it does on the owner's other reads.
+    const pin = a.entity_type === "conversations" && viewer?.userId === row.access_owner ? a.patch : undefined;
+    if (pin && (typeof pin.cc_account === "string" || typeof pin.cc_account_model_pin?.profile === "string")) {
+      masks ??= await poolMasks(db, viewer!.userId as Id<"users">);
+      const held = pin.cc_account_model_pin;
+      actions.push({ ...a, patch: { ...pin, ...(typeof pin.cc_account === "string" ? { cc_account: masks.account(pin.cc_account) } : {}), ...(typeof held?.profile === "string" ? { cc_account_model_pin: { ...held, profile: masks.account(held.profile) } } : {}) } });
+      continue;
+    }
     actions.push(a);
   }
   return {

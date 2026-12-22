@@ -1,88 +1,247 @@
-// A pooled copy on a machine is signed in under the login of the person who shared it, and the copy's profile name is
-// derived from that login (pool-mia.cole). The person who draws on it reads both in the account lists, the switch
-// notice and the trial quota. When the sharer hides their address, every one of those reads goes through a PoolMasks:
-// the login and the profile name become the sharer's name (numbered when two sharers share a name), the stored
-// device row keeps the real ones for the daemon, and a switch sent back by the label resolves to them (unEmail, unName).
+// A pooled account is signed in under the login of the person who shared it, and the copy's profile name is derived from
+// that login (pool-mia.cole). The person who draws on it reads both on every screen of their own machines. When the
+// sharer hides the login, ONE builder makes the labels that stand in for them, over every machine and share the viewer
+// has, and every reader and every resolver goes through it:
+//   - a login reads as the sharer's name, a profile as `pool-<name>`, a share that is gone as "a removed shared account"
+//   - a label is never equal to a real profile name or login on any of the viewer's machines, nor to another label
+//   - a label that is sent back resolves to the stored name, an exact real name always wins over a label, and a label
+//     that now names more than one account is refused, never guessed
+// The stored device rows keep the real values for the daemon.
 import type { Doc, Id } from "../_generated/dataModel";
 import { loginFor, namerFor } from "./personNaming";
 
 type Pooled = { name?: string; email?: string; pool_share_id?: string };
 type Ctx = { db: any };
 
-export class PoolMasks {
-  private emails = new Map<string, { raw: string; label: string }>();
-  private names = new Map<string, { raw: string; label: string }>();
-  private labels = new Map<string, string>();
-  private profileLabels = new Map<string, string>();
+export const REMOVED_SHARE = "a removed shared account";
+const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const AMBIGUOUS = "That name no longer stands for one account on every machine. Open the account list again and pick the machine.";
 
-  add(rawEmail: string | undefined, rawNames: string[], label: string) {
-    if (rawEmail) this.emails.set(rawEmail.trim().toLowerCase(), { raw: rawEmail, label });
-    this.labels.set(label.toLowerCase(), rawEmail ?? "");
-    const slug = `pool-${label.toLowerCase().replace(/[^a-z0-9._-]+/g, "-")}`;
-    // One label per profile name, each unique: a machine names a second copy of the same account with a number.
-    for (const n of [...new Set(rawNames)].sort()) {
-      let shown = slug;
-      for (let k = 2; this.profileLabels.has(shown); k++) shown = `${slug}-${k}`;
-      this.names.set(n, { raw: n, label: shown });
-      this.profileLabels.set(shown, n);
+type Copy = { device: string; name: string; email?: string; shareId: string; ordinal: number };
+
+export class PoolMasks {
+  /** raw login (lower case) -> label, and label (lower case) -> raw login */
+  private loginLabel = new Map<string, string>();
+  private loginRaw = new Map<string, string>();
+  /** share id -> login label */
+  private byShare = new Map<string, string>();
+  /** `${device}\u0000${raw profile name}` -> profile label, and label -> device -> raw profile name */
+  private nameLabel = new Map<string, string>();
+  private nameRaw = new Map<string, Map<string, string>>();
+  readonly realNames = new Set<string>();
+  readonly realLogins = new Set<string>();
+
+  private readonly swap = new Map<string, string>();
+  private readonly swapRx: RegExp | null;
+
+  constructor(pairs: Array<[string, string]> = []) {
+    for (const [raw, label] of pairs) if (!this.swap.has(raw.toLowerCase())) this.swap.set(raw.toLowerCase(), label);
+    const longest = [...this.swap.keys()].sort((a, b) => b.length - a.length);
+    this.swapRx = longest.length ? new RegExp(longest.map(escape).join("|"), "gi") : null;
+  }
+
+  /** Builder use only. */
+  register(raw: { logins: Array<[string, string, string]>; names: Array<[string, string, string]> }) {
+    for (const [shareId, rawLogin, label] of raw.logins) {
+      this.byShare.set(shareId, label);
+      if (rawLogin) {
+        if (!this.loginLabel.has(rawLogin.toLowerCase())) this.loginLabel.set(rawLogin.toLowerCase(), label);
+        this.loginRaw.set(label.toLowerCase(), rawLogin);
+      }
+    }
+    for (const [device, rawName, label] of raw.names) {
+      this.nameLabel.set(`${device}\u0000${rawName}`, label);
+      const perDevice = this.nameRaw.get(label) ?? new Map<string, string>();
+      perDevice.set(device, rawName);
+      this.nameRaw.set(label, perDevice);
     }
   }
 
-  get active(): boolean { return this.emails.size > 0 || this.names.size > 0; }
+  get active(): boolean { return this.loginLabel.size > 0 || this.nameLabel.size > 0; }
+
+  /** A login as this viewer may read it. */
   email<T extends string | undefined | null>(raw: T): T {
-    return (raw ? (this.emails.get(raw.trim().toLowerCase())?.label ?? raw) : raw) as T;
+    return (raw ? (this.loginLabel.get(raw.trim().toLowerCase()) ?? raw) : raw) as T;
   }
-  name<T extends string | undefined | null>(raw: T): T {
-    return (raw ? (this.names.get(raw)?.label ?? raw) : raw) as T;
+  /** The label of one share's login, or undefined when this viewer may read it. */
+  shareLabel(shareId: string): string | undefined { return this.byShare.get(shareId); }
+  /** The login of the account a pooled copy is, by its share. */
+  login(p: Pooled): string | undefined {
+    return (p.pool_share_id && this.byShare.get(p.pool_share_id)) || (p.email ? this.email(p.email) : undefined);
   }
-  /** The real login behind a label this viewer was shown, or the value itself. */
+  /** A profile name on one of the viewer's machines (or on any of them when the machine is not known). */
+  name<T extends string | undefined | null>(raw: T, device?: string | null): T {
+    if (!raw) return raw;
+    if (device != null) return (this.nameLabel.get(`${device}\u0000${raw}`) ?? raw) as T;
+    const seen = new Set<string>();
+    for (const [k, v] of this.nameLabel) if (k.endsWith(`\u0000${raw}`)) seen.add(v);
+    return (seen.size === 1 ? [...seen][0] : raw) as T;
+  }
+  /** What a session or a review says it ran under: a profile name, a login, or free text holding either. */
+  account<T extends string | undefined | null>(raw: T, device?: string | null): T {
+    if (!raw) return raw;
+    const named = this.name(raw, device);
+    if (named !== raw) return named;
+    const login = this.email(raw);
+    return (login !== raw ? login : this.text(raw)) as T;
+  }
+  /** Free text (a recorded action, a refusal) with every real login and profile name that was masked replaced. */
+  text<T extends string | undefined | null>(s: T): T {
+    if (!s || !this.swapRx) return s;
+    return s.replace(this.swapRx, (hit) => this.swap.get(hit.toLowerCase()) ?? hit) as T;
+  }
+
+  /** The real login behind a label this viewer was shown, or the value itself. A real login always wins. */
   unEmail<T extends string | undefined>(shown: T): T {
-    return (shown ? (this.labels.get(shown.trim().toLowerCase()) || shown) : shown) as T;
+    if (!shown) return shown;
+    if (this.realLogins.has(shown.trim().toLowerCase())) return shown;
+    return (this.loginRaw.get(shown.trim().toLowerCase()) ?? shown) as T;
   }
-  unName<T extends string | undefined>(shown: T): T {
-    return (shown ? (this.profileLabels.get(shown) || shown) : shown) as T;
+  /** The real profile name behind a label, on the machine it was shown for, or the value itself. A real name always
+   *  wins. A label that no longer stands for exactly one stored name is refused. */
+  unName<T extends string | undefined>(shown: T, device?: string | null): T {
+    if (!shown || this.realNames.has(shown)) return shown;
+    const perDevice = this.nameRaw.get(shown);
+    if (!perDevice) return shown;
+    if (device != null) return (perDevice.get(device) ?? shown) as T;
+    const raws = new Set(perDevice.values());
+    if (raws.size > 1) throw new Error(AMBIGUOUS);
+    return ([...raws][0] ?? shown) as T;
   }
-  profile<P extends Pooled>(p: P): P {
+
+  /** A sign-in or token flow row: its login and profile (and a reason that quotes them) as this viewer may read them. */
+  flow<F extends { email?: string; profile?: string; reason?: string } | undefined | null>(f: F, device?: string | null): F {
+    if (!f || !this.active) return f;
+    return { ...f, ...(f.email ? { email: this.email(f.email) } : {}), ...(f.profile ? { profile: this.name(f.profile, device) } : {}), ...(f.reason ? { reason: this.text(f.reason) } : {}) };
+  }
+  profile<P extends Pooled>(p: P, device?: string | null): P {
     if (!this.active || !p.pool_share_id) return p;
-    return { ...p, ...(p.email ? { email: this.email(p.email) } : {}), ...(p.name ? { name: this.name(p.name) } : {}) };
+    const login = this.login(p);
+    return { ...p, ...(p.email ? { email: login } : {}), ...(p.name ? { name: this.name(p.name, device) } : {}) };
   }
   /** A recovery decision as stored, with its logins and profile names as this viewer may read them. */
-  decision<D extends { target_email?: string; target_name?: string; from_email?: string } | undefined | null>(d: D): D {
+  decision<D extends { target_email?: string; target_name?: string; from_email?: string } | undefined | null>(d: D, device?: string | null): D {
     if (!d || !this.active) return d;
-    return { ...d, target_email: this.email(d.target_email), target_name: this.name(d.target_name), from_email: this.email(d.from_email) };
+    return { ...d, target_email: this.email(d.target_email), target_name: this.name(d.target_name, device), from_email: this.email(d.from_email) };
   }
 }
 
-/** The masks for one viewer over the machines they draw on: one label per sharer who hides the login of a copy the
- *  viewer holds. The numbering reads every machine's copies together, so it is the same on each of them. */
-export async function poolMasks(ctx: Ctx, viewerId: Id<"users"> | null, devices: readonly Pick<Doc<"devices">, "cc_accounts">[]): Promise<PoolMasks> {
-  const masks = new PoolMasks();
-  const copies: Array<{ shareId: string; name: string; email?: string }> = [];
-  for (const d of devices) for (const p of d.cc_accounts?.profiles ?? []) if (p.pool_share_id) copies.push({ shareId: p.pool_share_id, name: p.name, email: p.email });
-  if (!copies.length || !viewerId) return masks;
+/** The masks for one viewer over ALL of their machines and every share they can see: the shares behind the copies on
+ *  their machines and the shares of their teams, so a list of the pool and a list of their accounts number alike. */
+export async function poolMasks(ctx: Ctx, viewerId: Id<"users"> | null): Promise<PoolMasks> {
+  if (!viewerId) return new PoolMasks();
+  const devices: Doc<"devices">[] = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", viewerId)).collect();
+  const rawOwners = new Map<string, Set<string>>(); // a real profile name -> the shares whose copies carry it ("" for a profile of their own)
+  const realLogins = new Set<string>();
+  const copies: Copy[] = [];
+  for (const d of devices) {
+    const perShare = new Map<string, number>();
+    const profiles = [...(d.cc_accounts?.profiles ?? [])].sort((a, b) => (a.name < b.name ? -1 : 1));
+    for (const p of profiles) {
+      const owners = rawOwners.get(p.name.toLowerCase()) ?? new Set<string>();
+      owners.add(p.pool_share_id ?? "");
+      rawOwners.set(p.name.toLowerCase(), owners);
+      if (p.email) realLogins.add(p.email.trim().toLowerCase());
+      if (!p.pool_share_id) continue;
+      const ordinal = (perShare.get(p.pool_share_id) ?? 0) + 1;
+      perShare.set(p.pool_share_id, ordinal);
+      copies.push({ device: d.device_id, name: p.name, email: p.email, shareId: p.pool_share_id, ordinal });
+    }
+    if (d.cc_accounts?.active_email) realLogins.add(d.cc_accounts.active_email.trim().toLowerCase());
+  }
+  const known = new Map<string, any>();
+  const memberships = await ctx.db.query("team_memberships").withIndex("by_user_id", (q: any) => q.eq("user_id", viewerId)).collect();
+  for (const m of memberships) for (const sh of await ctx.db.query("account_shares").withIndex("by_team", (q: any) => q.eq("team_id", m.team_id)).collect()) known.set(String(sh._id), sh);
+  for (const c of copies) if (!known.has(c.shareId)) known.set(c.shareId, await ctx.db.get(c.shareId as Id<"account_shares">).catch(() => null));
+
+  // One label per share whose login this viewer may not read. A share that is gone while its copy is still on a machine
+  // (un-shared, the daemon has not removed the copy yet) is masked too: the login is the sharer's, whoever they were.
   const namer = namerFor(ctx, viewerId);
-  const shares = new Map<string, { email: string; label: string }>();
-  for (const id of new Set(copies.map((c) => c.shareId))) {
-    const share = await ctx.db.get(id as Id<"account_shares">).catch(() => null);
-    if (!share || String(share.user_id) === String(viewerId)) continue;
-    const sharer = await ctx.db.get(share.user_id);
-    const label = await loginFor(namer, share.email, sharer);
-    if (label !== share.email) shares.set(id, { email: share.email, label });
+  type Shared = { id: string; acct: string; raw: string; base: string; order: number };
+  const shares: Shared[] = [];
+  for (const [id, share] of known) {
+    if (!share) {
+      if (copies.some((c) => c.shareId === id)) { const raw = copies.find((c) => c.shareId === id && c.email)?.email ?? ""; shares.push({ id, acct: `gone|${raw.toLowerCase() || id}`, raw, base: REMOVED_SHARE, order: Number.MAX_SAFE_INTEGER }); }
+      continue;
+    }
+    if (String(share.user_id) === String(viewerId)) continue;
+    const label = await loginFor(namer, share.email, await ctx.db.get(share.user_id));
+    if (label !== share.email) shares.push({ id, acct: `${share.user_id}|${share.email.trim().toLowerCase()}`, raw: share.email, base: label, order: share._creationTime ?? 0 });
   }
-  const count = new Map<string, number>();
-  for (const [id, share] of [...shares].sort(([a], [b]) => (a < b ? -1 : 1))) {
-    const n = (count.get(share.label) ?? 0) + 1;
-    count.set(share.label, n);
-    const label = n === 1 ? share.label : `${share.label} ${n}`;
-    masks.add(share.email, copies.filter((c) => c.shareId === id).map((c) => c.name), label);
+  if (!shares.length) return new PoolMasks();
+  shares.sort((a, b) => a.order - b.order || (a.id < b.id ? -1 : 1));
+
+  // Login labels: the sharer's name, numbered until it is free among the labels and the real logins and profile names.
+  const taken = new Set<string>([...rawOwners.keys(), ...realLogins]);
+  const loginOf = new Map<string, string>(); // share id -> label, one per account however many rows share it
+  const byAcct = new Map<string, string>();
+  for (const s of shares) {
+    if (!byAcct.has(s.acct)) {
+      let label = s.base;
+      for (let n = 2; taken.has(label.toLowerCase()); n++) label = `${s.base} ${n}`;
+      taken.add(label.toLowerCase());
+      byAcct.set(s.acct, label);
+    }
+    loginOf.set(s.id, byAcct.get(s.acct)!);
   }
+
+  // Profile labels: `pool-<name>` (what the daemon names a copy), a second copy of one share on a machine -2, free of
+  // every other profile's real name and of every label. A copy whose own name is already the label keeps it.
+  const used = new Set<string>(loginOf.values());
+  for (const l of loginOf.values()) used.add(l.toLowerCase());
+  const profileOf = new Map<string, string>(); // `${share}#${ordinal}` -> label, the same on every machine
+  const maskedShare = new Set(shares.map((s) => s.id));
+  for (const c of copies) {
+    const key = `${c.shareId}#${c.ordinal}`;
+    if (!maskedShare.has(c.shareId) || profileOf.has(key)) continue;
+    const base = `pool-${loginOf.get(c.shareId)!.toLowerCase().replace(/[^a-z0-9._-]/g, "").slice(0, 30) || "account"}${c.ordinal > 1 ? `-${c.ordinal}` : ""}`;
+    const free = (l: string) => !used.has(l) && [...(rawOwners.get(l) ?? [])].every((o) => o === c.shareId);
+    let label = base;
+    for (let n = 2; !free(label); n++) label = `${base}-${n}`;
+    used.add(label);
+    profileOf.set(key, label);
+  }
+  const labelOf = (c: Copy) => profileOf.get(`${c.shareId}#${c.ordinal}`)!;
+
+  const pairs: Array<[string, string]> = [];
+  for (const s of shares) if (s.raw) pairs.push([s.raw, loginOf.get(s.id)!]);
+  for (const c of copies) if (maskedShare.has(c.shareId)) pairs.push([c.name, labelOf(c)]);
+  const masks = new PoolMasks(pairs);
+  for (const d of devices) for (const p of d.cc_accounts?.profiles ?? []) masks.realNames.add(p.name);
+  for (const l of realLogins) masks.realLogins.add(l);
+  masks.register({
+    logins: shares.map((s) => [s.id, s.raw, loginOf.get(s.id)!] as [string, string, string]),
+    names: copies.filter((c) => maskedShare.has(c.shareId)).map((c) => [c.device, c.name, labelOf(c)] as [string, string, string]),
+  });
   return masks;
 }
 
-/** The account a run reports is the login of the machine that ran it, often an address. It goes to the person whose
- *  machine it was and to nobody else, who read "the <machine> account" instead. */
+/** What an owner's own read of a session says about the account it is pinned to: the profile name, as this viewer may
+ *  read it. Nothing for anyone else's session, whose row never holds it. */
+export async function ownerPinOverlay(ctx: Ctx, conversation: { user_id: unknown; cc_account?: string | null; cc_account_model_pin?: { profile?: string } | null }, viewerId: unknown): Promise<Record<string, unknown>> {
+  const pin = conversation.cc_account_model_pin;
+  if (viewerId == null || String(viewerId) !== String(conversation.user_id) || (!conversation.cc_account && !pin?.profile)) return {};
+  const masks = await poolMasks(ctx, viewerId as Id<"users">);
+  if (!masks.active) return {};
+  return { ...(conversation.cc_account ? { cc_account: masks.account(conversation.cc_account) } : {}), ...(pin?.profile ? { cc_account_model_pin: { ...pin, profile: masks.account(pin.profile) } } : {}) };
+}
+
+const forGetDoc = new WeakMap<object, Map<string, Promise<PoolMasks>>>();
+/** The viewer's masks once per memoized read (an inbox recompute stamps hundreds of rows). */
+export function poolMasksOnce(getDoc: { ctx?: Ctx }, viewerId: unknown): Promise<PoolMasks> {
+  const byViewer = forGetDoc.get(getDoc) ?? new Map<string, Promise<PoolMasks>>();
+  forGetDoc.set(getDoc, byViewer);
+  const key = String(viewerId);
+  if (!byViewer.has(key)) byViewer.set(key, getDoc.ctx ? poolMasks(getDoc.ctx, viewerId as Id<"users">) : Promise.resolve(new PoolMasks()));
+  return byViewer.get(key)!;
+}
+
+/** The account a run reports is the login of the machine that ran it, or a pooled copy's profile name. It goes to the
+ *  person whose machine it was and to nobody else, who read "the <machine> account" instead. For that person a pooled
+ *  copy of a login they may not read reads as its label. */
 export async function accountOfRunFor(ctx: Ctx, viewerId: Id<"users"> | null): Promise<(run: { account?: string | null; claim_device?: string | null }) => string | null> {
   const mine = new Set<string>();
   if (viewerId) for (const d of await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", viewerId)).collect()) mine.add(d.device_id);
-  return (run) => (!run.account ? null : run.claim_device && mine.has(run.claim_device) ? run.account : `the ${run.claim_device ?? "runner"} account`);
+  const masks = await poolMasks(ctx, viewerId);
+  return (run) => (!run.account ? null : run.claim_device && mine.has(run.claim_device) ? masks.account(run.account, run.claim_device) : `the ${run.claim_device ?? "runner"} account`);
 }

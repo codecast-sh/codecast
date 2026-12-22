@@ -16,7 +16,7 @@ import { mutation, query } from "./functions";
 import { requireUserOrToken } from "./lib/auth";
 import { verifyApiToken } from "./apiTokens";
 import { isTeamAdmin, isTeamMember } from "./privacy";
-import { loginFor, namerFor, personNamer } from "./lib/personNaming";
+import { personNamer } from "./lib/personNaming";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { fleetAccount, profileHasSetupToken } from "./ccAccountsShared";
 import { deviceMayHold, mayDraw } from "./accountPool";
@@ -452,7 +452,7 @@ export async function listTeamHostsFor(ctx: QueryCtx, userId: Id<"users">) {
           // The account its sessions run on (fleetAccount): a pooled copy on
           // the fleet store counts the same as a login of its own.
           claude_signed_in: !!fleet.email,
-          claude_email: m.user_id === userId ? (await poolMasks(ctx, userId, device ? [device] : [])).email(fleet.email) : undefined,
+          claude_email: m.user_id === userId ? (await poolMasks(ctx, userId)).email(fleet.email) : undefined,
           // The pooled accounts the viewer's user there holds and can switch onto.
           pool_accounts: m.user_id === userId ? await poolAccountsOf(ctx, userId, device, now) : undefined,
           // Whether any pooled account can reach the viewer's user there (a
@@ -500,14 +500,10 @@ export const list = query({
 
 /** The pooled copies a device holds that can carry a session now, by email. */
 async function poolAccountsOf(ctx: QueryCtx, userId: Id<"users">, device: Doc<"devices"> | null, now: number): Promise<string[]> {
-  const namer = namerFor(ctx, userId);
-  const labels: string[] = [];
-  for (const p of (device?.cc_accounts?.profiles ?? []).filter((p) => p.pool_share_id && p.email && !p.login_expired_at && (profileHasSetupToken(p, now) || (p.token?.expires_at ?? 0) > now))) {
-    const share = await ctx.db.get(p.pool_share_id as Id<"account_shares">).catch(() => null);
-    // A login that is the shared person's own address, once they hide it, reads as their name.
-    labels.push(await loginFor(namer, p.email!, share ? await ctx.db.get(share.user_id) : null));
-  }
-  return [...new Set(labels)].sort();
+  // A login its sharer hides reads as the label the viewer's PoolMasks gives that share, so two sharers of one name stay two rows.
+  const masks = await poolMasks(ctx, userId);
+  const copies = (device?.cc_accounts?.profiles ?? []).filter((p) => p.pool_share_id && p.email && !p.login_expired_at && (profileHasSetupToken(p, now) || (p.token?.expires_at ?? 0) > now));
+  return [...new Set(copies.map((p) => masks.login(p)!))].sort();
 }
 
 /** Some pooled account would reach this member's device on the team's
