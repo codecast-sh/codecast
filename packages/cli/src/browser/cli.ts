@@ -51,7 +51,7 @@ import { DesktopPaneUnavailable, withDesktopPanePage } from "./desktopPane.js";
 import { landingSignInNote, registerEngineCommands, useVaultSignin } from "./cliEngine.js";
 import { hideCloneControls, registerAdvancedClone } from "./advanced.js";
 import { startLocalBrowser, startManagedBrowser, stopRemoteManagedBrowser } from "./managedBrowser.js";
-import { resolveEngine } from "./engine.js";
+import { resolveEngine, setBrowserDestination } from "./engine.js";
 import { sameDocument } from "./url.js";
 import { loadSitePolicy } from "./policy.js";
 import { auditLanding, refuseNavigation } from "./siteGuard.js";
@@ -64,7 +64,8 @@ import { BROWSER_START_HELP, prepareRealBrowserStart, registerBridgeCommands, ta
 import {
   hostOwnsBrowser, selectHostBrowser, prepareHostChrome, isPaneMode, isRealMode, listRealTargets, ownedRealTab, realTabOwnership, rememberRealTab, requireRealBridge, resolveRealTarget, withRealPage, realModeHint,
 } from "./bridge/real.js";
-import { runBrowserSync, DEFAULT_SYNC_WAIT_S } from "./sync.js";
+import { DEADLINE_ENV, DEFAULT_DEADLINE_S } from "./deadline.js";
+import { runBrowserSync, parseWaitSeconds, DEFAULT_SYNC_WAIT_S } from "./sync.js";
 import { isRemoteDevice } from "../remote/device.js";
 import { buildHostsCommand } from "../hosts/cli.js";
 import { uploadOne } from "../imageCommand.js";
@@ -258,12 +259,30 @@ export function registerBrowserCommand(program: Command, deps: PublishDeps): voi
   const br = program
     .command("browser")
     .alias("br")
+    .option("--on <target>", "On a cloud box, repeat --on host for its Chrome or --on laptop for linked Chrome on each command. Use --on host sync <site> to copy that login. Page changes appear inline unless screenshots are off or you pass --no-shot.")
     .description(commandGroup("browser").description);
   // On a cloud host: the laptop's Chrome when its link is healthy, else the
   // host's own (bridge/laptopLink.ts). First, so every later hook and verb
   // sees the choice.
   br.hook("preAction", async (_br, action) => {
-    await selectHostBrowser();
+    const on = _br.opts().on as string | undefined;
+    // The engine arms its timer in the next hook. Leave the ordinary setup
+    // budget intact in addition to the wait for the laptop's answer.
+    if (action.name() === "sync" && action.parent === _br && isRemoteDevice() &&
+        _br.opts().deadline === undefined && !process.env[DEADLINE_ENV]) {
+      const wait = parseWaitSeconds(action.opts().wait);
+      if (wait !== null) _br.setOptionValue("deadline", String(DEFAULT_DEADLINE_S + wait));
+    }
+    if (on !== undefined && (action.opts().pane || action.args.includes("--pane") || action.opts().real || action.args.includes("--real"))) {
+      return die("Choose one browser destination. Use --on without --pane or --real.");
+    }
+    try {
+      const choice = await selectHostBrowser(undefined, on);
+      setBrowserDestination(on === undefined ? undefined : choice?.mode === "laptop" ? `link-${choice.bridge.port}` : "host");
+      if (choice?.mode === "laptop" && action.parent === _br && action.name() === "sync") return die("Laptop Chrome uses its own logins. Use cast browser --on host sync <site> to copy one to this box.");
+    } catch (err) {
+      return die((err as Error).message);
+    }
     // The verb directly under `browser` (`extension` for `extension status`).
     let verb = action;
     while (verb.parent && verb.parent !== _br) verb = verb.parent;
@@ -377,7 +396,7 @@ export function registerBrowserCommand(program: Command, deps: PublishDeps): voi
   br.command("sync [url]")
     .description("Carry your Chrome's current logins into the running agent browser (one site, or every site with no URL); on the cloud host it asks your laptop to carry the login over SSH")
     .option("--all", "On the cloud host: carry every site (refused while a site allowlist is active)")
-    .option("--via <device-id>", "On the cloud host: the laptop that carries it (default: your most recently seen online laptop)")
+    .option("--via <device-id>", "On the cloud host: the laptop that carries it (defaults to the linked laptop, then the most recently seen online laptop)")
     .option("--wait <seconds>", "On the cloud host: how long to wait for the laptop; 0 returns at once", String(DEFAULT_SYNC_WAIT_S))
     .action(async (url: string | undefined, o: { all?: boolean; via?: string; wait: string }) => {
       // The driver's own ensure: a stale instance.json is replaced and the

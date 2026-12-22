@@ -183,7 +183,7 @@ export interface EngineOptions {
  */
 export function engineSession(detectSessionId?: () => string | null, env: NodeJS.ProcessEnv = process.env): string {
   const key = ownerKey(detectSessionId, env);
-  return withTabName(key ? engineSessionKey(key) : "default", env[BROWSER_TAB_ENV]);
+  return withTabName(key ? engineSessionKey(key) : "default", env[BROWSER_TAB_ENV], destination);
 }
 
 /** An owner key as the engine session name: names end up in paths and process
@@ -204,6 +204,13 @@ const SESSION_KEY_MAX = 60;
  */
 export const BROWSER_TAB_ENV = "CAST_BROWSER_TAB";
 
+// Two bridges can assign the same numeric Chrome tab id. Keep their engine
+// sockets, pinned tabs and element references separate across invocations.
+let destination: string | undefined;
+export function setBrowserDestination(value?: string): void {
+  destination = value;
+}
+
 /** Between the owner part of a key and its tab name. Flattened owner keys
  *  never hold `__` (uuids and pane ids flatten to single `-`/`_` runs only
  *  from `:`/`%`, and names are sanitized to drop `_`). */
@@ -212,13 +219,19 @@ const TAB_SEPARATOR = "__";
 /** A session key with a tab name on it, kept within SESSION_KEY_MAX once a
  *  mode suffix is added; a long name is shortened with a hash so two long
  *  names never collapse into one tab. */
-export function withTabName(base: string, name: string | undefined): string {
-  const clean = (name ?? "").replace(/[^A-Za-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
+export function withTabName(base: string, name: string | undefined, target?: string): string {
+  const label = (name ?? "").replace(/[^A-Za-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
+  // A user-supplied name cannot contain an underscore after sanitizing.
+  // Reserve the route prefix even when a long tab label needs a hash.
+  const prefix = target === "host" ? "d_host-" : target ? `d_${Number(target.slice(5)).toString(36)}-` : "";
+  const clean = prefix + label;
   if (!clean) return base;
   const room = SESSION_KEY_MAX - MODE_SUFFIX_MAX - TAB_SEPARATOR.length;
   const owner = base.slice(0, room - 8);
   const left = room - owner.length;
-  const tab = clean.length <= left ? clean : `${clean.slice(0, left - 5)}-${createHash("sha1").update(clean).digest("hex").slice(0, 4)}`;
+  const tab = clean.length <= left ? clean : prefix
+    ? prefix + createHash("sha256").update(clean).digest("hex").slice(0, left - prefix.length)
+    : `${clean.slice(0, left - 5)}-${createHash("sha1").update(clean).digest("hex").slice(0, 4)}`;
   return `${owner}${TAB_SEPARATOR}${tab}`;
 }
 
