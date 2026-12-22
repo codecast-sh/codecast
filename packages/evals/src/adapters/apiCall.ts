@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -49,9 +49,23 @@ export function vaultKey(run: (args: string[]) => CastRun = runCast): string | n
   return null;
 }
 
-function keychainKey(): string | null {
-  const r = spawnSync('security', ['find-generic-password', '-s', KEY_NAME, '-w'], { encoding: 'utf8' });
-  return r.status === 0 ? r.stdout.trim() || null : null;
+/** How long the keychain read may take. A locked login keychain waits on an unlock prompt nobody may see, forever. */
+const KEYCHAIN_MS = 20_000;
+
+type KeychainRead = (cmd: string, args: string[], opts: { encoding: 'utf8'; timeout: number }) => Pick<SpawnSyncReturns<string>, 'status' | 'stdout' | 'error'>;
+
+/**
+ * The key from the macOS keychain, or null when the item is not there. A read
+ * that does not answer stops the run: falling back to the Claude Code login
+ * would send a request prod never sends, and the check's own time limit cannot
+ * fire while this synchronous read hangs.
+ */
+export function keychainKey(read: KeychainRead = spawnSync): string | null {
+  const r = read('security', ['find-generic-password', '-s', KEY_NAME, '-w'], { encoding: 'utf8', timeout: KEYCHAIN_MS });
+  if ((r.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT') {
+    throw new UsageError(`the keychain did not hand over ${KEY_NAME} within ${KEYCHAIN_MS / 1000}s: the login keychain is likely locked; log in on this Mac once, then run again`);
+  }
+  return r.status === 0 && r.stdout.trim() ? r.stdout.trim() : null;
 }
 
 /** What a script says when it cannot run without the key. */
@@ -91,8 +105,11 @@ export async function postCall(req: SurfaceRequest, run: string, apiKey: string)
   const started = Date.now();
   let status = 0;
   let data: any = null;
+  // Each try's answer and time, so a run shows rate limits and overloads its total time hides.
+  const attempts: Array<{ status: number | null; ms: number }> = [];
   for (let attempt = 0; attempt < 4; attempt++) {
     if (attempt) await new Promise((r) => setTimeout(r, 2000 * 2 ** attempt));
+    const tryStarted = Date.now();
     try {
       const res = await postMessages(req, { apiKey, signal: AbortSignal.timeout(ATTEMPT_MS) });
       status = res?.status ?? 0;
@@ -106,6 +123,7 @@ export async function postCall(req: SurfaceRequest, run: string, apiKey: string)
       status = 0;
       data = { error: { message: e instanceof Error ? e.message : String(e) } };
     }
+    attempts.push({ status: status || null, ms: Date.now() - tryStarted });
     if (status === 200 || (status !== 0 && !RETRY.has(status))) break;
   }
   const ok = status === 200;
@@ -123,6 +141,7 @@ export async function postCall(req: SurfaceRequest, run: string, apiKey: string)
         is_error: !ok,
         terminal_reason: ok ? 'completed' : 'api_error',
         ...(ok ? {} : { api_error_status: status || null }),
+        attempts,
         modelUsage: { [req.model]: { inputTokens: usage.input_tokens, outputTokens: usage.output_tokens, costUSD: costUsd } },
       },
       null,
