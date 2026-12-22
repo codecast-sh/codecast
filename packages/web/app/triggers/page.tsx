@@ -27,7 +27,7 @@ import { isTriggerFailing, isTriggerTerminal, taskDisplayTitle, groupTriggerRows
 import { TriggerRowItem, TriggerHomeHeader } from "../../components/TriggerRow";
 import { HorizonRail } from "../../components/triggers/HorizonRail";
 import { EMPTY_FILTERS, filtersActive, matchesFilters, type Filters } from "./triggerFilters";
-import { useTriggers, fetchTriggerRuns, useSyncTriggerHistory } from "../../hooks/useSyncTriggers";
+import { useTriggers, fetchTriggerRuns, isHistoryCut, useSyncTriggerHistory } from "../../hooks/useSyncTriggers";
 import { openRunInStore } from "../../components/TriggerRunHistory";
 import { SelectBox } from "../../components/ui/select-box";
 import { SegmentedToggle } from "../../components/SegmentedToggle";
@@ -457,9 +457,10 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
 
 // ── Page ──
 
-function Section({ title, count, subtitle, children, defaultOpen = true }: {
+function Section({ title, count, subtitle, children, defaultOpen = true, more = "" }: {
   title: string;
   count: number;
+  more?: string;
   subtitle?: string;
   children: React.ReactNode;
   defaultOpen?: boolean;
@@ -475,7 +476,7 @@ function Section({ title, count, subtitle, children, defaultOpen = true }: {
       >
         {open ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
         {title}
-        <span className="text-sol-text-dim/70 normal-case tracking-normal font-mono">{count}</span>
+        <span className="text-sol-text-dim/70 normal-case tracking-normal font-mono">{count}{more}</span>
         {subtitle && (
           <span className="text-sol-text-dim/60 normal-case tracking-normal font-normal ml-1">· {subtitle}</span>
         )}
@@ -659,7 +660,7 @@ function FilterBar({ filters, update, projects, hasCodex, hasEvent, shown, total
   hasCodex: boolean;
   hasEvent: boolean;
   shown: number;
-  total: number;
+  total: string;
   grouping: Grouping;
   setGrouping: (v: Grouping) => void;
 }) {
@@ -914,8 +915,10 @@ function groupByDay(tasks: TaskRow[], now: number): [string, TaskRow[]][] {
 
 const HISTORY_PAGE = 25;
 
-function HistoryBody({ tasks, now, grouping, form, setForm, deepLinkId }: {
+function HistoryBody({ tasks, more, now, grouping, form, setForm, deepLinkId }: {
   tasks: TaskRow[];
+  // "+" when the server cut the history, so these counts are a floor.
+  more: string;
   now: number;
   grouping: Grouping;
   form: RowForm;
@@ -947,10 +950,10 @@ function HistoryBody({ tasks, now, grouping, form, setForm, deepLinkId }: {
       <div className="px-4 py-2.5 border-b border-sol-border/40">
         <div className="flex items-center justify-between text-meta mb-1.5">
           <span className="text-sol-text-dim">
-            <span className="text-sol-green">{succeeded} succeeded</span>
-            {failed > 0 && <> · <span className="text-sol-red">{failed} failed</span></>}
+            <span className="text-sol-green">{succeeded}{more} succeeded</span>
+            {failed > 0 && <> · <span className="text-sol-red">{failed}{more} failed</span></>}
           </span>
-          <span className="text-sol-text-muted tabular-nums">{rate}% success</span>
+          <span className="text-sol-text-muted tabular-nums">{rate}% success{more && ` in the newest ${tasks.length}`}</span>
         </div>
         <div className="h-1.5 rounded-full bg-sol-bg-alt overflow-hidden flex">
           <div className="bg-sol-green/70 h-full transition-all" style={{ width: `${(succeeded / Math.max(tasks.length, 1)) * 100}%` }} />
@@ -1001,7 +1004,7 @@ function HistoryBody({ tasks, now, grouping, form, setForm, deepLinkId }: {
           onClick={() => setLimit((l) => l + HISTORY_PAGE)}
           className="self-start text-meta text-sol-cyan hover:underline underline-offset-2 mt-2 px-4"
         >
-          show {Math.min(HISTORY_PAGE, shown.length - limit)} more · {shown.length - limit} hidden
+          show {Math.min(HISTORY_PAGE, shown.length - limit)} more · {shown.length - limit}{more} hidden
         </button>
       )}
     </div>
@@ -1092,6 +1095,7 @@ function TriggersContent() {
     };
   }, [filtered]);
 
+  const more = useMemo(() => (isHistoryCut(tasks ?? []) ? "+" : ""), [tasks]);
   const stats = useMemo(() => computeStats(tasks ?? [], now), [tasks, now]);
   const failingActive = useMemo(
     () => (tasks ?? []).filter((t) => (t.status === "scheduled" || t.status === "running") && isTriggerFailing(t)),
@@ -1195,7 +1199,7 @@ function TriggersContent() {
               hasCodex={hasCodex}
               hasEvent={hasEvent}
               shown={filtered.length}
-              total={tasks.length}
+              total={`${tasks.length}${more}`}
               grouping={grouping}
               setGrouping={setGrouping}
             />
@@ -1214,10 +1218,11 @@ function TriggersContent() {
                 <Section
                   title="History"
                   count={history.length}
-                  subtitle={historyFailed > 0 ? `${historyFailed} failed` : "all succeeded"}
+                  more={more}
+                  subtitle={historyFailed > 0 ? `${historyFailed}${more} failed` : more ? undefined : "all succeeded"}
                   defaultOpen={active.length === 0}
                 >
-                  <HistoryBody tasks={history} now={now} grouping={grouping} form={form} setForm={setForm} deepLinkId={deepLinkId} />
+                  <HistoryBody tasks={history} more={more} now={now} grouping={grouping} form={form} setForm={setForm} deepLinkId={deepLinkId} />
                 </Section>
               </div>
             )}

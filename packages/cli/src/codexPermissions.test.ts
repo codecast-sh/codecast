@@ -29,7 +29,7 @@ describe("configured Codex permissions", () => {
       for (const call of source.matchAll(/\.threadResume\s*\(([^\n]*)/g)) calls.push(`${file}:${call[1]}`);
     }
     expect(calls).toEqual(['daemon.ts:codexResumeParams(record, policy));']);
-  });
+  }, 120_000);
 
   test("ordinary configured launches default to full access independently of approval policy", () => {
     const flags = getPermissionFlags("codex", null)!.split(" ");

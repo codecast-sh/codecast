@@ -224,7 +224,7 @@ describe("codecast's change-flow Check", () => {
   test("a wait for room shows on the run's station while it lasts, and the output keeps how long it was", () => {
     const station = { FLOW_CHECK_STATION: "--run run_1 --node direct_typecheck --at direct_checks", FLOW_CHECK_WAIT_S: "10700" };
     const r = verify([75, 75, 0], { elsewhere: true, stderr: tried, env: station });
-    expect(r.posted).toEqual([1, 2].map((n) => `flow waiting --run run_1 --node direct_typecheck --at direct_checks Waiting for a machine with room to typecheck: none after 0 min and ${n} ask${n === 1 ? "" : "s"}; it asks for up to 178 min`));
+    expect(r.posted).toEqual([1, 2].map((n) => `flow waiting --run run_1 --node direct_typecheck --at direct_checks Waiting for a machine with room to typecheck: none after 0 min and ${n} ask${n === 1 ? "" : "s"}; it asks for up to 178 min. web: this one (its typecheck queue stayed full); i-a (all 2 run slots busy)`));
     expect([r.exit, r.stdout.trim().split("\n").pop()]).toEqual([0, "waited 0 min for a machine with room to typecheck (3 asks)"]);
     // A cast without the command, or a server that refuses the line, changes nothing.
     expect(verify([75, 0], { elsewhere: true, stderr: tried, env: { ...station, FAKE_CAST_FLOW_EXIT: "1" } }).exit).toBe(0);
@@ -233,6 +233,45 @@ describe("codecast's change-flow Check", () => {
     expect([quick.posted, quick.stdout.includes("waited")]).toEqual([[], false]);
     expect(verify([75, 0], { elsewhere: true, stderr: tried }).posted).toEqual([]);
   });
+
+  test("a program too big for every machine even when empty stops it on the first ask; one only squeezed out now is waited for", () => {
+    const words = "no machine could check cli: this one (can hold 5.6 GB at most, needs 6.1 GB); i-a (7.6 GB in total, needs 9.0 GB). Add a bigger host";
+    const nofit = `cast: hint: ${words}\ncast: unjudged: cli sim\ncast: no fit: cli`;
+    const r = verify([2, 0], { elsewhere: true, stderr: nofit });
+    expect([r.exit, r.asks.length]).toEqual([2, 1]);
+    expect(r.stderr.trim().split("\n").pop()).toBe("flow-check: could not check cli in 0 min (1 ask): this one (can hold 5.6 GB at most, needs 6.1 GB); i-a (7.6 GB in total, needs 9.0 GB). Add a bigger host");
+    // Without the line, an exit 2 is a machine that is only full: asked again.
+    expect(verify([2, 2, 0], { elsewhere: true, stderr: `cast: hint: ${words}` }).exit).toBe(0);
+  });
+
+  // The real command under the real script: each was right alone, and together they passed a change with type errors.
+  test("type errors found here fail the change on the first ask, whatever the hosts say of a program sent to them", () => {
+    const real = (webErrors: number, hostGb: number, hostS = 0, phantom = "") => {
+      const dir = fs.mkdtempSync(path.join(fakeDir, "real-"));
+      fs.writeFileSync(path.join(dir, "cast"), `#!/usr/bin/env bash\nexec "${process.execPath}" "${path.join(import.meta.dir, "../test-helpers/castCheckStandIn.ts")}" "$@"\n`, { mode: 0o755 });
+      fs.mkdirSync(path.join(dir, "state"));
+      const r = spawnSync("bash", [path.join(REPO, "scripts/flow-check.sh")], {
+        cwd: REPO, encoding: "utf-8",
+        env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, CODECAST_DIR: path.join(dir, "state"), STAND_IN_LOG: path.join(dir, "log"), STAND_IN_WEB_ERRORS: String(webErrors), STAND_IN_HOST_GB: String(hostGb), STAND_IN_HOST_S: String(hostS), STAND_IN_PHANTOM: phantom, FLOW_CHECK_PAUSE_S: "0", NODE_OPTIONS: "" },
+      });
+      return { exit: r.status, asks: fs.readFileSync(path.join(dir, "log"), "utf-8").trim().split("\n").length, stderr: r.stderr };
+    };
+    // The host is only busy (64 GB), then too small for good (7.6 GB).
+    expect(real(3, 64)).toMatchObject({ exit: 1, asks: 1 });
+    expect(real(3, 7.6)).toMatchObject({ exit: 1, asks: 1 });
+    // Nor is a host still checking cli waited for.
+    const began = Date.now();
+    expect(real(3, 64, 40)).toMatchObject({ exit: 1, asks: 1 });
+    expect(Date.now() - began).toBeLessThan(30_000);
+    // Errors that only name what exists on disk are no verdict: the host with room finishes cli, the busy one is waited for.
+    expect(real(3, 64, 1, "1")).toMatchObject({ exit: 0, asks: 2 });
+    expect(real(3, 64, 0, "1")).toMatchObject({ exit: 0, asks: 2 });
+    // With web clean, the busy host is waited for and the one that can never hold cli is not.
+    expect(real(0, 64)).toMatchObject({ exit: 0, asks: 2 });
+    const never = real(0, 7.6);
+    expect(never).toMatchObject({ exit: 2, asks: 1 });
+    expect(never.stderr).toContain("cast: no fit: cli");
+  }, 60_000);
 
   test("an ask still running at the deadline is stopped there, and the stop names the machines the ask before it tried", () => {
     // The first ask answers 75 naming the machines; the second would take 30 s, and the deadline is 3 s away.

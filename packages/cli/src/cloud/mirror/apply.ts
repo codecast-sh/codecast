@@ -935,7 +935,7 @@ export async function applyMirrorBundle(bundle: ParsedBundle, opts: ApplyOptions
         result.unchanged++;
         continue;
       }
-      if (isHostLinkedCommand(home, file.path)) { result.unchanged++; continue; }
+      if (isAgentRuntimePath(file.path) || isHostLinkedCommand(home, file.path)) { result.unchanged++; continue; }
       const dest = destinationRelative(home, file.path, file.kind, projectRoots);
       const abs = path.join(home, dest);
       const current = VERBATIM_KINDS.includes(file.kind) && hashIfRegular(abs) === file.sha256 ? file.bytes : readIfRegular(abs);

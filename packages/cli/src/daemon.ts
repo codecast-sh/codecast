@@ -15,7 +15,7 @@ import { PendingDeliveryHeldError, RetiredConversationHoldError, createDeliveryA
 import { handoffParentSessionId, linkPlanHandoffChild, planHandoffTarget } from "./planHandoff.js";
 import { createPendingDeliveryBatches } from "./pendingDeliveryBatches.js";
 import { pendingMessageFinished, pendingMessageOutcome, prepareTmuxDelivery, receiptSettled, TmuxDeliveryExhaustedError, TmuxDeliveryUncertainError, TmuxPaneHeldError, type TmuxDeliveryIdentity, type TmuxDeliveryJournal, tmuxDeliveryJournal } from "./tmuxDeliveryJournal.js";
-import { ACTIVE_AGENT_STATUSES, AGENT_CLIENTS, LOCAL_AGENT_CLIENTS, CODEX_EFFORT_LEVELS, DECLARED_VERDICT_STATUSES, HEARTBEAT_FLUSH_INTERVAL_MS, isCompactionSummaryMessage, MID_TURN_AGENT_STATUSES, SETTLE_VERDICT_STATUSES, SNIPPET_CATALOG, STABLE_ENV_CONVERSATION_ID, STABLE_ENV_EXCLUDE, STABLE_ENV_MODE, agentForksNatively, agentReconstitutes, authorizesTeardown, CLOUD_SESSION_SOURCES, cloudSessionSyncOn, classifyApiErrorBanner, isCloudAgentActionName, confineToOwningDevice, findModelOption, fromConvexAgentType, modelOptionKey, isClaudeAutoContinueLine, isCodexSafetyError, isLocalCommandLine, isRecoveryContinueClientId, type ApiErrorBannerKind, isMachineDeliveredMessage, isValidPaneTarget, isValidBrowserStreamKey, isMachineSetting, MACHINE_SETTINGS, machineSettingValues, normalizeSubagentCaps, snippetBySlug, verdictFromProbe, worktreeOfPath, localAgentClient, isHostedAgentType } from "@codecast/shared/contracts";
+import { ACTIVE_AGENT_STATUSES, AGENT_CLIENTS, LOCAL_AGENT_CLIENTS, CODEX_EFFORT_LEVELS, DECLARED_VERDICT_STATUSES, HEARTBEAT_FLUSH_INTERVAL_MS, isCompactionSummaryMessage, MID_TURN_AGENT_STATUSES, SETTLE_VERDICT_STATUSES, SNIPPET_CATALOG, STABLE_ENV_CONVERSATION_ID, STABLE_ENV_EXCLUDE, STABLE_ENV_MODE, agentForksNatively, agentReconstitutes, authorizesTeardown, CLOUD_SESSION_SOURCES, cloudSessionSyncOn, classifyApiErrorBanner, isCloudAgentActionName, confineToOwningDevice, fromConvexAgentType, isClaudeAutoContinueLine, isCodexSafetyError, isLocalCommandLine, isRecoveryContinueClientId, type ApiErrorBannerKind, isMachineDeliveredMessage, isValidPaneTarget, isValidBrowserStreamKey, isMachineSetting, MACHINE_SETTINGS, machineSettingValues, normalizeSubagentCaps, snippetBySlug, verdictFromProbe, worktreeOfPath, localAgentClient, isHostedAgentType } from "@codecast/shared/contracts";
 import { CLOUD_START_RUN_MS, canonicalSlashCommand, codePasteSignInUrl, deviceCodePrompt, isHomeDirectoryPath, stampDeliveryId, withoutDeliveryId } from "@codecast/shared/contracts";
 import { DELIVERY_FAILED_SUBTYPE, formatDeliveryFailedNotice } from "@codecast/shared/contracts/deliveryFailed";
 import { isClosedSession, materializeFileTags } from "@codecast/shared/contracts";
@@ -368,8 +368,8 @@ import { TEST_SCRATCH_DIRNAME, isTestArtifactPath, isProjectAllowedToSync, launc
 import { restoreMissingConversations } from "./conversationCacheRestore.js";
 import { folderOnThisMachine } from "@codecast/shared/team/folderLists";
 import { parseOrphanProcessIdentity } from "./orphanProcessIdentity.js";
-import { TaskScheduler, triggerRunTaskId, forgetTriggerRun } from "./taskScheduler.js";
-import { runningTriggerRuns } from "./triggerPane.js";
+import { TaskScheduler } from "./taskScheduler.js";
+import { awaitsRunTranscript, forgetTriggerRun, runningTriggerRuns, triggerRunTaskId } from "./triggerPane.js";
 import { hasTmux, isTmuxSessionMissingError, joinText, listCodecastPanesAsync, runTmux, runTmuxSync, tmuxRunAsync } from "./tmux.js";
 import { classifyTmuxLiveness } from "./tmuxLiveness.js";
 import { hasSessionServer, listEveryServer, sessionServerSockets, sessionSocketName, socketOfTmuxEnv, withTmuxSession } from "./tmuxRoute.js";
@@ -7846,8 +7846,7 @@ async function executeRemoteCommand(
         // keeps the impure pieces: reading the config accessor + flag helpers, the
         // one-time codex-bypass notification, and the arg sanitizer.
         const binary = launchBinary(agentType, { warn: log });
-        // A start carries a picker key ("opus") or a stored model id ("claude-opus-5-5"); both name one option.
-        const requestedModelOpt = requestedModelKey ? findModelOption(agentType, requestedModelKey) ?? findModelOption(agentType, modelOptionKey(requestedModelKey, agentType)) : undefined;
+        const requestedModelOpt = await (await import("./codexDefaultModel.js")).launchOptionHere(agentType, parsed, cwd, codexAppServerInstance, log);
         const { binaryArgs: rawLaunchArgs, notifyCodexBypass } = buildLaunchArgs({
           agentType,
           configuredArgs: getConfiguredAgentArgs(agentType, config),
@@ -8953,9 +8952,10 @@ async function executeRemoteCommand(
         }
         const sessionId = parsed.session_id;
         const conversationId = parsed.conversation_id;
+        const resumeModel = await (await import("./codexDefaultModel.js")).launchModelHere(fromConvexAgentType(parsed.agent_type), parsed, parsed.project_path, codexAppServerInstance);
         const resumeOptions: ResumeOptions = {
           ...USER_RESUME,
-          ...(typeof parsed.model === "string" ? { model: parsed.model } : {}),
+          ...(resumeModel !== undefined ? { model: resumeModel } : {}),
           ...(typeof parsed.effort === "string" ? { effort: parsed.effort } : {}),
           ...(fromConvexAgentType(parsed.agent_type) === "codex" ? { codexProfile: (await import("./codexProfileLaunch.js")).carriedCodexProfile(parsed) } : {}),
         };
@@ -13966,16 +13966,15 @@ async function processCodexSessionPass(
       try {
         const projectPath = metadata.cwd;
         const firstMessageTimestamp = messages[0]?.timestamp;
+        const firstUserMessage = messages.find(msg => msg.role === "user");
+        const agentTaskId = triggerRunTaskId(sessionId, firstUserMessage?.content);
         const matchedStartedConversation = (await matchStartedStub("codex", sessionId, projectPath))?.conversationId ?? null;
-
         if (matchedStartedConversation) {
           const tmuxEntry = startedSessionTmux.get(matchedStartedConversation);
           conversationId = await adoptStartedStub("codex", matchedStartedConversation, sessionId, projectPath, conversationCache);
           setConversationCache(conversationId);
           if (tmuxEntry) startCodexPermissionPoller(sessionId, tmuxEntry.tmuxSession, conversationId, syncService);
         } else {
-
-          const firstUserMessage = messages.find(msg => msg.role === "user");
           const title = firstUserMessage ? ingestMessageTitle(firstUserMessage) : undefined;
 
           // A codex session spawned by another session's Bash tool (`codex
@@ -14005,7 +14004,6 @@ async function processCodexSessionPass(
           }
 
           const finishCreate = captureTranscriptMapping(sessionId,conversationCache,lineageKeys);
-          const agentTaskId = triggerRunTaskId(sessionId, firstUserMessage?.content);
           createParams = {
             userId,
             teamId,
@@ -14749,9 +14747,10 @@ export function isGrokInternalSessionDir(updatesPath: string): boolean {
 // Bind a daemon-launched agent's first transcript to its start_session stub:
 // find the live process's tmux pane and match it against the pending started
 // conversations; fall back to a unique cwd match only when no process is found
-// (a process in a tmux we did not start belongs to someone else).
+// (a process in a tmux we did not start belongs to someone else). A trigger run has its own row and is never a stub's
+// session: with its process unseen under load, the cwd fallback bound one to a person's waiting session (ct-116046).
 async function matchStartedStub(client: AgentClientId, sessionId: string, projectPath: string | undefined): Promise<{ conversationId: string } | null> {
-  if (startedSessionTmux.size === 0) return null;
+  if (startedSessionTmux.size === 0 || triggerRunTaskId(sessionId)) return null;
   const entries = Array.from(startedSessionTmux.entries()).filter(([, entry]) => entry.agentType === client);
   if (entries.length === 0) return null;
   const assigned = matchStartedConversation(entries, { sessionId });
@@ -15570,6 +15569,11 @@ async function ttyOfPid(pid: number): Promise<string> {
 }
 
 async function rejectsForeignProcess(sessionId: string, pid: number, via: string, registeredAtSec?: number): Promise<boolean> {
+  return (await foreignProcessVerdict(sessionId, pid, via, registeredAtSec)) !== null;
+}
+
+/** Null when `pid` may be this session's; "unconfirmed" when it is foreign by the claim index alone (settleForeignVerdict). */
+async function foreignProcessVerdict(sessionId: string, pid: number, via: string, registeredAtSec?: number): Promise<"confirmed" | "unconfirmed" | null> {
   const ledger = launchTokenLedger();
   const identity = await describeProcessIdentity(pid);
   // A pid the OS handed to a new process after the registration bound it to
@@ -15577,18 +15581,21 @@ async function rejectsForeignProcess(sessionId: string, pid: number, via: string
   // names no session of its own (ct-49537).
   if (registrationPredatesProcess(registeredAtSec, identity.processStartSec)) {
     log(`[IDENTITY] pid=${pid} (${via}) started after session ${shortId(sessionId)} was bound to it — reused pid, not using it`);
-    return true;
+    return "confirmed";
   }
-  const { verdict, declared, reason } = judgeProcessIdentity({
-    sessionId,
-    ...identity,
-    staleLaunchToken: (token) => ledger.isStaleToken(token),
+  const facts = { sessionId, ...identity, staleLaunchToken: (token: string) => ledger.isStaleToken(token) };
+  if (judgeProcessIdentity(facts).verdict !== "foreign") return null;
+  const { verdict, declared, reason, confirmed } = await (await import("./foreignVerdict.js")).settleForeignVerdict({
+    ...facts, pid, isHookRegistration, registryDir: path.join(CONFIG_DIR, "session-registry"), freshClaims: () => hookClaimsForPid(pid, { fresh: true }),
   });
-  if (verdict !== "foreign") return false;
+  if (verdict !== "foreign") { // the index is behind: the next lookup refreshes it in the background
+    hookClaimsIndexedAt = Math.min(hookClaimsIndexedAt, 1);
+    return null;
+  }
   log(reason === "stale-token"
     ? `[IDENTITY] pid=${pid} (${via}) is a superseded launch of ${shortId(sessionId)} — not using it`
     : `[IDENTITY] pid=${pid} (${via}) runs session ${shortId(declared!)}, not ${shortId(sessionId)} — not using it`);
-  return true;
+  return confirmed ? "confirmed" : "unconfirmed";
 }
 
 // The last SessionStart claim of a session whose process was found dead, kept
@@ -15631,12 +15638,13 @@ async function findSessionProcessImpl(sessionId: string, agentType: AgentClientI
           try { fs.unlinkSync(registryFile); } catch {}
         } else if ((await execAsync(`ps -o comm= -p ${pid} 2>/dev/null`)).stdout.trim()) {
           // Alive and a claude-like process.
+          const foreign = agentType !== "codex" && await foreignProcessVerdict(sessionId, pid, "registry", typeof reg.ts === "number" ? reg.ts : undefined);
           if (agentType === "codex") {
             log(`Ignoring registry candidate for codex session ${shortId(sessionId)} (pid=${pid})`);
-          } else if (await rejectsForeignProcess(sessionId, pid, "registry", typeof reg.ts === "number" ? reg.ts : undefined)) {
+          } else if (foreign) {
             // The pid lives on but runs another session now (a reused pid, or an
             // in-process switch): this registration is stale, not this session's.
-            try { fs.unlinkSync(registryFile); } catch {}
+            if (foreign === "confirmed") try { fs.unlinkSync(registryFile); } catch {}
           } else {
           const result = { pid, tty, sessionId, termProgram };
           cacheSessionProcess(sessionId, result);
@@ -25248,7 +25256,7 @@ async function discoverAndLinkSession(
       if (!m || existingFiles.has(f)) continue;
       const sessionId = m[1];
       const cache = readConversationCache();
-      if (cache[sessionId]) continue;
+      if (cache[sessionId] || triggerRunTaskId(sessionId)) continue;
       candidates.push(sessionId);
     }
     if (candidates.length === 0) continue;
@@ -27703,7 +27711,7 @@ async function recoverBlankCodexForDelivery(
   const unavailable = () => !server?.running || pendingSessionStarts.has(conversationId)
     || appServerConversations.has(conversationId) || persistedAppServerThreads.has(conversationId);
   if (unavailable()) return false;
-  const params = blankCodexRecoveryParams(data, projectPath, resolveCodexPermissionDefaults(config));
+  const params = blankCodexRecoveryParams({ ...data, conversation: { ...data.conversation, model: await (await import("./codexDefaultModel.js")).launchModelHere("codex", data.conversation, projectPath, server) } }, projectPath, resolveCodexPermissionDefaults(config));
   if (!params) return false;
   const builtContext = await buildCodexStableContext(config, projectPath!, {}, conversationId);
   if (unavailable()) return false;
@@ -28452,6 +28460,7 @@ async function deliverMessageIntoSession(
 
   const reverseCache = buildReverseConversationCache(conversationCache);
   let sessionId = reverseCache[conversationId];
+  if (!sessionId && awaitsRunTranscript(conversationId, (id) => !!findSessionFile(id))) throw new SwapHeldError("the trigger run is working and has not synced yet; it gets this once it has", 5_000);
   if (sessionId && swapHeld(sessionId)) {
     logDelivery(`Holding msg=${messageId.slice(0, 8)}: a herdr take is swapping the agent of session=${sessionId.slice(0, 12)}`);
     throw new SwapHeldError("a herdr take is moving the agent");
@@ -32155,9 +32164,8 @@ async function main(): Promise<void> {
 
   // Start task scheduler
   const taskScheduler = new TaskScheduler({
-    syncService,
-    config,
-    log,
+    syncService, config, log,
+    registerRun: async (run) => (await import("./triggerRunRegister.js")).triggerRunRegistrar({ syncService, config: () => activeConfig ?? config, gitInfo: getGitInfo, log })(run),
   });
   // A troubled boot holds the first poll back (bootPacing.ts); adoption of a
   // previous daemon's runs and their lease renewal are never held.

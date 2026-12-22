@@ -416,6 +416,11 @@ describe("due runs while the machine is over (startableDue)", () => {
     { _id: "late", run_at: now - TRIGGER_STARVE_MS - 1 },
     { _id: "latest", run_at: now - 12 * 3_600_000 },
   ];
+  it("a watch does not consume the one slot for overdue ordinary work", () => {
+    const watch = { ...due[2], _id: "watch", watch: true, precheck: "exit 0", schedule_type: "recurring" };
+    expect(startableDue([watch, ...due], false, now).map((t) => t._id)).toEqual(["watch", "latest"]);
+    expect(startableDue([{ ...watch, run_at: now, precheck: undefined }], false, now)).toEqual([]);
+  });
   it("with room, every due run may start", () => {
     expect(startableDue(due, true, now).map((t) => t._id)).toEqual(["fresh", "late", "latest"]);
   });

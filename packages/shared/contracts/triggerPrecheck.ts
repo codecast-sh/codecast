@@ -183,3 +183,8 @@ export function triggerPrecheckApplies(source: TriggerFiringSource): boolean {
 export function triggerFiringGated(task: { precheck?: string | null; schedule_type?: string; requested_run_source?: string | null }): boolean {
   return !!task.precheck?.trim() && triggerPrecheckApplies(triggerFiringSource(task.schedule_type, task.requested_run_source ?? undefined));
 }
+
+/** Only a firing that will actually run its shell check may bypass a load hold. */
+export function watchPrecheckDue(task: Parameters<typeof triggerFiringGated>[0] & Parameters<typeof triggerFiringContinues>[0] & { watch?: boolean }): boolean {
+  return task.watch === true && task.schedule_type === "recurring" && triggerFiringGated(task) && !triggerFiringContinues(task);
+}

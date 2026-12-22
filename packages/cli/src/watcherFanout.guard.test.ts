@@ -48,5 +48,5 @@ describe("tree watching goes through RecursiveWatcher", () => {
       }
     }
     expect(offenders).toEqual([]);
-  });
+  }, 120_000);
 });

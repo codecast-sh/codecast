@@ -9,6 +9,9 @@ import { hasTmux, isTmuxSessionMissingError, tmuxRunAsync } from "./tmux.js";
 import { deviceId, isRemoteDevice } from "./remote/device.js";
 import { spawnAgentTmux } from "./delivery/spawnAgentTmux.js";
 import { lostRunAgent, markTriggerRun, runPaneFinished } from "./triggerPane.js";
+import { RUN_SESSION_TTL_MS, liveRunTasks, noteRunConversation, triggerPromptKey, type RunReceipt } from "./triggerPane.js";
+export { forgetTriggerRun, triggerRunTaskId } from "./triggerPane.js";
+import type { RegisterTriggerRun } from "./triggerRunRegister.js";
 import { launchTokenLedger } from "./launchToken.js";
 import { launchAccountPrefix } from "./ccAccounts.js";
 import { type Config, getAgentArgs } from "./config/types.js";
@@ -17,7 +20,7 @@ import { SAFE_MODE_DENY_RULES, SAFE_MODE_MANDATE, definitionLaunchFlags } from "
 import { resolveAgentLaunch, type AgentDefinitionSpec } from "@codecast/shared/contracts";
 import { precheckFingerprint, runTriggerPrecheck } from "./precheckRunner.js";
 import { buildTriggerFrame } from "./triggerFrame.js";
-import { describeTriggerPrecheckFailure, judgeTriggerPrecheck, precheckMessageBlock, triggerFiringContinues, triggerFiringSource, triggerPrecheckApplies, triggerPrecheckMode, triggerLifecycleInstructions, STASHED_RUN_NOTE, TRIGGER_PRECHECK_STATE_ENV, type TriggerFiringSource, type TriggerPrecheckMode, type TriggerPrecheckResult } from "@codecast/shared/contracts";
+import { watchPrecheckDue, describeTriggerPrecheckFailure, judgeTriggerPrecheck, precheckMessageBlock, triggerFiringContinues, triggerFiringSource, triggerPrecheckApplies, triggerPrecheckMode, triggerLifecycleInstructions, STASHED_RUN_NOTE, TRIGGER_PRECHECK_STATE_ENV, type TriggerFiringSource, type TriggerPrecheckMode, type TriggerPrecheckResult } from "@codecast/shared/contracts";
 
 const ENRICHED_PATH = [process.env.PATH, "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].filter(Boolean).join(":");
 const _execAsync = promisify(exec);
@@ -38,17 +41,25 @@ const MAX_STARTING = 6;
 export const UNANSWERED_RETRY_MS = [3_000, 10_000, 30_000];
 /** The poll itself only reads the queue; past this, a tick treats a still-pending read as lost and reads again. */
 const POLL_STALE_MS = 2 * 60_000;
+/** How long a run's launch waits for its session to be registered; past it the run starts and registration goes on. */
+const REGISTER_WAIT_MS = 30_000;
 /** While the machine is "over", a due run waits for room, but no longer than this: the level holds as long as any
  *  session is confined, so a Mac running hundreds of sessions can stay "over" all day (44 triggers up to 12 hours
  *  late, the Union line's slot governor among them, 2026-10-26). */
 export const TRIGGER_STARVE_MS = 30 * 60_000;
 
-/** The due runs a poll may start: all of them with room; at "over", only the one that has waited longest, once it has
+/** The due runs a poll may start: all of them with room; at "over", gated watches plus the oldest other run, once it has
  *  waited TRIGGER_STARVE_MS. A run started so is unattended, so the governor confines it like any other. */
-export function startableDue<T extends { run_at?: number }>(due: readonly T[], admitted: boolean, now: number): T[] {
+export function startableDue<T extends { run_at?: number } & Parameters<typeof watchPrecheckDue>[0]>(due: readonly T[], admitted: boolean, now: number): T[] {
   if (admitted) return [...due];
-  const starved = due.filter((t) => t.run_at !== undefined && now - t.run_at >= TRIGGER_STARVE_MS);
-  return starved.sort((a, b) => a.run_at! - b.run_at!).slice(0, 1);
+  const starts: T[] = [];
+  let oldest: T | undefined;
+  for (const task of due) {
+    if (watchPrecheckDue(task)) starts.push(task);
+    else if (task.run_at !== undefined && now - task.run_at >= TRIGGER_STARVE_MS && task.run_at < (oldest?.run_at ?? Infinity)) oldest = task;
+  }
+  if (oldest) starts.push(oldest);
+  return starts;
 }
 
 // SAFE_MODE_MANDATE and SAFE_MODE_DENY_RULES live in agentLaunch.ts so a
@@ -81,7 +92,7 @@ interface SavedRuns {
   daemonId: string;
   runs: TrackedRun[];
   /** Run session uuid -> trigger id, for runs whose conversation may not have synced yet. */
-  sessions?: Record<string, { taskId: string; at: number }>;
+  sessions?: Record<string, RunReceipt>;
 }
 
 function readSavedRuns(file: string): SavedRuns | null {
@@ -94,41 +105,14 @@ function readSavedRuns(file: string): SavedRuns | null {
   }
 }
 
-// Run session uuid -> trigger id for the runs this daemon has live, so the
-// transcript sync creates a run's conversation already stamped as that
-// trigger's run (conversations.createConversation agent_task_id), nested from
-// its first instant rather than a loose card until linkRunConversation lands.
-//
-// A run's transcript can sync long after the run ends (tr-1423, 2026-10-09: the
-// daemon was frozen for minutes, the lease lapsed, and the row was created 18
-// minutes later with no stamp, a loose inbox card nobody owned). So an entry
-// outlives its run and the daemon: it is kept on disk until the conversation
-// exists (forgetTriggerRun) or RUN_SESSION_TTL_MS passes.
-const RUN_SESSION_TTL_MS = 48 * 3600_000;
-const liveRunTasks = new Map<string, { taskId: string; at: number }>();
-function triggerPromptKey(prompt: string): string {
-  return `prompt:${crypto.createHash("sha256").update(prompt).digest("hex")}`;
-}
-
-export function triggerRunTaskId(sessionId: string, prompt?: string): string | undefined {
-  const known = liveRunTasks.get(sessionId);
-  if (known) return known.taskId;
-  const receipt = prompt ? liveRunTasks.get(triggerPromptKey(prompt)) : undefined;
-  if (!receipt || Date.now() - receipt.at >= RUN_SESSION_TTL_MS) return undefined;
-  liveRunTasks.set(sessionId, { ...receipt });
-  return receipt.taskId;
-}
-/** The run's conversation exists and carries its stamp; nothing left to remember. */
-export function forgetTriggerRun(sessionId: string): void {
-  liveRunTasks.delete(sessionId);
-}
-
 interface TaskSchedulerConfig {
   syncService: SyncService;
   config: Config;
   log: (msg: string, level?: "debug" | "info" | "warn" | "error") => void;
   /** Where the lease identity and live runs are kept across restarts. */
   runsFile?: string;
+  /** Creates the run's session on the server before its agent starts (triggerRunRegister.ts). */
+  registerRun?: RegisterTriggerRun;
 }
 
 /** The binary and flags a spawned run launches with. Pure — the safe-mode
@@ -266,6 +250,8 @@ export class TaskScheduler {
   private stopped = false;
   /** Overridable by tests. */
   retryDelaysMs: readonly number[] = UNANSWERED_RETRY_MS;
+  registerWaitMs = REGISTER_WAIT_MS;
+  private registerRun?: RegisterTriggerRun;
   /** Runs between claim and inject/spawn, so a later tick never starts the same one twice. */
   private starting = new Set<string>();
   /** When the in-flight queue read began; a tick skips while it is fresh. */
@@ -274,7 +260,8 @@ export class TaskScheduler {
   private runsFile: string;
   private adoptable: TrackedRun[];
 
-  constructor({ syncService, config, log, runsFile }: TaskSchedulerConfig) {
+  constructor({ syncService, config, log, runsFile, registerRun }: TaskSchedulerConfig) {
+    this.registerRun = registerRun;
     this.runsFile = runsFile ?? codecastPath("trigger-runs.json");
     const saved = readSavedRuns(this.runsFile);
     this.daemonId = saved?.daemonId ?? crypto.randomUUID();
@@ -341,14 +328,15 @@ export class TaskScheduler {
       const dueTasks = await this.syncService.getDueTasks(10);
       if (!dueTasks || dueTasks.length === 0) return;
 
-      // At "over" due runs stay due, up to TRIGGER_STARVE_MS (startableDue).
+      // At "over" only gated watches and the oldest starved run may start.
       const eligible = dueTasks.filter((t) => !this.running.has(t._id) && !this.starting.has(t._id) && this.canServeTask(t));
-      for (const task of startableDue(eligible, governor.admit("trigger"), Date.now())) {
+      const admitted = governor.admit("trigger");
+      for (const task of startableDue(eligible, admitted, Date.now())) {
         // Past the cap a run stays due for the next tick.
         if (this.starting.size >= MAX_STARTING) break;
         this.starting.add(task._id);
         starts.push(
-          this.executeTask(task)
+          this.executeTask(task, !admitted && watchPrecheckDue(task))
             .catch((err) => this.log(`Run start failed for task ${task._id}: ${err instanceof Error ? err.message : String(err)}`, "warn"))
             .finally(() => this.starting.delete(task._id)),
         );
@@ -378,8 +366,14 @@ export class TaskScheduler {
     let eligible: boolean;
     let reason: string;
     if (task.created_device_id) {
+      // A watch whose checkout disappeared must stay due so the server
+      // sees the outage instead of a fresh skip every interval.
       eligible = task.created_device_id === deviceId();
       reason = `created on device ${task.created_device_id.slice(0, 8)}, this is ${deviceId().slice(0, 8)}`;
+      if (eligible && watchPrecheckDue(task) && task.project_path && !fs.existsSync(task.project_path)) {
+        eligible = false;
+        reason = `its watch directory ${task.project_path} is missing`;
+      }
     } else if (task.originating_conversation_id) {
       // Injection tasks (--context current) only enqueue a message; the
       // server's device routing delivers it, so any daemon can enqueue. A gated
@@ -405,9 +399,9 @@ export class TaskScheduler {
   }
 
   /** Returns true when it started a fresh agent. */
-  private async executeTask(task: any): Promise<boolean> {
+  private async executeTask(task: any, requireWatch = false): Promise<boolean> {
     // A claim whose answer was lost may have landed: the server takes a retry from the lease holder as the same claim.
-    const claimed = await this.untilAnswered(`claim task ${task._id}`, () => this.syncService.claimTask(task._id, this.daemonId));
+    const claimed = await this.untilAnswered(`claim task ${task._id}`, () => this.syncService.claimTask(task._id, this.daemonId, requireWatch));
     if (!claimed) {
       this.log(`Failed to claim task ${task._id} (already claimed?)`);
       return false;
@@ -428,18 +422,11 @@ export class TaskScheduler {
     if (task.originating_conversation_id) {
       try {
         const safeTitle = (task.title || "").replace(/"/g, "&quot;");
-        // The injected prompt carries the task and NOTHING about permissions: an
-        // inject run is just another turn in an already-running session, so the
-        // rules that session was started with are the rules — inherited, not
-        // restated. `mode` therefore governs SPAWNED runs only (the branch
-        // below, where a fresh agent's toolset can actually be narrowed at
-        // birth); on this path it is deliberately ignored.
-        // Wake-time self-knowledge: a stashed session's agent must know nobody
-        // is watching, and that its settle declaration is the only way back to
-        // the human's eyes. Read fresh at injection (filing may have changed
-        // since the last run); machine wakes only — an interactive turn means
-        // the human is looking, and stale state is worse than none. Fails
-        // open: unreadable filing → say nothing.
+        // The injected prompt says nothing about permissions: an inject run is another turn in a running session,
+        // under the rules it was started with. `mode` governs SPAWNED runs only (below), whose toolset can be narrowed.
+        // Wake-time self-knowledge: a stashed session's agent must know nobody is watching, and that its settle
+        // declaration is the only way back to the human's eyes. Read fresh at injection (filing may have changed since
+        // the last run); machine wakes only. Fails open: unreadable filing → say nothing.
         // The server builds the frame every trigger path delivers (the role's
         // card, the trigger pill, the stashed note); the local wrap below
         // stands in only when it cannot answer (an older server).
@@ -518,20 +505,23 @@ export class TaskScheduler {
       return false;
     }
 
-    // Spawn through the shared delivery primitive: it re-validates the cwd (the
-    // recorded-but-absent refusal above is the first line of defense), and runs
-    // tmux via arg-array execFile with `send-keys -l`, so nothing the task
-    // carries is ever shell-interpolated by the daemon.
-    //
-    // We deliberately DON'T pass `sessionId`: a task tmux name is `ct-<agent>-<id>`,
-    // which the daemon's warm-restart sweep already picks up by name. Tagging it
-    // with `@codecast_session_id` would route it into managed-session registration
-    // with a TASKS-table id as if it were a session id. Only `@codecast_agent_type`
-    // is stamped, which is harmless.
+    // Spawn through the shared delivery primitive: it re-validates the cwd and runs tmux via arg-array execFile with
+    // `send-keys -l`, so nothing the task carries is ever shell-interpolated by the daemon. No `sessionId` is passed:
+    // the warm-restart sweep already picks up a task's `ct-<agent>-<id>` tmux by name.
     const promptKey = triggerPromptKey(prompt);
     liveRunTasks.set(promptKey, { taskId: task._id, at: Date.now() });
     if (runSessionUuid) liveRunTasks.set(runSessionUuid, { taskId: task._id, at: Date.now() });
     this.saveRuns();
+    // A parked run resumes a session that has its row.
+    if (runSessionUuid && this.registerRun && !task.parked_run_session_uuid) {
+      const run = { taskId: task._id, sessionId: runSessionUuid, cwd, prompt };
+      // Live from here, not from track(): the run may message its parent, and be answered, while its pane still opens.
+      markTriggerRun({ tmuxSession, runSessionUuid }, true);
+      const registered = this.untilAnswered(`register the run of task ${task._id}`, () => this.registerRun!(run))
+        .then((conversationId) => { if (conversationId && noteRunConversation(run.sessionId, conversationId)) this.saveRuns(); })
+        .catch(() => {});
+      await Promise.race([registered, new Promise((r) => setTimeout(r, this.registerWaitMs))]);
+    }
     const spawn = await spawnAgentTmux(
       {
         tmuxSession,
@@ -545,8 +535,10 @@ export class TaskScheduler {
       { config: this.config, log: this.log },
     );
     if (!spawn.ok) {
+      markTriggerRun({ tmuxSession, runSessionUuid }, false);
       this.log(`Failed to spawn tmux for task "${task.title}": ${spawn.reason}`, "error");
-      await this.syncService.failTaskRun(task._id, this.daemonId, `Failed to spawn tmux session: ${spawn.reason}`);
+      // Never a parked run's: its row still reads as at the limit, and the server would park it again, uncounted, for good.
+      await this.syncService.failTaskRun(task._id, this.daemonId, `Failed to spawn tmux session: ${spawn.reason}`, task.parked_run_session_uuid ? undefined : runSessionUuid);
       return false;
     }
     this.log(`Spawned tmux session ${tmuxSession} for task "${task.title}"`);
@@ -569,7 +561,7 @@ export class TaskScheduler {
     // the run and the previous completed run of a repeating schedule folds out of the inbox. completeTaskRun backfills
     // the link at run end if every attempt here loses the race.
     if (run.runSessionUuid) {
-      liveRunTasks.set(run.runSessionUuid, { taskId: run.taskId, at: Date.now() });
+      liveRunTasks.set(run.runSessionUuid, { ...liveRunTasks.get(run.runSessionUuid), taskId: run.taskId, at: Date.now() });
       this.scheduleRunLink(run.taskId, run.runSessionUuid);
     }
     this.saveRuns();

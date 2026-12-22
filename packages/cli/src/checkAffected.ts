@@ -52,7 +52,7 @@ export function bunFileDepSource(file: string): string | null {
 }
 
 /** The repository's other checkouts, its main one first (git worktree list). */
-function otherCheckouts(root: string): string[] {
+export function otherCheckouts(root: string): string[] {
   try {
     const self = fs.realpathSync(root);
     return gitLines(root, ["worktree", "list", "--porcelain"])

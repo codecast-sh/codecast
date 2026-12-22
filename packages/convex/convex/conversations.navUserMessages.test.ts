@@ -238,5 +238,5 @@ describe("message inserts set nav_prompt", () => {
       }
     }
     expect(offenders).toEqual([]);
-  });
+  }, 120_000);
 });

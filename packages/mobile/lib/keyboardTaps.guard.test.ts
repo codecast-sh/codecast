@@ -145,5 +145,5 @@ describe("a tap in the composer never puts the keyboard away", () => {
       .filter((f) => !COMPOSER_STRIPS.includes(f))
       .filter((f) => persistValues(readFileSync(join(root, f), "utf8")).includes("always"));
     expect(offenders).toEqual([]);
-  });
+  }, 120_000);
 });

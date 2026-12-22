@@ -52,6 +52,7 @@ export async function scheduleAutoSwitchCheck(
 ): Promise<void> {
   await ctx.scheduler.runAfter(AUTO_SWITCH_DEBOUNCE_MS, internal.accountSwitch.autoSwitchCheck, {
     user_id: userId,
+    due_at: Date.now() + AUTO_SWITCH_DEBOUNCE_MS,
   });
 }
 

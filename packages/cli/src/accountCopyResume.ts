@@ -14,6 +14,7 @@ import { readFleetState } from "./ccFleetState.js";
 import { defaultConfigDir } from "./config/configDir.js";
 import { launchTokenLedger } from "./launchToken.js";
 import { saveTitleCache, type TitleCache } from "./titleCache.js";
+import { classifyTmuxLiveState } from "./tmuxPaneState.js";
 
 const COPY_ROW = /^Copy to .+ and continue$/;
 const CONTINUE_ROW = /^Continue$/;
@@ -153,10 +154,15 @@ export type AccountCopyDelivery = {
   hold: (reason: string, screen: string) => Error;
   pollMs?: number;
   waitMs?: number;
+  /** How long an idle prompt on the original id, with no new transcript, must last to end the wait. */
+  settleMs?: number;
 };
 
 const CAPTURE = (target: string) => ["capture-pane", "-p", "-J", "-t", target, "-S", "-80"];
 const PANE_FACTS = `#{@codecast_session_id}\t#{@codecast_cc_account}\t#{@codecast_project_path}\t#{${FLEET_STORE_OPTION}}`;
+/** Whether the bottom of the pane is a prompt that takes input, with no dialog on it. */
+const promptIdle = (pane: string) =>
+  !isAccountCopyDialog(pane) && classifyTmuxLiveState(pane.trimEnd().split("\n").slice(-25).join("\n")) === "idle";
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** A message about to go into a pane that already shows the other-account
@@ -188,6 +194,9 @@ export async function settleAccountCopyDialog(d: AccountCopyDelivery): Promise<v
     // Only a launch recorded as having sourced the shared store counts; an unrecorded one presses nothing.
     accountPrefix: account === FLEET_GATE_ACCOUNT && fleetStore === "1" ? FLEET_STORE_FILE() : "",
   };
+  const dir = path.dirname(transcript.path);
+  const transcripts = async () => (await fs.promises.readdir(dir).catch(() => [] as string[])).filter((name) => name.endsWith(".jsonl"));
+  const before = new Set(await transcripts());
   const startedAt = Date.now();
   let pane = screen;
   for (let presses = 0; isAccountCopyDialog(pane) && presses < 3; presses++) {
@@ -203,12 +212,13 @@ export async function settleAccountCopyDialog(d: AccountCopyDelivery): Promise<v
     }
   }
   if (isAccountCopyDialog(pane)) throw d.hold(ACCOUNT_COPY_HOLD_REASON, pane);
-  const dir = path.dirname(transcript.path);
+  let quietSince: number | undefined;
   for (const until = Date.now() + (d.waitMs ?? 10_000); ; await pause(pollMs)) {
-    if (((await facts())[0] || sessionId) !== sessionId) return;
-    const files = await fs.promises.readdir(dir).catch(() => [] as string[]);
+    const [paneSession] = await facts();
+    if ((paneSession || sessionId) !== sessionId) return;
+    const files = await transcripts();
     for (const name of files) {
-      if (!name.endsWith(".jsonl") || name === `${sessionId}.jsonl`) continue;
+      if (name === `${sessionId}.jsonl`) continue;
       const file = path.join(dir, name);
       if ((await fs.promises.stat(file).catch(() => null))?.mtimeMs! < startedAt - 2_000) continue;
       if (await d.follow(file, name.slice(0, -".jsonl".length), projectPath || undefined)) {
@@ -216,7 +226,16 @@ export async function settleAccountCopyDialog(d: AccountCopyDelivery): Promise<v
         return;
       }
     }
-    if (Date.now() >= until) break;
+    // Claude can also carry on under the same id, and then there is no copy to wait for.
+    pane = await capture();
+    const carriedOn = paneSession === sessionId && files.includes(`${sessionId}.jsonl`) && files.every((name) => before.has(name)) && promptIdle(pane);
+    quietSince = carriedOn ? (quietSince ?? Date.now()) : undefined;
+    const expired = Date.now() >= until;
+    if (quietSince !== undefined && (expired || Date.now() - quietSince >= (d.settleMs ?? 2_000))) {
+      d.log(`Delivery to ${short}: ${sessionId.slice(0, 8)} carried on under its own id; the message goes in`);
+      return;
+    }
+    if (expired) break;
   }
   d.log(`Delivery to ${short}: the copy of ${sessionId.slice(0, 8)} was not followed in time; the message waits`);
   throw d.hold(COPY_FOLLOW_HOLD_REASON, pane);

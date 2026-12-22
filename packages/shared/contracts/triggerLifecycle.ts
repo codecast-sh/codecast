@@ -4,6 +4,12 @@ import { orgReviewFocusOf } from "./orgReview";
 import { fenceForeignText } from "./fence";
 import { roleFocusBlock } from "./rolePlaybook";
 
+// How many finished triggers agentTasks.webList sends, newest created first. A
+// row returns ~3.4 KB and Convex refuses an answer past 16 MiB, so one
+// account's ~9,600 rows could not be sent whole. An answer holding this many is
+// partial: the web feeder keeps what it lacks, and History marks its counts.
+export const FINISHED_HISTORY_CAP = 2000;
+
 // Appended to a trigger run's frame when its session is stashed: the agent
 // must know nobody is watching, and that declaring its state is its only way
 // back to the person's eyes. Agent-only text; the web leaves it out of what it

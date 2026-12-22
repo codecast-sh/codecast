@@ -127,7 +127,7 @@ import {
   type Workspace,
 } from "./resolveWorkspace.js";
 import { listProfiles, saveProfile, verifyActiveIdentity, switchFleetTo, launchProfileName, deleteProfile, getAccountsHeartbeatPayload, CcAccountError, accountLaunchInfo, accountTokenInfo, writeAccountToken, removeAccountToken, ensureProfileStore, profileStoreDir, adoptProfileStoreCredential, auditProfileIdentities, repairProfileIdentities, credentialHealth, readActiveCredential, type ProfileAudit } from "./ccAccounts.js";
-import { buildAllProviderUsage, buildUsageReport, loadUsageProfiles, renderAccountUsage, renderUsageReport, usageKeyCommand, withOtherProviders } from "./usageCommand.js";
+import { buildAllProviderUsage, buildUsageReport, loadUsageProfiles, renderAccountUsage, renderUsageReport, mountUsageSubcommands, withOtherProviders } from "./usageCommand.js";
 import { recoveryModeOf, titleLine, type RecoveryMode } from "@codecast/shared/contracts";
 import { TRIGGER_PRECHECK_MODES, triggerPrecheckMode, type TriggerPrecheckMode } from "@codecast/shared/contracts";
 import { agentDisplayName, CHEAP_MODEL, normalizeSubagentCaps, ordinal } from "@codecast/shared/contracts";
@@ -4720,12 +4720,12 @@ async function runUsageCommand(options: { json?: boolean; all?: boolean }): Prom
   console.log(renderUsageReport(report, c));
 }
 
-program
+mountUsageSubcommands(program
   .command("usage")
   .description("Show the active Claude account's usage-limit windows (5h session, 7d) and what a limit hit means for sessions here, plus other providers' accounts (Codex); --all for every saved account")
   .option("--all", "One row per account, any provider: its session/weekly/monthly windows with percent and reset, or why they are unknown")
   .option("--json", "machine-readable report (with --all, one object per account)")
-  .action(runUsageCommand).addCommand(usageKeyCommand());
+  .action(runUsageCommand));
 
 accountsCmd
   .command("verify")
@@ -5725,7 +5725,7 @@ Whenever a failure has a next action, the last stderr line is "cast: hint: <next
   .option("--changed-since <ref>", "Only the projects whose program holds a file changed since <ref> (committed or not)")
   .option("--all", "Every project, whatever this tree changed")
   .option("--json", "Machine-readable: { project, errors, diagnostics } per project")
-  .option("--elsewhere", "When this machine has no room for a project's typecheck, its pass is too slow or its watcher dies, check it on a host with room (cast run hosts; with none registered it finds a running AWS host of yours, for checks alone) and answer with that verdict; with none, exit 2 (no room here), 75 (queue full or pass still running here) or 70 (watcher died) names every machine tried")
+  .option("--elsewhere", "When this machine has no room for a project's typecheck, its pass is too slow or its watcher dies, check it on a host with room (cast run hosts; with none registered, or every one full or silent, it adds running AWS hosts of yours one at a time, for checks alone) and answer with that verdict; with none, exit 2 (no room here), 75 (queue full or pass still running here) or 70 (watcher died) names every machine tried")
   .action(async (projects: string[], o: { fresh?: boolean; json?: boolean; changedSince?: string; all?: boolean; elsewhere?: boolean }) => {
     const { runCheckCommand } = await import("./checkCommand.js");
     await runCheckCommand(projects, o);
@@ -16143,6 +16143,7 @@ withMessageEventOptions(trigger.command("add"))
   .option("--as <definition>", "Spawned runs launch as this agent definition (cast agent ls): model, effort, tools and prompt")
   .option("--model <model>", "Model for spawned runs (claude: fable, opus, sonnet, haiku; codex: a model id). Default: the agent's saved default. Ignored by runs that inject into a session.")
   .option("--max-runtime <duration>", "Max runtime (default: 10m)")
+  .option("--watch", "Run a recurring precheck even under heavy load and alert the owner after more than three intervals overdue. Requires --every and --precheck.")
   .option("--precheck <command>", "Shell gate: run this in the project directory before each scheduled or recurring run. Exit 0 runs the trigger; anything else (or 60s without answering) records a skipped run and spends no session. Event triggers and manual runs ignore it.")
   .option("--precheck-mode <mode>", "How --precheck is read. exit (default): exit 0 runs. changes: runs when its output differs from the last firing's, and its new output goes into the run; the first firing records it and skips, so it needs --every. state: it gets the previous state as JSON in $CAST_PRECHECK_STATE (null at first) and prints {\"wake\": true|false, \"state\": ..., \"message\": \"...\"}; the state is kept for the next firing, the message goes into the run it wakes.")
   .option("--for <session>", "Bind the trigger to a session (short id, conversation id, or Claude session uuid): runs inject into it instead of spawning fresh agents. Defaults to the calling session when run from inside one.")
@@ -16178,6 +16179,10 @@ Examples:
     const maxRuntimeMs = options.maxRuntime ? parseDurationFlag("--max-runtime", options.maxRuntime) : undefined;
     if (options.mode !== undefined && !["apply", "propose"].includes(options.mode)) {
       console.error(`--mode must be apply or propose, not "${options.mode}" (--safe is the same as --mode propose)`);
+      process.exit(1);
+    }
+    if (options.watch && (!options.every || !options.precheck?.trim())) {
+      console.error("--watch requires --every and a nonempty --precheck.");
       process.exit(1);
     }
     if (options.precheckMode !== undefined && !options.precheck) {
@@ -16378,6 +16383,7 @@ Examples:
           event_filter,
           mode: options.safe ? "propose" : options.mode,
           max_runtime_ms: maxRuntimeMs,
+          watch: options.watch,
           precheck: options.precheck,
           // "exit" is the default, stored as absent.
           precheck_mode: precheckMode === "exit" ? undefined : precheckMode,
@@ -16545,6 +16551,7 @@ trigger
         : `a fresh ${triggerRunsIn(t)} session per run${t.mode === "propose" ? ", read-only" : ""}`;
     console.log(`  ${fmt.muted("runs")}      ${runs}`);
     if (t.project_path) console.log(`  ${fmt.muted("project")}   ${t.project_path.replace(process.env.HOME || "~", "~")}`);
+    if (t.watch) console.log(`  ${fmt.muted("watch")}     ${t.watch_alert_id ? "overdue" : "on"}`);
     if (t.precheck) console.log(`  ${fmt.muted("precheck")}  ${t.precheck}${t.precheck_mode && t.precheck_mode !== "exit" ? ` (${t.precheck_mode})` : ""}`);
     if (t.last_run_at) {
       const conv = t.last_run_conversation_id ? `, cast read ${String(t.last_run_conversation_id).slice(0, 7)}` : "";
@@ -16689,6 +16696,8 @@ withMessageEventOptions(trigger.command("update"))
   .option("--agent <type>", "Agent type: claude or codex")
   .option("--model <model>", "Model for spawned runs (claude: fable, opus, sonnet, haiku; codex: a model id); 'default' clears the pin")
   .option("--max-runtime <duration>", "Max runtime (e.g., 10m)")
+  .option("--watch", "Keep a recurring precheck running under heavy load and alert the owner when more than three intervals overdue.")
+  .option("--no-watch", "Remove watch priority and overdue alerts.")
   .option("--precheck <command>", "Shell gate run before each scheduled or recurring run; exit 0 runs the trigger. Pass \"\" to remove the gate.")
   .option("--precheck-mode <mode>", "How the precheck is read: exit, changes or state (see cast trigger add --help). Changing the gate or its mode starts its state over.")
   .option("--for <session>", "Rebind: runs inject into this session (short id, conversation id, or Claude session uuid) instead of spawning fresh agents.")
@@ -16767,6 +16776,7 @@ withMessageEventOptions(trigger.command("update"))
     if (options.agent !== undefined) body.agent_type = options.agent;
     if (options.model !== undefined) body.model = options.model;
     if (options.maxRuntime !== undefined) body.max_runtime_ms = parseDurationFlag("--max-runtime", options.maxRuntime);
+    if (options.watch !== undefined) body.watch = options.watch;
     if (options.precheck !== undefined) body.precheck = options.precheck;
     if (options.precheckMode !== undefined) body.precheck_mode = parsePrecheckMode(options.precheckMode);
     // Routing. --spawn clears the binding (null, not absent — absent means
@@ -16792,7 +16802,7 @@ withMessageEventOptions(trigger.command("update"))
     }
 
     if (Object.keys(body).length === 1) {
-      console.error("Nothing to update. Pass at least one of --prompt/--title/--in/--at/--every/--on/--safe/--mode/--project/--agent/--model/--max-runtime/--precheck/--precheck-mode/--for/--spawn/--parent/--thread/--wake.");
+      console.error("Nothing to update. Pass at least one of --prompt/--title/--in/--at/--every/--on/--safe/--mode/--project/--agent/--model/--max-runtime/--precheck/--precheck-mode/--watch/--no-watch/--for/--spawn/--parent/--thread/--wake.");
       process.exit(1);
     }
 

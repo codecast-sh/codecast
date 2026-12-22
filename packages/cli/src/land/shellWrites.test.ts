@@ -2,7 +2,7 @@
 // command wrote it, so a path a command reads or runs must never count. Each case is a shape seen in a real
 // transcript; the first ones are the commands that told the wrong session about a file.
 import { describe, expect, test } from "bun:test";
-import { parseCommands, pythonWrites, shellWritePaths } from "./shellWrites";
+import { parseCommands, programRuns, pythonWrites, shellWritePaths } from "./shellWrites";
 
 const W = "/work/app";
 const writes = (cmd: string, cwd = W) => shellWritePaths(cmd, cwd, "/home/me").map((w) => `${w.dir}:${w.path}`);
@@ -79,5 +79,51 @@ describe("where each path is read from", () => {
   test("quotes and escapes come off the words", () => {
     expect(writes(`echo x > "with space.txt"; rm 'it'\\''s.txt'`)).toEqual([`${W}:with space.txt`, `${W}:it's.txt`]);
     expect(parseCommands("a 'b c' \"d\" e\\ f", W)[0].words).toEqual(["a", "b c", "d", "e f"]);
+  });
+});
+
+describe("the programs a command runs", () => {
+  const runs = (cmd: string) => programRuns(cmd, W, "/home/me").map((r) => [r.kind, r.dir, r.script, ...r.args].join(" "));
+  test("a script file, a package script and a formatter told to write", () => {
+    expect(runs("cd web && timeout -k 5 250 bun gen.ts a --x b 2>&1 | tail -3")).toEqual([`file ${W}/web gen.ts a b`]);
+    expect(runs("FOO=1 python3 tools/x.py; ./gen.sh; bun run gen; npx tsx y.ts")).toEqual([`file ${W} tools/x.py`, `file ${W} ./gen.sh`, `package ${W} gen`, `file ${W} y.ts`]);
+    expect(runs("bunx prettier --write a.ts; npx eslint --fix src; ruff format lib")).toEqual([`formatter ${W} prettier a.ts`, `formatter ${W} eslint src`, `formatter ${W} ruff format lib`]);
+  });
+  test("a wait, a check, inline code and a cast command are none", () => {
+    expect(runs("sleep 540; cast check web; bun -e 'x'; prettier --check a.ts; git status; cat gen.ts")).toEqual([]);
+    expect(runs("for i in $(seq 1 38); do ps -p 82476 >/dev/null || break; sleep 15; done; tail -30 /tmp/out; if [ -f x ]; then echo y; fi; tsc --noEmit; make --version")).toEqual([]);
+    expect(runs("python3 - <<'EOF'\nprint(open('a').read())\nEOF")).toEqual([]);
+  });
+  test("a test run, with the files it was given; in CI it writes no new snapshot", () => {
+    expect(runs("bun test src/a.test.ts; npx vitest run b.test.ts; cd web && npm test")).toEqual([`test ${W} bun test src/a.test.ts`, `test ${W} vitest run b.test.ts`, `test ${W}/web npm test`]);
+    expect(runs("bun test -u a.test.ts")).toEqual([`test ${W} bun test a.test.ts`, `tool ${W} bun`]);
+    expect(runs("npx jest --ci a.test.ts")).toEqual([]);
+  });
+  test("a package manager changing dependencies, with what it was asked", () => {
+    expect(runs("bun install; cd web && bun add -d zod; npm i; yarn; go mod tidy; cargo add serde")).toEqual([
+      `manager ${W} bun install`, `manager ${W}/web bun add zod`, `manager ${W}/web npm i`, `manager ${W}/web yarn install`, `manager ${W}/web go tidy`, `manager ${W}/web cargo add serde`]);
+    expect(runs("bun install --frozen-lockfile; npm ci; bun pm ls")).toEqual([]);
+    expect(runs("bun add zod --cwd web")[0]).toStartWith("tool");
+  });
+  test("a write whose target only the shell works out, where its path is written out to", () => {
+    const at = (cmd: string) => programRuns(cmd, W, "/home/me").map((r) => `${r.script} ${r.dir}`);
+    expect(at("sed -i 's/a/b/' src/*.ts")).toEqual([`sed ${W}/src`]);
+    expect(at("cd /tmp && sed -i 's/a/b/' /work/app/src/*.ts; cp a.ts /work/app/lib")).toEqual([`sed ${W}/src`, `cp ${W}/lib`]);
+    expect(at("cd $(git rev-parse --show-toplevel) && echo 1 > a.ts")).toEqual([`echo ${W}`]);
+    // Scratch space, a read and a removal are no file of the checkout's to name.
+    expect(at('echo 1 > "$TMPDIR/$f"; cd $TMPDIR && echo 2 > b; grep -n x src/*.ts; rm -f src/*.js; sed -n 1p src/*.ts; find src -name "*.ts" -exec grep -l x {} +; tar -tf a.tgz; curl -s "$URL"')).toEqual([]);
+  });
+  test("a write inside a loop or a branch is read past the word before it", () => {
+    expect(writes("for f in 1 2; do sed -i 's/a/b/' x.ts; done; if true; then echo hi > y.ts; fi")).toEqual([`${W}:x.ts`, `${W}:y.ts`]);
+  });
+  test("any other tool that may write, inside a loop or a nested shell too", () => {
+    expect(runs("bun test -u; RATCHET_WRITE=prune bun test r.test.ts; cargo fmt; make gen; npx convex codegen; cast flow edit change add lint; git apply x.patch"))
+      .toEqual([`test ${W} bun test`, `tool ${W} bun`, `test ${W} bun test r.test.ts`, ...["bun", "cargo", "make", "convex", "cast", "git"].map((t) => `tool ${W} ${t}`)]);
+    expect(runs("for f in a b; do bun gen.ts $f; done; bash -c 'bun x.ts'")).toEqual([`file ${W} gen.ts $f`, `file ${W} x.ts`]);
+    expect(runs("python3 - <<'EOF'\nopen(sys.argv[1], 'w').write(s)\nEOF")).toEqual([`tool ${W} python3`]);
+    expect(runs("python3 - <<'EOF'\np='a.ts'; s=open(p).read()\nopen(p,'w').write(s)\nEOF")).toEqual([]);
+  });
+  test("a write under timeout is read past the duration", () => {
+    expect(writes("timeout 60 sed -i '' 's/a/b/' x.ts")).toEqual([`${W}:x.ts`]);
   });
 });

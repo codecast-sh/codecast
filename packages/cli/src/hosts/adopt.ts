@@ -22,7 +22,7 @@ import { deviceId as thisDeviceId } from "../remote/device.js";
 import { sshDestination, sshIdentity } from "../remote/session-move.js";
 import { AwsCliFailed, awsDescribe, ec2Inspection, ec2State } from "./providers/aws.js";
 import { sshOpenToAll } from "./providers/ec2Start.js";
-import { hostProvider } from "./providers/registry.js";
+import { hostProvider, isMacHost } from "./providers/registry.js";
 
 export interface HostDeviceRow {
   device_id: string;
@@ -194,13 +194,15 @@ export async function currentCheckHosts(devices: () => Promise<HostDeviceRow[]> 
 }
 
 /**
- * One host for a machine that has none, so its Check has somewhere to send a typecheck: a cloud host this same person's
+ * One more host for a machine that has none, or whose every host is full or silent, so its Check has somewhere to send a
+ * typecheck: none of `have`, the ones it already looked at; a cloud host this same person's
  * account runs (listDevices returns no one else's), saved for checks alone (saveCheckHost). Nobody is watching, so the
  * host must be running already and its SSH already open: nothing is started, rebooted or opened to get in. With no AWS
- * access here it stops and says so. `why` is what a stop shows; a machine with any host registered is left as it is.
+ * access here it stops and says so. `why` is what a stop shows. `noOther` says the search was complete: each of the
+ * person's machines open to checks was in `have` or can never take one from here (Check picks no Mac). A failed lookup, or a machine that is
+ * stopped or did not let this one in, is no such answer, since either may pass.
  */
-export async function adoptForCheck(log: (line: string) => void, deps: CheckAdoptDeps = checkDeps): Promise<{ adopted?: { machine: string; host: string; id: string }; why?: string }> {
-  if (deps.registered().length) return {};
+export async function adoptForCheck(log: (line: string) => void, { have = [], signal }: { have?: string[]; signal?: AbortSignal } = {}, deps: CheckAdoptDeps = checkDeps): Promise<{ adopted?: { machine: string; host: string; id: string }; why?: string; noOther?: true }> {
   const self = deps.self();
   let devices: HostDeviceRow[];
   try {
@@ -208,9 +210,13 @@ export async function adoptForCheck(log: (line: string) => void, deps: CheckAdop
   } catch {
     return { why: "your machines could not be listed" };
   }
-  const removed = deps.removed();
-  const cands = devices.filter((d) => d.device_id !== self && openToChecks(d) && d.cloud_host!.state === "running" && !removed.includes(d.cloud_host!.instance_id));
-  if (!cands.length) return { why: "none of your other machines is a running AWS host open to checks" };
+  const skip = new Set([...have, ...deps.registered().map((h) => h.id), ...deps.removed()]);
+  const open = devices.filter((d) => d.device_id !== self && openToChecks(d));
+  const cands = open.filter((d) => d.cloud_host!.state === "running" && !skip.has(d.cloud_host!.instance_id));
+  // Settled for good: looked at, dropped by a person, or found below to be of no use from here.
+  const settled = new Set([...have, ...deps.removed(), ...deps.registered().filter(isMacHost).map((h) => h.id)]);
+  const noOther = () => (open.every((d) => settled.has(d.cloud_host!.instance_id)) ? { noOther: true as const } : {});
+  if (!cands.length) return { why: `none of your other machines is ${have.length ? "another" : "a"} running AWS host open to checks`, ...noOther() };
   const whys: string[] = [];
   for (const d of cands) {
     const { instance_id: id, region } = d.cloud_host!;
@@ -219,7 +225,8 @@ export async function adoptForCheck(log: (line: string) => void, deps: CheckAdop
       const host: CloudHost = { id, provider: "aws", region: region ?? "us-west-2", platform: "linux", user: "ubuntu", keyPath: "", deviceId: d.device_id };
       const now = deps.look(host);
       const no = now.state === "missing" ? "is not in the AWS account this machine reaches" : now.state !== "running" ? `is ${now.state}` : now.mac ? "is a Mac" : !now.sshOpen || !now.address ? "does not admit SSH from here" : null;
-      if (no) { whys.push(`${name} ${no}`); continue; }
+      if (no) { if (now.state === "missing" || (now.state === "running" && now.address)) settled.add(id); whys.push(`${name} ${no}`); continue; }
+      if (signal?.aborted) return {};
       deps.grant(host, deps.key().pub);
       await adoptHostForDevice(d.device_id, log, { ...deps, devices: async () => devices, up: (h, p, ph, o) => deps.up(h, p, ph, { ...o, runningAt: now.address }) });
       return { adopted: { machine: devices.find((x) => x.device_id === self)?.label ?? os.hostname(), host: `${name} (${id})`, id } };
@@ -230,5 +237,5 @@ export async function adoptForCheck(log: (line: string) => void, deps: CheckAdop
       whys.push(aws ? `AWS gave no access to ${name} (${awsCode(err.message) ?? "the call failed"})` : `${name} did not let this machine in`);
     }
   }
-  return { why: whys.join(", ") };
+  return { why: whys.join(", "), ...noOther() };
 }

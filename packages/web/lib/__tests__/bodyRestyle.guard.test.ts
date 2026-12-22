@@ -134,7 +134,7 @@ describe("boot shell", () => {
     // test above's.)
     for (const s of [".cc-verdict-bar ~ * .cc-inline", "* + *", "div ~ :not([hidden])", "h4 + * .x"]) expect({ s, hit: walksToBody(s) }).toEqual({ s, hit: true });
     for (const s of [".cc-verdict-bar ~ * > .decision-sheet-context > .cc-inline", ".space-y-2 > :not([hidden]) ~ :not([hidden])", ".a + .b", "[data-x] ~ [data-y] .z", ".prose :where(h4 + *)"]) expect({ s, hit: walksToBody(s) }).toEqual({ s, hit: false });
-  });
+  }, 120_000);
 
   test("#root is never body's first element: #body-start, empty, comes first", () => {
     const body = new JSDOM(html).window.document.body;

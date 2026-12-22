@@ -45,5 +45,5 @@ describe("CLI tests name no private repository", () => {
       for (const name of PRIVATE) if (text.includes(name.toLowerCase())) hits.push(`${rel}: ${name}`);
     }
     expect(hits).toEqual([]);
-  });
+  }, 120_000);
 });

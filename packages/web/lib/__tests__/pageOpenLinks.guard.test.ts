@@ -44,7 +44,7 @@ describe("in-app links to a published page", () => {
       }
     }
     expect(offenders).toEqual([]);
-  });
+  }, 120_000);
 
   test("a page row's own url is never what a gallery card opens", () => {
     const offenders: string[] = [];

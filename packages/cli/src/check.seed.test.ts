@@ -3,7 +3,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { buildInfoPath, mainCheckoutOf, rebaseBuildInfo, seedBuildInfo, watchDir } from "./check.js";
+import { buildInfoPath, mainCheckoutOf, watchDir } from "./check.js";
+import { rebaseBuildInfo, seedBuildInfo } from "./checkSeed.js";
+import { tscFileVersion } from "./tscFileVersion.js";
 
 let tmp: string;
 let priorDir: string | undefined;
@@ -76,14 +78,84 @@ test("a worktree seeds from its main checkout once; main itself never seeds", ()
   const { main, wt } = trees();
   expect(mainCheckoutOf(main)).toBeNull();
   expect(fs.realpathSync(mainCheckoutOf(wt)!)).toBe(main);
-  expect(seedBuildInfo(wt, "app")).toBe(false); // main has no pass yet
-  const donorDir = watchDir(main, "app");
-  fs.mkdirSync(donorDir, { recursive: true });
-  fs.writeFileSync(buildInfoPath(donorDir), JSON.stringify({ fileNames: [path.relative(donorDir, path.join(main, "src", "a.ts"))] }));
-  expect(seedBuildInfo(main, "app")).toBe(false);
-  expect(seedBuildInfo(wt, "app")).toBe(true);
+  expect(seedBuildInfo(wt, "app")).toBeNull(); // main has no pass yet
+  pass(main, ["src/a.ts"], 1);
+  expect(seedBuildInfo(main, "app")).toBeNull();
+  expect(seedBuildInfo(wt, "app")).toBe(main);
   const seeded = JSON.parse(fs.readFileSync(buildInfoPath(watchDir(wt, "app")), "utf-8")) as { fileNames: string[] };
   expect(path.resolve(watchDir(wt, "app"), seeded.fileNames[0])).toBe(path.join(wt, "src", "a.ts"));
   // The worktree's own pass now owns its build info.
-  expect(seedBuildInfo(wt, "app")).toBe(false);
+  expect(seedBuildInfo(wt, "app")).toBeNull();
+});
+
+/** A finished pass of `tree` over its src files as they are now, `ageMin` minutes ago, by TypeScript `version`. */
+function pass(tree: string, files: string[], ageMin: number, version = "5.9.3"): void {
+  const dir = watchDir(tree, "app");
+  fs.mkdirSync(dir, { recursive: true });
+  const abs = files.map((f) => path.join(tree, f));
+  fs.writeFileSync(buildInfoPath(dir), JSON.stringify({ fileNames: abs.map((f) => path.relative(dir, f)), fileInfos: abs.map((f) => tscFileVersion(fs.readFileSync(f))), version }));
+  const at = Date.now() / 1000 - ageMin * 60;
+  fs.utimesSync(buildInfoPath(dir), at, at);
+}
+
+test("the seed is the pass closest to the new tree, not the main checkout's and not merely the newest", () => {
+  const { main, wt } = trees();
+  const add = (name: string) => {
+    const tree = path.join(tmp, name);
+    git(main, "worktree", "add", "-q", "--detach", tree, "HEAD");
+    return tree;
+  };
+  const files = ["src/a.ts", "src/b.ts", "src/c.ts"];
+  const write = (tree: string, text: string) => files.forEach((f) => fs.writeFileSync(path.join(tree, f), text));
+  const [same, old] = [add("same"), add("old")];
+  write(main, "export const v = 1;\n");
+  pass(main, files, 5 * 24 * 60);
+  write(same, "export const v = 2;\n");
+  pass(same, files, 60);
+  // Checked a minute ago, on a branch from an old main.
+  write(old, "export const v = 0;\n");
+  pass(old, files, 1);
+  write(wt, "export const v = 2;\n");
+  fs.writeFileSync(path.join(wt, "src/c.ts"), "export const v = 3;\n");
+  expect(seedBuildInfo(wt, "app")).toBe(same);
+  const seeded = JSON.parse(fs.readFileSync(buildInfoPath(watchDir(wt, "app")), "utf-8")) as { fileNames: string[] };
+  expect(seeded.fileNames.map((n) => path.resolve(watchDir(wt, "app"), n))).toEqual(files.map((f) => path.join(wt, f)));
+});
+
+test("a pass cut short on disk is passed over for the next", () => {
+  const { main, wt } = trees();
+  pass(main, ["src/a.ts"], 60);
+  const torn = path.join(tmp, "torn");
+  git(main, "worktree", "add", "-q", "--detach", torn, "HEAD");
+  pass(torn, ["src/a.ts"], 1);
+  fs.writeFileSync(buildInfoPath(watchDir(torn, "app")), "{");
+  expect(seedBuildInfo(wt, "app")).toBe(main);
+});
+
+test("a pass that holds little of the program, or nothing, does not beat a fuller one with changes", () => {
+  const { main, wt } = trees();
+  const files = ["src/a.ts", "src/b.ts", "src/c.ts"];
+  for (const tree of [main, wt]) files.slice(1).forEach((f) => fs.writeFileSync(path.join(tree, f), "export const v = 1;\n"));
+  fs.writeFileSync(path.join(main, "src/a.ts"), "export const a = 2;\n");
+  pass(main, files, 60);
+  for (const [name, held] of [["bare", ["src/a.ts"]], ["empty", []]] as const) {
+    const tree = path.join(tmp, name);
+    git(main, "worktree", "add", "-q", "--detach", tree, "HEAD");
+    pass(tree, [...held], 1);
+  }
+  expect(seedBuildInfo(wt, "app")).toBe(main);
+});
+
+test("a pass by another TypeScript is no seed, since tsc discards it", () => {
+  const { main, wt } = trees();
+  const pkg = path.join(tmp, "typescript");
+  fs.mkdirSync(path.join(pkg, "bin"), { recursive: true });
+  fs.writeFileSync(path.join(pkg, "package.json"), JSON.stringify({ version: "5.9.3" }));
+  fs.writeFileSync(path.join(pkg, "bin", "tsc"), "");
+  const tsc = path.join(tmp, "tsc");
+  fs.symlinkSync(path.join(pkg, "bin", "tsc"), tsc);
+  pass(main, ["src/a.ts"], 1, "5.8.0");
+  expect(seedBuildInfo(wt, "app", tsc)).toBeNull();
+  pass(main, ["src/a.ts"], 1, "5.9.3");
+  expect(seedBuildInfo(wt, "app", tsc)).toBe(main);
 });
