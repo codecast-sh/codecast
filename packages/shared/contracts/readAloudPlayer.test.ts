@@ -360,6 +360,30 @@ describe("createReadAloud: a microphone that is open", () => {
     expect(r.player.state).toMatchObject({ phase: "idle", error: "Not while the microphone is in use" });
   });
 
+  test("Stop pressed while the question about the microphone is still out requests no chunk", async () => {
+    // The other windows take a moment to answer; a press of Stop inside it must not be followed by a fetch.
+    const log: string[] = [];
+    let answer!: (why: string | null) => void;
+    const player = createReadAloud({
+      fetchChunk: (m, n) => (log.push(`fetch ${m}#${n}`), Promise.resolve(audio(n, 1))),
+      playAudio: (a) => {
+        const c = clip(log, `audio${new Uint8Array(a)[0]}`);
+        log.push(`play audio${new Uint8Array(a)[0]}`);
+        return c.playback;
+      },
+      speakSystem: (text) => (log.push(`say ${text}`), clip(log, "system").playback),
+      busy: (first) => (first ? new Promise<string | null>((res) => (answer = res)) : null),
+    });
+    player.start({ messageId: "m1", text: "One." });
+    await flush();
+    expect(player.state.phase).toBe("loading");
+    player.stop();
+    answer(null);
+    await flush();
+    expect(log).toEqual([]);
+    expect(player.state).toMatchObject({ phase: "idle", error: null });
+  });
+
   test("the microphone opening between chunks ends the read before the next chunk plays", async () => {
     const r = rigWithBusy({ chunks: 3 });
     r.player.start({ messageId: "m1", text: "One." });
