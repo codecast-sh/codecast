@@ -52,7 +52,8 @@ scratch="localci-${wt##*/}"
 scratch_log="$run_dir/local-ci-tree.log"
 drop_scratch() {
   cd "${wt}" || return 0
-  cast ws destroy "${scratch}" >> "${scratch_log}" 2>&1
+  # The scratch is Local CI's own (a detached rebase, its output untracked): --force, and plain for a cast without the flag.
+  cast ws destroy --force "${scratch}" >> "${scratch_log}" 2>&1 || cast ws destroy "${scratch}" >> "${scratch_log}" 2>&1
   git branch -D "codecast/${scratch}" >> "${scratch_log}" 2>&1
   return 0
 }

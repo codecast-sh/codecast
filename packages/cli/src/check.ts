@@ -991,6 +991,14 @@ export function stopWatchersIn(tree: string, kill: (pid: number) => void = (pid)
   return stopped;
 }
 
+/** stopWatchersIn, then up to `waitMs` for each stopped watcher to exit. */
+export async function stopWatchersAndWait(tree: string, waitMs = 5_000): Promise<Array<WatchState & { dir: string }>> {
+  const stopped = stopWatchersIn(tree);
+  const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  for (const until = Date.now() + waitMs; stopped.some((w) => alive(w.pid)) && Date.now() < until; ) await new Promise((r) => setTimeout(r, 100));
+  return stopped;
+}
+
 /**
  * Every watcher start, eviction, stop and idle exit on this machine, one line each,
  * and every `cast check` ask: the projects it resolved to (the project field, comma

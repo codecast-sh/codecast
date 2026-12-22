@@ -6,6 +6,7 @@
 // PURE isomorphic code: no Node or DOM APIs, no BigInt, so the Convex runtime,
 // the daemon, the browser and React Native all run the same bytes.
 import { ACTIVE_AGENT_STATUSES, AGENT_IDLE_GRACE_MS, HEARTBEAT_ALIVE_MS, trustedAgentStatus } from "./agentStatus";
+import { rowToolCallOpenAt, toolCallIsWork } from "./subagentProducing";
 import { isMachineDeliveredMessage, isSessionMessage } from "./machineMessages";
 import { isRecoveryContinueClientId } from "./apiErrorBanner";
 import type { LoopState } from "./loopState";
@@ -18,6 +19,8 @@ import { isNoiseTitle, type InboxRowIdentity, type RunLogIdentity, isRunLog, isN
 export * from "./inboxFields";
 // Membership identity (subagents, rollups, stacked asks).
 export * from "./inboxMembership";
+// The activity line under a session row.
+export * from "./activityLine";
 
 // ── Buckets ──────────────────────────────────────────────────────────────────
 
@@ -1445,6 +1448,8 @@ export interface SessionIdleInput {
   recentlyUpdated: boolean;
   daemonAlive: boolean;
   now: number;
+  /** openToolCallAt: when the newest message is a tool call still waiting on its result. */
+  toolCallOpenAt?: number | null;
   /** conversations.agent_type. A hosted conversation's status is written by
    *  the turn engine in the transaction that ends the turn, so it settles at
    *  once (see below). */
@@ -1492,7 +1497,11 @@ export function isSessionIdle(input: SessionIdleInput): boolean {
     return !lastRoleIsUser && !recentlyUpdated;
   }
 
-  // No daemon status: fall back to liveness + recency heuristics.
+  // No daemon status: fall back to liveness + recency heuristics. A tool call
+  // with no result yet is work, however quiet: a foreground check syncs nothing
+  // until it returns, and a session whose status row was never registered read
+  // idle 45s into one, so its run closed it mid-check (ct-116837).
+  if (daemonAlive && toolCallIsWork(input.toolCallOpenAt, now)) return false;
   return daemonAlive
     ? !hasPending && !lastRoleIsUser && !recentlyUpdated
     : !recentlyUpdated;
@@ -1537,6 +1546,8 @@ export interface LiveFactsRow {
   open_tasks?: unknown[] | null;
   open_tasks_at?: number | null;
   loop_state?: Pick<LoopState, "status" | "wakeup_at"> | null;
+  /** conversations.activity: with last_role_is_user, whether a tool call is still open (openToolCallAt). */
+  activity?: { at: number } | null;
 }
 
 export type LiveFacts = {
@@ -1588,6 +1599,7 @@ export function deriveLiveAt(row: LiveFactsRow, t: number): LiveFacts {
     recentlyUpdated,
     daemonAlive,
     now: t,
+    toolCallOpenAt: rowToolCallOpenAt(row),
     agentType: row.agent_type,
   });
   // An open AskUserQuestion poll is the agent blocking on the user: needs
@@ -1623,28 +1635,4 @@ export function childProducingAt(row: { producing_until?: number | null }, t: nu
 // child_asking_until. The server's placement and the replica's both read it.
 export function childAskingAt(row: { child_asking?: boolean | null; child_asking_until?: number | null }, t: number): boolean {
   return !!row.child_asking && (row.child_asking_until == null || t < row.child_asking_until);
-}
-
-// The activity line on a session row: a present tense phrase built by the
-// shared phrase library (render/toolCall activityLine), the raw tool name it
-// came from, and the timestamp of the message that carried the call.
-export type SessionActivity = { text: string; tool: string; at: number };
-
-// How long an activity stamp counts as current. A working session stamps a
-// new one on every tool call, so a stamp older than this on a row that still
-// reads "working" is a tool that has run long (a build, a deploy) or a stale
-// row; either way the line stops claiming it is what the agent does now.
-export const SESSION_ACTIVITY_FRESH_MS = 5 * 60 * 1000;
-
-// The one rule every surface applies before showing an activity line: the row
-// must be working, and the stamp must be fresh. Presence is derived from real
-// activity and stale data hides rather than shows as current.
-export function isSessionActivityFresh(
-  activity: SessionActivity | null | undefined,
-  workState: WorkState | null | undefined,
-  now: number,
-): activity is SessionActivity {
-  if (!activity || !activity.text) return false;
-  if (workState !== "working") return false;
-  return now - activity.at <= SESSION_ACTIVITY_FRESH_MS;
 }
