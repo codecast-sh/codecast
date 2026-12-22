@@ -16653,7 +16653,7 @@ export function extractTmuxLiveRegion(paneContent: string): string {
   const codexPrompt = tail.map((line) => /^\s*›(?:\s|$)/.test(line)).lastIndexOf(true);
   if (codexPrompt >= 0) {
     // Full-screen Codex (0.169) pins the composer to the bottom, a screen below this line.
-    const above = lines.slice(0, lines.length - tail.length + codexPrompt).findLast((line) => line.trim());
+    const above = lines.slice(0, lines.length - tail.length + codexPrompt).filter((line) => line.trim()).at(-1);
     if (above && CODEX_RESUMING_LINE.test(above)) return [above, ...tail.slice(codexPrompt)].join("\n");
     const beforePrompt = tail.slice(0, codexPrompt);
     const queue = beforePrompt.map((line) => /^\s*• Messages to be submitted after next tool call \(press esc to interrupt and send immediately\)\s*$/.test(line)).lastIndexOf(true);
