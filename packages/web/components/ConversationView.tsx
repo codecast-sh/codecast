@@ -5616,9 +5616,7 @@ const ConversationViewInner = (
         <ThreadDecisionCard conversationId={conversation._id} asks={pendingDecisions} fallback={decisionStepper?.item ?? null} stepper={decisionStepper} targetNonce={targetMessageId ? targetNonce : undefined} scrollToMessage={scrollToMessageById} />
       )}
       {/* The decision answering this one brings up: its page loads ahead. */}
-      {pendingDecisions[1]?.reportSlug && (
-        <PreloadPublishedPage slug={pendingDecisions[1].reportSlug} decision={pendingDecisions[1].key.replace(/^decide:/, "")} />
-      )}
+      {pendingDecisions[1]?.reportSlug && <PreloadPublishedPage slug={pendingDecisions[1].reportSlug} decision={pendingDecisions[1].key.replace(/^decide:/, "")} />}
 
       {showMessageInput && conversation && runLogEnded && workflowRun && <RunLogEndedBar run={workflowRun as any} />}
 
