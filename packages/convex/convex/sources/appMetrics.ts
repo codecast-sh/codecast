@@ -5,16 +5,17 @@ import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import { parseReaderQuery, readMetricAnswer } from "@codecast/shared/contracts/ingest";
 import { buildAppRequest, formatActorHeader, validateJson } from "@codecast/shared/contracts/appConnector";
-import { isTokenRefusal } from "../lib/sourceHealth";
+import { isTokenRefusal, signatureRefusal } from "../lib/sourceHealth";
 import type { FetchLike } from "../tokenConnectors";
 import { appCredential, auditOutsideCall, freshManifest, type RunCtx } from "./app";
-import { appHttp, signerOf } from "../lib/appHttp";
+import { appHttp, noteSigned, signerOf } from "../lib/appHttp";
 
 /**
  * One metric reader's answer for a watch (contracts/ingest readMetricAnswer):
  * its number now, its unit, and the dated points it holds. `days` asks the
  * reader for that much history when its input declares a `days` field. `lost`
- * says the connection itself is gone or refused, so the source stops polling.
+ * says the connection itself is gone or its secret refused, so the source stops
+ * polling; a refused signature stops it only once it lasts (lib/sourceHealth).
  * A successful read writes no app_calls row, like a manifest watch.
  */
 export async function readAppMetric(
@@ -44,8 +45,11 @@ export async function readAppMetric(
   const res = await appHttp(fetchImpl, req, { token: cred.token, actor: formatActorHeader({ watch: parsed.reader }), sign: signerOf(source) });
   if (!res.ok) {
     await auditOutsideCall(ctx, { source_id: source._id, user_id: source.owner_user_id, kind: "read", name: parsed.reader, args }, "error", { error: `metric ${parsed.reader}: ${res.error ?? "failed"}`, ms: res.ms, bytes: res.bytes, http_status: res.status });
-    return { ok: false, error: res.error ?? "failed", ...(isTokenRefusal(res.status) ? { lost: true } : {}) };
+    const refused = isTokenRefusal(res.status);
+    if (refused && !cred.token) await noteSigned(ctx, source, { refusal: signatureRefusal(source, res.status) }, Date.now());
+    return { ok: false, error: res.error ?? "failed", ...(refused && cred.token ? { lost: true } : {}) };
   }
+  if (!cred.token) await noteSigned(ctx, source, { answered: true }, Date.now());
   let body: unknown;
   try {
     body = JSON.parse(res.text ?? "");
