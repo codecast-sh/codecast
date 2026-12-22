@@ -21,7 +21,8 @@ import { verifyApiToken } from "./apiTokens";
 import { lineSlugOf } from "./orgRoles";
 import { isLineRunSlug, lineRouteFor } from "./workflows";
 import { seatPlace } from "./lib/seatPlace";
-import { deviceWorking, holdsSlot, linePoolFor, poolCap, poolDeviceIds, poolFree, poolWorking, readOnce, readOnlyPass, runsWaitingOnAPerson, slotRuns, takeSlot, WORKING_RUN_STATUSES, type LinePool, type LineSlot } from "./lib/linePlacement";
+import { deviceWorking, holdsSlot, findLinePool, poolCap, poolDeviceIds, poolFree, poolWorking, readOnce, readOnlyPass, runsWaitingOnAPerson, slotRuns, takeSlot, WORKING_RUN_STATUSES, type LinePool, type LineSlot, type PoolGap } from "./lib/linePlacement";
+import { recordedRepoForFolder } from "./lib/recordedRepo";
 import { allRolesInBoundary, projectLeadRole, resolveRoleRef, userCanAccessRole } from "./lib/orgAccess";
 import { taskWork } from "./lib/orgOwnership";
 import { ownerOf, projectLeadOf } from "@codecast/shared/contracts/orgLead";
@@ -198,11 +199,18 @@ export const LINE_RUNS_PER_RUNNER = 4;
 export type RunnerLoad = { runner: string; working: number; cap: number };
 
 // Where a role's runs work: its runner and its folder (seatPlace).
-async function seatOf(ctx: Ctx, role: any): Promise<{ runner: string; project_path: string | undefined }> {
+async function seatOf(ctx: Ctx, role: any): Promise<{ runner: string; project_path: string | undefined; standing: any }> {
   const anchor = role.anchor_id ? await ctx.db.get(role.anchor_id) : null;
   const standing = anchor?.conversation_id ? await ctx.db.get(anchor.conversation_id) : null;
   const place = seatPlace(role, standing);
-  return { runner: String(place.runner_user_id), project_path: place.project_path };
+  return { runner: String(place.runner_user_id), project_path: place.project_path, standing };
+}
+
+/** The pool a role's runs take, or why it has none (linePlacement.findLinePool). */
+export async function rolePool(ctx: Ctx, role: any, now: number, needs?: readonly string[], known?: Map<string, LineSlot>, at?: Awaited<ReturnType<typeof seatOf>>): Promise<LinePool | PoolGap> {
+  const { runner, project_path, standing } = at ?? await seatOf(ctx, role);
+  const recorded = async () => (standing?.git_remote_url ? standing : recordedRepoForFolder(ctx, runner as Id<"users">, project_path ?? null));
+  return findLinePool(ctx, { runner, project_path, now, team_id: role.team_id ? String(role.team_id) : null, needs, known, recorded });
 }
 
 // LE6: the line runs working now on `runner`'s own machine: every run a role
@@ -264,7 +272,8 @@ export async function lineLoadFor(ctx: Ctx, role: any, now: number, loads: LineL
   const key = `${seat.runner}|${seat.project_path ?? ""}|${role.team_id ?? ""}|${needs?.join(",") ?? ""}`;
   const known = loads.get(key);
   if (known) return known;
-  const pool = await linePoolFor(ctx, seat.runner, seat.project_path, now, role.team_id ? String(role.team_id) : null, needs, passSlots(loads));
+  const found = await rolePool(ctx, role, now, needs, passSlots(loads), seat);
+  const pool = "gap" in found ? null : found;
   let load: LineLoad;
   if (pool) load = { runner: seat.runner, cap: poolCap(pool), pool };
   else {
