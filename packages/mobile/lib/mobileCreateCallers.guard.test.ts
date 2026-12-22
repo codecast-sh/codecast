@@ -175,8 +175,11 @@ describe("mobile new-session launch options", () => {
   // record itself to featuredModelOptions throws at render (inventory.filter is
   // not a function) the moment OpenCode or pi is selected on a machine that has
   // reported one.
+  // modelInventoryIds (shared/contracts/modelRail) is the one reader that indexes
+  // the record by client.
   test("the dynamic rail indexes the inventory by client, never passes the record", () => {
-    expect(sheetSource).toContain("model_inventory?.clients?.[");
+    expect(sheetSource).toContain("modelInventoryIds(");
+    expect(sheetSource).not.toContain("model_inventory?.clients");
     expect(sheetSource).not.toMatch(/featuredModelOptions\(inventory\b/);
   });
 

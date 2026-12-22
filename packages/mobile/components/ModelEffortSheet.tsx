@@ -1,4 +1,4 @@
-import { useState, type ComponentProps } from 'react';
+import { useEffect, useState, type ComponentProps } from 'react';
 import { StyleSheet, TouchableOpacity, View } from 'react-native';
 import { themedStyles, useTheme } from '@/constants/Theme';
 import { Text } from '@/components/Themed';
@@ -6,7 +6,7 @@ import { Feather, FontAwesome } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { BottomSheet } from '@/components/BottomSheet';
 import type { ModelOption } from '@codecast/shared/contracts';
-import { stepModelInOrder } from '@codecast/shared/contracts/modelPreferences';
+import { modelStepOp } from '@codecast/shared/contracts/modelPreferences';
 import { Theme } from '../constants/Theme';
 import { useDefaultModelPin, useModelPreference } from '@codecast/web/hooks/useModelPreferences';
 import { ClaudeProfileModelSheetRows, ClaudeProfileSheetRows, type ClaudeProfileScope } from '@/components/ClaudeProfileSheetRows';
@@ -54,7 +54,13 @@ export function ModelEffortSheet({
   const { defaultKey, setDefault } = useDefaultModelPin(agentType);
   const shown = models.filter((m) => m.key !== 'default').map((m) => m.key);
   /** Whether a step changes the list: not at an end, nor across the line under the starred models. */
-  const canStep = (key: string, dir: 1 | -1) => stepModelInOrder(prefs.pref, shown, key, dir) !== prefs.pref;
+  const canStep = (key: string, dir: 1 | -1) => modelStepOp(prefs.pref, shown, key, dir) !== undefined;
+  // A sheet opens plain: closing it, by any path, leaves arranging and the hidden list.
+  useEffect(() => {
+    if (visible) return;
+    setManage(false);
+    setShowHidden(false);
+  }, [visible]);
   const nameOf = (key: string) => [...models, ...hidden].find((m) => m.key === key)?.label ?? key;
 
   const pick = (sel: { model?: string; effort?: string }) => {
@@ -96,8 +102,8 @@ export function ModelEffortSheet({
             </View>
             {arranged ? (
               <View style={styles.tools}>
-                <Tool name="star" on={!!prefs.pref?.starred?.includes(m.key)} label="Star" onPress={() => prefs.toggleStar(m.key)} />
-                <Tool name="eye-off" label="Hide" onPress={() => prefs.toggleHidden(m.key)} />
+                <Tool name="star" on={!!prefs.pref?.starred?.includes(m.key)} label="Star" onPress={() => prefs.star(m.key, !prefs.pref?.starred?.includes(m.key))} />
+                <Tool name="eye-off" label="Hide" onPress={() => prefs.hide(m.key, true)} />
                 <Tool name="bookmark" on={m.key === defaultKey} label="Make default" disabled={!m.cliAlias} onPress={() => setDefault(m.key === defaultKey ? null : m.key)} />
                 <Tool name="arrow-up" label="Move up" disabled={!canStep(m.key, -1)} onPress={() => prefs.step(shown, m.key, -1)} />
                 <Tool name="arrow-down" label="Move down" disabled={!canStep(m.key, 1)} onPress={() => prefs.step(shown, m.key, 1)} />
@@ -130,7 +136,7 @@ export function ModelEffortSheet({
                 <Text style={[styles.modelLabel, m.key === modelKey && styles.modelLabelActive]}>{m.label}</Text>
                 {!!m.hint && !manage && <Text style={styles.modelHint}>{m.hint}</Text>}
               </View>
-              {manage ? <View style={styles.tools}><Tool name="eye" label="Show" onPress={() => prefs.toggleHidden(m.key)} /></View>
+              {manage ? <View style={styles.tools}><Tool name="eye" label="Show" onPress={() => prefs.hide(m.key, false)} /></View>
                 : m.key === modelKey && <FontAwesome name="check" size={13} color={Theme.cyan} />}
             </TouchableOpacity>
           ))}
