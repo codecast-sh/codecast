@@ -2988,6 +2988,7 @@ function groupDeps(): GroupDeps {
       },
       requireFlows: (ws) => requireWorkspaceFeature(ws, "line"),
       flowDeviceConfig: () => readConfig()?.flow,
+      ownRole,
     },
   };
 }
@@ -22634,10 +22635,8 @@ workflow
     if (reviewId) {
       const self = await ownRole().catch(() => null);
       if (self) {
-        if (!(self.starts_on_its_own ?? autonomyOn(self.trust))) {
-          console.error(`${self.name} (@${self.handle}) does not start work on its own, so it does not run the line; say in one line that this needs running and recommend it`);
-          process.exit(1);
-        }
+        const refused = (await import("./workflow/startFacts.js")).roleStartRefusal(self, reviewId);
+        if (refused) { console.error(refused); process.exit(1); }
         if (!reviewBackend && self.review_backend) reviewBackend = self.review_backend;
       }
     }

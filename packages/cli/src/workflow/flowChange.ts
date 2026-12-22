@@ -205,6 +205,12 @@ export async function previewSessionChange(root: string, session: string, only?:
   return { frozen: cut, upstream, session: idOf(mine), conversation: mine.conversationId ?? null, agentSession: mine.sessionId, paths, shared, held, leftOut, landed, unmatched, unpushed };
 }
 
+/** Why a session's previewed change has no file to freeze, or null when it has. */
+export function nothingToFreeze({ session, paths, held, leftOut }: Pick<Awaited<ReturnType<typeof previewSessionChange>>, "session" | "paths" | "held" | "leftOut">): string | null {
+  if (paths.length) return null;
+  return `Session ${session} wrote nothing here that can go in a change${held.length ? ` (held: ${held.map((h) => `${h.path}, ${h.why}`).join("; ")})` : ""}${leftOut.length ? ` (left out: ${leftOut.map((l) => `${l.path}, ${l.why}`).join("; ")})` : ""}`;
+}
+
 /**
  * Commit the files `session` wrote, at their frozen content, and cut them onto
  * the freshly fetched upstream on `branch` (cutChange). `fetched` says the
@@ -213,7 +219,8 @@ export async function previewSessionChange(root: string, session: string, only?:
  */
 export async function freezeSessionChange(root: string, session: string, opts: { branch: string; worktree: string; title?: string | null; only?: ReadonlyArray<string> | null; fetched?: boolean; wroteSince?: number; keep?: ReadonlyArray<string>; claimed?: ReadonlyMap<string, string>; branchWas?: string }): Promise<FrozenChange> {
   const { frozen, upstream, session: id, conversation, paths, shared, held, leftOut, landed } = await previewSessionChange(root, session, opts.only, { fetch: !opts.fetched, wroteSince: opts.wroteSince, keep: opts.keep, claimed: opts.claimed });
-  if (!paths.length) throw new Error(`Session ${id} wrote nothing here that can go in a change${held.length ? ` (held: ${held.map((h) => `${h.path}, ${h.why}`).join("; ")})` : ""}${leftOut.length ? ` (left out: ${leftOut.map((l) => `${l.path}, ${l.why}`).join("; ")})` : ""}`);
+  const nothing = nothingToFreeze({ session: id, paths, held, leftOut });
+  if (nothing) throw new Error(nothing);
   const cut = await cutChange(root, frozen, upstream, [{ message: defaultMessage(opts.title ?? null, paths), paths }], opts.branch, opts.branchWas);
   return {
     source: "session", session: id, ...(conversation ? { conversation } : {}), ...cut, ...(landed ? { landed } : {}), branch: opts.branch, worktree: opts.worktree, paths, shared, held, ...(leftOut.length ? { left_out: leftOut } : {}),
@@ -342,6 +349,20 @@ export async function fetchBranch(root: string, branch: string): Promise<string>
 }
 
 /**
+ * Throw why an earlier run's tree on another branch cannot be set aside for `branch` (putChangeInWorktree), reading
+ * only. Returns the processes in it that setting it aside stops, or refuses on when they do not stop.
+ */
+export async function checkEarlierTree(slug: string, earlier: string, branch: string, hands?: RunHands): Promise<string[]> {
+  const on = await gitTry(earlier, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+  if (on === branch) return [];
+  if (!on) throw new Error(onNoBranchWords(slug, earlier, branch));
+  const { treeAtWork } = await import("../lineTrialBranch.js");
+  return (await treeAtWork(earlier, hands)).busy.map((p) => `${p.command || "?"} ${p.pid}`);
+}
+const onNoBranchWords = (slug: string, earlier: string, branch: string) =>
+  `The run's worktree ${earlier} is on no branch, so it cannot go onto the change's branch ${branch}: keep what it holds on a branch, release it (cast ws destroy ${slug}), then run this change again`;
+
+/**
  * Put a change frozen for a run into the run's workspace `slug`, which an earlier run of the same flow and task may have
  * made (runner.ts runSlug names it per flow and task, not per branch; `earlier` is its tree). `acquire` makes or reuses
  * the workspace on the change's branch (`cast ws acquire --branch`), the one place that puts a workspace on a branch
@@ -356,7 +377,7 @@ export async function fetchBranch(root: string, branch: string): Promise<string>
 export async function putChangeInWorktree(repo: string, slug: string, earlier: string | null, change: Pick<FrozenChange, "branch" | "tip">, task: string, acquire: () => Promise<void>, hands?: RunHands): Promise<void> {
   const on = earlier ? await gitTry(earlier, ["symbolic-ref", "--quiet", "--short", "HEAD"]) : null;
   if (earlier && on !== change.branch) {
-    if (!on) throw new Error(`The run's worktree ${earlier} is on no branch, so it cannot go onto the change's branch ${change.branch}: keep what it holds on a branch, release it (cast ws destroy ${slug}), then run this change again`);
+    if (!on) throw new Error(onNoBranchWords(slug, earlier, change.branch));
     const { freeBranch } = await import("../lineTrialBranch.js");
     const freed = await freeBranch(repo, slug, on, task, hands);
     if (freed?.committed) console.error(`Committed what an earlier run left uncommitted in ${earlier} onto ${on} as ${(await git(repo, ["rev-parse", on])).slice(0, 10)}, and released that worktree for ${change.branch}`);

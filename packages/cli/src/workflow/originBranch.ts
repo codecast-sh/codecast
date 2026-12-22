@@ -13,6 +13,19 @@ export async function originTip(root: string, branch: string): Promise<string> {
 }
 
 /**
+ * originTip without moving a ref: what origin says now, else (as originTip falls back) the tip last fetched. `fetch`
+ * also brings the tip's commits into the object store when the checkout lacks them, so they can be compared.
+ */
+export async function readOriginTip(root: string, branch: string, opts: { fetch?: boolean } = {}): Promise<string> {
+  const said = await git(root, ["ls-remote", "origin", `refs/heads/${branch}`]).catch(() => "");
+  const tip = said.split(/\s/)[0] || (await git(root, ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${branch}`]).catch(() => ""));
+  if (opts.fetch && tip && (await gitTry(root, ["cat-file", "-e", `${tip}^{commit}`])) === null) {
+    await git(root, ["fetch", "--quiet", "--no-write-fetch-head", "--refmap=", "origin", `refs/heads/${branch}`]).catch(() => "");
+  }
+  return tip;
+}
+
+/**
  * Whether origin's `remote` tip of `branch` is a newer copy of `sha`, so taking it drops nothing only this checkout
  * has: `sha` is under it, or origin once held `sha` (a tip this checkout fetched or pushed, in its remote-tracking
  * reflog) and was rewritten past it since, by the change's author rebasing and pushing from elsewhere. Never when the
@@ -39,6 +52,11 @@ async function heldElsewhere(root: string, branch: string, own?: string | null):
   });
 }
 
+/** Whether a run of `branch`, here at `head`, starts from origin's tip instead (branchHead). */
+export async function startsFromOrigin(root: string, branch: string, head: string, remoteTip: string, own?: string | null): Promise<boolean> {
+  return head !== remoteTip && !(await heldElsewhere(root, branch, own)) && (await originSupersedes(root, branch, head, remoteTip));
+}
+
 /**
  * The commit a run of a named branch starts from, the local branch moved to it. A branch pushed from another machine
  * has no local ref here; without one, the worktree the run makes would create the branch fresh from this checkout's
@@ -56,7 +74,7 @@ export async function branchHead(root: string, branch: string, own?: string | nu
   if (!head && remote_tip) {
     await git(root, ["branch", "--quiet", "--no-track", branch, remote_tip]);
     head = remote_tip;
-  } else if (head && remote_tip && head !== remote_tip && !(await heldElsewhere(root, branch, own)) && (await originSupersedes(root, branch, head, remote_tip))) {
+  } else if (head && remote_tip && (await startsFromOrigin(root, branch, head, remote_tip, own))) {
     await git(root, ["update-ref", `refs/heads/${branch}`, remote_tip, head]);
     head = remote_tip;
   }

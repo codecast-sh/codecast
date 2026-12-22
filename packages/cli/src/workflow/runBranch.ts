@@ -67,13 +67,26 @@ export function liveTreeStates(repo: string, data: LiveRunsOnDevice | null | und
   return states;
 }
 
+type ClaimOpts = { task?: string; rewrites: boolean; live: RunLiveness; hands?: RunHands; now?: number; cwd?: string; processes?: Reader };
+
+/** The worktree that holds the run's branch and what claimRunBranch does with it: an ended run's released, or the caller's own detached. */
+export type BranchHolder = { tree: string; release: string } | { tree: string; detach: true };
+
+/** The worktree with `branch` checked out, or null. One whose directory is gone (`prunable`) holds it for nobody: claimRunBranch prunes it. */
+function holderOf(repo: string, branch: string): string | null {
+  const entry = (git(repo, ["worktree", "list", "--porcelain"]) ?? "").split("\n\n").map((e) => e.split("\n"))
+    .find((lines) => lines.includes(`branch refs/heads/${branch}`) && !lines.some((l) => /^prunable( |$)/.test(l)));
+  return entry?.find((l) => l.startsWith("worktree "))?.slice("worktree ".length) ?? null;
+}
+
 /**
- * Make `branch` free for the run whose worktree is `slug` (null for a task not made yet, which has no tree), or throw
- * why it is not, having moved nothing. `rewrites`: the run freezes its change onto the branch (a session's or the
- * checkout's edits) rather than running the branch as it stands. `cwd`: where the caller works (process.cwd()), whose
- * own worktree alone it may detach. Returns a line saying what it released or detached, or null.
+ * Throw why `branch` is not free for the run whose worktree is `slug` (null for a task not made yet, which has no
+ * tree), reading only: `cast flow run --dry-run` and the start both ask it. `rewrites`: the run freezes its change onto
+ * the branch (a session's or the checkout's edits) rather than running the branch as it stands. `cwd`: where the caller
+ * works (process.cwd()), whose own worktree alone a claim may detach. Returns the worktree a claim moves off the
+ * branch, or null.
  */
-export async function claimRunBranch(repo: string, slug: string | null, branch: string, opts: { task?: string; rewrites: boolean; live: RunLiveness; hands?: RunHands; now?: number; cwd?: string; processes?: Reader }): Promise<string | null> {
+export async function checkRunBranch(repo: string, slug: string | null, branch: string, opts: ClaimOpts): Promise<BranchHolder | null> {
   const now = opts.now ?? Date.now();
   const worktrees = real(path.join(repo, ".codecast", "worktrees"));
   const ownTree = slug ? path.join(worktrees, slug) : null;
@@ -92,17 +105,13 @@ export async function claimRunBranch(repo: string, slug: string | null, branch: 
     }
   }
   if (git(repo, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`]) === null) return null;
-  // A worktree whose directory is gone still holds its branch until pruned; that one is nobody's.
-  git(repo, ["worktree", "prune"]);
-  const { worktreeOf } = await import("../lineTrialBranch.js");
-  const holder = worktreeOf(repo, branch);
-  let release: string | null = null;
-  let detach: string | null = null;
+  const holder = holderOf(repo, branch);
+  let found: BranchHolder | null = null;
   if (holder && real(holder) !== ownTree) {
     const name = path.dirname(real(holder)) === worktrees ? path.basename(holder) : null;
     if (!name || !runTreeNames(repo).has(name)) {
       refuseUnlessCallersOwn(repo, holder, branch, opts.cwd ?? process.cwd());
-      detach = holder;
+      found = { tree: holder, detach: true };
     } else {
       const trees = await opts.live.trees().catch(() => null);
       if (!trees) throw new Error(`${branch} is checked out by worktree ${name}, and whether the run there is still live cannot be told (the server did not answer): run this again, or release it with cast ws destroy ${name}`);
@@ -118,7 +127,7 @@ export async function claimRunBranch(repo: string, slug: string | null, branch: 
       if (shown) {
         throw new Error(`${branch} is checked out by worktree ${name}, which an ended run left with uncommitted files (${shown}): commit what belongs on ${branch} there and remove the rest, or release it with cast ws destroy ${name}, then run this again`);
       }
-      release = name;
+      found = { tree: holder, release: name };
     }
   }
   if (opts.rewrites) {
@@ -127,11 +136,24 @@ export async function claimRunBranch(repo: string, slug: string | null, branch: 
       throw new Error(`${branch} holds commits no run of ${opts.task ?? "this change"} froze (its tip ${tip.slice(0, 10)}), and freezing this change onto it would replace them: run that branch itself (cast flow run --branch ${branch}), or move it aside (git branch -m ${branch} <new name>) and run this again`);
     }
   }
-  if (detach) {
+  return found;
+}
+
+/**
+ * Make `branch` free for the run whose worktree is `slug`, or throw why it is not, having moved nothing
+ * (checkRunBranch). Returns a line saying what it released or detached, or null.
+ */
+export async function claimRunBranch(repo: string, slug: string | null, branch: string, opts: ClaimOpts): Promise<string | null> {
+  const holder = await checkRunBranch(repo, slug, branch, opts);
+  // A worktree whose directory is gone still holds its branch until pruned; that one is nobody's.
+  git(repo, ["worktree", "prune"]);
+  if (!holder) return null;
+  if ("detach" in holder) {
+    const detach = holder.tree;
     if (git(detach, ["switch", "-q", "--detach"]) === null) throw new Error(`${branch} is checked out in ${detach}, and switching that worktree off it failed: run git switch --detach there, then run this again`);
     return `Detached your worktree ${detach} from ${branch} at the same commit (it had nothing uncommitted) so the run can check the branch out: a commit made there now is on no branch, so push one with git push origin HEAD:refs/heads/${branch}`;
   }
-  if (!release) return null;
+  const { release } = holder;
   // Clean, so nothing is committed on the way: freeBranch only takes the tree away, its branch left as it was.
   const { freeBranch } = await import("../lineTrialBranch.js");
   await freeBranch(repo, release, branch, `the run in ${release}`, opts.hands);
@@ -208,10 +230,9 @@ function refuseUnlessCallersOwn(repo: string, holder: string, branch: string, cw
 
 type Post = (route: string, body: Record<string, any>) => Promise<any>;
 
-/** claimRunBranch as `cast flow run` asks it (and a placed run's machine, placedChange.ts), its liveness and hands read from the server through `post`. */
-export async function claimRunBranchVia(repo: string, slug: string | null, branch: string, opts: { task?: string; rewrites: boolean; cwd?: string }, post: Post): Promise<string | null> {
-  const { runHandsVia } = await import("../lineTrialBranch.js");
-  const live: RunLiveness = {
+/** What the server says of live runs, read through `post`. */
+function livenessVia(repo: string, post: Post): RunLiveness {
+  return {
     trees: async () => {
       const { deviceId } = await import("../remote/device.js");
       return liveTreeStates(repo, await post("/cli/workflow-runs/live-on-device", { device: deviceId() }).catch(() => null));
@@ -223,7 +244,17 @@ export async function claimRunBranchVia(repo: string, slug: string | null, branc
       return ["pending", "running", "paused"].includes(status) ? status : null;
     },
   };
-  return claimRunBranch(repo, slug, branch, { ...opts, live, hands: runHandsVia((route, body) => post(route, body)) });
+}
+
+/** checkRunBranch as `cast flow run` asks it, its liveness read from the server through `post`. */
+export async function checkRunBranchVia(repo: string, slug: string | null, branch: string, opts: { task?: string; rewrites: boolean; cwd?: string }, post: Post): Promise<BranchHolder | null> {
+  return checkRunBranch(repo, slug, branch, { ...opts, live: livenessVia(repo, post) });
+}
+
+/** claimRunBranch as `cast flow run` asks it (and a placed run's machine, placedChange.ts), its liveness and hands read from the server through `post`. */
+export async function claimRunBranchVia(repo: string, slug: string | null, branch: string, opts: { task?: string; rewrites: boolean; cwd?: string }, post: Post): Promise<string | null> {
+  const { runHandsVia } = await import("../lineTrialBranch.js");
+  return claimRunBranch(repo, slug, branch, { ...opts, live: livenessVia(repo, post), hands: runHandsVia((route, body) => post(route, body)) });
 }
 
 /**
