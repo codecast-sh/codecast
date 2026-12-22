@@ -21,7 +21,6 @@ export function sshHostIntent(host: string | undefined, o: { clear?: boolean }):
 
 export interface SshRouteFacts {
   name: string;
-  needle: string;
   /** The typed label attach commands use. It names an address and gives no access. */
   saved?: string | null;
   isSelf: boolean;
@@ -50,11 +49,12 @@ export interface SshRouteFacts {
  * its own and pushed it with the account's AWS login (ct-116827).
  */
 export function sshRouteLines(f: SshRouteFacts): string[] {
-  const saved = f.saved ? `${f.name}: ssh ${f.saved}` : `${f.name} has no ssh host saved for attach commands (cast devices ssh-host ${f.needle} <host> saves one; it is a name and gives no access)`;
+  const saved = f.saved ? `${f.name}: ssh ${f.saved}` : `${f.name} has no ssh host saved for attach commands (cast devices ssh-host ${f.deviceId.slice(0, 8)} <host> saves one; it is a name and gives no access)`;
   if (f.isSelf) return [saved, "That is this machine."];
   const isIt = (h: CloudHost) => h.deviceId === f.deviceId || (!!f.cloudHost?.instance_id && h.id === f.cloudHost.instance_id);
   const hasKey = (h: CloudHost) => !!h.keyPath && f.keyExists(h.keyPath);
-  const withoutSsh = `Work there without ssh: cast spawn --subagent --device ${f.needle} -- "<task>"`;
+  // Spawn takes a whole name or the eight characters of the id cast prints, never the part of a name this command matched.
+  const withoutSsh = `Work there without ssh: cast spawn --subagent --device ${f.deviceId.slice(0, 8)} -- "<task>"`;
 
   const host = f.registered.find(isIt);
   if (host && hasKey(host)) {
