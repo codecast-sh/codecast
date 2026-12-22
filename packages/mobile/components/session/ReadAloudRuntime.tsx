@@ -1,61 +1,82 @@
 // Read aloud on the phone's conversation screen: the Stop pill while a reply
 // plays, reading new replies as they arrive (Settings › Voice › Read new
-// replies), and what silences the voice: leaving this screen, a huddle, the
-// switch going off. Dictation stops it where it starts (lib/dictationHost).
+// replies), and what silences the voice: leaving this screen (a pushed screen
+// keeps this one mounted, so losing focus counts as leaving), a huddle, a room
+// recording, the switch going off. Dictation stops it where it starts
+// (lib/dictationHost).
 //
-// New replies: the messages as the screen finds them are history and never
-// read, a reply is read once it has held still (it is finished), each reply
-// once, and nothing new is read while the app is in the background unless the
-// voice is already going.
+// New replies: only on the focused screen. The messages as the screen finds
+// them are history and never read. Nothing is read while the agent's turn is
+// running (the app's own "working"), and then only the turn's last reply, once
+// it has held still. Each reply once, and nothing new is read while the app is
+// in the background unless the voice is already going.
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { AppState, StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
+import { useIsFocused } from '@react-navigation/native';
 import { useConvex } from 'convex/react';
 import { Feather } from '@expo/vector-icons';
 import { hasSpeakableText, speakableText } from '@codecast/shared/contracts/readAloud';
 import { READ_ALOUD_IDLE, createReplyWatcher, type WatchedMessage } from '@codecast/shared/contracts/readAloudPlayer';
 import { isConvexId, useInboxStore } from '@codecast/web/store/inboxStore';
 import { tailSig, type Row } from '@codecast/web/lib/readAloud/tailSig';
+import { useConversationWorking } from '@codecast/web/components/simple/useLane';
 import { Text as RNText } from '@/components/Themed';
 import { Theme } from '@/constants/Theme';
 import { appAlert } from '@/lib/popups';
 import { subscribeCall } from '@/lib/calls/callManager';
-import { bindReadAloudConvex, enqueueReadAloud, readAloudCallBusy, readAloudState, stopReadAloud, stopReadAloudFor, subscribeReadAloud } from '@/lib/readAloud/player';
+import { subscribeRecorder } from '@/lib/recorder';
+import { bindReadAloudConvex, enqueueReadAloud, readAloudBusy, readAloudState, stopReadAloud, stopReadAloudFor, subscribeReadAloud } from '@/lib/readAloud/player';
+
+/** A huddle or a room recording started or ended: the busy check is asked again. */
+const subscribeMic = (cb: () => void) => {
+  const a = subscribeCall(cb);
+  const b = subscribeRecorder(cb);
+  return () => {
+    a();
+    b();
+  };
+};
+const micBusy = () => readAloudBusy() !== null;
 
 export function ReadAloudRuntime({ conversationId }: { conversationId: string }) {
   const convex = useConvex();
   const mode = useInboxStore((s) => (s.currentUser as { read_aloud?: 'on' | 'auto' } | null | undefined)?.read_aloud ?? null);
-  const auto = mode === 'auto';
+  const focused = useIsFocused();
+  // A screen under a pushed one stays mounted: it neither reads new replies nor shows the pill.
+  const auto = mode === 'auto' && focused;
+  const working = useConversationWorking(conversationId);
   const sig = useInboxStore((s) => (auto ? tailSig(s.messages[conversationId] as Row[] | undefined) : 0));
   const state = useSyncExternalStore(subscribeReadAloud, readAloudState, () => READ_ALOUD_IDLE);
-  const inCall = useSyncExternalStore(subscribeCall, readAloudCallBusy, readAloudCallBusy);
+  const busy = useSyncExternalStore(subscribeMic, micBusy, micBusy);
   const [tick, setTick] = useState(0);
   const [watcher] = useState(() => createReplyWatcher({ speakable: hasSpeakableText }));
   const openedAt = useRef(Date.now());
 
-  useEffect(() => {
-    bindReadAloudConvex(convex);
-    return () => bindReadAloudConvex(null);
-  }, [convex]);
+  // Screens stack: each takes the client and gives it back, and it stays while any is mounted.
+  useEffect(() => bindReadAloudConvex(convex), [convex]);
 
-  // Leaving the conversation stops its voice.
+  // Leaving the conversation stops its voice: popping the screen, or another one coming over it.
+  useEffect(() => {
+    if (!focused) stopReadAloudFor(conversationId);
+  }, [focused, conversationId]);
   useEffect(() => () => stopReadAloudFor(conversationId), [conversationId]);
 
   useEffect(() => {
-    if (!mode || inCall) stopReadAloud();
-  }, [mode, inCall]);
+    if (!mode || busy) stopReadAloud();
+  }, [mode, busy]);
 
   useEffect(() => {
-    if (state.error) appAlert(state.error);
-  }, [state.error]);
+    if (focused && state.error) appAlert(state.error);
+  }, [focused, state.error]);
 
   useEffect(() => {
-    if (!auto || inCall) {
+    if (!auto || busy) {
       watcher.reset();
       return;
     }
     const rows = (useInboxStore.getState().messages[conversationId] ?? []) as Row[];
     const messages: WatchedMessage[] = rows.map((m) => ({ id: m._id, role: m.role, timestamp: m.timestamp, content: m.content }));
-    const { read, recheckIn } = watcher.observe({ conversationId, ready: true, messages, notBefore: openedAt.current });
+    const { read, recheckIn } = watcher.observe({ conversationId, ready: true, messages, notBefore: openedAt.current, working });
     const mayStart = AppState.currentState === 'active' || readAloudState().phase !== 'idle';
     for (const id of mayStart ? read : []) {
       const row = rows.find((m) => m._id === id);
@@ -64,9 +85,9 @@ export function ReadAloudRuntime({ conversationId }: { conversationId: string })
     if (recheckIn == null) return;
     const h = setTimeout(() => setTick((n) => n + 1), recheckIn + 20);
     return () => clearTimeout(h);
-  }, [auto, inCall, conversationId, sig, tick, watcher]);
+  }, [auto, busy, working, conversationId, sig, tick, watcher]);
 
-  if (state.phase === 'idle') return null;
+  if (state.phase === 'idle' || !focused) return null;
   return (
     <RNView pointerEvents="box-none" style={styles.anchor}>
       <RNView style={styles.pill} accessibilityRole="summary">

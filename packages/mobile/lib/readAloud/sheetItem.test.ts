@@ -10,8 +10,8 @@ const started: unknown[] = [];
 let stops = 0;
 const alerts: string[] = [];
 mock.module('@codecast/web/store/inboxStore', () => ({ useInboxStore: { getState: () => ({ currentUser }) } }));
+mock.module('./available', () => ({ readAloudAvailable: () => available }));
 mock.module('./player', () => ({
-  readAloudAvailable: () => available,
   readAloudState: () => state,
   startReadAloud: (r: unknown) => (started.push(r), null),
   stopReadAloud: () => void stops++,

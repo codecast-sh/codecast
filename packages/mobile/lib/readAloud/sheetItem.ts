@@ -6,7 +6,8 @@ import { speakableText } from '@codecast/shared/contracts/readAloud';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import type { SheetItem } from '../popups';
 import { appAlert } from '../popups';
-import { readAloudAvailable, readAloudState, startReadAloud, stopReadAloud } from './player';
+import { readAloudAvailable } from './available';
+import { readAloudState, startReadAloud, stopReadAloud } from './player';
 
 export function readAloudSheetItem(args: { conversationId: string | undefined; messageId: string; content: string | undefined }): SheetItem | null {
   const { conversationId, messageId, content } = args;
