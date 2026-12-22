@@ -228,6 +228,27 @@ test("a closing tag mentioned in code: the device voice reads the prose around i
   await ui.unmount();
 }, 30_000);
 
+// One walk decides where code starts: a closer in a box, a table row, a closing fence line, after an odd backtick or in a span with other words. The device voice says what the walk keeps, and never ZEBRA.
+const WALK_ROWS: Array<[name: string, text: string, says: string]> = [
+  ["a box with code that has a blank line", `Done.\n\n\`★ Insight ─────────\`\n- Like this:\n${FENCE}ts\nconst a = 1;\n\nconst b = ZEBRA1;\n${FENCE}\n\`─────────\`\n\nAll tests pass.`, "Done. All tests pass."],
+  ["a closer in a box", "ZEBRA1 is the reasoning.\n\n★ Insight ─────\nWe should stop.</think>\n─────\n\nThe answer is four.", "The start of this reply was not read. The answer is four."],
+  ["a closer glued to a closing fence", `Plan ZEBRA1.\n${FENCE}sh\nls\n${FENCE}</think>\n\nRun this:\n\n${FENCE}sh\nrun ZEBRA2\n${FENCE}\n\nDone.`, "The start of this reply was not read. Run this: Done."],
+  ["an odd backtick before the closer", "ZEBRA1 calls `foo\nbar` first.</think>Use `baz` here.", "The start of this reply was not read. Use baz here."],
+  ["a span with other words", "Use `cat </think>` then `run ZEBRA1` now.", "The start of this reply was not read."],
+];
+for (const [name, text, says] of WALK_ROWS) {
+  test(`the device voice, ${name}: says what the walk keeps`, async () => {
+    const m = reply(1, text);
+    seed("on", [m]);
+    const ui = await mount(<Surface message={m} />);
+    await act(async () => btn(ui.container)!.click());
+    await until(() => spoken.length > 0, "the device voice speaks");
+    expect(spoken.join(" ")).toBe(says);
+    expect(spoken.join(" ")).not.toContain("ZEBRA");
+    await ui.unmount();
+  }, 30_000);
+}
+
 test("a message with nothing to say says so and starts nothing", async () => {
   const m = reply(1, `${FENCE}\nonly code\n${FENCE}`);
   seed("on", [m]);
