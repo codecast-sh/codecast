@@ -284,7 +284,7 @@ export const temporaryTombstones = query({
       if (!auth) throw new Error("the api token is not valid");
       userId = auth.userId;
     } else userId = await getAuthUserId(ctx);
-    const none = { expired: [] as { session_id: string; delete_at?: number }[], deleted: [] as { session_id: string; deleted_at: number; agent_type?: string; expired_at?: number }[], next: null as string | null };
+    const none = { expired: [] as { session_id: string; delete_at?: number }[], deleted: [] as { session_id: string; deleted_at: number; agent_type?: string; expired_at?: number; last_message_at?: number }[], next: null as string | null };
     if (!userId) return none;
     const numItems = Math.max(1, Math.min(args.limit ?? TOMBSTONE_PAGE, TOMBSTONE_PAGE));
     const at: { source: "expired" | "deleted"; cursor: string | null } = args.cursor ? JSON.parse(args.cursor) : { source: "expired", cursor: null };
@@ -292,10 +292,10 @@ export const temporaryTombstones = query({
       const page = await ctx.db.query("deleted_sessions").withIndex("by_user_temporary", (q) => q.eq("user_id", userId).eq("temporary", true)).paginate({ cursor: at.cursor, numItems: Math.min(numItems, DELETED_PAGE) });
       // The holder check ran at purge, which misses tombstones written before it and ids linked since (updateSessionId): run it again
       // here. An id an ordinary conversation of this person holds now is not listed, so the daemon neither erases its files nor stops its sync.
-      const deleted: { session_id: string; deleted_at: number; agent_type?: string; expired_at?: number }[] = [];
+      const deleted: { session_id: string; deleted_at: number; agent_type?: string; expired_at?: number; last_message_at?: number }[] = [];
       for (const r of page.page) {
         if (await heldByAnotherConversation(ctx, userId, r.session_id, r.conversation_id, LIST_HOLDER_READ_CAP)) continue;
-        deleted.push({ session_id: r.session_id, deleted_at: r.deleted_at, ...(r.agent_type ? { agent_type: r.agent_type } : {}), ...(r.expired_at !== undefined ? { expired_at: r.expired_at } : {}) });
+        deleted.push({ session_id: r.session_id, deleted_at: r.deleted_at, ...(r.agent_type ? { agent_type: r.agent_type } : {}), ...(r.expired_at !== undefined ? { expired_at: r.expired_at } : {}), ...(r.last_message_at !== undefined ? { last_message_at: r.last_message_at } : {}) });
       }
       return { ...none, deleted, next: page.isDone ? null : JSON.stringify({ source: "deleted", cursor: page.continueCursor }) };
     }

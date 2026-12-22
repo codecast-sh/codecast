@@ -206,13 +206,15 @@ export async function deleteTemporarySessionRows(ctx: Ctx, row: Doc<"temporary_s
   // The check that ran before the flip to "deleting" can be stale by now: a machine that reports during the delete holds the conversation.
   // It comes before the tombstones: they tell a daemon its local files may go, and a session that stays must not be listed.
   if (conv && (await agentIsRunning(ctx, conv, Date.now()))) return "busy";
+  // The newest message the server holds, by the time the agent wrote it (a message's own timestamp, the machine's clock): one indexed read.
+  const newest = conv ? (await ctx.db.query("messages").withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", conv._id)).order("desc").first())?.timestamp : undefined;
   for (const sessionId of ids) {
     // An id an ordinary conversation of this person holds now (a resumed or reused id) is not this session's to tombstone: the tombstone
     // would tell a daemon to erase that conversation's files and stop its sync. Every holder is looked at, and a pile too long to
     // read counts as held.
     if (await heldByAnotherConversation(ctx, row.user_id, sessionId, row.conversation_id)) continue;
     const tombstone = await ctx.db.query("deleted_sessions").withIndex("by_user_session", (q: any) => q.eq("user_id", row.user_id).eq("session_id", sessionId)).first();
-    if (!tombstone) await ctx.db.insert("deleted_sessions", { user_id: row.user_id, session_id: sessionId, conversation_id: String(row.conversation_id), deleted_at: Date.now(), temporary: true, ...(conv?.agent_type ? { agent_type: conv.agent_type } : {}), ...(row.expired_at !== undefined ? { expired_at: row.expired_at } : {}) });
+    if (!tombstone) await ctx.db.insert("deleted_sessions", { user_id: row.user_id, session_id: sessionId, conversation_id: String(row.conversation_id), deleted_at: Date.now(), temporary: true, ...(conv?.agent_type ? { agent_type: conv.agent_type } : {}), ...(row.expired_at !== undefined ? { expired_at: row.expired_at } : {}), ...(newest !== undefined ? { last_message_at: newest } : {}) });
   }
   if (conv) {
     await dropPrioritySession(ctx, conv);

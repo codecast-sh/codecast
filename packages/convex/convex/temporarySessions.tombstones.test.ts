@@ -49,6 +49,34 @@ describe("item 4: only temporary tombstones are listed", () => {
     expect(out.deleted).toEqual([expect.objectContaining({ session_id: "temp-agent", agent_type: "claude_code", expired_at: expiredAt })]);
   });
 
+  test("a purged session's tombstone carries the time of the newest message the server held, so a Delete now just after it can still clean up", async () => {
+    const w = await setup();
+    const conv = await temporary(w, 3 * HOUR, { session_id: "temp-last" });
+    const at = (n: number) => Date.UTC(2026, 11, 20, 10, n);
+    await w.t.run(async (ctx: any) => {
+      for (const [n, role] of [[1, "user"], [7, "assistant"], [4, "user"]] as const) await row(ctx, "messages", { conversation_id: conv, role, timestamp: at(n), content: "x" });
+    });
+    await sweep(w.t);
+    await due(w.t);
+    await sweep(w.t);
+    expect(await convOf(w.t, conv)).toBeNull();
+    const out = await allPages(w, 500);
+    expect(out.deleted).toEqual([expect.objectContaining({ session_id: "temp-last", last_message_at: at(7) })]);
+    expect((await w.t.run((ctx: any) => ctx.db.query("deleted_sessions").collect()))[0].last_message_at).toBe(at(7));
+  });
+
+  test("a session with no message says nothing of one: the field is absent, not zero", async () => {
+    const w = await setup();
+    const conv = await temporary(w, 3 * HOUR, { session_id: "temp-empty" });
+    await sweep(w.t);
+    await due(w.t);
+    await sweep(w.t);
+    expect(await convOf(w.t, conv)).toBeNull();
+    const out = await allPages(w, 500);
+    expect(out.deleted).toHaveLength(1);
+    expect(Object.hasOwn(out.deleted[0], "last_message_at")).toBe(false);
+  });
+
   test("an expired session lists its earlier ids too, and one whose delete has begun is not listed until its tombstones are", async () => {
     const w = await setup();
     const a = await temporary(w, 3 * HOUR, { session_id: "stub-a" });

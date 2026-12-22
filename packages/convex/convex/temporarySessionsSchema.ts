@@ -87,6 +87,10 @@ export const temporarySessionTables = {
     // was written after the session expired (work the server never took). Absent on a tombstone written before they existed.
     agent_type: v.optional(v.string()),
     expired_at: v.optional(v.number()),
+    // The timestamp of the newest message the server held when it purged the session, as the agent wrote it (the machine's clock, not the
+    // server's). A Delete now soon after a message expires the session before its transcript is quiet, so the daemon bounds "written after the
+    // server took it" by this time and not only by expired_at. Absent when the session had no message, and on tombstones written before it existed.
+    last_message_at: v.optional(v.number()),
   })
     .index("by_user_session", ["user_id", "session_id"])
     // The tombstones of temporary sessions alone, paged by the daemon (sessionDelete.temporaryTombstones).
