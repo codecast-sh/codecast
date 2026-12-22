@@ -200,7 +200,7 @@ export async function handleScribe(ctx: ActionCtx, request: Request): Promise<Re
     return Response.json(await Promise.all(jobs.map(async j => ({
       ...j, url: cfg.url,
       token: j.connected ? undefined : await signLivekitJwt({
-        ...cfg, room: j.room, name: "Transcription", identity: "scribe-" + j.job, ttlSeconds: 30,
+        ...cfg, room: j.room, name: "Transcription", identity: "agent-scribe-" + j.job, ttlSeconds: 30,
         grant: { roomJoin: true, hidden: true, canSubscribe: true, canPublish: false, canPublishData: false },
       }),
     }))));
