@@ -7,7 +7,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { hibernationConcurrencyForTests as h, resolveLiveTmuxTarget, trackSessionPaneForTests } from "./daemon.js";
 import { defaultConfigDir } from "./config/configDir.js";
-import { cleanupShimScript, writeShimScript } from "./test-helpers/fakeClaudeShim.js";
+import { cleanupShimScript, installNamedClaude, writeShimScript } from "./test-helpers/fakeClaudeShim.js";
 import { waitFor } from "./test-helpers/messagingHarness.js";
 import { hasTmux, tmuxRun } from "./tmux.js";
 
@@ -31,6 +31,7 @@ describe.skipIf(!hasTmux())("a session copied inside a live pane", () => {
   const bin = path.join(cwd, "bin");
   const argsFile = path.join(cwd, "args");
   const realHome = process.env.HOME;
+  const realPath = process.env.PATH;
   const projectDir = path.join(home, ".claude", "projects", cwd.replace(/[^A-Za-z0-9]/g, "-"));
   const registry = path.join(defaultConfigDir(), "session-registry");
   const shim = writeShimScript({ sessionId: crypto.randomUUID() });
@@ -44,11 +45,12 @@ describe.skipIf(!hasTmux())("a session copied inside a live pane", () => {
   beforeAll(() => {
     // The daemon roots its transcript lookups at process.env.HOME on each call.
     process.env.HOME = home;
-    fs.mkdirSync(bin);
     fs.mkdirSync(projectDir, { recursive: true });
     fs.mkdirSync(registry, { recursive: true });
-    // Sourced under a plain /bin/bash shebang, so ps names the process "claude".
-    fs.writeFileSync(path.join(bin, "claude"), `#!/bin/bash\necho "$*" >> '${argsFile}'\n. '${shim}'\n`, { mode: 0o755 });
+    // The daemon runs the claude it finds on its own PATH, by absolute path on
+    // macOS, so the stand-in leads that PATH too: the installed claude never runs.
+    process.env.PATH = `${bin}:${realPath}`;
+    installNamedClaude(bin, argsFile, shim);
     expect(tmuxRun(["new-session", "-d", "-s", KEEPALIVE]).status).toBe(0);
     tmuxRun(["set-option", "-g", "default-command", `PATH='${bin}':"$PATH" HOME='${home}' exec bash --norc --noprofile`]);
   });
@@ -67,6 +69,7 @@ describe.skipIf(!hasTmux())("a session copied inside a live pane", () => {
     cleanupShimScript(shim);
     if (realHome === undefined) delete process.env.HOME;
     else process.env.HOME = realHome;
+    process.env.PATH = realPath;
     fs.rmSync(home, { recursive: true, force: true });
     fs.rmSync(cwd, { recursive: true, force: true });
   });
