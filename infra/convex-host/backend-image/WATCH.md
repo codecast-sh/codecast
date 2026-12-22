@@ -1,0 +1,123 @@
+# Watching the switch
+
+For whoever watches `switch.sh` change the production backend. Codecast is down
+while it works, so nothing here needs codecast: save this file on the machine you
+watch from, and have a plain terminal open there before `go`.
+
+## Before
+
+All of these from the watching machine, which holds the host's ssh key:
+
+```bash
+ssh convex-prod 'systemctl show docker -p ActiveEnterTimestamp; docker inspect -f "{{.State.StartedAt}}" convex-backend-1'
+ssh convex-prod 'sudo bash switch.sh check codecast/convex-backend:157eb19-p1'   # must end READY
+```
+
+Stop if either start time is not the one you expect, or `check` ends REFUSED.
+
+Open the watch in one terminal and leave it. It reconnects by itself:
+
+```bash
+while :; do ssh -o ConnectTimeout=5 -o ServerAliveInterval=5 convex-prod 'sudo tail -n 30 -F /root/convex-switch/last/log'; sleep 2; done
+```
+
+In a second terminal: `ssh convex-prod 'sudo bash switch.sh go codecast/convex-backend:157eb19-p1'`
+
+## What the log says, and what you do
+
+| Line | Meaning | You |
+|---|---|---|
+| `DONE` | the new image serves and passed every check | nothing |
+| `REFUSED` | nothing was stopped | read the reason, try another night |
+| `UNDONE` | the old image serves again | nothing tonight |
+| `… left alone, but a person should look at that check` | the old image serves, one check fails | look, but do not restart |
+| `Docker has not let go of the old container` | normal: about 2 minutes in December | wait |
+| `waited N s; process … holds X GiB` | X falling means it is still exiting | wait |
+| `killed the container's shim` | at 4 minutes the script forced Docker to let go | wait one minute |
+| `STILL DOWN` | the old image is not back 3 minutes into the undo | the steps below |
+| `STUCK` | the script has given up | the steps below |
+
+Expect about 2.5 minutes without an answer, counted from the `switching` line.
+
+## STILL DOWN, or STUCK
+
+The script has already killed everything in the container and its shim. See what
+is left (`docker inspect` can hang here, `docker ps` does not):
+
+```bash
+ssh convex-prod
+curl -s -m 3 -w '\n%{http_code}\n' http://127.0.0.1:3210/version   # 200: it serves, stop here
+docker ps -a --format '{{.ID}} {{.Names}} {{.Image}} {{.State}} {{.Status}}'
+sudo tail -5 /root/convex-switch/last/err; sudo journalctl -u docker -n 30 --no-pager
+```
+
+1. **The old container is gone or Exited, and nothing serves.** The start is what
+   fails, and `err` says why. Stop the script and start it by hand:
+   ```bash
+   sudo systemctl stop convex-switch
+   sudo bash switch.sh back; sudo bash switch.sh log
+   ```
+2. **The old container is still listed as Up, and nothing serves.** Docker's own
+   record is stuck. Kill what is left and the shim, then wait a minute. Keep this
+   terminal open, because step 3 needs `$C`:
+   ```bash
+   C=$(docker ps -aq --no-trunc --filter name=convex-backend); echo $C
+   echo 1 | sudo tee /sys/fs/cgroup/system.slice/docker-$C.scope/cgroup.kill
+   sudo pkill -9 -f "[c]ontainerd-shim.* -id $C "
+   ps axo pid,stat,etime,args | grep "[c]ontainerd-shim.* -id $C "   # must print nothing
+   ```
+   The script goes on by itself once Docker lets go. If it has ended, use step 1.
+3. **Still Up a minute later, or `docker ps` itself hangs.** Restart the Docker
+   daemon. This is the last resort.
+
+## Restarting the Docker daemon
+
+Live-restore is off, so this stops **every** container: Postgres, Caddy, the
+dashboard and the log collector. Codecast is down already. The new risk is
+Postgres: Docker gives it up to 180 seconds to stop, and if it is killed instead
+it replays its log on the way up, which can take minutes. Do it only when all
+of these hold:
+
+- nothing answers on port 3210,
+- step 2 changed nothing,
+- 10 minutes have passed since the switch began,
+- it is before 08:50 UTC (the backup reads Postgres from 09:00), or the backup is
+  stopped: `sudo systemctl stop pg-backup.timer pg-backup.service`, and start the
+  timer again afterwards.
+
+**The backend's shim must be gone first.** With a stuck one left, the new daemon
+hangs while it restores containers and brings nothing back, Postgres included.
+That is what the last command in step 2 checks.
+
+```bash
+sudo systemctl stop convex-switch
+sudo systemctl restart docker          # up to 3 minutes for Postgres to stop
+docker ps --format '{{.Names}} {{.Status}}'   # postgres and codecast-caddy must be Up
+docker logs --tail 5 postgres                 # "ready to accept connections"
+sudo bash switch.sh back; sudo bash switch.sh log
+```
+
+If the restart has not returned after 4 minutes, see whether it waits on that
+shim, from a second terminal with the same `$C`, and kill it. The daemon then
+comes up within seconds:
+
+```bash
+sudo journalctl -u docker -n 5 --no-pager            # last line "Restoring containers: start."
+sudo pkill -9 -f "[c]ontainerd-shim.* -id $C "
+```
+
+Restart it once. If the backend does not serve after that, stop trying things:
+leave Postgres alone, reboot nothing, and call Ashot with the last 30 lines of the
+log and of `docker ps -a`.
+
+Rehearsed on 2026-12-22 with the backend dead and its shim frozen: the script
+freed it by killing the shim (its limit shortened to 60 s, 92 s down). A daemon
+restart with the shim still there hung for more than 5 minutes, and came up 2 s
+after the shim was killed. With the shim killed first it took 11 s. That machine
+ran no Postgres.
+
+## What happened before
+
+On 2026-12-09 and 2026-12-15 nobody had to force anything. The old server exited
+by itself, within about 2 minutes, and the site stayed down until someone ran the
+start again, which this script does by itself.
