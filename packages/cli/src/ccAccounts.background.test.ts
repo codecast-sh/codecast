@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { functionBlock } from "./test-helpers/sourceRegion.js";
 import * as proc from "./proc.js";
-import { refreshActiveCredential, refreshProfileCredential, accountLaunchFilePath, activeAccountIdentity, activeAccountSummary, deleteProfileStoreAsync, ensureProfileStoreAsync, getAccountsHeartbeatPayload, getAccountsHeartbeatPayloadAsync, invalidateAccountsCache, profileStoreDir, writeProfileStoreCredentials } from "./ccAccounts.js";
+import { accountHeartbeatFields, refreshActiveCredential, refreshProfileCredential, accountLaunchFilePath, activeAccountIdentity, activeAccountSummary, deleteProfileStoreAsync, ensureProfileStoreAsync, getAccountsHeartbeatPayload, getAccountsHeartbeatPayloadAsync, invalidateAccountsCache, profileStoreDir, writeProfileStoreCredentials } from "./ccAccounts.js";
 import { trackSwitchQueue, untrackSwitchQueue } from "./ccFleetState.js";
 
 let root: string;
@@ -51,9 +51,12 @@ test("account heartbeats report a draining restart queue even with unchanged cre
   const queue = { waiting: ["a", "b"] };
   trackSwitchQueue(queue);
   try {
-    expect((await getAccountsHeartbeatPayloadAsync())?.waiting_for_restart).toEqual(["a", "b"]);
+    const beat = await accountHeartbeatFields();
+    expect(beat.cc_accounts).toEqual(getAccountsHeartbeatPayload());
+    expect(beat.cc_accounts).not.toHaveProperty("waiting_for_restart");
+    expect(beat.waiting_for_restart).toEqual(["a", "b"]);
     queue.waiting = [];
-    expect((await getAccountsHeartbeatPayloadAsync())?.waiting_for_restart).toBeUndefined();
+    expect((await accountHeartbeatFields()).waiting_for_restart).toBeUndefined();
   } finally {
     untrackSwitchQueue(queue);
   }
