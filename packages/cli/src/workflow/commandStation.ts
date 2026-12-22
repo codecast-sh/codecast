@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { constants as osConstants, tmpdir } from "node:os";
 import { CARRIED_OUTCOME, STATION_OUTCOME_ENV } from "@codecast/shared/contracts/stationOutcome";
 import { spawn } from "../proc.js";
+import { spawnScoped } from "../memoryScope.js";
 import { lineCommandEnv } from "../lineProfile.js";
 import { c } from "../colors.js";
 import { extractJsonOutput, lookupContextVar } from "./condition";
@@ -275,20 +276,23 @@ export async function executeCommand(
     type Result = { status: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string; timedOut: boolean; stopped: boolean; notes: string[] };
     const live = liveLines((line) => console.log(c.dim + (watch.branch ? `[${watch.branch}] ` : "") + line + c.reset));
     const result = await new Promise<Result>((resolve, reject) => {
-      const child = spawn("bash", ["-c", script], {
+      const options = {
         cwd,
         // A project's line command (line-profile.md LP2) names run values
         // ($run_dir, $task_id, ...) that its own shell expands.
         env: { ...process.env, ...lineCommandEnv(context), ...env, [STATION_OUTCOME_ENV]: outcomeFile },
-        stdio: ["ignore", "pipe", "pipe"],
+        stdio: ["ignore", "pipe", "pipe"] as ["ignore", "pipe", "pipe"],
         // Its own process group, so ending the station takes the script's
         // children with it. spawnSync's timeout sent one SIGTERM to bash
         // alone, and on CI the script sometimes ran to its end and passed anyway.
         detached: process.platform !== "win32",
-      });
+      };
+      const notes: string[] = [];
+      const child = node.machine_slot === "local_ci"
+        ? spawnScoped("ci", "bash", ["-c", script], options, (message) => notes.push(message))
+        : spawn("bash", ["-c", script], options);
       const group = process.platform === "win32" ? undefined : child.pid;
       let stdout = "", stderr = "", timedOut = false, stopped = false, closed = false, done = false;
-      const notes: string[] = [];
       let quietSince = Date.now(), flagged = false, looking = false;
       let ending: Promise<void> | null = null;
       // Every process of the station, the ones that left its group included (stationProcs.ts).
@@ -329,7 +333,8 @@ export async function executeCommand(
         const cleanup = ending ?? (group ? endGroupLeftovers(group, graceMs) : Promise.resolve());
         void cleanup
           .then(() => new Promise<void>((r) => { if (closed) return r(); onClose = r; setTimeout(r, PIPE_CLOSE_GRACE_MS); }))
-          .then(() => {
+          .then(async () => {
+            if ("memoryResult" in child && await child.memoryResult && status === 0) status = 137;
             done = true;
             settle();
             child.stdout!.destroy();
