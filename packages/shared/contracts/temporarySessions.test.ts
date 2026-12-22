@@ -52,6 +52,13 @@ describe("temporary session contract", () => {
     expect(temporaryStateLine(t, { phase: "active" }, sent + 4 * HOUR, sent + 60_000, 4 * HOUR)).toBe("Expires in 3 hours");
   });
 
+  test("the cap is what keeps a short limit from reading over itself: a 15-minute limit with the clock 45s behind says 15 minutes, not 16", () => {
+    const sent = 2_000_000;
+    expect(temporaryStateLine(t, { phase: "active" }, sent + 15 * MIN, sent - 45_000, 15 * MIN)).toBe("Expires in 15 minutes");
+    expect(temporaryStateLine(t, { phase: "active" }, sent + 15 * MIN, sent + 30_000, 15 * MIN)).toBe("Expires in 15 minutes");
+    expect(temporaryStateLine(t, { phase: "active" }, sent + 15 * MIN, sent + 5 * MIN, 15 * MIN)).toBe("Expires in 10 minutes");
+  });
+
   test("a fresh deletion reads a day at most, and the last minutes of it round the way a countdown does", () => {
     const now = 5_000_000;
     expect(graceLine(t, now + DAY + 45_000, now)).toBe("Deleted in 1 day");
