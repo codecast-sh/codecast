@@ -89,8 +89,9 @@ export function sayText(text: string, limitMs: number = PLAYBACK_LIMIT_MS): Read
 export const hasSystemVoice = () => typeof window !== "undefined" && "speechSynthesis" in window && typeof SpeechSynthesisUtterance !== "undefined";
 
 /** The host for this window. `convex` is read at each press, so it may arrive late. */
-export function webReadAloudHost(convex: () => ConvexAction | null): ReadAloudHost {
+export function webReadAloudHost(convex: () => ConvexAction | null, busy?: ReadAloudHost["busy"]): ReadAloudHost {
   return {
+    busy,
     fetchChunk: async (messageId, chunk): Promise<SpeakChunkResult> => {
       const c = convex();
       if (!c) return { ok: false, reason: "failed", error: "Read aloud failed" };
