@@ -438,7 +438,7 @@ import { attachVaultServer, handleVaultHttp, vaultWatchHub, type VaultServerOpti
 let codeRoutes: { handleCodeHttp: typeof import("./code/codeServer.js").handleCodeHttp; handleLspHttp: typeof import("./code/lsp/lspServer.js").handleLspHttp } | null = null;
 import { VaultMirror, httpMirrorTransport } from "./vault/vaultMirror.js";
 import { enumerateLocalRootsAsync, MAX_PROJECT_ROOTS, recentSessionFolders } from "./projectRoots.js";
-import { buildStableContext, ensureStableHookForLaunch, prepareLaunchStableContext, recordStableContext, refreshStableCache, warmStableCaches, STABLE_WARM_EVERY_MS, type BuildStableContextOptions, type BuiltStableContext } from "./stableContext.js";
+import { buildStableContext, writeStableBlock, ensureStableHookForLaunch, prepareLaunchStableContext, recordStableContext, refreshStableCache, warmStableCaches, STABLE_WARM_EVERY_MS, type BuildStableContextOptions, type BuiltStableContext } from "./stableContext.js";
 import { atomicWriteFile } from "./atomicWrite.js";
 import { writeStoredConfig } from "./config/storedConfig.js";
 import { configDirTarget, fenceAdmits, fenceTargetOf, type FenceKind } from "./configFence.js";
@@ -10515,9 +10515,8 @@ export async function writeGrokStableRulesFile(
   const built = await buildCodexStableContext(config, cwd, prefs, conversationId);
   if (!built) return undefined;
   const dir = path.join(CONFIG_DIR, "stable-rules");
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const file = path.join(dir, `${key.replace(/[^A-Za-z0-9_-]/g, "_")}.md`);
-  fs.writeFileSync(file, built.text, { mode: 0o600 });
+  await writeStableBlock(file, built.text);
   if (conversationId && config) {
     recordStableContext(config, { conversation_id: conversationId, data: built.data }).catch(() => {});
   }
