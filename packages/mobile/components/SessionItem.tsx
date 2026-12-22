@@ -7,7 +7,6 @@ import { showsBlockedBadge, useInboxStore } from '@codecast/web/store/inboxStore
 import { apiErrorBadge } from '@codecast/web/lib/apiErrorBadge';
 import { resolveImageThumbs } from '@codecast/web/lib/uiPrefDefaults';
 import { useAckAssignment } from '@codecast/web/hooks/useAckAssignment';
-import { threadStateView } from '@codecast/web/lib/threadState';
 import { gestureHandler } from '@/lib/gestureHandler';
 import { sessionRowPropsEqual } from '@/lib/sessionRowEqual';
 import * as Haptics from 'expo-haptics';
@@ -87,7 +86,7 @@ export type SessionData = {
 export * from '@/components/sessionFormat';
 import { useSessionShip } from '@codecast/web/hooks/useSessionShipState';
 import type { SessionShip } from '@codecast/web/lib/ship/sessionShip';
-import { formatRelativeTime, sessionTitle, projectColor, statusColor, statusLabel, projectName } from '@/components/sessionFormat';
+import { formatRelativeTime, sessionTitle, projectColor, rowAsk, statusColor, statusLabel, projectName } from '@/components/sessionFormat';
 import type { PriorityRankLabel } from '@codecast/web/store/priorityOrder';
 import { PriorityRankTag } from '@/components/PriorityRankTag';
 import { RepoIconOrDot } from '@/components/RepoIconMark';
@@ -220,11 +219,7 @@ export function SessionItem({ session, isUnread, selected, onPress, onLongPress,
   // (cast send, teammate broadcasts, scheduled tasks) and harness noise never
   // surface as "what the human said".
   const userMessage = cleanUserMessage(session.last_user_message);
-  // The agent's pinned thread state, shared with the web card so both surfaces
-  // agree on the headline and on when a state has gone stale. Read at render
-  // rather than on a ticker: a row re-renders on every list update, and the
-  // freshness only drives a colour.
-  const stateView = threadStateView(session, session.message_count ?? 0, Date.now());
+  const { stateView, undelivered } = rowAsk(session, placedBucket === 'needs_input' || placedState === 'needs_input', pendingSend);
   // Where this session's work is on its way to production (web lib/ship/sessionShip): the same words as the web card.
   const ship = useSessionShip(session._id);
   // Parked on an account banner (signed out, out of usage): the same amber
@@ -347,7 +342,9 @@ export function SessionItem({ session, isUnread, selected, onPress, onLongPress,
           <RNText maxFontSizeMultiplier={1.2} style={{ fontSize: 11, color: Theme.textSecondary }}>{roleSessions} {roleSessions === 1 ? 'session' : 'sessions'}</RNText>
         </Pressable>
       )}
-      {compact ? null : stateView ? (
+      {compact ? null : undelivered ? (
+        <RNText style={[styles.summaryText, { color: Theme.orange }]} numberOfLines={1}>{withLead}{undelivered}</RNText>
+      ) : stateView ? (
         // The agent's pinned "where this stands" line (cast state) replaces the
         // generated summary, same rule as the web card. It dims once the
         // thread has run far past the write, so a neglected line stops
@@ -358,20 +355,20 @@ export function SessionItem({ session, isUnread, selected, onPress, onLongPress,
       ) : null}
       {/* A phone row carries one line of detail: the agent's pinned state,
           else the generated summary, else what the person last asked. */}
-      {!compact && !stateView && (session.idle_summary || session.subtitle) ? (
+      {!compact && !undelivered && !stateView && (session.idle_summary || session.subtitle) ? (
         <RNText style={styles.summaryText} numberOfLines={1}>
           {withLead}{(session.idle_summary || session.subtitle)!.replace(/^\s*[-*•]\s+/, '')}
         </RNText>
       ) : null}
 
-      {!compact && !stateView && !(session.idle_summary || session.subtitle) && userMessage && (
+      {!compact && !undelivered && !stateView && !(session.idle_summary || session.subtitle) && userMessage && (
         <RNText style={styles.userMessage} numberOfLines={1}>
           {withLead}<RNText style={styles.userMessageCaret}>&gt; </RNText>
           {userMessage}
         </RNText>
       )}
 
-      {!compact && ownersModel && !stateView && !(session.idle_summary || session.subtitle) && !userMessage ? (
+      {!compact && ownersModel && !undelivered && !stateView &&!(session.idle_summary || session.subtitle) && !userMessage ? (
         <RowWithOwner session={session} line {...place} />
       ) : null}
       {/* The priority chip is extra information: it rides the bottom chip

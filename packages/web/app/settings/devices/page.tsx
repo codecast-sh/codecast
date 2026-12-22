@@ -28,6 +28,7 @@ import { AgentProfileLooks, ClaudeProfileLooks } from "../../../components/setti
 import { CloudHostPanel } from "../../../components/settings/CloudHostPanel";
 import { TeamMachineCard } from "../../../components/settings/TeamMachineCard";
 import { MachineTailnet } from "../../../components/settings/MachineTailnet";
+import { MachineWaitingSessions } from "../../../components/settings/MachineWaitingSessions";
 import { useSyncTeamMachines } from "../../../hooks/useSyncTeamMachines";
 
 type RepoPlane = NonNullable<Device["git_plane"]>[number];
@@ -429,6 +430,7 @@ function InactiveDeviceRow({ d }: { d: Device }) {
         </button>
         <RemoveMachineButton d={d} />
       </div>
+      <div className="pl-9 empty:hidden"><MachineWaitingSessions deviceId={d.device_id} /></div>
       {open && (
         <div className="pb-1.5 pl-9">
           <DeviceShareControl d={d} />
@@ -503,6 +505,7 @@ function DeviceRow({ d }: { d: Device }) {
         </div>
         <div className="min-w-0 flex-1">
           <DevicePanelHeader selected={d} note="seen" />
+          <MachineWaitingSessions deviceId={d.device_id} />
           <DeviceShareControl d={d} />
           <DeviceReservationControl d={d} />
           <MachineTailnet device={d} />
