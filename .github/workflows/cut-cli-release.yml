@@ -73,7 +73,7 @@ jobs:
     # Intel on purpose. GitHub's arm64 Macs ran short on Dec 22 2026: 15 of 27 of this repository's macos-15 jobs after
     # 11:50Z never got one, while an Intel Mac started in 3 seconds. Either host builds and signs both darwin binaries,
     # and the checks that start one use the host's own (HOST_ARTIFACT). So a cut on GitHub never starts the arm64
-    # binary it ships; check-cli-mac-launch.yml starts the published one every day.
+    # binary it ships; check-cli-mac-launch.yml starts the published one daily, when GitHub has a Mac.
     runs-on: macos-15-intel
     timeout-minutes: 90
     steps:
