@@ -35,8 +35,16 @@ type SessionErrors = { setSessionError(conversationId: string, error: string): P
 
 /** This daemon's own answers, for when the file cannot be written. Null: a later start is up. */
 const recorded = new Map<string, RefusedStart | null>();
-/** Conversations whose saved start is running again: it stays saved until that one is up. `stopped`: it must open nothing. */
-const replaying = new Map<string, { id: string; stopped: boolean; done: Promise<void> }>();
+/**
+ * Conversations whose saved start is running again: it stays saved until that one is up. `stopped`: it must open nothing.
+ * `opening`: it is past that check. `deleted`: its session is gone, so nothing of it is saved again.
+ */
+const replaying = new Map<string, { id: string; stopped: boolean; opening: boolean; deleted: boolean; done: Promise<void> }>();
+/** How many kills found a saved start, by conversation: a delivery one of them came in the middle of starts nothing. */
+const kills = new Map<string, number>();
+/** How long a kill or a switch waits for a replay to stop: worktree setup has no time limit of its own. Tests shorten it. */
+export const replayStop = { waitMs: 30_000 };
+const STILL_ENDING = "the session's earlier start is still ending; try again in a minute";
 
 function refusedFile(): string {
   return codecastPath("refused-account-starts.json");
@@ -60,7 +68,12 @@ export function refusedStart(conversationId: string): RefusedStart | null {
 
 /** Save the start `conversationId` was refused, or null once a start of it is up. */
 export function recordAccountStart(conversationId: string, start: RefusedStart | null): void {
-  if (!start && (replaying.has(conversationId) || !refusedStart(conversationId))) return;
+  const replay = replaying.get(conversationId);
+  if (replay?.deleted || (!start && (replay || !refusedStart(conversationId)))) return;
+  save(conversationId, start);
+}
+
+function save(conversationId: string, start: RefusedStart | null): void {
   recorded.set(conversationId, start);
   try {
     fs.mkdirSync(path.dirname(refusedFile()), { recursive: true });
@@ -85,36 +98,55 @@ export function carriedStart(args: string | undefined): Record<string, any> {
   return next;
 }
 
-/** Stop a saved start that is running again, and wait until it has: it opens nothing more, or what it opened can be torn down. */
-async function stopReplay(conversationId: string): Promise<void> {
+/** Stop a saved start that is running again, and wait for it to end: it opens nothing more. False: it has not ended yet. */
+async function stopReplay(conversationId: string): Promise<boolean> {
   const replay = replaying.get(conversationId);
-  if (!replay) return;
+  if (!replay) return true;
   replay.stopped = true;
-  await replay.done;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), replayStop.waitMs); });
+  const ended = await Promise.race([replay.done.then(() => true), late]);
+  clearTimeout(timer);
+  return ended;
 }
 
 /** The args start_session `id` runs with (carriedStart), once a replay it takes the place of has stopped. */
-export async function startArgs(id: string, args: string | undefined): Promise<Record<string, any>> {
+export async function startArgs(id: string, args: string | undefined, sync: SessionErrors): Promise<Record<string, any>> {
   const conversationId = JSON.parse(args || "{}").conversation_id;
-  if (conversationId && replaying.get(conversationId)?.id !== id) await stopReplay(conversationId);
+  if (conversationId && replaying.get(conversationId)?.id !== id && !(await stopReplay(conversationId))) {
+    sync?.setSessionError(conversationId, `Not started: ${STILL_ENDING}`).catch(() => {});
+    throw new Error(STILL_ENDING);
+  }
   return carriedStart(args);
 }
 
 /** Asked just before a start opens its session: throws when a kill or a newer start stopped it. */
 export function requireNotStopped(conversationId: string | undefined): void {
-  if (conversationId && replaying.get(conversationId)?.stopped) throw new Error("stopped before it opened");
+  const replay = conversationId ? replaying.get(conversationId) : undefined;
+  if (replay?.stopped) throw new Error("stopped before it opened");
+  if (replay) replay.opening = true;
 }
 
 /**
- * Before a kill tears `conversationId` down: stop a replay, so the kill never reports success with a pane still to open. A
- * restart's kill leaves the replay alone, since that is the start it asks for: the answer is its error. A deleted session's
- * saved start goes with it.
+ * Before a kill tears `conversationId` down: stop a replay, so the kill never reports success with a pane still to open. The
+ * answer is the kill's error. A restart's kill leaves the replay alone, since that is the start it asks for. A replay that
+ * hangs once its session is opening does not hold the kill up: what it opened is torn down. A deleted session's saved start
+ * goes first, and an ending replay cannot save it again.
  */
 export async function killAccountStart(conversationId: string, cause: unknown): Promise<string | undefined> {
-  if (replaying.has(conversationId) && (cause === "restart" || cause === "repair")) return new StartUnderWayHoldError().message;
-  await stopReplay(conversationId);
-  if (cause === "delete") recordAccountStart(conversationId, null);
-  return undefined;
+  const replay = replaying.get(conversationId);
+  if (replay && (cause === "restart" || cause === "repair")) return new StartUnderWayHoldError().message;
+  if (refusedStart(conversationId)) {
+    kills.set(conversationId, accountStartKills(conversationId) + 1);
+    if (cause === "delete") save(conversationId, null);
+  }
+  if (replay && cause === "delete") replay.deleted = true;
+  return (await stopReplay(conversationId)) || replay?.opening ? undefined : STILL_ENDING;
+}
+
+/** Read as a delivery begins, for releaseAccountStart to see a kill that came since. */
+export function accountStartKills(conversationId: string): number {
+  return kills.get(conversationId) ?? 0;
 }
 
 /** Why start_session refuses this start, saved for later and said on the session, or undefined for one that goes ahead. */
@@ -129,10 +161,12 @@ export function refuseAccountStart(id: string, args: Record<string, unknown>, co
 
 /**
  * A delivery or a restart found no session for `conversationId`. When its start was refused for an account, run that start again
- * and answer true once it is up, or throw the hold that keeps the message waiting. False: no start was refused.
+ * and answer true once it is up, or throw the hold that keeps the message waiting. False: no start was refused. `killsBefore`:
+ * accountStartKills as the delivery began. Nothing is awaited between that check and the replay a later kill can stop.
  */
-export async function releaseAccountStart(conversationId: string, sync: SessionErrors, daemon: StartRunner): Promise<boolean> {
+export async function releaseAccountStart(conversationId: string, sync: SessionErrors, daemon: StartRunner, killsBefore = accountStartKills(conversationId)): Promise<boolean> {
   if (replaying.has(conversationId)) throw new StartUnderWayHoldError();
+  if (accountStartKills(conversationId) !== killsBefore) throw new BlankStartHoldError("claude", "the session was stopped before it started", "it is tried again within 5 minutes");
   const start = refusedStart(conversationId);
   if (!start) return false;
   const problem = startAccountProblem(JSON.parse(start.args));
@@ -142,7 +176,7 @@ export async function releaseAccountStart(conversationId: string, sync: SessionE
   }
   const config = daemon.readConfig();
   const { promise: done, resolve: settle } = Promise.withResolvers<void>();
-  replaying.set(conversationId, { id: start.id, stopped: false, done });
+  replaying.set(conversationId, { id: start.id, stopped: false, opening: false, deleted: false, done });
   try {
     // Its refusal was reported under this id, so the server would grant no claim on it: it runs without one. Its new
     // result replaces the refusal, and stamps the worktree on the conversation.
