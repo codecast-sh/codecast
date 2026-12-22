@@ -23,6 +23,7 @@ import { nextShortId } from "../counters";
 import { makePermanent } from "./accessKeys";
 import { syncDecisionInbox } from "./decisionInbox";
 import { enqueuePendingMessage } from "../pendingMessages";
+import { resolveActorUserIdForTeam } from "../pull_requests";
 import { findConversationByAnyRef } from "../conversationSessionLookup";
 import { isCam } from "./changeApprovalRows";
 import { isAuthorOnRow } from "./pullRequestAuthorFields";
@@ -62,13 +63,11 @@ type CardAuthor = { author_github_username?: string; author_github_id?: string; 
 
 /** The pull request's author, when codecast knows them as a person on the team: never a bot, never a stranger. */
 async function teamAuthor(ctx: { db: any }, teamId: Id<"teams"> | undefined, author: CardAuthor): Promise<Person | null> {
-  if (!teamId) return null;
-  const byId: any = author.author_github_id ? await ctx.db.query("users").withIndex("by_github_id", (q: any) => q.eq("github_id", author.author_github_id)).first() : null;
   const login = author.current_login ?? author.author_github_username;
-  const u: any = byId ?? (login ? await ctx.db.query("users").withIndex("by_github_username", (q: any) => q.eq("github_username", login)).first() : null);
-  if (!u || u.is_bot) return null;
-  const member = await ctx.db.query("team_memberships").withIndex("by_user_team", (q: any) => q.eq("user_id", u._id).eq("team_id", teamId)).first();
-  return member ? { user_id: u._id, name: nameOfUser(u) } : null;
+  if (!teamId || !login) return null;
+  const id = await resolveActorUserIdForTeam(ctx, teamId, login, author.author_github_id);
+  const u: any = id ? await ctx.db.get(id) : null;
+  return u && !u.is_bot ? { user_id: u._id, name: nameOfUser(u) } : null;
 }
 
 /** The workspace's admins, people only, oldest member first. */
