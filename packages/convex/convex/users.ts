@@ -66,8 +66,7 @@ import { scheduleRecoveryOnNewAccount, scheduleSwitchAhead } from "./lib/hostRec
 import { ensurePersonalShares } from "./lib/personalShares";
 import { releaseDeadParentChildrenLater } from "./lib/deadParentRelease";
 import { provisionalTitle } from "./lib/provisionalTitle";
-import { deviceBeatChanged } from "./lib/deviceBeat";
-import { daemonHeartbeatArgs } from "./lib/heartbeatArgs";
+import { daemonHeartbeatArgs, deviceBeatChanged } from "./lib/deviceBeat";
 import { normalizeUsername } from "./lib/username";
 import { rowOptedOut, schedulePurgePage } from "./lib/telemetryOptOut";
 import {

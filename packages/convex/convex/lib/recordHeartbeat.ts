@@ -20,7 +20,7 @@ export async function recordHeartbeat(ctx: ActionCtx, beat: DaemonBeat): Promise
   try {
     return await ctx.runMutation(api.users.daemonHeartbeat, beat);
   } catch (err) {
-    const { knownBeat } = await import("./heartbeatArgs");
+    const { knownBeat } = await import("./knownBeat");
     const known = knownBeat(beat);
     if (known.dropped.length === 0) throw err;
     console.warn(`[heartbeat] ${beat.device_id?.slice(0, 8) ?? "an unnamed device"} (cast ${beat.version}) sent fields this server does not know, left out: ${known.dropped.join(", ").slice(0, 300)}`);
