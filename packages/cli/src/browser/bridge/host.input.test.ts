@@ -1,8 +1,7 @@
 /**
  * What the bridge host does to input and page loads on their way to the
- * human's Chrome (humanInput.ts, linkFollow.ts): text becomes key presses
- * unless it is a secret's atomic insert, and a load within the page's origin
- * goes as a link from the page.
+ * human's Chrome (humanInput.ts): text becomes key presses unless it is a
+ * secret's atomic insert, and a page load goes through as sent.
  */
 import { afterEach, describe, expect, test } from "bun:test";
 import { CdpConnection } from "../cdp.js";
@@ -10,7 +9,6 @@ import { ATOMIC_INSERT } from "../humanInput.js";
 import { freePort } from "../instance.js";
 import { startBridgeHost, type RunningHost } from "./host.js";
 import { FakeExtension, TEST_TOKEN as TOKEN } from "./host.testutil.js";
-import { followExpression } from "./linkFollow.js";
 import { targetIdOfTab } from "./protocol.js";
 
 let host: RunningHost | null = null;
@@ -56,29 +54,16 @@ describe("bridge host input to the human's Chrome", () => {
     conn.close();
   });
 
-  test("a load within the page's origin goes as a link from the page and answers with the new loader, or errorText for an error page", async () => {
+  test("a page load, on the tab's own site too, reaches Chrome as the Page.navigate it was, and Chrome's own answer comes back", async () => {
     const h = await hostWithPacing();
     const ext = await new FakeExtension([agentTab(7, "https://shop.example.net/a")]).connect(h.port);
-    let loader = "L1";
-    let unreachable: string | undefined;
-    ext.cdpResult = (method, params) => {
-      if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "F", loaderId: loader, url: "https://shop.example.net/a", ...(unreachable ? { unreachableUrl: unreachable } : {}) } } };
-      if (method === "Runtime.evaluate" && String(params?.expression).includes("location.assign(")) {
-        setTimeout(() => (loader = `L${Number(loader.slice(1)) + 1}`), 30);
-        return { result: { type: "string", value: "loading" } };
-      }
-      return undefined;
-    };
+    const answer = { frameId: "F", loaderId: "L2", errorText: "net::ERR_CONNECTION_REFUSED" };
+    ext.cdpResult = (method) => (method === "Page.navigate" ? answer : undefined);
     const { conn, sessionId } = await attach(h.port, 7);
+    const from = ext.seen.length;
 
-    expect(await conn.send("Page.navigate", { url: "https://shop.example.net/s?k=milk" }, sessionId)).toEqual({ frameId: "F", loaderId: "L2" });
-    const assign = ext.seen.find((m) => m.op === "cdp" && m.method === "Runtime.evaluate" && String(m.params.expression).includes("location.assign("))!;
-    expect(assign.params).toMatchObject({ expression: followExpression("https://shop.example.net/s?k=milk"), userGesture: true });
-
-    unreachable = "https://shop.example.net/down";
-    expect(await conn.send("Page.navigate", { url: "https://shop.example.net/down" }, sessionId)).toEqual({ frameId: "F", loaderId: "L3", errorText: "net::ERR_FAILED" });
-    // Another origin goes to Page.navigate as sent.
-    expect((await conn.send<any>("Page.navigate", { url: "https://other.test/" }, sessionId)).echo.method).toBe("Page.navigate");
+    expect(await conn.send("Page.navigate", { url: "https://shop.example.net/s?k=milk" }, sessionId)).toEqual(answer);
+    expect(ext.seen.slice(from).filter((m) => m.op === "cdp").map((m) => [m.method, m.params])).toEqual([["Page.navigate", { url: "https://shop.example.net/s?k=milk" }]]);
     conn.close();
   });
 });

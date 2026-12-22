@@ -1654,13 +1654,7 @@ export async function startBridgeHost(opts: {
         if (method === "Page.navigate") {
           const off = offPolicy(sessionsOf(tabId), String(params?.url ?? ""));
           if (off) throw new Error(`the cast bridge refuses to navigate to ${params?.url}: ${off}`);
-          if (!frame && humanInputEnabled()) {
-            await humanInput.beforeNavigate(String(params?.url ?? ""));
-            // Loaded on first use: only the bridge host needs it, and the daemon's static graph has a ceiling.
-            const { followAsLink } = await import("./linkFollow.js");
-            const followed = await followAsLink((m, p) => extCall("cdp", { tabId, method: m, params: p }, 10_000).then((x) => x.result), params);
-            if (followed) return followed;
-          }
+          if (!frame && humanInputEnabled()) await humanInput.beforeNavigate(String(params?.url ?? ""));
         }
         let hosts: string[] | undefined;
         const scope = async () => (hosts ??= await clientHosts(client));
