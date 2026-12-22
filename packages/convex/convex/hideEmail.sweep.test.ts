@@ -43,6 +43,11 @@ test("a co-owner of her session is not given her address either", async () => {
 // the address it was written for, which the invitee typed or was given, and goes to nobody else.
 const OWN_ADDRESS_STORED = [/^work_email_codes\.email=/, /^JOB .*deliverWorkEmailCode\./, /^JOB .*sendPasswordChanged\./, /^JOB emails\/send:sendTeamInvite\.(\d+\.)?to=/];
 
+// A teammate who switches onto a pooled copy of her account stores the real login for his own daemon: the command it
+// runs (read by the daemon of that machine only), the sign-in flow on his device row and the profile his session is
+// pinned to. The sync log hides the pin from everyone but the session's person, and the lists name the copy by her name.
+const DRAWER_STORED = [/^daemon_commands\.args=/, /^devices\.cc_login_flow\.email=/, /^conversations\.cc_account=/, /^sync_actions\.patch\.cc_account=/];
+
 test("no public mutation stores her address or hands it to a teammate", async () => {
   const sw = await sweepWorld();
   const r = await sweepMutations(sw);
@@ -50,8 +55,8 @@ test("no public mutation stores her address or hands it to a teammate", async ()
   console.log(`sweep mutations left out by name: ${MUTATIONS_LEFT_OUT}`);
   expect(r.functions).toBeGreaterThanOrEqual(1000);
   expect(r.answered).toBeGreaterThanOrEqual(1750);
-  const stored = (await storedMarkers(sw)).filter((s) => !OWN_ADDRESS_STORED.some((rx) => rx.test(s)));
-  const kinds = [...new Set(stored.map((s) => s.replace(/=.*$/, "").replace(/\.\d+(?=\.|$)/g, ".*")))].sort();
+  const stored = (await storedMarkers(sw)).filter((s) => ![...OWN_ADDRESS_STORED, ...DRAWER_STORED].some((rx) => rx.test(s)));
+  const kinds = [...new Set(stored.map((s) => s.replace(/=[\s\S]*$/, "").replace(/\.\d+(?=\.|$)/g, ".*")))].sort();
   expect(kinds.filter((k) => !KNOWN_STORED.includes(k))).toEqual([]);
   expect(KNOWN_STORED.filter((k) => !kinds.includes(k))).toEqual([]);
   expect([...r.leaks].map(([k, v]) => `${k} -> ${v}`)).toEqual([]);

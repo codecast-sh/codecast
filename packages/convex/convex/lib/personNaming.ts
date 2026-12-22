@@ -97,11 +97,12 @@ const ADDRESS = /[^\s@]+@[^\s@]+/;
  *  username, then their email when `emailFor` gives it to this viewer, else
  *  "Teammate". Never builds the part before the @, and never returns an address
  *  to a viewer who is not on a team with the person. A display name that is an
- *  address counts as a name only for a viewer `emailFor` gives the address to. */
+ *  address counts as a name only for a viewer `emailFor` gives the address to,
+ *  and for the person themselves, whose own name is theirs to read whatever the row holds. */
 export function personNameFor(person: PersonRow, viewer: EmailViewer): string {
   const address = emailFor(person, viewer);
   const name = person?.name?.trim();
-  const shown = name && (address || !ADDRESS.test(name)) ? name : undefined;
+  const shown = name && (address || isSelf(person, viewer) || !ADDRESS.test(name)) ? name : undefined;
   return shown || person?.github_username || address || NEUTRAL_TEAMMATE;
 }
 
@@ -349,14 +350,25 @@ export async function hidingAddresses(ctx: { db: any }, emails: Iterable<string>
 }
 
 /** A login on a shared account (a pool share), as this reader may read it. When the login is the account address of the
- *  person who shared it and the reader may not read that person's address, the person's name stands in. A login that is
- *  not their account address (a work account they sign in to) is left as it is: it is not theirs to hide. */
+ *  person who shared it, or the profile name a machine derives from it (the part before the @, with `pool-` or a
+ *  number added), and the reader may not read that person's address, the person's name stands in. A login that is not
+ *  their account address (a work account they sign in to) is left as it is: it is not theirs to hide. */
 export async function loginFor(namer: Namer, login: string, sharer: PersonRow): Promise<string> {
   const own = sharer?.email?.trim().toLowerCase();
-  if (!own || login.trim().toLowerCase() !== own) return login;
+  if (!own) return login;
+  const local = own.split("@")[0].replace(/[^a-z0-9._-]/g, "");
+  const bare = login.trim().toLowerCase().replace(/^pool-/, "").replace(/-\d+$/, "");
+  if (login.trim().toLowerCase() !== own && !(local && bare === local)) return login;
   return (await namer.address(sharer)) ? login : namer.name(sharer);
 }
 
-/** What a row kept as the author's address, for a reader: nothing once the author hides it, unless the reader is the author. */
-export const keptAddress = (stored: string | null | undefined, authorId: unknown, hiding: Set<string>, readerId?: unknown): string | null =>
-  stored && !(authorId && hiding.has(String(authorId)) && String(authorId) !== String(readerId)) ? stored : null;
+/** An address typed without signing in, kept only while no account that hides it owns it. */
+export async function typedAddress(ctx: { db: any }, raw: string | undefined): Promise<string | undefined> {
+  const typed = raw?.trim().toLowerCase().slice(0, 254);
+  return typed && !(await hidingAddresses(ctx, [typed])).has(typed) ? typed : undefined;
+}
+
+/** What a row kept as the author's address, for a reader: nothing once the author hides it, unless the reader is the author.
+ *  A row with no author id (typed without signing in) is matched by the address itself against `hidingByAddress`. */
+export const keptAddress = (stored: string | null | undefined, authorId: unknown, hiding: Set<string>, readerId?: unknown, hidingByAddress?: Set<string>): string | null =>
+  stored && !(authorId ? hiding.has(String(authorId)) && String(authorId) !== String(readerId) : hidingByAddress?.has(stored)) ? stored : null;

@@ -93,17 +93,19 @@ export function formatTeamHostMarker(m: Required<TeamHostMarker>): string {
 /**
  * The name and email a member commits under on a team machine. A person who
  * hides their address commits as their name, else their GitHub login, else a
- * neutral name, and under GitHub's no-reply address when a login is known:
- * never the address, never the part before the @. With no email the box sets
- * no git identity at all (cli sharedHost memberGitScript), and the join still
- * works.
+ * neutral name, and under GitHub's no-reply address when a login is known,
+ * else under the fallback address the box setup already uses for a person with
+ * none (cli cloud/hostGit's placeholder): never the address, never the part
+ * before the @. Name and email are always both set, so the daemon's identity
+ * step runs.
  */
+export const TEAM_MACHINE_FALLBACK_EMAIL = "codecast@local";
 export function teamMachineGitIdentity(
   person: { name?: string | null; github?: string | null; email?: string | null; hide_email?: boolean | null },
 ): { name?: string; email?: string } {
   const name = nameOf(person)?.trim() || undefined;
   const github = person.github?.trim() || undefined;
-  if (person.hide_email) return { name: name ?? github ?? "Teammate", email: github ? `${github}@users.noreply.github.com` : undefined };
+  if (person.hide_email) return { name: name ?? github ?? "Teammate", email: github ? `${github}@users.noreply.github.com` : TEAM_MACHINE_FALLBACK_EMAIL };
   const email = person.email ?? undefined;
   return { name: name ?? github ?? email?.split("@")[0] ?? undefined, email };
 }

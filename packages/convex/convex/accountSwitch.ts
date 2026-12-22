@@ -72,6 +72,7 @@ import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
 import { awaitsManualTarget, decideSwitchAhead, dropLineHostRefused, holdsManualTarget, hostsLineWork } from "./ccSwitchAhead";
 import { PoolReads, poolUsageOverlay } from "./accountPool";
 import { deliverSessionNotification, deliverSessionNotificationToParties } from "./lib/sessionNotify";
+import { poolMasks } from "./lib/poolLogins";
 import { canOwnerOrTeamAccess } from "./privacy";
 import { recoveryFleet } from "./lib/hostRecovery";
 import { capPass, claimRecoveryPass, isPassPark, readRecoveryPass, recoveryTurns, type RecoveryDelivery } from "./lib/recoveryPass";
@@ -418,6 +419,8 @@ export const requestAccountSwitch = mutation({
     if (!userId) throw new Error("Authentication failed: invalid token or session");
     const replay = args.request_id !== undefined && await findSessionCommandByRequest(ctx, userId, args.request_id);
     if (replay) return { devices: 1, conversations: 0, unreachable: 0, command_ids: [replay._id], replayed: true };
+    const masks = await poolMasks(ctx, userId, await ctx.db.query("devices").withIndex("by_user_id", (q) => q.eq("user_id", userId)).collect());
+    const wanted = { profile: masks.unName(args.profile), email: masks.unEmail(args.email) };
 
     const now = Date.now();
     const reviveWanted = args.continue_blocked !== false;
@@ -434,10 +437,10 @@ export const requestAccountSwitch = mutation({
     const blocked = actedBlockedConversations(candidates, includeSubagents);
     // Asked before the dry run answers, so the CLI's probe reports a refusal
     // before it asks to confirm a revive that would then be refused.
-    if ((args.profile || args.email) && args.refuse_spent) {
+    if ((wanted.profile || wanted.email) && args.refuse_spent) {
       const { online: seen, primary: seenPrimary } = await listOnlineDevices(ctx, userId, now);
       const target = args.device_id ? seen.find((d: any) => d.device_id === args.device_id) : seenPrimary;
-      const refusal = await spentTargetRefusal(ctx, userId, seen, target, { profile: args.profile, email: args.email }, now);
+      const refusal = await spentTargetRefusal(ctx, userId, seen, target, { profile: wanted.profile, email: wanted.email }, now);
       if (refusal) throw new Error(refusal);
     }
     if (args.dry_run) {
@@ -464,7 +467,7 @@ export const requestAccountSwitch = mutation({
     // an offline owner's sessions, swapping for remotes on a pushed login) is
     // left out: nothing queues it, so those sessions stay parked until a switch
     // runs again with their owner or a primary online (or recovery moves them).
-    if (!primary && args.device_id && (args.profile || args.email)) {
+    if (!primary && args.device_id && (wanted.profile || wanted.email)) {
       throw new Error("That device's daemon is offline");
     }
 
@@ -472,15 +475,15 @@ export const requestAccountSwitch = mutation({
     // empty there and Settings' account switch never touches a session.
     const dismissedSubagents = await dismissSkippedWorkers(ctx, skipped);
     const res = await insertSwitchCommands(ctx, userId, {
-      profile: args.profile,
-      email: args.email,
+      profile: wanted.profile,
+      email: wanted.email,
       blocked,
       online,
       primary,
       continueBlocked: args.continue_blocked !== false,
       now,
       continueClientIds: args.continue_client_ids,
-      switchFleetHosts: !!(args.profile || args.email),
+      switchFleetHosts: !!(wanted.profile || wanted.email),
     });
     // A switch that no device could execute is a failure, not a quiet no-op:
     // tell the caller which machines lack the account instead of letting the
@@ -492,7 +495,7 @@ export const requestAccountSwitch = mutation({
       const bound = rows.find((r: any) => r?.target_device_id === primary?.device_id) ?? rows[0];
       if (bound) await ctx.db.patch(bound._id, { request_id: args.request_id });
     }
-    if ((args.profile || args.email) && res.devices === 0) {
+    if ((wanted.profile || wanted.email) && res.devices === 0) {
       const offline = primary ? [] : await offlineOwnerLabels(ctx, userId, blocked, onlineById);
       const waiting = res.waitingOnPrimaryDevices;
       const notes = [
@@ -526,13 +529,13 @@ export const requestAccountSwitch = mutation({
         if (device) targeted.push(device);
       }
       if (primary) targeted.push(primary);
-      const email = args.email ?? targetAccountEmail(primary?.cc_accounts, { profile: args.profile, email: args.email });
+      const email = wanted.email ?? targetAccountEmail(primary?.cc_accounts, { profile: wanted.profile, email: wanted.email });
       await stampManualRecovery(
         ctx,
         targeted,
         blocked,
         now,
-        (args.profile || args.email) ? { profile: args.profile, email } : undefined,
+        (wanted.profile || wanted.email) ? { profile: wanted.profile, email } : undefined,
       );
     }
 
@@ -875,12 +878,13 @@ export const requestLoginFlow = mutation({
     // a second one over it. (A stale pending row means the daemon died
     // mid-flow; starting over is exactly right.)
     const existing = target.cc_login_flow;
+    const masks = await poolMasks(ctx, userId, [target]);
     if (!args.force && existing?.status === "pending" && now - existing.started_at < LOGIN_FLOW_STALE_MS) {
-      return { device_id: target.device_id, email: existing.email, already_pending: true };
+      return { device_id: target.device_id, email: masks.email(existing.email), already_pending: true };
     }
 
     let email = target.cc_accounts?.active_email;
-    const profile = args.profile;
+    const profile = masks.unName(args.profile);
     if (profile) {
       const row = target.cc_accounts?.profiles.find((p) => p.name === profile);
       if (!row) throw new Error(`No saved profile "${profile}" on that machine`);
@@ -901,7 +905,7 @@ export const requestLoginFlow = mutation({
       created_at: now,
       target_device_id: target.device_id,
     });
-    return { command_id: commandId, device_id: target.device_id, email, profile };
+    return { command_id: commandId, device_id: target.device_id, email: masks.email(email), profile: masks.name(profile) };
   },
 });
 
@@ -2217,8 +2221,9 @@ export const autoSwitchCheck = internalMutation({
           // body, the title reaches the phone push alone. It names the
           // machine's logins, so only its owner gets it; the session's other
           // parties are told the sessions wait for the owner, with no account named.
-          const ask = `Switch to ${best.name}?`;
-          await deliverSessionNotification(ctx, args.user_id, anchor._id, "session_error", ask, `${ask} ${describeDecision(proposal) ?? "Sessions are parked on a usage limit."}`);
+          const masks = await poolMasks(ctx, args.user_id, [primary]);
+          const ask = `Switch to ${masks.name(best.name)}?`;
+          await deliverSessionNotification(ctx, args.user_id, anchor._id, "session_error", ask, `${ask} ${describeDecision(masks.decision(proposal)) ?? "Sessions are parked on a usage limit."}`);
           await deliverSessionNotificationToParties(ctx, anchor, "session_error", "Waiting for an account switch", describeDecision(proposal, { owner: false }) ?? "Sessions are parked on a usage limit.", new Set([String(args.user_id)]));
         }
         // The active window's reset can be hours away. Meters move sooner: the
@@ -2380,7 +2385,7 @@ export const listStaleCodexSessions = query({
     for (const session of live) {
       if (!session.conversation_id || seen.has(session.conversation_id)) continue;
       const conv = await ctx.db.get(session.conversation_id);
-      if (!conv || !conv.codex_account) continue;
+      if (!conv || !conv.codex_account || String(conv.user_id) !== String(userId)) continue; // the account a session runs on is its own person's to read
       const device = conv.owner_device_id ? deviceById.get(conv.owner_device_id) : undefined;
       if (!codexAccountNeedsRestart(conv, device)) continue;
       seen.add(session.conversation_id);
@@ -2650,7 +2655,8 @@ export const listAccountProfiles = query({
     const caps = await spendCapsOf(ctx, userId, now);
     const reads = new PoolReads(ctx);
     reads.knowDevices(userId, ownDevices);
-    for (const d of shown) profilesOf.set(d.device_id, await poolUsageOverlay(ctx, userId, d.cc_accounts?.profiles ?? [], caps, reads));
+    const masks = await poolMasks(ctx, userId, ownDevices);
+    for (const d of shown) profilesOf.set(d.device_id, (await poolUsageOverlay(ctx, userId, d.cc_accounts?.profiles ?? [], caps, reads)).map((p) => masks.profile(p)));
     return {
       devices: shown
         .map((d) => ({
@@ -2660,15 +2666,15 @@ export const listAccountProfiles = query({
           // A line host draws only the accounts opened to it, and refuses some.
           line_host: hostsLineWork(d),
           online: isDeviceOnline(d, now),
-          active_email: d.cc_accounts?.active_email,
+          active_email: masks.email(d.cc_accounts?.active_email),
           // When the current login took over: a session whose last call predates
           // it restarts on a cache that belongs to another account.
           active_since: d.cc_accounts?.active_since,
           // The profile sessions launch on when a token switch moved the fleet
           // off the keychain login (fleetAccount); absent = the login.
-          launch_profile: d.cc_accounts?.launch_profile,
+          launch_profile: masks.name(d.cc_accounts?.launch_profile),
           fleet_store: d.cc_accounts?.fleet_store,
-          login_flow: d.cc_login_flow,
+          login_flow: d.cc_login_flow ? { ...d.cc_login_flow, ...(d.cc_login_flow.email ? { email: masks.email(d.cc_login_flow.email) } : {}), ...(d.cc_login_flow.profile ? { profile: masks.name(d.cc_login_flow.profile) } : {}) } : d.cc_login_flow,
           session_tokens: true,
           mint_flow: d.cc_mint_flow,
           provider_key_pubkey: d.provider_key_pubkey,
@@ -2685,7 +2691,7 @@ export const listAccountProfiles = query({
                 // Why the account moved (or should move) — the park card and
                 // the settings page read this instead of guessing from the
                 // action string.
-                last_decision: d.cc_auto_switch_state.last_decision,
+                last_decision: masks.decision(d.cc_auto_switch_state.last_decision),
               }
             : undefined,
         })),

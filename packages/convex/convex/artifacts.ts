@@ -37,7 +37,7 @@ import { cardNoteLines, commentTargets, liveCardsOnPage } from "./lib/cardPageCo
 import { findConversationByAnyRef } from "./conversationSessionLookup";
 import { isTeamMember, isVisibilityShareable } from "./privacy";
 import { publicPersonLabel } from "./lib/personLabel";
-import { emailHidden, hidingAddresses, hidingNow, keptAddress } from "./lib/personNaming";
+import { emailHidden, hidingAddresses, hidingNow, keptAddress, typedAddress } from "./lib/personNaming";
 import { withPublicAuthorNames } from "./lib/commentAuthors";
 import type { WorkspaceKey } from "./lib/accessKeys";
 import { pageWorkspace, stampPageWorkspace } from "./lib/pageWorkspace";
@@ -464,7 +464,7 @@ export const ownerPanel = internalQuery({
       .withIndex("by_artifact", (q) => q.eq("artifact_id", artifact._id))
       .collect();
     const teammates = await teammatesWhoCanSee(ctx, artifact);
-    const [hiding, hidingViewers] = [await hidingNow(ctx, comments.map((c) => c.author_user_id)), await hidingAddresses(ctx, viewers.map((w) => w.email))]; // today's setting, not the row's
+    const [hiding, hidingViewers, hidingTyped] = [await hidingNow(ctx, comments.map((c) => c.author_user_id)), await hidingAddresses(ctx, viewers.map((w) => w.email)), await hidingAddresses(ctx, comments.filter((c) => !c.author_user_id && c.author_email).map((c) => c.author_email!))]; // today's setting, not the row's
     return {
       artifact_id: artifact._id,
       slug: artifact.slug,
@@ -492,7 +492,7 @@ export const ownerPanel = internalQuery({
         .map((c) => ({
           id: c._id,
           author_name: c.author_name,
-          author_email: keptAddress(c.author_email, c.author_user_id, hiding, artifact.user_id),
+          author_email: keptAddress(c.author_email, c.author_user_id, hiding, artifact.user_id, hidingTyped),
           verified: !!c.author_user_id,
           parent_id: c.parent_comment_id ?? null,
           text: c.text,
@@ -1579,7 +1579,7 @@ export const submitComments = mutation({
     const author = identity ? identity.name : args.author_name.trim().slice(0, 80) || "anonymous";
     const email = identity
       ? (emailHidden(identity.user) ? undefined : identity.user.email?.toLowerCase())
-      : args.author_email?.trim().toLowerCase().slice(0, 254);
+      : await typedAddress(ctx, args.author_email);
     const now = Date.now();
     const batchId = newSlug(10);
     const version = args.version ?? artifact.version;

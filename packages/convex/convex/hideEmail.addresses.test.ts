@@ -52,6 +52,21 @@ for (const hide of [false, true]) {
       expect(JSON.stringify(sent).includes(MIA)).toBe(!hide);
     });
 
+    test("a comment typed without signing in under an address that belongs to an account that hides it keeps and sends none", async () => {
+      const w = await hideWorld(hide);
+      await page(w);
+      await w.t.mutation(api.artifacts.submitComments, { slug: "pg1", author_name: "Guest", author_email: MIA, comments: [{ text: "hello", deliver: false }] } as any);
+      const rows = await w.t.run((ctx) => ctx.db.query("artifact_comments").collect());
+      expect(rows[0].author_email).toBe(hide ? undefined : MIA);
+      // one stored before the person hid it
+      const late = await hideWorld(false);
+      await page(late);
+      await late.t.mutation(api.artifacts.submitComments, { slug: "pg1", author_name: "Guest", author_email: MIA, comments: [{ text: "hello", deliver: false }] } as any);
+      await late.t.run((ctx) => ctx.db.patch(late.mia, hide ? { hide_email: true } : {}));
+      const panel: any = await late.t.query(internal.artifacts.ownerPanel, { slug: "pg1", owner_key: "ok1" });
+      expect(panel.comments[0].author_email).toBe(hide ? null : MIA);
+    });
+
     test("the viewer list names a visitor whose address belongs to an account that hides it as nobody's address", async () => {
       const w = await hideWorld(hide);
       await page(w);

@@ -33,15 +33,52 @@
 // fails too. A read that went away fails as well, so the list only shrinks. The
 // entries marked `next` were what the labels part of #602 still had to move: there are none now.
 //
-// What it cannot see: an address copied into a local with another name and then
-// passed on (`const e = row.email` is a read, and is caught there; what `e` reaches
-// is not followed), an address spelled by a computed key or built from parts, and
-// narrowing it does not understand (`"error" in access` leaves `access` a maybe-row).
-// It runs no type checker, because a program over this folder takes two minutes and
-// 6 GB. The price is over-reporting: a shape it cannot follow is reported as
-// `unresolved` and listed, it is never passed. The three things named above as not seen
-// are the only silent ones known. Each entry on the list says whether its function was read in
-// full or judged from the flagged lines.
+// What it follows, beyond a plain read: a users row handed to a call is followed into a function of the tree
+// (a local helper, a function declared inside the handler, a named loader or mapper, an import, a namespace
+// import, a re-export) and what that function hands back is a row too. A row, a list of rows or an object or
+// array spelled out here that holds one, passed to a call or used as its receiver, is `unresolved` unless the
+// call is followed, is a method it models, is one of the harmless calls (a conversion, a log, the naming helper,
+// a Map or a Set, a query builder, a string method, `ctx.runQuery(api.x, ...)` and `ctx.scheduler.runAfter(0,
+// internal.x, ...)`) or declares its parameter as a users row, in which case its own scan sees what it does.
+//
+// What it cannot see. Every shape below was written as a probe and stays silent (one test in this file pins
+// them). It is what is known today, not a proof that nothing else is silent:
+//   - an address read through a computed key off something it does not know to be a row (`other["em" + "ail"]`).
+//     A literal `["email"]` is a read, and a computed key on a known row is reported as the row.
+//   - an object that holds a row and is passed whole to a call (`makeThing(scope)`) or is the receiver of one
+//     (`scope.save()`). Only a row, a list of rows and a literal that is spelled out at the call count.
+//   - a row picked out of a holder by a function of the tree (`const pick = (s) => s.who; pick(scope)`).
+//   - a row passed to a function whose parameter is typed `any`, which then stores it somewhere the scan does not
+//     trace (a variable declared outside the function, `sink.push(u)`). A return or a spread of it is reported.
+//   - a row pushed into a variable declared outside the function and not defined by it (`declare const sink`).
+//   - a row copied through more than twelve variables in a row (`const a1 = a0; const a2 = a1; ...`, probed with
+//     sixteen). The scan stops following at that depth and says nothing. Six are followed.
+//   - what a function called where it is written returns (`(async () => await ctx.db.get(id))()`).
+//   - a row pushed into a list that is not a name (`(groups[key] ??= []).push(u)`).
+//   - what a helper from an npm package hands back (`asyncMap(ids, (id) => ctx.db.get(id))` of convex-helpers).
+//   - a row got through `Array.fromAsync(ids, (id) => ctx.db.get(id))`: only `Promise.all` and `allSettled` are followed.
+//   - a row picked apart by a function of the tree through a key held in a variable (`pick(u, ["email"])` with
+//     `o[k]` inside): the call is followed, the computed key is not read as an address.
+//   - an internal function (`internalQuery`, `internalMutation`, `internalAction`) that returns a users row: only a public
+//     function's return is a leak here, and what an internal function hands to a caller is read where the caller uses it.
+//   - a table whose rows hold an address in a field of their own, read and returned whole: `devices` (`cc_accounts`),
+//     `account_shares`, `commits`, `replays` and `artifact_comments` (`author_email`). Only a users row and a literal
+//     `.email`-like field read by name are found, so a whole row of these tables is not. The sweep
+//     (hideEmail.sweep.test.ts) seeds their address fields and reads every public query's answer for them.
+//   - a function registered through an object (`b.query({ ... })`): only a `query`, `mutation` or `action` called by
+//     its name is a public function here.
+//   - an id of a table the scan cannot tell because the argument is `v.any()`. A row got with it is only
+//     "maybe a row", and a maybe-row handed to a call is not reported.
+//   - a row passed in the args of `ctx.runMutation`, `ctx.runQuery` or `ctx.runAction` and `ctx.scheduler.runAfter`
+//     with an `api.` or `internal.` reference. The callee is another registered function and is scanned on its
+//     own, but what the caller puts in its args is not followed there.
+// Reported where it should not be, and so listed as `other`: narrowing it does not understand (`"error" in
+// access` leaves `access` a maybe-row), and a field name the schema gives a users id in one table and the code
+// uses for another table's id (`args.fork.from`).
+// It runs no type checker, because a program over this folder takes two minutes and 6 GB. The price is
+// over-reporting: a shape it cannot follow is reported as `unresolved` and listed, it is never passed, except for
+// the shapes above. Each entry on the list says whether its function was read in full or judged from the flagged
+// lines.
 import { expect, test } from "bun:test";
 import { ALLOWED, type Allowed } from "./emailLeaks.allowlist.testkit";
 import { scan, type Hit, type HitKind } from "./emailLeaks.scan.testkit";
@@ -157,11 +194,104 @@ Object.assign(PROBES, {
   okProjection: fn("const user = await ctx.db.get(args.id);\nreturn user ? { _id: user._id, name: user.name } : null;"),
   okTask: fn("const t = await ctx.db.get(args.id);\nreturn { ...t };", '{ id: v.id("tasks") }'),
   okInternal: fn("return await ctx.db.get(args.id);", '{ id: v.id("users") }', "internalQuery"),
-  okHelper: `${HEAD}declare const emailFor: (a: unknown, b: unknown) => string | null; declare const viewer: unknown;\nexport const f = query({ args: { id: v.id("users") }, handler: async (ctx, args) => {\nconst user = await ctx.db.get(args.id);\nreturn { email: emailFor(user, viewer) };\n} });\n`,
+  okHelper: `${HEAD}import { emailFor } from "./lib/personNaming";\ndeclare const viewer: unknown;\nexport const f = query({ args: { id: v.id("users") }, handler: async (ctx, args) => {\nconst user = await ctx.db.get(args.id);\nreturn { email: emailFor(user, viewer) };\n} });\n`,
   okName: fn("const user = await ctx.db.get(args.id);\nreturn { name: user?.name ?? user?.github_username };"),
   twoFields: stmt("const a = { a: row.email, b: member.email };"),
   okWrite: stmt("row.email = x;"),
   okComment: stmt("// user.email\nconst a = 'user.email';"),
+});
+
+// The fourth review: four ordinary shapes the scan missed, and the general rule that ends the hunt for shapes.
+const CALL_HEAD = `${HEAD}import { personNameFor } from "./lib/personNaming";\n`;
+const DEEP_LOAD = `${HEAD}async function load(ctx: any, id: Id<"users">) { return await ctx.db.get(id); }\n`;
+/** The query of the fifth review: a row got in a mapped callback, then filtered and sliced inside the returned object. */
+const deep = (get: string) =>
+  `export const f = query({ args: {}, handler: async (ctx) => {\nconst memberships = await ctx.db.query("team_memberships").collect();\nconst rows = await Promise.all(memberships.map(async (m) => {\n${get}\nreturn { role: m.role, user };\n}));\nreturn { members: rows.filter((r) => r.user).slice(0, 20) };\n} });\n`;
+const USERS_ALL = 'const users = await ctx.db.query("users").collect();';
+Object.assign(PROBES, {
+  // `.page` of a users query is rows.
+  pageResult: fn('const result = await ctx.db.query("users").paginate({ numItems: 5, cursor: null });\nreturn { people: result.page };', "{}"),
+  pageDestructured: fn('const { page } = await ctx.db.query("users").paginate({ numItems: 5, cursor: null });\nreturn page;', "{}"),
+  pageOther: fn('const result = await ctx.db.query("tasks").paginate({ numItems: 5, cursor: null });\nreturn { items: result.page };', "{}"),
+  // A function declared inside the handler.
+  localHelperTyped: fn("const load = async (id: Id<\"users\">) => await ctx.db.get(id);\nreturn await load(args.id);"),
+  localHelperUntyped: fn("const load = async (id: any) => await ctx.db.get(id);\nreturn await load(args.id);"),
+  localHelperOther: fn("const load = async (id: Id<\"tasks\">) => await ctx.db.get(id);\nreturn await load(args.id);", '{ id: v.id("tasks") }'),
+  localFunction: fn("async function load(id: Id<\"users\">) { return await ctx.db.get(id); }\nreturn await load(args.id);"),
+  // A named loader and a named mapper.
+  namedLoader: fn("const load = async (id: Id<\"users\">) => await ctx.db.get(id);\nreturn await Promise.all(args.ids.map(load));", '{ ids: v.array(v.id("users")) }'),
+  namedLoaderUntyped: fn("const load = async (id: any) => await ctx.db.get(id);\nreturn await Promise.all(args.ids.map(load));", '{ ids: v.array(v.id("users")) }'),
+  namedLoaderOther: fn("const load = async (id: Id<\"tasks\">) => await ctx.db.get(id);\nreturn await Promise.all(args.ids.map(load));", '{ ids: v.array(v.id("tasks")) }'),
+  namedMapper: `${HEAD}const withRole = (u: Doc<"users">) => ({ ...u, role: "member" });\nexport const f = query({ args: {}, handler: async (ctx) => {\n${USERS_ALL}\nreturn users.map(withRole);\n} });\n`,
+  namedMapperProjection: `${HEAD}const withRole = (u: Doc<"users">) => ({ name: u.name, role: "member" });\nexport const f = query({ args: {}, handler: async (ctx) => {\n${USERS_ALL}\nreturn users.map(withRole);\n} });\n`,
+  namedMapperOther: `${HEAD}const withRole = (u: Doc<"tasks">) => ({ title: u.title });\nexport const f = query({ args: {}, handler: async (ctx) => {\nconst tasks = await ctx.db.query("tasks").collect();\nreturn tasks.map(withRole);\n} });\n`,
+  namedMapperUnknown: `${HEAD}declare const decorate: any;\nexport const f = query({ args: {}, handler: async (ctx) => {\n${USERS_ALL}\nreturn users.map(decorate);\n} });\n`,
+  namedFlatMapper: `${HEAD}const pair = (u: Doc<"users">) => [u, u];\nexport const f = query({ args: {}, handler: async (ctx) => {\n${USERS_ALL}\nreturn users.flatMap(pair);\n} });\n`,
+  namedPredicate: `${HEAD}declare const isActive: any;\nexport const f = query({ args: {}, handler: async (ctx) => {\n${USERS_ALL}\nreturn users.filter(isActive).length;\n} });\n`,
+  // The general rule: a users row into a call the scan cannot follow is unresolved.
+  responseJson: fn("const user = await ctx.db.get(args.id);\nreturn Response.json(user);"),
+  namespaceUnknown: fn("const user = await ctx.db.get(args.id);\ndeclare const Users: any;\nreturn Users.render(user).length;"),
+  anyParameter: `${HEAD}const show = (u: any) => u;\nexport const f = query({ args: { id: v.id("users") }, handler: async (ctx, args) => {\nconst user = await ctx.db.get(args.id);\nreturn show(user);\n} });\n`,
+  anyParameterSpread: `${HEAD}const copy = (u: any) => ({ ...u });\nexport const f = query({ args: { id: v.id("users") }, handler: async (ctx, args) => {\nconst user = await ctx.db.get(args.id);\nreturn copy(user);\n} });\n`,
+  anyParameterStore: `${HEAD}declare const sink: any;\nconst keep = (u: any) => { sink.push(u); return 1; };\nexport const f = query({ args: { id: v.id("users") }, handler: async (ctx, args) => {\nconst user = await ctx.db.get(args.id);\nreturn keep(user);\n} });\n`,
+  idField: fn('const scope = { ...(args as any), who: await ctx.db.get(args.id) };\nreturn makeThing({ id: scope._id });'),
+  idFieldRow: fn('const scope = { ...(args as any), who: await ctx.db.get(args.id) };\nreturn makeThing({ id: scope.who });'),
+  indexedType: fn('const tell = async (from: Doc<"users">["_id"]) => { await enqueueIt(from); };\nawait tell(args.id as any);\nreturn 1;'),
+  indexedTypeRow: fn('const tell = async (from: Doc<"users">) => { await enqueueIt(from); };\nawait tell(await ctx.db.get(args.id) as any);\nreturn 1;'),
+  destructuredScalar: fn('const scope = { people: await ctx.db.query("users").collect(), ids: [1] };\nconst { ids } = scope;\nreturn makeThing({ ids });'),
+  destructuredRows: fn('const scope = { people: await ctx.db.query("users").collect(), ids: [1] };\nconst { people } = scope;\nreturn makeThing({ people });'),
+  annotatedHelper: fn('const armed = async (): Promise<Doc<"tasks">[]> => (args.id ? [] : mystery(ctx).collect());\nreturn [...(await armed())];'),
+  annotatedHelperUsers: fn('const armed = async (): Promise<Doc<"users">[]> => (args.id ? [] : mystery(ctx).collect());\nreturn [...(await armed())];'),
+  silentComputedKey: fn('const other: any = await mystery(ctx);\nreturn { shown: other["em" + "ail"] };'),
+  silentHolderIntoCall: fn('const scope = { who: await ctx.db.get(args.id), n: 1 };\nreturn makeThing(scope);'),
+  silentHolderReceiver: fn('const scope = { who: await ctx.db.get(args.id), n: 1 };\nreturn scope.save();'),
+  silentAnyValidator: fn('const user = await ctx.db.get(args.id);\nreturn makeThing(user);', '{ id: v.any() }'),
+  silentRunWithRow: fn('const user = await ctx.db.get(args.id);\nawait ctx.runMutation(internal.things.keep, { user });\nreturn 1;'),
+  silentRunAfterRow: fn('const user = await ctx.db.get(args.id);\nawait ctx.scheduler.runAfter(0, internal.things.keep, { user });\nreturn 1;'),
+  silentPickFromHolder: fn('const scope = { who: await ctx.db.get(args.id), n: 1 };\nconst pick = (s: any) => s.who;\nreturn pick(scope);'),
+  silentSink: `${HEAD}declare const sink: any;\nexport const f = query({ args: { id: v.id("users") }, handler: async (ctx, args) => {\nconst user = await ctx.db.get(args.id);\nsink.push(user);\nreturn 1;\n} });\n`,
+  // The fifth review: a call nested deep in the expression, through one function and through three.
+  deepCall: `${DEEP_LOAD}${deep("const user = await load(ctx, m.user_id);")}`,
+  deepCallNested: `${DEEP_LOAD}const outer = async (ctx: any, id: Id<"users">) => { const one = await load(ctx, id); return one; };\n${deep("const user = await outer(ctx, m.user_id);")}`,
+  deepCallOther: `${DEEP_LOAD.replace('Id<"users">', 'Id<"tasks">')}${deep("const user = await load(ctx, m.user_id as any);")}`,
+  deepCallWithRow: `${HEAD}const s1 = (u: any) => ({ u });\nconst s2 = (u: any) => { const k = s1(u); return k; };\nconst s3 = (u: any) => { const k = s2(u); return { k }; };\n${deep("const user = s3(await ctx.db.get(m.user_id));")}`,
+  deepNamespace: `${HEAD}import * as Users from "./nsTarget.probe";\n${deep("const user = await Users.loadUser(ctx, m.user_id);")}`,
+  deepMapper: `${HEAD}const s1 = (u: any) => ({ u });\nconst s2 = (u: any) => { const k = s1(u); return k; };\n${deep("const user = [await ctx.db.get(m.user_id)].map(s2);")}`,
+  localCycle: fn("const a = async (n: number): Promise<any> => { const r = n ? await b(n - 1) : null; return r ?? (await ctx.db.get(args.id)); };\nconst b = async (n: number): Promise<any> => { const s = await a(n); return s; };\nconst first = { ...(await a(1)) };\nreturn { second: await b(1) };"),
+  localCycleB: fn("const a = async (n: number): Promise<any> => { const r = n ? await b(n - 1) : null; return r ?? (await ctx.db.get(args.id)); };\nconst b = async (n: number): Promise<any> => { const s = await a(n); return s; };\nconst first = { ...(await b(1)) };\nreturn { second: await a(1) };"),
+  silentCalledInPlace: fn("return await (async () => await ctx.db.get(args.id))();"),
+  silentPushIntoGroup: fn('const g: any = {};\nconst u = await ctx.db.get(args.id);\n(g["k"] ??= []).push(u);\nreturn g;'),
+  silentPackageHelper: fn('return await asyncMap(args.ids, (id) => ctx.db.get(id));', '{ ids: v.array(v.id("users")) }').replace(HEAD, `${HEAD}import { asyncMap } from "convex-helpers";\n`),
+  silentFromAsync: fn('return await Array.fromAsync(args.ids, (id) => ctx.db.get(id));', '{ ids: v.array(v.id("users")) }'),
+  silentPickByKey: `${HEAD}const pick = (o: any, keys: string[]) => Object.fromEntries(keys.map((k) => [k, o[k]]));\nexport const f = query({ args: { id: v.id("users") }, handler: async (ctx, args) => {\nconst u = await ctx.db.get(args.id);\nreturn pick(u, ["email"]);\n} });\n`,
+  silentInternalRow: fn("return await ctx.db.get(args.id);", '{ id: v.id("users") }', "internalQuery"),
+  silentWholeDevices: fn('return await ctx.db.query("devices").collect();', "{}"),
+  silentWholeShares: fn('return await ctx.db.query("account_shares").collect();', "{}"),
+  silentWholeCommits: fn('return await ctx.db.query("commits").collect();', "{}"),
+  silentWholeReplays: fn('return await ctx.db.query("replays").collect();', "{}"),
+  silentWholeComments: fn('return await ctx.db.query("artifact_comments").collect();', "{}"),
+  silentBuilderObject: `${HEAD}const b = { query };\nexport const f = b.query({ args: { id: v.id("users") }, handler: async (ctx, args) => await ctx.db.get(args.id) });\n`,
+  cycleOrder: fn('let x: any = null;\nlet y: any = await ctx.db.get(args.id);\ny = x;\nx = y;\nconst first = { ...y };\nreturn { ...x };'),
+  cycleOrderB: fn('let x: any = null;\nlet y: any = await ctx.db.get(args.id);\ny = x;\nx = y;\nconst first = { ...x };\nreturn { ...y };'),
+  silentLongChain: fn('const a0 = await ctx.db.get(args.id);\nconst a1 = a0;\nconst a2 = a1;\nconst a3 = a2;\nconst a4 = a3;\nconst a5 = a4;\nconst a6 = a5;\nconst a7 = a6;\nconst a8 = a7;\nconst a9 = a8;\nconst a10 = a9;\nconst a11 = a10;\nconst a12 = a11;\nconst a13 = a12;\nconst a14 = a13;\nconst a15 = a14;\nconst a16 = a15;\nreturn { ...a16 };'),
+  longChain: fn('const a0 = await ctx.db.get(args.id);\nconst a1 = a0;\nconst a2 = a1;\nconst a3 = a2;\nconst a4 = a3;\nconst a5 = a4;\nconst a6 = a5;\nreturn { ...a6 };'),
+  chainThenShort: fn('const a0 = await ctx.db.get(args.id);\nconst a1 = a0;\nconst a2 = a1;\nconst a3 = a2;\nconst a4 = a3;\nconst a5 = a4;\nconst a6 = a5;\nconst a7 = a6;\nconst a8 = a7;\nconst a9 = a8;\nconst a10 = a9;\nconst a11 = a10;\nconst a12 = a11;\nconst a13 = a12;\nconst a14 = a13;\nconst a15 = a14;\nconst a16 = a15;\nconst late = { ...a16 };\nconst early = { ...a5 };\nreturn 1;'),
+  typedParameter: `${HEAD}const show = (u: Doc<"users">) => ({ name: u.name });\nexport const f = query({ args: { id: v.id("users") }, handler: async (ctx, args) => {\nconst user = await ctx.db.get(args.id);\nreturn show(user);\n} });\n`,
+  rowIntoNew: fn("const user = await ctx.db.get(args.id);\nreturn new Response(user as any);"),
+  rowIntoMethod: fn("const user = await ctx.db.get(args.id);\nreturn (await fetch('x', { body: user as any })).ok;"),
+  harmlessCalls: fn("const user = await ctx.db.get(args.id);\nif (!user) return null;\nconsole.log(user);\nawait ctx.db.patch(user._id, { name: String(user.name) });\nreturn personNameFor(user, null);").replace(HEAD, CALL_HEAD),
+  concatRows: fn(`${USERS_ALL}\nconst out: any[] = [];\nreturn out.concat(users);`, "{}"),
+  allSettled: fn("return await Promise.allSettled(args.ids.map((id) => ctx.db.get(id)));", '{ ids: v.array(v.id("users")) }'),
+  dbAlias: fn("const d = ctx.db;\nreturn await d.get(args.id);"),
+  dbAliasQuery: fn('const d = ctx.db;\nreturn await d.query("users").collect();', "{}"),
+  dbAliasOther: fn('const d = ctx.db;\nreturn await d.query("tasks").collect();', "{}"),
+  noHandlerKey: `${HEAD}export const f = query(async (ctx) => await ctx.db.query("users").collect());\n`,
+  noHandlerKeyOther: `${HEAD}export const f = query(async (ctx) => await ctx.db.query("tasks").collect());\n`,
+  nsTarget: `${HEAD}export const loadUser = async (ctx: any, id: Id<"users">) => await ctx.db.get(id);\nexport const loadTask = async (ctx: any, id: Id<"tasks">) => await ctx.db.get(id);\n`,
+  nsCall: `${HEAD}import * as Users from "./nsTarget.probe";\nexport const f = query({ args: { id: v.id("users") }, handler: async (ctx, args) => await Users.loadUser(ctx, args.id) });\n`,
+  reTarget: `export { loadUser } from "./nsTarget.probe";\n`,
+  reCall: `${HEAD}import { loadUser } from "./reTarget.probe";\nexport const f = query({ args: { id: v.id("users") }, handler: async (ctx, args) => await loadUser(ctx, args.id) });\n`,
+  nsCallOther: `${HEAD}import * as Users from "./nsTarget.probe";\nexport const f = query({ args: { id: v.id("tasks") }, handler: async (ctx, args) => await Users.loadTask(ctx, args.id) });\n`,
 });
 
 // One scan for every test in this file: building the program is the cost, and it is paid at load.
@@ -346,7 +476,90 @@ test("what reached another person, another person's machine or a connected produ
     "lineTrial.ts:trialQuota", // the trial's login goes to the person who turned the trial on only
     "orgProposals.ts:get", // the author is named through the namer
     "orgProposals.ts:readProposal",
+    "conversations.ts:searchForCLI", // the rows /cli/search answers with carry no owner_email or author_email
+    "conversations.ts:feedForCLI",
   ];
   for (const unit of closed) expect({ unit, kind: ALLOWED.get(unit)?.kind }).not.toEqual({ unit, kind: "next" });
   for (const unit of closed) expect({ unit, listed: ALLOWED.has(unit) }).toEqual({ unit, listed: true });
+});
+
+test("the four shapes of the fourth review are found: .page, a helper inside the handler, a named loader, a named mapper", () => {
+  expect(kinds("pageResult")).toEqual(["return"]);
+  expect(kinds("pageDestructured")).toEqual(["return"]);
+  expect(kinds("pageOther")).toEqual([]);
+  expect(kinds("localHelperTyped")).toEqual(["return"]);
+  expect(kinds("localHelperUntyped")).toEqual(["unresolved"]);
+  expect(kinds("localHelperOther")).toEqual([]);
+  expect(kinds("localFunction")).toEqual(["return"]);
+  expect(kinds("namedLoader")).toEqual(["return"]);
+  expect(kinds("namedLoaderUntyped")).toEqual(["unresolved"]);
+  expect(kinds("namedLoaderOther")).toEqual([]);
+  expect(kinds("namedMapper")).toEqual(["return", "spread"]);
+  expect(kinds("namedMapperProjection")).toEqual([]);
+  expect(kinds("namedMapperOther")).toEqual([]);
+  // Two hits: the rows go into a callback the scan cannot find, and what the map hands back may hold them.
+  expect(kinds("namedMapperUnknown")).toEqual(["unresolved", "unresolved"]);
+  expect(kinds("namedFlatMapper")).toEqual(["return"]);
+  expect(kinds("namedPredicate")).toEqual(["unresolved"]);
+});
+
+test("a users row into a call the scan cannot follow is unresolved, and a call it can follow or knows to be harmless is not", () => {
+  expect(kinds("responseJson")).toEqual(["unresolved"]);
+  expect(kinds("namespaceUnknown")).toEqual(["unresolved"]);
+  // The function hands the row back, so the call is a row. When it spreads it or passes it on, the call is unresolved too.
+  expect(kinds("anyParameter")).toEqual(["return"]);
+  expect(kinds("anyParameterSpread")).toEqual(["return", "unresolved"]);
+  expect(kinds("anyParameterStore")).toEqual([]);
+  expect(kinds("typedParameter")).toEqual([]);
+  expect(kinds("rowIntoNew")).toEqual(["unresolved"]);
+  expect(kinds("rowIntoMethod")).toEqual(["unresolved"]);
+  expect(kinds("harmlessCalls")).toEqual([]);
+});
+
+test("an id is no row, a type that indexes a row is no row, and a held member and a helper's declared type say what they are", () => {
+  // The id of a holder's row is an id: it goes into a call without making the call a row's.
+  expect(kinds("idField")).toEqual([]);
+  expect(kinds("idFieldRow")).toEqual(["unresolved"]);
+  // Doc<"users">["_id"] is one field of a row. A parameter typed as the row itself is a row.
+  expect(kinds("indexedType")).toEqual([]);
+  expect(kinds("indexedTypeRow")).toEqual(["unresolved"]);
+  // A member picked out of an object spelled out here is what that member is.
+  expect(kinds("destructuredScalar")).toEqual([]);
+  expect(kinds("destructuredRows")).toEqual(["unresolved"]);
+  // A helper that declares what it hands back is taken at its word, for users as for any other table.
+  expect(kinds("annotatedHelper")).toEqual([]);
+  expect(kinds("annotatedHelperUsers")).toEqual(["return", "spread"]);
+  // Two names that define each other: what one is must not depend on which of them the scan asks about first.
+  // A row copied through six variables is still a row. Through sixteen, the scan gives up and says nothing.
+  expect(kinds("longChain")).toEqual(["return", "spread"]);
+  // What the deep end of a chain gave up on is not remembered for the near end: a5 is a row whichever is asked first.
+  expect(kinds("chainThenShort")).toEqual(["spread"]);
+  expect(kinds("cycleOrder")).toEqual(["return", "spread", "spread"]);
+  expect(kinds("cycleOrderB")).toEqual(["return", "spread", "spread"]);
+});
+
+test("a function called deep inside an expression is followed, whatever wraps it, and two local functions that call each other are judged in any order", () => {
+  for (const probe of ["deepCall", "deepCallNested", "deepCallWithRow", "deepNamespace", "deepMapper"]) expect({ probe, found: kinds(probe).includes("return") }).toEqual({ probe, found: true });
+  expect(kinds("deepCallOther")).toEqual([]);
+  expect(kinds("localCycle")).toEqual(["return", "spread"]);
+  expect(kinds("localCycleB")).toEqual(["return", "spread"]);
+});
+
+test("what stays silent is exactly what the header names, and nothing else is claimed", () => {
+  for (const name of ["silentComputedKey", "silentHolderIntoCall", "silentHolderReceiver", "silentAnyValidator", "silentRunWithRow", "silentRunAfterRow", "silentPickFromHolder", "silentSink", "silentLongChain", "silentCalledInPlace", "silentPushIntoGroup", "silentPackageHelper", "silentBuilderObject", "silentFromAsync", "silentPickByKey", "silentInternalRow", "silentWholeDevices", "silentWholeShares", "silentWholeCommits", "silentWholeReplays", "silentWholeComments", "anyParameterStore"]) {
+    expect({ name, kinds: kinds(name) }).toEqual({ name, kinds: [] });
+  }
+});
+
+test("a concat, allSettled, an alias of ctx.db, a registration without handler and a namespace import are followed", () => {
+  expect(kinds("concatRows")).toEqual(["return"]);
+  expect(kinds("allSettled")).toEqual(["return"]);
+  expect(kinds("dbAlias")).toEqual(["return"]);
+  expect(kinds("dbAliasQuery")).toEqual(["return"]);
+  expect(kinds("dbAliasOther")).toEqual([]);
+  expect(kinds("noHandlerKey")).toEqual(["return"]);
+  expect(kinds("noHandlerKeyOther")).toEqual([]);
+  expect(kinds("nsCall")).toEqual(["return"]);
+  expect(kinds("nsCallOther")).toEqual([]);
+  expect(kinds("reCall")).toEqual(["return"]);
 });

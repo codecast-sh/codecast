@@ -23,6 +23,8 @@ async function poolWorld(hide: boolean) {
       ] },
     };
     await ctx.db.insert("devices", device as any);
+    // Mia's own machine holds the account under the profile name a machine derives from the address: the part before the @.
+    await ctx.db.insert("devices", { user_id: w.mia, device_id: "mia-mac", last_seen: Date.now(), cc_accounts: { active_email: MIA, profiles: [{ name: "mia.cole", email: MIA, token: { expires_at: Date.now() + 1e9 }, usage }] } } as any);
     for (const share of [mine, work]) {
       await ctx.db.insert("account_pool_copies", { share_id: share, user_id: w.max, device_id: "max-box", sealed: { provider: "claude", epk: "e", iv: "i", ct: "c" }, token_stored_at: Date.now(), pubkey: "pk", sealed_at: 1 } as any);
     }

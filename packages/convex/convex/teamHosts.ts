@@ -7,6 +7,7 @@
  * the box itself (the admin daemon's claim/report calls, every daemon's
  * heartbeat through linkTeamHostBeat).
  */
+import { poolMasks } from "./lib/poolLogins";
 import { v } from "convex/values";
 import { mintSetupToken, splitPresentedToken } from "@platform/auth/convex";
 import { cpuBusy, type MachineResourceSnapshot } from "@codecast/shared/contracts";
@@ -254,7 +255,11 @@ function accountGitIdentity(user: Doc<"users"> | null): { name?: string; email?:
 
 export const memberGitIdentity = query({
   args: { api_token: v.optional(v.string()) },
-  handler: async (ctx, args) => accountGitIdentity(await ctx.db.get(await requireUserOrToken(ctx, args.api_token))),
+  handler: async (ctx, args) => {
+    const user = await ctx.db.get(await requireUserOrToken(ctx, args.api_token));
+    // Their own daemon only: the address a git identity written before they hid it carries, so it is replaced (never sent to the admin's daemon).
+    return { ...accountGitIdentity(user), replace_email: user?.hide_email ? user.email ?? undefined : undefined };
+  },
 });
 
 // ---------------------------------------------------------------------------
@@ -447,7 +452,7 @@ export async function listTeamHostsFor(ctx: QueryCtx, userId: Id<"users">) {
           // The account its sessions run on (fleetAccount): a pooled copy on
           // the fleet store counts the same as a login of its own.
           claude_signed_in: !!fleet.email,
-          claude_email: m.user_id === userId ? fleet.email : undefined,
+          claude_email: m.user_id === userId ? (await poolMasks(ctx, userId, device ? [device] : [])).email(fleet.email) : undefined,
           // The pooled accounts the viewer's user there holds and can switch onto.
           pool_accounts: m.user_id === userId ? await poolAccountsOf(ctx, userId, device, now) : undefined,
           // Whether any pooled account can reach the viewer's user there (a
