@@ -83,8 +83,8 @@ export interface ElsewhereDeps {
   refusal: () => string | null;
   /** With none registered, register one of this person's own (hosts/adopt.ts adoptForCheck). */
   adopt: () => Promise<{ adopted?: unknown; why?: string }>;
-  /** `cast check <projects>` on that host through `cast run`, waiting at most `maxWaitS`; its exit code. */
-  run: (host: string, projects: string[], maxWaitS: number) => Promise<number>;
+  /** `cast check <projects>` on that host through `cast run`, waiting at most `maxWaitS`. */
+  run: (host: string, projects: string[], maxWaitS: number) => Promise<{ code: number; /** Why it failed, as it said itself (failureSaid). */ said?: string }>;
   note: (line: string) => void;
   /** Stop the watcher this ask gave up on, now that another machine has judged the project (stopGivenUp). */
   retire: (project: string, gaveUp: GivenUp) => Promise<unknown>;
@@ -103,15 +103,32 @@ export function noRoomWhy(info: HostInfoWire, needGb: number): string | null {
 }
 
 /** What a host's `cast check` exit says when it is not a verdict. */
-function exitWhy(code: number): string {
+function exitWhy(code: number, said?: string): string {
+  const why = said ? `: ${said}` : "";
   switch (code) {
     case 2: return "could not hold the typecheck either (exit 2)";
     case 75: return "its queue stayed full (exit 75)";
     case 124: return "the check outlived the wait (exit 124)";
-    case 70: return "the run failed there (exit 70)";
+    case 70: return `the run failed there (exit 70)${why}`;
     case 130: return "cancelled (exit 130)";
-    default: return `exited ${code}`;
+    default: return `exited ${code}${why}`;
   }
+}
+
+/** The lines cast run prints while all is well, which can be its last before the command itself fails on the host. */
+const RUN_PROGRESS = /^(run \S+ on |running on |queued|picked )/;
+
+/**
+ * The line of a host run's stderr that says why it failed: the check's own (`✗ web: …`), else cast run's last word. A
+ * run the host's runner ended (no such program, killed) has its reason in the hint alone, after a progress line. A run
+ * record cuts the middle of a long output, so a stop that said only "exit 70" left the cause unknown (ct-116128, Dec 21).
+ */
+export function failureSaid(stderr: string): string | undefined {
+  const lines = stderr.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").split(/[\r\n]+/).map((l) => l.trim()).reverse();
+  const after = (prefix: string, not = /^$/) => lines.find((l) => l.startsWith(prefix) && !not.test(l))?.slice(prefix.length);
+  const last = after("cast: ", /^cast: (hint|unjudged): /);
+  const said = (after("✗ ") ?? (last && !RUN_PROGRESS.test(last) ? last : after("cast: hint: ")))?.replace(/\.$/, "");
+  return said && said.length > 200 ? `${said.slice(0, 199)}…` : said;
 }
 
 const NO_HOST = "no other machine is registered to take it (`cast run hosts` lists none)";
@@ -149,9 +166,9 @@ export async function checkElsewhere(projects: string[], needGb: number, deps: E
     const left = Math.floor(budgetS - elapsedS());
     if (left < MIN_HOST_WAIT_S) { tried.push({ machine: id, why: `not tried: the ${Math.round(budgetS / 60)} min for checking elsewhere ran out` }); continue; }
     deps.note(`checking ${projects.join(" ")} on ${id} (${how}), since this machine gave it no verdict`);
-    const code = await deps.run(id, projects, Math.min(HOST_WAIT_S, left));
+    const { code, said } = await deps.run(id, projects, Math.min(HOST_WAIT_S, left));
     if (code === 0 || code === 1) return { exit: code, machine: id, tried };
-    tried.push({ machine: id, why: exitWhy(code) });
+    tried.push({ machine: id, why: exitWhy(code, said) });
   }
   return { exit: 2, tried, ...(none ? { none } : {}) };
 }
@@ -205,10 +222,13 @@ export const realDeps = (root: string, note: (line: string) => void): ElsewhereD
     const { spawn } = await import("./proc.js");
     const { selfExecArgv } = await import("./selfExec.js");
     const [command, ...args] = selfExecArgv(...remoteCheckArgv(host, projects, maxWaitS));
-    return new Promise<number>((resolve) => {
-      const child = spawn(command!, args, { cwd: root, stdio: ["ignore", "inherit", "inherit"] });
-      child.on("error", () => resolve(70));
-      child.on("close", (code) => resolve(code ?? 70));
+    return new Promise((resolve) => {
+      const child = spawn(command!, args, { cwd: root, stdio: ["ignore", "inherit", "pipe"] });
+      // Streamed on as it comes; the end is kept, where the failure is.
+      let end = "";
+      child.stderr!.setEncoding("utf-8").on("data", (d: string) => { process.stderr.write(d); end = (end + d).slice(-16_384); });
+      child.on("error", (err) => resolve({ code: 70, said: err.message }));
+      child.on("close", (code) => resolve({ code: code ?? 70, said: failureSaid(end) }));
     });
   },
   retire: (project, gaveUp) => stopGivenUp(root, project, gaveUp),
