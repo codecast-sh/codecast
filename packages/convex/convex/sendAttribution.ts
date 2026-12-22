@@ -86,6 +86,10 @@ export function publicStoredAuthor(author: string | undefined | null): string | 
 /** The neutral word a public view uses for a person who has shown no name. */
 export const NEUTRAL_PERSON = "A teammate";
 
+/** The system's own name on a <session-message> it sends (a role's line, a reminder): not a person, so a
+ *  share-link viewer reads it as written. */
+export const SYSTEM_SENDER = "codecast";
+
 /** publicPersonName, with the neutral word when there is none. */
 export function publicPersonLabel(user: Named): string {
   return publicPersonName(user) ?? NEUTRAL_PERSON;
@@ -185,7 +189,7 @@ export function publicTranscriptText<T extends string | null | undefined>(text: 
   const shown = (value: string) => names.get(value.toLowerCase()) ?? publicStoredAuthor(value)!;
   return text.replace(FRAME_OPEN_RE, (open: string, tag: string, attrs: string) =>
     open.replace(attrs, () => attrs.replace(FRAME_NAME_ATTR_RE, (all: string, lead: string, value: string) =>
-      tag === "session-message" && lead.trim().startsWith("from") ? all : `${lead}${shown(value)}"`))) as T;
+      tag === "session-message" && (lead.trim().startsWith("from") || value === SYSTEM_SENDER) ? all : `${lead}${shown(value)}"`))) as T;
 }
 
 export type TranscriptRewrite = <T extends string | null | undefined>(text: T) => T;
@@ -221,8 +225,10 @@ export async function publicTranscriptOf(
   const users = await Promise.all([...ids.values()].map((id) => ctx.db.get(id) as Promise<Named>));
   const names = transcriptNamesOf(users);
   if (strict) {
-    const shown = new Set(users.map((u) => cleanFrameLabel(publicPersonLabel(u))));
-    for (const v of values) if (!names.has(v.toLowerCase()) && !shown.has(v)) names.set(v.toLowerCase(), NEUTRAL_PERSON);
+    // Whitespace collapsed on both sides: a stored "Gus  Lane " is still the label "Gus Lane".
+    const squash = (s: string) => s.replace(/\s+/g, " ").trim();
+    const shown = new Set(users.map((u) => squash(cleanFrameLabel(publicPersonLabel(u)))));
+    for (const v of values) if (!names.has(v.toLowerCase()) && !shown.has(squash(v))) names.set(v.toLowerCase(), NEUTRAL_PERSON);
   }
   return (text) => publicTranscriptText(text, level, names);
 }
