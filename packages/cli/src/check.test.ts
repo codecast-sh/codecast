@@ -12,7 +12,7 @@ import { heapCapMb, heapDeath, isNativeFrame, tscNodeOptions, TSC_HEAP_MB } from
 import { CheckFailure, summarize } from "./checkOutcome.js";
 import { acquireFileLock } from "./lockFile.js";
 import { EXIT_BUSY } from "./infraExit.js";
-import { checkHome, listWatchers, removeOwnState, stopWatcher, watcherIdentity, WATCHER_PID_TRUST_MS, checkProject, lastLogLine, logPath, classifyWatchLine, filesNotAsChecked, missingRoots, unlistedChanges, buildInfoPath, IDLE_EXIT_MS, STUCK_PASS_MS, watcherExit, tscBinary, tscInTree, nearestTsconfig, outputPath, readCheckConfig, readWatchState, resolveProjects, slugOf, watchDir, watchReducer, writeWatchState, type WatchState } from "./check.js";
+import { checkHome, listWatchers, lockFor, removeOwnState, stopWatcher, watcherIdentity, WATCHER_PID_TRUST_MS, checkProject, lastLogLine, logPath, classifyWatchLine, filesNotAsChecked, missingRoots, unlistedChanges, buildInfoPath, IDLE_EXIT_MS, STUCK_PASS_MS, watcherExit, tscBinary, tscInTree, nearestTsconfig, outputPath, readCheckConfig, readWatchState, resolveProjects, slugOf, watchDir, watchReducer, writeWatchState, type WatchState } from "./check.js";
 import { tscFileVersion } from "./tscFileVersion.js";
 import { machineMemoryProbe } from "./watcherMemory.js";
 
@@ -523,12 +523,14 @@ describe("which TypeScript runs the check", () => {
 });
 
 describe("a watcher stopped for --fresh", () => {
-  test("a lock another live ask holds times out in the words lockFor reads as contention", async () => {
+  test("a lock another live ask holds times out as contention, not as a broken tool", async () => {
     const file = path.join(watchDir("/tree", "web"), "start.lock");
     fs.mkdirSync(path.dirname(file), { recursive: true });
     const release = await acquireFileLock(file, { describe: "cast check web" });
     try {
-      await expect(acquireFileLock(file, { describe: "cast check web", waitMs: 300 })).rejects.toThrow(/\bhas held\b|\bwas still taking\b/);
+      const err = await lockFor(file, { describe: "cast check web", waitMs: 300 }).catch((e) => e);
+      expect(err).toBeInstanceOf(CheckFailure);
+      expect(err.kind).toBe("locked");
     } finally {
       release();
     }
