@@ -7,6 +7,7 @@ import { Pressable,
 import { Text } from '@/components/Themed';
 import { Feather } from '@expo/vector-icons';
 import { AGENT_MODEL_CONFIG, cloudAgentLaunch, cloudAgentLaunchWords, launchRailOptions, liveRailOptions, modelAgentKey } from '@codecast/shared/contracts';
+import { useDefaultModelPin, useModelPreference, modelKeepKeys } from '@codecast/web/hooks/useModelPreferences';
 import { canControlModel, commitModelChange, modelOptionKey, modelFitsAgent, effortGlyph } from '@codecast/web/lib/modelSwitch';
 import { ModelEffortSheet } from '@/components/ModelEffortSheet';
 import { ProfileBadge } from '@/components/SessionAgentBadge';
@@ -45,6 +46,8 @@ export function ModelSwitcherChip({
 }) {
   const Theme = useTheme();
   const [sheetVisible, setSheetVisible] = useState(false);
+  const { pref } = useModelPreference(agentType);
+  const { defaultKey } = useDefaultModelPin(agentType);
 
   const blank = (messageCount ?? 0) === 0;
   const cfg = AGENT_MODEL_CONFIG[modelAgentKey(agentType)];
@@ -93,7 +96,9 @@ export function ModelSwitcherChip({
   // Blank session: the launch rail (effort gains the "default" stop) — one
   // definition shared with the new-session sheet. A live session: all models,
   // no default stop.
-  const rail = blank ? launchRailOptions(cfg) : liveRailOptions(cfg);
+  // The session's own model and the pinned default stay listed even when hidden.
+  const keep = modelKeepKeys(pref, modelKey, defaultKey);
+  const rail = blank ? launchRailOptions(cfg, pref, keep) : liveRailOptions(cfg, pref, keep);
 
   return (
     <>
@@ -104,6 +109,8 @@ export function ModelSwitcherChip({
         visible={sheetVisible}
         onClose={() => setSheetVisible(false)}
         models={rail.models}
+        hidden={rail.hidden}
+        agentType={agentType}
         efforts={rail.efforts}
         modelKey={modelKey}
         effortKey={effort ?? null}
