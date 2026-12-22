@@ -3089,7 +3089,6 @@ async function writeJsonAsync(file: string, value: unknown): Promise<void> {
 // ---------------------------------------------------------------------------
 
 export interface AccountsHeartbeatPayload {
-  waiting_for_restart?: string[];
   active_email?: string;
   active_uuid?: string;
   // When the active account last changed (see the activation stamp). The
@@ -3187,11 +3186,17 @@ export function invalidateAccountsCache(): void {
   asyncAccountsCache.invalidate();
 }
 
-export async function getAccountsHeartbeatPayloadAsync(): Promise<AccountsHeartbeatPayload | null> {
-  const inventory = await asyncAccountsCache.get();
-  // Queue membership changes independently of the cached credential files.
+export function getAccountsHeartbeatPayloadAsync(): Promise<AccountsHeartbeatPayload | null> {
+  return asyncAccountsCache.get();
+}
+
+// Older heartbeat routes ignore new top-level fields. An unknown key inside
+// cc_accounts rejects the entire heartbeat, including the machine's presence.
+export async function accountHeartbeatFields() {
+  const inventory = await getAccountsHeartbeatPayloadAsync();
+  if (!inventory) return {};
   const waiting = waitingForRestart();
-  return inventory && waiting.length ? { ...inventory, waiting_for_restart: waiting } : inventory;
+  return { cc_accounts: inventory, waiting_for_restart: waiting.length ? waiting : undefined };
 }
 
 /** A cached snapshot as the heartbeat may send it. `source` and `polled_at` are

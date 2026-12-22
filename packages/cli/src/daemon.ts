@@ -162,6 +162,7 @@ import {
   switchFleetTo,
   fleetStoreDir,
   snapshotActiveCredential,
+  accountHeartbeatFields,
   getAccountsHeartbeatPayloadAsync,
   autoSaveActiveProfile,
   migrateLegacyProfileNames,
@@ -5997,7 +5998,7 @@ async function sendHeartbeat(): Promise<void> {
         // the web can render the account switcher. Recomputed when the
         // backing files change (mtime-keyed cache), so CLI-side saves and
         // fresh /logins surface on the next beat.
-        cc_accounts: (await getAccountsHeartbeatPayloadAsync()) ?? undefined,
+        ...await accountHeartbeatFields(),
         // Codex (ChatGPT) account inventory — same shape as cc_accounts
         // (names/emails/plans + per-account usage, never tokens). Recomputed
         // when its backing files change (mtime-keyed cache).
