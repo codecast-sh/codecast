@@ -91,6 +91,9 @@ describe("a mark in a fence (rule C)", () => {
   });
   test("is not read at all on a line that opens a fence: what follows may be code or words", () => {
     expect(speakableText(`Plan ${Z}1.\n${F}ts</think>\nrun ${Z}2\n${F}\nDone.`)).toBe(START);
+    // the same where the fence is never closed, and where an answer with code follows
+    expect(speakableText(`Plan ${Z}1.\n${F}sh</think>\nrun ${Z}2\n\nDone here, really.`)).toBe(START);
+    expect(speakableText(`Plan ${Z}1.\n${F}</think>\nrun ${Z}2\n${F}\n\nAnswer sentence here.\n\n${F}\nrun ${Z}3\n${F}`)).toBe(START);
   });
   test("a closing line with marks after it closes the fence and the mark is outside", () => {
     expect(speakableText(`Plan ${Z}1.\n${F}\nls\n${F}</think>\nAnswer.`)).toBe(`${START}\nAnswer.`);
