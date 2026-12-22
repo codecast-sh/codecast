@@ -79,8 +79,8 @@ export async function setup() {
 }
 export type World = Awaited<ReturnType<typeof setup>>;
 
-/** A session idle for `idleMs`, marked temporary through the person's own mutation. */
-export async function temporary(w: World, idleMs: number, extra: Record<string, unknown> = {}): Promise<Id<"conversations">> {
+/** A session idle for `idleMs`, marked temporary through the person's own mutation (`markedNow`: the mark stays at this instant, as for a session idle before it was marked). */
+export async function temporary(w: World, idleMs: number, extra: Record<string, unknown> = {}, opts: { markedNow?: boolean } = {}): Promise<Id<"conversations">> {
   const conv: Id<"conversations"> = await w.t.run((ctx: any) =>
     ctx.db.insert("conversations", {
       user_id: w.me, team_id: w.team, agent_type: "claude_code", session_id: crypto.randomUUID(), started_at: 1,
@@ -88,6 +88,8 @@ export async function temporary(w: World, idleMs: number, extra: Record<string, 
     }),
   );
   await w.as(w.me).mutation(api.sessionDelete.markTemporary, { conversation_id: conv });
+  // The idle clock starts no earlier than the mark, so a session that "sat idle for idleMs" was marked that long ago.
+  if (!opts.markedNow) await w.t.run(async (ctx: any) => { const r = await ctx.db.query("temporary_sessions").withIndex("by_conversation", (q: any) => q.eq("conversation_id", conv)).first(); await ctx.db.patch(r._id, { created_at: Date.now() - idleMs }); });
   return conv;
 }
 

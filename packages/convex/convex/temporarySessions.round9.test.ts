@@ -211,6 +211,9 @@ describe("nits", () => {
     await w.t.run((ctx: any) => row(ctx, "docs", { user_id: w.me, team_id: w.team, related_conversation_ids: [conv], entries: [{ type: "note", timestamp: 1, content: "x", session_id: session }] }));
     await mark(w, conv);
     expect(await phase(w.t, conv)).toBe("active");
+    // The idle clock starts at the mark, so the mark is made three hours old for the sweep to find the session idle.
+    const marked = await rowOf(w.t, conv);
+    await w.t.run((ctx: any) => ctx.db.patch(marked._id, { created_at: Date.now() - 3 * HOUR }));
     await sweep(w.t);
     await due(w.t);
     await sweep(w.t);

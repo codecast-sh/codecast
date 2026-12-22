@@ -2,8 +2,9 @@
 // the dispatch side effects the store's actions ride, each through the same mutation the CLI and the sweep use.
 import { describe, expect, test } from "bun:test";
 import { api } from "./_generated/api";
+import { temporaryExpiresAt } from "@codecast/shared/contracts/temporarySessions";
 import { makePermanent } from "./lib/accessKeys";
-import { HOUR, convOf, phase, rowOf, setup, sweep, temporary } from "./temporarySessions.testkit";
+import { HOUR, convOf, phase, row, rowOf, setup, sweep, temporary } from "./temporarySessions.testkit";
 
 const dispatch = (w: Awaited<ReturnType<typeof setup>>, action: string, ...args: unknown[]) => w.as(w.me).mutation(api.dispatch.dispatch, { action, args } as any);
 
@@ -28,6 +29,19 @@ describe("listTemporary", () => {
     expect((await w.as(w.me).query(api.sessionDelete.listTemporary, {})).map((r: any) => r.conversation_id)).not.toContain(traced);
   });
 
+  test("150 newer rows of sessions that never were temporary do not hide an older pending notice", async () => {
+    const w = await setup();
+    const traced = await temporary(w, 10 * 60_000);
+    await w.t.run((ctx: any) => makePermanent(ctx, traced, "task"));
+    await w.t.run(async (ctx: any) => {
+      for (let i = 0; i < 150; i++) {
+        const conv = await row(ctx, "conversations", { user_id: w.me, session_id: `committed-${i}`, updated_at: 1, started_at: 1 });
+        await ctx.db.insert("temporary_sessions", { user_id: w.me, conversation_id: conv, session_id: `committed-${i}`, phase: "permanent", created_at: Date.now() + i, permanent_at: Date.now(), permanent_reason: "commit", notice_seen_at: Date.now(), never_temporary: true });
+      }
+    });
+    expect((await w.as(w.me).query(api.sessionDelete.listTemporary, {})).map((r: any) => r.conversation_id)).toEqual([traced]);
+  });
+
   test("a kept session, another person's session and a signed-out caller get nothing", async () => {
     const w = await setup();
     const kept = await temporary(w, 10 * 60_000);
@@ -37,6 +51,27 @@ describe("listTemporary", () => {
     expect(await w.as(w.mate).query(api.sessionDelete.listTemporary, {})).toEqual([]);
     expect(await w.t.query(api.sessionDelete.listTemporary, {})).toEqual([]);
     expect((await w.as(w.me).query(api.sessionDelete.listTemporary, {})).map((r: any) => r.conversation_id)).toEqual([mine]);
+  });
+});
+
+describe("the idle clock", () => {
+  test("a session idle for two hours and marked just now is not expired by a sweep minutes later, and is after the idle limit", async () => {
+    const w = await setup();
+    const conv = await temporary(w, 2 * HOUR, {}, { markedNow: true });
+    const marked = await rowOf(w.t, conv);
+    await sweep(w.t);
+    expect(await phase(w.t, conv)).toBe("active");
+    await w.t.run((ctx: any) => ctx.db.patch(marked._id, { created_at: Date.now() - 5 * 60_000 }));
+    await sweep(w.t);
+    expect(await phase(w.t, conv)).toBe("active");
+    await w.t.run((ctx: any) => ctx.db.patch(marked._id, { created_at: Date.now() - HOUR - 60_000 }));
+    await sweep(w.t);
+    expect(await phase(w.t, conv)).toBe("expired");
+  });
+
+  test("the sweep and the countdown share one rule: expiry is the later of the last activity and the mark, plus the idle limit", () => {
+    expect(temporaryExpiresAt(1000, 500, HOUR)).toBe(1000 + HOUR);
+    expect(temporaryExpiresAt(1000, 5000, HOUR)).toBe(5000 + HOUR);
   });
 });
 
@@ -52,17 +87,36 @@ describe("the store's dispatch side effects", () => {
     await dispatch(w, "dismissTemporaryNotice", String(conv));
   });
 
-  test("Delete now hides the session for a day, and a session whose agent runs is refused so the store rolls back", async () => {
+  test("Delete now hides the session for a day, and a session whose agent runs answers busy without throwing", async () => {
     const w = await setup();
     const idle = await temporary(w, 10 * 60_000);
-    await dispatch(w, "deleteTemporaryNow", String(idle));
+    expect(await dispatch(w, "deleteTemporaryNow", String(idle))).toMatchObject({ status: "expired" });
     expect(await phase(w.t, idle)).toBe("expired");
     expect((await convOf(w.t, idle)).temporary_expired_at).toBeGreaterThan(0);
 
     const busy = await temporary(w, 10 * 60_000);
     await w.t.run((ctx: any) => ctx.db.insert("managed_sessions", { session_id: "b", conversation_id: busy, user_id: w.me, pid: 1, started_at: 1, last_heartbeat: Date.now(), agent_status: "working" }));
-    await expect(dispatch(w, "deleteTemporaryNow", String(busy))).rejects.toThrow(/still running/);
+    expect(await dispatch(w, "deleteTemporaryNow", String(busy))).toMatchObject({ status: "busy" });
     expect(await phase(w.t, busy)).toBe("active");
+  });
+
+  test("Delete now on a session something points at commits makePermanent and answers permanent", async () => {
+    const w = await setup();
+    const conv = await temporary(w, 10 * 60_000);
+    await w.t.run((ctx: any) => row(ctx, "tasks", { user_id: w.me, team_id: w.team, created_from_conversation: conv }));
+    expect(await dispatch(w, "deleteTemporaryNow", String(conv))).toMatchObject({ status: "permanent", reason: "task" });
+    expect(await rowOf(w.t, conv)).toMatchObject({ phase: "permanent", permanent_reason: "task" });
+    expect((await convOf(w.t, conv)).temporary_expired_at).toBeUndefined();
+  });
+
+  test("Delete now on a hosted session that stays busy still commits the stop of its running turn", async () => {
+    const w = await setup();
+    const conv = await temporary(w, 10 * 60_000, { agent_type: "codecast", cloud_placement: "pending" });
+    const turn = await w.t.run((ctx: any) => row(ctx, "assistant_turns", { conversation_id: conv, user_id: w.me, status: "running", started_at: Date.now() - 60_000 }));
+    expect(await dispatch(w, "deleteTemporaryNow", String(conv))).toMatchObject({ status: "busy" });
+    expect((await w.t.run((ctx: any) => ctx.db.get(turn))).status).not.toBe("running");
+    expect(await phase(w.t, conv)).toBe("active");
+    expect((await convOf(w.t, conv)).temporary_expired_at).toBeUndefined();
   });
 
   test("the idle limit is written through setTemporaryIdle, and a stub id that is no conversation yet writes nothing", async () => {

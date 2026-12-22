@@ -4,6 +4,7 @@
 // the hiding on the conversation's temporary_expired_at. sessionDelete.ts holds
 // the functions that call these (the person's own, and the sweep).
 import { HEARTBEAT_ALIVE_MS, STATUS_TRUST_TTL_MS } from "@codecast/shared/contracts";
+import { temporaryExpiresAt } from "@codecast/shared/contracts/temporarySessions";
 import type { Doc, Id } from "../_generated/dataModel";
 import { PRIVATE_LOCK } from "../privacy";
 import { killConversation } from "../conversations";
@@ -121,7 +122,8 @@ export async function expireTemporary(ctx: Ctx, row: Doc<"temporary_sessions">, 
   const conv = await ctx.db.get(row.conversation_id);
   if (!conv) { await ctx.db.delete(row._id); return "gone"; }
   if (conv.temporary_expired_at !== undefined) return "not_due";
-  if (!opts.force && now - (conv.updated_at ?? 0) < (await idleMsFor(ctx, conv.user_id))) return "not_due";
+  // The idle clock starts no earlier than the mark, the rule the countdown on the screens shows (temporaryExpiresAt).
+  if (!opts.force && now < temporaryExpiresAt(conv.updated_at, row.created_at, await idleMsFor(ctx, conv.user_id))) return "not_due";
   const trace = await traceOf(ctx, conv, row.earlier_session_ids);
   if (trace) { await makePermanent(ctx, conv._id, trace); return "permanent"; }
   if (opts.force && conv.agent_type === "codecast") {

@@ -51,14 +51,13 @@ export const SETTINGS_SIDE_EFFECTS: Record<string, (ctx: Ctx, userId: unknown, a
     const id = ctx.db.normalizeId("conversations", String(conversationId));
     if (id) await ctx.runMutation!(api.sessionDelete.keepTemporary, { conversation_id: id });
   },
-  // Delete now answers "busy" (its agent runs) or "permanent" (something points at it) without deleting; the store painted it as expired
-  // first, so both throw here and the store rolls the paint back with the reason. The sweep makes a pointed-at session permanent on its own.
+  // Delete now answers "busy" (its agent runs), "permanent" (something points at it) or "expired" without throwing: a throw here
+  // would roll back this whole transaction, undoing the stop of a hosted runner and the make-permanent the mutation just committed.
+  // The outcome goes back to the store (the action's result), which takes its paint back for a refusal.
   deleteTemporaryNow: async (ctx, _userId, [conversationId]: [string]) => {
     const id = ctx.db.normalizeId("conversations", String(conversationId));
-    if (!id) return;
-    const outcome = await ctx.runMutation!(api.sessionDelete.deleteTemporaryNow, { conversation_id: id });
-    if (outcome?.status === "busy") throw new Error("This session's agent is still running, so it cannot be deleted yet");
-    if (outcome?.status === "permanent") throw new Error("Something outside this session points at it, so it is kept");
+    if (!id) return null;
+    return ctx.runMutation!(api.sessionDelete.deleteTemporaryNow, { conversation_id: id });
   },
   dismissTemporaryNotice: async (ctx, _userId, [conversationId]: [string]) => {
     const id = ctx.db.normalizeId("conversations", String(conversationId));

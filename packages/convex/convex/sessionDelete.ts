@@ -268,9 +268,12 @@ export const listTemporary = query({
   handler: async (ctx) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) return [];
-    const phaseRows = (phase: "active" | "expired" | "permanent", limit: number) =>
+    const phaseRows = (phase: "active" | "expired", limit: number) =>
       ctx.db.query("temporary_sessions").withIndex("by_user_phase_expired", (q) => q.eq("user_id", userId).eq("phase", phase)).order("desc").take(limit);
-    const [active, expired, permanent] = await Promise.all([phaseRows("active", 200), phaseRows("expired", 100), phaseRows("permanent", 100)]);
+    // Only the notices still waiting: every committing session leaves a permanent row of its own (never_temporary, kept), and reading
+    // the newest permanent rows would let those hide an older notice. A row written before the index reads the same: its filter below stays.
+    const pending = ctx.db.query("temporary_sessions").withIndex("by_user_phase_notice", (q) => q.eq("user_id", userId).eq("phase", "permanent").eq("notice_seen_at", undefined)).order("desc").take(100);
+    const [active, expired, permanent] = await Promise.all([phaseRows("active", 200), phaseRows("expired", 100), pending]);
     const out: Record<string, unknown>[] = [];
     for (const row of active) out.push({ _id: String(row.conversation_id), conversation_id: row.conversation_id, phase: "active", created_at: row.created_at });
     for (const row of expired) {
