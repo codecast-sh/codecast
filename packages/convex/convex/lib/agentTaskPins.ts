@@ -2,14 +2,14 @@
 // CLI and the apps share, contracts/triggerAgent) and what a daemon too old to honor them is told. A pin is a choice
 // about who pays, so a run never starts on another account because a machine could not read it.
 import { isHostedAgentType } from "@codecast/shared/contracts";
-import { OLD_DAEMON_PIN_ERROR, type TriggerDefinitionLimits, runSummaryForOthers, triggerAgentRefusal, triggerNeedsNewDaemon } from "@codecast/shared/contracts/triggerAgent";
+import { OLD_DAEMON_PIN_ERROR, type TriggerAgentChoice, type TriggerDefinitionLimits, runSummaryForOthers, triggerAgentRefusal, triggerClientOf, triggerNeedsNewDaemon } from "@codecast/shared/contracts/triggerAgent";
 import type { Doc, Id } from "../_generated/dataModel";
 import { heldKeysFor, workspaceKey } from "./access";
-import { type TaskCtx, patchTask, projectRunsInline, rewriterOf } from "./agentTaskRows";
+import { type TaskCtx, parkedRunPins, patchTask, projectRunsInline, rewriterOf } from "./agentTaskRows";
 
 /** Throws the reason this agent, mode and pin cannot run. A hosted routine's agent is not a local client, and a row
  *  that sets none of them has nothing to check. */
-export function refuseTaskAgent(choice: { agent_type?: string | null; mode?: string | null; cc_account?: string | null; claude_profile?: string | null; existing?: boolean; definition?: TriggerDefinitionLimits | null }): void {
+export function refuseTaskAgent(choice: TriggerAgentChoice): void {
   if (isHostedAgentType(choice.agent_type)) return;
   const refusal = triggerAgentRefusal(choice);
   if (refusal) throw new Error(refusal);
@@ -75,14 +75,28 @@ export async function definitionClientOf(ctx: { db: any }, userId: Id<"users">, 
   return (await definitionOf(ctx, userId, name))?.agent;
 }
 
+/** The trigger as a claim hands it to the daemon, and what the run it starts or resumes may do. One answer for the first
+ *  claim, a retried one and the old-daemon check, so they cannot differ on it. A run parked at a limit resumes on the pins
+ *  of its own conversation, whatever the trigger says now (parkedRunPins), and only while the trigger still runs claude:
+ *  a parked session id means nothing to another client, so it is dropped and the next run starts new. */
+export async function claimView(ctx: TaskCtx, task: Doc<"agent_tasks">) {
+  const definition = task.agent_definition ? await definitionOf(ctx, task.user_id, task.agent_definition) : undefined;
+  const agent = task.agent_type ?? definition?.agent;
+  const client = triggerClientOf(agent);
+  const parked = client === "claude" || client === null ? task.parked_run_session_uuid : undefined;
+  return { row: { ...task, parked_run_session_uuid: parked, ...(parked ? await parkedRunPins(ctx, task) : {}) }, agent, definition };
+}
+
 /** A claim by a daemon that did not say it honors pins, of a trigger the newer clients made (its agent, possibly the one its
- *  definition names now, or its pin): the run is not started and the failure is on the trigger's log. The schedule is left
- *  alone, because the trigger is any machine's to run and another one on a newer codecast must still find it due. The note
- *  is written once, not on every poll of the old one. */
-export async function refusedForOldDaemon(ctx: TaskCtx, task: Doc<"agent_tasks">, runPins: boolean | undefined): Promise<boolean> {
+ *  definition names now, its pin or the pin of the run it resumes, or limits its client cannot hold): the run is not started
+ *  and the failure is on the trigger's log. The schedule is left alone, because the trigger is any machine's to run and
+ *  another one on a newer codecast must still find it due. The note is written once, not on every poll of the old one. */
+export async function refusedForOldDaemon(ctx: TaskCtx, task: Doc<"agent_tasks">, runPins: boolean | undefined, view: Awaited<ReturnType<typeof claimView>>): Promise<boolean> {
   if (runPins || task.originating_conversation_id) return false;
-  const defClient = !task.agent_type && task.agent_definition ? await definitionClientOf(ctx, task.user_id, task.agent_definition) : undefined;
-  if (!triggerNeedsNewDaemon({ ...task, agent_type: task.agent_type ?? defClient })) return false;
+  const { row, agent, definition } = view;
+  const named = triggerClientOf(agent);
+  const limited = triggerAgentRefusal({ agent_type: named === null ? "claude" : agent, storedAgent: task.agent_type, mode: task.mode, cc_account: row.cc_account, claude_profile: row.claude_profile, existing: true, definition });
+  if (!limited && !triggerNeedsNewDaemon({ ...row, agent_type: agent })) return false;
   const summary = `Failed: ${OLD_DAEMON_PIN_ERROR}`;
   if (task.last_run_summary !== summary || task.last_run_failed !== true) await patchTask(ctx, task, { last_run_summary: summary, last_run_failed: true });
   return true;
@@ -105,7 +119,7 @@ export async function refuseTaskAgentFor(
   choice: { agent_type?: string | null; mode?: string | null; cc_account?: string | null; claude_profile?: string | null; agent_definition?: string | null; existing?: boolean },
 ): Promise<void> {
   const definition = choice.agent_definition ? await definitionOf(ctx, userId, choice.agent_definition) : undefined;
-  refuseTaskAgent({ ...choice, agent_type: choice.agent_type || definition?.agent, definition });
+  refuseTaskAgent({ ...choice, agent_type: choice.agent_type || definition?.agent, storedAgent: choice.agent_type, definition });
 }
 
 // What a trigger runs and where are one account's (ct-96220): the precheck is
@@ -130,4 +144,11 @@ export async function assertMayRewrite(ctx: TaskCtx, task: Doc<"agent_tasks">, c
   throw new Error(rewriter.seat
     ? `Only the account running this role's session can change its ${what}: it runs on that machine`
     : `Only the trigger's owner can change its ${what}: it runs on their machine`);
+}
+
+/** A failed run's detail as the arming session reads it, which a team may see: a pin failure names the owner's
+ *  account or profile and the accounts they saved, so it says only that the pin was not available. The trigger's own
+ *  log keeps the names (only its owner reads it, `runSummaryForOthers` scrubs it for everyone else). */
+export function failureForArmingSession(task: Pick<Doc<"agent_tasks">, "cc_account" | "claude_profile">, detail: string | undefined): string | undefined {
+  return detail && runSummaryForOthers(detail, task) !== detail ? "the account or profile this trigger is pinned to was not available" : detail;
 }

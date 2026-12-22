@@ -36,9 +36,9 @@ import { triggerMatchArgs } from "./lib/triggerMatchArgs";
 import { hostedHomeStamp, hostedOwnerRefusal, hostedRoutineRefusal, hostedWallCadence, type HostedRoutine } from "./assistant/routines";
 import { workspaceOrgEnabledBefore } from "./lib/teamFeatureGuard";
 import { HOSTED_TITLE_MAX_CHARS } from "@codecast/shared/contracts/assistant";
-import { type TaskCtx, parkedRunPins, recordPrecheckSkip, rewriterOf, roleTriggerRunnerOf, handRoleTriggersToRunner, refreshArmedTriggerKind, patchTask, nextRecurringRun, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, tasksOriginatedBy, cancelTasksOriginatingFrom, reactivateTasksCanceledOnKill, projectRunsInline, scheduleProjectFire } from "./lib/agentTaskRows";
+import { type TaskCtx, recordPrecheckSkip, rewriterOf, roleTriggerRunnerOf, handRoleTriggersToRunner, refreshArmedTriggerKind, patchTask, nextRecurringRun, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, tasksOriginatedBy, cancelTasksOriginatingFrom, reactivateTasksCanceledOnKill, projectRunsInline, scheduleProjectFire } from "./lib/agentTaskRows";
 import { claimRunSourceFields, triggerFrameFor, completedTaskRunFields, nextArmingAfterRun } from "./lib/roleRouteUp";
-import { assertMayRewrite, copiedWithPins, pinsForViewer, refusedForOldDaemon, refusePinInSession, refuseTaskAgentFor } from "./lib/agentTaskPins";
+import { assertMayRewrite, claimView, failureForArmingSession, copiedWithPins, pinsForViewer, refusedForOldDaemon, refusePinInSession, refuseTaskAgentFor } from "./lib/agentTaskPins";
 import { DEFAULT_MAX_RETRIES, assertRoutineAllowed, HostedThreads, NewTaskArgs, insertTask, ensureRoleEventTrigger, assertWatchFits, assertPrecheckModeFits, triggerWorkspaceKey, storedEventFilter, requireProjectMayWatch } from "./lib/triggerInsert";
 export { refreshArmedTriggerKind, patchTask, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, cancelTasksOriginatingFrom, reactivateTasksCanceledOnKill }; // 10 min
 const LEASE_DURATION_MS = 5 * 60 * 1000; // 5 min
@@ -400,10 +400,10 @@ async function wakeRunOwner(
   outcome: RunOutcome,
   detail: string | undefined,
   now: number,
-  // For a failed run, whether the trigger stopped or stays armed at its next slot.
-  spent: SpentNotice = "stopped",
+  spent: SpentNotice = "stopped", // a failed run: whether the trigger stopped or stays armed at its next slot
 ): Promise<boolean> {
   const ownerId = runOwnerWakeOf(task, outcome);
+  if (outcome === "failed") detail = failureForArmingSession(task, detail);
   const owner = ownerId ? await ctx.db.get(ownerId) : null;
   if (!owner || owner.user_id !== task.user_id) {
     // Nobody to wake: a run born hidden for want of a parent (stampRunConversation)
@@ -1003,14 +1003,13 @@ export const claimTask = mutation({
     const task = await ctx.db.get(args.task_id);
     if (!task || task.user_id !== auth.userId) return null;
     if (args.require_watch && !watchPrecheckDue(task)) return null;
-    // The lease holder claiming again inside its first lease is retrying a claim whose answer it never got (a bad
-    // link): the claim landed, so hand it the firing it holds, unchanged (ct-92447).
-    if (isUnansweredClaimRetry(task, args.daemon_id, Date.now())) return { ...task };
+    // The lease holder claiming again inside its first lease is retrying a claim whose answer it never got: hand it the same firing (ct-92447).
+    if (isUnansweredClaimRetry(task, args.daemon_id, Date.now())) return { ...(await claimView(ctx, task)).row };
     if (task.status !== "scheduled") return null;
     if (await cloudTriggerConversation(ctx, task)) return null;
     if (await roleTriggerHeld(ctx, task)) return null;
     if (projectRunsInline(task)) return null;
-    if (await refusedForOldDaemon(ctx, task, args.run_pins)) return null;
+    const view = await claimView(ctx, task); if (await refusedForOldDaemon(ctx, task, args.run_pins, view)) return null;
     // A role trigger whose session another account now runs: whatever moved
     // the session, the firing is that account's, so the trigger goes to it
     // and its daemon claims it on its next poll (roleTriggerRunnerOf).
@@ -1032,6 +1031,7 @@ export const claimTask = mutation({
       lease_holder: args.daemon_id,
       lease_expires_at: now + LEASE_DURATION_MS,
       firing_claimed_at: now,
+      ...(task.parked_run_session_uuid && !view.row.parked_run_session_uuid ? { parked_run_session_uuid: undefined } : {}), // its client is no longer claude
       // A message belongs to the run its precheck woke; this firing's gate
       // writes its own (passTaskPrecheck), an ungated one carries none, and a
       // retry or resumed run keeps the one it was woken with.
@@ -1044,7 +1044,7 @@ export const claimTask = mutation({
       ...sourceFields,
     });
 
-    return { ...task, ...(await parkedRunPins(ctx, task)), status: "running" as const, ...(continues ? {} : { precheck_message: undefined }), ...sourceFields };
+    return { ...view.row, status: "running" as const, ...(continues ? {} : { precheck_message: undefined }), ...sourceFields };
   },
 });
 

@@ -149,14 +149,14 @@ export async function applyReactivate(ctx: TaskCtx, task: Doc<"agent_tasks">) {
   return true;
 }
 
-/** Whether `conv` is the conversation the claim in flight (or the run it resumes) began, and not a session that
- *  existed before it or the one the trigger was armed from. */
+/** Whether `conv` is the conversation the claim in flight began, and not a session that existed before it (a parked run
+ *  it resumes included: that run keeps the pins it began with) or the one the trigger was armed from. */
 export function beganWithThisRun(
-  task: Pick<Doc<"agent_tasks">, "firing_claimed_at" | "last_run_session_uuid" | "created_by_conversation_id">,
-  conv: Pick<Doc<"conversations">, "_id" | "_creationTime" | "session_id">,
+  task: Pick<Doc<"agent_tasks">, "firing_claimed_at" | "created_by_conversation_id">,
+  conv: Pick<Doc<"conversations">, "_id" | "_creationTime">,
 ): boolean {
   if (task.created_by_conversation_id && String(task.created_by_conversation_id) === String(conv._id)) return false;
-  return conv._creationTime >= (task.firing_claimed_at ?? 0) || (!!conv.session_id && conv.session_id === task.last_run_session_uuid);
+  return conv._creationTime >= (task.firing_claimed_at ?? 0);
 }
 
 /** The pins a trigger's run carries on its own conversation row, for a spawned run only (an inject trigger has no
@@ -434,6 +434,7 @@ export async function recordPrecheckSkip(
     retry_count: 0,
     lease_holder: undefined,
     lease_expires_at: undefined,
+    parked_run_session_uuid: undefined, // the claim kept it for a launch, and this firing launched nothing: the next one starts new
     ...fields,
   });
 }
