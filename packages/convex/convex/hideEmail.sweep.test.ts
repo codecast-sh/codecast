@@ -1,6 +1,6 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { MUTATIONS_LEFT_OUT, storedMarkers, sweepMutations, sweepQueries, sweepWorld } from "./hideEmail.sweep.testkit";
-import { KNOWN_LEAKS, KNOWN_STORED } from "./hideEmail.sweep.known.testkit";
+import { KNOWN_LEAKS, KNOWN_NAME_LEAKS, KNOWN_STORED } from "./hideEmail.sweep.known.testkit";
 
 setDefaultTimeout(240_000);
 
@@ -39,6 +39,15 @@ test("a co-owner of her session is not given her address either", async () => {
   expect(unknown.map((k) => `${k} -> ${r.leaks.get(k)}`)).toEqual([]);
 });
 
+test("a person whose display name is her address is in no answer either", async () => {
+  const sw = await sweepWorld({ nameIsAddress: true });
+  const r = await sweepQueries(sw);
+  const found = [...r.leaks.keys()];
+  const unknown = found.filter((k) => !KNOWN_NAME_LEAKS.includes(k));
+  expect(unknown.map((k) => `${k} -> ${r.leaks.get(k)}`)).toEqual([]);
+  expect(KNOWN_NAME_LEAKS.filter((k) => !found.includes(k))).toEqual([]);
+});
+
 // What the person's own address is stored for: the code mailed to her, and the job that mails it. An invite is mailed to
 // the address it was written for, which the invitee typed or was given, and goes to nobody else.
 const OWN_ADDRESS_STORED = [/^work_email_codes\.email=/, /^JOB .*deliverWorkEmailCode\./, /^JOB .*sendPasswordChanged\./, /^JOB emails\/send:sendTeamInvite\.(\d+\.)?to=/];
@@ -47,6 +56,14 @@ const OWN_ADDRESS_STORED = [/^work_email_codes\.email=/, /^JOB .*deliverWorkEmai
 // runs (read by the daemon of that machine only), the sign-in flow on his device row and the profile his session is
 // pinned to. The sync log hides the pin from everyone but the session's person, and the lists name the copy by her name.
 const DRAWER_STORED = [/^daemon_commands\.args=/, /^devices\.cc_login_flow\.email=/, /^conversations\.cc_account=/, /^sync_actions\.patch\.cc_account=/];
+
+test("no public mutation stores her address as a name or hands it to a teammate, when her name is her address", async () => {
+  const sw = await sweepWorld({ nameIsAddress: true });
+  const r = await sweepMutations(sw);
+  const stored = (await storedMarkers(sw)).filter((s) => ![...OWN_ADDRESS_STORED, ...DRAWER_STORED].some((rx) => rx.test(s)));
+  expect(stored).toEqual([]);
+  expect([...r.leaks].map(([k, v]) => `${k} -> ${v}`)).toEqual([]);
+});
 
 test("no public mutation stores her address or hands it to a teammate", async () => {
   const sw = await sweepWorld();
