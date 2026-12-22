@@ -10,18 +10,25 @@ export function detectSeparator(text: string): { sep: string; start: number } {
   // Excel's own marker: a first line "sep=;" names the separator and is not data.
   const marker = text.match(/^sep=(.)\r?\n/i);
   if (marker) return { sep: marker[1], start: marker[0].length };
-  // A tab in the first line means TSV, else commas or semicolons (Excel's European export). A separator
-  // inside quotes is part of a value, not a column break.
-  let tabs = 0, commas = 0, semis = 0, quoted = false;
-  for (let i = 0; i < text.length; i++) {
+  // A tab in the first record means TSV, else commas or semicolons (Excel's European export). A separator
+  // inside a quoted field is part of a value, not a column break, and a quote opens a field only where it
+  // starts one (a stray 24" mid-field is just a character), as parseDelimited reads it. Only the start of the
+  // text is read, so a quote that never closes cannot make this read the whole file.
+  let tabs = 0, commas = 0, semis = 0, quoted = false, atStart = true;
+  for (let i = 0, end = Math.min(text.length, 65_536); i < end; i++) {
     const ch = text[i];
-    if (ch === '"') quoted = !quoted;
-    else if (!quoted) {
-      if (ch === "\n" || ch === "\r") break;
-      if (ch === "\t") tabs++;
-      else if (ch === ",") commas++;
-      else if (ch === ";") semis++;
+    if (quoted) {
+      if (ch !== '"') continue;
+      if (text[i + 1] === '"') i++;
+      else quoted = false;
+      continue;
     }
+    if (ch === "\n" || ch === "\r") break;
+    if (ch === '"' && atStart) quoted = true;
+    atStart = ch === "\t" || ch === "," || ch === ";";
+    if (ch === "\t") tabs++;
+    else if (ch === ",") commas++;
+    else if (ch === ";") semis++;
   }
   return { sep: tabs ? "\t" : semis > commas ? ";" : ",", start: 0 };
 }
@@ -38,7 +45,7 @@ export type DelimitedCap = { rows: number; cols: number; stats?: { rows: number;
 /**
  * Rows of fields split on a delimiter; a field may be quoted ("a, b", "say ""hi""", line breaks inside).
  * With a cap, only that many rows and columns are kept while the whole text is still read, and
- * `cap.stats` is set to the rows (up to the last one with anything in it) and columns the text has.
+ * `cap.stats` is set to the rows and columns the text has, each up to the last one with anything in it (empty fields on the end of a line are not columns).
  */
 export function parseDelimited(text: string, sep: string, cap?: DelimitedCap): string[][] {
   const rows: string[][] = [];
@@ -48,17 +55,21 @@ export function parseDelimited(text: string, sep: string, cap?: DelimitedCap): s
   const src = text.replace(/\r\n?/g, "\n").replace(/\n$/, "");
   let atFieldStart = true;
   // What a capped read counts while it keeps only the part that fits.
-  let rowCount = 0, lastFilled = 0, maxCols = 0, fields = 0, filled = false;
+  let rowCount = 0, lastFilled = 0, maxCols = 0, fields = 0, lastCol = 0, filled = false;
   const pushField = () => {
     fields++;
-    if (field !== "") filled = true;
+    if (field !== "") {
+      filled = true;
+      lastCol = fields;
+    }
     if (!cap || row.length < cap.cols) row.push(field);
   };
   const endRow = () => {
     rowCount++;
     if (filled) lastFilled = rowCount;
-    if (fields > maxCols) maxCols = fields;
+    if (lastCol > maxCols) maxCols = lastCol;
     fields = 0;
+    lastCol = 0;
     filled = false;
     if (!cap || rows.length < cap.rows) rows.push(row);
     row = [];
