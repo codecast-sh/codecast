@@ -33,7 +33,7 @@ export function useReveal(id: string, version?: number, touchId?: boolean, clear
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const inflight = useRef<Promise<SecretPayload | null> | null>(null);
-  // Bumped by every drop, so a fetch that lands after one is handed to its caller but not kept.
+  // Bumped by every drop, so an inline result cannot reveal or copy after focus is lost.
   const generation = useRef(0);
   const idle = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const shown = `${id}@${version ?? ""}`;
@@ -72,6 +72,7 @@ export function useReveal(id: string, version?: number, touchId?: boolean, clear
     setError(null);
     inflight.current = (sample ? Promise.resolve(sample.reveal(id)) : withPresence(() => confirm("reveal", id), fetchValue, !!touchId))
       .then((res: any) => {
+        if (clearSeedOnDrop && (gen !== generation.current || shown !== shownRef.current)) return null;
         if (res === NOT_CONFIRMED) return null;
         if (res?.error) {
           setError(res.error);
@@ -79,7 +80,7 @@ export function useReveal(id: string, version?: number, touchId?: boolean, clear
         }
         const p = res.payload as SecretPayload;
         // Only the Vault panel keeps the seed across a blur.
-        if (shown === shownRef.current && (!clearSeedOnDrop || gen === generation.current)) setSeed((p as LoginPayload).totp_seed ?? null);
+        if (shown === shownRef.current) setSeed((p as LoginPayload).totp_seed ?? null);
         if (gen === generation.current) {
           setPayload(p);
           touch();
