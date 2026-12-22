@@ -35,6 +35,7 @@ import { STYLE_ROW_SHOWN, StyleRow } from './StyleRow';
 import { LanguageRow } from './LanguageRow';
 import { TextSizeRow } from './TextSizeRow';
 import { ClearOnPrGroup } from './ClearOnPrGroup';
+import { TemporarySessionsGroup } from './TemporarySessionsGroup';
 import { TelemetryOptOutGroup } from './TelemetryOptOutGroup';
 import { RecapDefaultRow } from './RecapDefaultRow';
 import { serverImageSource } from '@/lib/serverSources';
@@ -221,6 +222,8 @@ function ProfilePage() {
       </SettingsGroup>
 
       <ClearOnPrGroup />
+
+      <TemporarySessionsGroup />
 
       <TelemetryOptOutGroup />
 

@@ -86,6 +86,9 @@ import { useComposerSuggestion } from '@codecast/web/hooks/useComposerSuggestion
 import { SlashCommandPills } from '@/components/session/SlashCommandPills';
 import { AssignmentChip, AssignedToYouBanner } from '@/components/AssignmentChip';
 import { SessionPagesChip } from '@/components/session/SessionPagesChip';
+import { TemporaryChip } from '@/components/session/TemporaryChip';
+import { TemporaryNoticeBar } from '@/components/session/TemporaryNoticeBar';
+import { useTemporaryRows } from '@/components/session/temporaryControls';
 import { SessionPriorityChip } from '@/components/session/SessionPriorityChip';
 import { RoleFailoverBanner } from '@/components/org/RoleFailoverBanner';
 import { useSessionHuddle } from '@/components/calls/SessionHuddleButton';
@@ -2588,6 +2591,7 @@ function MessageInput({ conversationId, isActive, isOwner, draft, autoFocus, hos
   return (
     <RNView style={[styles.inputContainer, { paddingBottom: insets.bottom || 12 }]}>
       {conversationId ? <AccountRecoveryBanner conversationId={conversationId} /> : null}
+      {conversationId ? <TemporaryNoticeBar conversationId={conversationId} /> : null}
       {conversationId ? <TagRequests conversationId={conversationId} /> : null}
       <MessageComposer
         field={field}
@@ -3911,6 +3915,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   const isRealConversation = !!conversation && isConvexId(conversation._id);
   const openGalleryAtNewest = () => { setGalleryIndex(Math.max(0, allSessionImages.length - 1)); setGalleryVisible(true); };
   const recapRow = useRecapSessionRow(isRealConversation ? String(conversation!._id) : undefined);
+  const temporaryRows = useTemporaryRows(isRealConversation ? String(conversation!._id) : undefined, conversation as never);
   const actionTiles: SessionTile[] = [
     { key: 'search', label: 'Search', icon: 'search', onPress: () => setSearchVisible(v => !v) },
     ...(isRealConversation ? [{ key: 'ask', label: 'Ask', icon: 'help-circle' as const, onPress: () => setAskVisible(true) }] : []),
@@ -3930,6 +3935,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
       ...(moveVerbs.includes('switch') ? [{ key: 'switch', label: 'Switch agent', icon: 'repeat' as const, value: conversation ? `${agentDisplayName(conversation.agent_type)}${sessionProfile ? `, via ${sessionProfile.name}` : ''}` : undefined, onPress: () => pickAgentFor('switch') }] : []),
       ...(moveVerbs.includes('fork') && isRealConversation ? [{ key: 'fork', label: 'Fork as…', icon: 'git-branch' as const, onPress: () => pickAgentFor('fork') }] : []),
       ...(recapRow ? [recapRow] : []),
+      ...temporaryRows,
     ],
     [
       ...(hasDiff ? [{ key: 'diff', label: diffExpanded ? 'Hide diff' : 'View diff', icon: 'git-commit' as const, onPress: () => setDiffExpanded(d => !d) }] : []),
@@ -4607,6 +4613,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
                   </RNView>
                 ) : null}
                 <SessionPagesChip conversationId={isConvexId(conversation._id) ? String(conversation._id) : null} />
+                <TemporaryChip conversationId={isConvexId(conversation._id) ? String(conversation._id) : null} title={conversation.title || ''} />
                 {!hosted ? (
                   <ModelSwitcherChip
                     conversationId={conversation._id}

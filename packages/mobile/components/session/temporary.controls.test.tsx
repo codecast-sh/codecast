@@ -1,0 +1,261 @@
+// The phone's controls for temporary sessions, drawn over host stand-ins for React Native. Proves: the header chip shows the state
+// line of an active one and nothing for an ordinary or expired one, Keep is one press and Delete now writes nothing until its
+// destructive confirm is pressed; the notice shows why a session turned ordinary and Dismiss writes; the More-actions rows offer
+// Make temporary to the person's own real session and Keep to a temporary one; Recently expired lists the day of grace with Keep;
+// the idle limit is picked from a sheet; the new-session switch toggles; the list row's clock draws only while active.
+import { beforeAll, beforeEach, describe, expect, mock, test } from 'bun:test';
+import React from 'react';
+import { translate } from '@codecast/shared/i18n';
+
+const host = (name: string) => name;
+mock.module('react-native', () => ({
+  View: host('View'), Text: host('Text'), Pressable: host('Pressable'), TouchableOpacity: host('TouchableOpacity'), Switch: host('Switch'),
+  StyleSheet: { create: <T,>(s: T) => s, hairlineWidth: 1 },
+}));
+mock.module('@/components/Themed', () => ({ Text: host('Text') }));
+const palette = new Proxy({}, { get: (_t, k) => `color:${String(k)}` });
+mock.module('@/constants/Theme', () => ({
+  themedStyles: (build: (t: unknown) => unknown) => build(palette),
+  useTheme: () => palette,
+  chipShell: {}, chipQuiet: () => ({}), chipText: {}, CHROME_FONT_CAP: 1.2,
+  Spacing: new Proxy({}, { get: () => 8 }),
+}));
+mock.module('@expo/vector-icons/FontAwesome', () => ({ default: host('FontAwesome') }));
+mock.module('@expo/vector-icons/Feather', () => ({ default: host('Feather') }));
+mock.module('@/components/settings/SettingsUI', () => ({
+  SettingsGroup: host('SettingsGroup'), NavRow: host('NavRow'), SettingsScroll: host('SettingsScroll'),
+  SettingsSwitch: host('SettingsSwitch'), settingsStyles: { row: {}, label: {}, muted: {} },
+}));
+const pushed: string[] = [];
+mock.module('expo-router', () => ({ useRouter: () => ({ push: (p: string) => pushed.push(p) }), Stack: { Screen: host('Screen') } }));
+
+const sheets: { title?: string; items: { label: string; destructive?: boolean; selected?: boolean; onPress: () => void }[] }[] = [];
+const alerts: { title: string; message?: string; buttons?: { text: string; style?: string; onPress?: () => void }[] }[] = [];
+mock.module('@/lib/popups', () => ({
+  showActionSheet: (title: string | undefined, items: never[]) => { sheets.push({ title, items }); },
+  appAlert: (title: string, message?: string, buttons?: never[]) => { alerts.push({ title, message, buttons }); },
+}));
+mock.module('@codecast/web/hooks/useI18n', () => ({ useI18n: () => ({ locale: 'en', t: (m: string, v?: Record<string, unknown>) => translate('en', m, v as never) }) }));
+mock.module('@codecast/web/hooks/useCoarseNow', () => ({ useCoarseNow: () => NOW }));
+mock.module('@codecast/web/store/mutativeMiddleware', () => ({ isParkedDispatchError: () => false }));
+mock.module('@codecast/web/lib/errorCause', () => ({ serverErrorText: (e: unknown) => (e instanceof Error ? e.message : String(e)) }));
+mock.module('@codecast/web/lib/entityLinks', () => ({ isConvexId: (id: string) => id.length === 32 }));
+mock.module('@codecast/web/lib/sessionStatus', () => ({ sessionStatusOf: () => 'idle' }));
+mock.module('@codecast/web/lib/decisionQueue', () => ({ pendingDecisionConvIds: () => new Set() }));
+mock.module('@/components/marks', () => ({ SessionStatusMark: host('SessionStatusMark') }));
+
+const NOW = 1_800_000_000_000;
+const ID = 'k17temporaryconversationid000000';
+const calls: string[] = [];
+let state: any;
+mock.module('@codecast/web/store/inboxStore', () => {
+  const listeners = new Set<() => void>();
+  (globalThis as any).__tempListeners = listeners;
+  const useInboxStore: any = (selector: (s: any) => unknown) =>
+    React.useSyncExternalStore((l) => { listeners.add(l); return () => listeners.delete(l); }, () => selector(state));
+  useInboxStore.getState = () => state;
+  return { useInboxStore, railRowPlacement: () => ({}) };
+});
+mock.module('@codecast/web/hooks/useTemporarySessions', () => ({
+  useTemporaryMark: (id: string | null) => {
+    const row = id ? useStore((s) => s.temporarySessions?.[id]) : undefined;
+    if (!row) return null;
+    return { row, expiresAt: NOW + 12 * 60_000, line: row.phase === 'active' ? 'Expires in 12 minutes' : 'Deleted in 3 hours' };
+  },
+  useRecentlyExpired: () => Object.values(useStore((s) => s.temporarySessions) ?? {}).filter((r: any) => r.phase === 'expired'),
+  useTemporaryIdleMs: () => useStore((s) => s.temporarySettings?.idle_ms ?? 3_600_000),
+}));
+function useStore(pick: (s: any) => any) {
+  return React.useSyncExternalStore((l) => { const ls = (globalThis as any).__tempListeners as Set<() => void>; ls.add(l); return () => ls.delete(l); }, () => pick(state));
+}
+
+let TestRenderer: typeof import('react-test-renderer');
+let TemporaryChip: typeof import('./TemporaryChip').TemporaryChip;
+let TemporaryNoticeBar: typeof import('./TemporaryNoticeBar').TemporaryNoticeBar;
+let NewSessionTemporaryRow: typeof import('./NewSessionTemporaryRow').NewSessionTemporaryRow;
+let useTemporaryRows: typeof import('./temporaryControls').useTemporaryRows;
+let RecentlyExpiredList: typeof import('../settings/RecentlyExpiredList').RecentlyExpiredList;
+let TemporarySessionsGroup: typeof import('../settings/TemporarySessionsGroup').TemporarySessionsGroup;
+let TemporaryRowMark: typeof import('../inbox/RowStatusMark').TemporaryRowMark;
+
+beforeAll(async () => {
+  (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+  const error = console.error;
+  console.error = (...args: unknown[]) => { if (!String(args[0]).includes('react-test-renderer is deprecated')) error(...args); };
+  TestRenderer = await import('react-test-renderer');
+  ({ TemporaryChip } = await import('./TemporaryChip'));
+  ({ TemporaryNoticeBar } = await import('./TemporaryNoticeBar'));
+  ({ NewSessionTemporaryRow } = await import('./NewSessionTemporaryRow'));
+  ({ useTemporaryRows } = await import('./temporaryControls'));
+  ({ RecentlyExpiredList } = await import('../settings/RecentlyExpiredList'));
+  ({ TemporarySessionsGroup } = await import('../settings/TemporarySessionsGroup'));
+  ({ TemporaryRowMark } = await import('../inbox/RowStatusMark'));
+});
+
+const ok = () => Promise.resolve();
+beforeEach(() => {
+  calls.length = 0; sheets.length = 0; alerts.length = 0; pushed.length = 0;
+  state = {
+    currentUser: { _id: 'me' },
+    temporarySessions: {},
+    temporarySettings: null,
+    keepTemporary: (id: string) => { calls.push(`keep ${id}`); return ok(); },
+    markTemporary: (id: string) => { calls.push(`mark ${id}`); return ok(); },
+    deleteTemporaryNow: (id: string) => { calls.push(`delete ${id}`); return ok(); },
+    dismissTemporaryNotice: (id: string) => { calls.push(`dismiss ${id}`); return ok(); },
+    setTemporaryIdle: (ms: number) => { calls.push(`idle ${ms}`); return ok(); },
+  };
+});
+
+type Inst = import('react-test-renderer').ReactTestInstance;
+const textOf = (n: Inst): string => n.children.map((c) => (typeof c === 'string' ? c : textOf(c))).join('');
+const byId = (root: Inst, id: string) => root.findAll((n) => n.props.testID === id && typeof n.type === 'string');
+function render(el: React.ReactElement) {
+  let r!: import('react-test-renderer').ReactTestRenderer;
+  TestRenderer.act(() => { r = TestRenderer.create(el); });
+  return r;
+}
+const press = (n: Inst) => TestRenderer.act(() => { n.props.onPress(); });
+const active = { _id: ID, conversation_id: ID, phase: 'active', created_at: NOW - 1000 };
+
+describe('temporary chip', () => {
+  test('shows the state line of an active temporary session and nothing otherwise', () => {
+    expect(render(<TemporaryChip conversationId={ID} title="t" />).toJSON()).toBeNull();
+    state.temporarySessions = { [ID]: { ...active, phase: 'expired', delete_at: NOW + 1 } };
+    expect(render(<TemporaryChip conversationId={ID} title="t" />).toJSON()).toBeNull();
+    state.temporarySessions = { [ID]: active };
+    expect(textOf(byId(render(<TemporaryChip conversationId={ID} title="t" />).root, 'temporary-chip')[0])).toBe('Expires in 12 minutes');
+  });
+
+  test('Keep is one press', () => {
+    state.temporarySessions = { [ID]: active };
+    press(byId(render(<TemporaryChip conversationId={ID} title="t" />).root, 'temporary-chip')[0]);
+    expect(sheets[0].items.map((i) => i.label)).toEqual(['Keep', 'Delete now']);
+    TestRenderer.act(() => { sheets[0].items[0].onPress(); });
+    expect(calls).toEqual([`keep ${ID}`]);
+  });
+
+  test('Delete now writes nothing until its destructive button is pressed', () => {
+    state.temporarySessions = { [ID]: active };
+    press(byId(render(<TemporaryChip conversationId={ID} title="Fix login" />).root, 'temporary-chip')[0]);
+    const del = sheets[0].items[1];
+    expect(del.destructive).toBe(true);
+    TestRenderer.act(() => { del.onPress(); });
+    expect(calls).toEqual([]);
+    expect(alerts[0].title).toBe('Delete this session now?');
+    expect(alerts[0].message).toContain('Fix login');
+    const [cancel, confirm] = alerts[0].buttons!;
+    expect(cancel.style).toBe('cancel');
+    expect(confirm.style).toBe('destructive');
+    expect(confirm.text).toBe('Delete now');
+    TestRenderer.act(() => { cancel.onPress?.(); });
+    expect(calls).toEqual([]);
+    TestRenderer.act(() => { confirm.onPress?.(); });
+    expect(calls).toEqual([`delete ${ID}`]);
+  });
+
+  test('a refusal from the server reads out in an alert', async () => {
+    state.temporarySessions = { [ID]: active };
+    state.deleteTemporaryNow = () => Promise.reject(new Error('This session\'s agent is still running'));
+    press(byId(render(<TemporaryChip conversationId={ID} title="t" />).root, 'temporary-chip')[0]);
+    TestRenderer.act(() => { sheets[0].items[1].onPress(); });
+    TestRenderer.act(() => { alerts[0].buttons![1].onPress?.(); });
+    await Promise.resolve(); await Promise.resolve();
+    expect(alerts[1].message).toContain('still running');
+  });
+});
+
+describe('notice bar', () => {
+  test('says why a session turned ordinary, and Dismiss writes', () => {
+    state.temporarySessions = { [ID]: { ...active, phase: 'permanent', permanent_reason: 'task' } };
+    const r = render(<TemporaryNoticeBar conversationId={ID} />);
+    expect(textOf(byId(r.root, 'temporary-notice')[0])).toBe('Kept: it created a task, so it no longer expires.');
+    press(byId(r.root, 'temporary-notice-dismiss')[0]);
+    expect(calls).toEqual([`dismiss ${ID}`]);
+  });
+
+  test('draws nothing for an active or ordinary session', () => {
+    expect(render(<TemporaryNoticeBar conversationId={ID} />).toJSON()).toBeNull();
+    state.temporarySessions = { [ID]: active };
+    expect(render(<TemporaryNoticeBar conversationId={ID} />).toJSON()).toBeNull();
+  });
+});
+
+describe('more-actions rows', () => {
+  function rows(id: string | undefined, session: object | undefined) {
+    let out: { key: string; label: string; onPress: () => void }[] = [];
+    const Probe = () => { out = useTemporaryRows(id, session as never) as never; return null; };
+    render(<Probe />);
+    return out;
+  }
+  test('offers Make temporary on the person\'s own session, and it marks', () => {
+    const [row] = rows(ID, { user_id: 'me' });
+    expect(row.label).toBe('Make temporary');
+    TestRenderer.act(() => { row.onPress(); });
+    expect(calls).toEqual([`mark ${ID}`]);
+  });
+  test('offers nothing on another person\'s, a subagent, a stub or no session', () => {
+    expect(rows(ID, { user_id: 'someone' })).toEqual([]);
+    expect(rows(ID, { user_id: 'me', is_subagent: true })).toEqual([]);
+    expect(rows(ID, { user_id: 'me', parent_conversation_id: 'p' })).toEqual([]);
+    expect(rows('stub-1', { user_id: 'me' })).toEqual([]);
+    expect(rows(undefined, undefined)).toEqual([]);
+  });
+  test('offers Keep this session on a temporary one', () => {
+    state.temporarySessions = { [ID]: active };
+    const [row] = rows(ID, { user_id: 'me' });
+    expect(row.label).toBe('Keep this session');
+    TestRenderer.act(() => { row.onPress(); });
+    expect(calls).toEqual([`keep ${ID}`]);
+  });
+});
+
+describe('recently expired', () => {
+  test('lists the day of grace with Keep, and says so when it is empty', () => {
+    expect(byId(render(<RecentlyExpiredList />).root, 'recently-expired-empty')).toHaveLength(1);
+    state.temporarySessions = { [ID]: { ...active, phase: 'expired', title: 'Old spike', delete_at: NOW + 3 * 3_600_000 } };
+    const r = render(<RecentlyExpiredList />);
+    const row = byId(r.root, `recently-expired-${ID}`)[0];
+    expect(textOf(row)).toContain('Old spike');
+    expect(textOf(row)).toContain('Deleted in 3 hours');
+    press(byId(r.root, `recently-expired-keep-${ID}`)[0]);
+    expect(calls).toEqual([`keep ${ID}`]);
+  });
+});
+
+describe('settings group', () => {
+  test('the idle limit is picked from a sheet that marks the current one', () => {
+    const r = render(<TemporarySessionsGroup />);
+    const [idle, expired] = r.root.findAllByType('NavRow' as never);
+    expect(idle.props.detail).toBe('1 hour');
+    idle.props.onPress();
+    const labels = sheets[0].items.map((i) => i.label);
+    expect(labels).toEqual(['15 minutes', '1 hour', '4 hours', '1 day', '7 days']);
+    expect(sheets[0].items.find((i) => i.selected)?.label).toBe('1 hour');
+    TestRenderer.act(() => { sheets[0].items[2].onPress(); });
+    expect(calls).toEqual([`idle ${4 * 3_600_000}`]);
+    TestRenderer.act(() => { expired.props.onPress(); });
+    expect(pushed).toEqual(['/recently-expired']);
+  });
+});
+
+describe('new session switch', () => {
+  test('is off by default and reports each toggle', () => {
+    const seen: boolean[] = [];
+    const r = render(<NewSessionTemporaryRow value={false} onValueChange={(v) => seen.push(v)} />);
+    const [sw] = r.root.findAllByType('SettingsSwitch' as never);
+    expect(sw.props.value).toBe(false);
+    TestRenderer.act(() => { sw.props.onValueChange(true); });
+    expect(seen).toEqual([true]);
+  });
+});
+
+describe('list row mark', () => {
+  test('draws a clock only while the session is active', () => {
+    expect(render(<TemporaryRowMark id={ID} color="c" />).toJSON()).toBeNull();
+    state.temporarySessions = { [ID]: { ...active, phase: 'expired' } };
+    expect(render(<TemporaryRowMark id={ID} color="c" />).toJSON()).toBeNull();
+    state.temporarySessions = { [ID]: active };
+    expect(render(<TemporaryRowMark id={ID} color="c" />).root.findAllByType('FontAwesome' as never)).toHaveLength(1);
+  });
+});
