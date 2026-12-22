@@ -767,7 +767,7 @@ describe("setting up a source's webhook", () => {
     expect(listed[0].webhook_set_at).toBe(second.webhook_set_at);
   });
 
-  test("only someone who can reach the source may set it up, and only a Kaneo source has one", async () => {
+  test("only someone who can reach the source may set it up, and only a Kaneo or Jira source has one", async () => {
     process.env.CONVEX_SITE_URL = "https://site.example.com";
     const w = await world({ webhook_secret_enc: undefined });
     const stranger = await w.t.run(async (ctx) => await ctx.db.insert("users", { name: "Eve", email: "eve@elsewhere.dev" } as any));
@@ -779,6 +779,6 @@ describe("setting up a source's webhook", () => {
       project_id: w.ids.project, user_id: w.ids.user, team_id: w.ids.team, workspace: `team:${w.ids.team}`, status: "active",
       auto_spawn: false, push_new_tasks: false, created_at: NOW, updated_at: NOW,
     } as any));
-    expect(await asOwner(w).action(api.kaneoWebhooks.setupWebhook, { source_id: github })).toEqual({ error: "Only a Kaneo project has a webhook" });
+    expect(await asOwner(w).action(api.kaneoWebhooks.setupWebhook, { source_id: github })).toEqual({ error: "Only a Kaneo or Jira project has a webhook" });
   });
 });

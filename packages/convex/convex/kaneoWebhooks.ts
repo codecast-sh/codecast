@@ -370,7 +370,7 @@ export const setupWebhook = action({
     await ctx.runQuery(internal.issueSync.assertSourceAccess, { user_id: userId, id: args.source_id });
     const source: any = (await ctx.runQuery(refs().sourceForDelivery, { source_id: args.source_id }))
       ?? (await ctx.runQuery(refs().sourceForDelivery, { source_id: args.source_id, provider: "jira" }));
-    if (!source) return { error: "Only a Kaneo project has a webhook" };
+    if (!source) return { error: "Only a Kaneo or Jira project has a webhook" };
     const key = connectionSecretsKey();
     if (!key) return { error: TOKEN_CONNECTIONS_NOT_CONFIGURED };
     const site = (process.env.CONVEX_SITE_URL ?? "").replace(/\/+$/, "");
