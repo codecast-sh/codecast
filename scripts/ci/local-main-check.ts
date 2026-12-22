@@ -175,7 +175,8 @@ async function runOnMain(files: string[], sha: string, reruns: number, scratch: 
   const results = new Map<string, OnMain>();
   const tallies = new Map<string, Tally>();
   const wsLog = join(logDir, "workspace.log");
-  const drop = () => { cast(["ws", "destroy", scratch], wsLog); git(["branch", "-D", `codecast/${scratch}`]); };
+  // The scratch is this check's own, its test output untracked: --force, and plain for a cast that predates the flag.
+  const drop = () => { if (cast(["ws", "destroy", "--force", scratch], wsLog) === null) cast(["ws", "destroy", scratch], wsLog); git(["branch", "-D", `codecast/${scratch}`]); };
   drop();
   const made = cast(["ws", "acquire", scratch, "--branch", `codecast/${scratch}`, "--start-point", sha, "--no-ports"], wsLog);
   const dir = made === null ? null : cast(["ws", "path", scratch], wsLog);
