@@ -6,6 +6,8 @@ import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import { defaultConfigDir } from "./config/configDir.js";
 import { execFileAsync, spawn, type ChildProcess, type SpawnOptions } from "./proc.js";
+import { agentBinaryFromPsRow } from "./sessionProcessMatcher.js";
+import type { SyncService } from "./syncService.js";
 
 const GiB = 1024 ** 3;
 const slice = "codecastwork.slice";
@@ -21,50 +23,102 @@ export function anonymousBytes(dir: string) {
 type Kind = "agent" | "ci" | "shared";
 type Settings = { enabled?: boolean; agentGiB?: number; ciGiB?: number; totalGiB?: number };
 export type Limits = { slice: string; total: number; limit: number };
-type Report = (message: string) => void;
+/** `agentAlive` is false once no agent process is left in the scope. */
+export type MemoryReport = (message: string, agentAlive: boolean) => void;
 const warn = (message: string) => console.warn("[memory]", message);
+// Admission asks again every second or so while a Local CI run waits.
+let lastWarning = "";
+function warnOnce(message: string) {
+  if (message !== lastWarning) warn(message);
+  lastWarning = message;
+}
 
 export function readKernelFile(file: string): string {
   try { return fs.readFileSync(file, "utf8").trim(); } catch { return ""; }
 }
 
-// Leave at least half the machine outside the slice. At first use also
-// account for the daemon's existing anonymous memory (including old sessions
-// and watchers), one more build, and 10% for the OS. File cache is reclaimable.
-export function memoryLimits(kind: Kind, ram: number, anon: number, config: Settings = {}): Limits {
-  const gib = (value: unknown, fallback: number) =>
-    typeof value === "number" && Number.isFinite(value) && value > 0 ? value * GiB : fallback;
-  const reserve = osReserve(ram) + Math.min(8 * GiB, ram / 4);
-  const total = Math.floor(Math.max(Math.min(GiB, ram / 8), Math.min(
-    gib(config.totalGiB, ram / 2), ram - reserve - anon,
-  )));
-  const wanted = kind === "ci" ? gib(config.ciGiB, Math.min(32 * GiB, ram * .40, total * .9))
-    : gib(config.agentGiB, Math.min(16 * GiB, ram * .45));
+/** One process of a cgroup: its parent, its arguments and the agent client it is, or null when it cannot be read. */
+export function readProcess(pid: number, proc = "/proc") {
+  const stat = readKernelFile(proc + "/" + pid + "/stat");
+  if (!stat) return null;
+  const end = stat.lastIndexOf(")");
+  const args = readKernelFile(proc + "/" + pid + "/cmdline").split("\0");
+  return { parent: Number(stat.slice(end + 2).split(" ")[1]), args,
+    client: agentBinaryFromPsRow(stat.slice(stat.indexOf("(") + 1, end), args.slice(0, 2).join(" ")) };
+}
+
+const agentIn = (dir: string) => readKernelFile(dir + "/cgroup.procs").split("\n")
+  .some(pid => pid && readProcess(Number(pid))?.client);
+
+// The largest agent tree measured was 1.4 GiB and the one Local CI run 2.0
+// GiB, so no single job gets less than 2, and the shared slice only opens
+// with room for a Local CI run beside an agent (scaled down on small hosts).
+const jobFloor = 2 * GiB;
+const sliceFloor = (ram: number) => Math.max(jobFloor, Math.min(6 * GiB, ram / 4));
+
+// Leave at least half the machine outside the slice. Also leave what the
+// daemon service and the shared watchers hold now, one more build, and 10% for
+// the OS. File cache is reclaimable. `outside` shrinks as old sessions exit, so
+// the total grows with it, and it never drops below the running slice's
+// `active`. Undefined when there is no room for a slice that jobs can work in.
+export function memoryLimits(kind: Kind, ram: number, outside: number, config: Settings = {}, active = 0, refuse: (message: string) => void = () => {}): Limits | undefined {
+  const pinned = (key: "agentGiB" | "ciGiB" | "totalGiB", most = Infinity) => {
+    const value = config[key];
+    if (value === undefined) return;
+    if (typeof value === "number" && value * GiB >= jobFloor && value * GiB <= most) return value * GiB;
+    refuse("Ignoring " + key + " " + JSON.stringify(value) + " in memory-limits.json. It must be a number of at least " +
+      jobFloor / GiB + (Number.isFinite(most) ? " and at most " + (Math.floor(most / GiB * 10) / 10) + " on this host" : "") + ".");
+  };
+  const pin = pinned("totalGiB", ram - osReserve(ram));
+  const room = Math.min(ram / 2, ram - osReserve(ram) - Math.min(8 * GiB, ram / 4) - outside);
+  const total = Math.floor(Math.max(active, pin ?? (room >= sliceFloor(ram) ? room : 0)));
+  if (!total) return;
+  const wanted = kind === "ci" ? pinned("ciGiB") ?? Math.min(32 * GiB, Math.max(4 * GiB, total / 3))
+    : pinned("agentGiB") ?? Math.min(16 * GiB, ram * .45);
   return { slice, total, limit: Math.floor(Math.min(total, wanted)) };
+}
+
+// The service and the slice are cgroups of their own. Shared watchers, dev
+// servers and browsers that jobs start run beside the slice in the user manager.
+const outsideBytes = () => anonymousBytes(serviceDir) + Math.max(0, anonymousBytes(base) - anonymousBytes(sliceDir));
+
+function settings(refuse: (message: string) => void = () => {}): Settings {
+  const raw = readKernelFile(path.join(defaultConfigDir(), "memory-limits.json"));
+  if (!raw) return {};
+  try { return JSON.parse(raw) ?? {}; } catch { refuse("Invalid memory-limits.json, leaving memory limits off"); }
+  return {};
 }
 
 export function configuredLimits(kind: Kind): Limits | undefined {
   if (process.platform !== "linux") return;
-  if (kind === "shared" && !/\/cast-(agent|ci)-[a-f0-9-]+\.scope$/.test(readKernelFile("/proc/self/cgroup"))) return;
-  const raw = readKernelFile(path.join(defaultConfigDir(), "memory-limits.json"));
-  let config: Settings = {};
-  if (raw) {
-    try { config = JSON.parse(raw) ?? {}; } catch { warn("Invalid memory-limits.json, leaving memory limits off"); }
-  }
-  if (kind !== "shared" && (config.enabled !== true || process.env.CAST_MEMORY_LIMITS === "off")) return;
-  const active = Number(readKernelFile(sliceDir + "/memory.max"));
-  const limits = memoryLimits(kind, os.totalmem(), anonymousBytes(serviceDir), config);
-  if (!active) return limits;
-  // Size individual jobs against the running slice, even if old jobs have
-  // since exited or more watchers have started.
-  return memoryLimits(kind, os.totalmem(), 0, { ...config, totalGiB: active / GiB });
+  // A shared process only leaves its caller's scope. It has no limit of its own.
+  if (kind === "shared") return /\/cast-(agent|ci)-[a-f0-9-]+\.scope$/.test(readKernelFile("/proc/self/cgroup")) ? { slice, total: 0, limit: 0 } : undefined;
+  let refused = "";
+  const refuse = (message: string) => { refused ||= message; };
+  const config = settings(refuse);
+  const enabled = config.enabled === true && process.env.CAST_MEMORY_LIMITS !== "off";
+  const limits = enabled ? memoryLimits(kind, os.totalmem(), outsideBytes(), config, Number(readKernelFile(sliceDir + "/memory.max")) || 0, refuse) : undefined;
+  if (enabled && !limits) refuse("The daemon service and its watchers leave too little memory for a shared slice. New agents and Local CI start without memory limits until some of it is free.");
+  if (refused) warnOnce(refused); else lastWarning = "";
+  return limits;
+}
+
+/** The most the slice can reach once everything outside it has drained. */
+export const fullSlice = (ram: number, active: number) => memoryLimits("agent", ram, 0, settings(), active)?.total ?? active;
+
+/** Why scopes cannot be used here. Without linger systemd stops the user manager, and every scope in it, at the last logout. */
+export function managerProblem(lingerDir = "/var/lib/systemd/linger"): string | undefined {
+  if (!fs.existsSync("/run/user/" + uid + "/bus")) return "This user has no systemd manager.";
+  const user = os.userInfo().username;
+  if (!fs.existsSync(path.join(lingerDir, user))) return "Linger is off for " + user + ", so systemd would end the agents at logout. Turn it on with: loginctl enable-linger " + user;
 }
 
 // The file slot counts running CI jobs, including ones that have yet to
 // allocate. Reserve their full budget and count actual agent use only once.
 export function ciPlaces(limits = configuredLimits("ci"), dir = sliceDir) {
-  if (!limits || !fs.existsSync("/run/user/" + uid + "/bus")) return Infinity;
-  const total = Number(readKernelFile(dir + "/memory.max")) || limits.total;
+  if (!limits || managerProblem()) return Infinity;
+  // The launch raises a slice that has room to grow (placeNewProcess).
+  const total = Math.max(limits.total, Number(readKernelFile(dir + "/memory.max")) || 0);
   let used = anonymousBytes(dir);
   try {
     for (const name of fs.readdirSync(dir)) {
@@ -104,13 +158,13 @@ export function killedProcess(lines: string, unit: string) {
 // OOMPolicy=continue leaves the agent running when a child dies. The
 // scope's Result alone cannot tell us that. The kernel names the victim in
 // the journal, and the scope path there distinguishes concurrent kills.
-function observe(dir: string, unit: string, limits: Limits, report: Report) {
+function observe(dir: string, unit: string, limits: Limits, report: MemoryReport) {
   const events = path.join(dir, "memory.events");
   let seen = 0;
   let lastPid: number | undefined;
   let last: string | undefined;
   let pending = Promise.resolve();
-  let watcher: fs.FSWatcher | undefined;
+  const watchers: fs.FSWatcher[] = [];
   let poll: ReturnType<typeof setInterval> | undefined;
   let finished: Promise<string | undefined> | undefined;
   async function identify(confirmed: boolean, parentOom = false) {
@@ -129,7 +183,7 @@ function observe(dir: string, unit: string, limits: Limits, report: Report) {
     const who = victim ? victim.name + " (pid " + victim.pid + ")" : "a process";
     const cap = (victim?.aggregate ?? parentOom) ? "shared limit of " + describe(limits.total) : "limit of " + describe(limits.limit);
     last = "Linux killed " + who + " for memory. This workload has a " + cap + ".";
-    report(last);
+    report(last, agentIn(dir));
   }
   function inspect() {
     const counters = readKernelFile(events);
@@ -139,10 +193,11 @@ function observe(dir: string, unit: string, limits: Limits, report: Report) {
       const parentOom = /^oom 0$/m.test(counters) && /^oom [1-9]/m.test(readKernelFile(path.join(dir, "..", "memory.events")));
       pending = pending.then(() => identify(true, parentOom));
     }
-    if (!counters && !fs.existsSync(events)) void finish();
+    // The scope empties (a closed pane, an agent that quit) before anyone asks.
+    if (/^populated 0$/m.test(readKernelFile(dir + "/cgroup.events")) || !fs.existsSync(events)) void finish();
   }
   async function close() {
-    watcher?.close();
+    stopWatching();
     clearInterval(poll);
     await pending;
     // The last process can disappear together with its cgroup before the
@@ -157,16 +212,22 @@ function observe(dir: string, unit: string, limits: Limits, report: Report) {
   function finish() {
     return finished ??= close();
   }
+  function stopWatching() {
+    for (const watcher of watchers.splice(0)) watcher.close();
+  }
   function fallback() {
-    watcher?.close();
+    stopWatching();
     if (!poll && !finished) {
       poll = setInterval(inspect, 1000);
       poll.unref();
     }
   }
   try {
-    watcher = fs.watch(events, { persistent: false }, inspect);
-    watcher.on("error", fallback);
+    for (const file of [events, dir + "/cgroup.events"]) {
+      const watcher = fs.watch(file, { persistent: false }, inspect);
+      watchers.push(watcher);
+      watcher.on("error", fallback);
+    }
   } catch { fallback(); } // inotify instances can be exhausted by builds
   inspect();
   return () => { inspect(); return finish(); };
@@ -186,10 +247,12 @@ export async function waitForScope(attached: () => boolean, sleep = (ms: number)
   return attached();
 }
 
-export async function placeNewProcess(pid: number, kind: Kind, report: Report, limits = configuredLimits(kind)) {
+export async function placeNewProcess(pid: number, kind: Kind, report: MemoryReport, limits = configuredLimits(kind)) {
   if (!limits) return;
   try {
     if (!Number.isSafeInteger(pid) || pid <= 1) throw new Error("missing child pid");
+    const problem = managerProblem();
+    if (problem) throw new Error(problem);
     const parent = base + limits.slice;
     const unit = "cast-" + kind + "-" + randomUUID() + ".scope";
     const props = [["PIDs", "au", "1", String(pid)]];
@@ -199,8 +262,13 @@ export async function placeNewProcess(pid: number, kind: Kind, report: Report, l
           await transient(limits.slice, [["MemoryMax", "t", String(limits.total)], ["MemorySwapMax", "t", "0"]]);
         } catch (e) { if (!fs.existsSync(parent)) throw e; }
       }
-      // Read back the existing slice. Never lower its limit under live jobs.
-      const total = Number(readKernelFile(parent + "/memory.max"));
+      // Raise a slice sized while the host was busier. Never lower it under live jobs.
+      const ceiling = () => Number(readKernelFile(parent + "/memory.max"));
+      if (ceiling() < limits.total) {
+        await run("systemctl", ["--user", "set-property", "--runtime", limits.slice, "MemoryMax=" + limits.total])
+          .catch(error => warn("Could not raise the shared limit. " + String(error).trim().split("\n").at(-1)));
+      }
+      const total = ceiling();
       if (!(total > 0)) throw new Error("no memory controller on the user slice");
       limits = { ...limits, total, limit: Math.min(total, limits.limit) };
       props.push(["Slice", "s", limits.slice], ["MemoryMax", "t", String(limits.limit)],
@@ -227,7 +295,7 @@ export async function placeNewProcess(pid: number, kind: Kind, report: Report, l
   }
 }
 
-export async function scopePane(target: string, tmux: (args: string[]) => string | Promise<string>, report: Report, limits = configuredLimits("agent")) {
+export async function scopePane(target: string, tmux: (args: string[]) => string | Promise<string>, report: MemoryReport, limits = configuredLimits("agent")) {
   if (!limits) return;
   try {
     const pid = await tmux(["display-message", "-p", "-t", target, "#{pane_pid}"]);
@@ -235,9 +303,15 @@ export async function scopePane(target: string, tmux: (args: string[]) => string
   } catch (error) { warn("Starting pane without isolation. " + String(error)); }
 }
 
+/** A killed child is a line in the conversation of an agent that works on. session_error is for an agent that is gone: the apps show it as failed. */
+export async function reportMemoryKill(sync: Pick<SyncService, "addMessage" | "setSessionError">, conversationId: string, message: string, agentAlive: boolean) {
+  if (agentAlive) await sync.addMessage({ conversationId, role: "system", subtype: "informational", content: message + " The agent is still running.", timestamp: Date.now() });
+  else await sync.setSessionError(conversationId, message, { force: true });
+}
+
 // Hold only the new child on a private fd until its scope is ready. exec
 // preserves its pid and process group. EOF also releases it if the caller dies.
-export function spawnScoped(kind: Kind, command: string, args: string[], options: SpawnOptions, report: Report = warn, limits = configuredLimits(kind)): ChildProcess & { memoryResult?: Promise<string | undefined> } {
+export function spawnScoped(kind: Kind, command: string, args: string[], options: SpawnOptions, report: MemoryReport = warn, limits = configuredLimits(kind)): ChildProcess & { memoryResult?: Promise<string | undefined> } {
   if (!limits || !Array.isArray(options.stdio)) return spawn(command, args, options);
   const child = spawn("/bin/sh", ["-c", 'read -r ready <&3; exec 3<&-; exec "$@"', "cast", command, ...args],
     { ...options, stdio: [...options.stdio, "pipe"] });

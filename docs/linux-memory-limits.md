@@ -4,6 +4,9 @@ Limits are **off by default**. To opt in on one host, put `{"enabled": true}`
 in `~/.codecast/memory-limits.json` (under `CODECAST_DIR` when set).
 Missing or invalid files and values like `"true"` leave limits off. Start
 with offload-2 and observe it for a day before considering a wider rollout.
+The user needs linger (`loginctl enable-linger <user>`), which provisioned
+hosts have. Without it systemd ends every scope at the user's last logout, so
+launches stay outside the limits and the diagnostic says so.
 
 Run `cast queue` on each host. Its memory section and the `memory` object in
 `cast queue --json` show the daemon service and the shared agent and Local CI
@@ -30,28 +33,39 @@ sessions drain. Lowering it early can kill them.
    and their children and excludes shared Codex servers. Check for any
    remaining heavy jobs, including detached children, and check service use
    before lowering its limit.
-2. Set the service ceiling no higher than RAM minus the actual slice cap minus
-   the OS reserve. Round down. The OS reserve is the larger of 3 GiB and 10%
-   of RAM. For 30.81 GiB and a 13.2 GiB slice that leaves 14.52 GiB. Allow
+2. Set the service ceiling no higher than the service budget `cast queue`
+   shows. It is RAM minus the largest size the slice can reach minus the OS
+   reserve, which is the larger of 3 GiB and 10% of RAM. Round down. For 30.81
+   GiB that leaves 12.3 GiB, or 14.7 GiB with `totalGiB` pinned at 13. Allow
    extra room for independently running services if necessary. Keep the
    existing swap and OOM settings. Codecast never edits the service limit.
-3. Recheck after a manager restart. Pin the slice size if the service budget
-   relies on a specific ceiling. Independently started watchers still use
-   their own admission budget.
+3. Recheck after a manager restart or a change to `totalGiB`. Independently
+   started watchers still use their own admission budget.
 
 ## Sizing and overrides
 
-At first launch the slice gets the smaller of half RAM and RAM less the
-service's anonymous usage, the OS reserve and one extra watcher (one quarter
-of RAM up to 8 GiB). The floor is 1 GiB or one eighth of RAM on smaller hosts.
-An agent gets up to 45% of RAM or 16 GiB. Local CI gets up to 40% of RAM,
-32 GiB or 90% of the slice, whichever is smallest. Both are capped by the
-slice. Swap is disabled for the slice and its workloads. There is no MemoryHigh.
+The slice gets the smaller of half RAM and RAM less the OS reserve, one extra
+watcher (one quarter of RAM up to 8 GiB) and the anonymous memory in use
+outside the slice by the daemon service, shared watchers, dev servers and
+browsers. Every launch works this out again and raises the slice when there is
+more room, so it grows as old sessions exit. Nothing lowers it while it exists.
 
-The three size overrides in `memory-limits.json` are optional positive GiB values.
+A slice opens only with room for a Local CI run beside an agent. That is one
+quarter of RAM, at least 2 GiB and at most 6 GiB. On a busier host new agents
+and Local CI start without limits, with a diagnostic, until enough is free.
+
+An agent gets up to 45% of RAM or 16 GiB. Local CI gets a third of the slice,
+at least 4 GiB and at most 32 GiB. Both are capped by the slice. The largest
+agent tree measured was 1.4 GiB and the one Local CI run 2.0 GiB. Swap is
+disabled for the slice and its workloads. There is no MemoryHigh.
+
+The three size overrides in `memory-limits.json` are optional GiB values.
+`totalGiB` is used as written however busy the host is, so leave room for what
+the service holds. Each must be at least 2, and `totalGiB` must leave the OS
+reserve free. A value outside that is ignored with a diagnostic.
 
 ```json
-{ "enabled": true, "agentGiB": 12, "ciGiB": 10, "totalGiB": 13 }
+{ "enabled": true, "agentGiB": 12, "ciGiB": 5, "totalGiB": 13 }
 ```
 
 Set `enabled` to false to turn off limits for new launches without a restart.
@@ -70,7 +84,9 @@ scope allows a child to die alone. A CI kill ends its whole group.
 The launcher connects directly to the user bus under `/run/user/<uid>` and
 registers the new PID before it executes the workload. If placement fails,
 the launch continues with a diagnostic. Other platforms keep their existing
-launch path. A memory kill appears in the session error or CI output. Kernel
+launch path. When Linux kills a test or tool and the agent works on, the
+conversation gets a line naming what was killed. When the agent itself is gone
+the session shows the error. A Local CI kill appears in its output. Kernel
 journal access lets Codecast name the victim and distinguish a shared kill
 after the cgroup disappears. Without it the message can be less specific.
 A session keeps its transcript and follows its existing resume path.

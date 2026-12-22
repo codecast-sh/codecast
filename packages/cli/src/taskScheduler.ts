@@ -1,5 +1,6 @@
 import { governor } from "./loadGovernor.js";
 import { exec } from "./proc.js";
+import { reportMemoryKill } from "./memoryScope.js";
 import { codecastPath } from "./codecastDir.js";
 import { promisify } from "util";
 import * as fs from "fs";
@@ -532,10 +533,10 @@ export class TaskScheduler {
         // alive in the same pane name reports for nothing (ct-49532).
         launchToken: launchTokenLedger().issue(tmuxSession),
       },
-      { config: this.config, log: this.log, memoryError: (message) => {
+      { config: this.config, log: this.log, memoryError: (message, agentAlive) => {
         this.log(message, "warn");
         const id = liveRunTasks.get(runSessionUuid ?? promptKey)?.conversationId;
-        if (id) void this.syncService.setSessionError(id, message, { force: true }).catch(() => {});
+        if (id) void reportMemoryKill(this.syncService, id, message, agentAlive).catch(() => {});
       } },
     );
     if (!spawn.ok) {

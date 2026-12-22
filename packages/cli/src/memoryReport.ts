@@ -1,7 +1,6 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
-import { anonymousBytes, osReserve, readKernelFile, serviceDir, sliceDir } from "./memoryScope.js";
-import { agentBinaryFromPsRow } from "./sessionProcessMatcher.js";
+import { anonymousBytes, fullSlice, osReserve, readKernelFile, readProcess, serviceDir, sliceDir } from "./memoryScope.js";
 
 // A launcher and its native binary (or an SDK host and its child) are one
 // session. A shared Codex server is permanent service overhead.
@@ -11,16 +10,13 @@ export function oldSessions(dir: string, proc = "/proc") {
   const parents = new Map<number, number>();
   const sessions = new Set<number>();
   for (const pid of members.split("\n").map(Number)) {
-    const path = proc + "/" + pid;
-    const stat = readKernelFile(path + "/stat");
-    if (!stat) {
-      if (fs.existsSync(path)) return null;
+    const found = readProcess(pid, proc);
+    if (!found) {
+      if (fs.existsSync(proc + "/" + pid)) return null;
       continue;
     }
-    const end = stat.lastIndexOf(")");
-    parents.set(pid, Number(stat.slice(end + 2).split(" ")[1]));
-    const args = readKernelFile(path + "/cmdline").split("\0");
-    const client = agentBinaryFromPsRow(stat.slice(stat.indexOf("(") + 1, end), args.slice(0, 2).join(" "));
+    const { parent, args, client } = found;
+    parents.set(pid, parent);
     if (client === "codex" && args.includes("app-server")) continue;
     if (client || args.slice(1, 4).includes("_claude-sdk-host")) sessions.add(pid);
   }
@@ -43,5 +39,5 @@ export function memoryReport() {
   const slice = usage(sliceDir);
   const ram = os.totalmem();
   return { host: os.hostname(), service, slice, oldSessions: oldSessions(serviceDir),
-    serviceBudget: slice.max ? Math.floor(ram - osReserve(ram) - slice.max) : null };
+    serviceBudget: slice.max ? Math.floor(ram - osReserve(ram) - fullSlice(ram, slice.max)) : null };
 }

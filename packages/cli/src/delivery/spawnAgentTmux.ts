@@ -29,7 +29,7 @@
  * live daemon or a real tmux server.
  */
 
-import { scopePane } from "../memoryScope.js";
+import { scopePane, type MemoryReport } from "../memoryScope.js";
 import * as fs from "fs";
 import * as path from "path";
 import { isLaunchToken, LAUNCH_TOKEN_VAR } from "../agentEnv.js";
@@ -56,7 +56,7 @@ const defaultTmux: TmuxRunner = async (args, opts) => {
 };
 
 export interface SpawnAgentTmuxDeps {
-  memoryError?: (message: string) => void;
+  memoryError?: MemoryReport;
   /** ~/.codecast/config.json (for agent flags etc.). */
   config: Config | null;
   /** Structured logger from the daemon; level optional. */
