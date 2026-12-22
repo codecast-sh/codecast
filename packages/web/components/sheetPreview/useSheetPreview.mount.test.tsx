@@ -1,13 +1,12 @@
-// The hook that fetches a file and hands it to a worker: a download that goes
-// quiet ends instead of showing "Loading" forever, and a worker is ended the
-// moment it answers. Run: bun test components/sheetPreview/useSheetPreview.mount.test.tsx
-import { afterAll, beforeAll, expect, mock, test } from "bun:test";
+// The hook that fetches a file and hands it to a worker. Its three limits each have a test that fails
+// without the line behind it: the size cap (known size, declared length, bytes that arrive), the
+// download that goes quiet, and the parse that runs past 30 seconds. No test waits on the clock: the
+// timers are fake and a held answer is let go once the "loading" state has been seen.
+// Run: bun test components/sheetPreview/useSheetPreview.mount.test.tsx
+import { afterAll, afterEach, beforeAll, beforeEach, expect, jest, test } from "bun:test";
 import { closeDomWindow } from "../../test-helpers/domGlobals";
+import { SHEET_PREVIEW_MAX_FILE_BYTES, SHEET_PREVIEW_PARSE_TIMEOUT_MS, SHEET_PREVIEW_STALL_MS } from "./limits";
 import type { SheetPreviewState } from "./useSheetPreview";
-
-// A quiet download should end in a blink, not in 30 seconds.
-const limits = await import("./limits");
-mock.module("./limits", () => ({ ...limits, SHEET_PREVIEW_STALL_MS: 60 }));
 
 let React: typeof import("react");
 let act: typeof import("react").act;
@@ -30,53 +29,130 @@ beforeAll(async () => {
 });
 afterAll(() => closeDomWindow(dom));
 
-function Probe({ url }: { url: string }) {
-  seen = useSheetPreview(url, "a.csv");
-  return null;
-}
-const wait = (ms: number) => act(() => new Promise<void>((r) => setTimeout(r, ms)));
+const realFetch = globalThis.fetch;
+const realWorker = (globalThis as any).Worker;
+let fetched = 0;
+let terminated = 0;
+/** What the last fake worker was told, so a test can answer when it chooses. */
+let worker: { answer: (data: unknown) => void } | null = null;
 
-test("a download that sends no byte is given up on", async () => {
+beforeEach(() => {
+  jest.useFakeTimers();
   seen = { status: "loading" };
-  const realFetch = globalThis.fetch;
-  // The headers arrive, the body never does; aborting the request is what ends the read.
-  globalThis.fetch = ((_url: string, init: RequestInit) =>
-    Promise.resolve(
-      new Response(new ReadableStream({ start(controller) { init.signal?.addEventListener("abort", () => controller.error(new Error("aborted"))); } })),
-    )) as unknown as typeof fetch;
-  try {
-    const root = createRoot(document.getElementById("root")!);
-    await act(async () => root.render(<Probe url="https://example.com/a.csv" />));
-    expect(seen.status).toBe("loading");
-    await wait(300);
-    expect(seen).toMatchObject({ status: "failed", failure: { code: "invalid" } });
-    act(() => root.unmount());
-  } finally {
-    globalThis.fetch = realFetch;
-  }
-});
-
-test("the worker is ended as soon as it answers", async () => {
-  seen = { status: "loading" };
-  const realFetch = globalThis.fetch;
-  const realWorker = (globalThis as any).Worker;
-  let terminated = 0;
+  fetched = 0;
+  terminated = 0;
+  worker = null;
   (globalThis as any).Worker = class {
     onmessage: ((e: unknown) => void) | null = null;
     onerror: (() => void) | null = null;
-    postMessage() { queueMicrotask(() => this.onmessage?.({ data: { id: 0, ok: true, data: { tabs: [], omittedSheets: 0 } } })); }
+    constructor() { worker = { answer: (data) => this.onmessage?.({ data }) }; }
+    postMessage() {}
     terminate() { terminated++; }
   };
-  globalThis.fetch = (() => Promise.resolve(new Response("a,b\n1,2\n"))) as unknown as typeof fetch;
-  try {
-    const root = createRoot(document.getElementById("root")!);
-    await act(async () => root.render(<Probe url="https://example.com/b.csv" />));
-    await wait(100);
-    expect(seen.status).toBe("ready");
-    expect(terminated).toBeGreaterThanOrEqual(1);
-    act(() => root.unmount());
-  } finally {
-    globalThis.fetch = realFetch;
-    (globalThis as any).Worker = realWorker;
-  }
+});
+afterEach(() => {
+  jest.useRealTimers();
+  globalThis.fetch = realFetch;
+  (globalThis as any).Worker = realWorker;
+});
+
+function Probe({ url, size }: { url: string; size?: number }) {
+  seen = useSheetPreview(url, "a.xlsx", size);
+  return null;
+}
+const respond = (make: (init: RequestInit) => Response) => {
+  globalThis.fetch = ((_url: string, init: RequestInit) => { fetched++; return Promise.resolve(make(init)); }) as unknown as typeof fetch;
+};
+async function mount(size?: number) {
+  const el = document.createElement("div");
+  document.body.appendChild(el);
+  const root = createRoot(el);
+  await act(async () => root.render(<Probe url="https://example.com/a.xlsx" size={size} />));
+  return root;
+}
+const tick = (ms: number) => act(async () => { jest.advanceTimersByTime(ms); });
+/** A body of `chunks` pieces of 1 MiB, which counts how many were pulled. */
+function bodyOf(chunks: number, pulled: { n: number; cancelled: boolean }): ReadableStream<Uint8Array> {
+  return new ReadableStream({
+    pull(c) { if (pulled.n++ < chunks) c.enqueue(new Uint8Array(1024 * 1024)); else c.close(); },
+    cancel() { pulled.cancelled = true; },
+  });
+}
+const MIB = 1024 * 1024;
+
+test("a file the caller knows is past the cap is refused without a request", async () => {
+  respond(() => new Response("x"));
+  const root = await mount(SHEET_PREVIEW_MAX_FILE_BYTES + 1);
+  expect(seen).toMatchObject({ status: "failed", failure: { code: "too-large" } });
+  expect(fetched).toBe(0);
+  act(() => root.unmount());
+});
+
+test("a body that says it is past the cap is refused before a byte of it is read", async () => {
+  let opened = 0;
+  respond(() => ({ ok: true, headers: new Headers({ "content-length": String(SHEET_PREVIEW_MAX_FILE_BYTES + 1) }), body: { getReader: () => { opened++; throw new Error("read"); } } }) as unknown as Response);
+  const root = await mount();
+  expect(seen).toMatchObject({ status: "failed", failure: { code: "too-large" } });
+  expect(opened).toBe(0);
+  act(() => root.unmount());
+});
+
+test("a body that sends more than the cap, whatever it said, is cut off while it streams", async () => {
+  const pulled = { n: 0, cancelled: false };
+  respond(() => new Response(bodyOf(SHEET_PREVIEW_MAX_FILE_BYTES / MIB + 5, pulled)));
+  const root = await mount();
+  expect(seen).toMatchObject({ status: "failed", failure: { code: "too-large" } });
+  // It stopped reading at the first piece past the cap, and told the server so.
+  expect(pulled.n).toBeLessThanOrEqual(SHEET_PREVIEW_MAX_FILE_BYTES / MIB + 2);
+  expect(pulled.cancelled).toBe(true);
+  expect(worker).toBeNull();
+  act(() => root.unmount());
+});
+
+test("a body of exactly the cap is read and handed to the parse", async () => {
+  respond(() => new Response(bodyOf(SHEET_PREVIEW_MAX_FILE_BYTES / MIB, { n: 0, cancelled: false })));
+  const root = await mount();
+  expect(seen.status).toBe("loading");
+  expect(worker).not.toBeNull();
+  act(() => root.unmount());
+});
+
+test("a download that sends no byte is given up on after the stall limit", async () => {
+  // The headers arrive, the body never does; aborting the request is what ends the read.
+  respond((init) => new Response(new ReadableStream({ start(c) { init.signal?.addEventListener("abort", () => c.error(new Error("aborted"))); } })));
+  const root = await mount();
+  expect(seen.status).toBe("loading");
+  await tick(SHEET_PREVIEW_STALL_MS - 1);
+  expect(seen.status).toBe("loading");
+  await tick(1);
+  expect(seen).toMatchObject({ status: "failed", failure: { code: "invalid" } });
+  act(() => root.unmount());
+});
+
+test("a parse that runs past 30 seconds ends the worker, says it took too long, and a late answer changes nothing", async () => {
+  respond(() => new Response("a,b\n1,2\n"));
+  const root = await mount();
+  expect(seen.status).toBe("loading");
+  expect(worker).not.toBeNull();
+  await tick(SHEET_PREVIEW_PARSE_TIMEOUT_MS - 1);
+  expect(seen.status).toBe("loading");
+  expect(terminated).toBe(0);
+  await tick(1);
+  expect(seen).toMatchObject({ status: "failed", failure: { message: "Took too long to open", code: "timeout" } });
+  expect(terminated).toBeGreaterThanOrEqual(1);
+  await act(async () => worker!.answer({ id: 0, ok: true, data: { tabs: [], omittedSheets: 0 } }));
+  expect(seen.status).toBe("failed");
+  act(() => root.unmount());
+});
+
+test("the worker is ended as soon as it answers, and the answer is what shows", async () => {
+  respond(() => new Response("a,b\n1,2\n"));
+  const root = await mount();
+  // Held until the loading state has been seen, however long the machine took to get here.
+  expect(seen.status).toBe("loading");
+  expect(terminated).toBe(0);
+  await act(async () => worker!.answer({ id: 0, ok: true, data: { tabs: [], omittedSheets: 0 } }));
+  expect(seen.status).toBe("ready");
+  expect(terminated).toBeGreaterThanOrEqual(1);
+  act(() => root.unmount());
 });

@@ -38,7 +38,7 @@ export type SheetPreviewTab = {
 export type SheetPreviewData = { tabs: SheetPreviewTab[]; omittedSheets: number };
 
 /** Why a preview failed, in words a person can act on. `code` tells a file we refused from one we could not read. */
-export type SheetPreviewFailure = { message: string; code: "encrypted" | "too-large" | "invalid" };
+export type SheetPreviewFailure = { message: string; code: "encrypted" | "too-large" | "timeout" | "invalid" };
 
 export function isDelimitedName(name: string): boolean {
   return /\.(csv|tsv|txt)$/i.test(name);
