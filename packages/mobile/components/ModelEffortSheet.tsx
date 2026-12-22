@@ -11,7 +11,7 @@ import { modelStepOp } from '@codecast/shared/contracts/modelPreferences';
 import { Theme } from '../constants/Theme';
 import { useDefaultModelPin, useModelPreference } from '@codecast/web/hooks/useModelPreferences';
 import { tActive } from '@codecast/shared/i18n';
-import { MODEL_CONTROL_SIZE, MODEL_ROWS_MIN_HEIGHT, heldSheetHeight, modelSheetMaxHeight } from '@/lib/modelSheetLayout';
+import { MODEL_CONTROL_SIZE, heldSheetHeight, modelSheetMaxHeight, profilesMaxHeight } from '@/lib/modelSheetLayout';
 import { ClaudeProfileModelSheetRows, ClaudeProfileSheetRows, type ClaudeProfileScope } from '@/components/ClaudeProfileSheetRows';
 
 // The model/effort bottom sheet, shared by the session-header switcher chip
@@ -53,9 +53,9 @@ export function ModelEffortSheet({
   const Theme = useTheme();
   const [manage, setManage] = useState(false);
   const [showHidden, setShowHidden] = useState(false);
-  // The content's height at rest, kept up to date by its layout. Pressing the pencil
-  // holds it as the least height until arranging ends (the descriptions go, the
-  // sheet would shrink and the pencil, at its top, would move under the finger).
+  // The content's height, kept up to date by its layout. Pressing the pencil holds
+  // the one at rest until arranging ends: the rows change height with their controls,
+  // and the pencil, at the top of a sheet that stands on the screen's foot, would move.
   const measured = useRef<number | null>(null);
   const [held, setHeld] = useState<number | null>(null);
   const win = useWindowDimensions();
@@ -89,13 +89,17 @@ export function ModelEffortSheet({
 
   return (
     <BottomSheet visible={visible} onClose={onClose} maxHeight={cap}>
-      {/* One column that caps at the sheet and holds its arranging height; only the model rows scroll in it. */}
+      {/* One column that caps at the sheet and holds its height while arranging; the profiles and the models scroll in it. */}
       <View
-        style={[styles.content, { minHeight: heldSheetHeight(manage, held) }]}
+        style={[styles.content, { height: heldSheetHeight(manage && !profileScope?.profile, held) }]}
         onLayout={(e) => { measured.current = e.nativeEvent.layout.height; }}
       >
-      {profileScope && <ClaudeProfileSheetRows scope={profileScope} />}
-      {profileScope?.profile ? <ClaudeProfileModelSheetRows scope={profileScope} onDone={onClose} /> : (
+      {profileScope && (
+        <ScrollView style={[styles.profiles, { maxHeight: profilesMaxHeight(cap) }]} keyboardShouldPersistTaps="handled">
+          <ClaudeProfileSheetRows scope={profileScope} />
+        </ScrollView>
+      )}
+      {!profileScope?.profile && (
         <View style={styles.headingRow}>
           <Text style={styles.sectionLabel}>Model</Text>
           {!!agentType && (
@@ -111,6 +115,7 @@ export function ModelEffortSheet({
         </View>
       )}
       <ScrollView style={styles.rows} showsVerticalScrollIndicator keyboardShouldPersistTaps="handled">
+      {profileScope?.profile && <ClaudeProfileModelSheetRows scope={profileScope} onDone={onClose} />}
       {!profileScope?.profile && models.map((m) => {
         const active = m.key === modelKey;
         const arranged = manage && !!agentType && m.key !== 'default';
@@ -234,7 +239,11 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   rows: {
     flexGrow: 1,
     flexShrink: 1,
-    minHeight: MODEL_ROWS_MIN_HEIGHT,
+  },
+  // The profiles above them take their own height up to their share, so a long model list never squeezes them.
+  profiles: {
+    flexGrow: 0,
+    flexShrink: 0,
   },
   // A control: a real 44 point square, so neighbours never share a hit area.
   control: {

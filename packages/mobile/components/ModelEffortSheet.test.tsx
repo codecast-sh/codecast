@@ -209,7 +209,6 @@ test('the sheet asks the shell for the cap of its window, and a short list is on
   expect(shell.props.maxHeight).toBe(modelSheetMaxHeight(667, 20));
   // The content has no fixed height of its own while at rest: a short list keeps its natural height.
   expect(flat(content(tree).props.style).height).toBeUndefined();
-  expect(flat(content(tree).props.style).minHeight).toBeUndefined();
   screen = { ...screen, height: 874 }; topInset = 59;
   const big = render();
   expect(big.root.findByType('BottomSheet' as never).props.maxHeight).toBe(modelSheetMaxHeight(874, 59));
@@ -230,43 +229,67 @@ test('only the model rows scroll: the heading with the pencil and Effort stay ou
   expect(inside(scroll, outside('Model')[0]!)).toBe(false);
   expect(outside('Effort').length).toBe(1);
   expect(inside(scroll, outside('Effort')[0]!)).toBe(false);
-  // The rows' scroll view is the part that gives way: it shrinks, keeps two rows, and takes the room a held height leaves.
+  // The rows' scroll view is the part that gives way: it shrinks, and takes the room a held height leaves. No least height, which would show as a gap under a short list.
   const style = flat(scroll.props.style);
   expect(style.flexShrink).toBe(1);
-  expect(style.minHeight).toBeGreaterThan(0);
+  expect(style.minHeight).toBeUndefined();
 });
 
 test('the sheet holds its height while arranging, and lets go when arranging ends', () => {
   const tree = render();
   layoutOf(tree, 410);
-  expect(flat(content(tree).props.style).minHeight).toBeUndefined();
+  expect(flat(content(tree).props.style).height).toBeUndefined();
   press(tool(tree, 'Arrange models'));
-  // The descriptions go and the content would shrink: the height measured at the press is the least it keeps.
-  expect(flat(content(tree).props.style).minHeight).toBe(410);
+  // The rows change height with their controls: the height measured at the press is kept exactly, so the pencil stays.
+  expect(flat(content(tree).props.style).height).toBe(410);
   layoutOf(tree, 410);
-  expect(flat(content(tree).props.style).minHeight).toBe(410);
+  expect(flat(content(tree).props.style).height).toBe(410);
   // Leaving restores the natural height, which is the same as at rest, so the pencil is where it was.
   press(tool(tree, 'Done'));
-  expect(flat(content(tree).props.style).minHeight).toBeUndefined();
+  expect(flat(content(tree).props.style).height).toBeUndefined();
   // Closing the sheet while arranging lets go too.
   press(tool(tree, 'Arrange models'));
-  expect(flat(content(tree).props.style).minHeight).toBe(410);
+  expect(flat(content(tree).props.style).height).toBe(410);
   TestRenderer.act(() => setOpen(false));
-  expect(flat(content(tree).props.style).minHeight).toBeUndefined();
+  expect(flat(content(tree).props.style).height).toBeUndefined();
   expect(heldSheetHeight(true, null)).toBeUndefined();
   expect(heldSheetHeight(false, 410)).toBeUndefined();
   expect(heldSheetHeight(true, 410)).toBe(410);
 });
 
-test('the hidden list may grow the held sheet and the held height is not lowered by it', () => {
+test('taller rows and the hidden list scroll inside the held height, they never grow the sheet', () => {
   st().setModelPreference('claude', { op: 'hide', key: 'fable' });
   const tree = render();
   layoutOf(tree, 380);
   press(tool(tree, 'Arrange models'));
-  press(hiddenToggle(tree));
-  // The list grew under the minimum: the minimum stays what was measured at the press.
-  layoutOf(tree, 470);
-  expect(flat(content(tree).props.style).minHeight).toBe(380);
+  const style = flat(content(tree).props.style);
+  // An exact height, not a least one: an arranged row is taller than a plain one, and a sheet that grew would lift the pencil.
+  expect(style.height).toBe(380);
+  expect(style.minHeight).toBeUndefined();
+  // On a window that turned smaller it still gives way to the cap.
+  expect(style.flexShrink).toBe(1);
+});
+
+test('with a profile chosen its models scroll in the same place, the profiles scroll above, and no arranging height is held', () => {
+  const profile = { id: 'glm', name: 'GLM', models: [{ id: 'glm-5' }] };
+  const at = (chosen: string | null) => React.createElement(sheet.ModelEffortSheet, {
+    visible: true, onClose: () => {}, models: rails.modelRail({ agentType: 'claude_code', launch: true })!.models, agentType: 'claude_code', efforts: ['default', 'high'],
+    modelKey: 'default', effortKey: null, onSelect: () => {}, profileScope: { profiles: [profile], profile: chosen, model: null, onPick: () => {} } as any,
+  });
+  let tree!: Tree;
+  TestRenderer.act(() => { tree = TestRenderer.create(at(null)); });
+  mounted.push(tree);
+  const scrolls = () => tree.root.findAllByType('ScrollView' as never);
+  layoutOf(tree, 400);
+  press(tool(tree, 'Arrange models'));
+  expect(flat(content(tree).props.style).height).toBe(400);
+  TestRenderer.act(() => tree.update(at('glm')));
+  expect(scrolls().length).toBe(2);
+  expect(inside(scrolls()[0]!, tree.root.findByType('ProfileRows' as never))).toBe(true);
+  expect(flat(scrolls()[0]!.props.style)).toMatchObject({ flexGrow: 0, flexShrink: 0, maxHeight: 197 });
+  expect(inside(scrolls()[1]!, tree.root.findByType('ProfileModelRows' as never))).toBe(true);
+  // There is no pencil here to keep in place, and no Done to let the height go.
+  expect(flat(content(tree).props.style).height).toBeUndefined();
 });
 
 test('hiding the model in use, or the default, is off and says why, and presses write nothing', () => {
