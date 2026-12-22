@@ -35,9 +35,13 @@ export const GRACE_MS = 24 * 60 * 60_000;
 export const RECENT_WRITE_MS = 2 * 60_000;
 /** How long a purge chain holds its row against the sweep scheduling it again. */
 export const PURGE_LEASE_MS = 10 * 60_000;
-/** What marking a session may read looking for what already points at it. A session whose check does not finish in this is
- *  marked anyway: the delete runs the same check to its end before it removes anything. */
-export const MARK_CHECK_BUDGET = 3000;
+/** What marking a session may read looking for what already points at it: one purge pass's worth (sessionDelete's
+ *  TEMPORARY_PURGE_BUDGET), which is what a mutation is known to read inside Convex's per-mutation limits when its rows are
+ *  heavy (a heavy row costs HEAVY.weight of it, so 100 docs or plans of up to a few hundred KB). A session whose check does
+ *  not finish in this is marked anyway, and stays correct: marking is not what protects a pointed-at session, the delete is.
+ *  The delete runs the same check to its end, from the start, before it removes anything, and a pointer it finds makes the
+ *  session permanent instead of deleting it. The cost is only that the person is not told at the mark. */
+export const MARK_CHECK_BUDGET = 1000;
 
 export async function idleMsFor(ctx: Ctx, userId: Id<"users">): Promise<number> {
   const row = await ctx.db.query("temporary_session_settings").withIndex("by_user", (q: any) => q.eq("user_id", userId)).first();
