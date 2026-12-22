@@ -150,7 +150,9 @@ export async function refreshManifestFor(
     const refused = isTokenRefusal(res.status);
     // A signed connection the app refuses is almost always an app whose codecast.json does not name this source yet.
     const why = refused && !cred.token ? `; the app must name ${source.short_id} (${source.workspace}) in its codecast.json, then cast connector refresh` : "";
-    return fail(`manifest: ${res.error}${why}`, refused);
+    // One signature refusal may be the app failing to read codecast's keys: a cached manifest stays in use, and the
+    // watch polls decide whether the refusal lasts.
+    return fail(`manifest: ${res.error}${why}`, refused && !!cred.token);
   }
   let raw: unknown;
   try {
@@ -667,6 +669,9 @@ export async function pollSourceWatches(ctx: RunCtx, sourceId: Id<"event_sources
     if (!res.ok) {
       await failed(res.error ?? "failed", { status: res.status, ms: res.ms, bytes: res.bytes });
       if (isTokenRefusal(res.status)) {
+        // An app checks a signature against keys it fetches from codecast, so while codecast is slow it refuses a good
+        // one. The watch is asked again when next due, and the same answer twice running stops the source.
+        if (!cred.token && prior?.last_error !== res.error) continue;
         refusedBy = cred.token
           ? `the app refused the connection's secret (${res.status}): reconnect the app`
           : `the app refused codecast's signature (${res.status}): its codecast.json must name ${source.short_id} (${source.workspace})`;
