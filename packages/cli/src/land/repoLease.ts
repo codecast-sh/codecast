@@ -104,9 +104,12 @@ export const leaseHolder = (what: string) => `${what} on ${os.hostname()}`;
 /** How long the Merge station waits in line before it hands the graph exit 4, apart from the work after it. */
 export const LEASE_LINE_MS = 40 * 60_000;
 
+/** How long the server keeps the place of a taker that stopped asking (convex repoLeases.ts, WAITER_KEEP_MS and PARK_MS). */
+export const PLACE_KEPT_FOR = "fifteen minutes, or four hours while its --run is live";
+
 /** The wait ran past its `waitMs` while still in line. With `keepPlace` the place is not given up: a taker that asks
- *  again with `token` within the server's keep window (fifteen minutes, WAITER_KEEP_MS) keeps it; without, the taker
- *  has left the line. */
+ *  again with `token` while the server keeps the place (PLACE_KEPT_FOR) has it still; without, the taker has left the
+ *  line. */
 export class LeaseLineWait extends Error {
   constructor(readonly token: string, readonly place: string, waitedMs: number) {
     super(`still waiting for the lease after ${Math.round(waitedMs / 60_000)}m: ${place}`);
@@ -201,7 +204,7 @@ export async function holdRepoLease(post: LeasePost, o: { repository: string; ho
     failed = 0;
     if (r?.held) break;
     // Away past the server's keep window (a late retry, a machine asleep): the same token is a new place.
-    if (r?.joined && inLine) o.log(`the server no longer had this place in line on ${o.repository} (it keeps one for fifteen minutes without an ask), so it joined at the back`);
+    if (r?.joined && inLine) o.log(`the server no longer had this place in line on ${o.repository} (without an ask it keeps one for ${PLACE_KEPT_FOR}), so it joined at the back`);
     inLine = true;
     const place = placeOf(r);
     if (place !== told) {

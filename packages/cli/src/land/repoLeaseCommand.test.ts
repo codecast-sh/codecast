@@ -216,7 +216,7 @@ describe("cast repo lease", () => {
       const token = readFileSync(file, "utf-8");
       expect(asked.length).toBeGreaterThan(0);
       expect(asked.filter(([op, t]) => op !== "take" || t !== token)).toEqual([]);
-      expect(said.at(-1)).toBe(`still in line for the lease on o/r: the place is kept in ${file} for the next run, if it asks within fifteen minutes`);
+      expect(said.at(-1)).toBe(`still in line for the lease on o/r: the place is kept in ${file} for the next run, if it asks within fifteen minutes, or four hours while its --run is live`);
 
       asked.length = 0;
       grant = true;
