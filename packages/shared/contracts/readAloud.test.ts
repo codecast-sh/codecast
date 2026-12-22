@@ -45,7 +45,7 @@ describe("speakableText: prose", () => {
   });
 
   test("emoji and box drawing are not read", () => {
-    expect(speakableText("Shipped \u{1F680} ✅ ─── done")).toBe("Shipped done");
+    expect(speakableText("Shipped \u{1F680} ✨ ─── done")).toBe("Shipped done");
   });
 
   test("terminal colour goes", () => {
