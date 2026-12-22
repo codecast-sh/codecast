@@ -93,6 +93,7 @@ export function permanentNotice(t: TranslateFn, reason: string | undefined): str
     case "page": return t("Kept: it published a page, so it no longer expires.");
     case "share": return t("Kept: it was shared, so it no longer expires.");
     case "commit": return t("Kept: it made a commit, so it no longer expires.");
+    case "kept": return t("Kept: you chose to keep it, so it no longer expires.");
     default: return t("Kept: something outside it now points at it, so it no longer expires.");
   }
 }

@@ -80,11 +80,13 @@ describe("temporary session contract", () => {
   });
 
   test("each reason a session turned ordinary has its own line, and an unknown one a generic line", () => {
-    const reasons = ["subagent", "child_session", "fork", "task", "plan", "doc", "decision", "page", "share", "commit"];
+    const reasons = ["subagent", "child_session", "fork", "task", "plan", "doc", "decision", "page", "share", "commit", "kept"];
     const lines = reasons.map((r) => permanentNotice(t, r));
     expect(new Set(lines).size).toBe(reasons.length);
     for (const line of lines) expect(line).toStartWith("Kept: ");
     expect(permanentNotice(t, "something-new")).toBe("Kept: something outside it now points at it, so it no longer expires.");
     expect(permanentNotice(t, undefined)).toBe(permanentNotice(t, "something-new"));
+    // The person's own Keep is not something that points at the session.
+    expect(permanentNotice(t, "kept")).toBe("Kept: you chose to keep it, so it no longer expires.");
   });
 });
