@@ -5,8 +5,8 @@ import * as path from "node:path";
 import { codecastPath } from "./codecastDir.js";
 import { isolateCodecastDir } from "./test-helpers/codecastDir.js";
 import { RECENT_WRITE_MS } from "./temporaryLocalFiles.js";
-import { appendCleanupLog, runTemporaryCleanup, type CleanupDeps } from "./temporaryCleanup.js";
-import { forgetTombstoneCache, isTombstoned, unhandledDeleted } from "./temporaryTombstones.js";
+import { appendCleanupLog, realCleanupDeps, runTemporaryCleanup, type CleanupDeps } from "./temporaryCleanup.js";
+import { deletedEntry, forgetTombstoneCache, isDeletedTombstone, unhandledDeleted } from "./temporaryTombstones.js";
 
 const isolated = isolateCodecastDir("temporary-cleanup-");
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "temporary-cleanup-agents-"));
@@ -43,15 +43,17 @@ function put(file: string): string {
 
 type Page = Awaited<ReturnType<CleanupDeps["fetchPage"]>>;
 
-/** The server's list as two pages, the way a long list arrives. */
-function server(expired: string[], deleted: string[], opts: { fail?: () => boolean } = {}) {
-  const pages: Page[] = [
-    { expired: expired.map((session_id) => ({ session_id, delete_at: 99 })), deleted: [], next: "second" },
-    { expired: [], deleted: deleted.map((session_id) => ({ session_id, deleted_at: 98 })), next: null },
-  ];
-  return async (cursor: string | null) => {
+/** The server's list the way it arrives: expired ids first, then the deleted ones in two pages of their own. A request records its cursor. */
+function server(expired: string[], deleted: (string | { session_id: string; agent_type?: string; expired_at?: number })[], opts: { fail?: () => boolean; cursors?: (string | null)[] } = {}) {
+  const rows = deleted.map((d) => (typeof d === "string" ? { session_id: d, deleted_at: 98 } : { deleted_at: 98, ...d }));
+  const half = Math.ceil(rows.length / 2);
+  return async (cursor: string | null): Promise<Page> => {
+    opts.cursors?.push(cursor);
     if (opts.fail?.()) throw new Error("offline");
-    return pages[cursor === null ? 0 : 1];
+    const source = cursor ? (JSON.parse(cursor) as { source: string; cursor: string | null }) : { source: "expired", cursor: null };
+    if (source.source === "expired") return { expired: expired.map((session_id) => ({ session_id, delete_at: 99 })), deleted: [], next: JSON.stringify({ source: "deleted", cursor: null }) } as Page;
+    if (source.cursor === null) return { expired: [], deleted: rows.slice(0, half), next: JSON.stringify({ source: "deleted", cursor: "p2" }) } as Page;
+    return { expired: [], deleted: rows.slice(half), next: null } as Page;
   };
 }
 
@@ -66,17 +68,21 @@ function setup(fetchPage: CleanupDeps["fetchPage"], extra: Partial<CleanupDeps["
 }
 
 describe("the daemon cleanup", () => {
-  test("an expired session's files stay and a deleted one's go, with both tombstoned", async () => {
+  test("an expired session's files stay and are not even listed to the daemon, a deleted one's go", async () => {
     const keepT = transcript(EXPIRED);
     const keepEarlier = rollout(EARLIER);
     const goT = transcript(DELETED);
     const goR = rollout(DELETED);
-    const { deps, lines } = setup(server([EXPIRED, EARLIER], [DELETED]));
+    const cursors: (string | null)[] = [];
+    const { deps, lines } = setup(server([EXPIRED, EARLIER], [DELETED], { cursors }));
     const result = await runTemporaryCleanup(deps);
     expect(result).toEqual({ refreshed: true, deleted: 2, left: 0, waiting: 0 });
     expect(fs.existsSync(keepT) && fs.existsSync(keepEarlier)).toBe(true);
     expect(fs.existsSync(goT) || fs.existsSync(goR)).toBe(false);
-    for (const id of [EXPIRED, EARLIER, DELETED]) expect(isTombstoned(id)).toBe(true);
+    expect(isDeletedTombstone(DELETED)).toBe(true);
+    for (const id of [EXPIRED, EARLIER]) expect(isDeletedTombstone(id)).toBe(false);
+    // The run starts at the deleted part: the expired list is never read.
+    expect(JSON.parse(cursors[0] as string).source).toBe("deleted");
     expect(lines.filter((l) => l.startsWith("deleted ")).length).toBe(2);
   });
 
@@ -94,8 +100,7 @@ describe("the daemon cleanup", () => {
     const { deps } = setup(server([EXPIRED], [DELETED]));
     await runTemporaryCleanup(deps);
     forgetTombstoneCache();
-    expect(isTombstoned(EXPIRED)).toBe(true);
-    expect(isTombstoned(DELETED)).toBe(true);
+    expect(isDeletedTombstone(DELETED)).toBe(true);
   });
 
   test("a session an agent still runs is waited on, then deleted once the agent is gone", async () => {
@@ -111,30 +116,63 @@ describe("the daemon cleanup", () => {
     expect(lines.some((l) => l.startsWith("busy "))).toBe(true);
   });
 
-  test("a shared store is left with a log line, and deleted through an injected agent command", async () => {
+  test("busy sessions in the first slots do not starve the rest: they go behind the ones not yet tried", async () => {
+    const busy = Array.from({ length: 25 }, (_, i) => `bbbbbbbb-0000-4000-8000-0000000001${String(i).padStart(2, "0")}`);
+    const free = "cccccccc-0000-4000-8000-000000000009";
+    for (const id of busy) transcript(id);
+    const file = transcript(free);
+    const { deps } = setup(server([], [...busy, free]), { isRunning: (id) => id !== free });
+    expect(await runTemporaryCleanup(deps)).toMatchObject({ deleted: 0, waiting: 25 });
+    expect(fs.existsSync(file)).toBe(true);
+    // Second run: the 25 busy ones are tried last, so the free one is reached.
+    expect(await runTemporaryCleanup(deps)).toMatchObject({ deleted: 1 });
+    expect(fs.existsSync(file)).toBe(false);
+  });
+
+  test("a handled session the server stops listing is forgotten, so the saved list does not grow without end", async () => {
+    transcript(DELETED);
+    await runTemporaryCleanup(setup(server([], [DELETED])).deps);
+    expect(deletedEntry(DELETED)).toBeDefined();
+    await runTemporaryCleanup(setup(server([], [])).deps);
+    expect(deletedEntry(DELETED)).toBeUndefined();
+  });
+
+  test("a file written after the session expired is left at the hard delete, and the log says so", async () => {
+    const file = transcript(DELETED);
+    const expiredAt = Date.now() - 4 * RECENT_WRITE_MS;
+    fs.utimesSync(file, new Date(expiredAt + RECENT_WRITE_MS), new Date(expiredAt + RECENT_WRITE_MS));
+    const { deps, lines } = setup(server([], [{ session_id: DELETED, expired_at: expiredAt }]));
+    expect(await runTemporaryCleanup(deps)).toMatchObject({ deleted: 0, left: 1 });
+    expect(fs.existsSync(file)).toBe(true);
+    expect(lines.some((l) => l.startsWith("left claude") && l.includes("after the session expired"))).toBe(true);
+  });
+
+  test("a session of an agent this cleanup does not handle is left with a log line, though its files exist", async () => {
+    const GEMINI = "dddddddd-0000-4000-8000-000000000001";
+    const file = transcript(GEMINI);
+    const { deps, lines } = setup(server([], [{ session_id: GEMINI, agent_type: "gemini" }]));
+    expect(await runTemporaryCleanup(deps)).toMatchObject({ deleted: 0, left: 1 });
+    expect(fs.existsSync(file)).toBe(true);
+    expect(lines.some((l) => l.startsWith("left other") && l.includes("gemini"))).toBe(true);
+    expect(lines.some((l) => l.includes("no local file found"))).toBe(false);
+  });
+
+  test("a shared store is left with a log line when no store is known", async () => {
     const OC = "ses_0a1b2c3d4e5f6a7b8c9d";
     const left = setup(server([], [OC]));
     expect(await runTemporaryCleanup(left.deps)).toMatchObject({ deleted: 0, left: 1 });
     expect(left.lines.some((l) => l.startsWith("left opencode") && l.includes(OC))).toBe(true);
-
-    fs.rmSync(codecastPath("temporary-tombstones.json"));
-    forgetTombstoneCache();
-    const calls: string[][] = [];
-    const run = setup(server([], [OC]), { runAgent: async (command, args) => (calls.push([command, ...args]), { code: 0, output: "" }) });
-    expect(await runTemporaryCleanup(run.deps)).toMatchObject({ deleted: 1, left: 0 });
-    expect(calls).toEqual([["opencode", "session", "delete", OC]]);
   });
 
   test("an unreachable server uses the saved list: the tombstone holds and the files of a deleted session still go", async () => {
     let down = false;
-    const fetchPage = server([EXPIRED], [], { fail: () => down });
-    const first = setup(fetchPage);
-    await runTemporaryCleanup(first.deps);
-    const file = transcript(EXPIRED);
+    const fetchPage = server([], [DELETED], { fail: () => down });
+    await runTemporaryCleanup(setup(fetchPage).deps);
     down = true;
+    const file = transcript(EXPIRED);
     const second = setup(fetchPage);
     expect(await runTemporaryCleanup(second.deps)).toMatchObject({ refreshed: false });
-    expect(isTombstoned(EXPIRED)).toBe(true);
+    expect(isDeletedTombstone(DELETED)).toBe(true);
     expect(fs.existsSync(file)).toBe(true);
   });
 
@@ -142,7 +180,26 @@ describe("the daemon cleanup", () => {
     const file = transcript("cccccccc-0000-4000-8000-000000000001");
     await runTemporaryCleanup(setup(server([EXPIRED], [DELETED])).deps);
     expect(fs.existsSync(file)).toBe(true);
-    expect(isTombstoned("cccccccc-0000-4000-8000-000000000001")).toBe(false);
+    expect(isDeletedTombstone("cccccccc-0000-4000-8000-000000000001")).toBe(false);
+  });
+});
+
+describe("the real dependencies", () => {
+  test("the running check sees a Codex app-server thread the daemon holds, and the OpenCode stores are the machine's own", async () => {
+    const home = path.join(scratch, "home");
+    const previous = process.env.HOME;
+    process.env.HOME = home;
+    try {
+      const deps = await realCleanupDeps();
+      const id = crypto.randomUUID();
+      expect(await deps.files.isRunning(id)).toBe(false);
+      fs.writeFileSync(codecastPath("app-server-threads.json"), JSON.stringify({ "conversation-1": { threadId: id, updatedAt: Date.now() } }));
+      expect(await deps.files.isRunning(id)).toBe(true);
+      expect(deps.files.opencodeStores?.()).toEqual([{ path: path.join(home, ".local", "share", "opencode", "opencode.db"), profile: null }]);
+    } finally {
+      process.env.HOME = previous;
+      fs.rmSync(codecastPath("app-server-threads.json"), { force: true });
+    }
   });
 });
 

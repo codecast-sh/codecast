@@ -2,7 +2,7 @@ import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { RECENT_WRITE_MS, createRemover, isSafeSessionId, type FileDeps } from "./temporaryLocalFiles.js";
+import { RECENT_WRITE_MS, createRemover, isSafeSessionId, type FileDeps, type SessionInfo } from "./temporaryLocalFiles.js";
 
 // Every agent directory here is a temp dir. No agent binary is ever run: the delete command is a stub.
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "temporary-files-"));
@@ -32,7 +32,7 @@ const rollout = (id = ID) => put(path.join(world.codex, "sessions", "2026", "12"
 function deps(extra: Partial<FileDeps> = {}): FileDeps {
   return { claudeConfigDirs: () => [world.claude], codexHome: () => world.codex, isRunning: () => false, ...extra };
 }
-const remove = (id: string, extra: Partial<FileDeps> = {}) => createRemover(deps(extra)).remove(id);
+const remove = (id: string, extra: Partial<FileDeps> = {}, info: SessionInfo = {}) => createRemover(deps(extra)).remove(id, info);
 
 describe("a deleted session's own files go", () => {
   test("the Claude transcript and the Codex rollout are deleted, and another session's files stay", async () => {
@@ -150,31 +150,56 @@ describe("a running session is never touched", () => {
   });
 });
 
-describe("a shared store is left alone, or deleted through the agent's own command", () => {
-  const OC = "ses_1a2b3c4d5e6f7g8h9i0j";
-
-  test("with no delete command the store is left and the outcome says why", async () => {
-    const out = await remove(OC);
-    expect(out).toEqual([expect.objectContaining({ agent: "opencode", action: "left", reason: expect.stringContaining("one database") })]);
+describe("what the cleanup does not handle is left, and said", () => {
+  test("Claude's per-session folder of tool results and subagents is left in place and reported", async () => {
+    const t = transcript();
+    const folder = path.join(world.claude, "projects", "proj", ID);
+    put(path.join(folder, "tool-results", "x.txt"), "keep\n");
+    const out = await remove(ID);
+    expect(out.map((o) => `${o.agent}:${o.action}`).sort()).toEqual(["claude:deleted", "claude:left"]);
+    expect(out.find((o) => o.action === "left")).toMatchObject({ target: folder });
+    expect(fs.existsSync(t)).toBe(false);
+    expect(fs.readFileSync(path.join(folder, "tool-results", "x.txt"), "utf8")).toBe("keep\n");
   });
 
-  test("the agent's delete command is run with the session id and nothing else", async () => {
-    const calls: [string, string[]][] = [];
-    const out = await remove(OC, { runAgent: async (command, args) => (calls.push([command, args]), { code: 0, output: "" }) });
-    expect(calls).toEqual([["opencode", ["session", "delete", OC]]]);
-    expect(out).toEqual([expect.objectContaining({ agent: "opencode", action: "deleted" })]);
+  test("a session of an agent this cleanup does not handle is left, whatever file carries its id", async () => {
+    const t = transcript();
+    for (const agent_type of ["gemini", "cursor"]) {
+      const out = await remove(ID, {}, { agent_type });
+      expect(out).toEqual([expect.objectContaining({ agent: "other", action: "left", target: `${agent_type} files` })]);
+    }
+    expect(fs.existsSync(t)).toBe(true);
   });
 
-  test("a failing command leaves the store, and a command that cannot start does too", async () => {
-    expect(await remove(OC, { runAgent: async () => ({ code: 1, output: "no such session" }) })).toEqual([expect.objectContaining({ action: "left" })]);
-    const missing = Object.assign(new Error("gone"), { code: "ENOENT" });
-    expect(await remove(OC, { runAgent: async () => { throw missing; } })).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("ENOENT") })]);
+  test("the agent the server names is the only one looked in", async () => {
+    const t = transcript();
+    const r = rollout();
+    const out = await remove(ID, {}, { agent_type: "codex" });
+    expect(out.map((o) => `${o.agent}:${o.action}`)).toEqual(["codex:deleted"]);
+    expect(fs.existsSync(t)).toBe(true);
+    expect(fs.existsSync(r)).toBe(false);
+  });
+});
+
+describe("a file written after the session expired holds work the server never took", () => {
+  test("it is left for good at the hard delete, a file from before the expiry goes", async () => {
+    const expiredAt = Date.now() - 6 * RECENT_WRITE_MS;
+    const after = transcript();
+    fs.utimesSync(after, new Date(expiredAt + 1000), new Date(expiredAt + 1000));
+    const before = rollout();
+    fs.utimesSync(before, new Date(expiredAt - 1000), new Date(expiredAt - 1000));
+    const out = await remove(ID, {}, { expired_at: expiredAt });
+    expect(out).toEqual(expect.arrayContaining([
+      expect.objectContaining({ agent: "claude", action: "left", reason: expect.stringContaining("after the session expired") }),
+      expect.objectContaining({ agent: "codex", action: "deleted" }),
+    ]));
+    expect(fs.existsSync(after)).toBe(true);
+    expect(fs.existsSync(before)).toBe(false);
   });
 
-  test("a running OpenCode session is not deleted under the agent", async () => {
-    let ran = 0;
-    const out = await remove(OC, { isRunning: () => true, runAgent: async () => (ran++, { code: 0, output: "" }) });
-    expect(ran).toBe(0);
-    expect(out).toEqual([expect.objectContaining({ action: "busy" })]);
+  test("with no expiry time known the file goes as before", async () => {
+    const t = transcript();
+    expect((await remove(ID))[0]).toMatchObject({ action: "deleted" });
+    expect(fs.existsSync(t)).toBe(false);
   });
 });

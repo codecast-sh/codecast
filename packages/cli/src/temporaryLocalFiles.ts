@@ -7,21 +7,32 @@
 // with lstat: a symlink is never followed, never removed, and a path that does not
 // stay inside the agent directory is refused.
 //
-// A store that holds many sessions in one place (OpenCode's database) is never opened.
-// The agent's own delete command removes the session when one is injected and exits 0,
-// otherwise the store is left alone and the outcome says so.
+// A store that holds many sessions in one place (OpenCode's database) is only read, and
+// the agent's own delete command removes the session when it is safe (temporaryOpencode.ts).
+// What this cleanup does not handle (another agent's files, Claude's per-session folder
+// of tool results and subagents) is left alone and the outcome says so.
 //
 // Nothing goes while an agent for the session runs (`isRunning`), or while the file
 // was written a moment ago. Both answers are "try again later", not "left for good".
+// A file written after the session expired is left for good: the server revives an
+// expired session on a write newer than its expiry, so a file that moved since then holds
+// work the server never took.
 
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { deleteOpencodeSession, type OpencodeStore } from "./temporaryOpencode.js";
 
 export type Action = "deleted" | "left" | "refused" | "busy" | "none";
 export type Agent = "claude" | "codex" | "opencode";
+/** What the server says wrote the session (its agent_type) and when the session expired. */
+export interface SessionInfo {
+  agent_type?: string;
+  expired_at?: number;
+}
+const HANDLED_AGENT: Record<string, Agent> = { claude_code: "claude", codex: "codex", opencode: "opencode" };
 
 export interface Outcome {
-  agent: Agent | "unknown";
+  agent: Agent | "other" | "unknown";
   action: Action;
   /** The file or store the line is about. */
   target?: string;
@@ -40,6 +51,8 @@ export interface FileDeps {
   isRunning: (sessionId: string) => boolean | Promise<boolean>;
   /** The agent's own delete command. Absent: the shared store is left alone. */
   runAgent?: (command: string, args: string[]) => Promise<RunResult>;
+  /** The OpenCode stores to look in: the machine's and each profile's. Absent: OpenCode's database is left alone. */
+  opencodeStores?: () => OpencodeStore[];
   now?: () => number;
 }
 
@@ -74,22 +87,23 @@ function realChildDir(root: string, dir: string): boolean {
 }
 
 /** Decide on one candidate file and remove it when it is exactly a regular file inside `root`. */
-function removeFile(root: string, file: string, agent: Agent, now: number): Outcome | null {
+function removeFile(root: string, file: string, agent: Agent, now: number, expiredAt?: number): Outcome | null {
   let stat: fs.Stats;
   try { stat = fs.lstatSync(file); } catch (err) { return code(err) === "ENOENT" || code(err) === "ENOTDIR" ? null : { agent, action: "refused", target: file, reason: `cannot inspect (${code(err) ?? "error"})` }; }
   if (stat.isSymbolicLink()) return { agent, action: "refused", target: file, reason: "is a symlink, never followed" };
   if (!stat.isFile()) return { agent, action: "refused", target: file, reason: "is not a regular file" };
   let real: string;
   try { real = fs.realpathSync(file); } catch { return { agent, action: "refused", target: file, reason: "does not resolve" }; }
-  if (!within(root, real) || real !== path.join(fs.realpathSync(path.dirname(file)), path.basename(file))) {
-    return { agent, action: "refused", target: file, reason: "resolves outside the agent directory" };
-  }
+  if (!within(root, real)) return { agent, action: "refused", target: file, reason: "resolves outside the agent directory" };
+  if (expiredAt !== undefined && stat.mtimeMs > expiredAt) return { agent, action: "left", target: file, reason: "written after the session expired, so it may hold work the server never took" };
   if (now - stat.mtimeMs < RECENT_WRITE_MS) return { agent, action: "busy", target: file, reason: "written a moment ago" };
+  // The lstat above and this unlink are two steps: a process of the same user could swap the file for a symlink in
+  // between, and unlink removes the link itself, never its target. Nobody else can write here, so no lock is taken.
   try { fs.unlinkSync(file); } catch (err) { return { agent, action: "left", target: file, reason: `could not remove (${code(err) ?? "error"})` }; }
   return { agent, action: "deleted", target: file };
 }
 
-function claudeFiles(id: string, dirs: string[], now: number): Outcome[] {
+function claudeFiles(id: string, dirs: string[], now: number, expiredAt?: number): Outcome[] {
   const out: Outcome[] = [];
   for (const dir of dirs) {
     const root = realRoot(dir);
@@ -109,8 +123,11 @@ function claudeFiles(id: string, dirs: string[], now: number): Outcome[] {
         continue;
       }
       if (!entry.isDirectory()) continue;
-      const outcome = removeFile(root, file, "claude", now);
+      const outcome = removeFile(root, file, "claude", now, expiredAt);
       if (outcome) out.push(outcome);
+      // The folder beside the transcript (tool results, subagents) holds more than one file and goes in no pass: left, and said.
+      const folder = path.join(projects, entry.name, id);
+      try { if (fs.lstatSync(folder).isDirectory()) out.push({ agent: "claude", action: "left", target: folder, reason: "per-session folder of tool results and subagents, not removed" }); } catch { /* not there */ }
     }
   }
   return out;
@@ -137,7 +154,7 @@ function walkRollouts(root: string, top: string, into: Map<string, string[]>): v
 
 export interface Remover {
   /** Deal with one deleted session. Empty: no local file was found. */
-  remove: (sessionId: string) => Promise<Outcome[]>;
+  remove: (sessionId: string, info?: SessionInfo) => Promise<Outcome[]>;
 }
 
 /** A remover for one pass over several sessions: the Codex tree is walked once, lazily. */
@@ -155,31 +172,25 @@ export function createRemover(deps: FileDeps): Remover {
   };
 
   return {
-    async remove(sessionId) {
+    async remove(sessionId, info = {}) {
       if (!isSafeSessionId(sessionId)) return [{ agent: "unknown", action: "refused", reason: "the id is not a plain file name" }];
+      // The server names the agent: look for that agent's files only, and say so for one this cleanup does not handle.
+      const known = info.agent_type ? HANDLED_AGENT[info.agent_type] : undefined;
+      if (info.agent_type && !known) return [{ agent: "other", action: "left", target: `${info.agent_type} files`, reason: "this cleanup does not handle that agent's files" }];
       const outcomes: Outcome[] = [];
-      const claude = claudeFiles(sessionId, deps.claudeConfigDirs(), 0); // a dry look: no deletion yet
-      const index = UUID.test(sessionId) ? codexIndex() : null;
+      const claude = !known || known === "claude" ? claudeFiles(sessionId, deps.claudeConfigDirs(), 0) : []; // a dry look: no deletion yet
+      const index = (!known || known === "codex") && UUID.test(sessionId) ? codexIndex() : null;
       const rollouts = index?.files.get(sessionId.toLowerCase()) ?? [];
-      const opencode = OPENCODE_ID.test(sessionId);
+      const opencode = (!known || known === "opencode") && OPENCODE_ID.test(sessionId);
       if (!claude.length && !rollouts.length && !opencode) return [];
       if (await deps.isRunning(sessionId)) return [{ agent: "unknown", action: "busy", reason: "an agent for this session runs on this machine" }];
-      outcomes.push(...claudeFiles(sessionId, deps.claudeConfigDirs(), now()));
-      if (index) for (const file of rollouts) outcomes.push(removeFile(index.root, file, "codex", now()) ?? { agent: "codex", action: "none", target: file });
-      if (opencode) outcomes.push(await opencodeSession(sessionId, deps));
+      if (claude.length) outcomes.push(...claudeFiles(sessionId, deps.claudeConfigDirs(), now(), info.expired_at));
+      if (index) for (const file of rollouts) outcomes.push(removeFile(index.root, file, "codex", now(), info.expired_at) ?? { agent: "codex", action: "none", target: file });
+      if (opencode) {
+        const outcome = await deleteOpencodeSession(sessionId, deps, now(), RECENT_WRITE_MS);
+        if (outcome) outcomes.push(outcome);
+      }
       return outcomes.filter((o) => o.action !== "none");
     },
   };
-}
-
-async function opencodeSession(id: string, deps: FileDeps): Promise<Outcome> {
-  const store = "opencode session store";
-  if (!deps.runAgent) return { agent: "opencode", action: "left", target: store, reason: "holds many sessions in one database and the delete command is not available" };
-  try {
-    const result = await deps.runAgent("opencode", ["session", "delete", id]);
-    if (result.code === 0) return { agent: "opencode", action: "deleted", target: store, reason: "through opencode session delete" };
-    return { agent: "opencode", action: "left", target: store, reason: `opencode session delete exited ${result.code ?? "without a code"}` };
-  } catch (err) {
-    return { agent: "opencode", action: "left", target: store, reason: `opencode session delete failed (${code(err) ?? "error"})` };
-  }
 }

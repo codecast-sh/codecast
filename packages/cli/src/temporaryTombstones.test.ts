@@ -3,11 +3,11 @@ import * as fs from "node:fs";
 import { codecastPath } from "./codecastDir.js";
 import { isolateCodecastDir } from "./test-helpers/codecastDir.js";
 import {
-  ABSENT_HOLD_MS,
   applyServerTombstones,
+  deletedEntry,
   forgetTombstoneCache,
   isDeletedTombstone,
-  isTombstoned,
+  markBusy,
   markHandled,
   unhandledDeleted,
 } from "./temporaryTombstones.js";
@@ -21,69 +21,63 @@ beforeEach(() => {
 
 describe("temporary tombstones", () => {
   test("a session nobody listed is not tombstoned, with no file on disk either", () => {
-    expect(isTombstoned("plain-1")).toBe(false);
-  });
-
-  test("an expired id and a deleted id are both tombstoned, and only the deleted one says its files may go", () => {
-    applyServerTombstones({ expired: [{ session_id: "exp-1", delete_at: 5 }], deleted: [{ session_id: "del-1", deleted_at: 3 }] });
-    expect(isTombstoned("exp-1")).toBe(true);
-    expect(isTombstoned("del-1")).toBe(true);
-    expect(isDeletedTombstone("exp-1")).toBe(false);
-    expect(isDeletedTombstone("del-1")).toBe(true);
+    expect(isDeletedTombstone("plain-1")).toBe(false);
   });
 
   test("every id the session held is tombstoned, the earlier ones too", () => {
-    applyServerTombstones({
-      expired: ["stub-a", "real-a", "later-a"].map((session_id) => ({ session_id, delete_at: 9 })),
-      deleted: [],
-    });
-    for (const id of ["stub-a", "real-a", "later-a"]) expect(isTombstoned(id)).toBe(true);
+    applyServerTombstones({ deleted: ["stub-a", "real-a", "later-a"].map((session_id) => ({ session_id, deleted_at: 9 })) });
+    for (const id of ["stub-a", "real-a", "later-a"]) expect(isDeletedTombstone(id)).toBe(true);
+  });
+
+  test("the agent and the expiry time the server named are kept with the entry", () => {
+    applyServerTombstones({ deleted: [{ session_id: "del-1", deleted_at: 3, agent_type: "gemini", expired_at: 2 }] });
+    expect(deletedEntry("del-1")).toMatchObject({ deleted_at: 3, agent_type: "gemini", expired_at: 2 });
   });
 
   test("the tombstone survives a daemon restart, with no refresh in between", () => {
-    applyServerTombstones({ expired: [{ session_id: "exp-2" }], deleted: [{ session_id: "del-2" }] });
+    applyServerTombstones({ deleted: [{ session_id: "del-2" }] });
     forgetTombstoneCache();
-    expect(JSON.parse(fs.readFileSync(codecastPath("temporary-tombstones.json"), "utf8")).expired["exp-2"]).toBeDefined();
-    expect(isTombstoned("exp-2")).toBe(true);
-    expect(isTombstoned("del-2")).toBe(true);
+    expect(JSON.parse(fs.readFileSync(codecastPath("temporary-tombstones.json"), "utf8")).deleted["del-2"]).toBeDefined();
+    expect(isDeletedTombstone("del-2")).toBe(true);
   });
 
   test("an unreadable file is an empty list, not a crash", () => {
     fs.writeFileSync(codecastPath("temporary-tombstones.json"), "{ not json");
     forgetTombstoneCache();
-    expect(isTombstoned("anything")).toBe(false);
+    expect(isDeletedTombstone("anything")).toBe(false);
   });
 
-  test("a session kept during its grace day syncs again, after the hold", () => {
-    applyServerTombstones({ expired: [{ session_id: "kept-1" }], deleted: [] }, 1_000);
-    applyServerTombstones({ expired: [], deleted: [] }, 2_000);
-    expect(isTombstoned("kept-1")).toBe(true);
-    applyServerTombstones({ expired: [], deleted: [] }, 2_000 + ABSENT_HOLD_MS);
-    expect(isTombstoned("kept-1")).toBe(false);
-  });
-
-  test("an expired session the server lists again keeps its tombstone and restarts the hold", () => {
-    applyServerTombstones({ expired: [{ session_id: "back-1" }], deleted: [] }, 1_000);
-    applyServerTombstones({ expired: [], deleted: [] }, 2_000);
-    applyServerTombstones({ expired: [{ session_id: "back-1" }], deleted: [] }, 3_000);
-    applyServerTombstones({ expired: [], deleted: [] }, 3_000 + ABSENT_HOLD_MS - 1);
-    expect(isTombstoned("back-1")).toBe(true);
-  });
-
-  test("a deleted tombstone is never dropped, and moving from expired to deleted keeps it tombstoned", () => {
-    applyServerTombstones({ expired: [{ session_id: "move-1" }], deleted: [] }, 1_000);
-    applyServerTombstones({ expired: [], deleted: [{ session_id: "move-1" }] }, 2_000);
-    applyServerTombstones({ expired: [], deleted: [] }, 2_000 + 10 * ABSENT_HOLD_MS);
-    expect(isTombstoned("move-1")).toBe(true);
-    expect(isDeletedTombstone("move-1")).toBe(true);
+  test("a file an older daemon wrote, with an expired list, gates nothing and loses the list on the next save", () => {
+    fs.writeFileSync(codecastPath("temporary-tombstones.json"), JSON.stringify({ version: 1, expired: { "old-exp": { delete_at: 1 } }, deleted: { "old-del": {} } }));
+    forgetTombstoneCache();
+    expect(isDeletedTombstone("old-exp")).toBe(false);
+    expect(isDeletedTombstone("old-del")).toBe(true);
+    applyServerTombstones({ deleted: [{ session_id: "old-del" }] });
+    expect(JSON.parse(fs.readFileSync(codecastPath("temporary-tombstones.json"), "utf8")).expired).toBeUndefined();
   });
 
   test("handled deleted sessions are not offered again, and the mark survives a restart", () => {
-    applyServerTombstones({ expired: [], deleted: [{ session_id: "h-1" }, { session_id: "h-2" }] });
+    applyServerTombstones({ deleted: [{ session_id: "h-1" }, { session_id: "h-2" }] });
     markHandled("h-1");
     forgetTombstoneCache();
     expect(unhandledDeleted()).toEqual(["h-2"]);
-    applyServerTombstones({ expired: [], deleted: [{ session_id: "h-1" }, { session_id: "h-2" }] });
+    applyServerTombstones({ deleted: [{ session_id: "h-1" }, { session_id: "h-2" }] });
     expect(unhandledDeleted()).toEqual(["h-2"]);
+  });
+
+  test("a handled entry the server no longer lists is dropped, an unhandled one stays", () => {
+    applyServerTombstones({ deleted: [{ session_id: "gone-1" }, { session_id: "gone-2" }, { session_id: "kept-1" }] });
+    markHandled("gone-1");
+    applyServerTombstones({ deleted: [{ session_id: "kept-1" }] });
+    expect(deletedEntry("gone-1")).toBeUndefined();
+    expect(deletedEntry("gone-2")).toBeDefined();
+    expect(isDeletedTombstone("kept-1")).toBe(true);
+  });
+
+  test("an id an agent held goes behind the ones not yet tried", () => {
+    applyServerTombstones({ deleted: ["a", "b", "c"].map((session_id) => ({ session_id })) });
+    markBusy("a", 100);
+    markBusy("b", 50);
+    expect(unhandledDeleted()).toEqual(["c", "b", "a"]);
   });
 });

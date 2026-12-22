@@ -2,8 +2,8 @@
 // and at the hard delete remove the session's local files.
 //
 // `maintainTemporaryCleanup` runs on a timer the daemon already has. One run reads
-// the person's whole list (expired sessions with every id they held, and deleted
-// ones), saves it where the transcript gate and a restarted daemon find it
+// the person's whole list of deleted sessions (every id each held; expired ones are
+// not read, the server handles their writes), saves it where the transcript gate and a restarted daemon find it
 // (temporaryTombstones.ts), and then deals with each deleted session's local files
 // (temporaryLocalFiles.ts). What was deleted and what was left is written to
 // temporary-cleanup.log in the codecast dir. That log stays on this machine: nothing
@@ -12,7 +12,8 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { codecastPath } from "./codecastDir.js";
-import { applyServerTombstones, markHandled, unhandledDeleted, type ServerTombstones } from "./temporaryTombstones.js";
+import { applyServerTombstones, deletedEntry, markBusy, markHandled, unhandledDeleted, type ServerTombstones } from "./temporaryTombstones.js";
+import { createIsRunning } from "./temporaryLiveness.js";
 import { createRemover, type FileDeps, type Outcome } from "./temporaryLocalFiles.js";
 
 interface Page extends ServerTombstones {
@@ -20,7 +21,7 @@ interface Page extends ServerTombstones {
 }
 
 export interface CleanupDeps {
-  /** One page of the server's list; `null` asks for the first. Throws when the server cannot answer. */
+  /** One page of the server's list, from the cursor given. Throws when the server cannot answer. */
   fetchPage: (cursor: string | null) => Promise<Page>;
   files: FileDeps;
   log: (line: string) => void;
@@ -37,6 +38,8 @@ export interface CleanupResult {
 }
 
 const MAX_PAGES = 200;
+/** The server lists expired sessions first, then deleted ones: start at the deleted. */
+const FIRST_CURSOR = JSON.stringify({ source: "deleted", cursor: null });
 const MAX_SESSIONS_PER_RUN = 25;
 const LOG_FILE = "temporary-cleanup.log";
 const LOG_LIMIT_BYTES = 200 * 1024;
@@ -50,11 +53,10 @@ function describe(id: string, outcome: Outcome): string {
 }
 
 async function readAll(fetchPage: CleanupDeps["fetchPage"]): Promise<ServerTombstones> {
-  const all: ServerTombstones = { expired: [], deleted: [] };
-  let cursor: string | null = null;
+  const all: ServerTombstones = { deleted: [] };
+  let cursor: string | null = FIRST_CURSOR;
   for (let i = 0; i < MAX_PAGES; i++) {
     const page: Page = await fetchPage(cursor);
-    all.expired.push(...page.expired);
     all.deleted.push(...page.deleted);
     if (!page.next) return all;
     cursor = page.next;
@@ -65,7 +67,7 @@ async function readAll(fetchPage: CleanupDeps["fetchPage"]): Promise<ServerTombs
 export async function runTemporaryCleanup(deps: CleanupDeps): Promise<CleanupResult> {
   const result: CleanupResult = { refreshed: false, deleted: 0, left: 0, waiting: 0 };
   try {
-    applyServerTombstones(await readAll(deps.fetchPage), (deps.now ?? Date.now)());
+    applyServerTombstones(await readAll(deps.fetchPage));
     result.refreshed = true;
   } catch (err) {
     // The saved list still holds; files of sessions it already calls deleted are dealt with below.
@@ -76,15 +78,17 @@ export async function runTemporaryCleanup(deps: CleanupDeps): Promise<CleanupRes
 
   const remover = createRemover(deps.files);
   for (const id of unhandledDeleted().slice(0, MAX_SESSIONS_PER_RUN)) {
-    const outcomes = await remover.remove(id);
+    const outcomes = await remover.remove(id, deletedEntry(id));
     if (!outcomes.length) deps.log(`no local file found for deleted session ${id}`);
     for (const outcome of outcomes) {
       deps.log(describe(id, outcome));
       if (outcome.action === "deleted") result.deleted++;
       else if (outcome.action !== "busy") result.left++;
     }
-    if (outcomes.some((o) => o.action === "busy")) result.waiting++;
-    else markHandled(id, (deps.now ?? Date.now)());
+    if (outcomes.some((o) => o.action === "busy")) {
+      result.waiting++;
+      markBusy(id, (deps.now ?? Date.now)());
+    } else markHandled(id, (deps.now ?? Date.now)());
   }
   return result;
 }
@@ -118,6 +122,12 @@ export async function realCleanupDeps(): Promise<CleanupDeps> {
     import("./remote/convexClient.js"),
     import("./proc.js"),
   ]);
+  const { registeredOpencodeStores, opencodeDbPath } = await import("./opencodeStorage.js");
+  const isRunning = createIsRunning({
+    claudeAlive: (id) => claudeConfigDirs().some((dir) => claudeSessionProcessAlive(path.join(dir, "sessions"), id)),
+    psLines,
+    codexRegistryFile: () => codecastPath("app-server-threads.json"),
+  });
   return {
     fetchPage: async (cursor) => {
       const { client, token } = await convexClient({ timeoutMs: 30_000 });
@@ -126,8 +136,8 @@ export async function realCleanupDeps(): Promise<CleanupDeps> {
     files: {
       claudeConfigDirs: () => claudeConfigDirs(),
       codexHome: () => machineCodexHome(),
-      isRunning: async (id) =>
-        claudeConfigDirs().some((dir) => claudeSessionProcessAlive(path.join(dir, "sessions"), id)) || (await psLines()).includes(id),
+      isRunning,
+      opencodeStores: () => [{ path: opencodeDbPath(), profile: null }, ...registeredOpencodeStores().map(([dbPath, profile]) => ({ path: dbPath, profile }))],
       runAgent: async (command, args) => {
         if (!proc.whichBin(command)) throw Object.assign(new Error("not installed"), { code: "ENOENT" });
         try {

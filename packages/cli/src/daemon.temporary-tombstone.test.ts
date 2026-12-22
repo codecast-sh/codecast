@@ -1,5 +1,6 @@
-// A session the server expired or deleted is not synced up again, however often the agent's files are re-scanned,
-// and the tombstone holds after a daemon restart. Driven through the passes every watcher, the watchdog and a retry use.
+// A session the server hard-deleted is not synced up again, however often the agent's files are re-scanned, and the
+// tombstone holds after a daemon restart. A session it only expired is synced as ever: the server hides what arrives and
+// revives the session on a write newer than the expiry. Driven through the passes every watcher, the watchdog and a retry use.
 
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import * as fs from "node:fs";
@@ -14,6 +15,7 @@ import { codecastPath } from "./codecastDir.js";
 import { isolateCodecastDir } from "./test-helpers/codecastDir.js";
 import { strictStub } from "./test-helpers/strictStub.js";
 import { applyServerTombstones, forgetTombstoneCache } from "./temporaryTombstones.js";
+import { runTemporaryCleanup } from "./temporaryCleanup.js";
 
 const isolated = isolateCodecastDir("temporary-tombstone-daemon-");
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "temporary-tombstone-daemon-"));
@@ -82,10 +84,30 @@ test("a session nobody tombstoned syncs as before", async () => {
   expect(calls).toContain("createConversation");
 });
 
+/** One cleanup run against a server that lists these ids as expired, the way the real list does before its deleted part. */
+async function cleanupListing(expired: string[], deleted: string[] = []): Promise<void> {
+  await runTemporaryCleanup({
+    fetchPage: async (cursor) => cursor && JSON.parse(cursor).source === "deleted"
+      ? { expired: [], deleted: deleted.map((session_id) => ({ session_id })), next: null }
+      : { expired: expired.map((session_id) => ({ session_id, delete_at: 1 })), deleted: [], next: JSON.stringify({ source: "deleted", cursor: null }) },
+    files: { claudeConfigDirs: () => [path.join(scratch, "no-claude")], codexHome: () => path.join(scratch, "no-codex"), isRunning: () => false },
+    log: () => {},
+  });
+}
+
 for (const [name, make] of [["Claude", claudeSession], ["Codex", codexSession]] as const) {
-  test(`an expired ${name} session is skipped on every re-scan, its file untouched and its position unmoved`, async () => {
+  test(`an expired ${name} session still syncs on a re-scan: the server hides it, and revives it on newer work`, async () => {
     const s = make();
-    applyServerTombstones({ expired: [{ session_id: s.sessionId, delete_at: 1 }], deleted: [] });
+    await cleanupListing([s.sessionId]);
+    const { syncService, calls } = recordingServer();
+    await s.pass(syncService);
+    expect(calls).toContain("createConversation");
+    expect(getPosition(s.file)).toBeGreaterThan(0);
+  });
+
+  test(`a deleted ${name} session is skipped on every re-scan, its file untouched and its position unmoved`, async () => {
+    const s = make();
+    applyServerTombstones({ deleted: [{ session_id: s.sessionId, deleted_at: 1 }] });
     const before = fs.readFileSync(s.file, "utf8");
     const { syncService, calls } = recordingServer();
     for (let rescan = 0; rescan < 3; rescan++) await s.pass(syncService);
@@ -96,7 +118,7 @@ for (const [name, make] of [["Claude", claudeSession], ["Codex", codexSession]] 
 
   test(`the tombstone of a ${name} session holds after a daemon restart`, async () => {
     const s = make();
-    applyServerTombstones({ expired: [], deleted: [{ session_id: s.sessionId }] });
+    applyServerTombstones({ deleted: [{ session_id: s.sessionId }] });
     forgetTombstoneCache();
     const { syncService, calls } = recordingServer();
     await s.pass(syncService);
@@ -107,26 +129,16 @@ for (const [name, make] of [["Claude", claudeSession], ["Codex", codexSession]] 
 test("an id the session held earlier is skipped too", async () => {
   const s = claudeSession();
   // The server lists the stub, the middle id and the current one as separate rows of one session.
-  applyServerTombstones({ expired: [{ session_id: "stub-id" }, { session_id: s.sessionId }, { session_id: "latest-id" }], deleted: [] });
+  applyServerTombstones({ deleted: [{ session_id: "stub-id" }, { session_id: s.sessionId }, { session_id: "latest-id" }] });
   const { syncService, calls } = recordingServer();
   await s.pass(syncService);
   expect(calls).toEqual([]);
 });
 
-test("a session kept during its grace day syncs again once its tombstone is gone", async () => {
-  const s = claudeSession();
-  applyServerTombstones({ expired: [{ session_id: s.sessionId }], deleted: [] }, 1_000);
-  applyServerTombstones({ expired: [], deleted: [] }, 2_000);
-  applyServerTombstones({ expired: [], deleted: [] }, 2_000 + 7 * 60 * 60 * 1000);
-  const { syncService, calls } = recordingServer();
-  await s.pass(syncService);
-  expect(calls).toContain("createConversation");
-});
-
 test("a tombstone on one session leaves another session's sync alone", async () => {
   const gone = claudeSession();
   const other = claudeSession();
-  applyServerTombstones({ expired: [{ session_id: gone.sessionId }], deleted: [] });
+  applyServerTombstones({ deleted: [{ session_id: gone.sessionId }] });
   const { syncService, calls } = recordingServer();
   await other.pass(syncService);
   expect(calls).toContain("createConversation");

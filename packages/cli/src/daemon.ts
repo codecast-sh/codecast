@@ -11245,7 +11245,7 @@ async function runTranscriptPass(sessionId: string, file: string, run: () => Pro
     transcriptRetries.delete(sessionId);
     try {
       await pruneAcceptedTranscript(file);
-      if (!(await import("./temporaryTombstones.js").then((m) => m.isTombstoned(sessionId)))) await run();
+      if (!(await import("./temporaryTombstones.js").then((m) => m.isDeletedTombstone(sessionId)))) await run();
       if (transcriptRetries.has(sessionId)) throw new TranscriptIngestRetry(`Transcript ${sessionId} retains unread data`);
     } finally { transcriptRetries.delete(sessionId); }
   }));
