@@ -175,31 +175,33 @@ function buildOutline(flow: Graph, stations: FlowStations, segmentWords: Segment
     };
     return e.condition.split(/\s+or\s+/i).some((alt) => alt.split(/\s+and\s+/i).every(settled));
   };
-  const noteEnd = (toId: string, from: string, when: string | null, station = false) => {
+  // An end records its stages by id: a stage's name on the page is settled last (a one-step segment's, or one two stages
+  // share), and is put in then.
+  const noteEnd = (toId: string, fromId: string, when: string | null, station = false) => {
     const n = byId.get(toId);
     if (station) endStations.add(toId);
     // A segment's exit its flow routes on is said by where it goes, on the segment's stage; only a final one is an end.
     // So is a step whose only way on is such an exit (Land's Does not fit main, inside Change).
     const routesOn = (id: string) => !!byId.get(id)?.segment_exit && flow.edges.some((e) => e.from === id && alwaysTaken(e));
-    if (routesOn(toId) || (n?.type !== "exit" && flow.edges.some((e) => e.from === toId && routesOn(e.to)))) return;
+    if (routesOn(toId) || (n?.type !== "exit" && flow.edges.some((e) => e.from === toId && alwaysTaken(e) && routesOn(e.to)))) return;
     const label = n?.label ?? toId;
     const stops = (id: string) => !!byId.get(id)?.stop || byId.get(id)?.segment_exit === "stop";
     const stop = station ? flow.edges.some((e) => segmentTopOf(e.from) === toId && stops(segmentTopOf(e.to))) || !flow.edges.some((e) => segmentTopOf(e.from) === toId && byId.get(segmentTopOf(e.to))?.label === endLabel) : stops(toId);
     const e = ends.get(label) ?? { label, stop, machine: !!n?.machine, from: [], when: [] };
-    if (!e.from.includes(from)) e.from.push(from);
+    if (!e.from.includes(fromId)) e.from.push(fromId);
     if (when && when !== "otherwise" && !label.toLowerCase().includes(when.toLowerCase()) && !e.when.includes(when)) e.when.push(when);
     ends.set(label, e);
   };
 
   // A failure sent to the end a passing run reaches (the line's Ship, "not merged", into Exit) is an end of its own.
   const failsInto = (e: FlowEdgeIn | undefined) => !!e && byId.get(segmentTopOf(e.to))?.label === endLabel && /\boutcome\s*=\s*failure\b/.test(e.condition ?? "");
-  const noteFailures = (id: string, from: string) => {
+  const noteFailures = (id: string, fromId: string) => {
     for (const e of flow.edges) {
       if (segmentTopOf(e.from) !== id || !failsInto(e)) continue;
       const said = endWhen(e) ?? "failed";
       const label = said.charAt(0).toUpperCase() + said.slice(1);
       const end = ends.get(label) ?? { label, stop: true, machine: false, from: [], when: [] };
-      if (!end.from.includes(from)) end.from.push(from);
+      if (!end.from.includes(fromId)) end.from.push(fromId);
       ends.set(label, end);
     }
   };
@@ -217,7 +219,7 @@ function buildOutline(flow: Graph, stations: FlowStations, segmentWords: Segment
   };
 
   /** A station's routes at the top of the flow, but its way on along the passing path. */
-  const topRoutes = (s: FlowStation, into: OutlineRoute[], label: string) => {
+  const topRoutes = (s: FlowStation, into: OutlineRoute[], stageId: string) => {
     // A station said as an end has no routes of its own to say.
     if (endStations.has(s.id)) return;
     const from = s.kind === "parallel" ? joinOf(s) ?? s.id : s.id;
@@ -229,7 +231,7 @@ function buildOutline(flow: Graph, stations: FlowStations, segmentWords: Segment
       const when = words(from, n.toId, n.when);
       const edge = flow.edges.find((x) => segmentTopOf(x.from) === from && segmentTopOf(x.to) === n.toId && edgeWhen(x) === n.when);
       if (target?.type === "exit") {
-        if (!failsInto(edge)) noteEnd(n.toId, label, n.when ? endWhen(edge) : "otherwise");
+        if (!failsInto(edge)) noteEnd(n.toId, stageId, n.when ? endWhen(edge) : "otherwise");
         continue;
       }
       if (stationById.get(n.toId)?.kind === "join" || optionGoes(edge)) continue;
@@ -239,7 +241,7 @@ function buildOutline(flow: Graph, stations: FlowStations, segmentWords: Segment
         endStations.add(n.toId);
         // Said by the end it leads to, unless that is the flow's own end: then the station is an outcome of its own.
         const one = exits.length === 1 && byId.get(exits[0])?.label !== endLabel;
-        noteEnd(one ? exits[0] : n.toId, label, n.when ? endWhen(edge) : "otherwise", !one);
+        noteEnd(one ? exits[0] : n.toId, stageId, n.when ? endWhen(edge) : "otherwise", !one);
         continue;
       }
       const back = target?.backend === "subject" || (mainAt.has(n.toId) && (at === undefined || mainAt.get(n.toId)! <= at));
@@ -248,23 +250,20 @@ function buildOutline(flow: Graph, stations: FlowStations, segmentWords: Segment
   };
 
   /** A step inside a segment or a fan-out, as the diagram drew it; `top` leaves its own routes to topRoutes. */
-  const stageOf = (step: DiagramStep, top = false, shownAs?: string): OutlineStage => {
+  const stageOf = (step: DiagramStep, top = false): OutlineStage => {
     const node = byId.get(step.id);
     // A segment of one step is that step, said by the segment's purpose: Union's drive is one session, named by what
     // it does there ("Drive the landing"); a segment of one command keeps the segment's own name.
     if (step.kind === "segment" && step.inner.length === 1 && !step.slot) {
-      let leaf = step.inner[0];
-      while (leaf.kind === "segment" && leaf.inner.length === 1 && !leaf.slot) leaf = leaf.inner[0];
-      const label = shownAs ?? (leaf.kind === "agent" ? leaf.label : step.label);
-      // The step's own ends and routes are recorded under the name the page shows it by.
-      const one = stageOf(step.inner[0], false, label);
-      if (!top) sideRoutes(step, label, one.routes);
+      const one = stageOf(step.inner[0]);
+      const label = one.kind === "agent" ? one.label : step.label;
+      if (!top) sideRoutes(step, one.id, one.routes);
       // At the top its routes are the flow's (topRoutes): its step's own leave the segment by the same exits.
       return { ...one, label, does: segmentPurpose(node, segmentWords) ?? one.does, ...(top ? { routes: [] } : {}) };
     }
     const s = plainStage(step.id, step.label, step.kind, node, step.slot?.does ?? null);
     s.inner = step.inner.map((x) => stageOf(x));
-    if (!top) sideRoutes(step, shownAs ?? s.label, s.routes);
+    if (!top) sideRoutes(step, s.id, s.routes);
     return s;
   };
 
@@ -287,10 +286,10 @@ function buildOutline(flow: Graph, stations: FlowStations, segmentWords: Segment
     || (stationById.get(id)?.kind === "join" && flow.edges.filter((e) => e.from === id).every((e) => segmentTopOf(e.to) === segmentTopOf(place)));
 
   /** A drawn step's side routes: ends into the one list, the rest onto the stage. */
-  function sideRoutes(step: DiagramStep, from: string, into: OutlineRoute[]) {
+  function sideRoutes(step: DiagramStep, fromId: string, into: OutlineRoute[]) {
     for (const r of step.side) {
       const edge = flow.edges.find((e) => e.to === r.toId && inStep(step.id, e.from)) ?? flow.edges.find((e) => inStep(step.id, e.from) && segmentTopOf(e.to) === segmentTopOf(r.toId));
-      if (!r.leadsTo) { if (!failsInto(edge)) noteEnd(r.toId, from, edge?.condition || edge?.label ? endWhen(edge) : "otherwise"); continue; }
+      if (!r.leadsTo) { if (!failsInto(edge)) noteEnd(r.toId, fromId, edge?.condition || edge?.label ? endWhen(edge) : "otherwise"); continue; }
       // A fan-out's branch goes on to the same place whether it passes or fails: that is the fan-out's way on, no choice.
       if (branchOf.has(step.id) && flow.edges.filter((e) => inStep(step.id, e.from) && !inStep(step.id, e.to)).every((e) => leadsOnlyTo(e.to, r.toId))) continue;
       addRoute(into, { when: edge && r.outcome === (edgeWords(edge) ?? "otherwise") ? takes(edge) : r.outcome, to: r.leadsTo, toId: r.toId, back: r.tone === "back" });
@@ -300,12 +299,12 @@ function buildOutline(flow: Graph, stations: FlowStations, segmentWords: Segment
   /** A segment's stops the flow sends on only in some cases (Land's Not merged, for a red CI alone): in every other the
    *  run ends there, so each is an end as well. The diagram draws the way on; these are said here. */
   const noteStops = (id: string, stage: OutlineStage) => {
-    const shownFrom = (at: string, ss: OutlineStage[]): string | undefined => { for (const x of ss) { const y = x.id === at ? x.label : shownFrom(at, x.inner); if (y) return y; } return undefined; };
+    const drawn = (at: string, ss: OutlineStage[]): boolean => ss.some((x) => x.id === at || drawn(at, x.inner));
     for (const n of flow.nodes) {
       if (n.segment_exit !== "stop" || segmentTopOf(n.id) !== id || n.id === id) continue;
       const outs = flow.edges.filter((e) => e.from === n.id);
       if (!outs.length || outs.some(alwaysTaken)) continue;
-      for (const e of flow.edges) if (e.to === n.id) noteEnd(n.id, shownFrom(e.from, [stage]) ?? stage.label, endWhen(e));
+      for (const e of flow.edges) if (e.to === n.id) noteEnd(n.id, drawn(e.from, [stage]) ? e.from : stage.id, endWhen(e));
     }
   };
 
@@ -314,8 +313,8 @@ function buildOutline(flow: Graph, stations: FlowStations, segmentWords: Segment
     const stage = step ? stageOf(step, true) : plainStage(s.id, s.label, s.kind, byId.get(s.id), s.slot?.does ?? null);
     // A fan-out the diagram did not draw as a step (one a hub sends work to) still reads as its branches.
     if (!step && s.kind === "parallel") stage.inner = s.next.map((n) => { const b = stationById.get(n.toId); return plainStage(n.toId, b?.label ?? n.to, b?.kind ?? "agent", byId.get(n.toId), null); });
-    topRoutes(s, stage.routes, stage.label);
-    noteFailures(s.kind === "parallel" ? joinOf(s) ?? s.id : s.id, stage.label);
+    topRoutes(s, stage.routes, stage.id);
+    noteFailures(s.kind === "parallel" ? joinOf(s) ?? s.id : s.id, stage.id);
     noteStops(s.id, stage);
     return stage;
   };
@@ -417,6 +416,8 @@ function buildOutline(flow: Graph, stations: FlowStations, segmentWords: Segment
   // The ends in the order a reader meets the stages that reach them.
   const seenAt = new Map<string, number>();
   flat(all).forEach((x, i) => { if (!seenAt.has(x.label)) seenAt.set(x.label, i); });
+  const nameOf = new Map(flat(all).map((x) => [x.id, x.label]));
+  for (const e of ends.values()) e.from = [...new Set(e.from.map((id) => nameOf.get(id) ?? byId.get(id)?.label ?? id))];
   const firstFrom = (e: OutlineEnd) => Math.min(...e.from.map((f) => seenAt.get(f) ?? Infinity));
   for (const e of ends.values()) e.from.sort((a, b) => (seenAt.get(a) ?? Infinity) - (seenAt.get(b) ?? Infinity));
   return { stages, aside: ordered, ways, end: endLabel, ends: [...ends.values()].sort((a, b) => firstFrom(a) - firstFrom(b)), rules: rulesOf(all, detail) };

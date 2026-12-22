@@ -269,7 +269,8 @@ function innerSteps(nodes: ReadonlyArray<FlowNodeIn>, edges: ReadonlyArray<FlowE
     inner.push({ ...n, id: strip(n.id), type: n.segment_exit && n.segment === seg ? "exit" : n.type, ...(n.segment_exit === "stop" ? { segment_exit: "stop" } : {}) });
   }
   const innerEdges = edges.filter((e) => (e.from === seg || e.from.startsWith(p)) && e.to.startsWith(p)).map((e) => ({ ...e, from: strip(e.from), to: strip(e.to) }));
-  return diagramOf(inner, innerEdges, p).steps.map((s) => ({ ...s, id: prefix + s.id }));
+  // Every id in it, its own segments' steps and routes too, carries the whole way down from the flow.
+  return diagramOf(inner, innerEdges, prefix + p).steps;
 }
 
 function dedupe(routes: SideRoute[]): SideRoute[] {
