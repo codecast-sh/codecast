@@ -21763,10 +21763,12 @@ export async function runHeartbeatFlush(): Promise<void> {
     });
     try {
       const answer = await sync.heartbeatManagedSessionsBatch(payload);
-      const disowned = strikeUnknownBeats(unknownBeatStrikes, payload.map((p) => p.session_id), answer?.unknown)
-        // A parked session's row is this daemon's to restore, never to forget.
-        .filter((id) => !hibernatedSessions.has(id));
-      for (const id of disowned) stopManagedSessionHeartbeat(id);
+      const disowned = strikeUnknownBeats(unknownBeatStrikes, payload.map((p) => p.session_id), answer?.unknown);
+      for (const id of disowned) {
+        // The server retires the row of a parked session that is finished; the next message resumes it.
+        if (hibernatedSessions.has(id)) forgetHibernationPark(id);
+        stopManagedSessionHeartbeat(id);
+      }
       if (disowned.length > 0) log(`[HEARTBEAT-FLUSH] stopped beating ${disowned.length} session(s) the server has no row for`);
     } catch (err) {
       // A failed send leaves every session in the batch reading as stopped on
@@ -23824,9 +23826,9 @@ export function trackSessionPaneForTests(
 }
 
 /** Test seam: what the daemon believes about one session's pane. `beating` is
- *  the load-bearing one — the server keeps a parked session's row (the stale
- *  reap skips hibernated rows), but a run wake on it counts only while it
- *  beats, so one that stops beating files under Needs You. */
+ *  the load-bearing one — the server keeps the row of a park that still waits
+ *  on something, but a run wake on it counts only while it beats, so one that
+ *  stops beating files under Needs You. */
 export function sessionParkStateForTests(sessionId: string): {
   parked: boolean;
   beating: boolean;

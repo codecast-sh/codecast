@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { makeFakeDb } from "./testDb";
-import { performListActiveSessions } from "./managedSessionsList";
+import { DETAILED_ROWS, LISTED_ROWS, performListActiveSessions } from "./managedSessionsList";
 
 // The /sessions page is the PROCESS/TMUX view, not the inbox. It used to drop
 // every killed row, so killing a session from that page made it vanish
@@ -92,5 +92,34 @@ describe("listActiveSessions surfaces killed rows", () => {
     ]);
     const rows = await performListActiveSessions({ db } as any, OTHER as any);
     expect(rows).toHaveLength(0);
+  });
+});
+
+// Convex fails a query past 4,096 calls: on 2026-12-20 an account with 3,466
+// live rows, nearly all parked, could not open /sessions or /resources.
+describe("listActiveSessions on an account with thousands of sessions", () => {
+  const many = (status: string, count: number, prefix: string) => Array.from({ length: count }, (_, i) => ({
+    _id: `${prefix}${i}`, session_id: `${prefix}s${i}`, conversation_id: `${prefix}c${i}`, user_id: USER, pid: 1,
+    started_at: 1, last_heartbeat: Date.now() - i, agent_status: status, ...(status === "hibernated" ? { hibernated_at: Date.now() - i } : {}),
+  }));
+  async function list(rows: any[]) {
+    const db = makeFakeDb({ managed_sessions: rows, conversations: rows.map((r) => ({ _id: r.conversation_id, user_id: USER, title: r._id })), session_metrics: [], session_insights: [] });
+    let calls = 0;
+    const counted = { get: (id: any) => { calls++; return db.get(id); }, query: (t: any) => { calls++; return db.query(t); } };
+    return { listed: await performListActiveSessions({ db: counted } as any, USER as any), calls: () => calls };
+  }
+
+  test("parked rows cost one call each, and running ones come first", async () => {
+    const { listed, calls } = await list([...many("hibernated", 5_000, "p"), ...many("working", 20, "w")]);
+    expect(listed).toHaveLength(LISTED_ROWS);
+    expect(listed.filter((r: any) => r.agent_status === "working")).toHaveLength(20);
+    expect(listed.every((r: any) => r.conversation_title)).toBe(true);
+    expect(calls()).toBeLessThan(LISTED_ROWS + 100);
+  });
+
+  test("thousands of running rows stay under the limit", async () => {
+    const { listed, calls } = await list(many("working", 3_000, "w"));
+    expect(listed).toHaveLength(LISTED_ROWS);
+    expect(calls()).toBe(2 + LISTED_ROWS + 2 * DETAILED_ROWS);
   });
 });
