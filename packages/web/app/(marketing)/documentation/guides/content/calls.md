@@ -35,7 +35,7 @@ The bottom row has **Mute**, the camera, **Share your screen**, the button to ri
 
 ## Transcripts and the digest
 
-Every huddle is transcribed unless someone in it turns that off. The **transcribing · on** switch at the top of the thread belongs to the room, and anyone in it can flip it. The speaker on each line is never guessed: each person's microphone is transcribed on its own, so a line belongs to whoever spoke it.
+Every huddle is transcribed unless someone in it turns that off. The **transcribing · on** switch at the top of the thread belongs to the room, and anyone in it can flip it. The speaker on each line is never guessed: each person's microphone is transcribed on its own, so a line belongs to whoever spoke it. If live transcription never started and the huddle was recorded, its words are read from the recording once it ends; everyone shares one track there, so those lines say **Unidentified speaker**.
 
 When the huddle ends, a digest lands where it was held: a message in the channel or DM with the title, the length, who spoke, a summary and the action items, with the transcript a click away. A very short huddle keeps its words instead of a summary.
 

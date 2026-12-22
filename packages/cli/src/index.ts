@@ -10999,12 +10999,11 @@ program
         : example ? ` ${c.dim}(a frame: cast call snap ${example})${c.reset}` : "";
       console.log(`${c.dim}video:${c.reset} ${snapLib.describeSpansByLine(video, allSegs)}${hint}`);
     }
-    if (call.summary) {
-      console.log(`\n${call.summary}`);
-    } else if (!live) {
-      const { huddleSummaryFallback } = await import("@codecast/shared/contracts");
-      console.log(`\n${c.dim}${huddleSummaryFallback(call.summary_status, allSegs.length > 0)}${c.reset}`);
-    }
+    const { huddleSummaryFallback, isRecRoomKey, recordedWordsLine } = await import("@codecast/shared/contracts");
+    const words = isRecRoomKey(call.room_key) ? null : recordedWordsLine(call);
+    if (words) console.log(`\n${c.dim}${words}${call.transcribe_error ? ` (${call.transcribe_error})` : ""}${c.reset}`);
+    if (call.summary) console.log(`\n${call.summary}`);
+    else if (!live && !words) console.log(`\n${c.dim}${huddleSummaryFallback(call.summary_status, allSegs.length > 0)}${c.reset}`);
     if ((call.action_items || []).length > 0) console.log(`\n${c.bold}Action items${c.reset}\n${call.action_items.map((a: string, i: number) => `  ${i + 1}. ${a}`).join("\n")}`);
     if (call.notes) console.log(`\n${c.bold}Full notes${c.reset}\n${(await import("@codecast/shared/contracts/callNotes")).formatCallNotes(call.notes, handle)}`);
     else if (call.notes_status === "pending") console.log(`\n${c.dim}(full notes pending)${c.reset}`);

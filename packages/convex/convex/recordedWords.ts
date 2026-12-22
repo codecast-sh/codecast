@@ -138,9 +138,10 @@ export const read = internalAction({
         turn,
         // The transcriber writes words over silence. Only a line with sound
         // under it is one somebody said.
-        lines: heard
-          .filter((l) => piece!.audible(l.t0, l.t1))
-          .map((l) => ({ text: l.text, t0: Math.max(0, offset + piece!.at(l.t0)), t1: Math.max(0, offset + piece!.at(l.t1)) })),
+        lines: heard.flatMap((l) => {
+          const said = piece!.heard(l.t0, l.t1);
+          return said ? [{ text: l.text, t0: Math.max(0, offset + said.t0), t1: Math.max(0, offset + said.t1) }] : [];
+        }),
         frame: piece?.next ?? null,
         requested_at,
       });

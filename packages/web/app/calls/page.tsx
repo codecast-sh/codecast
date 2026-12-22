@@ -24,7 +24,7 @@ import { DocTypeMark } from "../../components/docs/DocTypeMark";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { ShareControl } from "../../components/ShareControl";
 import { KeyCap } from "../../components/KeyCap";
-import { hasVoiceSpeakers, isCallLive, policyTeamOf } from "@codecast/shared/contracts";
+import { hasVoiceSpeakers, isCallLive, policyTeamOf, recordedWordsLine } from "@codecast/shared/contracts";
 import { SpeakerAttribution, SpeakerStrip } from "../../components/calls/SpeakerAttribution";
 import { useNamedSegments } from "../../components/calls/speakerRoster";
 import { GuestInvite } from "../../components/calls/GuestDoor";
@@ -175,7 +175,8 @@ function CallListRow({ call, selected, place, below }: { call: any; selected: bo
   const filmingNow = useRoomRecordingOn(live && !recording ? call.room_key : null);
   const people: any[] = call.participants || [];
   // No lines and nothing was filmed: only typed lines keep it listed.
-  const silent = !recording && !meeting && !live && !filmed && people.length === 0;
+  const wordsLine = recording ? null : recordedWordsLine(call);
+  const silent = !recording && !meeting && !live && !filmed && !wordsLine && people.length === 0;
   // A string out of the selector, so the row re-renders only when the name
   // itself changes, not on every write to the collections it reads.
   const title = useInboxStore((s) =>
@@ -248,7 +249,7 @@ function CallListRow({ call, selected, place, below }: { call: any; selected: bo
           <>
           {/* What a filmed call holds, said on the line itself, so a call
               filmed with no transcript still says what it is. */}
-          {filmed && <span className="shrink-0 text-meta text-sol-text-muted">{people.length > 0 ? "video ·" : "video, no transcript"}</span>}
+          {(filmed || wordsLine) && <span className={`${wordsLine ? "min-w-0 truncate" : "shrink-0"} text-meta text-sol-text-muted`}>{people.length > 0 ? "video ·" : wordsLine ?? (call.last_seq > 0 ? "video" : "video, no transcript")}</span>}
           <span className="min-w-0 truncate text-meta">
             {people.map((p: any, i: number) => (
               <span key={p.id} className={speakerColor(p.id)}>
