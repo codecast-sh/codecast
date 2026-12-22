@@ -14,11 +14,12 @@
 // decision's detail row; the step is read from the run the card pauses.
 
 import Link from "next/link";
-import { lazy, Suspense, useState } from "react";
+import { Suspense, useState } from "react";
 import { ArrowUpRight, ChevronDown, ChevronUp, GitBranch, MessageSquareQuote, Phone, ListTodo, Bot, User } from "lucide-react";
 import { originByline, originLine, type DecisionOrigin, type DecisionOriginHop, type DecisionOriginRaw } from "@codecast/shared/contracts/decisionOrigin";
 import { entityRoute } from "@codecast/shared/entities";
 import { useTrackedStore } from "../../store/inboxStore";
+import { lazyNamed } from "../../lib/lazyNamed";
 import { stepNext, useDecisionFlowPlace, useDecisionOrigin, type SourceDecision } from "../../lib/decisionSource";
 import { formatTimeAgo } from "../../lib/messageNavigator";
 import { runHref } from "../../lib/decisionLinks";
@@ -32,7 +33,7 @@ type Decision = SourceDecision;
 
 // Loaded when a line card shows it: it brings the line's finding readers, and the
 // command palette reaches this file at boot through the entity cards.
-const OriginTrail = lazy(() => import("../line/widgets/OriginTrail").then((m) => ({ default: m.OriginTrail })));
+const OriginTrail = lazyNamed(() => import("../line/widgets/OriginTrail"), "OriginTrail");
 
 /** The full source and step panel, for the decision's own page. */
 export function DecisionSource({ decision, className = "" }: { decision: Decision; className?: string }) {
