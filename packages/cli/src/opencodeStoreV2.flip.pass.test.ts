@@ -1,6 +1,6 @@
-// A session continued in 1.x after the 2.x import, and then back in 2.x, through the daemon's real sync pass. Messages
-// the person typed in 1.x are synced from the 1.x copy. When they return to 2.x the 2.x list lacks them, and they must
-// stay in the conversation (never deleted) without going out again. Rows are hand-built, not recorded.
+// A session continued in 1.x after the 2.x import, and then back in 2.x, through the daemon's real sync pass. The list
+// is the 2.x messages plus the 1.x ones made after the last message they share, so the messages typed in 1.x stay in it
+// when the person returns to 2.x, and none goes out twice. Rows are hand-built, not recorded.
 import { expect, test } from "bun:test";
 import { opencodePassHarness } from "./test-helpers/opencodePass.js";
 import { addV1Message, addV2Text, createV1Store, createV2Store, importV1Session, type TextMessage } from "./test-helpers/opencodeV2Store.js";
@@ -28,17 +28,18 @@ test("1.x, upgrade, back in 1.x, back in 2.x: each message goes out once and non
   await pass(id, s.syncService, cache);
   expect(await sent()).toEqual(["msg_b"]);
 
-  // The person goes back to 1.x and types there: the 1.x copy is the newer one.
+  // The person goes back to 1.x and types there: the list is the 2.x messages and what 1.x has after them.
   const in1x = [msg("msg_c", "user", 2000), msg("msg_d", "assistant", 2100)];
   for (const m of in1x) addV1Message(db, { ...m, session: id });
   await pass(id, s.syncService, cache);
   expect(await sent()).toEqual(["msg_b", "msg_c", "msg_d"]);
 
-  // Then to 2.x again. Its list lacks msg_c and msg_d, which stay where they were synced. Only the new ones go out.
+  // Then to 2.x again. Its tables lack msg_c and msg_d, and the list keeps them, so the last of them goes out as the
+  // boundary and then what is new.
   const in2x = [msg("msg_e", "user", 3000), msg("msg_f", "assistant", 3100)];
   in2x.forEach((m, i) => addV2Text(db, id, m, next + i));
   await pass(id, s.syncService, cache);
-  expect(await sent()).toEqual(["msg_b", "msg_e", "msg_f"]);
+  expect(await sent()).toEqual(["msg_d", "msg_e", "msg_f"]);
 
   // A pass with nothing new sends the last message again and nothing else.
   await pass(id, s.syncService, cache);

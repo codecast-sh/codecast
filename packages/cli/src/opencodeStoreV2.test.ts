@@ -275,12 +275,12 @@ describe("a file that holds both generations (point 2)", () => {
     db.close();
   });
 
-  test("with no watermark every session comes once, a session in both from the 2.x tables", () => {
+  test("with no watermark every session comes once, a session in both from both sets with the 2.x row for its title", () => {
     const { file, db } = upgradedStore();
     db.query("UPDATE session_v2 SET title = 'from v2' WHERE id = 'ses_up'").run();
     expect(queryOpencodeDelta(file, 0).sessionIds.sort()).toEqual(["ses_only1", "ses_up"]);
     const read = readOpencodeSession(db, "ses_up", { dbPath: file })!;
-    expect(read).toMatchObject({ source: "v2", title: "from v2" });
+    expect(read).toMatchObject({ source: "both", title: "from v2" });
     expect(readOpencodeSession(db, "ses_only1", { dbPath: file })).toMatchObject({ source: "v1", directory: "/o" });
     db.close();
     expect(parseTranscriptFor("opencode", assembleOpencodeSession("ses_only1", file)!)[0].content).toBe("only in the old tables");
@@ -642,7 +642,7 @@ describe("rows and files the read must not trust", () => {
     db.query("INSERT INTO message (id, session_id, time_created, time_updated, data) VALUES ('msg_bad', 'ses_m', 1, 1, '{not json')").run();
     addV2Session(db, { id: "ses_m" });
     addV2Message(db, { id: "msg_m", session: "ses_m", type: "user", seq: 0, data: { text: "still readable", time: { created: 1 } } });
-    expect(readOpencodeSession(db, "ses_m", { dbPath: file })?.source).toBe("v2");
+    expect(readOpencodeSession(db, "ses_m", { dbPath: file })?.source).toBe("both");
     db.close();
     expect(parseTranscriptFor("opencode", assembleOpencodeSession("ses_m", file)!).map((m) => m.content)).toEqual(["still readable"]);
   });

@@ -316,8 +316,9 @@ export function convertV2Rows(
 // ingest worker all come here, so the 2.x/1.x decision (opencodeStoreKind above) is
 // made in one place and on every call.
 //
-// A database holding both sets is an upgraded 1.x file: a session in `session_v2`
-// reads from the 2.x tables, a session only in `session` reads from the old ones.
+// A database holding both sets is an upgraded 1.x file. An imported session is in both, and the person may go on in
+// either version, so it reads from both (mergedSession below): the 2.x list, plus the 1.x messages made after the
+// newest message the two share. A session in one set reads from that set.
 // The 2.x import keeps a message's id and its time_updated, so an imported
 // session does not look changed to a poll that resumes from a saved watermark.
 
@@ -347,33 +348,22 @@ export function queryOpencodeStoreDelta(db: OpencodeSql, watermark: number, kind
   return { globalMax, sessionIds: changed.map((row: { sid: string }) => row.sid) };
 }
 
-// One statement for a store holding both sets: where the session is, and when its newest message was made in each
-// set. Every term is a seek on a primary key or on (session_id, time_created, id), 1.x and 2.x alike, so a session costs
-// the same however long it is.
-const BOTH_SETS_SQL =
-  "SELECT EXISTS(SELECT 1 FROM session_v2 WHERE id = ?) AS in_v2, EXISTS(SELECT 1 FROM session WHERE id = ?) AS in_v1, " +
-  "(SELECT MAX(time_created) FROM session_message WHERE session_id = ?) AS at_v2, (SELECT time_created FROM message WHERE session_id = ? AND CASE WHEN json_valid(data) THEN json_extract(data, '$.summary') IS NOT 1 ELSE 1 END ORDER BY time_created DESC, id DESC LIMIT 1) AS at_v1";
+/** Where a session is held: "both" for a session an upgraded file holds in each set, which reads as one merged list
+ *  (readOpencodeSession). null when neither holds it. The answer for every reader (poll, existence, directory, lists,
+ *  ingest), so they cannot disagree, and it asks only for the session's row in each set. */
+export type OpencodeSource = "v2" | "v1" | "both";
 
-/** Which table set holds a session, null when neither does. The answer for every reader (poll, existence, directory,
- *  lists, ingest), so they cannot disagree. A store with one set has one answer. In an upgraded file both hold an
- *  imported session, and the person may go on in either: the 2.x import keeps a message's id and times, so an
- *  untouched session reads the same in both and the answer is 2.x, and a copy that has a newer message is the one
- *  that was continued, so it is the one read. A 1.x summary message does not count: the import folds it into the
- *  compaction message, whose time is the prompt's, so it is newer in 1.x only because of how the import merged it. */
-export function opencodeSessionSource(db: OpencodeSql, sessionId: string, kind: OpencodeStoreKind = opencodeStoreKind(db)): "v2" | "v1" | null {
+export function opencodeSessionSource(db: OpencodeSql, sessionId: string, kind: OpencodeStoreKind = opencodeStoreKind(db)): OpencodeSource | null {
   if (kind === "neither") return null;
   if (kind !== "both") return db.query(`SELECT 1 FROM ${kind === "v2" ? V2_SESSIONS : V1_SESSIONS} WHERE id = ? LIMIT 1`).get(sessionId) != null ? kind : null;
-  const row = db.query(BOTH_SETS_SQL).get(sessionId, sessionId, sessionId, sessionId);
-  if (!row.in_v1 && !row.in_v2) return null;
-  if (!row.in_v1) return "v2";
-  if (!row.in_v2) return "v1";
-  return (row.at_v1 ?? -1) > (row.at_v2 ?? -1) ? "v1" : "v2";
+  const row = db.query("SELECT EXISTS(SELECT 1 FROM session_v2 WHERE id = ?) AS in_v2, EXISTS(SELECT 1 FROM session WHERE id = ?) AS in_v1").get(sessionId, sessionId);
+  return row.in_v2 && row.in_v1 ? "both" : row.in_v2 ? "v2" : row.in_v1 ? "v1" : null;
 }
 
 export function opencodeSessionDirectory(db: OpencodeSql, sessionId: string): string | null | undefined {
   const source = opencodeSessionSource(db, sessionId);
   if (source === null) return undefined;
-  return db.query(`SELECT directory FROM ${source === "v2" ? "session_v2" : "session"} WHERE id = ?`).get(sessionId)?.directory ?? undefined;
+  return db.query(`SELECT directory FROM ${source === "v1" ? "session" : "session_v2"} WHERE id = ?`).get(sessionId)?.directory ?? undefined;
 }
 
 /** The newest session ids across both table sets, newest first. */
@@ -388,7 +378,7 @@ export function listOpencodeSessionIds(db: OpencodeSql, limit: number): string[]
 }
 
 export interface OpencodeSessionRead {
-  source: "v2" | "v1";
+  source: OpencodeSource;
   directory: string | null;
   title: string | null;
   parentId?: string | null;
@@ -491,8 +481,62 @@ export function opencodeV2MessageId(db: OpencodeSql, sessionId: string, heldId: 
   return heldId.endsWith(FAILED_SUFFIX) ? heldId.slice(0, -FAILED_SUFFIX.length) : heldId;
 }
 
-/** One session as the `opencode export` JSON, from whichever table set holds it, or null when neither does. Throws
- *  OpencodeStoreUnreadableError for a database with neither set of tables. */
+// An imported session is in both sets, and the person may go on in either version, so a read takes both: the 2.x list,
+// plus the 1.x messages made after the newest message the two share. That cutoff is what keeps the rows the import
+// dropped (a failed compaction, a subagent turn) and the ones 2.x's undo removed from coming back, since they sit
+// before it. The cutoff is a seek: 1.x messages newest first, each probed in 2.x by its id, the first hit stops it, so
+// it costs what the person typed in 1.x since, however long the session is. With no message shared at all, nothing
+// older than 1.x's first message can be hidden by it, and every 1.x message counts (the import dropped them all, or 2.x
+// removed them all and 1.x went on). Ties in time keep one order: 2.x first, then 1.x by id.
+const SHARED_CUT_SQL = "SELECT m.id, m.time_created FROM message m WHERE m.session_id = ? AND EXISTS (SELECT 1 FROM session_message s WHERE s.id = m.id) ORDER BY m.time_created DESC, m.id DESC LIMIT 1";
+const ONE_X_AFTER_SQL = "SELECT id, time_created, data FROM message WHERE session_id = ? AND (time_created, id) > (?, ?) ORDER BY time_created, id";
+const ONE_X_ALL_SQL = "SELECT id, time_created, data FROM message WHERE session_id = ? ORDER BY time_created, id";
+const PART_CHUNK = 400;
+
+interface OneXRow { id: string; time_created: number; data: string }
+
+function oneXAfterShared(db: OpencodeSql, sessionId: string, compactions: ReadonlySet<string>, opts: OpencodeReadOptions, used: number): { messages: OneXRow[]; parts: { message_id: string; id: string; data: string }[] } {
+  const cut = db.query(SHARED_CUT_SQL).get(sessionId);
+  const all: OneXRow[] = cut ? db.query(ONE_X_AFTER_SQL).all(sessionId, cut.time_created, cut.id) : db.query(ONE_X_ALL_SQL).all(sessionId);
+  // A 1.x summary 2.x folded into its compaction message is that message already, under the id the summary had.
+  const messages = all.filter((row) => {
+    const info = parse(row.data);
+    return !(info?.summary === true && typeof info.parentID === "string" && compactions.has(info.parentID));
+  });
+  const parts: { message_id: string; id: string; data: string }[] = [];
+  for (let i = 0; i < messages.length; i += PART_CHUNK) {
+    const ids = messages.slice(i, i + PART_CHUNK).map((row) => row.id);
+    parts.push(...db.query(`SELECT message_id, id, data FROM part WHERE message_id IN (${ids.map(() => "?").join(",")}) ORDER BY message_id, id`).all(...ids));
+  }
+  const limits = opts.limits;
+  if (limits) {
+    const bytes = [...messages, ...parts].reduce((sum, row) => sum + Buffer.byteLength(row.data), used);
+    if (messages.length > limits.rows || parts.length > limits.rows || bytes > limits.bytes) throw new Error(OPENCODE_LIMIT_ERROR);
+  }
+  return { messages, parts };
+}
+
+/** The time a converted row was made, for putting the 1.x messages among the 2.x ones. */
+const madeAt = (row: { data: string }): number => {
+  const created = parse(row.data)?.time?.created;
+  return typeof created === "number" ? created : 0;
+};
+
+/** The 2.x rows with the 1.x ones among them by time (2.x first at a tie). */
+function mergeByTime(v2: V1Rows, oneX: { messages: OneXRow[]; parts: V1Rows["partRows"] }): V1Rows {
+  const messageRows: V1Rows["messageRows"] = [];
+  let next = 0;
+  for (const row of v2.messageRows) {
+    const at = madeAt(row);
+    while (next < oneX.messages.length && oneX.messages[next].time_created < at) messageRows.push(oneX.messages[next++]);
+    messageRows.push(row);
+  }
+  while (next < oneX.messages.length) messageRows.push(oneX.messages[next++]);
+  return { messageRows, partRows: [...v2.partRows, ...oneX.parts] };
+}
+
+/** One session as the `opencode export` JSON, from whichever table set holds it, or null when neither does. A session
+ *  both hold reads merged. Throws OpencodeStoreUnreadableError for a database with neither set of tables. */
 export function readOpencodeSession(db: OpencodeSql, sessionId: string, opts: OpencodeReadOptions): OpencodeSessionRead | null {
   const kind = opencodeStoreKind(db);
   if (kind === "neither") throw new OpencodeStoreUnreadableError();
@@ -508,8 +552,11 @@ export function readOpencodeSession(db: OpencodeSql, sessionId: string, opts: Op
   const messages = db.query("SELECT id, type, time_created, data FROM session_message WHERE session_id = ? ORDER BY seq").all(sessionId) as V2MessageRow[];
   const parts = hasParts ? db.query("SELECT message_id, ordinal, type, data FROM session_part WHERE session_id = ? ORDER BY message_id, ordinal").all(sessionId) as V2PartRow[] : [];
   const budget = { left: (opts.limits?.bytes ?? DEFAULT_MEDIA_BYTES) - used };
-  const summaries = hasV1(kind) ? legacySummaryIds(db, sessionId) : new Map<string, string>();
-  const rows = convertV2Rows(messages, parts, mediaResolver(db, opts.dbPath, budget), summaries);
+  const summaries = source === "both" ? legacySummaryIds(db, sessionId) : new Map<string, string>();
+  const converted = convertV2Rows(messages, parts, mediaResolver(db, opts.dbPath, budget), summaries);
+  const rows = source === "both"
+    ? mergeByTime(converted, oneXAfterShared(db, sessionId, new Set(messages.filter((m) => m.type === "compaction").map((m) => m.id)), opts, used))
+    : converted;
   return {
     source,
     directory: session.directory,

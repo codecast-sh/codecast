@@ -58,7 +58,7 @@ export type IngestResult = {
     cloudArchived?: boolean;
     sessionExists?: boolean; internal?: boolean;
     /** An opencode session's table set: the daemon's synced count belongs to the generation its messages came from. */
-    storeSource?: 'v1' | 'v2'; turn?: 'active' | 'idle' | 'unknown';
+    storeSource?: 'v1' | 'v2' | 'both'; turn?: 'active' | 'idle' | 'unknown';
     permissionPrompt?: PermissionPrompt | null;
     warnings: string[];
   };

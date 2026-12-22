@@ -114,7 +114,7 @@ function* schema(value: unknown, job: IngestJob): Generator<void> {
   requireValue(meta.cliFlags === undefined || meta.cliFlags === null || typeof meta.cliFlags === 'string');
   for (const key of ['completedReview','backupAttempted','internal','cloudArchived']) requireValue(meta[key] === undefined || typeof meta[key] === 'boolean');
   requireValue(meta.sessionExists === undefined || job.client === 'opencode' && typeof meta.sessionExists === 'boolean');
-  requireValue(meta.storeSource === undefined || job.client === 'opencode' && (meta.storeSource === 'v1' || meta.storeSource === 'v2'));
+  requireValue(meta.storeSource === undefined || job.client === 'opencode' && (meta.storeSource === 'v1' || meta.storeSource === 'v2' || meta.storeSource === 'both'));
   requireValue(meta.turn === undefined || ['active','idle','unknown'].includes(meta.turn));
   requireValue(meta.formerTitles === undefined || Array.isArray(meta.formerTitles) && meta.formerTitles.length <= 8 && meta.formerTitles.every((t: unknown) => typeof t === 'string'));
   requireValue(Array.isArray(meta.warnings));
