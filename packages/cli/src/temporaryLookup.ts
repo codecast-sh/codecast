@@ -55,9 +55,9 @@ export function claudeCandidates(id: string, dirs: string[]): Candidate[] {
       if (seen.kind === "found") out.push({ root, file });
       // The folder beside the transcript (tool results, subagents) holds more than one file and goes in no pass: left, and said.
       const folder = path.join(projects, entry.name, id);
+      // (A look that fails here would have failed on the transcript above, in the same folder: only that parent's permissions can.)
       const beside = look(folder);
       if (beside.kind === "found" && beside.stat.isDirectory()) out.push({ outcome: { agent: "claude", action: "left", target: folder, reason: "per-session folder of tool results and subagents, not removed" } });
-      else if (beside.kind === "unreadable") out.push({ outcome: busy("claude", folder, beside.err) });
     }
   }
   return out;

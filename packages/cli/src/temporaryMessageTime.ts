@@ -46,9 +46,9 @@ function holdsNoWork(kind: TranscriptKind, row: Row): boolean {
 function tailRows(file: string): string | null {
   let fd: number | null = null;
   try {
-    fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+    // O_NONBLOCK: opening a named pipe must not wait for a writer. A pipe or a folder then fails on the read and is judged by its time.
+    fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
     const stat = fs.fstatSync(fd);
-    if (!stat.isFile()) return null;
     const start = Math.max(0, stat.size - TAIL_BYTES);
     // One byte before the window tells whether it opens on a row boundary.
     const from = start > 0 ? start - 1 : 0;
@@ -60,12 +60,11 @@ function tailRows(file: string): string | null {
       read += n;
     }
     let body = buf.subarray(0, read);
+    // Drop everything up to the first newline: a row the window cut, or (when the byte before the window is the newline that ends a row)
+    // nothing but that newline, so a window that opens on a row's first byte keeps the row.
     if (start > 0) {
-      if (body[0] === 0x0a) body = body.subarray(1);
-      else {
-        const cut = body.indexOf(0x0a);
-        body = cut < 0 ? body.subarray(body.length) : body.subarray(cut + 1);
-      }
+      const cut = body.indexOf(0x0a);
+      body = cut < 0 ? body.subarray(body.length) : body.subarray(cut + 1);
     }
     return body.toString("utf8");
   } catch {

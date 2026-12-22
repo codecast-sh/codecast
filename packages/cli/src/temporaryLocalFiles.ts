@@ -143,7 +143,7 @@ export async function removeFile(root: string, file: string, agent: Agent, ctx: 
   if (running) return { agent, action: "busy", target: file, reason: "an agent for this session started while the file was checked" };
   let again: fs.BigIntStats;
   try { again = fs.lstatSync(file, { bigint: true }); } catch (err) { return isGone(err) ? null : { agent, action: "busy", target: file, reason: `cannot inspect it again (${code(err) ?? "error"})` }; }
-  if (!again.isFile() || fingerprint(again) !== fingerprint(stat)) return { agent, action: "busy", target: file, reason: "changed while it was checked" };
+  if (fingerprint(again) !== fingerprint(stat)) return { agent, action: "busy", target: file, reason: "changed while it was checked" };
   // What is left is the gap between this lstat and the unlink itself, a few microseconds, and a process of the same user that swaps the
   // file in it: unlink then removes whatever is at the path, never a link's target. Nobody else can write here, so no lock is taken.
   try { fs.unlinkSync(file); } catch (err) { return { agent, action: "left", target: file, reason: `could not remove (${code(err) ?? "error"})` }; }
