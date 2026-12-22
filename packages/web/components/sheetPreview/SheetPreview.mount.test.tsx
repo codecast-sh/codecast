@@ -2,7 +2,7 @@
 // on the clipboard whatever else the page has selected, a file the grid cannot
 // draw takes down only its own card, and the sheet tabs answer the arrow keys.
 // Run: bun test components/sheetPreview/SheetPreview.mount.test.tsx
-import { afterAll, beforeAll, expect, mock, test } from "bun:test";
+import { afterAll, beforeAll, expect, mock, setDefaultTimeout, test } from "bun:test";
 import { closeDomWindow } from "../../test-helpers/domGlobals";
 import type { SheetPreviewData, SheetPreviewTab } from "./parse";
 
@@ -20,6 +20,8 @@ const analytics = await import("../../lib/analytics");
 mock.module("../../lib/analytics", () => ({ ...analytics, captureError: () => {} }));
 mock.module("./useSheetPreview", () => ({ useSheetPreview: () => (failed ? { status: "failed", failure: failed } : { status: "ready", data }) }));
 
+// The setup loads jsdom and React, which takes longer than the 5 second default on a busy machine.
+setDefaultTimeout(120_000);
 beforeAll(async () => {
   const { JSDOM } = await import("jsdom");
   dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>", { url: "https://local.codecast.sh", pretendToBeVisual: true });

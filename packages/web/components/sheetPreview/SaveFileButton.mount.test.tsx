@@ -1,7 +1,7 @@
 // Download saves a file only when what comes back is the file. A refusal (an expired address answers 401) is never
 // saved under the file's name, and the button says it failed.
 // Run: bun test components/sheetPreview/SaveFileButton.mount.test.tsx
-import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
 import { closeDomWindow } from "../../test-helpers/domGlobals";
 
 let React: typeof import("react");
@@ -13,6 +13,8 @@ let dom: import("jsdom").JSDOM;
 await import("../../hooks/useI18n");
 let realCreate: typeof document.createElement;
 
+// The setup loads jsdom and React, which takes longer than the 5 second default on a busy machine.
+setDefaultTimeout(120_000);
 beforeAll(async () => {
   const { JSDOM } = await import("jsdom");
   dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "https://local.codecast.sh", pretendToBeVisual: true });

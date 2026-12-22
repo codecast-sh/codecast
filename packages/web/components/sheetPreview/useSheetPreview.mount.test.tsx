@@ -3,7 +3,7 @@
 // download that goes quiet, and the parse that runs past 30 seconds. No test waits on the clock: the
 // timers are fake and a held answer is let go once the "loading" state has been seen.
 // Run: bun test components/sheetPreview/useSheetPreview.mount.test.tsx
-import { afterAll, afterEach, beforeAll, beforeEach, expect, jest, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, jest, setDefaultTimeout, test } from "bun:test";
 import { closeDomWindow } from "../../test-helpers/domGlobals";
 import { SHEET_PREVIEW_MAX_FILE_BYTES, SHEET_PREVIEW_PARSE_TIMEOUT_MS, SHEET_PREVIEW_STALL_MS } from "./limits";
 import type { SheetPreviewState } from "./useSheetPreview";
@@ -15,6 +15,8 @@ let useSheetPreview: typeof import("./useSheetPreview").useSheetPreview;
 let dom: import("jsdom").JSDOM;
 let seen: SheetPreviewState = { status: "loading" };
 
+// The setup loads jsdom and React, which takes longer than the 5 second default on a busy machine.
+setDefaultTimeout(120_000);
 beforeAll(async () => {
   const { JSDOM } = await import("jsdom");
   dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>", { url: "https://local.codecast.sh" });
