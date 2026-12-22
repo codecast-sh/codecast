@@ -42,6 +42,21 @@ const SHAPES: Record<string, (n: number) => string> = {
   jsonOpens: (n) => '{"a":'.repeat(n / 5),
   slashes: (n) => "aB1/".repeat(n / 4),
   hyphens: (n) => "aB1-".repeat(n / 4),
+  // The blocks a machine writes: many closed ones, openers that pile up inside one, quoted closers, fences around tags.
+  closedBlocks: (n) => "a <tool_call>{}</tool_call> ".repeat(n / 27),
+  nestedOpens: (n) => "<thinking>".repeat(n / 10) + "</thinking>",
+  quotedClosers: (n) => "<tool_call>" + '"</tool_call>'.repeat(n / 13),
+  openersWithSpaces: (n) => "<thinking " + " ".repeat(n),
+  openersWithAttrs: (n) => "<tool_call a=1 ".repeat(n / 15),
+  tagsInSpans: (n) => "`<thinking>` ".repeat(n / 13),
+  tagsInBigSpan: (n) => "`" + "<thinking>".repeat(n / 10) + "`",
+  tickRunsAndTags: (n) => "``a`<thinking>".repeat(n / 14),
+  fencedTags: (n) => (F3 + "\n<thinking>\n" + F3 + "\n").repeat(n / 20),
+  unclosedFencesAndTags: (n) => (F3 + "\n<tool_use>\n").repeat(n / 15),
+  tildeFencesAndTags: (n) => "~~~\n<invoke>\n".repeat(n / 14),
+  quotedFencesAndTags: (n) => "> ".repeat(n / 20) + "```\n<thinking>\n",
+  selfClosing: (n) => '<invoke name="x"/>'.repeat(n / 18),
+  commentOpens: (n) => "<!-- ".repeat(n / 5) + "<thinking>",
   prose: (n) => "This is a sentence with a few words. ".repeat(n / 38),
 };
 

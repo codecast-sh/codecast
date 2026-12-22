@@ -5,8 +5,13 @@
 // client sends). It keeps prose and drops what a listener should not hear:
 //
 // - code: fenced blocks (also inside a quote or a list item, at any indent),
-//   indented blocks and <pre>; tool-call blocks and reminder tags, terminal
-//   colour, box drawing, and the CLI's own API error rows. A fence with a
+//   indented blocks and <pre>; blocks a machine wrote (tool calls, tool
+//   results, thinking, reminders: readAloudBlocks.ts), terminal colour, box
+//   drawing, and the CLI's own API error rows. Those blocks come out of the
+//   WHOLE message before the length cut, so one whose end lies past the cut is
+//   not read, and a block that never closes takes the rest of the message
+//   (when unsure, less is said). A tag only mentioned in inline code or a
+//   fence leaves the prose around it. A fence with a
 //   closer ahead stays open to it whatever its body's indent, and the closer
 //   counts only at the opener's quote depth and at most three spaces deeper;
 //   an unclosed fence runs to the end of its quote or list item, or of the
@@ -25,7 +30,8 @@
 // - a fence that opens after words on its line ("Here it is: ```ts") is a
 //   fence: the words are said, the code is not.
 //
-// Time is linear in the message: only the first INPUT_MAX characters are
+// Time is linear in the message: the machine blocks are removed in one pass
+// over all of it, then only the first INPUT_MAX characters of what is left are
 // looked at (a cut is said, READ_ALOUD_CUT_NOTE), a line is handled in pieces
 // of LINE_MAX, and no pattern pairs an opener with a closer by searching to
 // the end of the message for each one.
@@ -35,6 +41,9 @@
 
 import { isApiErrorBanner } from "./apiErrorBanner";
 import { ANSI_RE } from "./plainText";
+import { stripMachineBlocks } from "./readAloudBlocks";
+
+export { MACHINE_BLOCK_NAMES } from "./readAloudBlocks";
 
 /** Characters per chunk handed to the voice (OpenAI's speech input cap is 4096). */
 export const READ_ALOUD_CHUNK_CHARS = 1200;
@@ -43,7 +52,8 @@ export const READ_ALOUD_MAX_CHUNKS = 6;
 /** Inline code at most this long reads aloud, longer is dropped. */
 const INLINE_CODE_MAX = 30;
 /** The most of a message that is looked at. The voice reads far less than this (READ_ALOUD_MAX_CHUNKS of READ_ALOUD_CHUNK_CHARS). */
-const INPUT_MAX = 48_000;
+export const READ_ALOUD_INPUT_MAX = 48_000;
+const INPUT_MAX = READ_ALOUD_INPUT_MAX;
 /** The longest line handed on whole: a longer one is cut at a space, which reads the same. */
 const LINE_MAX = 600;
 /** The longest paragraph read as one unit: a longer run of lines is read in parts. */
@@ -67,11 +77,6 @@ const SETEXT_UNDERLINE = /^\s{0,3}=+\s*$/;
 const LINK_DEFINITION = /^\s{0,3}\[[^\]]+\]:\s+\S+.*$/;
 const LIST_ITEM = /^\s*(?:([-*+])|(\d{1,3})[.)])\s+(.*)$/;
 const TASK_MARK = /^\[[ xX]\]\s+/;
-/** The opening tag of a block a machine wrote around the prose: reminders, thinking, tool calls. */
-const MACHINE_OPEN =
-  /<(system-reminder|thinking|antml:[\w-]+|function_calls|function_results|tool_use|tool_result|command-[\w-]+|local-command-[\w-]+|task-notification|bash-[\w-]+)(?:\s[^<>]*)?>/gi;
-/** Preformatted output (logs, listings): never prose. An unclosed one runs to the end. */
-const PRE_OPEN = /<pre(?:\s[^<>]*)?>/gi;
 const HTML_TAG = /<\/?[A-Za-z][\w:-]*(?:\s[^<>]*)?\/?>/g;
 /** An insight box: its header line, and the closing rule after its body. */
 const INSIGHT_OPEN = /`?[★⭐]\s*Insight[^\n]*\n/g;
@@ -343,21 +348,20 @@ type Above = "blank" | "code" | "heading" | "item" | "text" | "other";
  * Empty when nothing in it is prose (only code, only a table of ids).
  */
 export function speakableText(content: string | null | undefined): string {
-  let raw = content;
+  const raw = content;
   if (!raw) return "";
-  // Only the start of a long message is looked at; the rest is said to be left out.
-  const cut = raw.length > INPUT_MAX;
-  if (cut) {
-    const at = raw.lastIndexOf("\n", INPUT_MAX);
-    raw = raw.slice(0, at > INPUT_MAX / 2 ? at : INPUT_MAX);
-  }
   // The CLI's own failure rows ("API Error: 529 ...") are state, not a reply.
-  if (isApiErrorBanner(raw)) return "";
+  if (isApiErrorBanner(raw.length > INPUT_MAX ? raw.slice(0, INPUT_MAX) : raw)) return "";
   let text = raw.replace(/\r\n?/g, "\n").replace(ANSI_RE, "");
-  text = cutBlocks(text, MACHINE_OPEN, (m) => new RegExp(`</${m[1]!.toLowerCase()}>`, "gi"), "\n");
-  text = cutBlocks(text, PRE_OPEN, () => /<\/pre>/gi, "\n", true);
-  text = cutBlocks(text, /<!--/g, () => /-->/g, "");
+  // Blocks a machine wrote come out of the whole message first, so none of one that closes past the cut is read.
+  text = stripMachineBlocks(text);
   text = cutBlocks(text, INSIGHT_OPEN, () => INSIGHT_CLOSE, "");
+  // Only the start of what is left is looked at; the rest is said to be left out.
+  const cut = text.length > INPUT_MAX;
+  if (cut) {
+    const at = text.lastIndexOf("\n", INPUT_MAX);
+    text = text.slice(0, at > INPUT_MAX / 2 ? at : INPUT_MAX);
+  }
   // Each line without its quote markers, and how deep the quote is: a fence
   // inside a quote is still a fence, and it ends where the quote does.
   const depth: number[] = [];
