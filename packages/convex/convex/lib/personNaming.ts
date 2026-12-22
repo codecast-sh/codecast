@@ -89,12 +89,20 @@ export function emailFor(person: PersonRow, viewer: EmailViewer): string | null 
   return proof.adminPage || !emailHidden(person) ? email : null;
 }
 
+// A display name that is itself an address (the sign-in fills it in) is no name for a
+// viewer who may not read the address, the way publicStoredAuthor treats it.
+const ADDRESS = /[^\s@]+@[^\s@]+/;
+
 /** How a person is named to this viewer: their display name, then their GitHub
  *  username, then their email when `emailFor` gives it to this viewer, else
  *  "Teammate". Never builds the part before the @, and never returns an address
- *  to a viewer who is not on a team with the person. */
+ *  to a viewer who is not on a team with the person. A display name that is an
+ *  address counts as a name only for a viewer `emailFor` gives the address to. */
 export function personNameFor(person: PersonRow, viewer: EmailViewer): string {
-  return person?.name?.trim() || person?.github_username || emailFor(person, viewer) || NEUTRAL_TEAMMATE;
+  const address = emailFor(person, viewer);
+  const name = person?.name?.trim();
+  const shown = name && (address || !ADDRESS.test(name)) ? name : undefined;
+  return shown || person?.github_username || address || NEUTRAL_TEAMMATE;
 }
 
 async function membershipOf(ctx: { db: any }, userId: { toString(): string }, teamId: unknown) {
