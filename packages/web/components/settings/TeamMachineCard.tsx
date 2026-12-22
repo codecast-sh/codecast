@@ -9,7 +9,7 @@ import { useMutation } from "convex/react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { toast } from "sonner";
 import { Check, Loader2, Pencil, Server } from "lucide-react";
-import { pickLinuxUser } from "@codecast/shared/contracts/teamHosts";
+import { pickLinuxUser, teamMachineGitIdentity } from "@codecast/shared/contracts/teamHosts";
 import { useInboxStore } from "../../store/inboxStore";
 import { ConsequentialSwitch } from "../consequential/ConsequentialSwitch";
 import { teamMachineJoinLedger } from "../consequential/ledgers";
@@ -108,6 +108,12 @@ function AdminDaemonDown({ m }: { m: TeamMachine }) {
   );
 }
 
+/** What the box commits as for this person: the server's own rule, so the confirm shows what the join writes. */
+function commitsAs(me: any): string {
+  const id = teamMachineGitIdentity({ name: me.name, github: me.github_username, email: me.email, hide_email: me.hide_email });
+  return id.email ? `${id.name} <${id.email}>` : `${id.name ?? "your account"}, no email`;
+}
+
 function MyControl({ m, mine, me }: { m: TeamMachine; mine: TeamMachineMember | undefined; me: any }) {
   const join = useInboxStore((s) => s.joinTeamMachine);
   const remove = useInboxStore((s) => s.removeTeamMachineMember);
@@ -116,14 +122,14 @@ function MyControl({ m, mine, me }: { m: TeamMachine; mine: TeamMachineMember | 
 
   if (phase.kind === "none") {
     const linuxUser = pickLinuxUser(
-      { github: me.github_username, email: me.email, name: me.name },
+      { github: me.github_username, email: me.email, name: me.name, hide_email: me.hide_email },
       [m.admin_linux_user, ...m.members.map((r) => r.linux_user)],
     );
     return (
       <ConsequentialSwitch
         on={false}
         ledger={teamMachineJoinLedger({
-          machine: m.name, team: m.team_name, admin: m.admin_name, linuxUser, members: m.members.length,
+          machine: m.name, team: m.team_name, admin: m.admin_name, linuxUser, commitsAs: commitsAs(me), members: m.members.length,
           load: m.load, adminOnline: m.admin_online,
         })}
         onTurnOn={() => join(m._id)}
