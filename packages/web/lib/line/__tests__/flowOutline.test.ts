@@ -12,6 +12,7 @@ import queue from "./fixtures/flowOutline/queue.json";
 import loop from "./fixtures/flowOutline/loop.json";
 import land from "./fixtures/flowOutline/land.json";
 import detour from "./fixtures/flowOutline/detour.json";
+import nested from "./fixtures/flowOutline/nested.json";
 
 const outlineOf = (f: { nodes: any[]; edges: any[] }) => flowOutline(f as any, stationsOfNodes(f.nodes));
 
@@ -87,6 +88,20 @@ describe("flowOutline", () => {
     // Decide's stops are each routed whatever they say, so none ends the run there under its own name.
     expect(from("Not presented")).toEqual([]);
     expect(from("No person needed")).toEqual([]);
+  });
+
+  test("a stop two segments down that no edge takes every time ends the run too, said by its name", () => {
+    const o = outlineOf(nested);
+    // Gate's Revise always goes on to Land's Sent back, which goes to Fix; Not presented goes on only for a revise.
+    expect(o.ends.map((e) => [e.label, e.from])).toEqual([["Not presented", ["Gate"]]]);
+    expect(o.stages[0].routes.map((r) => [r.when, r.to])).toEqual([["sent back", "Fix"]]);
+  });
+
+  test("two stages of one name are told apart in the ends each reaches", () => {
+    const change = shippedOutline(SHIPPED_FLOWS.find((f) => f.slug === "change"));
+    // The edge into each end says which review it leaves.
+    expect(change.ends.find((e) => e.label === "Review never finished")!.from).toEqual(["Review (in CI and review)"]);
+    expect(change.ends.find((e) => e.label === "No verdict")!.from).toEqual(["Review"]);
   });
 
   test("a stage on the path with one other route says it is a choice; one off the path just goes there", () => {
