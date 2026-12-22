@@ -305,7 +305,7 @@ import { TokenDecryptError } from "./tokenEncryption.js";
 import { bearerFromStored, secretFromStored } from "./bearerToken.js";
 import { knownValueNames, refreshKnownVault, startKnownValueRedaction, trackKnownValueCwd } from "./knownValueRedaction.js";
 import { VAULT_REFRESH_PATH, vaultRedactionSource } from "./secrets/redactionSource.js";
-import { AGENT_ENV_SCRUB, AGENT_SCRUBBED_ENV_VARS, CLOUD_ENV_VAR, agentEnvScrub, LAUNCH_TOKEN_VAR, ensureClaudeSettingsPersistence, launchTokenEnv, scrubAgentEnv } from "./agentEnv.js";
+import { AGENT_ENV_SCRUB, CLOUD_ENV_VAR, agentEnvScrub, LAUNCH_TOKEN_VAR, ensureClaudeSettingsPersistence, launchTokenEnv, scrubAgentEnv, nameUser, cleanTmuxGlobalEnv } from "./agentEnv.js";
 import { handStartedAt, launchTokenLedger } from "./launchToken.js";
 import { waitForHandHost } from "./handHostGrace.js";
 export { AGENT_ENV_SCRUB, AGENT_SCRUBBED_ENV_VARS } from "./agentEnv.js";
@@ -565,8 +565,8 @@ const execAsync = (cmd: string, opts?: any): Promise<{ stdout: string; stderr: s
 };
 
 
-// Drop inherited Claude session markers before SAFE_ENV is captured (see agentEnv.ts).
-scrubAgentEnv(process.env);
+// Drop inherited Claude session markers, and fill a missing USER, before SAFE_ENV is captured (see agentEnv.ts).
+nameUser(scrubAgentEnv(process.env));
 
 const SAFE_ENV = { ...process.env, PATH: ENRICHED_PATH };
 // Sessions the daemon creates are its own, never the work of the agent whose
@@ -25544,10 +25544,7 @@ function assertClaudePersistencePin(): void {
 // new pane before our `env -u` prefix runs (see agentEnv.ts). Clearing them
 // there is idempotent and protects panes people open by hand too.
 function scrubTmuxGlobalEnv(): void {
-  if (!hasTmux()) return;
-  for (const v of AGENT_SCRUBBED_ENV_VARS) {
-    try { tmuxExecSync(["set-environment", "-gu", v], { timeout: 3000 }); } catch {}
-  }
+  if (hasTmux()) cleanTmuxGlobalEnv((args) => tmuxExecSync(args, { timeout: 3000 }));
 }
 
 interface ResolvedLiveSession {

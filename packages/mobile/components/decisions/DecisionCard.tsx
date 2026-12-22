@@ -28,17 +28,24 @@ import { useSyncDecisionDetail, useDecisionDetail } from '@codecast/web/hooks/us
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
 import { heldForWords, leadingBox, reviseAnswer, takesReviseNote, type AnswerDraft } from '@codecast/web/lib/decisionAnswer';
 import { decisionAnswerLabel } from '@codecast/shared/contracts';
-import { CHECKING_LABEL, CHECKING_NEXT, isCheckingDecision } from '@codecast/shared/contracts/decisionChecking';
+import { CHECKING_LABEL, CHECKING_NEXT, CHECKING_YOURS, isCheckingDecision, takesAnswerFrom } from '@codecast/shared/contracts/decisionChecking';
 import { appAlert } from '@/lib/popups';
 
 
-/** How a decision that is not open for an answer reads (settled, or still with its readers), or null while it waits. */
-function settledOf(row: SessionDecisionItem): string | null {
+/** How a decision that is not open for an answer reads (settled, or still with its readers), or null while it waits.
+ *  `forMe`: the viewer is one of the people it asks, who answer it while its readers hold it (takesAnswerFrom). */
+function settledOf(row: SessionDecisionItem, forMe = false): string | null {
   return row.status === 'answered' ? `Answered: ${decisionAnswerLabel(row, row) ?? ''}`
     : row.status === 'withdrawn' ? 'Withdrawn by the agent'
     : row.status === 'dismissed' ? 'Dismissed'
-    : isCheckingDecision(row) ? `${CHECKING_LABEL}. ${CHECKING_NEXT}`
+    : isCheckingDecision(row) && !forMe ? `${CHECKING_LABEL}. ${CHECKING_NEXT}`
     : null;
+}
+
+/** Whether the viewer may answer this row now: a waiting card, or one still with its readers that asks them. The people
+ *  it asks come from its detail when the page has it, else the row. */
+export function openToViewer(row: SessionDecisionItem | undefined, askedIds: string[] | undefined, meId: string): boolean {
+  return !!row && takesAnswerFrom({ ...row, asked_user_ids: askedIds ?? row.asked_user_ids }, meId);
 }
 
 
@@ -73,20 +80,22 @@ export function useDecisionAnswer(source: Parameters<typeof approveNeedsPresence
 
 /** The decision a reference names, from the store first, then its detail feed, with everything it says about itself
  *  (its context and its attached document, decisionWords). */
-function useDecisionRow(ref: string): { row: SessionDecisionItem | undefined; words: string } {
+function useDecisionRow(ref: string): { row: SessionDecisionItem | undefined; words: string; forMe: boolean } {
   useSyncDecisionDetail(ref);
   const detail = useDecisionDetail(ref);
   const row = useInboxStore((s) => s.sessionDecisions[ref] ?? Object.values(s.sessionDecisions).find((d) => d.short_id === ref)) ?? detail?.decision;
-  return { row, words: decisionWords(row?.context_md, detail?.doc?.content) };
+  const meId = useInboxStore((s) => String(s.currentUser?._id ?? ''));
+  const askedIds = detail?.asked_users.length ? detail.asked_users.map((u) => u._id) : undefined;
+  return { row, words: decisionWords(row?.context_md, detail?.doc?.content), forMe: openToViewer(row, askedIds, meId) };
 }
 
 export function DecisionCard({ decisionRef, docked = false }: { decisionRef: string; docked?: boolean }) {
   const Theme = useTheme();
   const router = useRouter();
   const now = useCoarseNow(60_000);
-  const { row, words } = useDecisionRow(decisionRef);
+  const { row, words, forMe } = useDecisionRow(decisionRef);
   const session = useInboxStore((s) => (row ? s.sessions[row.conversation_id] : undefined));
-  const item = row?.status === 'pending' ? decisionQueueItems({ [row._id]: row }, session ? { [row.conversation_id]: session } : {})[0] : undefined;
+  const item = row && forMe ? decisionQueueItems({ [row._id]: row }, session ? { [row.conversation_id]: session } : {}, () => true)[0] : undefined;
   const decisionId = row?._id ?? decisionRef;
   const [draft, patchDraft] = useDecisionDraft<AnswerDraft>(decisionId);
   const answer = useDecisionAnswer(row, decisionId);
@@ -109,7 +118,7 @@ export function DecisionCard({ decisionRef, docked = false }: { decisionRef: str
   // A permission ask (`cast decide --run`): the question and Yes / Not now,
   // each one press, as on the web
   // (components/conversation/PermissionAsk), with the terminal line at its foot.
-  if (docked && row.run && !settledOf(row)) {
+  if (docked && row.run && !settledOf(row, forMe)) {
     const yes = options.findIndex((o) => o.label === RUN_OPTION);
     const no = options.findIndex((o) => o.label === SKIP_OPTION);
     return (
@@ -135,7 +144,7 @@ export function DecisionCard({ decisionRef, docked = false }: { decisionRef: str
       </View>
     );
   }
-  if (docked && !settledOf(row)) {
+  if (docked && !settledOf(row, forMe)) {
     const single = (row.kind ?? 'single') === 'single';
     const inline = single && options.length > 0 && options.length <= 4;
     // The person's own words lead here too (CC-design-5); while they hold words, the options wait (heldForWords).
@@ -202,7 +211,7 @@ export function DecisionCard({ decisionRef, docked = false }: { decisionRef: str
     );
   }
   const kind = row.kind ?? 'single';
-  const settled = settledOf(row);
+  const settled = settledOf(row, forMe);
 
   return (
     <View style={[styles.card, docked && styles.docked]} accessibilityLabel={`Decision: ${row.question}`}>
@@ -218,6 +227,7 @@ export function DecisionCard({ decisionRef, docked = false }: { decisionRef: str
         </View>
       ) : (
         <>
+          {isCheckingDecision(row) ? <Text style={styles.muted}>{`${CHECKING_LABEL}. ${CHECKING_YOURS}`}</Text> : null}
           {words ? (
             <CollapsibleBody fadeColor={fade} height={docked ? 72 : 110} labels={['Read the whole decision', 'Show less']} toggleColor={Theme.blue}>
               <MarkdownContent text={words} baseStyle={styles.context} />

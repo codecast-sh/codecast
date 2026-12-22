@@ -5,7 +5,7 @@ import { splitReviewNote } from "./reviewNote";
 import { definitionLaunchFlags } from "../agentLaunch.js";
 import { CHEAP_MODEL } from "@codecast/shared/contracts/modelOptions";
 import { NO_CAUSE_HISTORY } from "@codecast/shared/contracts/causeHistory";
-import { matchGateChoice, ownWordsOf } from "@codecast/shared/contracts/gateReply";
+import { gateEdgeChoices, gateEdgeKey, matchGateChoice, ownWordsOf, parseGateEdgeLabel } from "@codecast/shared/contracts/gateReply";
 import { gateDoc } from "@codecast/shared/contracts/changeCard";
 import { PERSONAL_FLOW_SLUG } from "@codecast/shared/contracts/flowPool";
 import { worktreeMovedRestart, worktreeMovedRestartWords } from "@codecast/shared/contracts/runRestart";
@@ -38,7 +38,7 @@ import { buildNodePrompt, expandAgentPrompt, expandPromptVars, presentsDecision,
 import { writeSubagentFiles } from "./subagents";
 import * as fs from "fs";
 import * as path from "path";
-import { extractKey, promptUser, waitForEnter } from "./localGate";
+import { promptUser, waitForEnter } from "./localGate";
 import { noteSinceAnswer, reaskSince, withoutReask } from "./reaskSince";
 import { c } from "../colors.js";
 import { cliFetch } from "../cliHttp.js";
@@ -1490,7 +1490,7 @@ async function executeHumanGate(
   const outEdges = graph.edges.filter(e => e.from === node.id);
   const choices = outEdges
     .filter(e => e.label)
-    .map((e, i) => ({ key: extractKey(e.label!), label: e.label!, target: e.to }));
+    .map((e, i) => ({ key: gateEdgeKey(e.label!), label: e.label!, target: e.to }));
 
   if (choices.length === 0) {
     // No labeled choices, just wait for enter
@@ -1518,16 +1518,9 @@ async function executeHumanGate(
   }
 }
 
-// An edge out of a gate is an option (the-line.md L4): "[A] Approve :: what
-// happens if chosen". The key is the bracketed letter, the label follows,
-// the description follows "::". The label keeps its key so the run's
-// gate_choices mirror reads as before; the server strips it for the option.
-export function parseGateEdgeLabel(label: string): { key: string; label: string; description?: string } {
-  const sep = label.indexOf("::");
-  const head = (sep >= 0 ? label.slice(0, sep) : label).trim();
-  const description = sep >= 0 ? label.slice(sep + 2).trim() : "";
-  return { key: extractKey(head), label: head, ...(description ? { description } : {}) };
-}
+// An edge out of a gate is an option (shared contracts/gateReply.ts parseGateEdgeLabel, which the server reads a run's
+// pinned graph with too). The label keeps its key so the run's gate_choices mirror reads as before.
+export { parseGateEdgeLabel };
 
 export { gateDoc };
 
@@ -1604,9 +1597,8 @@ async function executeRemoteHumanGate(
   options: RunOptions
 ): Promise<NodeOutcome> {
   const outEdges = graph.edges.filter(e => e.from === node.id);
-  const choices = outEdges
-    .filter(e => e.label)
-    .map((e) => ({ ...parseGateEdgeLabel(e.label!), target: e.to }));
+  // The one reading of a gate's edges, which the server reads the run's pinned graph with too (convex pinnedGateChoices).
+  const choices = gateEdgeChoices(graph.edges, node.id);
   const payload = gatePayload(node, graph, context);
   // A resumed run never asks again what its gate already asked: an answer
   // that came while nothing drove the run is taken as given, and a gate

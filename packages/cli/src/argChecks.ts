@@ -6,6 +6,7 @@
 import { InvalidArgumentError } from "commander";
 import { normalizeWorkStateFilter, WORK_STATE_FILTERS } from "@codecast/shared/contracts";
 import { inferEntityTypeFromShortId } from "@codecast/shared/entities";
+import { parseRelativeDate } from "@codecast/shared/time";
 import { verbTypoNextStep } from "./commandSuggestion.js";
 
 /** Where an agent finds a session id: appended to every "no such session" line. */
@@ -37,6 +38,29 @@ export function boundedCountOption(max: number): (value: string) => number {
 export function nonNegativeCountOption(value: string): number {
   if (!/^\d+$/.test(value.trim())) throw new InvalidArgumentError("Pass a whole number of 0 or more.");
   return Number(value);
+}
+
+/**
+ * Commander parser for search's --after and --before: a message count, or a
+ * date (`--after 7d`), which the query's own after: and before: take.
+ */
+export function countOrDateOption(value: string): number | string {
+  if (/^\d+$/.test(value.trim())) return Number(value);
+  // Date.parse reads "-1" as a year.
+  if (value.trim().startsWith("-") || parseRelativeDate(value) === null) throw new InvalidArgumentError(`Pass a number of messages, or a date. ${DATE_FORMS}`);
+  return value;
+}
+
+/** Search's window and context: a date given to --after or --before is the start or the end, and shows no context. */
+export function searchWindow(o: { after: number | string; before: number | string; start?: string; end?: string }): { after: number; before: number; start?: string; end?: string } {
+  if (typeof o.after === "string" && o.start) throw new Error("--after <date> and --start say the same; pass one");
+  if (typeof o.before === "string" && o.end) throw new Error("--before <date> and --end say the same; pass one");
+  return {
+    after: typeof o.after === "number" ? o.after : 0,
+    before: typeof o.before === "number" ? o.before : 0,
+    start: typeof o.after === "string" ? o.after : o.start,
+    end: typeof o.before === "string" ? o.before : o.end,
+  };
 }
 
 /**
