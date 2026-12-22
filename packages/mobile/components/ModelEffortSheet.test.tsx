@@ -3,7 +3,7 @@
 // the eye-off count, and every control writes through the store the web picker
 // reads, so the two apps show one list.
 import { beforeAll, beforeEach, expect, mock, test } from 'bun:test';
-import { MODEL_CONTROL_SIZE, SHEET_BACKDROP_STRIP, heldSheetHeight, modelSheetMaxHeight } from '../lib/modelSheetLayout';
+import { MODEL_CONTROL_SIZE, SHEET_BACKDROP_STRIP, clampScroll, heldSheetHeight, keepPlaceAnchor, modelSheetMaxHeight } from '../lib/modelSheetLayout';
 import React from 'react';
 
 const host = (name: string) => name;
@@ -50,11 +50,14 @@ const mounted: import('react-test-renderer').ReactTestRenderer[] = [];
 
 beforeEach(() => {
   for (const tree of mounted.splice(0)) TestRenderer.act(() => tree.unmount());
-  writes.length = 0;
+  writes.length = scrolls.length = 0;
   store.useInboxStore.setState({ currentUser: { _id: 'u_me', default_models: {} }, pending: {} } as any);
   st()._setDispatch(async (action: string, args: unknown[]) => { writes.push([action, args]); return null; }, { owner });
 });
 
+type ScrollMove = { y: number; animated: boolean };
+/** Every scroll the sheet asked its list for. */
+const scrolls: ScrollMove[] = [];
 let setOpen: (open: boolean) => void = () => {};
 function render(modelKey = 'default') {
   const Sheet = () => {
@@ -68,7 +71,7 @@ function render(modelKey = 'default') {
     });
   };
   let tree!: import('react-test-renderer').ReactTestRenderer;
-  TestRenderer.act(() => { tree = TestRenderer.create(React.createElement(Sheet)); });
+  TestRenderer.act(() => { tree = TestRenderer.create(React.createElement(Sheet), { createNodeMock: (el) => ((el.type as unknown) === 'ScrollView' ? { scrollTo: (to: ScrollMove) => scrolls.push(to) } : null) }); });
   mounted.push(tree);
   return tree;
 }
@@ -318,12 +321,13 @@ test('hiding the model in use, or the default, is off and says why, and presses 
 test('each control is a 44 point square with no hit slop, and five of them fit beside no name at 375 wide', () => {
   const tree = render();
   const pencil = tool(tree, 'Arrange models');
-  expect(flat(pencil.props.style).width).toBeGreaterThanOrEqual(44);
+  // The heading's control is as wide as the word Done needs, and never under the square.
+  expect(flat(pencil.props.style)).toMatchObject({ width: 'auto', minWidth: MODEL_CONTROL_SIZE });
   expect(flat(pencil.props.style).height).toBeGreaterThanOrEqual(44);
   expect(pencil.props.hitSlop).toBeUndefined();
   press(pencil);
-  const controls = tree.root.findAll((n) => ['Star', 'Hide', 'Make default', 'Move up', 'Move down', 'Done'].includes(n.props.accessibilityLabel) && (n.type as unknown) === 'TouchableOpacity');
-  expect(controls.length).toBe(1 + 4 * 5);
+  const controls = tree.root.findAll((n) => ['Star', 'Hide', 'Make default', 'Move up', 'Move down'].includes(n.props.accessibilityLabel) && (n.type as unknown) === 'TouchableOpacity');
+  expect(controls.length).toBe(4 * 5);
   for (const c of controls) {
     expect(flat(c.props.style).width).toBeGreaterThanOrEqual(44);
     expect(flat(c.props.style).height).toBeGreaterThanOrEqual(44);
@@ -356,18 +360,156 @@ test('while arranging a row is a plain View, so each control is its own element,
   expect(pickable[0]!.props.disabled).toBeUndefined();
 });
 
-test('the pencil becomes a check mark named Done, in the same place, and Done ends arranging', () => {
+test('the pencil becomes the word Done, in the same place, and Done ends arranging', () => {
   const tree = render();
   const pencil = tool(tree, 'Arrange models');
   expect(pencil.findByType('Feather' as never).props.name).toBe('edit-2');
+  const place = flat(pencil.props.style);
   press(pencil);
   expect(tree.root.findAll((n) => n.props.accessibilityLabel === 'Arrange models').length).toBe(0);
   const done = tool(tree, 'Done');
-  expect(done.findByType('Feather' as never).props.name).toBe('check');
-  // The same element in the same row of the heading, the same 44 point box.
-  expect(flat(done.props.style).width).toBe(44);
-  expect(flat(done.props.style).height).toBe(44);
+  // The word alone: a tick is the mark of the chosen model right below it.
+  expect(texts(done)).toEqual(['Done']);
+  expect(done.findAll((n) => ['Feather', 'FontAwesome'].includes(n.type as string)).length).toBe(0);
+  // The same element in the same row of the heading, with the same box, against the right edge where the ticks are.
+  expect(flat(done.props.style)).toEqual(place);
+  expect(place).toMatchObject({ height: 44, minWidth: 44, alignItems: 'flex-end' });
   press(done);
   expect(tree.root.findAll((n) => n.props.accessibilityLabel === 'Star').length).toBe(0);
   expect(tool(tree, 'Arrange models')).toBeDefined();
+});
+
+// ---- Dragging the list, and keeping its place ----
+
+test('a drag that starts on a name or beside the icons is the list\'s: everything in a scroll view sits in a view that takes the touch', () => {
+  const taken = (tree: Tree) => tree.root.findAllByType('ScrollView' as never).map((s) => s.children.map((c) => typeof c !== 'string' && c.findAll((n) => (n.type as unknown) === 'View')[0]!.props.onStartShouldSetResponder?.()));
+  st().setModelPreference('claude', { op: 'hide', key: 'fable' });
+  const tree = render();
+  expect(taken(tree)).toEqual([[true]]);
+  press(tool(tree, 'Arrange models'));
+  expect(taken(tree)).toEqual([[true]]);
+  // The profiles above the models scroll on their own, so they need it too.
+  let both!: Tree;
+  TestRenderer.act(() => { both = TestRenderer.create(React.createElement(sheet.ModelEffortSheet, {
+    visible: true, onClose: () => {}, models: rails.modelRail({ agentType: 'claude_code', launch: true })!.models, agentType: 'claude_code', efforts: ['default'],
+    modelKey: 'default', effortKey: null, onSelect: () => {}, profileScope: { profiles: [], profile: null, model: null, onPick: () => {} } as any,
+  })); });
+  mounted.push(both);
+  expect(taken(both)).toEqual([[true], [true]]);
+});
+
+const VIEWPORT = 100;
+/** Lays the list out as the phone would: rows of these heights one under another. Reports the rows from the last up, since no order is promised. */
+const layRows = async (tree: Tree, plain: number, arranged = plain) => {
+  const reports: Array<() => void> = [];
+  let y = 0;
+  for (const row of scroller(tree).findAll((n) => typeof n.props.onLayout === 'function' && ['View', 'TouchableOpacity'].includes(n.type as string)).slice(1)) {
+    const height = row.findAll((n) => n.props.accessibilityLabel === 'Star').length ? arranged : plain;
+    const box = { y, height };
+    reports.unshift(() => row.props.onLayout({ nativeEvent: { layout: box } }));
+    y += height;
+  }
+  const area = scroller(tree).findAll((n) => (n.type as unknown) === 'View')[0]!;
+  await TestRenderer.act(async () => {
+    area.props.onLayout({ nativeEvent: { layout: { height: y } } });
+    for (const report of reports) report();
+    scroller(tree).props.onLayout({ nativeEvent: { layout: { height: VIEWPORT } } });
+    await new Promise((done) => setTimeout(done, 5));
+  });
+};
+const dragTo = (tree: Tree, y: number) => TestRenderer.act(() => {
+  scroller(tree).props.onScrollBeginDrag();
+  scroller(tree).props.onScroll({ nativeEvent: { contentOffset: { y } } });
+});
+
+test('the pencil pressed partway down keeps the row at the top edge where it is, and so does Done', async () => {
+  const tree = render();
+  // Default, Fable, Opus, Sonnet, Haiku at 40 each.
+  await layRows(tree, 40);
+  dragTo(tree, 70);
+  press(tool(tree, 'Arrange models'));
+  // Nothing moves before the taller rows are laid out.
+  expect(scrolls).toEqual([]);
+  await layRows(tree, 40, 80);
+  // Opus was 10 under the edge at 80. Its row now starts at 120.
+  expect(scrolls).toEqual([{ y: 110, animated: false }]);
+  press(tool(tree, 'Done'));
+  await layRows(tree, 40);
+  expect(scrolls.at(-1)).toEqual({ y: 70, animated: false });
+  expect(scrolls.length).toBe(2);
+});
+
+test('at the top of the list the pencil scrolls nothing, and a drag wins over a move still waiting', async () => {
+  const tree = render();
+  await layRows(tree, 40);
+  press(tool(tree, 'Arrange models'));
+  await layRows(tree, 40, 80);
+  press(tool(tree, 'Done'));
+  await layRows(tree, 40);
+  expect(scrolls).toEqual([]);
+  dragTo(tree, 70);
+  press(tool(tree, 'Arrange models'));
+  dragTo(tree, 60);
+  await layRows(tree, 40, 80);
+  // Nor does a later change of the rows, such as a star, move the list.
+  press(tool(tree, 'Star', 1));
+  await layRows(tree, 40, 80);
+  expect(scrolls).toEqual([]);
+});
+
+test('a sheet closed partway down opens at the top, where the pencil scrolls nothing', async () => {
+  const tree = render();
+  await layRows(tree, 40);
+  dragTo(tree, 70);
+  TestRenderer.act(() => setOpen(false));
+  TestRenderer.act(() => setOpen(true));
+  await layRows(tree, 40);
+  press(tool(tree, 'Arrange models'));
+  await layRows(tree, 40, 80);
+  expect(scrolls).toEqual([]);
+});
+
+test('"N hidden" at the end of a long list scrolls the hidden models into view, never past the end', async () => {
+  st().setModelPreference('claude', { op: 'hide', key: 'fable' });
+  const tree = render();
+  // Default, Opus, Sonnet, Haiku and the count: 200 in a window of 100, scrolled to its end.
+  await layRows(tree, 40);
+  dragTo(tree, 100);
+  press(hiddenToggle(tree));
+  expect(scrolls).toEqual([]);
+  await layRows(tree, 40);
+  // The count sits at 160, but the list, now 240, ends 100 after 140.
+  expect(scrolls).toEqual([{ y: 140, animated: true }]);
+  // Closing them asks for nothing.
+  press(hiddenToggle(tree));
+  await layRows(tree, 40);
+  expect(scrolls.length).toBe(1);
+});
+
+test('while arranging the hidden models are already listed, so "N hidden" goes to them at once and says it is open', async () => {
+  st().setModelPreference('claude', { op: 'hide', key: 'fable' });
+  const tree = render();
+  await layRows(tree, 40);
+  press(tool(tree, 'Arrange models'));
+  await layRows(tree, 40, 80);
+  expect(hiddenToggle(tree).props.accessibilityState.expanded).toBe(true);
+  press(hiddenToggle(tree));
+  // Default 40, three arranged at 80, the count at 280, the hidden row to 360.
+  expect(scrolls).toEqual([{ y: 260, animated: true }]);
+  // It is no switch here: Done closes the list again.
+  press(tool(tree, 'Done'));
+  expect(hiddenToggle(tree).props.accessibilityState.expanded).toBe(false);
+});
+
+test('the rules for the place: the first row whose top is in view, and no offset past either end', () => {
+  const rows = new Map([['a', { y: 0, height: 40 }], ['b', { y: 40, height: 40 }], ['c', { y: 80, height: 40 }]]);
+  expect(keepPlaceAnchor(['a', 'b', 'c'], rows, 0)).toBeNull();
+  expect(keepPlaceAnchor(['a', 'b', 'c'], rows, 30)).toEqual({ key: 'b', above: 10 });
+  expect(keepPlaceAnchor(['a', 'b', 'c'], rows, 40)).toEqual({ key: 'b', above: 0 });
+  // Only a cut row is left: it is held by the same distance above the edge.
+  expect(keepPlaceAnchor(['a', 'b', 'c'], rows, 90)).toEqual({ key: 'c', above: -10 });
+  // A row not drawn yet is no anchor.
+  expect(keepPlaceAnchor(['a', 'new'], rows, 30)).toEqual({ key: 'a', above: -30 });
+  expect(keepPlaceAnchor([], rows, 30)).toBeNull();
+  expect([clampScroll(50, 200, 100), clampScroll(150, 200, 100), clampScroll(-5, 200, 100), clampScroll(50, 80, 100)]).toEqual([50, 100, 0, 0]);
 });

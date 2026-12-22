@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ComponentProps } from 'react';
+import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { ScrollView, StyleSheet, TouchableOpacity, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { themedStyles, useTheme } from '@/constants/Theme';
@@ -12,7 +12,11 @@ import { Theme } from '../constants/Theme';
 import { useDefaultModelPin, useModelPreference } from '@codecast/web/hooks/useModelPreferences';
 import { tActive } from '@codecast/shared/i18n';
 import { MODEL_CONTROL_SIZE, heldSheetHeight, modelSheetMaxHeight, profilesMaxHeight } from '@/lib/modelSheetLayout';
+import { useSheetScroll } from '@/lib/useSheetScroll';
 import { ClaudeProfileModelSheetRows, ClaudeProfileSheetRows, type ClaudeProfileScope } from '@/components/ClaudeProfileSheetRows';
+
+/** The "N hidden" row's name among the rows; no model key holds a space. */
+const HIDDEN_ROW = 'hidden count';
 
 // The model/effort bottom sheet, shared by the session-header switcher chip
 // (live + blank rails) and the new-session sheet's launch picker. It renders a
@@ -58,6 +62,8 @@ export function ModelEffortSheet({
   // and the pencil, at the top of a sheet that stands on the screen's foot, would move.
   const measured = useRef<number | null>(null);
   const [held, setHeld] = useState<number | null>(null);
+  const list = useSheetScroll();
+  const hiddenOpen = showHidden || manage;
   const win = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const cap = modelSheetMaxHeight(win.height, insets.top);
@@ -72,10 +78,18 @@ export function ModelEffortSheet({
     setManage(false);
     setHeld(null);
     setShowHidden(false);
+    list.reset();
   }, [visible]);
   const toggleManage = () => {
+    // Taller rows would push the list back under the finger: the row at the top edge stays where it is.
+    list.keepPlace([...models.map((m) => m.key), HIDDEN_ROW, ...(showHidden ? hidden.map((m) => m.key) : [])]);
     setHeld(manage ? null : measured.current);
     setManage(!manage);
+  };
+  const pressHidden = () => {
+    // Opened at the end of a long list, the hidden models would sit below the edge. Arranging lists them already, so the press goes to them.
+    if (manage || !showHidden) list.reveal(HIDDEN_ROW, !manage);
+    if (!manage) setShowHidden(!showHidden);
   };
   const nameOf = (key: string) => [...models, ...hidden].find((m) => m.key === key)?.label ?? key;
 
@@ -96,7 +110,7 @@ export function ModelEffortSheet({
       >
       {profileScope && (
         <ScrollView style={[styles.profiles, { maxHeight: profilesMaxHeight(cap) }]} keyboardShouldPersistTaps="handled">
-          <ClaudeProfileSheetRows scope={profileScope} />
+          <DragArea><ClaudeProfileSheetRows scope={profileScope} /></DragArea>
         </ScrollView>
       )}
       {!profileScope?.profile && (
@@ -104,17 +118,19 @@ export function ModelEffortSheet({
           <Text style={styles.sectionLabel}>Model</Text>
           {!!agentType && (
             <TouchableOpacity
-              style={styles.control}
+              style={[styles.control, styles.headingControl]}
               onPress={toggleManage}
               accessibilityLabel={manage ? tActive('Done') : 'Arrange models'}
               accessibilityState={{ selected: manage }}
             >
-              <Feather name={manage ? 'check' : 'edit-2'} size={manage ? 18 : 14} color={manage ? Theme.cyan : Theme.textDim} />
+              {/* The word, not a tick: a tick marks the chosen model in the rows below. */}
+              {manage ? <Text style={styles.doneText}>{tActive('Done')}</Text> : <Feather name="edit-2" size={14} color={Theme.textDim} />}
             </TouchableOpacity>
           )}
         </View>
       )}
-      <ScrollView style={styles.rows} showsVerticalScrollIndicator keyboardShouldPersistTaps="handled">
+      <ScrollView {...list.scrollProps} style={styles.rows} showsVerticalScrollIndicator keyboardShouldPersistTaps="handled">
+      <DragArea onLayout={list.onContent}>
       {profileScope?.profile && <ClaudeProfileModelSheetRows scope={profileScope} onDone={onClose} />}
       {!profileScope?.profile && models.map((m) => {
         const active = m.key === modelKey;
@@ -128,7 +144,7 @@ export function ModelEffortSheet({
         if (arranged) {
           const blocked = hideBlock(m.key);
           return (
-            <View key={m.key} style={styles.arrangedRow}>
+            <View key={m.key} style={styles.arrangedRow} onLayout={list.onRow(m.key)}>
               <Text testID="model-label" style={[styles.modelLabel, active && styles.modelLabelActive]}>{label}</Text>
               <View style={styles.tools}>
                 <Tool name="star" on={!!prefs.pref?.starred?.includes(m.key)} label="Star" onPress={() => prefs.star(m.key, !prefs.pref?.starred?.includes(m.key))} />
@@ -144,6 +160,7 @@ export function ModelEffortSheet({
           <TouchableOpacity
             key={m.key}
             style={styles.modelRow}
+            onLayout={list.onRow(m.key)}
             activeOpacity={0.6}
             onPress={() => { if (!active) pick({ model: m.key }); else onClose(); }}
           >
@@ -159,11 +176,11 @@ export function ModelEffortSheet({
       })}
       {!profileScope?.profile && hidden.length > 0 && (
         <>
-          <TouchableOpacity style={styles.hiddenToggle} onPress={() => setShowHidden((v) => !v)} accessibilityState={{ expanded: showHidden }}>
+          <TouchableOpacity style={styles.hiddenToggle} onLayout={list.onRow(HIDDEN_ROW)} onPress={pressHidden} accessibilityState={{ expanded: hiddenOpen }}>
             <Feather name="eye-off" size={13} color={Theme.textMuted} />
             <Text style={styles.hiddenCount}>{hidden.length} hidden</Text>
           </TouchableOpacity>
-          {(showHidden || manage) && hidden.map((m) => {
+          {hiddenOpen && hidden.map((m) => {
             const active = m.key === modelKey;
             const body = (
               <>
@@ -173,7 +190,7 @@ export function ModelEffortSheet({
             );
             // The row is a View with its name and Show side by side, so Show is its own element for a screen reader.
             return (
-              <View key={m.key} style={styles.hiddenRow}>
+              <View key={m.key} style={styles.hiddenRow} onLayout={list.onRow(m.key)}>
                 {manage ? <View style={{ flex: 1 }}>{body}</View> : (
                   <TouchableOpacity style={{ flex: 1 }} activeOpacity={0.6} onPress={() => { if (!active) pick({ model: m.key }); else onClose(); }}>
                     {body}
@@ -186,6 +203,7 @@ export function ModelEffortSheet({
           })}
         </>
       )}
+      </DragArea>
       </ScrollView>
       {/* A rail whose only stop is "default" is no choice at all — opencode
           has no effort flag, so its launch rail is exactly that. */}
@@ -213,6 +231,11 @@ export function ModelEffortSheet({
       </View>
     </BottomSheet>
   );
+}
+
+/** What a scroll view in a BottomSheet holds. The sheet's shell is a Pressable, which takes a touch that starts on any plain view and keeps the list from scrolling; taken in here instead, the touch is the list's to drag. */
+function DragArea({ onLayout, children }: { onLayout?: ComponentProps<typeof View>['onLayout']; children: ReactNode }) {
+  return <View onStartShouldSetResponder={() => true} onLayout={onLayout}>{children}</View>;
 }
 
 /** One arrangement control on a model row: an icon the person taps. */
@@ -251,6 +274,17 @@ const styles = themedStyles((Theme) => StyleSheet.create({
     height: MODEL_CONTROL_SIZE,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  // The heading's own: its mark ends where the ticks under it end, and "Done" may be wider than the square.
+  headingControl: {
+    width: 'auto',
+    minWidth: MODEL_CONTROL_SIZE,
+    alignItems: 'flex-end',
+  },
+  doneText: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: Theme.cyan,
   },
   tools: {
     flexDirection: 'row',

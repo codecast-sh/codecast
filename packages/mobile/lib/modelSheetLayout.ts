@@ -35,3 +35,23 @@ export const MODEL_CONTROL_SIZE = 44;
 export function heldSheetHeight(arranging: boolean, measured: number | null): number | undefined {
   return arranging && measured ? measured : undefined;
 }
+
+/** Where a row sits in the scrolled list. */
+export interface RowBox { y: number; height: number }
+
+/** The offset the list can really be at: never above its top, never past its end. */
+export function clampScroll(offset: number, content: number, viewport: number): number {
+  return Math.max(0, Math.min(offset, content - viewport));
+}
+
+/**
+ * The row to hold still while the rows change height: the first one whose top
+ * is in view, with how far below the top edge it sits (negative when only a
+ * row cut by the edge is left). None at the top of the list, which stays there.
+ */
+export function keepPlaceAnchor(keys: string[], rows: ReadonlyMap<string, RowBox>, offset: number): { key: string; above: number } | null {
+  if (offset <= 0) return null;
+  const drawn = keys.filter((k) => rows.has(k));
+  const key = drawn.find((k) => rows.get(k)!.y >= offset) ?? drawn.at(-1);
+  return key === undefined ? null : { key, above: rows.get(key)!.y - offset };
+}
