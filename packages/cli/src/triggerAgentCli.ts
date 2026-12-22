@@ -68,6 +68,16 @@ export async function checkTriggerAgent(
   return { agent };
 }
 
+/** `checkTriggerAgent` for a command: the agent to send, or the reason on stderr and exit 1. */
+export async function triggerAgentOrExit(flags: TriggerAgentFlags): Promise<string | undefined> {
+  const { agent, error } = await checkTriggerAgent(flags, (line) => console.error(line), liveTriggerAgentDeps());
+  if (error) {
+    console.error(error);
+    process.exit(1);
+  }
+  return agent;
+}
+
 /** The checks' real lookups: the definition from the backend, the account from this machine's saved ones. */
 export function liveTriggerAgentDeps(): TriggerAgentDeps {
   return {

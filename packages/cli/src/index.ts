@@ -131,7 +131,7 @@ import { buildAllProviderUsage, buildUsageReport, loadUsageProfiles, renderAccou
 import { recoveryModeOf, titleLine, type RecoveryMode } from "@codecast/shared/contracts";
 import { TRIGGER_PRECHECK_MODES, triggerPrecheckMode, type TriggerPrecheckMode } from "@codecast/shared/contracts";
 import { triggerAgentLabel } from "@codecast/shared/contracts/triggerAgent";
-import { TRIGGER_AGENT_HELP, checkTriggerAgent, leftPinnedNote, liveTriggerAgentDeps } from "./triggerAgentCli.js";
+import { TRIGGER_AGENT_HELP, leftPinnedNote, triggerAgentOrExit } from "./triggerAgentCli.js";
 import { agentDisplayName, CHEAP_MODEL, normalizeSubagentCaps, ordinal } from "@codecast/shared/contracts";
 /** Parallel agents for plan orchestrate and autopilot when no --max is given and no subagent cap is configured (0 = no limit is not a wave size). */
 const ORCHESTRATE_DEFAULT_MAX = 3;
@@ -16200,11 +16200,7 @@ Examples:
       process.exit(1);
     }
     const precheckMode = options.precheckMode !== undefined ? parsePrecheckMode(options.precheckMode) : undefined;
-    const agentChoice = await checkTriggerAgent(options, (line) => console.error(line), liveTriggerAgentDeps());
-    if (agentChoice.error) {
-      console.error(agentChoice.error);
-      process.exit(1);
-    }
+    const agentType = await triggerAgentOrExit(options);
     if (options.precheck && options.on) {
       console.error("--precheck gates scheduled runs (--in, --every); an --on trigger fires on its event and never runs it. Drop one of them.");
       process.exit(1);
@@ -16386,7 +16382,7 @@ Examples:
           created_by_session_ref: parentRef,
           target_conversation_id,
           project_path: options.projectPath || getRealCwd(),
-          agent_type: agentChoice.agent,
+          agent_type: agentType,
           cc_account: options.account || undefined,
           claude_profile: options.profile || undefined,
           model: options.model,
@@ -16793,12 +16789,8 @@ withMessageEventOptions(trigger.command("update"))
     else if (options.mode !== undefined) body.mode = options.mode;
     if ((options.projectPath ?? options.project) !== undefined) body.project_path = options.projectPath ?? options.project;
     // The same check as `cast trigger add`, so an edit cannot save what an add would refuse.
-    const agentChoice = await checkTriggerAgent({ ...options, safe: body.mode === "propose" }, (line) => console.error(line), liveTriggerAgentDeps());
-    if (agentChoice.error) {
-      console.error(agentChoice.error);
-      process.exit(1);
-    }
-    if (options.agent !== undefined) body.agent_type = agentChoice.agent ?? options.agent;
+    const agentType = await triggerAgentOrExit({ ...options, safe: body.mode === "propose" });
+    if (options.agent !== undefined) body.agent_type = agentType ?? options.agent;
     if (options.account !== undefined) body.cc_account = options.account;
     if (options.profile !== undefined) body.claude_profile = options.profile;
     if (options.model !== undefined) body.model = options.model;

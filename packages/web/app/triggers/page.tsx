@@ -36,6 +36,7 @@ import { formRefusal, pinOf, readOnlyOffered } from "./triggerFormCheck";
 import { deriveInitial, parseDuration, type SchedKind } from "./triggerSchedule";
 import { FormRow, RunsOnRow } from "./TriggerFormRows";
 import { gestureToast } from "../../store/undoStack";
+import { isRefusedDispatchError } from "../../store/mutativeMiddleware";
 import { isTriggerEditable } from "../../lib/triggerEditable";
 import {
   Clock,
@@ -129,7 +130,6 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
   const viewerId = useTrackedStore([(s) => s.currentUser?._id]).currentUser?._id;
   const runLocked = isEdit && !!viewerId && String(editTask.user_id) !== String(viewerId);
   const create = useMutation(api.agentTasks.webCreate);
-  const convex = useConvex();
   const [prompt, setPrompt] = useState(init.prompt);
   const [title, setTitle] = useState(init.title);
   const [kind, setKind] = useState<SchedKind>(init.kind);
@@ -222,7 +222,8 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
         if (!isTriggerEditable((row ?? editTask).status)) { toast.error("Can't edit — it may be running or finished"); return; }
         // A definition's limits on the client are the server's to judge: what they refuse is awaited, so the form stays open with its text.
         if (editTask.agent_definition && ["agent_type", "mode", "cc_account", "claude_profile"].some((k) => k in args)) {
-          if ((await convex.mutation(api.agentTasks.webUpdate, { ...args, task_id: editTask._id })) === false) { toast.error(t("Can't edit — it may be running or finished")); return; }
+          // A write parked while offline is still on its way, so only a refusal keeps the form open.
+          await state.editTriggerChecked(editTask._id, args).catch((e: unknown) => { if (isRefusedDispatchError(e)) throw e; });
           toast.success(t("Saved"));
         } else gestureToast("Saved", () => state.editTrigger(editTask._id, args));
       } else {

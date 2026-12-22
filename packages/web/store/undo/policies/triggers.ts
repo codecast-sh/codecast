@@ -3,7 +3,7 @@
 // The verbs run without their drafts: the overlay puts the status back, and
 // run_at is the server's to recompute.
 import type { UndoCtx } from "@platform/engine";
-import type { UndoPolicy } from "../policy";
+import type { UndoPolicy, UndoPolicyEntry } from "../policy";
 import { quoted } from "../labels";
 import { call, cellsOf, rowIds } from "./work";
 
@@ -55,6 +55,24 @@ function formatInterval(ms: number): string {
   return `${Math.round(ms / 60_000)}m`;
 }
 
+// The inverse sends the prior value of every field the edit named. A
+// schedule goes back whole: its type with the cadence or event it ran on.
+// A past run_at is left to the server (an interval from now), like the
+// interval verb above.
+const EDIT: UndoPolicyEntry = {
+  spec: {
+    label: (ctx) => `Edited ${triggerTitle(ctx.before, ctx.args[0] as string)}`,
+    inverse: (ctx) => {
+      const [id, fields] = ctx.args as [string, Record<string, unknown>];
+      if (!ctx.changes.some((c) => c.id === id && (TRIGGER_STORES as readonly string[]).includes(c.store))) return [];
+      const prior = triggerRow(ctx.before, id);
+      if (!prior) return [];
+      return [{ action: "editTrigger", args: [id, priorTriggerFields(prior, fields)] }];
+    },
+    ignoreFields: ["run_at"],
+  },
+};
+
 export const TRIGGER_UNDO_POLICY: UndoPolicy = {
   triggerAction: {
     spec: {
@@ -83,21 +101,6 @@ export const TRIGGER_UNDO_POLICY: UndoPolicy = {
       ignoreFields: ["run_at"],
     },
   },
-  // The inverse sends the prior value of every field the edit named. A
-  // schedule goes back whole: its type with the cadence or event it ran on.
-  // A past run_at is left to the server (an interval from now), like the
-  // interval verb above.
-  editTrigger: {
-    spec: {
-      label: (ctx) => `Edited ${triggerTitle(ctx.before, ctx.args[0] as string)}`,
-      inverse: (ctx) => {
-        const [id, fields] = ctx.args as [string, Record<string, unknown>];
-        if (!ctx.changes.some((c) => c.id === id && (TRIGGER_STORES as readonly string[]).includes(c.store))) return [];
-        const prior = triggerRow(ctx.before, id);
-        if (!prior) return [];
-        return [{ action: "editTrigger", args: [id, priorTriggerFields(prior, fields)] }];
-      },
-      ignoreFields: ["run_at"],
-    },
-  },
+  editTrigger: EDIT,
+  editTriggerChecked: EDIT,
 };

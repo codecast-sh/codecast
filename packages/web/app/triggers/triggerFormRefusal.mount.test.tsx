@@ -3,7 +3,7 @@
 // the same save, and a limit only the server holds is shown when the server says it. Read-only is offered only to a client
 // that can hold it. The saves go through the real store.
 import { afterEach, expect, test } from "bun:test";
-import { getUndoHistory, undoEntry, _resetUndoStacks } from "@platform/engine";
+import { canUndo, getUndoHistory, undoEntry, _resetUndoStacks } from "@platform/engine";
 import { installModernDom } from "../../test-helpers/modernDom";
 
 installModernDom("https://app.test/triggers");
@@ -18,6 +18,7 @@ const { useInboxStore } = await import("../../store/inboxStore");
 const { TriggerForm } = await import("./page");
 const { TriggerRunsOn } = await import("../../components/triggers/TriggerRunsOn");
 const { triggerSig } = await import("../../hooks/useSyncTriggers");
+const { applyDispatchFailure } = await import("../../lib/dispatchBinding");
 
 const convex = offlineConvexClient();
 const OWNER = "users_samvit";
@@ -27,6 +28,12 @@ const pinned = { ...base, cc_account: "work" };
 const mounted: Array<() => Promise<void>> = [];
 afterEach(async () => { while (mounted.length) await mounted.pop()!(); (convex as any).mutation = realMutation; _resetUndoStacks(); });
 const realMutation = convex.mutation.bind(convex);
+/** What the server answers a store action's write with, through the real rail and the real failure handler. */
+const answer = (fn: (action: string, args: any[]) => Promise<unknown>) => {
+  (useInboxStore.getState() as any)._setDispatch(fn);
+  (useInboxStore.getState() as any)._setDispatchError(applyDispatchFailure);
+};
+const until = async (ok: () => boolean) => { for (let i = 0; i < 200 && !ok(); i++) await new Promise((r) => setTimeout(r, 5)); };
 
 async function mount(props: { editTask?: any; seedTask?: any }, viewer = OWNER) {
   useInboxStore.setState({ currentUser: { _id: viewer }, agentTasks: props.editTask ? { [props.editTask._id]: props.editTask } : {}, foreignTriggers: {} } as any);
@@ -95,19 +102,52 @@ test("a profile pin is shown the same way and goes with the save", async () => {
   expect(f.row().claude_profile).toBeUndefined();
 });
 
+const TR = "r".repeat(32);
+const audited = { ...pinned, _id: TR, agent_definition: "auditor" };
+const REFUSAL = '[CONVEX M(dispatch:dispatch)] [Request ID: abc123] Server Error Uncaught Error: codex runs cannot be read-only and the definition "auditor" is read-only. Run it as claude, or set the definition to apply at handler (../convex/agentTasks.ts:2245:20) Called by client';
+
 test("a limit only the server holds is shown when it refuses, in the form, and the text is kept", async () => {
-  const f = await mount({ editTask: { ...pinned, agent_definition: "auditor" } });
+  const f = await mount({ editTask: audited });
+  const calls: Array<[string, any[]]> = [];
+  answer(async (action, args) => { calls.push([action, args]); throw new Error(REFUSAL); });
   await f.typeInto(f.prompt(), "Sweep twice");
   await f.click(f.button("Remove the pin"));
   await f.click(f.button("codex"));
-  (convex as any).mutation = async () => {
-    throw new Error('[CONVEX M(agentTasks:webUpdate)] [Request ID: abc123] Server Error Uncaught Error: codex runs cannot be read-only and the definition "auditor" is read-only. Run it as claude, or set the definition to apply at handler (../convex/agentTasks.ts:2245:20) Called by client');
-  };
   await f.click(f.save());
+  await act(async () => { await until(() => f.alert() !== null); });
+  expect(calls[0]![0]).toBe("editTriggerChecked");
+  expect(calls[0]![1]).toMatchObject([TR, { agent_type: "codex", cc_account: "" }]);
   expect(f.alert()).toBe('codex runs cannot be read-only and the definition "auditor" is read-only. Run it as claude, or set the definition to apply');
   expect(f.closed).toEqual([]);
   expect(f.prompt().value).toBe("Sweep twice");
-  expect(f.row().agent_type).toBe("claude");
+  // The painted edit is taken back, leaves nothing to undo, and no second toast names the action.
+  expect(f.row(TR)).toMatchObject({ agent_type: "claude", cc_account: "work", prompt: "Sweep" });
+  expect(canUndo()).toBe(false);
+  expect((useInboxStore.getState() as any).lastDispatchFailure ?? null).toBeNull();
+});
+
+test("an edit the server has to judge closes on its answer and is one undo, and one parked offline is not called refused", async () => {
+  const f = await mount({ editTask: audited });
+  let settle!: (v: unknown) => void;
+  answer(() => new Promise((resolve) => { settle = resolve; }));
+  await f.click(f.button("Remove the pin"));
+  await f.click(f.save());
+  expect(f.closed).toEqual([]);
+  await act(async () => { settle(true); await until(() => f.closed.length > 0); });
+  expect(f.row(TR).cc_account).toBeUndefined();
+  expect(undoEntry(getUndoHistory().items[0]!.id)).toBe(true);
+  expect(f.row(TR).cc_account).toBe("work");
+
+  const { DispatchNotWiredError } = await import("../../store/mutativeMiddleware");
+  const g = await mount({ editTask: audited });
+  const real = useInboxStore.getState().editTriggerChecked;
+  useInboxStore.setState({ editTriggerChecked: async () => { throw new DispatchNotWiredError("editTriggerChecked", true); } } as any);
+  try {
+    await g.click(g.button("Remove the pin"));
+    await g.click(g.save());
+    expect(g.closed).toEqual([1]);
+    expect(g.alert()).toBeNull();
+  } finally { useInboxStore.setState({ editTriggerChecked: real } as any); }
 });
 
 test("a trigger set from the form shows the server's reason in the form, whoever the trigger is for", async () => {

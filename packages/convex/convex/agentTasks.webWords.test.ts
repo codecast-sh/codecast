@@ -42,4 +42,17 @@ describe("a refused edit from the web", () => {
     expect(e.message).toContain("codex runs take no Claude account. Remove the account");
     expect(e.message).not.toContain("--account");
   });
+
+  test("the form's awaited save carries the refusal back, saves what fits, and refuses a trigger that is running", async () => {
+    const w = await pinWorld([]);
+    await w.t.mutation(api.agentDefinitions.upsert, { api_token: TOKEN, name: "auditor", description: "d", mode: "propose" });
+    const id = await w.t.run((ctx: any) => ctx.db.insert("agent_tasks", taskOf(w.ids.user, { agent_type: "claude", cc_account: "work", agent_definition: "auditor", mode: "apply" })));
+    const save = (fields: Record<string, unknown>) => w.as.mutation(api.dispatch.dispatch, { action: "editTriggerChecked", args: [id, fields] });
+    await expect(save({ agent_type: "codex", cc_account: "" })).rejects.toThrow('the definition "auditor" is read-only. Run it as claude');
+    expect(await w.row(id)).toMatchObject({ agent_type: "claude", cc_account: "work" });
+    await save({ cc_account: "" });
+    expect((await w.row(id)).cc_account).toBeUndefined();
+    await w.t.run((ctx: any) => ctx.db.patch(id, { status: "running" }));
+    await expect(save({ title: "Later" })).rejects.toThrow("can no longer be edited");
+  });
 });
