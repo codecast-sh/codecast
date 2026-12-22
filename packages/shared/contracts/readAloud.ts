@@ -107,16 +107,33 @@ const TASK_MARK = /^\[[ xX]\]\s+/;
 /** An insight box: its header line carries a run of the rule character, and its closing rule starts a line. */
 const INSIGHT_HEADER = /^\s*`?[★⭐]\s*Insight\b.*─{3,}/;
 const INSIGHT_RULE = /^\s*`?─{5,}/;
+/** What may stand before the opening quote of a string, and after its closing one. */
+const BEFORE_QUOTE = /[\s([{=:,+>]/;
+const AFTER_QUOTE = /[\s)\]},;:.+<]/;
 /**
- * A mark in a fence that is a string: the same quote or backtick on both sides
- * and a lone one (not the end of a run), or a backslash after it. Only a space, a
- * bracket or an operator may stand before the opening quote, and only a space,
- * a bracket or punctuation after the closing one: `x`</think>`y`, ```</think>`go`
- * and `"a"</think>"b"` are a closer between two things, not a string.
+ * Whether a line in a fence holds a mark that is not a string: a closer the
+ * reasoning ended with cannot be told from it. A mark is a string when the same
+ * quote or backtick is on both sides, the opening one is a lone one that starts
+ * a thing (only a space, a bracket or an operator before it) and is not the end
+ * of an earlier string (an even number of that quote before it on the line), and
+ * the closing one ends it (a space, a bracket or punctuation after it), or a
+ * backslash follows the mark. `x`</think>`y`, `"a "</think>"b"` and
+ * ```</think>`go` are a closer between two things. One pass: the quotes before a
+ * mark are counted along the line, never by slicing it for each mark.
  */
-const STRING_MARK = /(?<=^|[\s([{=:,+>])(["'`])\u0004(?:\1(?=$|[\s)\]},;:.+<])|\\)/g;
-/** Whether a line in a fence holds a mark that is not a string: a closer the reasoning ended with cannot be told from it. */
-const bareMark = (line: string): boolean => line.replace(STRING_MARK, "").includes(CLOSER_MARK);
+function bareMark(line: string): boolean {
+  const seen: Record<string, number> = { '"': 0, "'": 0, "`": 0 };
+  let at = 0;
+  for (let i = line.indexOf(CLOSER_MARK); i >= 0; i = line.indexOf(CLOSER_MARK, i + 1)) {
+    for (; at < i - 1; at++) if (line[at]! in seen) seen[line[at]!]!++;
+    const q = line[i - 1] ?? "";
+    if (!(q in seen) || (i > 1 && !BEFORE_QUOTE.test(line[i - 2]!)) || seen[q]! % 2 !== 0) return true;
+    const next = line[i + 1];
+    if (next === "\\") continue;
+    if (next !== q || (i + 2 < line.length && !AFTER_QUOTE.test(line[i + 2]!))) return true;
+  }
+  return false;
+}
 /** A line that starts a fence of any length with any word after it: where code may begin or end. */
 const FENCE_START = /^\s*(?:(?:[-*+]|\d{1,3}[.)])\s+)?(?:`{3,}|~{3,})/;
 

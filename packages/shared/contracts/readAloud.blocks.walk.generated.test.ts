@@ -15,8 +15,8 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { READ_ALOUD_CUT_NOTE, READ_ALOUD_START_NOTE, readAloudChunks, speakableText } from "./readAloud";
 
-// A slow or busy machine takes several times as long as this one: the replies are the same, the limit is not.
-setDefaultTimeout(60_000);
+// A slow or busy machine takes several times as long as this one: the replies are the same, the limit is not. A long run by hand has no limit worth the name.
+setDefaultTimeout(process.env.READ_ALOUD_MIXES ? 3_600_000 : 60_000);
 
 const F = "`".repeat(3);
 /** The closers that end reasoning, and the ones that are only mentioned in code. A mention is alone in its span or a string in a fence, so the form says which a line is, and the lists may share a tag. */
@@ -101,7 +101,7 @@ function generate(seed: number, kind: "closer" | "mentions"): Made {
       lines.push(o.reasoning && q && r() < 0.15 ? l : `${q}${l}`);
       if (o.mention && i === 0) {
         const m = pick(MENTIONS);
-        lines.push(`${q}${pick([`"${m}"`, `'${m}'`, `\`${m}\``, `x = "${m}\\n";`, `echo "${m}"`])}`);
+        lines.push(`${q}${pick([`"${m}"`, `'${m}'`, `\`${m}\``, `x = "${m}\\n";`, `echo "${m}"`, `x = "a" + "${m}";`, `["a", "${m}"]`, `'${m}\\n'`])}`);
         shape("a mark in a closed fence");
       }
     }
@@ -247,6 +247,15 @@ function generate(seed: number, kind: "closer" | "mentions"): Made {
     } else if (k < 0.92) {
       lines.push(`${sec()} don\`t say \`${sec()}\`${c}\`${keep()}\` isn\`t ok.`);
       shape("stray backticks on both sides");
+    } else if (k < 0.94) {
+      lines.push(F, `They said "${sec()}."${c}"${keep()}" is the answer.`);
+      shape("a closer between two quoted phrases");
+    } else if (k < 0.96) {
+      lines.push(F, `\`${sec()} .\`${c}\`${keep()}\``);
+      shape("a closer between two backtick phrases");
+    } else if (k < 0.98) {
+      lines.push(F, `They said "${sec()} "${c}" ${keep()}" is the answer.`);
+      shape("a closer after a string that closes an earlier one");
     } else {
       lines.push(F, `x = "${c}"${keep()}`);
       shape("a string closed by its quote and a word");
@@ -373,9 +382,11 @@ describe("generated replies for the walk", () => {
     expect(failures).toEqual([]);
     expect(secrets).toBeGreaterThan(MIXES * 3);
     // Every shape of the review was really made.
-    for (const s of ["a mark on its own line", "a mark after words", "a mark glued to a closing fence line", "a mark on a table row", "a mark in a box", "odd backticks", "a fence left open", "a fence left open at the end", "blank lines in code in a box", "a mark in a closed fence", "a span over lines with the mark on its second", "a fence with a language inside another", "a span over lines in the answer", "a fence opened after words", "a mark then a fence on its line", "a mark between two spans", "a long span holding a mark", "an open fence, the mark bare in it, then a fence after words", "with an opener", "a mark glued to a fence and a span", "a mark glued to a fence and a fence", "a mark glued to a fence and a quote", "a mark glued to a fence and a longer fence", "a mark glued to a fence and a box", "an open fence, a mark between two spans", "an open fence, a mark between two quotes", "a mark glued to a fence in a list item", "a double backtick span holding one", "stray backticks on both sides", "a string closed by its quote and a word", "a fence after words in the answer", "a quote in a list item", "a code line over the piece length", "a prose line over the piece length", "a closing run with prose after it", "a fence after words left open at the end", "a reply cut at a random place"]) {
+    for (const s of ["a mark on its own line", "a mark after words", "a mark glued to a closing fence line", "a mark on a table row", "a mark in a box", "odd backticks", "a fence left open", "a fence left open at the end", "blank lines in code in a box", "a mark in a closed fence", "a span over lines with the mark on its second", "a fence with a language inside another", "a span over lines in the answer", "a fence opened after words", "a mark then a fence on its line", "a mark between two spans", "a long span holding a mark", "an open fence, the mark bare in it, then a fence after words", "with an opener", "a mark glued to a fence and a span", "a mark glued to a fence and a fence", "a mark glued to a fence and a quote", "a mark glued to a fence and a longer fence", "a mark glued to a fence and a box", "an open fence, a mark between two spans", "an open fence, a mark between two quotes", "a mark glued to a fence in a list item", "a double backtick span holding one", "stray backticks on both sides", "a fence after words in the answer", "a quote in a list item", "a code line over the piece length", "a prose line over the piece length", "a closing run with prose after it", "a fence after words left open at the end", "a reply cut at a random place"]) {
       expect(counts[s] ?? 0).toBeGreaterThan(MIXES / 100);
     }
+    // The rarer ones: a closer between two quoted things, in an open fence.
+    for (const s of ["a string closed by its quote and a word", "a closer between two quoted phrases", "a closer between two backtick phrases", "a closer after a string that closes an earlier one"]) expect(counts[s] ?? 0).toBeGreaterThan(MIXES / 400);
   });
 
   test("closers only mentioned in code where the pairing is certain: every word is said, and no secret", () => {
