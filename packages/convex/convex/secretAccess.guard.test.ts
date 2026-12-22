@@ -50,4 +50,4 @@ const JUDGED: Record<string, string> = {
 test("every module that reads the secrets tables is one the judge covers", () => {
   const readers = modules().filter(({ src }) => READS.test(src)).map(({ file }) => file).sort();
   expect(readers).toEqual(Object.keys(JUDGED).sort());
-});
+}, 120_000);

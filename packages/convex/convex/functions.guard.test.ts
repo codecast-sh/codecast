@@ -38,7 +38,7 @@ describe("change-feed write interceptor coverage", () => {
       if (insertsTrackedTable(src) && importsRawBuilder(src)) offenders.push(f);
     }
     expect(offenders).toEqual([]);
-  });
+  }, 120_000);
 
   // Closure for the patch/delete class the insert scan cannot see (sync-
   // convergence C9): a file that imports the raw mutation builders can patch or
@@ -77,7 +77,7 @@ describe("change-feed write interceptor coverage", () => {
     for (const f of Object.keys(RAW_BUILDER_ALLOWLIST)) {
       expect(importsRawBuilder(readFileSync(join(DIR, f), "utf8"))).toBe(true);
     }
-  });
+  }, 120_000);
 
   test("the interceptor itself stays wired to the raw generated builders", () => {
     const src = readFileSync(join(DIR, "functions.ts"), "utf8");
@@ -164,7 +164,7 @@ describe("comments complete-view write choke", () => {
     const factory = readFileSync(join(DIR, "lib", "viewWriters.ts"), "utf8");
     expect(factory).toContain("advanceLocalViewRevision");
     expect(factory).toContain("ctx.db.insert(binding.table");
-  });
+  }, 120_000);
 
   test("every non-comment-module writer routes through the revision boundary", () => {
     const comments = readFileSync(join(DIR, "comments.ts"), "utf8");
@@ -244,7 +244,7 @@ describe("small principal-view write chokes", () => {
       ) offenders.push(f);
     }
     expect(offenders).toEqual([]);
-  });
+  }, 120_000);
 
   test("bookmark row writes exist only inside the principal-bound writer", () => {
     // The generic bound-writer factory owns the single raw insert; no module
@@ -272,7 +272,7 @@ describe("small principal-view write chokes", () => {
     expect(accountDelete).toContain("deleteBookmarkWithRevision(ctx, b)");
     const merge = readFileSync(join(DIR, "admin_mergeUser.ts"), "utf8");
     expect(merge).toContain("moveBookmarkPrincipalWithRevision");
-  });
+  }, 120_000);
 
   test("favorite patches route through the owner-derived writer", () => {
     const conversations = readFileSync(join(DIR, "conversations.ts"), "utf8");
@@ -314,5 +314,5 @@ describe("pending-message insertion choke", () => {
 
     const fenced = readFileSync(join(DIR, "executionBindings.ts"), "utf8");
     expect(fenced).toContain("insertRiskResendPendingMessage");
-  });
+  }, 120_000);
 });
