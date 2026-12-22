@@ -109,6 +109,87 @@ describe("a row routed to one team and readable by another", () => {
   });
 });
 
+// The row leaves the team after the session wrote to it. `marked: false` is a row from before the session carried the fact (named_outside).
+describe.each([["written now", true], ["written before the session carried the fact", false]])("a row that moves after the write, %s", (_name, marked) => {
+  const forget = (w: World, conv: any) => (marked ? null : w.t.run((ctx: any) => ctx.db.patch(conv, { named_outside: undefined })));
+  const shared = (w: World) => w.t.run((ctx: any) => ctx.db.insert("conversations", { user_id: w.mate, team_id: w.team, agent_type: "claude_code", session_id: crypto.randomUUID(), started_at: 1, updated_at: 1, message_count: 1, status: "active", is_private: false, team_visibility: "full" }));
+  const goPrivate = async (w: World, linked: any) => {
+    await w.as(w.mate).mutation(api.conversations.setPrivacy, { conversation_id: linked, is_private: true });
+    for (let i = 0; i < 3; i++) { await Bun.sleep(5); await w.t.finishInProgressScheduledFunctions(); }
+  };
+
+  test.each([
+    ["plan", async (w: World, t: string, linked: any) => {
+      const id = await teamPlan(w, { updated_at: 1, created_from_conversation_id: linked });
+      await w.t.mutation(api.plans.addComment, { api_token: t, short_id: "pl-short1", content: "note", session_id: "sess-m" } as any);
+      return id;
+    }],
+    ["doc", async (w: World, t: string, linked: any) => {
+      const id = await teamDoc(w, { conversation_id: linked });
+      await w.t.mutation(api.docs.addComment, { api_token: t, id, content: "note", session_id: "sess-m" } as any);
+      return id;
+    }],
+    ["task", async (w: World, t: string, linked: any) => {
+      const id = await teamTask(w, { created_from_conversation: linked });
+      await w.t.mutation(api.tasks.update, { api_token: t, short_id: "ct-verdict", conversation_id: "sess-m", review_verdict: "approve" } as any);
+      return id;
+    }],
+  ] as const)("a %s whose linked session its owner made private", async (reason, write) => {
+    const w = await setup();
+    const t = await token(w);
+    const linked = await shared(w);
+    const conv = await bare(w, { session_id: "sess-m" });
+    await Bun.sleep(5);
+    const id = await write(w, t, linked);
+    await goPrivate(w, linked);
+    expect((await w.t.run((ctx: any) => ctx.db.get(id))).workspace).toBe(`user:${w.mate}`);
+    await forget(w, conv);
+    await expect(mark(w, conv)).rejects.toThrow(`Something already points at this session (${reason})`);
+  });
+
+  test.each([["its id", "sess-b"], ["its short id", "abc1234"]])("a private huddle's board that admits the person by name, commented on with %s", async (_n, ref) => {
+    const w = await setup();
+    const t = await token(w);
+    const conv = await bare(w, { session_id: "sess-b", short_id: "abc1234" });
+    await Bun.sleep(5);
+    const board = await teamDoc(w, { team_id: undefined, workspace: `user:${w.mate}`, doc_type: "board", readers: [w.me] });
+    await w.t.mutation(api.docs.addComment, { api_token: t, id: board, content: "note", session_id: ref } as any);
+    await forget(w, conv);
+    await expect(mark(w, conv)).rejects.toThrow("Something already points at this session (doc)");
+  });
+});
+
+describe("a session that wrote its id into a row nothing reads any more", () => {
+  test("still counts after the person left the team, and after a task was given to someone else", async () => {
+    const w = await setup();
+    const t = await token(w);
+    const other = await w.t.run((ctx: any) => ctx.db.insert("teams", { name: "Other", invite_code: "OTHER", created_at: 1 }));
+    const membership = await w.t.run((ctx: any) => ctx.db.insert("team_memberships", { user_id: w.me, team_id: other, role: "member", joined_at: 1 }));
+    const [left, unassigned] = [await bare(w, { session_id: "sess-l" }), await bare(w, { session_id: "sess-u" })];
+    const plan = { team_id: other, workspace: `team:${other}` };
+    await teamPlan(w, plan);
+    await w.t.mutation(api.plans.addLogEntry, { api_token: t, short_id: "pl-short1", entry: "note", session_id: "sess-l" } as any);
+    await w.t.run((ctx: any) => ctx.db.delete(membership));
+    const task = await teamTask(w, { ...plan, assignee: String(w.me) });
+    await w.t.mutation(api.tasks.update, { api_token: t, short_id: "ct-verdict", conversation_id: "sess-u", review_verdict: "approve" } as any);
+    await w.t.run((ctx: any) => ctx.db.patch(task, { assignee: String(w.mate) }));
+    await expect(mark(w, left)).rejects.toThrow("(plan)");
+    await expect(mark(w, unassigned)).rejects.toThrow("(task)");
+  });
+
+  test("a short id marks only the person's own session, and turns a temporary one permanent", async () => {
+    const w = await setup();
+    const t = await token(w);
+    const conv = await temporary(w, 0, { short_id: "abc1234" });
+    const theirs = await bare(w, { user_id: w.mate, short_id: "abc1234" });
+    const doc = await teamDoc(w);
+    await w.t.mutation(api.docs.addComment, { api_token: t, id: doc, content: "note", session_id: "abc1234" } as any);
+    expect(await rowOf(w.t, conv)).toMatchObject({ phase: "permanent", permanent_reason: "doc" });
+    expect((await convOf(w.t, conv))!.named_outside).toBe("doc");
+    expect((await convOf(w.t, theirs))!.named_outside).toBeUndefined();
+  });
+});
+
 describe("a doc entry written with the session's short id", () => {
   test("on a teammate's doc is found, through the real writer, and marking is refused", async () => {
     const w = await setup();
