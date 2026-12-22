@@ -13,7 +13,7 @@ describe("repo leases", () => {
     const w = world();
     expect(await w.call(ME, "take", "t1", NOW, "the merge of PR #7 on laptop")).toEqual({ held: true, expires_at: NOW + LEASE_MS });
     expect(w.tables.repo_leases[0]).toMatchObject({ workspace: `team:${TEAM}`, repository: "codecast-sh/codecast", holder: "the merge of PR #7 on laptop", holder_user_id: ME });
-    expect(await w.call(YOU, "take", "t2", NOW + 1000, "cast ship checkout on host")).toEqual({ held: false, holder: "the merge of PR #7 on laptop", since: NOW, expires_at: NOW + LEASE_MS, position: 2 });
+    expect(await w.call(YOU, "take", "t2", NOW + 1000, "cast ship checkout on host")).toEqual({ held: false, holder: "the merge of PR #7 on laptop", since: NOW, expires_at: NOW + LEASE_MS, position: 2, joined: true });
     // The holder taking again (a retry) keeps it.
     expect(await w.call(ME, "take", "t1", NOW + 2000)).toEqual({ held: true, expires_at: NOW + 2000 + LEASE_MS });
     // A release by anyone but the holder frees nothing.
@@ -128,11 +128,11 @@ describe("repo leases", () => {
       leaseCore(ctx, user as any, { repository: "codecast-sh/codecast", op, token, ...extra }, at);
     expect(await call(ME, "take", "run", { run_id: "workflow_runs_mine", holder: "the merge of PR #7" })).toEqual({ held: true, expires_at: NOW + LEASE_MS });
     expect(tables.repo_leases[0]).toMatchObject({ workspace: `user:${ME}`, repository: "codecast-sh/codecast", holder_user_id: ME });
-    expect(await call(YOU, "take", "checkout", { holder: "cast ship checkout" }, NOW + 1000)).toEqual({ held: false, holder: "the merge of PR #7", since: NOW, expires_at: NOW + LEASE_MS, position: 2 });
+    expect(await call(YOU, "take", "checkout", { holder: "cast ship checkout" }, NOW + 1000)).toEqual({ held: false, holder: "the merge of PR #7", since: NOW, expires_at: NOW + LEASE_MS, position: 2, joined: true });
     expect(await call(ME, "release", "run", { run_id: "workflow_runs_mine" })).toEqual({ released: true });
     expect(await call(YOU, "take", "checkout", { holder: "cast ship checkout" }, NOW + 2000)).toEqual({ held: true, expires_at: NOW + 2000 + LEASE_MS });
     expect(tables.repo_leases[0]).toMatchObject({ workspace: `team:${TEAM}`, team_id: TEAM });
-    expect(await call(ME, "take", "run", { run_id: "workflow_runs_mine" }, NOW + 3000)).toEqual({ held: false, holder: "cast ship checkout", since: NOW + 2000, expires_at: NOW + 2000 + LEASE_MS, position: 2 });
+    expect(await call(ME, "take", "run", { run_id: "workflow_runs_mine" }, NOW + 3000)).toEqual({ held: false, holder: "cast ship checkout", since: NOW + 2000, expires_at: NOW + 2000 + LEASE_MS, position: 2, joined: true });
     // Someone with neither the run's workspace nor a team on the repository takes nothing.
     await expect(call(STRANGER, "take", "x", { run_id: "workflow_runs_mine" })).rejects.toThrow("No run workflow_runs_mine you can lease a repository for.");
     await expect(call(STRANGER, "take", "x")).rejects.toThrow("None of your teams has codecast-sh/codecast connected");
@@ -651,4 +651,18 @@ describe("repo leases", () => {
     expect(await w.call(ME, "take", "c", NOW + 7500, "landing C")).toMatchObject({ held: true });
     expect((await w.history(ME, NOW + 8000)).holder).toEqual({ holder: "landing C", since: NOW + 7500 });
   });
+});
+
+test("an ask that joins the line says so: a first ask, and a kept token asked with after its place was dropped", async () => {
+  const w = world();
+  await w.call(ME, "take", "a", NOW, "merge A");
+  expect(await w.call(YOU, "take", "b", NOW + 1000, "merge B")).toMatchObject({ held: false, joined: true });
+  // Back inside the keep window: the same place, not a new one.
+  const back = NOW + 1000 + WAITER_KEEP_MS;
+  await w.call(ME, "renew", "a", NOW + LEASE_MS - 1000);
+  await w.call(ME, "renew", "a", NOW + 2 * LEASE_MS - 2000);
+  expect(await w.call(YOU, "take", "b", back)).not.toHaveProperty("joined");
+  await w.call(ME, "renew", "a", NOW + 3 * LEASE_MS - 3000);
+  await w.call(ME, "renew", "a", NOW + 4 * LEASE_MS - 4000);
+  expect(await w.call(YOU, "take", "b", back + WAITER_KEEP_MS + 1)).toMatchObject({ held: false, joined: true });
 });

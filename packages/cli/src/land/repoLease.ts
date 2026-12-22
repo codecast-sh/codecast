@@ -123,10 +123,14 @@ export class LeftLine extends Error {
 /** The place a wait that ran out kept in `file` (keepPlaceIn) for the taker's next run: its token, taken out of the
  *  file so that only this ask uses it. Undefined when none was kept. */
 export function takeKeptPlace(file: string): string | undefined {
-  let token = "";
-  try { token = fs.readFileSync(file, "utf-8").trim(); } catch { /* none kept: a first ask */ }
+  const token = readKeptPlace(file);
   fs.rmSync(file, { force: true });
-  return token || undefined;
+  return token;
+}
+
+/** The token kept in `file`, left there (placeFile.ts holds the file while its call waits). */
+export function readKeptPlace(file: string): string | undefined {
+  try { return fs.readFileSync(file, "utf-8").trim() || undefined; } catch { return undefined; /* none kept: a first ask */ }
 }
 
 /** Keep a place for the taker's next run (the Merge station's next visit, `cast repo lease --token-file`): a wait's
@@ -140,6 +144,8 @@ const placeOf = (r: any) => `${r?.position ? `${ordinal(r.position)} in line ` :
 /** `runId`: the flow run whose station holds it, whose workspace scopes the lease; without one `teamId` names the team,
  *  else the repository's team does.
  *  `signal`: stops the wait, leaving the line, and throws.
+ *  `onDisk`: given the token just before the first ask, to keep where the taker's next run finds it. True says it is
+ *  kept, and a stop then leaves the place in line for that run rather than giving it up.
  *  `waitMs`: how long to wait in line before throwing LeaseLineWait, leaving the line, or with `keepPlace` keeping
  *  the place for a retake with its `token` (the Merge station runs again; `cast repo lease --wait` exits).
  *  `onLost`: told once each time the lease, once held, is found lost (another holds it, or no renewal for half the lease),
@@ -151,7 +157,7 @@ const placeOf = (r: any) => `${r?.position ? `${ordinal(r.position)} in line ` :
  *  `whileWaiting`: asked after each answer that leaves the taker in line. `{ note }` replaces the note the next asks
  *  leave on the place (the server keeps the newest); `{ leave }` gives the place up and throws LeftLine with its words.
  *  `now` and `sleep` stand in for the clock and the waits between asks. */
-export async function holdRepoLease(post: LeasePost, o: { repository: string; holder: string; note?: string; whileWaiting?: () => Promise<{ note: string } | { leave: string } | void>; runId?: string; teamId?: string; token?: string; keepPlace?: boolean; log: (line: string) => void; onLost?: (why: string) => void; onStalled?: (why: string) => Promise<boolean> | void; progress?: Pick<StepProgress, "sample" | "idle">; stallMs?: number; signal?: AbortSignal; waitMs?: number; pollMs?: number; renewMs?: number; staleMs?: number; now?: () => number; sleep?: (ms: number) => Promise<void> }): Promise<RepoLease> {
+export async function holdRepoLease(post: LeasePost, o: { repository: string; holder: string; note?: string; whileWaiting?: () => Promise<{ note: string } | { leave: string } | void>; runId?: string; teamId?: string; token?: string; onDisk?: (token: string) => boolean; keepPlace?: boolean; log: (line: string) => void; onLost?: (why: string) => void; onStalled?: (why: string) => Promise<boolean> | void; progress?: Pick<StepProgress, "sample" | "idle">; stallMs?: number; signal?: AbortSignal; waitMs?: number; pollMs?: number; renewMs?: number; staleMs?: number; now?: () => number; sleep?: (ms: number) => Promise<void> }): Promise<RepoLease> {
   const now = o.now ?? Date.now;
   const pollMs = o.pollMs ?? POLL_MS;
   const sleep = o.sleep ?? ((ms: number) => new Promise<void>((res) => setTimeout(res, ms)));
@@ -167,11 +173,15 @@ export async function holdRepoLease(post: LeasePost, o: { repository: string; ho
   });
   let told = "";
   let failed = 0;
+  // Whether the server has (or, for a token kept from an earlier run, had) this taker in line.
+  let inLine = !!o.token;
+  let onDisk: boolean | null = null;
   for (;;) {
     if (o.signal?.aborted) {
-      await ask("release").catch(() => {});
+      if (!onDisk) await ask("release").catch(() => {});
       throw new Error(`stopped waiting for the lease on ${o.repository}`);
     }
+    onDisk ??= o.onDisk?.(token) ?? false;
     // A post the lease did not answer is asked again with the same token, keeping the place: going on would deploy
     // beside a holder. A missing route (an older server), a 4xx or the lease's refusal ends the wait with the error.
     const r = await ask("take").catch((err) => {
@@ -188,6 +198,9 @@ export async function holdRepoLease(post: LeasePost, o: { repository: string; ho
     if (r === null) { await pause(askAgainIn(pollMs, ++failed)); continue; }
     failed = 0;
     if (r?.held) break;
+    // Away past the server's keep window (a late retry, a machine asleep): the same token is a new place.
+    if (r?.joined && inLine) o.log(`the server no longer had this place in line on ${o.repository} (it keeps one for fifteen minutes without an ask), so it joined at the back`);
+    inLine = true;
     const place = placeOf(r);
     if (place !== told) {
       told = place;
