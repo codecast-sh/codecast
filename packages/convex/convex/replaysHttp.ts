@@ -144,6 +144,8 @@ export async function handleReplaySign(ctx: any, request: Request, key: string):
       if (landed?.ok) return ingestJson(200, { key: held, upload_url: null, exists: true }, cors);
       recorded = await record(held);
       if (!recorded.ok || recorded.held) return ingestJson(503, { error: "chunk changed while signing; try again" }, cors);
+      // The drop landed while the held chunk was being checked: this one is cleared with the rest, so no URL is signed.
+      if (recorded.opted_out) return ingestJson(200, { key: objectKey, upload_url: null, exists: true }, cors);
     }
 
     const head = await fetch(await r2Presign(bucket, "HEAD", objectKey, REPLAY_LIMITS.signed_url_ttl_s), { method: "HEAD" }).catch(() => null);
