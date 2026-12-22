@@ -35,6 +35,9 @@ const teamFeatureKeyValidator = v.union(
  *  feature gate. So a room being filmed stops here, said in the room's
  *  thread, rather than filming people who can no longer see it or end it. */
 async function afterFeatureChange(ctx: any, teamId: Id<"teams">, before: TeamFeatures | undefined, after: TeamFeatures) {
+  if (!teamFeatureEnabled({ features: before }, "org") && teamFeatureEnabled({ features: after }, "org")) {
+    await ctx.db.patch(teamId, { org_enabled_at: Date.now() });
+  }
   await changesFlagChanged(ctx, teamId, before, after);
   // Priorities turned on: the team's first passes start now, not at the next sweep.
   if (!teamFeatureEnabled({ features: before }, "priorities") && teamFeatureEnabled({ features: after }, "priorities")) {

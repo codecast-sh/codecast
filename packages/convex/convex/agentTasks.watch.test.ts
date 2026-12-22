@@ -131,3 +131,41 @@ test("a future cadence slot does not hide an overdue manual firing", async () =>
     setSystemTime();
   }
 });
+
+for (const kind of ["retry", "limit", "recheck", "resume"] as const) {
+  test(`a watch waits three intervals from its ${kind} before alerting`, async () => {
+    const { t, id, owner, claim, args, sweep, notices, row } = await fixture();
+    const now = Date.now();
+    const daemon = { ...args, daemon_id: claim.daemon_id };
+    try {
+      setSystemTime(now);
+      await t.run((ctx) => ctx.db.patch(id, { interval_ms: 5 * minute, run_at: now - 60 * minute }));
+      if (kind === "resume") {
+        await t.mutation(api.agentTasks.pauseTask, args);
+        await t.mutation(api.agentTasks.resumeTask, args);
+      } else {
+        await t.mutation(api.agentTasks.claimTask, claim);
+        if (kind === "recheck") {
+          await t.mutation(api.agentTasks.completeTaskRun, { ...daemon, rearm_at: now + 30 * minute });
+        } else {
+          if (kind === "limit") await t.run((ctx) => ctx.db.insert("conversations", {
+            user_id: owner, session_id: "parked", status: "active", pending_api_error_kind: "limit",
+            agent_type: "claude_code", started_at: now, updated_at: now, message_count: 1, is_private: false,
+          }));
+          await t.mutation(api.agentTasks.failTaskRun, { ...daemon, run_session_uuid: kind === "limit" ? "parked" : undefined, error: "Interrupted" });
+        }
+      }
+      const armed = await row();
+      if (kind === "limit") expect(armed?.parked_run_session_uuid).toBe("parked");
+      const due = kind === "resume" ? now : armed!.run_at!;
+      setSystemTime(due + 30_000);
+      await sweep();
+      expect(await notices()).toHaveLength(0);
+      setSystemTime(due + 15 * minute + 1);
+      await sweep();
+      expect(await notices()).toHaveLength(1);
+    } finally {
+      setSystemTime();
+    }
+  });
+}

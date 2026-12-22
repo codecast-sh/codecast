@@ -34,7 +34,7 @@ import { canReadCall } from "./lib/callReadAccess";
 import { armedTriggers, channelTriggers, ownerTriggers, pageTriggers } from "./lib/triggerMatch";
 import { triggerMatchArgs } from "./lib/triggerMatchArgs";
 import { hostedHomeStamp, hostedOwnerRefusal, hostedRoutineRefusal, hostedWallCadence, type HostedRoutine } from "./assistant/routines";
-import { workspaceHasFeature } from "./lib/teamFeatureGuard";
+import { workspaceOrgEnabledBefore } from "./lib/teamFeatureGuard";
 import { HOSTED_TITLE_MAX_CHARS } from "@codecast/shared/contracts/assistant";
 import { type TaskCtx, recordPrecheckSkip, rewriterOf, roleTriggerRunnerOf, handRoleTriggersToRunner, refreshArmedTriggerKind, patchTask, nextRecurringRun, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, tasksOriginatedBy, cancelTasksOriginatingFrom, reactivateTasksCanceledOnKill, projectRunsInline, scheduleProjectFire } from "./lib/agentTaskRows";
 import { claimRunSourceFields, triggerFrameFor, completedTaskRunFields, nextArmingAfterRun } from "./lib/roleRouteUp";
@@ -111,7 +111,9 @@ export async function applyResume(ctx: TaskCtx, task: Doc<"agent_tasks">) {
   // fire it once on resume with nothing behind it.
   await patchTask(ctx, task, {
     status: "scheduled",
-    run_at: task.schedule_type === "event" ? task.run_at : task.run_at || Date.now(),
+    ...(task.watch && (task.run_at ?? 0) < Date.now()
+      ? offCadence(task, Date.now())
+      : { run_at: task.schedule_type === "event" ? task.run_at : task.run_at || Date.now() }),
     paused_by_project_id: undefined,
   });
   return true;
@@ -934,11 +936,11 @@ export const injectFrame = query({
 /** A role's trigger waits while its workspace has the Org feature off: off
  *  means no role wakes, and turning Org back on resumes the same triggers
  *  where they were, with nothing to restore. */
-async function roleTriggerHeld(ctx: TaskCtx, task: Doc<"agent_tasks">): Promise<boolean> {
+async function roleTriggerHeld(ctx: TaskCtx, task: Doc<"agent_tasks">, before = Infinity): Promise<boolean> {
   if (!task.role_id) return false;
   const role = await ctx.db.get(task.role_id);
   if (!role) return false;
-  return !(await workspaceHasFeature(ctx, { team_id: role.team_id, user_id: role.scope_user_id }, "org"));
+  return !(await workspaceOrgEnabledBefore(ctx, role, before));
 }
 
 export const getDueTasks = query({
@@ -2676,7 +2678,8 @@ export const reclaimStaleTasks = internalMutation({
           if (task.watch) dueWatches.push(task);
           await patchTask(ctx, task, {
             status: "scheduled",
-            ...offCadence(task, now),
+            // A lost watch claim still owes the original firing.
+            ...offCadence(task, task.watch ? task.run_at ?? now : now),
             requested_run_source: task.last_run_source === "manual" ? "manual" : undefined,
             lease_holder: undefined,
             lease_expires_at: undefined,
@@ -2731,10 +2734,9 @@ export const reclaimStaleTasks = internalMutation({
     // finished run settled above is evidence the watch actually ran.
     for (const task of dueWatches) {
       if (task.watch_alert_id || !task.run_at || !task.interval_ms) continue;
-      // Reclaim moves run_at forward without serving the original slot.
-      // A manual firing can instead be due before the next scheduled slot.
-      const dueAt = Math.min(task.run_at, task.cadence_slot_at ?? task.run_at);
-      if (now - dueAt <= 3 * task.interval_ms || await roleTriggerHeld(ctx, task)) continue;
+      // A retry, parked run or requested recheck has its own due time.
+      const cutoff = now - 3 * task.interval_ms;
+      if (task.run_at >= cutoff || await roleTriggerHeld(ctx, task, cutoff)) continue;
       const detail = `Watch ${task.short_id ?? "trigger"} is more than three intervals overdue. Check its machine and project directory.`;
       const watch_alert_id = await notifyRunAttention(ctx, task, task.originating_conversation_id ?? task.created_by_conversation_id, "task_failed", detail, now, true);
       if (watch_alert_id) await ctx.db.patch(task._id, { watch_alert_id });
