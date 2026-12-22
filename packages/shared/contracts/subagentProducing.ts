@@ -17,10 +17,19 @@ export function openToolCallAt(c: { last_message_role?: string | null; activity?
   return c.last_message_role === "assistant" && c.activity && c.activity.at >= c.updated_at ? c.activity.at : null;
 }
 
+/** openToolCallAt over an inbox row, which carries whose turn the newest message is rather than its role. */
+export function rowToolCallOpenAt(row: { last_role_is_user?: boolean | null; activity?: { at: number } | null; updated_at: number }): number | null {
+  return openToolCallAt({ last_message_role: row.last_role_is_user === false ? "assistant" : null, activity: row.activity, updated_at: row.updated_at });
+}
+
+/** An open tool call young enough to count as work, however quiet. */
+export function toolCallIsWork(openAt: number | null | undefined, now: number): boolean {
+  return openAt != null && now - openAt < SUBAGENT_TOOL_CALL_CAP_MS;
+}
+
 /** Recent output, or one open tool call (openToolCallAt, as the inbox child
  *  row carries it) younger than the cap. */
 export function producingByOutput(c: { updated_at: number; tool_call_open_at?: number | null }, now: number): boolean {
   if (now - c.updated_at < SUBAGENT_PRODUCING_GRACE_MS) return true;
-  const at = c.tool_call_open_at;
-  return at != null && now - at < SUBAGENT_TOOL_CALL_CAP_MS;
+  return toolCallIsWork(c.tool_call_open_at, now);
 }

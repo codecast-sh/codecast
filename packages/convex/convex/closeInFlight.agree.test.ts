@@ -5,7 +5,7 @@
 // as "set aside" lands as a stop (or the reverse).
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { convexTest } from "convex-test";
-import { closeInFlightReason, IN_FLIGHT_FACT_KEYS } from "@codecast/shared/contracts";
+import { closeInFlightReason, HEARTBEAT_ALIVE_MS, IN_FLIGHT_FACT_KEYS } from "@codecast/shared/contracts";
 import { closeLeavesStanding, standsApartFromLead, stillHolds } from "@codecast/shared/contracts/closeCascade";
 import { launchedHeadless } from "@codecast/shared/contracts/runsInParent";
 import schema from "./schema";
@@ -23,6 +23,8 @@ type Scenario = {
   queuedRow?: boolean;
   run?: { run_kind?: "workflow"; status: string };
   poll?: boolean;
+  /** A managed row whose daemon has sent no status. */
+  statusless?: boolean;
 };
 
 // A timed-out command the harness moved to the background, as its daemon reports it.
@@ -39,6 +41,10 @@ const SCENARIOS: Record<string, Scenario> = {
   working: { agent: "working", conv: { updated_at: NOW - 1000 } },
   "permission prompt": { agent: "permission_blocked" },
   "open poll": { agent: "idle", poll: true },
+  "open poll, status still working": { agent: "working", poll: true, conv: { updated_at: NOW - 1000 } },
+  // The poll is itself an open tool call, which counts as work on a row with no status (ct-116837).
+  "open poll, no status": { statusless: true, poll: true, conv: { updated_at: NOW - 300_000, activity: { text: "Asking", tool: "AskUserQuestion", at: NOW - 300_000 } } },
+  "open tool call, no status": { statusless: true, conv: { updated_at: NOW - 300_000, activity: { text: "Running tests", tool: "Bash", at: NOW - 300_000 } } },
   queued: { agent: "idle", conv: { has_pending_messages: true }, queuedRow: true },
   "fresh loop": { conv: { loop_state: { status: "armed", wakeup_at: NOW + 600_000, armed_at: NOW, event_at: NOW } } },
   "overdue loop": { conv: { loop_state: { status: "armed", wakeup_at: NOW - 3_600_000, armed_at: NOW - 7_200_000, event_at: NOW - 7_200_000 } } },
@@ -82,7 +88,7 @@ async function bothSides(sc: Scenario) {
     }
     const heartbeat = sc.openTasks?.heartbeat ?? NOW - 1000;
     const openTasks = sc.openTasks ? { open_tasks: [{ id: "b1", kind: "background", command: "bun run build", ...sc.openTasks.task }], open_tasks_at: sc.openTasks.at } : {};
-    if (sc.agent) await ctx.db.insert("managed_sessions", { session_id: "s-agree", conversation_id: convId, user_id: user, pid: 1, started_at: NOW, last_heartbeat: heartbeat, agent_status: sc.agent, agent_status_updated_at: NOW - 1000, ...openTasks } as any);
+    if (sc.agent || sc.statusless) await ctx.db.insert("managed_sessions", { session_id: "s-agree", conversation_id: convId, user_id: user, pid: 1, started_at: NOW, last_heartbeat: heartbeat, ...(sc.agent ? { agent_status: sc.agent, agent_status_updated_at: NOW - 1000 } : {}), ...openTasks } as any);
     if (sc.queuedRow) await ctx.db.insert("pending_messages", { conversation_id: convId, from_user_id: user, content: "x", status: "pending", created_at: NOW, retry_count: 0 } as any);
     if (sc.poll) await ctx.db.insert("messages", { conversation_id: convId, role: "assistant", content: "", timestamp: NOW, tool_calls: [{ id: "q", name: "AskUserQuestion", input: "{}" }] } as any);
     const server = await inFlightFactsOnServer(ctx, await ctx.db.get(convId), NOW);
@@ -90,7 +96,9 @@ async function bothSides(sc: Scenario) {
     const row = {
       ...base,
       agent_status: sc.agent ?? null,
-      last_heartbeat: sc.agent ? heartbeat : null,
+      last_heartbeat: sc.agent || sc.statusless ? heartbeat : null,
+      daemon_alive_until: sc.agent || sc.statusless ? heartbeat + HEARTBEAT_ALIVE_MS : null,
+      last_role_is_user: false,
       ...openTasks,
       agent_status_updated_at: sc.agent ? NOW - 1000 : null,
       has_pending: !!(sc.conv as any)?.has_pending_messages,
@@ -125,6 +133,16 @@ describe("the client and the server gather the same in-flight facts", () => {
       // (the row may count a queued message as producing, the database as queued).
       expect(closeInFlightReason(client) === null).toBe(closeInFlightReason(server) === null);
       expect({ ...client, turnLive: undefined }).toEqual({ ...server, turnLive: undefined });
+    });
+  }
+});
+
+describe("an open poll waits on the person, whatever its turn reads", () => {
+  for (const [name, reason] of Object.entries({ "open poll": "awaiting", "open poll, status still working": "awaiting", "open poll, no status": "awaiting", "open tool call, no status": "live" })) {
+    test(`${name}: ${reason}`, async () => {
+      const { server, client } = await bothSides(SCENARIOS[name]!);
+      expect(closeInFlightReason(client)).toBe(reason as any);
+      expect(closeInFlightReason(server)).toBe(reason as any);
     });
   }
 });

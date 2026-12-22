@@ -916,7 +916,7 @@ describe("workflow/runner (stations nest under the run, gates complete)", () => 
   }, 30000);
 
   test("a live hand that stays on needs input settles on the second read", async () => {
-    const live = (work_state: string) => ({ id: "conv_hand", work_state, is_live: true });
+    const live = (work_state: string) => ({ id: "conv_hand", work_state, is_live: true, agent_status: "idle" });
     inboxReads = [live("needs_input"), live("needs_input")];
     workState = "working";
     expect(await run()).toBe("completed");
@@ -925,7 +925,7 @@ describe("workflow/runner (stations nest under the run, gates complete)", () => 
 
   // Oct 26: restarted outside the daemon, a hand's statuses were refused and its row read needs input while it worked.
   test("a hand whose transcript is still growing is at work, whatever its status reads", async () => {
-    const asking = (message_count: number) => ({ id: "conv_hand", work_state: "needs_input", is_live: true, message_count });
+    const asking = (message_count: number) => ({ id: "conv_hand", work_state: "needs_input", is_live: true, agent_status: "idle", message_count });
     inboxReads = [asking(4), asking(6), asking(9), asking(9)];
     workState = "working";
     expect(await run()).toBe("completed");
@@ -1336,7 +1336,7 @@ describe("workflow/runner (a station whose edges route on the handoff)", () => {
     implement -> verify [condition="handoff = done"]
     verify -> exit
   }`);
-  const run = () => runWorkflow(graph(), { cwd: tmpDir, runId: "run-1", runSession: "conv_run", taskId: "ct-9", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1, handoffAskGraceMs: 50 } as RunOptions);
+  const run = (over: Partial<RunOptions> = {}) => runWorkflow(graph(), { cwd: tmpDir, runId: "run-1", runSession: "conv_run", taskId: "ct-9", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1, handoffAskGraceMs: 50, ...over } as RunOptions);
 
   test("a hand that handed off is done, though a dormant pin and its background work keep it parked", async () => {
     // ct-58311, ct-61013, ct-58686 (2026-10-22): each Implement hand handed
@@ -1353,7 +1353,7 @@ describe("workflow/runner (a station whose edges route on the handoff)", () => {
   test("a hand read as finished without a handoff is asked once, and its handoff then routes the run", async () => {
     // ct-60376, ct-57854, ct-61269, ct-58286: the hand read idle in the middle
     // of a tool call and the run routed on an empty handoff.
-    inboxReads = [{ id: "conv_hand", work_state: "needs_input", is_live: false, message_count: 22 }];
+    inboxReads = [{ id: "conv_hand", work_state: "needs_input", is_live: false, agent_status: "stopped", message_count: 22 }];
     handsOffAtRead = 4;
     expect(await run()).toBe("completed");
     const asks = calls.filter(c => c.route === "/cli/messages/send");
@@ -1363,11 +1363,56 @@ describe("workflow/runner (a station whose edges route on the handoff)", () => {
   }, 30000);
 
   test("a hand that settles again without a handoff fails the station instead of routing", async () => {
-    inboxReads = [{ id: "conv_hand", work_state: "needs_input", is_live: false, message_count: 22 }];
+    inboxReads = [{ id: "conv_hand", work_state: "needs_input", is_live: false, agent_status: "stopped", message_count: 22 }];
     expect(await run()).toBe("failed");
     expect(calls.filter(c => c.route === "/cli/messages/send").length).toBe(1);
     const failed = calls.find(c => c.route === "/cli/workflow-runs/progress" && c.body.run_status === "failed");
     expect(String(failed?.body.fail_reason)).toContain("ended its turn without a handoff, also after being asked for one");
+  }, 30000);
+
+  const asks = () => calls.filter(c => c.route === "/cli/messages/send").length;
+  const reads = (n: number, row: Record<string, unknown>) => Array.from({ length: n }, () => ({ id: "conv_hand", is_live: true, ...row }));
+
+  test("a long foreground tool call is work: the hand is not asked while one runs", async () => {
+    // ct-116606, 2026-12-22: a check with a 590 s limit synced nothing for 7.5 minutes.
+    inboxReads = reads(80, { work_state: "working", agent_status: "working", message_count: 61 });
+    handsOffAtRead = 80;
+    expect(await run()).toBe("completed");
+    expect(asks()).toBe(0);
+  }, 30000);
+
+  test("a hand that answers the ask and starts another tool call is not closed when the grace runs out", async () => {
+    inboxReads = [
+      ...reads(3, { work_state: "needs_input", agent_status: "idle", message_count: 61 }),
+      ...reads(120, { work_state: "working", agent_status: "working", message_count: 65 }),
+    ];
+    handsOffAtRead = 120;
+    expect(await run()).toBe("completed");
+    expect(asks()).toBe(1);
+  }, 30000);
+
+  test("a row with no daemon status is not read as finished while its transcript is only late", async () => {
+    // The server had no status row for ct-116606's builder and guessed needs_input from the quiet; the messages it
+    // had written since landed later.
+    inboxReads = [
+      ...reads(40, { work_state: "needs_input", message_count: 61 }),
+      ...reads(40, { work_state: "needs_input", message_count: 70 }),
+    ];
+    handsOffAtRead = 80;
+    expect(await run({ unjudgedQuietMs: 5000 })).toBe("completed");
+    expect(asks()).toBe(0);
+    expect(cap.logs.some(l => l.includes("no status from its daemon"))).toBe(true);
+  }, 30000);
+
+  test("a hand that truly ended is asked once and then fails the station, with a daemon status or without", async () => {
+    for (const agent_status of ["idle", undefined]) {
+      calls.length = 0;
+      inboxReads = reads(1, { work_state: "needs_input", agent_status, message_count: 61 });
+      expect(await run({ unjudgedQuietMs: 60 })).toBe("failed");
+      expect(asks()).toBe(1);
+      const failed = calls.find(c => c.route === "/cli/workflow-runs/progress" && c.body.run_status === "failed");
+      expect(String(failed?.body.fail_reason)).toContain("ended its turn without a handoff, also after being asked for one");
+    }
   }, 30000);
 
   test("a task still in review from the last round goes back in progress when the station starts", async () => {

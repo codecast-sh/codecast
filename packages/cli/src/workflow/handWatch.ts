@@ -51,6 +51,31 @@ export class HandWatch {
   }
 }
 
+// Longer than the daemon takes to register a session its server has no row for (three heartbeats), and than most late
+// syncs; short of the ten quiet minutes after which a row without a status stops reading live and is held as dark.
+const UNJUDGED_QUIET_MS = 5 * 60_000;
+
+/**
+ * A row with no daemon status says only that its transcript has been quiet: the server guesses needs_input from
+ * that. ct-116606's builder had no row at all (its one registration was lost), so its run asked it for a handoff two
+ * minutes into a foreground check and closed it two minutes into the next. Such a reading counts only once the
+ * transcript has not moved for a while; a status, or a question the row holds, is judged as it stands.
+ */
+export class UnjudgedHand {
+  private since: number | null = null;
+  constructor(private readonly quietMs = UNJUDGED_QUIET_MS, private readonly now: () => number = Date.now) {}
+
+  /** Whether this poll's reading is no answer yet. `moved`: the transcript grew since the last poll. */
+  holds(row: { agent_status?: string | null; message_count?: number; is_killed?: boolean; awaiting_input?: boolean; blocked_on?: string | null }, state: string, moved: boolean): boolean {
+    if (row.agent_status || !row.message_count || row.is_killed || row.awaiting_input || row.blocked_on || state !== "needs_input") {
+      this.since = null;
+      return false;
+    }
+    if (this.since === null || moved) this.since = this.now();
+    return this.now() - this.since < this.quietMs;
+  }
+}
+
 /** A pane's tail as work shows in it: an agent TUI's status line ticks its spinner and elapsed clock every second even
  *  when the agent is hung ("✻ Thinking… (12m 3s · ↓ 1.2k tokens · esc to interrupt)"), so of that line only its token
  *  count, which moves only when the agent does, is kept. */
