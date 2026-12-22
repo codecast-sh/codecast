@@ -33,7 +33,7 @@ import { isStaff } from "./lib/staff";
 import { recordAuthorityEvent } from "./lib/authorityEvents";
 import { verifyApiToken } from "./apiTokens";
 import { shareImpactKey } from "@codecast/shared/team";
-import { findSessionCommandByRequest, reissueMissedKills, resumeConversationSession } from "./daemonCommandUtils";
+import { commandMasksFor, findSessionCommandByRequest, reissueMissedKills, resumeConversationSession } from "./daemonCommandUtils";
 import { repositoryOfCheckout } from "./lib/checkoutRepository";
 export { repositoryOfCheckout };
 import { PRIVATE_LOCK, resolveTeamForPath, resolveCreationPrivacy, getProfileVisibilityPredicate, isTeamMember, profilePublicSessionVisible, conversationRepository, matchDirectoryMapping, type DirectoryMapping } from "./privacy";
@@ -4040,12 +4040,13 @@ export const getCommandResult = query({
     if (!userId) return null;
     const cmd = await ctx.db.get(args.command_id);
     if (!cmd || cmd.user_id !== userId) return null;
+    const masks = await commandMasksFor(ctx, userId)([cmd]);
     return {
       executed_at: cmd.executed_at,
       // null while no daemon has picked it up, so a caller can tell waiting from working.
       claimed_at: cmd.claimed_at ?? null,
-      result: cmd.result,
-      error: cmd.error,
+      result: masks ? masks.text(cmd.result) : cmd.result,
+      error: masks ? masks.text(cmd.error) : cmd.error,
     };
   },
 });

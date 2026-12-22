@@ -53,6 +53,7 @@ import { claudeProfileMoveRefusal, enqueueTargetedResume } from "./sessionLaunch
 import { templateHostOf } from "./lib/templateHost";
 export { templateHostOf };
 import { findSharedCheckoutOccupant } from "./cloudPlacement";
+import { commandMasksFor } from "./daemonCommandUtils";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { resolveLabelConvIds } from "./buckets";
 import { isDaemonManagedRow, listLiveManagedSessions } from "./lib/liveSessions";
@@ -725,12 +726,13 @@ export const commandStatus = query({
     if (!userId) return null;
     const cmd = await ctx.db.get(args.command_id);
     if (!cmd || cmd.user_id.toString() !== userId.toString()) return null;
+    const masks = await commandMasksFor(ctx, userId)([cmd]);
     return {
       command: cmd.command,
       created_at: cmd.created_at,
       executed_at: cmd.executed_at ?? null,
-      result: cmd.result ?? null,
-      error: cmd.error ?? null,
+      result: masks ? masks.text(cmd.result) ?? null : cmd.result ?? null,
+      error: masks ? masks.text(cmd.error) ?? null : cmd.error ?? null,
       claimed_at: cmd.claimed_at ?? null,
     };
   },
