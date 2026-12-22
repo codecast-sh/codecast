@@ -17,7 +17,7 @@ import { clientAcceptsBracketedPaste, deliverTextIntoPane, deliveryTimeoutMsFor,
 import { blockAt, functionBlock } from "./sourceRegion";
 import { TmuxDeliveryExhaustedError, TmuxDeliveryJournal, TmuxDeliveryUncertainError, TmuxPaneHeldError } from "../tmuxDeliveryJournal";
 import { DeliveryEchoLedger } from "../deliveryEchoLedger";
-import { canonicalSlashCommand, stampDeliveryId, withoutDeliveryId } from "@codecast/shared/contracts";
+import { canonicalSlashCommand, stampDeliveryId, stampedFrameOpening, withoutDeliveryId } from "@codecast/shared/contracts";
 import { parseTranscriptFor } from "../parser";
 import { DELIVERY_FAILED_SUBTYPE, formatDeliveryFailedNotice, parseDeliveryFailedNotice } from "@codecast/shared/contracts/deliveryFailed";
 import { typedMenuReply, typedPollAnswer } from "../typedPollAnswer";
@@ -311,7 +311,7 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
     // along: a private one per fixture, so no test reads the machine's.
     tmuxDeliveryJournal: () => (journal ??= new TmuxDeliveryJournal(path.join(directory, "delivery.sqlite"))),
     deliveryEchoLedger: () => (echoes ??= new DeliveryEchoLedger(path.join(directory, "echoes.sqlite"))),
-    stampDeliveryId, withoutDeliveryId, canonicalSlashCommand,
+    stampDeliveryId, stampedFrameOpening, withoutDeliveryId, canonicalSlashCommand,
     parseTranscriptFor,
     selfHealIfTimersStalled: () => {}, assertLegacyDeliveryEnvelope: () => {},
     messagesInFlight: new Map(), conversationDeliveryActive: new Set(), injectedMessageTs,

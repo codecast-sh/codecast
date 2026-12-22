@@ -619,8 +619,9 @@ describe("reporting a machine's checkouts", () => {
     const outcome = refused(root, ["a.ts"], undefined, head);
     const start = Date.now();
     await reportCheckouts([outcome], { ...deps, now: start - LEVEL_STUCK_FILE_MS - 2 * MIN });
-    // One pass a minute for 40 minutes: sends go at 0, 1, 3, 7, 15 and 31, waiting 1, 2, 4, 8 and 16 minutes between.
-    for (at = 0; at <= 40; at++) await reportCheckouts([outcome], { ...deps, now: start + at * MIN });
+    // Sends go at minutes 0, 1, 3, 7, 15 and 31, waiting 1, 2, 4, 8 and 16 between. A pass runs at each, at the
+    // minute before it is due and after the last: every pass runs git, and one a minute outlasts a slow Mac's limit.
+    for (at of [0, 1, 2, 3, 6, 7, 14, 15, 30, 31, 40]) await reportCheckouts([outcome], { ...deps, now: start + at * MIN });
     expect(sends).toEqual([0, 1, 3, 7, 15, 31]);
     expect(logs.filter((l) => l.includes("could not reach conv_cap")).map((l) => l.match(/trying again in (\d+)m/)![1])).toEqual(["1", "2", "4", "8", "16"]);
     const episode = (loadCheckoutState(stateFile).roots[root] as any).stuck;
