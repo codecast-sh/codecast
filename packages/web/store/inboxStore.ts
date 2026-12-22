@@ -9978,6 +9978,19 @@ function retireAckedLockInDraft(draft: any, key: string, restore = true): void {
   else row[field] = newest;
 }
 
+/** Whether the server's row for a decision, as far as this window has seen it
+ *  (under its locks included), settled for good: resolved, and not an answer a
+ *  person may still change. The server drops any other answer to such a row
+ *  (convex guardClientResolution) and writes nothing, so nothing is pushed after it. */
+function decisionClosedOnServer(draft: any, id: string): boolean {
+  const row = draft.sessionDecisions?.[id];
+  if (!row) return false;
+  const held = draft.pending[`sessionDecisions:${id}:status`] as any;
+  const status = held?.type === "field" ? (held.seen?.length ? seenValue(held.seen[held.seen.length - 1]) : undefined) : row.status;
+  if (status !== "answered" && status !== "dismissed" && status !== "withdrawn") return false;
+  return !answerOpenToChange({ ...row, status });
+}
+
 /** Marks acked the ack-settled locks a send planted: by lock id, or (a sibling's
  *  mirror, which carries none) by the sent value, no newer than the send. */
 function settleAckedLocksInDraft(draft: any, lockIds: ReadonlySet<string>, sent?: ReadonlyArray<{ key: string; value: unknown }>, sentAt = Infinity): Array<{ key: string; value: unknown }> {
@@ -9999,6 +10012,11 @@ function settleAckedLocksInDraft(draft: any, lockIds: ReadonlySet<string>, sent?
     draft.pending[key] = { ...entry, acked: true };
     noteAckedLock();
   }
+  // A late answer to a decision that had already settled: the answer on record
+  // reached the row while this one was in flight, and it lands now.
+  // Asked of every decision before any lock goes: the status lock is part of the answer.
+  const late = settled.filter(({ key }) => key.startsWith("sessionDecisions:") && draft.pending[key].seen?.length && decisionClosedOnServer(draft, key.split(":")[1]));
+  for (const { key } of late) retireAckedLockInDraft(draft, key);
   return settled;
 }
 

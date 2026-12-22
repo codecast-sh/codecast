@@ -5,7 +5,7 @@
 // supersedes it with no duplicate; a refused create takes it away again.
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { useInboxStore } from "../inboxStore";
-import { makeDispatchBinding } from "../../lib/dispatchBinding";
+import { makeAppDispatch } from "../../lib/hostedKick";
 import { localPriorityId, withLiveRanks } from "../../lib/priorities";
 import { priorityWrites } from "../../lib/priorityWrites";
 
@@ -33,7 +33,7 @@ const answer = async (i: number, ok = true) => {
 beforeEach(() => {
   calls = [];
   useInboxStore.setState({ currentUser: { _id: ME, name: "Me" } as any, pending: {}, priorities: {}, priorityDetails: {}, tasks: {} } as any);
-  st()._setDispatch(makeDispatchBinding((a) => new Promise((resolve, reject) => { calls.push({ action: a.action, args: a.args, resolve, reject }); })), { owner });
+  st()._setDispatch(makeAppDispatch((a) => new Promise((resolve, reject) => { calls.push({ action: a.action, args: a.args, resolve, reject }); }), async () => {}), { owner });
   push(SERVER);
 });
 afterEach(() => st()._clearDispatch(owner));
