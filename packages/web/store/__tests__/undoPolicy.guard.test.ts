@@ -76,6 +76,12 @@ describe("undo policy covers every creator exactly once", () => {
     expect(bare).toEqual([]);
   });
 
+  // Turning the opt-out on deletes stored data (convex ingest.purgeOptedOut), so its reason is the delete one.
+  test("the telemetry opt-out is classified as a delete, not a settings preference", () => {
+    const entry = UNDO_POLICY.setTelemetryOptOut;
+    expect(entry && "never" in entry ? entry.never : "").toStartWith("delete:");
+  });
+
   test("the engine receives exactly the spec entries", () => {
     const withSpecs = Object.entries(UNDO_POLICY)
       .filter(([, entry]) => "spec" in entry)
