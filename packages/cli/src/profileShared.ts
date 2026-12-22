@@ -45,6 +45,9 @@ export type ProfileServer<Row> = {
 /** A profile or saved account a conversation's extra server may not use: it was not shared (cast server share). Terminal for a message being delivered, since a retry meets the same share list. */
 export class ProfileNotSharedError extends UndeliverableMessageError {}
 
+/** A trigger's pinned account this machine cannot launch on. Terminal for a message being delivered, so the person sees it on the session instead of a reply retrying in silence. */
+export class PinUnavailableError extends UndeliverableMessageError {}
+
 /**
  * Before a profile launches for a conversation that syncs to an extra server: throws unless that server was shared
  * this profile. The command's own arguments are checked at admission (servers/lanes.ts); this is the same rule for
@@ -77,7 +80,7 @@ export async function launchAccountOf(conversationId: string | undefined, accoun
   // would otherwise land on the keychain login with an empty prefix.
   if (opts?.pinBy === "task" && account && (!launch.prefix || launch.account !== account)) {
     const { PIN_NEVER_FALLS_BACK } = await import("@codecast/shared/contracts/triggerAgent");
-    throw new Error(`Account "${account}" is signed out on this machine (sign in again: cast accounts signin ${account}). ${PIN_NEVER_FALLS_BACK}`);
+    throw new PinUnavailableError(`Account "${account}" is signed out on this machine (sign in again: cast accounts signin ${account}). ${PIN_NEVER_FALLS_BACK}`);
   }
   return launch;
 }

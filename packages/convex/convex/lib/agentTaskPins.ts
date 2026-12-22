@@ -33,6 +33,15 @@ export function refusePinInSession(t: {
   }
 }
 
+/** A trigger as another person sees it: which account or profile pays for its runs is its owner's business (a
+ *  conversation keeps the same to its owner), so the names go and a bare `pinned` says there is one. The owner's own
+ *  row is returned as it is. */
+export function pinsForViewer<T extends { cc_account?: string | null; claude_profile?: string | null }>(row: T, isOwn: boolean): T & { pinned?: true } {
+  if (isOwn || (!row.cc_account && !row.claude_profile)) return row;
+  const { cc_account: _account, claude_profile: _profile, ...rest } = row;
+  return { ...rest, pinned: true } as unknown as T & { pinned?: true };
+}
+
 /** The pins a write carries, with "" (the edit's way to clear one) read as none. */
 export function pinsOf(args: { cc_account?: string | null; claude_profile?: string | null }): { cc_account?: string; claude_profile?: string } {
   return {

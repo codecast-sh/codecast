@@ -2,7 +2,9 @@ import { describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { launchAccountOf } from "./profileShared.js";
+import { PinUnavailableError, launchAccountOf } from "./profileShared.js";
+import { ClaudeProfileUnavailableError, claudeProfileLaunch } from "./claudeProfileLaunch.js";
+import { UndeliverableMessageError } from "./terminalHold.js";
 import { pointCodecastDir } from "./test-helpers/codecastDir.js";
 
 // A resume of a trigger's run reads its pin from the server (cc_pin_fixed). An account this machine cannot launch on
@@ -17,5 +19,15 @@ describe("a resume under a trigger's pin", () => {
   it("an unpinned resume is not a pin and launches as before", async () => {
     pointCodecastDir(fs.mkdtempSync(path.join(os.tmpdir(), "task-pin-")));
     expect(await launchAccountOf(undefined, undefined, undefined, { pinBy: "task" })).toEqual({ prefix: "", account: undefined });
+  });
+
+  it("fails as an error a reply stops on, never one it retries in silence: for an account and for a profile", async () => {
+    pointCodecastDir(fs.mkdtempSync(path.join(os.tmpdir(), "task-pin-")));
+    const account = await launchAccountOf(undefined, "gone", undefined, { pinBy: "task" }).catch((e) => e);
+    expect(account).toBeInstanceOf(PinUnavailableError);
+    expect(account).toBeInstanceOf(UndeliverableMessageError);
+    const profile = await claudeProfileLaunch({ id: "pin-test-absent" }).catch((e) => e);
+    expect(profile).toBeInstanceOf(ClaudeProfileUnavailableError);
+    expect(profile).toBeInstanceOf(UndeliverableMessageError);
   });
 });

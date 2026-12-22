@@ -55,6 +55,7 @@ import { TriggersLegacyHeader } from "./TriggersLegacyHeader";
 import { useMountEffect } from "../../hooks/useMountEffect";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { triggerClientOf, triggerPinLabel } from "@codecast/shared/contracts/triggerAgent";
+import { useT } from "../../hooks/useI18n";
 import { FeatureUpsell } from "../../components/agentFeatures/FeatureUpsell";
 import { Button } from "../../components/ui/button";
 import { SwitchReview } from "../../components/consequential/ConsequentialSwitch";
@@ -186,6 +187,7 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
   seedTask?: any;
   embedded?: boolean;
 }) {
+  const t = useT();
   const isEdit = !!editTask;
   const init = useMemo(() => deriveInitial(editTask ?? seedTask), [editTask, seedTask]);
   // What a trigger runs (prompt, agent, read-only, checkout) is its owner's to
@@ -210,8 +212,8 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
   // hosted conversation. It takes no agent or project and runs on a schedule
   // only (webCreate starts its home conversation).
   const hostedRoutine = (editTask ?? seedTask)?.hosted_home === true;
-  // Only a claude run takes a pin: a copy moved to another agent starts unpinned, and says so by showing none.
-  const copiedPin = !isEdit && agent === "claude" && !hostedRoutine && seedTask && triggerPinLabel(seedTask) ? triggerPinLabel(seedTask) : undefined;
+  const copiedPin = !isEdit && agent === "claude" && !hostedRoutine && seedTask && triggerPinLabel(seedTask) ? triggerPinLabel(seedTask) : undefined; // only claude takes a pin, and the server copies it off the original
+  const pinLost = !isEdit && agent === "claude" && !hostedRoutine && !copiedPin && seedTask?.pinned === true; // a teammate's trigger arrives with no names
   // A mail example only once mail is connected (lane.ts firstAsks' rule).
   const mailAbilities = useLaneMailAbilities();
 
@@ -275,7 +277,6 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
         if (!isTriggerEditable((row ?? editTask).status)) { toast.error("Can't edit — it may be running or finished"); return; }
         gestureToast("Saved", () => state.editTrigger(editTask._id, args));
       } else {
-        // A copy of a pinned trigger keeps its pin, which the server reads off the original: this client names none.
         await create(copiedPin ? { ...args, copy_pins_from: seedTask._id } : args);
         toast.success(kind === "now" ? "Queued, runs within a minute" : "Trigger set");
       }
@@ -398,7 +399,7 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
             ]}
           />
           {readOnlyBox}
-          {copiedPin && <span className="text-meta text-sol-text-dim font-mono">{copiedPin}</span>}
+          {(copiedPin || pinLost) && <span className="text-meta text-sol-text-dim font-mono">{copiedPin ?? t("no pin")}</span>}
         </FormRow>
       )}
       {!hostedRoutine && (
@@ -1111,7 +1112,6 @@ function TriggersContent() {
     () => ([...new Set((tasks ?? []).map((t) => t.project_path).filter(Boolean))] as string[]).sort(),
     [tasks]
   );
-  // The clients other than claude that some trigger runs on: the agent filter shows once there is one.
   const agents = useMemo(() => [...new Set((tasks ?? []).map((t) => triggerClientOf(t.agent_type)).filter((a): a is NonNullable<typeof a> => !!a && a !== "claude"))].sort(), [tasks]);
   const hasEvent = useMemo(() => (tasks ?? []).some((t) => t.schedule_type === "event"), [tasks]);
 

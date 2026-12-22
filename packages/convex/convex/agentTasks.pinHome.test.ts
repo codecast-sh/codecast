@@ -47,3 +47,45 @@ describe("which conversation takes a trigger's pin", () => {
     expect((await w.row(w.ids.convs[0])).cc_account).toBe("work");
   });
 });
+
+describe("who sees a trigger's pin", () => {
+  async function shared() {
+    const w = await pinWorld([{ session_id: "home" }]);
+    const id = await w.t.run(async (ctx: any) => {
+      const team = await ctx.db.insert("teams", { name: "T", created_at: 1, invite_code: "x" } as any);
+      for (const u of [w.ids.user, w.ids.mate]) await ctx.db.insert("team_memberships", { user_id: u, team_id: team, role: "member", joined_at: 1, visibility: "full" } as any);
+      await ctx.db.patch(w.ids.convs[0], { team_id: team, is_private: false, team_visibility: "full" });
+      return ctx.db.insert("agent_tasks", taskOf(w.ids.user, { claude_profile: "claude-go", created_by_conversation_id: w.ids.convs[0] }));
+    });
+    return { w, id };
+  }
+
+  test("the owner reads the profile and a teammate reads that there is one, not which", async () => {
+    const { w, id } = await shared();
+    const own: any = await w.as.query(api.agentTasks.webGet, { id });
+    expect(own).toMatchObject({ is_own: true, claude_profile: "claude-go" });
+    expect(own.pinned).toBeUndefined();
+    const mate: any = await w.asMate.query(api.agentTasks.webGet, { id });
+    expect(mate.is_own).toBe(false);
+    expect(mate.claude_profile).toBeUndefined();
+    expect(mate.cc_account).toBeUndefined();
+    expect(mate.pinned).toBe(true);
+  });
+
+  test("a teammate's copy of a pinned trigger carries no pin", async () => {
+    const { w, id } = await shared();
+    const made: any = await w.asMate.mutation(api.agentTasks.webCreate, { prompt: "p", schedule_type: "once", agent_type: "claude", copy_pins_from: id });
+    const row = await w.row(made.id);
+    expect({ a: row.cc_account, p: row.claude_profile }).toEqual({ a: undefined, p: undefined });
+  });
+});
+
+describe("the raw read a daemon falls back on", () => {
+  test("says a trigger's pin is fixed, so a resume reads it as the trigger's and not a person's", async () => {
+    const w = await pinWorld([{ session_id: "run", cc_account: "work", cc_pin_fixed: true }, { session_id: "plain", cc_account: "work" }]);
+    const fixed: any = await w.t.query(api.conversations.getProjectInfo, { conversation_id: w.ids.convs[0], api_token: TOKEN });
+    const plain: any = await w.t.query(api.conversations.getProjectInfo, { conversation_id: w.ids.convs[1], api_token: TOKEN });
+    expect(fixed).toMatchObject({ cc_account: "work", cc_pin_fixed: true });
+    expect(plain.cc_pin_fixed).toBe(false);
+  });
+});

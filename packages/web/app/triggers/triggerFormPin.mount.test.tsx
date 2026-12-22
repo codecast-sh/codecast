@@ -40,6 +40,13 @@ test("a copy shows the pin it carries, and drops it with the agent that cannot t
   await f.unmount();
 });
 
+test("a copy of a teammate's pinned trigger says it has no pin, and sends none", async () => {
+  const f = await mount({ seedTask: { ...pinned, user_id: "users_other", cc_account: undefined, pinned: true } });
+  expect(pinText(f.host)).toBeUndefined();
+  expect([...f.host.querySelectorAll("span")].some((s) => s.textContent === "no pin")).toBe(true);
+  await f.unmount();
+});
+
 test("a new trigger and an edit show none", async () => {
   const fresh = await mount({});
   expect(pinText(fresh.host)).toBeUndefined();

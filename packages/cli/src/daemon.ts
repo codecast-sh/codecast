@@ -26643,7 +26643,7 @@ export async function buildClaudeResumeCommand(a: {
   // No pin at all = the fleet store, else the launch profile after a token
   // switch, else the keychain: the same rule as a fresh launch.
   const pinnedAccount = resumePin ? resumePin.cc_account ?? undefined : convInfo?.cc_account ?? undefined;
-  const pinBy = resumePin?.cc_pin_fixed ? "task" : (resumePin ? resumePin.cc_account_auto : convInfo?.cc_account_auto) ? "machine" : "person";
+  const pinBy = (resumePin ? resumePin.cc_pin_fixed : convInfo?.cc_pin_fixed) ? "task" : (resumePin ? resumePin.cc_account_auto : convInfo?.cc_account_auto) ? "machine" : "person";
   // An empty prefix means the pin did not resolve to a launch file, so this
   // resume lands on the keychain login after all — and then it DOES hold the
   // credential the refresh gate protects. Attribute what happens, not what
@@ -27735,7 +27735,7 @@ async function blankLaunchAccount(conversationId: string | undefined): Promise<{
   if (conversationId && syncServiceRef) {
     const read = (await syncServiceRef.pinForResume(conversationId).catch(() => null)) ?? info ?? null;
     pin = read?.cc_account ?? undefined;
-    pinBy = (read as { cc_pin_fixed?: boolean } | null)?.cc_pin_fixed ? "task" : read?.cc_account_auto ? "machine" : pinBy;
+    pinBy = read?.cc_pin_fixed ? "task" : read?.cc_account_auto ? "machine" : pinBy;
   }
   return launchAccountOf(conversationId, pin, log, { pinBy });
 }

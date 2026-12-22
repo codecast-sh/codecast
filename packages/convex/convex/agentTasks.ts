@@ -38,7 +38,7 @@ import { workspaceHasFeature } from "./lib/teamFeatureGuard";
 import { HOSTED_TITLE_MAX_CHARS } from "@codecast/shared/contracts/assistant";
 import { type TaskCtx, recordPrecheckSkip, rewriterOf, roleTriggerRunnerOf, handRoleTriggersToRunner, refreshArmedTriggerKind, patchTask, nextRecurringRun, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, tasksOriginatedBy, cancelTasksOriginatingFrom, reactivateTasksCanceledOnKill, projectRunsInline, scheduleProjectFire } from "./lib/agentTaskRows";
 import { claimRunSourceFields, triggerFrameFor, completedTaskRunFields, nextArmingAfterRun } from "./lib/roleRouteUp";
-import { definitionClientOf, pinsOf, refuseOldDaemonClaim, refusePinInSession, refuseTaskAgentFor } from "./lib/agentTaskPins";
+import { definitionClientOf, pinsForViewer, pinsOf, refuseOldDaemonClaim, refusePinInSession, refuseTaskAgentFor } from "./lib/agentTaskPins";
 import { triggerNeedsNewDaemon } from "@codecast/shared/contracts/triggerAgent";
 import { DEFAULT_MAX_RETRIES, assertRoutineAllowed, HostedThreads, NewTaskArgs, insertTask, ensureRoleEventTrigger, assertPrecheckModeFits, triggerWorkspaceKey, storedEventFilter, requireProjectMayWatch } from "./lib/triggerInsert";
 export { refreshArmedTriggerKind, patchTask, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, cancelTasksOriginatingFrom, reactivateTasksCanceledOnKill }; // 10 min
@@ -1731,7 +1731,7 @@ async function tasksAnchoredToConversations(
     enriched.map(async (t) => {
       const is_own = t.user_id.toString() === userId.toString();
       const owner = is_own ? null : await ctx.db.get(t.user_id);
-      return { ...t, is_own, owner_name: owner?.name ?? owner?.email };
+      return { ...pinsForViewer(t, is_own), is_own, owner_name: owner?.name ?? owner?.email };
     })
   );
 }
@@ -1805,7 +1805,7 @@ export const webGet = query({
     const row = enriched ?? task;
     const is_own = task.user_id.toString() === userId.toString();
     const owner = is_own ? null : await ctx.db.get(task.user_id);
-    return { ...row, is_own, owner_name: owner?.name ?? owner?.email };
+    return { ...pinsForViewer(row, is_own), is_own, owner_name: owner?.name ?? owner?.email };
   },
 });
 
