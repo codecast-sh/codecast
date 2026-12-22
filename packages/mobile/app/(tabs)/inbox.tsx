@@ -55,6 +55,7 @@ import { CardBars } from '@/components/inbox/CardBars';
 import { AreaBar } from '@/components/nav/AreaBar';
 import { LivePulse } from '@/components/calls/LiveRooms';
 import { InboxFooter } from '@/components/inbox/InboxFooter';
+import { MachineWaitRow } from '@/components/inbox/MachineWaitRow';
 import { SessionStatusMark, useWebColor } from '@/components/marks';
 import { SECTION_HEADER_STATUS, SESSION_STATUS } from '@codecast/web/lib/sessionStatus';
 import { useInboxPriorityView } from '@/hooks/useInboxPriorityView';
@@ -793,6 +794,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
         </RNView>
       )}
 
+      {!isSearching && !panel && <MachineWaitRow />}
       {isSearching ? (
         <SearchErrorBoundary resetKey={debouncedQuery}>
           <SearchResults
