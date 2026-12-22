@@ -9,6 +9,7 @@ import {
   type SpeakerRoster,
   type WireCallSpeaker,
 } from "@codecast/shared/contracts";
+import { NEUTRAL_TEAMMATE, personNameFor } from "./personNaming";
 
 /** One entry of `transcripts.speakers`: who voice cluster `key` is. */
 export const callSpeakerValidator = v.object({
@@ -32,6 +33,26 @@ export async function speakerRoster(ctx: any, speakers: ReadonlyArray<Pick<CallS
   return roster;
 }
 
+const ADDRESS = /[^\s@]+@[^\s@]+/;
+
+/** A speaker name as it is stored and read: an address a client sent (`name || email` in an older one) becomes the neutral word. */
+export const storedSpeakerName = (name: string): string => (ADDRESS.test(name) ? NEUTRAL_TEAMMATE : name);
+
+/** A call's roster as it is read: a name stored as an address (an older client sent one) reads as the neutral word. */
+export const storedParticipants = <P extends { name: string }>(participants: ReadonlyArray<P> | undefined): P[] => (participants ?? []).map((p) => ({ ...p, name: storedSpeakerName(p.name) }));
+
+/** Who a signed-in speaker is, as the server names them for no viewer: their name, their GitHub username, else the neutral word. A client's own word for them is not used. */
+export async function ownSpeakerNames(ctx: any, segments: ReadonlyArray<{ speaker_id: string }>): Promise<Map<string, string>> {
+  const names = new Map<string, string>();
+  for (const { speaker_id } of segments) {
+    if (names.has(speaker_id)) continue;
+    const id = ctx.db.normalizeId("users", speaker_id);
+    const user = id ? await ctx.db.get(id) : null;
+    if (user) names.set(speaker_id, personNameFor(user, null));
+  }
+  return names;
+}
+
 /**
  * A reader for one transcript's line names: `name(segment)` is who said it,
  * through resolveLineSpeaker. Every server path that prints a line (the CLI,
@@ -44,9 +65,9 @@ export async function lineSpeakerNames(
   t: { speakers?: ReadonlyArray<WireCallSpeaker & { user_id?: any }> },
 ): Promise<(s: { speaker_id: string; speaker_name: string }) => string> {
   const speakers = t.speakers;
-  if (!speakers?.length) return (s) => s.speaker_name;
+  if (!speakers?.length) return (s) => storedSpeakerName(s.speaker_name);
   const roster = await speakerRoster(ctx, speakers);
-  return (s) => resolveLineSpeaker(s, speakers, roster).name;
+  return (s) => storedSpeakerName(resolveLineSpeaker(s, speakers, roster).name);
 }
 
 /** `transcripts.speakers` as clients read it (wireSpeakers: no by/at, one key order). */
