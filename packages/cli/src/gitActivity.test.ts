@@ -129,6 +129,81 @@ describe("GitActivityTailer", () => {
     expect([...owners.values()].map(peers => [...peers])).toEqual([[back]]);
   });
 
+  test("a worktree added again at the same path is still counted and can read the shared log again", async () => {
+    const repo = repoWithOrigin();
+    const again = path.join(dir, "again");
+    git(repo, "worktree", "add", "-q", "-b", "again", again);
+    const owners = new Map<string, Set<GitActivityTailer>>();
+    const a = new GitActivityTailer(again);
+    const b = new GitActivityTailer(repo);
+    await a.init(undefined, owners);
+    await b.init(undefined, owners);
+    const pushFromA = () => {
+      git(again, "commit", "--allow-empty", "-qm", "work");
+      git(again, "push", "-q", "origin", "again");
+    };
+    git(repo, "worktree", "remove", "--force", again);
+    git(repo, "push", "-q", "origin", "main");
+    await a.poll();
+    const [moved] = await b.poll();
+    expect(moved).toMatchObject({ kind: "push", ref: "main" });
+    b.finishDelivery([moved], true);
+    git(repo, "worktree", "add", "-q", again, "again");
+    await a.poll();
+    pushFromA();
+    expect((await a.poll()).map(e => e.kind)).toEqual(["commit"]);
+    const [push, ...rest] = await b.poll();
+    expect(rest).toEqual([]);
+    expect(push).toMatchObject({ kind: "push", ref: "again" });
+    // Two checkouts are live, so the push is not the main checkout's session's.
+    expect(b.conversationFor(push, ["main session"])).toBeUndefined();
+    b.finishDelivery([push], true);
+    b.release(owners);
+    expect([...owners.values()].map(peers => [...peers])).toEqual([[a]]);
+    pushFromA();
+    const solo = await a.poll();
+    expect(solo.map(e => e.kind)).toEqual(["commit", "push"]);
+    expect(a.conversationFor(solo[1], ["session"])).toBe("session");
+  });
+
+  test("a failed stat of a folder that is still there does not move the reader role", async () => {
+    const repo = repoWithOrigin();
+    const other = path.join(dir, "busy");
+    git(repo, "worktree", "add", "-q", "-b", "busy", other);
+    const owners = new Map<string, Set<GitActivityTailer>>();
+    const a = new GitActivityTailer(other);
+    const b = new GitActivityTailer(repo);
+    await a.init(undefined, owners);
+    await b.init(undefined, owners);
+    git(repo, "push", "-q", "origin", "main");
+    const stat = fs.promises.stat;
+    let failed = 0;
+    spies.push(spyOn(fs.promises, "stat").mockImplementation(((target: fs.PathLike, ...rest: []) => {
+      if (target !== other) return stat(target, ...rest);
+      failed++;
+      return Promise.reject(Object.assign(new Error("too many open files"), { code: "EMFILE" }));
+    }) as typeof stat));
+    expect((await a.poll()).map(e => e.kind)).toEqual(["push"]);
+    expect(failed).toBeGreaterThan(0);
+    expect([...owners.values()].map(peers => [...peers])).toEqual([[a, b]]);
+  });
+
+  test("when every folder is gone the reader still hands back the pushes", async () => {
+    const repo = repoWithOrigin();
+    const roots = ["one", "two"].map(name => path.join(dir, name));
+    const owners = new Map<string, Set<GitActivityTailer>>();
+    const tailers = roots.map(root => new GitActivityTailer(root));
+    for (const [i, root] of roots.entries()) {
+      git(repo, "worktree", "add", "-q", "-b", path.basename(root), root);
+      await tailers[i].init(undefined, owners);
+    }
+    git(roots[0], "push", "-q", "origin", "one");
+    for (const root of roots) git(repo, "worktree", "remove", "--force", root);
+    const events = [];
+    for (const tailer of [...tailers, ...tailers]) events.push(...await tailer.poll());
+    expect(events.map(e => e.kind)).toEqual(["push"]);
+  });
+
   test("linked worktrees report a shared push once and keep local commits separate", async () => {
     const repo = repoWithOrigin();
     const other = path.join(dir, "other");

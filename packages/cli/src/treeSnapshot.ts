@@ -30,7 +30,6 @@
  * so (tree_snapshots.checkout_key).
  */
 
-import { countingSemaphore } from "./semaphore.js";
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -155,18 +154,9 @@ function clearStaleLock(lock: string): void {
   } catch {}
 }
 
-// Only the sweep is bounded. A prompt snapshot must hold the tree from before
-// the agent writes, so it never waits on another checkout. A sweep waits for
-// capacity before joining its checkout's queue, so it cannot block a prompt.
-const sweepSlots = countingSemaphore(2);
-
 // One snapshot at a time per checkout: two turn ends landing together must
 // not race on the index file.
 const serialized = keyedSerial();
-
-export function runSnapshot<T>(key: string, fn: () => Promise<T>, sweep = false): Promise<T> {
-  return sweep ? sweepSlots.run(() => serialized(key, fn)) : serialized(key, fn);
-}
 
 /**
  * Entries the persistent index must not carry into the next pass, unless HEAD
@@ -233,11 +223,11 @@ async function dropUnwanted(top: string, head: string, env: NodeJS.ProcessEnv, o
  */
 export async function createTurnSnapshot(
   cwd: string,
-  opts: { paths?: string[]; exclude?: string[]; sweep?: boolean } = {},
+  opts: { paths?: string[]; exclude?: string[] } = {},
 ): Promise<TurnSnapshot | null> {
   const stateDir = await snapshotStateDir(cwd);
   if (!stateDir) return null;
-  return runSnapshot(stateDir, async () => {
+  return serialized(stateDir, async () => {
     const started = Date.now();
     const head = await gitTry(cwd, ["rev-parse", "--verify", "HEAD"]);
     if (!head) return null;
@@ -307,7 +297,7 @@ export async function createTurnSnapshot(
       changedPaths: changed.slice(0, CHANGED_PATHS_CAP), changedCount: changed.length,
       dirty, unchanged: false, takenAt, tookMs: Date.now() - started,
     };
-  }, opts.sweep);
+  });
 }
 
 async function namedPathsToAdd(cwd: string, paths: string[], env: NodeJS.ProcessEnv): Promise<string[]> {

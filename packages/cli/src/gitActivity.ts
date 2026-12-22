@@ -223,14 +223,19 @@ export class GitActivityTailer {
   // A removed worktree leaves the shared log readable, but git no longer runs
   // in its folder, so its pushes would be filed under the wrong repository.
   // The sweep drops its tailer minutes later; the role moves on before that.
+  // The checkout goes to the back of the line and still counts as a peer: its
+  // folder can return under the same tailer. With every folder gone, a full round
+  // ends where it began and that reader delivers.
   private async liveReader(): Promise<GitActivityTailer | undefined> {
-    for (;;) {
+    for (let left = this.peers?.size ?? 0; left > 0; left--) {
       const reader = this.remoteReader();
-      if (!reader || !this.peers || this.peers.size < 2 || (await sizeOf(reader.root)) !== null) return reader;
-      if (this.remoteReader() !== reader || this.peers.size < 2) continue;
-      this.peers.delete(reader);
+      if (!reader || !(await isMissing(reader.root))) return reader;
+      if (this.remoteReader() !== reader || this.peers!.size < 2) continue;
+      this.peers!.delete(reader);
+      this.peers!.add(reader);
       reader.handOver(this.remoteReader()!);
     }
+    return this.remoteReader();
   }
 
   private remoteReader(): GitActivityTailer | undefined {
@@ -376,4 +381,9 @@ async function sizeOf(file: string): Promise<number | null> {
   } catch {
     return null;
   }
+}
+
+/** True only when nothing is at `target`; a stat that failed for another reason says nothing about it. */
+async function isMissing(target: string): Promise<boolean> {
+  return fs.promises.stat(target).then(() => false, (error: NodeJS.ErrnoException) => error.code === "ENOENT");
 }

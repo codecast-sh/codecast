@@ -21951,7 +21951,9 @@ async function reportCheckoutsAfterSweep(outcomes: import("./land/levelSweep.js"
   };
   await reportCheckouts(outcomes, { post, sendBrief, deviceId: deviceId(), repositoryOf: (root) => readLocalGitContext(root).repository ?? null, log }).catch((e) => log(`[LEVEL] checkout report: ${(e as Error)?.message ?? e}`));
 }
-const WIP_SNAPSHOT_CONCURRENCY = 3;
+// Each one walks a whole checkout. Two leave the disk room for the prompt and
+// turn snapshots that other checkouts take while the sweep runs.
+const WIP_SNAPSHOT_CONCURRENCY = 2;
 // PUSHES per pass, not sessions per pass. Every eligible session is snapshotted
 // every pass (local and cheap), and the tree hash gates the network — so steady
 // state is ~0 pushes no matter how large the fleet. The herd only exists on the
@@ -22194,7 +22196,7 @@ async function sweepWipSnapshots(sessionIds: string[]): Promise<void> {
       // The chain tip (treeSnapshot.ts): the same persistent index the turn
       // snapshots use, so a pass costs a stat walk, not a rehash of every
       // file, and pushing the tip publishes every turn's tree behind it.
-      const snap = await createTurnSnapshot(t.cwd, { sweep: true });
+      const snap = await createTurnSnapshot(t.cwd);
       if (!snap) return;
       noteSnapshotCost(t.cwd, snap);
       if (!snap.unchanged) await recordTreeSnapshot(t.cwd, snap, t.sessions.map((s) => ({ conversationId: s.conversationId })), "sweep");
