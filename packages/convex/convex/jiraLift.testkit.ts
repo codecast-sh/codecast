@@ -3,6 +3,7 @@
 import { expect, setSystemTime } from "bun:test";
 import { adf, alive, fakeJira, issue, transition } from "./lib/issueProviders/jira.testkit";
 import { NOW, jt, world } from "./jira.world.testkit";
+import { settle } from "./jira.settle.testkit";
 import { internal } from "./_generated/api";
 import { byUser, recordTaskChange } from "./lib/taskHistory";
 import schema from "./schema";
@@ -58,6 +59,13 @@ export function jira(f: Record<string, any>, o: Partial<FakeState> = {}): FakeSt
 
 /** Every table of the database, as one string: for "this text is nowhere". The records Convex keeps of a scheduled job's arguments are the system's own and not in it (issue-sync.md S14, "Not reached"). */
 export async function everywhere(w: Awaited<ReturnType<typeof world>>, _taskId?: any): Promise<string> {
+  // The sync log's outbox writes its rows a moment after a save, on a timer: what a save left there is looked at once it has been delivered, not when the machine is fast enough.
+  await settle();
+  for (let pass = 0; pass < 5; pass++) {
+    const pending: any[] = await w.t.run(async (ctx: any) => await ctx.db.query("sync_outbox").withIndex("by_pending", (q: any) => q.eq("pending", true)).take(100));
+    if (pending.length === 0) break;
+    for (const row of pending) await w.t.mutation((internal as any).syncOutbox.drain, { id: row._id });
+  }
   return await w.t.run(async (ctx: any) => {
     const out: Record<string, unknown> = {};
     for (const name of Object.keys((schema as any).tables)) {

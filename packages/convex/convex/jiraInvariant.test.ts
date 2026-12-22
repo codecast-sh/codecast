@@ -104,7 +104,11 @@ async function run(seed: number, steps: number) {
       posted.push(JSON.stringify(c.body));
       return { status: 201, body: { id: `cm${n++}` } };
     }
-    if (c.method === "GET" && c.path === "/rest/api/3/issue/10001") { if (j.restricted) sawLevel = true; return { body: raw() }; }
+    if (c.method === "GET" && c.path === "/rest/api/3/issue/10001") {
+      // Only a push's read asks for the level; the look at the project that posting a comment takes (a retry of it may run in any later step) takes nothing out.
+      if (j.restricted && String(c.query.get("fields") ?? "").includes("security")) sawLevel = true;
+      return { body: raw() };
+    }
     if (c.method === "GET" && c.path === "/rest/api/3/project/10000") return { body: { id: "10000", key: "ENG", issueTypes: [{ id: "10002", name: "Task", subtask: false, hierarchyLevel: 0 }] } };
     if (c.method === "GET" && c.path.endsWith("/transitions")) return { body: { transitions: [...(backlogStart.has(seed) ? [transition("10", "Backlog", "Backlog", "new")] : []), transition("11", "Back", "To Do", "new"), transition("31", "Start", "In Progress", "indeterminate"), transition("41", "Finish", "Done", "done")] } };
     if (fail && c.method !== "GET") return { status: 429, body: {} };
@@ -137,8 +141,22 @@ async function run(seed: number, steps: number) {
     return handler(c);
   });
   const inner = fake.fetch;
+  // A write that lands and is not answered (a 502, a dropped connection): the next PUT of a title or a description is the one.
+  let unanswer: 0 | 502 | -1 = 0;
+  let lost = false;
   // The answer to a write takes a moment, and Jira stamped it when it arrived.
-  globalThis.fetch = (async (input: any, init: any) => { const res = await inner(input, init); if (init?.method === "PUT" || (init?.method === "POST" && String(input).endsWith("/transitions"))) { clock += 200; setSystemTime(clock); } return res; }) as typeof fetch;
+  globalThis.fetch = (async (input: any, init: any) => {
+    const res = await inner(input, init);
+    if (unanswer !== 0 && res.ok && init?.method === "PUT" && /"(summary|description)"/.test(String(init.body))) {
+      const how = unanswer;
+      unanswer = 0;
+      lost = true;
+      clock += 200;
+      setSystemTime(clock);
+      if (how === -1) throw new TypeError("fetch failed");
+      return new Response("Bad gateway", { status: 502 });
+    }
+    if (init?.method === "PUT" || (init?.method === "POST" && String(input).endsWith("/transitions"))) { clock += 200; setSystemTime(clock); } return res; }) as typeof fetch;
 
   const w = await world();
   const a = await w.mk("alpha");
@@ -226,7 +244,7 @@ async function run(seed: number, steps: number) {
         if (r.chance(0.3)) { count("continuations that never ran"); continue; }
         clock = Math.max(clock, job.scheduledTime) + r.below(25 * 60_000);
         setSystemTime(clock);
-        const pause = r.chance(0.2);
+        const pause = r.chance(0.35);
         if (pause) await asUser.mutation("issueSync:updateSource" as any, { id: a.source, status: "paused" });
         let out: any;
         await runPull(async () => { out = await w.t.action(internal.issueSync.importSource, job.args[0]); }, !pause && r.chance(0.3) ? 1 + r.below(2) : 0);
@@ -300,7 +318,7 @@ async function run(seed: number, steps: number) {
       else if (which === 1) j.description = jtoken("d");
       else if (r.chance(0.7) || j.labels.length === 0) j.labels = [...j.labels, jtoken("l")];
       else j.labels = j.labels.slice(1);
-      j.updated = clock;
+      j.updated = Math.max(clock, j.updated + 1);
       snapshots.push({ ...j, labels: [...j.labels] });
       count("jira edits");
     } else if (pick < 42) {
@@ -312,7 +330,7 @@ async function run(seed: number, steps: number) {
         // The title or the description is changed in Jira, and before anyone here has read it, edited here too: the push cannot send ours.
         const field = r.chance(0.5) ? "title" : "description";
         if (field === "title") j.summary = jtoken("t"); else j.description = jtoken("d");
-        j.updated = clock;
+        j.updated = Math.max(clock, j.updated + 1);
         snapshots.push({ ...j, labels: [...j.labels] });
         clock += 1000;
         setSystemTime(clock);
@@ -342,14 +360,19 @@ async function run(seed: number, steps: number) {
       const late = fields.includes("title") && fields.includes("status") && r.chance(0.5);
       refuseNth = !bothField && !fail && (late || r.chance(0.45)) ? (late ? 3 + r.below(2) : 1 + r.below(5)) : 0;
       const nth = refuseNth;
+      // Now and then the write of the title or the description lands and its answer never comes.
+      unanswer = !bothField && !fail && refuseNth === 0 && r.chance(0.35) ? (r.chance(0.5) ? 502 : -1) : 0;
+      lost = false;
       await w.t.action(internal.issueSync.pushTask, { task_id: id, fields });
       refuseNth = 0;
+      unanswer = 0;
       await drain();
+      if (lost) count("unanswered writes");
       count("pushes");
       if (refused) count(`pushes met a ${refuseWith === 429 ? "rate limit" : "refusal"} at request ${nth}`);
       // (h) a push that failed after its title went: the next title typed here is not taken for Jira's change, and goes out. It comes before any
       // read of the issue, which would record the title Jira holds and hide a push that stamped nothing (the reads of (e) are left out of such a push).
-      if (refused && !bothField && puts.slice(putsBefore).some((p) => p.fields?.summary !== undefined) && fields.includes("title") && !modelRestricted && !j.restricted) {
+      if ((refused || lost) && !bothField && puts.slice(putsBefore).some((p) => p.fields?.summary !== undefined) && fields.includes("title") && !modelRestricted && !j.restricted) {
         clock += 5000;
         setSystemTime(clock);
         const t = ptoken("t");
@@ -474,7 +497,7 @@ async function run(seed: number, steps: number) {
     } else if (pick < 84) {
       op = j.restricted ? "lift" : "restrict";
       j.restricted = !j.restricted;
-      j.updated = clock;
+      j.updated = Math.max(clock, j.updated + 1);
       snapshots.push({ ...j, labels: [...j.labels] });
       count(j.restricted ? "levels set" : "levels lifted");
       // The next read of the issue finds it so (a delivery, or the pull after), or a push does first.
@@ -505,7 +528,7 @@ async function run(seed: number, steps: number) {
   clock += 5000;
   setSystemTime(clock);
   // Jira's own time of its last change stays: a level lifted is a change too, and the only one dated now.
-  if (j.restricted) j.updated = clock;
+  if (j.restricted) j.updated = Math.max(clock, j.updated + 1);
   j.restricted = false;
   for (let round = 0; round < 3; round++) {
     clock += 5000;
@@ -552,6 +575,14 @@ async function run(seed: number, steps: number) {
 }
 
 test("random steps keep the four promises, over several runs", async () => {
+  // JIRA_INVARIANT_SEEDS=5,6,7 runs those seeds in place of the fixed ones (to replay one, or to try new ones; the counts below are those of the fixed runs).
+  const only = process.env.JIRA_INVARIANT_SEEDS?.split(",").map(Number);
+  if (only) {
+    for (const seed of only) await run(seed, 140);
+    console.log(`jira invariant run: ${JSON.stringify(counts)}`);
+    expect(counts["runs that converged"]).toBe(only.length);
+    return;
+  }
   for (const seed of [11, 29, 47, 83, 131, 197]) await run(seed, 140);
   console.log(`jira invariant run: ${JSON.stringify(counts)}`);
   expect(counts["steps"]).toBe(6 * 140);
@@ -567,6 +598,7 @@ test("random steps keep the four promises, over several runs", async () => {
   expect(counts["continuations of a paused source that stopped"]).toBeGreaterThan(0);
   expect(counts["h: titles typed after a half push checked"]).toBeGreaterThan(0);
   expect(counts["k: older reads checked"]).toBeGreaterThan(0);
+  expect(counts["unanswered writes"]).toBeGreaterThan(2);
   expect(counts["f: first reads of a backlog start checked"]).toBe(2);
   expect(counts["notes written while restricted"]).toBeGreaterThan(3);
   expect(counts["comments asked while restricted"]).toBeGreaterThan(3);

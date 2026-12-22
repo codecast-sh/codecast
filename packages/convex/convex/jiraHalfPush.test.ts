@@ -24,6 +24,8 @@ test("a push whose status move is rate limited after the title landed stamps the
   await edit(w, a, task._id, "status", "in_progress");
   await holding(async () => { await push(w, task._id, ["title", "status"]); });
   expect(j.f.summary).toBe("First edit");
+  // The retry carries only what did not land: the title is not sent again.
+  expect((await w.scheduled()).filter((x) => x.name.includes("pushTask") && x.args[0].attempt).map((x) => x.args[0].fields)).toEqual([["status"]]);
   tick(5000);
   limit = false;
   await edit(w, a, task._id, "title", "Second edit");

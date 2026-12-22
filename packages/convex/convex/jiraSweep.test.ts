@@ -107,11 +107,41 @@ test("a step stops when the rows it has read weigh more than the bytes it is all
     for (let i = 0; i < 12; i++) await ctx.db.insert("task_comments", { task_id: task._id, author: "Bob", text: `${SECRET} ${big}`, comment_type: "note", created_at: NOW + i, external: { provider: "jira", id: `c${i}`, ours: false } });
   });
   const next = await w.t.run(async (ctx: any) => await sweepRestricted(ctx, await ctx.db.get(task._id), { stage: "comments", title: true, before: {} }));
-  // Twelve rows are far below the row budget, and the one step that read them has gone no further than the comments.
-  expect(next).not.toBeNull();
-  expect(next?.stage).toBe("history");
-  expect(await w.comments()).toHaveLength(0);
+  // Twelve rows are far below the row budget: the step took one page (eight rows, 3 MB) and stopped, in the comments still.
+  expect(next?.stage).toBe("comments");
+  expect(await w.comments()).toHaveLength(4);
 }, 60_000);
+
+test("the bytes are counted as stored: one step over a long history in Japanese stays far below the 16 MiB Convex lets it read", async () => {
+  const { w, a, task } = await held();
+  tick();
+  await w.apply(a.source, secret());
+  const text = "\u3042".repeat(32_000);   // the longest description Jira allows, in a script that takes three bytes a character
+  await w.t.run(async (ctx: any) => {
+    for (let i = 0; i < 160; i++) await ctx.db.insert("task_history", { task_id: task._id, actor_type: "system", action: "updated", field: "description", old_value: text, new_value: text, created_at: NOW + i });
+  });
+  const rows = async () => (await w.t.run(async (ctx: any) => (await ctx.db.query("task_history").collect()).filter((h: any) => h.field === "description"))).length;
+  const first = await rows();
+  const next = await w.t.run(async (ctx: any) => await sweepRestricted(ctx, await ctx.db.get(task._id), { stage: "history", before: {} }));
+  const read = ((first - (await rows())) * 2 * new TextEncoder().encode(text).length) / 1024 / 1024;
+  expect(next).not.toBeNull();
+  expect(read).toBeLessThan(4);
+});
+
+test("a cleaning that died half way starts again with the next read of the held issue", async () => {
+  const { w, a, task } = await held();
+  tick();
+  await w.apply(a.source, secret());
+  await w.sweep();
+  await dirty(w, a, task._id, 20);
+  // The step that would have gone on never ran: the chain is dead, and the copies are still there.
+  const step = await w.t.run(async (ctx: any) => await sweepRestricted(ctx, await ctx.db.get(task._id), { stage: "comments", title: true, before: {} }, 3));
+  expect(step).not.toBeNull();
+  expect(await left(w, task._id)).toBeGreaterThan(0);
+  tick();
+  await w.apply(a.source, secret());
+  expect(await left(w, task._id)).toBe(0);
+});
 
 test("more rows of one time than a page holds are all cleaned: the page grows instead of going past them", async () => {
   const { w, a, task } = await held();
@@ -125,4 +155,20 @@ test("more rows of one time than a page holds are all cleaned: the page grows in
   for (let i = 0; i < 20 && state; i++) state = await w.t.run(async (ctx: any) => await sweepRestricted(ctx, await ctx.db.get(task._id), state));
   expect(state).toBeNull();
   expect(await left(w, task._id)).toBe(0);
+});
+
+test("what the cleaning learned of a field in one page goes on to the next: the person's row after Jira's loses the text it replaced", async () => {
+  const { w, a, task } = await held();
+  tick();
+  await w.apply(a.source, secret());
+  await w.sweep();
+  const person = await w.t.run(async (ctx: any) => {
+    // Rows of reads fill the first page (what the task holds already counts), the row of a person is the first of the next.
+    const have = (await ctx.db.query("task_history").collect()).filter((h: any) => h.task_id === task._id).length;
+    for (let i = 0; i < (have % 8 === 0 ? 8 : 8 - (have % 8)); i++) await ctx.db.insert("task_history", { task_id: task._id, actor_type: "system", action: "updated", field: "description", old_value: `${SECRET} ${i}`, new_value: `${SECRET} ${i + 1}`, created_at: NOW + i });
+    return await ctx.db.insert("task_history", { task_id: task._id, actor_type: "user", action: "updated", field: "description", old_value: `${SECRET} what Jira said`, new_value: "mine", created_at: NOW + 9 });
+  });
+  const state = await w.t.run(async (ctx: any) => await sweepRestricted(ctx, await ctx.db.get(task._id), { stage: "history", before: {} }));
+  expect(state).toBeNull();
+  expect((await w.t.run(async (ctx: any) => await ctx.db.get(person))).old_value).toBe("");
 });

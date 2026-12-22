@@ -124,3 +124,33 @@ test("a comment deleted before the lift loses its mark and nothing is sent for i
   expect((await w.scheduled()).filter((x) => x.name.includes("pushComment"))).toHaveLength(0);
   expect((await row()).external.comments_waiting).toBeUndefined();
 });
+
+test("a task keeps the marks of the last 200 comments asked for under a level, and no more", async () => {
+  const { w, a, task, row } = await held();
+  tick();
+  await w.apply(a.source, secret());
+  const ids: any[] = await w.t.run(async (ctx: any) => {
+    const out: any[] = [];
+    for (let i = 0; i < 205; i++) out.push(await ctx.db.insert("task_comments", { task_id: task._id, author: "Ana", text: `mine ${i}`, comment_type: "note", created_at: Date.now() + i }));
+    return out;
+  });
+  for (const id of ids) await w.t.mutation(internal.issuePush.holdComment, { comment_id: id });
+  expect((await row()).external.comments_waiting).toEqual(ids.slice(5));
+});
+
+test("the lift sends the marked comments the oldest first, one a second", async () => {
+  const { w, a, task } = await held();
+  tick();
+  await w.apply(a.source, secret());
+  const ids: any[] = await w.t.run(async (ctx: any) => {
+    const out: any[] = [];
+    for (let i = 0; i < 3; i++) out.push(await ctx.db.insert("task_comments", { task_id: task._id, author: "Ana", text: `mine ${i}`, comment_type: "note", created_at: Date.now() + i }));
+    return out;
+  });
+  for (const id of ids) await w.t.mutation(internal.issuePush.holdComment, { comment_id: id });
+  tick();
+  await holding(async () => { await w.apply(a.source, open()); });
+  const jobs = (await w.t.run(async (ctx: any) => await ctx.db.system.query("_scheduled_functions").collect())).filter((x: any) => x.name.includes("pushComment")).sort((x: any, y: any) => x.scheduledTime - y.scheduledTime);
+  expect(jobs.map((j: any) => j.args[0].comment_id)).toEqual(ids);
+  expect(jobs.map((j: any) => j.scheduledTime - jobs[0].scheduledTime)).toEqual([0, 1000, 2000]);
+});
