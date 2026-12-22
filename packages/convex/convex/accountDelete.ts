@@ -119,6 +119,16 @@ export async function purgeAccountPass(ctx: MutationCtx, userId: Id<"users">): P
   budget -= bookmarks.length;
   if (budget <= 0) return true;
 
+  // Public image addresses outlive every embed. Remove the blob with the
+  // ownership record so account deletion cannot leave an undeletable image.
+  const images = await ctx.db.query("image_uploads").withIndex("by_user", q => q.eq("user_id", userId)).take(budget);
+  for (const image of images) {
+    if (await ctx.db.system.get(image.storage_id)) await ctx.storage.delete(image.storage_id);
+    await ctx.db.delete(image._id);
+  }
+  budget -= images.length;
+  if (budget <= 0) return true;
+
   budget = await deletePrePairingTexts(ctx, userId, budget);
   if (budget <= 0) return true;
 
