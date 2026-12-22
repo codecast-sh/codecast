@@ -29,6 +29,8 @@
 .sheet-preview-table .sp-rownum.sp-frozen-row { z-index: 3; }
 .sheet-preview-table .sp-corner { position: sticky; top: 0; left: 0; z-index: 4; }
 .sheet-preview-table .sp-frozen-col { position: sticky; z-index: 1; }
+/* The letter of a frozen column stays over the letters that scroll under it. */
+.sheet-preview-table .sp-head.sp-frozen-col { z-index: 4; }
 .sheet-preview-table .sp-frozen-row { position: sticky; z-index: 2; }
 .sheet-preview-table .sp-frozen-row.sp-frozen-col { z-index: 3; }
 .sheet-preview-table .sp-freeze-x { box-shadow: inset -2px 0 0 var(--sp-freeze); }
