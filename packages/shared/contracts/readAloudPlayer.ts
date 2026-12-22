@@ -71,7 +71,9 @@ const REFUSAL_LINES: Partial<Record<ReadAloudRefusal, string>> = {
   empty: "Nothing to read in this message",
   limited: "Read aloud limit reached for today",
 };
-const NO_VOICE = "No voice available here";
+/** The one line when no voice that may speak the words is here. A host rejects with it and it reaches the person as written. */
+export const READ_ALOUD_NO_VOICE = "No voice available here";
+const NO_VOICE = READ_ALOUD_NO_VOICE;
 const PLAY_FAILED = "Read aloud stopped";
 /** Longest a missing key (or a refused team) stays remembered, so a fixed one is noticed. */
 const VENDOR_MEMORY_MS = 5 * 60_000;
@@ -118,9 +120,9 @@ export function createReadAloud(host: ReadAloudHost): ReadAloud {
     current = pb;
     return pb.done.then(
       () => id === run,
-      () => {
-        // A platform's own words never reach the person.
-        if (id === run) throw new Error(PLAY_FAILED);
+      (e) => {
+        // A platform's own words never reach the person, but the line for no voice does.
+        if (id === run) throw new Error(e instanceof Error && e.message === NO_VOICE ? NO_VOICE : PLAY_FAILED);
         return false;
       },
     );

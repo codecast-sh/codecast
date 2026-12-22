@@ -33,6 +33,16 @@ const mid = (n: number) => `kx7msg${String(n).padStart(3, "0")}`.padEnd(32, "0")
 const FENCE = "`".repeat(3);
 
 let spoken: string[];
+/** What each utterance was told to speak with. */
+let spokenWith: Array<{ voice: any; lang: string }>;
+/** What the browser lists now, and who waits for the list to change. */
+let voices: any[];
+let voiceListeners: Set<() => void>;
+const voice = (name: string, localService: boolean, lang = "en-US", isDefault = false) => ({ name, localService, lang, default: isDefault, voiceURI: name });
+const listVoices = (next: any[]) => {
+  voices = next;
+  for (const fn of [...voiceListeners]) fn();
+};
 let cancels: number;
 let vendorCalls: Array<{ message_id: string; chunk: number }>;
 let ended: Array<() => void>;
@@ -42,6 +52,8 @@ let clips: Array<{ src: string; ended: () => void; paused: boolean }>;
 function installVoice() {
   (w as any).SpeechSynthesisUtterance = class {
     text: string;
+    voice: any = null;
+    lang = "";
     onend: (() => void) | null = null;
     onerror: ((e: { error: string }) => void) | null = null;
     constructor(text: string) {
@@ -51,8 +63,12 @@ function installVoice() {
   (globalThis as any).SpeechSynthesisUtterance = (w as any).SpeechSynthesisUtterance;
   let current: any = null;
   (w as any).speechSynthesis = {
+    getVoices: () => voices,
+    addEventListener: (_: string, fn: () => void) => voiceListeners.add(fn),
+    removeEventListener: (_: string, fn: () => void) => voiceListeners.delete(fn),
     speak: (u: any) => {
       spoken.push(u.text);
+      spokenWith.push({ voice: u.voice, lang: u.lang });
       current = u;
       ended.push(() => u.onend?.());
     },
@@ -141,6 +157,9 @@ beforeEach(() => {
   // A fresh window reports "prerender"; a person is looking at this one.
   Object.defineProperty(w.document, "visibilityState", { value: "visible", configurable: true });
   spoken = [];
+  spokenWith = [];
+  voices = [voice("Local", true)];
+  voiceListeners = new Set();
   cancels = 0;
   vendorCalls = [];
   ended = [];
@@ -325,7 +344,91 @@ test("a clip or a voice that never ends is let go", async () => {
   await clip.done;
   expect(clips[0]!.paused).toBe(true);
   const before = cancels;
-  const voice = sayText("Never ends.", 5);
-  await voice.done;
+  const talk = sayText("Never ends.", 5);
+  await talk.done;
   expect(cancels).toBeGreaterThan(before);
+});
+
+test("the browser voice is a local one, set on the utterance, though the default is a remote one", async () => {
+  voices = [voice("Remote default", false, "en-US", true), voice("Local", true, "en-GB")];
+  const m = reply(1, "All done.");
+  seed("on", [m]);
+  const ui = await mount(<Surface message={m} />);
+  await act(async () => btn(ui.container)!.click());
+  await until(() => spoken.length > 0, "the device voice speaks");
+  expect(spokenWith).toHaveLength(1);
+  expect(spokenWith[0]!.voice.name).toBe("Local");
+  expect(spokenWith[0]!.lang).toBe("en-GB");
+  await act(async () => stopReadAloud());
+  await ui.unmount();
+}, 30_000);
+
+test("with only remote voices nothing is spoken and the line says so, on every path to the browser voice", async () => {
+  voices = [voice("Remote one", false, "en-US", true), voice("Remote two", false, "de-DE")];
+  const m = reply(1, "All done.");
+  seed("on", [m]);
+  // No key on the server, a team the vendor may not receive from, and a vendor that failed.
+  for (const answer of [NO_KEY, { ok: false, reason: "refused", error: "Not available for this team" }, { ok: false, reason: "failed", error: "Read aloud failed" }]) {
+    toasts.length = 0;
+    _resetReadAloudForTests();
+    const ui = await mount(<Surface message={m} />, fakeConvex(answer));
+    await act(async () => btn(ui.container)!.click());
+    await until(() => toasts.length > 0, "the line shows");
+    expect(toasts).toEqual(["No voice available here"]);
+    expect(spoken).toEqual([]);
+    expect(readAloudState().phase).toBe("idle");
+    await ui.unmount();
+  }
+}, 30_000);
+
+test("a browser that lists its voices late is waited for, and a press of Stop while waiting stops the read", async () => {
+  voices = [];
+  const late = sayText("Hello there.", 60_000, 60_000);
+  expect(spoken).toEqual([]);
+  listVoices([voice("Remote", false, "en-US", true), voice("Local", true)]);
+  expect(spoken).toEqual(["Hello there."]);
+  expect(spokenWith[0]!.voice.name).toBe("Local");
+  expect(voiceListeners.size).toBe(0);
+  late.stop();
+  await late.done;
+
+  spoken = [];
+  voices = [];
+  const stopped = sayText("Never said.", 60_000, 60_000);
+  stopped.stop();
+  await stopped.done;
+  expect(voiceListeners.size).toBe(0);
+  listVoices([voice("Local", true)]);
+  expect(spoken).toEqual([]);
+  // A stop while waiting cancels no utterance: none was started.
+  expect(cancels).toBe(1);
+}, 30_000);
+
+test("voices that never arrive end in the line for no voice, after a short wait", async () => {
+  voices = [];
+  const none = sayText("Hello.", 60_000, 5);
+  await expect(none.done).rejects.toThrow("No voice available here");
+  expect(spoken).toEqual([]);
+  expect(voiceListeners.size).toBe(0);
+  // The last one listed is remote: the same line.
+  voices = [];
+  const remote = sayText("Hello.", 60_000, 60_000);
+  listVoices([voice("Remote", false)]);
+  await expect(remote.done).rejects.toThrow("No voice available here");
+  expect(spoken).toEqual([]);
+}, 30_000);
+
+test("the page's language picks among the local voices, then the default one, then any", async () => {
+  const local = [voice("German", true, "de-DE"), voice("English", true, "en-US", true), voice("Russian", true, "ru_RU"), voice("Remote German", false, "de-DE")];
+  const { pickLocalVoice } = await import("../../../lib/readAloud/host");
+  expect(pickLocalVoice(local as any, ["de-de"])!.name).toBe("German");
+  expect(pickLocalVoice(local as any, ["de"])!.name).toBe("German");
+  expect(pickLocalVoice(local as any, ["ru"])!.name).toBe("Russian");
+  expect(pickLocalVoice(local as any, ["fr", "de"])!.name).toBe("German");
+  expect(pickLocalVoice(local as any, ["fr"])!.name).toBe("English");
+  expect(pickLocalVoice([local[0], local[2]] as any, ["fr"])!.name).toBe("German");
+  expect(pickLocalVoice([voice("Remote", false, "fr-FR", true)] as any, ["fr"])).toBeNull();
+  expect(pickLocalVoice([] as any, ["fr"])).toBeNull();
+  // Neither the default's flag nor a language match makes a remote voice speak.
+  expect(pickLocalVoice([voice("Remote", false, "de-DE", true), voice("Local", true, "en-US")] as any, ["de"])!.name).toBe("Local");
 });
