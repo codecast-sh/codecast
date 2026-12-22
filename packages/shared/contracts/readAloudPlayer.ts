@@ -299,19 +299,35 @@ export type WatchedMessage = { id: string; role: string; timestamp: number; cont
 
 /** A reply must hold still this long before it is read: the reply is finished. */
 export const REPLY_SETTLE_MS = 1_500;
+/** While the agent's status is inside its idle grace (a daemon's idle can come a moment before the answer syncs), a reply holds still this long. */
+export const REPLY_QUIET_MS = 4_000;
+/** A reply seen longer ago than this when it comes up to be read is not new any more: it is passed over. */
+export const REPLY_FRESH_MS = 5 * 60_000;
+/** How far behind this device's clock the agent's machine may stamp a message and still be new in an empty conversation. */
+export const CLOCK_SKEW_MS = 10 * 60_000;
 
 export type ReplyWatcher = {
   /**
    * Feed the conversation as the screen holds it. `ready` is false until its
-   * messages have loaded. `notBefore` is when this conversation was opened: a
-   * message stamped at or before it is history even if it loads later (a cache
-   * that hydrates after the first look). `working` is the app's own verdict
-   * that the agent's turn is running: nothing is read until it ends, and then
-   * only the turn's last reply (the lines it wrote between tool calls are the
-   * agent narrating, not the answer). Returns the ids to read now and when to
-   * look again (null when nothing is waiting to settle).
+   * messages have loaded. What was in the conversation when it was first seen
+   * is history, by its ids and the newest time among them, never by this
+   * device's clock: a clock ahead of the agent's machine hides nothing. Only
+   * a conversation that was empty at that moment has no time to go by, and
+   * then a message stamped before `notBefore` (when it was opened), less the
+   * skew a clock may have, is history, as are two or more rows arriving at once
+   * (a cache that fills in after the first look). `working` is the app's verdict
+   * that the agent's turn is running or waits on the person: nothing is read
+   * until it ends, and then only the turn's last reply (the lines it wrote
+   * between tool calls are the agent narrating, not the answer). `quiet` is
+   * true while the turn has only just ended by the agent's own status, which
+   * can run ahead of the answer: the last reply then holds still for longer
+   * (REPLY_QUIET_MS) before it is read. `canRead` is
+   * false while this window may not start a voice (hidden, in the background):
+   * the reply waits, and is read when it turns true if it is still new.
+   * Returns the ids to read now and when to look again (null when nothing is
+   * waiting to settle).
    */
-  observe(input: { conversationId: string | null; ready: boolean; messages: readonly WatchedMessage[]; notBefore?: number; working?: boolean }): { read: string[]; recheckIn: number | null };
+  observe(input: { conversationId: string | null; ready: boolean; messages: readonly WatchedMessage[]; notBefore?: number; working?: boolean; quiet?: boolean; canRead?: boolean }): { read: string[]; recheckIn: number | null };
   /** The conversation was left or the switch turned off: forget everything. */
   reset(): void;
 };
@@ -320,23 +336,32 @@ export function createReplyWatcher(opts: { now?: () => number; settleMs?: number
   const now = opts.now ?? Date.now;
   const settleMs = opts.settleMs ?? REPLY_SETTLE_MS;
   let conv: string | null = null;
-  /** The newest message there when the conversation opened: nothing at or before it is ever read. */
+  /** The newest time among what was there when the conversation was first seen: nothing at or before it is ever read. */
   let floor: number | null = null;
+  /** Nothing was there when the conversation was first seen. */
+  let emptyAtOpen = false;
+  /** A row has shown up since: what fills in later is not a cache catching up. */
+  let sawRows = false;
   const baseline = new Set<string>();
   const done = new Set<string>();
   const waiting = new Map<string, { length: number; since: number }>();
+  /** When this device first saw each candidate reply. */
+  const arrived = new Map<string, number>();
 
   const reset = () => {
     conv = null;
     floor = null;
+    emptyAtOpen = false;
+    sawRows = false;
     baseline.clear();
     done.clear();
     waiting.clear();
+    arrived.clear();
   };
 
   return {
     reset,
-    observe({ conversationId, ready, messages, notBefore, working }) {
+    observe({ conversationId, ready, messages, notBefore, working, quiet, canRead = true }) {
       if (conversationId !== conv) {
         reset();
         conv = conversationId;
@@ -344,18 +369,34 @@ export function createReplyWatcher(opts: { now?: () => number; settleMs?: number
       if (!conv || !ready) return { read: [], recheckIn: null };
       if (floor === null) {
         // First sight of this conversation: everything here is history.
-        floor = messages.reduce((m, x) => Math.max(m, x.timestamp), notBefore ?? 0);
+        floor = messages.reduce((m, x) => Math.max(m, x.timestamp), 0);
+        emptyAtOpen = messages.length === 0;
         for (const m of messages) baseline.add(m.id);
         return { read: [], recheckIn: null };
       }
+      if (emptyAtOpen) {
+        // A cache filling in after the first look arrives as several rows at once, and is history.
+        const unseen = messages.filter((m) => !baseline.has(m.id));
+        if (unseen.length >= 2 && !sawRows) {
+          for (const m of unseen) baseline.add(m.id);
+          floor = unseen.reduce((m, x) => Math.max(m, x.timestamp), floor);
+          emptyAtOpen = false;
+          return { read: [], recheckIn: null };
+        }
+        if (unseen.length) sawRows = true;
+      }
+      const after = emptyAtOpen ? Math.max(floor, (notBefore ?? 0) - CLOCK_SKEW_MS) : floor;
+      const fresh = messages
+        .filter((m) => m.role === "assistant" && !baseline.has(m.id) && !done.has(m.id) && m.timestamp > after && opts.speakable(m.content))
+        .sort((a, b) => a.timestamp - b.timestamp);
+      const t = now();
+      // When each reply was first seen, whether or not the turn is over: a reply is as new as that.
+      for (const m of fresh) if (!arrived.has(m.id)) arrived.set(m.id, t);
       // The turn is running: whatever it has said so far is narration or a draft.
       if (working) {
         waiting.clear();
         return { read: [], recheckIn: null };
       }
-      const fresh = messages
-        .filter((m) => m.role === "assistant" && !baseline.has(m.id) && !done.has(m.id) && m.timestamp > floor! && opts.speakable(m.content))
-        .sort((a, b) => a.timestamp - b.timestamp);
       const last = fresh[fresh.length - 1];
       if (!last) return { read: [], recheckIn: null };
       // Everything the turn said before its last reply is passed over for good.
@@ -363,17 +404,21 @@ export function createReplyWatcher(opts: { now?: () => number; settleMs?: number
         done.add(m.id);
         waiting.delete(m.id);
       }
-      const t = now();
+      const need = quiet ? Math.max(settleMs, REPLY_QUIET_MS) : settleMs;
       const length = (last.content ?? "").length;
       const seen = waiting.get(last.id);
       if (!seen || seen.length !== length) {
         waiting.set(last.id, { length, since: t });
-        return { read: [], recheckIn: settleMs };
+        return { read: [], recheckIn: need };
       }
-      const left = seen.since + settleMs - t;
+      const left = seen.since + need - t;
       if (left > 0) return { read: [], recheckIn: left };
+      // Held still, but this window may not speak now: it waits for the next look.
+      if (!canRead) return { read: [], recheckIn: null };
       waiting.delete(last.id);
       done.add(last.id);
+      // Seen long ago and only now up to be read (a status that stuck, a window that was away): not new.
+      if (t - (arrived.get(last.id) ?? t) > REPLY_FRESH_MS) return { read: [], recheckIn: null };
       return { read: [last.id], recheckIn: null };
     },
   };
