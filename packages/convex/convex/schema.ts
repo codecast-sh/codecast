@@ -975,8 +975,6 @@ export default defineSchema({
     // (`--account`). An automatic pin follows the machine's account on the
     // next resume (resumePinFor); a chosen one never moves.
     cc_account_auto: v.optional(v.boolean()),
-    // A trigger's pin on its run (runPinsOf): a resume and recovery never move it.
-    cc_pin_fixed: v.optional(v.boolean()),
     // Set when recovery moved this session ALONE onto an account with room on
     // the model whose week parked it ("Fable limit") while the fleet runs
     // another model (lib/modelLimitPins.ts). A resume keeps that pin while
