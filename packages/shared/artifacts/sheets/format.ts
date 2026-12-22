@@ -19,12 +19,16 @@ const MONTHS_LONG = ["January", "February", "March", "April", "May", "June", "Ju
 const DAYS_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const DAYS_LONG = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
+/** toFixed and toExponential throw past 100 digits, and a file can name any number of decimals; nothing shows more than 20. */
+const clampDp = (dp: number) => Math.min(20, Math.max(0, Math.floor(dp) || 0));
+
 function groupThousands(intPart: string): string {
   return intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 }
 
 /** 1234.5 -> "1,234.50" with dp=2. Rounds half away from zero. */
 export function formatFixed(n: number, dp: number, group = true): string {
+  dp = clampDp(dp);
   const neg = n < 0;
   const abs = Math.abs(n);
   const factor = 10 ** dp;
@@ -52,6 +56,14 @@ function plainNumber(n: number): string {
   if (!Number.isFinite(n)) return "#NUM!";
   if (Math.abs(n) >= 1e15 || (Math.abs(n) < 1e-9 && n !== 0)) return n.toExponential(4).replace("e+", "E+").replace("e-", "E-");
   return numberToText(Number(n.toPrecision(12)));
+}
+
+/** A plain digits code (0 or 0.00) with the decimals More or Fewer asks for; undefined for any other code. */
+export function shiftPlainDecimals(code: string | undefined, delta: number): string | undefined {
+  const m = code?.trim().match(/^0(?:\.(0+))?$/);
+  if (!m) return undefined;
+  const dp = clampDp((m[1]?.length ?? 0) + delta);
+  return dp ? `0.${"0".repeat(dp)}` : "0";
 }
 
 /** The text a cell shows for its value. */
@@ -82,7 +94,7 @@ export function formatValue(v: Scalar, fmt: CellNumberFormat | undefined, implie
       return v < 0 ? `(${sym}${body})` : `${sym}${body}`;
     }
     case "scientific":
-      return plus + v.toExponential(dp ?? 2).toUpperCase().replace(/E\+?(-?)(\d)$/, "E+$10$2").replace("E+-", "E-");
+      return plus + v.toExponential(clampDp(dp ?? 2)).toUpperCase().replace(/E\+?(-?)(\d)$/, "E+$10$2").replace("E+-", "E-");
     case "custom": {
       const code = fmt?.code ?? implied?.code;
       return code ? formatWithCode(v, code) : plainNumber(v);
@@ -113,18 +125,25 @@ export function isNumericValue(v: Scalar): boolean {
 /** The section of a format code a value uses (positive;negative), and the color it names ([Red], [Blue], ...). */
 function codeSection(v: number, code: string): { section: string; color?: string } {
   const parts = splitSections(code);
-  // Positive; negative; zero (when there is a third); the last is text.
-  const raw = parts[v < 0 && parts.length > 1 ? 1 : v === 0 && parts.length > 2 ? 2 : 0] ?? code;
+  // Positive; negative; zero (when there is a third); the last is text. Conditions ([>100]) choose the section themselves, which this does not read.
+  const zero = parts.length > 2 && !parts.some(hasCondition);
+  const raw = parts[v < 0 && parts.length > 1 ? 1 : v === 0 && zero ? 2 : 0] ?? code;
   const color = raw.match(/\[(red|blue|green|yellow|magenta|cyan)\]/i)?.[1]?.toLowerCase();
-  const section = raw
-    // A currency symbol ([$EUR-407], [$£-809]) is text; with no symbol ([$-409]) it only names a locale.
-    .replace(/\[\$([^\]-]*)[^\]]*\]/g, (_m, sym: string) => (sym ? `"${sym}"` : ""))
-    // Colors and conditions ([Red], [>100]) drop out; elapsed-time units ([h], [mm]) are part of the format.
-    .replace(/\[(?![hms]+\])[^\]]*\]/gi, "")
-    // _x leaves the width of x blank and *x repeats x to fill the cell: neither has a place in text.
-    .replace(/_(.)|\*(.)/g, "");
+  // One pass, so a quoted run or an escaped character is never read as code. A currency symbol ([$EUR-407],
+  // [$£-809]) is text and with none ([$-409]) only names a locale. Colors and conditions ([Red], [>100]) drop out
+  // (elapsed-time units [h], [mm] are part of the format). _x leaves the width of x blank (a space) and *x fills
+  // the cell with x (nothing, in text); both stay tokens, so the letters either side of one never join.
+  const section = raw.replace(/"[^"]*"|\\.|\[\$([^\]\[-]*)(?:-[^\]\[]*)?\]|\[(?![hms]+\])[^\]\[]*\]|_.|\*./gi, (m, sym?: string) => {
+    if (m[0] === '"' || m[0] === "\\") return m;
+    if (m.startsWith("[$")) return sym ? `"${sym}"` : "";
+    if (m[0] === "[") return "";
+    return m[0] === "_" ? '" "' : '""';
+  });
   return { section, color };
 }
+
+/** Whether a section carries a condition ([>=1000], [=0]), outside quotes. */
+const hasCondition = (section: string) => /\[[<>=]/.test(section.replace(/"[^"]*"/g, ""));
 
 /** A format code's sections, split on the semicolons that are not inside quotes or after a backslash. */
 function splitSections(code: string): string[] {
@@ -152,27 +171,42 @@ export function codeColor(v: number, code: string): string | undefined {
   return codeSection(v, code).color;
 }
 
+/** Excel's own limit on a format code; a longer one is a file's attempt, not a format. */
+const MAX_CODE = 255;
+
+/**
+ * A number under an Excel format code. A code this does not read (a condition, a fraction, General with
+ * something around it, a text section) shows the plain number: that is what a reader can trust, where a
+ * believable wrong one is not.
+ */
 export function formatWithCode(v: number, code: string): string {
-  let { section } = codeSection(v, code);
+  return formatCoded(v, code).trim();
+}
+
+function formatCoded(v: number, code: string): string {
+  const { section: shown } = codeSection(v, code);
+  // What is left of a section once quoted text and escaped characters are out: the code proper.
+  const bare = shown.replace(/"[^"]*"|\\./g, "");
+  if (code.length > MAX_CODE || splitSections(code).some(hasCondition) || /general|@|[0#?]\s*\/\s*[0#?\d]/i.test(bare)) return plainNumber(v);
+  let section = shown;
   const useAbs = v < 0 && splitSections(code).length > 1;
   const n = useAbs ? Math.abs(v) : v;
   // A section with no digit placeholder is plain text: it shows as written.
-  if (!/[0#?]/.test(section.replace(/"[^"]*"/g, "")) && !/[ymdhs]/i.test(section.replace(/"[^"]*"/g, ""))) return strip(section);
-  if (/[ymdhs]/i.test(section.replace(/"[^"]*"/g, "")) && !/[0#]/.test(section)) return formatDateCode(n, section);
+  if (!/[0#?]/.test(bare) && !/[ymdhs]/i.test(bare)) return strip(section);
+  if (/[ymdhs]/i.test(bare) && !/[0#]/.test(bare)) return formatDateCode(n, section);
   // A ? holds a digit's place when there is none to show, as # does.
-  const quotedOut = section.replace(/"[^"]*"/g, (q) => q.replace(/\?/g, "\u0001"));
-  section = quotedOut.replace(/\?/g, "#").replace(/\u0001/g, "?");
+  section = section.replace(/"[^"]*"|\\.|\?/g, (m) => (m === "?" ? "#" : m));
   const literalPrefix = section.match(/^(?:"[^"]*"|\\.|[^0#.,%"\\])*/)?.[0] ?? "";
   const literalSuffix = section.match(/(?:"[^"]*"|\\.|[^0#.,%"\\])*$/)?.[0] ?? "";
   let core = section.slice(literalPrefix.length, section.length - literalSuffix.length);
-  const percent = section.includes("%");
+  const percent = bare.includes("%");
   // Each comma after the last digit placeholder divides by 1,000 ("#,##0.0,," shows millions).
   const thousands = core.replace(/%/g, "").match(/,+$/)?.[0].length ?? 0;
   if (thousands) core = core.replace(/,+(%?)$/, "$1");
   const scaled = (percent ? n * 100 : n) / 1000 ** thousands;
   if (/E\+/i.test(core)) {
     const dp = (core.split(".")[1] ?? "").replace(/E.*/i, "").length;
-    return strip(literalPrefix) + scaled.toExponential(dp).toUpperCase().replace(/E\+?(-?)(\d)$/, "E+$10$2") + strip(literalSuffix);
+    return strip(literalPrefix) + scaled.toExponential(clampDp(dp)).toUpperCase().replace(/E([+-])(\d)$/, "E$10$2") + strip(literalSuffix);
   }
   const [intSpec, decSpec = ""] = core.replace(/%/g, "").split(".");
   const dp = decSpec.replace(/[^0#]/g, "").length;
@@ -189,7 +223,7 @@ export function formatWithCode(v: number, code: string): string {
   if (minInt === 0 && /^-?0(\.|$)/.test(body) && dp > 0) body = body.replace(/^(-?)0\./, "$1.");
   // With no 0 to hold a place, a value that rounds to nothing shows nothing ("$ -" for a zero in an accounting code).
   else if (minInt === 0 && dp === 0 && /^-?0$/.test(body)) body = "";
-  return strip(literalPrefix) + body + (percent ? "%" : "") + strip(literalSuffix.replace(/%/g, ""));
+  return strip(literalPrefix) + body + (percent ? "%" : "") + strip(literalSuffix.replace(/"[^"]*"|\\.|%/g, (m) => (m === "%" ? "" : m)));
 }
 
 function strip(s: string): string {
