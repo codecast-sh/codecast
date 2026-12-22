@@ -1,14 +1,16 @@
 import { describe, expect, it } from "bun:test";
 import { AGENT_MODEL_CONFIG } from "./agentClients";
-import { featuredModelsFor, launchRailOptions, liveRailOptions } from "./modelRail";
+import { featuredModelsFor, launchRailOptions, liveRailOptions, modelInventoryIds, modelRail } from "./modelRail";
 import {
   MAX_MODEL_PREFERENCE_IDS,
   applyModelPreference,
-  moveModelInOrder,
-  stepModelInOrder,
-  toggleModelHidden,
-  toggleModelStar,
+  applyModelPreferenceOp,
+  modelMoveOp,
+  modelStepOp,
   validateClientModelPreference,
+  validateModelPreferenceOp,
+  type ClientModelPreference,
+  type ModelPreferenceOp,
 } from "./modelPreferences";
 
 const keys = (rows: { key: string }[]) => rows.map((r) => r.key);
@@ -115,6 +117,89 @@ describe("the rails and the featured head apply the same rule", () => {
   });
 });
 
+describe("modelRail: the one decision both apps draw", () => {
+  const acme = ["acme/foo", "acme/bar"];
+  const rail = (agentType: string, inventory: string[] | undefined, pref?: ClientModelPreference, keep?: string[], launch = true) =>
+    modelRail({ agentType, launch, inventory, pref, keep });
+
+  it("a static client is its catalog as arranged, with the default row first", () => {
+    const r = rail("claude_code", undefined, { starred: ["sonnet"], hidden: ["fable"] })!;
+    expect(keys(r.models)).toEqual(["default", "sonnet", "opus", "haiku"]);
+    expect(keys(r.hidden)).toEqual(["fable"]);
+    expect(r.efforts[0]).toBe("default");
+    expect(rail("claude_code", undefined, undefined, undefined, false)!.efforts[0]).not.toBe("default");
+  });
+
+  it("a machine that reports only models the featured families miss falls back to the catalog", () => {
+    const r = rail("opencode", acme)!;
+    expect(keys(r.models)).toEqual(keys(listedModelsOf("opencode")));
+    expect(r.hidden).toEqual([]);
+  });
+
+  it("starring one of them lists Default and that model, the same list for web and phone", () => {
+    const r = rail("opencode", acme, { starred: ["acme/foo"] })!;
+    expect(keys(r.models)).toEqual(["default", "acme/foo"]);
+    expect(r.hidden).toEqual([]);
+  });
+
+  it("a person who hid every featured model gets an empty head and the hidden list", () => {
+    const inv = ["anthropic/claude-sonnet-5", "openai/gpt-5"];
+    const featured = keys(featuredModelsFor("opencode", inv));
+    expect(featured.length).toBeGreaterThan(0);
+    const r = rail("opencode", inv, { hidden: featured })!;
+    expect(keys(r.models)).toEqual(["default"]);
+    expect(keys(r.hidden).sort()).toEqual([...featured].sort());
+  });
+
+  it("a hidden inventory model the catalog lacks is listed once under hidden, in the fallback case too", () => {
+    const r = rail("opencode", acme, { hidden: ["acme/bar"] })!;
+    expect(keys(r.hidden).filter((k) => k === "acme/bar")).toEqual(["acme/bar"]);
+    expect(keys(r.models)).not.toContain("acme/bar");
+    // A hidden model the machine does not report shows nowhere.
+    expect(keys(rail("opencode", acme, { hidden: ["ghost/model"] })!.hidden)).not.toContain("ghost/model");
+  });
+
+  it("a hidden model the session is on stays listed, and not under hidden as well", () => {
+    const inv = ["anthropic/claude-sonnet-5", "openai/gpt-5"];
+    const r = rail("opencode", inv, { hidden: ["anthropic/claude-sonnet-5"] }, ["anthropic/claude-sonnet-5"], false)!;
+    expect(keys(r.models)).toContain("anthropic/claude-sonnet-5");
+    expect(keys(r.hidden)).not.toContain("anthropic/claude-sonnet-5");
+  });
+
+  it("before any machine reported, a dynamic client is its catalog", () => {
+    expect(keys(rail("opencode", undefined)!.models)).toEqual(keys(listedModelsOf("opencode")));
+    expect(keys(rail("opencode", [], { starred: ["acme/foo"] })!.models)).toEqual(keys(listedModelsOf("opencode")));
+  });
+});
+
+function listedModelsOf(agent: string) {
+  return launchRailOptions(AGENT_MODEL_CONFIG[agent]).models;
+}
+
+describe("modelInventoryIds", () => {
+  const devices = [
+    { device_id: "a", model_inventory: { clients: { opencode: ["z/last", "a/first"] } } },
+    { device_id: "b", model_inventory: { clients: { opencode: ["m/mid", "a/first"] } } },
+    { device_id: "c", model_inventory: { clients: {} } },
+  ];
+
+  it("reads the session's own machine when it reported", () => {
+    expect(modelInventoryIds(devices, "opencode", "b")).toEqual(["a/first", "m/mid"]);
+  });
+
+  it("falls back to the union across machines when the machine is unknown or silent", () => {
+    expect(modelInventoryIds(devices, "opencode")).toEqual(["a/first", "m/mid", "z/last"]);
+    expect(modelInventoryIds(devices, "opencode", "c")).toEqual(["a/first", "m/mid", "z/last"]);
+    expect(modelInventoryIds(devices, "opencode", "gone")).toEqual(["a/first", "m/mid", "z/last"]);
+  });
+
+  it("is empty for a static client and before any machine reported", () => {
+    expect(modelInventoryIds(devices, "claude_code", "a")).toEqual([]);
+    expect(modelInventoryIds(null, "opencode")).toEqual([]);
+    expect(modelInventoryIds([], "opencode")).toEqual([]);
+  });
+});
+
 describe("validateClientModelPreference", () => {
   it("accepts a well-formed preference and drops an empty one", () => {
     expect(validateClientModelPreference({ starred: ["opus"], hidden: ["openai/gpt-5"], order: ["opus", "sonnet"] })).toEqual({ starred: ["opus"], hidden: ["openai/gpt-5"], order: ["opus", "sonnet"] });
@@ -145,50 +230,114 @@ describe("validateClientModelPreference", () => {
   });
 });
 
-describe("editing a preference", () => {
-  it("starring shows a hidden model, hiding drops its star, and each toggles back to nothing", () => {
-    const starred = toggleModelStar({ hidden: ["a"] }, "a");
-    expect(starred).toEqual({ starred: ["a"] });
-    expect(toggleModelHidden(starred, "a")).toEqual({ hidden: ["a"] });
-    expect(toggleModelStar(toggleModelStar(undefined, "a"), "a")).toBeUndefined();
+const star = (key: string): ModelPreferenceOp => ({ op: "star", key });
+const unstar = (key: string): ModelPreferenceOp => ({ op: "unstar", key });
+const hide = (key: string): ModelPreferenceOp => ({ op: "hide", key });
+const show = (key: string): ModelPreferenceOp => ({ op: "show", key });
+const move = (key: string, before: string | null, shown: string[]): ModelPreferenceOp => ({ op: "move", key, before, shown });
+const run = (pref: ClientModelPreference | undefined, ...ops: ModelPreferenceOp[]) => ops.reduce((p, op) => applyModelPreferenceOp(p, op), pref);
+
+describe("applying an operation to a stored preference", () => {
+  it("starring shows a hidden model, hiding drops its star, and each undoes to nothing", () => {
+    expect(run({ hidden: ["a"] }, star("a"))).toEqual({ starred: ["a"] });
+    expect(run({ starred: ["a"] }, hide("a"))).toEqual({ hidden: ["a"] });
+    expect(run(undefined, star("a"), unstar("a"))).toBeUndefined();
+    expect(run(undefined, hide("a"), show("a"))).toBeUndefined();
   });
 
-  it("refuses the default row and a full list", () => {
-    expect(toggleModelStar(undefined, "default")).toBeUndefined();
-    const full = { starred: Array.from({ length: MAX_MODEL_PREFERENCE_IDS }, (_, i) => `m${i}`) };
-    expect(toggleModelStar(full, "extra")).toBe(full);
+  it("every operation is safe to repeat: a replay changes nothing", () => {
+    const start = { starred: ["x"], hidden: ["y"], order: ["a", "b", "c"] };
+    for (const op of [star("a"), unstar("a"), hide("b"), show("b"), move("c", "a", ["a", "b", "c"])]) {
+      const once = applyModelPreferenceOp(start, op);
+      expect(applyModelPreferenceOp(once, op)).toEqual(once);
+    }
+    // The case a toggle gets wrong: starring a starred model keeps the star.
+    expect(run(undefined, star("a"), star("a"))).toEqual({ starred: ["a"] });
+    expect(run({ hidden: ["a"] }, show("a"), show("a"))).toBeUndefined();
   });
 
-  it("moves a model before another and keeps the order of keys that are not shown", () => {
-    const moved = moveModelInOrder({ order: ["x", "a", "b"] }, ["a", "b", "c"], "c", "a");
-    expect(moved?.order).toEqual(["c", "a", "b", "x"]);
-    expect(moveModelInOrder(undefined, ["a", "b", "c"], "a", null)?.order).toEqual(["b", "c", "a"]);
+  it("refuses the default row, a bad key and a full list, and says so", () => {
+    expect(() => applyModelPreferenceOp(undefined, star("default"))).toThrow(/no model key/);
+    expect(() => applyModelPreferenceOp(undefined, star("a b"))).toThrow(/no model key/);
+    const fullStars = { starred: Array.from({ length: MAX_MODEL_PREFERENCE_IDS }, (_, i) => `m${i}`) };
+    expect(() => applyModelPreferenceOp(fullStars, star("extra"))).toThrow(/more than 200/);
+    // A model already on a full list is still starred, and unstarring frees a place.
+    expect(applyModelPreferenceOp(fullStars, star("m3"))).toEqual(fullStars);
+    expect(applyModelPreferenceOp(fullStars, unstar("m3"))?.starred?.length).toBe(MAX_MODEL_PREFERENCE_IDS - 1);
+    const fullHidden = { hidden: Array.from({ length: MAX_MODEL_PREFERENCE_IDS }, (_, i) => `m${i}`) };
+    expect(() => applyModelPreferenceOp(fullHidden, hide("extra"))).toThrow(/more than 200/);
+  });
+
+  it("validates the operation itself", () => {
+    expect(() => validateModelPreferenceOp({ op: "toggle", key: "a" })).toThrow(/Unknown model preference operation/);
+    expect(() => validateModelPreferenceOp({ op: "star", key: "a", extra: 1 })).toThrow(/Unknown/);
+    expect(() => validateModelPreferenceOp(null)).toThrow(/object/);
+    expect(() => validateModelPreferenceOp({ op: "move", key: "a", before: "b", shown: ["b"] })).toThrow(/did not show/);
+    expect(() => validateModelPreferenceOp({ op: "move", key: "a", before: "x y", shown: ["a"] })).toThrow(/no model key/);
+    expect(() => validateModelPreferenceOp({ op: "move", key: "a", before: "b", shown: ["a"] })).toThrow(/did not show/);
+    expect(() => validateModelPreferenceOp({ op: "move", key: "a", before: null, shown: ["a", "a"] })).toThrow(/repeats/);
+    expect(() => validateModelPreferenceOp({ op: "move", key: "a", before: null, shown: Array.from({ length: 201 }, (_, i) => `m${i}`).concat("a") })).toThrow(/more than 200/);
+  });
+
+  it("a move keeps a newer stored order and the shown list never replaces it", () => {
+    // The server holds an order the mover never saw (x, y beyond what it showed).
+    const moved = applyModelPreferenceOp({ order: ["x", "a", "y", "b"] }, move("c", "a", ["a", "b", "c"]));
+    expect(moved?.order).toEqual(["x", "c", "a", "y", "b"]);
+    // From nothing stored, the shown order becomes the order.
+    expect(applyModelPreferenceOp(undefined, move("a", null, ["a", "b", "c"]))?.order).toEqual(["b", "c", "a"]);
+  });
+
+  it("a shown key the stored order lacks joins beside its shown neighbour", () => {
+    const moved = applyModelPreferenceOp({ order: ["b", "z"] }, move("a", "b", ["a", "b", "c"]));
+    // b is in the order, a is moved before it, and c joins right after b.
+    expect(moved?.order).toEqual(["a", "b", "c", "z"]);
+  });
+
+  it("a move across the star line stored by a stale client only stores an order", () => {
+    const stored = { starred: ["s"], order: ["s", "a"] };
+    // The client saw s unstarred, and moved a before s: the server knows s is starred now.
+    const moved = applyModelPreferenceOp(stored, move("a", "s", ["s", "a"]));
+    expect(moved?.starred).toEqual(["s"]);
+    expect(moved?.order).toEqual(["a", "s"]);
+  });
+
+  it("a full order drops the tail the person is not looking at, never a shown key", () => {
+    const tail = Array.from({ length: MAX_MODEL_PREFERENCE_IDS }, (_, i) => `t${i}`);
+    const moved = applyModelPreferenceOp({ order: tail }, move("a", null, ["a", "b"]));
+    expect(moved?.order?.length).toBe(MAX_MODEL_PREFERENCE_IDS);
+    expect(moved?.order).toContain("a");
+    expect(moved?.order).toContain("b");
+  });
+});
+
+describe("the client's move and step operations", () => {
+  it("a move names the key, where it goes and the keys the person saw", () => {
+    expect(modelMoveOp(undefined, ["a", "b", "c"], "c", "a")).toEqual({ op: "move", key: "c", before: "a", shown: ["a", "b", "c"] });
+    expect(modelMoveOp(undefined, ["a", "b", "c"], "a", null)).toEqual({ op: "move", key: "a", before: null, shown: ["a", "b", "c"] });
   });
 
   it("does nothing when a move changes nothing", () => {
-    const pref = { order: ["a", "b"] };
-    expect(moveModelInOrder(pref, ["a", "b"], "a", "b")).toBe(pref);
-    expect(moveModelInOrder(pref, ["a", "b"], "b", null)).toBe(pref);
-    expect(moveModelInOrder(pref, ["a", "b"], "zzz", "a")).toBe(pref);
+    expect(modelMoveOp(undefined, ["a", "b"], "a", "b")).toBeUndefined();
+    expect(modelMoveOp(undefined, ["a", "b"], "b", null)).toBeUndefined();
+    expect(modelMoveOp(undefined, ["a", "b"], "zzz", "a")).toBeUndefined();
   });
 
   it("moves a model among its own kind only: starred rows stay above the rest", () => {
-    const pref = { starred: ["a", "b"] };
-    const shown = ["a", "b", "c", "d"];
-    expect(stepModelInOrder(pref, shown, "c", -1)).toBe(pref);
-    expect(stepModelInOrder(pref, shown, "b", 1)).toBe(pref);
-    expect(moveModelInOrder(pref, shown, "d", "a")).toBe(pref);
-    expect(moveModelInOrder(pref, shown, "a", null)).toBe(pref);
-    // The end of a kind is a place in it: after the last starred row, after the last plain one.
-    expect(stepModelInOrder(pref, shown, "a", 1)?.order).toEqual(["b", "a", "c", "d"]);
-    expect(stepModelInOrder(pref, shown, "c", 1)?.order).toEqual(["a", "b", "d", "c"]);
+    const pref = { starred: ["s1", "s2"] };
+    const shown = ["s1", "s2", "a", "b"];
+    expect(modelMoveOp(pref, shown, "s2", "s1")).toBeDefined();
+    expect(modelMoveOp(pref, shown, "a", "s1")).toBeUndefined();
+    expect(modelMoveOp(pref, shown, "s1", "a")).toBeDefined();
+    expect(modelMoveOp(pref, shown, "s1", "b")).toBeUndefined();
+    expect(modelMoveOp(pref, shown, "s1", null)).toBeUndefined();
+    expect(modelMoveOp(pref, shown, "a", null)).toBeDefined();
   });
 
   it("steps one place up or down, and stops at the ends", () => {
     const shown = ["a", "b", "c"];
-    expect(stepModelInOrder(undefined, shown, "b", -1)?.order).toEqual(["b", "a", "c"]);
-    expect(stepModelInOrder(undefined, shown, "b", 1)?.order).toEqual(["a", "c", "b"]);
-    expect(stepModelInOrder(undefined, shown, "a", -1)).toBeUndefined();
-    expect(stepModelInOrder(undefined, shown, "c", 1)).toBeUndefined();
+    expect(run(undefined, modelStepOp(undefined, shown, "b", -1)!)?.order).toEqual(["b", "a", "c"]);
+    expect(run(undefined, modelStepOp(undefined, shown, "b", 1)!)?.order).toEqual(["a", "c", "b"]);
+    expect(modelStepOp(undefined, shown, "a", -1)).toBeUndefined();
+    expect(modelStepOp(undefined, shown, "c", 1)).toBeUndefined();
   });
 });
