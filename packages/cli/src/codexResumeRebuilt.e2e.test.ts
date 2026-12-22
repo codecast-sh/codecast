@@ -63,20 +63,20 @@ describe.skipIf(!hasTmux() || !Bun.which("codex"))("resuming a rebuilt Codex tra
     fs.rmSync(cwd, { recursive: true, force: true });
   });
 
-  const rebuilt = async (id: string, name?: string) => {
+  const rebuilt = async (id: string, name?: string, modelProvider?: string) => {
     const timestamp = "2026-12-20T00:00:00.000Z";
     const { jsonl } = generateCodexJsonl({
       conversation: { id: "conversation", title: "t", session_id: id, agent_type: "codex", project_path: cwd, model: "gpt-6-astra", message_count: 2, started_at: timestamp, updated_at: timestamp },
       messages: [{ role: "user", content: "earlier question", timestamp }, { role: "assistant", content: "earlier answer", timestamp }],
-    }, { sessionId: id, cwd, modelProvider: await codexProviderIn(codexHome) });
+    }, { sessionId: id, cwd, modelProvider: modelProvider ?? await codexProviderIn(codexHome) });
     return writeCodexSession(jsonl, id, name, codexHome).filePath;
   };
   const resume = (id: string, content: string) => h.autoResumeSession(id, content, {}, cwd, `conv-${id}`, "codex", { userInitiated: true });
 
-  // The names this cast writes, and the one earlier casts left on disk.
-  test.each([undefined, "remote"])("opens and answers when written as %p", async (name) => {
+  // What this cast writes, then what earlier casts left on disk: always the openai provider.
+  test.each([[undefined, undefined], ["remote", "openai"], ["rollout", "openai"]])("opens and answers when written as %p on provider %p", async (name, provider) => {
     const id = crypto.randomUUID();
-    await rebuilt(id, name);
+    await rebuilt(id, name, provider);
     const message = `follow up for ${id}`;
     expect(await resume(id, message)).toBe(true);
     await waitFor(() => asked.some((body) => body.includes(message) && body.includes("earlier answer")));

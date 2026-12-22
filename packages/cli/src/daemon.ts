@@ -279,7 +279,7 @@ import {
   choosePreferredCodexCandidate,
   collectAncestorPids,
   hasCodexSessionFileOpen,
-  isRecognizedAgentComm,
+  isAgentCommandLine, isRecognizedAgentComm,
   headlessAgentOfCommand,
   isResumeInvocation,
   matchStartedConversation,
@@ -455,7 +455,7 @@ import {
   generateClaudeCodeJsonl,
   generateCodexJsonl,
   writeClaudeCodeSession,
-  writeCodexSession, resumableCodexTranscript,
+  writeCodexSession,
   chooseClaudeTailMessagesForTokenBudget,
   type ExportResult,
   generateGrokSession,
@@ -17298,7 +17298,7 @@ export function panePresenceFromProcesses(panePids: number[], procs: ProcRow[]):
     const roots = procs.filter(row => row.pid === pid);
     if (roots.length !== 1) { unknown = true; continue; }
     const tree = [roots[0], ...descendantRows(procs, pid)];
-    if (tree.some(row => isRecognizedAgentComm(row.command.trim().split(/\s+/)[0] ?? ""))) return "live";
+    if (tree.some(row => isAgentCommandLine(row.command))) return "live";
   }
   return unknown ? "unverifiable" : "exited";
 }
@@ -18101,7 +18101,9 @@ export async function verifyTmuxSubmitAfterPaste(
   io: TmuxSubmitVerifyIO,
   opts: TmuxSubmitVerifyOpts,
 ): Promise<TmuxSubmitVerifyResult> {
-  const result = await runTmuxSubmitVerify(io, opts);
+  let result = await runTmuxSubmitVerify(io, opts);
+  // A bare shell can look like a turn or a composer (a ❯ theme), so ask the processes before calling it delivered.
+  if ((result.outcome === "delivered" || result.outcome === "agent_prompt_stalled") && await io.agentGone?.()) result = { ...result, outcome: "exited", evidence: null };
   if (opts.sessionId) {
     recordTmuxSubmitVerdict(opts.sessionId, { outcome: result.outcome, evidence: result.evidence, at: Date.now() });
   }
@@ -18177,8 +18179,6 @@ async function runTmuxSubmitVerify(
         /Resume this session with:/i.test(pane)) {
       return settle("exited");
     }
-    // A shell our text was typed into has no prompt glyph either, and reads as a turn.
-    if (!hasPrompt && await io.agentGone?.()) return settle("exited");
 
     // A permission or trust dialog that came up after the paste: the prompt is
     // parked behind it, and pressing Enter at a modal is how a blind un-wedge
@@ -19173,7 +19173,7 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
         return sessionId ? turnStartedAtFor(sessionId) : null;
       },
       paneTitle: paneTitleOf,
-      agentGone: async () => (await tmuxAgentLiveness(target)) === false,
+      agentGone: async () => authorizesTeardown(await panePresenceVerdict(target)),
     },
     {
       prePaste,
@@ -26559,7 +26559,7 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
     log(`[SECURITY] Refusing native fork for ${agentType}: ${localAgentClient(agentType).forkCmd ? `malformed parent id ${JSON.stringify(forkFromSessionId.slice(0, 80))}` : "no forkCmd"}`);
     return false;
   }
-  if (agentType === "codex" && sessionFile) learnSessionFile(forkFromSessionId ?? sessionId, sessionFile = { ...sessionFile, path: resumableCodexTranscript(sessionFile.path) });
+  if (agentType === "codex" && sessionFile) learnSessionFile(forkFromSessionId ?? sessionId, sessionFile = { ...sessionFile, path: await (await import("./codexRebuiltTranscript.js")).resumableCodexTranscript(sessionFile.path) });
   const jsonlPath = isStoreOwnedResume ? "" : sessionFile!.path;
   const jsonlContent = isStoreOwnedResume ? "" : readFileHeadLines(jsonlPath);
 
