@@ -119,15 +119,16 @@ export const snapshotAdds = countingSemaphore(2);
 /**
  * `git add` into a snapshot's own index, at most two at once in this process.
  * Returns the ms it queued for a slot: that time is other checkouts' work, so
- * a caller timing its own snapshot leaves it out.
+ * a caller timing its own snapshot leaves it out. Once `hurry` fires the add
+ * waits for no slot.
  */
-export async function snapshotAdd(cwd: string, args: string[], env: NodeJS.ProcessEnv): Promise<number> {
+export async function snapshotAdd(cwd: string, args: string[], env: NodeJS.ProcessEnv, hurry?: AbortSignal): Promise<number> {
   const asked = Date.now();
   return snapshotAdds.run(async () => {
     const queuedMs = Date.now() - asked;
     await git(cwd, ["-c", "core.preloadindex=false", "-c", "index.threads=1", ...args], env);
     return queuedMs;
-  });
+  }, { hurry });
 }
 
 export async function gitTry(cwd: string, args: string[], env?: NodeJS.ProcessEnv, stdin?: string): Promise<string | null> {

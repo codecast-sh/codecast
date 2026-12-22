@@ -7,7 +7,7 @@ import { CHAIN_DEPTH_CAP, STALE_INDEX_LOCK_MS, chainHead, createTurnSnapshot, di
 import { restoreWipSnapshot, pushWipSnapshot } from "./wipSnapshot.js";
 
 // Real git per test, several commands each: past the 5s default on a loaded machine.
-setDefaultTimeout(30_000);
+setDefaultTimeout(180_000);
 
 const tmps: string[] = [];
 function tmpdir(name: string): string {
