@@ -568,6 +568,19 @@ describe("a remote host's browser", () => {
       expect(stickyTarget("s5")).toBe("clone");
     });
 
+    test("explicit host sync stays on the box and a dead laptop never falls back", async () => {
+      hostPaired({ hostPid: process.pid, extensionConnected: true });
+      fs.writeFileSync(path.join(dir, "browser", "laptop-link.json"), JSON.stringify({ v: 1, port: await freePort(), token: "k".repeat(64), hostId: "i-test", laptop: "laptop-1", linkedAt: Date.now() }));
+      await expect(selectHostBrowser(undefined, "laptop")).rejects.toThrow();
+      await expect(selectHostBrowser(undefined, "unknown")).rejects.toThrow("no linked laptop matches");
+      expect(await selectHostBrowser(undefined, "host")).toBeNull();
+      await prepareHostChrome("sync");
+      expect(isRealMode({}, "test")).toBe(false);
+      await prepareHostChrome("status");
+      expect(hostOwnsBrowser()).toBe(true);
+      expect(isRealMode({}, "test")).toBe(true);
+    });
+
     test("the laptop's link is still asked first", async () => {
       hostPaired();
       fs.writeFileSync(path.join(dir, "browser", "laptop-link.json"), JSON.stringify({ v: 1, port: await freePort(), token: "k".repeat(64), hostId: "i-test", laptop: "laptop-1", linkedAt: Date.now() }));

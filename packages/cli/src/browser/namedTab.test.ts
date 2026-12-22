@@ -6,7 +6,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import {
-  BROWSER_TAB_ENV, engineSession, ownerOfSessionKey, paneSessionKey, realSessionKey, requestTabName, tabNameOf, withTabName,
+  BROWSER_TAB_ENV, engineSession, setBrowserDestination, ownerOfSessionKey, paneSessionKey, realSessionKey, requestTabName, tabNameOf, withTabName,
 } from "./engine.js";
 import { ownerState, type LiveOwners } from "./engineReap.js";
 import { tabHolderIsSelf } from "./pinnedTab.js";
@@ -16,6 +16,24 @@ const UUID = "0b8f8a8e-0e62-7af0-b709-5958e0b50f38";
 const env = (extra: Record<string, string> = {}): NodeJS.ProcessEnv => ({ CLAUDE_CODE_SESSION_ID: UUID, ...extra });
 
 describe("engineSession with a tab name", () => {
+  test("switching between the host and laptop keeps each named tab and its owner", () => {
+    const tab = env({ [BROWSER_TAB_ENV]: "login" });
+    const ordinary = engineSession(undefined, env({ [BROWSER_TAB_ENV]: "host-login" }));
+    try {
+      setBrowserDestination("host");
+      const host = engineSession(undefined, tab);
+      expect(host).not.toBe(ordinary);
+      setBrowserDestination("link-48394");
+      const laptop = engineSession(undefined, tab);
+      expect(realSessionKey(laptop)).not.toBe(realSessionKey(host));
+      expect(ownerOfSessionKey(laptop)).toBe(`env-${UUID}`);
+      setBrowserDestination("host");
+      expect(engineSession(undefined, tab)).toBe(host);
+    } finally {
+      setBrowserDestination();
+    }
+  });
+
   test("a subagent naming a tab gets a key of its own; its parent keeps the plain key", () => {
     const parent = engineSession(undefined, env());
     const worker = engineSession(undefined, env({ [BROWSER_TAB_ENV]: "r2land" }));

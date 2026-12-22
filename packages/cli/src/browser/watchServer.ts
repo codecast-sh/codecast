@@ -39,6 +39,8 @@ import {
 import { tmuxRunAsync } from "../tmux.js";
 import { cdpWatchEngine, WatchOpenError, type FrameSource, type WatchEngine, type WatchResolveError } from "./watchSource.js";
 import { RecentActions, WATCH_PROTOCOL_VERSION } from "./watchActions.js";
+import { cloudWatchEngine } from "./cloudWatch.js";
+import { isRemoteDevice } from "../remote/device.js";
 import { paneOwnerId } from "../tmuxRoute.js";
 import * as path from "node:path";
 
@@ -145,7 +147,10 @@ export interface WatchServerDeps {
 let realDeps: WatchServerDeps | null = null;
 /** The real engine and pane lookup, shared by the socket and the relay. */
 export function defaultWatchDeps(): WatchServerDeps {
-  return (realDeps ??= { engine: cdpWatchEngine(), loadSimEngine: loadRealSimEngine, paneIdFor: tmuxPaneId });
+  if (realDeps) return realDeps;
+  const base = cdpWatchEngine();
+  const engine = isRemoteDevice() ? cloudWatchEngine(base) : base;
+  return realDeps = { engine, loadSimEngine: loadRealSimEngine, paneIdFor: tmuxPaneId };
 }
 
 let simEngine: Promise<WatchEngine> | null = null;

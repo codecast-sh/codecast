@@ -294,6 +294,10 @@ export function sessionTarget(key: string, stateDir = engineStateDir()): Session
  * "the tab this session drives" is a list to try, not one file.
  */
 export function sessionPinnedTabs(candidates: string[], stateDir = engineStateDir()): string[] {
+  return [...new Set(sessionPins(candidates, stateDir).map(pin => pin.targetId))];
+}
+
+export function sessionPins(candidates: string[], stateDir = engineStateDir()): Array<SessionTarget & { key: string }> {
   const owners = new Set(candidates.map(engineSessionKey));
   let names: string[];
   try {
@@ -301,15 +305,15 @@ export function sessionPinnedTabs(candidates: string[], stateDir = engineStateDi
   } catch {
     return [];
   }
-  const pins: SessionTarget[] = [];
+  const pins: Array<SessionTarget & { key: string }> = [];
   for (const name of names) {
     if (!name.endsWith(".target")) continue;
     const key = name.slice(0, -".target".length);
     if (!owners.has(ownerOfSessionKey(key))) continue;
     const pin = sessionTarget(key, stateDir);
-    if (pin) pins.push(pin);
+    if (pin) pins.push({ ...pin, key });
   }
-  return [...new Set(pins.sort((a, b) => b.mtimeMs - a.mtimeMs).map((pin) => pin.targetId))];
+  return pins.sort((a, b) => b.mtimeMs - a.mtimeMs);
 }
 
 export function sessionTargetId(key: string, stateDir = engineStateDir()): string | null {
