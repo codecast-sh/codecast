@@ -11,7 +11,7 @@ import { PERSONAL_FLOW_SLUG } from "@codecast/shared/contracts/flowPool";
 import { worktreeMovedRestart, worktreeMovedRestartWords } from "@codecast/shared/contracts/runRestart";
 import { runSenderName } from "@codecast/shared/contracts/runSender";
 import { ParkedClock, taskWaiting } from "./parkedClock.js";
-import { asleepOnItsWait, handFinished, revivedInTime } from "./asleepHand.js";
+import { asleepOnItsWait, DEAD_WAIT_WAKE, DeadWait, handFinished, revivedInTime } from "./asleepHand.js";
 import { fileMachineStop } from "./machineOwner.js";
 import { HandWatch, handTimeouts, steadyTail } from "./handWatch.js";
 import { diskFullFailReason, requeueAfterDiskFull } from "../diskFull.js";
@@ -894,10 +894,15 @@ async function waitOnStation(
   const clock = new ParkedClock(startMs);
   const watch = new HandWatch(clock, handTimeouts(node, options));
   let lastCount = -1;
-  // Held asleep on its own dormant pin: held until it reads awake, though a person's reply takes that pin down at once.
-  let heldAsleep = reattach && asleepOnItsWait(leftRow);
+  let heldAsleep = false;
+  const deadWait = new DeadWait({
+    wake: () => cliCall(options, "/cli/messages/send", { to: conversationId, ...(options.runSession ? { from: options.runSession } : {}), body: DEAD_WAIT_WAKE, wake: true }),
+    stillQueued: async (sentAt) => await briefDeliveredAt(options, { conversationId, sentAt }) === "pending",
+    kill: () => cliCall(options, "/cli/sessions/kill", { session: conversationId }),
+  }, options.reviveGraceMs);
   // One hold for a hand waiting on its own dormant pin: never quiet, and its clock stopped while its task waits.
-  const holdDormant = async () => {
+  const holdDormant = async (row: any) => {
+    heldAsleep = asleepOnItsWait(row, "dormant");
     if (!heldDormant) console.log(`${c.dim}  ${shortId}: pinned dormant, waiting for its wake${c.reset}`);
     heldDormant = true;
     watch.active();
@@ -930,6 +935,7 @@ async function waitOnStation(
       continue;
     }
     const state: string = subject ? subject.turn.state(row) : row.work_state || "idle";
+    if (row.is_live || isHibernated(row)) deadWait.back();
     if (row.is_live) wasLive = true;
     // A transcript that moved or a working status is work, and so is a wait the hand declared: its background work
     // still running (waiting), its own dormant pin (heldDormant, below), or a daemon gone dark under it. Those are held
@@ -971,11 +977,8 @@ async function waitOnStation(
       }
       continue;
     }
-    // Held asleep and still parked, it has not answered, whatever its pin reads now (asleepHand.ts).
-    if (heldAsleep && isHibernated(row) && !row.is_killed) {
-      await holdDormant();
-      continue;
-    }
+    // Still parked, it has not answered, whatever its pin reads now: a person's reply takes that down at once.
+    if (heldAsleep && asleepOnItsWait(row, "dormant")) { await holdDormant(row); continue; }
     heldAsleep = false;
     // A hand seen live that now reads not live, neither killed nor
     // hibernated, has a daemon that went quiet: its heartbeat lapsed, and the
@@ -991,6 +994,11 @@ async function waitOnStation(
     if (dark && !handFinished(row)) {
       if (lastState !== "dark") console.log(`${c.dim}  ${shortId}: its daemon has gone quiet, waiting for it to report again${c.reset}`);
       lastState = "dark";
+      if (await deadWait.gone(row, heldDormant)) {
+        context["last_error"] = `hand ${shortId} at ${node.id} died while it waited on its own dormant pin and did not come back when woken`;
+        context["station_dead"] = node.id;
+        return "failure";
+      }
       watch.active();
       askedOnce = false;
       continue;
@@ -1063,8 +1071,7 @@ async function waitOnStation(
       : undefined;
     // A row that reads dormant on the hand's own dormant pin is the wait it declared, held as the settled read is (below).
     if (restPin?.status === "dormant" && !row.awaiting_input && !row.blocked_on) {
-      heldAsleep = asleepOnItsWait(row, restPin.status);
-      await holdDormant();
+      await holdDormant(row);
       continue;
     }
     const settled = state === "done" || state === "needs_input" || (!!subject && state === "dormant") || row.is_killed || (wasLive && !row.is_live)
@@ -1111,8 +1118,7 @@ async function waitOnStation(
       continue;
     }
     if (!subject && pinned?.status === "dormant" && (state !== "done" || asleepOnItsWait(row, pinned.status)) && !row.is_killed && !row.awaiting_input && !row.blocked_on) {
-      heldAsleep = asleepOnItsWait(row, pinned.status);
-      await holdDormant();
+      await holdDormant(row);
       continue;
     }
     // A reviewer that left no verdict is asked once to finish before it settles (verdictAsk.ts).
@@ -1227,7 +1233,7 @@ const FANIN_STOP_CHARS = 12_000;
  * agent holds it until its turn ends); null when nothing can say (no run session, a backend without the route, no
  * such send listed, a send that failed or whose landing is unconfirmed).
  */
-async function briefDeliveredAt(options: RunOptions, subject: Subject & { sentAt: number }): Promise<number | "pending" | null> {
+async function briefDeliveredAt(options: RunOptions, subject: { conversationId: string; sentAt: number }): Promise<number | "pending" | null> {
   if (!options.runSession) return null;
   const read = await cliCall(options, "/cli/messages/status", { to: subject.conversationId, from: options.runSession });
   if (!Array.isArray(read?.sends)) return null;
@@ -1240,8 +1246,7 @@ async function briefDeliveredAt(options: RunOptions, subject: Subject & { sentAt
   return send.status === "pending" || send.status === "injected" ? "pending" : null;
 }
 
-// How far the server's clock may lag this machine's when a pin's time is read against a time taken here.
-const CLOCK_SKEW_MS = 2_000;
+const CLOCK_SKEW_MS = 2_000; // how far the server's clock may lag this machine's when a pin's time is read against one taken here
 
 // Agent statuses of a hand inside a turn: whatever its row's work_state says, it is at work (a subject has not
 // answered yet, and no hand is quiet).
