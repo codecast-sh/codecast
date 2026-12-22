@@ -47,7 +47,7 @@ export function DecisionSource({ decision, className = "" }: { decision: Decisio
       <div className="px-3 pb-3">
         {fromSignal
           ? <div className="lw-widget"><Suspense fallback={<NoRaw origin={undefined} />}><OriginTrail decision={decision._id} /></Suspense></div>
-          : origin?.raw ? <RawQuote raw={origin.raw} full /> : <NoRaw origin={origin} />}
+          : origin?.raw ? <RawQuote raw={origin.raw} /> : <NoRaw origin={origin} />}
         {origin && origin.hops.length > 0 && <OriginPath hops={origin.hops} decision={decision} flowName={flow?.name} className="mt-2.5" />}
       </div>
       {flow && (
@@ -79,7 +79,7 @@ export function DecisionSourceLines({ decision, className = "" }: { decision: De
         <div className="flex items-start gap-1.5 min-w-0">
           <span className="shrink-0 pt-px text-sol-text-dim uppercase tracking-wide text-meta font-semibold w-12">{t("Source")}</span>
           <div className="min-w-0 flex-1">
-            {open ? <RawQuote raw={origin.raw} full /> : (
+            {open ? <RawQuote raw={origin.raw} /> : (
               <button type="button" onClick={() => setOpen(true)} className="block w-full text-left min-w-0 group" title={t("Show the whole source")} data-source-expand>
                 <span className="text-sol-text-muted">{originByline(origin.raw)}{" · "}{formatTimeAgo(origin.raw.at)}: </span>
                 <span className="text-sol-text line-clamp-2 [overflow-wrap:anywhere] group-hover:text-sol-blue">“{originLine(origin.raw)}”</span>
@@ -118,7 +118,7 @@ function rawHref(raw: DecisionOriginRaw): string | null {
 }
 
 /** The raw thing, whole: who, when, where, then their words as they wrote them. Long words fold to a screen, one click from all of them. */
-function RawQuote({ raw, full }: { raw: DecisionOriginRaw; full?: boolean }) {
+function RawQuote({ raw }: { raw: DecisionOriginRaw }) {
   const t = useT();
   const now = useCoarseNow(60_000);
   const [all, setAll] = useState(false);
@@ -151,7 +151,7 @@ function RawQuote({ raw, full }: { raw: DecisionOriginRaw; full?: boolean }) {
         )}
       </figcaption>
       <div className={`mt-1.5 text-[13px] leading-relaxed text-sol-text [overflow-wrap:anywhere] ${long && !all ? "max-h-72 overflow-hidden [mask-image:linear-gradient(to_bottom,black_80%,transparent)]" : ""}`}>
-        {full ? <MarkdownRenderer content={text} /> : <span className="whitespace-pre-wrap">{text}</span>}
+        <MarkdownRenderer content={text} />
       </div>
       {long && (
         <button type="button" onClick={() => setAll((v) => !v)} className="mt-1 inline-flex items-center gap-0.5 text-meta text-sol-text-dim hover:text-sol-text" data-source-all>
@@ -202,7 +202,7 @@ function OriginPath({ hops, decision, flowName: flow, className = "" }: { hops: 
 
 const STATE_TONE: Record<string, string> = { waiting: "text-sol-orange", live: "text-sol-cyan", done: "text-sol-green", failed: "text-sol-red", next: "text-sol-text-dim" };
 
-/** "Change · step 11: Decide · waiting on this answer · next: Ship, Revise or ends: Dropped", with a dot per step reached. */
+/** "Change · step 11: Decide · waiting on this answer · your answer picks: Ship, Revise or ends: Dropped", with a dot per step reached. */
 function StepLine({ flow, decision, big }: { flow: NonNullable<ReturnType<typeof useDecisionFlowPlace>>; decision: Decision; big?: boolean }) {
   const t = useT();
   const p = flow.place;

@@ -167,3 +167,61 @@ test("a search that stops at its scan limit says so, rather than claiming no per
   expect(d.origin.raw).toBeNull();
   expect(d.origin.exhausted).toBe(true);
 });
+
+/** The origins of cards asked in one fresh session of Ana's, read in one batch. */
+async function originsOf(messages: Array<[number, string]>, cards: number[], opts: { extra?: (ctx: any, ana: any) => Promise<Record<string, unknown>> } = {}) {
+  const { t, ana } = await seed();
+  return t.run(async (ctx: any) => {
+    const { decisionOrigin, newOriginMemo } = await import("./lib/decisionOrigin");
+    const c = await ctx.db.insert("conversations", conv(ana, "sess-one", "One session", 1, (await opts.extra?.(ctx, ana)) ?? {}) as any);
+    for (const [timestamp, content] of messages) await ctx.db.insert("messages", { conversation_id: c, role: "user", content, timestamp, nav_prompt: true } as any);
+    const memo = newOriginMemo();
+    const out: any[] = [];
+    for (const created_at of cards) out.push(await decisionOrigin(ctx, { conversation_id: c, created_at }, ana, memo));
+    return out;
+  });
+}
+const machine = (from: number, n: number): Array<[number, string]> => Array.from({ length: n }, (_, i) => [from + i, `<session-message from="jx${i}">report ${i}</session-message>`]);
+
+test("words typed after the card never become its source", async () => {
+  const [o] = await originsOf([[9_000, "why are you asking me this?"]], [5_000]);
+  expect(o.raw).toBeNull();
+  expect(o.exhausted).toBeUndefined();
+});
+
+test("a look back that hit its limit stays unknown when the person types something later", async () => {
+  const [o] = await originsOf([[1_000, "The real ask."], ...machine(2_000, 40), [9_000, "thanks"]], [5_000]);
+  expect(o.raw).toBeNull();
+  expect(o.exhausted).toBe(true);
+});
+
+test("two cards of one session, read in one batch, each name the words before them", async () => {
+  const origins = await originsOf([[1_000, "ASK A"], [3_000, "ASK B"]], [2_000, 4_000]);
+  expect(origins.map((o) => o.raw?.text)).toEqual(["ASK A", "ASK B"]);
+});
+
+test("a session carried on by an agent switch names what the person typed since, and is not a program's", async () => {
+  const switched = async (ctx: any, ana: any) => {
+    const original = await ctx.db.insert("conversations", conv(ana, "sess-before", "Before the switch", 1) as any);
+    await ctx.db.insert("messages", { conversation_id: original, role: "user", content: "Typed before the switch.", timestamp: 1_000, nav_prompt: true } as any);
+    return { parent_conversation_id: original, parent_message_uuid: "agent-switch" };
+  };
+  const [o] = await originsOf([[3_000, "Typed since the switch."]], [5_000], { extra: switched });
+  expect(o.raw?.text).toBe("Typed since the switch.");
+  expect(o.hops.map((h: any) => h.launched)).toEqual([false]);
+  // Nothing typed since: the words are in the session it carries on.
+  const [none] = await originsOf([], [Date.now()], { extra: switched });
+  expect(none.raw?.text).toBe("Typed before the switch.");
+  expect(none.hops.map((h: any) => h.launched)).toEqual([false, false]);
+});
+
+test("a worker carried on by an agent switch is still a program's: its brief is not the person's words", async () => {
+  const [o] = await originsOf([[2_000, "Brief: change the copy."]], [5_000], { extra: async (ctx, ana) => {
+    const lead = await ctx.db.insert("conversations", conv(ana, "sess-lead", "Lead", 1) as any);
+    await ctx.db.insert("messages", { conversation_id: lead, role: "user", content: "The person's ask.", timestamp: 1_000, nav_prompt: true } as any);
+    const worker = await ctx.db.insert("conversations", conv(ana, "sess-w", "Worker", 1, { spawned_by_conversation_id: lead }) as any);
+    return { parent_conversation_id: worker, parent_message_uuid: "agent-switch" };
+  } });
+  expect(o.raw?.text).toBe("The person's ask.");
+  expect(o.hops.map((h: any) => h.launched)).toEqual([false, true, true]);
+});
