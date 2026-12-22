@@ -43,6 +43,7 @@ import { ownLinesOf } from "./ownLines.js";
 import { shippingUnpushed, unpushedCommits } from "./unpushedCommits.js";
 import { worktreeMovedWords } from "@codecast/shared/contracts/runRestart";
 import { reclaimMovedWorktree } from "./movedWorktree.js";
+import { nothingToFreeze, onNoBranchWords } from "./freezeChecks.js";
 export { resumeAfterFix } from "./movedWorktree.js";
 import type { RunHands } from "../lineTrialBranch.js";
 export { frozenChangeContext, sessionMatches, writeFrozenChange, type FrozenChange } from "./flowChangeFile.js";
@@ -205,12 +206,6 @@ export async function previewSessionChange(root: string, session: string, only?:
   return { frozen: cut, upstream, session: idOf(mine), conversation: mine.conversationId ?? null, agentSession: mine.sessionId, paths, shared, held, leftOut, landed, unmatched, unpushed };
 }
 
-/** Why a session's previewed change has no file to freeze, or null when it has. */
-export function nothingToFreeze({ session, paths, held, leftOut }: Pick<Awaited<ReturnType<typeof previewSessionChange>>, "session" | "paths" | "held" | "leftOut">): string | null {
-  if (paths.length) return null;
-  return `Session ${session} wrote nothing here that can go in a change${held.length ? ` (held: ${held.map((h) => `${h.path}, ${h.why}`).join("; ")})` : ""}${leftOut.length ? ` (left out: ${leftOut.map((l) => `${l.path}, ${l.why}`).join("; ")})` : ""}`;
-}
-
 /**
  * Commit the files `session` wrote, at their frozen content, and cut them onto
  * the freshly fetched upstream on `branch` (cutChange). `fetched` says the
@@ -347,21 +342,6 @@ export async function fetchBranch(root: string, branch: string): Promise<string>
   await git(root, ["update-ref", `refs/remotes/origin/${branch}`, tip]);
   return tip;
 }
-
-/**
- * Throw why an earlier run's tree on another branch cannot be set aside for `branch` (putChangeInWorktree), reading
- * only. Returns the branch it is on and the processes in it that setting it aside stops, or refuses on when they do
- * not stop; null when it is on `branch` already.
- */
-export async function checkEarlierTree(slug: string, earlier: string, branch: string, hands?: RunHands): Promise<{ on: string; busy: string[] } | null> {
-  const on = await gitTry(earlier, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
-  if (on === branch) return null;
-  if (!on) throw new Error(onNoBranchWords(slug, earlier, branch));
-  const { treeAtWork } = await import("../lineTrialBranch.js");
-  return { on, busy: (await treeAtWork(earlier, hands)).busy.map((p) => `${p.command || "?"} ${p.pid}`) };
-}
-const onNoBranchWords = (slug: string, earlier: string, branch: string) =>
-  `The run's worktree ${earlier} is on no branch, so it cannot go onto the change's branch ${branch}: keep what it holds on a branch, release it (cast ws destroy ${slug}), then run this change again`;
 
 /**
  * Put a change frozen for a run into the run's workspace `slug`, which an earlier run of the same flow and task may have

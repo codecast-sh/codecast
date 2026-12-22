@@ -38,6 +38,7 @@ export async function workspaceTree(top: string, name: string): Promise<{ path: 
   return locateWorkspace([top, ...linkedCheckouts(top)], name);
 }
 
+const same = (a: string, b: string) => fs.realpathSync(a) === fs.realpathSync(b);
 const holds = (tree: string, dir: string) => {
   const rel = path.relative(fs.realpathSync(tree), fs.realpathSync(dir));
   return rel !== ".." && !rel.startsWith(`..${path.sep}`);
@@ -53,7 +54,7 @@ export const runLiveVia = (deps: Pick<FlowDeps, "cliPost">) => async (runId: str
 export async function checkFlowStart(s: FlowStart, deps: Pick<FlowDeps, "cliPost" | "ownRole">): Promise<StartOutlook> {
   const will: string[] = [];
   const unchecked: string[] = [];
-  const { nothingToFreeze, checkEarlierTree } = await import("./workflow/flowChange.js");
+  const { nothingToFreeze, checkEarlierTree } = await import("./workflow/freezeChecks.js");
   if (s.preview) {
     if (!s.carryUnpushed) {
       const { othersCarriedRefusal } = await import("./workflow/unpushedCommits.js");
@@ -92,9 +93,15 @@ export async function checkFlowStart(s: FlowStart, deps: Pick<FlowDeps, "cliPost
   const tree = worktree ? await workspaceTree(s.top, worktree) : null;
   const takesOver = tree && hasChange && !s.placedOn ? tree : null;
   const holder = onto ? await checkRunBranchVia(s.top, worktree, onto, { task: s.task, rewrites: !s.branch, runsOwn: takesOver?.path }, deps.cliPost) : null;
-  // From inside that worktree the start would detach it, or find this very command at work there, and then refuse.
-  if (takesOver && holds(takesOver.path, process.cwd())) {
-    throw new Error(`${takesOver.path} is the worktree an earlier run of this change made, which the run takes over, and this command runs inside it: run it again from ${takesOver.root}`);
+  // The start takes that worktree over only from the checkout it was made from (`cast ws acquire` looks in no other), and
+  // from inside it would detach it, or find this very command at work there: either way it would refuse, partway.
+  if (takesOver) {
+    const inside = holds(takesOver.path, process.cwd());
+    const { gitTry } = await import("./wipSnapshot.js");
+    const elsewhere = !same(takesOver.root, s.top) && (await gitTry(takesOver.path, ["symbolic-ref", "--quiet", "--short", "HEAD"])) === onto;
+    if (inside || elsewhere) {
+      throw new Error(`${takesOver.path} is the worktree an earlier run of this change made, which the run takes over, and this command runs ${inside ? "inside it" : "in another checkout"}: run it again from ${takesOver.root}`);
+    }
   }
   if (holder && "detach" in holder) will.push(`detach your worktree ${holder.tree} from ${onto} at the same commit`);
   else if (holder) {

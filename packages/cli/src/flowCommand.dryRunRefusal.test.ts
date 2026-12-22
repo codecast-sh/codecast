@@ -202,6 +202,14 @@ describe("cast flow run --dry-run refuses what the real start refuses", () => {
     expect((await run({ ...w, cwd: r.root }, "--task", "ct-7", "--branch", "feature", "--dry-run")).code).toBeNull();
   });
 
+  test("an earlier run's worktree has the branch, and the caller is in another checkout than the one it was made from", async () => {
+    const r = repo();
+    const tree = runTree(r.root, "ship-now-ct-7");
+    const linked = path.join(mkdtemp(), "linked");
+    git(r.root, "worktree", "add", "-q", "--detach", linked, "main");
+    await bothRefuse(r, { cwd: linked, tasks: { "ct-7": { short_id: "ct-7" } } }, ["--task", "ct-7", "--branch", "feature"], `${tree} is the worktree an earlier run of this change made, which the run takes over, and this command runs in another checkout: run it again from ${r.root}`);
+  });
+
   test("another run's worktree has the branch, its run live; once that run ended, a start releases it", async () => {
     const r = repo();
     runTree(r.root, "ship-now-ct-9");
