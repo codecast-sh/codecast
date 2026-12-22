@@ -2,8 +2,8 @@
 // text, or an Excel workbook (.xlsx, one table per worksheet, with formulas,
 // shared strings and date formats). No dependency: an .xlsx is a zip of XML,
 // read here with the browser's DecompressionStream.
-import { parseRectA1, parseTable, serialToDate, shiftFormula, type CellStyle, type CondRule, type ImportTable, type PaletteColor, type Rect } from "@codecast/shared/artifacts/sheets";
-import { PALETTE_HEX } from "./exportFile";
+import { formatValue, parseRectA1, parseTable, serialToDate, shiftFormula, type CellStyle, type CondRule, type ImpliedFormat, type ImportTable, type PaletteColor, type Rect } from "@codecast/shared/artifacts/sheets";
+import { PALETTE_HEX } from "./paletteHex";
 
 export type ImportedTable = ImportTable;
 
@@ -11,6 +11,13 @@ export type ImportedTable = ImportTable;
 export const IMPORT_ACCEPT = ".csv,.tsv,.txt,.xlsx,text/csv,text/tab-separated-values,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
 const MAX_ROWS = 50_000;
+/** The largest sheet Excel has: a reference past it is damage, and padding a row out to it would eat the tab. */
+const SHEET_MAX_ROWS = 1_048_576;
+const SHEET_MAX_COLS = 16_384;
+/** Text one preview cell keeps; a cell holding a megabyte is not something to draw. */
+const PREVIEW_CELL_CHARS = 5_000;
+/** Hyperlinks one preview sheet keeps. */
+const PREVIEW_MAX_LINKS = 5_000;
 
 export async function readSheetFile(file: File): Promise<ImportedTable[]> {
   const base = file.name.replace(/\.[^.]+$/, "") || "Imported";
@@ -38,7 +45,30 @@ export function keepAsText(v: string): string {
 
 // ── Zip ─────────────────────────────────────────────────────────────────────
 
-async function unzip(bytes: Uint8Array): Promise<Map<string, Uint8Array>> {
+/** What a zip may cost to open: a file is untrusted, and a few KB can inflate to gigabytes. */
+export type ZipLimits = {
+  /** Entries in the central directory. */
+  entries: number;
+  /** Bytes one entry may inflate to. */
+  entryBytes: number;
+  /** Bytes all read entries may inflate to together. */
+  totalBytes: number;
+};
+
+/** The editor's import: a person chose the file, but nothing is allowed to run away. */
+const IMPORT_ZIP_LIMITS: ZipLimits = { entries: 10_000, entryBytes: 256 * 1024 * 1024, totalBytes: 512 * 1024 * 1024 };
+
+/** A file refused for what it is (password protected, past a size cap), not for being damaged. */
+export class SheetFileError extends Error {
+  constructor(message: string, readonly code: "encrypted" | "too-large" | "invalid") {
+    super(message);
+  }
+}
+
+/** An Excel password protects a workbook by wrapping it in an OLE2 container, not a zip. */
+const OLE_MAGIC = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
+
+async function unzip(bytes: Uint8Array, limits: ZipLimits, want?: (name: string) => boolean): Promise<Map<string, Uint8Array>> {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   // End of central directory: scan back for its signature.
   let eocd = -1;
@@ -48,32 +78,77 @@ async function unzip(bytes: Uint8Array): Promise<Map<string, Uint8Array>> {
       break;
     }
   }
-  if (eocd < 0) throw new Error("This file isn't a valid .xlsx");
+  if (eocd < 0) {
+    if (OLE_MAGIC.every((b, i) => bytes[i] === b)) throw new SheetFileError("This workbook is password protected", "encrypted");
+    throw new SheetFileError("This file isn't a valid .xlsx", "invalid");
+  }
   const count = view.getUint16(eocd + 10, true);
+  if (count > limits.entries) throw new SheetFileError("This workbook holds too many parts to open", "too-large");
   let p = view.getUint32(eocd + 16, true);
   const out = new Map<string, Uint8Array>();
   const decoder = new TextDecoder();
+  // What the directory claims first, so a bomb that admits its size is refused before a byte inflates;
+  // the inflate below counts what actually comes out, for one that lies.
+  let claimed = 0;
+  let used = 0;
+  const parts: Array<{ name: string; method: number; flags: number; size: number; full: number; local: number }> = [];
   for (let n = 0; n < count; n++) {
-    if (view.getUint32(p, true) !== 0x02014b50) break;
+    if (p + 46 > bytes.length || view.getUint32(p, true) !== 0x02014b50) break;
+    const flags = view.getUint16(p + 8, true);
     const method = view.getUint16(p + 10, true);
     const size = view.getUint32(p + 20, true);
+    const full = view.getUint32(p + 24, true);
     const nameLen = view.getUint16(p + 28, true);
     const extraLen = view.getUint16(p + 30, true);
     const commentLen = view.getUint16(p + 32, true);
     const local = view.getUint32(p + 42, true);
     const name = decoder.decode(bytes.subarray(p + 46, p + 46 + nameLen));
     p += 46 + nameLen + extraLen + commentLen;
-    const start = local + 30 + view.getUint16(local + 26, true) + view.getUint16(local + 28, true);
-    const raw = bytes.subarray(start, start + size);
-    if (method === 0) out.set(name, raw);
-    else if (method === 8) out.set(name, await inflate(raw));
+    if (want && !want(name)) continue;
+    if (flags & 1) throw new SheetFileError("This workbook is password protected", "encrypted");
+    if (full > limits.entryBytes) throw new SheetFileError("This workbook is too large to open", "too-large");
+    claimed += full;
+    if (claimed > limits.totalBytes) throw new SheetFileError("This workbook is too large to open", "too-large");
+    parts.push({ name, method, flags, size, full, local });
+  }
+  for (const part of parts) {
+    const start = part.local + 30 + view.getUint16(part.local + 26, true) + view.getUint16(part.local + 28, true);
+    const raw = bytes.subarray(start, start + part.size);
+    if (part.method === 0) {
+      used += raw.length;
+      if (used > limits.totalBytes) throw new SheetFileError("This workbook is too large to open", "too-large");
+      out.set(part.name, raw);
+    } else if (part.method === 8) {
+      const data = await inflate(raw, Math.min(limits.entryBytes, limits.totalBytes - used));
+      used += data.length;
+      out.set(part.name, data);
+    }
   }
   return out;
 }
 
-async function inflate(raw: Uint8Array): Promise<Uint8Array> {
-  const stream = new Blob([raw as BlobPart]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
-  return new Uint8Array(await new Response(stream).arrayBuffer());
+/** Inflates a raw deflate stream, giving up the moment it passes `max` bytes instead of buffering a bomb. */
+async function inflate(raw: Uint8Array, max: number): Promise<Uint8Array> {
+  const reader = new Blob([raw as BlobPart]).stream().pipeThrough(new DecompressionStream("deflate-raw")).getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.length;
+    if (total > max) {
+      void reader.cancel().catch(() => {});
+      throw new SheetFileError("This workbook is too large to open", "too-large");
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const c of chunks) {
+    out.set(c, at);
+    at += c.length;
+  }
+  return out;
 }
 
 // ── Workbook XML ────────────────────────────────────────────────────────────
@@ -84,7 +159,7 @@ const unescape = (s: string) =>
   );
 const attr = (tag: string, name: string) => tag.match(new RegExp(`\\s${name}="([^"]*)"`))?.[1];
 /** All text runs of a string item (<si>), joined: rich text keeps its words. */
-const textOf = (xml: string) => [...xml.matchAll(/<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/g)].map((m) => unescape(m[1])).join("");
+const textOf = (xml: string) => [...xml.replace(/<rPh[\s\S]*?<\/rPh>/g, "").matchAll(/<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/g)].map((m) => unescape(m[1])).join("");
 
 /** Built-in Excel number formats: dates (14 to 22, 45 to 47), percents (9, 10), currency (5 to 8, 44). */
 const DATE_FMT_IDS = new Set([14, 15, 16, 17]);
@@ -261,13 +336,89 @@ function colIndexOf(ref: string): number {
 }
 
 export async function readXlsx(bytes: Uint8Array): Promise<ImportedTable[]> {
-  const files = await unzip(bytes);
+  return readWorkbook(bytes);
+}
+
+/** What a read-only preview of a workbook may hold; the rest is counted, not kept. */
+export type PreviewLimits = { rows: number; cols: number; zip: ZipLimits };
+
+/** A sheet as a preview shows it: display text per cell (cached values, never formulas), capped, with the true extent. */
+export type PreviewTable = ImportedTable & { rows: number; cols: number; links?: Array<{ col: number; row: number; href: string }> };
+
+/**
+ * A workbook for reading only. Cells hold the text Excel showed (the value it
+ * cached, run through the cell's number format), so a formula is never read,
+ * let alone run. Only the parts a sheet needs are inflated, under the zip
+ * limits, and only links to http(s) and mailto addresses are kept.
+ */
+export async function readXlsxPreview(bytes: Uint8Array, limits: PreviewLimits): Promise<PreviewTable[]> {
+  return (await readWorkbook(bytes, limits)) as PreviewTable[];
+}
+
+/** Whether a link a file carries is one a person may be sent to: a web page or a mail address. */
+export function safeLink(href: string | undefined): string | undefined {
+  if (!href) return undefined;
+  const t = href.trim();
+  return /^(https?:\/\/|mailto:)/i.test(t) && !/[\u0000-\u001f\s]/.test(t) ? t : undefined;
+}
+
+/** The hyperlinks of a sheet that point outside the file, kept only when they are safe addresses. */
+function linksOf(xml: string, relsXml: string | undefined, limits: PreviewLimits): NonNullable<PreviewTable["links"]> {
+  const targets = new Map<string, string>();
+  for (const m of (relsXml ?? "").matchAll(/<Relationship\s[^>]*>/g)) {
+    if (!/TargetMode="External"/i.test(m[0])) continue;
+    const href = safeLink(unescape(attr(m[0], "Target") ?? ""));
+    if (href) targets.set(attr(m[0], "Id") ?? "", href);
+  }
+  const out: NonNullable<PreviewTable["links"]> = [];
+  for (const h of xml.matchAll(/<hyperlink\s[^>]*>/g)) {
+    const href = targets.get(attr(h[0], "r:id") ?? "");
+    const rect = parseRectA1(attr(h[0], "ref") ?? "");
+    if (!href || !rect) continue;
+    for (let row = rect.r0; row <= Math.min(rect.r1, limits.rows); row++) {
+      for (let col = rect.c0; col <= Math.min(rect.c1, limits.cols); col++) {
+        if (out.length >= PREVIEW_MAX_LINKS) return out;
+        out.push({ col, row, href });
+      }
+    }
+  }
+  return out;
+}
+
+const DAY_1904_OFFSET = 1462;
+const IMPLIED_BY_KIND: Record<CellKind, ImpliedFormat> = {
+  date: { nf: "date" },
+  datetime: { nf: "datetime" },
+  time: { nf: "time" },
+  percent: { nf: "percent" },
+  currency: { nf: "currency" },
+};
+
+/** One cell's display text from what the file stored: its cached value, formatted by its cell style. */
+function previewText(type: string | undefined, v: string | undefined, body: string, shared: string[], kinds: Styles, style: number, date1904: boolean): string {
+  if (type === "s") return shared[Number(v)] ?? "";
+  if (type === "inlineStr") return textOf(body);
+  if (type === "b") return v === "1" ? "TRUE" : "FALSE";
+  if (type === "str" || type === "e" || type === "d") return unescape(v ?? "");
+  if (v === undefined || v === "") return "";
+  const n = Number(v);
+  if (!Number.isFinite(n)) return unescape(v);
+  const kind = kinds.get(style);
+  const look = kinds.looks?.get(style);
+  const serial = date1904 && (kind === "date" || kind === "datetime" || look?.nf === "custom") ? n + DAY_1904_OFFSET : n;
+  const sym = kinds.symbols?.get(style);
+  return formatValue(serial, look, kind ? { ...IMPLIED_BY_KIND[kind], ...(sym ? { cur: sym } : {}) } : undefined);
+}
+
+async function readWorkbook(bytes: Uint8Array, preview?: PreviewLimits): Promise<ImportedTable[]> {
+  const files = await unzip(bytes, preview?.zip ?? IMPORT_ZIP_LIMITS, preview ? (name) => /^xl\/(workbook\.xml|styles\.xml|sharedStrings\.xml|_rels\/workbook\.xml\.rels|worksheets\/.+)$/.test(name) : undefined);
   const text = (name: string) => {
     const b = files.get(name);
     return b ? new TextDecoder().decode(b) : undefined;
   };
   const wb = text("xl/workbook.xml");
-  if (!wb) throw new Error("This file isn't a valid .xlsx");
+  if (!wb) throw new SheetFileError("This file isn't a valid .xlsx", "invalid");
+  const date1904 = /<workbookPr\s[^>]*date1904="(?:1|true)"/.test(wb);
   const shared = [...(text("xl/sharedStrings.xml") ?? "").matchAll(/<si>([\s\S]*?)<\/si>/g)].map((m) => textOf(m[1]));
   const kinds = styleKinds(text("xl/styles.xml"));
   const dxfs = dxfLooks(text("xl/styles.xml"));
@@ -279,11 +430,17 @@ export async function readXlsx(bytes: Uint8Array): Promise<ImportedTable[]> {
   }
   const tables: ImportedTable[] = [];
   for (const m of wb.matchAll(/<sheet\s[^>]*>/g)) {
+    // A sheet the author hid is left out of a read-only view, as Excel leaves it out of the tabs.
+    if (preview && /\sstate="(?:hidden|veryHidden)"/.test(m[0])) continue;
     const name = unescape(attr(m[0], "name") ?? `Sheet${tables.length + 1}`);
-    const xml = text(rels.get(attr(m[0], "r:id") ?? "") ?? "");
+    const part = rels.get(attr(m[0], "r:id") ?? "") ?? "";
+    const xml = text(part);
     if (!xml) continue;
     const grid: string[][] = [];
     const styles: NonNullable<ImportTable["styles"]> = [];
+    /** A preview's true extent: cells past its caps are counted, not kept. */
+    let maxRow = 0;
+    let maxCol = 0;
     /** Blocks an array formula fills: Excel writes their values as cells, which the sheet recomputes instead. */
     const arrays: Rect[] = [];
     /** Shared formulas: Excel writes the first of a run in full and the rest by its id; each copy shifts from the first. */
@@ -293,14 +450,24 @@ export async function readXlsx(bytes: Uint8Array): Promise<ImportedTable[]> {
       const ref = attr(tag, "r");
       if (!ref) continue;
       const row = Number(ref.match(/\d+$/)?.[0]);
-      if (!row || row > MAX_ROWS) continue;
+      if (!row || row > (preview ? SHEET_MAX_ROWS : MAX_ROWS)) continue;
       const col = colIndexOf(ref);
-      const look = kinds.looks?.get(Number(attr(tag, "s") ?? 0));
-      if (look) styles.push({ col, row, style: look });
-      if (arrays.some((a) => col >= a.c0 && col <= a.c1 && row >= a.r0 && row <= a.r1)) continue;
+      // A reference no sheet can hold is damage or an attack: padding a row out to it would eat the tab.
+      if (col > SHEET_MAX_COLS) continue;
       const body = c[2] ?? "";
       const type = attr(tag, "t");
-      const fTag = body.match(/<f(\s[^>]*?)?(?:\/>|>([\s\S]*?)<\/f>)/);
+      if (preview) {
+        // A cell that holds nothing does not stretch the sheet.
+        if (body.includes("<v") || body.includes("<is")) {
+          maxRow = Math.max(maxRow, row);
+          maxCol = Math.max(maxCol, col);
+        }
+        if (row > preview.rows || col > preview.cols) continue;
+      }
+      const look = kinds.looks?.get(Number(attr(tag, "s") ?? 0));
+      if (look) styles.push({ col, row, style: look });
+      if (!preview && arrays.some((a) => col >= a.c0 && col <= a.c1 && row >= a.r0 && row <= a.r1)) continue;
+      const fTag = preview ? null : body.match(/<f(\s[^>]*?)?(?:\/>|>([\s\S]*?)<\/f>)/);
       const si = fTag ? attr(` ${fTag[1] ?? ""}`, "si") : undefined;
       const arrayRef = fTag && attr(` ${fTag[1] ?? ""}`, "t") === "array" ? parseRectA1(attr(` ${fTag[1] ?? ""}`, "ref") ?? "") : null;
       // The anchor (this cell) keeps the formula; the rest of its block is skipped above.
@@ -314,7 +481,8 @@ export async function readXlsx(bytes: Uint8Array): Promise<ImportedTable[]> {
       }
       const v = body.match(/<v>([\s\S]*?)<\/v>/)?.[1];
       let input: string;
-      if (formula) input = `=${formula}`;
+      if (preview) input = previewText(type, v, body, shared, kinds, Number(attr(tag, "s") ?? 0), date1904).slice(0, PREVIEW_CELL_CHARS);
+      else if (formula) input = `=${formula}`;
       else if (type === "s") input = keepAsText(shared[Number(v)] ?? "");
       else if (type === "inlineStr") input = keepAsText(textOf(body));
       else if (type === "b") input = v === "1" ? "TRUE" : "FALSE";
@@ -337,17 +505,17 @@ export async function readXlsx(bytes: Uint8Array): Promise<ImportedTable[]> {
         }
       } else input = v ?? "";
       // Text that would read as a formula stays text.
-      if (!formula && input.startsWith("=")) input = `'${input}`;
+      if (!preview && !formula && input.startsWith("=")) input = `'${input}`;
       if (input === "") continue;
       while (grid.length < row) grid.push([]);
       const line = grid[row - 1];
       while (line.length < col) line.push("");
       line[col - 1] = input;
     }
-    const merges = [...xml.matchAll(/<mergeCell\s[^>]*>/g)].map((mc) => parseRectA1(attr(mc[0], "ref") ?? "")).filter((r): r is Rect => !!r);
+    const merges = preview ? [] : [...xml.matchAll(/<mergeCell\s[^>]*>/g)].map((mc) => parseRectA1(attr(mc[0], "ref") ?? "")).filter((r): r is Rect => !!r);
     // Dropdowns with their choices written out ("a,b,c"); a list read from a range has nothing to carry over.
     const lists: NonNullable<ImportTable["lists"]> = [];
-    for (const dv of xml.matchAll(/<dataValidation\s([^>]*)>([\s\S]*?)<\/dataValidation>/g)) {
+    for (const dv of preview ? [] : xml.matchAll(/<dataValidation\s([^>]*)>([\s\S]*?)<\/dataValidation>/g)) {
       const head = ` ${dv[1]}`;
       const values = (unescape(dv[2].match(/<formula1>([\s\S]*?)<\/formula1>/)?.[1] ?? "").match(/^"([\s\S]*)"$/)?.[1] ?? "").split(",").map((v) => v.trim()).filter(Boolean);
       if (attr(head, "type") !== "list" || !values.length) continue;
@@ -358,7 +526,7 @@ export async function readXlsx(bytes: Uint8Array): Promise<ImportedTable[]> {
       }
     }
     const dates: NonNullable<ImportTable["dates"]> = [];
-    for (const dv of xml.matchAll(/<dataValidation\s([^>]*)>/g)) {
+    for (const dv of preview ? [] : xml.matchAll(/<dataValidation\s([^>]*)>/g)) {
       const head = ` ${dv[1]}`;
       if (attr(head, "type") !== "date") continue;
       const strict = attr(head, "showErrorMessage") === "1" && (attr(head, "errorStyle") ?? "stop") === "stop";
@@ -367,7 +535,7 @@ export async function readXlsx(bytes: Uint8Array): Promise<ImportedTable[]> {
         if (rect) dates.push({ rect, strict });
       }
     }
-    const conds = condsOf(xml, dxfs);
+    const conds = preview ? [] : condsOf(xml, dxfs);
     // Frozen panes and column widths (Excel counts width in characters, about 7px each).
     const pane = xml.match(/<pane\s[^>]*state="frozen"[^>]*>/)?.[0] ?? "";
     const frozen = pane ? { rows: Number(attr(pane, "ySplit") ?? 0), cols: Number(attr(pane, "xSplit") ?? 0) } : undefined;
@@ -377,7 +545,8 @@ export async function readXlsx(bytes: Uint8Array): Promise<ImportedTable[]> {
       if (!min || !w || !/customWidth="(?:1|true)"/.test(c[0])) continue;
       for (let i = min; i <= Math.min(max || min, min + 200); i++) widths.push({ col: i, w: Math.round(w * 7) });
     }
-    tables.push({ name, grid, ...(frozen && (frozen.rows || frozen.cols) ? { frozen } : {}), ...(widths.length ? { widths } : {}), ...(styles.length ? { styles } : {}), ...(merges.length ? { merges } : {}), ...(lists.length ? { lists } : {}), ...(dates.length ? { dates } : {}), ...(conds.length ? { conds } : {}) });
+    const links = preview ? linksOf(xml, text(part.replace(/([^/]+)$/, "_rels/$1.rels")), preview) : [];
+    tables.push({ name, grid, ...(preview ? { rows: maxRow, cols: maxCol, ...(links.length ? { links } : {}) } : {}), ...(frozen && (frozen.rows || frozen.cols) ? { frozen } : {}), ...(widths.length ? { widths } : {}), ...(styles.length ? { styles } : {}), ...(merges.length ? { merges } : {}), ...(lists.length ? { lists } : {}), ...(dates.length ? { dates } : {}), ...(conds.length ? { conds } : {}) });
   }
   if (!tables.length) throw new Error("This workbook has no sheets");
   return tables;
