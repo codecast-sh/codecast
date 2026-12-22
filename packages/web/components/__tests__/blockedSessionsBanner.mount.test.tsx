@@ -11,7 +11,15 @@ const { createRoot } = await import("react-dom/client");
 const { ConvexProvider } = await import("convex/react");
 const { offlineConvexClient } = await import("../../test-helpers/offlineConvex");
 const { useInboxStore } = await import("../../store/inboxStore");
-const { BlockedSessionsBanner } = await import("../GlobalSessionPanel");
+const { settingsDataKey } = await import("../../lib/settingsData");
+const { MemoryRouter } = await import("react-router");
+const { BlockedSessionsBanner, SessionListPanel } = await import("../GlobalSessionPanel");
+
+const VIEWER = "viewer";
+const accounts = (devices: object[]) => ({
+  currentUser: { _id: VIEWER } as any,
+  settingsData: { [settingsDataKey("accountProfiles", VIEWER)!]: { value: { devices } } } as any,
+});
 
 test("one Continue reflects selections across machines and changing the account doesn't submit", async () => {
   const now = Date.now();
@@ -31,13 +39,13 @@ test("one Continue reflects selections across machines and changing the account 
   document.body.append(host);
   const root = createRoot(host);
   const client = offlineConvexClient("https://example.convex.cloud");
-  const previous = useInboxStore.getState().clientStateInitialized;
-  useInboxStore.setState({ clientStateInitialized: true });
+  const { clientStateInitialized, currentUser, settingsData } = useInboxStore.getState();
+  useInboxStore.setState({ clientStateInitialized: true, ...accounts(devices) });
   const buttons = (prefix: string) => Array.from(document.querySelectorAll("button")).filter(b => b.textContent?.startsWith(prefix));
   try {
     await act(async () => root.render(
       <ConvexProvider client={client}>
-        <BlockedSessionsBanner accountData={{ devices } as any} blocked={blocked as any} forced />
+        <BlockedSessionsBanner blocked={blocked as any} forced />
       </ConvexProvider>,
     ));
     expect(host.querySelectorAll("[data-blocked-lane]").length).toBe(2);
@@ -52,7 +60,7 @@ test("one Continue reflects selections across machines and changing the account 
     expect(buttons("Continue ")[0].textContent).toBe("Continue 1");
   } finally {
     await act(async () => root.unmount());
-    useInboxStore.setState({ clientStateInitialized: previous });
+    useInboxStore.setState({ clientStateInitialized, currentUser, settingsData });
     host.remove();
     void client.close();
   }
@@ -63,18 +71,18 @@ async function withBanner(devices: object[], blocked: object[], body: (host: HTM
   document.body.append(host);
   const root = createRoot(host);
   const client = offlineConvexClient("https://example.convex.cloud");
-  const { clientStateInitialized, requestAccountSwitch } = useInboxStore.getState();
-  useInboxStore.setState({ clientStateInitialized: true });
+  const { clientStateInitialized, requestAccountSwitch, currentUser, settingsData } = useInboxStore.getState();
+  useInboxStore.setState({ clientStateInitialized: true, ...accounts(devices) });
   try {
     await act(async () => root.render(
       <ConvexProvider client={client}>
-        <BlockedSessionsBanner accountData={{ devices } as any} blocked={blocked as any} forced />
+        <BlockedSessionsBanner blocked={blocked as any} forced />
       </ConvexProvider>,
     ));
     await body(host);
   } finally {
     await act(async () => root.unmount());
-    useInboxStore.setState({ clientStateInitialized, requestAccountSwitch });
+    useInboxStore.setState({ clientStateInitialized, requestAccountSwitch, currentUser, settingsData });
     host.remove();
     void client.close();
   }
@@ -113,4 +121,46 @@ test("pressing Continue sends each machine's sessions to the account chosen for 
     await act(async () => press.click());
     expect(sent.map((a) => [a.email, a.conversation_ids]).sort()).toEqual([["ashley@example.com", ["m1", "m2"]], ["bea@example.com", ["l1"]]]);
   });
+}, 60_000);
+
+test("sessions still queued when their continue stamp expires never read as blocked again", async () => {
+  const now = Date.now();
+  const ids = ["one", "two"].map((tag) => tag.padEnd(32, "0"));
+  const before = useInboxStore.getState();
+  useInboxStore.setState({
+    clientStateInitialized: true,
+    ...accounts([{ ...machine("Mac", "ashley"), waiting_for_restart: ids }]),
+    sessions: Object.fromEntries(ids.map((id) => [id, parked(id, "Mac", {
+      session_id: "s-" + id, user_id: VIEWER, owned_by_me: true, status: "active",
+      started_at: now - 600_000, updated_at: now, message_count: 5, is_idle: true,
+    })])) as any,
+    blockedReviveRequestedAt: Object.fromEntries(ids.map((id) => [id, now])),
+  });
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const client = offlineConvexClient("https://example.convex.cloud");
+  // Every state the page passes through, not only the last one.
+  const drawn: string[] = [];
+  const watch = new MutationObserver(() => drawn.push(host.textContent ?? ""));
+  try {
+    await act(async () => root.render(
+      <MemoryRouter><ConvexProvider client={client}><SessionListPanel onSessionSelect={() => {}} /></ConvexProvider></MemoryRouter>,
+    ));
+    expect(host.textContent).not.toContain("waiting to restart");
+    watch.observe(host, { childList: true, subtree: true, characterData: true });
+    await act(async () => useInboxStore.setState({ blockedReviveRequestedAt: Object.fromEntries(ids.map((id) => [id, now - 600_000])) }));
+    expect(host.textContent).toContain("2 sessions waiting to restart");
+    expect(drawn.filter((text) => text.includes("blocked on usage"))).toEqual([]);
+    // The same rows with an empty queue are blocked, so the check above can fail.
+    await act(async () => useInboxStore.setState(accounts([machine("Mac", "ashley")])));
+    expect(host.textContent).not.toContain("waiting to restart");
+    expect(host.textContent).toContain("blocked on usage");
+  } finally {
+    watch.disconnect();
+    await act(async () => root.unmount());
+    useInboxStore.setState(before, true);
+    host.remove();
+    void client.close();
+  }
 }, 60_000);
