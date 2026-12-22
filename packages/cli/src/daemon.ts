@@ -22652,7 +22652,7 @@ async function sweepWipSnapshots(sessionIds: string[]): Promise<void> {
       // The chain tip (treeSnapshot.ts): the same persistent index the turn
       // snapshots use, so a pass costs a stat walk, not a rehash of every
       // file, and pushing the tip publishes every turn's tree behind it.
-      const snap = await createTurnSnapshot(t.cwd);
+      const snap = await createTurnSnapshot(t.cwd, { sweep: true });
       if (!snap) return;
       noteSnapshotCost(t.cwd, snap);
       if (!snap.unchanged) await recordTreeSnapshot(t.cwd, snap, t.sessions.map((s) => ({ conversationId: s.conversationId })), "sweep");
@@ -22793,7 +22793,8 @@ async function sweepGitPlaneFleet(sessionIds: string[]): Promise<void> {
 // away instead of waiting for the next sweep.
 
 const gitActivityTailers = new Map<string, GitActivityTailer>();
-const gitActivityWatchers = new Map<string, { close: () => Promise<void> | void }>();
+const gitActivityOwners = new Map<string, Set<GitActivityTailer>>();
+const gitActivityWatchers = new Map<string, RecursiveWatcher>();
 const gitActivityPollTimers = new Map<string, ReturnType<typeof setTimeout>>();
 /** root -> live conversation ids, from the last git plane sweep. */
 let liveRootSessions = new Map<string, string[]>();
@@ -22806,33 +22807,10 @@ async function syncGitActivityTailers(byRoot: Map<string, { conversationIds: str
   for (const root of byRoot.keys()) {
     if (gitActivityTailers.has(root) || gitActivityPrivate.has(root)) continue;
     const tailer = new GitActivityTailer(root);
-    if (!(await tailer.init(pass).catch(() => false))) continue;
+    if (!(await tailer.init(pass, gitActivityOwners).catch(() => { tailer.release(gitActivityOwners); return false; }))) continue;
     gitActivityTailers.set(root, tailer);
-    // One recursive watch per path, never one per log file: logs/refs/
-    // remotes/origin holds a file per remote branch (550 on a busy repo),
-    // and under bun on macOS each fs.watch rebuilds the process's FSEvents
-    // stream under the lock the JS thread needs. A log FILE is watched
-    // through its parent directory, filtered to its own name.
     try {
-      const watchers: RecursiveWatcher[] = [];
-      for (const target of tailer.watchPaths()) {
-        // A remote log dir that does not exist yet (no fetch on this
-        // checkout) is caught by the per-flush poll; the HEAD log is what
-        // init required.
-        let isFile: boolean;
-        try { isFile = (await fs.promises.stat(target)).isFile(); } catch { continue; }
-        const watcher = new RecursiveWatcher({
-          path: isFile ? path.dirname(target) : target,
-          filter: isFile ? (rel) => rel === path.basename(target) : () => true,
-          maxDepth: isFile ? 1 : 3,
-          rescanIntervalMs: 60_000,
-          callback: () => scheduleGitActivityPoll(root),
-        });
-        watcher.on("error", () => {});
-        watcher.start();
-        watchers.push(watcher);
-      }
-      gitActivityWatchers.set(root, { close: () => { for (const w of watchers) w.stop(); } });
+      await tailer.watch(gitActivityWatchers, scheduleGitActivityPoll);
     } catch (e) {
       log(`[GITACTIVITY] no watcher for ${root}, polling only: ${(e as Error)?.message ?? e}`);
     }
@@ -22844,10 +22822,17 @@ async function syncGitActivityTailers(byRoot: Map<string, { conversationIds: str
 }
 
 function dropGitActivityTailer(root: string): void {
+  const tailer = gitActivityTailers.get(root);
+  if (!tailer) return;
   gitActivityTailers.delete(root);
-  const watcher = gitActivityWatchers.get(root);
-  gitActivityWatchers.delete(root);
-  if (watcher) void Promise.resolve(watcher.close()).catch(() => {});
+  tailer.release(gitActivityOwners);
+  for (const target of tailer.watchPaths()) {
+    if (gitActivityOwners.has(target)) continue;
+    gitActivityWatchers.get(target)?.stop();
+    gitActivityWatchers.delete(target);
+  }
+  clearTimeout(gitActivityPollTimers.get(root));
+  gitActivityPollTimers.delete(root);
 }
 
 function scheduleGitActivityPoll(root: string): void {
@@ -22862,11 +22847,14 @@ function scheduleGitActivityPoll(root: string): void {
 async function pollGitActivity(onlyRoot?: string): Promise<void> {
   if (!syncServiceRef) return;
   const pass = new GitActivityPass();
-  const polled = await Promise.all((onlyRoot ? [onlyRoot] : [...gitActivityTailers.keys()]).map(async (root) => ({ root, events: (await gitActivityTailers.get(root)?.poll(pass).catch(() => [])) ?? [] })));
-  for (const { root, events } of polled) {
-    if (!events.length) continue;
+  const roots = onlyRoot ? [onlyRoot] : [...gitActivityTailers.keys()];
+  const polled = await Promise.all(roots.map(async (root) => {
+    const tailer = gitActivityTailers.get(root);
+    return { root, tailer, events: await tailer?.poll(pass).catch(() => []) };
+  }));
+  for (const { root, tailer, events } of polled) {
+    if (!tailer || !events?.length || gitActivityTailers.get(root) !== tailer) continue;
     const sessions = liveRootSessions.get(root) ?? [];
-    const conversationId = sessions.length === 1 ? sessions[0] : undefined;
     const [origin, branch] = await Promise.all([gitOut(root, ["remote", "get-url", "origin"]), gitOut(root, ["rev-parse", "--abbrev-ref", "HEAD"])]);
     const payload = [];
     for (const event of events) {
@@ -22875,7 +22863,7 @@ async function pollGitActivity(onlyRoot?: string): Promise<void> {
         const count = await gitOut(root, ["rev-list", "--count", `${event.old_sha}..${event.new_sha}`]);
         if (count) commits_count = Number(count);
       }
-      payload.push({ ...event, conversation_id: conversationId, commits_count });
+      payload.push({ ...event, conversation_id: tailer.conversationFor(event, sessions), commits_count });
     }
     const result = await syncServiceRef.recordGitActivity({
       root,
@@ -22883,8 +22871,13 @@ async function pollGitActivity(onlyRoot?: string): Promise<void> {
       remote_url: origin,
       branch: branch && branch !== "HEAD" ? branch : undefined,
       events: payload,
+    }).catch((error) => {
+      // An auth error aborts the pass, including batches still waiting to send.
+      for (const batch of polled) if (batch.events) batch.tailer?.finishDelivery(batch.events, false);
+      throw error;
     });
-    if (!result) continue;
+    tailer.finishDelivery(events, result?.published === true);
+    if (!result || gitActivityTailers.get(root) !== tailer) continue;
     if (result.reason === "private") {
       gitActivityPrivate.add(root);
       dropGitActivityTailer(root);
@@ -22984,17 +22977,19 @@ const repoMirrorPushed = new Map<string, { fingerprint: string; at: number }>();
 /** Roots the server declined as private: not asked again this lifetime. */
 const repoMirrorPrivate = new Set<string>();
 
+const mirrorSlots = countingSemaphore(2);
 async function publishLocalRepos(roots: string[]): Promise<void> {
   if (!syncServiceRef) return;
-  const now = Date.now();
-  for (const root of roots) {
-    if (repoMirrorPrivate.has(root)) continue;
+  for (const root of roots) await mirrorSlots.run(async () => {
+    const now = Date.now();
+    if (!syncServiceRef) return;
+    if (repoMirrorPrivate.has(root)) return;
     const fingerprint = await refsFingerprint(root);
     const last = repoMirrorPushed.get(root);
-    if (last && last.fingerprint === fingerprint && now - last.at < REPO_MIRROR_MAX_AGE_MS) continue;
+    if (last && last.fingerprint === fingerprint && now - last.at < REPO_MIRROR_MAX_AGE_MS) return;
 
     const mirror = await buildRepoMirror(root);
-    if (!mirror) continue;
+    if (!mirror) return;
     // The mirror's commits name no session: a pull or fetch brings in commits
     // written elsewhere, newer than any publish. The reflog tailer
     // (pollGitActivity) attributes the commits this checkout made itself.
@@ -23008,7 +23003,7 @@ async function publishLocalRepos(roots: string[]): Promise<void> {
       rows: mirror.rows,
       commits: mirror.commits,
     });
-    if (!result) continue;
+    if (!result) return;
     if (result.published) {
       repoMirrorPushed.set(root, { fingerprint, at: now });
       log(`[REPOMIRROR] published ${mirror.repository} from ${root}: ${result.rows} rows, ${result.commits_created} new commits`);
@@ -23018,7 +23013,7 @@ async function publishLocalRepos(roots: string[]): Promise<void> {
     } else {
       repoMirrorPushed.set(root, { fingerprint, at: now });
     }
-  }
+  });
 }
 
 // ─── Publishing worktrees ────────────────────────────────────────────────────
