@@ -8,14 +8,14 @@ Answers GitHub for `POST /api/webhooks/github-app` and hands the deliveries to t
 - **Anything else** (service down, stuck, or declining a delivery) goes to the backend's own webhook route, by Caddy's retry. Installation events always go there.
 - At most two calls are in flight: one for CI events, one for the rest.
 
-`curl -s 127.0.0.1:3220/healthz` on the host shows what waits (`waiting`, `oldest_s`), whether the backend refuses batches (`stalled`) and how many were set aside (`failed`). Files in `spool/failed` are tried again every hour for 3 days, then left for a person.
+`curl -s 127.0.0.1:3220/healthz` on the host shows what waits (`waiting`, `oldest_s`), whether the backend refuses batches (`stalled`) and how many were set aside (`failed`). Files in `spool/failed` that are safe to arrive late (pushes, opened and closed pull requests, reviews, comments, opened issues) are tried again every hour for 3 days. The others, check runs and pull request edits among them, stay there for a person: sent late, they would replace newer state.
 
 ## Rotating the webhook secret
 
 The secret has two homes: the backend's environment (`GITHUB_APP_WEBHOOK_SECRET`) and `.env` here. Rotating it means changing both. Change the backend first, then GitHub, then `.env` here with `sudo docker compose up -d`. A mismatch loses nothing the backend would have taken:
 
 - **This service has the old one, the backend the new one:** it declines every delivery, and Caddy sends each to the backend's own route, which takes it.
-- **The backend has the old one, this service the new one:** the service accepts, the backend rejects the signature, and the deliveries wait in `spool/failed`. They go in within the hour after the backend is corrected, or at once with `sudo docker compose restart`. The backend's own route would have refused them.
+- **The backend has the old one, this service the new one:** the service accepts, the backend rejects the signature, and the deliveries wait in `spool/failed`. Those safe to arrive late go in within the hour after the backend is corrected, or at once with `sudo docker compose restart`. The others stay, and their checks and pull requests catch up with the next event for them. The backend's own route would have refused them all.
 
 A delivery the backend had not taken yet when its secret changed stays in `spool/failed`: its signature is under the old secret for good. That is a few seconds of deliveries when nothing is backed up.
 
