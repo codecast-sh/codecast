@@ -7,9 +7,11 @@
 //
 // New replies: only on the focused screen. The messages as the screen finds
 // them are history and never read. Nothing is read while the agent's turn is
-// running (the app's own "working"), and then only the turn's last reply, once
-// it has held still. Each reply once, and nothing new is read while the app is
-// in the background unless the voice is already going.
+// open (running, or waiting on the person: web lib/readAloud/turn), and then
+// only the turn's last reply, once it has held still and while it is still new.
+// Each reply once. A reply that arrives while the app is in the background is
+// not read then unless the voice is already going; it waits, and is read when
+// the app is back if it is still new.
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { AppState, StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
 import { useIsFocused } from '@react-navigation/native';
@@ -19,7 +21,7 @@ import { hasSpeakableText, speakableText } from '@codecast/shared/contracts/read
 import { READ_ALOUD_IDLE, createReplyWatcher, type WatchedMessage } from '@codecast/shared/contracts/readAloudPlayer';
 import { isConvexId, useInboxStore } from '@codecast/web/store/inboxStore';
 import { tailSig, type Row } from '@codecast/web/lib/readAloud/tailSig';
-import { useConversationWorking } from '@codecast/web/components/simple/useLane';
+import { useReplyTurn } from '@codecast/web/hooks/useReplyTurn';
 import { Text as RNText } from '@/components/Themed';
 import { Theme } from '@/constants/Theme';
 import { appAlert } from '@/lib/popups';
@@ -44,7 +46,7 @@ export function ReadAloudRuntime({ conversationId }: { conversationId: string })
   const focused = useIsFocused();
   // A screen under a pushed one stays mounted: it neither reads new replies nor shows the pill.
   const auto = mode === 'auto' && focused;
-  const working = useConversationWorking(conversationId);
+  const turn = useReplyTurn(conversationId);
   const sig = useInboxStore((s) => (auto ? tailSig(s.messages[conversationId] as Row[] | undefined) : 0));
   const state = useSyncExternalStore(subscribeReadAloud, readAloudState, () => READ_ALOUD_IDLE);
   const busy = useSyncExternalStore(subscribeMic, micBusy, micBusy);
@@ -76,8 +78,8 @@ export function ReadAloudRuntime({ conversationId }: { conversationId: string })
     }
     const rows = (useInboxStore.getState().messages[conversationId] ?? []) as Row[];
     const messages: WatchedMessage[] = rows.map((m) => ({ id: m._id, role: m.role, timestamp: m.timestamp, content: m.content }));
-    const { read, recheckIn } = watcher.observe({ conversationId, ready: true, messages, notBefore: openedAt.current, working });
     const mayStart = AppState.currentState === 'active' || readAloudState().phase !== 'idle';
+    const { read, recheckIn } = watcher.observe({ conversationId, ready: true, messages, notBefore: openedAt.current, working: turn === 'open', quiet: turn === 'live', canRead: mayStart });
     for (const id of mayStart ? read : []) {
       const row = rows.find((m) => m._id === id);
       if (row && isConvexId(id)) enqueueReadAloud({ conversationId, messageId: id, text: speakableText(row.content) });
@@ -85,7 +87,15 @@ export function ReadAloudRuntime({ conversationId }: { conversationId: string })
     if (recheckIn == null) return;
     const h = setTimeout(() => setTick((n) => n + 1), recheckIn + 20);
     return () => clearTimeout(h);
-  }, [auto, busy, working, conversationId, sig, tick, watcher]);
+  }, [auto, busy, turn, conversationId, sig, tick, watcher]);
+
+  // Back in the foreground: what waited is looked at again.
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (next) => {
+      if (next === 'active') setTick((n) => n + 1);
+    });
+    return () => sub.remove();
+  }, []);
 
   if (state.phase === 'idle' || !focused) return null;
   return (

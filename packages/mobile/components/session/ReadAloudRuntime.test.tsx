@@ -19,9 +19,18 @@ const setState = (next: Partial<typeof state>) => {
   stateListeners.forEach((l) => l());
 };
 const alerts: string[] = [];
+let appState = 'active';
+const appListeners = new Set<(s: string) => void>();
+let messages: Array<{ _id: string; role: string; timestamp: number; content: string }> = [];
+const enqueued: string[] = [];
 
 mock.module('react-native', () => ({
-  AppState: { currentState: 'active' },
+  AppState: {
+    get currentState() {
+      return appState;
+    },
+    addEventListener: (_: string, l: (s: string) => void) => (appListeners.add(l), { remove: () => appListeners.delete(l) }),
+  },
   StyleSheet: { create: (s: unknown) => s, hairlineWidth: 1 },
   TouchableOpacity: host('TouchableOpacity'),
   View: host('View'),
@@ -36,18 +45,18 @@ mock.module('@/constants/Theme', () => ({ Theme: { textMuted: '#999', text: '#00
 mock.module('@/lib/popups', () => ({ appAlert: (t: string) => void alerts.push(t) }));
 mock.module('@/lib/calls/callManager', () => ({ subscribeCall: () => () => {} }));
 mock.module('@/lib/recorder', () => ({ subscribeRecorder: () => () => {} }));
-mock.module('@codecast/web/components/simple/useLane', () => ({ useConversationWorking: () => false }));
-mock.module('@codecast/web/lib/readAloud/tailSig', () => ({ tailSig: () => 0 }));
+mock.module('@codecast/web/hooks/useReplyTurn', () => ({ useReplyTurn: () => 'over' }));
+mock.module('@codecast/web/lib/readAloud/tailSig', () => ({ tailSig: (rows: unknown[] | undefined) => (rows ?? []).length }));
 mock.module('@codecast/web/store/inboxStore', () => ({
   isConvexId: () => true,
-  useInboxStore: Object.assign((selector: (s: unknown) => unknown) => selector({ currentUser: { read_aloud: 'auto' }, messages: {} }), { getState: () => ({ messages: {} }) }),
+  useInboxStore: Object.assign((selector: (s: unknown) => unknown) => selector({ currentUser: { read_aloud: 'auto' }, messages: { c1: messages } }), { getState: () => ({ messages: { c1: messages } }) }),
 }));
 mock.module('@/lib/readAloud/player', () => ({
   bindReadAloudConvex: () => {
     calls.push('bind');
     return () => calls.push('release');
   },
-  enqueueReadAloud: () => void calls.push('enqueue'),
+  enqueueReadAloud: (req: { messageId: string }) => void (calls.push('enqueue'), enqueued.push(req.messageId)),
   readAloudBusy: () => null,
   readAloudState: () => state,
   stopReadAloud: () => void calls.push('stop'),
@@ -66,6 +75,10 @@ beforeAll(async () => {
 });
 beforeEach(() => {
   focus = true;
+  appState = 'active';
+  appListeners.clear();
+  messages = [];
+  enqueued.length = 0;
   calls.length = 0;
   alerts.length = 0;
   state = { messageId: null, phase: 'idle', voice: null, queued: 0, error: null };
@@ -106,5 +119,28 @@ test('an error is shown on the screen in front only', async () => {
   expect(alerts).toEqual([]);
   await TestRenderer.act(async () => setFocus(true));
   expect(alerts).toEqual(['Not while recording']);
+  r.unmount();
+});
+
+const until = async (cond: () => boolean, label: string, ms = 8000) => {
+  const t0 = Date.now();
+  while (!cond()) {
+    if (Date.now() - t0 > ms) throw new Error(`timed out waiting for: ${label}`);
+    await TestRenderer.act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+  }
+};
+
+test('a reply that arrived while the app was in the background is read when the app is back', async () => {
+  const r = await mount();
+  await TestRenderer.act(async () => { await new Promise((res) => setTimeout(res, 50)); });
+  appState = 'background';
+  messages = [{ _id: 'm1', role: 'assistant', timestamp: Date.now() + 10, content: 'Done while you were away.' }];
+  await TestRenderer.act(async () => r.update(<ReadAloudRuntime conversationId="c1" />));
+  await TestRenderer.act(async () => { await new Promise((res) => setTimeout(res, 2200)); });
+  expect(enqueued).toEqual([]);
+  appState = 'active';
+  await TestRenderer.act(async () => appListeners.forEach((l) => l('active')));
+  await until(() => enqueued.length > 0, 'the waiting reply is read');
+  expect(enqueued).toEqual(['m1']);
   r.unmount();
 });
