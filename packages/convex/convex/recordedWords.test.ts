@@ -99,9 +99,28 @@ const scheduled = async (t: any, name: string) =>
 
 type Seeded = Awaited<ReturnType<typeof seed>>;
 
+/** The ways a huddle ends: its grace runs out, the sweep finds it left
+ *  behind, or somebody starts the next one in its room. */
+const ENDINGS: Record<string, (s: Seeded) => (id: string) => Promise<unknown>> = {
+  grace: (s) => (id) => s.t.mutation(internal.transcripts.endIdleTranscript, { transcript_id: id }),
+  sweep: (s) => () => s.t.mutation(internal.transcripts.sweepOrphanedLive, {}),
+  "next huddle": (s) => async () => {
+    await s.t.run(async (ctx: any) => { for (const r of await ctx.db.query("call_room_state").collect()) await ctx.db.patch(r._id, { emptied_at: Date.now() - 10 * 60_000 }); });
+    await s.as(String(s.ana)).mutation(api.calls.joinRoom, { room_key: s.room });
+  },
+};
+
+async function leftAlone(s: Seeded, id: string) {
+  expect(await callOf(s.t, id)).toMatchObject({ status: "ended", last_seq: 0 });
+  expect((await callOf(s.t, id)).transcribe_status).toBeUndefined();
+  expect(await scheduled(s.t, "recordedWords:next")).toHaveLength(0);
+  expect(await linesOf(s.t)).toEqual([]);
+  expect(asr).toHaveLength(0);
+}
+
 /** Record is pressed, the call runs, everybody leaves and the grace passes.
  *  The video began `lateMs` into the call. */
-async function recorded(s: Seeded, opts: { lateMs?: number; during?: (id: string) => Promise<unknown>; press?: string } = {}) {
+async function recorded(s: Seeded, opts: { lateMs?: number; during?: (id: string) => Promise<unknown>; press?: string; end?: (id: string) => Promise<unknown> } = {}) {
   const { t, ana, ben, room, as } = s;
   const lk = world();
   lk.setParticipants([{ identity: String(ana), name: "Ana", tracks: [] }]);
@@ -116,7 +135,8 @@ async function recorded(s: Seeded, opts: { lateMs?: number; during?: (id: string
   await opts.during?.(transcript_id);
   for (const who of [ana, ben]) await as(String(who)).mutation(api.calls.leaveRoom, { room_key: room, hangup: true });
   await t.run((ctx: any) => ctx.db.patch(transcript_id, { idle_since: Date.now() - 10 * 60_000 }));
-  await t.mutation(internal.transcripts.endIdleTranscript, { transcript_id });
+  const end = opts.end ?? ((id: string) => t.mutation(internal.transcripts.endIdleTranscript, { transcript_id: id }));
+  await end(transcript_id);
   await settle(t);
   return {
     id: transcript_id as string,
@@ -275,17 +295,53 @@ describe("a huddle nobody transcribed", () => {
   });
 });
 
+test.skipIf(!ffmpeg).each([true, false])("a call keeps its privacy setting (private: %p), and who may read it", async (isPrivate) => {
+  const s = await seed();
+  const { t, room, team } = s;
+  const dan = await t.run(async (ctx: any) => {
+    const id = await ctx.db.insert("users", { name: "Dan" });
+    await ctx.db.insert("team_memberships", { user_id: id, team_id: team, role: "member", joined_at: 1 });
+    if (isPrivate) await ctx.db.insert("call_room_state", { room_key: room, team_id: team, locked: true, locked_by: s.ana, private: true, updated_at: 1 });
+    return id;
+  });
+  answer = () => [{ start: 1, end: 5, text: "Between us." }];
+  const seen = async (id: string) => {
+    const reads = async (who: any) => !!(await s.as(String(who)).query(api.transcripts.webGetCall, { transcript_id: id }).catch(() => null));
+    return { private: (await callOf(t, id)).private, ana: await reads(s.ana), dan: await reads(dan), cat: await reads(s.cat) };
+  };
+  let live: any;
+  const call = await recorded(s, { during: async (id) => { live = (await callOf(t, id)).private; } });
+  const before = await seen(call.id);
+  await call.saved(video(`privacy-${isPrivate}`, 10, [[1, 5]]));
+  expect(await linesOf(t)).toHaveLength(1);
+  expect(live).toBe(isPrivate || undefined);
+  expect(before).toEqual({ private: live, ana: true, dan: false, cat: false });
+  expect(await seen(call.id)).toEqual(before);
+}, 60_000);
+
 describe("calls the pass leaves alone", () => {
-  test("transcription switched off, even for a moment", async () => {
+  test.each(Object.keys(ENDINGS))("transcription switched off, even for a moment, however the call ends: %s", async (how) => {
     for (const back of [false, true]) {
       const s = await seed();
       const flip = (off: boolean) => s.as(String(s.ben)).mutation(api.calls.setRoomTranscribeOff, { room_key: s.room, off });
-      const call = await recorded(s, { during: async () => { await flip(true); if (back) await flip(false); } });
-      const row = await callOf(s.t, call.id);
-      expect(row).toMatchObject({ status: "ended", last_seq: 0, summary_status: "skipped" });
-      expect(row.transcribe_status).toBeUndefined();
-      expect(await scheduled(s.t, "recordedWords:next")).toHaveLength(0);
+      const call = await recorded(s, { during: async () => { await flip(true); if (back) await flip(false); }, end: ENDINGS[how](s) });
+      await call.saved(new TextEncoder().encode("a film"));
+      await leftAlone(s, call.id);
+      // The next huddle starts with the switch as new: this one kept nothing
+      // of it, and is still left alone.
+      if (how === "next huddle") expect(await s.t.run((ctx: any) => ctx.db.query("call_room_state").collect())).not.toContainEqual(expect.objectContaining({ transcribe_off_at: expect.any(Number) }));
     }
+  });
+
+  test.each(Object.keys(ENDINGS))("a call recorded before this shipped and ended after it, its file saved later still: %s", async (how) => {
+    const s = await seed();
+    const call = await recorded(s, {
+      during: () => s.t.run(async (ctx: any) => { for (const r of await ctx.db.query("call_recordings").collect()) await ctx.db.patch(r._id, { words_readable: undefined }); }),
+      end: ENDINGS[how](s),
+    });
+    await call.saved(new TextEncoder().encode("a film"));
+    await s.t.mutation(internal.transcripts.sweepOrphanedLive, {});
+    await leftAlone(s, call.id);
   });
 
   test("a call with live lines, and one nobody recorded", async () => {

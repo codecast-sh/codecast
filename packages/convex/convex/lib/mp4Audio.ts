@@ -155,10 +155,11 @@ const ascii = (s: string) => Uint8Array.from(s, (c) => c.charCodeAt(0));
  *  few hundred KB of video from the next, and one read per chunk would be
  *  hundreds of round trips for a minute of recording. */
 const COALESCE_GAP = 256 * 1024;
-/** Upper bound on one read, so a coalesced run never balloons. */
-const MAX_READ = 8 * 1024 * 1024;
-/** Reads in flight at once. */
-const READ_CONCURRENCY = 6;
+/** Upper bound on one read, and the reads in flight at once. A recording in
+ *  1080p fills every read, and a Convex action has 64 MB for all its buffers:
+ *  these, the sound gathered so far and the copies made to send it. */
+const MAX_READ = 4 * 1024 * 1024;
+const READ_CONCURRENCY = 3;
 
 /** The audio track's tables, read out of the movie header: where each chunk of
  *  sound sits in the file, and what its samples (AAC frames) weigh. */

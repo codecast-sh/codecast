@@ -197,6 +197,33 @@ describe.skipIf(!ffmpeg)("readAudioPiece", () => {
     expect([one.t0, one.t1, two.t0, two.t1].map((ms) => Math.round(ms / 100) / 10)).toEqual([5, 6, 40, 42].map((s) => expect.closeTo(s, 0)));
   });
 
+  test("a recording at full size is read a little at a time", async () => {
+    // Noise barely compresses: 5 s of it is a picture track of tens of MB,
+    // in frames small enough that the sound between them is read with them.
+    const heavy = new Uint8Array(fs.readFileSync(make("heavy.mp4", [
+      "-f", "lavfi", "-i", "color=gray:size=1280x720:rate=60:duration=5,noise=alls=80:allf=t", "-f", "lavfi", "-i", "sine=duration=5",
+      "-c:v", "libx264", "-preset", "ultrafast", "-b:v", "70M", "-pix_fmt", "yuv420p", "-c:a", "aac",
+    ])));
+    expect(heavy.length).toBeGreaterThan(30 << 20);
+    let open = 0;
+    let most = 0;
+    let fetched = 0;
+    const src: ByteSource = {
+      size: heavy.length,
+      read: async (o, l) => {
+        fetched += l;
+        most = Math.max(most, (open += l));
+        await new Promise((r) => setTimeout(r, 1));
+        open -= l;
+        return heavy.slice(o, o + l);
+      },
+    };
+    expect((await readAudioPiece(src, 0, { maxMs: 60_000, maxBytes: 1 << 22 }))!.durationMs).toBeWithin(4_900, 5_200);
+    // The reads did fill up with picture, or this shows nothing.
+    expect(fetched).toBeGreaterThan(20 << 20);
+    expect(most).toBeLessThanOrEqual(12 << 20);
+  });
+
   test("a sound track that starts late in the film keeps the film's clock", async () => {
     const late = make("late.mp4", ["-i", talk, "-itsoffset", "3", "-i", talk, "-map", "0:v", "-map", "1:a", "-c", "copy"]);
     const p = (await readAudioPiece(source(late), 0, limits))!;
