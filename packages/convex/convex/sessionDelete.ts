@@ -259,8 +259,9 @@ export const listRecentlyExpired = query({
 });
 
 /** What the daemon must never sync up or re-scan, for the person's temporary sessions only: sessions expired (every session
- *  id each ever held, with the moment its local files may go: not before delete_at) and sessions already deleted (`deleted`:
- *  the tombstones a temporary purge wrote, marked `temporary`, one per id the session held). A session is advertised as
+ *  id each ever held, with delete_at, the earliest its delete may start: its local files stay, since an expired session can
+ *  still be kept, or held by an agent that is mid-turn) and sessions already deleted (`deleted`: the tombstones a temporary
+ *  purge wrote, marked `temporary`, one per id the session held, the only list whose local files may go). A session is advertised as
  *  deleted only once its tombstones are written, and those are written in the pass that also takes the conversation, after
  *  the last check that no agent runs and nothing points at it: a delete that has started but not got there can still end as a kept
  *  session, so it is not listed (the server refuses its re-sync all the same, isDeletedSession). An ordinary delete is not
