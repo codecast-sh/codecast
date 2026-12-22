@@ -5,8 +5,9 @@
 import type { Id } from "../_generated/dataModel";
 import * as linearApi from "../linearApi";
 import { repositoryOwner } from "./gitRefs";
-import { installationCoversRepo, installationOwner, routingTeamForInstallation } from "../githubApp";
+import { installationCoversRepo, installationForRepo, installationOwner, installationRoutingRepoTo, routingTeamForInstallation } from "../githubApp";
 import { connectionForWork } from "../oauthConnectors";
+import { parseWorkspaceKey, workspaceKey } from "./accessKeys";
 
 /** The fields of a source row these checks read. */
 type SourceKeys = { user_id: Id<"users">; team_id?: Id<"teams">; workspace: string };
@@ -59,6 +60,43 @@ export async function delegatedToSourceApp(ctx: any, source: SourceKeys, delegat
   const appUserId = connection?.app_user_id;
   return typeof appUserId === "string" && appUserId !== "" && appUserId === delegateId;
 }
+
+/** The workspace of the connection a push with no source goes through (`connectionFor` in issueSync.ts picks it the same way), or null when none serves it. */
+async function connectionWorkspace(ctx: any, task: any): Promise<string | null> {
+  const { provider, repo } = task.external;
+  const teamId: Id<"teams"> | undefined = task.team_id;
+  const userId: Id<"users"> = task.user_id;
+  const team = (id: Id<"teams">) => workspaceKey({ type: "team", teamId: id });
+  const personal = workspaceKey({ type: "personal", userId });
+  if (provider !== "github") {
+    const row = await connectionForWork(ctx, provider, { team_id: teamId, user_id: userId });
+    if (!row) return null;
+    return row.team_id ? team(row.team_id) : personal;
+  }
+  if (!repo) return null;
+  if (teamId && (await installationRoutingRepoTo(ctx, repo, teamId))) return team(teamId);
+  const row = await installationForRepo(ctx, { repository: repo, user_id: userId });
+  if (!row) return null;
+  if (String(installationOwner(row)) === String(userId)) return personal;
+  // A task that names its team never goes through another team's installation.
+  const routed = teamId ? undefined : await routingTeamForInstallation(ctx, row, repo);
+  return routed ? team(routed) : null;
+}
+
+/**
+ * May this task's content go to its issue's provider? Every push asks here,
+ * where the content is read. The task must be filed in the workspace of the
+ * source it syncs with, or, when it has no source, in that of the connection
+ * the push would go through. `team_id` only routes, so it never decides this.
+ * A missing or unknown workspace, or no connection, is a no.
+ */
+export async function taskMaySync(ctx: any, task: any, source: { workspace: string } | null): Promise<boolean> {
+  if (!task.workspace || !parseWorkspaceKey(task.workspace)) return false;
+  return task.workspace === (source ? source.workspace : await connectionWorkspace(ctx, task));
+}
+
+/** The source a linked task syncs with, or null once it is gone. */
+export const sourceOf = async (ctx: any, task: any) => (task.external?.source_id ? await ctx.db.get(task.external.source_id) : null);
 
 /** Does a connection of `teamId`, or the caller's own, reach this container? (addSourceFor) */
 export async function connectionReaches(
