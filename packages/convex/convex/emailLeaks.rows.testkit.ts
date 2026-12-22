@@ -4,7 +4,7 @@
 import ts from "typescript";
 import { join } from "node:path";
 import { ROOT, Tree, type Source, type Tables, tablesInType, unionOf, unwrap, validatorTable } from "./emailLeaks.tree.testkit";
-import { type Def, type Seed, type V, ADDERS, ASSIGNMENTS, CALLBACK_METHODS, COPIERS, DB_ONLY, DB_READERS, HARMLESS_CONSTRUCTORS, HARMLESS_FUNCTIONS, HARMLESS_OBJECTS, KNOWN_ID_SOURCES, KNOWN_METHODS, LIST_KEEPERS, MAX_DEPTH, PREDICATE_METHODS, QUERY_METHODS, STRING_METHODS, fnOf, isFunctionLiteral, isFunctionNode, joinV, literalHandler, paramTakesRow, rank, registrationOf, returnsOf, rootIdentifier } from "./emailLeaks.names.testkit";
+import { type Def, type Seed, type V, ADDERS, ASSIGNMENTS, CALLBACK_METHODS, COPIERS, DB_ONLY, DB_READERS, HARMLESS_CONSTRUCTORS, HARMLESS_FUNCTIONS, HARMLESS_OBJECTS, KNOWN_ID_SOURCES, KNOWN_METHODS, LIST_KEEPERS, MAX_DEPTH, PREDICATE_METHODS, QUERY_METHODS, STRING_METHODS, fnOf, isFunctionLiteral, isFunctionNode, hold, joinV, literalHandler, paramTakesRow, rank, registrationOf, returnsOf, rootIdentifier } from "./emailLeaks.names.testkit";
 
 /** The facts of one file's unit (a top-level statement) the analysis reads: definitions by name and the args validators. */
 export class Analysis {
@@ -352,9 +352,9 @@ export class Analysis {
     }
     if (ts.isObjectLiteralExpression(e)) {
       return joinV(...e.properties.map((p) => {
-        if (ts.isPropertyAssignment(p)) return this.hold(this.verdict(p.initializer, d));
-        if (ts.isShorthandPropertyAssignment(p)) return this.hold(this.verdictOfName(p.name.text, depth));
-        if (ts.isSpreadAssignment(p)) return this.hold(this.verdict(p.expression, d));
+        if (ts.isPropertyAssignment(p)) return hold(this.verdict(p.initializer, d));
+        if (ts.isShorthandPropertyAssignment(p)) return hold(this.verdictOfName(p.name.text, depth));
+        if (ts.isSpreadAssignment(p)) return hold(this.verdict(p.expression, d));
         return null;
       }));
     }
@@ -365,7 +365,7 @@ export class Analysis {
       if (e.name.text === "page" && (base === "R" || base === "U")) return base;
       // A field of the args object is a validated value, not a row.
       if (ts.isIdentifier(unwrap(e.expression)) && this.argsNames.has((unwrap(e.expression) as ts.Identifier).text)) return null;
-      if (base !== "H") return null;
+      if (base !== "H" || /(^_|_)id$|^_creationTime$/.test(e.name.text)) return null; // an id or a time is never a row
       const m = this.member(e.expression, e.name.text, d);
       return m === undefined ? "H" : m; // undefined: the object is not spelled out, so the field may be a row
     }
@@ -446,11 +446,6 @@ export class Analysis {
     return undefined;
   }
 
-  /** A row placed inside an object or an array literal is held. */
-  private hold(v: V): V {
-    return v === "R" ? "H" : v;
-  }
-
   private verdictOfName(name: string, depth: number): V {
     const key = name;
     if (this.memo.has(key)) return this.memo.get(key)!;
@@ -473,7 +468,8 @@ export class Analysis {
       }
       else if (d.kind === "field") {
         const base = this.verdict(d.source, depth + 1);
-        vs.push(base === "H" ? "H" : d.prop === "page" && (base === "R" || base === "U") ? base : null);
+        const m = base === "H" ? this.member(d.source, d.prop, depth + 1) : null; // what the spelled-out object says of this member
+        vs.push(base === "H" ? (m === undefined ? "H" : m) : d.prop === "page" && (base === "R" || base === "U") ? base : null);
       } else if (d.kind === "added") vs.push(this.verdict(d.value, depth + 1));
       else if (d.kind === "seed") vs.push(d.seed.v);
       else if (d.kind === "callback") {
@@ -528,7 +524,7 @@ export class Analysis {
       if (LIST_KEEPERS.has(m)) return this.verdict(recv, d);
       if (m === "all" && ts.isIdentifier(recv) && recv.text === "Promise") return e.arguments[0] ? this.verdict(e.arguments[0], d) : null;
       // `allSettled` answers { status, value } objects, so the rows are held, not bare.
-      if ((m === "allSettled" || m === "race" || m === "any") && ts.isIdentifier(recv) && recv.text === "Promise") return e.arguments[0] ? this.hold(this.verdict(e.arguments[0], d)) : null;
+      if ((m === "allSettled" || m === "race" || m === "any") && ts.isIdentifier(recv) && recv.text === "Promise") return e.arguments[0] ? hold(this.verdict(e.arguments[0], d)) : null;
       if (m === "from" && ts.isIdentifier(recv) && recv.text === "Array") return e.arguments[0] ? this.verdict(e.arguments[0], d) : null;
       // ctx.runQuery(api.module.name, ...): what that function returns
       if (/^run(Query|Mutation|Action)$/.test(m) && e.arguments[0]) return this.verdictOfApiRef(e.arguments[0], depth);
@@ -637,7 +633,11 @@ export class Analysis {
   private verdictOfLocal(name: string, fns: ts.FunctionLikeDeclaration[], depth: number): V {
     if (this.localBusy.has(name)) return null;
     this.localBusy.add(name);
-    const v = joinV(...fns.flatMap((f) => returnsOf(f)).map((r) => this.verdict(r, depth + 1)));
+    const v = joinV(...fns.map((f) => {
+      // A declared `Promise<Doc<"agent_tasks">[]>` says what the helper hands back, whatever its branches do.
+      const doc = tablesInType(f.type, "Doc", this.src);
+      return doc ? (doc.has("users") ? (doc.size === 1 ? "R" : "U") : null) : joinV(...returnsOf(f).map((r) => this.verdict(r, depth + 1)));
+    }));
     this.localBusy.delete(name);
     return v;
   }
