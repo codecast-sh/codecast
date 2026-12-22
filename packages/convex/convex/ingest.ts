@@ -32,7 +32,7 @@ import { purgeReplayMoments } from "./lib/optOutMoments";
 import { countKey, moveGroupCount, type GroupCounts } from "./lib/groupCounts";
 import { rowOptedOut, schedulePurgePage } from "./lib/telemetryOptOut";
 import { appSourceIn, refreshAppManifestSoon } from "./lib/appSource";
-import { markConnectionLost } from "./lib/sourceHealth";
+import { markConnectionLost, noteSignatureAnswer } from "./lib/sourceHealth";
 import { linkReplayToGroup, upsertReplayManifest } from "./lib/replayWrites";
 import { recordMomentEvents } from "./moments";
 import { takeFromWindow, windowSpent } from "./ipRateLimit";
@@ -231,7 +231,10 @@ export const updateSource = mutation({
     if (args.status) {
       patch.status = args.status;
       // Resuming clears the reason it stopped (a filer who left, a poller error).
-      if (args.status === "active") patch.last_error = undefined;
+      if (args.status === "active") {
+        patch.last_error = undefined;
+        patch.signature_refused_since = undefined;
+      }
     }
     if (args.promote) patch.promote = args.promote;
     if (args.project !== undefined) patch.project_id = (await resolveWorkspaceProject(ctx, row.workspace, args.project))?._id;
@@ -1223,6 +1226,15 @@ export const sourceConnectionLost = internalMutation({
   handler: async (ctx, args) => {
     const source = await ctx.db.get(args.source_id);
     if (source) await markConnectionLost(ctx, source, args.error);
+  },
+});
+
+/** An app accepted or refused codecast's signature (lib/sourceHealth noteSignatureAnswer). */
+export const sourceSignatureAnswer = internalMutation({
+  args: { source_id: v.id("event_sources"), refusal: v.optional(v.string()), at: v.optional(v.number()) },
+  handler: async (ctx, args): Promise<boolean> => {
+    const source = await ctx.db.get(args.source_id);
+    return !!source && noteSignatureAnswer(ctx, source, args.refusal, args.at);
   },
 });
 

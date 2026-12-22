@@ -262,6 +262,8 @@ describe("reading", () => {
       _id: "devices_box_admin", user_id: ADMIN, device_id: BOX_ADMIN_DEVICE, platform: "linux", last_seen: Date.now(), is_remote: true,
       cc_accounts: { fleet_store: true, launch_profile: "pool-b", profiles: [copy("pool-b", "b@x.com"), copy("pool-a", "a@x.com"), { ...copy("pool-c", "c@x.com"), login_expired_at: 1, setup_token: undefined }] },
     });
+    // The admin's own shares, so no copy reads as a removed one.
+    f.tables.account_shares = ["pool-a", "pool-b", "pool-c"].map((n) => ({ _id: `share_${n}`, _creationTime: 1, user_id: ADMIN, email: `${n.slice(-1)}@x.com`, device_ids: ["laptop"], holder_device_id: "laptop" }));
     f.as(ADMIN);
     const admin = (await (list as any)._handler(f.ctx, {}))[0].members[0];
     expect(admin).toMatchObject({ claude_signed_in: true, claude_email: "b@x.com", pool_accounts: ["a@x.com", "b@x.com"], pool_expected: false });

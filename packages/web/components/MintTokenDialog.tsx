@@ -44,6 +44,7 @@ type MintDevice = {
 type MintProfile = {
   name: string;
   email?: string;
+  pool_share_id?: string;
   login_expired_at?: number | null;
   setup_token?: { stored_at: number; expires_at: number };
 };
@@ -91,7 +92,7 @@ export function SetupTokenBadge({ profile, now }: { profile: MintProfile; now: n
 export function MintTokenButton({ device, profile, className }: { device: MintDevice; profile: MintProfile; className?: string }) {
   const [open, setOpen] = useState(false);
   const now = useCoarseNow(30_000);
-  if (device.is_remote || device.online === false) return null;
+  if (device.is_remote || device.online === false || profile.pool_share_id) return null; // a pool copy is a teammate's: no token of its own
   const flow = device.mint_flow?.profile === profile.name ? device.mint_flow : null;
   const pending = flow?.status === "pending" && now - flow.started_at < MINT_FLOW_STALE_MS;
   const has = profileHasSetupToken(profile, now);

@@ -25,6 +25,7 @@ type PersonRow = {
   name?: string | null;
   email?: string | null;
   github_username?: string | null;
+  alternate_emails?: string[] | null;
   hide_email?: boolean | null;
 } | null | undefined;
 
@@ -361,11 +362,14 @@ export async function hidingAddresses(ctx: { db: any }, emails: Iterable<string>
  *  number added), and the reader may not read that person's address, the person's name stands in. A login that is not
  *  their account address (a work account they sign in to) is left as it is: it is not theirs to hide. */
 export async function loginFor(namer: Namer, login: string, sharer: PersonRow): Promise<string> {
-  const own = sharer?.email?.trim().toLowerCase();
-  if (!own) return login;
-  const local = own.split("@")[0].replace(/[^a-z0-9._-]/g, "");
-  const bare = login.trim().toLowerCase().replace(/^pool-/, "").replace(/-\d+$/, "");
-  if (login.trim().toLowerCase() !== own && !(local && bare === local)) return login;
+  const mine = [sharer?.email, ...(sharer?.alternate_emails ?? [])].map((a: string | null | undefined) => a?.trim().toLowerCase()).filter(Boolean) as string[];
+  if (!mine.length) return login;
+  const shown = login.trim().toLowerCase();
+  // A profile name is the part before the @ with `pool-` in front and a number after, and the part itself can end in one.
+  const bare = shown.replace(/^pool-/, "");
+  const names = new Set([bare, bare.replace(/-\d+$/, "")]);
+  const theirs = mine.some((a) => a === shown || names.has(a.split("@")[0].replace(/[^a-z0-9._-]/g, "")));
+  if (!theirs) return login;
   return (await namer.address(sharer)) ? login : namer.name(sharer);
 }
 

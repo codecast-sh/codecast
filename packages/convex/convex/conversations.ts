@@ -6,6 +6,7 @@ import { sanitizeConvexObjectKeys } from "./lib/convexFieldNames";
 import { noteWriteCause } from "./lifecycleEvents";
 import { isClaudeSubagentSessionId } from "@codecast/shared/contracts/claudeSubagentSession";
 import { normalizeRemoteAddress, withNormalizedRemotes } from "@codecast/shared/contracts/remoteUrl";
+import { recordedRepoForFolder } from "./lib/checkoutRepository";
 import { processRowFields, rebindRunsInParentPatch, runsInParentAtCreate } from "./lib/runsInParentStamp";
 import { inboxFlatFieldsOf, wakeFieldsOf } from "./wakeCost";
 import { cliSessionClassifier, recencyRankOf, type RecencyRank } from "./cliSessionClassifier";
@@ -95,6 +96,7 @@ import { scheduleLiveActivityRefresh } from "./lib/liveActivityRefresh";
 import { nestParentIdOf, subagentLinkFields } from "./ccAccountsShared";
 import { isSessionOwner, ownerRowsForUser, ownPeerByItsSpawnersHuman, sessionOwnerRow, teamOwnerRowsForUser } from "./sessionOwners";
 import { isTeamOwnedConversation, overlayViewerTriage, recordViewerTriage, refuseHidingTeamSession } from "./lib/viewerTriage";
+import { ownerPinOverlay, poolMasksOnce } from "./lib/poolLogins";
 import { findMemberByName, inboxNamer, personNameFor, personNamer, withCtx, type MemoGet } from "./lib/personNaming";
 import { inboxMemoGet, inboxOwnersOf, ownersModelOnMemo, userMembershipsMemo, withInboxOwners } from "./lib/inboxOwners";
 import { CHILDREN_HORIZON, nestedOnParentCard, parentOwnedChildFields, sentOnParentCard, withAdoptedChildren } from "./lib/ownedChildRows";
@@ -2102,6 +2104,7 @@ export const getConversation = query({
 
     return sanitizeConvexObjectKeys({
       ...conversationForAccess(conversation, accessLevel, authUserId),
+      ...(await ownerPinOverlay(ctx, conversation, authUserId)),
       ...(await publicPreviewFields(ctx, conversation, accessLevel)),
       title,
       messages: sortedMessages,
@@ -2234,36 +2237,6 @@ export const findUserLocalCheckouts = query({
 
 // Lightweight metadata fetch used by the daemon to resolve project paths
 // without pulling the full conversation + messages. Auth-checked.
-/** The repository a folder holds, as the person's own earlier sessions
- *  recorded it: a session in the folder itself, else one whose checkout root
- *  is the folder or a folder above it. Null when none of them saw a remote. */
-export async function recordedRepoForFolder(
-  ctx: QueryCtx,
-  userId: Id<"users">,
-  folder: string | null,
-): Promise<{ git_root: string; git_remote_url: string } | null> {
-  if (!folder || !folder.startsWith("/")) return null;
-  const inFolder = await ctx.db
-    .query("conversations")
-    .withIndex("by_user_project_path", (q) => q.eq("user_id", userId).eq("project_path", folder))
-    .order("desc")
-    .take(8);
-  const direct = inFolder.find((c) => c.git_remote_url && c.git_root);
-  if (direct) return { git_root: direct.git_root!, git_remote_url: normalizeRemoteAddress(direct.git_remote_url!) };
-  let dir = folder.replace(/\/+$/, "");
-  for (let depth = 0; dir && dir !== "/" && depth < 8; depth++) {
-    const rows = await ctx.db
-      .query("conversations")
-      .withIndex("by_user_git_root", (q) => q.eq("user_id", userId).eq("git_root", dir))
-      .order("desc")
-      .take(4);
-    const hit = rows.find((c) => c.git_remote_url);
-    if (hit) return { git_root: dir, git_remote_url: normalizeRemoteAddress(hit.git_remote_url!) };
-    dir = dir.slice(0, dir.lastIndexOf("/"));
-  }
-  return null;
-}
-
 export const getProjectInfo = query({
   args: {
     conversation_id: v.id("conversations"),
@@ -2657,7 +2630,7 @@ export const getConversationWithMeta = query({
     const {
       available_skills: _convSkills,
       ...conversationLight
-    } = { ...conversationForAccess(conversation, access, authUserId), ...(await publicPreviewFields(ctx, conversation, access)) };
+    } = { ...conversationForAccess(conversation, access, authUserId), ...(await ownerPinOverlay(ctx, conversation, authUserId)), ...(await publicPreviewFields(ctx, conversation, access)) };
     if (args.strip_volatile) {
       for (const k of ["updated_at", "message_count", "last_message_at", "last_metrics_at", "last_active_at", "last_heartbeat"]) {
         delete (conversationLight as any)[k];
@@ -3709,6 +3682,7 @@ export const getConversationPublic = query({
       access_level: accessLevel,
       conversation: {
         ...conversationForAccess(conversation, accessLevel, authUserId),
+        ...(await ownerPinOverlay(ctx, conversation, authUserId)),
         ...(await publicPreviewFields(ctx, conversation, accessLevel)),
         title,
         messages: sortedMessages,
@@ -8646,7 +8620,7 @@ export async function stampInboxViewerFields(
   if (conv.codex_profile && conv.user_id.toString() === viewerId.toString()) Object.assign(row, { codex_profile: conv.codex_profile, codex_profile_model: conv.codex_profile_model ?? null });
   if (conv.opencode_profile && conv.user_id.toString() === viewerId.toString()) Object.assign(row, { opencode_profile: conv.opencode_profile, opencode_profile_model: conv.opencode_profile_model ?? null });
   // The Claude account a session is pinned to (its setup-token) and the Codex account its process is signed in as (null when it never recorded one, which is not the machine's current login). A profile is often named for the login's address, so only the session's own person gets them, explicitly null so a cleared pin clears in an open tab.
-  if (conv.user_id.toString() === viewerId.toString()) Object.assign(row, { cc_account: conv.cc_account ?? null, codex_account: conv.codex_account ?? null });
+  if (conv.user_id.toString() === viewerId.toString()) Object.assign(row, { cc_account: conv.cc_account ? (await poolMasksOnce(getDoc, viewerId)).account(conv.cc_account) : null, codex_account: conv.codex_account ?? null });
   // A team session (the team owns it): this viewer's own triage replaces the
   // row's stamps, and the row says so.
   row.team_session = !!myOwnerRow?.team_id;

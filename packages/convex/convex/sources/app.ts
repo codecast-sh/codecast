@@ -35,8 +35,8 @@ import type { Doc, Id } from "../_generated/dataModel";
 import { scopeArgs, scopeOf, sourceByRef, type ScopeArgs } from "../lib/ingestScope";
 import { notePoll } from "../lib/sourceStats";
 import { connectionIdForSource, tokenFor, TOKEN_PROVIDERS, type FetchLike } from "../tokenConnectors";
-import { appHttp, signerOf } from "../lib/appHttp";
-import { isTokenRefusal, markConnectionLost } from "../lib/sourceHealth";
+import { appHttp, noteSigned, signerOf } from "../lib/appHttp";
+import { isTokenRefusal, markConnectionLost, signatureRefusal } from "../lib/sourceHealth";
 import { resolveSessionConversation } from "../lib/access";
 import { forbidden, invalidScope, requireUser } from "../lib/auth";
 import { siteUrl } from "../lib/siteUrl";
@@ -151,7 +151,8 @@ export async function refreshManifestFor(
     const refused = isTokenRefusal(res.status);
     // A signed connection the app refuses is almost always an app whose codecast.json does not name this source yet.
     const why = refused && !cred.token ? `; the app must name ${source.short_id} (${source.workspace}) in its codecast.json, then cast connector refresh` : "";
-    return fail(`manifest: ${res.error}${why}`, refused);
+    // A signature refusal may pass (lib/sourceHealth): a cached manifest stays in use, and the polls decide whether it lasts.
+    return fail(`manifest: ${res.error}${why}`, refused && !!cred.token);
   }
   let raw: unknown;
   try {
@@ -189,10 +190,11 @@ export const storeManifest = internalMutation({
         // The manifest lives in app_manifests; a copy an older row carried goes.
         manifest_json: undefined,
         manifest_fetched_at: now,
+        signature_refused_since: undefined,
         next_watch_at: nextWatchAt(cachedManifest({ manifest_json: args.manifest_json }), row.watch_state, now),
         updated_at: now,
-        // A paused source stays paused; one that errored on its manifest recovers.
-        ...(row.status === "error" ? { status: "active" as const, last_error: undefined } : {}),
+        // A paused source stays paused and keeps its reason; any other is active with no error.
+        ...(row.status === "paused" ? {} : { status: "active" as const, last_error: undefined }),
       });
       return;
     }
@@ -646,6 +648,7 @@ export async function pollSourceWatches(ctx: RunCtx, sourceId: Id<"event_sources
   const states: Array<{ key: string; polled_at: number; cursor?: number; last_error?: string }> = [];
   let accepted = 0;
   let refusedBy: string | undefined;
+  let answered = false;
   for (const watch of due) {
     const key = watchKey(watch);
     const prior = source.watch_state?.find((s) => s.key === key);
@@ -668,13 +671,12 @@ export async function pollSourceWatches(ctx: RunCtx, sourceId: Id<"event_sources
     if (!res.ok) {
       await failed(res.error ?? "failed", { status: res.status, ms: res.ms, bytes: res.bytes });
       if (isTokenRefusal(res.status)) {
-        refusedBy = cred.token
-          ? `the app refused the connection's secret (${res.status}): reconnect the app`
-          : `the app refused codecast's signature (${res.status}): its codecast.json must name ${source.short_id} (${source.workspace})`;
+        refusedBy = cred.token ? `the app refused the connection's secret (${res.status}): reconnect the app` : signatureRefusal(source, res.status);
         break;
       }
       continue;
     }
+    answered = true;
     let body: unknown;
     try {
       body = JSON.parse(res.text ?? "");
@@ -705,7 +707,9 @@ export async function pollSourceWatches(ctx: RunCtx, sourceId: Id<"event_sources
     states.push({ key, polled_at: now, ...(mapped.cursor !== undefined ? { cursor: mapped.cursor } : {}) });
   }
   await ctx.runMutation(internal.sources.app.recordWatchPolls, { source_id: source._id, states });
-  if (refusedBy) return { ...(await lost(refusedBy)), polled: states.length, accepted };
+  if (refusedBy && cred.token) return { ...(await lost(refusedBy)), polled: states.length, accepted };
+  await noteSigned(ctx, source, { answered, refusal: refusedBy }, now);
+  if (refusedBy) return { polled: states.length, accepted, error: refusedBy };
   return { polled: due.length, accepted };
 }
 

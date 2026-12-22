@@ -101,11 +101,13 @@ export function formatTeamHostMarker(m: Required<TeamHostMarker>): string {
  */
 export const TEAM_MACHINE_FALLBACK_EMAIL = "codecast@local";
 export function teamMachineGitIdentity(
-  person: { name?: string | null; github?: string | null; email?: string | null; hide_email?: boolean | null },
+  person: { name?: string | null; github?: string | null; github_id?: string | null; email?: string | null; hide_email?: boolean | null },
 ): { name?: string; email?: string } {
   const name = nameOf(person)?.trim() || undefined;
   const github = person.github?.trim() || undefined;
-  if (person.hide_email) return { name: name ?? github ?? "Teammate", email: github ? `${github}@users.noreply.github.com` : TEAM_MACHINE_FALLBACK_EMAIL };
+  // GitHub links a commit to an account made after July 2017 by `<id>+<login>@users.noreply.github.com`; the bare form only links an older one.
+  const id = person.github_id?.trim();
+  if (person.hide_email) return { name: name ?? github ?? "Teammate", email: github ? `${id ? `${id}+` : ""}${github}@users.noreply.github.com` : TEAM_MACHINE_FALLBACK_EMAIL };
   const email = person.email ?? undefined;
   return { name: name ?? github ?? email?.split("@")[0] ?? undefined, email };
 }
