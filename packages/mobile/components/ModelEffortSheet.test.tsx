@@ -68,9 +68,16 @@ function render() {
 const labels = (tree: import('react-test-renderer').ReactTestRenderer) =>
   tree.root.findAll((n) => (n.type as unknown) === 'TouchableOpacity' && !!n.props.style && !n.props.accessibilityLabel).map((n) => n.findAllByType('Text' as never)[0]?.props.children as string)
     // The effort pills are rows too: lower-case levels.
-    .filter((l) => l !== 'default' && !(contracts.AGENT_MODEL_CONFIG.claude.efforts as readonly string[]).includes(l));
+    .filter((l) => l !== 'default' && !/ hidden$/.test(l) && !(contracts.AGENT_MODEL_CONFIG.claude.efforts as readonly string[]).includes(l));
 const tool = (tree: import('react-test-renderer').ReactTestRenderer, label: string, index = 0) =>
   tree.root.findAll((n) => n.props.accessibilityLabel === label)[index]!;
+// The foot of the list: an eye and "N hidden".
+const hiddenToggle = (tree: import('react-test-renderer').ReactTestRenderer) => {
+  const found = tree.root.findAll((n) => (n.type as unknown) === 'TouchableOpacity' && /^\d+ hidden$/.test(texts(n).join('')));
+  if (!found[0]) throw new Error('no hidden toggle');
+  return found[0];
+};
+const texts = (n: import('react-test-renderer').ReactTestInstance) => n.findAllByType('Text' as never).map((t) => String(t.props.children).replace(/,/g, ''));
 const press = (el: { props: { onPress: () => void } }) => TestRenderer.act(() => { el.props.onPress(); });
 
 test('the pencil opens the arrangement controls, and star, hide and move write the preference', () => {
@@ -95,11 +102,30 @@ test('a hidden model leaves the list and comes back from the hidden count', () =
   st().setModelPreference('claude', { op: 'hide', key: 'fable' });
   const tree = render();
   expect(labels(tree)).toEqual(['Default', 'Opus', 'Sonnet', 'Haiku']);
-  press(tool(tree, 'Hidden models'));
+  press(hiddenToggle(tree));
   expect(JSON.stringify(tree.toJSON())).toContain('Fable');
   press(tool(tree, 'Arrange models'));
   press(tool(tree, 'Show'));
   expect(st().currentUser.model_preferences).toEqual({});
+});
+
+test('the hidden row says "N hidden", and a hidden row shows Show without arranging and keeps full colour', () => {
+  st().setModelPreference('claude', { op: 'hide', key: 'fable' });
+  st().setModelPreference('claude', { op: 'hide', key: 'haiku' });
+  const tree = render();
+  expect(texts(hiddenToggle(tree))).toEqual(['2 hidden']);
+  press(hiddenToggle(tree));
+  // Show is on the row with no pencil pressed, and pressing it writes the preference.
+  expect(tool(tree, 'Show', 0)).toBeDefined();
+  expect(tree.root.findAll((n) => n.props.accessibilityLabel === 'Show').length).toBe(2);
+  expect(JSON.stringify(tree.toJSON())).toContain('Fastest');
+  press(tool(tree, 'Show', 0));
+  expect(st().currentUser.model_preferences.claude.hidden.length).toBe(1);
+  // Nothing fades a hidden row: the row's style carries no opacity, and its hint is the listed rows' tone.
+  const flat = (style: unknown): Record<string, unknown> => Object.assign({}, ...[style].flat(3).filter(Boolean));
+  for (const n of tree.root.findAll((x) => (x.type as unknown) === 'TouchableOpacity' && !!x.props.style && texts(x).some((t) => t === 'Haiku' || t === 'Fable'))) {
+    expect(flat(n.props.style).opacity).toBeUndefined();
+  }
 });
 
 test('an arrow that would change nothing is off: at an end, and across the line under the starred models', () => {
@@ -124,14 +150,14 @@ test('a sheet opens plain: closing it leaves arranging and the hidden list', () 
   st().setModelPreference('claude', { op: 'hide', key: 'fable' });
   const tree = render();
   press(tool(tree, 'Arrange models'));
-  press(tool(tree, 'Hidden models'));
+  press(hiddenToggle(tree));
   expect(tree.root.findAll((n) => n.props.accessibilityLabel === 'Star').length).toBeGreaterThan(0);
   TestRenderer.act(() => setOpen(false));
   TestRenderer.act(() => setOpen(true));
   // No arrange controls, and the hidden model is not listed until the count is pressed again.
   expect(tree.root.findAll((n) => n.props.accessibilityLabel === 'Star').length).toBe(0);
   expect(JSON.stringify(tree.toJSON())).not.toContain('Fable');
-  press(tool(tree, 'Hidden models'));
+  press(hiddenToggle(tree));
   expect(JSON.stringify(tree.toJSON())).toContain('Fable');
 });
 

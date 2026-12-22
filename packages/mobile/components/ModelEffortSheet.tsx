@@ -120,14 +120,14 @@ export function ModelEffortSheet({
       })}
       {!profileScope?.profile && hidden.length > 0 && (
         <>
-          <TouchableOpacity style={styles.hiddenToggle} onPress={() => setShowHidden((v) => !v)} hitSlop={6} accessibilityLabel="Hidden models" accessibilityState={{ expanded: showHidden }}>
-            <Feather name="eye-off" size={13} color={Theme.textDim} />
-            <Text style={styles.hiddenCount}>{hidden.length}</Text>
+          <TouchableOpacity style={styles.hiddenToggle} onPress={() => setShowHidden((v) => !v)} hitSlop={6} accessibilityState={{ expanded: showHidden }}>
+            <Feather name="eye-off" size={13} color={Theme.textMuted} />
+            <Text style={styles.hiddenCount}>{hidden.length} hidden</Text>
           </TouchableOpacity>
           {(showHidden || manage) && hidden.map((m) => (
             <TouchableOpacity
               key={m.key}
-              style={[styles.modelRow, styles.hiddenRow]}
+              style={styles.modelRow}
               activeOpacity={0.6}
               disabled={manage}
               onPress={() => { if (m.key !== modelKey) pick({ model: m.key }); else onClose(); }}
@@ -136,8 +136,10 @@ export function ModelEffortSheet({
                 <Text style={[styles.modelLabel, m.key === modelKey && styles.modelLabelActive]}>{m.label}</Text>
                 {!!m.hint && !manage && <Text style={styles.modelHint}>{m.hint}</Text>}
               </View>
-              {manage ? <View style={styles.tools}><Tool name="eye" label="Show" onPress={() => prefs.hide(m.key, false)} /></View>
-                : m.key === modelKey && <FontAwesome name="check" size={13} color={Theme.cyan} />}
+              <View style={styles.tools}>
+                {!manage && m.key === modelKey && <FontAwesome name="check" size={13} color={Theme.cyan} />}
+                <Tool name="eye" label="Show" onPress={() => prefs.hide(m.key, false)} />
+              </View>
             </TouchableOpacity>
           ))}
         </>
@@ -198,10 +200,7 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   },
   hiddenCount: {
     fontSize: 12,
-    color: Theme.textDim,
-  },
-  hiddenRow: {
-    opacity: 0.6,
+    color: Theme.textMuted,
   },
   sectionLabel: {
     fontSize: 10,
