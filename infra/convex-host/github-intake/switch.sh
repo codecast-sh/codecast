@@ -2,13 +2,12 @@
 # Points Caddy at the intake, proves it through the public address, watches
 # what the backend stores, and puts the old Caddyfile back by itself if
 # anything is off. Run as root on the host:
-#   ./switch.sh <live Caddyfile> [new Caddyfile]
+#   ./switch.sh <live Caddyfile>
 # A wrong route can answer GitHub 200 and drop the delivery. Nothing afterwards
 # would show that, so every step here looks for where the delivery ended up.
 set -euo pipefail
 cd "$(dirname "$0")"
 LIVE=$1
-NEW=${2:-Caddyfile.new}
 CADDY=${CADDY_CONTAINER:-codecast-caddy}
 LOGTAIL=${LOGTAIL_CONTAINER:-convex-logtail-logtail-1}
 URL=${INTAKE_URL:-https://convex.codecast.sh/api/webhooks/github-app}
@@ -28,7 +27,7 @@ prove_intake() {
   local id answer
   id=$(ping_id); answer=$(ping "$id")
   for _ in 1 2 3 4 5 6 7 8 9 10; do
-    if docker compose logs --since 2m intake 2>&1 | grep -q "ping $id sent: ignored"; then return 0; fi
+    if docker compose logs --since 2m intake 2>&1 | grep "ping $id sent: ignored" >/dev/null; then return 0; fi
     sleep 1
   done
   echo "the ping did not go through the intake; the answer was '${answer:0:200}'"
@@ -65,7 +64,11 @@ restore() {
 }
 
 # ── Before touching anything ──
-if grep -q 3221 "$LIVE"; then echo "$LIVE already has the intake route"; exit 1; fi
+if grep -q github_app_deliveries "$LIVE"; then echo "$LIVE already has the intake route"; exit 1; fi
+NEW=$(mktemp)
+# From the live file as it is now, so whatever else was changed on the host stays.
+./add-route.sh "$LIVE" > "$NEW"
+chmod 644 "$NEW"
 docker cp "$NEW" "$CADDY:/tmp/Caddyfile.new"
 docker exec "$CADDY" caddy validate --adapter caddyfile --config /tmp/Caddyfile.new >/dev/null
 SIGNATURE=$(docker compose exec -T intake node -e 'process.stdout.write("sha256=" + require("crypto").createHmac("sha256", process.env.GITHUB_APP_WEBHOOK_SECRET).update("{}").digest("hex"))')

@@ -10,7 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { SECRET, until, withoutIntake } from "./standin.testkit.mjs";
+import { SECRET, until, withRoute, withoutRoute } from "./standin.testkit.mjs";
 
 const CADDY = process.env.CADDY_BIN ?? "caddy";
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -58,14 +58,14 @@ async function host({ breakCaddyfile = (s) => s, storedAfter = 60 } = {}) {
   await new Promise((done) => backend.listen(0, "127.0.0.1", done));
   const url = `http://127.0.0.1:${backend.address().port}`;
 
-  const real = (await fs.readFile(path.join(here, "Caddyfile.new"), "utf8"))
+  const ports = (config) => config
     .replace("	acme_dns cloudflare {env.CLOUDFLARE_API_TOKEN}", `	local_certs\n	skip_install_trust\n	http_port ${plain}\n	https_port ${site}`)
-    .replaceAll(":3210", `:${backend.address().port}`).replaceAll(":3220", `:${intake}`);
-  const old = withoutIntake(real);
-  assert.ok(!old.includes("3221"));
-  // The marker the script looks for stays in a comment; the port itself has to be free.
-  await fs.writeFile(path.join(W, "new"), "# 3221\n" + breakCaddyfile(real.replaceAll(":3221", `:${hop}`)));
+    .replaceAll(":3210", `:${backend.address().port}`).replaceAll(":3220", `:${intake}`).replaceAll(":3221", `:${hop}`);
+  // The host's file has a path that no file here has, and the switch must keep it.
+  const old = ports(withoutRoute(withRoute())).replace(" /cli/*\n", " /cli/* /added/on-the-host\n");
+  assert.ok(old.includes("/added/on-the-host") && !old.includes("github_app_deliveries"));
   await fs.writeFile(path.join(W, "live"), old);
+  for (const part of ["route.caddy", "hop.caddy"]) await fs.writeFile(path.join(W, part), breakCaddyfile(ports(await fs.readFile(path.join(here, part), "utf8"))));
   await fs.mkdir(path.join(W, "bin"));
   await fs.writeFile(path.join(W, "bin/docker"), DOCKER, { mode: 0o755 });
   await fs.writeFile(path.join(W, "start-intake"), `#!/bin/bash
@@ -75,7 +75,7 @@ echo $! > "$W/intake.pid"
   const env = {
     PATH: `${W}/bin:${process.env.PATH}`, HOME: W, W, CADDY_BIN: CADDY, BACKEND: url, SAMPLE_S: "1", SAMPLES: "3",
     INTAKE_URL: `https://convex.codecast.sh:${site}/api/webhooks/github-app`, INTAKE_RESOLVE: `convex.codecast.sh:${site}:127.0.0.1`,
-    INTAKE_HEALTH: `http://127.0.0.1:${intake}/healthz`, INTAKE_CURL_FLAGS: "-k",
+    INTAKE_HEALTH: `http://127.0.0.1:${intake}/healthz`, INTAKE_CURL_FLAGS: "-k", CADDY_PARTS: W,
   };
   const caddy = spawn(CADDY, ["run", "--config", path.join(W, "live"), "--adapter", "caddyfile"], { stdio: "ignore", env });
   await fs.writeFile(path.join(W, "caddy.pid"), String(caddy.pid));
@@ -88,7 +88,7 @@ echo $! > "$W/intake.pid"
   return {
     old, live: () => fs.readFile(path.join(W, "live"), "utf8"),
     start() {
-      const child = spawn(path.join(here, "switch.sh"), [path.join(W, "live"), path.join(W, "new")], { env });
+      const child = spawn(path.join(here, "switch.sh"), [path.join(W, "live")], { env });
       let output = "";
       const watch = (chunk) => { output += chunk; if (output.includes("before: ")) switched = true; };
       child.stdout.on("data", watch);
@@ -121,7 +121,8 @@ test("a good switch: proved both ways, watched, left in place", { skip }, () => 
   const { code, output } = await h.start().done;
   assert.equal(code, 0, output);
   assert.match(output, /before: 60 deliveries[\s\S]*went through the intake[\s\S]*backend's own route[\s\S]*sample 3 of 3: 60[\s\S]*SWITCHED/);
-  assert.match(await h.live(), /3221/);
+  assert.match(await h.live(), /handle @github_app_deliveries/);
+  assert.match(await h.live(), /\/added\/on-the-host/);
   // A second run changes nothing.
   const again = await h.start().done;
   assert.equal(again.code, 1);

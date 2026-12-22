@@ -1,5 +1,7 @@
 // A stand-in for the backend, and GitHub's side of a delivery, for the tests here.
+import { execFileSync } from "node:child_process";
 import { createHmac } from "node:crypto";
+import { readFileSync } from "node:fs";
 import http from "node:http";
 
 export const SECRET = "test-secret";
@@ -98,7 +100,8 @@ export async function until(check, what, ms = 15_000) {
   }
 }
 
-/** Caddyfile.new without its two intake parts: the Caddyfile the host runs until the switch. */
-export const withoutIntake = (config) => config
-  .replace(/\t# GitHub App webhooks go to[\s\S]*?(?=\t@http_actions)/, "")
-  .replace(/\n# The hop to the webhook intake[\s\S]*$/, "");
+const here = (file) => new URL(file, import.meta.url);
+/** The live Caddyfile with the intake's route, as switch.sh makes it. */
+export const withRoute = (live = here("../Caddyfile").pathname) => execFileSync(here("./add-route.sh").pathname, [live], { encoding: "utf8" });
+/** The Caddyfile the host runs until the switch. */
+export const withoutRoute = (config) => ["./route.caddy", "./hop.caddy"].reduce((left, part) => left.replace(readFileSync(here(part), "utf8"), ""), config);
