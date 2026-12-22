@@ -40,7 +40,6 @@
 .fo-stage[data-flash] > .fo-body > .fo-row .fo-name { background: color-mix(in srgb, var(--sol-blue) 22%, transparent); border-radius: 4px; box-shadow: 0 0 0 4px color-mix(in srgb, var(--sol-blue) 22%, transparent); }
 .fo-does { margin: 0; font-size: var(--lw-fs-sm); line-height: 1.5; color: var(--lw-ink-2); }
 
-.fo-tag { flex: none; font-size: var(--lw-fs-2xs); font-weight: 600; color: var(--lw-ink-3); padding: 0 6px; border-radius: 4px; background: var(--lw-card-2); }
 
 /* A session's prompt, section by section. */
 .fo-proc { counter-reset: fo-proc; display: flex; flex-direction: column; gap: 7px; margin-top: 2px; padding: 12px 14px; border-radius: 8px; background: var(--lw-card-2); }
@@ -139,3 +138,5 @@ button.fo-route-to:hover { text-decoration-color: var(--lw-ink-3); }
 .fo-helpers svg { width: 13px; height: 13px; color: var(--sol-blue); transform: translateY(2px); }
 @container (max-width: 560px) { .fo-meta { flex-basis: 100%; } .fo { padding-right: 12px; } }
 @media (max-width: 560px) { .fo-meta { flex-basis: 100%; } .fo { padding-right: 12px; } }
+.fo-way { font-weight: 500; color: var(--lw-ink-2); }
+.fo-loading { min-height: 60vh; }

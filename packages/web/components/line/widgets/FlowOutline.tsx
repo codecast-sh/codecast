@@ -24,7 +24,7 @@ const WHO: Record<OutlineWho, { icon: LucideIcon; word: string }> = {
 };
 
 /** The outline, with the graph a press away. `pool`: the flows a segment's purpose is looked up in. */
-export const FlowReader = memo(function FlowReader({ flow, pool, compact = false }: { flow: AppFlow; pool?: ReadonlyArray<AppFlow>; compact?: boolean }) {
+export const FlowReader = memo(function FlowReader({ flow, pool }: { flow: AppFlow; pool?: ReadonlyArray<AppFlow> }) {
   const t = useT();
   const [graph, setGraph] = useState(false);
   return (
@@ -33,7 +33,7 @@ export const FlowReader = memo(function FlowReader({ flow, pool, compact = false
         <button type="button" role="tab" aria-selected={!graph} onClick={() => setGraph(false)} data-flow-mode="outline">{t("Outline")}</button>
         <button type="button" role="tab" aria-selected={graph} onClick={() => setGraph(true)} data-flow-mode="graph">{t("Graph")}</button>
       </div>
-      {graph ? <div className="lw-flow flv-diagram"><FlowExplorer flow={flow} compact={compact} /></div> : <FlowOutlineView flow={flow} pool={pool} />}
+      {graph ? <div className="lw-flow flv-diagram"><FlowExplorer flow={flow} /></div> : <FlowOutlineView flow={flow} pool={pool} />}
     </div>
   );
 });
@@ -47,7 +47,9 @@ export function FlowOutlineView({ flow, pool }: { flow: AppFlow; pool?: Readonly
   const toggle = (id: string) => setOpen((cur) => (cur === id ? null : id));
   const stops = outline.ends;
   // With one stage there is nowhere else an end could come from.
-  const showFrom = outline.stages.length + outline.aside.length > 1;
+  const showFrom = outline.stages.length + outline.aside.length + outline.ways.length > 1;
+  // A shipped flow's words load once, on its first reading: painting before them would push the page down as they land.
+  if (!stations) return <div className="fo fo-loading" aria-busy="true" />;
   return (
     <div className="fo" data-flow-outline={flow.slug}>
       <ol className="fo-path">
@@ -70,6 +72,15 @@ export function FlowOutlineView({ flow, pool }: { flow: AppFlow; pool?: Readonly
           </ul>
         </section>
       ) : null}
+
+      {outline.ways.map((w) => (
+        <section key={w.when} className="fo-sec">
+          <h3 className="fo-h">{t("Another way through")}<span className="fo-way">{w.when}</span><span className="lw-num">{w.stages.length}</span></h3>
+          <ul className="fo-aside">
+            {w.stages.map((s) => <Stage key={s.id} stage={s} flow={flow} open={open} onToggle={toggle} />)}
+          </ul>
+        </section>
+      ))}
 
       {stops.length ? (
         <section className="fo-sec">
