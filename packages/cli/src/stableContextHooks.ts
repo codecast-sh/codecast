@@ -141,6 +141,8 @@ exec codecast stable-context${clientArg}
 }
 
 export const STABLE_FEED_HOOK = stableFeedHookScript("claude");
+export const STABLE_FEED_HOOK_CODEX = stableFeedHookScript("codex");
+export const STABLE_FEED_HOOK_CODEX_FILE = "stable-feed-codex.sh";
 
 export function installStableHook(): void {
   const home = process.env.HOME || "";
@@ -215,7 +217,7 @@ export function installStableHookCodex(): void {
 }
 
 export function removeStableHookCodex(): void {
-  removeCodexSessionStartHook(path.join(codecastHooksDir(), "stable-feed-codex.sh"), "stable-context");
+  removeCodexSessionStartHook(path.join(codecastHooksDir(), STABLE_FEED_HOOK_CODEX_FILE), "stable-context");
 }
 
 /** Register a SessionStart script in ~/.codex/hooks.json (written by

@@ -237,7 +237,7 @@ export const ALLOWED = new Map<string, Allowed>([
   ["lib/issueSyncDelegation.ts:maybeDelegate", tracker(1)],
   ["lib/mentionResolve.ts:resolveChatMentions", match(1)],
   ["lib/mentionResolve.ts:resolveMentions", match(1)],
-  ["lib/mentionResolve.ts:slackPersonForHandle", match(1)],
+  ["lib/mentionResolve.ts:slackPersonForHandle", match(5)],
   ["lib/modelLimitPins.ts:modelPinTarget", account(1)],
   ["lib/modelLimitPins.ts:pinModelLimitParks", account(2)],
   ["lib/optOutGroups.ts:accountKeys", server(1, "the keys a telemetry group counted a person by, matched on the server when their data is deleted")],
@@ -252,7 +252,7 @@ export const ALLOWED = new Map<string, Allowed>([
   ["lib/personalShares.ts:ensurePersonalShares", account(1)],
   ["lib/personalShares.ts:ownTokenEmails", account(2)],
   ["lib/poolLogins.ts:(top level)", account(12)], // the masking itself: a pooled copy's login and profile name in, the sharer's name out
-  ["lib/poolLogins.ts:poolMasks", account(11)], // reads the pooled copies of a viewer's machines and asks loginFor which logins the viewer may not read
+  ["lib/poolLogins.ts:poolMasks", account(10)], // reads the pooled copies of a viewer's machines and asks loginFor which logins the viewer may not read
   ["lib/recoveryPass.ts:recoveryTurns", account(3)], // kept on the owner's own recovery_passes row, which no query returns
   ["lib/replayIndex.ts:replayIndexFields", tracked(1)],
   ["lib/replayReads.ts:browseCore", tracked(5)],

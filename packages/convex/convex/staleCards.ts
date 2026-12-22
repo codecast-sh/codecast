@@ -86,6 +86,7 @@ function factsOf(d: Doc<"session_decisions">): CardFacts {
     status: d.status,
     question: d.question,
     context_md: d.context_md,
+    reask: d.reask,
     created_at: d.created_at,
     resolved_at: d.resolved_at,
     group: groupOf(d),

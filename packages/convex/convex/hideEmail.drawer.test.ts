@@ -4,7 +4,7 @@
 import { describe, expect, test } from "bun:test";
 import { api, internal } from "./_generated/api";
 import { hideWorld, MIA } from "./hideEmail.testkit";
-import { accountOfRunFor, poolMasks } from "./lib/poolLogins";
+import { accountOfRunFor, poolMasks, shareTail } from "./lib/poolLogins";
 import { trialQuota } from "./lineTrial";
 
 const NED = "ned.park@example.dev";
@@ -37,6 +37,9 @@ async function world(hide: boolean, opts: { second?: boolean; active?: "pool" | 
 }
 
 const textOf = (x: unknown) => JSON.stringify(x);
+// What a hider's share reads as: the sharer's name (here none, so Teammate) and a hash of the share's id.
+const login = (share: unknown) => `Teammate (${shareTail(String(share))})`;
+const prof = (share: unknown) => `pool-teammate-${shareTail(String(share))}`;
 
 for (const hide of [false, true]) {
   describe(`a pooled login on the machine of the person who draws on it, Mia ${hide ? "hides" : "shows"} her address`, () => {
@@ -48,10 +51,10 @@ for (const hide of [false, true]) {
       if (hide) {
         expect(textOf(answer)).not.toMatch(/mia\.cole/i);
         // one label per account, the same in each place, so the list still lines up
-        expect(copy.email).toBe("Teammate");
+        expect(copy.email).toBe(login(w.mine));
         expect(device.active_email).toBe(copy.email);
         expect(device.auto_switch_state.last_decision.target_email).toBe(copy.email);
-        expect(copy.name).toBe("pool-teammate");
+        expect(copy.name).toBe(prof(w.mine));
         expect(device.auto_switch_state.last_decision.target_name).toBe(copy.name);
       } else {
         expect(copy.email).toBe(MIA);
@@ -65,7 +68,7 @@ for (const hide of [false, true]) {
       const w = await world(hide);
       const hosts: any[] = await w.as(w.max).query(api.teamHosts.list, {});
       const me = hosts[0].members.find((m: any) => String(m.user_id) === String(w.max));
-      expect(me.claude_email).toBe(hide ? "Teammate" : MIA);
+      expect(me.claude_email).toBe(hide ? login(w.mine) : MIA);
       expect(textOf(hosts)).toEqual(hide ? expect.not.stringMatching(/mia\.cole/i) : expect.anything());
     });
 
@@ -75,7 +78,7 @@ for (const hide of [false, true]) {
         const project = await ctx.db.insert("projects", { title: "Trial", workspace: `team:${w.team}`, line_trial: { since: 1, by: w.max } } as any);
         return trialQuota(ctx as any, (await ctx.db.get(project)) as any, ["max-box"], ["claude"], Date.now(), w.max as any);
       });
-      expect(quota.account).toBe(hide ? "pool-teammate" : "pool-mia.cole");
+      expect(quota.account).toBe(hide ? prof(w.mine) : "pool-mia.cole");
     });
 
     test("the ask-first notice stores no address and no profile name of hers", async () => {
@@ -99,8 +102,8 @@ for (const hide of [false, true]) {
     test("a sign-in again answers with her name, and the switch sent back by that name reaches the real copy", async () => {
       const w = await world(hide);
       const flow: any = await w.as(w.max).mutation(api.accountSwitch.requestLoginFlow, { device_id: "max-box" });
-      expect(flow.email).toBe(hide ? "Teammate" : MIA);
-      const sent: any = await w.as(w.max).mutation(api.accountSwitch.requestAccountSwitch, { email: hide ? "Teammate" : MIA, device_id: "max-box", continue_blocked: false }).catch((e: any) => ({ error: String(e) }));
+      expect(flow.email).toBe(hide ? login(w.mine) : MIA);
+      const sent: any = await w.as(w.max).mutation(api.accountSwitch.requestAccountSwitch, { email: hide ? login(w.mine) : MIA, device_id: "max-box", continue_blocked: false }).catch((e: any) => ({ error: String(e) }));
       const stored = await w.t.run(async (ctx) => JSON.stringify((await ctx.db.query("daemon_commands").collect()).map((c: any) => c.args)));
       expect(sent.error ?? "").not.toMatch(/saved/);
       expect(stored).toMatch(/mia\.cole/i); // the daemon is told the real login

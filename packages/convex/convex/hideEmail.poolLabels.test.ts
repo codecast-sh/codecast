@@ -5,13 +5,16 @@
 import { describe, expect, test } from "bun:test";
 import { api } from "./_generated/api";
 import { hideWorld, MIA } from "./hideEmail.testkit";
-import { accountOfRunFor, ownerPinOverlay, poolMasks } from "./lib/poolLogins";
+import { accountOfRunFor, ownerPinOverlay, poolMasks, REMOVED_SHARE, shareTail } from "./lib/poolLogins";
 import { makeMemoGet, stampInboxViewerFields } from "./conversations";
 import { readRangePage } from "./syncLog";
 
 const LEAK = /mia\.cole|mia-2/i;
 const MAXE = "max.viewer@example.dev";
-type Extra = { name?: string; email: string; hide: boolean; copy: string; box?: string };
+type Extra = { name?: string; email: string; hide: boolean; copy: string | ((main: string) => string); box?: string };
+// The labels a hider's share reads as: the sharer's name and the end of the share's id, never a position.
+const login = (id: unknown, name = "Teammate") => `${name} (${shareTail(String(id))})`;
+const prof = (id: unknown, name = "teammate", ordinal = 1) => `pool-${name}-${shareTail(String(id))}${ordinal > 1 ? `-${ordinal}` : ""}`;
 
 async function world(o: { miaPatch?: any; shareEmail?: string; copyName?: string; extra?: Extra[]; miaBox?: string; state?: any; spent?: boolean } = {}) {
   const w = await hideWorld(true);
@@ -25,17 +28,19 @@ async function world(o: { miaPatch?: any; shareEmail?: string; copyName?: string
     const usage = (p = 10) => ({ fetched_at: now - 1000, session: { percent: p, resets_at: now + 3_600_000 }, weekly: { percent: 41, resets_at: now + 86_400_000 } });
     const own = () => ({ name: "own", email: MAXE, token: { expires_at: now + 1e9 }, usage: usage() });
     const boxes: Record<string, any[]> = { "max-box": [own()], "max-mac": [own()] };
+    const extraShares: string[] = [];
     boxes[o.miaBox ?? "max-box"].push({ name: o.copyName ?? "pool-mia.cole", email: shareEmail, pool_share_id: String(share), token: { expires_at: now + 1e9 }, usage: usage(o.spent ? 100 : 10) });
     for (const x of o.extra ?? []) {
       const u = await ctx.db.insert("users", { email: x.email, name: x.name, ...(x.hide ? { hide_email: true } : {}) } as any);
       await ctx.db.insert("team_memberships", { user_id: u, team_id: w.team, role: "member", joined_at: 1, visibility: "full" } as any);
       const s = await ctx.db.insert("account_shares", { user_id: u, provider: "claude", email: x.email, holder_device_id: x.email, team_id: w.team, shared_at: 2 } as any);
-      boxes[x.box ?? "max-box"].push({ name: x.copy, email: x.email, pool_share_id: String(s), token: { expires_at: now + 1e9 }, usage: usage() });
+      extraShares.push(String(s));
+      boxes[x.box ?? "max-box"].push({ name: typeof x.copy === "function" ? x.copy(String(share)) : x.copy, email: x.email, pool_share_id: String(s), token: { expires_at: now + 1e9 }, usage: usage() });
     }
     for (const id of ["max-mac", "max-box"]) {
       await ctx.db.insert("devices", { user_id: w.max, device_id: id, label: id, last_seen: now, provider_key_pubkey: "pk", cc_accounts: { active_email: id === "max-box" ? shareEmail : MAXE, active_since: now - 1000, profiles: boxes[id] }, ...(id === "max-box" ? { cc_auto_switch_state: o.state } : {}) } as any);
     }
-    return { share };
+    return { share, extraShares };
   });
   return { ...w, ...ids };
 }
@@ -52,7 +57,7 @@ describe("a share that is gone while its copy is still on a machine", () => {
     await w.t.run(async (c: any) => c.db.delete(w.share));
     const [a, h] = [await list(w), await hosts(w)];
     expect(JSON.stringify([a, h])).not.toMatch(LEAK);
-    expect(a.devices.find((d: any) => d.device_id === "max-box").active_email).toBe("a removed shared account");
+    expect(a.devices.find((d: any) => d.device_id === "max-box").active_email).toBe(`${REMOVED_SHARE} (${shareTail(String(w.share))})`);
   });
   test("the sharer's own un-share leaves nothing readable", async () => {
     const w = await world();
@@ -68,7 +73,7 @@ describe("what a copy's recorded state says", () => {
     const w = await world({ state: { last_action: "switch:pool-mia.cole", last_action_at: Date.now() } });
     const a: any = await list(w);
     expect(JSON.stringify(a)).not.toMatch(LEAK);
-    expect(a.devices.find((d: any) => d.device_id === "max-box").auto_switch_state.last_action).toBe("switch:pool-teammate");
+    expect(a.devices.find((d: any) => d.device_id === "max-box").auto_switch_state.last_action).toBe(`switch:${prof(w.share)}`);
   });
   test("a token flow and a sign-in flow name the label, and so does the reason they quote", async () => {
     const w = await world();
@@ -78,18 +83,18 @@ describe("what a copy's recorded state says", () => {
     });
     const a: any = await list(w);
     expect(JSON.stringify(a)).not.toMatch(LEAK);
-    expect(a.devices.find((d: any) => d.device_id === "max-box").mint_flow.profile).toBe("pool-teammate");
+    expect(a.devices.find((d: any) => d.device_id === "max-box").mint_flow.profile).toBe(prof(w.share));
   });
   test("the account a review ran under, for the person whose machine ran it", async () => {
     const w = await world();
     const r = await w.t.run(async (c: any) => (await accountOfRunFor(c, w.max as any))({ account: "pool-mia.cole", claim_device: "max-box" }));
-    expect(r).toBe("pool-teammate");
-    expect(await w.t.run(async (c: any) => (await accountOfRunFor(c, w.max as any))({ account: MIA, claim_device: "max-box" }))).toBe("Teammate");
+    expect(r).toBe(prof(w.share));
+    expect(await w.t.run(async (c: any) => (await accountOfRunFor(c, w.max as any))({ account: MIA, claim_device: "max-box" }))).toBe(login(w.share));
   });
   test("a session's pin reads as the label on the owner's own read", async () => {
     const w = await world();
     const o: any = await w.t.run(async (c: any) => ownerPinOverlay(c, { user_id: w.max, cc_account: "pool-mia.cole", cc_account_model_pin: { profile: "pool-mia.cole" } }, w.max));
-    expect(o).toEqual({ cc_account: "pool-teammate", cc_account_model_pin: { profile: "pool-teammate" } });
+    expect(o).toEqual({ cc_account: prof(w.share), cc_account_model_pin: { profile: prof(w.share) } });
     expect(await w.t.run(async (c: any) => ownerPinOverlay(c, { user_id: w.max, cc_account: "pool-mia.cole" }, w.mia))).toEqual({});
   });
   test("the owner's conversation reads and the sync log carry the label, and only the owner's", async () => {
@@ -98,27 +103,27 @@ describe("what a copy's recorded state says", () => {
     for (const name of ["getConversation", "getConversationWithMeta"] as const) {
       const r: any = await w.as(w.max).query((api as any).conversations[name], { conversation_id: conv });
       expect(JSON.stringify(r)).not.toMatch(LEAK);
-      expect(r.cc_account).toBe("pool-teammate");
+      expect(r.cc_account).toBe(prof(w.share));
     }
     const full: any = await w.as(w.max).query(api.conversations.getConversationPublic, { conversation_id: conv });
     expect(JSON.stringify(full)).not.toMatch(LEAK);
-    expect(full.conversation.cc_account).toBe("pool-teammate");
+    expect(full.conversation.cc_account).toBe(prof(w.share));
     const owner = `user:${w.max}`;
     await w.t.run((c: any) => c.db.insert("sync_actions", { scope_key: owner, position: 1, entity_type: "conversations", entity_id: String(conv), op: "upsert", ts: 1, patch: { cc_account: "pool-mia.cole", cc_account_model_pin: { profile: "pool-mia.cole", until: 5 } }, access_owner: String(w.max), access_key: owner } as any));
     const page: any = await w.t.run((c: any) => readRangePage(c.db, owner as any, 0, 10, { userId: String(w.max), heldKeys: new Set([owner]) }, { cargo: true }));
     expect(JSON.stringify(page)).not.toMatch(LEAK);
-    expect(page.actions[0].patch).toMatchObject({ cc_account: "pool-teammate", cc_account_model_pin: { profile: "pool-teammate", until: 5 } });
+    expect(page.actions[0].patch).toMatchObject({ cc_account: prof(w.share), cc_account_model_pin: { profile: prof(w.share), until: 5 } });
   });
   test("an inbox row of the owner's session carries the label", async () => {
     const w = await world();
     const row: any = {};
     await w.t.run(async (ctx: any) => { await stampInboxViewerFields(row, { user_id: w.max, owner_user_id: w.max, cc_account: "pool-mia.cole" }, w.max, null, makeMemoGet(ctx)); });
-    expect(row.cc_account).toBe("pool-teammate");
+    expect(row.cc_account).toBe(prof(w.share));
   });
   test("a refusal that a copy has no room names the label", async () => {
     const w = await world({ spent: true });
-    const r = String(await w.as(w.max).mutation(api.accountSwitch.requestAccountSwitch, { email: "Teammate", device_id: "max-box", refuse_spent: true, dry_run: true }).catch((e: any) => e.message ?? e));
-    expect(r).toMatch(/Teammate has no room/);
+    const r = String(await w.as(w.max).mutation(api.accountSwitch.requestAccountSwitch, { email: login(w.share), device_id: "max-box", refuse_spent: true, dry_run: true }).catch((e: any) => e.message ?? e));
+    expect(r).toContain(`${login(w.share)} has no room`);
     expect(r).not.toMatch(LEAK);
   });
 });
@@ -140,32 +145,32 @@ describe("the label is stable between what is listed and what is pressed", () =>
   test("two sharers called Sam stay two accounts, and the sign-in sent back by the listed name reaches the right copy", async () => {
     const w = await world({ miaPatch: { name: "Sam" }, miaBox: "max-mac", extra: [SAM] });
     const p = pooled(await list(w))[0];
-    expect(p.name).not.toBe("pool-sam.b");
+    expect(p.name).toBe(prof(w.extraShares[0], "sam"));
     await w.as(w.max).mutation(api.accountSwitch.requestLoginFlow, { device_id: "max-box", profile: p.name });
     expect(await sent(w)).toMatch(/"profile":"pool-sam\.b"/);
   });
   test("the team machine offers each pooled account once, and the one it offers switches to the right copy", async () => {
     const w = await world({ miaPatch: { name: "Sam" }, miaBox: "max-mac", extra: [SAM] });
     const h = mine(await hosts(w), w);
-    expect(h.pool_accounts).toEqual(["Sam 2"]);
+    expect(h.pool_accounts).toEqual([login(w.extraShares[0], "Sam")]);
     await w.as(w.max).mutation(api.accountSwitch.requestAccountSwitch, { device_id: "max-box", email: h.pool_accounts[0], continue_blocked: false });
     expect(await sent(w)).toMatch(/"profile":"pool-sam\.b"/);
   });
   test("both on one machine are two rows", async () => {
     const w = await world({ miaPatch: { name: "Sam" }, extra: [SAM] });
-    expect(mine(await hosts(w), w).pool_accounts).toEqual(["Sam", "Sam 2"]);
+    expect(mine(await hosts(w), w).pool_accounts).toEqual([login(w.share, "Sam"), login(w.extraShares[0], "Sam")].sort());
   });
   test("a label that is another profile's real name goes to that profile, and the shown label goes to its copy", async () => {
-    const w = await world({ miaPatch: { name: "Mia" }, extra: [{ name: "Mia Zed", email: "mia@example.dev", hide: false, copy: "pool-mia" }] });
+    const w = await world({ miaPatch: { name: "Mia" }, extra: [{ name: "Mia Zed", email: "mia@example.dev", hide: false, copy: (main) => prof(main, "mia") }] });
     const ps = pooled(await list(w));
     const zed = ps.find((p: any) => p.email === "mia@example.dev");
     const mia = ps.find((p: any) => p.email !== "mia@example.dev");
-    expect(zed.name).toBe("pool-mia");
-    expect(mia.name).not.toBe("pool-mia");
+    expect(zed.name).toBe(prof(w.share, "mia"));
+    expect(mia.name).not.toBe(prof(w.share, "mia"));
     await w.as(w.max).mutation(api.accountSwitch.requestAccountSwitch, { device_id: "max-box", profile: zed.name, continue_blocked: false });
     await w.as(w.max).mutation(api.accountSwitch.requestAccountSwitch, { device_id: "max-box", profile: mia.name, continue_blocked: false });
     const s = await sent(w);
-    expect(s).toMatch(/"profile":"pool-mia"/);
+    expect(s).toContain(`"profile":"${prof(w.share, "mia")}"`);
     expect(s).toMatch(/"profile":"pool-mia\.cole"/);
   });
   test("a person really called Sam 2 does not take the label of the second Sam", async () => {
@@ -175,9 +180,9 @@ describe("the label is stable between what is listed and what is pressed", () =>
     expect(new Set(ps.map((p: any) => p.name)).size).toBe(3);
   });
   test("a real local name wins over a label that spells the same", async () => {
-    const w = await world({ copyName: "pool-teammate-2", extra: [{ email: "ned.park@example.dev", hide: true, copy: "pool-teammate" }] });
-    await w.as(w.max).mutation(api.accountSwitch.requestAccountSwitch, { device_id: "max-box", profile: "pool-teammate", continue_blocked: false });
-    expect(await sent(w)).toMatch(/"profile":"pool-teammate"/);
+    const w = await world({ extra: [{ email: "ned.park@example.dev", hide: true, copy: (main) => prof(main) }] });
+    await w.as(w.max).mutation(api.accountSwitch.requestAccountSwitch, { device_id: "max-box", profile: prof(w.share), continue_blocked: false });
+    expect(await sent(w)).toContain(`"profile":"${prof(w.share)}"`);
   });
   test("a token mint, a sign-in and a removal by the listed name reach the stored one", async () => {
     const w = await world();
@@ -199,14 +204,71 @@ describe("the label is stable between what is listed and what is pressed", () =>
     const w = await world();
     const [direct, byDevice, ambiguous] = await w.t.run(async (c: any) => {
       const masks = await poolMasks(c, w.max as any);
-      const second = [...(masks as any).nameRaw.get("pool-teammate")!.entries()];
-      (masks as any).nameRaw.get("pool-teammate").set("max-mac", "pool-other");
+      const label = prof(w.share);
+      const second = [...(masks as any).nameRaw.get(label)!.entries()];
+      (masks as any).nameRaw.get(label).set("max-mac", "pool-other");
       let refused = "";
-      try { masks.unName("pool-teammate"); } catch (e: any) { refused = e.message; }
-      return [masks.unName("pool-teammate", "max-box"), second.length, refused];
+      try { masks.unName(label); } catch (e: any) { refused = e.message; }
+      return [masks.unName(label, "max-box"), second.length, refused];
     });
     expect(direct).toBe("pool-mia.cole");
     expect(byDevice).toBe(1);
     expect(ambiguous).toMatch(/no longer stands for one/);
+  });
+});
+
+describe("a label belongs to one share", () => {
+  const MIA2 = { name: "Mia", email: "mia.two@example.dev", hide: true, copy: "pool-mia.two" };
+  test("un-sharing one of two accounts leaves the other's label where it was, and the old label reaches nothing", async () => {
+    const w = await world({ miaPatch: { name: "Mia" }, extra: [MIA2] });
+    const before = pooled(await list(w)).map((p: any) => p.name).sort();
+    expect(before).toEqual([prof(w.share, "mia"), prof(w.extraShares[0], "mia")].sort());
+    await w.t.run((c: any) => c.db.delete(w.share));
+    const after = pooled(await list(w)).map((p: any) => p.name);
+    expect(after).toContain(prof(w.extraShares[0], "mia"));
+    expect(after).not.toContain(prof(w.share, "mia"));
+    const pressed = await w.as(w.max).mutation(api.accountSwitch.requestAccountSwitch, { profile: prof(w.share, "mia"), device_id: "max-box", continue_blocked: false } as any).then(() => "sent", (e: any) => String(e.message));
+    expect(await sent(w)).not.toMatch(/pool-mia\.two/);
+    expect(pressed).not.toBe("sent");
+  });
+  test("a label is the sharer's name and a hash of the share, whoever else shares", async () => {
+    const alone = await world({ miaPatch: { name: "Mia" } });
+    expect(pooled(await list(alone))[0].name).toBe(prof(alone.share, "mia"));
+    expect(pooled(await list(alone))[0].email).toBe(login(alone.share, "Mia"));
+    expect(login(alone.share, "Mia")).toMatch(/^Mia \([a-z0-9]{6}\)$/);
+  });
+});
+
+describe("the model pin and everything it remembers", () => {
+  const pin = (w: any) => ({ family: "fable", profile: "pool-mia.cole", at: 1, tried: [{ profile: "pool-mia.cole", at: 1 }, { profile: "own", at: 2 }] });
+  test("tried profiles read as labels on the owner's reads, the sync log and the overlay", async () => {
+    const w = await world();
+    const o: any = await w.t.run(async (c: any) => ownerPinOverlay(c, { user_id: w.max, cc_account: "pool-mia.cole", cc_account_model_pin: pin(w) }, w.max));
+    expect(o.cc_account_model_pin).toEqual({ family: "fable", profile: prof(w.share), at: 1, tried: [{ profile: prof(w.share), at: 1 }, { profile: "own", at: 2 }] });
+    const conv = await w.t.run((c: any) => c.db.insert("conversations", { user_id: w.max, team_id: w.team, session_id: "sp", short_id: "pinsess", started_at: 1, updated_at: 1, message_count: 1, is_private: false, team_visibility: "full", status: "active", agent_type: "claude_code", cc_account: "pool-mia.cole", cc_account_model_pin: pin(w), workspace: `team:${w.team}` } as any));
+    for (const name of ["getConversation", "getConversationWithMeta"] as const) {
+      const r: any = await w.as(w.max).query((api as any).conversations[name], { conversation_id: conv });
+      expect(JSON.stringify(r)).not.toMatch(LEAK);
+      expect(r.cc_account_model_pin.tried[0].profile).toBe(prof(w.share));
+    }
+    const owner = `user:${w.max}`;
+    await w.t.run((c: any) => c.db.insert("sync_actions", { scope_key: owner, position: 1, entity_type: "conversations", entity_id: String(conv), op: "upsert", ts: 1, patch: { cc_account_model_pin: pin(w) }, access_owner: String(w.max), access_key: owner } as any));
+    const page: any = await w.t.run((c: any) => readRangePage(c.db, owner as any, 0, 10, { userId: String(w.max), heldKeys: new Set([owner]) }, { cargo: true }));
+    expect(JSON.stringify(page)).not.toMatch(LEAK);
+    expect(page.actions[0].patch.cc_account_model_pin.tried[0].profile).toBe(prof(w.share));
+  });
+  test("a session on a profile that is no pooled copy reads no device, membership or share", async () => {
+    const w = await world();
+    const reads = async (account: string, held?: any) => w.t.run(async (c: any) => {
+      const seen: Record<string, number> = {};
+      const db = new Proxy(c.db, { get: (o: any, k: string) => k === "query" ? (t: string) => { seen[t] = (seen[t] ?? 0) + 1; return o.query(t); } : typeof o[k] === "function" ? o[k].bind(o) : o[k] });
+      await ownerPinOverlay({ db }, { user_id: w.max, cc_account: account, ...(held ? { cc_account_model_pin: held } : {}) }, w.max);
+      return seen;
+    });
+    expect(await reads("own")).toEqual({});
+    expect(await reads("own", { family: "fable", profile: "own", at: 1, tried: [{ profile: "work", at: 1 }] })).toEqual({});
+    const pooledRead = await reads("own", { family: "fable", profile: "own", at: 1, tried: [{ profile: "pool-mia.cole", at: 1 }] });
+    expect(pooledRead.devices).toBe(1);
+    expect((await reads("pool-mia.cole")).account_shares).toBeGreaterThan(0);
   });
 });

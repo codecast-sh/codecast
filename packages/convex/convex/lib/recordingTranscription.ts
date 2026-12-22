@@ -88,6 +88,7 @@ export async function transcribeAudio(
   audio: Blob,
   filename: string,
   fallbackDurationMs: number,
+  language?: string,
 ): Promise<RecordingSegment[]> {
   if (!process.env.OPENAI_API_KEY) throw new Error("OPENAI_API_KEY is not set");
   const refusal = await openaiRefusal(gate);
@@ -103,6 +104,7 @@ export async function transcribeAudio(
   }
   const form = new FormData();
   form.append("file", audio, filename);
+  if (language) form.append("language", language);
   form.append("model", RECORDING_TRANSCRIBE_MODEL);
   form.append("response_format", "verbose_json");
   const resp = await openaiFetch(gate, "/v1/audio/transcriptions", { method: "POST", body: form });

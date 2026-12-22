@@ -90,6 +90,12 @@ export const recordStaffRun = internalMutation({
     } catch {
       parsed = args.args_json;
     }
+    // A storage UUID is a public read link. Keep the audit event without
+    // putting those links in detail or repeat_key, even for malformed input.
+    if (/(^|\/)images(?:\.[jt]s)?:(removeLegacy|removeReferenced)$/.test(args.fn)) {
+      const input = parsed as { uuids?: unknown; dryRun?: unknown } | null;
+      parsed = { count: Array.isArray(input?.uuids) ? input.uuids.length : null, dryRun: input?.dryRun !== false };
+    }
     return recordStaffRead(ctx, { actor: args.actor, fn: args.fn, args: parsed });
   },
 });

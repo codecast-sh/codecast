@@ -71,17 +71,20 @@ export function memberHandle(member: HandleMember): string | null {
   return member.github_username?.toLowerCase() || (member.hide_email ? hiddenHandle(member) : emailLocalHandle(member.email ?? undefined));
 }
 
-/** One handle read against one roster, to at most one member: a GitHub login
- *  first, then an email local part, then the end of the id of a person who
- *  hides their address and has no login, then a bot's name, and only when
- *  exactly one member matches at that level. An ambiguous handle resolves to
- *  nobody rather than to a guess. */
+/** One handle read against one roster, to at most one member: the whole hidden
+ *  handle of a person who hides their address (it holds the end of their id, so
+ *  nobody else's login or address can spell it by chance), then a GitHub login,
+ *  then an email local part, then only the end of the id of such a person (their
+ *  name changed), then a bot's name, and only when exactly one member matches at
+ *  that level. An ambiguous handle resolves to nobody rather than to a guess. */
 export function matchHandle<T extends HandleMember>(roster: readonly T[], rawHandle: string): T | null {
   const handle = rawHandle.replace(/^@/, "").toLowerCase();
-  const byGithub = roster.filter((u) => !u.is_bot && u.github_username?.toLowerCase() === handle);
-  const byEmail = roster.filter((u) => !u.is_bot && !u.hide_email && emailLocalHandle(u.email ?? undefined) === handle);
   const suffix = /-([a-z0-9]{6})$/.exec(handle)?.[1];
   const byHidden = suffix ? roster.filter((u) => !u.is_bot && !!u.hide_email && !u.github_username && idTail(u._id) === suffix) : [];
+  const exact = byHidden.filter((u) => hiddenHandle(u) === handle);
+  if (exact.length) return exact.length === 1 && byHidden.length === 1 ? exact[0] : null;
+  const byGithub = roster.filter((u) => !u.is_bot && u.github_username?.toLowerCase() === handle);
+  const byEmail = roster.filter((u) => !u.is_bot && !u.hide_email && emailLocalHandle(u.email ?? undefined) === handle);
   const byBot = roster.filter((u) => u.is_bot && botHandle(u.name ?? undefined) === handle);
   return byGithub.length === 1 ? byGithub[0]
     : byGithub.length === 0 && byEmail.length === 1 ? byEmail[0]

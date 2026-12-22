@@ -15,7 +15,7 @@ import { probeDaemonPid, readDaemonPid } from "./daemonPid.js";
 import type { GroupDeps } from "./commandGroups.js";
 import { activateGroup, groupTokenInArgv, registerGroupStubs } from "./commandGroupActivation.js";
 import { repoRootFor } from "./gitPlane.js";
-import { scrubAgentEnv } from "./agentEnv.js";
+import { osUserName, scrubAgentEnv } from "./agentEnv.js";
 import { CODECAST_HOOK_SCRIPTS, CODECAST_SKILL_NAMES, ORCH_AGENT_FILES, ORCH_MARKER, ORCH_SKILL_REL } from "./codecastOwned.js";
 import { isOlderBackendRefusal } from "./castApi.js";
 import type { LoopFreezeState } from "./loopFreezeState.js";
@@ -126,7 +126,7 @@ import {
   noTeamMessage,
   type Workspace,
 } from "./resolveWorkspace.js";
-import { listProfiles, saveProfile, verifyActiveIdentity, switchFleetTo, launchProfileName, deleteProfile, getAccountsHeartbeatPayload, CcAccountError, accountLaunchInfo, accountTokenInfo, writeAccountToken, removeAccountToken, ensureProfileStore, profileStoreDir, adoptProfileStoreCredential, auditProfileIdentities, repairProfileIdentities, credentialHealth, readActiveCredential, type ProfileAudit } from "./ccAccounts.js";
+import { listProfiles, saveProfile, verifyActiveIdentity, switchFleetTo, launchProfileName, deleteProfile, getAccountsHeartbeatPayload, CcAccountError, accountLaunchInfo, accountTokenInfo, writeAccountToken, removeAccountToken, ensureProfileStore, profileStoreDir, adoptProfileStoreCredential, auditProfileIdentities, repairProfileIdentities, credentialHealth, readActiveCredential, type ProfileAudit } from "./ccAccounts.js"; import { poolShown } from "./poolDisplay.js";
 import { buildAllProviderUsage, buildUsageReport, loadUsageProfiles, renderAccountUsage, renderUsageReport, mountUsageSubcommands, withOtherProviders } from "./usageCommand.js";
 import { recoveryModeOf, titleLine, type RecoveryMode } from "@codecast/shared/contracts";
 import { TRIGGER_PRECHECK_MODES, triggerPrecheckMode, type TriggerPrecheckMode } from "@codecast/shared/contracts";
@@ -164,7 +164,7 @@ import { expandCommandStdinDashes, readStdinBody, rejectBareDash, stdinText } fr
 import { registerDocDraftingCommands } from "./docDraftingCommand.js";
 import { briefKey, docKey, docReadBase, latestDocReadBase, noteDocRevisions, planKey } from "./docReads.js";
 import { commandTree, didYouMean, listDescription, nearMatches, unknownCommandNextStep } from "./commandSuggestion.js";
-import { choiceOption, countOption, exitNotFound, idKindOf, nonNegativeCountOption, notFoundLine, stateOption, unknownActionError, wrongKindIdError, withSessionIdHint, SESSION_ID_HINT, DATE_FORMS } from "./argChecks.js";
+import { choiceOption, countOption, countOrDateOption, exitNotFound, idKindOf, nonNegativeCountOption, notFoundLine, searchWindow, stateOption, unknownActionError, wrongKindIdError, withSessionIdHint, SESSION_ID_HINT, DATE_FORMS } from "./argChecks.js";
 import { requireDestructiveConfirm } from "./destructiveCommands.js";
 import { setPosition } from "./positionTracker.js";
 import { isEncryptedToken, TokenDecryptError } from "./tokenEncryption.js";
@@ -2475,6 +2475,8 @@ async function refreshEnabledSnippets(config: Record<string, any>): Promise<void
   if (config.orch_enabled) await installOrchestration(true);
   if (config.skills_enabled) await installSkillsSnippet(true);
   await syncHooks(config);
+  // Last: it trusts codecast's Codex hooks as they now stand on disk.
+  await import("./codexHookTrust.js").then((m) => m.syncCodexHookTrust(os.homedir())).catch((err) => console.error(`codex hook trust: ${err instanceof Error ? err.message : String(err)}`));
 }
 
 function uninstallOrchestration(): void {
@@ -4383,7 +4385,7 @@ accountsCmd
       const profiles = listProfiles();
       if (options.json) {
         const launch = launchProfileName();
-        console.log(JSON.stringify(profiles.map((p) => ({ ...p, active: launch ? p.name === launch : p.active })), null, 2));
+        console.log(JSON.stringify(profiles.map((p) => ({ ...p, ...poolShown(p), ...(p.pool_share_id && { pool_contributor: undefined }), active: launch ? p.name === launch : p.active })), null, 2));
         return;
       }
       if (profiles.length === 0) {
@@ -4427,7 +4429,7 @@ accountsCmd
               ? (launch.expires_at <= Date.now() ? ` ${c.yellow}· refresh lifetime over — cast accounts signin ${p.name}${c.reset}` : ` ${c.dim}· sessions${c.reset}`)
               : "";
         const reserved = p.reserved_for ? ` ${c.dim}· reserved for ${p.reserved_for}, never an auto-switch target${c.reset}` : "";
-        console.log(`${mark} ${c.cyan}${p.name}${c.reset} ${p.email ?? ""}${tier}${tokenNote}${reserved}${roleNote}`);
+        console.log(`${mark} ${c.cyan}${poolShown(p).name}${c.reset} ${poolShown(p).email ?? ""}${tier}${tokenNote}${reserved}${roleNote}`);
       }
     } catch (err) {
       console.error(err instanceof Error ? err.message : String(err));
@@ -4525,7 +4527,7 @@ accountsCmd
   .action(async (name: string) => {
     try {
       const meta = await deleteProfile(name);
-      console.log(`${c.green}✓${c.reset} removed ${c.cyan}${name}${c.reset}${meta.email ? ` (${meta.email})` : ""}`);
+      console.log(`${c.green}✓${c.reset} removed ${c.cyan}${name}${c.reset}${poolShown({ ...meta, name }).email ? ` (${poolShown({ ...meta, name }).email})` : ""}`);
       console.log(`${c.dim}  log into that account again anytime to re-enroll it${c.reset}`);
     } catch (err) {
       console.error(err instanceof CcAccountError ? err.message : String(err));
@@ -7023,8 +7025,8 @@ program
   .option("-e, --end <date>", "End date/time")
   .option("-n, --limit <n>", "Results per page", countOption, 10)
   .option("-p, --page <n>", "Page number", countOption, 1)
-  .option("-A, --after <n>", "Show N messages after each match", nonNegativeCountOption, 0)
-  .option("-B, --before <n>", "Show N messages before each match", nonNegativeCountOption, 0)
+  .option("-A, --after <n>", "Show N messages after each match; a date (7d) searches from then, like after:", countOrDateOption, 0)
+  .option("-B, --before <n>", "Show N messages before each match; a date searches up to then, like before:", countOrDateOption, 0)
   .option("-C, --context <n>", "Show N messages before and after each match", nonNegativeCountOption)
   .option("-l, --sessions", "One line per session: its id, how many messages matched, title, age, project")
   .option("--json", "Machine-readable output: {total_matches, partial?: {words, missing_everywhere}, excluded_self?: {id, sessions}, conversations: [{id, title, message_count, updated_at, project_path, commits?, prs?, failed_tools?, missing_terms?, matches: [{role, content, message_id}]}]}")
@@ -7035,6 +7037,7 @@ program
       process.exit(1);
     }
 
+    Object.assign(options, searchWindow(options));
     const contextBefore: number = options.context ?? options.before;
     const contextAfter: number = options.context ?? options.after;
     const limit: number = options.limit;
@@ -8459,8 +8462,8 @@ async function convertAndLaunch(
   console.log(`  ${data.messages.length} messages exported`);
 
   if (targetAgent === "codex") {
-    const { jsonl, sessionId } = generateCodexJsonl(data);
-    writeCodexSession(jsonl, sessionId, "cc-import");
+    const { jsonl, sessionId } = generateCodexJsonl(data, { modelProvider: await (await import("./codexDefaultModel.js")).codexProviderIn() });
+    writeCodexSession(jsonl, sessionId);
     console.log(`  Written Codex session: ${sessionId}`);
     const resolvedArgs = extraArgs ?? getAgentArgs(config, "codex");
     launchCodex(sessionId, resolvedArgs, showArgsHint, projectPath);
@@ -9569,7 +9572,7 @@ function ensureWslAutostart(): boolean {
   if (!distro) return false;
   const { executablePath, args } = getExecutableInfo();
   if (args[0] !== "--") return false; // from-source dev install: skip Windows autostart
-  const run = buildWslAutostartTaskRun(distro, os.userInfo().username, executablePath);
+  const run = buildWslAutostartTaskRun(distro, osUserName(), executablePath);
   if (!run) return false;
   try {
     const res = spawnSync("schtasks.exe", [
@@ -12508,8 +12511,8 @@ program
         }
 
         if (targetAgent === "codex") {
-          const { jsonl, sessionId } = generateCodexJsonl(data);
-          writeCodexSession(jsonl, sessionId, "cc-import");
+          const { jsonl, sessionId } = generateCodexJsonl(data, { modelProvider: await (await import("./codexDefaultModel.js")).codexProviderIn() });
+          writeCodexSession(jsonl, sessionId);
           const resolvedArgs = options.claudeArgs ?? getAgentArgs(config, "codex") ?? "";
           const cmd = `codex resume ${sessionId}${resolvedArgs ? " " + resolvedArgs : ""}`;
           console.log(`\nResume command:\n  ${cmd}`);

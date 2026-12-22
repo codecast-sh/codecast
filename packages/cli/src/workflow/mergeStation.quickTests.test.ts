@@ -1,5 +1,6 @@
-import { describe, expect, test } from "bun:test";
-import { existsSync } from "node:fs";
+import { afterAll, describe, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { defaultExec } from "../lineMerge";
 import { T, setup } from "./mergeStation.testkit";
@@ -12,6 +13,16 @@ import { QUICK_TESTS_FILE, readQuickTests } from "./quickTests";
 // or is red on main blames nobody.
 
 delete process.env.task_id;
+
+// Every tree here is reached through a link, as a Mac's /var is /private/var, and `bun test` prints the real path.
+const real = mkdtempSync(join(tmpdir(), "quick-tests-"));
+const savedTmp = process.env.TMPDIR;
+symlinkSync(real, `${real}-link`);
+process.env.TMPDIR = `${real}-link`;
+afterAll(() => {
+  if (savedTmp === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = savedTmp;
+  for (const dir of [`${real}-link`, real]) rmSync(dir, { recursive: true, force: true });
+});
 
 // The rule each test stands on: at most `max` files under items/, as a fixed limit in a repository is.
 const limit = (max: number, extra = "") => `import { expect, test } from "bun:test";

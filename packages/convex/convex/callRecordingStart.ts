@@ -11,6 +11,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { recordingCooling } from "@codecast/shared/contracts";
 import { isRoomTranscribeOff, liveMembers } from "./callRooms";
 import { liveTranscriptFor, postEvent } from "./callChat";
+import { reserveScribe } from "./callScribe";
 import { beginCallRecord } from "./transcripts";
 import { nextShortId } from "./counters";
 import { callRecordingKey, callRecordingLiveFramePrefix, liveFrameKey } from "./lib/r2";
@@ -20,6 +21,7 @@ import {
   AUTO_RECORD_ATTEMPTS,
   AUTO_RECORD_RETRY_MS,
   noteRecordedPeople,
+  peopleInRoom,
   RECORDING_OUTAGE_TTL_MS,
   RECORDING_POLL_FAST_MS,
   recordingConfigured,
@@ -73,6 +75,7 @@ export async function beginRoomRun(
         scribeOpen: true,
       }),
     ))!;
+  if (record.scribe_open) await reserveScribe(ctx, roomKey, args.teamId, userId);
   // The live notice names the call by its short id and reads it off the
   // run, never the record (roomRecordingState): a record older than short
   // ids gets its own now, by the same counter every new record takes.
@@ -132,7 +135,7 @@ export const autoRecordHuddle = internalAction({
     if (!cfg) return;
     let present = 0;
     try {
-      present = (await listParticipants(cfg, args.room_key)).length;
+      present = peopleInRoom(await listParticipants(cfg, args.room_key)).length;
     } catch (err) {
       console.warn(`[callRecordings] default recording could not ask LiveKit about ${args.room_key}:`, err);
     }

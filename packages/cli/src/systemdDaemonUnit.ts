@@ -13,6 +13,7 @@ import * as path from "node:path";
 import { spawnSync } from "./proc.js";
 import { ownDaemonPids, snapshotProcessTable } from "./processTable.js";
 import { DAEMON_STOP_SIGKILL_MS } from "./shutdownBudget.js";
+import { osUserName } from "./agentEnv.js";
 
 export function daemonUnitFor(units: { name: string; content: string }[], user: string): string | null {
   let template: string | null = null;
@@ -27,14 +28,14 @@ export function daemonUnitFor(units: { name: string; content: string }[], user: 
   return template;
 }
 
-export function findSystemDaemonUnit(user = os.userInfo().username, dir = "/etc/systemd/system"): string | null {
+export function findSystemDaemonUnit(user?: string, dir = "/etc/systemd/system"): string | null {
   if (process.platform !== "linux") return null;
   let names: string[];
   try { names = fs.readdirSync(dir); } catch { return null; }
   const units = names.filter((n) => n.endsWith(".service")).flatMap((name) => {
     try { return [{ name, content: fs.readFileSync(path.join(dir, name), "utf-8") }]; } catch { return []; }
   });
-  return daemonUnitFor(units, user);
+  return daemonUnitFor(units, user ?? osUserName());
 }
 
 /**

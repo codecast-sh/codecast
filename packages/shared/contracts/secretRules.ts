@@ -72,6 +72,14 @@ export const SECRET_REDACTION_MAX = 8192;
 /** The shortest value the daemon redacts: below it even a Vault value would blank ordinary text (a 4-digit PIN in every year). A key must be at least this long. */
 export const SECRET_REDACTION_MIN = 6;
 
+/**
+ * What a program writes where a value was missing: a script that saves an
+ * unset variable stores the word "undefined". Never a credential, and as one
+ * the daemon would blank the word out of every transcript and hold back every
+ * snapshot of a file that uses it.
+ */
+export const isMissingValue = (value: string) => /^(?:undefined|null|\(null\)|NaN|\[object Object\])$/.test(value.trim());
+
 /** Variable and field names whose values are credentials. AUTH excludes AUTHOR (GIT_AUTHOR_NAME); a bare KEY is too common (PRIMARY_KEY) to count. */
 const CREDENTIAL_NAME_RE = /SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|API[_-]?KEY|PRIVATE[_-]?KEY|AUTH(?!OR)/i;
 export const isCredentialName = (name: string) => CREDENTIAL_NAME_RE.test(name);

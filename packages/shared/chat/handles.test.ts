@@ -74,11 +74,25 @@ describe("the member vocabulary", () => {
     expect(matchHandle(roster, "@mia-cole-zzzzzz")).toBe(null); // that one does not hide
   });
 
-  it("the hidden handle ranks after a GitHub login and an email local part, before a bot, and only on exactly one match", () => {
+  it("the whole hidden handle cannot be taken over by an address or a login that spells it", () => {
+    const mia = { _id: "j57abcdk7x2pq", name: "Mia Cole", email: "mia.cole@y.z", hide_email: true };
+    const evil = { _id: "j57abcdevil01", name: "Max", email: "mia-cole-k7x2pq@evil.dev" };
+    const login = { _id: "j57abcdevil02", name: "Max", github_username: "mia-cole-k7x2pq" };
+    expect(matchHandle([mia, evil], "mia-cole-k7x2pq")).toBe(mia);
+    expect(matchHandle([evil, mia], "@mia-cole-k7x2pq")).toBe(mia);
+    expect(matchHandle([mia, login], "mia-cole-k7x2pq")).toBe(mia);
+    expect(matchHandle([mia, { ...mia, _id: "j57zzzzk7x2pq" }], "mia-cole-k7x2pq")).toBe(null); // two with the same tail: nobody
+    // after a rename only the tail finds her, and that yields to anyone else who answers to the handle
+    expect(matchHandle([{ ...mia, name: "M" }, evil], "mia-cole-k7x2pq")).toBe(evil);
+  });
+
+  it("the end of an id alone ranks after a GitHub login and an email local part, before a bot, and only on exactly one match", () => {
     const hider = { _id: "users_k7x2pq", name: "Mia", hide_email: true };
     const login = { _id: "users_other1", github_username: "mia-k7x2pq" };
     const bot = { _id: "users_bot001", name: "mia-k7x2pq", is_bot: true };
-    expect(matchHandle([hider, login], "mia-k7x2pq")).toBe(login);
+    expect(matchHandle([hider, login], "mia-k7x2pq")).toBe(hider); // the whole handle is hers
+    const old = { ...login, _id: "users_other2", github_username: "ann-k7x2pq" };
+    expect(matchHandle([hider, old], "ann-k7x2pq")).toBe(old); // a login still beats the end of the id alone
     expect(matchHandle([hider, bot], "mia-k7x2pq")).toBe(hider);
     expect(matchHandle([hider, { ...hider, _id: "other_k7x2pq", name: "Ann" }], "mia-k7x2pq")).toBe(null);
     expect(matchHandle([{ ...hider, github_username: "mia" }], "mia-k7x2pq")).toBe(null); // a login is their handle

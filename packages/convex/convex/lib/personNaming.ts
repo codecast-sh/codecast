@@ -384,10 +384,10 @@ export async function hidingAddresses(ctx: { db: any }, emails: Iterable<string>
   return out;
 }
 
-/** A login on a shared account (a pool share), as this reader may read it. When the login is the account address of the
- *  person who shared it, or the profile name a machine derives from it (the part before the @, with `pool-` or a
- *  number added), and the reader may not read that person's address, the person's name stands in. A login that is not
- *  their account address (a work account they sign in to) is left as it is: it is not theirs to hide. */
+/** A login on a shared account (a pool share), as this reader may read it. When the sharer hides their address and the
+ *  reader may not read it, every login that is an address (their own, another of theirs, a `+` alias, a work address)
+ *  reads as the person's name, and so does the profile name a machine derives from their own address (the part before
+ *  the @, with `pool-` or a number added). A login that is no address is left as it is. */
 export async function loginFor(namer: Namer, login: string, sharer: PersonRow): Promise<string> {
   const mine = [sharer?.email, ...(sharer?.alternate_emails ?? [])].map((a: string | null | undefined) => a?.trim().toLowerCase()).filter(Boolean) as string[];
   if (!mine.length) return login;
@@ -395,7 +395,7 @@ export async function loginFor(namer: Namer, login: string, sharer: PersonRow): 
   // A profile name is the part before the @ with `pool-` in front and a number after, and the part itself can end in one.
   const bare = shown.replace(/^pool-/, "");
   const names = new Set([bare, bare.replace(/-\d+$/, "")]);
-  const theirs = mine.some((a) => a === shown || names.has(a.split("@")[0].replace(/[^a-z0-9._-]/g, "")));
+  const theirs = shown.includes("@") || mine.some((a) => a === shown || names.has(a.split("@")[0].replace(/[^a-z0-9._-]/g, "")));
   if (!theirs) return login;
   return (await namer.address(sharer)) ? login : namer.name(sharer);
 }
