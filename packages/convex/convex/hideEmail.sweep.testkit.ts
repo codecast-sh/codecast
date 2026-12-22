@@ -25,7 +25,12 @@ export type Viewer = "teammate" | "former" | "stranger" | "anon" | "hider";
 export const QUERY_VIEWERS: Viewer[] = ["teammate", "former", "stranger", "anon"];
 export const MUTATION_VIEWERS: Viewer[] = ["hider", "teammate"];
 
-export async function sweepWorld(opts: { hide?: boolean; coOwner?: boolean; nameIsAddress?: boolean; viaSetting?: boolean } = {}) {
+/** Where her shared login stands when the teammate reads: the share alive and the copy on his machine, the share gone
+ *  with the copy still there, the share gone and the copy removed, or the share alive and the copy gone. */
+export type PoolState = "shared" | "unshared" | "removed" | "copyGone";
+
+export async function sweepWorld(opts: { hide?: boolean; coOwner?: boolean; pool?: PoolState } = {}) {
+  const pool = opts.pool ?? "shared";
   const w = await hideWorld(opts.hide !== false);
   // Sign-in fills the display name with the address for some accounts: it is no name for anyone who may not read the address.
   if (opts.nameIsAddress) await w.t.run((ctx: any) => ctx.db.patch(w.mia, { name: MIA }));
@@ -117,11 +122,19 @@ export async function sweepWorld(opts: { hide?: boolean; coOwner?: boolean; name
     const host = await ctx.db.insert("team_hosts", { team_id: w.team, name: "Box", host_key: "hk", admin_user_id: w.ada, admin_device_id: "ada-box", admin_linux_user: "ada", platform: "linux", created_at: 1 });
     await ctx.db.insert("team_host_members", { host_id: host, user_id: w.max, linux_user: "max", device_id: "max-box", status: "ready", requested_at: 1 });
     const usage = { fetched_at: now, session: { percent: 10, resets_at: now + 3_600_000 } };
+    const hasCopy = pool === "shared" || pool === "unshared";
+    const decision = { kind: "propose", at: now, target_name: "pool-mia.cole", target_email: MIA, from_email: MIA, parked_count: 1 };
     await ctx.db.insert("devices", { user_id: w.max, device_id: "max-box", last_seen: now, provider_key_pubkey: "pk", cc_recovery_ask: true,
-      cc_accounts: { active_email: MIA, active_since: now - 1000, profiles: [{ name: "pool-mia.cole", email: MIA, pool_share_id: String(share), token: { expires_at: now + 1e9 }, usage }] },
-      cc_auto_switch_state: { last_decision: { kind: "propose", at: now, target_name: "pool-mia.cole", target_email: MIA, from_email: MIA, parked_count: 1 } } });
+      cc_accounts: { active_email: hasCopy ? MIA : "max.viewer@example.dev", active_since: now - 1000, profiles: hasCopy ? [{ name: "pool-mia.cole", email: MIA, pool_share_id: String(share), token: { expires_at: now + 1e9 }, usage }] : [] },
+      cc_auto_switch_state: { last_action: `switch:pool-mia.cole`, last_action_at: now, last_decision: decision } });
     await ctx.db.insert("devices", { user_id: w.mia, device_id: "mia-mac", last_seen: now, cc_accounts: { active_email: MIA, profiles: [{ name: "mia.cole", email: MIA, token: { expires_at: now + 1e9 }, usage }] } });
-    await ctx.db.insert("account_pool_copies", { share_id: share, user_id: w.max, device_id: "max-box", sealed: { provider: "claude", epk: "e", iv: "i", ct: "c" }, token_stored_at: now, pubkey: "pk", sealed_at: 1 });
+    if (hasCopy) await ctx.db.insert("account_pool_copies", { share_id: share, user_id: w.max, device_id: "max-box", sealed: { provider: "claude", epk: "e", iv: "i", ct: "c" }, token_stored_at: now, pubkey: "pk", sealed_at: 1 });
+    // What the machine said back about the copy, and the session pinned to it.
+    await ctx.db.insert("daemon_commands", { user_id: w.max, command: "switch_account", request_id: "req-sweep", args: "{}", created_at: now, executed_at: now,
+      result: JSON.stringify({ removed: "pool-mia.cole", login: MIA }), error: `could not use pool-mia.cole (${MIA})` });
+    await ctx.db.insert("conversations", { user_id: w.max, team_id: w.team, session_id: "s-pool", short_id: "poolsess", started_at: 1, updated_at: now, message_count: 1, is_private: false, team_visibility: "full", status: "active",
+      agent_type: "claude_code", cc_account: "pool-mia.cole", cc_account_model_pin: { profile: "pool-mia.cole", tried: [{ profile: "pool-mia.cole", at: 1 }] }, workspace: `team:${w.team}` } as any);
+    if (pool === "unshared" || pool === "removed") await ctx.db.delete(share);
   });
   const seeded = await markerCounts(w.t); // what the fill itself put there: only more than this was stored by a function
   const former = await w.t.run((ctx: any) => ctx.db.insert("users", { name: "Former", email: "former.mate@example.dev", team_id: w.team }));
