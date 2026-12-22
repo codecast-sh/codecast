@@ -222,7 +222,7 @@ import {
   OpencodeStorageWatcher,
   opencodeDbPath, opencodeCountKey, opencodeStoreProfileId, launchedInOpencodeStore, setOpencodeStoreHost,
   assembleOpencodeSession,
-  sessionExistsInOpencodeDb,
+  sessionExistsInOpencodeDb, sessionMissingFromOpencodeDb,
   resolveOpencodeSessionCwd,
 } from "./opencodeStorage.js";
 import { OpencodeServer } from "./opencodeServer.js";
@@ -26793,7 +26793,7 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
   // A store-owned client (opencode) never has a session file; its rebuild is
   // needed only when the store lacks the session (cross-device, or a synthetic
   // fork key) — an existing session resumes as-is.
-  const storeLacksSession = storeOwnedResumeType === "opencode" && !sessionExistsInOpencodeDb(sessionId);
+  const storeLacksSession = storeOwnedResumeType === "opencode" && sessionMissingFromOpencodeDb(sessionId);
   // Under a profile the launch is made here, before any rebuild, kill or relocation: a profile that cannot launch, or whose store lacks the session, throws with nothing changed.
   const opencodeProfile = storeOwnedResumeType === "opencode" ? await (await import("./opencodeProfileLaunch.js")).opencodeResumeLaunch(syncServiceRef, conversationId, sessionId, true) : null;
   // The real transcript from the machine that ran it beats a regenerated one,
