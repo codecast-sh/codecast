@@ -14,6 +14,7 @@ export type SheetPreviewState =
   | { status: "failed"; failure: SheetPreviewFailure };
 
 const tooLarge = (): SheetPreviewFailure => ({ message: "Too large to preview", code: "too-large" });
+const tookTooLong = (): SheetPreviewFailure => ({ message: "Took too long to open", code: "timeout" });
 
 /** The body of a response, read up to the cap; null when it is longer than that. `onChunk` hears of every piece that arrives. */
 async function readCapped(response: Response, max: number, onChunk?: () => void): Promise<Uint8Array | null> {
@@ -96,9 +97,14 @@ export function useSheetPreview(url: string | null, name: string, size?: number,
     let timer: ReturnType<typeof setTimeout> | undefined;
     /** Ends a download that has stopped sending: a stalled server must not leave "Loading" up forever. */
     let stall: ReturnType<typeof setTimeout> | undefined;
+    /** Set when the stall limit ended the request, so the failure says it took too long and not that the file is damaged. */
+    let stalled = false;
     const poke = () => {
       clearTimeout(stall);
-      stall = setTimeout(() => abort.abort(), SHEET_PREVIEW_STALL_MS);
+      stall = setTimeout(() => {
+        stalled = true;
+        abort.abort();
+      }, SHEET_PREVIEW_STALL_MS);
     };
     let live = true;
     /** The first outcome stands: a download that failed, a parse that answered after the cutoff, a second answer. */
@@ -120,11 +126,11 @@ export function useSheetPreview(url: string | null, name: string, size?: number,
         if (!bytes) return settle({ status: "failed", failure: tooLarge() });
         timer = setTimeout(() => {
           stopParse?.();
-          settle({ status: "failed", failure: { message: "Took too long to open", code: "timeout" } });
+          settle({ status: "failed", failure: tookTooLong() });
         }, SHEET_PREVIEW_PARSE_TIMEOUT_MS);
         stopParse = parseOffThread(bytes, name, (r) => settle(r.ok ? { status: "ready", data: r.data } : { status: "failed", failure: r.failure }));
       } catch {
-        settle({ status: "failed", failure: { message: "This file couldn't be read", code: "invalid" } });
+        settle({ status: "failed", failure: stalled ? tookTooLong() : { message: "This file couldn't be read", code: "invalid" } });
       }
     })();
     return () => {

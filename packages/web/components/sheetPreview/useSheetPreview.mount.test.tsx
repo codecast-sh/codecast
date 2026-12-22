@@ -125,8 +125,38 @@ test("a download that sends no byte is given up on after the stall limit", async
   await tick(SHEET_PREVIEW_STALL_MS - 1);
   expect(seen.status).toBe("loading");
   await tick(1);
-  expect(seen).toMatchObject({ status: "failed", failure: { code: "invalid" } });
+  // The file was not unreadable, the server was slow: the message says so.
+  expect(seen).toMatchObject({ status: "failed", failure: { message: "Took too long to open", code: "timeout" } });
   act(() => root.unmount());
+});
+
+test("each piece that arrives starts the stall limit over, so a slow download that keeps coming is not cut off", async () => {
+  let body!: ReadableStreamDefaultController<Uint8Array>;
+  respond((init) => new Response(new ReadableStream({ start(c) { body = c; init.signal?.addEventListener("abort", () => c.error(new Error("aborted"))); } })));
+  const root = await mount();
+  // Three pieces, each 20 seconds after the one before: 60 seconds in all, and never 30 seconds without one.
+  for (let i = 0; i < 3; i++) {
+    await tick(SHEET_PREVIEW_STALL_MS - 10_000);
+    expect(seen.status).toBe("loading");
+    await act(async () => body.enqueue(new Uint8Array(10)));
+  }
+  expect(seen.status).toBe("loading");
+  await act(async () => body.close());
+  // The download completed, so a worker has the file and nothing has failed.
+  expect(worker).not.toBeNull();
+  expect(seen.status).toBe("loading");
+  act(() => root.unmount());
+});
+
+test("closing the page while the worker parses ends the worker", async () => {
+  respond(() => new Response("a,b\n1,2\n"));
+  const root = await mount();
+  expect(worker).not.toBeNull();
+  expect(terminated).toBe(0);
+  act(() => root.unmount());
+  expect(terminated).toBe(1);
+  // An answer that arrives after the page is gone changes nothing and does not throw.
+  worker!.answer({ id: 0, ok: true, data: { tabs: [], omittedSheets: 0 } });
 });
 
 test("a parse that runs past 30 seconds ends the worker, says it took too long, and a late answer changes nothing", async () => {
