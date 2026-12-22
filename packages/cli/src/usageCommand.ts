@@ -313,7 +313,9 @@ export interface UsageSlot {
  *
  * The rows are not one pool. A consumer of the old Claude-only semantics (the
  * accounts auto-switch and `cast accounts use` can choose from) filters on
- * `provider === "claude"`, or on `switch_target`. */
+ * `provider === "claude"` and no `source`, or on `switch_target`: a row with a
+ * `source` was read from a usage source the person registered, and is never one
+ * of the saved logins, even when the source maps to the Claude agent. */
 export interface AccountUsageRow {
   provider: string;
   /** Set on a Claude provider profile's row: the account is the profile, not a saved login. */
@@ -451,7 +453,10 @@ export function buildAccountUsage(profiles: UsageProfile[], now: number): Accoun
   });
 }
 
-const PROVIDER_TITLES: Record<string, string> = { claude: "Claude", codex: "Codex" };
+// A usage source mapped to Claude lists its accounts apart from the saved logins: they are not switch targets and the login group's count and hints leave them out.
+const CLAUDE_SOURCE_GROUP = "claude (usage sources)";
+const PROVIDER_TITLES: Record<string, string> = { claude: "Claude", codex: "Codex", [CLAUDE_SOURCE_GROUP]: "Claude (usage sources)" };
+const groupOf = (r: AccountUsageRow): string => (r.source && r.provider === "claude" ? CLAUDE_SOURCE_GROUP : r.provider);
 
 /** One account's line: name, each window's percent and reset, then its status; an unknown reading says why instead of showing a bar. */
 function accountLine(r: AccountUsageRow, width: number, now: number, c: Record<string, string>): string {
@@ -483,8 +488,8 @@ export function renderAccountUsage(
 ): string {
   if (!rows.length) return `${c.dim}No saved profiles. Save the current login with:${c.reset} cast accounts save <name>`;
   const groups = new Map<string, AccountUsageRow[]>();
-  for (const r of [...rows.filter((x) => x.provider === "claude"), ...rows.filter((x) => x.provider !== "claude")]) {
-    groups.set(r.provider, [...(groups.get(r.provider) ?? []), r]);
+  for (const r of [...rows.filter((x) => groupOf(x) === "claude"), ...rows.filter((x) => groupOf(x) !== "claude")]) {
+    groups.set(groupOf(r), [...(groups.get(groupOf(r)) ?? []), r]);
   }
   // A list with no Claude group still names its provider: bare rows read as Claude accounts.
   const headings = opts.headings ?? (groups.size > 1 || !groups.has("claude"));
