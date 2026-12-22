@@ -12,6 +12,7 @@ import { isTeamMember } from "./privacy";
 import { ENTITY_TYPE, NOTIFICATION_TYPE } from "./lib/notificationTypes";
 import { isEphemeralTask } from "./lib/taskExecution";
 import { projectNameOf, pushesStrippedFor, stripPushContent } from "./lib/pushPrivacy";
+import { plainNameOf } from "./lib/personNaming";
 import { buildExpoPushMessage, expoPushMessageBytes } from "./lib/expoPushMessage";
 import { expoWireLimit, pushRelayConfig } from "./lib/pushRelay";
 import { sessionNotifyLevel } from "./lib/sessionWatch";
@@ -300,7 +301,7 @@ export async function emitNotification(ctx: MutationCtx, args: ObjectType<typeof
   const actor = args.actor_user_id ? await ctx.db.get(args.actor_user_id) : null;
   // A snapshot wins: Slack inbound names the person who posted, not the
   // workspace bridge the row is stored under. Same for a session-typed line.
-  const actorName = args.actor_name || actor?.name || actor?.github_username || "Someone";
+  const actorName = args.actor_name || (plainNameOf(actor, "Someone") ?? "Someone");
 
   type UserDoc = NonNullable<Awaited<ReturnType<typeof ctx.db.get<"users">>>>;
   const recipients: UserDoc[] = [];

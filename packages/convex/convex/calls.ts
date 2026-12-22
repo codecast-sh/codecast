@@ -2,7 +2,7 @@
 // call_members rows), ringing (call_invites), authorization (callRooms.ts) and
 // LiveKit access-token minting. Media itself flows browser ↔ LiveKit; if the LIVEKIT_* env vars are absent every query here still answers and the UI
 // simply hides call affordances (getCallConfig.enabled === false).
-import { namerFor, personNamer } from "./lib/personNaming";
+import { namerFor, personNamer, plainNameOf } from "./lib/personNaming";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { action, internalMutation, internalQuery, mutation, query } from "./_generated/server";
@@ -714,7 +714,7 @@ export const invite = mutation({
     // Split only real names — "a teammate".split would read as "a". Each recipient reads the others as they may.
     const roomName = async (id: string, toUser: Id<"users">) => {
       const u = roomPeople.get(id);
-      return u?.name?.trim().split(/\s+/)[0] || (u ? await namerFor(ctx, toUser).name(u) : "a teammate");
+      return plainNameOf(u)?.split(/\s+/)[0] || (u ? await namerFor(ctx, toUser).name(u) : "a teammate");
     };
     const lineFor = async (toUser: Id<"users">): Promise<string | undefined> => {
       if (parsed?.kind !== "dm") return cap(channelTitle ?? args.anchor_title);

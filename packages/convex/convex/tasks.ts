@@ -1628,7 +1628,7 @@ async function assigneeInfoFor(ctx: any, assignees: (string | undefined)[]): Pro
       continue;
     }
     const user = /^[a-z0-9]{32}$/.test(id) ? await ctx.db.get(id as any).catch(() => null) as any : null;
-    if (user?.name || user?.github_username) out[id] = { name: user.name || user.github_username, github_username: user.github_username, image: user.image || user.github_avatar_url };
+    if (user && plainNameOf(user)) out[id] = { name: plainNameOf(user)!, github_username: user.github_username, image: user.image || user.github_avatar_url }; // a name that is an address is no name
   }
   return out;
 }

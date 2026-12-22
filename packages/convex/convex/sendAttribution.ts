@@ -2,7 +2,7 @@ import type { Id } from "./_generated/dataModel";
 import { cleanFrameLabel, formatUserMessage, neutralizeFrameTags, restoreFrameTags } from "@codecast/shared/contracts";
 import { formatJointMessage, parseJointMessage } from "@codecast/shared/contracts/jointMessage";
 import type { AccessLevel } from "./privacy";
-import { personNamer, personNameFor, type Namer } from "./lib/personNaming";
+import { nameIsOwnAddress, personNamer, personNameFor, publicPersonName, type Namer } from "./lib/personNaming";
 
 /**
  * A direct send may carry a joint turn ("send together"): the sender's words
@@ -83,15 +83,9 @@ export async function composerSendContent(ctx: { db: any }, conversationId: Id<"
   return out + neutralizeFrameTags(content.slice(at));
 }
 
-type Named = { name?: string | null; email?: string | null; github_username?: string | null } | null | undefined;
+type Named = { name?: string | null; email?: string | null; alternate_emails?: string[] | null; hide_email?: boolean | null; github_username?: string | null } | null | undefined;
 
-/** A person as somebody outside the team sees them, or null when they have
- *  shown no name: a name they chose, then their GitHub username. Never any
- *  part of the address. Same rule as personLabel.publicPersonLabel
- *  (publicViews.noEmail.test.ts keeps the two equal). */
-export function publicPersonName(user: Named): string | null {
-  return user?.name?.trim() || user?.github_username || null;
-}
+export { publicPersonName };
 
 // A name written down as free text (a log entry's author, a transcript wrapper's
 // sender) was the writer's team name at the time, which falls back to the full
@@ -120,7 +114,8 @@ export function publicPersonLabel(user: Named): string {
  *  conversation, not on the person: the namer proves whether this reader shares a team with them. */
 export async function personNameForAccess(user: Named, access: AccessLevel | undefined, namer: Namer): Promise<string> {
   if (access !== "owner" && access !== "team") return publicPersonLabel(user);
-  const shown = user?.name?.trim() || user?.github_username;
+  // A name that spells the address of a person who hides it is no name, whoever reads.
+  const shown = (user?.hide_email === true && nameIsOwnAddress(user, user.name) ? undefined : user?.name?.trim()) || user?.github_username;
   if (shown) return shown;
   // As before for a teammate with no name: the part before the @ of an address this reader may read, else the neutral word.
   const address = await namer.address(user);
