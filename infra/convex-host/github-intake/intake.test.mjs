@@ -117,6 +117,15 @@ test("a full backlog, or a disk that fails, declines", async () => {
   assert.equal((await deliver(broken.port, "c")).status, 0);
 });
 
+test("a write slower than its deadline is declined, and still reaches the backend", async () => {
+  const intake = await start({ writeTimeoutMs: 0 });
+  const statuses = [];
+  for (const id of range(20)) statuses.push((await deliver(intake.port, id)).status);
+  assert.ok(statuses.includes(0));
+  await until(() => backend.stored.size === 20, "all arrive");
+  assert.equal(intake.status().failed, 0);
+});
+
 test("killed between accepting and forwarding: every accepted delivery arrives once, in order", async () => {
   await backend.down();
   const first = await startProcess();
