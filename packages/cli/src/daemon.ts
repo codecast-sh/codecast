@@ -281,7 +281,7 @@ import {
   choosePreferredCodexCandidate,
   collectAncestorPids,
   hasCodexSessionFileOpen,
-  isAgentCommandLine, isRecognizedAgentComm,
+  agentBinaryFromPsRow, isRecognizedAgentComm,
   headlessAgentOfCommand,
   isResumeInvocation,
   matchStartedConversation,
@@ -17675,7 +17675,8 @@ export function panePresenceFromProcesses(panePids: number[], procs: ProcRow[]):
     const roots = procs.filter(row => row.pid === pid);
     if (roots.length !== 1) { unknown = true; continue; }
     const tree = [roots[0], ...descendantRows(procs, pid)];
-    if (tree.some(row => isAgentCommandLine(row.command))) return "live";
+    const runsAgent = ([bin = "", script = ""]: string[]) => isRecognizedAgentComm(bin) || (/^(?:.*\/|-)?(?:ba|z|da|k|fi)?sh$/.test(bin) && agentBinaryFromPsRow("", script) !== null); // a wrapper script shows as `/bin/bash /path/to/claude`
+    if (tree.some(row => runsAgent(row.command.trim().split(/\s+/)))) return "live";
   }
   return unknown ? "unverifiable" : "exited";
 }
