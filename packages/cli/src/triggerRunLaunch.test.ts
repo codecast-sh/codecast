@@ -6,17 +6,17 @@ import { TriggerPinError, resolveRunAccount, type PinDeps } from "./triggerPins.
 const task = (extra: Record<string, unknown> = {}) => ({
   _id: "task1", title: "t", prompt: "p", schedule_type: "once", mode: "apply", agent_type: "claude", ...extra,
 });
-const NEW_CLIENTS = Object.keys(LOCAL_AGENT_CLIENTS).filter((c) => c !== "claude" && c !== "codex");
+const NEW_CLIENTS = (Object.keys(LOCAL_AGENT_CLIENTS) as (keyof typeof LOCAL_AGENT_CLIENTS)[]).filter((c) => c !== "claude" && c !== "codex");
 
 describe("a run on any local client", () => {
   it("launches each other client's headless form from the client table", () => {
     for (const agent of NEW_CLIENTS) {
       const launch = buildRunLaunch(task({ agent_type: agent }), {} as any);
       expect(launch.agent).toBe(agent);
-      expect(launch.agentBin).toBe(LOCAL_AGENT_CLIENTS[agent as keyof typeof LOCAL_AGENT_CLIENTS].binary);
+      expect(launch.agentBin).toBe(LOCAL_AGENT_CLIENTS[agent].binary);
       // The prompt goes where the table puts it, once.
       expect(launch.extraAgentArgs.filter((a) => a === RUN_PROMPT_PLACEHOLDER)).toHaveLength(1);
-      const print = LOCAL_AGENT_CLIENTS[agent as keyof typeof LOCAL_AGENT_CLIENTS].printMode;
+      const print = LOCAL_AGENT_CLIENTS[agent].printMode;
       expect(launch.extraAgentArgs).toContain(print.token);
       expect(launch.runSessionUuid).toBeUndefined();
     }
