@@ -5,7 +5,7 @@ import { functionBlock } from "./test-helpers/sourceRegion";
 
 const source = readFileSync(new URL("./daemon.ts", import.meta.url), "utf8");
 
-function fixture() {
+function fixture(triggerRuns: string[] = []) {
   const startedSessionTmux = new Map([
     ["call", { agentType: "claude", sessionId: "assigned", tmuxSession: "call-pane", projectPath: "/repo", startedAt: 0 }],
     ["other", { agentType: "claude", sessionId: "other-session", tmuxSession: "other-pane", projectPath: "/repo", startedAt: 0 }],
@@ -16,6 +16,7 @@ function fixture() {
   const deps = {
     startedSessionTmux,
     matchStartedConversation,
+    triggerRunTaskId: (id: string) => triggerRuns.includes(id) ? "task" : undefined,
     findSessionProcess: async () => { probes++; throw new Error("ETIMEDOUT"); },
     sessionProcessCache: new Map(),
     findTmuxPaneForTty: async () => { probes++; throw new Error("ETIMEDOUT"); },
@@ -52,6 +53,15 @@ describe("started transcript binding", () => {
     f.startedSessionTmux.clear();
     f.startedSessionTmux.set("codex-call", { agentType: "codex", sessionId: "placeholder", tmuxSession: "codex-pane", projectPath: "/repo", startedAt: Date.now() });
     expect(await f.matchStartedStub("codex", "real-thread", "/repo")).toEqual({ conversationId: "codex-call" });
+  });
+
+  // jx74a13, 2026-12-21: a tr-14185 run whose process probe failed under load took a person's session by cwd.
+  test("a trigger run never takes a waiting session in the same checkout", async () => {
+    const f = fixture(["run"]);
+    f.startedSessionTmux.clear();
+    f.startedSessionTmux.set("persons", { agentType: "claude", tmuxSession: "their-pane", projectPath: "/repo", startedAt: Date.now() } as any);
+    expect(await f.matchStartedStub("claude", "someone-else", "/repo")).toEqual({ conversationId: "persons" });
+    expect(await f.matchStartedStub("claude", "run", "/repo")).toBeNull();
   });
 
   test("a transcript from another client cannot take the assigned call", async () => {

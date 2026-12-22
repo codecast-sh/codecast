@@ -368,8 +368,8 @@ import { TEST_SCRATCH_DIRNAME, isTestArtifactPath, isProjectAllowedToSync, launc
 import { restoreMissingConversations } from "./conversationCacheRestore.js";
 import { folderOnThisMachine } from "@codecast/shared/team/folderLists";
 import { parseOrphanProcessIdentity } from "./orphanProcessIdentity.js";
-import { TaskScheduler, triggerRunTaskId, forgetTriggerRun } from "./taskScheduler.js";
-import { runningTriggerRuns } from "./triggerPane.js";
+import { TaskScheduler } from "./taskScheduler.js";
+import { awaitsRunTranscript, forgetTriggerRun, runningTriggerRuns, triggerRunTaskId } from "./triggerPane.js";
 import { hasTmux, isTmuxSessionMissingError, joinText, listCodecastPanesAsync, runTmux, runTmuxSync, tmuxRunAsync } from "./tmux.js";
 import { classifyTmuxLiveness } from "./tmuxLiveness.js";
 import { hasSessionServer, listEveryServer, sessionServerSockets, sessionSocketName, socketOfTmuxEnv, withTmuxSession } from "./tmuxRoute.js";
@@ -13966,16 +13966,15 @@ async function processCodexSessionPass(
       try {
         const projectPath = metadata.cwd;
         const firstMessageTimestamp = messages[0]?.timestamp;
+        const firstUserMessage = messages.find(msg => msg.role === "user");
+        const agentTaskId = triggerRunTaskId(sessionId, firstUserMessage?.content);
         const matchedStartedConversation = (await matchStartedStub("codex", sessionId, projectPath))?.conversationId ?? null;
-
         if (matchedStartedConversation) {
           const tmuxEntry = startedSessionTmux.get(matchedStartedConversation);
           conversationId = await adoptStartedStub("codex", matchedStartedConversation, sessionId, projectPath, conversationCache);
           setConversationCache(conversationId);
           if (tmuxEntry) startCodexPermissionPoller(sessionId, tmuxEntry.tmuxSession, conversationId, syncService);
         } else {
-
-          const firstUserMessage = messages.find(msg => msg.role === "user");
           const title = firstUserMessage ? ingestMessageTitle(firstUserMessage) : undefined;
 
           // A codex session spawned by another session's Bash tool (`codex
@@ -14005,7 +14004,6 @@ async function processCodexSessionPass(
           }
 
           const finishCreate = captureTranscriptMapping(sessionId,conversationCache,lineageKeys);
-          const agentTaskId = triggerRunTaskId(sessionId, firstUserMessage?.content);
           createParams = {
             userId,
             teamId,
@@ -14749,9 +14747,10 @@ export function isGrokInternalSessionDir(updatesPath: string): boolean {
 // Bind a daemon-launched agent's first transcript to its start_session stub:
 // find the live process's tmux pane and match it against the pending started
 // conversations; fall back to a unique cwd match only when no process is found
-// (a process in a tmux we did not start belongs to someone else).
+// (a process in a tmux we did not start belongs to someone else). A trigger run has its own row and is never a stub's
+// session: with its process unseen under load, the cwd fallback bound one to a person's waiting session (ct-116046).
 async function matchStartedStub(client: AgentClientId, sessionId: string, projectPath: string | undefined): Promise<{ conversationId: string } | null> {
-  if (startedSessionTmux.size === 0) return null;
+  if (startedSessionTmux.size === 0 || triggerRunTaskId(sessionId)) return null;
   const entries = Array.from(startedSessionTmux.entries()).filter(([, entry]) => entry.agentType === client);
   if (entries.length === 0) return null;
   const assigned = matchStartedConversation(entries, { sessionId });
@@ -25248,7 +25247,7 @@ async function discoverAndLinkSession(
       if (!m || existingFiles.has(f)) continue;
       const sessionId = m[1];
       const cache = readConversationCache();
-      if (cache[sessionId]) continue;
+      if (cache[sessionId] || triggerRunTaskId(sessionId)) continue;
       candidates.push(sessionId);
     }
     if (candidates.length === 0) continue;
@@ -28452,6 +28451,7 @@ async function deliverMessageIntoSession(
 
   const reverseCache = buildReverseConversationCache(conversationCache);
   let sessionId = reverseCache[conversationId];
+  if (!sessionId && awaitsRunTranscript(conversationId, (id) => !!findSessionFile(id))) throw new SwapHeldError("the trigger run is working and has not synced yet; it gets this once it has", 5_000);
   if (sessionId && swapHeld(sessionId)) {
     logDelivery(`Holding msg=${messageId.slice(0, 8)}: a herdr take is swapping the agent of session=${sessionId.slice(0, 12)}`);
     throw new SwapHeldError("a herdr take is moving the agent");
@@ -32155,9 +32155,8 @@ async function main(): Promise<void> {
 
   // Start task scheduler
   const taskScheduler = new TaskScheduler({
-    syncService,
-    config,
-    log,
+    syncService, config, log,
+    registerRun: async (run) => (await import("./triggerRunRegister.js")).triggerRunRegistrar({ syncService, config: () => activeConfig ?? config, gitInfo: getGitInfo, log })(run),
   });
   // A troubled boot holds the first poll back (bootPacing.ts); adoption of a
   // previous daemon's runs and their lease renewal are never held.

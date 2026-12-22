@@ -1,3 +1,4 @@
+import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import { promisify } from "util";
@@ -127,4 +128,57 @@ export const runningTriggerRuns = new Set<string>();
 /** Add a run's keys while the scheduler holds it, remove them when it lets go. */
 export function markTriggerRun(run: { tmuxSession: string; runSessionUuid?: string }, live: boolean): void {
   for (const key of [run.tmuxSession, run.runSessionUuid]) if (key) live ? runningTriggerRuns.add(key) : runningTriggerRuns.delete(key);
+}
+
+/** What this daemon remembers of a run it started. `conversationId` is the row registered before its agent started
+ *  (triggerRunRegister.ts), until its transcript syncs. */
+export interface RunReceipt { taskId: string; at: number; conversationId?: string }
+
+// Run session uuid -> trigger id for the runs this daemon has live, so the
+// transcript sync creates a run's conversation already stamped as that
+// trigger's run (conversations.createConversation agent_task_id), nested from
+// its first instant rather than a loose card until linkRunConversation lands.
+//
+// A run's transcript can sync long after the run ends (tr-1423, 2026-10-09: the
+// daemon was frozen for minutes, the lease lapsed, and the row was created 18
+// minutes later with no stamp, a loose inbox card nobody owned). So an entry
+// outlives its run and the daemon: it is kept on disk until the conversation
+// exists (forgetTriggerRun) or RUN_SESSION_TTL_MS passes.
+export const RUN_SESSION_TTL_MS = 48 * 3600_000;
+export const liveRunTasks = new Map<string, RunReceipt>();
+export function triggerPromptKey(prompt: string): string {
+  return `prompt:${crypto.createHash("sha256").update(prompt).digest("hex")}`;
+}
+
+export function triggerRunTaskId(sessionId: string, prompt?: string): string | undefined {
+  const known = liveRunTasks.get(sessionId);
+  if (known) return known.taskId;
+  const receipt = prompt ? liveRunTasks.get(triggerPromptKey(prompt)) : undefined;
+  if (!receipt || Date.now() - receipt.at >= RUN_SESSION_TTL_MS) return undefined;
+  liveRunTasks.set(sessionId, { ...receipt });
+  return receipt.taskId;
+}
+/** The run's transcript has its conversation, which carries its stamp; nothing left to remember. */
+export function forgetTriggerRun(sessionId: string): void {
+  liveRunTasks.delete(sessionId);
+}
+
+/** Record the row a run was registered as. False once its transcript has synced, which made the mapping itself. */
+export function noteRunConversation(sessionId: string, conversationId: string): boolean {
+  const receipt = liveRunTasks.get(sessionId);
+  if (receipt) receipt.conversationId = conversationId;
+  return !!receipt;
+}
+
+/**
+ * Whether a message to this conversation must wait for a trigger run's transcript. The row exists before the
+ * transcript syncs, so delivery finds no session for it, and would start a blank agent beside the real run and give
+ * it the message. True while the run is live, and after it while its transcript is on disk still to sync; the sync
+ * then maps the conversation to the run's own session. A run that died without a transcript has nothing to wait for.
+ */
+export function awaitsRunTranscript(conversationId: string, hasTranscript: (sessionId: string) => boolean): boolean {
+  for (const [sessionId, receipt] of liveRunTasks) {
+    if (receipt.conversationId === conversationId) return runningTriggerRuns.has(sessionId) || hasTranscript(sessionId);
+  }
+  return false;
 }
