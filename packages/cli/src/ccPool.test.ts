@@ -169,6 +169,73 @@ describe("the shared account pool on two machines", () => {
     expect(readFleetState()?.profile).toBe("jason");
   });
 
+  it("taking it back does not log sessions out when the machine's own account is only at its limit", async () => {
+    const s = server();
+    use(holderHome);
+    await runPoolPass(s.holder, cfg(holderHome), NOW);
+    use(drawerHome);
+    writeAccountToken("jason", "sk-ant-oat01-" + "j".repeat(90));
+    fs.writeFileSync(path.join(cfg(drawerHome), "cc-usage.json"), JSON.stringify({
+      accounts: { uj: { fetched_at: NOW, weekly: { percent: 100, resets_at: NOW + 3 * 86400_000 } } },
+    }));
+    await runPoolPass(s.drawer, cfg(drawerHome), NOW);
+    await putFleetOn("pool-claude4", NOW);
+    s.unshare();
+    const lines = await runPoolPass(s.drawer, cfg(drawerHome), NOW);
+    expect(fleetBearer("jason", null, NOW)?.via).toBe("token"); // it can sign in
+    expect(lines[0]).toContain('moved the fleet store on "jason"');
+    expect(readFleetState()?.profile).toBe("jason");
+  });
+
+  describe("with several accounts left behind", () => {
+    const DAY = 86400_000;
+    /** The drawer's fleet on the pool copy, with other token accounts beside it:
+     *  each one's weekly percent and reset, by profile name. */
+    async function besidePoolCopy(others: Record<string, { percent: number; resets_at?: number }>) {
+      const s = server();
+      use(holderHome);
+      await runPoolPass(s.holder, cfg(holderHome), NOW);
+      use(drawerHome);
+      const names = Object.keys(others);
+      fs.writeFileSync(path.join(cfg(drawerHome), "cc-accounts.json"), JSON.stringify({
+        profiles: Object.fromEntries(names.map((n) => [n, { email: `${n}@x.com`, uuid: `u-${n}`, saved_at: 1 }])),
+      }));
+      fs.writeFileSync(path.join(cfg(drawerHome), "cc-usage.json"), JSON.stringify({
+        accounts: Object.fromEntries(names.map((n) => [`u-${n}`, { fetched_at: NOW, weekly: others[n] }])),
+      }));
+      for (const n of names) writeAccountToken(n, "sk-ant-oat01-" + n[0].repeat(90));
+      invalidateAccountsCache();
+      await runPoolPass(s.drawer, cfg(drawerHome), NOW);
+      await putFleetOn("pool-claude4", NOW);
+      s.unshare();
+      return s;
+    }
+
+    it("takes the first to reset when all are at their limit, an unknown reset last", async () => {
+      const s = await besidePoolCopy({
+        unknown: { percent: 100 },
+        later: { percent: 100, resets_at: NOW + 5 * DAY },
+        sooner: { percent: 100, resets_at: NOW + DAY },
+      });
+      await runPoolPass(s.drawer, cfg(drawerHome), NOW);
+      expect(readFleetState()?.profile).toBe("sooner");
+    });
+
+    it("takes one with room before any at its limit", async () => {
+      const s = await besidePoolCopy({ sooner: { percent: 100, resets_at: NOW + DAY }, roomy: { percent: 90, resets_at: NOW + 5 * DAY } });
+      await runPoolPass(s.drawer, cfg(drawerHome), NOW);
+      expect(readFleetState()?.profile).toBe("roomy");
+    });
+
+    it("on a host, empties the store rather than using an account that is not a pool copy", async () => {
+      const s = await besidePoolCopy({ sooner: { percent: 100, resets_at: NOW + DAY } });
+      process.env.CODECAST_REMOTE_DEVICE = "1";
+      const lines = await runPoolPass(s.drawer, cfg(drawerHome), NOW);
+      expect(lines[0]).toContain("emptied the fleet store");
+      expect(readFleetState()).toBeNull();
+    });
+  });
+
   it("a re-minted token reaches the copies, and a name already taken gets a suffix", async () => {
     const s = server();
     use(drawerHome);

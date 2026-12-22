@@ -162,6 +162,7 @@ export const ALLOWED = new Map<string, Allowed>([
   ["conversations.ts:performListRecentSessions", named(1)],
   ["conversations.ts:resolveReadScope", server(1, "the roster of the scope, handed to feedForCLI and searchForCLI, whose own reads are listed")],
   ["conversations.ts:searchConversations", read(1, "the result rows carry the author's name and image and no address, and the scan takes the name for a held row")],
+  ["conversations.ts:searchConversationTitles", read(1, "the result rows carry the author's name and image and no address, and the scan takes the row handed to the identity fields for a users row")],
   ["conversations.ts:searchForCLI", split(read(1, "the scope's error string"), server(1, "hands the scope's users to searchByOperators, which only matches on their id and name and returns neither"), named(1))],
   ["conversations.ts:summaryOnlyConversation", named(1)],
   ["conversations.ts:switchSessionAgent", read(1, "a conversation row")],
