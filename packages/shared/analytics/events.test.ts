@@ -95,6 +95,7 @@ describe("the codecast event catalog", () => {
       ],
       ["call_scribe_ask", { room: "channel", outcome: "error", error: "TypeError" }],
       ["call_scribe_ask", { room: "dm", outcome: "no_room" }],
+      ["call_scribe_repair", { room: "dm", who: "me" }],
       ["call_rejoined", { attempts: 2, ms: 3400 }],
       ["call_rejoin_failed", { attempts: 9, ms: 90000 }],
     ];

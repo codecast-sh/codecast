@@ -11,7 +11,7 @@ mock.module("./asrPipe", () => ({
     return { speaking: false, finish: async () => {}, close: () => void (rec.closed = true) };
   },
 }));
-const { createScribeEngine } = await import("./scribeEngine");
+const { createScribeEngine, failedRetryMs } = await import("./scribeEngine");
 import { getFunctionName } from "convex/server";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { SCRIBE_BEAT_MS } from "@codecast/shared/contracts";
@@ -138,6 +138,53 @@ test("a pipe finished during its reopen wait is not reopened", async () => {
   expect(opens).toBe(1);
   expect(engine.getStatus().trackCount).toBe(0);
   await engine.stop({ keepLive: true });
+});
+
+// A recognizer refused once (a mint that failed after a drop) used to leave
+// that person out for the rest of the huddle, while everyone else's lines and
+// the lease carried on. It is tried again, each refusal waiting longer, and a
+// look at the room in the meantime neither jumps the wait nor doubles the pipe.
+test("a refused pipe is opened again after a wait that grows, until its words come", async () => {
+  const realSetTimeout = globalThis.setTimeout;
+  const waits: { fn: () => void; ms: number }[] = [];
+  (globalThis as any).setTimeout = (fn: () => void, ms: number) => waits.push({ fn, ms });
+  const engine = createScribeEngine();
+  try {
+    await engine.start({ convex, roomKey: "room" });
+    let opens = 0;
+    let events: any = null;
+    const open = (o: any) => {
+      opens++;
+      events = o.events;
+      return { speaking: false, finish: async () => {}, close: () => {} };
+    };
+    const attach = () => engine.attachPcm("local:mic", open, "u1", "Cam");
+    attach();
+    events.onFailed("refused");
+    expect(engine.getStatus()).toMatchObject({ trackCount: 0, error: "refused" });
+    attach();
+    expect(opens).toBe(1);
+
+    waits[0]!.fn();
+    expect(opens).toBe(2);
+    events.onFailed("refused");
+    waits[1]!.fn();
+    expect(opens).toBe(3);
+    expect(waits.map((w) => w.ms)).toEqual([failedRetryMs(1), failedRetryMs(2)]);
+    expect(failedRetryMs(2)).toBeGreaterThan(failedRetryMs(1));
+    expect(failedRetryMs(50)).toBe(60_000);
+
+    events.onUtterance({ text: "back", t0: 0, t1: 1 });
+    expect(engine.getStatus()).toMatchObject({ trackCount: 1, error: null });
+    events.onFailed("refused");
+    expect(waits[2]!.ms).toBe(failedRetryMs(1));
+    // The run ended while it waited: nothing opens behind it.
+    await engine.stop({ keepLive: true });
+    waits[2]!.fn();
+    expect(opens).toBe(3);
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+  }
 });
 
 afterAll(() => mock.restore());
