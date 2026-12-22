@@ -1,0 +1,193 @@
+// A temporary session's controls on web: the header marker with Keep and Delete now (through the shared review), the one-line notice
+// with its dismiss, the composer's Temporary switch, and the Settings section with the idle limit and Recently expired.
+// Run: cd packages/web && bun test --isolate components/temporary/temporary.mount.test.tsx
+import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { act } from "react";
+import { JSDOM } from "jsdom";
+import { replaceGlobals } from "../../test-helpers/globals";
+import { closeDomWindow } from "../../test-helpers/domGlobals";
+
+const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "https://codecast.sh/settings/profile", pretendToBeVisual: true });
+const w = dom.window as any;
+const restoreGlobals = replaceGlobals({
+  window: w, document: w.document, navigator: w.navigator, HTMLElement: w.HTMLElement, HTMLInputElement: w.HTMLInputElement, HTMLTextAreaElement: w.HTMLTextAreaElement, Element: w.Element, Node: w.Node,
+  Event: w.Event, KeyboardEvent: w.KeyboardEvent, MutationObserver: w.MutationObserver, getComputedStyle: w.getComputedStyle.bind(w),
+  DocumentFragment: w.DocumentFragment, CustomEvent: w.CustomEvent, NodeFilter: w.NodeFilter,
+  sessionStorage: w.sessionStorage, localStorage: w.localStorage, IS_REACT_ACT_ENVIRONMENT: true,
+  requestAnimationFrame: (f: any) => setTimeout(f, 0), cancelAnimationFrame: clearTimeout,
+});
+
+const { useInboxStore } = await import("../../store/inboxStore");
+const { TemporaryPill } = await import("./TemporaryPill");
+const { TemporaryNotice } = await import("./TemporaryNotice");
+const { NewSessionTemporarySwitch } = await import("./NewSessionTemporarySwitch");
+const { TemporarySessionsSection } = await import("../settings/TemporarySessionsSection");
+const { createRoot } = await import("react-dom/client");
+
+afterAll(() => {
+  closeDomWindow(dom);
+  restoreGlobals();
+});
+
+const ID = "k17temporaryconversationid000000";
+const HOUR = 3_600_000;
+const st = () => useInboxStore.getState();
+const owner = {};
+let calls: Array<{ action: string; args: any[] }>;
+
+beforeEach(() => {
+  calls = [];
+  useInboxStore.setState({
+    temporarySessions: {}, temporarySettings: { idle_ms: HOUR, default_idle_ms: HOUR }, pending: {},
+    sessions: { [ID]: { _id: ID, updated_at: Date.now() - 10 * 60_000 } }, conversations: { [ID]: { _id: ID } },
+    clientState: { ui: { locale: "en" } },
+  } as any);
+  st()._setDispatch(async (action: string, args: any[]) => { calls.push({ action, args }); return null; }, { owner });
+});
+afterEach(() => st()._clearDispatch(owner));
+
+async function mount(el: any) {
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  await act(async () => root.render(el));
+  const q = (sel: string) => container.querySelector(sel) as HTMLElement | null;
+  return { container, q, unmount: async () => { await act(async () => root.unmount()); container.remove(); } };
+}
+const tick = () => act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+const open = (trigger: HTMLElement) => act(async () => { trigger.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+const body = (sel: string) => document.body.querySelector(sel) as HTMLElement | null;
+const item = (text: string) => [...document.body.querySelectorAll('[role="menuitem"]')].find((n) => n.textContent === text) as HTMLElement | undefined;
+
+describe("the header marker", () => {
+  test("an ordinary session draws nothing", async () => {
+    const m = await mount(<TemporaryPill conversationId={ID} title="One-off" messages={4} />);
+    expect(m.container.innerHTML).toBe("");
+    await m.unmount();
+  });
+
+  test("a temporary one says how long until it expires, counted from its last activity", async () => {
+    useInboxStore.setState({ temporarySessions: { [ID]: { _id: ID, conversation_id: ID, phase: "active", created_at: Date.now() - 20 * 60_000 } } } as any);
+    const m = await mount(<TemporaryPill conversationId={ID} title="One-off" messages={4} />);
+    expect(m.q("[data-temporary-pill]")!.textContent).toBe("Expires in 50 minutes");
+    await m.unmount();
+  });
+
+  test("Keep is one press and writes through the store", async () => {
+    useInboxStore.setState({ temporarySessions: { [ID]: { _id: ID, conversation_id: ID, phase: "active", created_at: Date.now() } } } as any);
+    const m = await mount(<TemporaryPill conversationId={ID} title="One-off" messages={4} />);
+    await open(m.q("[data-temporary-pill]")!);
+    await act(async () => item("Keep")!.click());
+    await tick();
+    expect(calls).toEqual([{ action: "keepTemporary", args: [ID] }]);
+    expect(st().temporarySessions[ID]).toBeUndefined();
+    await m.unmount();
+  });
+
+  test("Delete now opens the shared review first and writes only from its confirm", async () => {
+    useInboxStore.setState({ temporarySessions: { [ID]: { _id: ID, conversation_id: ID, phase: "active", created_at: Date.now() } } } as any);
+    const m = await mount(<TemporaryPill conversationId={ID} title="One-off" messages={4} />);
+    await open(m.q("[data-temporary-pill]")!);
+    await act(async () => item("Delete now")!.click());
+    await tick();
+    expect(calls).toEqual([]);
+    expect(st().temporarySessions[ID].phase).toBe("active");
+    expect(body("[data-switch-review]")).not.toBeNull();
+    expect(body('[data-switch-figure="messages"]')!.textContent).toBe("4");
+    expect(body("[data-switch-confirm]")!.textContent).toStartWith("Delete now");
+    await act(async () => body("[data-switch-cancel]")!.click());
+    expect(body("[data-switch-review]")).toBeNull();
+    expect(calls).toEqual([]);
+    await open(m.q("[data-temporary-pill]")!);
+    await act(async () => item("Delete now")!.click());
+    await tick();
+    await act(async () => body("[data-switch-confirm]")!.click());
+    await tick();
+    expect(calls).toEqual([{ action: "deleteTemporaryNow", args: [ID] }]);
+    expect(st().temporarySessions[ID].phase).toBe("expired");
+    await m.unmount();
+  });
+
+  test("an expired session's marker is not drawn in the header: it is hidden everywhere", async () => {
+    useInboxStore.setState({ temporarySessions: { [ID]: { _id: ID, conversation_id: ID, phase: "expired", created_at: 1, delete_at: Date.now() + HOUR } } } as any);
+    const m = await mount(<TemporaryPill conversationId={ID} title="One-off" messages={4} />);
+    expect(m.container.innerHTML).toBe("");
+    await m.unmount();
+  });
+});
+
+describe("the notice", () => {
+  test("a session that turned ordinary on its own says why, once, until dismissed", async () => {
+    useInboxStore.setState({ temporarySessions: { [ID]: { _id: ID, conversation_id: ID, phase: "permanent", created_at: 1, permanent_reason: "task" } } } as any);
+    const m = await mount(<TemporaryNotice conversationId={ID} />);
+    expect(m.q("[data-temporary-notice]")!.textContent).toContain("Kept: it created a task, so it no longer expires.");
+    await act(async () => m.q('[aria-label="Dismiss"]')!.click());
+    await tick();
+    expect(calls).toEqual([{ action: "dismissTemporaryNotice", args: [ID] }]);
+    expect(m.q("[data-temporary-notice]")).toBeNull();
+    await m.unmount();
+  });
+
+  test("an active or ordinary session has no notice", async () => {
+    const m = await mount(<TemporaryNotice conversationId={ID} />);
+    expect(m.container.innerHTML).toBe("");
+    useInboxStore.setState({ temporarySessions: { [ID]: { _id: ID, conversation_id: ID, phase: "active", created_at: 1 } } } as any);
+    await tick();
+    expect(m.container.innerHTML).toBe("");
+    await m.unmount();
+  });
+});
+
+describe("the composer's switch", () => {
+  const STUB = "stubnewsession";
+  test("off by default, a press turns it on for that stub only, and a created session has no switch", async () => {
+    useInboxStore.setState({ sessions: { [STUB]: { _id: STUB } } } as any);
+    const m = await mount(<NewSessionTemporarySwitch conversation={{ _id: STUB } as any} />);
+    const sw = () => m.q('[role="switch"]')!;
+    expect(sw().getAttribute("aria-checked")).toBe("false");
+    await act(async () => sw().click());
+    expect(sw().getAttribute("aria-checked")).toBe("true");
+    expect((st().sessions[STUB] as any)._temporary).toBe(true);
+    await act(async () => sw().click());
+    expect((st().sessions[STUB] as any)._temporary).toBeUndefined();
+    await m.unmount();
+    const created = await mount(<NewSessionTemporarySwitch conversation={{ _id: ID } as any} />);
+    expect(created.container.innerHTML).toBe("");
+    await created.unmount();
+  });
+});
+
+describe("Settings › Temporary sessions", () => {
+  test("the idle limit shows the person's own value and writes the pick", async () => {
+    const m = await mount(<TemporarySessionsSection />);
+    const select = m.q('select[aria-label="Delete after idle for"]') as HTMLSelectElement;
+    expect(select.value).toBe(String(HOUR));
+    expect([...select.options].map((o) => o.textContent)).toEqual(["15 minutes", "1 hour", "4 hours", "1 day", "7 days"]);
+    await act(async () => { select.value = String(4 * HOUR); select.dispatchEvent(new w.Event("change", { bubbles: true })); });
+    await tick();
+    expect(calls).toEqual([{ action: "setTemporaryIdle", args: [4 * HOUR] }]);
+    expect(st().temporarySettings!.idle_ms).toBe(4 * HOUR);
+    await m.unmount();
+  });
+
+  test("Recently expired lists sessions inside their day with how long is left, and Keep brings one back", async () => {
+    const m0 = await mount(<TemporarySessionsSection />);
+    expect(m0.container.textContent).not.toContain("Recently expired");
+    await m0.unmount();
+    useInboxStore.setState({ temporarySessions: {
+      [ID]: { _id: ID, conversation_id: ID, phase: "expired", created_at: 1, expired_at: 2, delete_at: Date.now() + 3 * HOUR, title: "Trip ideas" },
+      other: { _id: "other", conversation_id: "other", phase: "active", created_at: 1 },
+    } } as any);
+    const m = await mount(<TemporarySessionsSection />);
+    expect(m.container.textContent).toContain("Recently expired");
+    expect(m.container.textContent).toContain("Trip ideas");
+    expect(m.container.textContent).toContain("Deleted in 3 hours");
+    expect(m.container.textContent).not.toContain("other");
+    const keep = [...m.container.querySelectorAll("button")].find((b) => b.textContent === "Keep")!;
+    await act(async () => keep.click());
+    await tick();
+    expect(calls).toEqual([{ action: "keepTemporary", args: [ID] }]);
+    expect(st().temporarySessions[ID]).toBeUndefined();
+    await m.unmount();
+  });
+});

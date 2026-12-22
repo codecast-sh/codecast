@@ -37,7 +37,7 @@ import { isRemoteImageSrc } from "../lib/trustedImageOrigins";
 import { getShareTokenScope, shareTokenArg } from "../lib/shareTokenScope";
 import { ReferenceScopeContext } from "../lib/entityDisplay";
 import { useRecordConversationOpen } from "../lib/accessLogOpen";
-import { BrowserPaneOfferChip } from "./browser/BrowserPaneOfferChip";
+import { SessionTitlePills } from "./temporary/SessionTitlePills";
 import { SessionCanvasToggle } from "./conversation/SessionCanvasToggle";
 import { BrowserSessionContext } from "../hooks/useBrowserTabActions";
 import { useVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
@@ -63,7 +63,6 @@ import { MenuTarget, noteRowVerbActed, rowVerbIds } from "../lib/hoverTarget";
 import { toast } from "sonner";
 import { toastWriteError } from "../lib/dispatchBinding";
 import { goalCanPause, goalCanResume, goalFrameLine, goalObjectiveProblem, goalMessageBody, parseGoalCommand, sessionGoalOf } from "@codecast/shared/contracts/sessionGoal";
-import { SessionGoalPill } from "./SessionGoalPill";
 import { ConsequentialSwitch, SwitchReview } from "./consequential/ConsequentialSwitch";
 import { sessionGoalLedger } from "../lib/sessionGoalLedger";
 import { isJumpReadyToScroll, shouldFollowStreaming, shouldLoadOlder, shouldLoadNewer, isUnrenderedBox, loadOlderNeedsNoRead, jumpRowForMessage, initialScrollEdge, settleTimelineItemAtOffset, cancelActiveItemSettle, releaseScrollTarget, shouldResumeFollow, READER_SCROLL_WINDOW_MS } from "./conversationScroll";
@@ -84,7 +83,7 @@ import { extractFileChanges } from "../lib/fileChangeExtractor";
 import { CommitCard } from "./CommitCard";
 import { PRCard } from "./PRCard";
 import { AnchorHeaderFact } from "./anchor/AnchorHeaderPill";
-import { SessionCallPill } from "./calls/SessionCallPill";
+import { SessionThreadState } from "./temporary/SessionThreadState";
 import { useSqueezeToFit } from "../hooks/useSqueezeToFit";
 import { useIsModernStyle } from "../hooks/useVisualStyle";
 import { BackControl } from "./nav/BackControl";
@@ -4502,7 +4501,7 @@ const ConversationViewInner = (
   ) : null;
   const threadStatePanel = conversation ? (
     <div data-cc-thread-state>
-      <SessionGoalPill conversationId={conversation._id.toString()} sessionTitle={conversation.title || "This session"} canSteer={effectiveIsOwner} />
+      <SessionThreadState conversationId={conversation._id.toString()} sessionTitle={conversation.title || "This session"} canSteer={effectiveIsOwner} />
       {goalReview && (
         <SwitchReview
           ledger={sessionGoalLedger({ objective: goalReview.objective, session: conversation.title || "This session", resume: goalReview.resume })}
@@ -4619,10 +4618,7 @@ const ConversationViewInner = (
                 onDoubleClick={() => { if (isOwner) useInboxStore.setState({ renamingSessionId: conversation!._id }); }}
               />
             )}
-        titlePills={conversation && !guest && <>
-            <SessionCallPill conversationId={conversation._id.toString()} />
-            <BrowserPaneOfferChip conversationId={conversation._id.toString()} />
-        </>}
+        titlePills={conversation && !guest && <SessionTitlePills conversationId={conversation._id.toString()} title={conversation.title || "This session"} messages={conversation.message_count ?? 0} />}
 
         // A hosted conversation says its state once, in the composer's status
         // line (HostedStatusLine) or its approval card, never as a header pill.

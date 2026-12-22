@@ -1,0 +1,49 @@
+"use client";
+// A temporary session's marker in its header: "Temporary" and how long until it expires, opening Keep and Delete now. Keep is one
+// press (it turns the session into an ordinary one). Delete now goes through the shared review, since it hides the session at once
+// and its rows go a day later. A session that is not temporary draws nothing.
+import { useState } from "react";
+import { Timer } from "lucide-react";
+import { toast } from "sonner";
+import { useInboxStore } from "../../store/inboxStore";
+import { isParkedDispatchError } from "../../store/mutativeMiddleware";
+import { useT } from "../../hooks/useI18n";
+import { useTemporaryMark } from "../../hooks/useTemporarySessions";
+import { serverErrorText } from "../../lib/errorCause";
+import { deleteTemporaryLedger } from "../consequential/temporaryLedgers";
+import { SwitchReview } from "../consequential/ConsequentialSwitch";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../ui/dropdown-menu";
+
+const PILL = "inline-flex min-w-0 max-w-[220px] flex-shrink items-center gap-1 rounded-full bg-sol-bg-highlight px-2 py-0.5 text-meta leading-4 text-sol-yellow hover:text-sol-text";
+
+export function TemporaryPill({ conversationId, title, messages }: { conversationId: string; title: string; messages: number }) {
+  const t = useT();
+  const mark = useTemporaryMark(conversationId);
+  const [reviewing, setReviewing] = useState(false);
+  if (!mark || mark.row.phase !== "active") return null;
+  const fail = (e: unknown) => { if (!isParkedDispatchError(e)) toast.error(serverErrorText(e)); };
+  const store = useInboxStore.getState;
+  return (
+    <>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <button type="button" className={PILL} data-temporary-pill title={mark.line ?? undefined}>
+            <Timer className="h-2.5 w-2.5 shrink-0" />
+            <span className="truncate">{mark.line ?? t("Temporary")}</span>
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start">
+          <DropdownMenuItem onSelect={() => store().keepTemporary(conversationId).catch(fail)}>{t("Keep")}</DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => setReviewing(true)}>{t("Delete now")}</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      {reviewing && (
+        <SwitchReview
+          ledger={deleteTemporaryLedger(t, { title, messages })}
+          onClose={() => setReviewing(false)}
+          onConfirm={() => { setReviewing(false); store().deleteTemporaryNow(conversationId).catch(fail); }}
+        />
+      )}
+    </>
+  );
+}
