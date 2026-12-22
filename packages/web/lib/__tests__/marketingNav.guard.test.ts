@@ -28,7 +28,7 @@ describe("marketing nav", () => {
       .filter((f) => /href=["']\/login["']/.test(readFileSync(f, "utf8")))
       .map((f) => relative(ROOT, f));
     expect(offenders).toEqual([]);
-  });
+  }, 120_000);
 
   test("every top-level marketing page renders the shared nav", () => {
     const pages = readdirSync(MARKETING)

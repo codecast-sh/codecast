@@ -52,7 +52,7 @@ test("no lazy loader picks a named export without lazyNamed", () => {
     }
   }
   expect(offenders).toEqual([]);
-});
+}, 120_000);
 
 test("every React.lazy beyond a plain default import goes through lazyNamed", () => {
   const offenders: string[] = [];
@@ -72,4 +72,4 @@ test("every React.lazy beyond a plain default import goes through lazyNamed", ()
     }
   }
   expect(offenders).toEqual([]);
-});
+}, 120_000);

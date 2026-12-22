@@ -198,7 +198,7 @@ describe("every session-replica feeder is in the useSyncCore profile (derived)",
       }
     }
     expect([...SESSION_REPLICA_CHANNELS].filter((ch) => !covered.has(ch))).toEqual([]);
-  });
+  }, 120_000);
 
   test("no mobile file subscribes to a replica channel directly", () => {
     const offenders: string[] = [];

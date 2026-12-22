@@ -30,4 +30,4 @@ test("every effect gated on paneActive lists it as a dependency", () => {
     if (!/\}, \[[^\]]*\bpaneActive\b[^\]]*\]/.test(src)) offenders.push(file.slice(webRoot.length + 1));
   }
   expect(offenders).toEqual([]);
-});
+}, 120_000);

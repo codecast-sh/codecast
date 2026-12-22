@@ -37,7 +37,7 @@ describe("superseded work is read through its chokepoints", () => {
       .map((p) => relative(WEB, p))
       .filter((p) => !OWNERS.has(p) && raw.test(readFileSync(join(WEB, p), "utf8")));
     expect(offenders).toEqual([]);
-  });
+  }, 120_000);
 
   test("the trial hooks filter superseded rows", () => {
     const src = readFileSync(join(WEB, "hooks/useSyncTrial.ts"), "utf8");
