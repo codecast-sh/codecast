@@ -36,7 +36,7 @@ import type { ExternalEventRecord } from "./externalEventRecord";
 import { opsHref } from "../components/ops/opsPaths";
 import { SOURCE_PROVIDERS, type SourceProvider } from "@codecast/shared/contracts/ingest";
 
-export type ExternalEventSource = "github" | "linear" | "kaneo" | "codecast" | "git" | IngestSourceProvider;
+export type ExternalEventSource = "github" | "linear" | "kaneo" | "jira" | "codecast" | "git" | IngestSourceProvider;
 
 // A product's own feeds (external-data.md X1): their transitions ride the same
 // timeline, named by the provider of the source that saw them.
@@ -63,7 +63,7 @@ export type ExternalEventRef = {
   project_id?: string;
   pr?: { repository: string; number: number };
   commit?: { repository: string; sha: string };
-  issue?: { provider: "github" | "linear" | "kaneo"; key: string; url?: string };
+  issue?: { provider: "github" | "linear" | "kaneo" | "jira"; key: string; url?: string };
   file?: { repository: string; path: string; ref?: string; line?: number };
 };
 
@@ -269,14 +269,14 @@ export function externalEventRowToExternalEvent(row: ExternalEventRecord): Exter
   // tracker it is.
   if (row.issue?.key) {
     refs.issue = {
-      provider: row.issue.provider === "linear" ? "linear" : row.issue.provider === "kaneo" ? "kaneo" : "github",
+      provider: row.issue.provider === "linear" ? "linear" : row.issue.provider === "kaneo" ? "kaneo" : row.issue.provider === "jira" ? "jira" : "github",
       key: row.issue.key,
       url: row.issue.url,
     };
   }
   return {
     id: row._id,
-    source: row.source === "linear" ? "linear" : row.source === "kaneo" ? "kaneo" : row.source === "codecast" ? "codecast" : row.source === "git" ? "git" : row.source && INGEST_SOURCES.has(row.source) ? (row.source as SourceProvider) : "github",
+    source: row.source === "linear" ? "linear" : row.source === "kaneo" ? "kaneo" : row.source === "jira" ? "jira" : row.source === "codecast" ? "codecast" : row.source === "git" ? "git" : row.source && INGEST_SOURCES.has(row.source) ? (row.source as SourceProvider) : "github",
     kind: row.kind ?? "commit",
     title: row.title ?? "",
     summary: row.summary,

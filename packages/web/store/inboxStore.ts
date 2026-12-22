@@ -1405,7 +1405,7 @@ export type TaskStep = {
 
 export type TaskExecutionStatus = "done" | "done_with_concerns" | "blocked" | "needs_context";
 
-export type IssueProvider = "linear" | "github" | "kaneo";
+export type IssueProvider = "linear" | "github" | "kaneo" | "jira";
 
 // The provider twin of a task backed by a Linear or GitHub issue
 // (docs/architecture/issue-sync.md S1.1). Server authored: clients never write
@@ -7872,7 +7872,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   updateProject: (id: string, fields: { title?: string; description?: string; instructions?: string; status?: string; color?: string; icon?: string; target_date?: number | null; goal?: string; success_metrics?: string[]; priority?: "p0" | "p1" | "p2" | "p3" | null; owner_role_id?: string | null; non_goals?: string[]; risks?: string[]; budget?: { tokens_per_day?: number; hands_per_day?: number } | null; project_path?: string | null; metrics?: InitiativeMetric[] }) => void;
 
   // -- Issue sync sources (docs/architecture/issue-sync.md S1.3) --
-  addIssueSyncSource: (opts: { provider: "linear" | "github" | "kaneo"; kind: "linear_project" | "linear_team" | "github_repo" | "kaneo_project"; external_id: string; external_key?: string; name: string; url?: string; project_id?: string; project_name?: string }) => Promise<any>;
+  addIssueSyncSource: (opts: { provider: "linear" | "github" | "kaneo" | "jira"; kind: "linear_project" | "linear_team" | "github_repo" | "kaneo_project" | "jira_project"; external_id: string; external_key?: string; name: string; url?: string; project_id?: string; project_name?: string }) => Promise<any>;
   updateIssueSyncSource: (id: string, fields: { status?: "active" | "paused"; delegate_label?: string; delegate_assignee?: string; auto_spawn?: boolean; push_new_tasks?: boolean }) => void;
   removeIssueSyncSource: (id: string) => void;
 

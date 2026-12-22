@@ -15,7 +15,7 @@ import { describeConnectorError } from "./connectorReturn";
 import { useState, type ComponentType, type CSSProperties } from "react";
 import { useAction, useMutation } from "convex/react";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
-import { Bug, ChartLine, GitPullRequest, Kanban, ListChecks, Mail, MessagesSquare, NotebookText, Plug } from "lucide-react";
+import { Bug, ChartLine, GitPullRequest, Kanban, ListChecks, Mail, MessagesSquare, NotebookText, Plug, SquareKanban } from "lucide-react";
 import {
   isAppInstallationApp,
   type AppConnectionScope,
@@ -41,6 +41,7 @@ export const APP_LOOK: Record<AppId, { icon: AppIcon; accent: string }> = {
   gmail: { icon: Mail, accent: "var(--sol-red)" },
   linear: { icon: ListChecks, accent: "var(--sol-blue)" },
   kaneo: { icon: Kanban, accent: "var(--sol-green)" },
+  jira: { icon: SquareKanban, accent: "var(--sol-blue)" },
   notion: { icon: NotebookText, accent: "var(--sol-yellow)" },
   sentry: { icon: Bug, accent: "var(--sol-orange)" },
   posthog: { icon: ChartLine, accent: "var(--sol-cyan)" },
@@ -48,13 +49,14 @@ export const APP_LOOK: Record<AppId, { icon: AppIcon; accent: string }> = {
 };
 
 /** Apps whose sources the issue sync UI hangs off (docs/architecture/issue-sync.md S9). */
-export const ISSUE_SYNC_APPS: readonly AppId[] = ["github", "linear", "kaneo"];
+export const ISSUE_SYNC_APPS: readonly AppId[] = ["github", "linear", "kaneo", "jira"];
 
 /** How a provider is named in prose. */
 export const ISSUE_PROVIDER_NAME = {
   linear: "Linear",
   github: "GitHub",
   kaneo: "Kaneo",
+  jira: "Jira",
 } as const satisfies Record<IssueProvider, string>;
 
 /** The hover title every surface puts on a task's provider identity: which

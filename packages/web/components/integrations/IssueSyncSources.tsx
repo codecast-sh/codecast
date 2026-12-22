@@ -32,18 +32,19 @@ import { KaneoWebhook } from "./KaneoWebhook";
 
 const api = _api as any;
 
-type Provider = "linear" | "github" | "kaneo";
+type Provider = "linear" | "github" | "kaneo" | "jira";
 
 /** What each provider holds that can be imported, for the picker and the empty states. */
 const IMPORTABLE: Record<Provider, { all: string; one: string; assignee: string }> = {
   github: { all: "repositories", one: "repository", assignee: "github login" },
   linear: { all: "teams or projects", one: "team or project", assignee: "linear user id, email or name" },
   kaneo: { all: "projects", one: "project", assignee: "kaneo user id, email or name" },
+  jira: { all: "projects", one: "project", assignee: "jira account id or email" },
 };
 
 /** A candidate as listRemoteCandidates reports it (S9). */
 type Candidate = {
-  kind: "linear_project" | "linear_team" | "github_repo" | "kaneo_project";
+  kind: "linear_project" | "linear_team" | "github_repo" | "kaneo_project" | "jira_project";
   external_id: string;
   external_key?: string;
   name: string;
@@ -55,6 +56,7 @@ const KIND_LABEL: Record<string, string> = {
   linear_team: "team",
   github_repo: "repo",
   kaneo_project: "project",
+  jira_project: "project",
 };
 
 /** A source's state in one dot: an error outranks a pause, which outranks running. */
@@ -73,8 +75,8 @@ function DelegationSettings({ source }: { source: any }) {
 
   return (
     <div className="mt-2 space-y-2 rounded-md bg-sol-bg-highlight/30 px-3 py-2.5">
-      {source.provider === "kaneo" && (
-        <KaneoWebhook sourceId={String(source._id)} name={source.name} isSet={!!source.webhook_set} setAt={source.webhook_set_at} setup={(id, rotate) => setupWebhook({ source_id: id, ...(rotate ? { rotate: true } : {}) })} />
+      {(source.provider === "kaneo" || source.provider === "jira") && (
+        <KaneoWebhook vendor={provider} sourceId={String(source._id)} name={source.name} isSet={!!source.webhook_set} setAt={source.webhook_set_at} setup={(id, rotate) => setupWebhook({ source_id: id, ...(rotate ? { rotate: true } : {}) })} />
       )}
       <div className="grid gap-2 sm:grid-cols-2">
         {/* Kaneo issues carry no labels here, so only the assignee can hand one to an agent. */}
@@ -195,7 +197,7 @@ function SourceRow({ source }: { source: any }) {
               ),
               source.last_synced_at ? `synced ${formatRelative(source.last_synced_at)}` : "never synced",
               source.last_webhook_at ? `webhook ${formatRelative(source.last_webhook_at)}` : null,
-              source.provider === "kaneo" && !source.webhook_set ? "webhook not set" : null,
+              (source.provider === "kaneo" || source.provider === "jira") && !source.webhook_set ? "webhook not set" : null,
             ]}
           />
           {source.last_error && (
