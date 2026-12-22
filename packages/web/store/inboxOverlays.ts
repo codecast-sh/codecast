@@ -171,7 +171,13 @@ function queuedRestartIds(state: RestartQueueState): readonly string[] {
   return queueMemo.ids;
 }
 
-let stampsMemo: { raw: Record<string, number>; sig: string; out: Record<string, number> } | null = null;
+let stampsMemo: {
+  raw: Record<string, number>;
+  ids: readonly string[];
+  sessions: Record<string, any> | undefined;
+  queued: readonly string[];
+  out: Record<string, number>;
+} | null = null;
 const NO_STAMPS: Record<string, number> = {};
 /**
  * When each session's restart was asked for: THE input of every "restart in
@@ -181,7 +187,9 @@ const NO_STAMPS: Record<string, number> = {};
  * session it still holds reads as asked for and never ages out (Infinity)
  * until the machine drops it or goes offline. A safety stop is a person's to
  * review whatever is queued. Returns the store's own stamps while nothing is
- * queued, and the same object until an input changes, so it can be subscribed.
+ * queued, and the same object until an answer changes, so it can be subscribed.
+ * Every card asks on every store publish, so the inputs are compared by
+ * reference first and the queue is read once per change, not once per card.
  */
 export function reviveStampsOf(
   state: RestartQueueState & {
@@ -190,16 +198,23 @@ export function reviveStampsOf(
   },
 ): Record<string, number> {
   const raw = state.blockedReviveRequestedAt ?? NO_STAMPS;
-  const queued = queuedRestartIds(state).filter((id) => {
-    const row = state.sessions?.[id];
+  const ids = queuedRestartIds(state);
+  if (ids.length === 0) return raw;
+  const { sessions } = state;
+  const memo = stampsMemo;
+  if (memo && memo.raw === raw && memo.ids === ids && memo.sessions === sessions) return memo.out;
+  const queued = ids.filter((id) => {
+    const row = sessions?.[id];
     return !!row?.pending_api_error && withSafetyBlock(row).pending_api_error_kind !== "safety";
   });
-  if (queued.length === 0) return raw;
-  const sig = queued.join(",");
-  if (stampsMemo?.raw === raw && stampsMemo.sig === sig) return stampsMemo.out;
-  const out = { ...raw };
-  for (const id of queued) out[id] = Infinity;
-  stampsMemo = { raw, sig, out };
+  let out = raw;
+  if (memo && memo.raw === raw && memo.queued.length === queued.length && memo.queued.every((id, i) => id === queued[i])) {
+    out = memo.out;
+  } else if (queued.length > 0) {
+    out = { ...raw };
+    for (const id of queued) out[id] = Infinity;
+  }
+  stampsMemo = { raw, ids, sessions, queued, out };
   return out;
 }
 
