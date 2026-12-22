@@ -1,0 +1,111 @@
+// What an inbox row says about a machine that is not serving it, for both apps:
+// whether it keeps what it declared (keepsPinAt), what a row waiting on an
+// undelivered message says on its card (undeliveredSince), and the sessions
+// waiting on each of the viewer's machines (waitingByMachine). The rules are
+// the shared contract's (contracts/machineWait.ts); this file hands them a row
+// at the reader's own clock.
+import { tActive } from "@codecast/shared/i18n";
+import { DEAD_AGENT_STATUSES, deriveLiveAt, keepsPinUnserved, MACHINE_WAIT_SHOWN_MS, machineWaits, machineWaitSince, rowMachineWaitHeld, type MachineWait } from "@codecast/shared/contracts";
+import { rowPinStale } from "@codecast/shared/contracts/inboxPlacement";
+import { liveFactsOf } from "./liveness";
+import { compactAge } from "./threadState";
+
+type LiveRow = Parameters<typeof liveFactsOf>[0];
+export type PinRow = LiveRow & {
+  thread_state_status?: string | null;
+  pin_predates_user_message?: boolean | null;
+  last_turn_origin?: "person" | "machine" | null;
+  settle_verdict?: string | null;
+};
+export type WaitRow = PinRow & {
+  owner_device_id?: string | null;
+  pending_api_error?: boolean | null;
+  inbox_killed_at?: number | null;
+  start_queue_key?: number | null;
+};
+
+/** The row's machine does not serve it and only machines wait on it, so its
+ *  dormant or done pin stands: nothing about this row failed. */
+export function keepsPinAt(row: PinRow, now: number): boolean {
+  if (row.thread_state_status !== "dormant" && row.thread_state_status !== "done") return false;
+  const facts = liveFactsOf(row);
+  const live = deriveLiveAt(facts, now);
+  return keepsPinUnserved({
+    agentStatus: live.agent_status ?? undefined,
+    declaredStatus: row.thread_state_status,
+    hasPending: !!row.has_pending,
+    isUnresponsive: live.is_unresponsive,
+    settleVerdict: row.settle_verdict ?? null,
+    machineWaitHeld: rowMachineWaitHeld({ ...facts, thread_state_status: row.thread_state_status }, rowPinStale({
+      last_turn_at: row.last_turn_at ?? null,
+      last_turn_origin: row.last_turn_origin ?? null,
+      thread_state_at: row.thread_state_at ?? null,
+      thread_state_status: row.thread_state_status,
+      settle_verdict: row.settle_verdict ?? null,
+      pin_predates_user_message: row.pin_predates_user_message ?? null,
+    }), now),
+  });
+}
+
+/** A stopped session takes this long to come back for a message in the slowest
+ *  half percent of deliveries (MACHINE_WAIT_SHOWN_MS has the sample); before
+ *  it, the message is on its way. */
+const DELIVERY_GRACE_MS = 2 * 60_000;
+
+/** When the message a row waits on was sent, if its machine has not taken it
+ *  and that is what the row needs the person for: a person's message, or any
+ *  message on a row with no pinned state to show instead. */
+export function undeliveredSince(row: PinRow, now: number): number | null {
+  if (!row.has_pending) return null;
+  const since = row.person_waiting_since ?? (row.thread_state_status ? null : row.pending_since ?? row.updated_at ?? null);
+  if (since == null || now - since < DELIVERY_GRACE_MS) return null;
+  const live = deriveLiveAt(liveFactsOf(row), now);
+  return live.is_unresponsive || (!!live.agent_status && DEAD_AGENT_STATUSES.has(live.agent_status)) ? since : null;
+}
+
+/** That row's card line: "Message not delivered · 5h". */
+export function undeliveredLine(row: PinRow, now: number): string | null {
+  const since = undeliveredSince(row, now);
+  return since == null ? null : `Message not delivered · ${compactAge(now - since)}`;
+}
+
+/** The sessions waiting on each machine in `mine` (the viewer's own roster),
+ *  longest wait first; a machine is listed once a wait on it is long enough to
+ *  be a problem (MACHINE_WAIT_SHOWN_MS). */
+export function waitingByMachine<Row extends WaitRow>(rows: Iterable<Row>, mine: ReadonlySet<string>, now: number): MachineWait<Row>[] {
+  return machineWaits(rows, (row) => {
+    // Cheap checks first: this walks every row the store holds.
+    if (!row.has_pending && !row.last_role_is_user) return null;
+    if (!mine.has(row.owner_device_id!)) return null;
+    const facts = liveFactsOf(row);
+    return machineWaitSince({
+      ...facts,
+      ...deriveLiveAt(facts, now),
+      pending_api_error: row.pending_api_error,
+      inbox_killed_at: row.inbox_killed_at,
+      start_queue_key: row.start_queue_key,
+    });
+  }, now);
+}
+
+/** What a machine's notice says: "Studio Mac isn't delivering" over "26 sessions waiting, 5h". */
+export const machineWaitTitle = (name: string): string => tActive("{machine} isn't delivering", { machine: name });
+export const machineWaitDetail = (wait: Pick<MachineWait<unknown>, "rows" | "since">, now: number): string =>
+  tActive("{count, plural, one {# session} other {# sessions}} waiting, {age}", { count: wait.rows.length, age: compactAge(now - wait.since) });
+
+/** A machine list with the ones sessions wait on first, longest wait first, so
+ *  the notice opens onto the machine it names. */
+export function waitingFirst<D extends { device_id: string }>(devices: D[], waits: ReadonlyArray<Pick<MachineWait<unknown>, "deviceId">>): D[] {
+  const waiting = waits.flatMap((w) => devices.find((d) => d.device_id === w.deviceId) ?? []);
+  return waiting.length ? [...waiting, ...devices.filter((d) => !waiting.includes(d))] : devices;
+}
+
+const NOTICE_CLOSED_MS = 4 * 60 * 60 * 1000;
+
+/** Whether closing a machine's notice still hides it: for four hours, or until
+ *  a session that began waiting after the close is itself stuck
+ *  (MACHINE_WAIT_SHOWN_MS), so ordinary deliveries never bring it back. */
+export function machineNoticeClosed(wait: Pick<MachineWait<unknown>, "rows">, closedAt: number, now: number): boolean {
+  if (now - closedAt >= NOTICE_CLOSED_MS) return false;
+  return !wait.rows.some(({ since }) => since > closedAt && now - since >= MACHINE_WAIT_SHOWN_MS);
+}

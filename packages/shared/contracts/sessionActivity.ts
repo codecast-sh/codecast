@@ -74,6 +74,8 @@ export interface SessionActivityInput<T extends DormantTriggerRow> {
   runName?: string | null;
   /** Its place in the work queue (1 = next) while start_queue_key is set, when the caller knows it. */
   queuePlace?: number | null;
+  /** The name of the machine it runs on, for a message that machine has not taken. */
+  machineName?: string | null;
   /** The session's own open pull request (its live change run's), when the caller knows it; else the row's pr_status while open. */
   ownPr?: PrRef | null;
   /** Whether the caller knows a pull request has merged or closed: a trigger on it is no longer shipping or a wait. */
@@ -85,7 +87,7 @@ export type WorkingActivity = { state: "working"; kind: WorkKind; verb: WorkVerb
 export type ShippingActivity = { state: "shipping"; stage: ShipStage; failed: boolean; words: string; holder?: "you" | "other"; pr?: string; target?: string };
 export type SleepingActivity<T extends DormantTriggerRow = DormantTriggerRow> =
   /** `on` is null for a task blocker or wait whose task the caller could not name; `wake` then carries it. */
-  | { state: "sleeping"; flavor: "waiting"; on: Omit<WaitingOn, "at"> | null; since: number | null; wake: Extract<DormantWake<T>, { kind: "blocker" | "worker" | "priority" | "spawn" | "wait" }> | null; hibernated: boolean }
+  | { state: "sleeping"; flavor: "waiting"; on: Omit<WaitingOn, "at"> | null; since: number | null; wake: Extract<DormantWake<T>, { kind: "blocker" | "worker" | "priority" | "spawn" | "wait" | "undelivered" }> | null; hibernated: boolean }
   /** An armed trigger, or (`background`) a command that only waits out a clock. */
   | { state: "sleeping"; flavor: "scheduled"; wake: Extract<DormantWake<T>, { kind: "trigger" | "trigger_unloaded" | "background" }>; hibernated: boolean }
   /** Nothing visible will wake it; it returns to the person at `wake.back`. */
@@ -427,6 +429,8 @@ function sleepingOf<T extends DormantTriggerRow>(input: SessionActivityInput<T>,
     case "blocker":
     case "wait":
       return { state: "sleeping", flavor: "waiting", on: input.waitTask ? { kind: "task", ref: input.waitTask } : null, since: null, wake, hibernated };
+    case "undelivered":
+      return { state: "sleeping", flavor: "waiting", on: null, since: wake.since, wake: { ...wake, machine: input.machineName ?? null }, hibernated };
     case "worker":
     case "priority":
     case "spawn":

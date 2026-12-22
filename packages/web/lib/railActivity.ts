@@ -16,6 +16,7 @@ import {
   type ShipInput,
 } from "@codecast/shared/contracts/sessionActivity";
 import { canAnswer, runShipsChange, selectSessionRun, shipOfLiveRun, type RunViewerFacts, type ShipRunFacts } from "@codecast/shared/contracts/shipRun";
+import { deviceDisplayName, type DeviceNameSource } from "@codecast/shared/contracts";
 import type { DormantTriggerRow } from "@codecast/shared/contracts/dormantWake";
 import type { InboxSession } from "../store/inboxStore";
 import { sessionShipMap, type ShipState } from "../hooks/useSessionShipState";
@@ -32,6 +33,7 @@ export type RailActivityState = ShipState & {
   pullRequests?: Record<string, { repository?: string; number?: number; state?: string }>;
   /** Each queued session's place in the work queue (1 = next). */
   workQueuePlaces?: Record<string, number> | null;
+  machineRoster?: ReadonlyArray<{ device_id: string } & DeviceNameSource>;
 };
 
 type Run = ShipRunFacts & {
@@ -100,6 +102,11 @@ export function storeTriggerRows(state: RailActivityState, row: Pick<InboxSessio
   return spawnedBy && !own.includes(spawnedBy) ? [...own, spawnedBy] : own;
 }
 
+function machineNameOf(state: RailActivityState, deviceId: string | null | undefined): string | null {
+  const device = deviceId ? state.machineRoster?.find((d) => d.device_id === deviceId) : undefined;
+  return device ? deviceDisplayName(device) : null;
+}
+
 /** What one Dormant row is doing. `triggers` defaults to the store's rosters; the rail hands its own rows, which carry the countdowns. */
 export function rowActivity<T extends DormantTriggerRow = DormantTriggerRow>(state: RailActivityState, row: InboxSession, now: number, triggers?: T[]): SessionActivity<T> {
   // The run that speaks for the row (shared selectSessionRun): its live ship
@@ -131,6 +138,7 @@ export function rowActivity<T extends DormantTriggerRow = DormantTriggerRow>(sta
     ownPr,
     prEnded: (pr) => prEndedIn(state, pr),
     queuePlace: state.workQueuePlaces?.[row._id] ?? null,
+    machineName: row.has_pending ? machineNameOf(state, row.owner_device_id) : null,
     now,
   });
 }
@@ -229,6 +237,7 @@ export function activitySig(a: SessionActivity): string {
     : wake.kind === "snoozed" ? `snoozed:${wake.at}`
     : wake.kind === "unconfirmed" ? `unconfirmed:${wake.since}`
     : wake.kind === "background" ? `background:${wake.count}:${wake.what}`
+    : wake.kind === "undelivered" ? `undelivered:${wake.machine ?? ""}:${wake.since ?? ""}`
     : wake.kind === "queued" ? `queued:${wake.place ?? ""}`
     : wake.kind;
   const on = a.flavor === "waiting" && a.on ? `${a.on.kind}:${a.on.ref}:${a.on.label ?? ""}:${a.since ?? ""}` : "";
