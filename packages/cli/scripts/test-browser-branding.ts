@@ -29,13 +29,25 @@ const run = (command: string, args: string[]) => {
   assert.equal(result.status, 0, result.stderr || result.error?.message || `${command}: ${result.signal}`);
   return result.stdout;
 };
-async function start(fresh: boolean) {
+async function start(fresh: boolean, vetted = false): Promise<{ app: string; sessionId: string }> {
   console.log(fresh ? "Starting the fresh browser" : "Restarting the saved browser");
   console.log(run(binary, ["browser", "advanced", "clone", "start", ...(fresh ? ["--fresh"] : [])]));
   state = JSON.parse(fs.readFileSync(path.join(root, "browser/instance.json"), "utf8"));
   assert.ok(state!.userDataDir.startsWith(`${root}/`));
   conn = await CdpConnection.fromPort(state!.port);
   const executable = run("/bin/ps", ["-p", String(state!.pid), "-o", "comm="]).trim();
+  if (fresh && !vetted && executable === `${source}/Contents/MacOS/Google Chrome`) {
+    // macOS vets a new copy of Chrome once, and on a slow Mac that outlasts the CLI's own wait, so the first start
+    // uses the installed Chrome. Let the vetting finish: the next start must use the copy.
+    await stop();
+    const applications = path.join(root, "browser/applications");
+    const version = fs.readdirSync(applications).find((name) => name.startsWith("version-"));
+    assert.ok(version, "The CLI made no copy of Chrome");
+    const began = Date.now();
+    run("/usr/sbin/spctl", ["--assess", "--type", "execute", path.join(applications, version, "Cast Agent Chrome.app")]);
+    console.log(`macOS finished vetting the copy after another ${Math.round((Date.now() - began) / 1000)}s`);
+    return start(fresh, true);
+  }
   assert.ok(executable.includes(`${root}/browser/applications/version-`), executable);
   assert.ok(executable.endsWith("/Cast Agent Chrome.app/Contents/MacOS/Google Chrome"));
   const command = run("/bin/ps", ["-ww", "-p", String(state!.pid), "-o", "command="]);
