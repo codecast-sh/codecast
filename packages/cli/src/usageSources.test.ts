@@ -1,0 +1,120 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { pointCodecastDir } from "./test-helpers/codecastDir";
+import { MAX_USAGE_SOURCES, listUsageSources, readUsageSources, removeUsageSource, setUsageSource, usageSourcesPath } from "./usageSources";
+
+const KEY = ["usage", "source", "key", "0123456789"].join("-");
+
+describe("usage source store", () => {
+  let dir: string;
+  let saved: string | undefined;
+  beforeEach(() => {
+    saved = process.env.CODECAST_DIR;
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "usage-sources-"));
+    pointCodecastDir(dir);
+  });
+  afterEach(() => {
+    if (saved === undefined) delete process.env.CODECAST_DIR;
+    else process.env.CODECAST_DIR = saved;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  const write = (sources: unknown) => fs.writeFileSync(usageSourcesPath(), JSON.stringify({ version: 1, sources }));
+
+  test("the file is the config dir's usage-sources.json, readable by its owner only, including after a removal", () => {
+    setUsageSource("mine", { url: "https://usage.example.com/v1", key: KEY, maps_to: { kind: "agent", id: "codex" } });
+    expect(usageSourcesPath()).toBe(path.join(dir, "usage-sources.json"));
+    expect(fs.statSync(usageSourcesPath()).mode & 0o777).toBe(0o600);
+    fs.chmodSync(usageSourcesPath(), 0o644);
+    setUsageSource("other", { url: "http://localhost:8787/u", maps_to: { kind: "profile", id: "go" } });
+    expect(fs.statSync(usageSourcesPath()).mode & 0o777).toBe(0o600);
+    removeUsageSource("other");
+    expect(fs.statSync(usageSourcesPath()).mode & 0o777).toBe(0o600);
+  });
+
+  test("listing never carries a key, only whether one is set", () => {
+    setUsageSource("a", { url: "https://usage.example.com/v1", key: KEY, maps_to: { kind: "agent", id: "codex" } }, 1000);
+    setUsageSource("b", { url: "http://localhost:8787/u", maps_to: { kind: "profile", id: "go" } }, 2000);
+    const { sources } = listUsageSources();
+    expect(sources).toEqual([
+      { name: "a", url: "https://usage.example.com/v1", maps_to: { kind: "agent", id: "codex" }, has_key: true, set_at: 1000 },
+      { name: "b", url: "http://localhost:8787/u", maps_to: { kind: "profile", id: "go" }, has_key: false, set_at: 2000 },
+    ]);
+    expect(JSON.stringify(sources)).not.toContain(KEY);
+    // the daemon's read does hold it
+    expect(readUsageSources().sources.find((s) => s.name === "a")?.key).toBe(KEY);
+  });
+
+  test("set refuses a bad name, URL, key or mapping without echoing the key or URL, and stores nothing", () => {
+    const base = { url: "https://usage.example.com/v1", maps_to: { kind: "agent" as const, id: "codex" } };
+    expect(() => setUsageSource("Bad Name", base)).toThrow("valid source name");
+    expect(() => setUsageSource("_x", base)).toThrow("valid source name");
+    expect(() => setUsageSource("a", { ...base, url: "http://example.com/u" })).toThrow("http is only allowed");
+    expect(() => setUsageSource("a", { ...base, key: "short" })).toThrow("does not look like a key");
+    expect(() => setUsageSource("a", { ...base, maps_to: { kind: "agent", id: "no spaces allowed" } })).toThrow("valid agent or profile");
+    expect(fs.existsSync(usageSourcesPath())).toBe(false);
+    try {
+      setUsageSource("a", { ...base, key: "has space in it!" });
+    } catch (err) {
+      expect((err as Error).message).not.toContain("has space");
+    }
+  });
+
+  test("a second set of one name replaces it, and the number of sources is capped", () => {
+    setUsageSource("a", { url: "https://one.example.com/u", maps_to: { kind: "agent", id: "codex" } });
+    setUsageSource("a", { url: "https://two.example.com/u", maps_to: { kind: "agent", id: "codex" } });
+    expect(listUsageSources().sources.map((s) => s.url)).toEqual(["https://two.example.com/u"]);
+    for (let i = 1; i < MAX_USAGE_SOURCES; i++) setUsageSource(`s${i}`, { url: "https://x.example.com/u", maps_to: { kind: "agent", id: "codex" } });
+    expect(() => setUsageSource("one-too-many", { url: "https://x.example.com/u", maps_to: { kind: "agent", id: "codex" } })).toThrow("at most");
+    setUsageSource("a", { url: "https://three.example.com/u", maps_to: { kind: "agent", id: "codex" } });
+  });
+
+  test("remove says whether there was one, and a name like a prototype property is none", () => {
+    setUsageSource("a", { url: "https://usage.example.com/v1", maps_to: { kind: "agent", id: "codex" } });
+    expect(removeUsageSource("a")).toBe(true);
+    expect(removeUsageSource("a")).toBe(false);
+    expect(removeUsageSource("toString")).toBe(false);
+  });
+
+  test("an entry the code cannot use is kept with a problem, never dropped", () => {
+    write({
+      plain: { url: "https://usage.example.com/v1", maps_to: { kind: "agent", id: "codex" }, set_at: 5 },
+      "bad-url": { url: "http://example.com/u", maps_to: { kind: "agent", id: "codex" } },
+      "bad-map": { url: "https://usage.example.com/v1", maps_to: { kind: "rocket", id: "x" } },
+      "bad-key": { url: "https://usage.example.com/v1", key: "x", maps_to: { kind: "agent", id: "codex" } },
+      junk: 12,
+      "Bad Name": { url: "https://usage.example.com/v1", maps_to: { kind: "agent", id: "codex" } },
+    });
+    const by = Object.fromEntries(listUsageSources().sources.map((s) => [s.name, s]));
+    expect(Object.keys(by).sort()).toEqual(["Bad Name", "bad-key", "bad-map", "bad-url", "junk", "plain"]);
+    expect(by.plain!.problem).toBeUndefined();
+    expect(by["bad-url"]!.problem).toContain("http is only allowed");
+    expect(by["bad-url"]!.url).toBe("");
+    expect(by["bad-map"]!.problem).toContain("maps to nothing readable");
+    expect(by["bad-key"]!.problem).toContain("not a usable key");
+    expect(by.junk!.problem).toContain("not readable");
+    expect(by["Bad Name"]!.problem).toContain("not a valid name");
+  });
+
+  test("a file that does not parse is reported, and a write refuses to replace it", () => {
+    fs.writeFileSync(usageSourcesPath(), "{ not json");
+    expect(readUsageSources()).toMatchObject({ sources: [], unreadable: expect.stringContaining("not a usable usage sources file") });
+    expect(() => setUsageSource("a", { url: "https://usage.example.com/v1", maps_to: { kind: "agent", id: "codex" } })).toThrow("not readable");
+    expect(() => removeUsageSource("a")).toThrow("not readable");
+    expect(fs.readFileSync(usageSourcesPath(), "utf8")).toBe("{ not json");
+    // a wrong shape is the same
+    fs.writeFileSync(usageSourcesPath(), JSON.stringify({ sources: [1] }));
+    expect(readUsageSources().unreadable).toBeDefined();
+  });
+
+  test("a write keeps the entries it did not touch exactly as they were, even the unreadable ones", () => {
+    write({ junk: 12, keep: { url: "https://usage.example.com/v1", maps_to: { kind: "agent", id: "codex" }, set_at: 7, extra: "kept" } });
+    setUsageSource("new", { url: "https://other.example.com/u", maps_to: { kind: "agent", id: "codex" } });
+    const raw = JSON.parse(fs.readFileSync(usageSourcesPath(), "utf8")).sources;
+    expect(raw.junk).toBe(12);
+    expect(raw.keep.extra).toBe("kept");
+    expect(Object.keys(raw).sort()).toEqual(["junk", "keep", "new"]);
+  });
+});
