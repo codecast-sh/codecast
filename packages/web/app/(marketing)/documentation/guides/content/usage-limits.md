@@ -82,9 +82,9 @@ cast usage source ls
 cast usage source rm gw
 ```
 
-`--agent` takes an agent client (`codex`, `opencode`, and so on) and gives one row per account the source reports, beside the ones codecast reads itself. `--profile` takes a Claude provider profile and gives that profile's row. `--key` reads the key from a hidden prompt or piped stdin and `--key-file` reads it from a file. A key is never an argument.
+`--agent` takes an agent client (`codex`, `opencode`, and so on) and gives one row per account the source reports, beside the ones codecast reads itself. With `--agent claude` the rows list under their own heading, apart from your saved logins, and are never counted as accounts auto-switch can pick. `--profile` takes a Claude provider profile and gives that profile's row. `--key` reads the key from a hidden prompt or piped stdin and `--key-file` reads it from a file. A key is never an argument.
 
-The daemon on your computer reads each source on the same schedule as the built-in readers. It sends the key only to that URL, and nothing goes through codecast's servers. The URL has to be `https`, or `http` for `localhost`, `127.x.x.x` and `[::1]` when the adapter runs on the same computer. Other `http` hosts are refused even when their name resolves to your own machine. A URL with a username, a password, a query or a fragment is refused. A redirect to another origin is not followed. Answers are cut off at 64 KB and 10 seconds.
+The daemon on your computer reads each source on the same schedule as the built-in readers. It sends the key only to that URL, and nothing goes through codecast's servers. The URL has to be `https`, or `http` for `localhost`, `127.x.x.x` and `[::1]` when the adapter runs on the same computer. Other `http` hosts are refused even when their name resolves to your own machine. A URL with a username, a password, a query or a fragment is refused. A redirect to another origin is not followed. A request to `localhost` over `http` never goes through `HTTP_PROXY`. Answers are cut off at 64 KB and 10 seconds.
 
 A source answers with this and nothing else:
 
@@ -104,7 +104,7 @@ A source answers with this and nothing else:
 }
 ```
 
-`kind` is `session`, `weekly` or `monthly`, once per account. `percent` is a number from 0 to 100, and `resets_at` is an ISO 8601 time with its offset, or left out. There are at most 20 accounts, ids up to 64 characters and labels up to 80. An unknown field, a missing or other `version`, or a value out of range makes the whole reading unknown.
+`kind` is `session`, `weekly` or `monthly`, once per account. `percent` is a number from 0 to 100, and `resets_at` is an ISO 8601 time with its offset, or left out. A reset that is not after the moment codecast read the answer means the source is serving an old one, and that account shows as unknown. There are at most 20 accounts, ids up to 64 characters and labels up to 80. An unknown field, a missing or other `version`, or a value out of range makes the whole reading unknown.
 
 The smallest adapter, for a source on the same computer:
 
@@ -118,4 +118,4 @@ createServer((req, res) => {
 }).listen(8787, "127.0.0.1");
 ```
 
-If a profile has its own usage key (`cast usage key set`), that built-in reader is used and the source is listed as not used until the key is removed. Without one, the source's reading replaces the profile's "no usage key set" row. A source for an agent or profile that no longer exists is still listed, with the reason, until you remove it with `cast usage source rm`.
+If a profile has its own usage key (`cast usage key set`), that built-in reader is used. The source is listed as not used, `cast usage source add` and `ls` say so, and the daemon never asks it, so its key is not sent anywhere. The same goes for a source whose profile or agent no longer exists. Without one, the source's reading replaces the profile's "no usage key set" row. A source for an agent or profile that no longer exists is still listed, with the reason, until you remove it with `cast usage source rm`.
