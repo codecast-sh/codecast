@@ -33,6 +33,7 @@ export async function ingestPull(
       body: pull.body,
       state: pull.merged_at ? "merged" : pull.state === "open" ? "open" : "closed",
       author_github_username: pull.author_login ?? "unknown",
+      ...(pull.author_github_id ? { author_github_id: pull.author_github_id } : {}),
       app_served: true,
       author_avatar_url: pull.author_avatar_url,
       head_ref: pull.head_ref,
@@ -70,7 +71,7 @@ export async function ingestPull(
     } catch (error) {
       console.error(`Files for ${repository}#${pull.number} failed:`, error);
     }
-    await syncPRCommits(ctx, result.pr_id, repository, pull.number, token);
+    await syncPRCommits(ctx, result.pr_id, repository, pull.number, token, pull.author_github_id);
   }
   await ctx.scheduler.runAfter(args.mergeStateDelayMs ?? 0, internal.prShepherd.refreshMergeState, {
     pr_id: result.pr_id,

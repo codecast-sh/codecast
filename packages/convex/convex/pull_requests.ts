@@ -6,6 +6,7 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { requireUser } from "./lib/auth";
 import { commitRecordedBy, isConversationLinkable, normalizeRepository } from "./lib/gitRefs";
 import { patchPullRequest } from "./prShepherd";
+import { pullRequestAuthorFields } from "./lib/pullRequestAuthorFields";
 import { moveRowPartFields, PR_LIST_PARTS, rowPartFields, withPrParts, writePrParts } from "./lib/prParts";
 import { prCommitValidator, prFileValidator } from "./lib/prPartValidators";
 import { linkPullRequestSessions, pullRequestsLinkedToConversation, syncPullRequestSessions, SESSION_CARD_MAX_SESSIONS, SESSION_CARD_PR_FIELDS } from "./lib/prSessions";
@@ -31,13 +32,15 @@ export async function recordPRMergedActivity(
     repository: string;
     head_ref?: string;
     author_github_username: string;
+    author_github_id?: string;
   },
   previousState: string | undefined,
   nextState: string,
   authorGithubId?: string | number | null,
 ): Promise<boolean> {
   if (previousState === "merged" || nextState !== "merged") return false;
-  const actorUserId = await resolveActorUserIdForTeam(ctx, pr.team_id, pr.author_github_username, authorGithubId);
+  // A webhook's own id wins, else the one the row stored: a row alone still names the person by id.
+  const actorUserId = await resolveActorUserIdForTeam(ctx, pr.team_id, pr.author_github_username, authorGithubId ?? pr.author_github_id);
   if (!actorUserId) return false;
   await ctx.scheduler.runAfter(0, internal.teamActivity.recordTeamActivity, {
     team_id: pr.team_id,
@@ -130,6 +133,7 @@ export const create = internalMutation({
       v.literal("merged")
     ),
     author_github_username: v.string(),
+    ...pullRequestAuthorFields,
     linked_session_ids: v.array(v.id("conversations")),
   },
   handler: async (ctx, args) => {
@@ -142,6 +146,7 @@ export const create = internalMutation({
       body: args.body,
       state: args.state,
       author_github_username: args.author_github_username,
+      ...(args.author_github_id ? { author_github_id: args.author_github_id } : {}),
       linked_session_ids: args.linked_session_ids,
       created_at: Date.now(),
       updated_at: Date.now(),
@@ -183,6 +188,7 @@ export const syncPRFromGitHub = internalMutation({
       v.literal("merged")
     ),
     author_github_username: v.string(),
+    ...pullRequestAuthorFields,
     // The caller read GitHub with the team's installation token, so the App serves this repository now.
     app_served: v.optional(v.boolean()),
     author_avatar_url: v.optional(v.string()),
@@ -211,6 +217,7 @@ export const syncPRFromGitHub = internalMutation({
       body: args.body,
       state: args.state,
       author_github_username: args.author_github_username,
+      ...(args.author_github_id ? { author_github_id: args.author_github_id } : {}),
       author_avatar_url: args.author_avatar_url,
       head_ref: args.head_ref,
       base_ref: args.base_ref,
@@ -271,7 +278,7 @@ const COMMIT_LINK_CAP = 100;
 async function linkCommittingSessions(ctx: any, prId: Id<"pull_requests">, shas: string[], authorGithubId?: string): Promise<Id<"conversations">[]> {
   const pr = await ctx.db.get(prId);
   if (!pr) throw new Error(`PR with id ${prId} not found`);
-  const authorId = await resolveActorUserIdForTeam(ctx, pr.team_id, pr.author_github_username, authorGithubId);
+  const authorId = await resolveActorUserIdForTeam(ctx, pr.team_id, pr.author_github_username, authorGithubId ?? pr.author_github_id);
   const found = new Map<string, Id<"conversations">>();
   for (const sha of shas.slice(0, COMMIT_LINK_CAP)) {
     const commit = await ctx.db.query("commits").withIndex("by_sha", (q: any) => q.eq("sha", sha)).first();
