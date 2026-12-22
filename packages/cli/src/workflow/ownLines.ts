@@ -144,8 +144,14 @@ function holdsLine(text: string, line: string): boolean {
   return false;
 }
 
+/** A line that only opens or closes a block (`}`, `});`, `} else {`): every block has one, so it says nothing of which block it was. */
+const STRUCTURE = /^(?:\W|\b(?:else|try|finally|do|then|begin|end|done|fi|esac)\b)*$/;
+
 /** Whether a diff takes away a line the commits `since` added, or puts back one they removed: somebody undoing what landed. */
-const undoes = (diff: Diff, since: Diff) => diff.removed.some((l) => since.added.includes(l)) || diff.added.some((l) => since.removed.includes(l));
+const undoes = (diff: Diff, since: Diff) => {
+  const both = (a: string[], b: string[]) => a.some((l) => !STRUCTURE.test(l) && b.includes(l));
+  return both(diff.removed, since.added) || both(diff.added, since.removed);
+};
 
 /**
  * Whether these calls spell out every line of an uncommitted diff: a python heredoc replacing one line with another
