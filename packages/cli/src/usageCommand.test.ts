@@ -8,7 +8,7 @@ import {
   USAGE_WARN_PERCENT,
   withServerPoolMeters,
 } from "./usageCommand";
-import { poolShown } from "./ccAccounts";
+import { poolShown } from "./poolDisplay";
 
 const now = 1_800_000_000_000;
 const H = 60 * 60 * 1000;

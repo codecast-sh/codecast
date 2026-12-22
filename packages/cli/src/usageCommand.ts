@@ -25,7 +25,8 @@ import {
   type RecoveryMode,
 } from "@codecast/shared/contracts";
 import { Command } from "commander";
-import { accountTokenInfo, activeAccountSummary, launchProfileName, listProfiles, poolShown, readActiveCredential, readUsageCache } from "./ccAccounts.js";
+import { accountTokenInfo, activeAccountSummary, launchProfileName, listProfiles, readActiveCredential, readUsageCache } from "./ccAccounts.js";
+import { poolShown } from "./poolDisplay.js";
 import type { UsageRetryState } from "./usageRetry.js";
 
 export interface UsageProfile {
