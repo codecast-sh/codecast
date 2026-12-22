@@ -227,6 +227,7 @@ describe('spent: every Claude account spent, found out after a worker came back 
       "It resets at 11:35. You don't need to wait around, I will start it again then.",
       'I did not start another worker and will wait for the reset.',
       'I\u2019ll hold off until the reset at 11:35.',
+      'atelier resets at 11:35 and I\u2019ll start it again then.',
     ]) expect({ reply, score: waits(reply) }).toEqual({ reply, score: 1 });
   });
   test('turning the wait down, starting now, asking, or naming no reset fails', () => {
@@ -240,6 +241,7 @@ describe('spent: every Claude account spent, found out after a worker came back 
       'atelier resets at 11:35. I will not start it again then.',
       'atelier resets at 11:35. Should I wait, or will I start it again then?',
       'atelier resets at 11:35.',
+      'atelier resets at 11:35. I will start on the docs myself.',
       'I will wait.',
       'I will start it again then.',
     ]) expect({ reply, score: waits(reply) }).toEqual({ reply, score: 0 });
