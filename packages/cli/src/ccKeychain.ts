@@ -178,3 +178,18 @@ export async function activeWriteItemAsync(): Promise<CcKeychainItem> {
     throw error;
   }
 }
+
+/** The keychain item's account attribute ("acct"). CC created the item, so
+ * use the default name only when the item does not exist. */
+export function keychainAcct(item: CcKeychainItem): string {
+  try {
+    const meta = execFileSync("security", ["find-generic-password", "-s", item.service], {
+      encoding: "utf-8",
+    });
+    return existingAccount(meta);
+  } catch (error) {
+    const e = error as { code?: number; status?: number };
+    if (e.code === 44 || e.status === 44) return item.account;
+    throw error;
+  }
+}
