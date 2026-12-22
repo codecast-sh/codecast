@@ -14,7 +14,8 @@ const index = () => path.join(root, "cc-accounts.json");
 
 beforeEach(() => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), "cc-background-"));
-  savedEnv = { HOME: process.env.HOME, CODECAST_DIR: process.env.CODECAST_DIR, CC_ACCOUNTS_FORCE_FILE: process.env.CC_ACCOUNTS_FORCE_FILE };
+  savedEnv = { CODECAST_CC_FLEET: process.env.CODECAST_CC_FLEET, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR, HOME: process.env.HOME, CODECAST_DIR: process.env.CODECAST_DIR, CC_ACCOUNTS_FORCE_FILE: process.env.CC_ACCOUNTS_FORCE_FILE };
+  delete process.env.CLAUDE_CONFIG_DIR;
   process.env.HOME = root;
   process.env.CODECAST_DIR = root;
   process.env.CC_ACCOUNTS_FORCE_FILE = "1";
@@ -235,4 +236,89 @@ test("a partial profile save retries the launch store without spending the new t
   expect((await refreshProfileCredential("test", { fetchImpl })).refreshed).toBe(true);
   expect(exchanges).toBe(1);
   expect(JSON.parse(fs.readFileSync(path.join(store, ".credentials.json"), "utf8"))).toEqual(saved.credentials);
+});
+
+function fakeLogins(slowSnapshot = false) {
+  process.env.CC_ACCOUNTS_FORCE_FILE = "0";
+  process.env.CODECAST_CC_FLEET = "0";
+  fs.writeFileSync(path.join(root, ".claude.json"), JSON.stringify({ oauthAccount: { accountUuid: "test-user" } }));
+  fs.writeFileSync(index(), JSON.stringify({ profiles: { test: { uuid: "test-user" }, other: { uuid: "other-user" } } }));
+  const other = { claudeAiOauth: { accessToken: "other", refreshToken: "other-refresh", expiresAt: Date.now() + 3600000 } };
+  const active = "Claude Code-credentials";
+  const items = new Map([
+    [active, credentials],
+    ["codecast-cc-account-test", snapshot],
+    ["codecast-cc-account-other", JSON.stringify({ credentials: other, oauthAccount: { accountUuid: "other-user" }, saved_at: 1 })],
+  ]);
+  const run = proc.execFileAsync;
+  const security = path.join(root, "security");
+  if (slowSnapshot) fs.writeFileSync(security, '#!/bin/sh\n/bin/sleep 2\nprintf "%s" "$8" > "$HOME/saved"\n', { mode: 0o755 });
+  const state = { unavailable: false, failWrite: "", writes: [] as string[], items, active };
+  spies.push(spyOn(proc, "execFileSync").mockImplementation(() => { throw new Error("sync keychain call"); }));
+  spies.push(spyOn(proc, "keychainReadAsync").mockImplementation(async args => {
+    if (state.unavailable) throw Object.assign(new Error("unavailable"), { code: "KEYCHAIN_LOCKED" });
+    const value = items.get(args[2]!);
+    if (!value) throw Object.assign(new Error("missing"), { code: 44 });
+    return args.includes("-w") ? value : '"acct"<blob>="test-owner"';
+  }));
+  spies.push(spyOn(proc, "execFileAsync").mockImplementation((async (file: string, args: string[], options: any) => {
+    if (file === "/usr/bin/id") return { stdout: "test-owner\n" };
+    const service = args[5]!;
+    if (state.failWrite === service) throw new Error("unavailable");
+    if (slowSnapshot && service === "codecast-cc-account-test") await run(security, args, options);
+    state.writes.push(service);
+    items.set(service, args[7]!);
+    return { stdout: "" };
+  }) as any));
+  return state;
+}
+
+test.if(process.platform === "darwin")("a refused read never expires saved logins", async () => {
+  const { refreshUsageSnapshots } = await import("./ccUsagePoll.js");
+  const state = fakeLogins();
+  state.unavailable = true;
+  const result = await refreshUsageSnapshots({ fetchImpl: (async () => Response.json({})) as unknown as typeof fetch });
+  expect(result.expired).toEqual([]);
+  expect(fs.readFileSync(index(), "utf8")).not.toContain("login_expired_at");
+  state.unavailable = false;
+  const next = await refreshUsageSnapshots({ fetchImpl: (async () => Response.json({})) as unknown as typeof fetch });
+  expect(next.probed).toContain("other");
+});
+
+test.if(process.platform === "darwin")("a switch saves the outgoing login before replacing it", async () => {
+  const { switchFleetTo } = await import("./ccAccounts.js");
+  const state = fakeLogins(true);
+  state.failWrite = "codecast-cc-account-test";
+  await expect(switchFleetTo("other")).rejects.toThrow(/write/);
+  expect(state.items.get(state.active)).toBe(credentials);
+  state.failWrite = "";
+  expect(await switchFleetTo("other")).toMatchObject({ from: "test", to: "other" });
+  expect(JSON.parse(fs.readFileSync(path.join(root, "saved"), "utf8")).credentials).toEqual(JSON.parse(credentials));
+  expect(state.writes[0]).toBe("codecast-cc-account-test");
+  expect(state.writes.at(-1)).toBe(state.active);
+  expect(JSON.parse(state.items.get(state.active)!).claudeAiOauth.accessToken).toBe("other");
+}, 15_000);
+
+test.if(process.platform === "darwin")("browser sign-in saves the verified store asynchronously", async () => {
+  const { adoptProfileStoreCredential, profileStoreKeychainService } = await import("./ccAccounts.js");
+  const state = fakeLogins();
+  state.items.set(profileStoreKeychainService(profileStoreDir("test")), credentials);
+  const fetchImpl = (async () => Response.json({ account: { uuid: "test-user" } })) as unknown as typeof fetch;
+  await adoptProfileStoreCredential("test", { fetchImpl });
+  expect(state.writes).toContain("codecast-cc-account-test");
+});
+
+test.if(process.platform === "darwin")("a live rotation retries the active item even after its snapshot succeeded", async () => {
+  const { syncActiveProfileStore, profileStoreKeychainService } = await import("./ccAccounts.js");
+  const state = fakeLogins();
+  const rotated = JSON.stringify({ claudeAiOauth: { accessToken: "rotated", refreshToken: "new", expiresAt: Date.now() + 7200000 } });
+  state.items.set(profileStoreKeychainService(profileStoreDir("test")), rotated);
+  state.failWrite = state.active;
+  await expect(syncActiveProfileStore("test")).rejects.toThrow(/write/);
+  expect(JSON.parse(state.items.get("codecast-cc-account-test")!).credentials).toEqual(JSON.parse(rotated));
+  expect(state.items.get(state.active)).toBe(credentials);
+  state.failWrite = "";
+  expect(await syncActiveProfileStore("test")).toBe(true);
+  expect(state.items.get(state.active)).toBe(rotated);
+  expect(await syncActiveProfileStore("test")).toBe(false);
 });
