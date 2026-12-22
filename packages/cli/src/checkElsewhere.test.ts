@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { checkProject, eventsPath, readWatchState, watchDir, watcherIdentity, writeWatchState, type WatchState } from "./check.js";
+import { QUEUE_PLACE_MS } from "./checkCapacity.js";
 import { CheckFailure, summarize, type GivenUp, type ProjectOutcome } from "./checkOutcome.js";
 import { isolateCodecastDir, type IsolatedCodecastDir } from "./test-helpers/codecastDir.js";
 import { checkElsewhere, checkRefusedElsewhere, ELSEWHERE_BUDGET_S, failureSaid, HERE_BUDGET_MS, JOB_NEED_GB, noRoomWhy, remoteCheckArgv, stopGivenUp, waitHere, type ElsewhereDeps } from "./checkElsewhere.js";
@@ -308,6 +309,13 @@ describe("no machine has room: cast check names every machine tried", () => {
     expect(r!.words).toContain("no machine could check web: this one (its typecheck queue stayed full); no other machine is registered to take it (`cast run hosts` lists none)");
   });
 
+  test("a full queue's stop says who held its watchers", async () => {
+    const { deps } = machines([], {});
+    const full: ProjectOutcome = { project: "web", failure: new CheckFailure("queue full", "busy", { live: "21 live watchers in 5 trees: 3 mid-pass for an ask, 18 idle, 9 of them not asked in 15 min" }) };
+    const r = await checkRefusedElsewhere("/wt", [full], deps, () => null);
+    expect(r!.words).toContain("this one (its typecheck queue stayed full, 21 live watchers in 5 trees: 3 mid-pass for an ask, 18 idle, 9 of them not asked in 15 min); no other machine");
+  });
+
   test("a host needs at least what its runner admits cast run's check job by, even for a small program", async () => {
     expect(JOB_NEED_GB).toBe(BUILTIN_JOBS.find((j) => j.name === "cast check")!.memoryGb!);
     const { deps, runs } = machines([{ id: "i-3gb", info: info({ memAvailGb: 3 }) }], {});
@@ -336,11 +344,19 @@ describe("no machine has room: cast check names every machine tried", () => {
   });
 });
 
-describe("flow-check stops asking inside Verify's hour", () => {
+describe("flow-check stops asking inside its station's timeout", () => {
   test("its deadline is short of Verify's timeout, so the runner never kills a Check into a 124 that reads as failed", () => {
     const verifyTimeout = Number(/timeout=(\d+)/.exec(checkCast)![1]);
     const script = fs.readFileSync(path.join(import.meta.dir, "../../../scripts/flow-check.sh"), "utf-8");
     expect(Number(/FLOW_CHECK_WAIT_S:-(\d+)/.exec(script)![1])).toBeLessThan(verifyTimeout);
+  });
+
+  test("codecast's change flow lets it wait 3 hours, inside that Check's own timeout, and keep its place in the queue", () => {
+    const change = fs.readFileSync(path.join(import.meta.dir, "../../../.codecast/flows/change.cast"), "utf-8");
+    const [, timeout, wait] = /direct_typecheck \[[^\]]*?timeout=(\d+),\s*script="[^\n]*FLOW_CHECK_WAIT_S=(\d+) /.exec(change)!;
+    expect(Number(timeout)).toBe(3 * 60 * 60);
+    expect(Number(wait)).toBeLessThan(Number(timeout));
+    expect(QUEUE_PLACE_MS).toBeGreaterThan(Number(timeout) * 1000);
   });
 });
 

@@ -61,7 +61,7 @@ export const JOB_NEED_GB = BUILTIN_JOBS.find((j) => j.name === "cast check")?.me
 
 /**
  * The time one `cast check --elsewhere` may spend across every host. flow-check.sh asks again while no machine has
- * room, and stops an ask still running at its own deadline inside the Check segment's 3600 s Verify, so the stop
+ * room, and stops an ask still running at its own deadline inside its station's timeout, so the stop
  * names the machines tried rather than the runner killing Verify with a 124 that reads as a failed check.
  */
 export const ELSEWHERE_BUDGET_S = 1200;
@@ -289,7 +289,9 @@ export async function checkRefusedElsewhere(
     const busy = refused.some((x) => x.failure.kind === "busy");
     const slow = refused.some((x) => x.failure.kind === "wait-elapsed");
     const whys = [...new Set(refused.map((x) => hereWhy(x.failure)))];
-    const here = whys.length === 1 ? whys[0]! : refused.map((x) => `${x.project}: ${hereWhy(x.failure)}`).join(", ");
+    const live = refused.find((x) => x.failure.detail.live)?.failure.detail.live;
+    const words = whys.length === 1 ? whys[0]! : refused.map((x) => `${x.project}: ${hereWhy(x.failure)}`).join(", ");
+    const here = live ? `${words}, ${live}` : words;
     // Room mends only what lacked it: each kind of dead watcher keeps the remedy cast check gives for it (summarize).
     const remedies = noRoom || busy || slow ? [MAKE_ROOM] : [];
     for (const kind of ["heap", "no-node", "died"] as const) {

@@ -13,7 +13,8 @@
 # wait; 2 naming every machine tried) is asked again after a pause. 70 (a
 # watcher died, bun or tsc missing) gets one more ask only: waiting does not
 # install a tool. A watcher that ran out of heap is asked again as cast check's
-# hint says, with the raised cap and --fresh. Asks stop at FLOW_CHECK_WAIT_S, inside Verify's hour: an ask
+# hint says, with the raised cap and --fresh. Asks stop at FLOW_CHECK_WAIT_S, inside
+# the station's own timeout (an hour, and 3 in codecast's change flow): an ask
 # still running then is stopped here, since a Verify the runner kills exits
 # 124 and reads as a failed check. Then it ends as 2, and the stop's last line
 # repeats which machines the last ask tried, kept from its stderr as it streams.
@@ -101,8 +102,22 @@ no_room_yet() {
 }
 stop() {
   say_adopted
-  echo "flow-check: $1; exiting 2 (Not checked here)${tried:+: $tried}" >&2
+  local w
+  w="$(waited)"
+  echo "flow-check: $1${w:+; $w}; exiting 2 (Not checked here)${tried:+: $tried}" >&2
   exit 2
+}
+
+# How long it has waited for room: from the end of the first ask no machine had room for. The run record keeps it (the
+# station's line while it waits, and the last line of its output), so a wait reads as one and not as a slow check.
+waiting_since=""
+waited() { [ -n "$waiting_since" ] && echo "waited $(((SECONDS - waiting_since) / 60)) min for a machine with room to typecheck ($tries asks)"; }
+# The line on the run's page while it waits. Asked for by the flow (FLOW_CHECK_STATION), and never worth failing over:
+# an older cast has no such command. In the foreground, so none lands after the station has ended.
+say_waiting() {
+  [ -n "${FLOW_CHECK_STATION:-}" ] || return 0
+  # shellcheck disable=SC2086
+  cast flow waiting $FLOW_CHECK_STATION "Waiting for a machine with room to typecheck: none after $(((SECONDS - began) / 60)) min and $tries ask$([ "$tries" -eq 1 ] || echo s); it asks for up to $((wait_s / 60)) min" >/dev/null 2>&1 || true
 }
 
 tries=1
@@ -110,7 +125,7 @@ infra_asked=0
 ask "$@"
 code=$?
 while :; do
-  [ "$code" -eq 142 ] && stop "cast check had not answered when Verify's hour ran short ($tries asks in $(((SECONDS - began) / 60)) min)"
+  [ "$code" -eq 142 ] && stop "cast check had not answered when the time to check ran short ($tries asks in $(((SECONDS - began) / 60)) min)"
   if [ "$code" -eq 70 ]; then
     # The stop says what cast check said to do: "exited 70" alone sent a person hunting for the reason.
     hint="$(grep -o 'cast: hint: .*' "$err" | tail -1)"
@@ -129,9 +144,12 @@ while :; do
   elif no_room_yet "$code"; then
     [ "$(left)" -le "$pause_s" ] && stop "no machine had room in $(((SECONDS - began) / 60)) min of waiting ($tries asks, last exit $code)"
     echo "flow-check: cast check exited $code with no verdict (no room yet); asking again in ${pause_s}s, $(($(left) / 60)) min left to wait" >&2
+    [ -n "$waiting_since" ] || waiting_since=$SECONDS
+    say_waiting
     sleep "$pause_s"
   else
     say_adopted
+    waited
     exit "$code"
   fi
   tries=$((tries + 1))
@@ -140,6 +158,7 @@ while :; do
   if [ "$known" -eq 1 ] && [ "${#pending[@]}" -eq 0 ]; then
     echo "flow-check: every project the last ask had no verdict for passed on an earlier ask ($kept)" >&2
     say_adopted
+    waited
     exit 0
   fi
   if [ "$known" -eq 1 ]; then
