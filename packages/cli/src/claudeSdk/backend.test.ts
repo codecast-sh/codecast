@@ -192,6 +192,30 @@ describe("ClaudeSdkBackend", () => {
     expect(launches).toEqual([["work", "task"], ["work", "task"]]);
   }, T);
 
+  test("an account the machine chose and a person then pinned resumes as the person's, not as the machine's again", async () => {
+    const world = fakeWorld(["text", "text"]);
+    worlds.push(world);
+    const launches: Array<[string | undefined, string | undefined]> = [];
+    // The server answers, and says the same account is now a person's pin: "no word" and "a person" differ.
+    const over: Partial<ClaudeSdkBackendDeps> = {
+      shellPrefix: async (account, _agent, pinBy) => { launches.push([account, pinBy]); return ""; },
+      resumeAccount: async (_c, saved) => ({ account: saved, pinBy: "person" }),
+    };
+    const first = makeBackend(world, undefined, over);
+    await first.backend.start("conv1", world.spec(), "work", "machine");
+    await first.backend.deliver("conv1", "m1", "Reply with exactly the word pong and nothing else.");
+    await until(() => first.activity.some((a) => a.turnCompletedAt), 240_000, "turn end");
+    const { readHostState } = await import("./client.js");
+    first.backend.detachAll();
+    backends.splice(backends.indexOf(first.backend), 1);
+    process.kill(readHostState(world.spec().sessionId, world.hostDir)!.pid, "SIGKILL");
+
+    const second = makeBackend(world, undefined, over);
+    await second.backend.deliver("conv1", "m2", "Reply with exactly the word pong and nothing else.");
+    await until(() => second.activity.some((a) => a.turnCompletedAt), 240_000, "turn end");
+    expect(launches).toEqual([["work", "machine"], ["work", "person"]]);
+  }, T);
+
   test("a start whose host never comes up leaves no binding behind", async () => {
     const world = fakeWorld(["text"]);
     worlds.push(world);

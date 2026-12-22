@@ -38,7 +38,7 @@ export type ClaudeProfileLaunch = ClaudeProfileChoice & {
 };
 
 /** The conversation row fields a profile is read from. */
-export type ClaudeProfileRow = { claude_profile?: string | null; claude_profile_model?: string | null; profile_unknown?: string[] };
+export type ClaudeProfileRow = { cc_pin_fixed?: boolean; claude_profile?: string | null; claude_profile_model?: string | null; profile_unknown?: string[] };
 
 /** The server calls this needs, as SyncService has them. */
 export type ClaudeProfileServer = ProfileServer<ClaudeProfileRow>;
@@ -52,6 +52,9 @@ export class ClaudeProfileUnavailableError extends UndeliverableMessageError {
     this.name = "ClaudeProfileUnavailableError";
   }
 }
+
+/** What a session says when the profile its trigger pinned is not on this machine: no id, which is the trigger owner's business. */
+export const FIXED_PROFILE_GONE = "The profile this trigger is pinned to is not on this machine. Restore it, or change the trigger's profile";
 
 /** The server could not say whether the conversation has a profile, and this
  *  machine has no record of it. Not terminal for a message (it stays queued and
@@ -78,6 +81,9 @@ const answers = createProfileAnswers<ClaudeProfileRow>({
   lookupError: () => new ClaudeProfileLookupError(),
 });
 const recordAnswer = answers.record;
+
+/** The profile a trigger's run was registered on, for the day the server cannot be read (a pinned run is never moved to another login). */
+export const rememberClaudeProfile = (conversationId: string, choice: ClaudeProfileChoice): void => recordAnswer(null, conversationId, choice);
 
 /** The profile a conversation runs under, or null. The server row is the
  *  record: it is read (strictly) at every launch, and each answer it gives is
@@ -155,7 +161,8 @@ export async function resolveClaudeProfile(
   try {
     return await findClaudeProfile(choice);
   } catch (err) {
-    if (conversationId && err instanceof ClaudeProfileUnavailableError) await server?.setSessionError?.(conversationId, err.message);
+    // The session is read by whoever may open it, and a trigger's profile is its owner's: the id stays out of what it says.
+    if (conversationId && err instanceof ClaudeProfileUnavailableError) await server?.setSessionError?.(conversationId, known?.cc_pin_fixed === true ? FIXED_PROFILE_GONE : err.message);
     throw err;
   }
 }

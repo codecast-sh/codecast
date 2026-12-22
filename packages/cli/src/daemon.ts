@@ -86,7 +86,7 @@ import { collectClaudeProviderProfileDirs, ensureClaudeProfileInventoryFresh, pe
 import type { CodexProfileChoice, ResolvedCodexProfile } from "./codexProfileLaunch.js";
 import type { CodexProfileServers } from "./codexProfileServers.js";
 import type { CodexHomePin } from "./profileShared.js";
-import { accountProblem, blankLaunchPin, launchAccountOf, resumePinOf, sdkResumeAccount, sdkStartAccount } from "./profileShared.js";
+import { accountProblem, blankLaunchPin, launchAccountOf, pinByOf, resumePinOf, sdkResumeAccount, sdkStartAccount } from "./profileShared.js";
 export { buildAppServerStreamingTailMessages };
 import { reconcileClaudeSettingsModel } from "./claudeDefaultModel.js";
 import { formatHarnessChange, harnessCauseEnv, markHarnessChangesSent, removeHarnessFile, unsentHarnessChanges, withHarnessCause, writeHarnessFile, type HarnessChange } from "./harness.js";
@@ -7777,7 +7777,7 @@ async function executeRemoteCommand(
         // Before the old backend is torn down or a worktree made, so a refused start leaves both as they were.
         if ((error = await refuseMissingAgent(agentType, "start_session", conversationId))) break;
         if ((error = (await import("./accountStartHold.js")).refuseAccountStart(commandId, parsed, conversationId, syncServiceRef, log))) break;
-        const claudeProfile = agentType === "claude" ? await claudeProfileLaunchFor(syncServiceRef, conversationId, requestedClaudeProfile(parsed)) : null; // throws, backend untouched, when the profile is not here
+        const claudeProfile = agentType === "claude" ? await claudeProfileLaunchFor(syncServiceRef, conversationId, requestedClaudeProfile(parsed), parsed) : null; // throws, backend untouched, when the profile is not here
         const codexLaunch = agentType === "codex" ? await import("./codexProfileLaunch.js") : null;
         const codexProfile = codexLaunch ? await codexLaunch.codexProfileLaunchFor(syncServiceRef, conversationId, codexLaunch.requestedCodexProfile(parsed)) : null; // the same for Codex
         const opencodeProfile = agentType === "opencode" ? await (await import("./opencodeProfileLaunch.js")).startOpencodeProfileLaunch(syncServiceRef, conversationId, parsed) : null; // and for OpenCode, which also needs v2
@@ -7898,7 +7898,7 @@ async function executeRemoteCommand(
         // the launch falls back to the keychain login — which the OAuth refresh
         // gate must then treat as held. Attribute what runs, not what was asked.
         const { prefix: accountPrefix, account: launchedAccount } = agentType === "claude"
-          ? claudeProfile ?? await launchAccountOf(conversationId, requestedAccount, log, { pinBy: parsed.cc_account_auto === true ? "machine" : "person" })
+          ? claudeProfile ?? await launchAccountOf(conversationId, requestedAccount, log, { pinBy: pinByOf(parsed) ?? "person" })
           : { prefix: opencodeProfile?.prefix ?? "", account: undefined };
         // Launch through the disclaim wrapper so the agent is TCC
         // self-responsible: privacy prompts name the agent (its own signed
@@ -8045,7 +8045,7 @@ async function executeRemoteCommand(
                 stableEnvVars,
                 launchToken,
                 account: requestedAccount, claudeProfile: claudeProfile ?? undefined,
-                ...(parsed.cc_account_auto === true ? { accountPinBy: "machine" as const } : {}),
+                accountPinBy: pinByOf(parsed),
                 steps: startSteps,
               });
               const resultObj: Record<string, any> = { sdk_session: assignedClaudeSessionId, agent_type: agentType, project_path: cwd };

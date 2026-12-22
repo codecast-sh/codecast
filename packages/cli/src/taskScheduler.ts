@@ -18,6 +18,7 @@ import type { Config } from "./config/types.js";
 import type { AgentDefinitionSpec } from "@codecast/shared/contracts";
 import { markClaudeSessionLive } from "./ccLiveGate.js";
 import { rememberFixedPin } from "./profileShared.js";
+import { definitionGoneReason } from "@codecast/shared/contracts/triggerAgent";
 import type { PreparedRunLaunch } from "./triggerRunLaunch.js";
 import { precheckFingerprint, runTriggerPrecheck } from "./precheckRunner.js";
 import { buildTriggerFrame } from "./triggerFrame.js";
@@ -364,7 +365,7 @@ export class TaskScheduler {
       let reason: string | undefined;
       try {
         definition = (await this.syncService.resolveAgentDefinition(task.agent_definition)) ?? undefined;
-        if (!definition) reason = `agent definition "${task.agent_definition}" no longer exists. Restore it, or point the trigger at another with cast trigger update`;
+        if (!definition) reason = definitionGoneReason(task.agent_definition);
       } catch (err) {
         reason = `could not read agent definition "${task.agent_definition}" (${err instanceof Error ? err.message : String(err)}), so the run did not start without it`;
       }
@@ -429,7 +430,7 @@ export class TaskScheduler {
       markTriggerRun({ tmuxSession, runSessionUuid }, true);
       const registered = this.untilAnswered(`register the run of task ${task._id}`, () => this.registerRun!(run))
         .then((conversationId) => {
-          if (conversationId && launched.account.pinned && launched.account.account) rememberFixedPin(conversationId, launched.account.account); // a resume that cannot read the server still knows
+          if (conversationId && launched.account.pinned) void rememberFixedPin(conversationId, task.claude_profile ? { profile: task.claude_profile } : { account: launched.account.account }); // a resume that cannot read the server still knows
           if (conversationId && noteRunConversation(run.sessionId, conversationId)) this.saveRuns();
         })
         .catch(() => {});

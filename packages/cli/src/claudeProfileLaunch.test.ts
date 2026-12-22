@@ -10,6 +10,7 @@ import { spawnSync } from "node:child_process";
 import {
   ClaudeProfileLookupError,
   ClaudeProfileUnavailableError,
+  FIXED_PROFILE_GONE,
   claudeProfileLaunchFor,
   claudeProfileModelArgs,
   carriedClaudeProfile,
@@ -162,6 +163,16 @@ describe("a profile launch", () => {
     expectNothingLocal(svc.sent);
     expect(claudeProfileRefused(new ClaudeProfileUnavailableError("claude-go"), () => {})).toBe(false);
     expect(() => claudeProfileRefused(new Error("tmux died"), () => {})).toThrow("tmux died");
+  });
+
+  test("a vanished profile a trigger pinned says so on the session without its id, from the row or the start's own args", async () => {
+    fs.rmSync(profileDir, { recursive: true });
+    const svc = server({ claude_profile: "claude-go", cc_pin_fixed: true } as never);
+    await expect(claudeProfileLaunchFor(svc, "conv1", undefined, { claude_profile: "claude-go", cc_pin_fixed: true })).rejects.toThrow(ClaudeProfileUnavailableError);
+    // a start_session names the profile itself and carries the flag, as the queue sends it for a trigger's run
+    await expect(claudeProfileLaunchFor(svc, "conv1", { id: "claude-go" }, { cc_pin_fixed: true })).rejects.toThrow(ClaudeProfileUnavailableError);
+    expect(svc.sent).toEqual([["conv1", FIXED_PROFILE_GONE], ["conv1", FIXED_PROFILE_GONE]]);
+    expect(JSON.stringify(svc.sent)).not.toContain("claude-go");
   });
 
   test("a profile added a moment ago is found, without waiting out the discovery cache", async () => {
@@ -745,7 +756,7 @@ describe("every daemon launch site goes through the profile", () => {
 
   test("start_session resolves it before tearing anything down, and launches both backends with it", () => {
     const start = source.slice(source.indexOf('case "start_session": {'), source.indexOf('case "start_session": {') + 40_000);
-    const resolve = start.indexOf("claudeProfileLaunchFor(syncServiceRef, conversationId, requestedClaudeProfile(parsed))");
+    const resolve = start.indexOf("claudeProfileLaunchFor(syncServiceRef, conversationId, requestedClaudeProfile(parsed), parsed)");
     expect(resolve).toBeGreaterThan(0);
     expect(resolve).toBeLessThan(start.indexOf("teardownConversationBackendsLive(conversationId"));
     expect(start).toContain("claudeProfile ?? await launchAccountOf(conversationId, requestedAccount, log, {");

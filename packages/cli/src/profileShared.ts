@@ -92,17 +92,20 @@ type PinServer = {
   getProjectInfo?(id: string, opts?: { strict?: boolean }): Promise<ResumePin | null>;
 };
 
+const FIXED_PINS_MEMO = "claude-fixed-pins.json";
 /** The trigger pins this machine knows, by conversation: only a fixed pin is written. A run's own machine writes it when it
  *  registers the run (rememberFixedPin), and every read of the server writes what it hears. */
 const fixedPins = createProfileAnswers<ResumePin>({
-  memoFile: "claude-fixed-pins.json",
+  memoFile: FIXED_PINS_MEMO,
   fromRow: (row) => (row.cc_pin_fixed && row.cc_account ? { id: row.cc_account } : null),
   lookupError: () => new Error("unreachable: a read that fails with nothing remembered answers none"),
 });
 
-/** A trigger's run was registered as `conversationId` on `account`: remember it, for the day the server cannot be read. */
-export function rememberFixedPin(conversationId: string, account: string): void {
-  fixedPins.record(null, conversationId, { id: account });
+/** A trigger's run was registered as `conversationId` on its pinned account, or its pinned provider profile (which the
+ *  profile memo keeps, as it keeps every profile session's): remember it, for the day the server cannot be read. */
+export async function rememberFixedPin(conversationId: string, pin: { account?: string; profile?: string }): Promise<void> {
+  if (pin.profile) (await import("./claudeProfileLaunch.js")).rememberClaudeProfile(conversationId, { id: pin.profile });
+  else if (pin.account) fixedPins.record(null, conversationId, { id: pin.account });
 }
 
 /** The pin a resume reads for a conversation: the server's answer for a parked row (accountSwitch.pinForResume), else the
@@ -115,7 +118,9 @@ export async function resumePinOf(sync: PinServer | null | undefined, conversati
   if (!sync) return known ?? null;
   const row = (await sync.pinForResume(conversationId).catch(() => null)) ?? (known !== undefined ? known : await sync.getProjectInfo?.(conversationId, { strict: true }).catch(() => undefined));
   if (row) {
+    // What the server says now is what holds: a pin it no longer calls fixed (a person moved the run) leaves the memo.
     if (row.cc_pin_fixed && row.cc_account) fixedPins.record(sync as never, conversationId, { id: row.cc_account });
+    else if (readMemoFile(FIXED_PINS_MEMO).entries[conversationId]) fixedPins.record(sync as never, conversationId, null);
     return row;
   }
   if (row === null) return null;
@@ -123,7 +128,7 @@ export async function resumePinOf(sync: PinServer | null | undefined, conversati
   return kept ? { cc_account: kept.id, cc_pin_fixed: true } : null;
 }
 /** Who chose a pin: the trigger (never replaced), the machine (yields when spent) or a person. */
-export const pinByOf = (pin: ResumePin | null | undefined): "task" | "machine" | undefined => (pin?.cc_pin_fixed ? "task" : pin?.cc_account_auto ? "machine" : undefined);
+export const pinByOf = (pin: Partial<ResumePin> | null | undefined): "task" | "machine" | undefined => (pin?.cc_pin_fixed ? "task" : pin?.cc_account_auto ? "machine" : undefined);
 
 /** The pin a blank launch of a conversation takes: the server's answer for a parked row, else the raw row it already read,
  *  and who chose it (a person unless the row says the trigger or the machine did). */
@@ -138,10 +143,12 @@ export async function sdkStartAccount(sync: Parameters<typeof resumePinOf>[0], c
   return { account: pin?.cc_account ?? undefined, ...(pinByOf(pin) ? { accountPinBy: pinByOf(pin) } : {}) };
 }
 
-/** The account an SDK session resumes on: the same answer, else the one it was started with. */
-export async function sdkResumeAccount(sync: Parameters<typeof resumePinOf>[0], conversationId: string, saved: string | undefined): Promise<{ account?: string; pinBy?: "machine" | "task" }> {
+/** The account an SDK session resumes on: the same answer, else the one it was started with. An answer names who chose it
+ *  ("person" too), and no answer names no one, so the pin the session started with is kept: a person who pinned the
+ *  account the machine had chosen is not read as the machine still choosing it. */
+export async function sdkResumeAccount(sync: Parameters<typeof resumePinOf>[0], conversationId: string, saved: string | undefined): Promise<{ account?: string; pinBy?: "person" | "machine" | "task" }> {
   const pin = await resumePinOf(sync, conversationId);
-  return pin ? { account: pin.cc_account ?? undefined, ...(pinByOf(pin) ? { pinBy: pinByOf(pin) } : {}) } : { account: saved };
+  return pin ? { account: pin.cc_account ?? undefined, pinBy: pinByOf(pin) ?? "person" } : { account: saved };
 }
 
 /** A preflight for a command that is about to stop a session (switch_claude_backend): why the pin the server holds for its conversation may not launch, or undefined. Reads the pin only when the conversation belongs to an extra server. */

@@ -164,7 +164,7 @@ export function accountStartKills(conversationId: string): number {
 }
 
 /** What a session's readers are told of a refused start: a trigger's pin is its owner's, so it names no account (the log keeps it). */
-const shownProblem = (args: Record<string, unknown>, problem: string): string => (args.cc_pin_fixed === true ? "the account this trigger is pinned to is not saved on this machine" : problem);
+const shownProblem = (args: Record<string, unknown>, problem: string): string => (args.cc_pin_fixed === true ? "the account this trigger is pinned to is not available on this machine" : problem);
 
 /** Why start_session refuses this start, saved for later and said on the session, or undefined for one that goes ahead. */
 export function refuseAccountStart(id: string, args: Record<string, unknown>, conversationId: string | undefined, sync: SessionErrors, log: (line: string) => void): string | undefined {

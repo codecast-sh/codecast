@@ -113,17 +113,53 @@ describe("a pin neither read can say", () => {
     expect(pinByOf(await resumePinOf(down, "c1"))).toBe("task");
     expect(await blankLaunchPin(down, "c1", undefined)).toEqual({ pin: "gone", pinBy: "task" });
     expect(await sdkResumeAccount(down, "c1", "saved")).toEqual({ account: "gone", pinBy: "task" });
+    expect(await sdkStartAccount(down, "c1")).toEqual({ account: "gone", accountPinBy: "task" }); // the backend switch starts it as the trigger's too
   });
 
   it("is the fixed pin the machine remembers from registering the run, before any read of the server", async () => {
-    rememberFixedPin("run-conv", "work");
+    await rememberFixedPin("run-conv", { account: "work" });
     expect(await resumePinOf(down, "run-conv")).toEqual({ cc_account: "work", cc_pin_fixed: true });
+  });
+
+  it("is not the pin of a run a person has since moved: a read that says it is not fixed clears what the machine remembered", async () => {
+    await rememberFixedPin("moved-conv", { account: "work" });
+    const moved = { pinForResume: async () => ({ cc_account: "spare", cc_account_auto: true }), getProjectInfo: async () => null } as never;
+    expect((await resumePinOf(moved, "moved-conv"))?.cc_account).toBe("spare");
+    expect(await resumePinOf(down, "moved-conv")).toBeNull();
+  });
+
+  it("is the profile a run was registered on, in the profile memo, and never an account of that name", async () => {
+    await rememberFixedPin("profiled-conv", { profile: "claude-go" });
+    expect(await resumePinOf(down, "profiled-conv")).toBeNull();
+    const { conversationClaudeProfile } = await import("./claudeProfileLaunch.js");
+    expect(await conversationClaudeProfile(down, "profiled-conv")).toEqual({ id: "claude-go" });
   });
 
   it("is none for a conversation the machine remembers no pin for, as an ordinary session always was", async () => {
     expect(await resumePinOf(down, "other")).toBeNull();
     expect(await blankLaunchPin(down, "other", undefined)).toEqual({ pin: undefined, pinBy: "person" });
     expect(await sdkResumeAccount(down, "other", "saved")).toEqual({ account: "saved" });
+  });
+});
+
+describe("who chose the pin an SDK session resumes on", () => {
+  const answering = (row: Record<string, unknown>) => ({ pinForResume: async () => row, getProjectInfo: async () => null }) as never;
+
+  it("says a person when the server answers with an account nobody else chose, so a held machine choice is not kept", async () => {
+    expect(await sdkResumeAccount(answering({ cc_account: "work" }), "c1", "saved")).toEqual({ account: "work", pinBy: "person" });
+    expect(await sdkResumeAccount(answering({ cc_account: "work", cc_account_auto: true }), "c1", "saved")).toEqual({ account: "work", pinBy: "machine" });
+    expect(await sdkResumeAccount(answering({ cc_account: "work", cc_pin_fixed: true }), "c1", "saved")).toEqual({ account: "work", pinBy: "task" });
+  });
+
+  it("names no one when the server could not be asked, so the pin the session started with is kept", async () => {
+    const down = { pinForResume: async () => null, getProjectInfo: async () => { throw new Error("down"); } } as never;
+    expect(await sdkResumeAccount(down, "unseen-conv", "saved")).toEqual({ account: "saved" });
+  });
+
+  it("reads the start_session args of a trigger's run as the trigger's, which pinByOf takes off the args as they come", () => {
+    expect(pinByOf({ cc_account: "work", cc_pin_fixed: true, cc_account_auto: true })).toBe("task");
+    expect(pinByOf({ cc_account: "work", cc_account_auto: true })).toBe("machine");
+    expect(pinByOf({ cc_account: "work" })).toBeUndefined();
   });
 });
 
@@ -135,6 +171,12 @@ describe("the daemon's own use of the pin lookup", () => {
     expect(src).toContain("await blankLaunchPin(syncServiceRef, conversationId, info)");
     expect(src).toContain("(resumePin ? resumePin.cc_pin_fixed : convInfo?.cc_pin_fixed)");
     expect(src).toContain("await resumePinOf(syncServiceRef, conversationId, convInfo)");
+    // start_session reads who chose the pin off its args, for the tmux start and the SDK start alike.
+    expect(src).toContain('{ pinBy: pinByOf(parsed) ?? "person" }');
+    expect(src).toContain("accountPinBy: pinByOf(parsed),");
+    // The backend switch starts the SDK session with what sdkStartAccount said (account and who chose it), and the start hands both to the backend.
+    expect(src).toContain("...pin, claudeProfile: profile ?? undefined,");
+    expect(src).toContain("claudeSdkBackend.start(o.conversationId, spec, o.account, o.accountPinBy)");
     // No SDK start or resume asks pinForResume on its own, which is how the flag went missing.
     expect(src).not.toMatch(/const pin = await syncService(Ref\?)?\.pinForResume\(/);
   });
