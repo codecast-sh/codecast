@@ -53,7 +53,7 @@ import { teamHostHeartbeat } from "./hosts/teamMarker.js";
 import { submitAdoptJob } from "./ccAdoptLogin.js";
 import { canCarrySessions, chooseLaunchAccount, fallbackProfiles, usableAgainAt, type LaunchOption } from "@codecast/shared/contracts";
 import type { UsageRetryState } from "./usageRetry.js";
-import { osUserName } from "./osUser.js";
+import { osUserName } from "./agentEnv.js";
 
 const PROFILE_KEYCHAIN_PREFIX = "codecast-cc-account-";
 

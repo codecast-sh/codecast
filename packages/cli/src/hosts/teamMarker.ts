@@ -6,7 +6,7 @@
 import * as fs from "node:fs";
 import { parseTeamHostMarker, type TeamHostMarker } from "@codecast/shared/contracts/teamHosts";
 import { SHARED_HOST_MARKER } from "../remote/sharedHostGuard.js";
-import { osUserName } from "../osUser.js";
+import { osUserName } from "../agentEnv.js";
 
 let markerCache: { mtimeMs: number; value: TeamHostMarker } | null = null;
 
