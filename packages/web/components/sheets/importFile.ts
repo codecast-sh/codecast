@@ -263,13 +263,18 @@ function styleLooks(stylesXml: string, xfs: string[]): Map<number, CellStyle> {
   return looks;
 }
 
+/** The symbols a typed number can start with, as the sheet reads them (values.ts parseLiteral). */
+const TYPED_SYMBOLS = new Set(["$", "€", "£"]);
+
 /** The currency a number format code shows: the symbol, and whether it follows the number. [$EUR-407] names a symbol; [$-409] names only a locale, so it shows none. */
 function currencyIn(code: string | undefined): { sym: string; after: boolean } | undefined {
   if (!code) return undefined;
   const firstDigit = code.search(/[0#]/);
-  for (const m of code.matchAll(/\[\$([^\]-]*)[^\]]*\]/g)) if (m[1]) return { sym: m[1], after: firstDigit >= 0 && m.index! > firstDigit };
-  const bare = code.replace(/\[\$[^\]]*\]/g, "").match(/[$€£¥₹]/);
-  return bare ? { sym: bare[0], after: false } : undefined;
+  // Brackets cannot nest in a code, so neither part of the pattern reads past the next one (a long run of [$ stays linear).
+  for (const m of code.matchAll(/\[\$([^\]\[-]*)(?:-[^\]\[]*)?\]/g)) if (m[1]) return { sym: m[1], after: firstDigit >= 0 && m.index! > firstDigit };
+  // A bare symbol: bracketed names blanked out in place, so where it sits against the digits stays true.
+  const bare = code.replace(/\[\$[^\]\[]*\]/g, (b) => " ".repeat(b.length)).match(/[$€£¥₹]/);
+  return bare ? { sym: bare[0], after: firstDigit >= 0 && bare.index! > firstDigit } : undefined;
 }
 
 function styleKinds(stylesXml: string | undefined): Styles {
@@ -277,12 +282,15 @@ function styleKinds(stylesXml: string | undefined): Styles {
   out.symbols = new Map();
   if (!stylesXml) return out;
   const custom = new Map<number, string>();
-  for (const m of stylesXml.matchAll(/<numFmt\s[^>]*>/g)) custom.set(Number(attr(m[0], "numFmtId")), unescape(attr(m[0], "formatCode") ?? ""));
+  // A code past Excel's 255 characters (a tag past what 255 escaped ones fill) is never read, so it is never kept.
+  for (const m of stylesXml.matchAll(/<numFmt\s[^>]*>/g)) if (m[0].length <= 2048) custom.set(Number(attr(m[0], "numFmtId")), unescape(attr(m[0], "formatCode") ?? ""));
   const xfList = [...(stylesXml.match(/<cellXfs[^>]*>([\s\S]*?)<\/cellXfs>/)?.[1] ?? "").matchAll(/<xf(?:\s[^>]*?)?(?:\/>|>[\s\S]*?<\/xf>)/g)].map((m) => m[0]);
   out.looks = styleLooks(stylesXml, xfList);
   xfList.forEach((xf, i) => {
     const id = Number(attr(xf, "numFmtId") ?? 0);
-    const code = custom.get(id);
+    // Excel allows 255 characters in a code; a longer one is a file made to be slow, and shows as General.
+    const named = custom.get(id);
+    const code = named !== undefined && named.length <= 255 ? named : undefined;
     // Letters outside quotes and brackets say what a custom code shows; [h] (elapsed hours) is a duration.
     const bare = code?.replace(/"[^"]*"|\[[^\]]*\]/g, "") ?? "";
     const hasTime = !!code && (/[hs]/i.test(bare) || /\[[hms]+\]/i.test(code));
@@ -307,9 +315,12 @@ function styleKinds(stylesXml: string | undefined): Styles {
       // The symbol the format shows ("€" in "€"#,##0.00, "EUR" in #,##0.00 [$EUR-407]), so the import reads as the same money.
       const shown = currencyIn(code);
       const sym = shown?.sym;
-      if (sym) out.symbols!.set(i, sym);
+      // Only a symbol the sheet reads back in a typed number ($, € and £) goes before the digits; any other
+      // symbol stays in the cell style, since "EUR1234.5" would import as text and add up to nothing.
+      if (sym) out.symbols!.set(i, TYPED_SYMBOLS.has(sym) ? sym : "");
       // Negatives in parentheses, or Excel's aligned accounting layout (_( and * ), read as accounting.
-      const accounting = !!code && (/;\s*\(/.test(code) || /_\(|\*\s/.test(code)) || id === 44;
+      // A symbol after the digits (European accounting) keeps its own code, which says where it goes.
+      const accounting = (!!code && !shown?.after && (/;\s*\(/.test(code) || /_\(|\*\s/.test(code))) || id === 44;
       look({ nf: accounting ? "accounting" : "currency", dp: code ? dp : id === 7 || id === 8 || id === 44 ? 2 : 0, ...(sym && sym !== "$" ? { cur: sym } : {}) });
       // Anything the currency format does beyond a symbol straight before the number (a symbol after it, a space or a word between, a section for negatives) is the code's to print.
       const plainBefore = !!code && /^(?:"[^"]*"|\[\$[^\]]*\]|[$€£¥₹])[#,0.]+$/.test(code.trim());
