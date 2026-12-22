@@ -70,6 +70,11 @@ const subprocessGuards = {};
 for (const name of ["spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync", "fork"]) {
   subprocessGuards[name] = (...args) => {
     if (name === "spawnSync" && args[0] === "which") return { status: 1, stdout: "", stderr: "" };
+    // macOS directory users are absent from /etc/passwd. Let the CLI resolve
+    // its fixture user without weakening the guard against spawning a daemon.
+    if (name === "spawnSync" && args[0] === "id" && args[1]?.length === 1 && args[1][0] === "-un") {
+      return { status: 0, stdout: "fixture", stderr: "" };
+    }
     if (name === "execFileSync" && ["/usr/sbin/ioreg", "reg"].includes(args[0])) return "";
     if (name === "spawnSync" && args[0] === "launchctl" && args[1]?.[0] === "print") {
       events.push({ kind: "discovery", command: "launchctl" });
