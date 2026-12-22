@@ -48,6 +48,8 @@ export { useDefaultModelPin } from "../hooks/useModelPreferences";
 
 /** The drag type a model row adds to its drag, so the list accepts a drop only from one of its own rows. */
 const MODEL_DRAG_TYPE = "codecast/model-row";
+// A row's buttons show on hover, on the highlighted row and on focus. They keep their place in the name's line, so nothing moves.
+const REVEAL = "opacity-0 group-hover:opacity-100 group-data-[highlighted]:opacity-100 focus-visible:opacity-100";
 
 export interface ModelEffortRowsProps {
   agentType: string | undefined;
@@ -159,15 +161,15 @@ export function ModelEffortRows({
   const models = !midSession && pinListed ? laneModels.filter((m) => m.key !== "default") : laneModels;
   const q = search.trim().toLowerCase();
   const optionFor = (id: string) => cfg.models.find((m) => m.key === id) ?? dynamicModelOption(id);
-  // Hidden models stay reachable: search covers the whole inventory (a dynamic
-  // client) and the hidden models, and the foot of the list opens them.
+  // Hidden models stay reachable: the foot of the list opens them, and search
+  // (a dynamic client, whose inventory is long) covers the whole inventory.
   const hiddenRows = rail.hidden.filter((m) => (cloudAgentProviderForLaunch(agentType, m.key)?.id ?? null) === lane);
-  // Each model once: not one already listed, and not one the open hidden list shows.
-  const matches = q
+  // Search answers for every model of the inventory, listed or hidden, each once.
+  const matches = q && dynamic
     ? (() => {
-        const seen = new Set([...models.map((m) => m.key), ...(showHidden ? hiddenRows.map((m) => m.key) : [])]);
+        const seen = new Set<string>();
         const out: ModelOption[] = [];
-        for (const m of [...(dynamic ? all.map(optionFor) : []), ...hiddenRows]) {
+        for (const m of [...all.map(optionFor), ...hiddenRows]) {
           if (seen.has(m.key) || !(m.label.toLowerCase().includes(q) || m.key.toLowerCase().includes(q))) continue;
           seen.add(m.key);
           out.push(m);
@@ -234,37 +236,40 @@ export function ModelEffortRows({
           prefs.step(shownKeys, m.key, e.key === "ArrowUp" ? -1 : 1);
           focusRow(m.key);
         } : undefined}
-        className={`group relative flex items-start gap-2 ${dragKey === m.key ? "opacity-40" : ""} ${isHidden ? "opacity-60" : ""}`}
+        className={`group relative flex items-start gap-2 ${dragKey === m.key ? "opacity-40" : ""}`}
       >
         {hint0 && <div aria-hidden className={`pointer-events-none absolute left-1 right-1 h-0.5 rounded bg-sol-cyan ${hint0.after ? "-bottom-px" : "-top-px"}`} />}
         <span className={`mt-0.5 w-3 text-center text-xs ${isCurrent(m.key) ? "text-sol-cyan" : "text-transparent"}`}>●</span>
         <span className="flex flex-col min-w-0 grow">
-          <span className={`text-xs ${isCurrent(m.key) ? "text-sol-text font-medium" : "text-sol-text-secondary"}`}>{label}</span>
-          {hint && <span className="text-meta text-sol-text-dim truncate">{hint}</span>}
-        </span>
-        {pinnable && (
-          <span className="mt-0.5 flex shrink-0 items-center gap-0.5">
-            <button
-              type="button"
-              aria-label={isStarred ? t("Unstar") : t("Star")}
-              aria-pressed={isStarred}
-              title={isStarred ? t("Unstar") : t("Star")}
-              onClick={(e) => { e.preventDefault(); e.stopPropagation(); prefs.star(m.key, !isStarred); }}
-              className={`rounded p-0.5 transition-opacity hover:text-sol-yellow ${isStarred ? "text-sol-yellow" : "text-sol-text-dim opacity-0 group-hover:opacity-100 group-data-[highlighted]:opacity-100 focus-visible:opacity-100"}`}
-            >
-              <Star className="h-3 w-3" fill={isStarred ? "currentColor" : "none"} />
-            </button>
-            <button
-              type="button"
-              aria-label={isHidden ? t("Show") : t("Hide")}
-              title={isHidden ? t("Show") : t("Hide")}
-              onClick={(e) => { e.preventDefault(); e.stopPropagation(); prefs.hide(m.key, !isHidden); }}
-              className="rounded p-0.5 text-sol-text-dim opacity-0 transition-opacity hover:text-sol-text group-hover:opacity-100 group-data-[highlighted]:opacity-100 focus-visible:opacity-100"
-            >
-              {isHidden ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
-            </button>
+          {/* The star and the eye sit on the name's line, so the description keeps the row's width. */}
+          <span className="flex items-center gap-1">
+            <span className={`min-w-0 truncate text-xs ${isCurrent(m.key) ? "text-sol-text font-medium" : "text-sol-text-secondary"}`}>{label}</span>
+            {pinnable && (
+              <span className="-my-0.5 flex shrink-0 items-center gap-0.5">
+                <button
+                  type="button"
+                  aria-label={isStarred ? t("Unstar") : t("Star")}
+                  aria-pressed={isStarred}
+                  title={isStarred ? t("Unstar") : t("Star")}
+                  onClick={(e) => { e.preventDefault(); e.stopPropagation(); prefs.star(m.key, !isStarred); }}
+                  className={`rounded p-0.5 transition-opacity hover:text-sol-yellow ${isStarred ? "text-sol-yellow" : `text-sol-text-muted ${REVEAL}`}`}
+                >
+                  <Star className="h-3 w-3" fill={isStarred ? "currentColor" : "none"} />
+                </button>
+                <button
+                  type="button"
+                  aria-label={isHidden ? t("Show") : t("Hide")}
+                  title={isHidden ? t("Show") : t("Hide")}
+                  onClick={(e) => { e.preventDefault(); e.stopPropagation(); prefs.hide(m.key, !isHidden); }}
+                  className={`rounded p-0.5 text-sol-text-muted transition-opacity hover:text-sol-text ${isHidden ? "" : REVEAL}`}
+                >
+                  {isHidden ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+                </button>
+              </span>
+            )}
           </span>
-        )}
+          {hint && <span className={`text-meta truncate ${isHidden ? "text-sol-text-muted" : "text-sol-text-dim"}`}>{hint}</span>}
+        </span>
         {pinnable && (
           <button
             onClick={(e) => {
@@ -275,7 +280,7 @@ export function ModelEffortRows({
             className={`mt-0.5 shrink-0 rounded border px-1.5 py-0.5 text-meta whitespace-nowrap transition-all ${
               isDefault
                 ? "border-sol-cyan/50 text-sol-cyan"
-                : `border-sol-border/40 text-sol-text-dim hover:text-sol-text hover:border-sol-border ${defaultKey ? "opacity-0 group-hover:opacity-100" : ""}`
+                : `border-sol-border/40 ${isHidden ? "text-sol-text-muted" : "text-sol-text-dim"} hover:text-sol-text hover:border-sol-border ${defaultKey ? "opacity-0 group-hover:opacity-100" : ""}`
             }`}
             title={isDefault ? "Clear default — new sessions fall back to the agent's own setting" : "Launch every new session with this model"}
           >
@@ -314,28 +319,26 @@ export function ModelEffortRows({
               <button
                 type="button"
                 aria-pressed={showHidden}
-                aria-label={t("Hidden models")}
-                title={t("Hidden models")}
                 onClick={() => setShowHidden((v) => !v)}
-                className="mx-2 my-0.5 flex items-center gap-1 rounded px-1.5 py-0.5 text-meta text-sol-text-dim hover:text-sol-text"
+                className="mx-2 my-0.5 flex items-center gap-1 rounded px-1.5 py-0.5 text-meta text-sol-text-muted hover:text-sol-text"
               >
                 <EyeOff className="h-3 w-3" />
-                {hiddenRows.length}
+                {t("{count} hidden", { count: hiddenRows.length })}
               </button>
               {showHidden && hiddenRows.map((m) => modelRow(m, true))}
             </>
           )}
         </>
       )}
-      {/* A bare catalog (agy) lists every model above; search only helps a longer inventory. A static client has none until a model is hidden. */}
-      {(dynamic ? all.length > models.filter((m) => m.key !== "default").length : hiddenRows.length > 0) && (
+      {/* A bare catalog (agy) lists every model above, and a static client's few models are all listed or behind the hidden row: search only helps a longer inventory. */}
+      {dynamic && all.length > models.filter((m) => m.key !== "default").length && (
         <>
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             // Keep keystrokes out of Radix's menu typeahead / shortcut layer.
             onKeyDown={(e) => e.stopPropagation()}
-            placeholder={t("Search {count} models…", { count: dynamic ? all.length : hiddenRows.length })}
+            placeholder={t("Search {count} models…", { count: all.length })}
             className="mx-2 my-1 w-[calc(100%-1rem)] rounded border border-sol-border/40 bg-transparent px-2 py-1 text-xs text-sol-text placeholder:text-sol-text-dim focus:outline-none focus:border-sol-cyan/60"
           />
           <div className="max-h-48 overflow-y-auto">

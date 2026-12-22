@@ -95,6 +95,13 @@ const search = (text: string) => {
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
 };
+// The foot of the list: an eye and "N hidden". It is the only way in to the hidden models on a static client.
+const hiddenToggle = () => {
+  const found = [...document.querySelectorAll<HTMLElement>("button[aria-pressed]")].find((b) => /^\d+ hidden$/.test(b.textContent?.trim() ?? ""));
+  if (!found) throw new Error("no hidden toggle");
+  return found;
+};
+const hasHiddenToggle = () => [...document.querySelectorAll("button[aria-pressed]")].some((b) => /^\d+ hidden$/.test(b.textContent?.trim() ?? ""));
 const count = (key: string) => items().filter((el) => el.dataset.modelKey === key).length;
 const click = (el: HTMLElement) => React.act(() => { el.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 })); });
 
@@ -108,26 +115,70 @@ test("a hidden model stays reachable: the hidden count opens it", () => {
   prefer("claude", { hidden: ["fable"] });
   renderMenu();
   expect(keys()).not.toContain("fable");
-  click(document.querySelector<HTMLElement>('button[aria-label="Hidden models"]')!);
+  click(hiddenToggle());
   expect(keys()).toContain("fable");
   expect(button(row("fable"), "Show")).not.toBeNull();
 });
 
-test("search finds a hidden model on a static client with the hidden list closed, and shows each model once with it open", () => {
-  prefer("claude", { hidden: ["fable"] });
+test("a static client has no search box, and the hidden row reaches every hidden model", () => {
+  // Claude's list is short and fixed: "opus" on screen must never be answered with "No models match".
   renderMenu();
-  expect(count("fable")).toBe(0);
-  search("fab");
-  expect(count("fable")).toBe(1);
-  // The control that shows it again is on the row search found.
+  expect(document.querySelector("input")).toBeNull();
+  prefer("claude", { hidden: ["fable", "haiku"] });
+  renderMenu();
+  expect(document.querySelector("input")).toBeNull();
+  expect(keys()).not.toContain("fable");
+  expect(hiddenToggle().textContent?.trim()).toBe("2 hidden");
+  click(hiddenToggle());
+  expect(keys()).toContain("fable");
+  expect(keys()).toContain("haiku");
+  // The control that shows it again is on the row the hidden list drew.
   click(button(row("fable"), "Show"));
   expect(writes.at(-1)).toEqual(["claude", { op: "show", key: "fable" }]);
-  // With the hidden list open as well, the match is not drawn twice.
+  expect(keys()).toContain("fable");
+});
+
+test("the hidden row says how many are hidden, in words", () => {
   prefer("claude", { hidden: ["fable"] });
   renderMenu();
-  click(document.querySelector<HTMLElement>('button[aria-label="Hidden models"]')!);
-  search("fab");
-  expect(count("fable")).toBe(1);
+  expect(hiddenToggle().textContent?.trim()).toBe("1 hidden");
+  // The words are the label: a tooltip that repeats them is gone.
+  expect(hiddenToggle().getAttribute("title")).toBeNull();
+});
+
+test("a hidden row is as legible as a listed one: no opacity, quiet text no dimmer than the muted tone, Show visible without hover", () => {
+  prefer("claude", { hidden: ["fable"], starred: ["opus"] });
+  renderMenu();
+  click(hiddenToggle());
+  const hidden = row("fable");
+  // Nothing on the row or inside it fades it, and nothing reaches the faintest text tone.
+  for (const el of [hidden, ...hidden.querySelectorAll<HTMLElement>("*")]) {
+    expect(el.className.toString()).not.toMatch(/(^|\s)opacity-(?!0\b|100\b)/);
+    expect(el.className.toString()).not.toMatch(/text-sol-text-dim/);
+  }
+  // Show is there at rest, where a listed row keeps its Hide for the hover.
+  expect(button(hidden, "Show").className).not.toMatch(/opacity-0/);
+  expect(button(row("sonnet"), "Hide").className).toMatch(/opacity-0/);
+  // The listed row's quiet text keeps its own tone, the hidden row's is the stronger one.
+  expect(hidden.querySelector(".text-meta")!.className).toMatch(/text-sol-text-muted/);
+});
+
+test("the star and the eye sit on the name's line, so the description keeps the row's width", () => {
+  renderMenu();
+  const sonnet = row("sonnet");
+  const spans = [...sonnet.querySelectorAll<HTMLElement>("span")];
+  const name = spans.filter((el) => el.textContent === "Sonnet").at(-1)!;
+  const hint = spans.find((el) => el.textContent === "Efficient for routine tasks")!;
+  const nameLine = name.parentElement!;
+  const column = nameLine.parentElement!;
+  // Both buttons are in the name's line, the description is the column's other line.
+  expect(nameLine.contains(button(sonnet, "Star"))).toBe(true);
+  expect(nameLine.contains(button(sonnet, "Hide"))).toBe(true);
+  expect(hint.parentElement === column).toBe(true);
+  expect([...column.children].filter((el) => el.querySelector("button")).length).toBe(1);
+  // They hold their place at rest (opacity, not display), so hovering moves nothing.
+  expect(button(sonnet, "Star").className).toMatch(/opacity-0/);
+  expect(button(sonnet, "Star").className).not.toMatch(/(^|\s)hidden(\s|$)/);
 });
 
 test("a hidden model the session is on, or pinned as the default, still shows", () => {
@@ -144,7 +195,7 @@ test("hiding every model of a client leaves the Default row and the way back", (
   prefer("claude", { hidden: ["fable", "opus", "sonnet", "haiku"] });
   renderMenu();
   expect(keys()).toEqual(["default"]);
-  expect(document.querySelector('button[aria-label="Hidden models"]')).not.toBeNull();
+  expect(hasHiddenToggle()).toBe(true);
 });
 
 test("star and hide write the person's preference through the store", () => {
@@ -210,6 +261,22 @@ test("a dynamic client: a starred inventory model joins the head, a hidden one l
   expect(button(row("anthropic/claude-sonnet-5"), "Show")).not.toBeNull();
 });
 
+test("a dynamic client's search finds a listed model, and a hidden one, each once, with the hidden list open too", () => {
+  prefer("opencode", { starred: ["mistral/mistral-large"], hidden: ["anthropic/claude-sonnet-5"] });
+  renderMenu({ agentType: "opencode" });
+  expect(document.querySelector("input")).not.toBeNull();
+  // A model on screen above is found, once more, in the answer: never "No models match".
+  search("mistral");
+  expect(document.body.textContent).not.toContain("No models match");
+  expect(count("mistral/mistral-large")).toBe(2);
+  // The hidden list open: the hidden model is in it and in the answer, once each.
+  click(hiddenToggle());
+  search("sonnet");
+  expect(count("anthropic/claude-sonnet-5")).toBe(2);
+  search("zzz");
+  expect(document.body.textContent).toContain("No models match");
+});
+
 test("a session on a bare model id keeps the hidden provider/model it names listed", () => {
   // The transcript rollup stores `claude-sonnet-5`, the rail's key is `anthropic/claude-sonnet-5`.
   prefer("opencode", { hidden: ["anthropic/claude-sonnet-5"] });
@@ -247,7 +314,7 @@ test("a dynamic client whose machine reported no models: a hidden catalog model 
     prefer("opencode", { hidden: [first] });
     renderMenu({ agentType: "opencode" });
     expect(keys()).not.toContain(first);
-    click(document.querySelector<HTMLElement>('button[aria-label="Hidden models"]')!);
+    click(hiddenToggle());
     expect(keys()).toContain(first);
   } finally {
     storeState.machineRoster = roster;
@@ -305,7 +372,7 @@ test("a dynamic client whose person hid every featured model gets Default and th
   prefer("opencode", { hidden: featured });
   renderMenu({ agentType: "opencode" });
   expect(keys()).toEqual(["default"]);
-  click(document.querySelector<HTMLElement>('button[aria-label="Hidden models"]')!);
+  click(hiddenToggle());
   expect(keys().filter((k) => k !== "default").sort()).toEqual([...featured].sort());
 });
 
