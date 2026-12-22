@@ -17,6 +17,7 @@ import * as fs from "node:fs";
 import { atomicWriteFile } from "./atomicWrite.js";
 import { codecastPath } from "./codecastDir.js";
 import { getSyncRecord, updateSyncRecord } from "./syncLedger.js";
+import { getPosition } from "./positionTracker.js";
 
 export interface DeletedEntry {
   deleted_at?: number;
@@ -35,6 +36,8 @@ export interface DeletedEntry {
   /** How many times in a row the session was busy (an agent held it, a store or folder could not be read, a command failed): a session that stays
    *  busy is retried more slowly, so one broken session does not cost a try on every run for ever. */
   busy_tries?: number;
+  /** The sync ledger entries the transcript gate raised for this session's files (file -> what it wrote and what the entry held before), so they go back when the server stops listing the id. */
+  gated?: Record<string, { at: number; was: number }>;
   /** How many runs found no file at all for the session. A file may appear late (a machine that syncs later, a profile that is added), so it is looked for again a few times, slowly, before the session is handled for good. */
   not_found_tries?: number;
 }
@@ -108,14 +111,35 @@ export function isDeletedTombstone(sessionId: string): boolean {
  *  position (positions.json) is not moved: a session the server stops listing (an ordinary one took the id) reads the file from where it was. */
 export function gateDeletedTranscript(sessionId: string, file: string): boolean {
   if (!isDeletedTombstone(sessionId)) return false;
+  // Only a per-session transcript has a size that means "unread bytes". A shared store (OpenCode's opencode.db, Cursor's state.vscdb) holds other
+  // sessions too, and its ledger entry counts rows, not bytes: writing its size there would turn a watermark of 7 into 500000.
+  if (!file.endsWith(".jsonl")) return true;
   try {
     const stat = fs.statSync(file);
     const record = getSyncRecord(file);
     if (!record || record.lastSyncedPosition < stat.size || record.lastSyncedAt < stat.mtimeMs) {
-      updateSyncRecord(file, { lastSyncedAt: Date.now(), lastSyncedPosition: Math.max(record?.lastSyncedPosition ?? 0, stat.size) });
+      const at = Date.now();
+      const state = loadTombstones();
+      const entry = state.deleted[sessionId];
+      if (entry) {
+        entry.gated = { ...entry.gated, [file]: { at, was: entry.gated?.[file]?.was ?? record?.lastSyncedAt ?? 0 } };
+        saveTombstones(state);
+      }
+      updateSyncRecord(file, { lastSyncedAt: at, lastSyncedPosition: Math.max(record?.lastSyncedPosition ?? 0, stat.size) });
     }
   } catch { /* a file that cannot be looked at is not counted either way */ }
   return true;
+}
+
+/** The server stopped listing the id: its file is read again, so the bytes the gate counted as synced are unsynced again. The ledger goes back to the read
+ *  position, unless something wrote it since the gate did (a real sync). */
+function ungate(entry: DeletedEntry): void {
+  for (const [file, gate] of Object.entries(entry.gated ?? {})) {
+    try {
+      if (getSyncRecord(file)?.lastSyncedAt !== gate.at) continue;
+      updateSyncRecord(file, { lastSyncedAt: gate.was, lastSyncedPosition: getPosition(file) });
+    } catch { /* the watchdog finds the file on its own scan */ }
+  }
 }
 
 /** What was decided about a session's files: whether they were dealt with, and the tries that led to it. */
@@ -148,7 +172,7 @@ export function applyServerTombstones(list: ServerTombstones): TombstoneState {
       ...(row.last_message_at !== undefined ? { last_message_at: row.last_message_at } : {}),
     };
   }
-  for (const id of Object.keys(state.deleted)) if (!listed.has(id)) delete state.deleted[id];
+  for (const [id, entry] of Object.entries(state.deleted)) if (!listed.has(id)) { ungate(entry); delete state.deleted[id]; }
   if (cached?.saved !== serialize(state)) saveTombstones(state);
   return state;
 }

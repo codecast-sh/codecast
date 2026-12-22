@@ -1,5 +1,7 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { codecastPath } from "./codecastDir.js";
 import { isolateCodecastDir } from "./test-helpers/codecastDir.js";
 import {
@@ -14,8 +16,11 @@ import {
   BUSY_RETRY_MS,
   BUSY_SLOW_AFTER,
   BUSY_SLOW_RETRY_MS,
+  gateDeletedTranscript,
   unhandledDeleted,
 } from "./temporaryTombstones.js";
+import { findUnsyncedFiles, getSyncRecord, updateSyncRecord } from "./syncLedger.js";
+import { getPosition, setPosition } from "./positionTracker.js";
 
 const isolated = isolateCodecastDir("temporary-tombstones-");
 afterAll(() => isolated.restore());
@@ -185,5 +190,50 @@ describe("temporary tombstones", () => {
     expect(deletedEntry("conv-1")?.handled_at).toBeUndefined();
     forgetTombstoneCache();
     expect(deletedEntry("conv-1")?.conversation_id).toBe("c-2");
+  });
+});
+
+describe("the transcript gate and the sync ledger", () => {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "tombstone-ledger-"));
+  afterAll(() => fs.rmSync(scratch, { recursive: true, force: true }));
+  const transcript = (name: string, text: string) => { const file = path.join(scratch, name, "p", `${name}.jsonl`); fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); return file; };
+
+  test("bytes written while the session was gated are unsynced again once the server stops listing it", () => {
+    const file = transcript("tail", "a\n");
+    setPosition(file, 2);
+    updateSyncRecord(file, { lastSyncedAt: Date.now() - 5_000, lastSyncedPosition: 2 });
+    applyServerTombstones({ deleted: [{ session_id: "tail" }] });
+    fs.appendFileSync(file, "unsynced work\n");
+    expect(gateDeletedTranscript("tail", file)).toBe(true);
+    expect(findUnsyncedFiles(path.dirname(file), 7 * 24 * 3600_000)).not.toContain(file);
+    applyServerTombstones({ deleted: [] });
+    expect(getSyncRecord(file)?.lastSyncedPosition).toBe(getPosition(file));
+    expect(findUnsyncedFiles(path.dirname(file), 7 * 24 * 3600_000)).toContain(file);
+  });
+
+  test("a sync that wrote the ledger since the gate did is left alone when the entry goes", () => {
+    const file = transcript("synced", "a\n");
+    applyServerTombstones({ deleted: [{ session_id: "synced" }] });
+    gateDeletedTranscript("synced", file);
+    updateSyncRecord(file, { lastSyncedAt: Date.now() + 10, lastSyncedPosition: 2 });
+    applyServerTombstones({ deleted: [] });
+    expect(getSyncRecord(file)?.lastSyncedPosition).toBe(2);
+  });
+
+  test("a store shared by many sessions has its ledger entry left as it is: bytes mean nothing in it", () => {
+    const db = path.join(scratch, "opencode.db");
+    fs.writeFileSync(db, Buffer.alloc(500_000));
+    const before = { lastSyncedAt: 1, lastSyncedPosition: 7, conversationId: "live" };
+    updateSyncRecord(db, before);
+    applyServerTombstones({ deleted: [{ session_id: "ses_gone" }] });
+    expect(gateDeletedTranscript("ses_gone", db)).toBe(true);
+    expect(getSyncRecord(db)).toMatchObject(before);
+    const fresh = path.join(scratch, "fresh", "state.vscdb");
+    fs.mkdirSync(path.dirname(fresh));
+    fs.writeFileSync(fresh, Buffer.alloc(1000));
+    gateDeletedTranscript("ses_gone", fresh);
+    expect(getSyncRecord(fresh) ?? null).toBeNull();
+    applyServerTombstones({ deleted: [] });
+    expect(getSyncRecord(db)).toMatchObject(before);
   });
 });
