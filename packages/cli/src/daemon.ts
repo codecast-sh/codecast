@@ -152,7 +152,6 @@ import {
 } from "./ccLiveGate.js";
 import { readFleetState } from "./ccFleetState.js";
 import {
-  startAccountProblem,
   ACCOUNT_LAUNCH_UNSET,
   adoptPushedCredential,
   FLEET_GATE_ACCOUNT,
@@ -7781,14 +7780,7 @@ async function executeRemoteCommand(
 
         // Before the old backend is torn down or a worktree made, so a refused start leaves both as they were.
         if ((error = await refuseMissingAgent(agentType, "start_session", conversationId))) break;
-        const accountProblem = startAccountProblem(parsed);
-        if (conversationId) (await import("./accountStartHold.js")).recordAccountStart(conversationId, accountProblem ? String(parsed.cc_account) : null);
-        if (accountProblem) {
-          error = `Not started: ${accountProblem}`;
-          log(`[REMOTE] start_session refused: ${accountProblem}`);
-          if (conversationId) syncServiceRef?.setSessionError(conversationId, error).catch(logConvexFailure);
-          break;
-        }
+        if ((error = (await import("./accountStartHold.js")).refuseAccountStart({ id: commandId, args: commandArgs }, conversationId, syncServiceRef, log))) break;
         const claudeProfile = agentType === "claude" ? await claudeProfileLaunchFor(syncServiceRef, conversationId, requestedClaudeProfile(parsed)) : null; // throws, backend untouched, when the profile is not here
         const codexLaunch = agentType === "codex" ? await import("./codexProfileLaunch.js") : null;
         const codexProfile = codexLaunch ? await codexLaunch.codexProfileLaunchFor(syncServiceRef, conversationId, codexLaunch.requestedCodexProfile(parsed)) : null; // the same for Codex
@@ -27831,6 +27823,9 @@ async function launchBlankAgentPane(opts: {
   return { entry, started: true };
 }
 
+/** How a start refused for its account is run again (accountStartHold.ts). */
+const refusedStartRun = { readConfig, forgetProcessedCommand, primedClaims, executeCommandBatch, started: (id: string) => startedSessionTmux.has(id) || !!claudeSdkBackend?.owns(id) };
+
 async function startFreshSessionForDelivery(
   conversationId: string,
 ): Promise<StartedSessionInfo | null> {
@@ -27842,7 +27837,7 @@ async function startFreshSessionForDelivery(
   }
   // Blank in its checkout, an isolated hand works outside its worktree: held until the conversation starts again.
   const isolatedOnly = blankStartRefusal(conversationId);
-  if (isolatedOnly) {
+  if (isolatedOnly && !(await import("./accountStartHold.js")).refusedStart(conversationId)) {
     syncServiceRef?.setSessionError(conversationId, `Not started: ${isolatedOnly}. Start it again to send its message.`).catch(() => {});
     throw new BlankStartHoldError("claude", isolatedOnly);
   }
@@ -27861,14 +27856,10 @@ async function startFreshSessionForDelivery(
     return reusable;
   }
 
-  // Its start was refused for an account not signed in here; started now it would run on the default login.
-  const accountHold = (await import("./accountStartHold.js")).accountStartHold(conversationId);
-  if (accountHold) {
-    syncServiceRef?.setSessionError(conversationId, `Not started: ${accountHold}`).catch(() => {});
-    throw new BlankStartHoldError("claude", accountHold);
-  }
-
   const config = readConfig();
+  // Refused for its account, it starts as it was asked to (account, worktree, model, definition), never blank.
+  if (await (await import("./accountStartHold.js")).releaseAccountStart(conversationId, syncServiceRef, refusedStartRun)) return startedSessionTmux.get(conversationId) ?? null;
+
   let projectPath: string | null = null;
   let declaredAgentType: AgentClientId | null = null;
   let exportData: Awaited<ReturnType<typeof fetchExport>> | undefined;
