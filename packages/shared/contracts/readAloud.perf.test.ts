@@ -1,0 +1,87 @@
+// Reading aloud runs inside a server mutation on every chunk, and on every
+// device that reads a reply: its time must grow with the message, not with its
+// square. Each shape is the worst case of one kind of pattern (an opener that
+// never closes, a run that backs up at every step), made 200 KB long.
+import { describe, expect, test } from "bun:test";
+import { READ_ALOUD_CUT_NOTE, readAloudChunks, speakChunks, speakableText } from "./readAloud";
+
+const KB200 = 200_000;
+const F3 = "`".repeat(3);
+
+const SHAPES: Record<string, (n: number) => string> = {
+  openThinking: (n) => "<thinking> ".repeat(n / 11),
+  openComments: (n) => "<!-- a ".repeat(n / 7),
+  openPre: (n) => "<pre ".repeat(n / 5),
+  openReminder: (n) => "<system-reminder>x".repeat(n / 18),
+  openInsight: (n) => "★ Insight x\n".repeat(n / 12),
+  brackets: (n) => "[".repeat(n),
+  bracketLines: (n) => "[\n".repeat(n / 2),
+  linkOpens: (n) => "[a](".repeat(n / 4),
+  footnotes: (n) => "[^a".repeat(n / 3),
+  stars: (n) => "**a ".repeat(n / 4),
+  starLines: (n) => "**a\n".repeat(n / 4),
+  underscores: (n) => " _a".repeat(n / 3),
+  tickRuns: (n) => "`a``".repeat(n / 4),
+  quotes: (n) => "> ".repeat(n / 2) + "x",
+  quotedFences: (n) => "> ```\n".repeat(n / 6),
+  headingSpaces: (n) => "# a" + " ".repeat(n) + "x",
+  headingHashes: (n) => "# a" + " #".repeat(n / 2) + "x",
+  spaces: (n) => "a" + " ".repeat(n) + "b",
+  dots: (n) => "a.".repeat(n / 2),
+  dotRun: (n) => ".".repeat(n) + "x",
+  punctuation: (n) => "(((".repeat(n / 3) + "x" + ")!".repeat(n / 2) + "z",
+  quotesEnd: (n) => '"'.repeat(n) + "x",
+  listFences: (n) => "- ```\nx\n".repeat(n / 8),
+  textFences: (n) => "a: ```\n".repeat(n / 7),
+  mixedFences: (n) => Array.from({ length: n / 12 }, (_, i) => (i % 2 ? "> " : "") + F3 + "`".repeat(i % 7) + "\nx").join("\n"),
+  indentedFences: (n) => Array.from({ length: n / 12 }, (_, i) => " ".repeat(i % 40) + F3 + "\nx").join("\n"),
+  dashes: (n) => "a|b\n" + "-- ".repeat(n / 3) + "x",
+  entities: (n) => "&amp;".repeat(n / 5),
+  commas: (n) => "a ,".repeat(n / 3),
+  longWord: (n) => "abcdefghijklmnopqrstuv".repeat(n / 22),
+  jsonOpens: (n) => '{"a":'.repeat(n / 5),
+  slashes: (n) => "aB1/".repeat(n / 4),
+  hyphens: (n) => "aB1-".repeat(n / 4),
+  prose: (n) => "This is a sentence with a few words. ".repeat(n / 38),
+};
+
+/** The best of three runs: a busy machine slows one, not all. */
+function bestMs(text: string): number {
+  let best = Infinity;
+  for (let i = 0; i < 3; i++) {
+    const t = performance.now();
+    speakChunks(speakableText(text));
+    best = Math.min(best, performance.now() - t);
+  }
+  return best;
+}
+
+describe("time is linear in the message", () => {
+  test.each(Object.entries(SHAPES))("200 KB of %s is read in under 100 ms", (_name, make) => {
+    expect(bestMs(make(KB200))).toBeLessThan(100);
+  });
+});
+
+describe("a message cut at the limit says so", () => {
+  const sentence = "This is a sentence with a few words in it.";
+  const long = Array.from({ length: 2000 }, () => sentence).join("\n");
+
+  test("the spoken text ends with the note", () => {
+    expect(long.length).toBeGreaterThan(80_000);
+    const { chunks, truncated } = readAloudChunks(long);
+    expect(truncated).toBe(true);
+    expect(chunks.at(-1)).toEndWith(READ_ALOUD_CUT_NOTE);
+  });
+
+  test("a short message that was cut, not read to the end, still ends with the note", () => {
+    const text = `Before the code.\n\n${F3}\n${"x\n".repeat(60_000)}${F3}\n`;
+    const said = speakableText(text);
+    expect(said).toBe(`Before the code.\n${READ_ALOUD_CUT_NOTE}`);
+    expect(readAloudChunks(text).truncated).toBe(true);
+  });
+
+  test("a message that fits has no note, and a message with nothing to say is still empty", () => {
+    expect(speakableText("Short.")).toBe("Short.");
+    expect(speakableText(`${F3}\n${"x\n".repeat(60_000)}${F3}`)).toBe("");
+  });
+});

@@ -24,8 +24,14 @@ describe("prose that stays as written", () => {
     expect(speakableText("Edit packages/web/lib/readAloud/host.ts now.")).toBe("Edit host.ts now.");
   });
 
-  test("the two marks of a result are said as failed and passed", () => {
+  test("a list of names with digits and mixed case stays", () => {
+    expect(speakableText("Works on Postgres16/MySQL8/SQLite and Chrome/Firefox/Safari17.")).toBe("Works on Postgres16/MySQL8/SQLite and Chrome/Firefox/Safari17.");
+    expect(speakableText("Supports GitHub/GitLab/Bitbucket/AzureDevOps2019 and OAuth2/SAML/OpenIDConnect/LDAP.")).toBe("Supports GitHub/GitLab/Bitbucket/AzureDevOps2019 and OAuth2/SAML/OpenIDConnect/LDAP.");
+  });
+
+  test("a cross and a check mark of either shape say failed and passed", () => {
     expect(speakableText("- typecheck ✅\n- deploy ❌")).toBe("typecheck passed.\ndeploy failed.");
+    expect(speakableText("- typecheck ✓\n- lint ✔\n- deploy ✗\n- docs ✘")).toBe("typecheck passed.\nlint passed.\ndeploy failed.\ndocs failed.");
   });
 
   test("other pictographs still go", () => {
@@ -72,5 +78,32 @@ describe("a credential is never said", () => {
 
   test("a URL without user info is still its host or link", () => {
     expect(speakableText("See https://codecast.sh/ and https://github.com/codecast-sh/codecast/pull/642.")).toBe("See codecast.sh and link.");
+  });
+});
+
+describe("a credential cut into short parts is never said", () => {
+  const cases: Array<[string, string]> = [
+    ["a gitlab token with a hyphen inside", j("glpat-", "aB3dE5fG7h", "-", "kL9mN2pQ7")],
+    ["an api key of short runs", j("sk-proj-", "aB3dE5fG7h", "-", "kL9mN2pQ7x", "-", "zY8wV6uT4s")],
+    ["a chat token with a short tail", j("xoxb-", "123456789012", "-", "1234567890123", "-", "AbCdEfGhIjKl")],
+    ["an id with a uuid inside", j("req-", "8f14e45f", "-", "ceea", "-", "467f", "-", "a0e6", "-", "9d2f1c3b5a7e")],
+    ["a hugging face token of letters", j("hf_", "aBcDeFgHiJkLmNoPqRsTuVwXyZaBcDeFgH")],
+    ["a github token", j("ghp", "_", "AbCdEfGhIjKlMnOpQrStUvWxYzAbCdEfGh")],
+    ["an aws key id", j("AKIA", "IOSFODNN7EXAMPLE")],
+    ["a google api key", j("AIzaSy", "D-9tSrke72PouQMnMX", "-a7eZSW0jkFMBWY")],
+    ["an anthropic key", j("sk-ant-api03-", "aB3dE5fG7h", "_", "kL9mN2pQ7x", "-", "zY8wV6uT4s", "-", "Qw3Er5Ty7")],
+  ];
+  test.each(cases)("%s", (_name, secret) => {
+    for (const text of [secret, `The key ${secret} was rotated.`, `Use \`${secret}\` now`, `export KEY=${secret}`]) {
+      const out = speakableText(text);
+      for (let i = 0; i + 8 <= secret.length; i += 4) expect(out).not.toContain(secret.slice(i, i + 8));
+    }
+    expect(speakableText(`The key ${secret} was rotated.`)).toContain("rotated");
+  });
+
+  test("names that look like them stay", () => {
+    for (const keep of ["sk-learn", "npm_config", "claude-sonnet-4-5-20250929", "claude-3-7-sonnet-latest-20250219-thinking", "gpt-4o-mini-2024-07-18", "2026-12-22T10:15:30Z", "pre-commit-hooks-2"]) {
+      expect(speakableText(`We use ${keep} here.`)).toBe(`We use ${keep} here.`);
+    }
   });
 });
