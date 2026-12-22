@@ -167,7 +167,7 @@ describe("daemon restart gating", () => {
   test("bounceDaemonIfBuildChanged restarts unless the ids match", () => {
     const body = functionBody(index, "bounceDaemonIfBuildChanged");
     expect(body).toContain("if (daemonBuildUnchanged(runningBuild, installedBuild)) return false;");
-    expect(body).toContain("stopDaemon();");
+    expect(body).toContain("stopOutdatedDaemon(previous, installedAt);");
     expect(body).toContain("startDaemon({ afterStop: true });");
   });
 
