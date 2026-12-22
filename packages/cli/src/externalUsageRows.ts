@@ -30,6 +30,8 @@ import { listUsageSources, type UsageSourceInfo } from "./usageSources.js";
 import type { AccountUsageRow } from "./usageCommand.js";
 
 const NOT_READ_YET = "not read by the daemon yet";
+/** The source answered with a window that had already reset: its own answer is old. */
+export const STALE_ANSWER = "the source reported a window that had already reset, so its answer is old";
 
 export const isKnownAgentClient = (id: string): boolean => Object.hasOwn(LOCAL_AGENT_CLIENTS, id);
 export const knownAgentClients = (): string[] => Object.keys(LOCAL_AGENT_CLIENTS);
@@ -102,10 +104,10 @@ export function buildExternalUsageRows(
     if (now - r.fetched_at > GATEWAY_READING_STALE_MS) { put(unknown("the last reading is stale, the daemon has not refreshed it", provider, via, rowName)); continue; }
     if (profile) {
       const mine: ExternalAccount | undefined = r.accounts.length === 1 ? r.accounts[0] : r.accounts.find((a) => a.id === profile);
-      put(mine ? tagged(readingRow(profile, provider, { ...mine, fetched_at: r.fetched_at }, now, via), s.name) : unknown(`the source reports ${r.accounts.length} accounts and none has the id "${profile}"`, provider, via, rowName));
+      put(mine?.stale ? unknown(STALE_ANSWER, provider, via, rowName) : mine ? tagged(readingRow(profile, provider, { ...mine, fetched_at: r.fetched_at }, now, via), s.name) : unknown(`the source reports ${r.accounts.length} accounts and none has the id "${profile}"`, provider, via, rowName));
       continue;
     }
-    for (const a of r.accounts) extra.push(tagged(readingRow(a.label, provider, { ...a, fetched_at: r.fetched_at }, now), s.name));
+    for (const a of r.accounts) extra.push(a.stale ? unknown(STALE_ANSWER, provider, undefined, a.label) : tagged(readingRow(a.label, provider, { ...a, fetched_at: r.fetched_at }, now), s.name));
   }
   return [...builtIn.map((row) => (row.via === "claude-profile" ? replaced.get(row.name) ?? row : row)), ...extra, ...[...replaced].filter(([p]) => !builtInOf(p)).map(([, row]) => row)];
 }

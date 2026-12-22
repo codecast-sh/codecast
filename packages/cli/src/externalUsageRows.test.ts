@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { buildExternalUsageRows, loadExternalUsageRows, mappingProblem, type ExternalRowInputs } from "./externalUsageRows";
+import { STALE_ANSWER, buildExternalUsageRows, loadExternalUsageRows, mappingProblem, type ExternalRowInputs } from "./externalUsageRows";
+import { pollExternalUsage } from "./externalUsage";
+import { setUsageSource } from "./usageSources";
 import type { ExternalReading } from "./externalUsage";
 import { buildGatewayUsageRows } from "./gatewayUsageRows";
 import { pointCodecastDir } from "./test-helpers/codecastDir";
@@ -89,6 +91,48 @@ describe("rows for an agent source", () => {
     expect(rows.map((r) => [r.name, r.reading])).toEqual([["(usage sources)", "unknown"], ["bad", "unknown"]]);
     expect(rows[1]!.reason).toContain("http is only allowed");
     expect(rows[1]!.hint).toBe("cast usage source rm bad");
+  });
+});
+
+describe("a source that serves an old answer", () => {
+  let dir: string;
+  let saved: string | undefined;
+  beforeEach(() => {
+    saved = process.env.CODECAST_DIR;
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "external-stale-"));
+    pointCodecastDir(dir);
+  });
+  afterEach(() => {
+    if (saved === undefined) delete process.env.CODECAST_DIR;
+    else process.env.CODECAST_DIR = saved;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  // percent 100 with a reset an hour ago: the source's own cache. Read as a rolled window it would be 0% with room.
+  const answer = { version: 1, accounts: [{ id: "a", label: "Seat", windows: [{ kind: "weekly", percent: 100, resets_at: new Date(now - H).toISOString() }] }, { id: "b", label: "Live", windows: [{ kind: "weekly", percent: 40, resets_at: new Date(now + 5 * H).toISOString() }] }] };
+
+  test("from the response to the row it is unknown, never 0% and never room, and the other accounts are untouched", async () => {
+    setUsageSource("team", { url: "https://usage.example.com/v1", maps_to: { kind: "agent", id: "codex" } }, now - H);
+    const fetchImpl = (async () => new Response(JSON.stringify(answer))) as unknown as typeof fetch;
+    const cache = await pollExternalUsage({ now, fetchImpl });
+    const [source] = (await import("./usageSources")).listUsageSources().sources;
+    const rows = buildExternalUsageRows([], inputs({ sources: [source!], cache }), now + M, ctx);
+    const [seat, live] = rows;
+    expect(seat).toMatchObject({ name: "Seat", reading: "unknown", status: "no data", has_room: null, worst: null, windows: [], reason: STALE_ANSWER });
+    expect(seat).not.toHaveProperty("weekly");
+    expect(JSON.stringify(seat)).not.toContain("100");
+    expect(live).toMatchObject({ name: "Live", reading: "known", worst: 40 });
+  });
+
+  test("a profile source whose one account is stale is unknown too", async () => {
+    const fetchImpl = (async () => new Response(JSON.stringify({ version: 1, accounts: [answer.accounts[0]] }))) as unknown as typeof fetch;
+    setUsageSource("gw", { url: "https://usage.example.com/v1", maps_to: { kind: "profile", id: "go" } }, now - H);
+    const cache = await pollExternalUsage({ now, fetchImpl });
+    const [source] = (await import("./usageSources")).listUsageSources().sources;
+    const builtIn = buildGatewayUsageRows([{ id: "go", provider: "opencode-go" }], {}, {}, now, ctx);
+    const [row] = buildExternalUsageRows(builtIn, inputs({ sources: [source!], profileIds: new Set(["go"]), cache }), now + M, ctx);
+    expect(row).toMatchObject({ name: "go", via: "claude-profile", reading: "unknown", worst: null, reason: STALE_ANSWER, windows: [] });
+    expect(row).not.toHaveProperty("weekly");
   });
 });
 
