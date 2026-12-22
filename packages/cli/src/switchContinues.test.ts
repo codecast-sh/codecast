@@ -5,7 +5,7 @@ import path from "node:path";
 import { QUEUE_START_SPACING_MS, RESUME_BURST_SPACING_MS, type QueueSample } from "@codecast/shared/contracts";
 import { QUEUE_ENTRY_MAX_AGE_MS, SWITCH_DRAIN_INTERVAL_MS, SwitchContinueQueue, type SwitchPark } from "./switchContinues.js";
 
-import { waitingForRestart } from "./ccAccounts.js";
+import { waitingForRestart } from "./ccFleetState.js";
 
 test("the heartbeat sees only the sessions still waiting for room", async () => {
   const queue = host().make();

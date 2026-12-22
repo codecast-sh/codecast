@@ -13,7 +13,6 @@ import { api } from "@codecast/convex/convex/_generated/api";
 import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
 import type { FunctionReturnType } from "convex/server";
 import { settingsDataKey } from "../lib/settingsData";
-import { useShallow } from "zustand/react/shallow";
 import { useRouter } from "next/navigation";
 import { ContextMenu, CursorPopover, useContextMenu, CtxItem, CtxHeader, CtxSeparator } from "./ui/context-menu";
 import { SessionMenuItems } from "./menus/ObjectContextMenus";
@@ -28,7 +27,7 @@ import { LoginCodePaste } from "./LoginCodePaste";
 import { ORG_STATE_META } from "./org/orgMeta";
 import { StatusDot } from "./StatusDot";
 import type { WorkState } from "@codecast/shared/contracts";
-import { useInboxStore, useTrackedStore, InboxSession, InboxViewMode, flatViewComparator, flatViewSessions, computeManualSortKey, isConvexId, placeInboxRows, placementDecisionsSig, getProjectName, pendingSendWakeSig, isSessionHidden, convBucketMap, sessionUnreadMap, sessionUnreadWakeSig, chipBucketFilters, chipFilterOpts, chipProjectFilters, passesFilterTerms, priorityRankOfFromState, cardPriorityRankOf, priorityChipRows, projectOfFromState, groupSessionsForLabelView, groupSessionsByPlan, groupSessionsByMachine, groupSessionsForOrgLens, isOrgLensMode, orgLensAvailable, orgLensSourcesOf, orgLensWakeSig, ORG_LENS_MODES, sessionWorkState, personSessionWorkState, selectFavoriteSessions, favoriteSections, isFavoriteInStore, sortLabels, computeChipCounts, BucketItem, type OrgLensMode } from "../store/inboxStore";
+import { freshReviveRequestIds, reviveStampsOf, useInboxStore, useTrackedStore, InboxSession, InboxViewMode, flatViewComparator, flatViewSessions, computeManualSortKey, isConvexId, placeInboxRows, placementDecisionsSig, getProjectName, pendingSendWakeSig, isSessionHidden, convBucketMap, sessionUnreadMap, sessionUnreadWakeSig, chipBucketFilters, chipFilterOpts, chipProjectFilters, passesFilterTerms, priorityRankOfFromState, cardPriorityRankOf, priorityChipRows, projectOfFromState, groupSessionsForLabelView, groupSessionsByPlan, groupSessionsByMachine, groupSessionsForOrgLens, isOrgLensMode, orgLensAvailable, orgLensSourcesOf, orgLensWakeSig, ORG_LENS_MODES, sessionWorkState, personSessionWorkState, selectFavoriteSessions, favoriteSections, isFavoriteInStore, sortLabels, computeChipCounts, BucketItem, type OrgLensMode } from "../store/inboxStore";
 import { inboxFoldsOf } from "../store/inboxFolds";
 import { hiddenBucketTree, killAllIds } from "../store/hiddenBucketTree";
 import { sessionsWakeSig, teamInboxIdsOf, resolveInboxViewMode, resolveInboxOldestFirst, manualOrderKeysForDrop, resolveShowOld, classifySession, inboxNestParentOf, drawnUnderParentIds, flatHeaderCount, isSpawnedWorker, nestsWorkers, NEW_SESSION_HOLD_MS, ensureHydrated } from "../store/inboxStore";
@@ -84,7 +83,8 @@ import { X, ChevronsRight, ChevronRight, ChevronDown, Star, Workflow, Play, Paus
 import { InboxGroupMenu, InboxSortMenu } from "./InboxArrangeMenus";
 import { BlockedLaneRow } from "./BlockedLaneRow";
 import { SharedBlockerCard } from "./inbox/SharedBlockerCard";
-import { blockedLanes, partitionRestarts, restartBatches, waitingRestartIds, type BlockedLane, type LaneAccount } from "../lib/blockedLanes";
+import { nothingToContinue } from "../lib/limitContinue";
+import { blockedLanes, restartBatches, type BlockedLane, type LaneAccount } from "../lib/blockedLanes";
 import { useAccountPool, useSyncAccountPool } from "../hooks/useSyncAccountPool";
 import { localDeviceIdOf } from "../hooks/useLocalDeviceId";
 import { InboxViewOptions, type CardBarsMode } from "./InboxViewOptions";
@@ -643,7 +643,7 @@ export function BlockedSessionsBanner({
         continue_client_ids: clientIds,
         ...(!dismissWorkers ? { conversation_ids: ids } : {}),
       });
-      if (!res.conversations && !res.command_ids?.length && !res.unreachable && !res.unswitchable) {
+      if (nothingToContinue(res)) {
         for (const id of ids) store.removeOptimisticMessage(id, clientIds[id]);
         store.clearBlockedReviveRequested(ids);
         return;
@@ -1722,7 +1722,7 @@ function SessionListPanelImpl({
     // the coarseNow dep on the categorize memo below. See store/wakeSig.ts.
     s => sessionsWakeSig(s.sessions),
     s => s.sessionsWithQueuedMessages,
-    s => s.blockedReviveRequestedAt,
+    s => reviveStampsOf(s),
     s => s.pendingMessages,
     s => s.activeProjectFilter,
     s => s.activeBucketFilter,
@@ -1845,8 +1845,8 @@ function SessionListPanelImpl({
   // The blank you're viewing (or one mid-create) stays visible in NEW; all
   // other never-engaged pre-warm blanks are hidden by placeInboxRows.
   const blankOpts = useMemo(
-    () => ({ currentSessionId: activeSessionId ?? s.currentSessionId, pendingCreateIds: new Set(Object.keys(s.pendingSessionCreates)), reviveRequestedAt: s.blockedReviveRequestedAt }),
-    [activeSessionId, s.currentSessionId, s.pendingSessionCreates, s.blockedReviveRequestedAt],
+    () => ({ currentSessionId: activeSessionId ?? s.currentSessionId, pendingCreateIds: new Set(Object.keys(s.pendingSessionCreates)), reviveRequestedAt: reviveStampsOf(s) }),
+    [activeSessionId, s.currentSessionId, s.pendingSessionCreates, reviveStampsOf(s)],
   );
   // "Show old sessions" — a sticky per-user view preference (clientState.ui.
   // inbox_show_old, stamped LWW so the newest toggle on any device wins
@@ -2068,7 +2068,7 @@ function SessionListPanelImpl({
   // report) while no chip narrows the list and the nested rows are on screen
   // (useCardSubagents countOf, over the shared sectionHeaderCount mobile reads).
   const { mode: subagentRows, showSubagents, filter: subagentFilter, keptSubIds, rowsUnder, nestedCardsOf, cardSubagents, countOf, withoutShortRowOpen } = useCardSubagents({
-    ui: s.clientState.ui, decisions: s.sessionDecisions, liveKeys: [s.pendingMessages, s.blockedReviveRequestedAt, stopsSig],
+    ui: s.clientState.ui, decisions: s.sessionDecisions, liveKeys: [s.pendingMessages, reviveStampsOf(s), stopsSig],
     placed, now: coarseNow, activeSessionId, onOpen: handleSelect,
   });
   // Modern focused folds the workers an agent spawned under its card (nestsWorkers).
@@ -2297,16 +2297,16 @@ function SessionListPanelImpl({
   // (isCurrentBlock, judged on when the block landed), so the count shown
   // always matches what a revive would act on.
   // (blockedInboxSessions; coarseNow keeps a revive stamp's TTL live).
-  const blockedCandidates = useMemo(
-    () => blockedInboxSessions(s.sessions as Record<string, InboxSession>, s.blockedReviveRequestedAt, Date.now(), meId),
-    [s.sessions, s.blockedReviveRequestedAt, coarseNow, meId],
-  );
-  // Shallow, so a usage reading that leaves the queue alone does not redraw the panel.
-  const waitingRestarts = useInboxStore(useShallow((st) => waitingRestartIds(accountProfilesOf(st)?.devices ?? [])));
-  const { remaining: blockedSessions, queued } = useMemo(
-    () => partitionRestarts(blockedCandidates, waitingRestarts),
-    [blockedCandidates, waitingRestarts],
-  );
+  const reviveStamps = reviveStampsOf(s);
+  const { blockedSessions, queuedCount } = useMemo(() => {
+    const now = Date.now();
+    // Past its stamp, a session a machine still queues is counted on the
+    // waiting line; every other surface reads it as in flight already.
+    const unstamped = blockedInboxSessions(s.sessions as Record<string, InboxSession>, s.blockedReviveRequestedAt, now, meId);
+    const inFlight = freshReviveRequestIds(reviveStamps, now);
+    const blockedSessions = unstamped.filter((sess) => !inFlight.has(sess._id));
+    return { blockedSessions, queuedCount: unstamped.length - blockedSessions.length };
+  }, [s.sessions, s.blockedReviveRequestedAt, reviveStamps, coarseNow, meId]);
   // A fleet of nothing but blocked subagent workers doesn't earn the amber
   // pill: their parents have moved on, so there's no one waiting on a revive.
   // It gets the quiet pill instead, the way back to the banner after its X.
@@ -3382,9 +3382,9 @@ function SessionListPanelImpl({
             </div>
           )
         ) : (<>
-        {queued.length > 0 && (
+        {queuedCount > 0 && (
           <div role="status" className="mx-2 mt-2 px-3 py-1 text-meta text-sol-text-muted">
-            {t("{count, plural, one {# session waiting to restart} other {# sessions waiting to restart}}", { count: queued.length })}
+            {t("{count, plural, one {# session waiting to restart} other {# sessions waiting to restart}}", { count: queuedCount })}
           </div>
         )}
         <BlockedSessionsBanner
