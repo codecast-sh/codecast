@@ -14,18 +14,21 @@ import { staticClosure } from "./staticClosure.testkit";
 // `import type`, or calling the other module's function through
 // `ctx.runMutation(internal.x.y)` (never import(): queries and mutations refuse
 // it). Raise a budget only for growth the entry itself needs.
+// 2026-12-22: users, conversations, messages, cloud and devices sat at their
+// budgets, and lib/queueWait is the one more in each: every mutation that sends
+// a message or moves a session keeps the queue's clock through functions.ts.
 const BUDGETS: Record<string, number> = {
-  "users.ts": 160,
-  "conversations.ts": 201, // 2026-12-20: main sat at 200, and placing a new session by its owner's repo link (lib/repoLinkPlacement, a leaf over lib/access) is the one more
+  "users.ts": 161,
+  "conversations.ts": 202, // 2026-12-20: main sat at 200, and placing a new session by its owner's repo link (lib/repoLinkPlacement, a leaf over lib/access) is the one more
   "agentTasks.ts": 180,
-  "messages.ts": 150,
+  "messages.ts": 151,
   "idleSummary.ts": 150,
   "notifications.ts": 160,
   "teams.ts": 150,
-  "cloud.ts": 125,
+  "cloud.ts": 126,
   "capabilities.ts": 60,
   "harnessChanges.ts": 110,
-  "devices.ts": 145,
+  "devices.ts": 146,
   "machineResources.ts": 80,
   "pendingMessages.ts": 110,
 };

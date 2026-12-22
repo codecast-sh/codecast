@@ -149,6 +149,7 @@ import {
   rideLeadPlacements,
   isUnderRole,
   isHardBlocked,
+  rowMachineWaitHeld,
   DEAD_AGENT_STATUSES,
   fnv1a32Update,
   FNV1A32_OFFSET,
@@ -997,6 +998,9 @@ export type InboxSession = ToolBlockerRow & {
   // That rule's fallback with no last_turn_at, answered by the server
   // (pinPredatesUserMessage): a bit, not the churning timestamp.
   pin_predates_user_message?: boolean | null;
+  // When the oldest undelivered message was queued, and the oldest a person wrote (contracts/machineWait).
+  pending_since?: number | null;
+  person_waiting_since?: number | null;
   // Its current settle reached the session it reports to, answered by the
   // server (shared ownerToldThisEpisode): a worker its lead was told about.
   owner_told?: boolean | null;
@@ -3503,7 +3507,7 @@ export function isSessionEffectivelyIdle(session: InboxSession): boolean {
 // attention. No pinned exemption: placement of pinned rows is the caller's
 // concern (they never leave the Pinned group).
 export function isSessionHardBlocked(
-  session: AgentStatusFacts & Pick<InboxSession, "_id" | "message_count" | "awaiting_input" | "is_unresponsive" | "pending_api_error" | "inbox_killed_at" | "thread_state_status" | "thread_state_at" | "last_turn_at" | "last_turn_origin" | "settle_verdict" | "pin_predates_user_message" | "parked_wake_kind" | "producing_until" | "armed_trigger_kind" | "loop_state" | "agent_type" | "last_user_message" | "last_turn_allows_park">,
+  session: AgentStatusFacts & Pick<InboxSession, "_id" | "message_count" | "awaiting_input" | "is_unresponsive" | "pending_api_error" | "inbox_killed_at" | "thread_state_status" | "thread_state_at" | "last_turn_at" | "last_turn_origin" | "settle_verdict" | "pin_predates_user_message" | "parked_wake_kind" | "producing_until" | "armed_trigger_kind" | "loop_state" | "agent_type" | "last_user_message" | "last_turn_allows_park"> & Partial<Pick<InboxSession, "has_pending" | "pending_since" | "person_waiting_since">>,
   sessionsWithQueuedMessages?: Set<string>,
   now = Date.now(),
 ): boolean {
@@ -3530,6 +3534,8 @@ export function isSessionHardBlocked(
       last_heartbeat: session.last_heartbeat ?? null,
     }, now),
     pinPredatesTurn: rowPinStale(session),
+    settleVerdict: session.settle_verdict ?? null,
+    machineWaitHeld: rowMachineWaitHeld({ ...session, has_pending_messages: session.has_pending }, rowPinStale(session), now),
     ...rowArmedHomes({
       armed_trigger_kind: session.armed_trigger_kind ?? null,
       loop_state: session.loop_state ?? null,
@@ -3775,6 +3781,8 @@ export function sessionStructuralSig(s: InboxSession): string {
     s.parked_wake_kind || "",
     rowPinStale(s) ? 1 : 0,
     s.last_turn_at != null && !rowPinStale(s) ? 1 : 0,
+    // Who waits on an undelivered message and since when (rowMachineWaitHeld): each moves as a message is delivered.
+    s.pending_since ?? 0, s.person_waiting_since ?? 0,
     // The PR chip on the card: its state is what the reader acts on, so a
     // change of state must wake the card. The rest of pr_status cannot change
     // without it (a new PR carries a new number and a new state).
@@ -4043,6 +4051,8 @@ function projectableRowOf(s: InboxSession, live: LiveFacts): ProjectableInboxRow
     last_turn_at: s.last_turn_at ?? null,
     last_turn_origin: s.last_turn_origin ?? null, // a machine's turn carries the pin (rowPinCarried)
     pin_predates_user_message: s.pin_predates_user_message ?? null,
+    pending_since: s.pending_since ?? null,
+    person_waiting_since: s.person_waiting_since ?? null,
     thread_state_at: s.thread_state_at ?? null,
     loop_state: s.loop_state ?? null,
     settle_verdict: s.settle_verdict ?? null,
