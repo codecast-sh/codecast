@@ -172,9 +172,44 @@ async function inflate(raw: Uint8Array, max: number): Promise<Uint8Array> {
 // ── Workbook XML ────────────────────────────────────────────────────────────
 
 export const unescape = (s: string) =>
-  s.replace(/&(lt|gt|amp|quot|apos|#\d+|#x[0-9a-f]+);/gi, (_m, e: string) =>
-    e === "lt" ? "<" : e === "gt" ? ">" : e === "amp" ? "&" : e === "quot" ? '"' : e === "apos" ? "'" : String.fromCodePoint(e[1] === "x" || e[1] === "X" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10)),
-  );
+  s.replace(/&(lt|gt|amp|quot|apos|#\d+|#x[0-9a-f]+);/gi, (_m, e: string) => {
+    if (e === "lt") return "<";
+    if (e === "gt") return ">";
+    if (e === "amp") return "&";
+    if (e === "quot") return '"';
+    if (e === "apos") return "'";
+    const code = e[1] === "x" || e[1] === "X" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
+    // A number past the last code point is not a character, and String.fromCodePoint would throw on it.
+    return Number.isInteger(code) && code <= 0x10ffff ? String.fromCodePoint(code) : "\uFFFD";
+  });
+/**
+ * The first `max` characters of a text a file wrote, unescaped. A file can spend 240 KB on 47 MB of `&lt;`, so the
+ * raw text is cut before it is unescaped: ten raw characters a kept one cover every entity but one written with
+ * leading zeros. A cut inside an entity drops the half entity, so no `&#x4` is left in what is kept.
+ */
+export function unescapeUpTo(raw: string, max: number): string {
+  if (max <= 0) return "";
+  const room = max * 10;
+  let s = raw;
+  if (s.length > room) {
+    s = s.slice(0, room);
+    const at = s.lastIndexOf("&");
+    if (at >= 0 && /^&#?[0-9a-z]*$/i.test(s.slice(at))) s = s.slice(0, at);
+  }
+  const out = unescape(s);
+  if (out.length <= max) return out;
+  // Whole characters only: a cut between the halves of a surrogate pair would leave half a character.
+  const last = out.charCodeAt(max - 1);
+  return out.slice(0, last >= 0xd800 && last <= 0xdbff ? max - 1 : max);
+}
+/** The longest a sheet's name is kept, in characters (Excel's own is 31). */
+const NAME_MAX = 255;
+/** Raw characters a formula or a rule's text may take. Excel's own limit is 8,192 characters, and a longer one is refused, never cut: a cut formula is another formula. */
+const FORMULA_RAW = 81_920;
+const formulaText = (raw: string) => {
+  if (raw.length > FORMULA_RAW) throw new SheetFileError("This workbook has a formula longer than a sheet can hold", "too-large");
+  return unescape(raw);
+};
 const ATTR_RE = new Map<string, RegExp>();
 /** An attribute's value in a tag's text (which starts with a space). The expressions are kept: a sheet reads this once per cell. */
 export const attr = (tag: string, name: string) => {
@@ -188,7 +223,7 @@ export const attr = (tag: string, name: string) => {
  * 32,767 characters. A count past one of these is refused with the import's own error, never cut short,
  * because a list cut short would give a cell another cell's string or format.
  */
-const LIMIT = { sharedStrings: 1_000_000, formats: 65_490, sheets: 1_000, items: 100_000, arrays: 10_000, styledCells: 2_000_000, gridSlots: 10_000_000, cellText: 32_767, textRuns: 100_000 } as const;
+export const LIMIT = { sharedStrings: 1_000_000, formats: 65_490, sheets: 1_000, items: 100_000, arrays: 10_000, styledCells: 2_000_000, gridSlots: 10_000_000, cellText: 32_767, textRuns: 100_000 } as const;
 
 const tooMany = (what: string) => new SheetFileError(`This workbook has more ${what} than a sheet can hold`, "too-large");
 
@@ -212,7 +247,8 @@ export function textOf(xml: string, max: number = LIMIT.cellText): string {
     const end = xml.indexOf(m[1] === "t" ? "</t>" : "</rPh>", open.lastIndex);
     if (end < 0) break;
     if (m[1] === "t") {
-      out += unescape(xml.slice(open.lastIndex, end));
+      // What is left of the cell's room bounds the raw text of this run, so the cell as a whole stays under the cap.
+      out += unescapeUpTo(xml.slice(open.lastIndex, end), max - out.length);
       if (out.length >= max || ++runs >= LIMIT.textRuns) break;
     }
     open.lastIndex = end;
@@ -398,7 +434,7 @@ function condsOf(xml: string, dxfs: Array<{ color?: PaletteColor; textOnly: bool
   const out: NonNullable<ImportTable["conds"]> = [];
   const literal = (f: string | undefined): string | number | undefined => {
     if (f === undefined) return undefined;
-    const t = unescape(f).trim();
+    const t = formulaText(f).trim();
     const q = t.match(/^"((?:[^"]|"")*)"$/);
     if (q) return q[1].replace(/""/g, '"');
     return Number.isFinite(Number(t)) && t !== "" ? Number(t) : t;
@@ -430,11 +466,11 @@ function condsOf(xml: string, dxfs: Array<{ color?: PaletteColor; textOnly: bool
       const ops: Record<string, CondRule> = { greaterThan: "gt", lessThan: "lt", equal: "eq", notEqual: "ne" };
       if (r.type === "cellIs" && r.op === "between" && r.formulas.length === 2) found.push({ rule: "between", value: `${literal(r.formulas[0])}, ${literal(r.formulas[1])}`, color });
       else if (r.type === "cellIs" && r.op && ops[r.op]) found.push({ rule: ops[r.op], value: literal(r.formulas[0]), color });
-      else if (r.type === "containsText" && r.text !== undefined) found.push({ rule: "contains", value: unescape(r.text), color });
+      else if (r.type === "containsText" && r.text !== undefined) found.push({ rule: "contains", value: formulaText(r.text), color });
       else if (r.type === "containsBlanks") found.push({ rule: "empty", color });
       else if (r.type === "notContainsBlanks") found.push({ rule: "filled", color });
       else if (r.type === "colorScale") found.push({ rule: "scale", color: snapColor(lastColor(r.body), "text") });
-      else if (r.type === "expression" && r.formulas[0]) found.push({ rule: "formula", value: `=${unescape(r.formulas[0]).replace(/_xlfn\.(?:_xlws\.)?/gi, "")}`, color });
+      else if (r.type === "expression" && r.formulas[0]) found.push({ rule: "formula", value: `=${formulaText(r.formulas[0]).replace(/_xlfn\.(?:_xlws\.)?/gi, "")}`, color });
     }
     for (const rect of rects) {
       for (const f of found) {
@@ -488,7 +524,7 @@ export async function openWorkbook(bytes: Uint8Array, limits: ZipLimits, want?: 
   let moreSheets = 0;
   for (const m of wb.matchAll(/<sheet\s[^>]*>/g)) {
     const hidden = /\sstate="(?:hidden|veryHidden)"/.test(m[0]);
-    if (listed.length < LIMIT.sheets) listed.push({ name: unescape(attr(m[0], "name") ?? `Sheet${listed.length + 1}`), id: attr(m[0], "r:id") ?? "", hidden });
+    if (listed.length < LIMIT.sheets) listed.push({ name: unescapeUpTo(attr(m[0], "name") ?? `Sheet${listed.length + 1}`, NAME_MAX), id: attr(m[0], "r:id") ?? "", hidden });
     else moreSheets++;
   }
   // Sheet -> part path, through the workbook's relationships. Only the ones a listed sheet names are kept.
@@ -585,14 +621,14 @@ async function readWorkbook(bytes: Uint8Array): Promise<ImportedTable[]> {
   for (const sheet of sheets) {
     const xml = text(sheet.part);
     if (!xml) continue;
+    /** Cells the grid has made room for, empty padding included: a cell far to the right pads its whole row. */
+    let slots = 0;
     const grid: string[][] = [];
     const styles: NonNullable<ImportTable["styles"]> = [];
     /** Blocks an array formula fills: Excel writes their values as cells, which the sheet recomputes instead. */
     const arrays: Rect[] = [];
     /** Shared formulas: Excel writes the first of a run in full and the rest by its id; each copy shifts from the first. */
     const sharedF = new Map<string, { text: string; col: number; row: number }>();
-    /** Cells the grid has made room for, empty padding included: a cell far to the right pads its whole row. */
-    let slots = 0;
     for (const { row, col, tag, body } of cellsOf(xml)) {
       if (row > MAX_ROWS) continue;
       const type = attr(tag, "t");
@@ -611,7 +647,7 @@ async function readWorkbook(bytes: Uint8Array): Promise<ImportedTable[]> {
         arrays.push(arrayRef);
       }
       // Excel stores newer functions with a prefix (_xlfn.XLOOKUP, _xlfn._xlws.FILTER); the sheet names them plainly.
-      let formula = fTag?.[2] ? unescape(fTag[2]).replace(/_xlfn\.ANCHORARRAY\(([^()]+)\)/gi, "$1#").replace(/_xlfn\.(?:_xlws\.)?/gi, "") : undefined;
+      let formula = fTag?.[2] ? formulaText(fTag[2]).replace(/_xlfn\.ANCHORARRAY\(([^()]+)\)/gi, "$1#").replace(/_xlfn\.(?:_xlws\.)?/gi, "") : undefined;
       if (si !== undefined) {
         const first = sharedF.get(si);
         if (formula) {
@@ -626,7 +662,7 @@ async function readWorkbook(bytes: Uint8Array): Promise<ImportedTable[]> {
       else if (type === "s") input = keepAsText(shared[Number(v)] ?? "");
       else if (type === "inlineStr") input = keepAsText(textOf(body));
       else if (type === "b") input = v === "1" ? "TRUE" : "FALSE";
-      else if (type === "str" || type === "e") input = unescape(v ?? "");
+      else if (type === "str" || type === "e") input = unescapeUpTo(v ?? "", LIMIT.cellText);
       else if (v !== undefined && kinds.has(Number(attr(tag, "s") ?? -1))) {
         const n = Number(v);
         const kind = kinds.get(Number(attr(tag, "s")));
@@ -643,7 +679,7 @@ async function readWorkbook(bytes: Uint8Array): Promise<ImportedTable[]> {
           const sym = kinds.symbols?.get(Number(attr(tag, "s"))) ?? "$";
           input = n < 0 ? `-${sym}${-n}` : `${sym}${n}`;
         }
-      } else input = v ?? "";
+      } else input = (v ?? "").slice(0, LIMIT.cellText);
       // Text that would read as a formula stays text.
       if (!formula && input.startsWith("=")) input = `'${input}`;
       if (input === "") continue;
