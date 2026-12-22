@@ -384,6 +384,26 @@ describe("createReadAloud: a microphone that is open", () => {
     expect(player.state).toMatchObject({ phase: "idle", error: null });
   });
 
+  for (const reply of [null, "Not while the microphone is in use"]) {
+    test(`Stop pressed during the device voice's microphone question is not followed by speech or a line (answer: ${reply ?? "free"})`, async () => {
+      // No vendor voice: the device reads it, and asks the other windows before the first chunk.
+      const log: string[] = [];
+      let answer!: (why: string | null) => void;
+      const player = createReadAloud({
+        speakSystem: (text) => (log.push(`say ${text}`), clip(log, "system").playback),
+        busy: (first) => (first ? new Promise<string | null>((res) => (answer = res)) : null),
+      });
+      player.start({ messageId: "m1", text: "One." });
+      await flush();
+      expect(player.state).toMatchObject({ phase: "playing", voice: "system" });
+      player.stop();
+      answer(reply);
+      await flush();
+      expect(log).toEqual([]);
+      expect(player.state).toMatchObject({ phase: "idle", error: null });
+    });
+  }
+
   test("the microphone opening between chunks ends the read before the next chunk plays", async () => {
     const r = rigWithBusy({ chunks: 3 });
     r.player.start({ messageId: "m1", text: "One." });

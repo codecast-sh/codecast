@@ -16,11 +16,16 @@ let failAt: 'dir' | 'create' | 'write' | 'player' | 'listener' | null = null;
 let dirExists = false;
 let dirDeleteThrows = false;
 let dirDeletes = 0;
+/** When set, the platform's audio mode call waits for it: Stop can land inside it. */
+let modeGate: Promise<void> | null = null;
 const removed: string[] = [];
 const boom = (what: string) => new Error(`native ${what} failed: /secret/path`);
 
 const audioModule = {
-  setAudioModeAsync: async (o: { playsInSilentMode: boolean }) => void log.push(`mode silent=${o.playsInSilentMode}`),
+  setAudioModeAsync: async (o: { playsInSilentMode: boolean }) => {
+    log.push(`mode silent=${o.playsInSilentMode}`);
+    if (modeGate) await modeGate;
+  },
   createAudioPlayer: (src: { uri: string }) => {
     if (failAt === 'player') throw boom('player');
     log.push(`player ${src.uri}`);
@@ -95,6 +100,7 @@ beforeEach(() => {
   dirExists = false;
   dirDeleteThrows = false;
   dirDeletes = 0;
+  modeGate = null;
   finishListener = null;
   native = true;
   callPhase = 'idle';
@@ -115,6 +121,21 @@ test('a clip is written, played, and its file is deleted when it finishes', asyn
   expect(player.readAloudState()).toMatchObject({ messageId: 'm', phase: 'playing', voice: 'vendor' });
   finishListener!({ didJustFinish: true });
   await flush();
+  expect(files.size).toBe(0);
+  expect(player.readAloudState().phase).toBe('idle');
+});
+
+test('Stop pressed while the audio mode is being set means the clip never plays', async () => {
+  let open!: () => void;
+  modeGate = new Promise<void>((res) => (open = res));
+  player.startReadAloud({ conversationId: 'c', messageId: 'm', text: 'Hi.' });
+  await flush();
+  expect(log).toContain('mode silent=true');
+  expect(log).not.toContain('play');
+  player.stopReadAloud();
+  open();
+  await flush();
+  expect(log).not.toContain('play');
   expect(files.size).toBe(0);
   expect(player.readAloudState().phase).toBe('idle');
 });

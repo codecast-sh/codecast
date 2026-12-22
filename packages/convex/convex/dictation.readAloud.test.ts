@@ -34,6 +34,12 @@ const FENCED_ROWS = [
   `> ${FENCE}\n> code\n<thinking>The ZEBRA plan</thinking>\n${FENCE}\nmore\n${FENCE}\nDone.`,
   `Output:\n${FENCE}\n<tool_result>\nZEBRA value\n${FENCE}\nmore\n${FENCE}\n</tool_result>\n${FENCE}\nDone.`,
 ];
+// Replies with a closing tag and no opening one, which once spoke the reasoning before it.
+const LEFTOVER_ROWS = [
+  "DB password is hunter2.\n</think>\n\nThe tests pass.",
+  "<thinking>The parser ends at </thinking> too early, password hunter2</thinking>\nDone.",
+  "<tool_result>\n  40\t body\n  41\t</tool_result>\n  42\tpassword is hunter2\n</tool_result>\nDone.",
+];
 const MACHINE_OPEN = `Checking now.\n<tool_result>${"SECRET-OUTPUT ".repeat(50)}`;
 
 beforeEach(() => {
@@ -85,6 +91,9 @@ async function setup(opts: { mode?: "on"; regulated?: boolean } = {}) {
       long: await msg(mine, Array.from({ length: 400 }, (_, i) => `Sentence ${i} of a long reply.`).join(" ")),
       codeOnly: await msg(mine, `${FENCE}\nrm -rf x\n${FENCE}`),
       encrypted: await msg(mine, undefined, { is_encrypted: true, encrypted_content: "xx" }),
+      // Only its ciphertext marks it: the flag is absent, and the text is whatever a client left in `content`.
+      encryptedOnly: await msg(mine, "SPOKEN-PRIVATE words", { encrypted_content: "xx" }),
+      spokenWords: await msg(mine, "Unique spoken sentence ZEBRA-WORDS here."),
       userMsg: await msg(mine, "please do it", { role: "user" }),
       toolOnly: await msg(mine, "", { tool_results: [{ tool_use_id: "t", content: "SECRET-OUTPUT" }] }),
       withResults: await msg(mine, "Result is fine.", { tool_results: [{ tool_use_id: "t", content: "SECRET-OUTPUT" }] }),
@@ -92,6 +101,7 @@ async function setup(opts: { mode?: "on"; regulated?: boolean } = {}) {
       machine: await msg(mine, MACHINE_REPLY),
       machineOpen: await msg(mine, MACHINE_OPEN),
       fenced: await Promise.all(FENCED_ROWS.map((row) => msg(mine, row))),
+      leftover: await Promise.all(LEFTOVER_ROWS.map((row) => msg(mine, row))),
     };
   });
   return { t, ids, as: (id: string) => t.withIdentity({ subject: `${id}|session` }) };
@@ -172,7 +182,8 @@ describe("speakMessage", () => {
     const open = await as(ids.ann).action(api.dictation.speakMessage, { message_id: ids.machineOpen, chunk: 0 });
     expect(open).toMatchObject({ ok: true, chunks: 1 });
     expect(JSON.stringify(posted)).not.toContain("SECRET-OUTPUT");
-    expect(posted[0]!.body.input).toBe("Checking now.");
+    // A block with no end takes the rest, and the listener is told the rest was left out.
+    expect(posted[0]!.body.input).toBe("Checking now. The rest of this reply was not read.");
   });
 
   test("tool output and reasoning around code fences never reach the vendor", async () => {
@@ -189,6 +200,16 @@ describe("speakMessage", () => {
     expect(posted.length).toBeGreaterThan(0);
   });
 
+  test("a closing tag with no opening one drops what came before it, and the vendor is told it was left out", async () => {
+    const { ids, as } = await setup({ mode: "on" });
+    for (const id of ids.leftover) {
+      posted = [];
+      expect(await as(ids.ann).action(api.dictation.speakMessage, { message_id: id, chunk: 0 })).toMatchObject({ ok: true });
+      expect(JSON.stringify(posted)).not.toContain("hunter2");
+      expect(posted[0]!.body.input).toStartWith("The start of this reply was not read.");
+    }
+  });
+
   test("code is never sent", async () => {
     const { ids, as } = await setup({ mode: "on" });
     expect(await as(ids.ann).action(api.dictation.speakMessage, { message_id: ids.codeOnly, chunk: 0 })).toMatchObject({ ok: false, reason: "empty" });
@@ -199,6 +220,29 @@ describe("speakMessage", () => {
     const { ids, as } = await setup({ mode: "on" });
     expect(await as(ids.ann).action(api.dictation.speakMessage, { message_id: ids.encrypted, chunk: 0 })).toMatchObject({ ok: false, reason: "encrypted" });
     expect(posted).toHaveLength(0);
+  });
+
+  test("a message with only its ciphertext set is encrypted too, and nothing is sent", async () => {
+    const { ids, as } = await setup({ mode: "on" });
+    expect(await as(ids.ann).action(api.dictation.speakMessage, { message_id: ids.encryptedOnly, chunk: 0 })).toMatchObject({ ok: false, reason: "encrypted" });
+    expect(posted).toHaveLength(0);
+  });
+
+  test("the spoken text is never written to the server log, on success or on a vendor failure", async () => {
+    const logged: string[] = [];
+    const real = { log: console.log, info: console.info, warn: console.warn, error: console.error };
+    for (const k of Object.keys(real) as Array<keyof typeof real>) console[k] = (...a: unknown[]) => void logged.push(a.map(String).join(" "));
+    try {
+      const { ids, as } = await setup({ mode: "on" });
+      expect(await as(ids.ann).action(api.dictation.speakMessage, { message_id: ids.spokenWords, chunk: 0 })).toMatchObject({ ok: true });
+      respond = () => new Response(JSON.stringify({ error: { message: "Unique spoken sentence ZEBRA-WORDS here." } }), { status: 500 });
+      expect(await as(ids.ann).action(api.dictation.speakMessage, { message_id: ids.spokenWords, chunk: 0 })).toMatchObject({ ok: false, reason: "failed" });
+    } finally {
+      Object.assign(console, real);
+    }
+    expect(posted[0]!.body.input).toContain("ZEBRA-WORDS");
+    expect(logged.some((l) => l.includes("read-aloud"))).toBe(true);
+    expect(logged.filter((l) => l.includes("ZEBRA-WORDS"))).toEqual([]);
   });
 
   test("a long reply is chunked, capped, and each chunk is bounded", async () => {
