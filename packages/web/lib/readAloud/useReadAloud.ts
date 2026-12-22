@@ -5,7 +5,7 @@ import { toast } from "sonner";
 import { speakableText } from "@codecast/shared/contracts/readAloud";
 import { tActive } from "@codecast/shared/i18n";
 import { useInboxStore } from "../../store/inboxStore";
-import { messageElement } from "./place";
+import { pressedIn } from "./place";
 import { readAloudState, startReadAloud, stopReadAloud, stopReadAloudUnlessFor, subscribeReadAloud } from "./player";
 import { viewedConversationIds } from "./viewing";
 
@@ -25,14 +25,15 @@ export function useReadingThis(messageId: string): boolean {
 
 /**
  * The press: stop when this message is playing, else read it from its stored words.
- * `from` is the element pressed (the message itself, when the press is in a menu
- * drawn elsewhere): the read belongs to that place until it is closed or hidden.
+ * `from` is the element pressed (none when the press is in a menu drawn
+ * elsewhere): the read belongs to the transcript it sits in until that is
+ * closed or hidden.
  */
 export function toggleReadAloud(args: { conversationId: string; messageId: string; content: string | undefined; playing: boolean; from?: Element | null }): void {
   if (args.playing) return stopReadAloud();
   const text = speakableText(args.content);
   if (!text) return void toast.error(tActive("Nothing to read in this message"));
-  const busy = startReadAloud({ conversationId: args.conversationId, messageId: args.messageId, text, owner: args.from?.closest("[data-cc-message]") ?? messageElement(args.messageId) });
+  const busy = startReadAloud({ conversationId: args.conversationId, messageId: args.messageId, text, owner: pressedIn(args.from, args.messageId) });
   if (busy) toast.error(tActive(busy));
 }
 
