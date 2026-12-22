@@ -178,13 +178,16 @@ function hintFor(kind: FailureKind | "phantom" | "global-tsc", projects: string[
   }
 }
 
+/** Type errors that are a verdict: some do not name what exists on disk. The one test of it, for the exit and for what is done early on its account. */
+export const hasRealErrors = (o: ProjectOutcome): boolean => "errors" in o && o.errors > (o.phantom ?? 0);
+
 /**
  * Every project the run gave no verdict: a failure of any kind (no room, a dead watcher, a wait that ran out), or
  * errors that are all phantom. The one hint names only the worst kind, so this is what a caller asking again for
  * the rest reads (flow-check.sh, as the `cast: unjudged:` line).
  */
 export function unjudgedOf(outcomes: ProjectOutcome[]): string[] {
-  return outcomes.filter((o) => "failure" in o || (o.errors > 0 && Math.min(o.phantom ?? 0, o.errors) === o.errors)).map((o) => o.project);
+  return outcomes.filter((o) => "failure" in o || (o.errors > 0 && !hasRealErrors(o))).map((o) => o.project);
 }
 
 /**
@@ -209,9 +212,8 @@ export function summarize(outcomes: ProjectOutcome[], phantomExamples: string[] 
       add(o.failure.kind, o.project, o.failure.detail);
       continue;
     }
-    const phantom = Math.min(o.phantom ?? 0, o.errors);
-    if (phantom > 0) add("phantom", o.project);
-    if (o.errors > phantom) realErrors = true;
+    if (o.errors > 0 && o.phantom) add("phantom", o.project);
+    if (hasRealErrors(o)) realErrors = true;
     else if (o.errors > 0) noVerdictPhantom = true;
     if (o.globalTsc && o.errors > 0) add("global-tsc", o.project);
   }

@@ -2,7 +2,8 @@
  * `cast check` as flow-check.sh runs it (workspace/verify.test.ts): the real command body, on a pretend 7.6 GB Linux
  * machine that cannot hold cli, whose watcher answers web with STAND_IN_WEB_ERRORS errors. Its one host is too small on
  * the first ask (memory total STAND_IN_HOST_GB) and has room for a clean cli from the second. With
- * STAND_IN_HOST_S it has room at once, and its run takes that many seconds unless it is stopped.
+ * STAND_IN_HOST_S it has room at once, and its run takes that many seconds unless it is stopped. With STAND_IN_PHANTOM web's errors all name
+ * what exists on disk, and are gone from the second ask.
  */
 import * as fs from "node:fs";
 import type { HostInfoWire } from "../run/hostRunner.js";
@@ -18,7 +19,9 @@ if (args[0] !== "check") process.exit(0);
 const log = process.env.STAND_IN_LOG!;
 fs.appendFileSync(log, `${args.join(" ")}\n`);
 const slowS = Number(process.env.STAND_IN_HOST_S ?? 0);
-const first = !slowS && fs.readFileSync(log, "utf-8").trim().split("\n").length === 1;
+const firstAsk = fs.readFileSync(log, "utf-8").trim().split("\n").length === 1;
+const first = !slowS && firstAsk;
+const phantom = !!process.env.STAND_IN_PHANTOM;
 
 Object.assign(machineMemoryProbe, { platform: "linux", totalBytes: () => 7.6 * GB, read: () => ({ availableBytes: 6.7 * GB, swapUsedBytes: 0, swapTotalBytes: 0 }) });
 const repo = repoOf(repoRoot());
@@ -31,8 +34,8 @@ await runCheckCommand(named.length ? named : ["cli", "web"], { elsewhere: true }
   ask: async (target) => {
     // A slow host is already checking cli when web turns out red.
     if (slowS) await Bun.sleep(400);
-    const errors = Number(process.env.STAND_IN_WEB_ERRORS);
-    return { project: target.name, errors, phantom: 0, phantomExamples: [], diagnostics: errors ? "web/a.ts(1,1): error TS1: no" : "", passAgeMs: 0, started: false, firstPass: false } as never;
+    const errors = phantom && !firstAsk ? 0 : Number(process.env.STAND_IN_WEB_ERRORS);
+    return { project: target.name, errors, phantom: phantom ? errors : 0, phantomExamples: [], diagnostics: errors ? "web/a.ts(1,1): error TS1: no" : "", passAgeMs: 0, started: false, firstPass: false } as never;
   },
   hosts: (_root, note, signal) => ({
     signal,

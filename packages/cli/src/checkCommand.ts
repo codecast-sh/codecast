@@ -53,7 +53,7 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
     console.error(`${fmt.error("✗")} ${(err as Error).message}`);
     process.exit(2);
   }
-  const { CheckFailure, summarize, unjudgedOf } = await import("./checkOutcome.js");
+  const { CheckFailure, hasRealErrors, summarize, unjudgedOf } = await import("./checkOutcome.js");
   const { printHint } = await import("./infraExit.js");
   const results = [];
   const outcomes: import("./checkOutcome.js").ProjectOutcome[] = [];
@@ -103,7 +103,7 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
       const phantomCount = r.started || o.fresh || r.firstPass ? 0 : r.phantom;
       outcomes.push({ project, errors: r.errors, phantom: phantomCount, globalTsc: r.globalTsc });
       // The change has its verdict: what was sent to a host is waited for no longer, and no host is added for it.
-      if (sent && r.errors > 0 && !over.signal.aborted) {
+      if (sent && hasRealErrors(outcomes.at(-1)!) && !over.signal.aborted) {
         note(`${project} has type errors, so ${unfit.map((x) => x.project).join(" ")} is not waited for`);
         over.abort();
       }
@@ -127,18 +127,17 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
   // a machine with room, and its verdict is the answer.
   // JSON stays this machine's own answer: another machine's output streams as text.
   let nowhere: import("./checkElsewhere.js").Nowhere | null = null;
-  const red = (xs: typeof outcomes) => xs.some((x) => "errors" in x && x.errors > 0);
   if (o.elsewhere && !o.json) {
     nowhere = sent ? await sent.done : null;
     // With no machine for those the rest cannot make a verdict.
-    if (!nowhere?.unfit && !red(unfit)) {
+    if (!nowhere?.unfit && !unfit.some(hasRealErrors)) {
       const rest = await checkRefusedElsewhere(root, outcomes, realDeps(root, note), needOf);
       nowhere = nowhere && rest ? { words: `${nowhere.words}. Also: ${rest.words}`, exit: nowhere.exit } : nowhere ?? rest;
     }
     outcomes.push(...unfit);
     // Type errors anywhere are the verdict, whatever the hosts said of the rest: flow-check.sh would ask again for the
     // unjudged ones alone and pass the change on their answer.
-    if (red(outcomes)) nowhere = null;
+    if (outcomes.some(hasRealErrors)) nowhere = null;
   }
   beat?.stop();
   const { exit, hint } = summarize(outcomes, phantomExamples);
