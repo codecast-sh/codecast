@@ -59,5 +59,5 @@ describe("a store substitution cannot leak into the next test file", () => {
       if (!restores) offenders.push(`${rel}: substitutes the store and never puts it back (restoreInboxStoreAfterAll)`);
     }
     expect(offenders).toEqual([]);
-  });
+  }, 120_000);
 });

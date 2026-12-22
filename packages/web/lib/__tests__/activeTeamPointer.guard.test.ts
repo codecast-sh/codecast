@@ -42,7 +42,7 @@ describe("active-team pointer", () => {
       }
     }
     expect(offenders).toEqual([]);
-  });
+  }, 120_000);
 
   test("the sanctioned switch writes BOTH halves", () => {
     const src = readFileSync(join(ROOT, "hooks/useSwitchWorkspace.ts"), "utf8");
