@@ -3,7 +3,7 @@
 // refusal opened with the asking Mac's missing sign-in, and full machines, a problem in no project and a lead whose
 // repository nothing named were all read as that one fault (ct-116369).
 import { agentDisplayName } from "@codecast/shared/contracts";
-import { poolCap, type LinePool, type PoolGap } from "./lib/linePlacement";
+import { poolCap, type LinePool, type MachineOut, type PoolGap } from "./lib/linePlacement";
 import { placeName } from "./lib/runDevicePlace";
 import { rolePool } from "./orgLine";
 
@@ -27,15 +27,20 @@ function gapWords(pool: PoolGap, lead: any, project: any, flow: string): string 
   const whose = `its project, ${project.title}, has no line machines`;
   if (pool.gap === "no_repository") return `${whose}: nothing says which repository @${lead.handle}, its lead, works in${pool.folder ? ` (no machine or session names one for ${pool.folder})` : ""}`;
   if (pool.gap === "no_machines") return `${whose}: no machine offers ${pool.origin} for line runs`;
-  const out = pool.out.map(({ device, missing }) => `${placeName(device)} ${missing ? `has no ${agentDisplayName(missing.agent)} sign-in (\`${missing.login}\` there)` : "is offline"}`);
-  return `no line machine can run ${flow} now: ${out.join(", ")}`;
+  return `no line machine can run ${flow} now: ${pool.out.map(outWords).join(", ")}`;
 }
 
-// A held machine, or one out of disk, takes no runs: what still works there is not what fills the line.
+const outWords = ({ device, missing }: MachineOut) => `${placeName(device)} ${missing ? `has no ${agentDisplayName(missing.agent)} sign-in (\`${missing.login}\` there)` : "is offline"}`;
+
+// A machine offering 0 runs is not what fills the line, whatever still works there. Its daemon does not say why it
+// offers none (a full disk, a spent account, its own governor), so only an operator's hold is named. The machines that
+// are signed out or offline are named too: bringing one back starts the run sooner than waiting for a slot.
 function fullWords(pool: LinePool): string {
   const open = pool.slots.filter((s) => s.runs > 0);
-  const closed = pool.slots.length - open.length;
-  if (!open.length) return `${closed === 1 ? "the only line machine" : `each of the ${closed} line machines`} for ${pool.origin} is held or out of disk, so it takes no runs now`;
+  const held = pool.slots.filter((s) => s.held).length;
+  const none = pool.slots.length - open.length - held;
+  const idle = [...(held ? [`${held} held by an operator`] : []), ...(none ? [`${none} offering no runs now`] : []), ...pool.out.map(outWords)].join(", ");
+  if (!open.length) return `no line machine for ${pool.origin} takes runs now: ${idle}`;
   const working = open.reduce((n, s) => n + s.working, 0);
-  return `every line machine is full: ${runs(working)} working on ${open.length} machine${open.length === 1 ? "" : "s"} with room for ${poolCap(pool)}${closed ? `, and ${closed} more held or out of disk` : ""}`;
+  return `every line machine taking runs is full: ${runs(working)} working on ${open.length} machine${open.length === 1 ? "" : "s"} with room for ${poolCap(pool)}${idle ? `; not taking runs: ${idle}` : ""}`;
 }

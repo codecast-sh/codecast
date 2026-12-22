@@ -15,9 +15,11 @@ import { claudeSignedOut, isDeviceOnline } from "../ccAccountsShared";
 
 type Ctx = { db: any };
 
-export type LineSlot = { device: string; user: string; root: string; runs: number; working: number };
-/** `offline`: the machines that hold a slot for the checkout and are offline now (or cannot start the flow's agents). */
-export type LinePool = { origin: string; subpath: string; slots: LineSlot[]; offline?: number };
+/** `held`: an operator holds the machine from line runs (devices.line_hold), so its `runs` is 0. */
+export type LineSlot = { device: string; user: string; root: string; runs: number; working: number; held?: true };
+/** A machine that offers the checkout and takes no runs now: `missing` is the sign-in it lacks, null when it is offline. */
+export type MachineOut = { device: any; missing: { agent: string; login: string } | null };
+export type LinePool = { origin: string; subpath: string; slots: LineSlot[]; out: MachineOut[] };
 
 // A run works while it is pending or running. A run paused at its card, or
 // running but blocked on a person's answer, uses no machine.
@@ -180,7 +182,7 @@ export type RecordedRepo = { git_root?: string | null; git_remote_url: string };
 export type PoolGap =
   | { gap: "no_repository"; folder?: string }
   | { gap: "no_machines"; origin: string }
-  | { gap: "all_out"; origin: string; out: Array<{ device: any; missing: { agent: string; login: string } | null }> };
+  | { gap: "all_out"; origin: string; out: MachineOut[] };
 
 type PoolAsk = {
   runner: string;
@@ -225,7 +227,7 @@ export async function findLinePool(ctx: Ctx, o: PoolAsk): Promise<LinePool | Poo
   const offers = (d: any) => (d.line_slots ?? []).some((s: any) => s.origin === origin);
   const outOf = (ds: any[]) => ds.filter(offers).map((device) => ({ device, missing: isDeviceOnline(device, now) ? missingAgentOn(device, needs, now) : null })).filter((d) => d.missing || !isDeviceOnline(d.device, now));
   const own = await slotsFor(ctx, devices, origin, now, needs, o.known);
-  if (own.length) return { origin, subpath, slots: own, offline: outOf(devices).length };
+  if (own.length) return { origin, subpath, slots: own, out: outOf(devices) };
   const team: any[] = [];
   for (const member of o.team_id ? await teamMemberIds(ctx, o.team_id) : []) {
     if (member === o.runner) continue;
@@ -233,7 +235,7 @@ export async function findLinePool(ctx: Ctx, o: PoolAsk): Promise<LinePool | Poo
   }
   const shared = await slotsFor(ctx, team, origin, now, needs, o.known);
   const out = [...outOf(devices), ...outOf(team)];
-  if (shared.length) return { origin, subpath, slots: shared, offline: out.length };
+  if (shared.length) return { origin, subpath, slots: shared, out };
   return out.length ? { gap: "all_out", origin, out } : { gap: "no_machines", origin };
 }
 
@@ -253,7 +255,7 @@ async function slotsFor(ctx: Ctx, devices: any[], origin: string, now: number, n
     const user = String(d.user_id);
     // A run's decisions are asked by its sessions, which run as the machine's account.
     if (!waiting.has(user)) waiting.set(user, await runsWaitingOnAPerson(ctx, user));
-    const read: LineSlot = { device: String(d.device_id), user, root: slot.root, runs: slotRuns(d, slot), working: await deviceWorking(ctx, String(d.device_id), waiting.get(user)!) };
+    const read: LineSlot = { device: String(d.device_id), user, root: slot.root, runs: slotRuns(d, slot), working: await deviceWorking(ctx, String(d.device_id), waiting.get(user)!), ...(d.line_hold ? { held: true as const } : {}) };
     known?.set(`${d.device_id}|${origin}`, read);
     slots.push(read);
   }
