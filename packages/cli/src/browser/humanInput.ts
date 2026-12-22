@@ -334,8 +334,8 @@ export function createHumanInput(deps: HumanInputDeps = {}) {
       if (!site || !enabled()) return;
       // The slot is taken before waiting, so loads from several tabs queue up rather than all reading the same gap.
       const recent = (loads.get(site) ?? []).filter((at) => now() - at < NAV_WINDOW_MS);
-      // Capped at one full gap from now, so a crowd of tabs never holds one load past the
-      // reply budget the host's FOLLOW_COMMIT_MS assumes.
+      // Capped at one full gap from now, so a crowd of tabs never holds one load past
+      // the 30 s a CDP client waits for its reply.
       const at = recent.length >= NAV_FREE ? Math.min(now() + NAV_GAP_MS[1], Math.max(now(), recent[recent.length - 1] + between(rand, ...NAV_GAP_MS))) : now();
       loads.set(site, [...recent, at].slice(-NAV_FREE));
       await sleep(at - now());
