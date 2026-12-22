@@ -23,7 +23,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { LINE_PROFILE_REL_PATH } from "./lineProfile.js";
-import { deepestRealPathSync } from "./realPath.js";
+import { resolvedPathSync } from "./realPath.js";
 import { REPO_LINE_FILE_RE, REPO_LINE_REL_DIR } from "@codecast/shared/contracts/lineProfile";
 
 export const AGENT_CONFIG_BASENAMES: ReadonlySet<string> = new Set([
@@ -33,7 +33,8 @@ export const AGENT_CONFIG_BASENAMES: ReadonlySet<string> = new Set([
 /**
  * The canonical path a write to `p` would land on: the realpath of its
  * directory joined with its basename. A directory that does not exist yet is
- * resolved through its nearest existing ancestor. Null when nothing resolves.
+ * resolved through its nearest existing ancestor. Null when a part that exists
+ * does not resolve, since the write could then land anywhere.
  * `followFile` also follows a symlinked file to what it names (a config file
  * linked into a dotfiles repo keeps its own name; a line profile may not).
  */
@@ -42,7 +43,8 @@ export function realTargetOf(p: string, opts: { followFile?: boolean } = {}): st
   if (opts.followFile) {
     try { return fs.realpathSync(resolved); } catch { /* absent: resolve through the directory */ }
   }
-  return path.join(deepestRealPathSync(path.dirname(resolved)), path.basename(resolved));
+  const dirReal = resolvedPathSync(path.dirname(resolved));
+  return dirReal ? path.join(dirReal, path.basename(resolved)) : null;
 }
 
 const under = (target: string, root: string) => target.startsWith(root + path.sep);
