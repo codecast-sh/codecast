@@ -7,6 +7,8 @@ import { type Source, tablesInType, unwrap } from "./emailLeaks.tree.testkit";
 /** What a value is: a users row or a list of them (R), something that holds one (H), something that may be one (U), or neither. */
 export type V = "R" | "H" | "U" | null;
 export const rank = (v: V) => (v === "R" ? 3 : v === "H" ? 2 : v === "U" ? 1 : 0);
+/** A row placed inside an object or an array literal is held. */
+export const hold = (v: V): V => (v === "R" ? "H" : v);
 export const joinV = (...vs: V[]): V => vs.reduce<V>((a, b) => (rank(b) > rank(a) ? b : a), null);
 
 export type Def =
