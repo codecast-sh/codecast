@@ -4,8 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import { functionBlock } from "./test-helpers/sourceRegion.js";
 import * as proc from "./proc.js";
-import { trackSwitchQueue, untrackSwitchQueue } from "./switchContinueStatus.js";
-import { refreshActiveCredential, refreshProfileCredential, accountLaunchFilePath, activeAccountIdentity, activeAccountSummary, deleteProfileStoreAsync, ensureProfileStoreAsync, getAccountsHeartbeatPayload, getAccountsHeartbeatPayloadAsync, invalidateAccountsCache, profileStoreDir, writeProfileStoreCredentials, trackSwitchQueue, untrackSwitchQueue } from "./ccAccounts.js";
+import { refreshActiveCredential, refreshProfileCredential, accountLaunchFilePath, activeAccountIdentity, activeAccountSummary, deleteProfileStoreAsync, ensureProfileStoreAsync, getAccountsHeartbeatPayload, getAccountsHeartbeatPayloadAsync, invalidateAccountsCache, profileStoreDir, writeProfileStoreCredentials } from "./ccAccounts.js";
+import { trackSwitchQueue, untrackSwitchQueue } from "./ccFleetState.js";
 
 let root: string;
 let savedEnv: Record<string, string | undefined>;

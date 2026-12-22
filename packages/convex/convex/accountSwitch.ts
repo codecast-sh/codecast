@@ -78,7 +78,7 @@ import { capPass, claimRecoveryPass, isPassPark, readRecoveryPass, recoveryTurns
 import { withSafetyBlock, describeDecision, peggedWindowLabel, oauthApprovalCode, fleetModels, DAEMON_COMMAND_TTL_MS, isUsageExhausted, exhaustedLabel, peggedWindow, formatCountdown, standingLabel } from "@codecast/shared/contracts";
 import { spendCapsOf } from "./lib/spendCaps";
 import { runsOnClaudeProfile } from "./sessionLaunch";
-import { hasUndeliveredContinue, insertSwitchCommands } from "./lib/switchCommands";
+import { hasUndeliveredContinue, insertSwitchCommands, offlineOwnerLabels } from "./lib/switchCommands";
 import { pinModelLimitParks, splitModelLimitParks } from "./lib/modelLimitPins";
 import { onFreshApiErrorPark, scheduleAutoSwitchCheck } from "./lib/apiErrorPark";
 
@@ -565,26 +565,6 @@ export const requestAccountSwitch = mutation({
     };
   },
 });
-
-// The machines that own parked sessions but are offline, by label. With no
-// primary online nothing takes those sessions over, so a switch that sent no
-// command names them instead of blaming an account that may well be saved.
-async function offlineOwnerLabels(
-  ctx: { db: any },
-  userId: Id<"users">,
-  blocked: Doc<"conversations">[],
-  onlineById: Map<string, unknown>,
-): Promise<string[]> {
-  const owners = new Set(
-    blocked.map((c) => c.owner_device_id).filter((id): id is string => !!id && !onlineById.has(id)),
-  );
-  if (owners.size === 0) return [];
-  const devices: Doc<"devices">[] = await ctx.db
-    .query("devices")
-    .withIndex("by_user_id", (q: any) => q.eq("user_id", userId))
-    .collect();
-  return [...owners].map((id) => devices.find((d) => d.device_id === id)?.label ?? id.slice(0, 8));
-}
 
 // A manual switch moves the whole fleet, the cloud hosts that draw the pool
 // included, so a switch onto an account with no room parks every session
