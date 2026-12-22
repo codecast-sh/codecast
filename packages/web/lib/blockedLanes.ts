@@ -227,12 +227,13 @@ export function openedDeviceIds(account: KeptOffAccount, lane: Pick<BlockedLane,
   return [...new Set([...account.deviceIds, ...lane.devices.map((d) => d.device_id)])].sort();
 }
 
-/** A device reports waiting sessions until its scheduler has room to start them. */
-export function partitionRestarts<T extends { _id: string; pending_api_error_kind?: string | null }>(
-  blocked: T[],
-  devices: readonly { online: boolean; waiting_for_restart?: string[] }[],
-) {
-  const waiting = new Set(devices.flatMap(d => d.online ? d.waiting_for_restart ?? [] : []));
+/** The sessions online devices report as waiting for room to restart, in a stable order. */
+export function waitingRestartIds(devices: readonly { online: boolean; waiting_for_restart?: string[] }[]): string[] {
+  return [...new Set(devices.flatMap(d => d.online ? d.waiting_for_restart ?? [] : []))].sort();
+}
+
+export function partitionRestarts<T extends { _id: string; pending_api_error_kind?: string | null }>(blocked: T[], waitingIds: readonly string[]) {
+  const waiting = new Set(waitingIds);
   const queued: T[] = [];
   const remaining: T[] = [];
   for (const session of blocked) {
