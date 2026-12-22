@@ -76,7 +76,10 @@ describe("a definition's limits", () => {
     // A Codex row stored before the check, read-only or with a read-only definition, keeps running (its launch says it
     // is not fenced). A new add or an update to codex does not get that.
     expect(triggerAgentRefusal({ agent_type: "codex", mode: "propose", existing: true })).toBeNull();
-    expect(triggerAgentRefusal({ agent_type: "codex", mode: "propose", existing: true, definition: { name: "a", mode: "propose", tools: ["Read"] } })).toBeNull();
+    expect(triggerAgentRefusal({ agent_type: "codex", mode: "propose", existing: true, definition: { name: "a", mode: "propose" } })).toBeNull();
+    // A tool list, or a definition that is read-only on a trigger that was not, is no part of what ran before.
+    expect(triggerAgentRefusal({ agent_type: "codex", mode: "propose", existing: true, definition: { name: "a", tools: ["Read"] } })).toContain("no tool allowlist");
+    expect(triggerAgentRefusal({ agent_type: "codex", mode: "apply", existing: true, definition: { name: "a", mode: "propose" } })).toContain("is read-only");
     expect(triggerAgentRefusal({ agent_type: "codex", definition: { name: "a", mode: "propose" } })).not.toBeNull();
     expect(triggerAgentRefusal({ agent_type: "cursor", existing: true, definition: { name: "a", mode: "propose" } })).not.toBeNull();
     expect(triggerAgentRefusal({ agent_type: "claude", definition: { name: "a", mode: "propose", tools: ["Read"], disallowed_tools: ["Bash"] } })).toBeNull();

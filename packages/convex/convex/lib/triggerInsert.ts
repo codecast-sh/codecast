@@ -15,7 +15,7 @@ import { type RoleEventSpec, findRoleEventTrigger } from "./orgRoutine";
 import { createDataContext } from "../data";
 import { triggerSourceName } from "./ingestScope";
 import { canAccessChannel } from "../chatAccess";
-import { pinsOf, refusePinInSession } from "./agentTaskPins";
+import { pinsOf, refusePinInSession, refuseTaskAgentFor } from "./agentTaskPins";
 
 export const DEFAULT_MAX_RETRIES = 3;
 
@@ -91,6 +91,9 @@ export interface NewTaskArgs {
 }
 
 export async function insertTask(ctx: TaskCtx, userId: Id<"users">, args: NewTaskArgs) {
+  // Every row any writer inserts passes the one check a client's limits are held to: the one stored Codex run that keeps
+  // going unfenced (agent_type exactly "codex", mode propose) is never one made from here on.
+  await refuseTaskAgentFor(ctx, userId, args);
   assertPrecheckModeFits(args.schedule_type, args.precheck?.trim() ? args.precheck_mode : undefined);
   if (args.schedule_type === "recurring" && !args.interval_ms) {
     throw new Error("interval_ms required for recurring tasks");

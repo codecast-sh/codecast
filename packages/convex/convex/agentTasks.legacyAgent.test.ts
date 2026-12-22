@@ -26,12 +26,15 @@ describe("the definition counts when a trigger is updated or added", () => {
     await expect(w.t.mutation(api.agentTasks.updateTask, { api_token: TOKEN, task_id: free, agent_definition: "coder" })).rejects.toThrow(/codex runs cannot be fenced read-only/);
   });
 
-  test("a stored codex trigger with a read-only definition keeps taking edits that do not change what it runs", async () => {
+  test("a stored codex trigger with a read-only definition keeps taking edits that do not touch what it runs, and is refused the ones that do", async () => {
     const w = await pinWorld([]);
     await w.t.mutation(api.agentDefinitions.upsert, { api_token: TOKEN, name: "auditor", description: "d", mode: "propose" });
     const id = await w.t.run((ctx: any) => ctx.db.insert("agent_tasks", taskOf(w.ids.user, { agent_type: "codex", agent_definition: "auditor", cc_account: undefined })));
-    await w.t.mutation(api.agentTasks.updateTask, { api_token: TOKEN, task_id: id, title: "renamed", cc_account: "" });
+    await w.t.mutation(api.agentTasks.updateTask, { api_token: TOKEN, task_id: id, title: "renamed" });
     expect((await w.row(id)).title).toBe("renamed");
+    // Nothing says the definition was read-only when the trigger was armed, so a write that names its agent or pin is not
+    // the legacy row and is refused.
+    await expect(w.t.mutation(api.agentTasks.updateTask, { api_token: TOKEN, task_id: id, cc_account: "" })).rejects.toThrow(/cannot be fenced read-only/);
   });
 });
 
@@ -43,9 +46,12 @@ describe("what a stored agent value runs as", () => {
     expect(triggerClientOf("gpt-5")).toBeNull();
   });
 
-  test("only a stored codex run keeps going unfenced, and only an existing one", () => {
+  test("only the agent stored as exactly codex and read-only when armed keeps going unfenced, and only an existing one", () => {
     const limits = { definition: { name: "d", mode: "propose", tools: ["Read"], disallowed_tools: ["Bash"] } };
-    expect(triggerAgentRefusal({ agent_type: "codex", mode: "propose", existing: true, ...limits })).toBeNull();
+    expect(triggerAgentRefusal({ agent_type: "codex", mode: "propose", existing: true })).toBeNull();
+    for (const spelled of ["Codex", "CODEX", " codex "]) expect(triggerAgentRefusal({ agent_type: spelled, mode: "propose", existing: true })).toContain("cannot be fenced read-only");
+    expect(triggerAgentRefusal({ agent_type: "codex", mode: "apply", existing: true, definition: { name: "d", mode: "propose" } })).toContain("is read-only");
+    expect(triggerAgentRefusal({ agent_type: "codex", mode: "propose", existing: true, ...limits })).toContain("takes no tool allowlist");
     expect(triggerAgentRefusal({ agent_type: "codex", mode: "propose", ...limits })).toContain("cannot be fenced read-only");
     expect(triggerAgentRefusal({ agent_type: "cursor", mode: "propose", existing: true })).toContain("cannot be fenced read-only");
     expect(triggerAgentRefusal({ agent_type: "gemini", existing: true, definition: { tools: ["Read"] } })).toContain("takes no tool allowlist");

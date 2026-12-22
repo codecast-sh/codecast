@@ -64,9 +64,11 @@ export interface TriggerAgentChoice {
   mode?: string | null;
   cc_account?: string | null;
   claude_profile?: string | null;
-  /** The trigger already exists: a Codex run it armed read-only, or with a definition that is read-only or limits its
-   *  tools, has always run unfenced, and keeps running (the launch says so on the trigger's log). Only a new add or an
-   *  update to codex is refused. */
+  /** The trigger already exists. Only one stored run keeps going unfenced: the agent stored as exactly `codex` (not
+   *  `Codex`, which ran as claude and was fenced) whose `mode` is propose, so it was read-only when it was armed and
+   *  has always run without the fence. A definition that is read-only or limits tools, and every other spelling, is
+   *  refused: nothing records that the definition said so when the trigger was armed, and a fence the client cannot hold
+   *  is never dropped on a guess. */
   existing?: boolean;
   /** The `--as` definition the run launches as: what it limits (read-only, a tool list) must hold on the client it
    *  runs on, or the run does not start. */
@@ -104,17 +106,17 @@ export function triggerAgentRefusal(choice: TriggerAgentChoice): string | null {
   const defName = def?.name ? ` "${def.name}"` : "";
   const defReadOnly = def?.mode === "propose";
   const readOnly = choice.mode === "propose" || defReadOnly;
-  const legacyCodex = choice.existing === true && client === "codex";
+  const legacyCodex = choice.existing === true && choice.agent_type === "codex" && choice.mode === "propose";
   if (readOnly && !support.readOnlyFence && !legacyCodex) {
     return defReadOnly
       ? `${client} runs cannot be fenced read-only (the tool fence is claude's) and the definition${defName} is read-only: run it as claude, or set the definition's mode to apply`
-      : `${client} runs cannot be fenced read-only (the tool fence is claude's): drop --safe, or run it as claude`;
+      : `${client} runs cannot be fenced read-only (the tool fence is claude's): turn read-only off, or run it as claude`;
   }
   // A tool list is a limit on what the run may do, so a client that cannot hold it does not run it unlimited.
-  if (def?.tools?.length && !support.definitionTools && !legacyCodex) {
+  if (def?.tools?.length && !support.definitionTools) {
     return `${client} takes no tool allowlist, so the limits of the definition${defName} cannot hold: only pi enforces an allowlist (on claude the allowed tools only pre-approve, they do not limit), so run it as pi, or drop the definition's tools`;
   }
-  if (def?.disallowed_tools?.length && !support.readOnlyFence && !legacyCodex) {
+  if (def?.disallowed_tools?.length && !support.readOnlyFence) {
     return `${client} takes no tool denylist, so the limits of the definition${defName} cannot hold: run it as claude, or drop its disallowed tools`;
   }
   return null;

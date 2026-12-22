@@ -77,9 +77,9 @@ describe("a run on any local client", () => {
 
   it("does not run a read-only definition unfenced on a client that has no fence", () => {
     const definition = { name: "auditor", agent: "codex", mode: "propose" } as any;
-    // A codex trigger stored before this check ran unfenced and still does (its launch says so). The clients that
-    // were never launched here have no such past, so the definition's limit holds on them.
-    expect(buildRunLaunch(task({ agent_type: undefined, agent_definition: "auditor" }), {} as any, definition).warnings.join(" ")).toContain("not fenced");
+    // Nothing records that a definition was read-only when its trigger was armed, so no client without a fence runs it,
+    // codex included.
+    expect(() => buildRunLaunch(task({ agent_type: undefined, agent_definition: "auditor" }), {} as any, definition)).toThrow(/read-only/);
     for (const agent of ["opencode", "cursor", "gemini", "grok", "pi"]) {
       expect(() => buildRunLaunch(task({ agent_type: agent, agent_definition: "auditor" }), {} as any, { ...definition, agent })).toThrow(/read-only/);
     }
@@ -117,11 +117,9 @@ describe("a run on any local client", () => {
     expect(buildRunLaunch(task({ agent_type: "Codex" }), {} as any).agent).toBe("codex");
   });
 
-  it("keeps running a stored codex trigger whose definition is read-only or limits tools, and says it is not fenced", () => {
+  it("keeps running only the stored codex trigger that was read-only when armed, and says it is not fenced", () => {
     const limited = { name: "auditor", mode: "propose", tools: ["Read"], disallowed_tools: ["Bash"] } as any;
-    const launch = buildRunLaunch(task({ agent_type: "codex", agent_definition: "auditor" }), {} as any, limited);
-    expect(launch.agent).toBe("codex");
-    expect(launch.warnings.join(" ")).toContain("codex cannot hold this trigger's read-only mode or its definition's tool limits");
+    expect(() => buildRunLaunch(task({ agent_type: "codex", agent_definition: "auditor" }), {} as any, limited)).toThrow(/cannot be fenced read-only|no tool allowlist/);
     expect(buildRunLaunch(task({ agent_type: "codex", mode: "propose" }), {} as any).warnings.join(" ")).toContain("not fenced");
     expect(buildRunLaunch(task({ agent_type: "codex" }), {} as any).warnings).toEqual([]);
     // A client that never ran as anything else still refuses what it cannot hold.

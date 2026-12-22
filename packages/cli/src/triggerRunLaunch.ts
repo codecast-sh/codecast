@@ -48,13 +48,14 @@ export function buildRunLaunch(
   }, "claude");
   const client = triggerClientOf(launch.agent);
   if (!client) throw new Error(`${launch.agent} runs on codecast's own servers, not on a machine: a trigger cannot start it here`);
-  // A pin or a read-only run the client cannot honor stops the run here, as it stopped the add. A Codex trigger armed
-  // read-only before this check has always run unfenced, and still does.
-  const refusal = triggerAgentRefusal({ agent_type: client, mode: task.mode, cc_account: task.cc_account, claude_profile: task.claude_profile, existing: true, definition });
+  // A pin or a read-only run the client cannot honor stops the run here, as it stopped the add, and the reason goes on
+  // the trigger's log (the caller fails the run with it). The stored value goes in as typed: only the agent stored as
+  // exactly "codex" with mode propose has always run unfenced and keeps going (see TriggerAgentChoice.existing).
+  const refusal = triggerAgentRefusal({ agent_type: task.agent_type && named ? task.agent_type : client, mode: task.mode, cc_account: task.cc_account, claude_profile: task.claude_profile, existing: true, definition });
   if (refusal) throw new Error(refusal);
-  // What a Codex run armed this way has always run without. Said on the log each firing, so it is not a surprise.
-  if (client === "codex" && (task.mode === "propose" || definition?.mode === "propose" || definition?.tools?.length || definition?.disallowed_tools?.length)) {
-    warnings.push("codex cannot hold this trigger's read-only mode or its definition's tool limits, so the run is not fenced, as it never was. Run it as claude to keep them");
+  // The one Codex run armed read-only that keeps going has always run without the fence. Said on the log each firing.
+  if (client === "codex" && task.mode === "propose") {
+    warnings.push("codex cannot hold this trigger's read-only mode, so the run is not fenced, as it never was. Run it as claude to keep it");
   }
   if (client !== "claude" && client !== "codex") return buildClientRunLaunch(task, config, client, launch, definition);
   const agentType = client;
