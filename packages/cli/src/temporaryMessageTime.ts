@@ -1,10 +1,18 @@
-// When the last message of a local transcript was written, read from the file itself.
+// When the last work in a local transcript was written, read from the file itself.
 //
-// A file's mtime moves for rows that hold no work: Claude writes `last-prompt`, `cost-state` and summary rows
-// on exit, Codex writes `turn_context` and `event_msg` rows after its last item. Only a message row (a Claude
-// `user` or `assistant` row, a Codex `response_item`) is work the server could have missed, so the cleanup
-// compares the newest of those with the session's expiry. Only the tail of the file is read, in one bounded
-// read, and a file with no readable message timestamp gives null: the caller falls back to its mtime.
+// A file's modified time moves for rows that hold no work: Claude writes `last-prompt`, `cost-state` and summary rows
+// on exit, Codex writes `turn_context` and `event_msg` rows after its last item. Only a message is work the server could
+// have missed, so the cleanup compares the newest message with the session's expiry.
+//
+// The rule is turned around from "count these types": EVERY row counts as a message except the types known to hold
+// no work (below), so a type nobody has seen keeps the file. The known types come from what parser.ts turns into
+// messages. Claude: `user`, `human`, `assistant`, `system`, `attachment` (a queued prompt is `queued_command`) and
+// `queue-operation` all can, so none is listed. Codex: every `response_item`, and an `event_msg` whose `task_complete`
+// has an error. What is listed is only what Claude and Codex write on exit and the parser reads as no message.
+//
+// Only the tail of the file is read, in one bounded read. A row in it that does not parse (the last one, half written, included)
+// or a counted row without a valid timestamp is work whose time is unknown: the file's modified time counts too, and the
+// later of that and the newest message time stands. A file with no message time at all is judged by its modified time.
 
 import * as fs from "node:fs";
 
@@ -13,41 +21,78 @@ export type TranscriptKind = "claude" | "codex";
 /** The most of a file's end that is read. A row cut by the start of this window is skipped. */
 export const TAIL_BYTES = 4 * 1024 * 1024;
 
-const isMessageRow = (kind: TranscriptKind, entry: { type?: unknown }) =>
-  kind === "claude" ? entry.type === "user" || entry.type === "assistant" : entry.type === "response_item";
+/** Claude rows that hold no work: the prompt echo, cost and summary rows and the title and snapshot rows it writes around a session. */
+const CLAUDE_NO_WORK = new Set(["last-prompt", "cost-state", "summary", "file-history-snapshot", "ai-title", "custom-title"]);
+/** Codex rows that hold no work. */
+const CODEX_NO_WORK = new Set(["session_meta", "turn_context"]);
+/** Codex `event_msg` payloads that hold no work. A `task_complete` with an error does (parser.ts turns it into a message). */
+const CODEX_NO_WORK_EVENTS = new Set(["token_count", "task_started", "task_complete"]);
 
-/** The newest message timestamp (ms) in the tail of `file`, or null when none can be read. Never follows a symlink. */
-export function newestMessageTime(file: string, kind: TranscriptKind): number | null {
+type Row = { type?: unknown; timestamp?: unknown; payload?: unknown };
+
+function holdsNoWork(kind: TranscriptKind, row: Row): boolean {
+  if (typeof row.type !== "string") return false;
+  if (kind === "claude") return CLAUDE_NO_WORK.has(row.type);
+  if (CODEX_NO_WORK.has(row.type)) return true;
+  if (row.type !== "event_msg") return false;
+  const payload = row.payload;
+  if (typeof payload !== "object" || payload === null) return false;
+  const { type, error } = payload as { type?: unknown; error?: unknown };
+  return typeof type === "string" && CODEX_NO_WORK_EVENTS.has(type) && !(type === "task_complete" && error);
+}
+
+/** The last bytes of `file` as whole rows, or null when it cannot be read. Never follows a symlink. A row the window cuts is dropped,
+ *  and the first row is dropped only when the window really starts inside the file and not on a row's first byte. */
+function tailRows(file: string): string | null {
   let fd: number | null = null;
   try {
     fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
-    const size = fs.fstatSync(fd).size;
-    const start = Math.max(0, size - TAIL_BYTES);
-    const buf = Buffer.alloc(size - start);
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) return null;
+    const start = Math.max(0, stat.size - TAIL_BYTES);
+    // One byte before the window tells whether it opens on a row boundary.
+    const from = start > 0 ? start - 1 : 0;
+    const buf = Buffer.alloc(stat.size - from);
     let read = 0;
     while (read < buf.length) {
-      const n = fs.readSync(fd, buf, read, buf.length - read, start + read);
+      const n = fs.readSync(fd, buf, read, buf.length - read, from + read);
       if (n <= 0) break;
       read += n;
     }
-    let text = buf.subarray(0, read).toString("utf8");
+    let body = buf.subarray(0, read);
     if (start > 0) {
-      const cut = text.indexOf("\n");
-      text = cut < 0 ? "" : text.slice(cut + 1);
+      if (body[0] === 0x0a) body = body.subarray(1);
+      else {
+        const cut = body.indexOf(0x0a);
+        body = cut < 0 ? body.subarray(body.length) : body.subarray(cut + 1);
+      }
     }
-    let newest: number | null = null;
-    for (const line of text.split("\n")) {
-      if (!line.trim()) continue;
-      let entry: { type?: unknown; timestamp?: unknown };
-      try { entry = JSON.parse(line); } catch { continue; }
-      if (!entry || typeof entry !== "object" || !isMessageRow(kind, entry) || typeof entry.timestamp !== "string") continue;
-      const at = Date.parse(entry.timestamp);
-      if (Number.isFinite(at) && (newest === null || at > newest)) newest = at;
-    }
-    return newest;
+    return body.toString("utf8");
   } catch {
     return null;
   } finally {
     if (fd !== null) try { fs.closeSync(fd); } catch { /* nothing to do */ }
   }
+}
+
+/** The time (ms) after which the transcript holds work, to compare with the session's expiry: the newest message, and the file's modified
+ *  time too when a row cannot be read or dated, when no message time can be found, or when the file cannot be read at all. */
+export function lastWorkTime(file: string, kind: TranscriptKind, mtimeMs: number): number {
+  const text = tailRows(file);
+  if (text === null) return mtimeMs;
+  let newest: number | null = null;
+  let unknown = false;
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    let row: Row;
+    try {
+      const parsed: unknown = JSON.parse(line);
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) { unknown = true; continue; }
+      row = parsed as Row;
+    } catch { unknown = true; continue; }
+    if (holdsNoWork(kind, row)) continue;
+    const at = typeof row.timestamp === "string" ? Date.parse(row.timestamp) : NaN;
+    if (Number.isFinite(at)) { if (newest === null || at > newest) newest = at; } else unknown = true;
+  }
+  return newest === null || unknown ? Math.max(newest ?? 0, mtimeMs) : newest;
 }

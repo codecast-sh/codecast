@@ -30,7 +30,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { deleteOpencodeSession, type OpencodeStore } from "./temporaryOpencode.js";
-import { newestMessageTime } from "./temporaryMessageTime.js";
+import { lastWorkTime } from "./temporaryMessageTime.js";
 
 export type Action = "deleted" | "left" | "refused" | "busy" | "none";
 export type Agent = "claude" | "codex" | "opencode";
@@ -140,8 +140,8 @@ async function removeFile(root: string, file: string, agent: Agent, ctx: FileCon
   try { real = fs.realpathSync(file); } catch { return { agent, action: "refused", target: file, reason: "does not resolve" }; }
   if (!within(root, real)) return { agent, action: "refused", target: file, reason: "resolves outside the agent directory" };
   if (!ctx.cutoff) return { agent, action: "left", target: file, reason: "expiry unknown, so it may hold work the server never took" };
-  // The last message decides; the file's mtime only when no message timestamp can be read.
-  const written = newestMessageTime(file, agent === "codex" ? "codex" : "claude") ?? stat.mtimeMs;
+  // The last message decides; the file's mtime counts too when a row cannot be read or dated, or no message time can be found.
+  const written = lastWorkTime(file, agent === "codex" ? "codex" : "claude", stat.mtimeMs);
   if (written > ctx.cutoff.after) return { agent, action: "left", target: file, reason: ctx.cutoff.estimated ? "may have been written after the session expired (expiry estimated from the delete time), so it may hold work the server never took" : "written after the session expired, so it may hold work the server never took" };
   if (ctx.now - stat.mtimeMs < RECENT_WRITE_MS) return { agent, action: "busy", target: file, reason: "written a moment ago" };
   if (await ctx.isHeld(file)) return { agent, action: "busy", target: file, reason: "a process holds it open, or that could not be checked" };

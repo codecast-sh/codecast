@@ -339,6 +339,30 @@ describe("the last message decides whether the file holds work the server never 
     });
   }
 
+  test("a prompt queued after the expiry, a row of a type nobody knows and a half-written last row keep the file, for Claude", async () => {
+    const early = { type: "user", timestamp: iso(expiredAt - 2 * CLOCK_SKEW_MS), message: { content: "hi" } };
+    const cases: [string, string][] = [
+      ["a queued prompt", lines(early, { type: "attachment", attachment: { type: "queued_command", prompt: "next" }, timestamp: iso(expiredAt + 60_000) })],
+      ["an unknown row type", lines(early, { type: "brand-new-row", timestamp: iso(expiredAt + 60_000) })],
+      ["a half-written last row", lines(early) + '{"type":"assistant","timestamp":"2026-12-2'],
+      ["a counted row with no timestamp", lines(early, { type: "assistant", message: {} })],
+    ];
+    for (const [name, text] of cases) {
+      const file = fileOf("claude", text);
+      expect(await remove(ID, {}, { expired_at: expiredAt }), name).toEqual([expect.objectContaining({ agent: "claude", action: "left" })]);
+      expect(fs.existsSync(file), name).toBe(true);
+    }
+  });
+
+  test("a response item of a kind nobody knows and a failed task_complete after the expiry keep the file, for Codex", async () => {
+    const early = { timestamp: iso(expiredAt - 2 * CLOCK_SKEW_MS), type: "response_item", payload: { type: "message", role: "user", content: [] } };
+    for (const row of [{ timestamp: iso(expiredAt + 60_000), type: "compacted", payload: {} }, { timestamp: iso(expiredAt + 60_000), type: "event_msg", payload: { type: "task_complete", error: { message: "x" } } }]) {
+      const file = fileOf("codex", lines(early, row));
+      expect(await remove(ID, {}, { expired_at: expiredAt })).toEqual([expect.objectContaining({ agent: "codex", action: "left" })]);
+      expect(fs.existsSync(file)).toBe(true);
+    }
+  });
+
   test("only the end of a long file is read: a cut row at the window's start is skipped, and the last message in the window decides", async () => {
     const filler = lines({ type: "user", timestamp: iso(expiredAt - 2 * CLOCK_SKEW_MS), message: { content: "x".repeat(1000) } }).repeat(5000);
     const file = fileOf("claude", filler + claudeRows(expiredAt + 60_000, expiredAt + 90_000));
