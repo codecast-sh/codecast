@@ -58,7 +58,7 @@ let cancels = 0;
   onerror: ((e: { error: string }) => void) | null = null;
   constructor(public text: string) {}
 };
-(dom.window as any).speechSynthesis = { speak: (u: any) => void spoken.push(u.text), cancel: () => void cancels++ };
+(dom.window as any).speechSynthesis = { getVoices: () => [{ name: "Local", localService: true, lang: "en-US", default: true, voiceURI: "Local" }], addEventListener() {}, removeEventListener() {}, speak: (u: any) => void spoken.push(u.text), cancel: () => void cancels++ };
 
 const restore = replaceGlobals({ window: dom.window, Event: dom.window.Event, CustomEvent: dom.window.CustomEvent, document: dom.window.document, navigator: dom.window.navigator, HTMLElement: dom.window.HTMLElement, Element: dom.window.Element, Node: dom.window.Node, DOMRect: dom.window.DOMRect, getComputedStyle: dom.window.getComputedStyle.bind(dom.window), ResizeObserver: TestResizeObserver, SpeechSynthesisUtterance: (dom.window as any).SpeechSynthesisUtterance, requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window), cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window), localStorage: dom.window.localStorage, IS_REACT_ACT_ENVIRONMENT: true });
 afterAll(() => { dom.window.close(); restore(); });

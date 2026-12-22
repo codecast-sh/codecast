@@ -53,6 +53,9 @@ function installVoice() {
   (globalThis as any).SpeechSynthesisUtterance = (w as any).SpeechSynthesisUtterance;
   let current: any = null;
   (w as any).speechSynthesis = {
+    getVoices: () => [{ name: "Local", localService: true, lang: "en-US", default: true, voiceURI: "Local" }],
+    addEventListener: () => {},
+    removeEventListener: () => {},
     speak: (u: any) => {
       spoken.push(u.text);
       current = u;
