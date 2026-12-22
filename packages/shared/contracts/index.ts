@@ -83,7 +83,6 @@ export * from "./browserStream";
 export * from "./callRoomKeys";
 export * from "./recordingAudio";
 export * from "./transcribeLanguage";
-export * from "./scribePacing";
 export * from "./callPush";
 export * from "./transcriptChunk";
 // Who said each line of a voice note: the one resolver every surface names a
