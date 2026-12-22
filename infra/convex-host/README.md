@@ -70,10 +70,9 @@ this stack. Restart one container by name instead.
 
 ## GitHub App webhooks
 
-`github-intake/` takes them in ahead of the backend, and the `Caddyfile` here
-routes to it. Its README has the rollout and undo steps. Until someone has run
-them, the host's Caddyfile lacks that route and webhooks go straight to the
-backend.
+They go straight to the backend's own route. `github-intake/` can take them in
+ahead of the backend, and is switched off: its README has the switch script and
+the undo steps.
 
 ## Function logs
 

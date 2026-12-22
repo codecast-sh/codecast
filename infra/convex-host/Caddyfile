@@ -30,37 +30,6 @@
 }
 
 convex.codecast.sh {
-	# GitHub App webhooks go to the intake service (github-intake/), which
-	# answers from disk and hands them to the backend in batches. When it is
-	# down, stuck or declines one, the same request goes to the backend's own
-	# route, body included. That second try needs three things here:
-	# - Only the retry loop of ONE reverse_proxy replays a body, and only from
-	#   Caddy 2.11 on (2.8 and 2.10 answer 502). handle_errors cannot do it on
-	#   any version: the body is closed by then.
-	# - `first` picks the intake again unless its failure is remembered, which
-	#   is what fail_duration is for.
-	# - The 3 s limit sits on a hop of its own (3221, below), because a limit
-	#   here would also cut off the backend, which may take longer.
-	# Installation events skip the intake: they are rare, and the backend
-	# handles them in its route, in the order GitHub sends them.
-	# caddy.test.mjs runs this file against real Caddy binaries.
-	@github_app_deliveries {
-		method POST
-		path /api/webhooks/github-app
-		not header X-GitHub-Event installation*
-	}
-	handle @github_app_deliveries {
-		rewrite * /http{uri}
-		reverse_proxy 127.0.0.1:3221 127.0.0.1:3210 {
-			lb_policy first
-			lb_retries 1
-			lb_retry_match {
-				method POST
-			}
-			fail_duration 1s
-			request_buffers 30MiB
-		}
-	}
 	@http_actions path /.well-known/* /api/auth/* /api/github-app/* /api/webhooks/* /cli/*
 	handle @http_actions {
 		rewrite * /http{uri}
@@ -73,23 +42,5 @@ convex.codecast.sh {
 	}
 	handle {
 		reverse_proxy 127.0.0.1:3210
-	}
-}
-
-# The hop to the webhook intake. No answer in 3 s, or none at all, drops the
-# connection, which the site above takes as the sign to use the backend. The
-# address names no host on purpose: requests arrive for convex.codecast.sh, and
-# Caddy answers a host it has no site for with an empty 200, which GitHub takes
-# as delivered.
-http://:3221 {
-	bind 127.0.0.1
-	reverse_proxy 127.0.0.1:3220 {
-		transport http {
-			dial_timeout 500ms
-			response_header_timeout 3s
-		}
-	}
-	handle_errors {
-		abort
 	}
 }
