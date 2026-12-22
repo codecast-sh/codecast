@@ -3,13 +3,13 @@
 // last allowed one reads, the next is refused, and a refusal is the import's own error, never a cut-short list
 // (which would hand a cell another cell's string or format). They assert on counts, not on time or memory.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
-import { SHEET_PREVIEW_ZIP } from "../sheetPreview/limits";
+import { SHEET_PREVIEW_MAX_SLOTS, SHEET_PREVIEW_ZIP } from "../sheetPreview/limits";
 import { workbookOf, zipOf } from "../sheetPreview/__tests__/xlsxFixture";
 import { readSheetFile, readXlsx, SheetFileError, textOf } from "./importFile";
 import { readXlsxPreview } from "./xlsxPreview";
 
 setDefaultTimeout(30_000);
-const preview = { rows: 5_000, cols: 100, cellChars: 5_000, cells: 500_000, chars: 10_000_000, sheets: 50, links: 5_000, zip: SHEET_PREVIEW_ZIP };
+const preview = { rows: 5_000, cols: 100, cellChars: 5_000, cells: 500_000, chars: 10_000_000, sheets: 50, slots: SHEET_PREVIEW_MAX_SLOTS, links: 5_000, zip: SHEET_PREVIEW_ZIP };
 const one = '<sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData>';
 const sheet = (xml = one) => [{ name: "S", xml }];
 const both = async (bytes: Uint8Array) => {

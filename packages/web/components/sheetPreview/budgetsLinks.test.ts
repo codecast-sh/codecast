@@ -1,11 +1,12 @@
 // What a link and a style can cost: one tag in a file can name thousands of cells, so what each cell
 // carries is spent from the same budget the cell text is, and a style keeps only what the grid draws.
 import { describe, expect, test } from "bun:test";
-import { readXlsxPreview } from "../sheets/xlsxPreview";
-import { SHEET_PREVIEW_ZIP } from "./limits";
+import { lookTable, readXlsxPreview } from "../sheets/xlsxPreview";
+import { SHEET_PREVIEW_MAX_SLOTS, SHEET_PREVIEW_ZIP } from "./limits";
+import { scanned } from "./__tests__/entitySpy";
 import { workbookOf } from "./__tests__/xlsxFixture";
 
-const limits = { rows: 5_000, cols: 100, cellChars: 5_000, cells: 500_000, chars: 10_000_000, sheets: 50, links: 5_000, zip: SHEET_PREVIEW_ZIP };
+const limits = { rows: 5_000, cols: 100, cellChars: 5_000, cells: 500_000, chars: 10_000_000, sheets: 50, slots: SHEET_PREVIEW_MAX_SLOTS, links: 5_000, zip: SHEET_PREVIEW_ZIP };
 const linked = (ref: string, href: string) => ({
   name: "S",
   xml: `<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>x</t></is></c></row></sheetData><hyperlinks><hyperlink ref="${ref}" r:id="rId1"/></hyperlinks>`,
@@ -49,6 +50,67 @@ describe("relationships", () => {
     const parts = { "xl/_rels/workbook.xml.rels": `<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/>${rels}</Relationships>` };
     const { tables } = await readXlsxPreview(workbookOf([{ name: "S", xml: '<sheetData><row r="1"><c r="A1"><v>7</v></c></row></sheetData>' }], { parts }), limits);
     expect(tables[0].grid).toEqual([["7"]]);
+  });
+});
+
+describe("what a sheet's hyperlinks make the reader visit", () => {
+  const rel = (id: string, n: number) => `<Relationship Id="${id}" Type="hyperlink" Target="https://example.com/${n}" TargetMode="External"/>`;
+  const cell = '<sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData>';
+
+  test("only the relationships a hyperlink names have their address read", async () => {
+    const rels = Array.from({ length: 3_000 }, (_, i) => rel(`r${i}`, i)).join("");
+    const xml = `${cell}<hyperlinks><hyperlink ref="B2" r:id="r10"/><hyperlink ref="C3" r:id="r2000"/></hyperlinks>`;
+    let links: Array<{ href: string }> | undefined;
+    const seen = await scanned(async () => { links = (await readXlsxPreview(workbookOf([{ name: "S", xml, rels }]), limits)).tables[0].links; });
+    expect(links?.map((l) => l.href)).toEqual(["https://example.com/10", "https://example.com/2000"]);
+    // The address of two relationships went to the unescaper, the 2,998 nobody names did not.
+    expect(seen.filter((n) => n === "https://example.com/10".length || n === "https://example.com/2000".length)).toHaveLength(2);
+    expect(seen.filter((n) => n >= 20 && n <= 30)).toHaveLength(2);
+  });
+
+  test("a sheet that makes no hyperlink reads no relationship at all", async () => {
+    const rels = Array.from({ length: 3_000 }, (_, i) => rel(`r${i}`, i)).join("");
+    const seen = await scanned(() => readXlsxPreview(workbookOf([{ name: "S", xml: cell, rels }]), limits));
+    expect(seen.filter((n) => n >= 20 && n <= 30)).toHaveLength(0);
+  });
+
+  test("hyperlinks past the count the budget can keep are not looked at", async () => {
+    // The first 5,000 name a relationship the file does not have. The 5,001st names one that exists, and is past the count.
+    const tags = Array.from({ length: limits.links }, (_, i) => `<hyperlink ref="A1" r:id="gone${i}"/>`).join("") + '<hyperlink ref="B2" r:id="real"/>';
+    const xml = `${cell}<hyperlinks>${tags}</hyperlinks>`;
+    const { tables } = await readXlsxPreview(workbookOf([{ name: "S", xml, rels: rel("real", 1) }]), limits);
+    expect(tables[0].links).toBeUndefined();
+    // Inside the count the same relationship is found.
+    const inside = `${cell}<hyperlinks>${tags.slice(0, tags.indexOf('<hyperlink ref="A1" r:id="gone10"/>'))}<hyperlink ref="B2" r:id="real"/></hyperlinks>`;
+    expect((await readXlsxPreview(workbookOf([{ name: "S", xml: inside, rels: rel("real", 1) }]), limits)).tables[0].links).toEqual([{ col: 2, row: 2, href: "https://example.com/1" }]);
+  });
+});
+
+describe("the look of each style a sheet names", () => {
+  const known = new Map(Array.from({ length: 70_000 }, (_, i) => [i, { b: true, color: i < 100 ? "red" : undefined, fill: i >= 100 ? `#${i.toString(16).padStart(6, "0")}` : undefined } as never]));
+
+  test("a style number with no look is answered with none and never remembered", () => {
+    const table = lookTable(new Map([[1, { b: true }]]));
+    let answers = 0;
+    for (let style = 1_000; style < 101_000; style++) answers += table.indexOf(style);
+    expect(answers).toBe(0);
+    expect(table.remembered()).toBe(0);
+    // A style the file does describe is remembered, once.
+    expect(table.indexOf(1)).toBe(1);
+    expect(table.indexOf(1)).toBe(1);
+    expect(table.remembered()).toBe(1);
+    expect(table.looks).toEqual([{ b: true }]);
+  });
+
+  test("styles that draw the same share one look, and a table holds 65,535 looks", () => {
+    const same = lookTable(new Map([[1, { b: true, numFmt: "0.00" } as never], [2, { b: true, numFmt: "0.0" } as never]]));
+    expect(same.indexOf(1)).toBe(1);
+    expect(same.indexOf(2)).toBe(1);
+    expect(same.looks).toHaveLength(1);
+    const many = lookTable(known);
+    for (let style = 0; style < 70_000; style++) many.indexOf(style);
+    expect(many.looks.length).toBe(65_535);
+    expect(many.indexOf(69_999)).toBe(0);
   });
 });
 

@@ -17,6 +17,8 @@ export type PreviewLimits = {
   cells: number;
   chars: number;
   sheets: number;
+  /** Empty slots a grid pads out to reach a cell, and style rows, across the whole workbook. */
+  slots: number;
   links: number;
   zip: ZipLimits;
 };
@@ -102,7 +104,7 @@ function linksOf(xml: string, relsXml: string | undefined, limits: PreviewLimits
   }
   const wanted = new Set(tags.map((t) => t.id));
   const targets = new Map<string, string>();
-  for (const m of tags.length ? (relsXml ?? "").matchAll(/<Relationship\s[^>]*>/g) : []) {
+  for (const m of (relsXml ?? "").matchAll(/<Relationship\s[^>]*>/g)) {
     if (!/TargetMode="External"/i.test(m[0])) continue;
     // A relationship tag longer than an address can be, or one no hyperlink names, is skipped before it is read.
     if (m[0].length > MAX_HREF * 6 + 256 || !wanted.has(attr(m[0], "Id") ?? "")) continue;
@@ -139,15 +141,45 @@ function drawnLook(look: CellStyle | undefined): CellStyle | undefined {
   return Object.keys(out).length ? out : undefined;
 }
 
-type Budget = { cells: number; chars: number; links: number };
+/** What one padded row of a styled grid takes: its slots, a row of look numbers, and a few words for the row itself. */
+const rowSlots = (limits: PreviewLimits) => limits.cols + Math.ceil(limits.cols / 4) + 10;
+
+/**
+ * The looks a sheet's cells carry, as a short table and one number per style. Only what the grid draws is kept,
+ * so a file with thousands of styles keeps a handful of looks. A style number the styles part gives no look
+ * is answered with 0 and never remembered, because a sheet can name millions of them.
+ */
+export function lookTable(known: Map<number, CellStyle> | undefined) {
+  const looks: CellStyle[] = [];
+  const byStyle = new Map<number, number>();
+  const byLook = new Map<string, number>();
+  return {
+    looks,
+    /** How many style numbers the table holds an answer for. */
+    remembered: () => byStyle.size,
+    /** The look's number in `looks` (1 and up), or 0 for none. */
+    indexOf(style: number): number {
+      if (!known?.has(style)) return 0;
+      let k = byStyle.get(style);
+      if (k === undefined) {
+        const drawn = drawnLook(known.get(style));
+        const key = drawn ? JSON.stringify(drawn) : "";
+        k = drawn ? byLook.get(key) ?? (looks.length < 65_535 ? looks.push(drawn) : 0) : 0;
+        if (k) byLook.set(key, k);
+        byStyle.set(style, k);
+      }
+      return k;
+    },
+  };
+}
+
+type Budget = { cells: number; chars: number; slots: number; links: number };
 
 function readSheet(name: string, xml: string, relsXml: string | undefined, wb: { shared: string[]; kinds: Styles; date1904: boolean }, limits: PreviewLimits, used: Budget): PreviewTable {
   const grid: string[][] = [];
   const lookRows: Array<Uint16Array | null> = [];
-  const looks: CellStyle[] = [];
-  /** Each cell style's index into `looks` (0 for none), and each distinct look by its content. */
-  const lookOf = new Map<number, number>();
-  const lookByKey = new Map<string, number>();
+  const table = lookTable(wb.kinds.looks);
+  const looks = table.looks;
   let rows = 0;
   let cols = 0;
   /** The first row the workbook's budget had no room for; it and everything below are counted, not kept. */
@@ -167,29 +199,29 @@ function readSheet(name: string, xml: string, relsXml: string | undefined, wb: {
     if (text !== "") {
       rows = Math.max(rows, row);
       cols = Math.max(cols, col);
-      if (used.cells >= limits.cells || used.chars + text.length > limits.chars) {
+      // The empty slots this cell pads its row with, and the rows between the last one and its own.
+      const pad = Math.max(0, row - grid.length) + Math.max(0, col - 1 - (grid[row - 1]?.length ?? 0));
+      if (used.cells >= limits.cells || used.chars + text.length > limits.chars || used.slots + pad > limits.slots) {
         cutRow = cutRow ? Math.min(cutRow, row) : row;
         continue;
       }
       used.cells++;
       used.chars += text.length;
+      used.slots += pad;
       while (grid.length < row) grid.push([]);
       const line = grid[row - 1];
       while (line.length < col) line.push("");
       line[col - 1] = text;
     }
-    let k = lookOf.get(style);
-    // A style number the styles part gives no look is not remembered: a sheet can name millions of them.
-    if (k === undefined && !wb.kinds.looks?.has(style)) k = 0;
-    else if (k === undefined) {
-      // Only what the grid draws is kept, so a file with thousands of styles keeps a handful of looks.
-      const drawn = drawnLook(wb.kinds.looks?.get(style));
-      const key = drawn ? JSON.stringify(drawn) : "";
-      k = drawn ? lookByKey.get(key) ?? (looks.length < 65_535 ? looks.push(drawn) : 0) : 0;
-      if (k) lookByKey.set(key, k);
-      lookOf.set(style, k);
-    }
+    const k = table.indexOf(style);
     if (k) {
+      // A row of look numbers is as wide as the grid, whatever else the row holds, and a cell without text spends nothing else.
+      const need = Math.max(0, row - lookRows.length) + (lookRows[row - 1] ? 0 : Math.ceil(limits.cols / 4) + 8);
+      if (used.slots + need > limits.slots) {
+        cutRow = cutRow ? Math.min(cutRow, row) : row;
+        continue;
+      }
+      used.slots += need;
       while (lookRows.length < row) lookRows.push(null);
       (lookRows[row - 1] ??= new Uint16Array(limits.cols))[col - 1] = k;
     }
@@ -213,7 +245,7 @@ function readSheet(name: string, xml: string, relsXml: string | undefined, wb: {
  */
 export async function readXlsxPreview(bytes: Uint8Array, limits: PreviewLimits): Promise<PreviewWorkbook> {
   const wb = await openWorkbook(bytes, limits.zip, (name) => /^xl\/(workbook\.xml|styles\.xml|sharedStrings\.xml|_rels\/workbook\.xml\.rels|worksheets\/.+)$/.test(name));
-  const used: Budget = { cells: 0, chars: 0, links: 0 };
+  const used: Budget = { cells: 0, chars: 0, slots: 0, links: 0 };
   const read = new Map<string, PreviewTable>();
   const tables: PreviewTable[] = [];
   // The footer counts the sheets listed past what is stored too, a hidden one among them included.
@@ -226,7 +258,7 @@ export async function readXlsxPreview(bytes: Uint8Array, limits: PreviewLimits):
       tables.push({ ...again, name });
       continue;
     }
-    if (tables.length >= limits.sheets || (!again && (used.cells >= limits.cells || used.chars >= limits.chars))) {
+    if (tables.length >= limits.sheets || (!again && (used.cells >= limits.cells || used.chars >= limits.chars || limits.slots - used.slots < 2 * rowSlots(limits)))) {
       omittedSheets++;
       continue;
     }

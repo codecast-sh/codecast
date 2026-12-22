@@ -2,14 +2,14 @@
 // unescaped, never after. These tests assert on what was unescaped (the longest text handed to the unescaper) and
 // on what was kept, not on time or memory.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
-import { SHEET_PREVIEW_ZIP } from "../sheetPreview/limits";
+import { SHEET_PREVIEW_MAX_SLOTS, SHEET_PREVIEW_ZIP } from "../sheetPreview/limits";
 import { scanned } from "../sheetPreview/__tests__/entitySpy";
 import { workbookOf } from "../sheetPreview/__tests__/xlsxFixture";
 import { readXlsx, SheetFileError, textOf, unescape, unescapeUpTo } from "./importFile";
 import { readXlsxPreview } from "./xlsxPreview";
 
 setDefaultTimeout(30_000);
-const preview = { rows: 5_000, cols: 100, cellChars: 5_000, cells: 500_000, chars: 10_000_000, sheets: 50, links: 5_000, zip: SHEET_PREVIEW_ZIP };
+const preview = { rows: 5_000, cols: 100, cellChars: 5_000, cells: 500_000, chars: 10_000_000, sheets: 50, slots: SHEET_PREVIEW_MAX_SLOTS, links: 5_000, zip: SHEET_PREVIEW_ZIP };
 const CELL = 32_767;
 const LT = (n: number) => "&lt;".repeat(n);
 const cell = (attrs: string, inner: string) => `<sheetData><row r="1"><c r="A1"${attrs}>${inner}</c></row></sheetData>`;

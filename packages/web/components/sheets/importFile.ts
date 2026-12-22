@@ -618,11 +618,11 @@ async function readWorkbook(bytes: Uint8Array): Promise<ImportedTable[]> {
   if (moreSheets) throw new SheetFileError("This workbook has more sheets than can be imported", "too-large");
   const dxfs = dxfLooks(stylesXml);
   const tables: ImportedTable[] = [];
+  /** Cells the grids have made room for across the workbook, empty padding included: a cell far to the right pads its whole row, and 50 sheets of such rows add up. */
+  let slots = 0;
   for (const sheet of sheets) {
     const xml = text(sheet.part);
     if (!xml) continue;
-    /** Cells the grid has made room for, empty padding included: a cell far to the right pads its whole row. */
-    let slots = 0;
     const grid: string[][] = [];
     const styles: NonNullable<ImportTable["styles"]> = [];
     /** Blocks an array formula fills: Excel writes their values as cells, which the sheet recomputes instead. */

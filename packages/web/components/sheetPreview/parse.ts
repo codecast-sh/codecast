@@ -15,6 +15,7 @@ import {
   SHEET_PREVIEW_MAX_LINKS,
   SHEET_PREVIEW_MAX_ROWS,
   SHEET_PREVIEW_MAX_SHEETS,
+  SHEET_PREVIEW_MAX_SLOTS,
   SHEET_PREVIEW_ZIP,
 } from "./limits";
 
@@ -89,6 +90,7 @@ export async function parseSheetPreview(bytes: Uint8Array, name: string): Promis
       cells: SHEET_PREVIEW_MAX_CELLS,
       chars: SHEET_PREVIEW_MAX_CHARS,
       sheets: SHEET_PREVIEW_MAX_SHEETS,
+      slots: SHEET_PREVIEW_MAX_SLOTS,
       links: SHEET_PREVIEW_MAX_LINKS,
       zip: SHEET_PREVIEW_ZIP,
     });
