@@ -85,14 +85,17 @@ describe("the machine wide watcher cap", () => {
     expect(listQueue()).toEqual([]);
     // Two asks for one project: the waiting one leaves start.lock free between tries, so the other queues too instead
     // of failing on that lock.
-    const notes: string[] = [];
+    const notes: string[][] = [[], []];
     const next = { name: "next", tsconfig: "x" };
-    const asks = [1, 2].map(() => checkProject(next, "/tree", { maxWatchers: 4, start, note: (l) => notes.push(l) }));
-    await pollUntil(() => notes.length === 2, "both asks saying they are queued");
+    const asks = notes.map((own) => checkProject(next, "/tree", { maxWatchers: 4, start, note: (l) => own.push(l) }));
+    // Which ask is first in line is a coin toss (they share their place), and only the first is sure to try the
+    // capacity lock: the other may say it is behind an ask instead.
+    const namesOtherStart = () => notes.flat().some((l) => l.includes("another ask is starting its watcher"));
+    await pollUntil(() => notes.every((own) => own.length > 0) && namesOtherStart(), "both asks saying they are queued, one behind the other start");
     const startLock = path.join(watchDir("/tree", "next"), "start.lock");
     for (let i = 0; i < 3; i++) (await lockFor(startLock, { waitMs: 4_000 }))();
     expect(listQueue().map((t) => t.project)).toEqual(["next", "next"]);
-    expect(notes).toEqual(Array(2).fill(expect.stringContaining("another ask is starting its watcher")));
+    expect(notes.flat().filter((l) => !l.startsWith("queued"))).toEqual([]);
     fs.rmSync(lock);
     const results = await Promise.all(asks);
     expect(results).toMatchObject([{ project: "next", errors: 0 }, { project: "next", errors: 0 }]);
