@@ -96,6 +96,13 @@ describe("a pull request opened by the new owner of an old login", () => {
     expect(f.ctx.db._tables.pull_requests[0].matched_conversation_id ?? null).toBeNull();
   });
 
+  test("the row stores the payload id beside the login", async () => {
+    const f = setup({ rowLogin: "ana" });
+    f.send(STRANGER);
+    await call(processPROpenedEvent, f.ctx, { event_id: "event_1" });
+    expect(f.ctx.db._tables.pull_requests[0].author_github_id).toBe("200");
+  });
+
   test("the commit step gets the payload id", async () => {
     const f = setup({ rowLogin: "ana" });
     f.send(STRANGER);
