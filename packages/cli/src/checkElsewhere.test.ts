@@ -31,6 +31,7 @@ function machines(hosts: HostRoom[], exits: Record<string, number>, opts: { seco
   let clock = 0;
   const deps: ElsewhereDeps = {
     hosts: async () => hosts,
+    adopt: async () => ({}),
     run: async (host, projects, maxWaitS) => { runs.push({ host, projects }); waits.push(maxWaitS); clock += Math.min(maxWaitS, opts.secondsPerRun ?? 0); return exits[host] ?? 70; },
     note: (l) => notes.push(l),
     retire: async (p) => { retired.push(p); },
@@ -245,6 +246,27 @@ describe("no machine has room: cast check names every machine tried", () => {
     const r = await checkRefusedElsewhere("/wt", [refusedHere("web")], deps, () => null);
     expect(r!.exit).toBe(2);
     expect(r!.words).toContain("no machine could check web: this one (no room for the typecheck); no other machine is registered to take it (`cast run hosts` lists none)");
+  });
+
+  test("with none registered, one is added and used; when none can be, the stop says why", async () => {
+    const added = machines([{ id: "i-mine", info: info() }], { "i-mine": 0 });
+    const registered = added.deps.hosts;
+    let adopted = false;
+    added.deps.hosts = async () => (adopted ? registered() : []);
+    added.deps.adopt = async () => { adopted = true; return { adopted: { machine: "m", host: "i-mine" } }; };
+    expect(await checkRefusedElsewhere("/wt", [refusedHere("web")], added.deps, () => null)).toBeNull();
+    expect(added.runs).toEqual([{ host: "i-mine", projects: ["web"] }]);
+
+    const none = machines([], {});
+    none.deps.adopt = async () => ({ why: "this machine has no AWS access to add one (no credentials)" });
+    const r = await checkRefusedElsewhere("/wt", [refusedHere("web")], none.deps, () => null);
+    expect(r!.words).toContain("(`cast run hosts` lists none), and none was added: this machine has no AWS access to add one (no credentials). Free memory");
+  });
+
+  test("a machine that has hosts adds none, even when all of them are full", async () => {
+    const { deps } = machines([{ id: "i-full", info: info({ active: 2, slots: 2 }) }], {});
+    deps.adopt = async () => { throw new Error("asked to adopt"); };
+    expect((await checkRefusedElsewhere("/wt", [refusedHere("web")], deps, () => null))!.exit).toBe(2);
   });
 
   test("a queue that only stayed full keeps its 75, so flow-check asks once more here, where it may fit by then", async () => {

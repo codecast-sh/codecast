@@ -364,7 +364,8 @@ export async function ensureUp(
   // A public key to let in through the provider for each attempt and then
   // add to the host's authorized_keys: how a laptop that did not launch the
   // host gets in the first time (hosts/adopt.ts).
-  opts: { grantKey?: string } = {},
+  // reboot: false leaves a running host that does not answer as it is.
+  opts: { grantKey?: string; reboot?: boolean } = {},
 ): Promise<CloudHost> {
   const provider = hostProvider(host);
   if (!provider.start) return host;
@@ -435,7 +436,7 @@ export async function ensureUp(
         // A running host whose OS hung (out of memory, a kernel stall) never
         // answers again on its own, and its daemon is dead with it: every
         // later wake would wait here and fail the same way. Restart it once.
-        if (!rebooted && provider.reboot && provider.impaired?.(host)) {
+        if (opts.reboot !== false && !rebooted && provider.reboot && provider.impaired?.(host)) {
           onProgress(`${host.id} is running but its OS is not responding (instance status impaired); rebooting it`);
           provider.reboot(host);
           rebooted = true;

@@ -11,14 +11,20 @@
  * so later connections need nothing special.
  */
 
-import { ensureUp, readHosts, upsertHost, type CloudHost } from "../browser/cloudHost.js";
+import * as os from "node:os";
+import { ensureUp, readHosts, upsertHost, type CloudHost, type HostState } from "../browser/cloudHost.js";
 import { ensureManagedKey, managedKeyPath } from "../cloud/env/managedHost.js";
+import { deviceId as thisDeviceId } from "../remote/device.js";
+import { AwsCliFailed, awsDescribe, ec2Inspection } from "./providers/aws.js";
+import { sshOpenToAll } from "./providers/ec2Start.js";
 import { hostProvider } from "./providers/registry.js";
 
 export interface HostDeviceRow {
   device_id: string;
   label?: string;
-  cloud_host?: { managed_by: string; instance_id: string; provider: CloudHost["provider"]; region?: string } | null;
+  platform?: string;
+  reserved_for?: string;
+  cloud_host?: { managed_by: string; instance_id: string; provider: CloudHost["provider"]; region?: string; state?: string } | null;
 }
 
 export interface AdoptDeps {
@@ -64,4 +70,71 @@ export async function adoptHostForDevice(deviceId: string, log: (line: string) =
   const up = await deps.up(host, (m) => log(`  ${host.id}: ${m}`), () => {}, { grantKey: key.pub });
   deps.upsert({ ...up, deviceId });
   return { ...up, deviceId };
+}
+
+export interface CheckAdoptDeps extends AdoptDeps {
+  self: () => string;
+  registered: () => CloudHost[];
+  /** The host as AWS has it now, read-only. Throws AwsCliFailed when this machine cannot ask. */
+  look: (h: CloudHost) => { state: HostState; mac: boolean; sshOpen: boolean };
+  /** Let the key in for one connection: the call that needs the access adoption rests on. */
+  grant: (h: CloudHost, publicKey: string) => void;
+}
+
+const checkDeps: CheckAdoptDeps = {
+  ...defaultDeps,
+  self: thisDeviceId,
+  registered: readHosts,
+  look: (h) => {
+    const inst = awsDescribe(h);
+    if (!inst) return { state: "missing", mac: false, sshOpen: false };
+    const { state, platform } = ec2Inspection(inst);
+    return { state, mac: platform === "darwin", sshOpen: state === "running" && sshOpenToAll(h, inst) };
+  },
+  grant: (h, publicKey) => hostProvider(h).grantKey!(h, publicKey),
+};
+
+/** Why AWS was out of reach, short: its own words can name the account and the user, and a run record is the team's to read. */
+export function awsWhy(message: string): string {
+  if (/not installed/.test(message)) return "the aws CLI is not installed";
+  if (/Unable to locate credentials|could not be found/i.test(message)) return "no credentials";
+  return /\(([A-Za-z.]+)\) when calling/.exec(message)?.[1] ?? "the aws CLI failed";
+}
+
+/**
+ * One host for a machine that has none, so its Check has somewhere to send a typecheck: a cloud host this same person's
+ * account runs (listDevices returns no one else's). Nobody is watching, so it does less than a move's adoption: the host
+ * must be running already and its SSH already open, and nothing is started, rebooted or opened to get in. With no AWS
+ * access here it stops and says so. `why` is what a stop shows; a machine with any host registered is left as it is.
+ */
+export async function adoptForCheck(log: (line: string) => void, deps: CheckAdoptDeps = checkDeps): Promise<{ adopted?: { machine: string; host: string }; why?: string }> {
+  if (deps.registered().length) return {};
+  const self = deps.self();
+  let devices: HostDeviceRow[];
+  try {
+    devices = await deps.devices();
+  } catch {
+    return { why: "your machines could not be listed" };
+  }
+  const cands = devices.filter((d) => d.device_id !== self && d.cloud_host?.provider === "aws" && d.cloud_host.state === "running" && !d.reserved_for?.trim());
+  if (!cands.length) return { why: "none of your other machines is a running AWS host open to any work" };
+  const whys: string[] = [];
+  for (const d of cands) {
+    const { instance_id: id, region } = d.cloud_host!;
+    const name = d.label ?? id;
+    try {
+      const key = deps.key();
+      const host: CloudHost = { id, provider: "aws", region: region ?? "us-west-2", platform: "linux", user: "ubuntu", keyPath: key.path, deviceId: d.device_id };
+      const now = deps.look(host);
+      const no = now.state === "missing" ? "is not in the AWS account this machine reaches" : now.state !== "running" ? `is ${now.state}` : now.mac ? "is a Mac" : !now.sshOpen ? "does not admit SSH from here" : null;
+      if (no) { whys.push(`${name} ${no}`); continue; }
+      deps.grant(host, key.pub);
+      await adoptHostForDevice(d.device_id, log, { ...deps, devices: async () => devices, up: (h, p, ph, o) => deps.up(h, p, ph, { ...o, reboot: false }) });
+      return { adopted: { machine: devices.find((x) => x.device_id === self)?.label ?? os.hostname(), host: `${name} (${id})` } };
+    } catch (err) {
+      if (err instanceof AwsCliFailed) return { why: `this machine has no AWS access to add one (${awsWhy(err.message)})` };
+      whys.push(`${name} did not let this machine in`);
+    }
+  }
+  return { why: whys.join(", ") };
 }

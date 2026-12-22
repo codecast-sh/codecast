@@ -788,7 +788,11 @@ In time means 20 minutes for one project and 25 for all of them, since they are
 asked in turn: the ones the 25 run out for go to a host unasked, unless a
 watcher here already has their answer. The watcher here whose pass outlived the
 wait is then stopped, unless that pass ended meanwhile or someone else asked for
-it. Hosts share one 20-minute budget per ask. With no verdict anywhere,
+it. A machine with no host registered first registers one (`adoptForCheck`):
+another machine of the same person, never a teammate's, that is a running AWS
+host with its SSH already open. Nothing is started, rebooted or opened for it,
+the run's output names the machine and the host, and with no AWS access there
+the stop says so. Hosts share one 20-minute budget per ask. With no verdict anywhere,
 flow-check waits a minute and asks again, so a full machine waits for room, and
 a slow pass (exit 75 with `--elsewhere`, 124 without) gets longer to finish,
 rather than ending the run (a watcher that died or a missing tool gets one more
