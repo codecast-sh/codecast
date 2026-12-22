@@ -172,6 +172,54 @@ describe("stable-context at session start", () => {
   }) as typeof fetch;
   const scratch = () => (scratchHome = fs.mkdtempSync(path.join(os.tmpdir(), "stable-cache-")));
 
+  test("identical refreshes and launches leave every published file in place", async () => {
+    const cacheDir = scratch();
+    globalThis.fetch = serve();
+    const opts = { mode: "team" as const, global: false, cwd: "/repo", session: "jx7example", cacheDir };
+    await refreshStableCache(config, opts);
+    await prepareLaunchStableContext(config, opts);
+    const files = () => fs.readdirSync(cacheDir).sort().map(name => [name, fs.statSync(path.join(cacheDir, name)).ino]);
+    const first = files();
+    expect(first).toHaveLength(5);
+    await refreshStableCache(config, opts);
+    await prepareLaunchStableContext(config, opts);
+    expect(files()).toEqual(first);
+  });
+
+  test("a slow launch rename yields to the loop and exposes only complete blocks", async () => {
+    const cacheDir = scratch();
+    const opts = { mode: "team" as const, global: false, cwd: "/repo", session: "jx7example", cacheDir };
+    const file = path.join(cacheDir, "rendered-jx7example.txt");
+    fs.writeFileSync(file, "previous");
+    globalThis.fetch = serve();
+    const rename = fs.promises.rename;
+    const sync = fs.renameSync;
+    const blocking: string[] = [];
+    let during = "";
+    try {
+      fs.renameSync = (from, to) => {
+        if (String(to).startsWith(cacheDir)) blocking.push(path.basename(String(to)));
+        return sync(from, to);
+      };
+      fs.promises.rename = async (from, to) => {
+        if (to === file) {
+          await new Promise<void>(resolve => setTimeout(resolve, 10));
+          during = await fs.promises.readFile(file, "utf8");
+        }
+        return rename(from, to);
+      };
+      await prepareLaunchStableContext(config, opts);
+    } finally {
+      fs.renameSync = sync;
+      fs.promises.rename = rename;
+    }
+    expect(blocking).toEqual([]);
+    expect(during).toBe("previous");
+    expect(fs.readFileSync(file, "utf8")).toContain("Prior work");
+    expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+    expect(fs.readdirSync(cacheDir).some(n => n.endsWith(".tmp"))).toBe(false);
+  });
+
   test("a warm cache renders with no network call, the org filled in for the new session", async () => {
     const cacheDir = scratch();
     globalThis.fetch = serve();
