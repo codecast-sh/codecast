@@ -393,8 +393,8 @@ export const requestAccountSwitch = mutation({
     if (!userId) throw new Error("Authentication failed: invalid token or session");
     const replay = args.request_id !== undefined && await findSessionCommandByRequest(ctx, userId, args.request_id);
     if (replay) return { devices: 1, conversations: 0, unreachable: 0, command_ids: [replay._id], replayed: true };
-    const masks = await poolMasks(ctx, userId, await ctx.db.query("devices").withIndex("by_user_id", (q) => q.eq("user_id", userId)).collect());
-    const wanted = { profile: masks.unName(args.profile), email: masks.unEmail(args.email) };
+    const masks = await poolMasks(ctx, userId);
+    const wanted = { profile: masks.unName(args.profile, args.device_id), email: masks.unEmail(args.email) };
 
     const now = Date.now();
     const reviveWanted = args.continue_blocked !== false;
@@ -424,7 +424,7 @@ export const requestAccountSwitch = mutation({
       const { online: seen, primary: seenPrimary } = await listOnlineDevices(ctx, userId, now);
       const target = args.device_id ? seen.find((d: any) => d.device_id === args.device_id) : seenPrimary;
       const refusal = await spentTargetRefusal(ctx, userId, seen, target, { profile: wanted.profile, email: wanted.email }, now);
-      if (refusal) throw new Error(refusal);
+      if (refusal) throw new Error(masks.text(refusal));
     }
     if (args.dry_run) {
       return {
@@ -786,16 +786,16 @@ export const requestLoginFlow = mutation({
     // a second one over it. (A stale pending row means the daemon died
     // mid-flow; starting over is exactly right.)
     const existing = target.cc_login_flow;
-    const masks = await poolMasks(ctx, userId, [target]);
+    const masks = await poolMasks(ctx, userId);
     if (!args.force && existing?.status === "pending" && now - existing.started_at < LOGIN_FLOW_STALE_MS) {
       return { device_id: target.device_id, email: masks.email(existing.email), already_pending: true };
     }
 
     let email = target.cc_accounts?.active_email;
-    const profile = masks.unName(args.profile);
+    const profile = masks.unName(args.profile, target.device_id);
     if (profile) {
       const row = target.cc_accounts?.profiles.find((p) => p.name === profile);
-      if (!row) throw new Error(`No saved profile "${profile}" on that machine`);
+      if (!row) throw new Error(`No saved profile "${args.profile}" on that machine`);
       email = row.email;
     }
     await ctx.db.patch(target._id, {
@@ -813,7 +813,7 @@ export const requestLoginFlow = mutation({
       created_at: now,
       target_device_id: target.device_id,
     });
-    return { command_id: commandId, device_id: target.device_id, email: masks.email(email), profile: masks.name(profile) };
+    return { command_id: commandId, device_id: target.device_id, email: masks.email(email), profile: masks.name(profile, target.device_id) };
   },
 });
 
@@ -1025,15 +1025,14 @@ export const removeAccountProfile = mutation({
   handler: async (ctx, args) => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!userId) throw new Error("Authentication failed: invalid token or session");
-    if (!isValidProfileName(args.name)) {
-      throw new Error("Profile names: letters/digits/dot/dash/underscore, max 41 chars");
-    }
+    const name = (await poolMasks(ctx, userId)).unName(args.name, args.device_id);
+    if (!isValidProfileName(name)) throw new Error("Profile names: letters/digits/dot/dash/underscore, max 41 chars");
 
     const { online } = await listOnlineDevices(ctx, userId, Date.now());
     const target = online.find((d) => d.device_id === args.device_id);
     if (!target) throw new Error("That device's daemon is offline");
     const accounts = target.cc_accounts;
-    const profile = accounts?.profiles.find((p) => p.name === args.name);
+    const profile = accounts?.profiles.find((p) => p.name === name);
     if (!accounts || !profile) throw new Error(`No saved profile "${args.name}" on that device`);
     if (profile.email && profile.email === accounts.active_email) {
       throw new Error(
@@ -1044,14 +1043,14 @@ export const removeAccountProfile = mutation({
     const commandId = await ctx.db.insert("daemon_commands", {
       user_id: userId,
       command: "switch_account" as const,
-      args: JSON.stringify({ remove: args.name }),
+      args: JSON.stringify({ remove: name }),
       created_at: Date.now(),
       target_device_id: target.device_id,
     });
     await ctx.db.patch(target._id, {
       cc_accounts: {
         ...accounts,
-        profiles: accounts.profiles.filter((p) => p.name !== args.name),
+        profiles: accounts.profiles.filter((p) => p.name !== name),
       },
     });
     return { command_id: commandId, device_id: target.device_id };
@@ -1303,14 +1302,16 @@ async function enqueueMintFlow(
   ctx: { db: any },
   userId: Id<"users">,
   target: Doc<"devices">,
-  profile: string,
+  shown: string,
   opts: { force?: boolean; now: number },
 ): Promise<{ device_id: string; profile: string; email?: string; started_at: number; already_pending?: boolean; command_id?: Id<"daemon_commands"> }> {
+  const masks = await poolMasks(ctx, userId);
+  const profile = masks.unName(shown, target.device_id);
   const row = target.cc_accounts?.profiles.find((p) => p.name === profile);
-  if (!row) throw new Error(`No saved profile "${profile}" on that machine`);
+  if (!row) throw new Error(`No saved profile "${shown}" on that machine`);
   const existing = target.cc_mint_flow;
   if (!opts.force && existing?.profile === profile && existing?.status === "pending" && opts.now - existing.started_at < MINT_FLOW_STALE_MS) {
-    return { device_id: target.device_id, profile: existing.profile ?? profile, email: existing.email, started_at: existing.started_at, already_pending: true };
+    return { device_id: target.device_id, profile: shown, email: masks.email(existing.email), started_at: existing.started_at, already_pending: true };
   }
   const startedAt = Math.max(opts.now, (existing?.started_at ?? 0) + 1);
   await ctx.db.patch(target._id, {
@@ -1323,7 +1324,7 @@ async function enqueueMintFlow(
     created_at: opts.now,
     target_device_id: target.device_id,
   });
-  return { command_id: commandId, device_id: target.device_id, profile, email: row.email, started_at: startedAt };
+  return { command_id: commandId, device_id: target.device_id, profile: shown, email: masks.email(row.email), started_at: startedAt };
 }
 
 async function mintTarget(ctx: { db: any }, userId: Id<"users">, deviceIdArg: string | undefined, now: number): Promise<Doc<"devices">> {
@@ -1409,7 +1410,7 @@ export const removeSetupToken = mutation({
     const commandId = await ctx.db.insert("daemon_commands", {
       user_id: userId,
       command: "switch_account" as const,
-      args: JSON.stringify({ remove_token: args.profile }),
+      args: JSON.stringify({ remove_token: (await poolMasks(ctx, userId)).unName(args.profile, target.device_id) }),
       created_at: now,
       target_device_id: target.device_id,
     });
@@ -2124,12 +2125,10 @@ export const autoSwitchCheck = internalMutation({
         const anchor = [...claudeLimit].sort((a, b) => (b.updated_at ?? 0) - (a.updated_at ?? 0))[0];
         if (newAsk && anchor) {
           // The question leads the body too: the in-app list stores only the
-          // body, the title reaches the phone push alone. It names the
-          // machine's logins, so only its owner gets it; the session's other
-          // parties are told the sessions wait for the owner, with no account named.
-          const masks = await poolMasks(ctx, args.user_id, [primary]);
-          const ask = `Switch to ${masks.name(best.name)}?`;
-          await deliverSessionNotification(ctx, args.user_id, anchor._id, "session_error", ask, `${ask} ${describeDecision(masks.decision(proposal)) ?? "Sessions are parked on a usage limit."}`);
+          // body, the title reaches the phone push alone. It names a login, so only the owner gets it; the others are told it waits.
+          const masks = await poolMasks(ctx, args.user_id);
+          const ask = `Switch to ${masks.name(best.name, primary.device_id)}?`;
+          await deliverSessionNotification(ctx, args.user_id, anchor._id, "session_error", ask, `${ask} ${describeDecision(masks.decision(proposal, primary.device_id)) ?? "Sessions are parked on a usage limit."}`);
           await deliverSessionNotificationToParties(ctx, anchor, "session_error", "Waiting for an account switch", describeDecision(proposal, { owner: false }) ?? "Sessions are parked on a usage limit.", new Set([String(args.user_id)]));
         }
         // The active window's reset can be hours away. Meters move sooner: the
@@ -2561,8 +2560,8 @@ export const listAccountProfiles = query({
     const caps = await spendCapsOf(ctx, userId, now);
     const reads = new PoolReads(ctx);
     reads.knowDevices(userId, ownDevices);
-    const masks = await poolMasks(ctx, userId, ownDevices);
-    for (const d of shown) profilesOf.set(d.device_id, (await poolUsageOverlay(ctx, userId, d.cc_accounts?.profiles ?? [], caps, reads)).map((p) => masks.profile(p)));
+    const masks = await poolMasks(ctx, userId);
+    for (const d of shown) profilesOf.set(d.device_id, (await poolUsageOverlay(ctx, userId, d.cc_accounts?.profiles ?? [], caps, reads)).map((p) => masks.profile(p, d.device_id)));
     return {
       devices: shown
         .map((d) => ({
@@ -2578,11 +2577,11 @@ export const listAccountProfiles = query({
           active_since: d.cc_accounts?.active_since,
           // The profile sessions launch on when a token switch moved the fleet
           // off the keychain login (fleetAccount); absent = the login.
-          launch_profile: masks.name(d.cc_accounts?.launch_profile),
+          launch_profile: masks.name(d.cc_accounts?.launch_profile, d.device_id),
           fleet_store: d.cc_accounts?.fleet_store,
-          login_flow: d.cc_login_flow ? { ...d.cc_login_flow, ...(d.cc_login_flow.email ? { email: masks.email(d.cc_login_flow.email) } : {}), ...(d.cc_login_flow.profile ? { profile: masks.name(d.cc_login_flow.profile) } : {}) } : d.cc_login_flow,
+          login_flow: masks.flow(d.cc_login_flow, d.device_id),
           session_tokens: true,
-          mint_flow: d.cc_mint_flow,
+          mint_flow: masks.flow(d.cc_mint_flow, d.device_id),
           provider_key_pubkey: d.provider_key_pubkey,
           profiles: profilesOf.get(d.device_id) ?? [],
           codex_accounts: d.codex_accounts ?? legacyCodexAccounts(d.codex_usage),
@@ -2592,12 +2591,12 @@ export const listAccountProfiles = query({
           auto_switch_state: d.cc_auto_switch_state
             ? {
                 last_action_at: d.cc_auto_switch_state.last_action_at,
-                last_action: d.cc_auto_switch_state.last_action,
+                last_action: masks.text(d.cc_auto_switch_state.last_action),
                 exhausted_at: d.cc_auto_switch_state.exhausted_at,
                 // Why the account moved (or should move) — the park card and
                 // the settings page read this instead of guessing from the
                 // action string.
-                last_decision: masks.decision(d.cc_auto_switch_state.last_decision),
+                last_decision: masks.decision(d.cc_auto_switch_state.last_decision, d.device_id),
               }
             : undefined,
         })),

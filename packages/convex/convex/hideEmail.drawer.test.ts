@@ -117,7 +117,7 @@ describe("two sharers who hide, both unnamed", () => {
     expect(new Set(pooled.map((p: any) => p.name)).size).toBe(2);
     expect(textOf(answer)).not.toMatch(/mia\.cole|ned\.park/i);
     const real: string[] = await w.t.run(async (ctx) => {
-      const masks = await poolMasks(ctx as any, w.max as any, [(await ctx.db.query("devices").first()) as any]);
+      const masks = await poolMasks(ctx as any, w.max as any);
       return pooled.map((p: any) => masks.unEmail(p.email));
     });
     expect(real.sort()).toEqual([MIA, NED].sort());

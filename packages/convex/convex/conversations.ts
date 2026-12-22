@@ -96,6 +96,7 @@ import { scheduleLiveActivityRefresh } from "./lib/liveActivityRefresh";
 import { nestParentIdOf, subagentLinkFields } from "./ccAccountsShared";
 import { isSessionOwner, ownerRowsForUser, ownPeerByItsSpawnersHuman, sessionOwnerRow, teamOwnerRowsForUser } from "./sessionOwners";
 import { isTeamOwnedConversation, overlayViewerTriage, recordViewerTriage, refuseHidingTeamSession } from "./lib/viewerTriage";
+import { ownerPinOverlay, poolMasksOnce } from "./lib/poolLogins";
 import { findMemberByName, inboxNamer, personNameFor, personNamer, withCtx, type MemoGet } from "./lib/personNaming";
 import { inboxMemoGet, inboxOwnersOf, ownersModelOnMemo, userMembershipsMemo, withInboxOwners } from "./lib/inboxOwners";
 import { CHILDREN_HORIZON, nestedOnParentCard, parentOwnedChildFields, sentOnParentCard, withAdoptedChildren } from "./lib/ownedChildRows";
@@ -2105,6 +2106,7 @@ export const getConversation = query({
 
     return sanitizeConvexObjectKeys({
       ...conversationForAccess(conversation, accessLevel, authUserId),
+      ...(await ownerPinOverlay(ctx, conversation, authUserId)),
       ...(await publicPreviewFields(ctx, conversation, accessLevel)),
       title,
       messages: sortedMessages,
@@ -2630,7 +2632,7 @@ export const getConversationWithMeta = query({
     const {
       available_skills: _convSkills,
       ...conversationLight
-    } = { ...conversationForAccess(conversation, access, authUserId), ...(await publicPreviewFields(ctx, conversation, access)) };
+    } = { ...conversationForAccess(conversation, access, authUserId), ...(await ownerPinOverlay(ctx, conversation, authUserId)), ...(await publicPreviewFields(ctx, conversation, access)) };
     if (args.strip_volatile) {
       for (const k of ["updated_at", "message_count", "last_message_at", "last_metrics_at", "last_active_at", "last_heartbeat"]) {
         delete (conversationLight as any)[k];
@@ -3683,6 +3685,7 @@ export const getConversationPublic = query({
       access_level: accessLevel,
       conversation: {
         ...conversationForAccess(conversation, accessLevel, authUserId),
+        ...(await ownerPinOverlay(ctx, conversation, authUserId)),
         ...(await publicPreviewFields(ctx, conversation, accessLevel)),
         title,
         messages: sortedMessages,
@@ -8614,7 +8617,7 @@ export async function stampInboxViewerFields(
   if (conv.codex_profile && conv.user_id.toString() === viewerId.toString()) Object.assign(row, { codex_profile: conv.codex_profile, codex_profile_model: conv.codex_profile_model ?? null });
   if (conv.opencode_profile && conv.user_id.toString() === viewerId.toString()) Object.assign(row, { opencode_profile: conv.opencode_profile, opencode_profile_model: conv.opencode_profile_model ?? null });
   // The Claude account a session is pinned to (its setup-token) and the Codex account its process is signed in as (null when it never recorded one, which is not the machine's current login). A profile is often named for the login's address, so only the session's own person gets them, explicitly null so a cleared pin clears in an open tab.
-  if (conv.user_id.toString() === viewerId.toString()) Object.assign(row, { cc_account: conv.cc_account ?? null, codex_account: conv.codex_account ?? null });
+  if (conv.user_id.toString() === viewerId.toString()) Object.assign(row, { cc_account: conv.cc_account ? (await poolMasksOnce(getDoc, viewerId)).account(conv.cc_account) : null, codex_account: conv.codex_account ?? null });
   // A team session (the team owns it): this viewer's own triage replaces the
   // row's stamps, and the row says so.
   row.team_session = !!myOwnerRow?.team_id;

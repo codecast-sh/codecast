@@ -64,8 +64,8 @@ export const ALLOWED = new Map<string, Allowed>([
   ["accountSwitch.ts:autoSwitchCheck", account(20)],
   ["accountSwitch.ts:codexResetCreditOffer", account(2)],
   ["accountSwitch.ts:completeLoginFlow", account(2)],
-  ["accountSwitch.ts:enqueueMintFlow", account(3)],
-  ["accountSwitch.ts:listAccountProfiles", account(5)], // each read through the viewer's PoolMasks: a pooled copy whose sharer hides the login reads as their name,
+  ["accountSwitch.ts:enqueueMintFlow", account(5)],
+  ["accountSwitch.ts:listAccountProfiles", account(2)], // each read through the viewer's PoolMasks: a pooled copy whose sharer hides the login reads as their name,
   ["accountSwitch.ts:recordManualRecovery", account(3)],
   ["accountSwitch.ts:recoveryDecision", account(4)],
   ["accountSwitch.ts:removeAccountProfile", account(3)],
@@ -234,8 +234,8 @@ export const ALLOWED = new Map<string, Allowed>([
   ["lib/personWait.ts:nameOf", name(1)],
   ["lib/personalShares.ts:ensurePersonalShares", account(1)],
   ["lib/personalShares.ts:ownTokenEmails", account(2)],
-  ["lib/poolLogins.ts:(top level)", account(7)], // the masking itself: a pooled copy's login and profile name in, the sharer's name out
-  ["lib/poolLogins.ts:poolMasks", account(5)], // reads the pooled copies of a viewer's machines and asks loginFor which logins the viewer may not read
+  ["lib/poolLogins.ts:(top level)", account(12)], // the masking itself: a pooled copy's login and profile name in, the sharer's name out
+  ["lib/poolLogins.ts:poolMasks", account(11)], // reads the pooled copies of a viewer's machines and asks loginFor which logins the viewer may not read
   ["lib/recoveryPass.ts:recoveryTurns", account(3)], // kept on the owner's own recovery_passes row, which no query returns
   ["lib/replayWrites.ts:namesSomeone", tracked(1)],
   ["lib/roleRouteUp.ts:roleCardOf", row(2, "lists of project and plan rows")],
@@ -392,7 +392,7 @@ export const ALLOWED = new Map<string, Allowed>([
   ["teamHosts.ts:listTeamHostsFor", split(other(3, "the Claude login on a machine's fleet row: a flag for everyone, the address only to its own person and, for a pooled copy whose sharer hides the login, as their name"), named(1))],
   ["teamHosts.ts:memberGitIdentity", self(1)],
   ["teamHosts.ts:performJoinTeamHost", other(1, "the part before the @ names the Linux user for a person who shows their address, never for one who hides it")],
-  ["teamHosts.ts:poolAccountsOf", account(2)],
+  ["teamHosts.ts:poolAccountsOf", account(1)],
   ["teamHosts.ts:poolExpected", account(2)],
   ["teamSuggestions.ts:personName", name(1)],
   ["teams.ts:addTeamMember", match(2)],

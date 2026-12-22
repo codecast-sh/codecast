@@ -37,6 +37,7 @@ import { dayStartUtc } from "./lib/userSend";
 import { isCiReservation } from "@codecast/shared/contracts";
 import { Share } from "./lib/personalShares";
 import { loginFor, namerFor } from "./lib/personNaming";
+import { poolMasks } from "./lib/poolLogins";
 
 type Ctx = { db: any };
 
@@ -46,7 +47,6 @@ export const POOL_DEVICE_STALE_MS = 30 * 24 * 60 * 60 * 1000;
 export const POOL_SPLIT_DAYS = 7;
 /** A holder unseen this long stops sealing; another of the owner's machines with the token takes over. */
 export const SEALER_STALE_MS = 3 * 24 * 60 * 60 * 1000;
-
 
 /** The profile name a pool copy takes on a teammate's machine. The daemon
  *  suffixes it when the name is already taken there. */
@@ -721,10 +721,10 @@ export const listPool = query({
       }
       return names.get(key)!;
     };
-    const namer = namerFor(ctx, userId);
+    const [namer, masks] = [namerFor(ctx, userId), await poolMasks(ctx, userId)];
     const rowFor = async (share: Share, memberIds: Set<string>) => {
       const sharer = await ctx.db.get(share.user_id);
-      const login = await loginFor(namer, share.email, sharer); // a hider's own address is named by them, not shown
+      const login = masks.shareLabel(share._id) ?? share.email; // a hider's own address is named by them, not shown
       const holder = holderProfile(await holderDevice(ctx, share), share.email);
       const copies = await ctx.db.query("account_pool_copies").withIndex("by_share", (q: any) => q.eq("share_id", share._id)).collect();
       const days = await ctx.db
@@ -752,7 +752,7 @@ export const listPool = query({
         // Personal rows: the machines it is narrowed to, or null for all of them.
         device_ids: share.device_ids ?? null,
         holder_device_id: share.holder_device_id,
-        profile_name: holder?.name ? await loginFor(namer, holder.name, sharer) : null,
+        profile_name: holder?.name ? (await loginFor(namer, holder.name, sharer)) === holder.name ? holder.name : login : null,
         tier: holder?.tier ?? null,
         subscription: holder?.subscription ?? null,
         usage: holder?.usage ?? null,
