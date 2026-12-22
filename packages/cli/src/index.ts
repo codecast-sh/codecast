@@ -4474,10 +4474,10 @@ accountsCmd
       await verifyActiveIdentity();
       const meta = saveProfile(name);
       console.log(`${c.green}✓${c.reset} saved ${c.cyan}${name}${c.reset} (${meta.email ?? "unknown email"})`);
-      // Any usage reading makes the usage-limits guidance worth having. It is
-      // the user's to turn on, so offer it rather than install it.
-      const offer = await (await import("./limitsOffer.js")).limitsGuidanceOffer(readConfig());
-      if (offer) console.log(`${c.dim}  ${offer}${c.reset}`);
+      // A saved account is a usage reading, so the usage-limits guidance is worth
+      // having. It is the user's to turn on, so offer it rather than install it.
+      const tip = (await import("./limitsTip.js")).limitsGuidanceTip(readConfig());
+      if (tip) console.log(`${c.dim}  ${tip}${c.reset}`);
     } catch (err) {
       console.error(err instanceof CcAccountError ? err.message : String(err));
       process.exit(1);

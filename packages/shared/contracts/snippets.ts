@@ -1191,7 +1191,7 @@ export const LIMITS_SNIPPET_END = "<!-- /codecast-limits -->";
 export const LIMITS_SNIPPET = `
 ## Usage limits
 
-A usage limit stops one account, not the task: \`cast usage --all\` shows the Claude pool's headroom. With recovery on, codecast continues parked sessions itself (auto-switch to the roomiest account, or resume at reset); with it off, the default, they wait. So never wind down or stop near a limit, even when Claude Code asks you to checkpoint: you park and come back. A subagent or workflow agent that returns a limit error stopped on the account, not its task: run that work again. Sessions you lead never wait for a reset while a Claude account has headroom: \`cast accounts use <target> --continue --yes --include-subagents\`, from any machine, moves every parked session onto it, workers included, and running ones are unaffected. Wait only when \`cast usage --all\` shows every Claude account spent. Before a batch of workers, read \`cast usage --all --json\` and start them where there is room (\`cast spawn --agent <type>\` or \`--account <name>\`), counting the nearest reset. An \`unknown\` reading is neither spent nor unlimited. A one-line \`cast state\` is welcome, stopping is not.
+A usage limit stops one account, not the task: \`cast usage --all\` shows the Claude pool's headroom. With recovery on, codecast continues parked sessions itself (auto-switch to the roomiest account, or resume at reset); with it off, the default, they wait. So never wind down or stop near a limit, even when Claude Code asks you to checkpoint: you park and come back. A subagent or workflow agent that returns a limit error did not finish: run that work again. Sessions you lead never wait for a reset while a Claude account has headroom: \`cast accounts use <target> --continue --yes --include-subagents\`, from any machine, moves every parked session and worker onto it; running ones are unaffected. Before a batch, check \`cast usage --all --json\` and put workers on the account or agent with room; \`unknown\` is not spent. A one-line \`cast state\` is welcome.
 ${LIMITS_SNIPPET_END}
 `;
 
@@ -1609,8 +1609,8 @@ export const SNIPPET_CATALOG: SnippetDescriptor[] = [
       "continues limit-parked sessions itself, either when the window resets or, with auto-switch, " +
       "on the saved account with the most headroom. So an agent finishes its step and keeps " +
       "working rather than winding down when Claude Code warns that a limit is near. Adds " +
-      "`cast usage` for the windows and reset times a lead agent reads before a batch of workers. Offered once a machine has any usage reading: " +
-      "a saved Claude or Codex account, a provider profile with a usage reader, or a registered usage source.",
+      "`cast usage` for the windows and reset times a lead agent checks before a batch of workers. Never turned on for you: saving a Claude account, " +
+      "a usage key or a usage source prints a one-line tip to turn it on, until you have turned the section on or off.",
     writesTo: "CLAUDE.md — a ## Usage limits section",
     shipped: "2026-08-17",
     enabledKey: "limits_enabled",
@@ -1880,9 +1880,8 @@ export function guideTopics(): SnippetDescriptor[] {
  * moment a Pinterest setup run needed a new account's email and password, 0 of
  * 10 Opus 5.5 replies without it asked through a card and 7 of 10 with it did;
  * replies offering to generate the password themselves went from 3 to 10.
- * 38.9k: two planning sentences in Usage limits. No eval has graded them yet: run ./evals check guidance.
  */
-export const GUIDANCE_MAX_CHARS = 38_900;
+export const GUIDANCE_MAX_CHARS = 38_600;
 /** Each section body's budget, so detail stays in the reference `cast guide` serves. */
 export const GUIDANCE_SECTION_MAX_CHARS = 4_000;
 

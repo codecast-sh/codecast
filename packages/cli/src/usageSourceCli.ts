@@ -7,6 +7,7 @@
 import * as fs from "fs";
 import { collectClaudeProviderProfileDirs } from "./claudeProfileInventory.js";
 import { promptHiddenSecret } from "./hiddenSecret.js";
+import { limitsGuidanceTip } from "./limitsTip.js";
 import { UsageKeyError } from "./usageKeyCli.js";
 import { isUsageKey, listUsageKeys } from "./usageKeys.js";
 import { checkUsageSourceUrl } from "./usageSourceUrl.js";
@@ -22,6 +23,8 @@ export interface SourceCliDeps {
   /** The first line of a key file. Throws a UsageKeyError that names no content. */
   readKeyFile: (file: string) => string;
   log: (line: string) => void;
+  /** The one-line offer of the limits guidance, or null (limitsTip.ts). */
+  tip?: () => string | null;
 }
 
 const MAX_KEY_FILE_BYTES = 4096;
@@ -38,6 +41,7 @@ export const defaultSourceCliDeps: SourceCliDeps = {
     }
   },
   log: (line) => console.log(line),
+  tip: () => limitsGuidanceTip(),
 };
 
 export interface SourceAddOptions {
@@ -77,6 +81,8 @@ export async function runSourceAdd(name: string, url: string, opts: SourceAddOpt
   deps.log(notRead
     ? `Saved the usage source ${name}${key ? " with its key" : ""}, but it is not read: ${notRead.reason}.`
     : `Saved the usage source ${name}${key ? " with its key" : ""}. The daemon reads it on its next poll (every few minutes).`);
+  const tip = notRead ? null : deps.tip?.();
+  if (tip) deps.log(tip);
 }
 
 export async function runSourceRm(name: string, deps: SourceCliDeps): Promise<void> {
