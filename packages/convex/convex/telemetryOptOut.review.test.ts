@@ -1,7 +1,9 @@
 // The review of the opt-out's stored-data delete (lib/optOutPurge.ts, lib/optOutGroups.ts, lib/optOutMoments.ts and the
 // import door in lib/replayWrites.ts): each case fails without its fix.
 import { afterEach, describe, expect, test } from "bun:test";
-import { internal } from "./_generated/api";
+import { api, internal } from "./_generated/api";
+import { scopeTallies } from "./lib/replayTallies";
+import { storedCore } from "./lib/replayReads";
 import { dropOptedOutReplay, REPLAYS_NEW_PER_HOUR } from "./lib/replayWrites";
 import { takeFromWindow } from "./ipRateLimit";
 import { GROUP_USERS_MAX } from "./lib/groupWrite";
@@ -112,15 +114,25 @@ describe("the stub", () => {
     expect((await w.rows()).map((r) => [r.external_id, r.opted_out_at !== undefined, r.started_at])).toEqual([["old", true, at]]);
   });
 
-  test("the reads that skip stubs go by an index that holds none, so a purge's stubs are never walked", async () => {
+  test("each reader that skips stubs sees past a pile of them: the tally start, the tally scan, the stored range and the removal preview", async () => {
     const w = await world();
     const mine = await w.sourceOf(w.loud);
+    const base = { workspace: "opted-out", source_id: mine.id, provider: "sdk" as const, opted_out_at: 1, counts: { clicks: 0, errors: 0, failed_requests: 0 }, group_ids: [], chunk_keys: [], created_at: 1, updated_at: 1 };
+    // More stubs than the preview takes (1001), half of them older than any live recording and half newer.
     await w.t.run(async (ctx) => {
-      for (let i = 0; i < 30; i++) await ctx.db.insert("replays", { workspace: "opted-out", source_id: mine.id, short_id: `rp-${i}`, provider: "sdk", external_id: `s${i}`, started_at: 10_000 + i, opted_out_at: 1, counts: { clicks: 0, errors: 0, failed_requests: 0 }, group_ids: [], chunk_keys: [], created_at: 1, updated_at: 1 });
-      await ctx.db.insert("replays", { workspace: `user:${w.loud}`, source_id: mine.id, short_id: "rp-live", provider: "sdk", external_id: "live", started_at: 5, counts: { clicks: 0, errors: 0, failed_requests: 0 }, group_ids: [], chunk_keys: [], created_at: 1, updated_at: 1 });
+      for (let i = 0; i < 1100; i++) await ctx.db.insert("replays", { ...base, short_id: `rp-s${i}`, external_id: `s${i}`, started_at: i < 550 ? 1 + i : Date.now() + 1_000_000 + i });
     });
-    const live = await w.t.run(async (ctx) => await ctx.db.query("replays").withIndex("by_source_live", (q) => q.eq("source_id", mine.id).eq("opted_out_at", undefined)).collect());
-    expect(live.map((r) => r.external_id)).toEqual(["live"]);
+    const scope = `user:${w.loud}`;
+    // Only stubs: the source holds no recording, so its tallies are whole already (scopeTallies) and its first recording starts them (startTalliesIfEmpty).
+    expect(await w.t.run(async (ctx) => await scopeTallies(ctx as any, scope, mine.id))).toEqual([]);
+    expect((await w.t.run(async (ctx) => await ctx.db.get(mine.id)))!.replay_tally_at).toBeUndefined();
+    await w.manifest(mine.key, "live", { id: w.loud });
+    expect((await w.t.run(async (ctx) => await ctx.db.get(mine.id)))!.replay_tally_at).toBeDefined();
+    const live = (await w.rows()).find((r) => r.external_id === "live")!;
+    const stored = await w.t.run(async (ctx) => await storedCore(ctx as any, scope, mine.id));
+    expect([stored.oldest_at, stored.newest_at]).toEqual([live.started_at, live.started_at]);
+    const preview = await w.as(w.loud).query(api.ingest.removeSourcePreview, { workspace: "personal", source: "web" } as any);
+    expect(preview.replays).toEqual({ n: 1, capped: false });
   });
 });
 
