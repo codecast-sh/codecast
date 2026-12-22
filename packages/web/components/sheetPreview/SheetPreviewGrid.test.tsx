@@ -44,6 +44,20 @@ describe("SheetPreviewGrid", () => {
     expect(out.match(/<a /g)?.length).toBe(1);
   });
 
+  test("the letter of a frozen column is drawn over the letters that scroll under it", async () => {
+    const css = await Bun.file(new URL("./sheetPreview.css", import.meta.url)).text();
+    // The rules that match a cell with these classes, in the order the browser weighs them: more classes first, then the later one.
+    const layer = (...classes: string[]) => {
+      const rules = [...css.matchAll(/^\.sheet-preview-table (\.[\w.-]+) \{[^}]*z-index: (\d+)/gm)].map((m) => ({ names: m[1].slice(1).split("."), z: Number(m[2]) }));
+      return rules.filter((r) => r.names.every((n) => classes.includes(n))).reduce((won, r) => (r.names.length >= won.names.length ? r : won), { names: [] as string[], z: 0 }).z;
+    };
+    expect(layer("sp-head", "sp-frozen-col")).toBeGreaterThan(layer("sp-head"));
+    expect(layer("sp-head")).toBeGreaterThan(layer("sp-frozen-col"));
+    expect(layer("sp-frozen-row", "sp-frozen-col")).toBeGreaterThan(layer("sp-frozen-row"));
+    // The grid puts both classes on such a letter.
+    expect(html(tab({ frozen: { rows: 0, cols: 1 } }))).toContain('class="sp-head sp-frozen-col');
+  });
+
   test("the file's frozen header row and its cell styles are drawn", () => {
     const out = html(tab({ frozen: { rows: 1, cols: 1 }, looks: [{ b: true, al: "center" }], lookRows: [Uint16Array.of(1, 0)] }));
     expect(out).toContain("sp-frozen-row");

@@ -168,6 +168,22 @@ describe("delimited files", () => {
     expect(marked.tabs[0].totalRows).toBe(2);
   });
 
+  test("a header line is bold, and stands against the right edge over a column of numbers", async () => {
+    const tabOf = async (text: string) => (await parseSheetPreview(enc(text), "a.csv")).tabs[0];
+    const looksOf = async (text: string) => {
+      const tab = await tabOf(text);
+      return tab.lookRows && Array.from(tab.lookRows[0]!, (k) => tab.looks![k - 1]);
+    };
+    const [text, number] = [{ b: true }, { b: true, al: "right" }];
+    expect(await looksOf("name,total,rate,mixed,empty\nAnn,1200,5%,7,\nBob,,6%,n/a,\nCy,$3.50,7%,x,\n")).toEqual([text, number, number, text, text]);
+    // Only the header line has a look: the rows under it are the file's own.
+    expect((await tabOf("name,total\nAnn,1\n")).lookRows!.length).toBe(1);
+    // A first line that holds a number is data, and so is a file's only line.
+    expect(await looksOf("Ann,12\nBob,13\n")).toBeUndefined();
+    expect(await looksOf("name,total\n")).toBeUndefined();
+    expect(await looksOf(",\n1,2\n")).toBeUndefined();
+  });
+
   test("a formula in a csv is text, and leading zeros stay", async () => {
     expect(await rowsOf(enc("id,x\n00123,=1+1\n"), "a.csv")).toEqual([["id", "x"], ["00123", "=1+1"]]);
   });

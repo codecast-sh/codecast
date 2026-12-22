@@ -7,6 +7,7 @@ import { detectSeparator, parseDelimited, type CellStyle, type DelimitedCap } fr
 import { SheetFileError } from "../sheets/importFile";
 import { readXlsxPreview } from "../sheets/xlsxPreview";
 import { isWorkbookName } from "./kind";
+import { isNumberText } from "./numberText";
 import {
   SHEET_PREVIEW_MAX_CELL_CHARS,
   SHEET_PREVIEW_MAX_CELLS,
@@ -67,6 +68,21 @@ export function decodeDelimited(bytes: Uint8Array): string {
 
 const clip = (v: string) => (v.length > SHEET_PREVIEW_MAX_CELL_CHARS ? v.slice(0, SHEET_PREVIEW_MAX_CELL_CHARS) : v);
 
+/** How many rows are read to tell what a column holds. */
+const HEADER_SAMPLE = 200;
+
+/** The header line of a data file as a sheet would show one: bold, and over a column of numbers against the right edge as they are. A first line that holds a number is data. */
+function headerLooks(rows: string[][]): Pick<SheetPreviewTab, "looks" | "lookRows"> {
+  const head = rows[0];
+  if (!head.some(Boolean) || head.some(isNumberText)) return {};
+  const sample = rows.slice(1, 1 + HEADER_SAMPLE);
+  const overNumbers = head.map((_, c) => {
+    const filled = sample.map((r) => r[c]).filter(Boolean);
+    return filled.length > 0 && filled.filter(isNumberText).length * 2 > filled.length;
+  });
+  return { looks: [{ b: true }, { b: true, al: "right" }], lookRows: [Uint16Array.from(overNumbers, (n) => (n ? 2 : 1))] };
+}
+
 function delimitedTab(name: string, bytes: Uint8Array): SheetPreviewTab {
   const text = decodeDelimited(bytes);
   const { sep, start } = detectSeparator(text);
@@ -78,7 +94,7 @@ function delimitedTab(name: string, bytes: Uint8Array): SheetPreviewTab {
   while (grid.length && grid[grid.length - 1].every((c) => c === "")) grid.pop();
   const rows = grid.map((r) => r.map(clip));
   // The first line of a data file is its header: it stays put while the rest scrolls.
-  return { name: name.replace(/\.[^.]+$/, "") || "Sheet", rows, totalRows: Math.max(stats.rows, rows.length), totalCols: stats.cols, ...(rows.length > 1 ? { frozen: { rows: 1, cols: 0 } } : {}) };
+  return { name: name.replace(/\.[^.]+$/, "") || "Sheet", rows, totalRows: Math.max(stats.rows, rows.length), totalCols: stats.cols, ...(rows.length > 1 ? { frozen: { rows: 1, cols: 0 }, ...headerLooks(rows) } : {}) };
 }
 
 /** Reads a spreadsheet file into preview tabs. Rejects with a SheetFileError for a file it declines. */
