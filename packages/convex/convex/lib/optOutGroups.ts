@@ -86,7 +86,9 @@ async function theirsAlone(ctx: Ctx, group: Doc<"event_groups">, userId: Id<"use
   if (samples.length !== live.count || samples.some((s) => s.user?.id !== String(userId))) return { proof: null, reads };
   const aliases: Doc<"event_group_users">[] = await ctx.db.query("event_group_users").withIndex("by_group_user", (q: any) => q.eq("group_id", group._id)).take(ALIASES_READ + 1);
   reads += aliases.length;
-  if (aliases.length > ALIASES_READ || aliases.some((a) => !keys.has(a.user_key))) return { proof: null, reads };
+  // The keys of the samples read here, not only of the page's: a page boundary can split a group's samples that carry different names.
+  const theirs = new Set([...keys, ...samples.flatMap((s) => userKeys(s.user))]);
+  if (aliases.length > ALIASES_READ || aliases.some((a) => !theirs.has(a.user_key))) return { proof: null, reads };
   const events: Doc<"external_events">[] = await ctx.db
     .query("external_events")
     .withIndex("by_source_created", (q: any) => q.eq("source_id", group.source_id).gte("created_at", group.first_seen - HOUR_MS).lte("created_at", group.updated_at + HOUR_MS))
