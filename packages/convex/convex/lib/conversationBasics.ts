@@ -10,6 +10,7 @@
 import type { Id } from "../_generated/dataModel";
 import type { AccessLevel } from "../privacy";
 import { personNameForAccess, publicPersonLabel, publicTranscriptMessages } from "../sendAttribution";
+import { personNamer, type Namer } from "./personNaming";
 
 export { NEUTRAL_PERSON, personNameForAccess, publicPersonLabel, publicPersonName, publicPreviewFields, publicTranscriptMessages, publicTranscriptOf, publicTranscriptText } from "../sendAttribution";
 
@@ -40,13 +41,17 @@ export function isNonEmptyMessage(m: MessageLike): boolean {
 /** The session author as the viewer may see them. A share-link viewer gets the
  *  name the person chose to show and the avatar, never the email or its local
  *  part. */
-export function conversationAuthorForAccess(
-  user: { name?: string | null; email?: string | null; github_username?: string | null; image?: string | null; github_avatar_url?: string | null } | null,
+export async function conversationAuthorForAccess(
+  user: { _id?: unknown; name?: string | null; email?: string | null; github_username?: string | null; hide_email?: boolean | null; image?: string | null; github_avatar_url?: string | null } | null,
   access: AccessLevel,
+  namer: Namer,
 ) {
   if (!user) return null;
   const avatar_url = user.image || user.github_avatar_url || null;
-  if (access === "owner" || access === "team") return { name: user.name, email: user.email, avatar_url };
+  if (access === "owner" || access === "team") {
+    // owner or team access is on the conversation, so the namer proves this reader shares a team with its author
+    return { name: await namer.name(user), email: await namer.address(user), avatar_url };
+  }
   return { name: publicPersonLabel(user), avatar_url };
 }
 
@@ -67,6 +72,7 @@ export async function attachSenderIdentities<T extends TranscriptMessage>(
   conversation: { _id: Id<"conversations">; user_id: Id<"users">; team_id?: Id<"teams"> | null },
   allMessages: T[],
   access: AccessLevel,
+  viewerId?: unknown,
 ): Promise<T[]> {
   const ownerUserId = conversation.user_id;
   const messages = await publicTranscriptMessages(ctx, conversation, access, allMessages);
@@ -77,9 +83,10 @@ export async function attachSenderIdentities<T extends TranscriptMessage>(
     }
   }
   const senders = new Map<string, { name: string; avatar_url: string | null }>();
+  const namer = personNamer(ctx, viewerId);
   for (const id of senderIds) {
     const u = await ctx.db.get(id as Id<"users">);
-    if (u) senders.set(id, { name: personNameForAccess(u, access), avatar_url: u.image || u.github_avatar_url || null });
+    if (u) senders.set(id, { name: await personNameForAccess(u, access, namer), avatar_url: u.image || u.github_avatar_url || null });
   }
   return messages.map((m) => {
     const sender = m.from_user_id ? senders.get(m.from_user_id.toString()) : undefined;

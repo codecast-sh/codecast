@@ -12,12 +12,13 @@
 // teammate as before: a name, then their GitHub username, then the address, then
 // "Teammate". The part before the @ is never built.
 //
-// State of the rollout: the setting is stored and this helper honors it. Most
-// queries do not go through it yet (they still read the address off the row, and
-// each is listed in `emailLeaks.guard.test.ts`), so the setting has no effect on
-// them until the surfaces follow in the next PR. Matching on an email (invites,
-// work-domain join, Slack, decision audiences) stays on the server and reads the
-// row directly; this is for what a query RETURNS.
+// Every query that returns or stores a person's name or address goes through this
+// file (`emailLeaks.guard.test.ts` fails on one that does not). Matching on an
+// email (invites, work-domain join, Slack, decision audiences) stays on the
+// server and reads the row directly; this is for what a query RETURNS or STORES.
+// A label written onto a row (a notification title, a comment's author) is named
+// for no viewer (`personNameFor(user, null)`): it is read later by people nobody
+// has proved yet, so it never holds an address.
 
 type PersonRow = {
   _id?: unknown;
@@ -138,3 +139,130 @@ export async function adminPageViewer(
   if (!membership) return { userId };
   return { userId, proof: makeProof(userId, await rosterOf(ctx, teamId), membership.role === "admin") };
 }
+
+export type Namer = {
+  /** The person's name for this reader, an address included only as `emailFor` allows. */
+  name(person: PersonRow): Promise<string>;
+  /** The person's address for this reader, or null. */
+  address(person: PersonRow): Promise<string | null>;
+  /** The viewer to hand to `emailFor` / `personNameFor` for this person. */
+  viewer(person: PersonRow): Promise<EmailViewer>;
+};
+
+async function teamIdsOf(ctx: { db: any }, userId: unknown): Promise<Set<string>> {
+  const rows = await ctx.db.query("team_memberships").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
+  return new Set(rows.map((m: any) => String(m.team_id)));
+}
+
+/** A reader for a query that names people it has not tied to one team: each
+ *  person is proved on a team with the reader (the reader's teams are read once,
+ *  each person's once, and the answers are kept for the call). A reader with no
+ *  id shares a team with nobody. A person who shows a name or a GitHub username
+ *  needs no proof to be named, so that case reads nothing. */
+export function personNamer(ctx: { db: any }, userId: unknown): Namer {
+  let mine: Promise<Set<string>> | undefined;
+  const shared = new Map<string, Promise<boolean>>();
+  const sharesWith = (person: PersonRow): Promise<boolean> => {
+    const id = person?._id;
+    if (userId == null || id == null) return Promise.resolve(false);
+    const key = String(id);
+    let known = shared.get(key);
+    if (!known) {
+      known = (async () => {
+        mine ??= teamIdsOf(ctx, userId);
+        const [a, b] = await Promise.all([mine, teamIdsOf(ctx, id)]);
+        for (const t of b) if (a.has(t)) return true;
+        return false;
+      })();
+      shared.set(key, known);
+    }
+    return known;
+  };
+  const viewer = async (person: PersonRow): Promise<EmailViewer> => ({ userId, sharesTeam: await sharesWith(person) });
+  return {
+    viewer,
+    async address(person) {
+      if (!person?.email?.trim()) return null;
+      return emailFor(person, isSelf(person, { userId }) ? { userId } : await viewer(person));
+    },
+    async name(person) {
+      const shown = person?.name?.trim() || person?.github_username;
+      return shown || personNameFor(person, person?.email?.trim() ? await viewer(person) : null);
+    },
+  };
+}
+
+const namersByRequest = new WeakMap<object, Map<string, Namer>>();
+
+/** `personNamer`, kept for the request (one per `ctx.db` and reader), so a query that names people in several
+ *  places reads the reader's teams once. */
+export function namerFor(ctx: { db: any }, userId: unknown): Namer {
+  let byReader = namersByRequest.get(ctx.db);
+  if (!byReader) namersByRequest.set(ctx.db, (byReader = new Map()));
+  const key = userId == null ? "" : String(userId);
+  let namer = byReader.get(key);
+  if (!namer) byReader.set(key, (namer = personNamer(ctx, userId)));
+  return namer;
+}
+
+// The namer an inbox recompute names people with, kept in this file so the hot entries load one file for naming.
+// `stampInboxViewerFields` is handed only the memoized `getDoc` of the call, so that function carries the ctx it
+// reads through (`withCtx`), and the namer is kept per function and per viewer. A getDoc that carries no ctx names
+// people as a viewer proved on no team would be named: never by address.
+export type MemoGet = ((id: any) => Promise<any>) & { ctx?: { db: any } };
+
+/** Tag a memoized get with the ctx it reads through. */
+export function withCtx<F extends (id: any) => Promise<any>>(get: F, ctx: { db: any }): F & { ctx: { db: any } } {
+  return Object.assign(get, { ctx });
+}
+
+const namers = new WeakMap<object, Map<string, Namer>>();
+
+/** The namer for this call's reads and this viewer. */
+export function inboxNamer(getDoc: MemoGet, viewerId: unknown): Namer {
+  const byViewer = namers.get(getDoc) ?? new Map<string, Namer>();
+  namers.set(getDoc, byViewer);
+  const key = String(viewerId);
+  let namer = byViewer.get(key);
+  if (!namer) {
+    namer = personNamer(getDoc.ctx ?? { db: { query: () => ({ withIndex: () => ({ collect: async () => [] }) }) } }, viewerId);
+    byViewer.set(key, namer);
+  }
+  return namer;
+}
+
+/** The first of these people whose name, or whose address this reader may read, holds the text. An address the
+ *  reader may not read never matches, so a search cannot find a hidden one. */
+export async function findMemberByName<U extends { name?: string | null }>(namer: Namer, users: U[], needleLower: string): Promise<U | undefined> {
+  for (const u of users) {
+    if ((u.name?.toLowerCase() || "").includes(needleLower)) return u;
+    // Only a person whose raw address holds the text is looked up (one membership read each, none for the rest).
+    if (!(((u as any).email as string | undefined)?.toLowerCase() || "").includes(needleLower)) continue;
+    if (((await namer.address(u as any))?.toLowerCase() || "").includes(needleLower)) return u;
+  }
+  return undefined;
+}
+
+// An address a row kept from when it was written, read again now: whoever hides theirs today is not read, so a
+// comment stored before the setting was turned on stops giving the address out. The person themselves still reads it.
+
+/** The people among `userIds` who hide their address now (one read each). */
+export async function hidingNow(ctx: { db: any }, userIds: Iterable<unknown>): Promise<Set<string>> {
+  const out = new Set<string>();
+  for (const id of new Set([...userIds].filter(Boolean).map(String))) if (emailHidden(await ctx.db.get(id))) out.add(id);
+  return out;
+}
+
+/** The addresses among `emails` that belong to an account which hides it now. */
+export async function hidingAddresses(ctx: { db: any }, emails: Iterable<string>): Promise<Set<string>> {
+  const out = new Set<string>();
+  for (const email of new Set(emails)) {
+    const owner = await ctx.db.query("users").withIndex("email", (q: any) => q.eq("email", email)).first();
+    if (emailHidden(owner)) out.add(email);
+  }
+  return out;
+}
+
+/** What a row kept as the author's address, for a reader: nothing once the author hides it, unless the reader is the author. */
+export const keptAddress = (stored: string | null | undefined, authorId: unknown, hiding: Set<string>, readerId?: unknown): string | null =>
+  stored && !(authorId && hiding.has(String(authorId)) && String(authorId) !== String(readerId)) ? stored : null;

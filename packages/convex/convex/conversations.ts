@@ -95,6 +95,7 @@ import { scheduleLiveActivityRefresh } from "./lib/liveActivityRefresh";
 import { nestParentIdOf, subagentLinkFields } from "./ccAccountsShared";
 import { isSessionOwner, ownerRowsForUser, ownPeerByItsSpawnersHuman, sessionOwnerRow, teamOwnerRowsForUser } from "./sessionOwners";
 import { isTeamOwnedConversation, overlayViewerTriage, recordViewerTriage, refuseHidingTeamSession } from "./lib/viewerTriage";
+import { findMemberByName, inboxNamer, personNameFor, personNamer, withCtx, type MemoGet } from "./lib/personNaming";
 import { inboxMemoGet, inboxOwnersOf, ownersModelOnMemo, userMembershipsMemo, withInboxOwners } from "./lib/inboxOwners";
 import { CHILDREN_HORIZON, nestedOnParentCard, parentOwnedChildFields, sentOnParentCard, withAdoptedChildren } from "./lib/ownedChildRows";
 import { releaseDeadParentChildrenLater } from "./lib/deadParentRelease";
@@ -965,7 +966,8 @@ export async function handedOffToId(
   return child?._id ?? null;
 }
 
-async function mapForkDetails(ctx: { db: any }, forks: any[], accessOf: Map<string, AccessLevel>) {
+async function mapForkDetails(ctx: { db: any }, forks: any[], accessOf: Map<string, AccessLevel>, viewerId?: unknown) {
+  const namer = personNamer(ctx, viewerId);
   return Promise.all(
     forks.map(async (fork: any) => {
       const forkUser = await ctx.db.get(fork.user_id);
@@ -985,7 +987,7 @@ async function mapForkDetails(ctx: { db: any }, forks: any[], accessOf: Map<stri
         title: fork.title || "New Session",
         short_id: fork.short_id,
         started_at: fork.started_at,
-        username: personNameForAccess(forkUser, accessOf.get(String(fork._id))),
+        username: await personNameForAccess(forkUser, accessOf.get(String(fork._id)), namer),
         parent_message_uuid: fork.parent_message_uuid,
         agent_type: fork.agent_type,
         // A cloud agent's branch is named by it (another attempt of a Codex Cloud task).
@@ -1069,7 +1071,7 @@ async function getAccessibleForkChildren(
       accessOf.set(String(fork._id), level);
     }
   }
-  return mapForkDetails(ctx, visible, accessOf);
+  return mapForkDetails(ctx, visible, accessOf, authUserId);
 }
 
 async function getAuthenticatedUserId(
@@ -1168,7 +1170,7 @@ async function summaryOnlyConversation(ctx: QueryCtx, viewerId: Id<"users"> | nu
   return sanitizeConvexObjectKeys({
     ...conversationForAccess(conversation, "summary"),
     title: conversation.title || (conversation.slug ? formatSlugAsTitle(conversation.slug) : "New Session"),
-    user: conversationAuthorForAccess(owner, "shared"),
+    user: await conversationAuthorForAccess(owner, "shared", personNamer(ctx, null)),
     content_access: "summary" as const,
   });
 }
@@ -1957,7 +1959,7 @@ export const webGet = query({
     // The reference pill/hover use this to show the author's avatar when the
     // session isn't yours — same name/avatar convention as the inbox feed rows.
     // An anchor always shows its bot identity, even on the host's own session.
-    const owner = isOwner ? null : conversationAuthorForAccess(await ctx.db.get(conv.user_id), access);
+    const owner = isOwner ? null : await conversationAuthorForAccess(await ctx.db.get(conv.user_id), access, personNamer(ctx, userId));
     const acting = await resolveActingAuthor(ctx, conv);
 
     return {
@@ -1986,7 +1988,7 @@ export const webGet = query({
       acting_user_id: conv.acting_user_id ?? null,
       is_anchor: !!conv.anchor_id,
       anchor_id: conv.anchor_id ?? null,
-      author_name: acting ? acting.name : owner ? (owner.name || owner.email?.split("@")[0] || "Unknown") : null,
+      author_name: acting ? acting.name : owner ? (owner.name || "Unknown") : null,
       author_avatar: acting ? acting.avatar : owner ? owner.avatar_url : null,
       // Summary/context fields (already on the doc — no extra reads). The pill
       // card coalesces these into a one-line summary + last-message preview so
@@ -2097,7 +2099,7 @@ export const getConversation = query({
       ...(await publicPreviewFields(ctx, conversation, accessLevel)),
       title,
       messages: sortedMessages,
-      user: conversationAuthorForAccess(user, accessLevel),
+      user: await conversationAuthorForAccess(user, accessLevel, personNamer(ctx, authUserId)),
       has_more_above: hasMore,
       oldest_timestamp: oldestTimestamp,
       active_plan,
@@ -2170,7 +2172,7 @@ export const getAllMessages = query({
       { before: args.before_timestamp, order: "desc", limit: args.limit ?? 50 },
     );
     newestFirst.reverse();
-    const messages = await attachSenderIdentities(ctx, conversation, newestFirst, accessLevel);
+    const messages = await attachSenderIdentities(ctx, conversation, newestFirst, accessLevel, authUserId);
 
     // No conversation row in the result: the client already has meta from
     // getConversationWithMeta, and a live subscription (target-mode loadOlder)
@@ -2327,7 +2329,7 @@ export const getMessagesAroundTimestamp = query({
     });
 
     const messages = await attachSenderIdentities(
-      ctx, conversation, [...before.messages, ...after.messages], accessLevel,
+      ctx, conversation, [...before.messages, ...after.messages], accessLevel, authUserId,
     );
 
     // Messages + cursors only. Spreading the conversation row made this live
@@ -2378,7 +2380,7 @@ export const getNewMessages = query({
     // computing it here cost O(children) queries per poll and timed out on
     // sessions with many subagent children.
     return sanitizeConvexObjectKeys({
-      messages: await attachSenderIdentities(ctx, conversation, messages, "team"),
+      messages: await attachSenderIdentities(ctx, conversation, messages, "team", authUserId),
       last_timestamp: messages.length > 0 ? messages[messages.length - 1].timestamp : null,
       has_more: hasMore,
       updated_at: conversation.updated_at,
@@ -2428,7 +2430,7 @@ export const listMessagesTail = query({
     if (hasMore) messages.length = TAIL_LIMIT;
 
     return sanitizeConvexObjectKeys({
-      messages: await attachSenderIdentities(ctx, conversation, messages, accessLevel),
+      messages: await attachSenderIdentities(ctx, conversation, messages, accessLevel, authUserId),
       last_timestamp: messages.length > 0 ? messages[messages.length - 1].timestamp : null,
       has_more: hasMore,
     });
@@ -2538,7 +2540,7 @@ export const listMessages = query({
       )
       .order("desc")
       .paginate(args.paginationOpts);
-    const page = await attachSenderIdentities(ctx, conversation, result.page, accessLevel);
+    const page = await attachSenderIdentities(ctx, conversation, result.page, accessLevel, authUserId);
     return { ...result, page: sanitizeConvexObjectKeys(page) };
   },
 });
@@ -2591,7 +2593,7 @@ export const getConversationWithMeta = query({
           conversation_id: originalConv._id,
           title: originalConv.title,
           share_token: parentAccess === "denied" ? undefined : originalConv.share_token,
-          username: personNameForAccess(originalUser, access),
+          username: await personNameForAccess(originalUser, access, personNamer(ctx, authUserId)),
           // Triage state for the client-side parent preload (same contract as
           // mapForkDetails): a stashed/dismissed parent must seed as such, not
           // as an active row that flashes into the inbox at boot.
@@ -2689,7 +2691,7 @@ export const getConversationWithMeta = query({
       access_level: access,
       title,
       effective_team_visibility,
-      user: conversationAuthorForAccess(user, access),
+      user: await conversationAuthorForAccess(user, access, personNamer(ctx, authUserId)),
       child_conversations: childConversations,
       child_by_parent_uuid_entries: Object.entries(childByParentUuid),
       agent_name_entries: agentNameEntries,
@@ -3099,6 +3101,7 @@ export const listConversations = query({
       nextCursor = continuation.length > 0 ? String(Math.max(...continuation)) : null;
     }
 
+    const namer = personNamer(ctx, userId);
     const conversationsWithUsers = await Promise.all(
       resultConversations.map(async (c) => {
         const conversationUser =
@@ -3111,7 +3114,7 @@ export const listConversations = query({
           feedFilter?.getVisibilityFor(c),
           args.filter === "team"
         );
-        let authorName = (conversationUser as any)?.name || (conversationUser as any)?.email?.split("@")[0] || "Unknown";
+        let authorName = conversationUser ? await namer.name(conversationUser) : "Unknown";
         let authorAvatar = (conversationUser as any)?.image || (conversationUser as any)?.github_avatar_url || null;
         // An anchor renders under its bot identity even on the host's own row.
         const acting = await resolveActingAuthor(ctx, c);
@@ -3702,7 +3705,7 @@ export const getConversationPublic = query({
         ...(await publicPreviewFields(ctx, conversation, accessLevel)),
         title,
         messages: sortedMessages,
-        user: conversationAuthorForAccess(user, accessLevel),
+        user: await conversationAuthorForAccess(user, accessLevel, personNamer(ctx, authUserId)),
         has_more_above: hasMore,
         oldest_timestamp: oldestTimestamp,
         fork_count: conversation.fork_count,
@@ -3751,9 +3754,10 @@ export async function performListRecentSessions(ctx: { db: QueryCtx["db"] }, use
       ctx, effectiveTeamId, userId, thirtyDaysAgo, () => 10,
     );
     const memberUsers = await Promise.all(visibleMembers.map((m) => ctx.db.get(m.user_id)));
+    const namer = personNamer(ctx, userId);
     for (const u of memberUsers) {
       if (u) authorById.set(u._id.toString(), {
-        name: (u as any).name || (u as any).email?.split("@")[0] || "Unknown",
+        name: await namer.name(u),
         avatar: (u as any).image || (u as any).github_avatar_url || null,
       });
     }
@@ -4586,16 +4590,13 @@ export const searchForCLI = query({
     };
     const effectiveTeamIdSet = new Set(effectiveTeamIds.map(id => id.toString()));
 
+    const namer = personNamer(ctx, authUserId);
     let filterUserId: string | null = null;
     if (args.mine_only) {
       filterUserId = authUserId.toString();
     } else if (args.member_name) {
       const memberNameLower = args.member_name.toLowerCase();
-      const matchingMember = teamUsers.find(u => {
-        const name = u.name?.toLowerCase() || "";
-        const email = u.email?.toLowerCase() || "";
-        return name.includes(memberNameLower) || email.includes(memberNameLower);
-      });
+      const matchingMember = await findMemberByName(namer, teamUsers, memberNameLower);
       if (!matchingMember) {
         return { error: `No team member found matching "${args.member_name}"` };
       }
@@ -4729,7 +4730,7 @@ export const searchForCLI = query({
         origin: originMatch(searchableAs(scope, conv), terms),
         // Worker sessions that matched and are folded into this row.
         ...(hit.workers ? { workers: hit.workers } : {}),
-        user: !isOwnConv && owner ? { name: owner.name || null, email: owner.email || null } : undefined,
+        user: !isOwnConv && owner ? { name: await namer.name(owner), email: await namer.address(owner) } : undefined,
         ...(scope.contentVisible(conv) && conv.recent_files && conv.recent_files.length > 0 ? { recent_files: conv.recent_files } : {}),
         ...((conv as any).worktree_name &&
         (conv as any).worktree_status !== "merged" &&
@@ -7078,7 +7079,8 @@ export const getMessageFeed = query({
       args.filter !== "team" ||
       (scopeTeamId ? String(conv.team_id ?? "") === String(scopeTeamId) : !conv.team_id);
 
-    const ownAuthor = user.name || user.email?.split("@")[0] || "Unknown";
+    const ownAuthor = personNameFor(user, { userId });
+    const namer = personNamer(ctx, userId);
     const ownConvs = await ctx.db
       .query("conversations")
       .withIndex("by_user_updated", (q) => q.eq("user_id", userId))
@@ -7095,8 +7097,7 @@ export const getMessageFeed = query({
         if (String(member.user_id) === String(userId)) continue;
         if (currentMembershipVisibility(member) === "hidden") continue;
         const memberUser = await ctx.db.get(member.user_id);
-        const memberAuthor =
-          memberUser?.name || memberUser?.email?.split("@")[0] || "Unknown";
+        const memberAuthor = memberUser ? await namer.name(memberUser) : "Unknown";
         const memberConvs = await ctx.db
           .query("conversations")
           .withIndex("by_team_user_updated", (q) =>
@@ -7256,16 +7257,13 @@ export const feedForCLI = query({
     const teamUserMap = scope.userById;
     const effectiveTeamIdSet = new Set(effectiveTeamIds.map(id => id.toString()));
 
+    const namer = personNamer(ctx, authUserId);
     let filterUserId: string | null = null;
     if (args.mine_only) {
       filterUserId = authUserId.toString();
     } else if (args.member_name) {
       const memberNameLower = args.member_name.toLowerCase();
-      const matchingMember = teamUsers.find(u => {
-        const name = u.name?.toLowerCase() || "";
-        const email = u.email?.toLowerCase() || "";
-        return name.includes(memberNameLower) || email.includes(memberNameLower);
-      });
+      const matchingMember = await findMemberByName(namer, teamUsers, memberNameLower);
       if (!matchingMember) {
         return { error: `No team member found matching "${args.member_name}"` };
       }
@@ -7676,7 +7674,7 @@ export const feedForCLI = query({
         const ownerDoc =
           teamUserMap.get(sessionOwnerId) ||
           (sessionOwnerId === authUserId.toString() ? user : await ctx.db.get((conv as any).owner_user_id as Id<"users">));
-        if (ownerDoc) sessionOwner = { name: ownerDoc.name || null, email: ownerDoc.email || null };
+        if (ownerDoc) sessionOwner = { name: await namer.name(ownerDoc), email: await namer.address(ownerDoc) };
       }
 
       results.push({
@@ -7692,7 +7690,7 @@ export const feedForCLI = query({
         is_pinned: !!conv.inbox_pinned_at,
         thread_state_status: conv.thread_state_status ?? null,
         start_queued: conv.start_queue_key != null,
-        user: !isOwnConv && owner ? { name: owner.name || null, email: owner.email || null } : undefined,
+        user: !isOwnConv && owner ? { name: await namer.name(owner), email: await namer.address(owner) } : undefined,
         ...(sessionOwner ? { owner: sessionOwner } : {}),
         ...(sessionOwnerId === authUserId.toString() ? { owned_by_me: true } : {}),
         // With a tail present the head shrinks to the goal + first reply; a
@@ -8595,9 +8593,9 @@ export type InboxEnrichSkip = {
 // A db.get memoized on the PROMISE for one recompute: rows enrich concurrently,
 // and two rows asking for the same plan, task, workflow run or user must share
 // one read — every duplicate counts against the system-operation budget.
-export function makeMemoGet(ctx: any): (id: any) => Promise<any> {
+export function makeMemoGet(ctx: any): MemoGet {
   const cache = new Map<string, Promise<any>>();
-  return (id: any) => {
+  return withCtx((id: any) => {
     const key = id.toString();
     let hit = cache.get(key);
     if (!hit) {
@@ -8605,7 +8603,7 @@ export function makeMemoGet(ctx: any): (id: any) => Promise<any> {
       cache.set(key, hit);
     }
     return hit;
-  };
+  }, ctx);
 }
 
 // The viewer-relative half of an inbox row: what this row means to the person
@@ -8625,12 +8623,13 @@ export async function stampInboxViewerFields(
   conv: any,
   viewerId: Id<"users">,
   myOwnerRow: any | null,
-  getDoc: (id: any) => Promise<any>,
+  getDoc: MemoGet,
 ): Promise<void> {
+  const namer = inboxNamer(getDoc, viewerId);
   if (conv.user_id.toString() !== viewerId.toString()) {
     const author = await getDoc(conv.user_id);
-    row.author_name = author?.name ?? author?.email ?? null;
-    row.author_email = author?.email ?? null;
+    row.author_name = author ? await namer.name(author) : null;
+    row.author_email = await namer.address(author);
   }
   row.owned_by_me = !!myOwnerRow;
   // The profile is the runner's machine setup: only their row carries it (INBOX_OWNER_ROW_FIELDS), and a session with none keeps the row it always had.
@@ -8644,7 +8643,7 @@ export async function stampInboxViewerFields(
   if (myOwnerRow && !myOwnerRow.seen_at && myOwnerRow.added_by?.toString() !== viewerId.toString()) {
     const byDoc = await getDoc(myOwnerRow.added_by);
     row.assigned_ping = {
-      by_name: byDoc?.name ?? byDoc?.email ?? "A teammate",
+      by_name: byDoc ? await namer.name(byDoc) : "A teammate",
       note: myOwnerRow.note ?? null,
       at: myOwnerRow.added_at,
     };
@@ -8652,7 +8651,7 @@ export async function stampInboxViewerFields(
   if (conv.owner_user_id) {
     const ownerDoc = await getDoc(conv.owner_user_id);
     row.owner_name = ownerDoc?.name ?? null;
-    row.owner_email = ownerDoc?.email ?? null;
+    row.owner_email = await namer.address(ownerDoc);
   }
 }
 
