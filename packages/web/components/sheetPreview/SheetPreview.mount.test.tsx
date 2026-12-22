@@ -331,4 +331,13 @@ test("formulas without a saved result are counted beside Download, and a sheet o
   expect(only.split("2 formulas have no saved results").length).toBe(2);
   expect(document.getElementById("whole")).not.toBeNull();
   expect(show(none)).toBe("Empty sheet");
+  // The file card passes no way to the whole file, so a sheet with nothing to put in a footer draws none.
+  const footer = () => document.querySelector("[data-sheet-preview] > .border-t");
+  data = { tabs: [tab({ ...none, uncalculated: 2 })], omittedSheets: 0 };
+  mount(<SheetPreview url="https://example.com/a.xlsx" name="a.xlsx" />);
+  expect(document.body.textContent).toContain("2 formulas have no saved results");
+  expect(footer()).toBeNull();
+  data = { tabs: [tab({ uncalculated: 2 })], omittedSheets: 0 };
+  mount(<SheetPreview url="https://example.com/a.xlsx" name="a.xlsx" />);
+  expect(footer()!.textContent).toBe("2 formulas have no saved results");
 });
