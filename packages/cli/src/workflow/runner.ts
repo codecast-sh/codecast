@@ -5,7 +5,7 @@ import { splitReviewNote } from "./reviewNote";
 import { definitionLaunchFlags } from "../agentLaunch.js";
 import { CHEAP_MODEL } from "@codecast/shared/contracts/modelOptions";
 import { NO_CAUSE_HISTORY } from "@codecast/shared/contracts/causeHistory";
-import { matchGateChoice, ownWordsOf } from "@codecast/shared/contracts/gateReply";
+import { matchGateChoice, ownWordsOf, parseGateEdgeLabel } from "@codecast/shared/contracts/gateReply";
 import { gateDoc } from "@codecast/shared/contracts/changeCard";
 import { PERSONAL_FLOW_SLUG } from "@codecast/shared/contracts/flowPool";
 import { worktreeMovedRestart, worktreeMovedRestartWords } from "@codecast/shared/contracts/runRestart";
@@ -1518,16 +1518,9 @@ async function executeHumanGate(
   }
 }
 
-// An edge out of a gate is an option (the-line.md L4): "[A] Approve :: what
-// happens if chosen". The key is the bracketed letter, the label follows,
-// the description follows "::". The label keeps its key so the run's
-// gate_choices mirror reads as before; the server strips it for the option.
-export function parseGateEdgeLabel(label: string): { key: string; label: string; description?: string } {
-  const sep = label.indexOf("::");
-  const head = (sep >= 0 ? label.slice(0, sep) : label).trim();
-  const description = sep >= 0 ? label.slice(sep + 2).trim() : "";
-  return { key: extractKey(head), label: head, ...(description ? { description } : {}) };
-}
+// An edge out of a gate is an option (shared contracts/gateReply.ts parseGateEdgeLabel, which the server reads a run's
+// pinned graph with too). The label keeps its key so the run's gate_choices mirror reads as before.
+export { parseGateEdgeLabel };
 
 export { gateDoc };
 
