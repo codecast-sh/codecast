@@ -138,7 +138,7 @@ export function parseInline(s: string, depth = 0): AdfNode[] {
       if (end > i + run.length) {
         flush();
         let code = s.slice(i + run.length, end);
-        if (/^ .*[^ ].* $/s.test(code) && (code[1] === "`" || code[code.length - 2] === "`")) code = code.slice(1, -1);
+        if (/^ [\s\S]*[^ ][\s\S]* $/.test(code) && (code[1] === "`" || code[code.length - 2] === "`")) code = code.slice(1, -1);
         out.push({ type: "text", text: code, marks: [{ type: "code" }] });
         i = end + run.length - 1;
       } else {
