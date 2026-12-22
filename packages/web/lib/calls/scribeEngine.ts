@@ -198,8 +198,11 @@ export function createScribeEngine(): ScribeEngine {
   // Keys whose pipe dropped or was refused, waiting to open a fresh one on the
   // same source. Detaching or finishing the key calls the reopen off.
   const reopening = new Map<string, { source: unknown; timer: ReturnType<typeof setTimeout> }>();
-  // Refusals in a row per key, cleared by its next words.
+  // Refusals in a row per key, cleared by its next words or its detaching.
   const failures = new Map<string, number>();
+  /** The refusal status.error is showing, so that a recovery clears that and
+   *  never a report of lost lines. */
+  let refusal: string | null = null;
   let lastSpeechEndMs = 0;
   let anySegmentsSinceFlush = false;
   let addressedSinceFlush = false;
@@ -240,7 +243,19 @@ export function createScribeEngine(): ScribeEngine {
     reopening.delete(key);
   }
 
+  /** This key is no longer refused. The error stays while another one is. */
+  function settleRefusal(key: string) {
+    if (!failures.delete(key) || failures.size > 0) return;
+    if (refusal !== null && status.error === refusal) emit({ error: null });
+    refusal = null;
+  }
+
   function detach(key: string) {
+    closePipe(key);
+    settleRefusal(key);
+  }
+
+  function closePipe(key: string) {
     cancelReopen(key);
     const pipe = pipes.get(key);
     if (!pipe) return;
@@ -270,7 +285,7 @@ export function createScribeEngine(): ScribeEngine {
     if (!convex) return false;
     if (reopening.get(key)?.source === source) return false;
     if (pipes.has(key) && pipeSources.get(key) === source) return false;
-    detach(key);
+    closePipe(key);
     // Dropping a pipe from the map IS closing it — they were two functions
     // doing almost the same thing, and the "almost" was the bug: a forgotten
     // pipe still holds a recognizer and, since capture starts at open(), an
@@ -280,7 +295,7 @@ export function createScribeEngine(): ScribeEngine {
     // them for its whole length. One function, so the two can never disagree.
     // Only ever this pipe: a replaced one must not take its successor down.
     const forget = () => {
-      if (pipes.get(key) === pipe) detach(key);
+      if (pipes.get(key) === pipe) closePipe(key);
     };
     const reopenIn = (ms: number) => {
       if (!status.active || pipes.get(key) !== pipe) return forget();
@@ -301,7 +316,7 @@ export function createScribeEngine(): ScribeEngine {
         },
         onUtterance: ({ text, t0, t1 }) => {
           anySegmentsSinceFlush = true;
-          if (failures.delete(key)) emit({ error: null });
+          settleRefusal(key);
           if (pacing?.addressed(text)) addressedSinceFlush = true;
           if (!firstUnflushedAt) firstUnflushedAt = Date.now();
           emit({ tail: [...status.tail, { speaker: speakerName, text }].slice(-TAIL) });
@@ -309,6 +324,7 @@ export function createScribeEngine(): ScribeEngine {
         },
         onError: (message) => emit({ error: message }),
         onFailed: (message) => {
+          refusal = message;
           emit({ error: message });
           const refused = (failures.get(key) ?? 0) + 1;
           failures.set(key, refused);
@@ -372,6 +388,7 @@ export function createScribeEngine(): ScribeEngine {
       lastBeatAt = startedAt;
       failedAppends = [];
       failures.clear();
+      refusal = null;
       emit({ active: true, transcriptId, error: null, tail: [], startedAt });
 
       // The gap watcher: flush the live routes when nobody has spoken for
@@ -386,8 +403,9 @@ export function createScribeEngine(): ScribeEngine {
         if (failedAppends.length) append(failedAppends.splice(0));
         const now = Date.now();
         // No open recognizer means no words, whatever the seat says: let
-        // the lease lapse so another client takes the room over.
-        if (lease && pipes.size > 0 && now - lastBeatAt >= SCRIBE_BEAT_MS) {
+        // the lease lapse so another client takes the room over. A pipe
+        // retrying after a refusal counts once it has produced words.
+        if (lease && [...pipes.keys()].some((k) => !failures.has(k)) && now - lastBeatAt >= SCRIBE_BEAT_MS) {
           lastBeatAt = now;
           convex.mutation(api.transcriptLease.scribeBeat, { transcript_id: transcriptId }).catch(() => {});
         }

@@ -187,6 +187,41 @@ test("a refused pipe is opened again after a wait that grows, until its words co
   }
 });
 
+test("one voice's recovery leaves another's refusal, and a report of lost lines, on show", async () => {
+  const engine = createScribeEngine();
+  await engine.start({ convex, roomKey: "room" });
+  const events: Record<string, any> = {};
+  // A new opener is a new source, so attaching again skips the wait.
+  const attach = (key: string) =>
+    engine.attachPcm(key, (o: any) => {
+      events[key] = o.events;
+      return { speaking: false, finish: async () => {}, close: () => {} };
+    }, key, key);
+  const words = { text: "back", t0: 0, t1: 1 };
+  attach("a");
+  attach("b");
+  events.a.onFailed("refused");
+  events.b.onFailed("refused");
+  attach("a");
+  events.a.onUtterance(words);
+  expect(engine.getStatus().error).toBe("refused");
+  attach("b");
+  events.b.onUtterance(words);
+  expect(engine.getStatus().error).toBeNull();
+
+  events.a.onFailed("refused");
+  events.b.onError("2 line(s) never reached the transcript");
+  attach("a");
+  events.a.onUtterance(words);
+  expect(engine.getStatus().error).toBe("2 line(s) never reached the transcript");
+
+  // The refused voice left the room: its refusal goes with it.
+  events.a.onFailed("refused");
+  engine.detach("a");
+  expect(engine.getStatus().error).toBeNull();
+  await engine.stop({ keepLive: true });
+});
+
 afterAll(() => mock.restore());
 
 // The lease: the huddle scribe beats while it has a recognizer open, so a
@@ -226,13 +261,30 @@ test("a leased run beats only while a recognizer is open", async () => {
     engine.detach("local:TR_9");
     step(SCRIBE_BEAT_MS * 3);
     expect(beats).toHaveLength(2);
+
+    // Every recognizer refused: the retries open pipes, and none of them
+    // renews the lease, so a client that can transcribe takes the room.
+    let events: any = null;
+    const retry = () =>
+      engine.attachPcm("local:TR_9", (o: any) => {
+        events = o.events;
+        return { speaking: false, finish: async () => {}, close: () => {} };
+      }, "u1", "Cam");
+    retry();
+    events.onFailed("refused");
+    retry();
+    step(SCRIBE_BEAT_MS * 2);
+    expect(beats).toHaveLength(2);
+    events.onUtterance({ text: "back", t0: 0, t1: 1 });
+    step(1_000);
+    expect(beats).toHaveLength(3);
     await engine.stop({ keepLive: true });
 
     const unleased = createScribeEngine();
     await unleased.start({ convex: leaseConvex, roomKey: "rec:x" });
     unleased.attach("local:TR_8", { id: "n", readyState: "live" } as unknown as MediaStreamTrack, "u1", "Cam");
     step(SCRIBE_BEAT_MS * 2);
-    expect(beats).toHaveLength(2);
+    expect(beats).toHaveLength(3);
     await unleased.stop({ keepLive: true });
   } finally {
     globalThis.setInterval = realSetInterval;
