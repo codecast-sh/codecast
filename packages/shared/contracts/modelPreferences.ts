@@ -129,58 +129,129 @@ function compact(pref: ClientModelPreference): ClientModelPreference | undefined
   return out.starred || out.hidden || out.order ? out : undefined;
 }
 
-/** Star or unstar a model. Starring a hidden model shows it again. A full list refuses. */
-export function toggleModelStar(pref: ClientModelPreference | undefined, key: string): ClientModelPreference | undefined {
-  if (!isModelPreferenceId(key)) return pref;
-  if (pref?.starred?.includes(key)) return compact({ ...pref, starred: without(pref.starred, key) });
-  if ((pref?.starred?.length ?? 0) >= MAX_MODEL_PREFERENCE_IDS) return pref;
-  return compact({ ...pref, starred: [...(pref?.starred ?? []), key], hidden: without(pref?.hidden, key) });
+/**
+ * One change to a client's preference, as the client sends it and the server
+ * applies it to what it stores. An operation says what the person did, never
+ * what the list is now, so a device that was offline cannot erase what another
+ * one set meanwhile, and every operation is safe to repeat (starring a starred
+ * model, showing a shown one and moving a model before where it already sits
+ * change nothing). There is no toggle: a replayed toggle flips its result.
+ *
+ * A move carries the keys the person saw (`shown`, the picker's order without
+ * "default"), because only the client knows the catalog order.
+ */
+export type ModelPreferenceOp =
+  | { op: "star" | "unstar" | "hide" | "show"; key: string }
+  | { op: "move"; key: string; before: string | null; shown: string[] };
+
+const OP_NAMES = ["star", "unstar", "hide", "show", "move"] as const;
+
+/** The operation as the server may apply it, or an Error naming what is wrong. */
+export function validateModelPreferenceOp(input: unknown): ModelPreferenceOp {
+  if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Model preference operation must be an object");
+  const raw = input as Record<string, unknown>;
+  if (!(OP_NAMES as readonly unknown[]).includes(raw.op)) throw new Error("Unknown model preference operation");
+  if (!isModelPreferenceId(raw.key)) throw new Error("Model preference operation names no model key");
+  if (raw.op !== "move") {
+    for (const k of Object.keys(raw)) if (k !== "op" && k !== "key") throw new Error(`Unknown model preference operation field: ${k}`);
+    return { op: raw.op as "star", key: raw.key };
+  }
+  for (const k of Object.keys(raw)) if (!["op", "key", "before", "shown"].includes(k)) throw new Error(`Unknown model preference operation field: ${k}`);
+  if (raw.before !== null && !isModelPreferenceId(raw.before)) throw new Error("Model preference move names no model key to go before");
+  const shown = raw.shown;
+  if (!Array.isArray(shown) || shown.length > MAX_MODEL_PREFERENCE_IDS) throw new Error(`Model preference move shows more than ${MAX_MODEL_PREFERENCE_IDS} ids`);
+  if (!shown.every(isModelPreferenceId) || new Set(shown).size !== shown.length) throw new Error("Model preference move shows ids that are no model keys, or repeats one");
+  if (!shown.includes(raw.key) || (raw.before !== null && !shown.includes(raw.before))) throw new Error("Model preference move names a model it did not show");
+  return { op: "move", key: raw.key, before: raw.before as string | null, shown: [...shown] };
 }
 
-/** Hide or show a model. Hiding a starred model drops its star. A full list refuses. */
-export function toggleModelHidden(pref: ClientModelPreference | undefined, key: string): ClientModelPreference | undefined {
-  if (!isModelPreferenceId(key)) return pref;
-  if (pref?.hidden?.includes(key)) return compact({ ...pref, hidden: without(pref.hidden, key) });
-  if ((pref?.hidden?.length ?? 0) >= MAX_MODEL_PREFERENCE_IDS) return pref;
-  return compact({ ...pref, hidden: [...(pref?.hidden ?? []), key], starred: without(pref?.starred, key) });
+/** Where `key` goes in the stored order: the shown keys the order lacks join it
+ *  beside their shown neighbour, so a newer stored order is kept and the shown
+ *  list never replaces it. */
+function orderWith(stored: readonly string[], shown: readonly string[]): string[] {
+  const order = [...stored];
+  shown.forEach((k, i) => {
+    if (order.includes(k)) return;
+    const prev = i > 0 ? shown[i - 1] : undefined;
+    const next = shown.slice(i + 1).find((s) => order.includes(s));
+    if (prev !== undefined) order.splice(order.indexOf(prev) + 1, 0, k);
+    else if (next !== undefined) order.splice(order.indexOf(next), 0, k);
+    else order.push(k);
+  });
+  return order;
 }
 
 /**
- * Move one model to sit just before another (`beforeKey` null: last), among
- * the keys a picker shows (`shown`, its listed order without "default"). The
- * shown order becomes the person's `order`; keys the picker does not show
- * (a model that left the inventory, a hidden one) keep their places after it.
- * A model moves among its own kind only: starred rows always sort above the
- * rest, so a move across that line would store an order the list never shows.
+ * The preference after one operation, from the preference it starts at. The
+ * store's draft and the Convex mutation both call it, so one start gives one
+ * result on every device. Throws for a refused operation (a full list, a bad
+ * key), never returns the start unchanged for one. An empty result is `undefined`.
  */
-export function moveModelInOrder(
+export function applyModelPreferenceOp(pref: ClientModelPreference | undefined, input: ModelPreferenceOp): ClientModelPreference | undefined {
+  const op = validateModelPreferenceOp(input);
+  const { key } = op;
+  if (op.op === "star") {
+    if (pref?.starred?.includes(key)) return compact({ ...pref, hidden: without(pref.hidden, key) });
+    if ((pref?.starred?.length ?? 0) >= MAX_MODEL_PREFERENCE_IDS) throw new Error(`Cannot star more than ${MAX_MODEL_PREFERENCE_IDS} models`);
+    return compact({ ...pref, starred: [...(pref?.starred ?? []), key], hidden: without(pref?.hidden, key) });
+  }
+  if (op.op === "unstar") return compact({ ...pref, starred: without(pref?.starred, key) });
+  if (op.op === "hide") {
+    if (pref?.hidden?.includes(key)) return compact({ ...pref, starred: without(pref.starred, key) });
+    if ((pref?.hidden?.length ?? 0) >= MAX_MODEL_PREFERENCE_IDS) throw new Error(`Cannot hide more than ${MAX_MODEL_PREFERENCE_IDS} models`);
+    return compact({ ...pref, hidden: [...(pref?.hidden ?? []), key], starred: without(pref?.starred, key) });
+  }
+  if (op.op === "show") return compact({ ...pref, hidden: without(pref?.hidden, key) });
+  if (op.op !== "move") return pref;
+  const order = orderWith(pref?.order ?? [], op.shown).filter((k) => k !== key);
+  const at = op.before === null ? -1 : order.indexOf(op.before);
+  if (at >= 0) order.splice(at, 0, key);
+  else {
+    // Last among the shown: right after the last shown key that is not this one.
+    const lastShown = [...op.shown].reverse().find((k) => k !== key);
+    order.splice(lastShown === undefined ? order.length : order.indexOf(lastShown) + 1, 0, key);
+  }
+  // A full order drops the tail the person is not looking at, never a shown key.
+  const shownSet = new Set(op.shown);
+  for (let i = order.length - 1; i >= 0 && order.length > MAX_MODEL_PREFERENCE_IDS; i--) if (!shownSet.has(order[i])) order.splice(i, 1);
+  return compact({ ...pref, order });
+}
+
+/**
+ * The operation for dragging `key` before `beforeKey` (null: last) among the
+ * keys a picker shows, or undefined when it would change nothing. A model
+ * moves among its own kind only: starred rows always sort above the rest, so a
+ * move across that line would store an order the list never shows. Checked
+ * here, on what the person saw, since the server may know newer stars and then
+ * stores the order alone.
+ */
+export function modelMoveOp(
   pref: ClientModelPreference | undefined,
   shown: readonly string[],
   key: string,
   beforeKey: string | null,
-): ClientModelPreference | undefined {
-  if (!shown.includes(key) || key === beforeKey) return pref;
+): ModelPreferenceOp | undefined {
+  if (!shown.includes(key) || key === beforeKey) return undefined;
   const starred = new Set(pref?.starred ?? []);
   const kind = shown.filter((k) => starred.has(k) === starred.has(key));
   const end = shown[shown.indexOf(kind[kind.length - 1]) + 1] ?? null;
-  if (beforeKey !== end && (beforeKey === null || !kind.includes(beforeKey))) return pref;
+  if (beforeKey !== end && (beforeKey === null || !kind.includes(beforeKey))) return undefined;
   const rest = shown.filter((k) => k !== key);
   const at = beforeKey === null ? -1 : rest.indexOf(beforeKey);
   const next = at < 0 ? [...rest, key] : [...rest.slice(0, at), key, ...rest.slice(at)];
-  if (next.every((k, i) => k === shown[i])) return pref;
-  const away = (pref?.order ?? []).filter((k) => !next.includes(k));
-  return compact({ ...pref, order: [...next, ...away].slice(0, MAX_MODEL_PREFERENCE_IDS) });
+  if (next.every((k, i) => k === shown[i])) return undefined;
+  return { op: "move", key, before: beforeKey, shown: [...shown] };
 }
 
 /** One step up (-1) or down (1) in the shown list: the keyboard path of a drag. */
-export function stepModelInOrder(
+export function modelStepOp(
   pref: ClientModelPreference | undefined,
   shown: readonly string[],
   key: string,
   dir: 1 | -1,
-): ClientModelPreference | undefined {
+): ModelPreferenceOp | undefined {
   const at = shown.indexOf(key);
-  if (at < 0) return pref;
-  if (dir === -1) return at === 0 ? pref : moveModelInOrder(pref, shown, key, shown[at - 1]);
-  return at === shown.length - 1 ? pref : moveModelInOrder(pref, shown, key, shown[at + 2] ?? null);
+  if (at < 0) return undefined;
+  if (dir === -1) return at === 0 ? undefined : modelMoveOp(pref, shown, key, shown[at - 1]);
+  return at === shown.length - 1 ? undefined : modelMoveOp(pref, shown, key, shown[at + 2] ?? null);
 }
