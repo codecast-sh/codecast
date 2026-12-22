@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { PRIORITIES_CONTEXT } from "@codecast/shared/contracts/priorities";
 import fs from "fs";
 import os from "os";
@@ -9,6 +9,7 @@ import {
   runStableContextServed,
   refreshStableCache,
   warmStableCaches,
+  writeStableBlock,
   whereForNewSession,
   prioritiesContextOf,
   STABLE_CONTEXT_BUDGET,
@@ -172,6 +173,76 @@ describe("stable-context at session start", () => {
   }) as typeof fetch;
   const scratch = () => (scratchHome = fs.mkdtempSync(path.join(os.tmpdir(), "stable-cache-")));
 
+  test("identical refreshes and launches leave every published file in place", async () => {
+    const cacheDir = scratch();
+    globalThis.fetch = serve();
+    const opts = { mode: "team" as const, global: false, cwd: "/repo", session: "jx7example", cacheDir };
+    await refreshStableCache(config, opts);
+    await prepareLaunchStableContext(config, opts);
+    const files = () => fs.readdirSync(cacheDir).filter(name => !name.endsWith(".refreshed")).sort().map(name => [name, fs.statSync(path.join(cacheDir, name)).ino]);
+    const first = files();
+    expect(first).toHaveLength(5);
+    for (const file of fs.readdirSync(cacheDir)) fs.utimesSync(path.join(cacheDir, file), 1, 1);
+    await refreshStableCache(config, opts);
+    await prepareLaunchStableContext(config, opts);
+    expect(files()).toEqual(first);
+    for (const file of fs.readdirSync(cacheDir)) {
+      expect(fs.statSync(path.join(cacheDir, file)).mtimeMs).toBeGreaterThan(1000);
+    }
+    const block = await buildStableContext(config, { ...opts, start: { budgetMs: 0, source: "startup" } });
+    expect(block?.text).toContain("Spawned by: jx7bbbb Lead");
+  }, 30_000);
+
+  test("overlapping writes publish in order and a failed rename keeps the last complete block", async () => {
+    const file = path.join(scratch(), "rules.md");
+    await Promise.all(["first", "second", "last"].map(text => writeStableBlock(file, text)));
+    expect(fs.readFileSync(file, "utf8")).toBe("last");
+    const rename = fs.promises.rename;
+    try {
+      fs.promises.rename = async (from, to) => {
+        if (to === file) throw new Error("disk unavailable");
+        return rename(from, to);
+      };
+      await expect(writeStableBlock(file, "never published")).rejects.toThrow("disk unavailable");
+    } finally { fs.promises.rename = rename; }
+    expect(fs.readFileSync(file, "utf8")).toBe("last");
+    expect(fs.readdirSync(path.dirname(file))).toEqual(["rules.md"]);
+  }, 30_000);
+
+  test("a slow launch rename yields to the loop and exposes only complete blocks", async () => {
+    const cacheDir = scratch();
+    const opts = { mode: "team" as const, global: false, cwd: "/repo", session: "jx7example", cacheDir };
+    const file = path.join(cacheDir, "rendered-jx7example.txt");
+    fs.writeFileSync(file, "previous");
+    globalThis.fetch = serve();
+    const rename = fs.promises.rename;
+    const sync = fs.renameSync;
+    const blocking: string[] = [];
+    let during = "";
+    try {
+      fs.renameSync = (from, to) => {
+        if (String(to).startsWith(cacheDir)) blocking.push(path.basename(String(to)));
+        return sync(from, to);
+      };
+      fs.promises.rename = async (from, to) => {
+        if (to === file) {
+          await new Promise<void>(resolve => setTimeout(resolve, 10));
+          during = await fs.promises.readFile(file, "utf8");
+        }
+        return rename(from, to);
+      };
+      await prepareLaunchStableContext(config, opts);
+    } finally {
+      fs.renameSync = sync;
+      fs.promises.rename = rename;
+    }
+    expect(blocking).toEqual([]);
+    expect(during).toBe("previous");
+    expect(fs.readFileSync(file, "utf8")).toContain("Prior work");
+    expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+    expect(fs.readdirSync(cacheDir).some(n => n.endsWith(".tmp"))).toBe(false);
+  }, 30_000);
+
   test("a warm cache renders with no network call, the org filled in for the new session", async () => {
     const cacheDir = scratch();
     globalThis.fetch = serve();
@@ -210,11 +281,16 @@ describe("stable-context at session start", () => {
     const removed = path.join(cacheDir, "removed");
     fs.mkdirSync(removed);
     globalThis.fetch = serve();
-    for (const cwd of [live, idle, removed]) await refreshStableCache(config, { mode: "team", global: false, cwd, cacheDir });
+    setSystemTime(Date.now() - 11 * 60_000);
+    try {
+      for (const cwd of [live, idle, removed]) await refreshStableCache(config, { mode: "team", global: false, cwd, cacheDir });
+    } finally { setSystemTime(); }
     fs.rmSync(removed, { recursive: true });
     const files = () => fs.readdirSync(cacheDir).filter((n) => /^[0-9a-f]{32}\.json$/.test(n));
     const cwdOf = (n: string) => JSON.parse(fs.readFileSync(path.join(cacheDir, n), "utf8")).opts.cwd as string;
-    const now = Date.now() + 11 * 60_000;
+    const now = Date.now();
+    const liveFile = path.join(cacheDir, files().find((n) => cwdOf(n) === live)!);
+    const before = fs.statSync(liveFile);
     const idleFile = path.join(cacheDir, files().find((n) => cwdOf(n) === idle)!);
     const sevenHoursAgo = new Date(now - 7 * 60 * 60_000);
     fs.utimesSync(idleFile, sevenHoursAgo, sevenHoursAgo);
@@ -222,8 +298,19 @@ describe("stable-context at session start", () => {
     const inner = serve();
     globalThis.fetch = (async (input: unknown, init?: RequestInit) => { asked.push(String(input)); return inner(input as string, init); }) as typeof fetch;
     expect(await warmStableCaches(config, cacheDir, now)).toBe(1);
+    const calls = asked.length;
+    expect(await warmStableCaches(config, cacheDir, now + 60_000)).toBe(0);
+    expect(asked).toHaveLength(calls);
     expect(files().map(cwdOf).sort()).toEqual([idle, live].sort());
+    expect(fs.statSync(liveFile).mtimeMs).toBe(before.mtimeMs);
+    expect(fs.statSync(liveFile).ino).toBe(before.ino);
     expect(asked.some((u) => u.endsWith("/cli/org/where"))).toBe(true);
+    fs.utimesSync(liveFile + ".refreshed", 1, 1);
+    await refreshStableCache(config, { mode: "team", global: false, cwd: live, cacheDir });
+    expect(await warmStableCaches(config, cacheDir, now + 60_000)).toBe(0);
+    fs.rmSync(live, { recursive: true });
+    expect(await warmStableCaches(config, cacheDir, now + 60_000)).toBe(0);
+    expect(fs.existsSync(liveFile + ".refreshed")).toBe(false);
   });
 
   test("a workspace with priorities on says how to act on the person's own, with or without roles", async () => {
