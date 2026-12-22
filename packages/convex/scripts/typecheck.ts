@@ -8,10 +8,10 @@
 // A plain tsc runs only where cast is missing. When cast is there but has no verdict (no room on this machine for the
 // program: exit 2; a watcher that died: 70; a queue that stayed full: 75; a pass that outlived the wait: 124, as
 // cli/src/checkOutcome.ts lists them), the machine is short of the room a typecheck needs, and a fresh tsc there is
-// the load this avoids. A deploy then asks once more with --elsewhere, which has a host with room check this tree, as
-// the change flow's Check does: a Land that had waited 45 minutes for its turn gave it up over three minutes in this
-// machine's queue (ct-116197, Dec 22). With no verdict there either the check is red with cast's reason, and the push
-// waits for a later try.
+// the load this avoids. A deploy asks with --elsewhere, as the change flow's Check does: with no verdict here, a host
+// with room checks this tree, and its verdict is the answer. A Land that had waited 45 minutes for its turn gave it up
+// over three minutes in this machine's queue (ct-116197, Dec 22). With no verdict anywhere the check is red with
+// cast's reason, and the push waits for a later try.
 //
 // As a script it exits 0 green, 1 red (the diagnostics on stdout).
 
@@ -24,19 +24,24 @@ const PKG = join(import.meta.dir, "..");
 const ROOT = join(PKG, "..", "..");
 const FUNCTIONS = join(PKG, "convex");
 
-function capture(cmd: string[], cwd: string, timeoutMs: number): Promise<{ code: number; stdout: string }> {
+/** The longest a deploy's ask may take: `--elsewhere` waits up to 20 minutes here (checkElsewhere.ts PROJECT_WAIT_MS), then
+ *  up to 20 on hosts (ELSEWHERE_BUDGET_S), and says itself why neither answered. */
+const ELSEWHERE_ASK_MS = 45 * 60_000;
+/** What a command stopped at its time limit exits with, as cast's own pass past its wait does: no verdict. */
+const TIMED_OUT = 124;
+
+/** A command's exit and stdout. One stopped at `timeoutMs` answers TIMED_OUT at once with no output: what it had printed,
+ *  or a child it leaves prints later, is not its answer. */
+export function capture(cmd: string[], cwd: string, timeoutMs: number): Promise<{ code: number; stdout: string }> {
   return new Promise((resolve) => {
     const child = spawn(cmd[0]!, cmd.slice(1), { cwd, stdio: ["ignore", "pipe", "inherit"], env: process.env });
     let stdout = "";
     child.stdout?.on("data", (d) => { stdout += d; });
-    const timer = setTimeout(() => child.kill("SIGTERM"), timeoutMs);
+    const timer = setTimeout(() => { child.kill("SIGTERM"); child.stdout?.destroy(); resolve({ code: TIMED_OUT, stdout: "" }); }, timeoutMs);
     child.on("error", () => { clearTimeout(timer); resolve({ code: 127, stdout }); });
     child.on("close", (code) => { clearTimeout(timer); resolve({ code: code ?? 1, stdout }); });
   });
 }
-
-/** The exits of a `cast check` that has no verdict (above). */
-const NO_VERDICT: ReadonlySet<number> = new Set([2, 70, 75, 124]);
 
 /** `cast check`'s answer for the convex project: its JSON row, or (no row) a red result naming why it had none. Null only
  *  when cast is not installed, the one case a plain tsc answers. */
@@ -55,19 +60,21 @@ export function castCheckVerdict(code: number, stdout: string): CheckResult | nu
   return { errors: 1, diagnostics: `cast check convex gave no verdict (exit ${code}${why ? `: ${why}` : ""}); not running a fresh tsc beside it on a machine short of room, so try again once it has room` };
 }
 
-/** `o.elsewhere`: with no verdict on this machine, ask a host with room (a deploy, whose tree is what it pushes). */
-export async function typecheck(o: { elsewhere?: boolean } = {}, run = capture): Promise<CheckResult> {
+/** `o.elsewhere`: with no verdict on this machine, take a host's (a deploy, whose tree is what it pushes). */
+export async function typecheck(o: { elsewhere?: boolean; askMs?: number } = {}, run = capture): Promise<CheckResult> {
+  if (o.elsewhere) {
+    // Text, since --json keeps cast to this machine's own answer: its exit is the verdict, its stdout the diagnostics.
+    const r = await run(["cast", "check", "convex", "--elsewhere"], ROOT, o.askMs ?? ELSEWHERE_ASK_MS);
+    if (r.code === 0) return { errors: 0, diagnostics: "" };
+    if (r.code === 1 && r.stdout.trim()) return { errors: 1, diagnostics: r.stdout.trimEnd() };
+    // An older cast refuses the option (1, saying nothing on stdout), and a machine without cast has 127: both go on below.
+    if (r.code !== 1 && r.code !== 127) return castCheckVerdict(r.code, "")!;
+  }
   const viaCast = await run(["cast", "check", "convex", "--json"], ROOT, 10 * 60_000);
   const verdict = castCheckVerdict(viaCast.code, viaCast.stdout);
-  if (verdict && o.elsewhere && NO_VERDICT.has(viaCast.code)) {
-    // Text, since --json keeps cast to this machine's own answer. Its exit is the verdict, its stdout the diagnostics.
-    const there = await run(["cast", "check", "convex", "--elsewhere"], ROOT, 25 * 60_000);
-    if (there.code === 0) return { errors: 0, diagnostics: "" };
-    if (there.code === 1 && there.stdout.trim()) return { errors: 1, diagnostics: there.stdout.trimEnd() };
-  }
   if (verdict) return verdict;
   const tsc = await run([join(PKG, "node_modules", ".bin", "tsc"), "--noEmit", "-p", join(FUNCTIONS, "tsconfig.json")], PKG, 10 * 60_000);
-  return { errors: tsc.code === 0 ? 0 : 1, diagnostics: tsc.stdout };
+  return { errors: tsc.code === 0 ? 0 : 1, diagnostics: tsc.code === TIMED_OUT ? "tsc did not finish in 10 minutes" : tsc.stdout };
 }
 
 if (import.meta.main) {
