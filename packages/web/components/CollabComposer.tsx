@@ -42,6 +42,7 @@ import { roleAuthorOf } from "../lib/sessionIdentity";
 import { useLiveIdentityRow } from "../hooks/useLiveIdentityRow";
 import { useGuestSuggestions, useSessionSuggestions, useSyncMyTeamSuggestions } from "../hooks/useGuestSuggestions";
 import { attendingOwnerId } from "../lib/steering";
+import { FIELD_SIZING_SUPPORTED } from "./composerLayout";
 import { compactDuration, memberDisplayName } from "./presence/memberPresence";
 import { useCoarseNow } from "../hooks/useCoarseNow";
 import { serverErrorText } from "../lib/errorCause";
@@ -308,6 +309,7 @@ export const CollabComposer = memo(function CollabComposer({
   const ac = useComposerAutocomplete({ conversationId: convKey, message, setMessage, textareaRef, mentionScope });
   const expandMentions = useExpandMentions();
   useWatchEffect(() => {
+    if (FIELD_SIZING_SUPPORTED) return;
     const el = textareaRef.current;
     if (el) { el.style.height = "auto"; el.style.height = el.scrollHeight + "px"; }
   }, [message]);
@@ -528,7 +530,7 @@ export const CollabComposer = memo(function CollabComposer({
               disabled={busy}
               placeholder={canSend ? (steering ? `Suggest to ${steeringName}…` : `Message ${target}…`) : "Write together…"}
               rows={1}
-              className="[grid-area:1/1] w-full bg-transparent text-sm placeholder:text-sol-text-dim focus:outline-none disabled:opacity-50 resize-none overflow-hidden leading-relaxed py-1 text-sol-text"
+              className="[grid-area:1/1] w-full bg-transparent text-sm placeholder:text-sol-text-dim focus:outline-none disabled:opacity-50 resize-none overflow-hidden leading-relaxed py-1 text-sol-text [field-sizing:content]"
             />
             {shared.active && <SharedCarets inputRef={textareaRef} text={message} rows={shared.others} editors={shared.editors} />}
             {ac.menu}
