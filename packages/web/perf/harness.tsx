@@ -441,12 +441,20 @@ async function measure(action: () => Promise<void>): Promise<Report> {
 type Bench = { run: () => Promise<Report>; reset: () => Promise<void> };
 let bench: Bench | null = null;
 
+// The conversation view with its comment rail already loaded. The rail is lazy
+// and writes the store once as it mounts, so on a loaded machine a chunk that
+// arrived after setup settled counted that write in the first run.
+async function conversationModules() {
+  const [view] = await Promise.all([import("../app/inbox/QueuePageClient"), import("../components/comments/CommentDock")]);
+  return view;
+}
+
 // Warm conversation switch: two conversations with the same 200 cached stamps,
 // visited once, over 2,000 sessions; a run switches until the last answer is on
 // screen. Ages count from the fixtures' instant: on the wall clock a minute
 // passing between paints rewrites every "Nm ago" (21 records became 27 and 31).
 async function setupSwitch(): Promise<Bench> {
-  const [{ InboxConversation }, { RelativeTimeNow }] = await Promise.all([import("../app/inbox/QueuePageClient"), import("../lib/conversationFormat")]);
+  const [{ InboxConversation }, { RelativeTimeNow }] = await Promise.all([conversationModules(), import("../lib/conversationFormat")]);
   await seedStore(2000);
   const [a, b] = [convId(1), convId(2)];
   for (const id of [a, b]) useInboxStore.getState().setMessages(id, messages(id, 200), { hasMoreAbove: true, initialized: true });
@@ -474,7 +482,7 @@ async function setupSwitch(): Promise<Bench> {
 // takes), until its text is drawn. The other rows have nothing new to show,
 // so this is the re-render that memoization exists for.
 async function setupAppend(): Promise<Bench> {
-  const { InboxConversation } = await import("../app/inbox/QueuePageClient");
+  const { InboxConversation } = await conversationModules();
   await seedStore(2000);
   const a = convId(1);
   useInboxStore.getState().setMessages(a, messages(a, 200), { hasMoreAbove: true, initialized: true });
