@@ -2,10 +2,9 @@ import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { internalMutation } from "./functions";
 import { internal } from "./_generated/api";
-import type { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
 import { deleteBookmarkWithRevision } from "./bookmarkViewWrites";
-import { deleteImageUpload } from "./lib/imageUploads";
 import { forgetVoice } from "./lib/voiceForget";
 
 // Deleting an account runs in budgeted background passes: an account with a
@@ -55,6 +54,13 @@ const AFTER_CONVERSATIONS: ReadonlyArray<readonly [string, string, string]> = [
 
 const PASS_BUDGET = 500;
 const CONVERSATIONS_PER_PASS = 100;
+
+// A missing blob leaves only the ownership row to remove. Other storage
+// failures must abort the mutation so the uploader can retry.
+export async function deleteImageUpload(ctx: MutationCtx, image: Doc<"image_uploads">): Promise<void> {
+  if (await ctx.db.system.get(image.storage_id)) await ctx.storage.delete(image.storage_id);
+  await ctx.db.delete(image._id);
+}
 
 async function deleteOwned(
   ctx: MutationCtx,
