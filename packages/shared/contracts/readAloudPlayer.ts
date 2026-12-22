@@ -135,8 +135,9 @@ export function createReadAloud(host: ReadAloudHost): ReadAloud {
     current = pb;
     return pb.done.then(
       () => id === run,
-      () => {
-        if (id === run) throw new Error(PLAY_FAILED);
+      (e: unknown) => {
+        // A platform's own words never reach the person; only "needs a press" does.
+        if (id === run) throw isBlocked(e) ? e : new Error(PLAY_FAILED);
         return false;
       },
     );
