@@ -6,38 +6,7 @@ export const KNOWN_LEAKS: string[] = [];
 /** The stored values that still hold it, by table and path (`*` for a position in a list). */
 export const KNOWN_STORED: string[] = [];
 
-/** The queries that return a person's raw display name, which sign-in fills with the address for some accounts. The
- *  helpers treat such a name as an address, but these return the field as it is. Found by running the sweep with the
- *  hider's name set to her address, and a test fails when one is added or one goes. */
-export const KNOWN_NAME_LEAKS: string[] = [
-  "anchors:getAnchorSpace",
-  "anchors:listAnchors",
-  "artifacts:listForWeb",
-  "collab:collabRequests",
-  "comments:getComments",
-  "comments:getCommentsV2",
-  "comments:getConversationCommentSummary",
-  "commentTwins:conversationComments",
-  "conversations:debugConversationVisibility",
-  "conversations:listInboxSessions",
-  "conversations:listTeamInboxSessions",
-  "devices:listAgentBoxes",
-  "devices:ownerDeviceDisplay",
-  "docs:mentionSearch",
-  "docs:webList",
-  "docs:webListPaginated",
-  "mods:webList",
-  "org:roles",
-  "orgTemplateLearning:learning",
-  "org:tree",
-  "orgWhere:where",
-  "plans:webGet",
-  "planTemplates:list",
-  "repoSessions:getSessions",
-  "sessionOwnership:listOwnerCandidates",
-  "sessionOwnership:listOwners",
-  "sessionOwnership:listOwnersFor",
-  "teamActivity:getTeamActivityFeed",
-  "teams:getTeamMembers",
-  "users:getTeamMembers",
-];
+/** The queries that return a person's raw display name, which sign-in fills with the address for some accounts. Every
+ *  one now projects the column through `nameColumn`, so none is left. Found by running the sweep with the hider's name
+ *  set to her address, and a test fails when one is added. */
+export const KNOWN_NAME_LEAKS: string[] = [];
