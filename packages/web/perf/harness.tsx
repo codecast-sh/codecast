@@ -469,12 +469,19 @@ async function setupSwitch(): Promise<Bench> {
   };
 }
 
+// The conversation pane's rail loads as a chunk of its own and writes its width
+// to the store when it mounts. On a slow machine that outlasts settle's quiet
+// window, and the write is counted against the action measured next, so the
+// chunk is in hand before the pane mounts.
+const loadPaneChunks = () => import("../components/comments/CommentDock");
+
 // A message arriving in the open conversation: 200 cached messages on screen,
 // one more appended through the store's own merge (the path a streamed answer
 // takes), until its text is drawn. The other rows have nothing new to show,
 // so this is the re-render that memoization exists for.
 async function setupAppend(): Promise<Bench> {
   const { InboxConversation } = await import("../app/inbox/QueuePageClient");
+  await loadPaneChunks();
   await seedStore(2000);
   const a = convId(1);
   useInboxStore.getState().setMessages(a, messages(a, 200), { hasMoreAbove: true, initialized: true });
