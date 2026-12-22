@@ -36,7 +36,7 @@ import { triggerMatchArgs } from "./lib/triggerMatchArgs";
 import { hostedHomeStamp, hostedOwnerRefusal, hostedRoutineRefusal, hostedWallCadence, type HostedRoutine } from "./assistant/routines";
 import { workspaceHasFeature } from "./lib/teamFeatureGuard";
 import { HOSTED_TITLE_MAX_CHARS } from "@codecast/shared/contracts/assistant";
-import { type TaskCtx, recordPrecheckSkip, rewriterOf, roleTriggerRunnerOf, handRoleTriggersToRunner, refreshArmedTriggerKind, patchTask, nextRecurringRun, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, tasksOriginatedBy, cancelTasksOriginatingFrom, reactivateTasksCanceledOnKill, projectRunsInline, scheduleProjectFire } from "./lib/agentTaskRows";
+import { type TaskCtx, parkedRunPins, recordPrecheckSkip, rewriterOf, roleTriggerRunnerOf, handRoleTriggersToRunner, refreshArmedTriggerKind, patchTask, nextRecurringRun, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, tasksOriginatedBy, cancelTasksOriginatingFrom, reactivateTasksCanceledOnKill, projectRunsInline, scheduleProjectFire } from "./lib/agentTaskRows";
 import { claimRunSourceFields, triggerFrameFor, completedTaskRunFields, nextArmingAfterRun } from "./lib/roleRouteUp";
 import { definitionClientOf, pinsForViewer, pinsOf, refuseOldDaemonClaim, refusePinInSession, refuseTaskAgentFor } from "./lib/agentTaskPins";
 import { triggerNeedsNewDaemon } from "@codecast/shared/contracts/triggerAgent";
@@ -1018,14 +1018,13 @@ export const claimTask = mutation({
     // Through patchTask (scheduled → running are both armed statuses, so the
     // home's armed_trigger_kind is unchanged — but every lifecycle writer
     // routes through the one restamping chokepoint; see the exhaustive test).
-    // The parked session uuid rides out on the claimed task (the daemon
-    // resumes it) and clears on the row: a run is resumed once.
+    // The parked session uuid rides out on the claimed task (the daemon resumes it) and stays on the row until the run
+    // is alive (renewLease) or ended: a launch that fails, or a daemon that dies before it, leaves it for the retry.
     await patchTask(ctx, task, {
       status: "running",
       lease_holder: args.daemon_id,
       lease_expires_at: now + LEASE_DURATION_MS,
       firing_claimed_at: now,
-      parked_run_session_uuid: undefined,
       // A message belongs to the run its precheck woke; this firing's gate
       // writes its own (passTaskPrecheck), an ungated one carries none, and a
       // retry or resumed run keeps the one it was woken with.
@@ -1038,7 +1037,7 @@ export const claimTask = mutation({
       ...sourceFields,
     });
 
-    return { ...task, status: "running" as const, ...(continues ? {} : { precheck_message: undefined }), ...sourceFields };
+    return { ...task, ...(await parkedRunPins(ctx, task)), status: "running" as const, ...(continues ? {} : { precheck_message: undefined }), ...sourceFields };
   },
 });
 
@@ -1057,7 +1056,7 @@ export const renewLease = mutation({
     if (task.status !== "running" || task.lease_holder !== args.daemon_id) return false;
 
     await ctx.db.patch(args.task_id, {
-      lease_expires_at: Date.now() + LEASE_DURATION_MS,
+      lease_expires_at: Date.now() + LEASE_DURATION_MS, ...(task.parked_run_session_uuid ? { parked_run_session_uuid: undefined } : {}), // alive: the resume took
     });
     return true;
   },
@@ -1321,7 +1320,7 @@ export const failTaskRun = mutation({
         lease_expires_at: undefined,
         last_run_summary: args.error ? `Failed: ${args.error}` : "Failed",
         last_run_failed: true,
-        last_run_session_uuid: runUuid,
+        last_run_session_uuid: runUuid, ...(runUuid ? { parked_run_session_uuid: undefined } : {}), // a failed launch has no run, and keeps the parked one
       });
     } else {
       const spent = retriesSpentFields(task, Date.now());
@@ -1331,7 +1330,7 @@ export const failTaskRun = mutation({
         lease_expires_at: undefined,
         last_run_summary: args.error ? `Failed: ${args.error}` : "Failed (max retries)",
         last_run_failed: true,
-        last_run_session_uuid: runUuid,
+        last_run_session_uuid: runUuid, parked_run_session_uuid: undefined,
         ...spent.fields,
       });
 

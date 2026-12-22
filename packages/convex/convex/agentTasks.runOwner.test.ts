@@ -319,12 +319,12 @@ describe("a run parked at a usage limit", () => {
     expect(tables.agent_tasks[0].run_at).toBe(NOW + 3_600_000 + 120_000);
   });
 
-  test("the next claim hands the daemon the session to resume, once", async () => {
+  test("the next claim hands the daemon the session to resume, and the row keeps it until the run is alive", async () => {
     const { ctx, tables } = await parked();
     await fail(ctx, { error: "Exceeded max runtime (10min)" });
     const claimed = await (claimTask as any)._handler(ctx, { api_token: TOKEN, task_id: "agent_tasks_owned", daemon_id: DAEMON });
     expect(claimed.parked_run_session_uuid).toBe(RUN_UUID);
-    expect(tables.agent_tasks[0].parked_run_session_uuid).toBeUndefined();
+    expect(tables.agent_tasks[0].parked_run_session_uuid).toBe(RUN_UUID);
   });
 });
 

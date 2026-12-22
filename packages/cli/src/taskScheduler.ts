@@ -437,6 +437,8 @@ export class TaskScheduler {
       return false;
     }
     this.log(`Spawned tmux session ${tmuxSession} for task "${task.title}"${launched.account.pinned ? ` on ${launched.account.pinned}` : ""}`);
+    // Alive: the beat tells the server a parked run it handed over was taken, which it keeps until then for a launch that fails.
+    if (task.parked_run_session_uuid) await this.syncService.renewTaskLease(task._id, this.daemonId).catch(() => null);
     // The OAuth refresh gate learns which account this pane holds, as it does for every pane the daemon starts on a pin.
     if (launched.account.pinned && launched.account.account) markClaudeSessionLive(tmuxSession, launched.account.account);
 

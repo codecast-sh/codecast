@@ -170,6 +170,17 @@ export function runPinsOf(
   return patch;
 }
 
+/** The account and profile a parked run resumes under: the ones its own conversation started with, whatever the trigger
+ *  says now. A run whose conversation holds a fixed pin resumes on it, one that began unpinned resumes unpinned, and a run
+ *  whose conversation has not synced is the trigger's own pins. */
+export async function parkedRunPins(ctx: TaskCtx, task: Pick<Doc<"agent_tasks">, "user_id" | "parked_run_session_uuid">): Promise<Record<string, unknown>> {
+  const uuid = task.parked_run_session_uuid;
+  if (!uuid) return {};
+  const conv = await ctx.db.query("conversations").withIndex("by_session_id", (q: any) => q.eq("session_id", uuid)).filter((q: any) => q.eq(q.field("user_id"), task.user_id)).first();
+  if (!conv) return {};
+  return conv.cc_pin_fixed === true ? { cc_account: conv.cc_account, claude_profile: conv.claude_profile } : { cc_account: undefined, claude_profile: undefined };
+}
+
 // Resolve a spawned run's conversation (session_id IS the uuid the daemon
 // assigned via `claude --session-id`) and stamp agent_task_id on it, so the run
 // stays attributable to its schedule forever — not just while it's the latest.

@@ -63,6 +63,9 @@ export async function insertSwitchCommands(
     // bubble instead of doubling it. Absent for server-initiated revives (the
     // login-flow confirm, the auto-switch loop) — the daemon mints its own.
     continueClientIds?: Record<string, string>;
+    // A person moving the runs they named: a trigger's pinned run is moved like any other, and only when it really moves
+    // (its machine has the account) is it released from the pin. One that stays where it is keeps it.
+    releasePins?: boolean;
   },
 ): Promise<{
   devices: number;
@@ -127,7 +130,7 @@ export async function insertSwitchCommands(
     // A trigger's run holds the account its trigger pinned: no switch moves it (a person switching this one run clears
     // the flag first) and a plain continue goes out on the same account, never through a restart that would re-pin it
     // to the machine's login. The trigger re-arms it when that account's window reopens (parkRunAtLimit).
-    if (conv.cc_pin_fixed === true) {
+    if (conv.cc_pin_fixed === true && !(opts.releasePins && switchRequested)) {
       if (!switchRequested && opts.continueBlocked) await sendContinue(conv);
       continue;
     }
@@ -224,6 +227,7 @@ export async function insertSwitchCommands(
       }
     }
     routed += convs.length;
+    for (const c of convs) if (c.cc_pin_fixed === true) await ctx.db.patch(c._id, { cc_pin_fixed: undefined }); // only a switch gets here with one
     // A switch restarts every targeted blocked session because its process is
     // bound to the credential it read at launch. That holds on the fleet store
     // too: a running Claude Code does not pick up a rewritten store, so a

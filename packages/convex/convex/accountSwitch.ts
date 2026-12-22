@@ -443,7 +443,7 @@ export const requestAccountSwitch = mutation({
     // A scoped revive dismisses nothing: the caller named its targets, and the
     // workers it did not name are someone else's decision.
     const skipped = scope ? [] : listed.skipped;
-    let blocked = actedBlockedConversations(candidates, includeSubagents);
+    const blocked = actedBlockedConversations(candidates, includeSubagents);
     // Asked before the dry run answers, so the CLI's probe reports a refusal
     // before it asks to confirm a revive that would then be refused.
     if ((args.profile || args.email) && args.refuse_spent) {
@@ -484,12 +484,8 @@ export const requestAccountSwitch = mutation({
     // A pure swap (continue_blocked: false) selects nothing, so `skipped` is
     // empty there and Settings' account switch never touches a session.
     const dismissedSubagents = await dismissSkippedWorkers(ctx, skipped);
-    if (scope && (args.profile || args.email)) {
-      // Moving one pinned run on purpose releases its pin, so the switch treats it like any other session.
-      for (const c of blocked) if (c.cc_pin_fixed === true) await ctx.db.patch(c._id, { cc_pin_fixed: undefined });
-      blocked = blocked.map((c) => (c.cc_pin_fixed === true ? { ...c, cc_pin_fixed: undefined } : c));
-    }
     const res = await insertSwitchCommands(ctx, userId, {
+      releasePins: scope !== null, // a person moving named runs on purpose: the ones that move are released from their trigger's pin
       profile: args.profile,
       email: args.email,
       blocked,
@@ -566,7 +562,7 @@ export const requestAccountSwitch = mutation({
       total_blocked: totalBlocked - leftPinned,
       left_pinned: leftPinned,
       // A pinned run named for a plain continue is sent on its own account, not routed through a device.
-      unreachable: blocked.length - res.routed - res.unswitchable - blocked.filter((c) => c.cc_pin_fixed === true).length,
+      unreachable: blocked.length - res.routed - res.unswitchable - (args.profile || args.email ? 0 : blocked.filter((c) => c.cc_pin_fixed === true).length),
       // Sessions owned by machines that don't have the target account saved —
       // no command was sent for them; the account must be saved there first.
       unswitchable: res.unswitchable,
