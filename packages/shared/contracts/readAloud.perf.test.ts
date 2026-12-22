@@ -93,6 +93,35 @@ const SHAPES: Record<string, (n: number) => string> = {
   insideTagLt: (n) => "<tool_call a=b ".repeat(n / 15),
   backtickTags: (n) => "`<think>` ".repeat(n / 10),
   fencesAndTags: (n) => "```\n<tool_result>\nx\n```\n".repeat(n / 26),
+  // A name of many words (it was quadratic: every position was tried as the start of a machine name).
+  longNameUnderscores: (n) => `<${"a_".repeat(n / 2)}>`,
+  longNameColons: (n) => `<${"a:".repeat(n / 2)}>`,
+  longNameHyphens: (n) => `<${"a-".repeat(n / 2)}>`,
+  longFamilyName: (n) => `<tool_${"a_".repeat(n / 2)}>`,
+  manyLongNames: (n) => `<${"a_".repeat(30)}x> `.repeat(n / 64),
+  // The formats of the one bar rule, Cursor's lines, DSML, `name=`, Kimi, escapes and invisible characters.
+  barNames: (n) => "<|a_tool|>".repeat(n / 10),
+  barLeftovers: (n) => "<|end|>".repeat(n / 7),
+  barTrailing: (n) => "<tool_call|>".repeat(n / 12),
+  barOpenThenMany: (n) => "<|tool_call>" + "<|x|>".repeat(n / 5),
+  harmonyNoEnd: (n) => "<|channel|>analysis<|message|>x".repeat(n / 31),
+  harmonyFunctionHeaders: (n) => "<|start|>functions.bash to=assistant<|message|>x".repeat(n / 47),
+  dsmlOpens: (n) => "<｜DSML｜invoke ".repeat(n / 16),
+  dsmlClosed: (n) => "<｜DSML｜invoke>x</｜DSML｜invoke>".repeat(n / 31),
+  dsmlBars: (n) => "<" + "｜".repeat(n) + "invoke>",
+  equalsNames: (n) => "<function=a>".repeat(n / 12),
+  kimiOpens: (n) => "◁think▷".repeat(n / 7),
+  kimiClosers: (n) => "◁/think▷".repeat(n / 8),
+  cursorLines: (n) => "[Tool call] a\n  b\n".repeat(n / 19),
+  cursorIndentRun: (n) => "[Tool call] a\n" + "  b\n".repeat(n / 5),
+  cursorBlankRun: (n) => "[Tool call] a\n" + "\n".repeat(n),
+  cursorThinking: (n) => "[Thinking] a\n".repeat(n / 13),
+  zeroWidth: (n) => "<\u200Bthink>".repeat(n / 8),
+  jsonEscapes: (n) => "\\u003cthink\\u003e".repeat(n / 18),
+  doubleEscapes: (n) => "&amp;amp;amp;".repeat(n / 13),
+  ampRuns: (n) => "&" + "amp;".repeat(n / 4),
+  strippedHarmony: (n) => "analysisx" + "assistantfina ".repeat(n / 14),
+  ctrlMarkers: (n) => "<ctrl94>".repeat(n / 8),
   prose: (n) => "This is a sentence with a few words. ".repeat(n / 38),
 };
 
@@ -144,7 +173,7 @@ describe("a message cut at the limit says so", () => {
 
 test("block removal is linear on 5 MB of the shapes a scanner can be fed", () => {
   const MB5 = 5_000_000;
-  for (const shape of ["bareOpeners", "openQuotes", "nestedOpeners", "nestedWithCloser", "quotedClosers", "escapedOpeners", "distinctNames", "insideTagLt", "backtickTags", "fencesAndTags", "leftoverClosers", "manyLeftovers", "bracketMarkers", "bracketCloseOnly", "harmonyOpens", "deepseekOpens", "specialTokens", "specialNoEnd"]) {
+  for (const shape of ["bareOpeners", "openQuotes", "nestedOpeners", "nestedWithCloser", "quotedClosers", "escapedOpeners", "distinctNames", "insideTagLt", "backtickTags", "fencesAndTags", "leftoverClosers", "manyLeftovers", "bracketMarkers", "bracketCloseOnly", "harmonyOpens", "deepseekOpens", "specialTokens", "specialNoEnd", "longNameUnderscores", "longNameColons", "longNameHyphens", "longFamilyName", "manyLongNames", "barNames", "barLeftovers", "barTrailing", "barOpenThenMany", "harmonyNoEnd", "harmonyFunctionHeaders", "dsmlOpens", "dsmlClosed", "dsmlBars", "equalsNames", "kimiOpens", "kimiClosers", "cursorLines", "cursorIndentRun", "cursorBlankRun", "cursorThinking", "zeroWidth", "jsonEscapes", "doubleEscapes", "ampRuns", "strippedHarmony", "ctrlMarkers"]) {
     const text = SHAPES[shape]!(MB5);
     const t = performance.now();
     stripMachineBlocks(text);

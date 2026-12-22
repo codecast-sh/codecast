@@ -4,7 +4,7 @@
 // tag and its end is ever in the output (see readAloudBlocks.ts).
 import { describe, expect, test } from "bun:test";
 import { READ_ALOUD_CUT_NOTE, speakableText } from "./readAloud";
-import { machineName, stripMachineBlocks } from "./readAloudBlocks";
+import { CLOSER_MARK, machineName, stripMachineBlocks } from "./readAloudBlocks";
 
 const F = "`".repeat(3);
 
@@ -124,12 +124,14 @@ const ATTRS = ["", ' id="1"', ` a="x > y" b='<z>'`, ' args="cat < prod.env"', '\
 const FENCE_OPEN = [F, "`".repeat(4), "`".repeat(6), "~~~", "~~~~", `${F}ts`, `${F}sh title="a b"`, `> ${F}`, `- ${F}`, `1. ${F}`, `  ${F}`, `    ${F}`, `Run: ${F}sh`, `${F}x${F} inline`, `> > ${F}`, "~~~ info", `* ${F}`];
 const FENCE_CLOSE = [F, "`".repeat(4), "~~~", "~~~~", `> ${F}`, `  ${F}`, `- ${F}`, F + " tail"];
 
-type Gen = { secrets: string[]; text: string };
+/** `weak` are the words before a closer with no opener: they are dropped only when that closer is not in code, so they are checked when the reply has no backtick or ~~~ at all. */
+type Gen = { secrets: string[]; weak: string[]; text: string };
 
 function generate(seed: number, opts: { blocks: boolean }): Gen {
   const r = rng(seed);
   const pick = <T,>(xs: readonly T[]): T => xs[Math.floor(r() * xs.length)]!;
   const secrets: string[] = [];
+  const weak: string[] = [];
   let n = 0;
   const marker = () => {
     let k = n++;
@@ -143,6 +145,11 @@ function generate(seed: number, opts: { blocks: boolean }): Gen {
   const secret = () => {
     const m = marker();
     secrets.push(m);
+    return m;
+  };
+  const weakSecret = () => {
+    const m = marker();
+    weak.push(m);
     return m;
   };
   const sep = () => pick(["\n", "\n\n", " ", "", "\n", "\n"]);
@@ -188,11 +195,11 @@ function generate(seed: number, opts: { blocks: boolean }): Gen {
   };
 
   /** A closer with no opener: whatever came before it was inside a block that was never opened. */
-  const leftover = (): string => `${secret()}${sep()}${esc(`</${pick(NAMES)}>`, r() < 0.2 ? 1 : 0)}`;
+  const leftover = (): string => `${weakSecret()}${sep()}${esc(`</${pick(NAMES)}>`, r() < 0.2 ? 1 : 0)}`;
   /** A block ended early by a closer in its own text: the secret after that closer is outside it, and only the block's real closer, now a leftover, takes it. */
   const early = (): string => {
     const name = pick(NAMES);
-    return `<${name}${pick(ATTRS)}>${secret()}</${name}>${sep()}${secret()}</${name}>`;
+    return `<${name}${pick(ATTRS)}>${secret()}</${name}>${sep()}${weakSecret()}</${name}>`;
   };
   const pieces: string[] = [];
   let rest = false;
@@ -214,7 +221,7 @@ function generate(seed: number, opts: { blocks: boolean }): Gen {
     else if (k < 0.84) pieces.push("see <b>this</b>, <br/> then &amp; that");
     else pieces.push(prose());
   }
-  return { secrets, text: pieces.map((p, i) => (i ? sep() : "") + p).join("") };
+  return { secrets, weak, text: pieces.map((p, i) => (i ? sep() : "") + p).join("") };
 }
 
 /** How many mixes: READ_ALOUD_MIXES overrides the default, for a long run by hand. */
@@ -226,10 +233,12 @@ describe("generated replies", () => {
     let secretsPlaced = 0;
     for (let seed = 1; seed <= MIXES; seed++) {
       const g = generate(seed, { blocks: true });
-      secretsPlaced += g.secrets.length;
-      const stripped = stripMachineBlocks(g.text);
+      secretsPlaced += g.secrets.length + g.weak.length;
+      const whole = stripMachineBlocks(g.text);
+      const stripped = whole.slice(whole.lastIndexOf(CLOSER_MARK) + 1);
       const spoken = speakableText(g.text);
-      const leaked = g.secrets.filter((s) => stripped.includes(s) || spoken.includes(s));
+      const checked = /[`~]/.test(g.text) ? g.secrets : [...g.secrets, ...g.weak];
+      const leaked = checked.filter((s) => stripped.includes(s) || spoken.includes(s));
       if (leaked.length && failures.length < 5) failures.push(`seed ${seed}: ${leaked.join(",")}\n${JSON.stringify(g.text)}`);
     }
     if (process.env.READ_ALOUD_MIXES) console.log(`${MIXES} mixes, ${secretsPlaced} markers placed in blocks, ${failures.length} leaks`);

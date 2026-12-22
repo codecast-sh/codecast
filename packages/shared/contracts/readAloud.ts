@@ -17,7 +17,11 @@
 //   closer ahead stays open to it whatever its body's indent, and the closer
 //   counts only at the opener's quote depth and at most three spaces deeper;
 //   an unclosed fence runs to the end of its quote or list item, or of the
-//   message. Where it is unclear whether a line is code, it is not said;
+//   message, and says so when lines after a blank line inside it were skipped
+//   (READ_ALOUD_CUT_NOTE). Where it is unclear whether a line is code, it is not
+//   said;
+// - an insight box ends at its closing rule when that rule is in its own
+//   paragraph, else at the end of that paragraph;
 // - a table is said as its columns ("Table with columns A, B and C.");
 // - a link reads as its text, a bare URL as its host or "link", an image as
 //   its alt text;
@@ -43,7 +47,7 @@
 
 import { isApiErrorBanner } from "./apiErrorBanner";
 import { ANSI_RE } from "./plainText";
-import { scanMachineBlocks } from "./readAloudBlocks";
+import { CLOSER_MARK, lastRealCloser, scanMachineBlocks } from "./readAloudBlocks";
 
 export { MACHINE_BLOCK_NAMES } from "./readAloudBlocks";
 
@@ -83,23 +87,28 @@ const HTML_TAG = /<\/?[A-Za-z][\w:-]*(?:\s[^<>]*)?\/?>/g;
 /** An insight box: its header (the rest of its line is found by `cutInsights`), and the closing rule after its body. */
 const INSIGHT_MARK = /`?[★⭐]\s*Insight/g;
 const INSIGHT_CLOSE = /\n`?─{5,}`?/g;
+/** The end of a paragraph: the line break before a blank line. */
+const INSIGHT_PARA_END = /\n[ \t]*\n/g;
 const BOX_DRAWING = /[─-╿]/g;
 /** Pictographs, dingbats, regional flags and the joiners that glue them. */
 const EMOJI = /[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE0F}\u{200D}\u{20E3}]/gu;
 
 /**
  * Cut each insight box: from its header line to the closing rule after its
- * body. A header with no closing rule is left as it is. The header's line end
- * and the closing rule are each looked for once past the last place they were
- * not found, so a run of headers with no newline or no rule costs a pass over
- * the text, not one per header.
+ * body, when that rule starts in the header's own paragraph. A box with no rule
+ * of its own there (a rule further down belongs to something else) ends at its
+ * paragraph, so the paragraphs after it are still said. The header's line end,
+ * the paragraph's end and the closing rule are each looked for once past the
+ * last place they were found, so a run of headers costs a pass over the text,
+ * not one per header.
  */
 function cutInsights(text: string): string {
   const parts: string[] = [];
   let copied = 0;
   let from = 0;
   let newline = -2;
-  let noRule = false;
+  let blankAt = -2;
+  let rule = { at: -2, end: -2 };
   for (;;) {
     INSIGHT_MARK.lastIndex = from;
     const m = INSIGHT_MARK.exec(text);
@@ -109,16 +118,18 @@ function cutInsights(text: string): string {
     // No line end ahead: no header is complete from here on.
     if (newline < 0) break;
     const end = newline + 1;
-    from = end;
-    if (noRule) continue;
-    INSIGHT_CLOSE.lastIndex = end;
-    const cm = INSIGHT_CLOSE.exec(text);
-    if (!cm) {
-      noRule = true;
-      continue;
+    if (blankAt !== -1 && blankAt < newline) {
+      INSIGHT_PARA_END.lastIndex = newline;
+      const bm = INSIGHT_PARA_END.exec(text);
+      blankAt = bm ? bm.index : -1;
+    }
+    if (rule.at !== -1 && rule.at < newline) {
+      INSIGHT_CLOSE.lastIndex = newline;
+      const cm = INSIGHT_CLOSE.exec(text);
+      rule = cm ? { at: cm.index, end: cm.index + cm[0].length } : { at: -1, end: -1 };
     }
     parts.push(text.slice(copied, m.index));
-    copied = from = cm.index + cm[0].length;
+    copied = from = rule.at >= 0 && (blankAt < 0 || rule.at < blankAt) ? rule.end : blankAt < 0 ? text.length : blankAt;
   }
   parts.push(text.slice(copied));
   return parts.join("");
@@ -398,8 +409,12 @@ export function speakableText(content: string | null | undefined): string {
   text = cutInsights(scan.text);
   // Only the start of what is left is looked at; the rest is said to be left out.
   const cut = text.length > INPUT_MAX;
+  /** A closer with no opener past the cut that is not in an inline code span: it cannot be told from a real one there, so what was before it is not read. */
+  let lateCloser = false;
   if (cut) {
     const at = text.lastIndexOf("\n", INPUT_MAX);
+    const beyond = text.slice(at > INPUT_MAX / 2 ? at : INPUT_MAX);
+    if (beyond.includes(CLOSER_MARK)) lateCloser = beyond.split("\n").some((l) => lastRealCloser(l) >= 0);
     text = text.slice(0, at > INPUT_MAX / 2 ? at : INPUT_MAX);
   }
   // Each line without its quote markers, and how deep the quote is: a fence
@@ -421,10 +436,34 @@ export function speakableText(content: string | null | undefined): string {
   /** Runs of backticks in the paragraph: an odd number is a code span still open, which a flush would cut in two. */
   let paraTicks = 0;
   let fence: Fence | null = null;
+  /** Lines skipped inside a fence with no closer after a blank line: what follows looks like words, and the fence ran to the end of the message, so the voice says so. */
+  let blankInFence = false;
+  let lostInFence = false;
   let above: Above = "blank";
   /** Inside a list item: the column its text starts at, else -1. */
   let listColumn = -1;
 
+  /** Words were dropped from before a closer with no opener. */
+  let lostBefore = scan.head;
+  const words = (s: string) => /\S/.test(s);
+  /** A closer with no opener stands in the line, after `before`: everything said so far, and the words before it, were inside a block that was never opened. */
+  const dropEverything = (before: string) => {
+    if (!lostBefore && (words(before) || para.some(words) || out.some(words))) lostBefore = true;
+    out.length = 0;
+    para = [];
+    paraChars = 0;
+    paraTicks = 0;
+    above = "blank";
+    listColumn = -1;
+  };
+  /** A line with closer marks in it: what is before the last one outside an inline code span goes, the marks in code are mentions and go alone. */
+  const settle = (l: string): string => {
+    const at = lastRealCloser(l);
+    // A mark in code becomes a space, so the backticks around it still pair as they did.
+    if (at < 0) return l.replaceAll(CLOSER_MARK, " ");
+    dropEverything(l.slice(0, at));
+    return l.slice(at + 1).replaceAll(CLOSER_MARK, " ").trimStart();
+  };
   const flush = () => {
     if (!para.length) return;
     const t = inlineText(para.join(" "));
@@ -440,8 +479,8 @@ export function speakableText(content: string | null | undefined): string {
   };
 
   for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]!;
-    const blank = !line.trim();
+    let line = lines[i]!;
+    let blank = !line.trim();
     if (fence) {
       if (fence.closer >= 0) {
         // A closer is ahead: the fence holds whatever its body's indent or quote.
@@ -450,8 +489,19 @@ export function speakableText(content: string | null | undefined): string {
       }
       // No closer: the quote or the list item holding the fence ended, and so did the fence.
       const left = !blank && (depth[i]! < fence.depth || (fence.listIndent > 0 && leading(line) < fence.listIndent));
-      if (!left) continue;
+      if (!left) {
+        // A closer in a fence that never closes cannot be told from a real one: it counts, and less is read.
+        if (line.includes(CLOSER_MARK)) dropEverything(line.slice(0, line.lastIndexOf(CLOSER_MARK)));
+        if (blank) blankInFence = true;
+        else if (blankInFence) lostInFence = true;
+        continue;
+      }
       fence = null;
+      blankInFence = lostInFence = false;
+    }
+    if (line.includes(CLOSER_MARK)) {
+      line = settle(line);
+      blank = !line.trim();
     }
     if (blank) {
       flush();
@@ -531,9 +581,12 @@ export function speakableText(content: string | null | undefined): string {
   }
   flush();
   // Words dropped from the start (a closer with no opener) or the end (a tag with no end) are said to be left out.
-  if (scan.head && out.length) out.unshift(READ_ALOUD_START_NOTE);
-  if ((cut || scan.tail) && out.length) out.push(READ_ALOUD_CUT_NOTE);
-  return out.join("\n");
+  if (lateCloser) dropEverything("");
+  if (lostBefore && out.length) out.unshift(READ_ALOUD_START_NOTE);
+  if ((cut || scan.tail || (fence && lostInFence)) && out.length) out.push(READ_ALOUD_CUT_NOTE);
+  const said = out.join("\n");
+  // No mark ever reaches the voice.
+  return said.includes(CLOSER_MARK) ? said.replaceAll(CLOSER_MARK, "") : said;
 }
 
 // ── Chunks ────────────────────────────────────────────────────────────────
