@@ -50,13 +50,27 @@ export function fakeJira(handler: (call: JiraCall) => JiraAnswer | undefined, ho
       body: typeof init.body === "string" ? JSON.parse(init.body) : undefined,
     };
     calls.push(call);
-    const answer = handler(call);
+    const answer = honoringFields(call, handler(call));
     if (!answer) return json(404, { errorMessages: ["Issue does not exist or you do not have permission to see it."], errors: {} });
     if (answer.text !== undefined) return new Response(answer.text, { status: answer.status ?? 200, headers: answer.headers });
     if (answer.status === 204) return new Response(null, { status: 204, headers: answer.headers });
     return json(answer.status ?? 200, answer.body, answer.headers);
   }) as typeof fetch;
   return { fetch: fetchImpl, calls };
+}
+
+/**
+ * Real Jira answers an issue with the fields that were asked for (`fields=` on a read, `fields` in a search body) and no others, so an
+ * answer here is cut the same way: a test that has the code read a field it never asked for would pass on a fake and fail on Jira.
+ * `*all` and `*navigable` ask for everything the issue holds.
+ */
+function honoringFields(call: JiraCall, answer: JiraAnswer | undefined): JiraAnswer | undefined {
+  const body: any = answer?.body;
+  if (!body || typeof body !== "object") return answer;
+  const asked: string[] | undefined = call.method === "GET" ? call.query.get("fields")?.split(",") : Array.isArray(call.body?.fields) ? call.body.fields : undefined;
+  if (!asked || asked.some((f) => f.startsWith("*"))) return answer;
+  const cut = (issue: any) => (issue?.fields && typeof issue.fields === "object" ? { ...issue, fields: Object.fromEntries(Object.entries(issue.fields).filter(([f]) => asked.includes(f))) } : issue);
+  return { ...answer, body: Array.isArray(body.issues) ? { ...body, issues: body.issues.map(cut) } : cut(body) };
 }
 
 /** A handler that also answers `GET /myself` as a token that works, so a pull starts. */

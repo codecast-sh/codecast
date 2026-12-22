@@ -399,7 +399,7 @@ export const jiraAdapter: IssueProviderAdapter = {
       try {
         // Jira answers 400 when none of the ids exists or is visible (a chunk of issues all deleted), so a failed chunk marks nothing and the rest goes on.
         const jql = `id in (${chunk.map((h) => bare(conn, h.id)).join(",")}) AND project != ${project}`;
-        const found = await api.searchIssues(conn, jql, ["project", "security", "issuerestriction"]);
+        const found = await api.searchIssues(conn, jql, ["project", "updated", "security", "issuerestriction"]);
         for (const raw of Array.isArray(found?.issues) ? found.issues : []) {
           const mine = chunk.find((h) => h.id === scopedId(siteOf(conn), raw.id));
           if (!mine) continue;
