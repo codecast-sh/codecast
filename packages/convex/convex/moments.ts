@@ -330,6 +330,8 @@ export const markReady = internalMutation({
   },
   handler: async (ctx, args): Promise<boolean> => {
     const m = await ctx.db.get(args.moment_id);
+    // The row is gone (an opted-out person's recording took it while the extraction uploaded): nothing names the body, and a kept one never expires.
+    if (!m && args.body_key) await ctx.scheduler.runAfter(0, internal.replays.deleteChunks, { keys: [args.body_key], attempt: 0 });
     if (!m || m.status !== "extracting") return false;
     await ctx.db.patch(m._id, {
       status: "ready",
