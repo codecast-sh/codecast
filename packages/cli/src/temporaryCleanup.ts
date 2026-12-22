@@ -1,7 +1,7 @@
 // The daemon's side of temporary sessions: read the server's tombstones, keep them,
 // and at the hard delete remove the session's local files.
 //
-// `maintainTemporaryCleanup` runs on a timer the daemon already has. One run reads
+// `maintainTemporaryCleanup` runs on a timer the daemon already has (every 5 minutes, but a run reads the list at most hourly). One run reads
 // the person's whole list of deleted sessions (every id each held; expired ones are
 // not read, the server handles their writes), saves it where the transcript gate and a restarted daemon find it
 // (temporaryTombstones.ts), and then deals with each deleted session's local files
@@ -38,6 +38,8 @@ export interface CleanupResult {
   left: number;
   /** Sessions kept for a later run: an agent still holds them. */
   waiting: number;
+  /** Sessions due now that this run did not reach (the per-run limit). */
+  more?: boolean;
 }
 
 /** The server reads at most this many deleted rows a call (each is checked against the conversations that hold its id), so a long list takes many calls. */
@@ -94,7 +96,9 @@ export async function runTemporaryCleanup(deps: CleanupDeps): Promise<CleanupRes
   }
 
   const remover = createRemover({ ...deps.files, now });
-  for (const id of unhandledDeleted(now()).slice(0, MAX_SESSIONS_PER_RUN)) {
+  const due = unhandledDeleted(now());
+  if (due.length > MAX_SESSIONS_PER_RUN) result.more = true;
+  for (const id of due.slice(0, MAX_SESSIONS_PER_RUN)) {
     const outcomes = await remover.remove(id, deletedEntry(id));
     if (!outcomes.length) deps.log(`no local file found for deleted session ${id}`);
     for (const outcome of outcomes) {
@@ -208,13 +212,33 @@ export async function realCleanupDeps(probes: { psLines?: () => Promise<string |
 }
 
 let running = false;
+/** The whole list of deleted sessions is read at most this often, and once at the start of the daemon. The daemon's timer fires every 5 minutes. A session
+ *  an agent held (busy) is tried again only in a run that read the list, so its retry (BUSY_RETRY_MS, then slower) lands on the next read: a session
+ *  deleted now is cleaned up within the hour, not the minute. */
+export const READ_EVERY_MS = 60 * 60 * 1000;
+/** When the list was last read in full, and whether that run left due sessions for a next one (the per-run limit). */
+let lastRead: number | null = null;
+let backlog = false;
 
-/** One run with the real dependencies. Never throws and never overlaps itself. */
-export async function maintainTemporaryCleanup(): Promise<CleanupResult | null> {
+/** For tests: the daemon starts over, so the next run reads. */
+export function resetReadSchedule(): void {
+  lastRead = null;
+  backlog = false;
+  running = false;
+}
+
+/** One run with the real dependencies, when one is due: the first since the daemon started, one hour after the last full read, the next tick after
+ *  a read that failed or that left due sessions unreached. In between it does nothing, not even a read: nothing is removed without a full read that
+ *  finished in the same run. Never throws and never overlaps itself. */
+export async function maintainTemporaryCleanup(opts: { now?: number; deps?: () => Promise<CleanupDeps> } = {}): Promise<CleanupResult | null> {
+  const at = opts.now ?? Date.now();
   if (running) return null;
+  if (lastRead !== null && !backlog && at - lastRead < READ_EVERY_MS) return null;
   running = true;
   try {
-    return await runTemporaryCleanup(await realCleanupDeps());
+    const result = await runTemporaryCleanup(await (opts.deps ?? realCleanupDeps)());
+    if (result.refreshed) { lastRead = at; backlog = Boolean(result.more); }
+    return result;
   } catch (err) {
     appendCleanupLog(`cleanup stopped: ${(err as Error)?.message ?? err}`);
     return null;

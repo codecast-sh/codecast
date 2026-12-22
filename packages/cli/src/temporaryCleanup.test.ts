@@ -5,7 +5,7 @@ import * as path from "node:path";
 import { codecastPath } from "./codecastDir.js";
 import { isolateCodecastDir } from "./test-helpers/codecastDir.js";
 import { RECENT_WRITE_MS } from "./temporaryLocalFiles.js";
-import { appendCleanupLog, realCleanupDeps, resetFailureLog, runTemporaryCleanup, type CleanupDeps } from "./temporaryCleanup.js";
+import { READ_EVERY_MS, appendCleanupLog, maintainTemporaryCleanup, realCleanupDeps, resetFailureLog, resetReadSchedule, runTemporaryCleanup, type CleanupDeps } from "./temporaryCleanup.js";
 import { BUSY_RETRY_MS, applyServerTombstones, deletedEntry, forgetTombstoneCache, isDeletedTombstone, markHandled, unhandledDeleted } from "./temporaryTombstones.js";
 
 const isolated = isolateCodecastDir("temporary-cleanup-");
@@ -405,5 +405,66 @@ describe("the local log", () => {
     const file = codecastPath("temporary-cleanup.log");
     expect(fs.statSync(file).size).toBeLessThan(260 * 1024);
     expect(fs.readFileSync(file, "utf8")).toContain("of session 3999");
+  });
+});
+
+describe("how often the whole list is read", () => {
+  const MIN = 60_000;
+  /** The same server as `server`, counting the calls it gets. */
+  const counted = (rows: Parameters<typeof server>[1], opts: { fail?: () => boolean } = {}) => {
+    const cursors: (string | null)[] = [];
+    return { cursors, deps: () => Promise.resolve(setup(server([], rows, { ...opts, cursors })).deps) };
+  };
+  const reads = (c: { cursors: (string | null)[] }) => c.cursors.length / 2; // two pages of the deleted list per read
+
+  test("once at the start, then not on the 5 minute ticks, then again an hour after the last full read", async () => {
+    resetReadSchedule();
+    transcript(DELETED);
+    const c = counted([DELETED]);
+    const t0 = Date.now();
+    expect(await maintainTemporaryCleanup({ now: t0, deps: c.deps })).toMatchObject({ refreshed: true, deleted: 1 });
+    for (let minutes = 5; minutes < 60; minutes += 5) expect(await maintainTemporaryCleanup({ now: t0 + minutes * MIN, deps: c.deps })).toBeNull();
+    expect(reads(c)).toBe(1);
+    expect(await maintainTemporaryCleanup({ now: t0 + READ_EVERY_MS, deps: c.deps })).toMatchObject({ refreshed: true });
+    expect(reads(c)).toBe(2);
+  });
+
+  test("a read that failed is tried again on the next tick, and the hour counts from the one that finished", async () => {
+    resetReadSchedule();
+    let down = true;
+    const c = counted([DELETED], { fail: () => down });
+    const t0 = Date.now();
+    expect(await maintainTemporaryCleanup({ now: t0, deps: c.deps })).toMatchObject({ refreshed: false });
+    down = false;
+    expect(await maintainTemporaryCleanup({ now: t0 + 5 * MIN, deps: c.deps })).toMatchObject({ refreshed: true });
+    expect(await maintainTemporaryCleanup({ now: t0 + 10 * MIN, deps: c.deps })).toBeNull();
+    expect(await maintainTemporaryCleanup({ now: t0 + 5 * MIN + READ_EVERY_MS, deps: c.deps })).toMatchObject({ refreshed: true });
+  });
+
+  test("sessions the run did not reach make the next tick read again, and only then", async () => {
+    resetReadSchedule();
+    const ids = Array.from({ length: 30 }, (_, i) => `ffffffff-0000-4000-8000-${String(i).padStart(12, "0")}`);
+    for (const id of ids) transcript(id);
+    const c = counted(ids);
+    const t0 = Date.now();
+    expect(await maintainTemporaryCleanup({ now: t0, deps: c.deps })).toMatchObject({ deleted: 25, more: true });
+    expect(await maintainTemporaryCleanup({ now: t0 + 5 * MIN, deps: c.deps })).toMatchObject({ refreshed: true, deleted: 5 });
+    expect(await maintainTemporaryCleanup({ now: t0 + 10 * MIN, deps: c.deps })).toBeNull();
+  });
+
+  test("a session an agent holds is tried again in the first run that reads after its retry time, and nothing is removed in a tick that does not read", async () => {
+    resetReadSchedule();
+    const file = transcript(DELETED);
+    let running = true;
+    const mk = () => Promise.resolve(setup(server([], [DELETED]), { isRunning: () => running }).deps);
+    const t0 = Date.now();
+    expect(await maintainTemporaryCleanup({ now: t0, deps: mk })).toMatchObject({ waiting: 1, deleted: 0 });
+    running = false;
+    clock = t0 + BUSY_RETRY_MS + MIN; // the retry time is past, but the tick below does not read
+    expect(await maintainTemporaryCleanup({ now: t0 + BUSY_RETRY_MS + MIN, deps: mk })).toBeNull();
+    expect(fs.existsSync(file)).toBe(true);
+    clock = t0 + READ_EVERY_MS;
+    expect(await maintainTemporaryCleanup({ now: t0 + READ_EVERY_MS, deps: mk })).toMatchObject({ deleted: 1 });
+    expect(fs.existsSync(file)).toBe(false);
   });
 });
