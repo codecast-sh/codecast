@@ -417,11 +417,15 @@ export function registerDevicesCommand(program: Command): void {
       if ("error" in r) die(r.error);
       const d = r.device;
       if (intent.kind === "show") {
-        const { readHosts } = await import("../browser/cloudHost.js");
+        const [{ readHosts, toRemoteHost }, { readCheckHosts }, { sshCommandTo }] = await Promise.all([
+          import("../browser/cloudHost.js"), import("../hosts/adopt.js"), import("../remote/session-move.js"),
+        ]);
         const manager = own.find((m) => m.device_id === d.cloud_host?.managed_by);
         for (const l of sshRouteLines({
           name: deviceDisplayName(d), needle, saved: d.ssh_host, isSelf: d.device_id === localDeviceId(), deviceId: d.device_id,
-          cloudHost: d.cloud_host, registered: readHosts(), keyExists: fs.existsSync, ...(manager ? { managerName: deviceDisplayName(manager) } : {}),
+          cloudHost: d.cloud_host, registered: readHosts(), checkHosts: readCheckHosts(), keyExists: fs.existsSync,
+          sshCommand: (h) => sshCommandTo(toRemoteHost(h)), managedHere: d.cloud_host?.managed_by === localDeviceId(),
+          ...(manager ? { managerName: deviceDisplayName(manager) } : {}),
         })) console.log(l);
         return;
       }

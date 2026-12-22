@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { toRemoteHost, type CloudHost } from "../browser/cloudHost";
+import { sshCommandTo } from "../remote/session-move";
 import { sshHostIntent, sshRouteLines, type SshRouteFacts } from "./sshHost";
 
 describe("sshHostIntent", () => {
@@ -23,31 +25,58 @@ describe("sshHostIntent", () => {
 describe("sshRouteLines", () => {
   const facts: SshRouteFacts = {
     name: "pl1327-a", needle: "pl1327-a", saved: null, isSelf: false, deviceId: "d1",
-    cloudHost: { instance_id: "i-1", managed_by: "mac" }, registered: [], keyExists: () => true, managerName: "Main Mac",
+    cloudHost: { instance_id: "i-1", managed_by: "mac" }, registered: [], checkHosts: [], keyExists: () => true,
+    sshCommand: (h) => sshCommandTo(toRemoteHost(h)), managedHere: false, managerName: "Main Mac",
   };
-  const host = { id: "i-1", user: "ubuntu", address: "1.2.3.4", keyPath: "/k" };
+  const host: CloudHost = { id: "i-1", provider: "aws", region: "us-west-2", user: "ubuntu", address: "1.2.3.4", keyPath: "/k" };
+  const route = (f: Partial<SshRouteFacts>) => sshRouteLines({ ...facts, ...f })[1];
 
-  test("no key here: says so, names who holds one, and never offers the label as the way in", () => {
-    const [saved, route] = sshRouteLines(facts);
+  test("no key here: says so, names who manages it, and never offers the label as the way in", () => {
+    const [saved, noKey] = sshRouteLines(facts);
     expect(saved).toContain("gives no access");
-    expect(route).toContain("no key for it on this machine; Main Mac manages it and holds one");
+    expect(noKey).toContain("This machine has no key for it; Main Mac manages it.");
     // A label typed by hand does not make a route either.
-    expect(sshRouteLines({ ...facts, saved: "box" })).toEqual(["pl1327-a: ssh box", route!]);
+    expect(sshRouteLines({ ...facts, saved: "box" })).toEqual(["pl1327-a: ssh box", noKey!]);
   });
 
   test("a registered host, found by device or by instance, prints the command that works from here", () => {
     for (const h of [host, { ...host, id: "i-other", deviceId: "d1" }]) {
-      expect(sshRouteLines({ ...facts, registered: [h] })[1]).toBe("From this machine: ssh -i /k ubuntu@1.2.3.4 (its last known address)");
+      expect(route({ registered: [h] })).toBe("From this machine: ssh -i /k -o StrictHostKeyChecking=accept-new ubuntu@1.2.3.4 (its last known address)");
     }
   });
 
-  test("a registered host whose key file is gone, or another host's entry, is no route", () => {
-    expect(sshRouteLines({ ...facts, registered: [host], keyExists: () => false })[1]).toContain("no key for it");
-    expect(sshRouteLines({ ...facts, registered: [{ ...host, id: "i-2" }] })[1]).toContain("no key for it");
+  test("the command carries the host's proxy and quotes what a shell would split", () => {
+    const line = route({ registered: [{ ...host, keyPath: "/my keys/k", proxyCommand: "nsc ssh-proxy %h" }] });
+    expect(line).toContain("ssh -i '/my keys/k' -o 'ProxyCommand=nsc ssh-proxy %h' ");
+  });
+
+  test("a key with no known address says both", () => {
+    const line = route({ registered: [{ ...host, address: undefined }] });
+    expect(line).toContain("has a key for it (/k), but its address is not known until the host is up: cast hosts wake i-1");
+  });
+
+  test("a host cast check let this machine into: the key is there, for typechecks only, and is not offered", () => {
+    const line = route({ checkHosts: [host] });
+    expect(line).toContain("cast check put there for typechecks only");
+    expect(line).not.toContain("no key");
+    expect(line).not.toContain("ssh -i");
+    // A host registered for general use too keeps its command.
+    expect(route({ checkHosts: [host], registered: [host] })).toContain("From this machine: ssh -i");
+  });
+
+  test("a key file that is gone is said to be gone, on the managing machine as on any other", () => {
+    const gone = { registered: [host], keyExists: () => false };
+    expect(route(gone)).toContain("The key file codecast saved for it is gone from this machine (/k); Main Mac manages it.");
+    expect(route({ ...gone, managedHere: true, managerName: "This Mac" })).toContain("is gone from this machine (/k), which is the one that manages it.");
+  });
+
+  test("another host's entry is no route", () => {
+    const other = { ...host, id: "i-2" };
+    expect(route({ registered: [other], checkHosts: [other] })).toContain("no key for it");
   });
 
   test("this machine, and a machine that is no cloud host, claim nothing about keys", () => {
-    expect(sshRouteLines({ ...facts, isSelf: true })[1]).toBe("That is this machine.");
+    expect(route({ isSelf: true })).toBe("That is this machine.");
     expect(sshRouteLines({ ...facts, cloudHost: null })).toHaveLength(1);
   });
 });
