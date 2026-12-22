@@ -462,3 +462,38 @@ test.if(process.platform === "darwin")("wrong browser login cannot launch and na
   expect(fs.existsSync(accountLaunchFilePath("test"))).toBe(false);
   expect(fs.existsSync(profileStoreDir("test"))).toBe(false);
 });
+
+test.if(process.platform === "darwin")("verify keeps the recovered login and repairs later profiles after refused deletes", async () => {
+  const { repairProfileIdentities, readProfileIndex, profileStoreKeychainService, writeProfileStoreCredentialsAsync } = await import("./ccAccounts.js");
+  const { items } = fakeLogins();
+  const profiles = {
+    test: { uuid: "test-user" }, other: { uuid: "other-user" }, home: { uuid: "home-user", login_expired_at: 1 },
+    denied: { uuid: "denied-user" }, duplicate: { uuid: "duplicate-user" },
+  };
+  fs.writeFileSync(index(), JSON.stringify({ profiles }));
+  const snapshotKey = (name: string) => "codecast-cc-account-" + name;
+  const storeKey = (name: string) => profileStoreKeychainService(profileStoreDir(name));
+  const names = ["other", "denied", "duplicate"];
+  for (const name of names) {
+    if (name !== "other") items.set(snapshotKey(name), snapshot);
+    await writeProfileStoreCredentialsAsync(name, JSON.stringify(JSON.parse(items.get(snapshotKey(name))!).credentials));
+  }
+  fakeDeletes(names.flatMap(name => [storeKey(name), snapshotKey(name)]));
+  for (const key of [storeKey("other"), snapshotKey("denied")]) fs.writeFileSync(path.join(root, "fail-" + key), "");
+  const fetchImpl = (async (_url: string, opts: RequestInit) => {
+    const token = new Headers(opts.headers).get("Authorization");
+    return Response.json({ account: { uuid: token === "Bearer other" ? "home-user" : "test-user" } });
+  }) as unknown as typeof fetch;
+  const rows = await repairProfileIdentities({ fetchImpl });
+  expect(rows.find(row => row.name === "other")).toMatchObject({ repair: "removal-failed", moved_to: "home" });
+  expect(rows.find(row => row.name === "denied")?.repair).toBe("removal-failed");
+  expect(rows.find(row => row.name === "duplicate")?.repair).toBe("dropped-credential");
+  expect(fs.existsSync(path.join(root, snapshotKey("duplicate")))).toBe(false);
+  expect(readProfileIndex().profiles.home.login_expired_at).toBeUndefined();
+  expect(JSON.parse(items.get(snapshotKey("home"))!).credentials.claudeAiOauth.accessToken).toBe("other");
+  expect(await ensureProfileStoreAsync("home")).toBe("ready");
+  for (const name of ["other", "denied"]) {
+    expect(await ensureProfileStoreAsync(name)).toBe("login_expired");
+    expect(fs.existsSync(accountLaunchFilePath(name))).toBe(false);
+  }
+});

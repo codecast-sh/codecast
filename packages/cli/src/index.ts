@@ -4747,6 +4747,7 @@ accountsCmd
       process.exit(1);
       return;
     }
+    if (rows.some(r => r.repair === "removal-failed")) process.exitCode = 1;
     if (options.json) {
       console.log(JSON.stringify(rows, null, 2));
       return;
@@ -4764,7 +4765,9 @@ accountsCmd
         r.verdict === "unverifiable" ? `${c.dim}${r.reason ?? "could not verify"}${c.reset}` :
         `${c.yellow}holds ${r.actual_email ?? r.actual_uuid ?? "another account"}${c.reset}` +
           (r.verdict === "duplicate" ? `${c.dim} (already saved under its own name)${c.reset}` : "");
-      const repaired = r.repair ? ` ${c.dim}→ ${r.repair === "moved" ? `moved to ${r.moved_to}` : r.repair}${c.reset}` : "";
+      const repaired = r.repair === "removal-failed"
+        ? ` ${c.red}${r.moved_to ? `Saved to ${r.moved_to}. ` : ""}Could not remove the old login. Retry cast accounts verify --fix.${c.reset}`
+        : r.repair ? ` ${c.dim}→ ${r.repair === "moved" ? `moved to ${r.moved_to}` : r.repair}${c.reset}` : "";
       console.log(`${mark} ${c.cyan}${r.name.padEnd(16)}${c.reset} ${detail}${repaired}`);
     }
     const bad = rows.filter((r) => r.verdict === "mislabeled" || r.verdict === "duplicate");
