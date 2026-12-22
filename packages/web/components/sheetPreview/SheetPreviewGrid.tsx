@@ -22,6 +22,9 @@ const OVERSCAN = 12;
 /** A file that freezes half the sheet would leave nothing to scroll. */
 const MAX_FROZEN = 5;
 
+/** A frozen count from a file as a whole number of lines: "-5", "1.5" and "x" are damage, not a pane. */
+const wholeCount = (n: number | undefined, max: number) => (typeof n === "number" && Number.isFinite(n) && n > 0 ? Math.min(Math.floor(n), MAX_FROZEN, max) : 0);
+
 const COLOR_NAMES = new Set(Object.keys(PALETTE_HEX));
 
 /** How wide a column is: what the file set, else the default. */
@@ -35,10 +38,9 @@ export const SheetPreviewGrid = memo(function SheetPreviewGrid({ tab, height }: 
   const rows = tab.rows;
   const cols = Math.max(1, rows.reduce((n, r) => Math.max(n, r.length), 0));
   const widths = useMemo(() => widthsOf(tab, cols), [tab, cols]);
-  const frozenRows = Math.min(tab.frozen?.rows ?? 0, MAX_FROZEN, rows.length);
-  const frozenCols = Math.min(tab.frozen?.cols ?? 0, MAX_FROZEN, cols);
+  const frozenRows = wholeCount(tab.frozen?.rows, rows.length);
+  const frozenCols = wholeCount(tab.frozen?.cols, cols);
   const rowNumW = 16 + String(rows.length).length * 8;
-  const styles = useMemo(() => new Map((tab.styles ?? []).map((s) => [`${s.row}:${s.col}`, s.style])), [tab.styles]);
   const links = useMemo(() => new Map((tab.links ?? []).map((l) => [`${l.row}:${l.col}`, l.href])), [tab.links]);
   const leftOf = useMemo(() => {
     const out: number[] = [];
@@ -96,6 +98,8 @@ export const SheetPreviewGrid = memo(function SheetPreviewGrid({ tab, height }: 
   };
   const onPointerDown = (e: React.PointerEvent) => {
     if (e.button !== 0 || (e.target as HTMLElement).closest("a")) return;
+    // Words selected elsewhere on the page are not what this click is about, and must not win the next copy.
+    window.getSelection()?.removeAllRanges();
     const el = (e.target as HTMLElement).closest("[data-r]") as HTMLElement | null;
     if (!el) return;
     const r = Number(el.dataset.r);
@@ -122,16 +126,53 @@ export const SheetPreviewGrid = memo(function SheetPreviewGrid({ tab, height }: 
 
   const range = sel && rangeOf(sel);
   const onCopy = (e: React.ClipboardEvent) => {
-    // A text selection inside the grid (a link's words) is the browser's to copy.
-    if (!range || window.getSelection()?.toString()) return;
+    // A text selection inside the grid (a link's words) is the browser's to copy; one anywhere else is not.
+    const page = window.getSelection();
+    if (!range || (page && !page.isCollapsed && page.toString() && scroller.current?.contains(page.anchorNode))) return;
     e.preventDefault();
     e.clipboardData.setData("text/plain", rangeText(rows, range));
+  };
+  /** Scrolls so a cell is in view and not under the frozen lines or the row numbers. */
+  const reveal = (p: Pos) => {
+    const el = scroller.current;
+    if (!el) return;
+    if (p.r > frozenRows) {
+      const stuck = HEAD_H + frozenRows * ROW_H;
+      const top = HEAD_H + (p.r - 1) * ROW_H;
+      if (top < el.scrollTop + stuck) el.scrollTop = top - stuck;
+      else if (top + ROW_H > el.scrollTop + el.clientHeight) el.scrollTop = top + ROW_H - el.clientHeight;
+    }
+    if (p.c > frozenCols) {
+      const stuck = rowNumW + widths.slice(0, frozenCols).reduce((n, w) => n + w, 0);
+      const left = rowNumW + widths.slice(0, p.c - 1).reduce((n, w) => n + w, 0);
+      if (left < el.scrollLeft + stuck) el.scrollLeft = left - stuck;
+      else if (left + widths[p.c - 1] > el.scrollLeft + el.clientWidth) el.scrollLeft = left + widths[p.c - 1] - el.clientWidth;
+    }
   };
   const onKeyDown = (e: React.KeyboardEvent) => {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "a") {
       e.preventDefault();
       setSel({ a: { r: 1, c: 1 }, b: { r: rows.length, c: cols } });
+      return;
     }
+    const page = Math.max(1, Math.floor((view.h - HEAD_H) / ROW_H) - 1);
+    const jump: Record<string, [number, number]> = {
+      ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1],
+      PageUp: [-page, 0], PageDown: [page, 0],
+      Home: [0, -cols], End: [0, cols],
+    };
+    const by = jump[e.key];
+    if (!by || e.altKey) return;
+    e.preventDefault();
+    // The cell the keys move from: the one a range grew from, or its far corner while it grows.
+    const from = (e.shiftKey ? sel?.b : sel?.a) ?? { r: 1, c: 1 };
+    const wide = e.ctrlKey || e.metaKey;
+    const next: Pos = {
+      r: Math.min(rows.length, Math.max(1, wide && e.key === "ArrowUp" ? 1 : wide && e.key === "ArrowDown" ? rows.length : wide && e.key === "Home" ? 1 : wide && e.key === "End" ? rows.length : from.r + by[0])),
+      c: Math.min(cols, Math.max(1, wide && e.key === "ArrowLeft" ? 1 : wide && e.key === "ArrowRight" ? cols : from.c + by[1])),
+    };
+    setSel(e.shiftKey && sel ? { a: sel.a, b: next } : { a: next, b: next });
+    reveal(next);
   };
 
   const total = rowNumW + widths.reduce((n, w) => n + w, 0);
@@ -141,21 +182,21 @@ export const SheetPreviewGrid = memo(function SheetPreviewGrid({ tab, height }: 
     const top = frozen ? HEAD_H + ri * ROW_H : undefined;
     const lastFrozen = frozen && ri === frozenRows - 1;
     return (
-      <tr key={r} style={{ height: ROW_H }}>
-        <th className={`sp-rownum${frozen ? " sp-frozen-row" : ""}${range && r >= range.r0 && r <= range.r1 ? " is-sel" : ""}${lastFrozen ? " sp-freeze-y" : ""}`} data-r={r} data-c={0} style={top === undefined ? undefined : { top }}>
+      <tr key={r} style={{ height: ROW_H }} aria-rowindex={r + 1}>
+        <th scope="row" className={`sp-rownum${frozen ? " sp-frozen-row" : ""}${range && r >= range.r0 && r <= range.r1 ? " is-sel" : ""}${lastFrozen ? " sp-freeze-y" : ""}`} data-r={r} data-c={0} style={top === undefined ? undefined : { top }}>
           {r}
         </th>
         {Array.from({ length: cols }, (_, ci) => {
           const c = ci + 1;
           const text = row[ci] ?? "";
-          const look = styles.get(`${r}:${c}`);
+          const look = tab.looks?.[(tab.lookRows?.[ri]?.[ci] ?? 0) - 1];
           const href = links.get(`${r}:${c}`);
           const inRange = !!range && r >= range.r0 && r <= range.r1 && c >= range.c0 && c <= range.c1;
           const fc = ci < frozenCols;
           const style: CSSProperties = cellStyle(look, text, fc ? leftOf[ci] : undefined, top);
           const cls = `${fc ? "sp-frozen-col " : ""}${frozen ? "sp-frozen-row " : ""}${fc && ci === frozenCols - 1 ? "sp-freeze-x " : ""}${lastFrozen ? "sp-freeze-y " : ""}${inRange ? "is-sel " : ""}${sel && sel.a.r === r && sel.a.c === c ? "is-active" : ""}`;
           return (
-            <td key={c} data-r={r} data-c={c} className={cls || undefined} style={style} title={text.length > 40 ? text.slice(0, 600) : undefined}>
+            <td key={c} data-r={r} data-c={c} aria-colindex={c + 1} aria-selected={inRange} className={cls || undefined} style={style} title={text.length > 40 ? text.slice(0, 600) : undefined}>
               {href && text ? (
                 <a href={href} target="_blank" rel="noopener noreferrer nofollow">
                   {text}
@@ -191,20 +232,20 @@ export const SheetPreviewGrid = memo(function SheetPreviewGrid({ tab, height }: 
       onCopy={onCopy}
       onKeyDown={onKeyDown}
     >
-      <table className="sheet-preview-table" style={{ width: total }}>
+      <table className="sheet-preview-table" style={{ width: total }} role="grid" aria-rowcount={rows.length + 1} aria-colcount={cols + 1} aria-readonly="true">
         <colgroup>
           <col style={{ width: rowNumW }} />
           {widths.map((w, i) => <col key={i} style={{ width: w }} />)}
         </colgroup>
         <thead>
-          <tr style={{ height: HEAD_H }}>
+          <tr style={{ height: HEAD_H }} aria-rowindex={1}>
             <th className="sp-corner" />
             {widths.map((_, i) => {
               const c = i + 1;
               const fc = i < frozenCols;
               const cls = `sp-head${fc ? " sp-frozen-col" : ""}${fc && i === frozenCols - 1 ? " sp-freeze-x" : ""}${range && c >= range.c0 && c <= range.c1 ? " is-sel" : ""}`;
               return (
-                <th key={c} data-r={0} data-c={c} className={cls} style={fc ? { left: leftOf[i] } : undefined}>
+                <th key={c} data-r={0} data-c={c} scope="col" aria-colindex={c + 1} className={cls} style={fc ? { left: leftOf[i] } : undefined}>
                   {colLetters(c)}
                 </th>
               );

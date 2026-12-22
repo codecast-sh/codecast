@@ -45,7 +45,7 @@ describe("SheetPreviewGrid", () => {
   });
 
   test("the file's frozen header row and its cell styles are drawn", () => {
-    const out = html(tab({ frozen: { rows: 1, cols: 1 }, styles: [{ col: 1, row: 1, style: { b: true, al: "center" } }] }));
+    const out = html(tab({ frozen: { rows: 1, cols: 1 }, looks: [{ b: true, al: "center" }], lookRows: [Uint16Array.of(1, 0)] }));
     expect(out).toContain("sp-frozen-row");
     expect(out).toContain("sp-frozen-col");
     expect(out).toContain("font-weight:600");
