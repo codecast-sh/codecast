@@ -58,18 +58,12 @@ test("one Continue reflects selections across machines and changing the account 
   }
 }, 60_000);
 
-test("with only in-process workers blocked, Continue offers no dismissal it cannot perform", async () => {
-  const now = Date.now();
-  const devices = [{ label: "Mac", device_id: "Mac", online: true, is_remote: false, fleet_store: true, launch_profile: "current", active_email: "current@example.com", profiles: [] }];
-  const blocked = [0, 1].map((i) => ({
-    _id: "worker" + i, title: "Worker " + i, owner_device_id: "Mac", agent_type: "claude_code", is_subagent: true,
-    pending_api_error: true, pending_api_error_kind: "limit", pending_api_error_at: now,
-  }));
+async function withBanner(devices: object[], blocked: object[], body: (host: HTMLElement) => Promise<void> | void) {
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
   const client = offlineConvexClient("https://example.convex.cloud");
-  const previous = useInboxStore.getState().clientStateInitialized;
+  const { clientStateInitialized, requestAccountSwitch } = useInboxStore.getState();
   useInboxStore.setState({ clientStateInitialized: true });
   try {
     await act(async () => root.render(
@@ -77,12 +71,46 @@ test("with only in-process workers blocked, Continue offers no dismissal it cann
         <BlockedSessionsBanner accountData={{ devices } as any} blocked={blocked as any} forced />
       </ConvexProvider>,
     ));
-    expect(host.textContent).not.toContain("Continue 0");
-    expect(host.textContent).not.toContain("dismiss 2");
+    await body(host);
   } finally {
     await act(async () => root.unmount());
-    useInboxStore.setState({ clientStateInitialized: previous });
+    useInboxStore.setState({ clientStateInitialized, requestAccountSwitch });
     host.remove();
     void client.close();
   }
+}
+
+const parked = (id: string, device: string, extra: object = {}) => ({
+  _id: id, title: id, owner_device_id: device, agent_type: "claude_code",
+  pending_api_error: true, pending_api_error_kind: "limit", pending_api_error_at: Date.now(), ...extra,
+});
+const machine = (label: string, account: string) => {
+  const now = Date.now();
+  return {
+    label, device_id: label, online: true, is_remote: false, fleet_store: true,
+    launch_profile: "current", active_email: "current@example.com",
+    profiles: ["current", account].map((name) => ({
+      name, email: name + "@example.com",
+      usage: { fetched_at: now, weekly: { percent: name === "current" ? 100 : 30, resets_at: now + 3600000 } },
+    })),
+  };
+};
+
+test("with only in-process workers blocked, Continue offers no dismissal it cannot perform", async () => {
+  const workers = [0, 1].map((i) => parked("worker" + i, "Mac", { session_id: "agent-" + i }));
+  await withBanner([machine("Mac", "ashley")], workers, (host) => {
+    const labels = Array.from(host.querySelectorAll("button")).map((b) => b.textContent);
+    expect(labels).toContain("Continue");
+    expect(labels.filter((l) => l?.includes("dismiss") || l?.includes("Continue 0"))).toEqual([]);
+  });
+}, 60_000);
+
+test("pressing Continue sends each machine's sessions to the account chosen for that machine", async () => {
+  await withBanner([machine("Mac", "ashley"), machine("Linux", "bea")], [parked("m1", "Mac"), parked("m2", "Mac"), parked("l1", "Linux")], async (host) => {
+    const sent: any[] = [];
+    useInboxStore.setState({ requestAccountSwitch: (async (_id: string, args: any) => { sent.push(args); return { conversations: args.conversation_ids.length, command_ids: ["c"], unreachable: 0 }; }) as any });
+    const press = Array.from(host.querySelectorAll("button")).find((b) => b.textContent === "Continue 3")!;
+    await act(async () => press.click());
+    expect(sent.map((a) => [a.email, a.conversation_ids]).sort()).toEqual([["ashley@example.com", ["m1", "m2"]], ["bea@example.com", ["l1"]]]);
+  });
 }, 60_000);

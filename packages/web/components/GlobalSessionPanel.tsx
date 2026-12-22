@@ -81,7 +81,7 @@ import { X, ChevronsRight, ChevronRight, ChevronDown, Star, Workflow, Play, Paus
 import { InboxGroupMenu, InboxSortMenu } from "./InboxArrangeMenus";
 import { BlockedLaneRow } from "./BlockedLaneRow";
 import { SharedBlockerCard } from "./inbox/SharedBlockerCard";
-import { blockedLanes, partitionRestarts, restartBatches, type BlockedLane, type LaneAccount } from "../lib/blockedLanes";
+import { blockedLanes, partitionRestarts, restartBatches, waitingRestartIds, type BlockedLane, type LaneAccount } from "../lib/blockedLanes";
 import { useAccountPool, useSyncAccountPool } from "../hooks/useSyncAccountPool";
 import { localDeviceIdOf } from "../hooks/useLocalDeviceId";
 import { InboxViewOptions, type CardBarsMode } from "./InboxViewOptions";
@@ -296,8 +296,18 @@ function AccountPoolFeeder() {
   return null;
 }
 
-function useRestartAccounts(enabled: boolean) {
-  return useQueryNoThrow(api.accountSwitch.listAccountProfiles, enabled ? {} : "skip").data;
+const useRestartAccounts = () => useQueryNoThrow(api.accountSwitch.listAccountProfiles, {}).data;
+
+/** Tells the panel which sessions wait to restart, and only when that set changes: every usage reading moves the account rows. */
+function RestartQueueFeeder({ onChange }: { onChange: (ids: string[]) => void }) {
+  const key = waitingRestartIds(useRestartAccounts()?.devices ?? []).join(",");
+  useWatchEffect(() => onChange(key ? key.split(",") : []), [key, onChange]);
+  return null;
+}
+
+type BlockedSessionsBannerProps = Parameters<typeof BlockedSessionsBanner>[0];
+function LiveBlockedSessionsBanner(props: Omit<BlockedSessionsBannerProps, "accountData">) {
+  return <BlockedSessionsBanner {...props} accountData={useRestartAccounts()} />;
 }
 
 export function BlockedSessionsBanner({
@@ -2297,11 +2307,10 @@ function SessionListPanelImpl({
     () => blockedInboxSessions(s.sessions as Record<string, InboxSession>, s.blockedReviveRequestedAt, Date.now(), meId),
     [s.sessions, s.blockedReviveRequestedAt, coarseNow, meId],
   );
-  const restartAccounts = useRestartAccounts(blockedCandidates.length > 0);
-  const restartDevices = restartAccounts?.devices;
+  const [waitingRestarts, setWaitingRestarts] = useState<string[]>([]);
   const { remaining: blockedSessions, queued } = useMemo(
-    () => partitionRestarts(blockedCandidates, restartDevices ?? []),
-    [blockedCandidates, restartDevices],
+    () => partitionRestarts(blockedCandidates, waitingRestarts),
+    [blockedCandidates, waitingRestarts],
   );
   // A fleet of nothing but blocked subagent workers doesn't earn the amber
   // pill: their parents have moved on, so there's no one waiting on a revive.
@@ -3378,20 +3387,22 @@ function SessionListPanelImpl({
             </div>
           )
         ) : (<>
+        {blockedCandidates.length > 0 && <RestartQueueFeeder onChange={setWaitingRestarts} />}
         {queued.length > 0 && (
           <div role="status" className="mx-2 mt-2 px-3 py-1 text-meta text-sol-text-muted">
             {t("{count, plural, one {# session waiting to restart} other {# sessions waiting to restart}}", { count: queued.length })}
           </div>
         )}
-        <BlockedSessionsBanner
-          key={blockedIncidentTs}
-          accountData={restartAccounts}
-          blocked={blockedSessions}
-          onOpen={handleSelect}
-          forced={blockedBannerForced}
-          onClearForced={() => setBlockedBannerForced(false)}
-          fresh={blockedIncidentTs > 0}
-        />
+        {blockedSessions.length > 0 && (
+          <LiveBlockedSessionsBanner
+            key={blockedIncidentTs}
+            blocked={blockedSessions}
+            onOpen={handleSelect}
+            forced={blockedBannerForced}
+            onClearForced={() => setBlockedBannerForced(false)}
+            fresh={blockedIncidentTs > 0}
+          />
+        )}
         {showStalePrompt && (
           <div className="m-2 rounded-md border border-sol-yellow/30 bg-sol-yellow/[0.06]">
             <div className="px-3 py-2.5">
