@@ -1,6 +1,7 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { MUTATIONS_LEFT_OUT, storedMarkers, sweepMutations, sweepQueries, sweepWorld } from "./hideEmail.sweep.testkit";
 import { KNOWN_LEAKS, KNOWN_NAME_LEAKS, KNOWN_STORED } from "./hideEmail.sweep.known.testkit";
+import { MIA } from "./hideEmail.testkit";
 
 setDefaultTimeout(240_000);
 
@@ -48,11 +49,13 @@ test("a person whose display name is her address is in no answer either", async 
   expect(KNOWN_NAME_LEAKS.filter((k) => !found.includes(k))).toEqual([]);
 });
 
-test("a person whose name was her address and who turned the setting on has none left, and is in no answer", async () => {
+test("a name that is her address stays when she turns the setting on, and only the listed answers return it raw", async () => {
   const sw = await sweepWorld({ viaSetting: true });
-  expect(await sw.w.t.run(async (ctx: any) => (await ctx.db.get(sw.w.mia)).name ?? null)).toBeNull();
+  expect(await sw.w.t.run(async (ctx: any) => (await ctx.db.get(sw.w.mia)).name ?? null)).toBe(MIA);
   const r = await sweepQueries(sw);
-  expect([...r.leaks].map(([k, v]) => `${k} -> ${v}`)).toEqual([]);
+  const found = [...r.leaks.keys()];
+  expect(found.filter((k) => !KNOWN_NAME_LEAKS.includes(k)).map((k) => `${k} -> ${r.leaks.get(k)}`)).toEqual([]);
+  expect(KNOWN_NAME_LEAKS.filter((k) => !found.includes(k))).toEqual([]);
 });
 
 test("the push outbox is reached, and nothing a recipient with a push token is sent holds her address", async () => {

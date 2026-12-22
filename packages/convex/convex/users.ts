@@ -70,7 +70,7 @@ import { releaseDeadParentChildrenLater } from "./lib/deadParentRelease";
 import { provisionalTitle } from "./lib/provisionalTitle";
 import { daemonHeartbeatArgs, deviceBeatChanged } from "./lib/deviceBeat";
 import { normalizeUsername } from "./lib/username";
-import { clearAddressName, nameIsOwnAddress, publicPersonName } from "./lib/personNaming";
+import { publicPersonName } from "./lib/personNaming";
 import { rowOptedOut, schedulePurgePage } from "./lib/telemetryOptOut";
 import {
   CURRENT_USER_GRANT_KEY,
@@ -236,9 +236,6 @@ export const updateProfile = mutation({
       throw new Error("Not authenticated");
     }
     const updateData: any = {};
-    // While a person hides their address their name is never it (lib/personNaming.clearAddressName).
-    const self = args.name !== undefined ? await ctx.db.get(userId) : null;
-    if (self?.hide_email === true && nameIsOwnAddress(self, args.name)) throw new Error("While your email is hidden, your name cannot be your address or the part before its @");
     if (args.name !== undefined) updateData.name = args.name;
     if (args.bio !== undefined) updateData.bio = args.bio;
     if (args.title !== undefined) updateData.title = args.title;
@@ -315,7 +312,6 @@ export const addAlternateEmail = mutation({
       throw new Error("Another account already signs in with that address");
     }
     await ctx.db.patch(userId, { alternate_emails: [...mine, email] });
-    await clearAddressName(ctx, userId);
     return { ok: true as const, email, added: true };
   },
 });
@@ -1364,7 +1360,6 @@ export const updatePrivacySettings = mutation({
       updateData.encryption_master_key = args.encryption_master_key;
     }
     await ctx.db.patch(userId, updateData);
-    await clearAddressName(ctx, userId);
   },
 });
 

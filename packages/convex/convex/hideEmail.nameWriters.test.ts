@@ -1,14 +1,15 @@
-// While a person hides their address their stored display name never holds it: not the address, not another of theirs,
-// not the part before the @. Every writer of `users.name`, and every write that can make the name one, keeps that, so
-// the 38 queries that return the raw name need no help. Turning the setting off needs no repair.
+// A name a person chose is never deleted or refused. Turning the setting on, saving the profile, adding another address
+// or signing in again leave it alone. Whether it reads as an address is decided when it is read, so turning the setting
+// off gives every name back. A name that is an address (it holds an @), or that spells a local part which is no ordinary
+// name (it holds a digit, dot, underscore, plus or dash), reads as "Teammate" to anyone but the person. A plain name that
+// equals a simple local part, `Mia` for `mia@example.dev`, is a name.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { convexTest } from "convex-test";
 import { api } from "./_generated/api";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
-import { sha256Hex } from "./lib/hash";
 import { codecastAuthConfig } from "./auth";
-import { clearAddressName, nameIsOwnAddress } from "./lib/personNaming";
+import { nameIsOwnAddress, personNameFor, plainNameOf, publicPersonName } from "./lib/personNaming";
 
 setDefaultTimeout(60_000);
 const ME = "mia.cole@example.dev";
@@ -23,93 +24,79 @@ async function person(over: Record<string, unknown> = {}) {
 }
 
 describe("the rule", () => {
-  test("the address, another of theirs and the part before the @ are the address, a name is not", () => {
+  test("an address and a name that spells an odd local part read as the address, an ordinary name does not", () => {
     const p = { email: ME, alternate_emails: [ALT], hide_email: true };
-    for (const n of [ME, ALT, "someone@else.dev", "mia.cole", "Mia.Cole", " m.cole "]) expect(nameIsOwnAddress(p, n)).toBe(true);
+    for (const n of [ME, ALT, "someone@else.dev", "@mia", "mia.cole", "Mia.Cole", " m.cole "]) expect(nameIsOwnAddress(p, n)).toBe(true);
     for (const n of ["Mia Cole", "Mia", undefined, ""]) expect(nameIsOwnAddress(p, n)).toBe(false);
-    // The part before the @ is theirs to be called only while they show the address.
+    // a local part with a digit, an underscore, a plus or a dash is no ordinary name either, a plain one is
+    for (const local of ["mia2", "mia_c", "mia-c", "mia+x"]) expect(nameIsOwnAddress({ email: `${local}@x.dev`, hide_email: true }, local)).toBe(true);
+    expect(nameIsOwnAddress({ email: "mia@x.dev", hide_email: true }, "Mia")).toBe(false);
+    expect(nameIsOwnAddress({ email: "mia@x.dev", alternate_emails: ["m@old.dev"], hide_email: true }, "m")).toBe(false);
+    // the part before the @ is theirs to be called only while they hide the address, and only an odd one is an address
     expect(nameIsOwnAddress({ email: ME }, "mia.cole")).toBe(false);
   });
+
+  test("a person always reads their own name, others read a name that is an address as none", () => {
+    const mia = { _id: "u1", email: ME, name: "mia.cole", hide_email: true };
+    expect(personNameFor(mia, { userId: "u1" })).toBe("mia.cole");
+    expect(personNameFor(mia, null)).toBe("Teammate");
+    expect(publicPersonName(mia)).toBeNull();
+    expect(plainNameOf(mia, "Someone")).toBe("Someone");
+    const plain = { _id: "u1", email: "mia@x.dev", name: "Mia", hide_email: true };
+    expect(personNameFor(plain, null)).toBe("Mia");
+    expect(publicPersonName(plain)).toBe("Mia");
+    expect(plainNameOf(plain, "Someone")).toBe("Mia");
+  });
 });
 
-describe("turning the setting on", () => {
-  for (const name of [ME, ALT, "mia.cole", "m.cole"]) {
-    test(`clears the name ${name}`, async () => {
+describe("no write deletes or refuses a name", () => {
+  for (const name of [ME, ALT, "mia.cole", "m.cole", "Mia", "Mia Cole"]) {
+    test(`turning the setting on keeps the name ${name}, and turning it off gives it back`, async () => {
       const p = await person({ name });
       await p.me.mutation(api.users.updatePrivacySettings, { hide_email: true });
-      const row = await p.read();
-      expect(row.hide_email).toBe(true);
-      expect(row.name).toBeUndefined();
+      expect((await p.read()).name).toBe(name);
+      await p.me.mutation(api.users.updatePrivacySettings, { hide_email: false });
+      const off = await p.read();
+      expect(off.name).toBe(name);
+      expect(personNameFor(off, null)).toBe(name.includes("@") ? "Teammate" : name);
     });
   }
-  test("keeps a name that is a name", async () => {
-    const p = await person({ name: "Mia Cole" });
-    await p.me.mutation(api.users.updatePrivacySettings, { hide_email: true });
-    expect((await p.read()).name).toBe("Mia Cole");
-  });
-  test("and off leaves a working account: the name is set again from the profile", async () => {
-    const p = await person({ name: ME });
-    await p.me.mutation(api.users.updatePrivacySettings, { hide_email: true });
-    await p.me.mutation(api.users.updatePrivacySettings, { hide_email: false });
-    const off = await p.read();
-    expect(off.hide_email).toBeUndefined();
-    expect(off.name).toBeUndefined();
-    expect((await p.me.query(api.users.getCurrentUser, {}))?._id).toBe(p.id);
-    await p.me.mutation(api.users.updateProfile, { name: ME });
-    expect((await p.read()).name).toBe(ME);
-  });
-});
 
-describe("while it is on, every writer refuses to put the address back", () => {
-  test("the profile save refuses the address, another of theirs and the part before the @, and takes a name", async () => {
+  test("a plain name equal to the local part survives the setting, a profile save with a bio and a second address", async () => {
+    const p = await person({ name: "Mia", email: "mia@example.dev", alternate_emails: [] });
+    await p.me.mutation(api.users.updatePrivacySettings, { hide_email: true });
+    expect((await p.read()).name).toBe("Mia");
+    await p.me.mutation(api.users.updateProfile, { name: "Mia", bio: "hello", title: "Eng" });
+    const saved = await p.read();
+    expect([saved.name, saved.bio, saved.title]).toEqual(["Mia", "hello", "Eng"]);
+    await p.me.mutation(api.users.addAlternateEmail, { email: "mia@old-job.dev" });
+    expect((await p.read()).name).toBe("Mia");
+    expect(personNameFor(await p.read(), null)).toBe("Mia");
+  });
+
+  test("the profile save takes any name while the setting is on, an address included", async () => {
     const p = await person({ hide_email: true });
-    for (const name of [ME, ALT, "mia.cole", "m.cole"]) {
-      await expect(p.me.mutation(api.users.updateProfile, { name })).rejects.toThrow(/While your email is hidden/);
-      expect((await p.read()).name).toBeUndefined();
+    for (const name of [ME, ALT, "mia.cole", "Mia Cole"]) {
+      await p.me.mutation(api.users.updateProfile, { name, bio: "hi" });
+      expect((await p.read()).name).toBe(name);
     }
-    await p.me.mutation(api.users.updateProfile, { name: "Mia Cole", bio: "hi" });
-    expect((await p.read()).name).toBe("Mia Cole");
   });
-  test("the profile save of a person who shows the address takes it, as before", async () => {
-    const p = await person();
-    await p.me.mutation(api.users.updateProfile, { name: ME });
-    expect((await p.read()).name).toBe(ME);
-  });
-  test("a sign-in that fills the empty name with the address leaves none", async () => {
+
+  test("a sign-in that fills the empty name with the address leaves it, and it reads as none to others", async () => {
     const p = await person({ hide_email: true });
     const callbacks: any = codecastAuthConfig().callbacks;
     await p.t.run((ctx: any) => callbacks.createOrUpdateUser(ctx, { existingUserId: p.id, type: "oauth", provider: { id: "github" }, profile: { email: ME, name: ME, github_id: "7" } }));
     const row = await p.read();
-    expect(row.github_id).toBe("7");
-    expect(row.name).toBeUndefined();
+    expect(row.name).toBe(ME);
+    expect(personNameFor(row, null)).toBe("Teammate");
   });
-  test("a sign-in that brings a name keeps it", async () => {
-    const p = await person({ hide_email: true });
-    const callbacks: any = codecastAuthConfig().callbacks;
-    await p.t.run((ctx: any) => callbacks.createOrUpdateUser(ctx, { existingUserId: p.id, type: "oauth", provider: { id: "github" }, profile: { email: ME, name: "Mia Cole", github_id: "7" } }));
-    expect((await p.read()).name).toBe("Mia Cole");
-  });
-  test("moving the account to an address its name spells leaves none", async () => {
-    const p = await person({ hide_email: true, name: "mia.new" });
-    await p.t.run(async (ctx: any) => {
-      await ctx.db.insert("authAccounts", { userId: p.id, provider: "password", providerAccountId: ME, secret: "hash" });
-    });
-    await p.me.mutation(api.accountEmail.requestEmailChange, { email: "mia.new@newco.dev" });
-    await p.t.run(async (ctx: any) => {
-      const row = await ctx.db.query("work_email_codes").withIndex("by_user", (q: any) => q.eq("user_id", p.id)).first();
-      await ctx.db.patch(row._id, { code_hash: await sha256Hex("123456") });
-    });
-    expect(await p.me.mutation(api.accountEmail.confirmEmailChange, { email: "mia.new@newco.dev", code: "123456" })).toEqual({ changed: true, email: "mia.new@newco.dev" });
-    expect((await p.read()).name).toBeUndefined();
-  });
-  test("adding another address its name spells leaves none", async () => {
-    const p = await person({ hide_email: true, name: "mia" });
-    await p.me.mutation(api.users.addAlternateEmail, { email: "mia@elsewhere.dev" });
-    expect((await p.read()).name).toBeUndefined();
-  });
-  test("clearAddressName touches nobody who shows the address", async () => {
-    const p = await person({ name: ME });
-    expect(await p.t.run((ctx: any) => clearAddressName(ctx, p.id))).toBe(false);
-    expect((await p.read()).name).toBe(ME);
+
+  test("adding another address its name spells leaves the name, and others read none of it", async () => {
+    const p = await person({ hide_email: true, name: "mia.new", email: "mia.old@example.dev" });
+    await p.me.mutation(api.users.addAlternateEmail, { email: "mia.new@elsewhere.dev" });
+    const row = await p.read();
+    expect(row.name).toBe("mia.new");
+    expect(personNameFor(row, null)).toBe("Teammate");
+    expect(personNameFor(row, { userId: p.id })).toBe("mia.new");
   });
 });

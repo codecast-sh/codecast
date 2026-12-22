@@ -36,7 +36,6 @@ import type { Doc } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
 import { redeemEmailCode, sendEmailCode } from "./lib/emailProof";
 import { siteUrl } from "./lib/siteUrl";
-import { clearAddressName } from "./lib/personNaming";
 
 function refuse(message: string): never {
   throw new ConvexError({ message });
@@ -97,7 +96,6 @@ export const confirmEmailChange = mutation({
     if (previous && !others.includes(previous)) others.push(previous);
     const now = Date.now();
     await ctx.db.patch(user._id, { email, emailVerificationTime: now, alternate_emails: others });
-    await clearAddressName(ctx, user._id);
 
     if (previous) {
       const logins = await ctx.db
