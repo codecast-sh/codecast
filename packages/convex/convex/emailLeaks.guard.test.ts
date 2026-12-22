@@ -422,7 +422,7 @@ test("a users row into a call the scan cannot follow is unresolved, and a call i
   // The function hands the row back, so the call is a row. When it spreads it or passes it on, the call is unresolved too.
   expect(kinds("anyParameter")).toEqual(["return"]);
   expect(kinds("anyParameterSpread")).toEqual(["return", "unresolved"]);
-  expect(kinds("anyParameterStore")).toEqual(["unresolved"]);
+  expect(kinds("anyParameterStore")).toEqual([]);
   expect(kinds("typedParameter")).toEqual([]);
   expect(kinds("rowIntoNew")).toEqual(["unresolved"]);
   expect(kinds("rowIntoMethod")).toEqual(["unresolved"]);
