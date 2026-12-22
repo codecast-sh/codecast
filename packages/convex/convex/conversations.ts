@@ -12,7 +12,7 @@ import { cliSessionClassifier, recencyRankOf, type RecencyRank } from "./cliSess
 import { mutation, query, internalMutation, internalQuery, type QueryCtx, type MutationCtx } from "./functions";
 import { v } from "convex/values";
 import { clipText } from "./lib/wellFormed";
-import { enqueueStartSession, resolveOwnerDevice } from "./lib/startQueue";
+import { enqueueStartSession, fixedPinRefusal, resolveOwnerDevice } from "./lib/startQueue";
 import { fleetRowFields, subagentEnded } from "./subagentFleet";
 import { leaveStartQueue, startQueuedForResume } from "./lib/startQueue";
 import { CLOUD_UNPARK_PATCH, parkOnCloudHost, resolveCloudDevice, supersedeCloudSpawns, unparkForMove } from "./cloudPlacement";
@@ -12952,6 +12952,8 @@ export const reconfigureSession = mutation({
     const hostedRefusal = agentTypeChangeRefusal(conv.agent_type, "claude_code");
     if (hostedRefusal) throw new Error(hostedRefusal);
     if ((conv.message_count ?? 0) > 0) throw new Error("Cannot reconfigure session with messages");
+    const pinRefusal = args.agent_type ? fixedPinRefusal(conv, fromConvexAgentType(args.agent_type)) : null;
+    if (pinRefusal) throw new Error(pinRefusal);
     // What the row said BEFORE this call's patch — the placed-row rule below
     // compares the requested folder against it.
     const priorProjectPath = conv.project_path;
@@ -13197,6 +13199,8 @@ export const switchSessionAgent = mutation({
     const prevAgent = conv.agent_type || "claude_code";
     const nextAgent = args.agent_type || prevAgent;
     const agentChanged = !!args.agent_type && args.agent_type !== prevAgent;
+    const pinRefusal = agentChanged ? fixedPinRefusal(conv, fromConvexAgentType(nextAgent)) : null;
+    if (pinRefusal) throw new Error(pinRefusal);
     const retryCodexSwitch = args.agent_type === "codex" && prevAgent === "codex";
     if (!agentChanged && !retryCodexSwitch && args.model === undefined && args.effort === undefined) {
       throw new Error("Nothing to switch");
