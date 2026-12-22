@@ -18,7 +18,8 @@
 // The phone, which has no AudioContext, hands the engine its own opener for a
 // PCM session it feeds from the native mic tap (attachPcm).
 import { api } from "@codecast/convex/convex/_generated/api";
-import { flushDue, SCRIBE_BEAT_MS } from "@codecast/shared/contracts";
+import { flushDue } from "@codecast/shared/contracts/scribePacing";
+import { SCRIBE_BEAT_MS } from "@codecast/shared/contracts";
 import { openAsrPipe, type AsrPipe, type AsrPipeEvents } from "./asrPipe";
 
 export type ConvexHandle = {
@@ -26,7 +27,7 @@ export type ConvexHandle = {
   action: (fn: any, args: any) => Promise<any>;
 };
 
-export { flushDue, GAP_MS, FLUSH_MIN_INTERVAL_MS, MAX_HOLD_MS, WORKING_HOLD_MS } from "@codecast/shared/contracts";
+export { flushDue, GAP_MS, FLUSH_MIN_INTERVAL_MS, MAX_HOLD_MS, WORKING_HOLD_MS } from "@codecast/shared/contracts/scribePacing";
 
 /** What the engine knows about the agents the words go to, asked at every
  *  tick. `busy` is true only while EVERY fed agent is mid-turn (one idle
