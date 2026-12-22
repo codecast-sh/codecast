@@ -959,10 +959,14 @@ therefore uses the mechanism Kaneo has (S13), the same code (`dropUnmoved` in `l
   create sent (the issue starts in Jira's first status, which no read has recorded): a status set soon after, which a rate limit
   refused, is not undone by the read of the create. The create also reads the issue once, right after Jira returns the id, for its
   status and the time it was last changed, and records them as what the task has seen, so the first read of the issue is judged like
-  any other: a workflow that starts in a backlog status leaves an open task open, and a move of the issue in Jira before that first
-  read still applies (a task made as open and moved to Done in Jira ends as done). Only when that read fails does the status of a
-  task still open keep the old exception (a status that differs there is taken as moved in Jira, which turns an open task into
-  backlog when the workflow starts there). The read cannot stop the link: its failure is caught. A field edited while the create ran is pushed after the link, as the ones the create could
+  any other: a workflow that starts in a backlog status or in one counted as in progress leaves an open task open, and a move of the
+  issue in Jira before that first read still applies (a task made as open and moved to Done in Jira ends as done). The same read
+  takes the assignee a project gives a new issue by default. When it fails, the status and the assignee stay unrecorded, the link
+  carries no time of Jira's (our own clock would be later than Jira's, and the first read would be taken for an older one), and the
+  first read of the issue records both and moves nothing: they are stamped at the earliest time, so that read is judged whenever it
+  was made and the rule of a field with no record of its own drops what it shows. A move made at Jira before that read is recorded
+  with it and applies from the next one. There is no exception for an open task any more. Jira's priority is not synced, so a default
+  priority is no move either. The read cannot stop the link: its failure is caught. A field edited while the create ran is pushed after the link, as the ones the create could
   not set are.
 - A row that has nothing recorded at all (made before this) behaves as before: nothing is dropped. The record of the status, the labels
   and the assignee exist only for Jira and Kaneo, so Linear and GitHub rows are unchanged.
@@ -1060,15 +1064,22 @@ the delivery's read, the read a push starts with, the check for issues moved out
   wrote it here (a local edit, a description Jira refused, the text of a task made here, a label put on here). The record of it is
   `external.from_jira`, and it never holds a text. The title and the description have a digest of what the last read put there: a
   field whose value still matches goes, one that differs was changed since and stays, and so does a field no read ever wrote. A title that
-  matches any title a read ever wrote goes too (`titles_ever`): a person who put an earlier title of Jira's back wrote nothing that Jira did
-  not. The
+  matches any title a read ever wrote goes too (`titles_ever`), and a description that matches any description a read ever wrote goes
+  too (`descriptions_ever`): a person who put an earlier text of Jira's back wrote nothing that Jira did not. The
   labels are judged one by one: the record holds the digests of the labels that reads added (a label already on the task when a read
   came, or one pushed from here, is the person's; a label is compared in Jira's spelling, so "needs review" put on here and the "needs-review"
   Jira reads back are one label, the person's), and each of them is taken off the task while the person's stay. A person who typed
   exactly what Jira had written cannot be told from the read, so that text goes too. A description a person edited stays whole, so
   one edited by adding a word to Jira's can still hold most of Jira's text: that is the rule of this section, and is open to change.
-  The record also keeps, past the restriction, the digests of every title a read wrote (`titles_ever`, the title as a session cuts it
-  included) and of every label a read added (`labels_ever`): they find the copies a later read of another value left behind.
+  The record also keeps, past the restriction, the digests of every title (`titles_ever`, the title as a session cuts it included) and
+  every description (`descriptions_ever`) a read wrote and of every label a read added (`labels_ever`): they find the copies a later
+  read of another value left behind, and the texts a person put back. Both values of every history row of the title and the
+  description are checked against them, whoever wrote the row, and a value that Jira ever had goes while the row stays (a row that
+  says a person changed the title keeps what the person wrote). A text that a person changed by one letter is the person's, as
+  before. The digests are bounded (200 a field, the title and its cut as a session makes it counted as two): a field that goes past
+  the bound is marked (`titles_over`, `descriptions_over`) and every text of it is taken for Jira's, whoever wrote it, which costs a
+  person's own text on that task and nothing else. A text a person types while the task is held is theirs and is not cleaned: the
+  cleaning looks at what the task held when the level came.
   One rule is applied to a copy, another to the task's own fields. The task's own title, description and labels keep what a person
   wrote. A copy (a session's names, a history row, a notification, a feed row) is taken out whenever it may hold what Jira said,
   without asking whose text it looks like: the person's own text is safe on the task or in the row kept for it.
