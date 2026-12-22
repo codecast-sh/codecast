@@ -23,7 +23,7 @@ describe("a restart of a pinned trigger run", () => {
     const claude_profiles = { hash: "h", collected_at: 1, can_launch: true, profiles: [{ id: "claude-go", models: [] }], live_profile: true };
     const w = await pinWorld([{ session_id: "run", claude_profile: "claude-go", cc_pin_fixed: true }], { device: { claude_profiles } });
     await w.as.mutation(api.conversations.switchSessionProject, { conversation_id: w.ids.convs[0], project_path: "/other" });
-    expect(await w.starts()).toMatchObject([{ claude_profile: "claude-go" }]);
+    expect(await w.starts()).toMatchObject([{ claude_profile: "claude-go", cc_pin_fixed: true }]); // the daemon words a refusal without the profile id
     const gone = await pinWorld([{ session_id: "run", claude_profile: "claude-go", cc_pin_fixed: true }], { device: { claude_profiles: { ...claude_profiles, profiles: [] } } });
     await gone.as.mutation(api.conversations.switchSessionProject, { conversation_id: gone.ids.convs[0], project_path: "/other" }).catch(() => {});
     expect(await gone.starts()).toEqual([]);
