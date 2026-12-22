@@ -189,6 +189,19 @@ export class GitActivityTailer {
   private remoteDir: string | null = null;
   private peers?: Set<GitActivityTailer>;
 
+  // A remote cursor advances on read. Keep the pushes until the server
+  // accepts them, including reads that finish after the polling deadline.
+  private pushes = new Map<GitActivityEvent, { reader?: GitActivityTailer; shared: boolean }>();
+
+  finishDelivery(events: GitActivityEvent[], published: boolean): void {
+    for (const event of events) {
+      const pending = this.pushes.get(event);
+      if (pending?.reader !== this) continue;
+      if (published) this.pushes.delete(event);
+      else pending.reader = undefined;
+    }
+  }
+
   // The remote log belongs to the repository. Only the first live checkout
   // reads it. Hand its cursor to the next checkout when that reader leaves.
   release(owners: Map<string, Set<GitActivityTailer>>): void {
@@ -198,6 +211,10 @@ export class GitActivityTailer {
     if (!this.peers.size) owners.delete(this.remoteDir);
     else if (wasReader) {
       const next = this.remoteReader()!;
+      for (const pending of this.pushes.values()) {
+        pending.reader = undefined;
+        pending.shared = true;
+      }
       for (const [file, size] of this.offsets) if (file !== this.headLog) next.offsets.set(file, size);
     }
   }
@@ -207,7 +224,7 @@ export class GitActivityTailer {
   }
 
   conversationFor(event: GitActivityEvent, sessions: string[]): string | undefined {
-    if (event.kind === "push" && this.peers && this.peers.size !== 1) return undefined;
+    if (event.kind === "push" && this.peers && (this.peers.size !== 1 || this.pushes.get(event)?.shared)) return undefined;
     return sessions.length === 1 ? sessions[0] : undefined;
   }
 
@@ -257,6 +274,7 @@ export class GitActivityTailer {
     if (!this.headLog) return false;
     if (owners && this.remoteDir) {
       this.peers = owners.get(this.remoteDir) ?? new Set();
+      this.pushes = this.remoteReader()?.pushes ?? this.pushes;
       this.peers.add(this);
       owners.set(this.remoteDir, this.peers);
     }
@@ -276,6 +294,7 @@ export class GitActivityTailer {
     if (head !== null) await visit(this.headLog!, head);
     if (!this.remoteDir || this.remoteReader() !== this) return;
     for (const [file, size] of await pass.remoteLogs(this.remoteDir)) {
+      if (this.remoteReader() !== this) break;
       const reading = visit(file, size);
       if (reading) await reading;
     }
@@ -286,7 +305,15 @@ export class GitActivityTailer {
     if (!this.headLog) return [];
     this.reading ??= this.eachLog(pass, (file, size) => this.take(file, size)).finally(() => { this.reading = null; });
     await pass.wait(this.reading);
-    return this.found.splice(0);
+    const events = this.found.splice(0);
+    if (this.peers && this.remoteReader() === this) {
+      for (const [event, pending] of this.pushes) {
+        if (pending.reader) continue;
+        pending.reader = this;
+        events.push(event);
+      }
+    }
+    return events;
   }
 
   /** Moves one log's offset to its end, and reads the lines it passed, if any. */
@@ -318,6 +345,10 @@ export class GitActivityTailer {
       if (!entry || entry.new_sha === NULL_SHA) continue;
       const classified = isHead ? classifyHeadEntry(entry) : classifyRemoteEntry(entry, branch);
       if (!classified) continue;
+      if (classified.kind === "push" && this.peers) {
+        this.pushes.set(classified, { shared: this.peers.size !== 1 || this.remoteReader() !== this });
+        continue;
+      }
       const commit = producesCommit(classified.kind) ? (await describeCommit(this.run, this.root, classified.new_sha)) ?? undefined : undefined;
       this.found.push({ ...classified, ...(commit ? { commit } : {}) });
     }

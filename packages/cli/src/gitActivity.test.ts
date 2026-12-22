@@ -67,6 +67,41 @@ describe("GitActivityTailer", () => {
     return repo;
   };
 
+  test("a private reader hands over declined and buffered pushes without its local events", async () => {
+    const repo = repoWithOrigin();
+    const other = path.join(dir, "shared");
+    git(repo, "worktree", "add", "-q", "-b", "shared", other);
+    const owners = new Map<string, Set<GitActivityTailer>>();
+    const reader = new GitActivityTailer(repo);
+    const next = new GitActivityTailer(other);
+    await reader.init(undefined, owners);
+    await next.init(undefined, owners);
+    git(repo, "push", "-q", "origin", "main");
+    const declined = await reader.poll();
+    expect(declined.map(e => e.kind)).toEqual(["push"]);
+    git(repo, "commit", "--allow-empty", "-qm", "private");
+    git(repo, "push", "-q", "origin", "main");
+    // The deadline wins, then the read finishes before the private reply.
+    let read!: Promise<unknown>;
+    class ExpiredPass extends GitActivityPass {
+      override async wait<T>(work: Promise<T>): Promise<undefined> { read = work; return undefined; }
+    }
+    expect(await reader.poll(new ExpiredPass())).toEqual([]);
+    await read;
+    reader.release(owners);
+    const handed = await next.poll();
+    expect(handed.map(e => e.kind)).toEqual(["push", "push"]);
+    expect(handed[0]).toEqual(declined[0]);
+    expect(handed[1].old_sha).toBe(handed[0].new_sha);
+    expect(next.conversationFor(handed[0], ["shared"])).toBeUndefined();
+    expect(await next.poll()).toEqual([]);
+    next.finishDelivery(handed, false);
+    const retry = await next.poll();
+    expect(retry).toEqual(handed);
+    next.finishDelivery(retry, true);
+    expect(await next.poll()).toEqual([]);
+  });
+
   test("linked worktrees report a shared push once and keep local commits separate", async () => {
     const repo = repoWithOrigin();
     const other = path.join(dir, "other");
@@ -81,6 +116,7 @@ describe("GitActivityTailer", () => {
     const [shared] = await a.poll();
     expect(shared.kind).toBe("push");
     expect(a.conversationFor(shared, ["first"])).toBeUndefined();
+    a.finishDelivery([shared], true);
     const local = await b.poll();
     expect(local.map(e => e.kind)).toEqual(["commit"]);
     expect(b.conversationFor(local[0], ["second"])).toBe("second");

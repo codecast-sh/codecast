@@ -22636,7 +22636,7 @@ async function sweepWipSnapshots(sessionIds: string[]): Promise<void> {
       // The chain tip (treeSnapshot.ts): the same persistent index the turn
       // snapshots use, so a pass costs a stat walk, not a rehash of every
       // file, and pushing the tip publishes every turn's tree behind it.
-      const snap = await createTurnSnapshot(t.cwd);
+      const snap = await createTurnSnapshot(t.cwd, { sweep: true });
       if (!snap) return;
       noteSnapshotCost(t.cwd, snap);
       if (!snap.unchanged) await recordTreeSnapshot(t.cwd, snap, t.sessions.map((s) => ({ conversationId: s.conversationId })), "sweep");
@@ -22831,11 +22831,14 @@ function scheduleGitActivityPoll(root: string): void {
 async function pollGitActivity(onlyRoot?: string): Promise<void> {
   if (!syncServiceRef) return;
   const pass = new GitActivityPass();
-  const polled = await Promise.all((onlyRoot ? [onlyRoot] : [...gitActivityTailers.keys()]).map(async (root) => ({ root, events: (await gitActivityTailers.get(root)?.poll(pass).catch(() => [])) ?? [] })));
-  for (const { root, events } of polled) {
-    if (!events.length) continue;
-    const sessions = liveRootSessions.get(root) ?? [];
+  const roots = onlyRoot ? [onlyRoot] : [...gitActivityTailers.keys()];
+  const polled = await Promise.all(roots.map(async (root) => {
     const tailer = gitActivityTailers.get(root);
+    return { root, tailer, events: await tailer?.poll(pass).catch(() => []) };
+  }));
+  for (const { root, tailer, events } of polled) {
+    if (!tailer || !events?.length || gitActivityTailers.get(root) !== tailer) continue;
+    const sessions = liveRootSessions.get(root) ?? [];
     const [origin, branch] = await Promise.all([gitOut(root, ["remote", "get-url", "origin"]), gitOut(root, ["rev-parse", "--abbrev-ref", "HEAD"])]);
     const payload = [];
     for (const event of events) {
@@ -22844,7 +22847,7 @@ async function pollGitActivity(onlyRoot?: string): Promise<void> {
         const count = await gitOut(root, ["rev-list", "--count", `${event.old_sha}..${event.new_sha}`]);
         if (count) commits_count = Number(count);
       }
-      payload.push({ ...event, conversation_id: tailer?.conversationFor(event, sessions), commits_count });
+      payload.push({ ...event, conversation_id: tailer.conversationFor(event, sessions), commits_count });
     }
     const result = await syncServiceRef.recordGitActivity({
       root,
@@ -22852,8 +22855,13 @@ async function pollGitActivity(onlyRoot?: string): Promise<void> {
       remote_url: origin,
       branch: branch && branch !== "HEAD" ? branch : undefined,
       events: payload,
+    }).catch((error) => {
+      // An auth error aborts the pass, including batches still waiting to send.
+      for (const batch of polled) if (batch.events) batch.tailer?.finishDelivery(batch.events, false);
+      throw error;
     });
-    if (!result) continue;
+    tailer.finishDelivery(events, result?.published === true);
+    if (!result || gitActivityTailers.get(root) !== tailer) continue;
     if (result.reason === "private") {
       gitActivityPrivate.add(root);
       dropGitActivityTailer(root);

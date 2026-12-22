@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { CHAIN_DEPTH_CAP, STALE_INDEX_LOCK_MS, chainHead, createTurnSnapshot, diffSnapshots, listChain, snapshotStateDir } from "./treeSnapshot.js";
+import { CHAIN_DEPTH_CAP, STALE_INDEX_LOCK_MS, chainHead, createTurnSnapshot, runSnapshot, diffSnapshots, listChain, snapshotStateDir } from "./treeSnapshot.js";
 import { restoreWipSnapshot, pushWipSnapshot } from "./wipSnapshot.js";
 
 const tmps: string[] = [];
@@ -37,6 +37,26 @@ function repo(): { cwd: string; remote: string } {
   git(cwd, ["push", "-q", "origin", "HEAD:refs/heads/main"]);
   return { cwd, remote: "origin" };
 }
+
+test("a full sweep leaves room for prompt and turn snapshots", async () => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const started: string[] = [];
+  const sweeps = ["a", "b", "c"].map(key => runSnapshot(key, async () => {
+    started.push(key);
+    await held;
+  }, true));
+  // Give every worker a chance to acquire a slot without timing the disk.
+  await new Promise<void>(resolve => setImmediate(resolve));
+  const live = ["prompt", "turn"].map(key => runSnapshot(key, async () => { started.push(key); }));
+  try {
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(started).toEqual(["a", "b", "prompt", "turn"]);
+  } finally {
+    release();
+    await Promise.all([...sweeps, ...live]);
+  }
+});
 
 describe("createTurnSnapshot", () => {
   test("a directory inside .git has no working tree: null, without running add", async () => {

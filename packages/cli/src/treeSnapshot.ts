@@ -154,12 +154,17 @@ function clearStaleLock(lock: string): void {
   } catch {}
 }
 
-// One snapshot at a time per checkout: two turn ends landing together must
-// not race on the index file.
-// Prompt, turn and periodic snapshots share the disk. Queue only the first
-// request for each checkout so a busy checkout cannot occupy every slot.
+// Sweep work can use two of the three disk slots. Wait for sweep capacity
+// before joining the checkout queue so a queued sweep cannot block a prompt.
 const snapshotSlots = countingSemaphore(3);
+const sweepSlots = countingSemaphore(2);
 const inflight = new Map<string, Promise<unknown>>();
+
+export function runSnapshot<T>(key: string, fn: () => Promise<T>, sweep = false): Promise<T> {
+  return sweep ? sweepSlots.run(() => serialized(key, fn)) : serialized(key, fn);
+}
+
+// The persistent index permits one writer per checkout.
 async function serialized<T>(key: string, fn: () => Promise<T>): Promise<T> {
   const prev = inflight.get(key) ?? Promise.resolve();
   const run = prev.catch(() => {}).then(() => snapshotSlots.run(fn));
@@ -236,11 +241,11 @@ async function dropUnwanted(top: string, head: string, env: NodeJS.ProcessEnv, o
  */
 export async function createTurnSnapshot(
   cwd: string,
-  opts: { paths?: string[]; exclude?: string[] } = {},
+  opts: { paths?: string[]; exclude?: string[]; sweep?: boolean } = {},
 ): Promise<TurnSnapshot | null> {
   const stateDir = await snapshotStateDir(cwd);
   if (!stateDir) return null;
-  return serialized(stateDir, async () => {
+  return runSnapshot(stateDir, async () => {
     const started = Date.now();
     const head = await gitTry(cwd, ["rev-parse", "--verify", "HEAD"]);
     if (!head) return null;
@@ -310,7 +315,7 @@ export async function createTurnSnapshot(
       changedPaths: changed.slice(0, CHANGED_PATHS_CAP), changedCount: changed.length,
       dirty, unchanged: false, takenAt, tookMs: Date.now() - started,
     };
-  });
+  }, opts.sweep);
 }
 
 async function namedPathsToAdd(cwd: string, paths: string[], env: NodeJS.ProcessEnv): Promise<string[]> {
