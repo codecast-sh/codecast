@@ -232,6 +232,23 @@ describe("handoff party", () => {
     expect(await handoffPartyCore(ctx, HOST, String(tables.session_decisions[0]._id))).not.toBeNull();
   });
 
+  test("the people on the card carry an address only for a teammate who shows it, and a reader off the card's team reads none", async () => {
+    const { ctx, tables } = seed();
+    await ask(ctx);
+    const id = String(tables.session_decisions[0]._id);
+    const emailOf = async (reader: any, who: string) => (await handoffPartyCore(ctx, reader, id))?.people.find((p) => p._id === who)?.email ?? null;
+    expect(await emailOf(HOST, MATE)).toBe("mate@acme.dev");
+    tables.users.find((u) => u._id === MATE).hide_email = true;
+    expect(await emailOf(HOST, MATE)).toBeNull();
+    tables.users.find((u) => u._id === MATE).hide_email = false;
+    // Someone who left the team, and the owner of another team, read no card of it.
+    tables.users.push({ _id: "users_left", name: "Left" }, { _id: "users_cross", name: "Cross" });
+    tables.teams.push({ _id: "teams_union" });
+    tables.team_memberships.push({ _id: "m9", user_id: "users_cross", team_id: "teams_union", role: "admin" });
+    expect(await handoffPartyCore(ctx, "users_left" as any, id)).toBeNull();
+    expect(await handoffPartyCore(ctx, "users_cross" as any, id)).toBeNull();
+  });
+
   test("someone outside the card's team reads nothing", async () => {
     const { ctx, tables } = seed();
     await ask(ctx);

@@ -24,7 +24,7 @@
 // Party: whom the web's pass picker offers for a card from a workspace other
 // than the one the viewer has open. A card can be triaged from any workspace,
 // and only its own team's people can take it (passCore refuses the rest).
-import { emailFor, personNamer } from "./lib/personNaming";
+import { emailFor, personNamer, teamViewer } from "./lib/personNaming";
 import { mutation, query } from "./functions";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
@@ -296,7 +296,7 @@ export async function handoffPartyCore(ctx: Ctx, userId: Id<"users">, decisionId
   if (!(await isTeamMember(ctx, userId, teamId))) return null;
   const org = await teamOrg(ctx, teamId);
   const people: HandoffPerson[] = [];
-  const viewer = { userId, sharesTeam: true }; // a member of the card's team (checked above)
+  const viewer = await teamViewer(ctx, userId, teamId); // a member of the card's team (checked above), and so on its roster
   for (const u of org.users.values()) {
     if (u.is_bot) continue;
     people.push({ _id: String(u._id), name: u.name ?? null, email: emailFor(u, viewer), image: u.image ?? null, github_avatar_url: u.github_avatar_url ?? null, github_username: u.github_username ?? null });

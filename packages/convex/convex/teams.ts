@@ -29,7 +29,7 @@ import { DEFAULT_TEAM_FEATURES, teamFeatureEnabled } from "@codecast/shared/cont
 import { readLocalViewRevision } from "./localFirstCommands";
 import { bumpWindow } from "./ipRateLimit";
 import { emailProven, workDomain } from "./lib/workDomain";
-import { emailFor, personNameFor } from "./lib/personNaming";
+import { emailFor, emailHidden, personNameFor, rosterViewer } from "./lib/personNaming";
 import { TEAM_RECORDINGS_PURGE_GRACE_MS } from "./lib/r2";
 import { checkSeat, scheduleSeatSync, type SeatLimit } from "./lib/teamSeats";
 import {
@@ -484,17 +484,15 @@ export const getTeamMembers = query({
     if (!authUserId) {
       return [];
     }
-    const callerMembership = await ctx.db
-      .query("team_memberships")
-      .withIndex("by_user_team", (q) => q.eq("user_id", authUserId).eq("team_id", args.team_id))
-      .unique();
-    if (!callerMembership) {
-      return [];
-    }
     const memberships = await ctx.db
       .query("team_memberships")
       .withIndex("by_team_id", (q) => q.eq("team_id", args.team_id))
       .collect();
+    // The roster is the gate and the proof: a caller who is on it gets the viewer that opens a teammate's address.
+    const rosterOfCaller = rosterViewer(authUserId, args.team_id, memberships);
+    if (!rosterOfCaller?.proof) {
+      return [];
+    }
     // A role's bot user holds a membership like a person. The org feature is
     // per team, default off (teams.features.org), and a team with it off
     // shows no role bots on any roster surface (avatar bar, pickers, chat
@@ -597,8 +595,8 @@ export const getTeamMembers = query({
         return {
           _id: user._id,
           name: user.name,
-          email: emailFor(user, { userId: authUserId, sharesTeam: !!callerMembership }),
-          display_name: user.name?.trim() ? undefined : personNameFor(user, { userId: authUserId, sharesTeam: !!callerMembership }),
+          email: emailFor(user, rosterOfCaller),
+          display_name: user.name?.trim() ? undefined : personNameFor(user, rosterOfCaller),
           image: user.image,
           // Agent accounts (Mr Bot, Anchors). Callers that offer a member picker
           // for a HUMAN-only role (e.g. the session owners multi-select) filter
@@ -1034,7 +1032,7 @@ export const sendInviteEmail = mutation({
     await ctx.scheduler.runAfter(0, internal.emails.send.sendTeamInvite, {
       to: email,
       inviter_name: personNameFor(inviter, null), // the invitee is an outsider: the inviter's name, never his own address
-      inviter_email: emailFor(inviter, { sharesTeam: true }) ?? undefined, // for the person this admin chose to invite: no address from one who hides it
+      inviter_email: emailHidden(inviter) ? undefined : emailFor(inviter, { userId: authUserId }) ?? undefined, // the outsider's own invite: read as the inviter themselves (who chose to invite), left out when they hide it
       team_name: team.name,
       invite_url: `https://codecast.sh/join/${team.invite_code}`,
       expires_at: team.invite_code_expires_at,
