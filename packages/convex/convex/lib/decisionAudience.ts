@@ -26,7 +26,7 @@ export async function resolveAskedPeople(ctx: { db: any }, conversation: any, to
     // (memberHandle): the same handle `cast org` and chat print for them.
     const hit = candidates.find((u) => String(u._id) === raw.trim() || (u.email ?? "").toLowerCase() === needle || (u.name ?? "").toLowerCase() === needle)
       ?? matchHandle(candidates, needle)
-      ?? candidates.find((u) => (u.email ?? "").toLowerCase().split("@")[0] === needle);
+      ?? candidates.find((u) => !u.hide_email && (u.email ?? "").toLowerCase().split("@")[0] === needle);
     if (!hit) return { error: `--to ${raw}: no person by that name, email or @handle in this workspace` };
     if (!people.some((id) => String(id) === String(hit._id))) people.push(hit._id);
   }

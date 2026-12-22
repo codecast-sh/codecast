@@ -84,7 +84,7 @@ export function repoMatchesConversation(
   return basename(conv.git_root) === repo || basename(conv.project_path) === repo;
 }
 
-export type AuthorLite = { _id: { toString(): string }; name?: string | null; email?: string | null; github_username?: string | null };
+export type AuthorLite = { _id: { toString(): string }; name?: string | null; email?: string | null; github_username?: string | null; hide_email?: boolean | null };
 
 /**
  * The user ids an `author:` value names among the people whose sessions the
@@ -96,8 +96,12 @@ export function matchAuthorIds(users: AuthorLite[], value: string, viewerId: str
   if (v === "me") return new Set([viewerId]);
   const ids = new Set<string>();
   for (const u of users) {
-    const fields = [u.name, u.email, u.github_username].map((f) => (f ?? "").toLowerCase());
-    if (fields.some((f) => f && f.includes(v))) ids.add(u._id.toString());
+    // A part of an address its person hides finds nobody, or the search would spell it out letter by letter: only
+    // the whole address matches, and a person's own is theirs to search by.
+    const address = (u.email ?? "").toLowerCase();
+    const addressMatches = address && (u.hide_email && u._id.toString() !== viewerId ? address === v : address.includes(v));
+    const fields = [u.name, u.github_username].map((f) => (f ?? "").toLowerCase());
+    if (addressMatches || fields.some((f) => f && f.includes(v))) ids.add(u._id.toString());
   }
   return ids;
 }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import {
   MAX_MENTIONS,
+  matchHandle,
   botHandle,
   emailLocalHandle,
   extractMentionHandles,
@@ -50,6 +51,14 @@ describe("the member vocabulary", () => {
     expect(memberHandle({ github_username: "Ashot", email: "x@y.z" })).toBe("ashot");
     expect(memberHandle({ email: "dev.in@y.z" })).toBe(null); // dot fails the strict local rule
     expect(memberHandle({ email: "devin@y.z" })).toBe("devin");
+  });
+
+  it("a person who hides their address answers to a GitHub login only, never to the part before the @", () => {
+    expect(memberHandle({ email: "devin@y.z", hide_email: true })).toBe(null);
+    expect(memberHandle({ github_username: "Dev", email: "devin@y.z", hide_email: true })).toBe("dev");
+    const roster = [{ _id: 1, email: "devin@y.z", hide_email: true }, { _id: 2, email: "sam@y.z" }];
+    expect(matchHandle(roster, "@devin")).toBe(null);
+    expect(matchHandle(roster, "@sam")?._id).toBe(2);
   });
 
   it("humans never answer to their display name", () => {
