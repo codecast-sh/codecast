@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { speakableText, type SpeakChunkResult } from "./readAloud";
-import { READ_ALOUD_BLOCKED, ReadAloudBlocked, createReadAloud, createReplyWatcher, type ReadAloudHost, type ReadAloudPlayback, type ReadAloudState } from "./readAloudPlayer";
+import { READ_ALOUD_BLOCKED, REPLY_FRESH_MS, REPLY_QUIET_MS, ReadAloudBlocked, createReadAloud, createReplyWatcher, type ReadAloudHost, type ReadAloudPlayback, type ReadAloudState } from "./readAloudPlayer";
 
 /** A clip the test ends by hand. */
 function clip(log: string[], name: string) {
@@ -394,14 +394,86 @@ describe("createReplyWatcher", () => {
     expect(w.observe({ conversationId: "c", ready: true, messages: [msg("b", 2, "Part one and two")] }).read).toEqual(["b"]);
   });
 
-  test("history that hydrates after the first look is not read when the open time says it is old", () => {
+  test("history that hydrates after the first look is not read, newest row or not", () => {
     const { w, advance } = watch();
     // First look: the cache is still empty. The conversation was opened at t=100.
     w.observe({ conversationId: "c", ready: true, messages: [], notBefore: 100 });
-    const hydrated = [msg("a", 40), msg("b", 90), msg("c2", 101, "Fresh.")];
+    const hydrated = [msg("a", 40), msg("b", 90), msg("c2", 101, "The last reply of the day before.")];
     w.observe({ conversationId: "c", ready: true, messages: hydrated, notBefore: 100 });
     advance(2000);
-    expect(w.observe({ conversationId: "c", ready: true, messages: hydrated, notBefore: 100 }).read).toEqual(["c2"]);
+    expect(w.observe({ conversationId: "c", ready: true, messages: hydrated, notBefore: 100 }).read).toEqual([]);
+    // What comes after it, alone, is new.
+    const next = [...hydrated, msg("d", 200, "Fresh.")];
+    w.observe({ conversationId: "c", ready: true, messages: next, notBefore: 100 });
+    advance(2000);
+    expect(w.observe({ conversationId: "c", ready: true, messages: next, notBefore: 100 }).read).toEqual(["d"]);
+  });
+
+  test("a clock ahead of the agent's machine hides nothing: new is judged by what was there, not by the clock", () => {
+    const { w, advance } = watch();
+    // Opened at t=1000000 on a clock that runs 60 seconds ahead of the machine stamping the messages.
+    const opened = 1_000_000;
+    w.observe({ conversationId: "c", ready: true, messages: [], notBefore: opened });
+    const stamped = [msg("a", opened - 60_000, "Stamped a minute behind.")];
+    w.observe({ conversationId: "c", ready: true, messages: stamped, notBefore: opened });
+    advance(2000);
+    expect(w.observe({ conversationId: "c", ready: true, messages: stamped, notBefore: opened }).read).toEqual(["a"]);
+    // The same in a conversation that had a message when it opened: only the newest time there matters.
+    const { w: w2, advance: advance2 } = watch();
+    const had = [msg("h", opened - 120_000, "Old.")];
+    w2.observe({ conversationId: "c", ready: true, messages: had, notBefore: opened });
+    const more = [...had, msg("n", opened - 60_000, "New, behind the clock.")];
+    w2.observe({ conversationId: "c", ready: true, messages: more, notBefore: opened });
+    advance2(2000);
+    expect(w2.observe({ conversationId: "c", ready: true, messages: more, notBefore: opened }).read).toEqual(["n"]);
+  });
+
+  test("a reply that waited while the window was away is read when it is back, and one that waited too long is not", () => {
+    const { w, advance } = watch();
+    w.observe({ conversationId: "c", ready: true, messages: [msg("h", 1)] });
+    const messages = [msg("h", 1), msg("r", 2, "Done while you were away.")];
+    w.observe({ conversationId: "c", ready: true, messages, canRead: false });
+    advance(2000);
+    // Held still, but the window may not speak: nothing is read and nothing is lost.
+    expect(w.observe({ conversationId: "c", ready: true, messages, canRead: false })).toEqual({ read: [], recheckIn: null });
+    advance(60_000);
+    expect(w.observe({ conversationId: "c", ready: true, messages, canRead: true }).read).toEqual(["r"]);
+    // The same, back after more than a few minutes: it is not new any more.
+    const late = watch();
+    late.w.observe({ conversationId: "c", ready: true, messages: [msg("h", 1)] });
+    late.w.observe({ conversationId: "c", ready: true, messages, canRead: false });
+    late.advance(2000);
+    late.w.observe({ conversationId: "c", ready: true, messages, canRead: false });
+    late.advance(REPLY_FRESH_MS + 1000);
+    expect(late.w.observe({ conversationId: "c", ready: true, messages, canRead: true }).read).toEqual([]);
+    late.advance(5000);
+    expect(late.w.observe({ conversationId: "c", ready: true, messages, canRead: true }).read).toEqual([]);
+  });
+
+  test("while the agent's status has only just said idle the last reply holds still for longer", () => {
+    const { w, advance } = watch();
+    w.observe({ conversationId: "c", ready: true, messages: [msg("h", 1)] });
+    const narration = [msg("h", 1), msg("n", 2, "Let me check the next file.")];
+    expect(w.observe({ conversationId: "c", ready: true, messages: narration, quiet: true }).recheckIn).toBe(REPLY_QUIET_MS);
+    advance(2000);
+    // The final answer syncs two seconds later: the narration is passed over, and the answer waits its own quiet time.
+    const answered = [...narration, msg("f", 3, "All done, the tests pass.")];
+    expect(w.observe({ conversationId: "c", ready: true, messages: answered, quiet: true }).read).toEqual([]);
+    advance(REPLY_QUIET_MS - 500);
+    expect(w.observe({ conversationId: "c", ready: true, messages: answered, quiet: true }).read).toEqual([]);
+    advance(600);
+    expect(w.observe({ conversationId: "c", ready: true, messages: answered, quiet: true }).read).toEqual(["f"]);
+  });
+
+  test("a reply that sat behind a turn that never ended is not read when the turn is finally called over", () => {
+    const { w, advance } = watch();
+    w.observe({ conversationId: "c", ready: true, messages: [msg("h", 1)] });
+    const messages = [msg("h", 1), msg("r", 2, "An old reply.")];
+    w.observe({ conversationId: "c", ready: true, messages, working: true });
+    advance(60 * 60_000);
+    w.observe({ conversationId: "c", ready: true, messages, working: false });
+    advance(2000);
+    expect(w.observe({ conversationId: "c", ready: true, messages, working: false }).read).toEqual([]);
   });
 
   test("older messages that load later (scrolling up) are not read", () => {
@@ -424,8 +496,8 @@ describe("createReplyWatcher", () => {
 
   test("of the replies a turn wrote, only the last is read", () => {
     const { w, advance } = watch();
-    w.observe({ conversationId: "c", ready: true, messages: [] });
-    const messages = [msg("b", 3), msg("a", 2)];
+    w.observe({ conversationId: "c", ready: true, messages: [msg("h", 1)] });
+    const messages = [msg("h", 1), msg("b", 3), msg("a", 2)];
     w.observe({ conversationId: "c", ready: true, messages });
     advance(2000);
     expect(w.observe({ conversationId: "c", ready: true, messages }).read).toEqual(["b"]);
