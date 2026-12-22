@@ -468,17 +468,43 @@ function legacySummaryIds(db: OpencodeSql, sessionId: string): Map<string, strin
   return ids;
 }
 
-/**
- * The id OpenCode 2.x knows for a message id a synced conversation holds. The ids codecast shows differ from the
- * store's in two places (see convertV2Rows): a compaction summary kept under the id its 1.x summary message had, and a
- * failed message's error banner (`<id>_failed`). Any other id is the store's own and comes back unchanged. Read-only: it
- * reads the old tables, when the file still has them, the way the conversion does.
- */
-export function opencodeV2MessageId(db: OpencodeSql, sessionId: string, heldId: string): string {
-  if (hasV1(opencodeStoreKind(db))) {
-    for (const [compactionId, legacyId] of legacySummaryIds(db, sessionId)) if (legacyId === heldId) return compactionId;
+/** What a message id a synced conversation holds is in the 2.x store. The ids codecast shows differ from the store's in
+ *  two places (see convertV2Rows), and a message typed in 1.x after the import is not in the store at all.
+ *  - `same`: 2.x holds this id (an ordinary message, a reply to a retried compaction, a compaction itself).
+ *  - `compaction`: the id of a successful compaction's summary, kept from 1.x. `id` is the compaction message 2.x holds.
+ *  - `after-failed`: the id is a failed message's banner (`<id>_failed`). `id` is the `session_message` after the
+ *    failed message, the one a cut that keeps the failed message and drops what follows names.
+ *  - `full`: a banner of the last message, nothing follows it, so the cut is the whole session.
+ *  - `v1-only`: only the 1.x tables hold it, so 2.x has no such message, and neither has anything built on it.
+ *  - `unknown`: neither set holds it. */
+export type OpencodeV2MessageRef =
+  | { kind: "same"; id: string }
+  | { kind: "compaction"; id: string }
+  | { kind: "after-failed"; id: string }
+  | { kind: "full" }
+  | { kind: "v1-only" }
+  | { kind: "unknown" };
+
+/** The id OpenCode 2.x knows for a message id a conversation holds (see OpencodeV2MessageRef). Read-only. A store
+ *  without 2.x tables holds nothing in 2.x: every id it knows is `v1-only` or `unknown`. */
+export function opencodeV2MessageId(db: OpencodeSql, sessionId: string, heldId: string): OpencodeV2MessageRef {
+  const kind = opencodeStoreKind(db);
+  const inV2 = (id: string): boolean => hasV2(kind) && db.query("SELECT 1 FROM session_message WHERE id = ? AND session_id = ?").get(id, sessionId) != null;
+  if (inV2(heldId)) return { kind: "same", id: heldId };
+  if (hasV2(kind) && heldId.endsWith(FAILED_SUFFIX)) {
+    const failed = heldId.slice(0, -FAILED_SUFFIX.length);
+    if (inV2(failed)) {
+      const next = db.query("SELECT id FROM session_message WHERE session_id = ? AND seq > (SELECT seq FROM session_message WHERE id = ?) ORDER BY seq LIMIT 1").get(sessionId, failed);
+      return next ? { kind: "after-failed", id: next.id } : { kind: "full" };
+    }
   }
-  return heldId.endsWith(FAILED_SUFFIX) ? heldId.slice(0, -FAILED_SUFFIX.length) : heldId;
+  if (!hasV1(kind)) return { kind: "unknown" };
+  const held = db.query("SELECT data FROM message WHERE id = ? AND session_id = ?").get(heldId, sessionId);
+  if (!held) return { kind: "unknown" };
+  // A summary that 2.x folded into its compaction message: the compaction row is the prompt the summary answers.
+  const parent = parse(held.data)?.summary === true ? parse(held.data)?.parentID : undefined;
+  if (typeof parent === "string" && hasV2(kind) && db.query("SELECT 1 FROM session_message WHERE id = ? AND session_id = ? AND type = 'compaction'").get(parent, sessionId)) return { kind: "compaction", id: parent };
+  return { kind: "v1-only" };
 }
 
 // An imported session is in both sets, and the person may go on in either version, so a read takes both: the 2.x list,
