@@ -736,7 +736,7 @@ export async function readRangePage(
     // The account a session is pinned to is a profile named on the owner's machine: a pooled copy of a login its sharer hides reads as its label, as it does on the owner's other reads.
     const pin = a.entity_type === "conversations" && viewer?.userId === row.access_owner ? a.patch : undefined;
     if (pin && (typeof pin.cc_account === "string" || typeof pin.cc_account_model_pin?.profile === "string")) {
-      masks ??= await poolMasks(db, viewer!.userId as Id<"users">);
+      masks ??= await poolMasks({ db }, viewer!.userId as Id<"users">);
       const held = pin.cc_account_model_pin;
       actions.push({ ...a, patch: { ...pin, ...(typeof pin.cc_account === "string" ? { cc_account: masks.account(pin.cc_account) } : {}), ...(typeof held?.profile === "string" ? { cc_account_model_pin: { ...held, profile: masks.account(held.profile) } } : {}) } });
       continue;

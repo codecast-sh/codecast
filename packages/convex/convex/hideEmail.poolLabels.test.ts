@@ -6,6 +6,8 @@ import { describe, expect, test } from "bun:test";
 import { api } from "./_generated/api";
 import { hideWorld, MIA } from "./hideEmail.testkit";
 import { accountOfRunFor, ownerPinOverlay, poolMasks } from "./lib/poolLogins";
+import { makeMemoGet, stampInboxViewerFields } from "./conversations";
+import { readRangePage } from "./syncLog";
 
 const LEAK = /mia\.cole|mia-2/i;
 const MAXE = "max.viewer@example.dev";
@@ -89,6 +91,29 @@ describe("what a copy's recorded state says", () => {
     const o: any = await w.t.run(async (c: any) => ownerPinOverlay(c, { user_id: w.max, cc_account: "pool-mia.cole", cc_account_model_pin: { profile: "pool-mia.cole" } }, w.max));
     expect(o).toEqual({ cc_account: "pool-teammate", cc_account_model_pin: { profile: "pool-teammate" } });
     expect(await w.t.run(async (c: any) => ownerPinOverlay(c, { user_id: w.max, cc_account: "pool-mia.cole" }, w.mia))).toEqual({});
+  });
+  test("the owner's conversation reads and the sync log carry the label, and only the owner's", async () => {
+    const w = await world();
+    const conv = await w.t.run((c: any) => c.db.insert("conversations", { user_id: w.max, team_id: w.team, session_id: "sp", short_id: "pinsess", started_at: 1, updated_at: 1, message_count: 1, is_private: false, team_visibility: "full", status: "active", agent_type: "claude_code", cc_account: "pool-mia.cole", cc_account_model_pin: { profile: "pool-mia.cole" }, workspace: `team:${w.team}` } as any));
+    for (const name of ["getConversation", "getConversationWithMeta"] as const) {
+      const r: any = await w.as(w.max).query((api as any).conversations[name], { conversation_id: conv });
+      expect(JSON.stringify(r)).not.toMatch(LEAK);
+      expect(r.cc_account).toBe("pool-teammate");
+    }
+    const full: any = await w.as(w.max).query(api.conversations.getConversationPublic, { conversation_id: conv });
+    expect(JSON.stringify(full)).not.toMatch(LEAK);
+    expect(full.conversation.cc_account).toBe("pool-teammate");
+    const owner = `user:${w.max}`;
+    await w.t.run((c: any) => c.db.insert("sync_actions", { scope_key: owner, position: 1, entity_type: "conversations", entity_id: String(conv), op: "upsert", ts: 1, patch: { cc_account: "pool-mia.cole", cc_account_model_pin: { profile: "pool-mia.cole", until: 5 } }, access_owner: String(w.max), access_key: owner } as any));
+    const page: any = await w.t.run((c: any) => readRangePage(c.db, owner as any, 0, 10, { userId: String(w.max), heldKeys: new Set([owner]) }, { cargo: true }));
+    expect(JSON.stringify(page)).not.toMatch(LEAK);
+    expect(page.actions[0].patch).toMatchObject({ cc_account: "pool-teammate", cc_account_model_pin: { profile: "pool-teammate", until: 5 } });
+  });
+  test("an inbox row of the owner's session carries the label", async () => {
+    const w = await world();
+    const row: any = {};
+    await w.t.run(async (ctx: any) => { await stampInboxViewerFields(row, { user_id: w.max, owner_user_id: w.max, cc_account: "pool-mia.cole" }, w.max, null, makeMemoGet(ctx)); });
+    expect(row.cc_account).toBe("pool-teammate");
   });
   test("a refusal that a copy has no room names the label", async () => {
     const w = await world({ spent: true });
