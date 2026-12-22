@@ -1,5 +1,9 @@
+import * as fs from "fs";
 import type { OpenTaskReport } from "@codecast/shared/contracts";
 import { openTaskStart } from "./backgroundTaskStart.js";
+import { countingSemaphore } from "./semaphore.js";
+import { timeSyncFs } from "./slowSync.js";
+import { readCompleteLinesSync, readIngestWindow } from "./transcriptWindow.js";
 
 // Open background work in a Claude JSONL transcript: tasks the harness started
 // (run_in_background Bash, a command moved to the background on timeout, a
@@ -177,4 +181,146 @@ function closeNotifiedTasks(text: string, open: Set<string>): void {
   if (!text.includes("<task-notification>")) return;
   if (!/<status>[^<]+<\/status>/.test(text)) return;
   for (const m of text.matchAll(/<task-id>([^<]+)<\/task-id>/g)) open.delete(m[1]);
+}
+
+// Incremental wrapper for scanOpenBackgroundTasks. Turn-end and reconcile both
+// consult it, and reconcile runs on every heartbeat. The old version cached by
+// file size and re-read the WHOLE transcript on any size change — but the very
+// sessions this is called for ("waiting" on background work) are the ones whose
+// transcript grows on every tick, so the cache never hit and each heartbeat
+// re-materialized a multi-MB file as a JS string (+ its split() array). Measured
+// 2026-08-15: one 31MB transcript = +140MB RSS per scan; several live sessions
+// pushed daemon phys_footprint to a 934MB peak. JSONL is append-only, so keep the
+// scanner's `open` set plus the byte offset consumed and scan only the new
+// bytes — same verdict, O(delta) memory. The offset only advances past complete
+// lines, so a half-written tail is re-read (not skipped) on the next call. A
+// shrink (rotation/rewrite) resets to a full scan.
+export const SCAN_CHUNK_BYTES = 4 * 1024 * 1024;
+type OpenTaskScanState = {
+  offset: number;
+  open: Set<string>;
+  openedAt: OpenTaskTimes;
+  info: Map<string, OpenTaskInfo>;
+  pendingCalls: Map<string, PendingTaskCall>;
+  sessionId?: string;
+};
+const openTaskScanCache = new Map<string, OpenTaskScanState>();
+/** How far the open task scan has read a transcript (tests and diagnostics). */
+export function openTaskScanOffset(transcriptPath: string): number | undefined {
+  return openTaskScanCache.get(transcriptPath)?.offset;
+}
+// `notBefore` is the restart fence: a task armed before it belongs to a
+// replaced agent process and is dead however open the transcript says it is
+// (see OpenTaskTimes). Callers pass the agent's process start when known.
+export function openBackgroundTaskIds(transcriptPath: string, sessionId?: string, notBefore?: number): string[] {
+  return openBackgroundTasks(transcriptPath, sessionId, notBefore).map((t) => t.id);
+}
+
+// The open tasks with what the scanner knows about each (see OpenTaskInfo) —
+// the transcript's claim, fenced by process generation but NOT yet checked
+// against live processes (verifiedOpenTasks does that).
+// The scan state for a transcript, reset when the file shrank or the session
+// changed. Shared by the sync scan and the async prime so both advance the
+// same offset.
+function openTaskScanState(transcriptPath: string, size: number, sessionId?: string): OpenTaskScanState {
+  let state = openTaskScanCache.get(transcriptPath);
+  if (state && (state.offset > size || state.sessionId !== sessionId)) state = undefined;
+  if (!state) state = { offset: 0, open: new Set<string>(), openedAt: new Map<string, number>(), info: new Map(), pendingCalls: new Map(), sessionId };
+  return state;
+}
+
+function consumeOpenTaskChunk(state: OpenTaskScanState, content: string, bytesConsumed: number): void {
+  scanOpenBackgroundTasksInto(state.open, content, state.sessionId, state.openedAt, state.info, state.pendingCalls);
+  state.offset += bytesConsumed;
+}
+
+/**
+ * Scan a transcript's unscanned bytes for open tasks off the loop, one
+ * SCAN_CHUNK_BYTES window per step with a yield between. The heartbeat
+ * maintenance path awaits this before the synchronous scan, so the sync scan
+ * (which hook paths must keep, they cannot await) only ever covers the delta
+ * since the last prime instead of a whole transcript after a restart.
+ */
+// At most this many transcripts prime at once: each chunk in flight is one
+// SCAN_CHUNK_BYTES buffer plus its decoded string, and the warm restart scan
+// asks for every recovered session in one tick.
+const openTaskPrimeSlots = countingSemaphore(4);
+export async function primeOpenTaskScan(transcriptPath: string, sessionId?: string, opts?: { front?: boolean }): Promise<void> {
+  try {
+    const size = (await fs.promises.stat(transcriptPath)).size;
+    const state = openTaskScanState(transcriptPath, size, sessionId);
+    // Cached before the first read, so a synchronous scan that lands while a
+    // read is in flight shares this state instead of building its own.
+    openTaskScanCache.set(transcriptPath, state);
+    // The slot is only for the read. A primed transcript (one stat of work)
+    // must not queue behind the fleet's whole transcript reads: after a
+    // restart every recovered session is queued at once, and the prompt
+    // checks and question card path await a prime before they capture.
+    if (state.offset >= size) return;
+    await openTaskPrimeSlots.run(() => primeOpenTaskScanNow(transcriptPath, state, size), opts);
+  } catch {
+    // unreadable transcript: the sync scan makes the same (empty) claim
+  }
+}
+async function primeOpenTaskScanNow(transcriptPath: string, state: OpenTaskScanState, size: number): Promise<void> {
+  try {
+    while (state.offset < size) {
+      const at = state.offset;
+      const { content, bytesConsumed } = await readIngestWindow(transcriptPath, at, size - at, { step: SCAN_CHUNK_BYTES });
+      // A hook path scanned synchronously during the read: it replaced the
+      // state or moved the offset past this chunk, so the chunk is already
+      // covered. Applying it again replayed its lines after later ones (a
+      // task closed later came back open) and left the offset past EOF,
+      // which the next sync scan read as a shrink and rescanned in full.
+      if (openTaskScanCache.get(transcriptPath) !== state) return;
+      if (state.offset !== at) continue;
+      if (!bytesConsumed) break; // torn trailing line at EOF
+      consumeOpenTaskChunk(state, content, bytesConsumed);
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  } catch {
+    // unreadable transcript: the sync scan makes the same (empty) claim
+  }
+}
+
+export function openBackgroundTasks(transcriptPath: string, sessionId?: string, notBefore?: number): OpenTaskInfo[] {
+  try {
+    const size = fs.statSync(transcriptPath).size;
+    const state = openTaskScanState(transcriptPath, size, sessionId);
+    if (size > state.offset) {
+      // Chunked, not one read of (size - offset): the FIRST scan of a session
+      // covers the whole transcript, and at boot the daemon first-scans every
+      // waiting session back to back — one-shot reads made that a ~500MB burst.
+      // A window caps per-scan memory at SCAN_CHUNK_BYTES regardless of file
+      // size, and a line longer than the window grows it one window at a time
+      // (readCompleteLinesSync), never to the whole remaining file. Each pass
+      // consumes only complete lines; the partial tail is re-read next call.
+      timeSyncFs("openBackgroundTasks", transcriptPath, () => {
+        const fd = fs.openSync(transcriptPath, "r");
+        // One buffer for every window of this scan, not one per window.
+        const buffer = Buffer.allocUnsafe(Math.min(SCAN_CHUNK_BYTES, size - state.offset));
+        try {
+          while (state.offset < size) {
+            const { content, bytesConsumed } = readCompleteLinesSync(fd, state.offset, size - state.offset, { step: SCAN_CHUNK_BYTES, buffer });
+            if (!bytesConsumed) break; // torn trailing line at EOF -> defer to next call
+            consumeOpenTaskChunk(state, content, bytesConsumed);
+          }
+        } finally {
+          fs.closeSync(fd);
+        }
+      });
+      openTaskScanCache.set(transcriptPath, state);
+    }
+    const infoFor = (id: string): OpenTaskInfo => state!.info.get(id) ?? { id, kind: "background" };
+    if (notBefore === undefined) return [...state.open].map(infoFor);
+    // 60s of slack: the process start comes from ps etime (1s resolution) and
+    // the transcript stamps come from the agent's own clock.
+    const fence = notBefore - 60_000;
+    return [...state.open].filter((id) => {
+      const at = state!.openedAt.get(id);
+      return at === undefined || at >= fence;
+    }).map(infoFor);
+  } catch {
+    return []; // unreadable transcript -> no claim of open work
+  }
 }
