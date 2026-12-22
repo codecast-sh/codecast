@@ -203,6 +203,7 @@
     "./contracts/roleFailover": "./contracts/roleFailover.ts",
     "./contracts/cloudAgents": "./contracts/cloudAgents.ts",
     "./contracts/sessionCharacter": "./contracts/sessionCharacter.ts",
+    "./contracts/scribePacing": "./contracts/scribePacing.ts",
     "./contracts/scribePrompt": "./contracts/scribePrompt.ts",
     "./contracts/stagePins": "./contracts/stagePins.ts",
     "./contracts/browserPaneOffer": "./contracts/browserPaneOffer.ts",

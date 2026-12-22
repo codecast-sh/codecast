@@ -29,6 +29,7 @@ import { subagentName } from "./workflow/subagents.js";
 import { fetchPool, findFlow, flowAsDefaultHasIt, poolWorkspace, readPool, shortSessionId, type FoundFlow, type PoolAt } from "./flowFind.js";
 import { flowRunSubjects, personalHandoff, personalShipOf, personalTaskRefusal, workflowRunArgs } from "./flowPersonal.js";
 import { boundOpenTask, callingSubject, changeTitleOf, pendingStart, spawnerArgs, taskChange } from "./flowRunSubject.js";
+import { checkFlowStart, runLiveVia, workspaceTree } from "./flowStartChecks.js";
 import { acquireFailureLine, acquireStoppedLine, acquireWithin, castResult } from "./flowAcquire.js";
 
 export interface FlowDeps {
@@ -54,6 +55,8 @@ export interface FlowDeps {
   requireFlows: (ws: Workspace) => Promise<void>;
   /** This machine's `flow` config: the default machine a flow run is placed on (workflow/placedChange.ts). */
   flowDeviceConfig?: () => import("./workflow/placedChange.js").FlowDeviceConfig | undefined;
+  /** The role the calling session speaks for, or null: one whose switch is off starts nothing (startFacts.ts roleStartRefusal). */
+  ownRole?: () => Promise<any | null>;
 }
 
 const dim = (s: string) => `\x1b[2m${s}\x1b[0m`;
@@ -312,7 +315,7 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
     .option("--hold <groups>", "With --checkout: these groups of the pass stay uncommitted in the checkout (comma-separated, as cast ship checkout --dry-run names them: s:jx7abc1, unattributed)")
     .option("--foreground", "Run here and wait, rather than handing the run to this machine's daemon")
     .option("--device <name>", "Run the whole flow on this machine of yours (id, label or hostname), in its checkout of this repository; \"here\" keeps it on this one. Default: cast config flow.device")
-    .option("--dry-run", "Say what would run on what, and start nothing")
+    .option("--dry-run", "Say what would run on what, start nothing, and refuse (exit 1) whatever the real start would refuse")
     .option("--carry-unpushed", "With a session's edits: start even though the change carries the checkout's unpushed commits another session (or none) wrote")
     .option("--team <name>", "Read this team's pool (default: the workspace this directory reads)")
     .option("--library", "Run the library's flow of that name even though the repo's default branch has its own")
@@ -385,7 +388,7 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
         const info = JSON.parse(pr.stdout);
         branch = info.headRefName;
         title ??= info.title;
-        spawnSync("git", ["-C", top, "fetch", "--quiet", "origin", `${branch}:${branch}`]);
+        if (!opts.dryRun) spawnSync("git", ["-C", top, "fetch", "--quiet", "origin", `${branch}:${branch}`]);
       }
 
       // The task the run binds to: the one named, else a new one for this change.
@@ -432,7 +435,7 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
       // The change's subject on this machine: a retry after a failed start runs on the task that start made.
       const startSubject = opts.checkout ? "checkout" : branch ? `branch:${branch}` : preview ? `session:${preview.agentSession ?? sessionRef}` : null;
       const startFile = !task && startSubject ? pendingStart.file(top, found.slug, startSubject) : null;
-      if (startFile) task = await pendingStart.open(startFile, deps);
+      if (startFile) task = await pendingStart.open(startFile, deps, opts.dryRun);
       // The personal Ship never runs on a team's task: a binding the pulse read above missed stops here.
       const taskRefused = where.personal && task ? await personalTaskRefusal(deps, task) : null;
       if (taskRefused) { console.error(`✗ ${taskRefused}`); process.exit(1); }
@@ -442,46 +445,21 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
       const changeTitle = title ?? (branch ? `Run ${branch} through ${found.label}`
         : pass ? `Ship the shared checkout: ${passFiles} file${passFiles === 1 ? "" : "s"} in ${pass.groups.length} commit${pass.groups.length === 1 ? "" : "s"}`
         : sessionTitle ?? `Change from session ${preview?.session ?? "here"}`);
-      const carried = preview && !opts.carryUnpushed ? (await import("./workflow/unpushedCommits.js")).othersCarriedRefusal(preview.unpushed, preview.session) : null;
-      if (opts.dryRun) {
-        console.log([bold(found.label), (await import("./flowStagePath.js")).flowStagePath(found, deps.realCwd())].filter(Boolean).join(": "));
-        console.log(`on ${branch ? `branch ${branch}` : preview ? `session ${preview.session}'s own edits` : pass ? "the shared checkout's uncommitted pass" : `task ${task}`}, bound to ${task ?? `a new task "${changeTitle}"`}`);
-        for (const g of pass?.groups ?? []) {
-          const who = g.session ? `session ${g.session.id ?? g.session.conversation_id?.slice(0, 7) ?? g.id.slice(2)}${g.session.title ? ` (${g.session.title})` : ""}` : "no session's edit names these";
-          console.log(`${who}: ${g.paths.length} file${g.paths.length === 1 ? "" : "s"}, ${dim(g.message)}`);
-          for (const f of g.paths) console.log(`  ${f}`);
-        }
-        for (const h of pass?.held ?? []) console.log(`held out: ${h.path} (${h.why})`);
-        console.log(placed ? `runs on ${placed.name} (${placed.device_id.slice(0, 8)}, ${placed.from}), in its checkout of this repository: the change's branch is pushed to origin and fetched there` : "runs on this machine");
-        if (preview) {
-          console.log(`${preview.paths.length} file${preview.paths.length === 1 ? "" : "s"}:`);
-          // A writer is its codecast session's short id; one codecast never synced has only its agent's session id,
-          // which names nothing a person can open.
-          const writer = (id: string) => (/^[0-9a-f]{8}$/.test(id) ? "another agent session on this machine" : `session ${id}`);
-          for (const f of preview.paths) {
-            const also = preview.shared.find((s) => s.path === f)?.also;
-            console.log(`  ${f}${also ? dim(`  also edited by ${[...new Set(also.map(writer))].join(", ")}`) : ""}`);
-          }
-          for (const h of preview.held) console.log(`  held out: ${h.path} (${h.why})`);
-          for (const l of preview.leftOut) console.log(`  left out: ${l.path} (${l.why})`);
-        }
-        for (const l of (await import("./workflow/unpushedCommits.js")).unpushedLines((preview ?? pass)?.unpushed)) console.log(l);
-        if (carried) console.log(`A run would be refused:\n${carried}`);
-        console.log(dim("Nothing started (--dry-run)."));
-        if (slug === "-") await keepSessionFlow(found, deps);
-        return;
-      }
-      if (carried) { console.error(`✗ ${carried}`); process.exit(1); }
-      // One pass through a flow per checkout at a time: a second would freeze, brief and land the same files again.
       const checkoutGitDir = opts.checkout ? spawnSync("git", ["-C", top, "rev-parse", "--absolute-git-dir"], { encoding: "utf-8" }).stdout.trim() : "";
+      // Every refusal reading can find, asked before anything is made; a dry run prints the plan first, then the same words.
+      const start = await checkFlowStart({ top, graph, branch, pr: !!opts.pr, task, taskNamed: !!opts.task, preview, carryUnpushed: opts.carryUnpushed, checkoutGitDir, placedOn: placed?.name }, deps)
+        .catch((err: unknown) => ({ refused: err instanceof Error ? err.message : String(err) }));
+      if (opts.dryRun) {
+        const on = branch ? `branch ${branch}` : preview ? `session ${preview.session}'s own edits` : pass ? "the shared checkout's uncommitted pass" : `task ${task}`;
+        await (await import("./flowDryRun.js")).printDryRun({ found, cwd: deps.realCwd(), on, task: task ?? `a new task "${changeTitle}"`, placed, preview, pass, start });
+        if (slug === "-") await keepSessionFlow(found, deps);
+        if (!("refused" in start)) return;
+      }
+      if ("refused" in start) { console.error(start.refused); process.exit(1); }
+      // One pass through a flow per checkout at a time: a second would freeze, brief and land the same files again.
       if (opts.checkout) {
         const { claimCheckoutRun } = await import("./workflow/checkoutRunHold.js");
-        const runLive = async (runId: string) => {
-          const read = await deps.cliPost("/cli/workflow-runs/list", { run_id: runId, limit: 1, slim: true }).catch(() => null);
-          if (!Array.isArray(read?.runs)) return null;
-          return ["pending", "running", "paused"].includes(String(read.runs[0]?.status ?? ""));
-        };
-        await claimCheckoutRun(checkoutGitDir, runLive).catch((err) => { console.error(err instanceof Error ? err.message : String(err)); process.exit(1); });
+        await claimCheckoutRun(checkoutGitDir, runLiveVia(deps)).catch((err) => { console.error(err instanceof Error ? err.message : String(err)); process.exit(1); });
       }
       // The branch is this run's alone before anything moves or checks it out, and before a task is made for a run
       // that would be refused (workflow/runBranch.ts, ct-98893). A task not made yet has no branch or tree of its own.
@@ -517,7 +495,7 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
       const { earlierRunTree } = await import("./workflow/runBranch.js");
       const resets = !placed && (branch || sessionRef || opts.checkout) ? branch ?? `codecast/${worktree}` : null;
       let earlier: string | null = null;
-      try { earlier = earlierRunTree((await cast(["ws", "path", worktree], top)).out.trim(), resets); } catch (err) { console.error((err as Error).message); process.exit(1); }
+      try { earlier = earlierRunTree((await workspaceTree(top, worktree))?.path ?? "", resets); } catch (err) { console.error((err as Error).message); process.exit(1); }
       if (branch) {
         const { head, remote_tip: remoteTip } = await branchHead(top, branch, earlier);
         if (!head) { console.error(`No branch ${branch} here or on origin`); process.exit(1); }
