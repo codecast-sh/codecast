@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { adoptHostForDevice, type AdoptDeps, type HostDeviceRow } from "./adopt.js";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { readHosts } from "../browser/cloudHost.js";
+import { adoptForCheck, adoptHostForDevice, currentCheckHost, noAwsAccess, readCheckHost, removeCheckHost, saveCheckHost, type AdoptDeps, type CheckAdoptDeps, type HostDeviceRow } from "./adopt.js";
+import { AwsCliFailed } from "./providers/aws.js";
 
 const devices: HostDeviceRow[] = [
   { device_id: "laptop-2", label: "MacBook-Pro-2" },
@@ -32,5 +37,101 @@ describe("adoptHostForDevice", () => {
 
   test("says so when the host never reported which machine it is", async () => {
     await expect(adoptHostForDevice("host-3", () => {}, deps([]))).rejects.toThrow(/has not reported which cloud machine/);
+  });
+});
+
+describe("adoptForCheck: a machine with no host registers one of the same person's", () => {
+  const row = (id: string, over: Partial<HostDeviceRow["cloud_host"] & {}> = {}, dev: Partial<HostDeviceRow> = {}): HostDeviceRow =>
+    ({ device_id: id, label: id, cloud_host: { managed_by: "laptop", instance_id: `i-${id}`, provider: "aws", state: "running", ...over }, ...dev });
+  function check(rows: HostDeviceRow[], over: Partial<CheckAdoptDeps> = {}) {
+    const calls: any[] = [];
+    const d: CheckAdoptDeps = {
+      ...deps(calls), devices: async () => [{ device_id: "me", label: "home-mac" }, ...rows], self: () => "me", registered: () => [], removed: () => [],
+      look: () => ({ state: "running", address: "1.2.3.4", mac: false, sshOpen: true }), grant: (h) => calls.push({ grant: h.id }), ...over,
+    };
+    return { calls, run: () => adoptForCheck(() => {}, d), upserts: () => calls.filter((c) => c.upsert).map((c) => c.upsert.id) };
+  }
+
+  test("registers one running host, and names the machine and the host", async () => {
+    const c = check([row("a"), row("b")]);
+    expect(await c.run()).toEqual({ adopted: { machine: "home-mac", host: "a (i-a)", id: "i-a" } });
+    expect(c.upserts()).toEqual(["i-a"]);
+    // Reached where it already runs: never started or rebooted to get in.
+    expect(c.calls.find((x) => x.opts).opts).toEqual({ grantKey: "ssh-ed25519 AAAA mine", runningAt: "1.2.3.4" });
+  });
+
+  test("with no AWS access it stops at the first host, touches nothing, and says so without AWS's own words", async () => {
+    const denied = () => { throw new AwsCliFailed("An error occurred (UnauthorizedOperation) when calling the DescribeInstances operation: User: arn:aws:iam::123456789012:user/jo is not authorized"); };
+    for (const over of [{ look: denied }, { grant: denied }]) {
+      const c = check([row("a"), row("b")], over);
+      expect(await c.run()).toEqual({ why: "this machine has no AWS access to add one (UnauthorizedOperation)" });
+      expect(c.calls).toEqual([]);
+    }
+    expect(noAwsAccess("the aws CLI is not installed (or not on any known PATH) on this machine")).toBe("the aws CLI is not installed");
+    expect(noAwsAccess("Unable to locate credentials. You can configure credentials by running \"aws configure\".")).toBe("no credentials");
+  });
+
+  test("leaves alone itself, a reserved host, a stopped one, another provider's, and one it would have to open or that is not there", async () => {
+    const skipped = check([row("me"), row("r", {}, { reserved_for: "CI" }), row("s", { state: "stopped" }), row("m", { provider: "scaleway-mac" })]);
+    expect((await skipped.run()).why).toContain("none of your other machines is a running AWS host");
+    expect(skipped.calls).toEqual([]);
+    for (const [look, why] of [
+      [{ state: "running", mac: false, sshOpen: false }, "a does not admit SSH from here"],
+      [{ state: "stopped", mac: false, sshOpen: true }, "a is stopped"],
+      [{ state: "missing", mac: false, sshOpen: false }, "a is not in the AWS account this machine reaches"],
+      [{ state: "running", mac: true, sshOpen: true }, "a is a Mac"],
+    ] as const) {
+      const c = check([row("a")], { look: () => look });
+      expect(await c.run()).toEqual({ why });
+      expect(c.calls).toEqual([]);
+    }
+  });
+
+  test("AWS refusing one host, or one call timing out, moves on to the next", async () => {
+    for (const [message, said] of [
+      ["An error occurred (EC2InstanceUnavailableException) when calling the SendSSHPublicKey operation: not ready", "EC2InstanceUnavailableException"],
+      ["An error occurred (RequestLimitExceeded) when calling the DescribeInstances operation: slow down", "RequestLimitExceeded"],
+      ["spawnSync aws ETIMEDOUT", "the call failed"],
+    ] as const) {
+      const fail = (only?: string) => (h: { id: string }) => { if (!only || h.id === only) throw new AwsCliFailed(message); };
+      expect((await check([row("a"), row("b")], { grant: fail("i-a") }).run()).adopted?.id).toBe("i-b");
+      expect(await check([row("a")], { grant: fail() }).run()).toEqual({ why: `AWS gave no access to a (${said})` });
+    }
+  });
+
+  test("the check host stays out of the host registry, and a removed one is not added again", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "check-host-"));
+    const before = process.env.CODECAST_DIR;
+    process.env.CODECAST_DIR = home;
+    try {
+      const saved = check([row("a")], { upsert: saveCheckHost });
+      expect((await saved.run()).adopted?.id).toBe("i-a");
+      expect(readCheckHost()).toMatchObject({ id: "i-a", address: "1.2.3.4" });
+      // Credential pushes, the mirror and spawns all read this list.
+      expect(readHosts()).toEqual([]);
+      // Kept while it is still this person's and unreserved; the last answer stands when the server is out of reach.
+      expect((await currentCheckHost(async () => [row("a")]))?.id).toBe("i-a");
+      expect(await currentCheckHost(async () => [row("a", {}, { reserved_for: "CI" })])).toBeUndefined();
+      expect(await currentCheckHost(async () => [])).toBeUndefined();
+      expect((await currentCheckHost(async () => { throw new Error("offline"); }))?.id).toBe("i-a");
+
+      expect(removeCheckHost("i-other", () => true)).toBeNull();
+      const out: string[] = [];
+      expect(removeCheckHost("i-a", (h) => { out.push(h.id); return true; })).toEqual({ keyOut: true });
+      expect(out).toEqual(["i-a"]);
+      expect(readCheckHost()).toBeUndefined();
+      const { removed } = JSON.parse(fs.readFileSync(path.join(home, "browser", "check-host.json"), "utf-8"));
+      const again = check([row("a")], { removed: () => removed });
+      expect((await again.run()).why).toContain("none of your other machines");
+      expect(again.calls).toEqual([]);
+    } finally {
+      if (before === undefined) delete process.env.CODECAST_DIR; else process.env.CODECAST_DIR = before;
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test("a machine with any host registered is left as it is, without asking the server", async () => {
+    const c = check([row("a")], { registered: () => [{ id: "i-x" } as any], devices: async () => { throw new Error("asked"); } });
+    expect(await c.run()).toEqual({});
   });
 });

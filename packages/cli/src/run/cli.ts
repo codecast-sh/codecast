@@ -1,6 +1,7 @@
 import type { Command } from "commander";
 import { commandGroup } from "../commandGroupLookup.js";
 import { dialsWithoutWakingNow, ensureUp, openCloudHosts, readHosts, resolveCloudHost, toRemoteHost, type CloudHost } from "../browser/cloudHost.js";
+import { currentCheckHost, readCheckHost } from "../hosts/adopt.js";
 import { isMacHost } from "../hosts/providers/registry.js";
 import { remoteRepoPath } from "../remote/session-move.js";
 import { resolveSeedRoots } from "../cloud/prepare.js";
@@ -83,7 +84,7 @@ interface RunFlags {
 /** Variables that describe the machine itself: the host's own values are the right ones there. */
 const MACHINE_ENV = new Set(["HOME", "PATH", "USER", "LOGNAME", "SHELL", "TMPDIR", "PWD"]);
 
-const registeredHostId = (word: string) => readHosts().some((h) => h.id === word);
+const registeredHostId = (word: string) => readHosts().some((h) => h.id === word) || readCheckHost()?.id === word;
 
 /**
  * cast run's own flags, up to `--` or the command's first word. `rest` and
@@ -193,6 +194,14 @@ export async function runHostRoom(timeoutMs = 5000): Promise<HostRoom[]> {
   }));
 }
 
+/** The host saved for checks alone (hosts/adopt.ts), when it answers. One that does not is left out, so Check looks for it afresh. */
+export async function checkHostRoom(timeoutMs = 5000): Promise<HostRoom[]> {
+  const host = await currentCheckHost();
+  if (!host?.address) return [];
+  const { info } = await probeHostDetail(transportFor(hostRecord(host)), timeoutMs);
+  return info ? [{ id: host.id, info }] : [];
+}
+
 async function chooseHost(flag: string | true | undefined, needGb: number, log: (m: string) => void, seedCwd: string, opts: { wake?: boolean } = {}): Promise<Chosen> {
   const wake = opts.wake !== false;
   const local = process.env.CAST_RUN_LOCAL_HOST;
@@ -209,6 +218,9 @@ async function chooseHost(flag: string | true | undefined, needGb: number, log: 
     return { host: hostRecord(await ensureUp(cloud, log)) };
   };
   if (typeof flag === "string") {
+    // The check host is used where it stands, never woken.
+    const check = readHosts().some((h) => h.id === flag) ? undefined : readCheckHost();
+    if (check?.id === flag) return { host: hostRecord(check) };
     try {
       return await up(resolveCloudHost(flag));
     } catch (e) {
@@ -470,12 +482,13 @@ async function subAction(verb: string, args: string[]): Promise<number> {
     return 0;
   }
   if (verb === "hosts") {
-    const hosts = await dialable(readHosts().filter((h) => h.address));
+    const check = readHosts().length ? undefined : readCheckHost();
+    const hosts = [...await dialable(readHosts().filter((h) => h.address)), ...(check?.address ? [check] : [])];
     const infos = await Promise.all(hosts.map(async (h) => ({ h, r: await probeHostDetail(transportFor(hostRecord(h)), 10_000) })));
     for (const { h, r } of infos) {
       const info = r.info;
       process.stdout.write(info
-        ? `${h.id}  ${String(info.memAvailGb).padStart(5)} of ${info.memTotalGb} GB free  load ${info.load1.toFixed(1).padStart(5)} on ${info.cpus} cores  ${info.active} running  ${info.queued} queued  ${info.slots} slots${info.diskFreeGb !== undefined ? `  ${info.diskFreeGb} GB disk` : ""}\n`
+        ? `${h.id}  ${String(info.memAvailGb).padStart(5)} of ${info.memTotalGb} GB free  load ${info.load1.toFixed(1).padStart(5)} on ${info.cpus} cores  ${info.active} running  ${info.queued} queued  ${info.slots} slots${info.diskFreeGb !== undefined ? `  ${info.diskFreeGb} GB disk` : ""}${h === check ? "  typechecks only" : ""}\n`
         : `${h.id}  ${r.reached ? "answers, but the runner failed" : "not answering"}: ${r.error}\n`);
     }
     return 0;

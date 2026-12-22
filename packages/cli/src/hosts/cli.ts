@@ -30,6 +30,7 @@ import {
   type CloudHost, type HostState,
 } from "../browser/cloudHost.js";
 import { AGENT_BRIDGE_MIN_WATCHDOG } from "../cloud/agentBridge.js";
+import { readCheckHost, removeCheckHost } from "./adopt.js";
 import { EC2_HOURLY_USD } from "./providers/aws.js";
 import { displayRefusal, hostHasSystemd, hostProvider, isMacHost } from "./providers/registry.js";
 import { normalizeReachFolder, reachHostRefusal, reachLine, readReachStatus, type ReachFolder, type ReachStatus } from "../cloud/reach.js";
@@ -1757,6 +1758,12 @@ export function buildHostsCommand(parent: Command): Command {
     .action(async (id: string, o: { force?: boolean }) => {
       const rows = readHosts();
       const h = rows.find((r) => r.id === id);
+      const check = h ? null : removeCheckHost(id);
+      if (check) {
+        console.log(`${OK} no more typechecks go to ${id}, and Check will not add it again${check.keyOut ? "; this machine's key is off it" : ""}`);
+        if (!check.keyOut) console.log(fmt.muted("  it did not answer, so this machine's key (cast-cloud@…) is still in its ~/.ssh/authorized_keys"));
+        return;
+      }
       if (!h) die(`no host ${id} is registered`, "`cast hosts ls` to see what is");
       if (!o.force) {
         let state: HostState | null = null;

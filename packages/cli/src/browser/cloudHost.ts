@@ -364,12 +364,14 @@ export async function ensureUp(
   // A public key to let in through the provider for each attempt and then
   // add to the host's authorized_keys: how a laptop that did not launch the
   // host gets in the first time (hosts/adopt.ts).
-  opts: { grantKey?: string } = {},
+  // runningAt: the address of a host known to be running. The host is left as
+  // it is: never started, rebooted, or its firewall opened, to get in.
+  opts: { grantKey?: string; runningAt?: string } = {},
 ): Promise<CloudHost> {
   const provider = hostProvider(host);
   if (!provider.start) return host;
 
-  const { address, wasRunning } = await provider.start(host, { onProgress, onPhase });
+  const { address, wasRunning } = opts.runningAt ? { address: opts.runningAt, wasRunning: true } : await provider.start(host, { onProgress, onPhase });
 
   // Running is not the same as accepting SSH: sshd comes up seconds later, and
   // a connection attempted in that window fails in a way that reads as a key
@@ -435,7 +437,7 @@ export async function ensureUp(
         // A running host whose OS hung (out of memory, a kernel stall) never
         // answers again on its own, and its daemon is dead with it: every
         // later wake would wait here and fail the same way. Restart it once.
-        if (!rebooted && provider.reboot && provider.impaired?.(host)) {
+        if (!opts.runningAt && !rebooted && provider.reboot && provider.impaired?.(host)) {
           onProgress(`${host.id} is running but its OS is not responding (instance status impaired); rebooting it`);
           provider.reboot(host);
           rebooted = true;

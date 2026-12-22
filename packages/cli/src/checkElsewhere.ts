@@ -17,6 +17,7 @@
  * gave none, and what to do about it.
  */
 
+import { policyRefusal } from "./config/managedPolicy.js";
 import type { HostInfoWire } from "./run/hostRunner.js";
 import type { HostRoom } from "./run/cli.js";
 import { summarize, type CheckFailure, type FailureKind, type GivenUp } from "./checkOutcome.js";
@@ -73,11 +74,15 @@ export type Tried = { machine: string; why: string };
 
 export type ElsewhereResult =
   | { exit: 0 | 1; machine: string; tried: Tried[] }
-  | { exit: 2; tried: Tried[] };
+  | { exit: 2; tried: Tried[]; /** With no machine tried: why, in the stop's words. */ none?: string };
 
 export interface ElsewhereDeps {
   /** Every host cast would pick on its own, with its room (runHostRoom). */
   hosts: () => Promise<HostRoom[]>;
+  /** Why this machine may send nothing to a cloud host (a profile or the team turned them off), or null. */
+  refusal: () => string | null;
+  /** With none registered, register one of this person's own (hosts/adopt.ts adoptForCheck). */
+  adopt: () => Promise<{ adopted?: unknown; why?: string }>;
   /** `cast check <projects>` on that host through `cast run`, waiting at most `maxWaitS`; its exit code. */
   run: (host: string, projects: string[], maxWaitS: number) => Promise<number>;
   note: (line: string) => void;
@@ -109,11 +114,22 @@ function exitWhy(code: number): string {
   }
 }
 
+const NO_HOST = "no other machine is registered to take it (`cast run hosts` lists none)";
+
 export async function checkElsewhere(projects: string[], needGb: number, deps: ElsewhereDeps, budgetS = ELSEWHERE_BUDGET_S): Promise<ElsewhereResult> {
   const began = Date.now();
   const elapsedS = deps.elapsedS ?? (() => (Date.now() - began) / 1000);
   const tried: Tried[] = [];
-  const hosts = await deps.hosts();
+  // Asked before anything is added or sent: `cast run` refuses with exit 1, which would read as type errors.
+  const refusal = deps.refusal();
+  if (refusal) return { exit: 2, tried, none: `no other machine was asked: ${refusal.trim().split("\n")[0]!.replace(/\.$/, "")}` };
+  let hosts = await deps.hosts();
+  let none: string | undefined;
+  if (!hosts.length) {
+    const { adopted, why } = await deps.adopt();
+    if (adopted) hosts = await deps.hosts();
+    if (why) none = `${NO_HOST}, and none was added: ${why}`;
+  }
   const roomy: Array<{ id: string; info: HostInfoWire }> = [];
   const stopped: string[] = [];
   for (const h of hosts) {
@@ -137,7 +153,7 @@ export async function checkElsewhere(projects: string[], needGb: number, deps: E
     if (code === 0 || code === 1) return { exit: code, machine: id, tried };
     tried.push({ machine: id, why: exitWhy(code) });
   }
-  return { exit: 2, tried };
+  return { exit: 2, tried, ...(none ? { none } : {}) };
 }
 
 /** Why this machine gave a project no verdict, in the words a stop shows beside the machines tried. */
@@ -155,11 +171,11 @@ function hereWhy({ kind, detail }: CheckFailure): string {
 const MAKE_ROOM = "Free memory on one of them, or add a host with room (`cast run hosts`), then run the check again";
 
 /** The one line a stop shows when no machine gave a verdict: every machine tried, why each gave none, and what to do. */
-export function nowhereWords(projects: string[], tried: Tried[], here: string, remedy = MAKE_ROOM): string {
+export function nowhereWords(projects: string[], tried: Tried[], here: string, remedy = MAKE_ROOM, none = NO_HOST): string {
   const names = projects.join(" ");
   const others = tried.length
     ? tried.map((t) => `${t.machine} (${t.why})`).join(", ")
-    : "no other machine is registered to take it (`cast run hosts` lists none)";
+    : none;
   return `no machine could check ${names}: this one (${here}); ${others}. ${remedy}`;
 }
 
@@ -173,7 +189,18 @@ export const remoteCheckArgv = (host: string, projects: string[], maxWaitS = HOS
 
 /** The real machines and runs: the hosts `cast run` picks among, and `cast run --host <id> -- cast check <projects>` from `root`, its output streamed here. */
 export const realDeps = (root: string, note: (line: string) => void): ElsewhereDeps => ({
-  hosts: async () => (await import("./run/cli.js")).runHostRoom(),
+  refusal: () => policyRefusal("cloud_hosts_disabled"),
+  hosts: async () => {
+    const { checkHostRoom, runHostRoom } = await import("./run/cli.js");
+    const hosts = await runHostRoom();
+    return hosts.length ? hosts : checkHostRoom();
+  },
+  adopt: async () => {
+    const r = await (await import("./hosts/adopt.js")).adoptForCheck(note);
+    // A line of its own, which flow-check.sh repeats where the run record keeps it.
+    if (r.adopted) console.error(`cast: adopted: ${r.adopted.machine} may now send typechecks, and nothing else, to ${r.adopted.host} (undo there: \`cast hosts rm ${r.adopted.id}\`)`);
+    return r;
+  },
   run: async (host, projects, maxWaitS) => {
     const { spawn } = await import("./proc.js");
     const { selfExecArgv } = await import("./selfExec.js");
@@ -249,7 +276,7 @@ export async function checkRefusedElsewhere(
       const hint = summarize(refused.filter((x) => x.failure.kind === kind)).hint;
       if (hint) remedies.push(hint[0]!.toUpperCase() + hint.slice(1));
     }
-    return { words: nowhereWords(projects, result.tried, here, remedies.join(". ")), exit: noRoom ? 2 : busy || slow ? EXIT_BUSY : EXIT_INFRA };
+    return { words: nowhereWords(projects, result.tried, here, remedies.join(". "), result.none), exit: noRoom ? 2 : busy || slow ? EXIT_BUSY : EXIT_INFRA };
   }
   deps.note(`${result.machine} checked ${projects.join(" ")}: ${result.exit === 0 ? "clean" : "type errors (above)"}`);
   // A pass here that outlived the wait is stopped once another machine has judged it: a starved or wedged watcher
