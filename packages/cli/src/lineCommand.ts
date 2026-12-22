@@ -211,10 +211,12 @@ export function registerLineSubcommands(line: Command, deps: GroupDeps): void {
     .command("await-live")
     .description("Wait until a deploy (dp-N) is recorded live by its target's reader (GitHub, a release's latest.json): the live step of a target codecast reads from elsewhere")
     .argument("<deploy>", "The deploy (dp-N)")
-    .option("--workflow <file>", "The target's deploy workflow (deploy.yml): wait while the deploy's run of it is going, and fail when that run fails")
-    .action(async (ref: string, options: { workflow?: string }) => {
+    .option("--workflow <file>", "The target's deploy workflow (deploy.yml): follow the deploy's GitHub run only when it is one of this workflow")
+    .option("--queue <duration>", "How long the deploy's GitHub run may wait for a runner (3h, 180m), at most 3h30m")
+    .action(async (ref: string, options: { workflow?: string; queue?: string }) => {
+      const { parseDuration } = await import("@codecast/shared/time");
       const { awaitLive } = await import("./lineDeploy.js");
-      process.exit(await awaitLive({ deploy: ref, ...(options.workflow ? { workflow: options.workflow } : {}), read: (d) => apiPost(deps, "/cli/deploys/get", { ref: d }, { read: true }) }));
+      process.exit(await awaitLive({ deploy: ref, ...(options.workflow ? { workflow: options.workflow } : {}), ...(options.queue ? { queueMs: parseDuration(options.queue) } : {}), read: (d) => apiPost(deps, "/cli/deploys/get", { ref: d }, { read: true }) }));
     });
   deploy
     .command("show")
@@ -320,7 +322,7 @@ export function registerLineSubcommands(line: Command, deps: GroupDeps): void {
       });
       const { LINE_DEPLOY_STEP_LABELS } = await import("@codecast/shared/contracts/lineDeploy");
       if (r.movedTo) return void console.log(`${ref} could not be sent from this machine; ${r.movedTo} sends it`);
-      if (!r.signal) return void console.log(`${ref} stopped at ${r.step ? LINE_DEPLOY_STEP_LABELS[r.step] : "a step"}: its commit's CI is red, which CI reports`);
+      if (!r.signal) return void console.log(`${ref} stopped at ${r.step ? LINE_DEPLOY_STEP_LABELS[r.step] : "a step"}: ${r.step === "live" ? "no GitHub runner took its run, so nothing was tried" : "its commit's CI is red, which CI reports"}`);
       console.log(`${ref} stopped at ${r.step ? LINE_DEPLOY_STEP_LABELS[r.step] : "a step"}; ${r.signal?.task_short_id ? `the line has it as ${r.signal.task_short_id}` : `filed as ${r.signal?.short_id ?? "a finding"}`}`);
     });
   deploy
