@@ -23,6 +23,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { LINE_PROFILE_REL_PATH } from "./lineProfile.js";
+import { deepestRealPathSync } from "./realPath.js";
 import { REPO_LINE_FILE_RE, REPO_LINE_REL_DIR } from "@codecast/shared/contracts/lineProfile";
 
 export const AGENT_CONFIG_BASENAMES: ReadonlySet<string> = new Set([
@@ -41,26 +42,7 @@ export function realTargetOf(p: string, opts: { followFile?: boolean } = {}): st
   if (opts.followFile) {
     try { return fs.realpathSync(resolved); } catch { /* absent: resolve through the directory */ }
   }
-  const dirReal = (() => {
-    try {
-      return fs.realpathSync(path.dirname(resolved));
-    } catch {
-      let probe = path.dirname(resolved);
-      const tail: string[] = [];
-      while (!fs.existsSync(probe)) {
-        tail.unshift(path.basename(probe));
-        const up = path.dirname(probe);
-        if (up === probe) return null;
-        probe = up;
-      }
-      try {
-        return path.join(fs.realpathSync(probe), ...tail);
-      } catch {
-        return null;
-      }
-    }
-  })();
-  return dirReal ? path.join(dirReal, path.basename(resolved)) : null;
+  return path.join(deepestRealPathSync(path.dirname(resolved)), path.basename(resolved));
 }
 
 const under = (target: string, root: string) => target.startsWith(root + path.sep);
