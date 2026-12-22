@@ -40,7 +40,7 @@ export const labelsOfSeen = (seen: string): string[] => seen.split(" ").filter(B
 export const UNREADABLE_NOTE = "Jira says this issue is not there for this account";
 
 /** The fields a read asks Jira for, on a search and on one issue. */
-export const JIRA_FIELDS = ["summary", "description", "status", "resolution", "assignee", "labels", "updated", "created", "project", "comment"] as const;
+export const JIRA_FIELDS = ["summary", "description", "status", "resolution", "assignee", "labels", "updated", "created", "project", "comment", "security"] as const;
 
 /** A summary may hold 255 characters. */
 export const MAX_SUMMARY_CHARS = 255;
@@ -280,6 +280,8 @@ export function normalizeJiraIssue(raw: any, opts: JiraNormalizeOpts = {}): Norm
     title: String(f.summary ?? ""),
     description: adfToMarkdown(f.description),
     seen: seenOf(f),
+    // A security level hides the issue from some of the people who can see the project, and the team is those people and more.
+    restricted: !!f.security || undefined,
     clears_error: UNREADABLE_NOTE,
     status: jiraStatusFor(status?.statusCategory?.key, status?.name, f.resolution?.name),
     state_name: typeof status?.name === "string" ? status.name : undefined,

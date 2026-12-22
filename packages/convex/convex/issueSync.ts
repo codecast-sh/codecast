@@ -29,6 +29,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { issueProviderValidator, issueSyncSourceKindValidator } from "./issueSyncSchema";
 import { pushInOrder, pushStateOf, pushesInOrder, retryPush, stampLost, withPending } from "./issuePush";
 import { beginPush } from "./lib/pushLease";
+import { redactRestricted } from "./lib/issueRestricted";
 import {
   kindFromDiff,
   normalizeGithubComment,
@@ -95,6 +96,7 @@ export const normalizedIssueValidator = v.object({
   deleted: v.optional(v.boolean()),
   seen: v.optional(v.record(v.string(), v.string())),
   clears_error: v.optional(v.string()),
+  restricted: v.optional(v.boolean()),
 });
 
 export const normalizedCommentValidator = v.object({
@@ -532,6 +534,11 @@ export async function applyRemoteInner(ctx: any, args: ApplyArgs) {
   // first task with that id in any workspace (a team that synced the project before and removed it holds one).
   if (args.source_id && !source) return { skipped: "no_source" };
   let task = await taskByExternal(ctx, issue.provider, issue.id, source?.workspace);
+  // An issue under a security level is no issue of the team's to read: one not held is not imported, one held is taken out and left.
+  if (issue.restricted && !issue.deleted) {
+    if (task) await redactRestricted(ctx, task, now);
+    return { skipped: "restricted" };
+  }
   let created = false;
   let diff: TaskDiff = {};
 
@@ -712,7 +719,7 @@ export const taskPushContext = internalQuery({
   args: { task_id: v.id("tasks") },
   handler: async (ctx, args) => {
     const task = await ctx.db.get(args.task_id);
-    if (!task?.external) return null;
+    if (!task?.external || task.external.restricted) return null;
     const source = task.external.source_id ? await ctx.db.get(task.external.source_id) : null;
     const teamId = task.team_id ?? source?.team_id;
 
@@ -893,7 +900,7 @@ export const commentPushContext = internalQuery({
     const comment = await ctx.db.get(args.comment_id);
     if (!comment || comment.external) return null;
     const task = await ctx.db.get(comment.task_id);
-    if (!task?.external) return null;
+    if (!task?.external || task.external.restricted) return null;
     const source = task.external.source_id ? await ctx.db.get(task.external.source_id) : null;
     return {
       text: comment.text,

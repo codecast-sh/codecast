@@ -34,6 +34,8 @@ export const taskExternalValidator = v.object({
   push_lease: v.optional(v.number()),
   /** The task is no longer in the provider project we hold it under (deleted or moved out): nothing is pushed to it. */
   gone: v.optional(v.boolean()),
+  /** The issue sits under a Jira security level: its content was taken out and nothing syncs until the level is lifted (lib/issueRestricted). */
+  restricted: v.optional(v.boolean()),
   push_fields: v.optional(v.array(v.string())),
   push_queued: v.optional(v.array(v.string())),
   assignee_label: v.optional(v.string()),

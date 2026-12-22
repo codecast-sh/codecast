@@ -51,6 +51,8 @@ export type NormalizedIssue = {
    * value moved off the one last seen.
    */
   seen?: Record<string, string>;
+  /** The provider hides the issue from some of the people who can see its project (a Jira security level): its content is not imported. */
+  restricted?: boolean;
   /** A last_error of the task that contains this text describes what this read disproves, so the read clears it. */
   clears_error?: string;
 };

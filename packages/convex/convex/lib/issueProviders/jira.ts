@@ -199,7 +199,9 @@ export const jiraAdapter: IssueProviderAdapter = {
     if (!["title", "description", "labels", "assignee", "status"].some((f) => want.has(f))) return { skipped: "nothing_to_push" };
     const id = bare(conn, ext.id);
     // One read first: where the issue lives now, its status, the labels and the description it holds, which a push must not destroy.
-    const head = await api.getIssue(conn, id, ["project", "status", "resolution", "description", "labels"]);
+    const head = await api.getIssue(conn, id, ["project", "status", "resolution", "description", "labels", "security"]);
+    // Raised after the task was last read: nothing of the task goes to an issue that is under a security level.
+    if (head?.fields?.security) return { skipped: "restricted" };
     const key = String(head?.key ?? ext.identifier ?? "The issue");
     assertInProject(conn, head, ext);
     const notes: string[] = [];
