@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { SpeakChunkResult } from "./readAloud";
-import { createReadAloud, type ReadAloudHost, type ReadAloudPlayback, type ReadAloudState } from "./readAloudPlayer";
+import { createReadAloud, READ_ALOUD_NO_VOICE, type ReadAloudHost, type ReadAloudPlayback, type ReadAloudState } from "./readAloudPlayer";
 
 /** A clip the test ends by hand. */
 function clip(log: string[], name: string) {
@@ -283,6 +283,37 @@ describe("createReadAloud: the device voice", () => {
     r.player.start({ messageId: "m1", text: "Hello." });
     await flush();
     expect(r.log).toContain("say Hello.");
+  });
+});
+
+describe("createReadAloud: a device with no voice it may use", () => {
+  test("the line for no voice reaches the person as written, from every path to the device voice", async () => {
+    for (const answer of [refused("unconfigured"), refused("refused"), refused("failed")]) {
+      let said = 0;
+      const player = createReadAloud({
+        fetchChunk: async () => answer,
+        playAudio: () => ({ done: Promise.resolve(), stop() {} }),
+        speakSystem: () => {
+          said++;
+          return { done: Promise.reject(new Error(READ_ALOUD_NO_VOICE)), stop() {} };
+        },
+      });
+      player.start({ messageId: "m1", text: "Hello.", scope: "c1" });
+      await flush();
+      expect(said).toBe(1);
+      expect(player.state).toMatchObject({ phase: "idle", error: "No voice available here" });
+    }
+  });
+
+  test("a platform's own words still never reach the person", async () => {
+    const player = createReadAloud({
+      fetchChunk: async () => refused("unconfigured"),
+      playAudio: () => ({ done: Promise.resolve(), stop() {} }),
+      speakSystem: () => ({ done: Promise.reject(new Error("NotAllowedError: raw words")), stop() {} }),
+    });
+    player.start({ messageId: "m1", text: "Hello." });
+    await flush();
+    expect(player.state).toMatchObject({ phase: "idle", error: "Read aloud stopped" });
   });
 });
 
