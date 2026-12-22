@@ -14,6 +14,7 @@ import { internalAction, internalMutation, internalQuery, mutation, query } from
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { isRecRoomKey } from "@codecast/shared/contracts";
+import { publicPersonName } from "./lib/personLabel";
 import { huddleNoticeText, shareWithHuddle } from "./lib/slackHuddles";
 import { slackMayCarryContent, slackSend } from "./lib/slackSend";
 import { teamPolicyOf } from "./lib/teamPolicyGuard";
@@ -107,7 +108,7 @@ export const announceRecording = mutation({
     const user = await ctx.db.get(userId);
     await ctx.scheduler.runAfter(0, internal.slackHuddles.postHuddleNotice, {
       huddle_id: huddle._id,
-      text: huddleNoticeText(user?.name || user?.email || "a teammate"),
+      text: huddleNoticeText(publicPersonName(user) ?? "a teammate"),
       transcript_id: t._id,
     });
     return { posted: true };
