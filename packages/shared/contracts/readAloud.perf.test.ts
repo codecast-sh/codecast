@@ -1,7 +1,9 @@
 // Reading aloud runs inside a server mutation on every chunk, and on every
 // device that reads a reply: its time must grow with the message, not with its
 // square. Each shape is the worst case of one kind of pattern (an opener that
-// never closes, a run that backs up at every step), made 200 KB long.
+// never closes, a run that backs up at every step), made 50 KB and 200 KB long.
+// The test is on growth, not on a wall-clock limit that a busy machine breaks:
+// four times the text must not take ten times as long.
 import { describe, expect, test } from "bun:test";
 import { READ_ALOUD_CUT_NOTE, readAloudChunks, speakChunks, speakableText } from "./readAloud";
 import { stripMachineBlocks } from "./readAloudBlocks";
@@ -15,6 +17,24 @@ const SHAPES: Record<string, (n: number) => string> = {
   openPre: (n) => "<pre ".repeat(n / 5),
   openReminder: (n) => "<system-reminder>x".repeat(n / 18),
   openInsight: (n) => "★ Insight x\n".repeat(n / 12),
+  // A header with no line end ahead, so no header is complete: each one used to look to the end of the text.
+  insightNoNewline: (n) => "★ Insight ".repeat(n / 10),
+  insightTickedNoNewline: (n) => "`⭐ Insight ".repeat(n / 12),
+  insightFarNewline: (n) => "★ Insight ".repeat(n / 10) + "\n",
+  insightNoRule: (n) => "★ Insight\nbody\n".repeat(n / 16),
+  insightRuleLast: (n) => "★ Insight\nbody\n".repeat(n / 16) + "\n─────",
+  // A long line with code spans, cut into pieces that must not split one.
+  spansInLongLine: (n) => ("word ".repeat(40) + "`" + "c".repeat(60) + "` ").repeat(n / 270),
+  openSpansInLongLine: (n) => "`a ".repeat(n / 3),
+  // Closing machine tags with nothing open, closers of every kind, special tokens.
+  leftoverClosers: (n) => "a </think> b ".repeat(n / 13),
+  manyLeftovers: (n) => "</think>".repeat(n / 8),
+  bracketMarkers: (n) => "[THINK]a".repeat(n / 8),
+  bracketCloseOnly: (n) => "[/THINK]".repeat(n / 8),
+  harmonyOpens: (n) => "<|channel|>analysis".repeat(n / 19),
+  deepseekOpens: (n) => "<｜tool▁calls▁begin｜>".repeat(n / 21),
+  specialTokens: (n) => "<|a|>".repeat(n / 5),
+  specialNoEnd: (n) => "<|aaaa".repeat(n / 6),
   brackets: (n) => "[".repeat(n),
   bracketLines: (n) => "[\n".repeat(n / 2),
   linkOpens: (n) => "[a](".repeat(n / 4),
@@ -87,9 +107,14 @@ function bestMs(text: string): number {
   return best;
 }
 
-describe("time is linear in the message", () => {
-  test.each(Object.entries(SHAPES))("200 KB of %s is read in under 100 ms", (_name, make) => {
-    expect(bestMs(make(KB200))).toBeLessThan(100);
+describe("time grows with the message, not with its square", () => {
+  test.each(Object.entries(SHAPES))("%s: four times the text takes under ten times as long", (_name, make) => {
+    const small = bestMs(make(KB200 / 4));
+    const large = bestMs(make(KB200));
+    // A floor under the small run: a few milliseconds are noise, not a measure.
+    expect(large / Math.max(small, 3)).toBeLessThan(10);
+    // And nowhere near a second for 200 KB (the quadratic shape that was reported took 9.6 s at 900 KB).
+    expect(large).toBeLessThan(1000);
   });
 });
 
@@ -119,10 +144,20 @@ describe("a message cut at the limit says so", () => {
 
 test("block removal is linear on 5 MB of the shapes a scanner can be fed", () => {
   const MB5 = 5_000_000;
-  for (const shape of ["bareOpeners", "openQuotes", "nestedOpeners", "nestedWithCloser", "quotedClosers", "escapedOpeners", "distinctNames", "insideTagLt", "backtickTags", "fencesAndTags"]) {
+  for (const shape of ["bareOpeners", "openQuotes", "nestedOpeners", "nestedWithCloser", "quotedClosers", "escapedOpeners", "distinctNames", "insideTagLt", "backtickTags", "fencesAndTags", "leftoverClosers", "manyLeftovers", "bracketMarkers", "bracketCloseOnly", "harmonyOpens", "deepseekOpens", "specialTokens", "specialNoEnd"]) {
     const text = SHAPES[shape]!(MB5);
     const t = performance.now();
     stripMachineBlocks(text);
     expect(performance.now() - t).toBeLessThan(2000);
+  }
+});
+
+test("the whole reading is linear on 5 MB of insight headers and code spans", () => {
+  const MB5 = 5_000_000;
+  for (const shape of ["insightNoNewline", "insightTickedNoNewline", "insightFarNewline", "insightNoRule", "insightRuleLast", "spansInLongLine", "openSpansInLongLine"]) {
+    const text = SHAPES[shape]!(MB5);
+    const t = performance.now();
+    speakableText(text);
+    expect(performance.now() - t).toBeLessThan(3000);
   }
 });
