@@ -67,6 +67,7 @@ export interface NewTaskArgs {
   mode?: string;
   max_runtime_ms?: number;
   max_retries?: number;
+  watch?: boolean;
   precheck?: string;
   precheck_mode?: "changes" | "state";
   wake_creator?: boolean;
@@ -86,7 +87,16 @@ export interface NewTaskArgs {
   display_summary?: string;
 }
 
+export function assertWatchFits(task: Pick<NewTaskArgs, "watch" | "schedule_type" | "interval_ms" | "precheck" | "project_id" | "project_spawn">) {
+  if (!task.watch) return;
+  if (task.schedule_type !== "recurring" || !task.interval_ms || !Number.isFinite(task.interval_ms) || task.interval_ms <= 0 || !task.precheck?.trim()) {
+    throw new Error("--watch requires --every and a nonempty --precheck. Use --no-watch to remove the watch first.");
+  }
+  if (task.project_id && !task.project_spawn) throw new Error("A project watch needs --spawn to run its precheck.");
+}
+
 export async function insertTask(ctx: TaskCtx, userId: Id<"users">, args: NewTaskArgs) {
+  assertWatchFits(args);
   assertPrecheckModeFits(args.schedule_type, args.precheck?.trim() ? args.precheck_mode : undefined);
   if (args.schedule_type === "recurring" && !args.interval_ms) {
     throw new Error("interval_ms required for recurring tasks");
@@ -164,6 +174,7 @@ export async function insertTask(ctx: TaskCtx, userId: Id<"users">, args: NewTas
     // tasks keep their stored mode, so nothing already armed changes.
     mode: (args.mode === "propose" ? "propose" : "apply") as "propose" | "apply",
     max_runtime_ms: args.max_runtime_ms || DEFAULT_MAX_RUNTIME_MS,
+    watch: args.watch || undefined,
     precheck: args.precheck?.trim() || undefined,
     precheck_mode: args.precheck?.trim() ? args.precheck_mode : undefined,
     wake_creator: args.wake_creator || undefined,

@@ -1,0 +1,95 @@
+import { expect, test } from "bun:test";
+import { convexTest } from "convex-test";
+import { api, internal } from "./_generated/api";
+import { hashToken } from "./apiTokens";
+import schema from "./schema";
+import { allModules } from "./testModules.testkit";
+import { insertTask } from "./lib/triggerInsert";
+
+const auth = { api_token: "watch-test" };
+const minute = 60_000;
+const watch = {
+  title: "Database stalls", prompt: "Investigate", precheck: "exit 1", watch: true,
+  schedule_type: "recurring" as const, interval_ms: minute, created_device_id: "offline",
+};
+
+async function fixture() {
+  const t = convexTest(schema, allModules);
+  const owner = await t.run(async (ctx) => {
+    const user_id = await ctx.db.insert("users", { name: "Owner" });
+    await ctx.db.insert("api_tokens", { user_id, token_hash: await hashToken(auth.api_token), name: "test", created_at: 1, last_used_at: 1 });
+    return user_id;
+  });
+  const { id } = await t.run((ctx) => insertTask(ctx, owner, { ...watch, run_at: Date.now() - 4 * minute, display_summary: watch.title }));
+  const args = { ...auth, task_id: id };
+  return {
+    t, owner, id, args, claim: { ...args, daemon_id: "daemon", require_watch: true },
+    sweep: () => t.mutation(internal.agentTasks.reclaimStaleTasks, {}),
+    notices: () => t.run((ctx) => ctx.db.query("notifications").collect()),
+    row: () => t.run((ctx) => ctx.db.get(id)),
+  };
+}
+
+test("an offline machine alerts once per outage, even after reading, and a quiet check restores coverage", async () => {
+  const { t, owner, id, args, sweep, notices, row, claim } = await fixture();
+  await sweep();
+  const [alert] = await notices();
+  expect(alert.recipient_user_id).toBe(owner);
+  expect(alert.message).toContain("overdue");
+  expect(alert.read).toBe(false);
+  await t.run((ctx) => ctx.db.patch(alert._id, { read: true }));
+  await sweep();
+  expect(await notices()).toHaveLength(1);
+  expect(await t.mutation(api.agentTasks.claimTask, claim)).toBeTruthy();
+  expect((await row())?.watch_alert_id).toBe(alert._id);
+  await t.mutation(api.agentTasks.skipTaskRun, { ...args, daemon_id: "daemon", command: watch.precheck, timed_out: false, exit_code: 1, duration_ms: 1, reason: "quiet" });
+  expect((await row())?.watch_alert_id).toBeUndefined();
+  await t.run((ctx) => ctx.db.patch(id, { run_at: Date.now() - 4 * minute }));
+  await sweep();
+  await sweep();
+  expect(await notices()).toHaveLength(2);
+  await t.mutation(api.agentTasks.claimTask, claim);
+  await t.mutation(api.agentTasks.completeTaskRun, { ...args, daemon_id: "daemon" });
+  expect((await notices()).every((n) => n.read)).toBe(true);
+  expect((await row())?.watch_alert_id).toBeUndefined();
+});
+
+test("only overdue scheduled watches alert, and a held backlog cannot hide their prechecks", async () => {
+  const { t, owner, id, sweep, notices } = await fixture();
+  await t.run(async (ctx) => {
+    await ctx.db.patch(id, { run_at: Date.now() - 2 * minute });
+    await insertTask(ctx, owner, { ...watch, watch: undefined, run_at: 1, display_summary: "Ordinary" });
+  });
+  const due = await t.query(api.agentTasks.getDueTasks, { ...auth, limit: 1 });
+  expect(due).toHaveLength(2);
+  expect(due.map((task) => task._id)).toContain(id);
+  await sweep();
+  await t.run((ctx) => ctx.db.patch(id, { status: "paused", run_at: 1 }));
+  await sweep();
+  expect(await notices()).toEqual([]);
+});
+
+test("creation, edits and a claim racing an edit all require a recurring shell gate", async () => {
+  const { t, args, claim, row } = await fixture();
+  for (const edit of [{ precheck: "  " }, { schedule_type: "once" as const }]) {
+    await expect(t.mutation(api.agentTasks.createTask, { ...auth, ...watch, ...edit })).rejects.toThrow("--watch");
+    await expect(t.mutation(api.agentTasks.updateTask, { ...args, ...edit })).rejects.toThrow("--watch");
+  }
+  await t.mutation(api.agentTasks.updateTask, { ...args, watch: false, precheck: "" });
+  expect(await t.mutation(api.agentTasks.claimTask, claim)).toBeNull();
+  expect((await row())?.watch).toBeUndefined();
+  await expect(t.mutation(api.agentTasks.updateTask, { ...args, watch: true })).rejects.toThrow("--watch");
+  await t.mutation(api.agentTasks.updateTask, { ...args, watch: true, precheck: "exit 0" });
+  expect((await row())?.watch).toBe(true);
+});
+
+test("a lost claim on an offline machine still alerts once, while a live lease does not", async () => {
+  const { t, claim, id, notices, sweep } = await fixture();
+  await t.mutation(api.agentTasks.claimTask, claim);
+  await sweep();
+  expect(await notices()).toHaveLength(0);
+  await t.run((ctx) => ctx.db.patch(id, { lease_expires_at: Date.now() - 1 }));
+  await sweep();
+  await sweep();
+  expect(await notices()).toHaveLength(1);
+});
