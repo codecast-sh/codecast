@@ -76,6 +76,15 @@ describe("slack huddles", () => {
     await expect(call(announceRecording, ctx, { transcript_id: "t-bob", huddle_id })).rejects.toThrow(/Recording not found/);
   });
 
+  test("the notice never shows an email: a person with no name is a teammate", async () => {
+    const ctx = world();
+    ctx.db._tables.users.find((u: any) => u._id === ALICE).name = undefined;
+    ctx.db._tables.users.find((u: any) => u._id === ALICE).email = "alice@union.dev";
+    await call(ingestEvent, ctx, { event_id: "Eh1", workspace: WS, event: huddleEvent(["U0ALICE"]) });
+    await call(announceRecording, ctx, { transcript_id: "t-rec", huddle_id: ctx.db._tables.slack_huddles[0]._id });
+    expect(ctx._scheduled.find((s: any) => s.name === "slackHuddles:postHuddleNotice").args.text).toBe("Codecast is recording this huddle for a teammate.");
+  });
+
   test("teammates in the huddle while it records may read the recording; later joiners and strangers may not", async () => {
     const ctx = world();
     await call(ingestEvent, ctx, { event_id: "Eh1", workspace: WS, event: huddleEvent(["U0ALICE"]) });
