@@ -778,10 +778,13 @@ export type TrialQuota = {
   resets_at: number | null;
 };
 
-/** Each subscription account the trial's runs use: the account each runner machine's sessions launch on, per provider the runs used. */
-export async function trialQuota(ctx: Ctx, project: Doc<"projects">, devices: readonly string[], providers: readonly string[], now: number): Promise<TrialQuota[]> {
+/** Each subscription account the trial's runs use: the account each runner machine's sessions launch on, per provider the runs used.
+ *  The account's own name (a login address when it has no other) goes only to `viewerId` when that is the person who turned
+ *  the trial on. Everyone else, and every text a pass stores (the quota hold), gets the device (the provider is its own field). */
+export async function trialQuota(ctx: Ctx, project: Doc<"projects">, devices: readonly string[], providers: readonly string[], now: number, viewerId: Id<"users"> | null = null): Promise<TrialQuota[]> {
   const by = project.line_trial?.by;
   if (!by) return [];
+  const ownLogin = viewerId != null && String(viewerId) === String(by);
   const out: TrialQuota[] = [];
   for (const device of devices) {
     const row: Doc<"devices"> | null = await ctx.db.query("devices").withIndex("by_user_device", (q: any) => q.eq("user_id", by).eq("device_id", device)).first();
@@ -795,7 +798,7 @@ export async function trialQuota(ctx: Ctx, project: Doc<"projects">, devices: re
       out.push({
         device: row.label || device,
         provider: provider as "claude" | "codex",
-        account: profile?.name ?? fleet.email ?? "unknown",
+        account: ownLogin ? profile?.name ?? fleet.email ?? "unknown" : `the ${row.label || device} account`,
         percent: worstUsagePercent(usage, now),
         windows: usage ? labeledUsageWindows(usage).map((w) => ({ label: w.label, percent: livePercent(w, now), ...(w.resets_at ? { resets_at: w.resets_at } : {}) })) : [],
         fetched_at: usage?.fetched_at ?? null,
@@ -979,7 +982,7 @@ export const spend = query({
     if (!project || !(await canAccessProject(ctx, userId, project))) throw new Error(`No project "${args.project}" in this workspace`);
     if (!project.line_trial) throw new Error(`${project.title} is not a trial project`);
     const s = await trialSpend(ctx, project);
-    return { _id: project._id, ...s, cap_usd: project.line_trial.dispatch?.cap_usd ?? null, quota: await trialQuota(ctx, project, s.subscription.devices, s.subscription.providers, s.at) };
+    return { _id: project._id, ...s, cap_usd: project.line_trial.dispatch?.cap_usd ?? null, quota: await trialQuota(ctx, project, s.subscription.devices, s.subscription.providers, s.at, userId) };
   },
 });
 
