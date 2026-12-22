@@ -207,7 +207,7 @@ export async function deleteTemporarySessionRows(ctx: Ctx, row: Doc<"temporary_s
   if (conv && (await agentIsRunning(ctx, conv, Date.now()))) return "busy";
   for (const sessionId of ids) {
     const tombstone = await ctx.db.query("deleted_sessions").withIndex("by_user_session", (q: any) => q.eq("user_id", row.user_id).eq("session_id", sessionId)).first();
-    if (!tombstone) await ctx.db.insert("deleted_sessions", { user_id: row.user_id, session_id: sessionId, conversation_id: String(row.conversation_id), deleted_at: Date.now(), temporary: true });
+    if (!tombstone) await ctx.db.insert("deleted_sessions", { user_id: row.user_id, session_id: sessionId, conversation_id: String(row.conversation_id), deleted_at: Date.now(), temporary: true, ...(conv?.agent_type ? { agent_type: conv.agent_type } : {}), ...(row.expired_at !== undefined ? { expired_at: row.expired_at } : {}) });
   }
   if (conv) {
     await dropPrioritySession(ctx, conv);

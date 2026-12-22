@@ -83,6 +83,10 @@ export const temporarySessionTables = {
     // Written by a temporary session's purge (lib/temporarySessions). An ordinary delete leaves it absent: its local files
     // stay on disk, so only a temporary tombstone tells a daemon its files may go (temporaryTombstones).
     temporary: v.optional(v.boolean()),
+    // What a temporary purge knew of the session, so the daemon can tell which agent's files to look for and whether a transcript
+    // was written after the session expired (work the server never took). Absent on a tombstone written before they existed.
+    agent_type: v.optional(v.string()),
+    expired_at: v.optional(v.number()),
   })
     .index("by_user_session", ["user_id", "session_id"])
     // The tombstones of temporary sessions alone, paged by the daemon (sessionDelete.temporaryTombstones).

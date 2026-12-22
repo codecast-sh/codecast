@@ -274,13 +274,13 @@ export const temporaryTombstones = query({
   handler: async (ctx, args) => {
     // The daemon has no web session: it reads this with its api token, like every other query it makes.
     const userId = (await getAuthUserId(ctx)) ?? (args.api_token ? (await verifyApiToken(ctx, args.api_token))?.userId ?? null : null);
-    const none = { expired: [] as { session_id: string; delete_at?: number }[], deleted: [] as { session_id: string; deleted_at: number }[], next: null as string | null };
+    const none = { expired: [] as { session_id: string; delete_at?: number }[], deleted: [] as { session_id: string; deleted_at: number; agent_type?: string; expired_at?: number }[], next: null as string | null };
     if (!userId) return none;
     const numItems = Math.max(1, Math.min(args.limit ?? TOMBSTONE_PAGE, TOMBSTONE_PAGE));
     const at: { source: "expired" | "deleted"; cursor: string | null } = args.cursor ? JSON.parse(args.cursor) : { source: "expired", cursor: null };
     if (at.source !== "expired") {
       const page = await ctx.db.query("deleted_sessions").withIndex("by_user_temporary", (q) => q.eq("user_id", userId).eq("temporary", true)).paginate({ cursor: at.cursor, numItems });
-      return { ...none, deleted: page.page.map((r) => ({ session_id: r.session_id, deleted_at: r.deleted_at })), next: page.isDone ? null : JSON.stringify({ source: "deleted", cursor: page.continueCursor }) };
+      return { ...none, deleted: page.page.map((r) => ({ session_id: r.session_id, deleted_at: r.deleted_at, ...(r.agent_type ? { agent_type: r.agent_type } : {}), ...(r.expired_at !== undefined ? { expired_at: r.expired_at } : {}) })), next: page.isDone ? null : JSON.stringify({ source: "deleted", cursor: page.continueCursor }) };
     }
     const page = await ctx.db.query("temporary_sessions").withIndex("by_user_phase_expired", (q) => q.eq("user_id", userId).eq("phase", "expired")).paginate({ cursor: at.cursor, numItems });
     const expired = page.page.flatMap((r) => [...new Set([r.session_id, ...(r.earlier_session_ids ?? [])])].map((session_id) => ({ session_id, delete_at: r.delete_at })));

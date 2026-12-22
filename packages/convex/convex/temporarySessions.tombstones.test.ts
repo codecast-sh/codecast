@@ -6,6 +6,7 @@ import { presentToken } from "@platform/auth/convex";
 import { hashToken } from "./apiTokens";
 import { HOUR, convOf, phase, row, setup, sweep, temporary, due } from "./temporarySessions.testkit";
 
+const row_ = (t: any, conv: any) => t.run((ctx: any) => ctx.db.query("temporary_sessions").withIndex("by_conversation", (q: any) => q.eq("conversation_id", conv)).first());
 const list = (w: any, args: Record<string, unknown> = {}) => w.as(w.me).query(api.sessionDelete.temporaryTombstones, args as any);
 const allPages = async (w: any, limit: number) => {
   const expired: any[] = [], deleted: any[] = [];
@@ -32,6 +33,19 @@ describe("item 4: only temporary tombstones are listed", () => {
     expect(await convOf(w.t, conv)).toBeNull();
     const out = await allPages(w, 500);
     expect(out.deleted.map((d) => d.session_id)).toEqual(["temp-1"]);
+  });
+
+  test("a purged session's tombstone says which agent wrote it and when it expired", async () => {
+    const w = await setup();
+    const conv = await temporary(w, 3 * HOUR, { session_id: "temp-agent" });
+    await sweep(w.t);
+    const expiredAt = (await row_(w.t, conv)).expired_at;
+    expect(typeof expiredAt).toBe("number");
+    await due(w.t);
+    await sweep(w.t);
+    expect(await convOf(w.t, conv)).toBeNull();
+    const out = await allPages(w, 500);
+    expect(out.deleted).toEqual([expect.objectContaining({ session_id: "temp-agent", agent_type: "claude_code", expired_at: expiredAt })]);
   });
 
   test("an expired session lists its earlier ids too, and one whose delete has begun is not listed until its tombstones are", async () => {
