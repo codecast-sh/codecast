@@ -69,7 +69,7 @@ import {
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
 import { awaitsManualTarget, decideSwitchAhead, dropLineHostRefused, holdsManualTarget, hostsLineWork } from "./ccSwitchAhead";
 import { PoolReads, poolUsageOverlay } from "./accountPool";
-import { deliverSessionNotificationToParties } from "./lib/sessionNotify";
+import { deliverSessionNotification, deliverSessionNotificationToParties } from "./lib/sessionNotify";
 import { canOwnerOrTeamAccess } from "./privacy";
 import { recoveryFleet } from "./lib/hostRecovery";
 import { AUTO_SWITCH_COOLDOWN_MS, appendAttempts, othersMovedHold, recordManualRecovery, recordOthersMoved, recoveryDecision, type DecisionTarget, type RecoveryDecisionKind } from "./lib/recoveryRecord";
@@ -2120,15 +2120,12 @@ export const autoSwitchCheck = internalMutation({
         const anchor = [...claudeLimit].sort((a, b) => (b.updated_at ?? 0) - (a.updated_at ?? 0))[0];
         if (newAsk && anchor) {
           // The question leads the body too: the in-app list stores only the
-          // body, the title reaches the phone push alone.
+          // body, the title reaches the phone push alone. It names the
+          // machine's logins, so only its owner gets it; the session's other
+          // parties are told the sessions wait for the owner, with no account named.
           const ask = `Switch to ${best.name}?`;
-          await deliverSessionNotificationToParties(
-            ctx,
-            anchor,
-            "session_error",
-            ask,
-            `${ask} ${describeDecision(proposal) ?? "Sessions are parked on a usage limit."}`,
-          );
+          await deliverSessionNotification(ctx, args.user_id, anchor._id, "session_error", ask, `${ask} ${describeDecision(proposal) ?? "Sessions are parked on a usage limit."}`);
+          await deliverSessionNotificationToParties(ctx, anchor, "session_error", "Waiting for an account switch", describeDecision(proposal, { owner: false }) ?? "Sessions are parked on a usage limit.", new Set([String(args.user_id)]));
         }
         // The active window's reset can be hours away. Meters move sooner: the
         // named account pegs, a fuller one appears. Look again within a few
