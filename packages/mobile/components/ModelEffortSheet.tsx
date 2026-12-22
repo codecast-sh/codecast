@@ -6,6 +6,7 @@ import { Feather, FontAwesome } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { BottomSheet } from '@/components/BottomSheet';
 import type { ModelOption } from '@codecast/shared/contracts';
+import { stepModelInOrder } from '@codecast/shared/contracts/modelPreferences';
 import { Theme } from '../constants/Theme';
 import { useDefaultModelPin, useModelPreference } from '@codecast/web/hooks/useModelPreferences';
 import { ClaudeProfileModelSheetRows, ClaudeProfileSheetRows, type ClaudeProfileScope } from '@/components/ClaudeProfileSheetRows';
@@ -52,6 +53,8 @@ export function ModelEffortSheet({
   const prefs = useModelPreference(agentType);
   const { defaultKey, setDefault } = useDefaultModelPin(agentType);
   const shown = models.filter((m) => m.key !== 'default').map((m) => m.key);
+  /** Whether a step changes the list: not at an end, nor across the line under the starred models. */
+  const canStep = (key: string, dir: 1 | -1) => stepModelInOrder(prefs.pref, shown, key, dir) !== prefs.pref;
   const nameOf = (key: string) => [...models, ...hidden].find((m) => m.key === key)?.label ?? key;
 
   const pick = (sel: { model?: string; effort?: string }) => {
@@ -79,7 +82,6 @@ export function ModelEffortSheet({
         // The default row names the model pinned as the default, as the web's does.
         const label = m.key === 'default' && defaultKey ? nameOf(defaultKey) : m.label;
         const hint = m.key === 'default' && defaultKey ? 'Your default' : m.hint;
-        const at = shown.indexOf(m.key);
         return (
           <TouchableOpacity
             key={m.key}
@@ -97,8 +99,8 @@ export function ModelEffortSheet({
                 <Tool name="star" on={!!prefs.pref?.starred?.includes(m.key)} label="Star" onPress={() => prefs.toggleStar(m.key)} />
                 <Tool name="eye-off" label="Hide" onPress={() => prefs.toggleHidden(m.key)} />
                 <Tool name="bookmark" on={m.key === defaultKey} label="Make default" disabled={!m.cliAlias} onPress={() => setDefault(m.key === defaultKey ? null : m.key)} />
-                <Tool name="arrow-up" label="Move up" disabled={at <= 0} onPress={() => prefs.step(shown, m.key, -1)} />
-                <Tool name="arrow-down" label="Move down" disabled={at < 0 || at >= shown.length - 1} onPress={() => prefs.step(shown, m.key, 1)} />
+                <Tool name="arrow-up" label="Move up" disabled={!canStep(m.key, -1)} onPress={() => prefs.step(shown, m.key, -1)} />
+                <Tool name="arrow-down" label="Move down" disabled={!canStep(m.key, 1)} onPress={() => prefs.step(shown, m.key, 1)} />
               </View>
             ) : (
               <>

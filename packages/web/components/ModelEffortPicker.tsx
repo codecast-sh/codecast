@@ -8,11 +8,9 @@ import {
   cloudAgentProviderForLaunch,
   findModelOption,
   dynamicModelOption,
-  hiddenInventoryModels,
-  launchRailOptions,
-  liveRailOptions,
   type ModelOption,
 } from "@codecast/shared/contracts";
+import { hiddenInventoryModels, launchRailOptions, liveRailOptions } from "@codecast/shared/contracts/modelRail";
 import { useDynamicModels } from "../hooks/useDynamicModels";
 import { modelKeepKeys, useDefaultModelPin, useModelPreference } from "../hooks/useModelPreferences";
 import { useT } from "../hooks/useI18n";
@@ -99,7 +97,7 @@ export function ModelEffortRows({
   const prefs = useModelPreference(agentType);
   // What a hidden preference never takes off the list: the model the session is on and the pinned default.
   const keep = useMemo(() => modelKeepKeys(prefs.pref, modelKey, defaultKey), [prefs.pref, modelKey, defaultKey]);
-  const { dynamic, featured, all } = useDynamicModels(agentType, ownerDeviceId, keep);
+  const { dynamic, featured, all, fromInventory } = useDynamicModels(agentType, ownerDeviceId, keep);
   const [search, setSearch] = useState("");
   const [showHidden, setShowHidden] = useState(false);
   const [dragKey, setDragKey] = useState<string | null>(null);
@@ -161,9 +159,9 @@ export function ModelEffortRows({
   const q = search.trim().toLowerCase();
   const optionFor = (id: string) => cfg.models.find((m) => m.key === id) ?? dynamicModelOption(id);
   // Hidden models stay reachable: search covers the whole inventory (a dynamic
-  // client) and the hidden catalog rows (a static one), and the foot of the
-  // list opens them.
-  const hiddenRows = (dynamic
+  // client) and the hidden catalog rows (a static one, or a dynamic one whose
+  // machine has reported no models), and the foot of the list opens them.
+  const hiddenRows = (dynamic && fromInventory
     ? hiddenInventoryModels(all, models, cfg.models, prefs.pref)
     : rail.hidden.filter((m) => (cloudAgentProviderForLaunch(agentType, m.key)?.id ?? null) === lane));
   const matches = q
@@ -215,7 +213,8 @@ export function ModelEffortRows({
         onDragStart={movable ? (e) => { e.dataTransfer.setData(MODEL_DRAG_TYPE, m.key); e.dataTransfer.effectAllowed = "move"; setDragKey(m.key); } : undefined}
         onDragEnd={movable ? () => { setDragKey(null); setDropHint(null); } : undefined}
         onDragOver={dragKey && movable ? (e) => {
-          if (!e.dataTransfer.types.includes(MODEL_DRAG_TYPE)) return;
+          // Starred rows stay above the rest, so a row takes a drop only from its own kind.
+          if (!e.dataTransfer.types.includes(MODEL_DRAG_TYPE) || !!prefs.pref?.starred?.includes(dragKey) !== isStarred) return;
           e.preventDefault();
           const box = e.currentTarget.getBoundingClientRect();
           const after = e.clientY > box.top + box.height / 2;

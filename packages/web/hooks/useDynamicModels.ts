@@ -14,10 +14,10 @@ import { useModelPreference } from "./useModelPreferences";
 import {
   AGENT_MODEL_CONFIG,
   modelAgentKey,
-  featuredModelsFor,
-  applyModelPreference,
   type ModelOption,
 } from "@codecast/shared/contracts";
+import { applyModelPreference } from "@codecast/shared/contracts/modelPreferences";
+import { featuredModelsFor } from "@codecast/shared/contracts/modelRail";
 
 export interface DynamicModelData {
   dynamic: boolean;
@@ -25,12 +25,16 @@ export interface DynamicModelData {
   featured: ModelOption[];
   /** Full launchable id list (empty until a device reports). */
   all: string[];
+  /** Whether `featured` came from a reported inventory rather than the static fallback. */
+  fromInventory: boolean;
 }
 
 export function useDynamicModels(
   agentType: string | undefined,
   ownerDeviceId?: string | null,
-  /** Keys a hidden preference never takes off the head (the session's model, the pinned default). */
+  /** Given, the head is the person's own arrangement (users.model_preferences), and these keys stay on it even
+   *  when hidden (the session's model, the pinned default). Left out, the head is the catalog's, for a caller
+   *  that is not the model picker (the command palette, an agent definition). */
   keep?: readonly string[],
 ): DynamicModelData {
   const agentKey = modelAgentKey(agentType);
@@ -42,13 +46,14 @@ export function useDynamicModels(
   useSyncDevices(dynamic);
   const roster = useInboxStore((s) => s.machineRoster);
   const devices = dynamic ? roster : undefined;
-  const { pref } = useModelPreference(agentType);
+  const own = useModelPreference(agentType).pref;
+  const pref = keep ? own : undefined;
   const keepSig = (keep ?? []).join("\n");
 
   return useMemo(() => {
     const keepKeys = keepSig ? keepSig.split("\n") : [];
     const staticFeatured = applyModelPreference((cfg?.models ?? []).filter((m) => m.key !== "default"), pref, keepKeys).listed;
-    const empty = { featured: staticFeatured, all: [] as string[] };
+    const empty = { featured: staticFeatured, all: [] as string[], fromInventory: false };
     if (!devices) return { dynamic, ...empty };
     const rows = (devices as any[]).filter((d) => d.model_inventory?.clients?.[agentKey]?.length);
     // The session's bound device is the truth for what its launch can use;
@@ -62,6 +67,6 @@ export function useDynamicModels(
     // The static head stands in only when the inventory itself names no
     // featured model; a person who hid every one of them gets an empty head.
     const anyFeatured = (pref ? featuredModelsFor(agentType, all) : featured).length > 0;
-    return { dynamic, featured: anyFeatured ? featured : staticFeatured, all };
+    return { dynamic, featured: anyFeatured ? featured : staticFeatured, all, fromInventory: anyFeatured };
   }, [cfg, dynamic, devices, ownerDeviceId, agentKey, pref, keepSig]);
 }

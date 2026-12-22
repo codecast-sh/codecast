@@ -13,9 +13,10 @@ import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { Theme, Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import { useInboxStore, type BucketItem, sortLabels } from '@codecast/web/store/inboxStore';
 import {
-  AGENT_MODEL_CONFIG, AGENT_PICKER_OPTIONS, compareMachineChips, featuredModelsFor, fromConvexAgentType, hiddenInventoryModels, isHostedAgentType, launchRailOptions, toConvexAgentType,
+  AGENT_MODEL_CONFIG, AGENT_PICKER_OPTIONS, compareMachineChips, fromConvexAgentType, isHostedAgentType, toConvexAgentType,
   type AgentClientId, type DeviceClaudeProfileInventory, type DeviceModelInventory,
 } from '@codecast/shared/contracts';
+import { featuredModelsFor, hiddenInventoryModels, launchRailOptions } from '@codecast/shared/contracts/modelRail';
 import { defaultMachineId, intendedMachineId, listedMachines, projectOfPath, savedDefaultProject } from '@codecast/web/lib/machinePicker';
 import { firstServableProject, machineLacksProject, projectPathOnPick, routeProjectPick } from '@codecast/web/lib/sessionMachines';
 import { ModelEffortSheet } from '@/components/ModelEffortSheet';
@@ -407,7 +408,9 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
     // mirroring web's ModelEffortMenu — the curated aliases are dropped so the
     // same model can't appear twice under two keys.
     const featured = featuredModelsFor(agentId, inventoryIds ?? [], pref, keep);
-    if (featured.length === 0 && !pref?.hidden?.length) return base;
+    // The catalog stands in only when the inventory itself names no featured model, as on the web:
+    // a person who hid every one of them gets an empty head, with the hidden count to open them.
+    if (featured.length === 0 && featuredModelsFor(agentId, inventoryIds ?? []).length === 0) return base;
     return {
       models: [...base.models.filter((m) => m.key === "default"), ...featured],
       hidden: hiddenInventoryModels(inventoryIds ?? [], featured, modelCfg.models, pref),

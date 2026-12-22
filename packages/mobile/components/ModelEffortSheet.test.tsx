@@ -23,6 +23,7 @@ let TestRenderer: typeof import('react-test-renderer');
 let store: typeof import('@codecast/web/store/inboxStore');
 let sheet: typeof import('./ModelEffortSheet');
 let contracts: typeof import('@codecast/shared/contracts');
+let rails: typeof import('@codecast/shared/contracts/modelRail');
 
 beforeAll(async () => {
   (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -32,6 +33,7 @@ beforeAll(async () => {
   store = await import('@codecast/web/store/inboxStore');
   sheet = await import('./ModelEffortSheet');
   contracts = await import('@codecast/shared/contracts');
+  rails = await import('@codecast/shared/contracts/modelRail');
 }, 120_000);
 
 const owner = {};
@@ -50,7 +52,7 @@ function render() {
   const cfg = contracts.AGENT_MODEL_CONFIG.claude;
   const Sheet = () => {
     const pref = (store.useInboxStore((s: any) => s.currentUser?.model_preferences?.claude)) as any;
-    const rail = contracts.launchRailOptions(cfg, pref);
+    const rail = rails.launchRailOptions(cfg, pref);
     return React.createElement(sheet.ModelEffortSheet, {
       visible: true, onClose: () => {}, models: rail.models, hidden: rail.hidden, agentType: 'claude_code',
       efforts: rail.efforts, modelKey: 'default', effortKey: null, onSelect: () => {},
@@ -91,6 +93,16 @@ test('a hidden model leaves the list and comes back from the hidden count', () =
   press(tool(tree, 'Arrange models'));
   press(tool(tree, 'Show'));
   expect(st().currentUser.model_preferences).toEqual({});
+});
+
+test('an arrow that would change nothing is off: at an end, and across the line under the starred models', () => {
+  st().setModelPreference('claude', { starred: ['opus'] });
+  const tree = render();
+  press(tool(tree, 'Arrange models'));
+  // Listed: Opus (starred), Fable, Sonnet, Haiku.
+  const off = (label: string) => [0, 1, 2, 3].map((i) => tool(tree, label, i).props.accessibilityState.disabled);
+  expect(off('Move up')).toEqual([true, true, false, false]);
+  expect(off('Move down')).toEqual([true, false, false, true]);
 });
 
 test('pinning writes the default model, as on the web', () => {
