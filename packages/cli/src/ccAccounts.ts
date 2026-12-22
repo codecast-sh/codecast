@@ -1069,7 +1069,7 @@ export async function writeProfileStoreCredentialsAsync(name: string, credential
 
 async function writeSnapshotAsync(name: string, content: string): Promise<void> {
   if (useFileStore()) atomicWriteFile(profileSecretFile(name), content, { mode: 0o600 });
-  else await writeKeychainItemAsync({ service: PROFILE_KEYCHAIN_PREFIX + name, account: os.userInfo().username }, content);
+  else await writeKeychainItemAsync({ service: PROFILE_KEYCHAIN_PREFIX + name, account: osUserName() }, content);
 }
 
 async function writeProfileSecretAsync(name: string, profile: CcProfile): Promise<void> {
