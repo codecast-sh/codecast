@@ -192,8 +192,8 @@ export const storeManifest = internalMutation({
         signature_refused_since: undefined,
         next_watch_at: nextWatchAt(cachedManifest({ manifest_json: args.manifest_json }), row.watch_state, now),
         updated_at: now,
-        // A paused source stays paused; one that errored on its manifest recovers.
-        ...(row.status === "error" ? { status: "active" as const, last_error: undefined } : {}),
+        // A paused source stays paused and keeps its reason; any other is active with no error.
+        ...(row.status === "paused" ? {} : { status: "active" as const, last_error: undefined }),
       });
       return;
     }

@@ -611,7 +611,13 @@ describe("watches", () => {
     await app.refreshManifestFor(w.actionCtx("u1"), w.source, id, w.fetchImpl);
     refuse = true;
     await app.refreshManifestFor(w.actionCtx("u1"), w.source, id, w.fetchImpl);
-    expect(w.db._tables.event_sources[0].status).toBe("active");
+    expect(w.db._tables.event_sources[0]).toMatchObject({ status: "active", last_error: expect.stringMatching(/401/) });
+    refuse = false;
+    await app.refreshManifestFor(w.actionCtx("u1"), w.source, id, w.fetchImpl);
+    expect(w.db._tables.event_sources[0].last_error).toBeUndefined();
+    Object.assign(w.db._tables.event_sources[0], { status: "paused", last_error: "paused by Ada" });
+    await app.refreshManifestFor(w.actionCtx("u1"), w.source, id, w.fetchImpl);
+    expect(w.db._tables.event_sources[0]).toMatchObject({ status: "paused", last_error: "paused by Ada" });
   });
 
   test("no connection at all stops the source without a fetch or an audit row", async () => {
