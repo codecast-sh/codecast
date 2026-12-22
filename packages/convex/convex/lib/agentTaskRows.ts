@@ -141,6 +141,16 @@ export async function applyReactivate(ctx: TaskCtx, task: Doc<"agent_tasks">) {
   return true;
 }
 
+/** Whether `conv` is the conversation the claim in flight (or the run it resumes) began, and not a session that
+ *  existed before it or the one the trigger was armed from. */
+export function beganWithThisRun(
+  task: Pick<Doc<"agent_tasks">, "firing_claimed_at" | "last_run_session_uuid" | "created_by_conversation_id">,
+  conv: Pick<Doc<"conversations">, "_id" | "_creationTime" | "session_id">,
+): boolean {
+  if (task.created_by_conversation_id && String(task.created_by_conversation_id) === String(conv._id)) return false;
+  return conv._creationTime >= (task.firing_claimed_at ?? 0) || (!!conv.session_id && conv.session_id === task.last_run_session_uuid);
+}
+
 /** The pins a trigger's run carries on its own conversation row, for a spawned run only (an inject trigger has no
  *  run of its own). Every later launch of the run reads its account and profile from that row: a person's reply,
  *  a revived pane, limit recovery. `cc_pin_fixed` tells the account rules (resumePinFor, the switch and the model
@@ -149,11 +159,13 @@ export function runPinsOf(
   task: Pick<Doc<"agent_tasks">, "cc_account" | "claude_profile" | "originating_conversation_id">,
   conv: Pick<Doc<"conversations">, "cc_account" | "claude_profile" | "cc_pin_fixed" | "cc_account_auto">,
 ): Record<string, unknown> {
-  if (task.originating_conversation_id || (!task.cc_account && !task.claude_profile)) return {};
+  // The pin a run started with is the pin it keeps: a later edit of the trigger, or taking its pin away, changes the
+  // next run and leaves this one on what it was launched under.
+  if (conv.cc_pin_fixed === true || task.originating_conversation_id || (!task.cc_account && !task.claude_profile)) return {};
   const patch: Record<string, unknown> = {};
   if (conv.cc_account !== task.cc_account) patch.cc_account = task.cc_account;
   if (conv.claude_profile !== task.claude_profile) patch.claude_profile = task.claude_profile;
-  if (conv.cc_pin_fixed !== true) patch.cc_pin_fixed = true;
+  patch.cc_pin_fixed = true;
   if (conv.cc_account_auto === true) patch.cc_account_auto = false;
   return patch;
 }
@@ -172,7 +184,10 @@ export async function stampRunConversation(
   userId: Id<"users">,
   task: Doc<"agent_tasks">,
   runSessionUuid: string,
-  opts: { backfill?: boolean } = {},
+  // `spawned`: the caller is the daemon naming a run it launched (the run's own create or its link). Only such a call
+  // pins, and only the conversation that run began: one born after this claim (or the run being resumed), never the
+  // session that armed the trigger or any other that a hand-typed `cast trigger complete` names.
+  opts: { backfill?: boolean; spawned?: boolean } = {},
 ): Promise<Doc<"conversations"> | null> {
   const conv = await ctx.db
     .query("conversations")
@@ -210,7 +225,7 @@ export async function stampRunConversation(
       patch.inbox_stashed_at = Date.now();
     }
   }
-  Object.assign(patch, runPinsOf(task, conv));
+  if (opts.spawned && beganWithThisRun(task, conv)) Object.assign(patch, runPinsOf(task, conv));
   if (Object.keys(patch).length > 0) {
     await ctx.db.patch(conv._id, patch);
     Object.assign(conv, patch);

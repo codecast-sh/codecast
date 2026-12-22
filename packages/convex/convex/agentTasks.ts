@@ -1482,7 +1482,7 @@ export const linkRunConversation = mutation({
     const task = await getOwnedTask(ctx, args.task_id, auth.userId);
     if (!task) return { linked: false, retry: false };
 
-    const conv = await stampRunConversation(ctx, auth.userId, task, args.run_session_uuid);
+    const conv = await stampRunConversation(ctx, auth.userId, task, args.run_session_uuid, { spawned: true });
     if (!conv) return { linked: false, retry: true }; // not synced yet — daemon retries
 
     const repeatingSpawn =

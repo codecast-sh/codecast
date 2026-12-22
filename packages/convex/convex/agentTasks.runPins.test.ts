@@ -17,7 +17,7 @@ async function seed(task: any, conv: any, devices: any[] = []) {
     users: [{ _id: ME, name: "Me" }],
     api_tokens: [{ _id: "api_tokens_me", user_id: ME, token_hash: await hashToken("me-token") }],
     team_memberships: [], teams: [], devices, daemon_commands: [], pending_messages: [],
-    conversations: [{ _id: "conversations_run", user_id: ME, session_id: "u1", agent_type: "claude_code", ...conv }],
+    conversations: [{ _id: "conversations_run", _creationTime: 5, user_id: ME, session_id: "u1", agent_type: "claude_code", ...conv }],
     agent_tasks: [task], agent_task_revisions: [], counters: [],
   };
   return { tables, ctx: { db: makeFakeDb(tables), scheduler: { runAfter: async () => null } } as any };
@@ -31,25 +31,25 @@ const usage = (resetsInH: number, now: number) => ({ session: { used_percent: 10
 describe("a run's conversation carries its trigger's pins", () => {
   test("stamping copies the account and marks it fixed", async () => {
     const { ctx, tables } = await seed(task({ cc_account: "work" }), {});
-    await stampRunConversation(ctx, ME, tables.agent_tasks[0] as any, "u1");
+    await stampRunConversation(ctx, ME, tables.agent_tasks[0] as any, "u1", { spawned: true });
     expect(tables.conversations[0]).toMatchObject({ cc_account: "work", cc_pin_fixed: true });
     expect(tables.conversations[0].claude_profile).toBeUndefined();
   });
 
   test("stamping copies a provider profile, and an unpinned trigger leaves the row alone", async () => {
     const a = await seed(task({ claude_profile: "claude-go" }), {});
-    await stampRunConversation(a.ctx, ME, a.tables.agent_tasks[0] as any, "u1");
+    await stampRunConversation(a.ctx, ME, a.tables.agent_tasks[0] as any, "u1", { spawned: true });
     expect(a.tables.conversations[0]).toMatchObject({ claude_profile: "claude-go", cc_pin_fixed: true });
     const b = await seed(task(), {});
-    await stampRunConversation(b.ctx, ME, b.tables.agent_tasks[0] as any, "u1");
+    await stampRunConversation(b.ctx, ME, b.tables.agent_tasks[0] as any, "u1", { spawned: true });
     expect(b.tables.conversations[0].cc_pin_fixed).toBeUndefined();
     expect(b.tables.conversations[0].cc_account).toBeUndefined();
   });
 
   test("a machine pin the row held becomes the trigger's, and stamping again changes nothing", async () => {
     const { ctx, tables } = await seed(task({ cc_account: "work" }), { cc_account: "fleet", cc_account_auto: true });
-    await stampRunConversation(ctx, ME, tables.agent_tasks[0] as any, "u1");
-    await stampRunConversation(ctx, ME, tables.agent_tasks[0] as any, "u1");
+    await stampRunConversation(ctx, ME, tables.agent_tasks[0] as any, "u1", { spawned: true });
+    await stampRunConversation(ctx, ME, tables.agent_tasks[0] as any, "u1", { spawned: true });
     expect(tables.conversations[0]).toMatchObject({ cc_account: "work", cc_account_auto: false, cc_pin_fixed: true });
   });
 });

@@ -1566,7 +1566,7 @@ export const createConversation = mutation({
       // still a trigger run: stamp it so it nests like one born here.
       if (args.agent_task_id && !existing.agent_task_id) {
         const task = await ctx.db.get(args.agent_task_id);
-        if (task && task.user_id === args.user_id) await stampRunConversation(ctx, args.user_id, task, args.session_id);
+        if (task && task.user_id === args.user_id) await stampRunConversation(ctx, args.user_id, task, args.session_id, { spawned: true });
       }
       return existing._id;
     }
@@ -1669,7 +1669,7 @@ export const createConversation = mutation({
     await consumeStableContextSpool(ctx, args.user_id, args.session_id, conversationId);
     if (args.agent_task_id) {
       const task = await ctx.db.get(args.agent_task_id);
-      if (task && task.user_id === args.user_id) await stampRunConversation(ctx, args.user_id, task, args.session_id);
+      if (task && task.user_id === args.user_id) await stampRunConversation(ctx, args.user_id, task, args.session_id, { spawned: true });
     }
 
     // Auto-dismiss parent only for plan handoffs (clear context -> implementation session)
