@@ -38,44 +38,63 @@ export async function revivedInTime(readRow: () => Promise<any>, opts: { reviveG
 // How long a dormant hand reads stopped before it is woken: past a resume in progress and the watchdog's own pass.
 const DEAD_WAIT_CONFIRM_MS = 5 * 60_000;
 
-/** What a hand whose process died during its own dormant wait is sent: any message brings a stopped session back. */
-export const DEAD_WAIT_WAKE = "The process this session runs in stopped while you were waiting, and any background command, monitor or subagent you had started ended with it. Check whether the wake your pin names can still come. If it was work inside this session, start it again; if it is a person's answer or another outside event, pin `cast state --status dormant` again naming it. Then go on with your brief.";
+/** What a hand that reads stopped during its own dormant wait is sent. Any message brings a dead session back; one whose
+ *  daemon was only silent gets it too, with its work still running, so it asks for a check before anything is restarted. */
+export const DEAD_WAIT_WAKE = "This session read as stopped while you were waiting. If its process ended, any background command, monitor or subagent you had started ended with it and will never report back; if only the connection dropped, that work is still running. Check which it is before you start anything again, so that nothing runs twice. If you are still waiting, on that work or on a person's answer, pin `cast state --status dormant` again naming it. Otherwise go on with your brief.";
 
-/** What DeadWait asks of the runner: send the wake, say whether it is still queued, and stop the hand. */
-export type DeadWaitActions = { wake(): Promise<unknown>; stillQueued(sentAt: number): Promise<boolean>; kill(): Promise<unknown> };
+type Send = { created_at: number; status: string; delivered_at?: number };
+/** The newest send made since `sentAt`. Server time against this machine's: a minute's grace either way. */
+export function newestSendSince(sends: Send[], sentAt: number): Send | undefined {
+  return sends.filter((x) => x.created_at >= sentAt - 60_000).sort((a, b) => b.created_at - a.created_at)[0];
+}
+
+// A send that has left the queue, whether it landed or never will.
+const SEND_OVER = new Set(["delivered", "failed", "undeliverable", "cancelled"]);
+
+/** What DeadWait asks of the runner. Each may fail; `clientId` lets a wake be sent again without landing twice. */
+export type DeadWaitActions = { wake(clientId: string): Promise<unknown>; sends(): Promise<{ sends?: Send[] } | null>; kill(): Promise<unknown> };
 
 /**
  * A dormant hand whose process died. A wake it had armed inside that process, such as a command it left in the
  * background, died too, and nothing else brings back a hand an SDK host ran, so its station waited out its 48 h limit.
- * The runner wakes it once, and one not back within the revive grace is not coming. A daemon gone silent reads the
- * same (trustedAgentStatus calls its rows stopped): then the wake is still queued, and the wait goes on to the hand's
- * cap as for any dark row. Timed on performance.now(), which stops while the machine sleeps.
+ * The runner wakes it, and gives it up only once a read says the wake left the queue and the revive grace has passed
+ * since. A daemon gone silent reads the same (trustedAgentStatus calls its rows stopped) and leaves the wake queued, so
+ * that wait goes on to the hand's cap, as for any dark row; so does one whose sends cannot be read. Timed on
+ * performance.now(), which stops while the machine sleeps.
  */
 export class DeadWait {
   private since: number | null = null;
-  private woken: { at: number; sentAt: number } | null = null;
+  private wake: { sentAt: number; sent: boolean; overAt: number | null } | null = null;
   constructor(private readonly act: DeadWaitActions, private readonly graceMs = REVIVE_GRACE_MS) {}
 
   /** The hand reads live, or asleep on its wait. */
   back(): void {
-    this.since = this.woken = null;
+    this.since = this.wake = null;
   }
 
   /** A poll that reads the hand not live: true once it is gone for good. `dormant`: it was held on its own dormant pin. */
   async gone(row: any, dormant: boolean): Promise<boolean> {
-    if (this.woken) {
-      if (performance.now() - this.woken.at < this.graceMs || await this.act.stillQueued(this.woken.sentAt)) return false;
-      await this.act.kill();
-      return true;
+    if (!this.wake) {
+      if (!dormant || row?.agent_status !== "stopped") {
+        this.since = null;
+        return false;
+      }
+      this.since ??= performance.now();
+      if (performance.now() - this.since < DEAD_WAIT_CONFIRM_MS) return false;
+      this.wake = { sentAt: Date.now(), sent: false, overAt: null };
     }
-    if (!dormant || row?.agent_status !== "stopped") {
-      this.since = null;
+    const wake = this.wake;
+    if (!wake.sent) {
+      wake.sent = !!(await this.act.wake(`wake:${wake.sentAt}`));
       return false;
     }
-    this.since ??= performance.now();
-    if (performance.now() - this.since < DEAD_WAIT_CONFIRM_MS) return false;
-    this.woken = { at: performance.now(), sentAt: Date.now() };
-    await this.act.wake();
-    return false;
+    if (wake.overAt === null) {
+      const send = newestSendSince((await this.act.sends())?.sends ?? [], wake.sentAt);
+      if (send && SEND_OVER.has(send.status)) wake.overAt = performance.now();
+      return false;
+    }
+    if (performance.now() - wake.overAt < this.graceMs) return false;
+    await this.act.kill();
+    return true;
   }
 }

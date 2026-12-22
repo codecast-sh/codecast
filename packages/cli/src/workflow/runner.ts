@@ -11,7 +11,7 @@ import { PERSONAL_FLOW_SLUG } from "@codecast/shared/contracts/flowPool";
 import { worktreeMovedRestart, worktreeMovedRestartWords } from "@codecast/shared/contracts/runRestart";
 import { runSenderName } from "@codecast/shared/contracts/runSender";
 import { ParkedClock, taskWaiting } from "./parkedClock.js";
-import { asleepOnItsWait, DEAD_WAIT_WAKE, DeadWait, handFinished, revivedInTime } from "./asleepHand.js";
+import { asleepOnItsWait, DEAD_WAIT_WAKE, DeadWait, handFinished, newestSendSince, revivedInTime } from "./asleepHand.js";
 import { fileMachineStop } from "./machineOwner.js";
 import { HandWatch, handTimeouts, steadyTail } from "./handWatch.js";
 import { diskFullFailReason, requeueAfterDiskFull } from "../diskFull.js";
@@ -896,8 +896,8 @@ async function waitOnStation(
   let lastCount = -1;
   let heldAsleep = false;
   const deadWait = new DeadWait({
-    wake: () => cliCall(options, "/cli/messages/send", { to: conversationId, ...(options.runSession ? { from: options.runSession } : {}), body: DEAD_WAIT_WAKE, wake: true }),
-    stillQueued: async (sentAt) => await briefDeliveredAt(options, { conversationId, sentAt }) === "pending",
+    wake: (id) => cliCall(options, "/cli/messages/send", { to: conversationId, ...(options.runSession ? { from: options.runSession } : {}), body: DEAD_WAIT_WAKE, wake: true, client_id: `run:${options.runId}:${node.id}:${id}` }),
+    sends: async () => options.runSession ? await cliCall(options, "/cli/messages/status", { to: conversationId, from: options.runSession }) : null,
     kill: () => cliCall(options, "/cli/sessions/kill", { session: conversationId }),
   }, options.reviveGraceMs);
   // One hold for a hand waiting on its own dormant pin: never quiet, and its clock stopped while its task waits.
@@ -1233,14 +1233,11 @@ const FANIN_STOP_CHARS = 12_000;
  * agent holds it until its turn ends); null when nothing can say (no run session, a backend without the route, no
  * such send listed, a send that failed or whose landing is unconfirmed).
  */
-async function briefDeliveredAt(options: RunOptions, subject: { conversationId: string; sentAt: number }): Promise<number | "pending" | null> {
+async function briefDeliveredAt(options: RunOptions, subject: Subject & { sentAt: number }): Promise<number | "pending" | null> {
   if (!options.runSession) return null;
   const read = await cliCall(options, "/cli/messages/status", { to: subject.conversationId, from: options.runSession });
   if (!Array.isArray(read?.sends)) return null;
-  // Server time against this machine's: a minute's grace either way, and the newest send is the brief.
-  const send = (read.sends as Array<{ created_at: number; status: string; delivered_at?: number }>)
-    .filter((x) => x.created_at >= subject.sentAt - 60_000)
-    .sort((a, b) => b.created_at - a.created_at)[0];
+  const send = newestSendSince(read.sends, subject.sentAt); // the newest send is the brief
   if (!send) return null;
   if (send.status === "delivered" && typeof send.delivered_at === "number") return send.delivered_at;
   return send.status === "pending" || send.status === "injected" ? "pending" : null;

@@ -39,8 +39,11 @@ describe("workflow/runner (a hand the daemon parks while it waits on its wake)",
   // Minutes the machine is awake through before each inbox read, and the tasks the run reads.
   let minutesAt: (n: number) => number;
   let tasks: Record<string, Record<string, unknown>>;
-  // Whether a message to the hand still waits for its machine.
-  let queued: boolean;
+  // What the nth status read says of the wake; null when the read fails. And whether the nth send to the hand goes through.
+  let wakeStatus: (n: number) => string | null;
+  let sendOk: (n: number) => boolean;
+
+  const sentToHand = () => calls.filter((c) => c.route === "/cli/messages/send" && c.body.to === "conv_hand");
 
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cast-wf-hib-"));
@@ -50,7 +53,8 @@ describe("workflow/runner (a hand the daemon parks while it waits on its wake)",
     calls = [];
     reads = 0;
     awakeShift = 0;
-    queued = false;
+    wakeStatus = () => "delivered";
+    sendOk = () => true;
     // A card waits more than 20 minutes.
     minutesAt = (n) => n === 5 ? 25 : 0;
     tasks = { "ct-9": { short_id: "ct-9", status: "in_progress" } };
@@ -70,7 +74,12 @@ describe("workflow/runner (a hand the daemon parks while it waits on its wake)",
         return reply({ sessions: [{ id: "conv_hand", message_count: reads < 9 ? 90 : 120, ...rowAt(reads) }] });
       }
       if (route === "/cli/sessions/state/get") return reply(pinAt(reads));
-      if (route === "/cli/messages/status") return reply({ sends: [{ created_at: Date.now(), ...(queued ? { status: "pending" } : { status: "delivered", delivered_at: Date.now() }) }] });
+      const down = () => new Response("{}", { status: 503 });
+      if (route === "/cli/messages/send" && !sendOk(sentToHand().length)) return down();
+      if (route === "/cli/messages/status") {
+        const status = wakeStatus(calls.filter((c) => c.route === route).length);
+        return status ? reply({ sends: [{ created_at: Date.now(), status }] }) : down();
+      }
       if (route === "/cli/work/get") return reply(tasks[body.short_id] ?? null);
       return reply({ ok: true });
     }) as typeof fetch;
@@ -150,7 +159,6 @@ describe("workflow/runner (a hand the daemon parks while it waits on its wake)",
 
   // A hand waiting on its own background command (Union's `line land`, no card open) whose process died: the command
   // died with it, so the wake it named never comes. The daemon reports it stopped and brings no SDK host back itself.
-  const sentToHand = () => calls.filter((c) => c.route === "/cli/messages/send" && c.body.to === "conv_hand");
   test("a dormant hand whose process died is woken once, then routes on its answer", async () => {
     minutesAt = (n) => n === 6 ? 10 : 0;
     rowAt = (n) => n < 3 ? { work_state: "working", is_live: true, agent_status: "working" }
@@ -176,18 +184,45 @@ describe("workflow/runner (a hand the daemon parks while it waits on its wake)",
     expect(reads).toBeLessThan(20);
   }, 30000);
 
-  // A silent daemon's dormant row reads stopped too (trustedAgentStatus). Its machine never takes the wake.
-  test("a dormant hand whose daemon only went quiet is waited for while the wake is still queued", async () => {
-    minutesAt = (n) => n >= 6 && n < 9 ? 40 : 0;
-    queued = true;
+  // A silent daemon's dormant row reads stopped too (trustedAgentStatus). Its machine never takes the wake, and the hand
+  // is alive: it is given up on only once a read says the wake left the queue, and the grace after that.
+  const kills = () => calls.filter((c) => c.route === "/cli/sessions/kill").length;
+  const backAt = (back: number) => {
+    minutesAt = (n) => n >= 6 && n < back ? 10 : 0;
     rowAt = (n) => n < 3 ? { work_state: "working", is_live: true, agent_status: "working" }
       : n < 5 ? { work_state: "dormant", is_live: true, agent_status: "dormant" }
-      : n < 12 ? { work_state: "needs_input", agent_status: "stopped" }
+      : n < back ? { work_state: "needs_input", agent_status: "stopped" }
       : { work_state: "done", is_live: true, agent_status: "done" };
-    pinAt = (n) => n < 12 ? dormant : merged;
+    pinAt = (n) => n < back ? dormant : merged;
+  };
+  test("a dormant hand whose daemon only went quiet is waited for while the wake is still queued", async () => {
+    backAt(20);
+    wakeStatus = () => "pending";
     expect(await run()).toBe("completed");
     expect(reached("merged")).toBe(true);
-    expect(sentToHand().length).toBe(1);
-    expect(calls.some((c) => c.route === "/cli/sessions/kill")).toBe(false);
+    expect([sentToHand().length, kills()]).toEqual([1, 0]);
+  }, 30000);
+
+  test("a status read that fails while the wake is queued gives nobody up", async () => {
+    backAt(20);
+    wakeStatus = (n) => n % 2 ? null : "pending";
+    expect(await run()).toBe("completed");
+    expect(kills()).toBe(0);
+  }, 30000);
+
+  test("a wake that fails to send is sent again under the same id, and the hand is given its grace after it lands", async () => {
+    backAt(11);
+    sendOk = (n) => n > 2;
+    expect(await run()).toBe("completed");
+    expect(kills()).toBe(0);
+    expect(sentToHand().length).toBe(3);
+    expect(new Set(sentToHand().map((c) => c.body.client_id)).size).toBe(1);
+  }, 30000);
+
+  test("a wake delivered after a long queue gives the hand its grace from the delivery", async () => {
+    backAt(16);
+    wakeStatus = (n) => n < 8 ? "pending" : "delivered";
+    expect(await run()).toBe("completed");
+    expect(kills()).toBe(0);
   }, 30000);
 });
