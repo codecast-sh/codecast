@@ -116,9 +116,13 @@ export async function insertSwitchCommands(
   let heldBack = 0;
   for (const conv of opts.blocked) {
     if (withSafetyBlock(conv).pending_api_error_kind === "safety") continue;
-    // A trigger's run holds the account its trigger pinned: neither a switch nor a plain continue moves it, and the
-    // trigger re-arms it when that account's window reopens (parkRunAtLimit).
-    if (conv.cc_pin_fixed === true) continue;
+    // A trigger's run holds the account its trigger pinned: no switch moves it (a person switching this one run clears
+    // the flag first) and a plain continue goes out on the same account, never through a restart that would re-pin it
+    // to the machine's login. The trigger re-arms it when that account's window reopens (parkRunAtLimit).
+    if (conv.cc_pin_fixed === true) {
+      if (!switchRequested && opts.continueBlocked) await sendContinue(conv);
+      continue;
+    }
     // The primary reclaims a session whose owner is offline only when it is
     // unreserved: a reserved machine runs a switch for its own keychain and
     // never takes over another machine's sessions.

@@ -131,7 +131,7 @@ import { buildAllProviderUsage, buildUsageReport, loadUsageProfiles, renderAccou
 import { recoveryModeOf, titleLine, type RecoveryMode } from "@codecast/shared/contracts";
 import { TRIGGER_PRECHECK_MODES, triggerPrecheckMode, type TriggerPrecheckMode } from "@codecast/shared/contracts";
 import { triggerAgentLabel } from "@codecast/shared/contracts/triggerAgent";
-import { TRIGGER_AGENT_HELP, checkTriggerAgent, liveTriggerAgentDeps } from "./triggerAgentCli.js";
+import { TRIGGER_AGENT_HELP, checkTriggerAgent, leftPinnedNote, liveTriggerAgentDeps } from "./triggerAgentCli.js";
 import { agentDisplayName, CHEAP_MODEL, normalizeSubagentCaps, ordinal } from "@codecast/shared/contracts";
 /** Parallel agents for plan orchestrate and autopilot when no --max is given and no subagent cap is configured (0 = no limit is not a wave size). */
 const ORCHESTRATE_DEFAULT_MAX = 3;
@@ -4633,7 +4633,7 @@ accountsCmd
       console.log(
         `${c.green}✓${c.reset} switch to ${c.cyan}${name}${c.reset} requested on ${result.devices ?? 0} device(s)` +
         (n > 0 ? `; ${n} blocked session(s) will be restarted + continued` : "; no blocked sessions to revive") +
-        subNote
+        subNote + leftPinnedNote(result.left_pinned)
       );
       return;
     }
@@ -4667,7 +4667,7 @@ accountsCmd
       ? ` (${probe.would_dismiss} blocked subagent worker(s) dismissed, not continued — add --include-subagents to continue them)`
       : "";
     if (count === 0) {
-      console.log(`${c.dim}No sessions are blocked on a usage limit or dropped connection.${subNote}${c.reset}`);
+      console.log(`${c.dim}No sessions are blocked on a usage limit or dropped connection.${subNote}${leftPinnedNote(probe.left_pinned)}${c.reset}`);
       return;
     }
     if (count > REVIVE_CONFIRM_THRESHOLD && !options.yes) {
@@ -4678,7 +4678,7 @@ accountsCmd
     const restartNote = (result.restarted ?? 0) > 0
       ? ` (${result.restarted} restarted first so they run on the current account)`
       : "";
-    console.log(`${c.green}✓${c.reset} queued 'continue' to ${result.continued} blocked session(s)${restartNote}${subNote}`);
+    console.log(`${c.green}✓${c.reset} queued 'continue' to ${result.continued} blocked session(s)${restartNote}${subNote}${leftPinnedNote(result.left_pinned)}`);
   });
 
 // The active account's usage windows, from the daemon's cache (no provider

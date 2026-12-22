@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { checkTriggerAgent } from "./triggerAgentCli.js";
+import { checkTriggerAgent, leftPinnedNote } from "./triggerAgentCli.js";
 
 const run = (flags: Parameters<typeof checkTriggerAgent>[0], deps: Parameters<typeof checkTriggerAgent>[2] = {}) => {
   const said: string[] = [];
@@ -69,5 +69,11 @@ describe("cast trigger add: the agent and its pin", () => {
     expect((await run({ profile: "claude-go" }, { profileProblem: problem })).said.join("\n")).toContain("warning: Claude provider profile");
     expect((await run({ profile: "claude-go", device: "studio" }, { profileProblem: problem })).said).toEqual([]);
     expect((await run({ profile: "" }, { profileProblem: problem })).said).toEqual([]);
+  });
+
+  it("says how many pinned trigger runs a fleet-wide switch or continue left alone, and nothing when none", () => {
+    expect(leftPinnedNote(0)).toBe("");
+    expect(leftPinnedNote(undefined)).toBe("");
+    expect(leftPinnedNote(2)).toContain("2 trigger run(s) held to a pinned account stayed where they are");
   });
 });

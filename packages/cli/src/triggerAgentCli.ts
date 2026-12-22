@@ -3,6 +3,9 @@
 import { LOCAL_AGENT_CLIENTS } from "@codecast/shared/contracts";
 import { type TriggerDefinitionLimits, triggerAgentNotes, triggerAgentRefusal, triggerClientNames, triggerClientOf } from "@codecast/shared/contracts/triggerAgent";
 
+/** What a fleet-wide switch or continue says about the trigger runs it left on their pinned account. */
+export const leftPinnedNote = (n?: number): string => (n ? ` (${n} trigger run(s) held to a pinned account stayed where they are. Switch or continue one from its own card)` : "");
+
 export const TRIGGER_AGENT_HELP = `Agent: ${Object.keys(LOCAL_AGENT_CLIENTS).join(", ")} (default: claude, or the --as definition's)`;
 
 export interface TriggerAgentFlags {

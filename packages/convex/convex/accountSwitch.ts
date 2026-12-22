@@ -119,12 +119,16 @@ async function listBlockedConversations(
   // null: the person named this revive (requestAccountSwitch, continueAllBlocked).
   // The default bounds every automatic caller.
   cap: number | null = MAX_REVIVE,
+  // A trigger's run is held to its pinned account (cc_pin_fixed) and no fleet-wide decision moves it, so it is left out
+  // of the set and the counts and only counted in `leftPinned`. A caller that names one run asks to keep it in.
+  withPinned = false,
 ): Promise<{
   blocked: Doc<"conversations">[];
   skipped: Doc<"conversations">[];
   topLevelCount: number;
   subagentCount: number;
   totalBlocked: number;
+  leftPinned: number;
 }> {
   const now = Date.now();
   // Only the flagged rows: a read of every recently updated conversation took
@@ -138,7 +142,9 @@ async function listBlockedConversations(
       q.eq("user_id", userId).eq("pending_api_error", true).gt("updated_at", now - BLOCKED_WINDOW_MS))
     .order("desc")
     .take(1000);
-  const all: Doc<"conversations">[] = recent.map(withSafetyBlock).filter((c: Doc<"conversations">) => isBlockedConversation(c) && isCurrentBlock(c, now));
+  const parked: Doc<"conversations">[] = recent.map(withSafetyBlock).filter((c: Doc<"conversations">) => isBlockedConversation(c) && isCurrentBlock(c, now));
+  const all = withPinned ? parked : parked.filter((c) => c.cc_pin_fixed !== true);
+  const leftPinned = withPinned ? 0 : parked.length - all.length;
   const topLevel = all.filter((c: Doc<"conversations">) => !runsInParentProcess(c));
   const subagents = all.filter(runsInParentProcess);
   const acted = includeSafety
@@ -151,6 +157,7 @@ async function listBlockedConversations(
     topLevelCount: topLevel.length,
     subagentCount: subagents.length,
     totalBlocked: all.length,
+    leftPinned,
   };
 }
 
@@ -317,7 +324,7 @@ export const continueAllBlocked = mutation({
     // need a switch (plain continue re-fails) and error-kind (statusful
     // 429/5xx, self-retrying) never enters the selection at all.
     const kinds = new Set(args.kinds ?? CONTINUE_BANNER_KINDS);
-    const { blocked: candidates, skipped, topLevelCount, subagentCount, totalBlocked } =
+    const { blocked: candidates, skipped, topLevelCount, subagentCount, totalBlocked, leftPinned } =
       await listBlockedConversations(ctx, userId, args.include_subagents === true, false, null);
     const blocked = actedBlockedConversations(candidates, args.include_subagents === true)
       .filter((c) => kinds.has(c.pending_api_error_kind ?? "error"));
@@ -329,6 +336,7 @@ export const continueAllBlocked = mutation({
         top_level: topLevelCount,
         subagents: subagentCount,
         total_blocked: totalBlocked,
+        left_pinned: leftPinned,
       };
     }
     const dismissedSubagents = await dismissSkippedWorkers(ctx, skipped);
@@ -356,6 +364,7 @@ export const continueAllBlocked = mutation({
       subagents: subagentCount,
       dismissed_subagents: dismissedSubagents,
       total_blocked: totalBlocked,
+      left_pinned: leftPinned,
     };
   },
 });
@@ -420,14 +429,17 @@ export const requestAccountSwitch = mutation({
     const scope = args.conversation_ids ? new Set<string>(args.conversation_ids) : null;
     const includeSubagents = args.include_subagents === true || scope !== null;
     const listed = reviveWanted
-      ? await listBlockedConversations(ctx, userId, includeSubagents, false, null)
+      ? await listBlockedConversations(ctx, userId, includeSubagents, false, null, true)
       : { blocked: [], skipped: [], topLevelCount: 0, subagentCount: 0, totalBlocked: 0 };
     const { topLevelCount, subagentCount, totalBlocked } = listed;
-    const candidates = scope ? listed.blocked.filter((c) => scope.has(c._id)) : listed.blocked;
+    // A switch for the whole fleet leaves a trigger's pinned runs where they are and says how many. A person acting on
+    // named runs moves them, and the move clears the pin below: that is their choice, not a fallback.
+    const leftPinned = scope ? 0 : listed.blocked.filter((c) => c.cc_pin_fixed === true).length;
+    const candidates = scope ? listed.blocked.filter((c) => scope.has(c._id)) : listed.blocked.filter((c) => c.cc_pin_fixed !== true);
     // A scoped revive dismisses nothing: the caller named its targets, and the
     // workers it did not name are someone else's decision.
     const skipped = scope ? [] : listed.skipped;
-    const blocked = actedBlockedConversations(candidates, includeSubagents);
+    let blocked = actedBlockedConversations(candidates, includeSubagents);
     // Asked before the dry run answers, so the CLI's probe reports a refusal
     // before it asks to confirm a revive that would then be refused.
     if ((args.profile || args.email) && args.refuse_spent) {
@@ -443,7 +455,8 @@ export const requestAccountSwitch = mutation({
         would_dismiss: (await dismissibleWorkers(ctx, skipped)).length,
         top_level: topLevelCount,
         subagents: subagentCount,
-        total_blocked: totalBlocked,
+        total_blocked: totalBlocked - leftPinned,
+        left_pinned: leftPinned,
         unreachable: 0,
         command_ids: [],
         dry_run: true,
@@ -467,6 +480,11 @@ export const requestAccountSwitch = mutation({
     // A pure swap (continue_blocked: false) selects nothing, so `skipped` is
     // empty there and Settings' account switch never touches a session.
     const dismissedSubagents = await dismissSkippedWorkers(ctx, skipped);
+    if (scope && (args.profile || args.email)) {
+      // Moving one pinned run on purpose releases its pin, so the switch treats it like any other session.
+      for (const c of blocked) if (c.cc_pin_fixed === true) await ctx.db.patch(c._id, { cc_pin_fixed: undefined });
+      blocked = blocked.map((c) => (c.cc_pin_fixed === true ? { ...c, cc_pin_fixed: undefined } : c));
+    }
     const res = await insertSwitchCommands(ctx, userId, {
       profile: args.profile,
       email: args.email,
@@ -541,8 +559,10 @@ export const requestAccountSwitch = mutation({
       messaged: res.messaged,
       subagents: subagentCount,
       dismissed_subagents: dismissedSubagents,
-      total_blocked: totalBlocked,
-      unreachable: blocked.length - res.routed - res.unswitchable,
+      total_blocked: totalBlocked - leftPinned,
+      left_pinned: leftPinned,
+      // A pinned run named for a plain continue is sent on its own account, not routed through a device.
+      unreachable: blocked.length - res.routed - res.unswitchable - blocked.filter((c) => c.cc_pin_fixed === true).length,
       // Sessions owned by machines that don't have the target account saved —
       // no command was sent for them; the account must be saved there first.
       unswitchable: res.unswitchable,
@@ -1787,7 +1807,7 @@ export const autoSwitchCheck = internalMutation({
     // for it below, and the worker stays blocked until the pass acts on it.
     const { workers, parents, stations } = await workerParks(ctx, primary, listed.skipped, listed.blocked);
     const skipped = listed.skipped.filter((c) => !workers.includes(c) && !stations.includes(c));
-    const blocked = [...listed.blocked, ...parents, ...stations].filter(onClaudeAccount);
+    const blocked = [...listed.blocked, ...parents, ...stations].filter((c) => onClaudeAccount(c) && c.cc_pin_fixed !== true);
     const releaseWorkers = () => dismissSkippedWorkers(ctx, workers);
     // Before any account decision: the workers this pass will not act on leave
     // the blocked set now, whatever the pass decides about the rest.

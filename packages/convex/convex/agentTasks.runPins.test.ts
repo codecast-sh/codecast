@@ -104,7 +104,7 @@ describe("a fixed pin never moves", () => {
     expect(fixed.conv.cc_account).toBe("work");
   });
 
-  test("a switch and a continue leave a fixed run where it is", async () => {
+  test("a switch leaves a fixed run where it is and a continue goes out on its own account", async () => {
     const dev = { _id: "d1", device_id: "dev", user_id: ME, cc_accounts: device.cc_accounts } as any;
     const run = async (conv: Record<string, unknown>, opts: Record<string, unknown>) => {
       const { ctx, tables } = await seed(task({ cc_account: "work" }), { ...parked, owner_device_id: "dev", ...conv }, [dev]);
@@ -116,7 +116,9 @@ describe("a fixed pin never moves", () => {
       expect(loose.out.routed).toBe(1);
       const fixed = await run({ cc_pin_fixed: true }, opts);
       expect(fixed.out.routed).toBe(0);
-      expect(fixed.out.messaged).toBe(0);
+      // A plain continue goes out on the same account as a message, never through a restart that re-pins it.
+      expect(fixed.out.messaged).toBe(opts.profile ? 0 : 1);
+      expect(fixed.out.restarted).toBe(0);
       expect(fixed.conv.cc_account).toBe("work");
     }
   });
