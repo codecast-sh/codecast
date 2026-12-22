@@ -655,6 +655,11 @@ function hitsOf(tree: Tree, fields: Map<string, Set<string>>, src: Source): Hit[
             if (ts.isVariableDeclaration(decl) && decl.initializer) flag("rest", el, facts().verdict(decl.initializer));
           } else if (isAddressName(((el.propertyName ?? el.name) as ts.Identifier).text ?? "")) add("destructure", el);
         }
+      } else if (ts.isObjectLiteralExpression(n) && ts.isBinaryExpression(n.parent) && n.parent.operatorToken.kind === ts.SyntaxKind.EqualsToken && n.parent.left === n) {
+        // `({ email } = user)`: a destructuring assignment is an object literal on the left of `=`.
+        for (const p of n.properties) {
+          if ((ts.isShorthandPropertyAssignment(p) || ts.isPropertyAssignment(p)) && ts.isIdentifier(p.name) && isAddressName(p.name.text)) add("destructure", p);
+        }
       } else if (ts.isSpreadAssignment(n) || ts.isSpreadElement(n)) {
         if (!(ts.isSpreadElement(n) && ts.isCallExpression(n.parent) && COPIERS.has(calleeName(n.parent)))) flag("spread", n, facts().verdict(n.expression));
       } else if (ts.isCallExpression(n)) {
@@ -700,6 +705,25 @@ function sourcePaths(): string[] {
   return out.filter((p) => relative(ROOT, p) !== "lib/personNaming.ts");
 }
 
+const SHARED = join(ROOT, "../../shared");
+
+/** The helpers in packages/shared that take a users row (the handle, the git identity, the owner and goal matchers). Their keys read `shared/<path>`. */
+function sharedPaths(): string[] {
+  const out: string[] = [];
+  (function walk(dir: string) {
+    for (const name of readdirSync(dir)) {
+      if (name === "node_modules" || name === "dist" || name === "ratchet" || name.startsWith(".")) continue;
+      const path = join(dir, name);
+      if (statSync(path).isDirectory()) walk(path);
+      else if (name.endsWith(".ts") && !/\.test\.ts$|\.testkit\.ts$|\.d\.ts$/.test(name)) out.push(path);
+    }
+  })(SHARED);
+  return out;
+}
+
+/** The name a file goes by in the list: relative to this folder, and `shared/<path>` for a helper in packages/shared. */
+const fileKey = (path: string): string => (path.startsWith(SHARED) ? `shared/${relative(SHARED, path)}` : relative(ROOT, path));
+
 /** Scans the tree, and the probe modules (which exist only in memory and sit beside the real files). */
 export function scan(probes: Record<string, string> = {}): ScanResult {
   const virtual = new Map(Object.entries(probes).map(([name, text]) => [probePath(name), text]));
@@ -707,10 +731,10 @@ export function scan(probes: Record<string, string> = {}): ScanResult {
   const fields = schemaFieldTables(tree);
   const found = new Map<string, number>();
   const detail = new Map<string, Hit[]>();
-  for (const path of sourcePaths()) {
+  for (const path of [...sourcePaths(), ...sharedPaths()]) {
     const src = tree.load(path);
     if (!src) continue;
-    const file = relative(ROOT, path);
+    const file = fileKey(path);
     for (const h of hitsOf(tree, fields, src)) {
       const key = `${file}:${h.unit}`;
       found.set(key, (found.get(key) ?? 0) + 1);
