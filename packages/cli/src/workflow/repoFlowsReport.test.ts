@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { RESEND_MS, repoFlowsReport, reportRepoFlows } from "./repoFlowsReport";
+import { RESEND_MS, repoFlowsReport, reportDefaultBranchFlows, reportRepoFlows } from "./repoFlowsReport";
 
 const BASE = `digraph change {
   graph [kind="line", label="Change", description="PR, CI and review side by side", takes="task,branch"]
@@ -100,3 +100,62 @@ function gitInit(dir: string) {
   Bun.spawnSync(["git", "init", "-q", dir], { env });
   Bun.spawnSync(["git", "-C", dir, "remote", "add", "origin", REMOTE], { env });
 }
+
+describe("the default branch's flows", () => {
+  const env = () => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_"))), GIT_AUTHOR_NAME: "a", GIT_AUTHOR_EMAIL: "a@b.c", GIT_COMMITTER_NAME: "a", GIT_COMMITTER_EMAIL: "a@b.c" }) as Record<string, string>;
+  const git = (dir: string, args: string[], at = "2026-12-01T00:00:00Z") => {
+    const r = Bun.spawnSync(["git", "-C", dir, ...args], { env: { ...env(), GIT_COMMITTER_DATE: at, GIT_AUTHOR_DATE: at } });
+    if (r.exitCode) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
+    return r.stdout.toString().trim();
+  };
+  /** The checkout stands on an old commit whose change is BASE; origin's main has moved on to one Drive session. */
+  function behindMain() {
+    gitInit(root);
+    git(root, ["add", "-A"]);
+    git(root, ["commit", "-qm", "old"]);
+    const old = git(root, ["rev-parse", "HEAD"]);
+    fs.writeFileSync(path.join(root, "line", "drive.cast"), `digraph drive {\n  graph [kind="segment", label="Drive", description="One session lands it"]\n  start [shape=Mdiamond]\n  drive [label="Drive the landing", prompt="@drive.md"]\n  exit [shape=Msquare]\n  start -> drive -> exit\n}\n`);
+    fs.writeFileSync(path.join(root, ".codecast", "flows", "drive.cast"), `digraph drive {\n  graph [extends="../../line/drive.cast"]\n}\n`);
+    fs.writeFileSync(path.join(root, "line", "drive.md"), "Push the change.\n@include more.md\n");
+    fs.writeFileSync(path.join(root, "line", "more.md"), "Then land it.\n");
+    fs.writeFileSync(path.join(root, "line", "change.cast"), `digraph change {\n  graph [kind="line", label="Change", takes="task,branch"]\n  start [shape=Mdiamond]\n  drive [flow="drive"]\n  exit [shape=Msquare, label="Merged"]\n  start -> drive -> exit\n}\n`);
+    git(root, ["add", "-A"]);
+    git(root, ["commit", "-qm", "one driver"], "2026-12-21T00:00:00Z");
+    git(root, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git(root, ["checkout", "-q", "--detach", old]);
+  }
+
+  test("a checkout left behind main reports main's flow, with every file it is made of", async () => {
+    behindMain();
+    // What the checkout itself runs is still its old graph.
+    expect(repoFlowsReport(root, REMOTE)!.flows[0].nodes.some((n) => n.id === "pr")).toBe(true);
+    const sent: any[] = [];
+    expect(await reportDefaultBranchFlows(root, async (r) => { sent.push(r); return true; }, path.join(root, "cache"))).toBe("sent");
+    expect(sent[0]).toMatchObject({ repository: "acme-ai/acme-mobile", committed_at: Date.parse("2026-12-21T00:00:00Z") });
+    const change = sent[0].flows.find((f: any) => f.slug === "change");
+    expect(change.nodes.map((n: any) => n.id)).not.toContain("pr");
+    expect(change.nodes.find((n: any) => n.id === "drive__drive")).toMatchObject({ label: "Drive the landing", prompt: "Push the change.\nThen land it.\n" });
+    expect(change.nodes.find((n: any) => n.id === "drive")).toMatchObject({ segment_description: "One session lands it" });
+  });
+
+  test("it goes up once for a main, again when its flows change or a day passes, and never on a refused post", async () => {
+    behindMain();
+    const cache = path.join(root, "cache");
+    let posts = 0;
+    const post = async () => { posts++; return true; };
+    expect(await reportDefaultBranchFlows(root, async () => false, cache)).toBe("skipped");
+    expect(await reportDefaultBranchFlows(root, post, cache)).toBe("sent");
+    expect(await reportDefaultBranchFlows(root, post, cache)).toBe("unchanged");
+    // Main moves without touching a flow.
+    const moved = git(root, ["commit-tree", "-p", "refs/remotes/origin/main", "-m", "other", "refs/remotes/origin/main^{tree}"], "2026-12-22T00:00:00Z");
+    git(root, ["update-ref", "refs/remotes/origin/main", moved]);
+    expect(await reportDefaultBranchFlows(root, post, cache)).toBe("unchanged");
+    expect(posts).toBe(1);
+    expect(await reportDefaultBranchFlows(root, post, cache, Date.now() + RESEND_MS + 1)).toBe("sent");
+  });
+
+  test("a clone with no default branch to read reports none", async () => {
+    gitInit(root);
+    expect(await reportDefaultBranchFlows(root, async () => true, path.join(root, "cache"))).toBe("skipped");
+  });
+});

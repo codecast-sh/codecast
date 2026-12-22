@@ -147,9 +147,22 @@ the session's own checkout (its `git_root`), else its repository's newest, and
 builds the pool in the CLI's order: those flows, then each shipped flow they do
 not name, then the published ones, so it draws the flow a press runs. A
 checkout with no origin reports nothing, and a teammate's picker on someone
-else's session lacks the repo's flows until their own checkout of it has
-reported. A team
+else's session reads the repository's default branch until their own checkout of
+it has reported. A team
 flow never overrides a shipped one of the same slug.
+
+A workspace has no checkout, so its Flows page, and any flow named outside a
+session, reads what each of its repositories' default branches holds
+(`repository_flows`, one row per workspace and repository). The same
+session-start refresh reads the flows at the remote default branch's commit
+through git, never the files on disk, and the server keeps the report of the
+newest commit, so a checkout left behind main never puts an old flow back. The
+row is the team's when the reporter's folder rule shares the repository with it,
+else the reporter's alone. Those flows take the place of the shipped ones of the
+same slug, marked with their repository (`useWorkspaceFlowPool`). When two
+repositories have a flow of one name, the first by name keeps the slug and the
+other is `<slug>@<owner/name>`, each with the runs of its own repository
+(`workflow_runs.repository`, stamped at create from the run's folder).
 
 The graph says what kind of flow it is and what it is for, so the pool needs no
 second record of it:
