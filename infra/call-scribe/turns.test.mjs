@@ -45,9 +45,25 @@ test("a transient error preserves the turn and subsequent turns in order", async
     if (attempts.length === 1) throw Error("500");
   }, () => false, async () => {});
   assert.deepEqual(attempts, [1, 1, 2, 3]);
-  let count = 0;
-  await assert.rejects(sendTurn(() => { count++; throw Error("429"); }, () => false, async () => {}));
-  assert.equal(count, 3);
+});
+
+test("retries survive a deploy but stop after a minute or loss of the lease", async () => {
+  let elapsed = 0;
+  const wait = async ms => { elapsed += ms; };
+  const now = () => elapsed;
+  const send = () => {
+    if (elapsed < 3000) throw Error("503");
+    return true;
+  };
+  assert.equal(await sendTurn(send, () => false, wait, now), true);
+  assert.ok(elapsed >= 3000 && elapsed < 7000);
+  elapsed = 0;
+  await assert.rejects(sendTurn(() => { throw Error("429"); }, () => false, wait, now), /429/);
+  assert.equal(elapsed, 60000);
+  elapsed = 0;
+  const attempts = [];
+  await sendTurn(() => { attempts.push(elapsed); throw Error("503"); }, () => elapsed >= 1000, wait, now);
+  assert.deepEqual(attempts, [0, 400]);
 });
 
 test("a missed poll keeps the call until its last confirmed lease expires", () => {

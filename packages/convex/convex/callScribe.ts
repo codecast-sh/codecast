@@ -1,7 +1,8 @@
 // The server reserves an ordinary huddle on join. A worker claims the
 // reservation and listens to microphones only. A failed start or a lost
 // worker reopens the same record for the existing clients.
-import { flushDue, isUnexpectedTranscript, unionTranscribeLanguages } from "@codecast/shared/contracts";
+import { flushDue } from "@codecast/shared/contracts/scribePacing";
+import { isUnexpectedTranscript, unionTranscribeLanguages } from "@codecast/shared/contracts";
 import { v } from "convex/values";
 import { internalMutation, internalQuery } from "./functions";
 import { internal } from "./_generated/api";
@@ -177,6 +178,14 @@ export const save = internalMutation({
   },
 });
 
+// Realtime supports regional Chinese tags and three-letter language codes.
+// Whisper accepts ISO 639-1 hints. Preserve the original list for filtering.
+function whisperLanguage(languages: string[]) {
+  const codes = new Set(languages.map(code => code.startsWith("zh-") ? "zh" : code));
+  const [language] = codes;
+  return codes.size === 1 && language?.length === 2 ? language : undefined;
+}
+
 export async function handleScribe(ctx: ActionCtx, request: Request): Promise<Response> {
   const secret = process.env.CALL_SCRIBE_SECRET;
   const cfg = livekitConfigFromEnv();
@@ -204,7 +213,7 @@ export async function handleScribe(ctx: ActionCtx, request: Request): Promise<Re
   const audio = await request.blob();
   if (audio.size > 1_000_000 || !Number.isFinite(start) || start < 0) return new Response(null, { status: 400 });
   const lines = await transcribeAudio({ ctx, scope: { row: { table: "transcripts", id } } },
-    audio, "turn.wav", Math.round((audio.size - 44) / 48), languages.length === 1 ? languages[0] : undefined);
+    audio, "turn.wav", Math.round((audio.size - 44) / 48), whisperLanguage(languages));
   return Response.json(await ctx.runMutation(internal.callScribe.save, {
     ...args, start, lines: lines.filter(l => !isUnexpectedTranscript(l.text, languages)).map(({ text, t0, t1 }) => ({ text, t0, t1 })),
   }));
