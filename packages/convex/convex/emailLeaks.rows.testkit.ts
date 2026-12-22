@@ -4,7 +4,7 @@
 import ts from "typescript";
 import { join } from "node:path";
 import { ROOT, Tree, type Source, type Tables, tablesInType, unionOf, unwrap, validatorTable } from "./emailLeaks.tree.testkit";
-import { type Def, type Seed, type V, ADDERS, ASSIGNMENTS, CALLBACK_METHODS, COPIERS, DB_ONLY, DB_READERS, HARMLESS_CONSTRUCTORS, HARMLESS_FUNCTIONS, HARMLESS_OBJECTS, KNOWN_ID_SOURCES, KNOWN_METHODS, LIST_KEEPERS, MAX_DEPTH, PREDICATE_METHODS, QUERY_METHODS, STRING_METHODS, fnOf, isFunctionDecl, isFunctionLiteral, isFunctionNode, hold, localFunctionsIn, joinV, literalHandler, paramTakesRow, rank, registrationOf, returnsOf, rootIdentifier } from "./emailLeaks.names.testkit";
+import { type Def, type Seed, type V, ADDERS, ASSIGNMENTS, CALLBACK_METHODS, COPIERS, DB_ONLY, DB_READERS, HARMLESS_CONSTRUCTORS, HARMLESS_FUNCTIONS, HARMLESS_OBJECTS, KNOWN_ID_SOURCES, KNOWN_METHODS, LIST_KEEPERS, MAX_DEPTH, PREDICATE_METHODS, QUERY_METHODS, STRING_METHODS, fnOf, isFunctionDecl, isFunctionLiteral, isFunctionNode, hold, localFunctionsIn, joinV, literalHandler, paramTakesRow, rank, registrationOf, returnsOf, rootIdentifier, typedV } from "./emailLeaks.names.testkit";
 
 /** The facts of one file's unit (a top-level statement) the analysis reads: definitions by name and the args validators. */
 export class Analysis {
@@ -336,6 +336,13 @@ export class Analysis {
     return null;
   }
 
+  /** Whether a function found this deep in an expression is followed. Past the limit only the outermost analysis goes on, and the answer is not kept. */
+  private follows(depth: number): boolean {
+    if (this.depth + depth < MAX_DEPTH + 4) return true;
+    this.cut();
+    return this.depth === 0;
+  }
+
   /** What an expression is. */
   verdict(e: ts.Expression, depth = 0): V {
     if (depth > 12) return this.cut();
@@ -461,14 +468,11 @@ export class Analysis {
     const vs: V[] = [];
     for (const d of this.defs.get(name) ?? []) {
       if (d.kind === "init") {
-        // A declared `Doc<"signals">` says what the row is, whatever it was got with.
-        const doc = tablesInType(d.type, "Doc", this.src);
-        vs.push(doc ? (doc.has("users") ? (doc.size === 1 ? "R" : "U") : null) : this.verdict(d.expr, depth + 1));
+        const typed = typedV(tablesInType(d.type, "Doc", this.src));
+        vs.push(typed !== undefined ? typed : this.verdict(d.expr, depth + 1));
       }
-      else if (d.kind === "param") {
-        const doc = tablesInType(d.type, "Doc", this.src);
-        vs.push(doc && doc.has("users") ? (doc.size === 1 ? "R" : "U") : null);
-      } else if (d.kind === "rest") vs.push(this.verdict(d.source, depth + 1));
+      else if (d.kind === "param") vs.push(typedV(tablesInType(d.type, "Doc", this.src)) ?? null);
+      else if (d.kind === "rest") vs.push(this.verdict(d.source, depth + 1));
       else if (d.kind === "element") {
         const one = this.tupleElement(d.source, d.index);
         vs.push(this.verdict(one ?? d.source, depth + 1));
@@ -501,7 +505,7 @@ export class Analysis {
       if (nsFile) {
         const other = this.tree.load(nsFile);
         const def = other?.defs.get(m);
-        if (other && def && this.depth + depth < MAX_DEPTH + 4) return this.verdictOfFunction(fnOf(def), other);
+        if (other && def && this.follows(depth)) return this.verdictOfFunction(fnOf(def), other);
         return null;
       }
       // ctx.db.get(id): a users row when the id is one.
@@ -543,11 +547,11 @@ export class Analysis {
       const local = this.localFunctions(c.text);
       if (local) return this.verdictOfLocal(c.text, local, d);
       const target = this.functionNamed(c.text);
-      if (target && this.depth + depth < MAX_DEPTH + 4) {
+      if (target && this.follows(depth)) {
         // Called with a row, its parameter is that row: `pick(roster, handle)` of `(list, h) => list.find(...)` hands one back.
         const seeds = e.arguments.map((a): Seed => (this.rowArg(a) ? this.seedOf(a) : { v: null }));
         if (seeds.some((x) => x.v) && ts.isFunctionLike(target.node)) {
-          const sub = new Analysis(this.tree, target.src, this.fields, this.depth + depth + 1, target.node, undefined, seeds);
+          const sub = new Analysis(this.tree, target.src, this.fields, this.depth + 1, target.node, undefined, seeds);
           return joinV(...returnsOf(target.node as ts.FunctionLikeDeclaration).map((r) => sub.verdict(r)));
         }
         return this.verdictOfFunction(target.node, target.src);
@@ -620,8 +624,7 @@ export class Analysis {
     // `rows.map(withRole)`, `ids.map(load)`: a function named elsewhere is followed when the scan can find it, else a maybe-row.
     if (ts.isIdentifier(cb)) return this.verdictOfNamedCallback(cb.text, recv, depth);
     if (!(ts.isArrowFunction(cb) || ts.isFunctionExpression(cb))) return this.verdict(recv, depth + 1) ? "U" : null;
-    const outs = returnsOf(cb).map((r) => this.verdict(r, depth + 1));
-    return joinV(...outs);
+    return joinV(...returnsOf(cb).map((r) => this.verdict(r, depth + 1)));
   }
 
   /** The functions a name stands for when it is declared inside the unit (`const load = async (id) => ...`, `function load(id) {...}`), or null. */
@@ -631,18 +634,18 @@ export class Analysis {
 
   private localBusy = new Set<string>();
   private verdictOfLocal(name: string, fns: ts.FunctionLikeDeclaration[], depth: number): V {
-    if (this.localBusy.has(name)) return null;
+    if (this.localBusy.has(name)) return this.cut();
     this.localBusy.add(name);
     const v = joinV(...fns.map((f) => {
       // A declared `Promise<Doc<"agent_tasks">[]>` says what the helper hands back, whatever its branches do.
-      const doc = tablesInType(f.type, "Doc", this.src);
-      return doc ? (doc.has("users") ? (doc.size === 1 ? "R" : "U") : null) : joinV(...returnsOf(f).map((r) => this.verdict(r, depth + 1)));
+      const typed = typedV(tablesInType(f.type, "Doc", this.src));
+      return typed !== undefined ? typed : joinV(...returnsOf(f).map((r) => this.verdict(r, depth + 1)));
     }));
     this.localBusy.delete(name);
     return v;
   }
 
-  /** A row or a list of rows, or an object or array spelled out here that holds one. A variable that only holds one somewhere is too vague. */
+  /** A row or a list of rows, or an object or array spelled out here that holds one. A variable that only holds one somewhere (a scope, a roster object) is too vague. */
   private rowArg(a: ts.Expression): boolean {
     if (ts.isSpreadElement(a)) return false;
     const v = this.verdict(a);
@@ -698,8 +701,8 @@ export class Analysis {
       return this.verdictOfLocal(name, local, depth);
     }
     const target = this.functionNamed(name);
-    if (target && ts.isFunctionLike(target.node) && this.depth + depth < MAX_DEPTH + 4) {
-      const sub = new Analysis(this.tree, target.src, this.fields, this.depth + depth + 1, target.node, undefined, [{ v: recvV === "H" ? "R" : recvV }]); // a list that holds rows (the map of a get) has a row for each element
+    if (target && ts.isFunctionLike(target.node) && this.follows(depth)) {
+      const sub = new Analysis(this.tree, target.src, this.fields, this.depth + 1, target.node, undefined, [{ v: recvV === "H" ? "R" : recvV }]); // a list that holds rows (the map of a get) has a row for each element
       return joinV(...returnsOf(target.node as ts.FunctionLikeDeclaration).map((r) => sub.verdict(r)));
     }
     return recvV ? "U" : null;
@@ -722,10 +725,7 @@ export class Analysis {
    */
   rowIntoUnknownCall(call: ts.CallExpression | ts.NewExpression): string | null {
     const args = [...(call.arguments ?? [])];
-    // A row or a list of rows, or an object or array spelled out here that holds one. A variable that only holds
-    // one somewhere (a scope, a roster object) is too vague to say a call takes the row.
-    const isRow = (a: ts.Expression) => this.rowArg(a);
-    const rowAt = args.map((a, i) => (isRow(a) ? i : -1)).filter((i) => i >= 0);
+    const rowAt = args.map((a, i) => (this.rowArg(a) ? i : -1)).filter((i) => i >= 0);
     const callee = unwrap(call.expression);
     const recvRow = ts.isPropertyAccessExpression(callee) && this.verdict(callee.expression) === "R";
     if (rowAt.length === 0 && !recvRow) return null;
@@ -782,7 +782,7 @@ export class Analysis {
     const file = join(ROOT, ...parts.slice(0, -1)) + ".ts";
     const other = this.tree.load(file);
     const def = other?.defs.get(parts[parts.length - 1]);
-    if (!other || !def || this.depth + depth >= MAX_DEPTH + 4) return null;
+    if (!other || !def || !this.follows(depth)) return null;
     return this.verdictOfFunction(fnOf(def), other);
   }
 
