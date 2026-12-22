@@ -124,6 +124,20 @@ describe("a daemon's answer", () => {
       expect(JSON.stringify(byId)).not.toMatch(LEAK);
     });
   }
+  test("a restart's progress and a quiesce's status read as labels too", async () => {
+    const w = await world("shared");
+    const conv = await w.t.run((c: any) => c.db.insert("conversations", { user_id: w.max, team_id: w.team, session_id: "s-q", short_id: "qsess", started_at: 1, updated_at: 1, message_count: 1, is_private: false, team_visibility: "full", status: "active" } as any));
+    const id = await command(w, { command: "kill_session", args: JSON.stringify({ conversation_id: String(conv) }) });
+    const progress: any[] = await w.as(w.max).query(api.sessionCommands.forConversation, { conversation_id: String(conv) });
+    expect(progress.length).toBe(1);
+    expect(JSON.stringify(progress)).not.toMatch(LEAK);
+    const old: any[] = await w.as(w.max).query(api.conversations.getRestartProgress, { conversation_id: String(conv) });
+    expect(old.length).toBe(1);
+    expect(JSON.stringify(old)).not.toMatch(LEAK);
+    const status: any = await w.as(w.max).query(api.sessionMigrations.commandStatus, { command_id: id });
+    expect(JSON.stringify(status)).not.toMatch(LEAK);
+    expect(status.error).toContain("could not remove");
+  });
   test("an answer with nothing pooled in it costs no read and comes back as it was", async () => {
     const w = await world("shared");
     const id = await command(w, { result: JSON.stringify({ ok: true }), error: "device offline" });
@@ -266,34 +280,44 @@ describe("a sign-in or a token a person starts on a pooled copy", () => {
 });
 
 describe("the rules a label stands on", () => {
-  test("a real profile name wins over a label that spells the same", async () => {
-    const w = await world("shared");
-    const label = prof(w.share);
-    await w.t.run(async (c: any) => {
-      const dev = await c.db.query("devices").filter((q: any) => q.eq(q.field("device_id"), "max-box")).first();
-      const profiles = dev.cc_accounts.profiles.concat([{ name: label, email: "max.second@example.dev", token: { expires_at: Date.now() + 1e9 } }]);
-      await c.db.patch(dev._id, { cc_accounts: { ...dev.cc_accounts, profiles } });
-    });
-    const out = await read(w, (m) => [m.unName(label, "max-box"), m.unName(label), m.unAccount(label, "max-box")]);
-    expect(out).toEqual([label, label, label]);
-  });
-  test("a copy numbered as another hider's copy is swapped for its own label, the longer name first", async () => {
+  /** Mia hides `mia@example.dev` (copy `pool-mia`), Zed shows `mia@other.dev` (copy `pool-mia-2`, the name the daemon gave it
+   *  because `pool-mia` was taken), and a teammate who shows `zmia@example.dev` shares too. */
+  const crowd = async () => {
     const w = await hideWorld(true);
     const now = Date.now();
-    const out = await w.t.run(async (ctx: any) => {
-      const two = await ctx.db.insert("users", { name: "Mia Two", email: "mia-2@example.dev", hide_email: true } as any);
-      await ctx.db.insert("team_memberships", { user_id: two, team_id: w.team, role: "member", joined_at: 1, visibility: "full" } as any);
-      const a = await ctx.db.insert("account_shares", { user_id: w.mia, provider: "claude", email: "mia@example.dev", holder_device_id: "m", team_id: w.team, shared_at: 1 });
-      const b = await ctx.db.insert("account_shares", { user_id: two, provider: "claude", email: "mia-2@example.dev", holder_device_id: "t", team_id: w.team, shared_at: 2 });
+    return w.t.run(async (ctx: any) => {
+      const mk = async (name: string, email: string) => {
+        const id = await ctx.db.insert("users", { name, email } as any);
+        await ctx.db.insert("team_memberships", { user_id: id, team_id: w.team, role: "member", joined_at: 1, visibility: "full" } as any);
+        return id;
+      };
+      const [zed, zee] = [await mk("Zed", "mia@other.dev"), await mk("Zee", "zmia@example.dev")];
+      const share = (user: any, email: string, n: number) => ctx.db.insert("account_shares", { user_id: user, provider: "claude", email, holder_device_id: "h", team_id: w.team, shared_at: n });
+      const [hid, shown, zshown] = [await share(w.mia, "mia@example.dev", 1), await share(zed, "mia@other.dev", 2), await share(zee, "zmia@example.dev", 3)];
+      const profile = (name: string, email: string, id: unknown) => ({ name, email, pool_share_id: String(id), token: { expires_at: now + 1e9 } });
       await ctx.db.insert("devices", { user_id: w.max, device_id: "max-box", label: "b", last_seen: now, cc_accounts: { active_email: MAXE, profiles: [
-        { name: "pool-mia", email: "mia@example.dev", pool_share_id: String(a), token: { expires_at: now + 1e9 } },
-        { name: "pool-mia-2", email: "mia-2@example.dev", pool_share_id: String(b), token: { expires_at: now + 1e9 } },
+        profile("pool-mia", "mia@example.dev", hid), profile("pool-mia-2", "mia@other.dev", shown), profile("pool-zmia", "zmia@example.dev", zshown),
       ] } } as any);
       const m = await poolMasks(ctx, w.max);
-      return { one: m.account("pool-mia"), two: m.account("pool-mia-2"), text: m.text("pool-mia-2 then pool-mia") };
+      return {
+        hidden: m.account("pool-mia"), numbered: m.account("pool-mia-2"), text: m.text("switch:pool-mia-2 after pool-mia"), pin: m.pin({ profile: "pool-mia-2" }),
+        zmia: m.text("zmia@example.dev and pool-zmia"), login: m.account("mia@other.dev"), hiddenLogin: m.account("mia@example.dev"),
+      };
     });
-    expect(out.one).not.toBe(out.two);
-    expect(out.text).toBe(`${out.two} then ${out.one}`);
+  };
+  test("a real copy the daemon numbered keeps its name, and the hider's own copy still reads as its label", async () => {
+    const out = await crowd();
+    expect(out.hidden).not.toBe("pool-mia");
+    expect(out.hidden).toMatch(/^pool-teammate-/);
+    expect(out.numbered).toBe("pool-mia-2");
+    expect(out.pin).toEqual({ profile: "pool-mia-2" });
+    expect(out.text).toBe(`switch:pool-mia-2 after ${out.hidden}`);
+    expect(out.login).toBe("mia@other.dev");
+  });
+  test("a login or a name that only ends like a hider's is not swapped inside", async () => {
+    const out = await crowd();
+    expect(out.zmia).toBe("zmia@example.dev and pool-zmia");
+    expect(out.hiddenLogin).not.toBe("mia@example.dev");
   });
   test("the pin a session names is read as its owner's alone", async () => {
     const w = await world("copyGone");
@@ -315,6 +339,16 @@ describe("a label the person was shown reaches the machine as the real profile",
     const starts = await w.t.run(async (c: any) => (await c.db.query("daemon_commands").collect()).filter((x: any) => x.command === "start_session").map((x: any) => JSON.parse(x.args)));
     expect(starts.map((a: any) => a.cc_account)).toEqual(["pool-mia.cole"]);
     expect(JSON.stringify(starts)).not.toMatch(new RegExp(prof(w.share)));
+  });
+  test("a spawn from the command line takes the label, and the machine is sent the real profile", async () => {
+    const w = await world("shared");
+    await w.t.run(async (c: any) => {
+      const dev = await c.db.query("devices").filter((q: any) => q.eq(q.field("device_id"), "max-box")).first();
+      await c.db.patch(dev._id, { local_project_roots: ["/work/app"], platform: "darwin" });
+    });
+    await w.as(w.max).mutation(api.spawn.createSessionFromCli, { prompt: "x", agent_type: "claude_code", project_path: "/work/app", device: "max-box", cc_account: prof(w.share) } as any);
+    const starts = await w.t.run(async (c: any) => (await c.db.query("daemon_commands").collect()).filter((x: any) => x.command === "start_session").map((x: any) => JSON.parse(x.args)));
+    expect(starts.map((a: any) => a.cc_account)).toEqual(["pool-mia.cole"]);
   });
   test("the daemon is told which copies hide their login and the label the web shows", async () => {
     const w = await world("shared");

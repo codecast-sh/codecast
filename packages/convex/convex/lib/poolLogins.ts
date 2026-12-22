@@ -66,12 +66,13 @@ export class PoolMasks {
     this.strict = strict;
     for (const [raw, label] of pairs) if (!this.swap.has(raw.toLowerCase())) this.swap.set(raw.toLowerCase(), label);
     // A key stands alone: `pool-mia` is not found inside `pool-mia.r`, and a copy the daemon numbered (`pool-mia-2`) is.
-    const longest = [...this.swap.keys()].sort((a, b) => b.length - a.length);
+    const longest = [...this.swap.keys()];
     this.swapRx = longest.length ? new RegExp(`(?<![A-Za-z0-9._+-])(?:${longest.map(escape).join("|")})(?:-\\d+)?(?![A-Za-z0-9_+-]|\\.[A-Za-z0-9])`, "gi") : null;
   }
 
   private swapped(hit: string): string {
     const lower = hit.toLowerCase();
+    if (this.realNames.has(hit) && !this.maskedNames.has(lower)) return hit; // a profile of the reader's own that only looks like a numbered copy
     const direct = this.swap.get(lower);
     if (direct) return direct;
     const base = this.swap.get(stripCount(lower));
@@ -148,9 +149,6 @@ export class PoolMasks {
     if (named !== raw) return named;
     const login = this.email(raw);
     if (login !== raw) return login as T;
-    // A real profile or login of the reader's own is what it is, whatever a masked name happens to contain.
-    if (this.realNames.has(raw) && !this.maskedNames.has(raw.toLowerCase())) return raw;
-    if (this.knownLogin(raw)) return raw;
     return this.text(raw) as T;
   }
   /** Free text (a recorded action, a refusal, a daemon's answer) with every real login and profile name that was masked
@@ -183,10 +181,10 @@ export class PoolMasks {
     const name = this.unName(shown, device);
     return name !== shown ? name : this.unEmail(shown);
   }
-  /** The real profile name behind a label, on the machine it was shown for, or the value itself. A real name always
-   *  wins. A label that no longer stands for exactly one stored name is refused. */
+  /** The real profile name behind a label, on the machine it was shown for, or the value itself. A label is made to differ
+   *  from every real name, so a real name is never taken for one. A label that no longer stands for exactly one stored name is refused. */
   unName<T extends string | undefined>(shown: T, device?: string | null): T {
-    if (!shown || this.realNames.has(shown)) return shown;
+    if (!shown) return shown;
     const perDevice = this.nameRaw.get(shown);
     if (!perDevice) return shown;
     if (device != null) return (perDevice.get(device) ?? shown) as T;
