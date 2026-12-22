@@ -44,7 +44,7 @@ export async function callSegments(ctx: { db: any }, t: Doc<"transcripts">, me: 
     .withIndex("by_transcript_seq", (q: any) => q.eq("transcript_id", t._id))
     .take(CALL_SEGMENTS_READ);
   const voiceOf = new Map<string, string>();
-  for (const sp of t.speakers ?? []) if (sp.source === "person" && sp.user_id) voiceOf.set(sp.key, String(sp.user_id));
+  for (const sp of t.speakers ?? []) if ((sp.source === "person" || sp.source === "track") && sp.user_id) voiceOf.set(sp.key, String(sp.user_id));
   return { segments, isMine: (s) => (voiceOf.get(s.speaker_id) ?? s.speaker_id) === me };
 }
 

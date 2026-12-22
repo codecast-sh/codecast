@@ -155,8 +155,9 @@ export function isSeat(row: { prewarm?: boolean }): boolean {
 //
 // So the key grants nothing by itself: it names a uuid and no owner. The
 // TRANSCRIPT is the truth. Whoever started it owns the recording, and nobody
-// else may reach it — not a teammate, not an admin, not somebody who learned
-// the uuid. A key with no transcript is a fresh id the caller just minted, so
+// else may act on its key — not a teammate, not an admin, not somebody who
+// learned the uuid. Reading its record is a separate question, which
+// canReadRoomlessCall answers. A key with no transcript is a fresh id the caller just minted, so
 // any authenticated user may start on it; that first `start` is what makes it
 // theirs.
 //
@@ -192,8 +193,8 @@ async function roomlessTranscript(ctx: any, roomKey: string): Promise<Doc<"trans
 }
 
 /** Which team a new recording ROUTES to (transcripts.team_id) so the owner's
- *  own history list finds it. Routing, never access — the recording stays
- *  visible to its creator alone whatever team it bills to. A team the person
+ *  own history list finds it. Routing, never access — billing to a team
+ *  shows it to nobody there (canReadRoomlessCall decides who reads it). A team the person
  *  has actually joined, because a stale active-team pointer would file the row
  *  where their own list never looks. */
 export async function recRoutingTeam(
@@ -216,7 +217,9 @@ export async function recRoutingTeam(
  *  since there is no room to ask: its creator always; a teammate the bot
  *  heard speak in a meeting (filed under their codecast id when Recall
  *  matched their email, meetingBots.speakerOf) or whose calendar the bot
- *  attended for (recorded_people); and teammates once the
+ *  attended for (recorded_people); a teammate a desktop recording
+ *  identified (recorded_people: in the Slack huddle it announced itself in,
+ *  lib/slackHuddles.shareWithHuddle); and teammates once the
  *  creator shared it into the team. Team membership and the calls feature
  *  hold for everyone but the creator. transcripts.canReadCall and the call's
  *  chat (callChat.list) both answer through here. */
@@ -233,8 +236,12 @@ export async function canReadRoomlessCall(
     const conv = t.screen_recording.conversation_id ? await ctx.db.get(t.screen_recording.conversation_id) : null;
     return !!conv && (await canAccessConversation(ctx, userId, conv));
   }
+  // The people a meeting bot heard or attended for, and the teammates a
+  // desktop recording identified (the huddle it was announced in, a voice
+  // it named), read it while on the team with calls on.
+  const kind = parseRoomKey(t.room_key)?.kind;
   const heard =
-    parseRoomKey(t.room_key)?.kind === "meet" &&
+    (kind === "meet" || kind === "rec") &&
     ((t.participants ?? []).some((p) => String(p.id) === String(userId)) ||
       (t.recorded_people ?? []).some((id) => String(id) === String(userId)));
   if (!heard && !t.rec_shared) return false;
@@ -567,9 +574,9 @@ export async function authorizeRoomNoGrant(
 ): Promise<RoomAuthorization> {
   // Rec keys never pass here. Both questions this answers are a huddle's —
   // who may ring more people in, and who may read a ROOM's call history — and
-  // a recording answers each elsewhere: nobody can be rung into one, and its
-  // record belongs to its creator alone (transcripts.canReadCall, which
-  // settles a rec transcript before it ever calls this).
+  // a recording answers each elsewhere: nobody can be rung into one, and who
+  // reads its record is canReadCall's to say (its creator and the teammates it
+  // identified), settled before it ever calls this.
   if (isRoomlessKey(roomKey)) {
     return { ok: false, reason: "a recording is not a room" };
   }
@@ -658,8 +665,8 @@ export async function authorizeRoom(
  *  getLiveRooms, whose label redaction asks exactly this question: may this
  *  user SEE what the room is about, as opposed to walk into it?
  *
- *  This is also where a rec key gets its only answer — the transcript's
- *  creator, nobody else — so callers that need a recording (transcripts.start
+ *  This is also where a rec key gets its only answer on who may act on it —
+ *  the transcript's creator, nobody else — so callers that need a recording (transcripts.start
  *  and friends, via `authorizeRoom(..., { rec: true })`) and callers that must
  *  refuse one share a single rule. */
 export async function authorizeRoomMembership(

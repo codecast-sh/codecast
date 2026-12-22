@@ -126,6 +126,10 @@
         {
           "from": "appshim/build/CodecastAppShim",
           "to": "appshim/CodecastAppShim"
+        },
+        {
+          "from": "micwatch/build/CodecastMicUsers",
+          "to": "micwatch/CodecastMicUsers"
         }
       ]
     },

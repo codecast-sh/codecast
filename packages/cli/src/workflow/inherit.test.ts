@@ -217,8 +217,9 @@ describe("variant edits: after=, before=, skip, when=, guide=", () => {
     const changeId = () => spawnSync("bash", ["-c", `git -C ${wt} diff origin/main HEAD | git patch-id --stable | cut -d' ' -f1`], { encoding: "utf8", env: gitEnv }).stdout.trim();
     const runDir = path.join(wt, "run");
     fs.mkdirSync(runDir);
-    // The last round recorded which change it judged and on which main.
+    // The last round recorded which change it judged and on which main, and finished with a verdict.
     const judged = (head: string) => {
+      fs.writeFileSync(path.join(runDir, "local-ci.json"), JSON.stringify({ green: false, failing: [{ file: "a.test.ts" }] }));
       fs.writeFileSync(path.join(runDir, "local-ci.head"), `${head}\n`);
       fs.writeFileSync(path.join(runDir, "local-ci.main"), `${git("rev-parse", "origin/main")}\n`);
     };
