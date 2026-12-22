@@ -39,6 +39,8 @@ export type PreviewTable = {
   looks?: CellStyle[];
   lookRows?: Array<Uint16Array | null>;
   links?: Array<{ col: number; row: number; href: string }>;
+  /** Formulas the file holds no result for, which draw as blank cells; absent when there are none. */
+  uncalculated?: number;
 };
 
 export type PreviewWorkbook = { tables: PreviewTable[]; omittedSheets: number };
@@ -91,6 +93,12 @@ function holdsText(type: string | undefined, v: string | undefined, body: string
   if (type === "inlineStr") return body.includes("<is") && textOf(body) !== "";
   return v !== undefined && v !== "";
 }
+
+/**
+ * Whether a cell is a formula nobody has worked out yet: a file written by code stores it with no value until a
+ * spreadsheet app opens it. A text formula (t="str") whose stored value is empty was worked out, and is really blank.
+ */
+const isUncalculated = (type: string | undefined, v: string | undefined, body: string): boolean => !v && /<f[\s>/]/.test(body) && !(type === "str" && /<v[\s>/]/.test(body));
 
 /** The longest address a link may have (what browsers and servers commonly take); a longer one is not a link. */
 const MAX_HREF = 2083;
@@ -189,10 +197,12 @@ function readSheet(name: string, xml: string, relsXml: string | undefined, wb: {
   let cols = 0;
   /** The first row the workbook's budget had no room for; it and everything below are counted, not kept. */
   let cutRow = 0;
+  let uncalculated = 0;
   for (const { row, col, tag, body } of cellsOf(xml)) {
     const type = attr(tag, "t");
     const v = body.match(/<v>([\s\S]*?)<\/v>/)?.[1];
     const style = Number(attr(tag, "s") ?? 0);
+    if (isUncalculated(type, v, body)) uncalculated++;
     if (row > limits.rows || col > limits.cols || (cutRow && row >= cutRow)) {
       if (holdsText(type, v, body, wb.shared)) {
         rows = Math.max(rows, row);
@@ -239,7 +249,7 @@ function readSheet(name: string, xml: string, relsXml: string | undefined, wb: {
   const widths = readWidths(xml, limits.cols);
   const links = linksOf(xml, relsXml, limits, used);
   used.links += links.length;
-  return { name, grid, rows, cols, ...(frozen ? { frozen } : {}), ...(widths.length ? { widths } : {}), ...(looks.length ? { looks, lookRows } : {}), ...(links.length ? { links } : {}) };
+  return { name, grid, rows, cols, ...(frozen ? { frozen } : {}), ...(widths.length ? { widths } : {}), ...(looks.length ? { looks, lookRows } : {}), ...(links.length ? { links } : {}), ...(uncalculated ? { uncalculated } : {}) };
 }
 
 /**

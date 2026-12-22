@@ -80,6 +80,7 @@ export const commonZhCN: Record<string, string> = {
   "Showing {shown} of {total} rows": "显示 {total} 行中的 {shown} 行",
   "Showing {shown} of {total} columns": "显示 {total} 列中的 {shown} 列",
   "{count, plural, one {# more sheet not shown} other {# more sheets not shown}}": "{count, plural, other {另有 # 个工作表未显示}}",
+  "{count, plural, one {# formula has no saved result} other {# formulas have no saved results}}": "{count, plural, other {# 个公式没有已保存的结果}}",
   "Took too long to open": "打开超时",
   "Couldn't download. Try again": "无法下载，请重试",
   "Download": "下载",

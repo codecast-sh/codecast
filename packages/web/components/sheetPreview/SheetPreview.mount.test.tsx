@@ -315,3 +315,20 @@ test("a cut-off sheet carries the caller's way to the whole file beside what it 
   mount(<SheetPreview url="https://example.com/a.xlsx" name="a.xlsx" actions={<button id="whole">Download</button>} />);
   expect(document.getElementById("whole")).toBeNull();
 });
+
+test("formulas without a saved result are counted beside Download, and a sheet of nothing else is not called empty", () => {
+  const show = (over: Partial<SheetPreviewTab>) => {
+    data = { tabs: [tab(over)], omittedSheets: 0 };
+    mount(<SheetPreview url="https://example.com/a.xlsx" name="a.xlsx" actions={<button id="whole">Download</button>} />);
+    return document.getElementById("root")!.textContent ?? "";
+  };
+  expect(show({ uncalculated: 1 })).toContain("1 formula has no saved result");
+  expect(document.getElementById("whole")).not.toBeNull();
+  const none = { rows: [], totalRows: 0, totalCols: 0 };
+  const only = show({ ...none, uncalculated: 2 });
+  expect(only).not.toContain("Empty sheet");
+  // Said once, where the grid would be, with Download under it.
+  expect(only.split("2 formulas have no saved results").length).toBe(2);
+  expect(document.getElementById("whole")).not.toBeNull();
+  expect(show(none)).toBe("Empty sheet");
+});
