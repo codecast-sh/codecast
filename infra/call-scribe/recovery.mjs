@@ -2,15 +2,18 @@ import { setTimeout as delay } from "node:timers/promises";
 
 // The queue waits for the same sequence number to settle. A response lost
 // after a successful save is safe because the backend rejects duplicate seqs.
-export async function sendTurn(send, closed, wait = delay) {
-  const delays = [400, 1200];
-  for (let attempt = 0; ; attempt++) {
-    if (closed()) return;
+export async function sendTurn(send, closed, wait = delay, now = () => performance.now()) {
+  const deadline = now() + 60_000;
+  let backoff = 400;
+  while (!closed()) {
     try {
       return await send();
     } catch (error) {
-      if (attempt === delays.length) throw error;
-      await wait(delays[attempt]);
+      const remaining = deadline - now();
+      if (remaining <= 0) throw error;
+      await wait(Math.min(backoff, remaining));
+      if (now() >= deadline) throw error;
+      backoff = Math.min(5000, backoff * 2);
     }
   }
 }

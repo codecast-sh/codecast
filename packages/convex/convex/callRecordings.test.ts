@@ -1,9 +1,15 @@
-// Exercise recording and transcription against fake LiveKit and R2 services.
-import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { convexTest } from "convex-test";
+// The recording backend driven end to end through convex-test, against a fake
+// LiveKit (Twirp over fetch) and a fake R2 (presigned DELETE, HEAD and list).
+// What it pins: who may press, stop, read and delete; that a press in a room
+// with no call record makes one; the exact egress requests (private bucket,
+// the row's key, a screen at its own size, a live frame); how LiveKit's
+// answers land on the rows; that the room is told every time recording
+// starts or stops, whoever or whatever stopped it; that nothing LiveKit films
+// goes untracked (a late answer, a lost answer, an egress with no row); and
+// that the files a reader gets line up with the transcript's clock.
+import { beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { anyApi } from "convex/server";
-import { CALL_RECORDING_STATUSES, CALL_RECORDING_URL_WINDOW_MS, callRecordingUrlWindow, dmRoomKey, guestIdentity, isRecordingFilming, locateCallMoment, recordingStoppedItselfWords } from "@codecast/shared/contracts";
-import schema from "./schema";
+import { CALL_RECORDING_STATUSES, CALL_RECORDING_URL_WINDOW_MS, callRecordingUrlWindow, guestIdentity, isRecordingFilming, locateCallMoment, recordingStoppedItselfWords } from "@codecast/shared/contracts";
 import { hashToken } from "./apiTokens";
 import { sha256Hex } from "./lib/hash";
 import { mayWatchLive, ORPHAN_OBJECT_GRACE_MS, orphanedRecordingObjects, walkAccountedRecordingObjects, roomRecordingEnd, sharedCallVideoKey, signForCli, signingMoment, SIGNING_LEAD_MS, startFailure } from "./callRecordings";
@@ -11,8 +17,7 @@ import { LivekitApiError } from "./lib/livekitServer";
 import { stableSigningWindow } from "./lib/r2";
 import { claimShareToken } from "./publicShare";
 import { roomNotice } from "./callGuests";
-import { handleScribe } from "./callScribe";
-import { ENV, fakeWorld, NS, scribeRequest as request, mockScribeAsr } from "./callRecordings.testkit";
+import { ENV, NS, TOKEN, setupRecordingTests, settle, quietLoops } from "./callRecordings.testkit";
 import { EGRESS_BEGIN_TIMEOUT_MS, EGRESS_FINISHING_SAVE_TIMEOUT_MS, EGRESS_SAVE_TIMEOUT_MS, EGRESS_UNREACHABLE_FAIL_MS, filmedSpan, restampRunShare, roomRecordingState } from "./lib/callRecordingRuns";
 
 // The first test pays for loading the calls module graph.
@@ -20,94 +25,11 @@ setDefaultTimeout(60_000);
 
 const api = anyApi as any;
 const internal = anyApi as any;
-const TOKEN = "r".repeat(64);
 const GUEST_SECRET = "s".repeat(32);
 
-const modules = {
-  "./_generated/server.ts": () => import("./_generated/server"),
-  "./syncOutbox.ts": () => import("./syncOutbox"),
-  "./callRecordings.ts": () => import("./callRecordings"),
-  "./callRecordingStart.ts": () => import("./callRecordingStart"),
-  "./vendorCoverage.ts": () => import("./vendorCoverage"),
-  "./callStage.ts": () => import("./callStage"),
-  "./liveSearch.ts": () => import("./liveSearch"),
-  "./callScribe.ts": () => import("./callScribe"),
-  "./calls.ts": () => import("./calls"),
-  "./callGuests.ts": () => import("./callGuests"),
-  "./transcripts.ts": () => import("./transcripts"),
-  "./callChat.ts": () => import("./callChat"),
-  "./publicShare.ts": () => import("./publicShare"),
-  "./dispatch.ts": () => import("./dispatch"),
-  "./teamFeatures.ts": () => import("./teamFeatures"),
-  "./orgRoles.ts": () => import("./orgRoles"),
-};
-
-const saved: Record<string, string | undefined> = {};
-const recordingEnv = { ...ENV, CALL_SCRIBE_SECRET: "", OPENAI_API_KEY: "" };
-let world: ReturnType<typeof fakeWorld>;
-// Every backend a test made. A run's loop keeps its own clock, and fetch is
-// global: a loop left alive would look at the NEXT test's fake LiveKit (the
-// room keys repeat, since convex-test ids do). So each test's loops retire
-// when it ends.
-const backends: any[] = [];
-beforeEach(() => {
-  for (const [k, v] of Object.entries(recordingEnv)) {
-    saved[k] = process.env[k];
-    process.env[k] = v;
-  }
-  world = fakeWorld();
-});
-afterEach(async () => {
-  for (const t of backends.splice(0)) {
-    // Whatever the test left in flight (a start a last press scheduled)
-    // finishes against this test's world, then its loops retire.
-    await settle(t);
-    await quietLoops(t);
-  }
-  world.restore();
-  for (const k of Object.keys(recordingEnv)) {
-    if (saved[k] === undefined) delete process.env[k];
-    else process.env[k] = saved[k];
-  }
-});
-
-// ── A team, a room, two people in it, one outsider ────────────────────────
-
-async function seed() {
-  const t = convexTest(schema, modules);
-  backends.push(t);
-  const now = Date.now();
-  const ids = await t.run(async (ctx) => {
-    const team = await ctx.db.insert("teams", { name: "T", created_at: now, invite_code: "x", features: { calls: true } } as any);
-    const other = await ctx.db.insert("teams", { name: "O", created_at: now, invite_code: "y", features: { calls: true } } as any);
-    const ana = await ctx.db.insert("users", { name: "Ana", email: "ana@example.com" } as any);
-    const ben = await ctx.db.insert("users", { name: "Ben" } as any);
-    const cat = await ctx.db.insert("users", { name: "Cat" } as any);
-    for (const u of [ana, ben]) await ctx.db.insert("team_memberships", { user_id: u, team_id: team, role: "member", joined_at: now } as any);
-    await ctx.db.insert("team_memberships", { user_id: cat, team_id: other, role: "member", joined_at: now } as any);
-    await ctx.db.insert("api_tokens", { user_id: ben, token_hash: await hashToken(TOKEN), name: "cli", created_at: now, last_used_at: now } as any);
-    const room = dmRoomKey(String(ana), String(ben));
-    for (const [u, name] of [[ana, "Ana"], [ben, "Ben"]] as const) {
-      await ctx.db.insert("call_members", { room_key: room, team_id: team, user_id: u, user_name: name, joined_at: now, last_seen: now, muted: false, camera: false, sharing: false } as any);
-    }
-    return { team, ana, ben, cat, room };
-  });
-  const as = (u: string) => t.withIdentity({ subject: `${u}|test` });
-  return { t, ...ids, as };
-}
-
-/** Let what was just scheduled at 0 run (startRun, stopEgresses, deletes). */
-async function settle(t: any) {
-  await new Promise((r) => setTimeout(r, 30));
-  await t.finishInProgressScheduledFunctions();
-}
-
-/** Retire every run's own loop, so a test drives each look by hand and a
- *  loop firing on its own clock mid-test cannot race it. */
-const quietLoops = (t: any) =>
-  t.run(async (ctx: any) => {
-    for (const l of await ctx.db.query("call_recording_loops").collect()) await ctx.db.patch(l._id, { gen: -1 });
-  });
+const { seed, world: recordingWorld } = setupRecordingTests();
+let world: ReturnType<typeof recordingWorld>;
+beforeEach(() => { world = recordingWorld(); });
 
 const rows = (t: any) => t.run(async (ctx: any) => await ctx.db.query("call_recordings").collect());
 const eventRows = (t: any) => t.run(async (ctx: any) => (await ctx.db.query("call_chat_messages").collect()).filter((r: any) => r.event));
@@ -174,66 +96,6 @@ describe("pressing Record", () => {
     const again = await as(String(ana)).mutation(api.callRecordings.startRecording, { room_key: room });
     expect(again).toEqual({ recording_id: res.recording_id, transcript_id: res.transcript_id, existing: true });
     expect(await events(t)).toEqual(["record_on"]);
-  });
-
-  test("a deliberate join without recording starts the worker and expires back to clients", async () => {
-    const { t, ana, ben, room, as } = await seed();
-    const original = globalThis.fetch;
-    try {
-      process.env.CALL_SCRIBE_SECRET = "test";
-      process.env.OPENAI_API_KEY = "test";
-      await as(String(ben)).mutation(api.calls.joinRoom, { room_key: room, deliberate: true, languages: ["en"] });
-      const ctx = { runQuery: t.query.bind(t), runMutation: t.mutation.bind(t) } as any;
-      expect((await handleScribe(ctx, request("wrong"))).status).toBe(401);
-      const [job] = await (await handleScribe(ctx, request("test"))).json();
-      expect(JSON.parse(Buffer.from(job.token.split(".")[1], "base64url").toString()).video)
-        .toMatchObject({ hidden: true, room, canPublish: false, canSubscribe: true });
-      const turn = { job: job.job, speaker: String(ana), seq: 1, start: 10 };
-      const requests = mockScribeAsr(original);
-      expect(await (await handleScribe(ctx, request("test", turn))).json()).toBe(true);
-      expect(await (await handleScribe(ctx, request("test", turn))).json()).toBe(false);
-      expect(requests()).toEqual(["en"]);
-      const sync = (ms: number) => t.mutation(internal.callScribe.sync, { worker: "worker", connected: [job.job], failed: [], quiet: [{ job: job.job, ms }] });
-      await sync(500);
-      expect(await t.run(ctx => ctx.db.get(job.job))).not.toHaveProperty("flushed_at");
-      await sync(3000);
-      expect(await t.run(ctx => ctx.db.get(job.job))).toHaveProperty("flushed_at");
-      expect(await t.run(ctx => ctx.db.query("transcript_segments").collect()))
-        .toMatchObject([{ speaker_name: "Ana", t0: 110, t1: 910 }]);
-      await t.run(ctx => ctx.db.patch(job.job, { expires: Date.now() - 1 }));
-      await t.mutation(internal.callScribe.expire, { job: job.job });
-      expect(await as(String(ana)).mutation(api.transcripts.start, { room_key: room, auto: true })).toMatchObject({ role: "scribe" });
-    } finally {
-      globalThis.fetch = original;
-    }
-  });
-
-  test("a recorded huddle gets words without a client asking to scribe", async () => {
-    const { t, ana, ben, room, as } = await seed();
-    world.setParticipants([{ identity: String(ana), name: "Ana", tracks: [] }]);
-    process.env.CALL_SCRIBE_SECRET = "test";
-    process.env.OPENAI_API_KEY = "test";
-    const { transcript_id } = await as(String(ana)).mutation(api.callRecordings.startRecording, { room_key: room });
-    const poll = { worker: "first", connected: [], failed: [] };
-    const [job] = await t.mutation(internal.callScribe.sync, poll);
-    expect(job.room).toBe(room);
-    expect(await t.mutation(internal.callScribe.sync, { ...poll, worker: "second" })).toEqual([]);
-    expect(await as(String(ben)).mutation(api.transcripts.start, { room_key: room, auto: true })).toMatchObject({ role: "observer" });
-    const turn = { worker: poll.worker, job: job.job, speaker: String(ben), seq: 1 };
-    expect(await t.query(internal.callScribe.checkTurn, turn)).toMatchObject({ id: transcript_id });
-    const batch = { ...turn, start: 20, lines: [{ t0: 10, t1: 700, text: "Hello" }] };
-    expect(await t.mutation(internal.callScribe.save, batch)).toBe(true);
-    expect(await t.mutation(internal.callScribe.save, batch)).toBe(false);
-    const lines = await t.run(ctx => ctx.db.query("transcript_segments").collect());
-    expect(lines).toMatchObject([{ speaker_name: "Ben", t0: 30, t1: 720, text: "Hello" }]);
-    await as(String(ana)).mutation(api.calls.setRoomTranscribeOff, { room_key: room, off: true });
-    expect(await t.mutation(internal.callScribe.save, { ...batch, seq: 2 })).toBe(false);
-    expect(await t.mutation(internal.callScribe.sync, poll)).toEqual([]);
-    await as(String(ana)).mutation(api.calls.setRoomTranscribeOff, { room_key: room, off: false });
-    const [next] = await t.mutation(internal.callScribe.sync, poll);
-    expect(next.job).not.toBe(job.job);
-    await t.mutation(internal.callScribe.sync, { ...poll, failed: [next.job] });
-    expect(await as(String(ben)).mutation(api.transcripts.start, { room_key: room, auto: true })).toMatchObject({ transcript_id, role: "scribe" });
   });
 
   test("a record the press made has no scribe: the first client that asks writes the words, whoever pressed", async () => {
