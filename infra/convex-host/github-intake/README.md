@@ -31,11 +31,11 @@ Needs SSH to `convex-prod` with sudo. Nothing in Cloudflare, AWS or the GitHub A
    ```bash
    cd /srv/convex-github-intake
    sudo install -d -o 1000 -g 1000 spool
-   # The backend's own value, never printed. The logtail container has the Convex CLI and the admin key.
-   sudo sh -c 'umask 077; printf "GITHUB_APP_WEBHOOK_SECRET=%s\n" "$(docker exec convex-logtail-logtail-1 convex env get GITHUB_APP_WEBHOOK_SECRET)" > .env; wc -c .env'
+   # The backend's own secret, never printed. Stops unless exactly 64 characters arrive.
+   sudo sh -c 'umask 077; docker exec -i convex-logtail-logtail-1 node --input-type=module - < read-secret.mjs > .env.new && [ "$(wc -c < .env.new)" -eq 91 ] && mv .env.new .env && echo "secret in place" || { rm -f .env.new; echo "STOP: no secret written"; exit 1; }'
    sudo docker compose up -d --build
    ```
-   `wc` must show more than 27 bytes.
+   Go on only after `secret in place`.
 3. **Prove the way to the backend** with a signed `ping`, which the backend ignores:
    ```bash
    sudo docker compose exec -T intake node -e '
