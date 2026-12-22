@@ -224,6 +224,20 @@ describe("the transcript gate and the sync ledger", () => {
     expect(getSyncRecord(file)?.lastSyncedAt).toBe(was);
   });
 
+  test("a file gated again as it grows gives back the time of the first gate's ledger, not the one the first gate wrote", () => {
+    const file = transcript("again", "a\n");
+    setPosition(file, 2);
+    const was = Date.now() - 60_000;
+    updateSyncRecord(file, { lastSyncedAt: was, lastSyncedPosition: 2 });
+    applyServerTombstones({ deleted: [{ session_id: "again" }] });
+    gateDeletedTranscript("again", file);
+    fs.appendFileSync(file, "more work\n");
+    gateDeletedTranscript("again", file);
+    applyServerTombstones({ deleted: [] });
+    expect(getSyncRecord(file)?.lastSyncedAt).toBe(was);
+    expect(getSyncRecord(file)?.lastSyncedPosition).toBe(getPosition(file));
+  });
+
   test("a sync that wrote the ledger since the gate did is left alone when the entry goes", () => {
     const file = transcript("synced", "a\n");
     applyServerTombstones({ deleted: [{ session_id: "synced" }] });

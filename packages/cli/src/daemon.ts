@@ -12436,7 +12436,7 @@ export async function cwdMatchCandidates(
   jsonlPath: string,
   projectCwd: string,
   read: { psLines: () => Promise<string[]>; cwds: (pids: number[]) => Promise<Map<number, string | null>>; claimedElsewhere: (pid: number) => boolean },
-): Promise<{ candidates: Array<{ pid: number; tty: string }>; unclaimed: Array<{ pid: number; tty: string }> }> {
+): Promise<{ candidates: Array<{ pid: number; tty: string; byFolder: true }>; unclaimed: Array<{ pid: number; tty: string; byFolder: true }> }> {
   if (isSubagentTranscriptPath(jsonlPath)) return { candidates: [], unclaimed: [] };
   const agents: Array<{ pid: number; tty: string }> = [];
   for (const line of await read.psLines()) {
@@ -12450,7 +12450,7 @@ export async function cwdMatchCandidates(
   const cwds = await read.cwds(agents.map((a) => a.pid));
   const candidates = agents
     .filter(({ pid }) => { const cwd = cwds.get(pid); return !!cwd && (cwd === projectCwd || cwd.startsWith(projectCwd + "/")); })
-    .map(({ pid, tty }) => ({ pid, tty: normalizeTty(tty) }));
+    .map(({ pid, tty }) => ({ pid, tty: normalizeTty(tty), byFolder: true as const })); // a process found by its folder is a guess, and carries that on
   return { candidates, unclaimed: candidates.filter((c) => !read.claimedElsewhere(c.pid)) };
 }
 
@@ -15816,14 +15816,14 @@ async function findSessionProcessImpl(sessionId: string, agentType: AgentClientI
             });
 
             if (unclaimed.length === 1) {
-              const result = { pid: unclaimed[0].pid, tty: unclaimed[0].tty, sessionId, byFolder: true };
+              const result = { ...unclaimed[0], sessionId };
               cacheSessionProcess(sessionId, result);
               log(`Found session ${shortId(sessionId)} via CWD match: pid=${unclaimed[0].pid}, cwd=${projectCwd}`);
               return result;
             } else if (unclaimed.length > 1) {
               // Disambiguate using JSONL birth time vs process start time
               const jsonlBirthMs = jsonlStat.birthtimeMs;
-              let bestCandidate: { pid: number; tty: string } | null = null;
+              let bestCandidate: (typeof unclaimed)[number] | null = null;
               let bestDelta = Infinity;
 
               for (const c of unclaimed) {
@@ -15839,7 +15839,7 @@ async function findSessionProcessImpl(sessionId: string, agentType: AgentClientI
               }
 
               if (bestCandidate && bestDelta < 300_000) {
-                const result = { pid: bestCandidate.pid, tty: bestCandidate.tty, sessionId, byFolder: true };
+                const result = { ...bestCandidate, sessionId };
                 cacheSessionProcess(sessionId, result);
                 log(`Found session ${shortId(sessionId)} via CWD+timing match: pid=${bestCandidate.pid}, delta=${Math.round(bestDelta / 1000)}s`);
                 return result;

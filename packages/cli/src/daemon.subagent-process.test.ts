@@ -63,6 +63,13 @@ describe("Strategy C: the cwd match", () => {
     expect(calls).toEqual({ ps: 1, cwds: 1 });
   });
 
+  test("every process it finds carries the mark that its match is a guess by folder, which the link of a started session never counts as proof", async () => {
+    const { read } = fakeProcessTable();
+    const { candidates, unclaimed } = await cwdMatchCandidates(parentTranscript, projectCwd, read);
+    expect(candidates).toEqual([expect.objectContaining({ pid: PARENT_PID, byFolder: true })]);
+    expect(unclaimed).toEqual([expect.objectContaining({ pid: PARENT_PID, byFolder: true })]);
+  });
+
   test("a process another session already holds is a candidate but not unclaimed", async () => {
     const { read } = fakeProcessTable();
     const { candidates, unclaimed } = await cwdMatchCandidates(parentTranscript, projectCwd, { ...read, claimedElsewhere: (pid) => pid === PARENT_PID });
