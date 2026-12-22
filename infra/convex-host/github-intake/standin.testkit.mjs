@@ -97,3 +97,8 @@ export async function until(check, what, ms = 15_000) {
     await new Promise((done) => setTimeout(done, 20));
   }
 }
+
+/** Caddyfile.new without its two intake parts: the Caddyfile the host runs until the switch. */
+export const withoutIntake = (config) => config
+  .replace(/\t# GitHub App webhooks go to[\s\S]*?(?=\t@http_actions)/, "")
+  .replace(/\n# The hop to the webhook intake[\s\S]*$/, "");
