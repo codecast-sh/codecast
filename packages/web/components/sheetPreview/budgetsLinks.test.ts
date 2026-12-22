@@ -36,6 +36,22 @@ describe("link addresses", () => {
   });
 });
 
+describe("relationships", () => {
+  test("a link finds its address among relationships nothing names, which are not kept", async () => {
+    const rels = Array.from({ length: 200_000 }, (_, i) => `<Relationship Id="r${i}" Type="hyperlink" Target="https://example.com/${i}" TargetMode="External"/>`).join("");
+    const xml = `<sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData><hyperlinks><hyperlink ref="B2" r:id="r150000"/><hyperlink ref="C3" r:id="nope"/></hyperlinks>`;
+    const { tables } = await readXlsxPreview(workbookOf([{ name: "S", xml, rels }]), limits);
+    expect(tables[0].links).toEqual([{ col: 2, row: 2, href: "https://example.com/150000" }]);
+  });
+
+  test("a workbook's sheets find their parts among relationships nothing names", async () => {
+    const rels = Array.from({ length: 50_000 }, (_, i) => `<Relationship Id="x${i}" Target="worksheets/x${i}.xml"/>`).join("");
+    const parts = { "xl/_rels/workbook.xml.rels": `<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/>${rels}</Relationships>` };
+    const { tables } = await readXlsxPreview(workbookOf([{ name: "S", xml: '<sheetData><row r="1"><c r="A1"><v>7</v></c></row></sheetData>' }], { parts }), limits);
+    expect(tables[0].grid).toEqual([["7"]]);
+  });
+});
+
 describe("style tables", () => {
   const numFmts = (n: number, code: string) => Array.from({ length: n }, (_, i) => `<numFmt numFmtId="${200 + i}" formatCode="${code}"/>`).join("");
   const xfs = (n: number) => Array.from({ length: n }, (_, i) => `<xf numFmtId="${200 + i}" fontId="1"/>`).join("");

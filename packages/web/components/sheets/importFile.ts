@@ -2,7 +2,7 @@
 // text, or an Excel workbook (.xlsx, one table per worksheet, with formulas,
 // shared strings and date formats). No dependency: an .xlsx is a zip of XML,
 // read here with the browser's DecompressionStream.
-import { parseRectA1, parseTable, serialToDate, shiftFormula, type CellStyle, type CondRule, type ImportTable, type PaletteColor, type Rect } from "@codecast/shared/artifacts/sheets";
+import { detectSeparator, parseDelimited, parseRectA1, serialToDate, shiftFormula, type CellStyle, type CondRule, type ImportTable, type PaletteColor, type Rect } from "@codecast/shared/artifacts/sheets";
 import { PALETTE_HEX } from "./paletteHex";
 
 export type ImportedTable = ImportTable;
@@ -26,7 +26,11 @@ export async function readSheetFile(file: File): Promise<ImportedTable[]> {
     return tables.length === 1 && /^(sheet|feuil|tabelle|hoja)\s*\d+$/i.test(tables[0].name) ? [{ ...tables[0], name: base }] : tables;
   }
   if (/\.xls$/i.test(file.name)) throw new Error("Old .xls files can't be read. Save it as .xlsx or .csv");
-  return [{ name: base, grid: parseTable(await file.text()).slice(0, MAX_ROWS).map((row) => row.map(keepAsText)) }];
+  // Only the rows and columns a sheet has are kept; the rest of the text is read past, not stored.
+  const text = await file.text();
+  const { sep, start } = detectSeparator(text);
+  const grid = parseDelimited(start ? text.slice(start) : text, sep, { rows: MAX_ROWS, cols: SHEET_MAX_COLS });
+  return [{ name: base, grid: grid.map((row) => row.map(keepAsText)) }];
 }
 
 /**
@@ -178,8 +182,43 @@ export const attr = (tag: string, name: string) => {
   if (!re) ATTR_RE.set(name, (re = new RegExp(`\\s${name}="([^"]*)"`)));
   return tag.match(re)?.[1];
 };
-/** All text runs of a string item (<si>), joined: rich text keeps its words. */
-export const textOf = (xml: string) => [...xml.replace(/<rPh[\s\S]*?<\/rPh>/g, "").matchAll(/<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/g)].map((m) => unescape(m[1])).join("");
+/**
+ * What a file may list before it is refused. A tag can repeat millions of times in a few kilobytes, so
+ * each list is read as it goes and ends at its count: Excel allows 65,490 cell formats and a cell holds
+ * 32,767 characters. A count past one of these is refused with the import's own error, never cut short,
+ * because a list cut short would give a cell another cell's string or format.
+ */
+const LIMIT = { sharedStrings: 1_000_000, formats: 65_490, sheets: 1_000, items: 100_000, arrays: 10_000, styledCells: 2_000_000, gridSlots: 10_000_000, cellText: 32_767, textRuns: 100_000 } as const;
+
+const tooMany = (what: string) => new SheetFileError(`This workbook has more ${what} than a sheet can hold`, "too-large");
+
+/** The matches of a global pattern in a part, as a list that ends at `max` and refuses a file that goes past it. */
+function listOf<T>(xml: string, re: RegExp, max: number, what: string, pick: (m: RegExpMatchArray) => T): T[] {
+  const out: T[] = [];
+  for (const m of xml.matchAll(re)) {
+    if (out.length >= max) throw tooMany(what);
+    out.push(pick(m));
+  }
+  return out;
+}
+
+/** All text runs of a string item (<si>), joined: rich text keeps its words. Reads at most a cell's worth of characters and runs. */
+export function textOf(xml: string, max: number = LIMIT.cellText): string {
+  const open = /<(rPh|t)(?:\s[^<>]*)?>/g;
+  let out = "";
+  let runs = 0;
+  for (let m = open.exec(xml); m; m = open.exec(xml)) {
+    // A phonetic guide is skipped whole, and a tag that never closes ends the text.
+    const end = xml.indexOf(m[1] === "t" ? "</t>" : "</rPh>", open.lastIndex);
+    if (end < 0) break;
+    if (m[1] === "t") {
+      out += unescape(xml.slice(open.lastIndex, end));
+      if (out.length >= max || ++runs >= LIMIT.textRuns) break;
+    }
+    open.lastIndex = end;
+  }
+  return out.length > max ? out.slice(0, max) : out;
+}
 
 /** Built-in Excel number formats: dates (14 to 22, 45 to 47), percents (9, 10), currency (5 to 8, 44). */
 const DATE_FMT_IDS = new Set([14, 15, 16, 17]);
@@ -230,7 +269,7 @@ export function snapColor(argb: string | undefined, as: "fill" | "text"): Palett
 
 /** How each cell style looks: bold, italic, underline, colors snapped to the sheet's palette, alignment and wrap. */
 function styleLooks(stylesXml: string, xfs: string[]): Map<number, CellStyle> {
-  const section = (tag: string) => [...(stylesXml.match(new RegExp(`<${tag}s[^>]*>([\\s\\S]*?)</${tag}s>`))?.[1] ?? "").matchAll(new RegExp(`<${tag}(?:\\s[^>]*)?(?:/>|>[\\s\\S]*?</${tag}>)`, "g"))].map((m) => m[0]);
+  const section = (tag: string) => listOf(stylesXml.match(new RegExp(`<${tag}s[^>]*>([\\s\\S]*?)</${tag}s>`))?.[1] ?? "", new RegExp(`<${tag}(?:\\s[^>]*)?(?:/>|>[\\s\\S]*?</${tag}>)`, "g"), LIMIT.formats, `${tag}s`, (m) => m[0]);
   const fonts = section("font");
   const fills = section("fill");
   const borders = section("border");
@@ -283,8 +322,12 @@ function styleKinds(stylesXml: string | undefined): Styles {
   if (!stylesXml) return out;
   const custom = new Map<number, string>();
   // A code past Excel's 255 characters (a tag past what 255 escaped ones fill) is never read, so it is never kept.
-  for (const m of stylesXml.matchAll(/<numFmt\s[^>]*>/g)) if (m[0].length <= 2048) custom.set(Number(attr(m[0], "numFmtId")), unescape(attr(m[0], "formatCode") ?? ""));
-  const xfList = [...(stylesXml.match(/<cellXfs[^>]*>([\s\S]*?)<\/cellXfs>/)?.[1] ?? "").matchAll(/<xf(?:\s[^>]*?)?(?:\/>|>[\s\S]*?<\/xf>)/g)].map((m) => m[0]);
+  listOf(stylesXml, /<numFmt\s[^>]*>/g, LIMIT.formats, "number formats", (m) => {
+    if (m[0].length > 2048) return;
+    const code = unescape(attr(m[0], "formatCode") ?? "");
+    if (code.length <= 255) custom.set(Number(attr(m[0], "numFmtId")), code);
+  });
+  const xfList = listOf(stylesXml.match(/<cellXfs[^>]*>([\s\S]*?)<\/cellXfs>/)?.[1] ?? "", /<xf(?:\s[^>]*?)?(?:\/>|>[\s\S]*?<\/xf>)/g, LIMIT.formats, "cell formats", (m) => m[0]);
   out.looks = styleLooks(stylesXml, xfList);
   xfList.forEach((xf, i) => {
     const id = Number(attr(xf, "numFmtId") ?? 0);
@@ -336,11 +379,18 @@ function styleKinds(stylesXml: string | undefined): Styles {
 /** Each conditional style (dxf) as a palette color: its fill, else its text color (textOnly). */
 function dxfLooks(stylesXml: string | undefined): Array<{ color?: PaletteColor; textOnly: boolean }> {
   const block = stylesXml?.match(/<dxfs[^>]*>([\s\S]*?)<\/dxfs>/)?.[1] ?? "";
-  return [...block.matchAll(/<dxf>([\s\S]*?)<\/dxf>/g)].map((m) => {
+  return listOf(block, /<dxf>([\s\S]*?)<\/dxf>/g, LIMIT.formats, "conditional styles", (m) => {
     const fill = snapColor(attr(m[1].match(/<bgColor\s[^>]*>/)?.[0] ?? "", "rgb"), "fill");
     if (fill) return { color: fill, textOnly: false };
     return { color: snapColor(attr(m[1].match(/<font>[\s\S]*?<color\s[^>]*>/)?.[0].match(/<color\s[^>]*>/)?.[0] ?? "", "rgb"), "text"), textOnly: true };
   });
+}
+
+/** The rgb of the last <color> in a color scale, read without keeping the others. */
+function lastColor(body: string): string | undefined {
+  let last: string | undefined;
+  for (const c of body.matchAll(/<color\s([^>]*)>/g)) last = attr(` ${c[1]}`, "rgb");
+  return last;
 }
 
 /** A sheet's conditional formatting as the sheet's own rules, the ones it can show (cell comparisons, text, blanks, formulas, color scales). */
@@ -354,11 +404,20 @@ function condsOf(xml: string, dxfs: Array<{ color?: PaletteColor; textOnly: bool
     return Number.isFinite(Number(t)) && t !== "" ? Number(t) : t;
   };
   for (const block of xml.matchAll(/<conditionalFormatting\s([^>]*)>([\s\S]*?)<\/conditionalFormatting>/g)) {
-    const rects = (attr(` ${block[1]}`, "sqref") ?? "").split(/\s+/).map(parseRectA1).filter((r): r is Rect => !!r);
-    const rules = [...block[2].matchAll(/<cfRule\s([^>]*)>([\s\S]*?)<\/cfRule>/g)].map((r) => {
+    const rects: Rect[] = [];
+    for (const part of (attr(` ${block[1]}`, "sqref") ?? "").matchAll(/\S+/g)) {
+      const rect = parseRectA1(part[0]);
+      if (!rect) continue;
+      if (rects.length >= LIMIT.items) throw tooMany("conditional formats");
+      rects.push(rect);
+    }
+    const rules = listOf(block[2], /<cfRule\s([^>]*)>([\s\S]*?)<\/cfRule>/g, LIMIT.items, "conditional formats", (r) => {
       const head = ` ${r[1]}`;
       const look = dxfs[Number(attr(head, "dxfId") ?? -1)];
-      return { type: attr(head, "type"), op: attr(head, "operator"), text: attr(head, "text"), formulas: [...r[2].matchAll(/<formula>([\s\S]*?)<\/formula>/g)].map((f) => f[1]), body: r[2], look };
+      // Only the first two formulas of a rule mean anything (between has two).
+      const formulas: string[] = [];
+      for (const f of r[2].matchAll(/<formula>([\s\S]*?)<\/formula>/g)) if (formulas.push(f[1]) === 2) break;
+      return { type: attr(head, "type"), op: attr(head, "operator"), text: attr(head, "text"), formulas, body: r[2], look };
     });
     const found: Array<{ rule: CondRule; value?: string | number; color?: string }> = [];
     // Green text above 0 and red text below 0 is the sheet's gains-and-losses rule.
@@ -374,10 +433,15 @@ function condsOf(xml: string, dxfs: Array<{ color?: PaletteColor; textOnly: bool
       else if (r.type === "containsText" && r.text !== undefined) found.push({ rule: "contains", value: unescape(r.text), color });
       else if (r.type === "containsBlanks") found.push({ rule: "empty", color });
       else if (r.type === "notContainsBlanks") found.push({ rule: "filled", color });
-      else if (r.type === "colorScale") found.push({ rule: "scale", color: snapColor([...r.body.matchAll(/<color\s([^>]*)>/g)].map((c) => attr(` ${c[1]}`, "rgb")).pop(), "text") });
+      else if (r.type === "colorScale") found.push({ rule: "scale", color: snapColor(lastColor(r.body), "text") });
       else if (r.type === "expression" && r.formulas[0]) found.push({ rule: "formula", value: `=${unescape(r.formulas[0]).replace(/_xlfn\.(?:_xlws\.)?/gi, "")}`, color });
     }
-    for (const rect of rects) for (const f of found) out.push({ rect, ...f });
+    for (const rect of rects) {
+      for (const f of found) {
+        if (out.length >= LIMIT.items) throw tooMany("conditional formats");
+        out.push({ rect, ...f });
+      }
+    }
   }
   return out;
 }
@@ -401,11 +465,13 @@ export type OpenedWorkbook = {
   stylesXml: string | undefined;
   /** Every <sheet> the workbook lists, in order, with the part it points to. */
   sheets: Array<{ name: string; part: string; hidden: boolean }>;
+  /** Sheets past the first 1,000 listed, hidden or not: counted, never stored. */
+  moreSheets: number;
 };
 
 /** The strings of a sharedStrings part. A self-closed <si/> is an empty string, and still takes its place in the list. */
 function sharedStringsOf(xml: string): string[] {
-  return [...xml.matchAll(/<si(?:\s[^>\/]*)?(?:\/>|>([\s\S]*?)<\/si>)/g)].map((m) => textOf(m[1] ?? ""));
+  return listOf(xml, /<si(?:\s[^>\/]*)?(?:\/>|>([\s\S]*?)<\/si>)/g, LIMIT.sharedStrings, "shared strings", (m) => textOf(m[1] ?? ""));
 }
 
 export async function openWorkbook(bytes: Uint8Array, limits: ZipLimits, want?: (name: string) => boolean): Promise<OpenedWorkbook> {
@@ -417,16 +483,24 @@ export async function openWorkbook(bytes: Uint8Array, limits: ZipLimits, want?: 
   const wb = text("xl/workbook.xml");
   if (!wb) throw new SheetFileError("This file isn't a valid .xlsx", "invalid");
   const stylesXml = text("xl/styles.xml");
-  // Sheet name -> part path, through the workbook's relationships.
+  // The sheets the workbook lists, up to a count; the rest are counted and not stored.
+  const listed: Array<{ name: string; id: string; hidden: boolean }> = [];
+  let moreSheets = 0;
+  for (const m of wb.matchAll(/<sheet\s[^>]*>/g)) {
+    const hidden = /\sstate="(?:hidden|veryHidden)"/.test(m[0]);
+    if (listed.length < LIMIT.sheets) listed.push({ name: unescape(attr(m[0], "name") ?? `Sheet${listed.length + 1}`), id: attr(m[0], "r:id") ?? "", hidden });
+    else moreSheets++;
+  }
+  // Sheet -> part path, through the workbook's relationships. Only the ones a listed sheet names are kept.
+  const wanted = new Set(listed.map((l) => l.id));
   const rels = new Map<string, string>();
   for (const m of (text("xl/_rels/workbook.xml.rels") ?? "").matchAll(/<Relationship\s[^>]*>/g)) {
+    const id = attr(m[0], "Id") ?? "";
+    if (!wanted.has(id)) continue;
     const target = attr(m[0], "Target") ?? "";
-    rels.set(attr(m[0], "Id") ?? "", target.startsWith("/") ? target.slice(1) : `xl/${target}`);
+    rels.set(id, target.startsWith("/") ? target.slice(1) : `xl/${target}`);
   }
-  const sheets: OpenedWorkbook["sheets"] = [];
-  for (const m of wb.matchAll(/<sheet\s[^>]*>/g)) {
-    sheets.push({ name: unescape(attr(m[0], "name") ?? `Sheet${sheets.length + 1}`), part: rels.get(attr(m[0], "r:id") ?? "") ?? "", hidden: /\sstate="(?:hidden|veryHidden)"/.test(m[0]) });
-  }
+  const sheets: OpenedWorkbook["sheets"] = listed.map((l) => ({ name: l.name, part: rels.get(l.id) ?? "", hidden: l.hidden }));
   return {
     text,
     date1904: /<workbookPr\s[^>]*date1904="(?:1|true)"/.test(wb),
@@ -434,6 +508,7 @@ export async function openWorkbook(bytes: Uint8Array, limits: ZipLimits, want?: 
     kinds: styleKinds(stylesXml),
     stylesXml,
     sheets,
+    moreSheets,
   };
 }
 
@@ -503,7 +578,8 @@ export function readFrozen(xml: string, maxRows: number, maxCols: number): { row
 }
 
 async function readWorkbook(bytes: Uint8Array): Promise<ImportedTable[]> {
-  const { text, shared, kinds, stylesXml, sheets } = await openWorkbook(bytes, IMPORT_ZIP_LIMITS);
+  const { text, shared, kinds, stylesXml, sheets, moreSheets } = await openWorkbook(bytes, IMPORT_ZIP_LIMITS);
+  if (moreSheets) throw new SheetFileError("This workbook has more sheets than can be imported", "too-large");
   const dxfs = dxfLooks(stylesXml);
   const tables: ImportedTable[] = [];
   for (const sheet of sheets) {
@@ -515,22 +591,33 @@ async function readWorkbook(bytes: Uint8Array): Promise<ImportedTable[]> {
     const arrays: Rect[] = [];
     /** Shared formulas: Excel writes the first of a run in full and the rest by its id; each copy shifts from the first. */
     const sharedF = new Map<string, { text: string; col: number; row: number }>();
+    /** Cells the grid has made room for, empty padding included: a cell far to the right pads its whole row. */
+    let slots = 0;
     for (const { row, col, tag, body } of cellsOf(xml)) {
       if (row > MAX_ROWS) continue;
       const type = attr(tag, "t");
       const look = kinds.looks?.get(Number(attr(tag, "s") ?? 0));
-      if (look) styles.push({ col, row, style: look });
+      if (look) {
+        if (styles.length >= LIMIT.styledCells) throw tooMany("styled cells");
+        styles.push({ col, row, style: look });
+      }
       if (arrays.some((a) => col >= a.c0 && col <= a.c1 && row >= a.r0 && row <= a.r1)) continue;
       const fTag = body.match(/<f(\s[^>]*?)?(?:\/>|>([\s\S]*?)<\/f>)/);
       const si = fTag ? attr(` ${fTag[1] ?? ""}`, "si") : undefined;
       const arrayRef = fTag && attr(` ${fTag[1] ?? ""}`, "t") === "array" ? parseRectA1(attr(` ${fTag[1] ?? ""}`, "ref") ?? "") : null;
       // The anchor (this cell) keeps the formula; the rest of its block is skipped above.
-      if (arrayRef) arrays.push(arrayRef);
+      if (arrayRef) {
+        if (arrays.length >= LIMIT.arrays) throw tooMany("array formulas");
+        arrays.push(arrayRef);
+      }
       // Excel stores newer functions with a prefix (_xlfn.XLOOKUP, _xlfn._xlws.FILTER); the sheet names them plainly.
       let formula = fTag?.[2] ? unescape(fTag[2]).replace(/_xlfn\.ANCHORARRAY\(([^()]+)\)/gi, "$1#").replace(/_xlfn\.(?:_xlws\.)?/gi, "") : undefined;
       if (si !== undefined) {
         const first = sharedF.get(si);
-        if (formula) sharedF.set(si, { text: formula, col, row });
+        if (formula) {
+          if (sharedF.size >= LIMIT.items) throw tooMany("shared formulas");
+          sharedF.set(si, { text: formula, col, row });
+        }
         else if (first) formula = shiftFormula(`=${first.text}`, col - first.col, row - first.row).slice(1);
       }
       const v = body.match(/<v>([\s\S]*?)<\/v>/)?.[1];
@@ -560,22 +647,30 @@ async function readWorkbook(bytes: Uint8Array): Promise<ImportedTable[]> {
       // Text that would read as a formula stays text.
       if (!formula && input.startsWith("=")) input = `'${input}`;
       if (input === "") continue;
+      slots += Math.max(0, row - grid.length) + Math.max(0, col - (grid[row - 1]?.length ?? 0));
+      if (slots > LIMIT.gridSlots) throw tooMany("cells");
       while (grid.length < row) grid.push([]);
       const line = grid[row - 1];
       while (line.length < col) line.push("");
       line[col - 1] = input;
     }
-    const merges = [...xml.matchAll(/<mergeCell\s[^>]*>/g)].map((mc) => parseRectA1(attr(mc[0], "ref") ?? "")).filter((r): r is Rect => !!r);
+    const merges = listOf(xml, /<mergeCell\s[^>]*>/g, LIMIT.items, "merged ranges", (mc) => parseRectA1(attr(mc[0], "ref") ?? "")).filter((r): r is Rect => !!r);
     // Dropdowns with their choices written out ("a,b,c"); a list read from a range has nothing to carry over.
     const lists: NonNullable<ImportTable["lists"]> = [];
     for (const dv of xml.matchAll(/<dataValidation\s([^>]*)>([\s\S]*?)<\/dataValidation>/g)) {
       const head = ` ${dv[1]}`;
-      const values = (unescape(dv[2].match(/<formula1>([\s\S]*?)<\/formula1>/)?.[1] ?? "").match(/^"([\s\S]*)"$/)?.[1] ?? "").split(",").map((v) => v.trim()).filter(Boolean);
-      if (attr(head, "type") !== "list" || !values.length) continue;
+      if (attr(head, "type") !== "list") continue;
+      // A typed list is at most 255 characters in Excel; a longer one is not a list it wrote, and is left out like one read from a range.
+      const literal = dv[2].match(/<formula1>([\s\S]*?)<\/formula1>/)?.[1] ?? "";
+      if (literal.length > 2_000) continue;
+      const values = (unescape(literal).match(/^"([\s\S]*)"$/)?.[1] ?? "").split(",").map((v) => v.trim()).filter(Boolean);
+      if (!values.length) continue;
       const strict = attr(head, "showErrorMessage") === "1" && (attr(head, "errorStyle") ?? "stop") === "stop";
-      for (const part of (attr(head, "sqref") ?? "").split(/\s+/)) {
-        const rect = parseRectA1(part);
-        if (rect) lists.push({ rect, values, strict });
+      for (const part of (attr(head, "sqref") ?? "").matchAll(/\S+/g)) {
+        const rect = parseRectA1(part[0]);
+        if (!rect) continue;
+        if (lists.length >= LIMIT.items) throw tooMany("dropdowns");
+        lists.push({ rect, values, strict });
       }
     }
     const dates: NonNullable<ImportTable["dates"]> = [];
@@ -583,9 +678,11 @@ async function readWorkbook(bytes: Uint8Array): Promise<ImportedTable[]> {
       const head = ` ${dv[1]}`;
       if (attr(head, "type") !== "date") continue;
       const strict = attr(head, "showErrorMessage") === "1" && (attr(head, "errorStyle") ?? "stop") === "stop";
-      for (const part of (attr(head, "sqref") ?? "").split(/\s+/)) {
-        const rect = parseRectA1(part);
-        if (rect) dates.push({ rect, strict });
+      for (const part of (attr(head, "sqref") ?? "").matchAll(/\S+/g)) {
+        const rect = parseRectA1(part[0]);
+        if (!rect) continue;
+        if (dates.length >= LIMIT.items) throw tooMany("date rules");
+        dates.push({ rect, strict });
       }
     }
     const conds = condsOf(xml, dxfs);
