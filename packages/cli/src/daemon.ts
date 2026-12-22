@@ -27018,7 +27018,7 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
     effort: opts?.effort,
     forkFromSessionId,
     stableRulesFile,
-    args: getAgentArgs(config, agentType),
+    args: [getAgentArgs(config, agentType), agentType === "codex" && (await import("./codexRebuiltTranscript.js")).rebuiltProviderFlag(jsonlPath)].filter(Boolean).join(" "),
     permFlags: getPermissionFlags(agentType, config),
   });
   if (nonClaudeResumeCmd !== null) {

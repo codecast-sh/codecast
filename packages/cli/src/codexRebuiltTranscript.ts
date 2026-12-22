@@ -9,6 +9,7 @@ import * as path from "node:path";
 import { codexProviderIn } from "./codexDefaultModel.js";
 import { REBUILT_CODEX_INSTRUCTIONS } from "./jsonlGenerator.js";
 import { getPosition, setPosition } from "./positionTracker.js";
+import { shellEscapeForSh } from "./supervision.js";
 
 // A rebuilt session_meta line is under 1 KB; Codex's own, with its whole system prompt, runs past 20 KB.
 const MAX_REBUILT_HEAD_BYTES = 16 * 1024;
@@ -57,4 +58,15 @@ export async function resumableCodexTranscript(filePath: string): Promise<string
   fs.renameSync(part, next);
   if (next !== filePath) fs.unlinkSync(filePath);
   return next;
+}
+
+/** The launch flag for a rebuilt transcript Codex has already opened on another provider; empty for any other.
+ *  Codex records that provider in later lines and its own database and resumes on it. It refuses a flag that disagrees
+ *  with the first line, so resumableCodexTranscript runs before this. A launch with a flag also runs outside Codex's
+ *  shared app-server, which may still hold the session, so a session that needs none gets none. */
+export function rebuiltProviderFlag(filePath: string): string {
+  const provider = rebuiltHead(filePath)?.meta.payload.model_provider;
+  if (!provider) return "";
+  const used = fs.readFileSync(filePath, "utf8").matchAll(/"model_provider_id":"([^"\\]+)"/g);
+  return [...used].some(([, id]) => id !== provider) ? `-c ${shellEscapeForSh(`model_provider=${JSON.stringify(provider)}`)}` : "";
 }
