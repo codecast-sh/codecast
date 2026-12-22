@@ -162,6 +162,7 @@ function actorFrom(payload: any): { actor_login?: string; actor_avatar_url?: str
 import { resolveTeamForRepository } from "./lib/repoTeam";
 import { syncPRCommits } from "./lib/prCommitsSync";
 import { installationTokenForPR } from "./lib/prAppAccess";
+import { makePermanent } from "./lib/accessKeys";
 export { resolveTeamForRepository };
 
 /**
@@ -1656,6 +1657,7 @@ export const processPushEvent = internalMutation({
         });
         created++;
       }
+      if (conversationId) await makePermanent(ctx, conversationId, "commit");
       await markCommitDirty(ctx, commitId);
       if (branch === payload.repository?.default_branch) onMain.push(commitId);
       // Landed on the default branch: the tasks it names are merged there, whoever merged them (lib/taskLanded).

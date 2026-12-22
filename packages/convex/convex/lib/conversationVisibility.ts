@@ -9,6 +9,7 @@
 // for a read check all joined one import cycle, and every function in them
 // loaded the same 3.26 MB bundle (ct-92329). Keep access.ts free of imports
 // that lead back into the function modules.
+import { makePermanent } from "./accessKeys";
 import { isTeamOwnedConversation, keepTeamSessionVisible, refuseHidingTeamSession, TEAM_SESSION_STAYS_SHARED } from "./viewerTriage";
 import { buildMoveToTeamUpdate, isTeamMember, PRIVATE_LOCK, teamVisibleConvTeam } from "../privacy";
 import { internal } from "../_generated/api";
@@ -74,6 +75,8 @@ export async function patchConversationVisibility(
   if (drop) await drop.tell();
   await flagPriorityRewrite(ctx, conversation as { priority_id?: Id<"priorities"> });
   await settleAcross(ctx, conversation._id);
+  // Sharing a temporary session ends its being temporary: the team can read it now.
+  if (updates.is_private === false || (updates.team_visibility !== undefined && updates.team_visibility !== "private")) await makePermanent(ctx, conversation._id, "share");
   const after = { ...conversation, ...updates };
   const VIS = ["is_private", "team_visibility", "team_id", "auto_shared"] as const;
   const pick = (row: Record<string, any>) => Object.fromEntries(VIS.filter((k) => k in updates).map((k) => [k, row[k]]));

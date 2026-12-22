@@ -8,6 +8,7 @@ import { internal } from "../_generated/api";
 import { armedTriggerKindFor } from "../dormancy";
 import { runParentOf, triggerPrecheckErrored } from "@codecast/shared/contracts";
 import { hostedHomeStamp } from "../assistant/routines";
+import { makePermanent } from "./accessKeys";
 import { nextCadenceRun } from "@platform/assistant/cadence";
 
 export type TaskCtx = { db: any; scheduler?: { runAfter: (delayMs: number, fn: any, args: any) => Promise<unknown> } };
@@ -36,6 +37,8 @@ export async function patchTask(ctx: TaskCtx, task: Doc<"agent_tasks">, patch: R
   }
   await ctx.db.patch(task._id, patch);
   if (task.originating_conversation_id) await refreshArmedTriggerKind(ctx, task.originating_conversation_id);
+  // A run session the schedule now names as its last: the schedule's link must never dangle (a temporary session is made permanent).
+  if (patch.last_run_conversation_id) await makePermanent(ctx, patch.last_run_conversation_id, triggerSpent({ ...task, ...patch }.status) ? "task" : "schedule");
   const next = { ...task, ...patch };
   await followShepherdTrigger(ctx, task, next.status);
   if (("run_at" in patch || "status" in patch) && next.status === "scheduled") await scheduleProjectFire(ctx, next, next.run_at);

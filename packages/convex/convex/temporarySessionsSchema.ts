@@ -1,0 +1,90 @@
+import { defineTable } from "convex/server";
+import { v } from "convex/values";
+
+// The tables of temporary sessions (lib/temporarySessions.ts) and the tombstone of a deleted session. Tables only, no
+// functions: schema.ts is at its line pin, so they live here and are registered there as one group.
+// Temporary sessions (lib/temporarySessions.ts). A row exists for a session a
+// person started as temporary, and for nothing else: a conversation with no row
+// is an ordinary one, so there is nothing to migrate.
+//
+// phase "active": the idle clock runs on the conversation's updated_at.
+// phase "expired": the session was idle past its limit. conversation.temporary_expired_at
+//   hides it from the access checks (its owner's too), isRunLog and the inbox projection,
+//   and its rows go at delete_at, a day later. A list that reads the conversations table
+//   directly must test isExpiredTemporary itself. Keep during that day makes it ordinary again.
+// phase "deleting": the delete has started (the scrub of what outlives the session, and from then on the conversation
+//   row and the derived rows, are being removed, and the tombstone is written once the delete is sure to go on). Nothing
+//   can keep it any more: a Keep would leave a session whose rows are half gone.
+// phase "permanent": it will never expire, either because the person kept it
+//   (permanent_reason "kept") or because something outside the session now
+//   points at it (any other reason). The row stays so the person can be told
+//   why, once (notice_seen_at).
+// The row of a session whose rows were deleted goes with them; the tombstone
+// that keeps it from coming back is deleted_sessions.
+export const temporarySessionTables = {
+  temporary_sessions: defineTable({
+    user_id: v.id("users"),
+    conversation_id: v.id("conversations"),
+    session_id: v.string(),
+    phase: v.union(v.literal("active"), v.literal("expired"), v.literal("deleting"), v.literal("permanent")),
+    created_at: v.number(),
+    expired_at: v.optional(v.number()),
+    delete_at: v.optional(v.number()),
+    permanent_at: v.optional(v.number()),
+    permanent_reason: v.optional(v.string()),
+    notice_seen_at: v.optional(v.number()),
+    // A row written for a session that was never temporary, only so that marking it later is refused (a commit trailer stamped
+    // first, commits.markSessionCommitted). It tells the person nothing: temporaryState answers null for it, as for any ordinary
+    // session, and the session's own delete removes it.
+    never_temporary: v.optional(v.boolean()),
+    // The conversation's status before expiry closed it, so Keep puts it back.
+    status_before: v.optional(v.union(v.literal("active"), v.literal("completed"))),
+    // The conversation's inbox_killed_at before expiry killed it (absent: it had none), so Keep puts back exactly that.
+    inbox_killed_before: v.optional(v.number()),
+    // Session ids the conversation held before a rebind (a web or phone start carries a stub id until the daemon
+    // links the real one). The tombstone covers every id the session ever had.
+    earlier_session_ids: v.optional(v.array(v.string())),
+    // When the sweep first saw the session's machine back (its device beating) after the session's own row went quiet mid-turn. The
+    // hold on that row ends RETURN_WAIT_MS later if the row has not beaten (lib/temporaryHold). Cleared when the row beats or the
+    // machine goes quiet again, and when the session leaves the hold.
+    device_back_at: v.optional(v.number()),
+    // While a purge chain runs on this row, the sweep leaves it alone until this time.
+    purge_lease_until: v.optional(v.number()),
+    // Where a pass that ran out of budget stopped, so the next one goes on from there and the job always ends:
+    // the last check for anything that points at the session (trace_scan), and the scrub of the rows that outlive
+    // it (scrub_scan). `step` names the table being read, `after` is the _creationTime it got to, as a string.
+    trace_scan: v.optional(v.object({ step: v.string(), after: v.union(v.string(), v.null()) })),
+    scrub_scan: v.optional(v.object({ step: v.string(), after: v.union(v.string(), v.null()) })),
+    // A trace written while the delete was running (phase "deleting"): the first reason. The delete stops at its next pass,
+    // before it removes the conversation, and the session is permanent (lib/temporarySessions rescueDeleting).
+    rescue_reason: v.optional(v.string()),
+  })
+    .index("by_conversation", ["conversation_id"])
+    // The tombstone read of an expired session (lib/deletedSessions).
+    .index("by_user_session", ["user_id", "session_id"])
+    .index("by_user_phase_expired", ["user_id", "phase", "expired_at"])
+    // The sweep: every active row, and every expired row ordered by when it goes.
+    .index("by_phase_delete_at", ["phase", "delete_at"]),
+
+  // How long a person's temporary sessions may sit idle. Absent = one hour.
+  temporary_session_settings: defineTable({
+    user_id: v.id("users"),
+    idle_ms: v.number(),
+  }).index("by_user", ["user_id"]),
+
+  // A session its owner deleted (sessionDelete.ts). The transcript still sits
+  // on their machine, and the daemon recreates a conversation it finds missing,
+  // so createConversation refuses a session_id listed here for that user.
+  deleted_sessions: defineTable({
+    user_id: v.id("users"),
+    session_id: v.string(),
+    conversation_id: v.string(),
+    deleted_at: v.number(),
+    // Written by a temporary session's purge (lib/temporarySessions). An ordinary delete leaves it absent: its local files
+    // stay on disk, so only a temporary tombstone tells a daemon its files may go (temporaryTombstones).
+    temporary: v.optional(v.boolean()),
+  })
+    .index("by_user_session", ["user_id", "session_id"])
+    // The tombstones of temporary sessions alone, paged by the daemon (sessionDelete.temporaryTombstones).
+    .index("by_user_temporary", ["user_id", "temporary", "deleted_at"]),
+};

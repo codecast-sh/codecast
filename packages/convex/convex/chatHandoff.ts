@@ -11,6 +11,7 @@ import { closeSessionRepliesIn, openSessionReply } from "./chatSessionReplies";
 import { oneLine } from "./chatText";
 import { buildThreadHandoff } from "./chatWakePrompts";
 import { patchChat } from "./lib/chatRows";
+import { makePermanent } from "./lib/accessKeys";
 import { chatRelayClientId } from "./lib/chatWakeIds";
 import { displayName } from "./lib/displayNames";
 import { enqueuePendingMessage } from "./pendingMessages";
@@ -70,6 +71,7 @@ export async function handThreadToSession(
     const prior = holderOf(root);
     if (prior && prior !== sessionId) await closeSessionRepliesIn(ctx, prior, channel._id, root._id);
     await patchChat(ctx, root._id, { bound_session_id: sessionId });
+    await makePermanent(ctx, conversation._id, "chat");
   }
 
   const askerName = oneLine(displayName(await ctx.db.get(userId)), 60);

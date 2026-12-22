@@ -867,6 +867,8 @@ export type InboxSession = ToolBlockerRow & {
   // send, Restart, undismiss) — see classifyWorkState in convex/inboxFilters.ts,
   // whose precedence the client predicates below mirror.
   inbox_killed_at?: number | null;
+  // When a temporary session expired (server sweep): isRunLog holds it out of every list until Keep clears it.
+  temporary_expired_at?: number | null;
   // A Close (shared isClosedSession): equal to inbox_dismissed_at while closed.
   inbox_closed_at?: number | null;
   last_user_message?: string | null;
@@ -2711,6 +2713,7 @@ function workingSetRowOf(s: InboxSession): WorkingSetRow {
     is_workflow_primary: s.is_workflow_primary ?? null,
     workflow_run_id: s.workflow_run_id ?? null,
     inbox_killed_at: s.inbox_killed_at ?? null,
+    temporary_expired_at: s.temporary_expired_at ?? null,
     inbox_pinned_at: s.inbox_pinned_at ?? (s.is_pinned ? (s.updated_at || 1) : null),
     inbox_dismissed_at: s.inbox_dismissed_at ?? null,
     inbox_stashed_at: s.inbox_stashed_at ?? null,
@@ -2767,7 +2770,7 @@ function isMemberCandidate(s: InboxSession): boolean {
 // rank), so a gesture that moves only a stamp can never leave membership
 // serving the previous selection.
 const membershipTimeSig = makeCollectionSig<InboxSession>((s) =>
-  `${Math.floor((s.updated_at ?? 0) / 60_000)}|${s.inbox_pinned_at ?? ""}|${s.inbox_dismissed_at ?? ""}|${s.inbox_stashed_at ?? ""}|${s.inbox_snoozed_until ?? ""}|${s.inbox_killed_at ?? ""}|${s.inbox_adopted_at ?? ""}`);
+  `${Math.floor((s.updated_at ?? 0) / 60_000)}|${s.inbox_pinned_at ?? ""}|${s.inbox_dismissed_at ?? ""}|${s.inbox_stashed_at ?? ""}|${s.inbox_snoozed_until ?? ""}|${s.inbox_killed_at ?? ""}|${s.inbox_adopted_at ?? ""}|${s.temporary_expired_at ?? ""}`);
 let _membershipKey: string | null = null;
 let _membershipVal: InboxMembership | null = null;
 export function computeInboxMembership(
@@ -3722,6 +3725,7 @@ export function sessionStructuralSig(s: InboxSession): string {
     isSessionDismissed(s) ? 1 : 0,
     s.inbox_stashed_at ? 1 : 0, isDimmed(s) ? 1 : 0, // a Dim repaints the row in place (phone list)
     isSessionKilled(s) ? 1 : 0,
+    s.temporary_expired_at ? 1 : 0, // an expired temporary session leaves every list (isRunLog)
     s.inbox_snoozed_until ?? 0,
     // Deferred rows order by defer time, so a re-defer must re-sort.
     s.is_deferred ? s.inbox_deferred_at ?? 0 : 0,

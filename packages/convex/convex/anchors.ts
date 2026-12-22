@@ -2,7 +2,7 @@ import { internalMutation, mutation, query } from "./functions";
 import { v } from "convex/values";
 import { Id } from "./_generated/dataModel";
 import { buildShareUpdate, isConversationTeamVisible, resolveCreationPrivacy } from "./privacy";
-import { activeTeamMembershipFor } from "./lib/access";
+import { activeTeamMembershipFor, makePermanent } from "./lib/access";
 import { patchConversationVisibility } from "./lib/conversationVisibility";
 import { enqueueStartSession } from "./lib/startQueue";
 import { fromConvexAgentType } from "@codecast/shared/contracts";
@@ -193,6 +193,7 @@ export const SEAT_UNNEST = { parent_conversation_id: undefined, is_subagent: und
 
 // The seating note lands as a plain turn ahead of the bootstrap.
 export async function announceSeating(ctx: any, conversationId: Id<"conversations">, hostUserId: Id<"users">, announce: string | undefined): Promise<void> {
+  await makePermanent(ctx, conversationId, "seat"); // every adopt of a session as a seat passes here: a temporary one stops being temporary
   if (!announce) return;
   const host = await ctx.db.get(hostUserId);
   const conversation = await ctx.db.get(conversationId);

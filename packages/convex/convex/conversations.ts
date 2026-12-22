@@ -7,7 +7,7 @@ import { noteWriteCause } from "./lifecycleEvents";
 import { isClaudeSubagentSessionId } from "@codecast/shared/contracts/claudeSubagentSession";
 import { normalizeRemoteAddress, withNormalizedRemotes } from "@codecast/shared/contracts/remoteUrl";
 import { processRowFields, rebindRunsInParentPatch, runsInParentAtCreate } from "./lib/runsInParentStamp";
-import { wakeFieldsOf } from "./wakeCost";
+import { inboxFlatFieldsOf, wakeFieldsOf } from "./wakeCost";
 import { cliSessionClassifier, recencyRankOf, type RecencyRank } from "./cliSessionClassifier";
 import { mutation, query, internalMutation, internalQuery, type QueryCtx, type MutationCtx } from "./functions";
 import { v } from "convex/values";
@@ -125,7 +125,7 @@ import {
 import { sharingRulesFor } from "./lib/sharingRules";
 export { attachSenderIdentities, conversationAuthorForAccess };
 import { currentMembershipVisibility, effectiveMembershipVisibility } from "./teamVisibility";
-import { activeTeamMembershipFor, canAccessConversation } from "./lib/access";
+import { activeTeamMembershipFor, canAccessConversation, isExpiredTemporary, rememberSessionId } from "./lib/access";
 import { placement as linkPlacement } from "./lib/repoLinkPlacement";
 import { resolveWaitingOn, writeWaitingOn } from "./lib/waitingOn";
 import { dormantRailActivities, tallyInboxRows } from "./lib/sessionsTally";
@@ -7854,7 +7854,7 @@ export const getMessageCountsForReconciliation = query({
             .withIndex("by_session_id", (q) => q.eq("session_id", sessionId))
             .first();
 
-      if (conv && conv.user_id.toString() === authUserId.toString()) {
+      if (conv && !isExpiredTemporary(conv) && conv.user_id.toString() === authUserId.toString()) {
         results.push({
           session_id: sessionId,
           conversation_id: conv._id,
@@ -8999,7 +8999,7 @@ async function enrichInboxSessionRow(
     // only while open, so the next turn, whoever opens it, clears it everywhere.
     tool_blocker: toolBlockerRowField(conv),
     // Size and last model call: what restarting it would cost (restart bar).
-    ...wakeFieldsOf(conv),
+    ...inboxFlatFieldsOf(conv),
     implementation_session: implementationSession,
     active_plan,
     active_task,
@@ -13650,10 +13650,9 @@ export const updateSessionId = mutation({
     } else {
       await ctx.db.patch(args.conversation_id, patch);
     }
-    // A stable-context record posted under the REAL agent session id before
-    // this rebind (web-started sessions briefly carry the client stub id)
-    // is waiting in the spool — attach it now.
+    // A stable-context record posted under the real session id before this rebind (a web start carries a stub id) waits in the spool: attach it now.
     await consumeStableContextSpool(ctx, userId, args.session_id, args.conversation_id);
+    await rememberSessionId(ctx, args.conversation_id, conv.session_id, args.session_id);
     return { updated: true };
   },
 });

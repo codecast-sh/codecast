@@ -1,0 +1,110 @@
+// Shared fixtures for the temporary-session suites: rows made from the schema's own validators, a world with a
+// person and a mate on one team, a session marked temporary through the person's own mutation, and a sweep that
+// runs every page and purge it schedules.
+import { setDefaultTimeout } from "bun:test";
+import { convexTest } from "convex-test";
+import schema from "./schema";
+import { api, internal } from "./_generated/api";
+import type { Id } from "./_generated/dataModel";
+import { allModules } from "./testModules.testkit";
+import type { PurgeNode } from "./lib/purgeTree";
+
+setDefaultTimeout(240_000);
+export const tables = (schema as any).tables as Record<string, any>;
+export const HOUR = 3_600_000;
+
+async function valueFor(ctx: any, val: any, made: Map<string, any>, depth: number): Promise<unknown> {
+  switch (val.kind) {
+    case "string": return "x";
+    case "float64": case "number": return 1;
+    case "int64": case "bigint": return 1n;
+    case "boolean": return false;
+    case "null": return null;
+    case "any": return {};
+    case "bytes": return new ArrayBuffer(1);
+    case "literal": return val.value;
+    case "union": return valueFor(ctx, val.members[0], made, depth);
+    case "array": return [];
+    case "record": return {};
+    case "object": {
+      const out: Record<string, unknown> = {};
+      for (const [k, f] of Object.entries<any>(val.fields)) if (f.isOptional !== "optional") out[k] = await valueFor(ctx, f, made, depth);
+      return out;
+    }
+    case "id": {
+      if (val.tableName === "_storage") return ctx.storage.store(new Blob(["x"]));
+      if (!made.has(val.tableName)) {
+        if (depth > 4) throw new Error(`reference chain too deep at ${val.tableName}`);
+        made.set(val.tableName, await row(ctx, val.tableName, {}, made, depth + 1));
+      }
+      return made.get(val.tableName);
+    }
+    default: throw new Error(`no fixture for validator kind ${val.kind}`);
+  }
+}
+
+export async function row(ctx: any, table: string, fields: Record<string, unknown>, made = new Map<string, any>(), depth = 0): Promise<any> {
+  const doc: Record<string, unknown> = {};
+  for (const [k, f] of Object.entries<any>(tables[table].validator.fields)) {
+    if (k in fields) doc[k] = fields[k];
+    else if (f.isOptional !== "optional") doc[k] = await valueFor(ctx, f, made, depth);
+  }
+  return ctx.db.insert(table, doc);
+}
+
+export type Seeded = { table: string; id: string };
+export async function seedTree(ctx: any, nodes: ReadonlyArray<PurgeNode>, parent: any, made: Map<string, any>, out: Seeded[], defaults: Record<string, Record<string, unknown>> = {}): Promise<void> {
+  for (const node of nodes) {
+    const value = node.value(parent);
+    if (value === undefined || value === null) continue;
+    const second = node.then ? node.then.value(parent) : undefined;
+    const id = await row(ctx, node.table, { ...(defaults[node.table] ?? {}), [node.field]: value, ...(node.then ? { [node.then.field]: second } : {}) }, made);
+    out.push({ table: node.table, id: String(id) });
+    if (node.children) await seedTree(ctx, node.children, await ctx.db.get(id), made, out, defaults);
+  }
+}
+
+export async function setup() {
+  const t = convexTest(schema, allModules);
+  const { me, mate, team } = await t.run(async (ctx) => {
+    const me = await ctx.db.insert("users", { name: "Me", email: "me@x.dev" } as any);
+    const mate = await ctx.db.insert("users", { name: "Mate", email: "mate@x.dev" } as any);
+    const team = await ctx.db.insert("teams", { name: "Acme", invite_code: "ACME", created_at: 1 } as any);
+    await ctx.db.insert("team_memberships", { user_id: me, team_id: team, role: "admin", joined_at: 1 } as any);
+    await ctx.db.insert("team_memberships", { user_id: mate, team_id: team, role: "member", joined_at: 1 } as any);
+    return { me, mate, team };
+  });
+  const as = (u: Id<"users">) => t.withIdentity({ subject: `${u}|session` });
+  return { t, me, mate, team, as };
+}
+export type World = Awaited<ReturnType<typeof setup>>;
+
+/** A session idle for `idleMs`, marked temporary through the person's own mutation. */
+export async function temporary(w: World, idleMs: number, extra: Record<string, unknown> = {}): Promise<Id<"conversations">> {
+  const conv: Id<"conversations"> = await w.t.run((ctx: any) =>
+    ctx.db.insert("conversations", {
+      user_id: w.me, team_id: w.team, agent_type: "claude_code", session_id: crypto.randomUUID(), started_at: 1,
+      updated_at: Date.now() - idleMs, message_count: 3, status: "active", is_private: true, team_visibility: "private", title: "One-off question", ...extra,
+    }),
+  );
+  await w.as(w.me).mutation(api.sessionDelete.markTemporary, { conversation_id: conv });
+  return conv;
+}
+
+export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** One sweep, and every page and purge it schedules. */
+export async function sweep(t: any) {
+  await t.mutation(internal.sessionDelete.sweepTemporary, {});
+  for (let i = 0; i < 25; i++) { await sleep(10); await t.finishInProgressScheduledFunctions(); }
+}
+export const rowOf = (t: any, conv: Id<"conversations">) =>
+  t.run((ctx: any) => ctx.db.query("temporary_sessions").withIndex("by_conversation", (q: any) => q.eq("conversation_id", conv)).first());
+export const convOf = (t: any, conv: Id<"conversations">) => t.run((ctx: any) => ctx.db.get(conv));
+export const phase = async (t: any, conv: Id<"conversations">) => (await rowOf(t, conv))?.phase;
+export const live = (w: World, conv: Id<"conversations">, status: string, ageMs = 5_000) =>
+  w.t.run((ctx: any) => ctx.db.insert("managed_sessions", { session_id: "s", conversation_id: conv, user_id: w.me, pid: 1, started_at: 1, last_heartbeat: Date.now() - ageMs, agent_status: status }));
+
+/** Every temporary row's day is up. The mark moves to after the rows the test wrote so far: they stand for what existed when the
+ *  session was marked, which the delete's check reads (a row written after the mark is the write hooks' business, not the check's). */
+export const due = (t: any) =>
+  t.run(async (ctx: any) => { for (const r of await ctx.db.query("temporary_sessions").collect()) await ctx.db.patch(r._id, { delete_at: Date.now() - 1000, created_at: Date.now() + 60_000 }); });

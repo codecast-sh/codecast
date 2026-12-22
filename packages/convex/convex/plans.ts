@@ -32,6 +32,7 @@ import {
   workspaceForConversation,
   workspaceForResource,
   workspacesMatch,
+  makePermanent,
 } from "./lib/access";
 import { notFound } from "./lib/auth";
 import { docSourceForPlanSource } from "@codecast/shared/docs";
@@ -541,6 +542,8 @@ export const addComment = mutation({
       content: args.content,
     };
     if (args.session_id) entry.session_id = args.session_id;
+    // The entry names the session: a pointer nothing indexes, so it is no longer one to delete.
+    if (callerConv) await makePermanent(ctx, callerConv._id, "plan");
     // The name is the server resolved identity; the author argument is
     // accepted for older CLIs and never read.
     if (actor.name) entry.author = actor.name;
@@ -574,6 +577,9 @@ export const addLogEntry = mutation({
     if (!(await canAccessPlan(ctx, auth.userId, plan))) throw new Error("Plan not found");
 
     const entries = (plan as any).entries || [];
+    // The entry names the session (see addComment).
+    const callerConv = args.session_id ? await resolveSessionConversation(ctx, auth.userId, args.session_id) : null;
+    if (callerConv) await makePermanent(ctx, callerConv._id, "plan");
     entries.push({ type: "progress", timestamp: Date.now(), content: args.entry, session_id: args.session_id });
     await ctx.db.patch(plan._id, { entries, updated_at: Date.now() } as any);
     return { success: true };
@@ -708,6 +714,8 @@ export const associatePlan = mutation({
     if (!sessionIds.some((sid: any) => sid.toString() === conv._id.toString())) {
       sessionIds.push(conv._id);
       await ctx.db.patch(plan._id, { session_ids: sessionIds, updated_at: Date.now() });
+      // The association row beside the list, as bindSession writes it: a teammate's plan is found through it. It makes the session permanent.
+      await linkConversationToEntityBestEffort(ctx, auth.userId, { entityType: "plan", entityId: String(plan._id), conversationId: conv._id, relationship: "work" });
     }
 
     return { success: true };

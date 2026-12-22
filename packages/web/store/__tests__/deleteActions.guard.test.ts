@@ -77,6 +77,7 @@ const INCIDENTAL_DELETES: Record<string, string> = {
   "messages.ts#supersedeApiErrorBanners": "superseded API error banner messages",
   "callChat.ts#mirrorAgentTurn": "call chat feed mirror row",
   "assistant/turns.ts#leaseTurn": "hosted turn lease",
+  "lib/accessKeys.ts#dropDeadHeldRows": "a dead managed_sessions heartbeat row the reaper kept while its session was temporary, dropped when the session turns permanent; a daemon's row, no client creates one",
   "pushRouter.ts#performPushFlush": "push queue",
   "pushRouter.ts#recordRoutedPush": "push routing log",
   "notifications.ts#performIdleDigestFlush": "idle digest queue",

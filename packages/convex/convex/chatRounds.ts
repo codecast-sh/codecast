@@ -32,6 +32,7 @@ import {
 } from "@codecast/shared/chat";
 import { enqueuePendingMessage, getAuthenticatedUserId, reachableRole } from "./pendingMessages";
 import { canAccessChannel } from "./chatAccess";
+import { makePermanent } from "./lib/accessKeys";
 import { patchChat } from "./lib/chatRows";
 import { collectChatExcerpt } from "./chatExcerpt";
 import { buildRoundWake } from "./chatWakePrompts";
@@ -175,6 +176,8 @@ async function advance(
       continue;
     }
     round = grantFloor(round, member.key, String(conversation._id), String(wakeId), Date.now());
+    // The round names the session as the one that holds the floor (and as the member that spoke): it is no longer one to delete.
+    await makePermanent(ctx, conversation._id, "chat");
     await openSessionReply(ctx, { channel, threadRootId: rootId, wakeId, grant: false });
     await ctx.scheduler.runAfter(FLOOR_PICKUP_MS, internal.chatRounds.checkFloor, { root_id: rootId, wake_id: String(wakeId) });
     return round;

@@ -44,6 +44,15 @@ export function wakeFieldsOf(conv: {
   };
 }
 
+/** The flat fields a web inbox row carries from the conversation: the wake pair, and the stamp that holds an expired
+ *  temporary session out of every list (isRunLog), so the web hides it the way the server does. */
+export function inboxFlatFieldsOf(conv: {
+  usage_totals?: { updated_at: number; context_tokens?: number } | null;
+  temporary_expired_at?: number | null;
+}): { context_tokens: number | null; last_model_call_at: number | null; temporary_expired_at: number | null } {
+  return { ...wakeFieldsOf(conv), temporary_expired_at: conv.temporary_expired_at ?? null };
+}
+
 export function wakeCost(row: WakeRow, now: number): {
   idleMs: number;
   contextTokens: number | null;

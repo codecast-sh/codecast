@@ -359,7 +359,7 @@ describe("the row shape is INBOX_ROW_FIELDS plus the facts", () => {
     const THEM = "users_them";
     const every: Record<string, any> = {};
     for (const [k, f] of Object.entries<any>((schema as any).tables.conversations.validator.fields)) every[k] = sample(f);
-    const live = { status: "active", is_workflow_sub: false, is_workflow_primary: false, inbox_dismissed_at: undefined, inbox_stashed_at: undefined, inbox_killed_at: undefined, updated_at: EPOCH - GEN_HOUR, started_at: EPOCH - 2 * GEN_HOUR, message_count: 3 };
+    const live = { status: "active", is_workflow_sub: false, is_workflow_primary: false, inbox_dismissed_at: undefined, inbox_stashed_at: undefined, inbox_killed_at: undefined, temporary_expired_at: undefined, updated_at: EPOCH - GEN_HOUR, started_at: EPOCH - 2 * GEN_HOUR, message_count: 3 };
     const parent = { ...every, ...live, _id: "conversations_p", user_id: ME, is_subagent: false, parent_conversation_id: undefined, parent_message_uuid: undefined };
     // Not adopted, so it is written as a subagent child row under its parent.
     const child = { ...every, ...live, _id: "conversations_c", user_id: ME, is_subagent: true, parent_conversation_id: "conversations_p", inbox_adopted_at: undefined };

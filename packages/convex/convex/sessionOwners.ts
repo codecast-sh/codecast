@@ -1,4 +1,5 @@
 import { Id } from "./_generated/dataModel";
+import { makePermanent } from "./lib/accessKeys";
 import { dropViewerTriage, mayBeTeamOwned, viewerTriageFor, viewerTriageMap } from "./lib/viewerTriage";
 import { ownersOf, parentLinkOf, type SessionOwnerFacts } from "@codecast/shared/contracts/sessionOwners";
 import { workspaceHasFeature } from "./lib/teamFeatureGuard";
@@ -185,6 +186,7 @@ export async function addSessionTeamOwnerRow(
     ...(note ? { note } : {}),
   });
   await ctx.db.patch(conversationId, { team_owner_team_id: teamId });
+  await makePermanent(ctx, conversationId, "teammate");
   return true;
 }
 
@@ -310,6 +312,9 @@ export async function addSessionOwnerRow(
     // Self-claims are pre-acknowledged — the ping is for handoffs from others.
     ...(userId.toString() === addedBy.toString() ? { seen_at: Date.now() } : {}),
   });
+  // Anyone but the runner reaching the session ends its being temporary: they would find it gone.
+  const conversation = await ctx.db.get(conversationId);
+  if (conversation && String(conversation.user_id) !== String(userId)) await makePermanent(ctx, conversationId, "teammate");
   return true;
 }
 

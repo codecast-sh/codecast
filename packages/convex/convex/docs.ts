@@ -39,6 +39,7 @@ import {
   requireTeamMembership,
   resolveSessionConversation,
   workspaceForResource,
+  makePermanent,
 } from "./lib/access";
 import { notFound } from "./lib/auth";
 import { claimShareToken } from "./lib/shareToken";
@@ -457,6 +458,7 @@ async function syncDocToPlanEntity(
     if (plan) {
       await ctx.db.patch(plan._id, { title, goal, updated_at: now });
       if (conversationId && !plan.session_ids?.some((id: any) => String(id) === String(conversationId))) {
+        await makePermanent(ctx, conversationId, "plan");
         await ctx.db.patch(plan._id, { session_ids: [...(plan.session_ids || []), conversationId] });
       }
       if (conversationId) {
@@ -481,6 +483,7 @@ async function syncDocToPlanEntity(
     await ctx.db.patch(existingPlan._id, { title, goal, updated_at: now });
     if (!doc?.plan_id) await ctx.db.patch(docId, { plan_id: existingPlan._id });
     if (conversationId && !existingPlan.session_ids?.some((id: any) => String(id) === String(conversationId))) {
+      await makePermanent(ctx, conversationId, "plan");
       await ctx.db.patch(existingPlan._id, { session_ids: [...(existingPlan.session_ids || []), conversationId] });
     }
     if (conversationId) {
@@ -697,6 +700,8 @@ export const addComment = mutation({
       content: args.content,
     };
     if (args.session_id) entry.session_id = args.session_id;
+    // The entry names the session: a pointer nothing indexes, so it is no longer one to delete.
+    if (callerConv) await makePermanent(ctx, callerConv._id, "doc");
     // The name is the server resolved identity; the author argument is
     // accepted for older CLIs and never read.
     if (actor.name) entry.author = actor.name;

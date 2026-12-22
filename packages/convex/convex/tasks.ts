@@ -97,8 +97,10 @@ import {
   visibleInTeamList,
   activeTeamMembershipFor,
   accessJudgeFor,
+  makePermanent,
 } from "./lib/access";
 import { forbidden, notFound } from "./lib/auth";
+import { reviewVerdictOf } from "./lib/reviewVerdictStamp";
 import { boundSessionsOf, changeSessionOf, claimTaskOwnership, isSessionWorking, type TaskOwnerRef } from "./lib/taskOwner";
 import { changeGuideInputValidator } from "./lib/changeGuideValidator";
 import { runWorkflowOf } from "./lib/runGraph";
@@ -2333,12 +2335,7 @@ export const update = mutation({
     let startedForRole: any | null = null;
     let releasedOwners: TaskOwnerRef[] = [];
     if (args.review_verdict) {
-      updates.review_verdict = {
-        verdict: args.review_verdict,
-        ...(conv ? { by_conversation_id: conv._id } : {}),
-        at: now,
-        ...(args.review_note ? { note: args.review_note } : {}),
-      };
+      updates.review_verdict = await reviewVerdictOf(ctx, args.review_verdict, args.review_note, conv, now);
     }
     // The hold (the-line.md L5): a session is refused; a person moves past it
     // and the note below names the decision.
@@ -2572,6 +2569,7 @@ async function deliverCommentToOwner(
     ...(c.imageIds?.length ? { image_storage_ids: c.imageIds as Id<"_storage">[] } : {}),
     human: true,
   });
+  await makePermanent(ctx, owner._id, "task");
   return owner._id;
 }
 
@@ -2598,6 +2596,7 @@ export async function insertTaskComment(
     comment_type: fields.comment_type as any,
     created_at: now,
   });
+  if (fields.conversation_id) await makePermanent(ctx, fields.conversation_id, "task");
   // last_comment_at is the replica's refetch trigger for cached comments
   // (sync-log-cargo E7): the log ships task rows only, and a clock-only bump
   // cannot be told apart from any other write once cargo coalesces.
@@ -2639,9 +2638,8 @@ export async function insertTaskComment(
       actorId,
       activityAt: now,
     });
-    // A person's words, not posted from a session: they reach the session
-    // doing the task while it works, so commenting on the task talks to the
-    // work. A bot account's comment is an agent's and never relays.
+    // A person's words, not posted from a session, reach the session doing the task while it works
+    // (and make it permanent: the comment names it). A bot account's comment never relays.
     if (actorId && !fields.conversation_id && !actor?.is_bot) {
       const deliveredTo = await deliverCommentToOwner(ctx, task, { commentId: id, actorId, from: fields.author, text: fields.text, imageIds: fields.image_storage_ids });
       if (deliveredTo) await ctx.db.patch(id, { delivered_to_conversation_id: deliveredTo });

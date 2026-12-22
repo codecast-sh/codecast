@@ -21,6 +21,7 @@ import { guestDisplayName, normalizeGuestName } from "@codecast/shared/contracts
 import { emitNotification } from "./notificationRouter";
 import { sha256Hex } from "./lib/hash";
 import { newSlug } from "./lib/slug";
+import { makePermanent } from "./lib/accessKeys";
 
 export const GUEST_SUGGESTION_MAX_CHARS = 8000;
 export const GUEST_PENDING_MAX = 5;
@@ -115,6 +116,7 @@ export const joinAsGuest = mutation({
       share_token_hash: await sha256Hex(args.share_token),
       created_at: now,
     });
+    await makePermanent(ctx, conversation._id, "teammate");
     return { guest_id: guestId, secret, name };
   },
 });

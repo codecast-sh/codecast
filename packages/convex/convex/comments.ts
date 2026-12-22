@@ -40,6 +40,7 @@ import {
   runCommentViewTransition,
 } from "./commentViewWrites";
 import { findCommentByClientId, getComment, listConversationComments } from "./commentStore";
+import { makePermanent } from "./lib/accessKeys";
 import {
   commentIdValidator,
   type CommentId,
@@ -258,6 +259,8 @@ async function grantMentionRead(
     comment_id: commentId,
     created_at: Date.now(),
   });
+  const conversation = await ctx.db.get(conversationId);
+  if (conversation && String(conversation.user_id) !== String(userId)) await makePermanent(ctx, conversationId, "teammate");
 }
 
 type CreateCommentArgs = {

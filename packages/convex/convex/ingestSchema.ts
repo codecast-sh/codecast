@@ -423,6 +423,8 @@ export const ingestTables = {
     .index("by_last_seen", ["last_seen"])
     .index("by_short_id", ["short_id"])
     .index("by_promotion_due", ["promotion_due.at"])
+    // The group a session was sent to fix: a temporary session is a trace for it (lib/temporaryTraces).
+    .index("by_fix_conversation", ["fix_conversation_id"])
     // The Issues list's search reaches every group, not only the windows a device holds.
     .searchIndex("search_title", { searchField: "title", filterFields: ["workspace", "status"] }),
 

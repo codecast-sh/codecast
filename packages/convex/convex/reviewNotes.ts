@@ -17,7 +17,7 @@ import { internalMutation, mutation, query } from "./functions";
 import { internal } from "./_generated/api";
 import { Doc, Id } from "./_generated/dataModel";
 import { requireUserOrToken } from "./lib/auth";
-import { heldKeysFor, parseWorkspaceKey, resolveSessionConversation } from "./lib/access";
+import { heldKeysFor, makePermanent, parseWorkspaceKey, resolveSessionConversation } from "./lib/access";
 import { liveRoleByHandle } from "./lib/orgAccess";
 import { canAccessComment, setThreadResolved } from "./codeComments";
 import { createDataContext } from "./data";
@@ -362,6 +362,9 @@ export async function sendNotesToSession(
   const clientId = `review-batch:${conversation._id}:${rows[0]?._id ?? opts.verdict ?? "review"}:${now}`;
   const waiting = await sessionWaiting(ctx, conversation._id, now);
   await enqueuePendingMessage(ctx, conversation, userId, { content, client_id: clientId, human: true });
+  // Notes written in another session now name this one (sent_to_conversation_id): it is no longer one to delete. A verdict
+  // with no notes, or notes of its own, name nothing outside.
+  if (rows.some((r) => String(r.conversation_id) !== String(conversation._id))) await makePermanent(ctx, conversation._id, "message");
   for (const row of rows) {
     await ctx.db.patch(row._id, {
       sent_at: now,

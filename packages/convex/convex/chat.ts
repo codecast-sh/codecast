@@ -29,7 +29,7 @@ import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { api, internal } from "./_generated/api";
 import { canSendProductMessage, enqueuePendingMessage, getAuthenticatedUserId, tellRole } from "./pendingMessages";
 import { canOwnerOrTeamAccess, isConversationOwner, isTeamAdmin, isTeamMember } from "./privacy";
-import { activeTeamMembershipFor } from "./lib/access";
+import { activeTeamMembershipFor, makePermanentFromChat } from "./lib/access";
 import { requireTeamFeature, teamHasFeature } from "./lib/teamFeatureGuard";
 import { canAccessChannel, canReadChannelAnonymously, channelAgentRows, channelMemberIds, chatReadOriginArgs, isChannelMember, isCommunity, isRestricted, sessionChatScope, sessionDmRefusal, sessionMayReadChannel, primeSessionListing, grantSessionRoom, grantTargetOf, teamRooms, teamRoomsAndDms, type ChatReadOrigin, type SessionChatScope } from "./chatAccess";
 import { dmAnchorFor, dmExchange, dmSessionLineAnswered } from "./chatDm";
@@ -2506,6 +2506,7 @@ export async function postChatMessage(
     created_at: now,
     updated_at: now,
   });
+  await makePermanentFromChat(ctx, { mentions: resolved.refs, origin_session_id: originSession?.id, context_session_id: contextSessionId });
 
   // Slack mirror, when the channel has one and the link's controls allow this
   // line. Decided here so every writer (a person, the anchor, a call digest)
@@ -3455,6 +3456,8 @@ export const editMessage = mutation({
     await chatRateLimit(ctx, userId, "chat.edit", SEND_LIMIT);
 
     const { refs } = await resolveChatMentions(ctx, channel.team_id, args.content, userId);
+    // A session an edit newly mentions is pointed at, so a temporary one becomes permanent.
+    await makePermanentFromChat(ctx, { mentions: refs });
     // An edit never notifies and never wakes the anchor. Adding a mention by
     // editing would otherwise be a way to page someone repeatedly, or to run
     // another billed agent turn on a teammate's laptop per keystroke saved.

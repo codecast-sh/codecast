@@ -12,6 +12,7 @@
 import { Doc, Id } from "../_generated/dataModel";
 import { inferEntityTypeFromShortId, shortIdSource } from "@codecast/shared/entities";
 import { extractSessionTrailer } from "@codecast/shared/blame";
+import { makePermanent } from "./accessKeys";
 import { isConversationOwner, isConversationTeamVisible } from "../privacy";
 import { normalizeRepository } from "@codecast/shared/contracts";
 // accessKeys, not ./access: access.ts pulls in function modules, and this file
@@ -187,6 +188,8 @@ export async function conversationFromSessionTrailer(
   if (!named) return undefined;
   const id = ctx.db.normalizeId("conversations", named);
   const conv = id ? await ctx.db.get(id) : null;
+  // The trailer names the session in git history whether or not the link is allowed, so a temporary one stops being temporary.
+  if (conv) await makePermanent(ctx, conv._id, "commit");
   if (!conv || !(await isConversationLinkable(ctx, conv, scope))) return undefined;
   if (scope.current && String(scope.current) !== String(conv._id)) {
     const current = await ctx.db.get(scope.current);

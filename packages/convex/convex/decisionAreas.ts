@@ -27,6 +27,7 @@ import { CHEAP_MODEL } from "./lib/anthropic";
 import { syncDecisionInbox } from "./lib/decisionInbox";
 import { withdrawCore } from "./sessionDecisions";
 import { allRolesInBoundary } from "./lib/orgAccess";
+import { makePermanent } from "./lib/accessKeys";
 import { rolePeopleIds } from "./orgPeople";
 import { projectLeadOf } from "@codecast/shared/contracts/orgLead";
 import {
@@ -311,6 +312,7 @@ export async function askForAreas(ctx: Ctx, teamId: Id<"teams">, conversation: a
   const asker = anchorConv ?? conversation;
   const split = preview.assignments.filter((a) => a.projects.length).map((a) => `- **${a.name}**: ${a.projects.map((p) => p.title).join(", ")}`).join("\n");
   const short_id = await nextShortId(ctx.db as any, "sd");
+  await makePermanent(ctx, asker._id, "decision");
   const id: Id<"session_decisions"> = await ctx.db.insert("session_decisions", {
     conversation_id: asker._id,
     session_id: asker.session_id,

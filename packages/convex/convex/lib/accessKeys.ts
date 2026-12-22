@@ -6,8 +6,12 @@
 // (sessionOwnership, pendingMessages, anything importing ./functions). The
 // grants that read these keys, and the visibility patch that writes them,
 // live in access.ts, which re-exports this file so callers see one layer.
-import { Id } from "../_generated/dataModel";
-import { isTeamMember, teamVisibleConvTeam } from "../privacy";
+import { Doc, Id } from "../_generated/dataModel";
+import { isExpiredTemporary, isTeamMember, teamVisibleConvTeam } from "../privacy";
+
+// An expired temporary session is hidden from everyone, its owner included, until Keep, and no write may bring it back.
+// A stamp of null (the inbox projection writes it) is none.
+export { isExpiredTemporary };
 import { listSessionOwnerIds, listSessionTeamOwnerIds } from "../sessionOwners";
 import { mayBeTeamOwned } from "./viewerTriage";
 
@@ -241,6 +245,169 @@ export async function workspaceGrantsAccess(
   if (!ws) return false;
   if (ws.type === "personal") return String(ws.userId) === String(userId);
   return await isTeamMember(ctx, userId, ws.teamId);
+}
+
+// A temporary session that something outside it now points at becomes
+// permanent: nothing may ever point at a deleted session. These live in this
+// leaf so the write paths that leave such a trace (a commit trailer, a share,
+// a decision) can call them without joining a heavy import cycle or adding a
+// file to a closure that is at its budget.
+//
+// An active session stops its idle clock for good. An expired one, inside its
+// day of grace, comes back too: the trace outlived the hiding, so the hiding
+// ends. Both leave the reason on the row, for the one-line notice.
+type Ctx = { db: any };
+
+/** Why a temporary session stopped being temporary. "kept" is the person's own press, which needs no notice. */
+export type PermanentReason =
+  | "kept"
+  | "subagent"
+  | "child_session"
+  | "task"
+  | "plan"
+  | "doc"
+  | "decision"
+  | "page"
+  | "share"
+  | "commit"
+  | "fork"
+  | "chat"
+  | "message"
+  | "schedule"
+  | "queued"
+  | "pull_request"
+  | "project"
+  | "workflow"
+  | "teammate"
+  | "seat"
+  | "priority";
+
+export async function temporaryRowOf(ctx: Ctx, conversationId: unknown): Promise<Doc<"temporary_sessions"> | null> {
+  if (!conversationId) return null;
+  return await ctx.db
+    .query("temporary_sessions")
+    .withIndex("by_conversation", (q: any) => q.eq("conversation_id", conversationId))
+    .first();
+}
+
+/** Make a session permanent. Returns true when it was temporary and now is not; a session that was never temporary is left alone.
+ *  During phase "deleting" nothing changes at once: the reason is recorded on the row and the delete's next pass keeps the
+ *  session instead of finishing (rows its scrub already took out of other rows stay gone), and this returns false.
+ *  A session already permanent because the person kept it takes the new trace as its reason, so a later "make it temporary"
+ *  is refused (a Keep is no licence to delete what has since been pointed at); that returns false, as it was permanent already.
+ *  A session whose delete has started (phase "deleting") cannot be kept by its owner: the person's Keep is refused. */
+export async function makePermanent(ctx: Ctx, conversationId: unknown, reason: PermanentReason): Promise<boolean> {
+  if (typeof ctx.db?.patch !== "function") return false;
+  const row = await temporaryRowOf(ctx, conversationId);
+  if (!row) return false;
+  // A delete in flight cannot be kept now, but it must not finish over a pointer: the delete reads this before it removes the session.
+  if (row.phase === "deleting") {
+    if (reason !== "kept" && !row.rescue_reason) await ctx.db.patch(row._id, { rescue_reason: reason });
+    return false;
+  }
+  if (row.phase === "permanent") {
+    if (row.permanent_reason === "kept" && reason !== "kept") await ctx.db.patch(row._id, { permanent_reason: reason });
+    return false;
+  }
+  const now = Date.now();
+  await ctx.db.patch(row._id, {
+    phase: "permanent",
+    permanent_at: now,
+    permanent_reason: reason,
+    expired_at: undefined,
+    delete_at: undefined,
+    status_before: undefined,
+    inbox_killed_before: undefined,
+    trace_scan: undefined,
+    device_back_at: undefined,
+    // Only a trace the person did not press themselves has a notice to show.
+    ...(reason === "kept" ? { notice_seen_at: now } : {}),
+  });
+  await restoreHidden(ctx, row);
+  await dropDeadHeldRows(ctx, row.conversation_id);
+  return true;
+}
+
+/** The reaper (managedSessions.reapStaleManagedSessions) keeps a dead row of a temporary session that was mid-turn (lib/temporaryHold) and
+ *  does not look at it again once its scan has passed it. When the session stops being temporary that hold has no reason left, so the
+ *  rows the reaper would have taken, a daemon's rows with no beat for its hour, go here: one indexed read, only where a session turns permanent. */
+export async function dropDeadHeldRows(ctx: Ctx, conversationId: unknown, now: number = Date.now()): Promise<void> {
+  const rows = await ctx.db.query("managed_sessions").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conversationId)).take(20);
+  for (const s of rows) if (s.hosted === undefined && s.agent_status !== "hibernated" && now - (s.last_heartbeat ?? 0) >= DEAD_ROW_MS) await ctx.db.delete(s._id);
+}
+const DEAD_ROW_MS = 60 * 60 * 1000;
+
+/** A conversation takes another session id (a web or phone start's stub, then the daemon's real one, then a resume's): its temporary row
+ *  remembers the id it leaves, so the tombstone covers every id the session had and not only the first and the last. The row's own
+ *  `session_id` is the first, and the one the expiry stamps is the last. */
+export async function rememberSessionId(ctx: { db: any }, conversationId: unknown, leaving: string | undefined, arriving: string): Promise<void> {
+  if (!leaving || leaving === arriving) return;
+  const row = await temporaryRowOf(ctx, conversationId);
+  if (!row || row.never_temporary || row.phase === "permanent") return;
+  const earlier: string[] = row.earlier_session_ids ?? [];
+  if (leaving === row.session_id || earlier.includes(leaving)) return;
+  await ctx.db.patch(row._id, { earlier_session_ids: [...earlier, leaving] });
+}
+
+/** Give a conversation a new session id and keep its temporary row's list of earlier ones. */
+export async function setConversationSessionId(ctx: { db: any }, conversation: { _id: unknown; session_id?: string }, sessionId: string): Promise<void> {
+  await ctx.db.patch(conversation._id, { session_id: sessionId });
+  await rememberSessionId(ctx, conversation._id, conversation.session_id, sessionId);
+}
+
+/** A chat line that names a session: its mentions, the session that wrote it, the one it gives context from, a fork it
+ *  started, or one it binds. Each such session stops being temporary. */
+export async function makePermanentFromChat(ctx: Ctx, row: { mentions?: unknown[]; origin_session_id?: unknown; context_session_id?: unknown; fork_conversation_id?: unknown; bound_session_id?: unknown }): Promise<void> {
+  const named = [row.origin_session_id, row.context_session_id, row.fork_conversation_id, row.bound_session_id];
+  for (const m of row.mentions ?? []) if ((m as any)?.kind === "session") named.push((m as any).conversation_id);
+  for (const id of named) if (id) await makePermanent(ctx, id, "chat");
+}
+
+/** Undo exactly what expiry did to the conversation row: the hiding stamp, and the two fields the kill changed
+ *  (back to what they were, which for inbox_killed_at may be nothing). The agent itself stays down, as after any close. */
+export async function restoreHidden(ctx: Ctx, row: Pick<Doc<"temporary_sessions">, "conversation_id" | "status_before" | "inbox_killed_before">): Promise<void> {
+  const conv = await ctx.db.get(row.conversation_id);
+  if (!conv || conv.temporary_expired_at === undefined) return;
+  await ctx.db.patch(conv._id, {
+    temporary_expired_at: undefined,
+    inbox_killed_at: row.inbox_killed_before,
+    ...(row.status_before ? { status: row.status_before } : {}),
+  });
+}
+
+/** A write into an expired session during its day of grace. A message newer than the expiry is the person working in
+ *  it: the session is a live temporary one again, hidden no more, its idle clock starting over from that write. An older
+ *  one (a turn the laptop had not synced before the expiry, or a re-scan of the transcript) is stored without reviving
+ *  anything: it stays hidden with the session, so a Keep restores a whole transcript and the delete purges it with the
+ *  rest. Only a session whose delete has begun takes nothing. Returns whether the write may go on. */
+export async function reviveOnActivity(ctx: Ctx, conv: { _id: unknown; temporary_expired_at?: number }, newestTimestamp: number): Promise<boolean> {
+  if (!isExpiredTemporary(conv)) return true;
+  const row = await temporaryRowOf(ctx, conv._id);
+  if (!row || row.phase === "deleting") return false;
+  if (row.phase !== "expired" || !(newestTimestamp > (conv.temporary_expired_at as number))) return true;
+  await ctx.db.patch(row._id, { phase: "active", expired_at: undefined, delete_at: undefined, status_before: undefined, inbox_killed_before: undefined, trace_scan: undefined });
+  await restoreHidden(ctx, row);
+  return true;
+}
+
+/** The conversation a message write goes on with: an expired temporary session revives on a write newer than its expiry
+ *  (reviveOnActivity) and is read again, and one whose delete has begun refuses the write. Any other row comes back as is. */
+export async function reviveForWrite<C extends { _id: any; temporary_expired_at?: number }>(ctx: Ctx, conv: C, newestTimestamp: number): Promise<C> {
+  if (!isExpiredTemporary(conv)) return conv;
+  if (!(await reviveOnActivity(ctx, conv, newestTimestamp))) throw new Error("Session deleted by its owner");
+  return ((await ctx.db.get(conv._id)) as C | null) ?? conv;
+}
+
+// The short ids of tasks (`ct-`) and plans (`pl-`) a person's words name. messages.addMessage appends the session to any
+// task or plan a user message names (and makes it permanent), and the delete's last check (lib/temporaryFullTrace) reads
+// the session's own words for the same ids, so both use one pattern. Here rather than in a leaf of their own, because
+// messages.ts loads this file already and a new file would grow its static closure.
+export const PLAN_MENTION = /\bpl-[a-z0-9]{3,8}\b/gi;
+export const TASK_MENTION = /\bct-[a-z0-9]{3,8}\b/gi;
+
+/** The distinct ids `re` finds in `content`, lowercased. */
+export function mentionsOf(content: string, re: RegExp): string[] {
+  return [...new Set((content.match(re) ?? []).map((m) => m.toLowerCase()))];
 }
 
 // Loaded by functions.ts on every entry; keep this file free of function definitions.

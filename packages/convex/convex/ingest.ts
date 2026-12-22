@@ -17,7 +17,7 @@ import { internalAction, internalMutation, internalQuery, mutation, query } from
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { requireUserOrToken, notFound, invalidScope } from "./lib/auth";
-import { workspaceGrantsAccess } from "./lib/access";
+import { makePermanent, workspaceGrantsAccess } from "./lib/access";
 import { workspaceKey as makeWorkspaceKey, parseWorkspaceKey } from "./lib/accessKeys";
 import { normalizeBaseUrl, signedAppAccount, storeConnection, SIGNED_CONNECTION } from "./tokenConnectors";
 import { connectionRowFor } from "./oauthConnectors";
@@ -587,6 +587,7 @@ export const setGroupFix = mutation({
     const conversation = await ctx.db.get(args.conversation_id);
     if (!conversation || conversation.user_id !== userId) notFound("No such session");
     const now = Date.now();
+    await makePermanent(ctx, args.conversation_id, "task");
     await ctx.db.patch(row._id, { fix_conversation_id: args.conversation_id, fix_started_at: now, updated_at: now });
     return { group: groupView(await withTally(ctx, (await ctx.db.get(row._id))!), now) };
   },

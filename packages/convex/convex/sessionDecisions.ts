@@ -19,7 +19,7 @@ import { mutation, query, internalMutation } from "./functions";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { verifyApiToken } from "./apiTokens";
-import { canAccessConversation, canAccessTask, computeWorkspaceKey } from "./lib/access";
+import { canAccessConversation, canAccessTask, computeWorkspaceKey, makePermanent } from "./lib/access";
 import { isTeamMember, teamVisibleConvTeam } from "./privacy";
 import { withDecisionFacts } from "./lib/decisionRowFacts";
 import { decisionTeamOf } from "./lib/decisionTeam";
@@ -36,7 +36,7 @@ import { conversationOfSessionRef, writingSessionOfRef } from "./conversationSes
 import { roleStartsOnItsOwn } from "./lib/orgCaps";
 import { roleOfConversation } from "./lib/actor";
 import { headOfPeopleIn, routingLeadRole, userCanAccessRole, userCanAdminRole } from "./lib/orgAccess";
-import { approvalOutsideOwners, findDecision, isAskingSession, ownedDecision, resolvedSummary, userMayRead } from "./lib/decisionAccess";
+import { approvalOutsideOwners, findDecision, isAskingSession, ownedDecision, resolvedSummary, runAsksThrough, userMayRead } from "./lib/decisionAccess";
 import { gateMirror, gateResponseOf, optionMoves } from "./lib/gateChoices";
 import { ciEditStamp } from "./lib/ciApproval";
 import { categoryFor, isHumanOnlyCategory, isProtectedCategory } from "./lib/decisionCategory";
@@ -833,6 +833,7 @@ export async function finalizeAnswer(
     answered_by: { kind: by.kind, id: by.id, ...(by.via ? { via: by.via } : {}) },
     grant_id: by.grant_id,
   });
+  if (by.via) await makePermanent(ctx, by.via, "decision"); // the answer names the session that carried it
   const consumed = await settleResolution(ctx, row, verdict, by, now);
   // A decision bound to a run (the-line.md L4) is never delivered by a
   // client, so the server delivers it unless the run consumed it as its
@@ -1233,12 +1234,6 @@ async function upsertDecisionDoc(
   });
 }
 
-/** Whether `userId` drives the run `runId`, and that run was started by `conversationId`. */
-async function runAsksThrough(ctx: Ctx, userId: Id<"users">, runId: Id<"workflow_runs"> | undefined, conversationId: Id<"conversations">): Promise<boolean> {
-  const run: any = runId ? await ctx.db.get(runId) : null;
-  return !!run && String(run.user_id) === String(userId) && String(run.spawner_conversation_id ?? "") === String(conversationId);
-}
-
 export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: AskArgs): Promise<any> {
   // A run request is always the same card: the command, Run or Don't run.
   const parsedRun = args.run !== undefined ? parseRunCommand(args.run) : null;
@@ -1405,6 +1400,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
 
   const hops = await carriedHops(ctx, conversation._id, task?._id, args.options, ladder.hops);
   const short_id = await nextShortId(ctx.db as any, "sd");
+  await makePermanent(ctx, conversation._id, "decision");
   const id: Id<"session_decisions"> = await ctx.db.insert("session_decisions", {
     conversation_id: conversation._id,
     session_id: conversation.session_id ?? args.session_id,

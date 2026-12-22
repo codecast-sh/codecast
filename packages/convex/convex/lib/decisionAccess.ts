@@ -12,6 +12,12 @@ import { optionIsShip, shipOption } from "@codecast/shared/contracts/shipAnswer"
 type DecisionRow = Doc<"session_decisions">;
 type Ctx = { db: any };
 
+/** Whether `userId` drives the run `runId`, and that run was started by `conversationId`. */
+export async function runAsksThrough(ctx: Ctx, userId: Id<"users">, runId: Id<"workflow_runs"> | undefined, conversationId: Id<"conversations">): Promise<boolean> {
+  const run: any = runId ? await ctx.db.get(runId) : null;
+  return !!run && String(run.user_id) === String(userId) && String(run.spawner_conversation_id ?? "") === String(conversationId);
+}
+
 /** A decision by short id ("sd-N") or Convex id. */
 export async function findDecision(ctx: Ctx, ref: string): Promise<DecisionRow | null> {
   if (/^sd-\d+$/.test(ref)) {

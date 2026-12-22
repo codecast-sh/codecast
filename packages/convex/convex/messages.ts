@@ -1,4 +1,5 @@
 import { endedEscalationPatch, isCompactionSummaryMessage, isHostedAgentType, nextToolBlocker, type ToolBlocker } from "@codecast/shared/contracts";
+import { PLAN_MENTION, TASK_MENTION, isExpiredTemporary, makePermanent, reviveForWrite } from "./lib/accessKeys";
 import { isTeamOwnedConversation } from "./lib/viewerTriage";
 import { recordTeamAnswer } from "./lib/teamSessionAnswer";
 import { listSessionPartyIds } from "./sessionOwners";
@@ -1089,7 +1090,7 @@ export const addMessage = mutation({
     api_token: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    const conversation = await ctx.db.get(args.conversation_id);
+    let conversation = await ctx.db.get(args.conversation_id);
     if (!conversation) {
       throw new Error("Conversation not found");
     }
@@ -1105,6 +1106,8 @@ export const addMessage = mutation({
       throw new Error("Unauthorized: can only add messages to your own conversations");
     }
     refuseHostedTranscriptWrite(conversation);
+    // A message newer than the expiry ends the hiding, an older one is stored hidden, none once the delete began.
+    conversation = await reviveForWrite(ctx, conversation, args.timestamp || Date.now());
 
     const msgTimestamp = args.timestamp || Date.now();
 
@@ -1367,11 +1370,11 @@ export const addMessage = mutation({
       }
     }
 
-    if (args.role === "assistant" && safeContent?.trim()) await noteWatchedActivity(ctx, conversation);
+    if (args.role === "assistant" && safeContent?.trim() && !isExpiredTemporary(conversation)) await noteWatchedActivity(ctx, conversation);
 
     // Same open-poll trigger as addMessages (the retry-queue drain delivers
     // through this singular path).
-    if (args.role === "assistant" && args.tool_calls?.some((tc) => tc.name === "AskUserQuestion")) {
+    if (args.role === "assistant" && !isExpiredTemporary(conversation) && args.tool_calls?.some((tc) => tc.name === "AskUserQuestion")) {
       await ctx.scheduler.runAfter(NEEDS_INPUT_AUQ_CHECK_DELAY_MS, internal.notifications.checkNeedsInput, {
         conversation_id: args.conversation_id,
       });
@@ -1380,7 +1383,7 @@ export const addMessage = mutation({
     await maybeScheduleTitleGeneration(ctx, conversation, newMessageCount - 1, newMessageCount);
 
     if (args.role === "user" && safeContent) {
-      const planMentions = safeContent.match(/\bpl-[a-z0-9]{3,8}\b/gi);
+      const planMentions = safeContent.match(PLAN_MENTION);
       if (planMentions) {
         const uniquePlanMentions = [...new Set(planMentions.map(m => m.toLowerCase()))];
         for (const mention of uniquePlanMentions) {
@@ -1398,12 +1401,13 @@ export const addMessage = mutation({
             if (!planSessionIds.some((sid: any) => sid.toString() === args.conversation_id.toString())) {
               planSessionIds.push(args.conversation_id);
               await ctx.db.patch(plan._id, { session_ids: planSessionIds, updated_at: Date.now() });
+              await makePermanent(ctx, args.conversation_id, "plan");
             }
           }
         }
       }
 
-      const taskMentions = safeContent.match(/\bct-[a-z0-9]{3,8}\b/gi);
+      const taskMentions = safeContent.match(TASK_MENTION);
       if (taskMentions) {
         const uniqueTaskMentions = [...new Set(taskMentions.map(m => m.toLowerCase()))];
         for (const mention of uniqueTaskMentions) {
@@ -1416,6 +1420,7 @@ export const addMessage = mutation({
             if (!taskConvIds.some((cid: any) => cid.toString() === args.conversation_id.toString())) {
               taskConvIds.push(args.conversation_id);
               await ctx.db.patch(task._id, { conversation_ids: taskConvIds });
+              await makePermanent(ctx, args.conversation_id, "task");
             }
           }
         }
@@ -1736,6 +1741,8 @@ export const writeHostedMessages = internalMutation({
 // settle, the conversation patch (counts, previews, usage rollup, banners),
 // and the scheduled projections (agent status, title, docs, needs input).
 export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"conversations">, args: MessageBatch) {
+  // As in addMessage: an expired temporary session revives on a newer message, and one being deleted refuses the batch.
+  conversation = await reviveForWrite(ctx, conversation, Math.max(0, ...args.messages.map((m) => m.timestamp ?? 0)));
   // Only a hosted conversation's turn engine writes here with thinking
   // signatures and approvable tool calls (client writers refuse hosted rows).
   const hosted = isHostedAgentType(conversation.agent_type);
@@ -2164,13 +2171,14 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
   // Subscribers to every message hear assistant text in coalesced batches.
   // Outside the insert block for the same reason: streamed text lands as a
   // patch to a row already synced.
-  if (args.messages.some((m) => m.role === "assistant" && !!m.content?.trim())) {
+  if (args.messages.some((m) => m.role === "assistant" && !!m.content?.trim()) && !isExpiredTemporary(conversation)) {
     await noteWatchedActivity(ctx, conversation);
   }
 
   const newestBatchMsg = args.messages.reduce((a, b) => ((b.timestamp || 0) >= (a.timestamp || 0) ? b : a));
   if (
     newestBatchMsg.role === "assistant" &&
+    !isExpiredTemporary(conversation) &&
     newestBatchMsg.tool_calls?.some((tc) => tc.name === "AskUserQuestion")
   ) {
     await ctx.scheduler.runAfter(NEEDS_INPUT_AUQ_CHECK_DELAY_MS, internal.notifications.checkNeedsInput, {
@@ -2395,6 +2403,7 @@ export const generateMessageShareLink = mutation({
 
     const shareToken = generateShareToken();
     await requireTeamPolicyAllows(ctx, { workspace: policyWorkspaceOf("conversations", conversation) }, "public_sharing_disabled");
+    await makePermanent(ctx, conversation._id, "share");
     await ctx.db.insert("message_shares", {
       share_token: shareToken,
       message_id: args.message_id,

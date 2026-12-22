@@ -120,5 +120,7 @@ export const mcpServerTables = {
     .index("by_workspace_status_created", ["workspace", "status", "created_at"])
     .index("by_user_status_created", ["user_id", "status", "created_at"])
     .index("by_user_server_status_created", ["user_id", "server_id", "status", "created_at"])
-    .index("by_created", ["created_at"]),
+    .index("by_created", ["created_at"])
+    // A temporary session's delete removes the calls made in it (lib/temporaryPurge).
+    .index("by_conversation", ["conversation_id"]),
 };

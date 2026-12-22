@@ -32,6 +32,7 @@ import type { MutationCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { ACTIVE_AGENT_STATUSES } from "@codecast/shared/contracts";
 import { resolveActor } from "./lib/actor";
+import { makePermanentFromChat } from "./lib/accessKeys";
 import { nextChatStamp, patchChat } from "./lib/chatRows";
 import { chatWaitClientId, parseChatWaitClientId } from "./lib/chatWakeIds";
 import { sessionLineTitle } from "./chatText";
@@ -127,6 +128,7 @@ export async function openSessionReply(
     created_at: await nextChatStamp(ctx, opts.channel._id),
     updated_at: now,
   });
+  await makePermanentFromChat(ctx, { origin_session_id: sessionId });
   await ctx.scheduler.runAfter(SESSION_REPLY_CHECK_MS, internal.chatSessionReplies.checkSessionReply, { message_id: id });
   return id;
 }
