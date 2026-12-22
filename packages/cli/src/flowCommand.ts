@@ -450,34 +450,8 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
       const start = await checkFlowStart({ top, graph, branch, pr: !!opts.pr, task, taskNamed: !!opts.task, preview, carryUnpushed: opts.carryUnpushed, checkoutGitDir, placedOn: placed?.name }, deps)
         .catch((err: unknown) => ({ refused: err instanceof Error ? err.message : String(err) }));
       if (opts.dryRun) {
-        console.log([bold(found.label), (await import("./flowStagePath.js")).flowStagePath(found, deps.realCwd())].filter(Boolean).join(": "));
-        console.log(`on ${branch ? `branch ${branch}` : preview ? `session ${preview.session}'s own edits` : pass ? "the shared checkout's uncommitted pass" : `task ${task}`}, bound to ${task ?? `a new task "${changeTitle}"`}`);
-        for (const g of pass?.groups ?? []) {
-          const who = g.session ? `session ${g.session.id ?? g.session.conversation_id?.slice(0, 7) ?? g.id.slice(2)}${g.session.title ? ` (${g.session.title})` : ""}` : "no session's edit names these";
-          console.log(`${who}: ${g.paths.length} file${g.paths.length === 1 ? "" : "s"}, ${dim(g.message)}`);
-          for (const f of g.paths) console.log(`  ${f}`);
-        }
-        for (const h of pass?.held ?? []) console.log(`held out: ${h.path} (${h.why})`);
-        console.log(placed ? `runs on ${placed.name} (${placed.device_id.slice(0, 8)}, ${placed.from}), in its checkout of this repository: the change's branch is pushed to origin and fetched there` : "runs on this machine");
-        if (preview) {
-          console.log(`${preview.paths.length} file${preview.paths.length === 1 ? "" : "s"}:`);
-          // A writer is its codecast session's short id; one codecast never synced has only its agent's session id,
-          // which names nothing a person can open.
-          const writer = (id: string) => (/^[0-9a-f]{8}$/.test(id) ? "another agent session on this machine" : `session ${id}`);
-          for (const f of preview.paths) {
-            const also = preview.shared.find((s) => s.path === f)?.also;
-            console.log(`  ${f}${also ? dim(`  also edited by ${[...new Set(also.map(writer))].join(", ")}`) : ""}`);
-          }
-          for (const h of preview.held) console.log(`  held out: ${h.path} (${h.why})`);
-          for (const l of preview.leftOut) console.log(`  left out: ${l.path} (${l.why})`);
-        }
-        for (const l of (await import("./workflow/unpushedCommits.js")).unpushedLines((preview ?? pass)?.unpushed)) console.log(l);
-        if (!("refused" in start)) {
-          for (const w of start.will) console.log(`a start would ${w}`);
-          console.log(dim("not checked, since only a start can tell:"));
-          for (const u of start.unchecked) console.log(dim(`  ${u}`));
-        }
-        console.log(dim("Nothing started (--dry-run)."));
+        const on = branch ? `branch ${branch}` : preview ? `session ${preview.session}'s own edits` : pass ? "the shared checkout's uncommitted pass" : `task ${task}`;
+        await (await import("./flowDryRun.js")).printDryRun({ found, cwd: deps.realCwd(), on, task: task ?? `a new task "${changeTitle}"`, placed, preview, pass, start });
         if (slug === "-") await keepSessionFlow(found, deps);
         if (!("refused" in start)) return;
       }
