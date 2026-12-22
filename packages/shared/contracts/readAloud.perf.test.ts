@@ -4,6 +4,7 @@
 // never closes, a run that backs up at every step), made 200 KB long.
 import { describe, expect, test } from "bun:test";
 import { READ_ALOUD_CUT_NOTE, readAloudChunks, speakChunks, speakableText } from "./readAloud";
+import { stripMachineBlocks } from "./readAloudBlocks";
 
 const KB200 = 200_000;
 const F3 = "`".repeat(3);
@@ -57,6 +58,21 @@ const SHAPES: Record<string, (n: number) => string> = {
   quotedFencesAndTags: (n) => "> ".repeat(n / 20) + "```\n<thinking>\n",
   selfClosing: (n) => '<invoke name="x"/>'.repeat(n / 18),
   commentOpens: (n) => "<!-- ".repeat(n / 5) + "<thinking>",
+  // Block removal knows nothing of fences, and must stay linear on what a scanner can be fed.
+  bareOpeners: (n) => "<think".repeat(n / 6),
+  openQuotes: (n) => '<think a="'.repeat(n / 10),
+  singleQuotes: (n) => "<tool_call a='x ".repeat(n / 16),
+  nestedOpeners: (n) => "<think>".repeat(n / 7),
+  nestedWithCloser: (n) => "<think>".repeat(n / 14) + "</think>".repeat(n / 16),
+  quotedClosers: (n) => "<think>" + '"</think>'.repeat(n / 9),
+  escapedOpeners: (n) => "&lt;think&gt;".repeat(n / 13),
+  escapedBare: (n) => "&lt;think&gt".repeat(n / 11),
+  distinctNames: (n) => Array.from({ length: n / 12 }, (_, i) => `<tool-${i}>`).join(" "),
+  longName: (n) => `<tool_${"a".repeat(n)}>`,
+  longTag: (n) => `<tool_call ${"x ".repeat(n / 2)}`,
+  insideTagLt: (n) => "<tool_call a=b ".repeat(n / 15),
+  backtickTags: (n) => "`<think>` ".repeat(n / 10),
+  fencesAndTags: (n) => "```\n<tool_result>\nx\n```\n".repeat(n / 26),
   prose: (n) => "This is a sentence with a few words. ".repeat(n / 38),
 };
 
@@ -99,4 +115,14 @@ describe("a message cut at the limit says so", () => {
     expect(speakableText("Short.")).toBe("Short.");
     expect(speakableText(`${F3}\n${"x\n".repeat(60_000)}${F3}`)).toBe("");
   });
+});
+
+test("block removal is linear on 5 MB of the shapes a scanner can be fed", () => {
+  const MB5 = 5_000_000;
+  for (const shape of ["bareOpeners", "openQuotes", "nestedOpeners", "nestedWithCloser", "quotedClosers", "escapedOpeners", "distinctNames", "insideTagLt", "backtickTags", "fencesAndTags"]) {
+    const text = SHAPES[shape]!(MB5);
+    const t = performance.now();
+    stripMachineBlocks(text);
+    expect(performance.now() - t).toBeLessThan(2000);
+  }
 });

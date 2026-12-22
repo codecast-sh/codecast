@@ -1,25 +1,47 @@
 // The blocks a machine writes inside an agent's reply, for Read aloud: the
 // agent's thinking, its tool calls and their output, harness reminders, and
-// preformatted output. None of it is said or sent to the voice. The one
-// function removes them from the WHOLE message (before it is cut to length, so
-// a block that closes past the cut cannot leak its contents), in time linear
-// in the message.
+// preformatted output. None of it is said or sent to the voice. One function
+// removes them from the WHOLE message (before it is cut to length, so a block
+// that closes past the cut cannot leak its contents), in time linear in the
+// message.
+//
+// The invariant: nothing between a machine tag's opening and its end is ever
+// in the output, wherever the tag sits (prose, a code fence, a quote, a list, an
+// inline code span). When unsure, more is dropped: losing words of a reply is
+// fine, reading out tool output is not. So this step knows nothing of code
+// fences. It never has to agree with the later steps about where one starts.
 //
 // - a block runs from its opening tag to its matching closing tag; a block of
-//   the same name inside it counts, so the outer closer ends it;
-// - a closing tag that is quoted (right after a quote, a backtick or a
-//   backslash: it sits inside the block's JSON or text) does not end it;
-// - an opening tag that never closes, or a comment that never closes, takes
-//   everything after it: where it is unclear what is code, less is said;
-// - a tag is a tag in capitals, with attributes, split over lines, or with a
-//   space before its end;
-// - a reply that only MENTIONS a tag keeps its prose: a tag alone in an inline
-//   code span ("wrap it in `<thinking>`") and anything inside a closed code
-//   fence is left for the later steps (a fence is never said). Nothing else
-//   is protected: a span that holds a whole block, a stray backtick, an
-//   unclosed fence or a fence inside a block protect nothing.
+//   the same name inside it counts, so the outer closer ends it (so a nested
+//   <pre> does);
+// - a tag ends at the first `>` outside quotes, so `<` and `>` in a quoted
+//   attribute are fine. A tag cut off before its end (or with a `<` inside it
+//   outside quotes), or an opening tag with no closer, takes everything after it. So does a comment that never closes;
+// - a closing tag right after a quote, a backtick or a backslash sits inside
+//   the block's own JSON or text, and so does an escaped closer in a plain
+//   block (or the reverse): then it is unclear where the block ends and the
+//   rest of the message is the block's;
+// - a tag is a tag in capitals, split over lines, or HTML-escaped (`&lt;`,
+//   `&#60;`). An escaped opener is closed only by an escaped closer and a
+//   plain one only by a plain closer, so text inside a block cannot end it;
+// - a name is matched by family (machineName), not from a list;
+// - there is NO exception for a reply that only mentions a tag in inline code
+//   or a fence ("wrap it in `<thinking>`"). One was tried: a tag that is
+//   exactly the content of a backtick span. It leaks: a real block that
+//   follows a stray backtick and starts with a backtick ("x`<think>`secret
+//   </think>") is indistinguishable from it, as is a block in double
+//   backticks. A reply that writes a machine tag anywhere, in code or not,
+//   loses the words from it to its closer, or the rest of the reply when the
+//   tag has none.
+//
+// Ordinary HTML or JSX names that match a family by accident, and why that is
+// fine: <tool-bar>, <function-component>, <think-tank>, <parameter>,
+// <analysis>, <redacted>, <pre> and a bare <Tool> or <Function> component. A
+// reply that writes one loses the words from it to its closer (or the rest of
+// the reply). Ordinary prose and tags like <div>, <br>, <span> or
+// Array<string> are left as they are.
 
-/** Tags a harness or a model writes around text that is not prose. One list for the voice. */
+/** Tags a harness or a model writes around text that is not prose, by exact name. Families (machineName) cover more. */
 export const MACHINE_BLOCK_NAMES: readonly string[] = [
   "system-reminder",
   "task-notification",
@@ -28,6 +50,8 @@ export const MACHINE_BLOCK_NAMES: readonly string[] = [
   "thought",
   "reasoning",
   "analysis",
+  "scratchpad",
+  "redacted_thinking",
   "tool_call",
   "tool_calls",
   "tool_use",
@@ -40,198 +64,129 @@ export const MACHINE_BLOCK_NAMES: readonly string[] = [
   "function_calls",
   "function_results",
   "invoke",
+  "parameter",
+  "pre",
 ];
 
-/** Families of tags: the Anthropic tool-use markup and the CLI's own command echoes. */
-const MACHINE_BLOCK_PREFIXES: readonly string[] = ["antml:", "local-command-", "command-", "bash-"];
+/** The words a machine name starts with, with a plural or "ing". */
+const BASES = "(?:(?:tool|function|think|thought|reason|invoke|parameter)(?:s|ing)?|scratchpad|redacted|analysis|antml)";
+/**
+ * A tag name (lower case) of a machine block, by family: a base word, then
+ * nothing or a `-`, `_` or `:` and more parts, with an optional `prefix:` or
+ * `prefix_` in front (`antml:thinking`, `mm:think`, `redacted_thinking`,
+ * `tool-result`, `function_response`). Plus the harness's own `system-reminder`,
+ * `task-notification`, `command-*`, `local-command-*` and `bash-*`, and `pre`.
+ */
+const MACHINE = new RegExp(`^(?:[a-z][\\w-]*[:_])?${BASES}(?:[-_:][\\w:.-]*)?$|^(?:system[-_]reminder|task[-_]notification|(?:local-)?command-[\\w-]+|bash-[\\w-]+|pre)$`);
+export const machineName = (name: string): boolean => MACHINE.test(name.toLowerCase());
 
-const NAMES = [...MACHINE_BLOCK_NAMES].sort((a, b) => b.length - a.length).map((n) => n.replace(/[-:]/g, (c) => `\\${c}`));
-const FAMILIES = MACHINE_BLOCK_PREFIXES.map((p) => `${p.replace(/[-:]/g, (c) => `\\${c}`)}[\\w-]+`);
-/** `<name ...>` (group 1: the name) or the start of a comment. A name ends at a space, a slash or the bracket. */
-const OPEN = new RegExp(`<(${[...FAMILIES, ...NAMES, "pre"].join("|")})(?=[\\s>/])(?:\\s[^<>]*)?>|<!--`, "gi");
-/** A fence line: a run of three or more backticks or tildes, after quote marks and a list marker. */
-const FENCE_LINE = /^[ \t>]*(?:(?:[-*+]|\d{1,3}[.)])[ \t]+)?(`{3,}|~{3,})/gm;
-/** A tag alone in an inline code span: a mention of it. */
-const BARE_TAG = /^\s*<\/?[\w:-]+(?:\s[^<>]*)?\/?>\s*$/;
+/** Stand-ins for an HTML-escaped `<` and `>`: they take part in tags like the real ones and are put back as entities. */
+const LT = "\u0001";
+const GT = "\u0002";
+const ESCAPE_ON = /&(?:amp;)?(?:lt|#0*60|#x0*3c)(?:;|(?!\w))/i;
+const ESCAPES = /&(?:amp;)?(?:(lt|#0*60|#x0*3c)|(gt|#0*62|#x0*3e)|(quot|#0*34|#x0*22)|(apos|#0*39|#x0*27))(?:;|(?!\w))/gi;
+
+/** An opening tag or a comment at a `<` (or an escaped one). Group 1: `!--`. Group 2: the name. */
+const OPEN = /[<\u0001](?:(!--)|([A-Za-z][\w:.-]*))/g;
+
+/**
+ * The end (the index after `>`) of the tag whose name ends at `at`: the first
+ * `>` outside quotes. -1 when there is none, and when a `<` comes first outside
+ * quotes: that is a tag cut off, with another one starting inside it.
+ */
+function tagEnd(text: string, at: number): number {
+  let quote = "";
+  for (let i = at; i < text.length; i++) {
+    const c = text[i]!;
+    if (quote) {
+      if (c === quote) quote = "";
+    } else if (c === '"' || c === "'") quote = c;
+    else if (c === ">" || c === GT) return i + 1;
+    else if (c === "<" || c === LT) return -1;
+  }
+  return -1;
+}
+/** Whether a tag that ends at `end` closes itself: `<tag/>`. */
+const selfClosing = (text: string, end: number): boolean => text[end - 2] === "/";
 
 /** The same tags, opening and closing, by name. One regular expression per name. */
 const tagPatterns = new Map<string, RegExp>();
 function tagsNamed(name: string): RegExp {
   let re = tagPatterns.get(name);
   if (!re) {
-    re = new RegExp(`<(/?)${name.replace(/[.*+?^${}()|[\]\\:-]/g, (c) => `\\${c}`)}(?=[\\s>/])(?:\\s[^<>]*)?>`, "gi");
+    re = new RegExp(`[<\\u0001](/?)${name.replace(/[.*+?^${}()|[\]\\:-]/g, (c) => `\\${c}`)}(?![\\w:.-])`, "gi");
     tagPatterns.set(name, re);
   }
   return re;
 }
 
-type Span = { from: number; to: number; inner: string };
-
-/** The backtick spans of one line: a run closes at the next run of the same length, as markdown does. Linear in the line. */
-function codeSpans(line: string, base: number): Span[] {
-  const runs: Array<{ at: number; len: number }> = [];
-  for (let i = 0; i < line.length; i++) {
-    if (line[i] !== "`") continue;
-    let j = i;
-    while (line[j] === "`") j++;
-    runs.push({ at: i, len: j - i });
-    i = j - 1;
-  }
-  const next: number[] = new Array(runs.length).fill(-1);
-  const last = new Map<number, number>();
-  for (let k = runs.length - 1; k >= 0; k--) {
-    next[k] = last.get(runs[k]!.len) ?? -1;
-    last.set(runs[k]!.len, k);
-  }
-  const spans: Span[] = [];
-  for (let k = 0; k < runs.length; ) {
-    const n = next[k]!;
-    if (n < 0) {
-      k++;
+/**
+ * Where the block that opened at `open` (a tag of `name`, ending at `end`)
+ * ends: the index after its closing tag, or -1 when none closes it. A closing
+ * tag that is skipped (quoted, or of the other kind: escaped against plain)
+ * makes it unclear where the block ends, and then it is -1 too: the rest of the
+ * message is the block's. Taking the first clean closer after a skipped one
+ * could end the block inside another block that crosses it.
+ */
+function blockEnd(text: string, name: string, open: number, end: number): number {
+  const escaped = text[open] === LT;
+  const re = tagsNamed(name);
+  re.lastIndex = end;
+  let depth = 1;
+  for (let m = re.exec(text); m; m = re.exec(text)) {
+    const e = tagEnd(text, m.index + m[0].length);
+    if (e < 0) return -1;
+    re.lastIndex = e;
+    if (m[1] !== "/") {
+      if ((text[m.index] === LT) === escaped && !selfClosing(text, e)) depth++;
       continue;
     }
-    const a = runs[k]!;
-    const b = runs[n]!;
-    spans.push({ from: base + a.at, to: base + b.at + b.len, inner: line.slice(a.at + a.len, b.at) });
-    k = n + 1;
+    // A closer inside the block's own JSON or text (right after a quote, a backtick or a backslash), or an escaped one in a plain block.
+    if ((text[m.index] === LT) !== escaped || /["'`\\]/.test(text[m.index - 1] ?? "")) return -1;
+    if (--depth === 0) return e;
   }
-  return spans;
-}
-
-/** The span that holds `at`, if any. The spans are in order and do not overlap. */
-function spanAt(spans: readonly Span[], at: number): Span | null {
-  let lo = 0;
-  let hi = spans.length - 1;
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1;
-    const s = spans[mid]!;
-    if (at < s.from) hi = mid - 1;
-    else if (at >= s.to) lo = mid + 1;
-    else return s;
-  }
-  return null;
+  return -1;
 }
 
 /** Remove every machine-written block from `text`. */
 export function stripMachineBlocks(text: string): string {
-  if (!text.includes("<")) return text;
+  if (!/[<\u0001]|&/.test(text)) return text;
+  const decoded = ESCAPE_ON.test(text);
+  if (decoded) {
+    // A control character in the message is no tag. Escaped brackets become stand-ins, put back as entities below.
+    text = text.replace(/[\u0001\u0002]/g, "").replace(ESCAPES, (_, lt, gt, dq) => (lt ? LT : gt ? GT : dq ? '"' : "'"));
+  }
   const out: string[] = [];
   let copied = 0;
-  let from = 0;
-  // Where each kind of fence is known to have no closer ahead, so an unclosed one is searched for once.
-  const noCloser = new Map<string, number>();
-  /** The line the spans below belong to. A long line is looked at once, not once per tag on it. */
-  let lineFrom = 0;
-  let lineTo = 0;
-  let spans: Span[] = [];
+  const finish = (s: string) => (decoded ? s.replaceAll(LT, "&lt;").replaceAll(GT, "&gt;") : s);
+  /** Everything from `at` on is gone: the rest of the message is the block's. */
+  const takeRest = (at: number) => {
+    out.push(text.slice(copied, at), "\n");
+    return finish(out.join(""));
+  };
   OPEN.lastIndex = 0;
-  FENCE_LINE.lastIndex = 0;
-
-  /** The end of the fence that opens at `f`, or -1 when no closer follows. */
-  const fenceEnd = (f: RegExpExecArray): number => {
-    const ch = f[1]![0]!;
-    const n = f[1]!.length;
-    const failed = noCloser.get(ch);
-    if (failed !== undefined && n >= failed) return -1;
-    const eol = text.indexOf("\n", f.index + f[0].length);
-    if (eol < 0) {
-      noCloser.set(ch, Math.min(n, failed ?? n));
-      return -1;
-    }
-    const closer = new RegExp(`^[ \\t>]*${ch === "`" ? "`" : "~"}{${n},}[ \\t]*$`, "gm");
-    closer.lastIndex = eol + 1;
-    const c = closer.exec(text);
-    if (!c) {
-      noCloser.set(ch, Math.min(n, failed ?? n));
-      return -1;
-    }
-    return c.index + c[0].length;
-  };
-
-  /** The next fence line at or after `at`. The last answer is kept: a tag does not search the rest of the text again for a fence that is not there. */
-  let found: { from: number; m: RegExpExecArray | null } | null = null;
-  const fenceAfter = (at: number): RegExpExecArray | null => {
-    if (found && at >= found.from && (found.m ? found.m.index >= at : true)) return found.m;
-    FENCE_LINE.lastIndex = at;
-    found = { from: at, m: FENCE_LINE.exec(text) };
-    return found.m;
-  };
-  /** Fences are looked for from here on: never inside a block that was removed. */
-  let fenceFrom = 0;
-  for (;;) {
-    OPEN.lastIndex = from;
-    const o = OPEN.exec(text);
-    if (!o) break;
-    const end = o.index + o[0].length;
-    // A closed code fence that holds this tag: it is code, left for the later steps.
-    let heldBy = -1;
-    for (;;) {
-      const f = fenceAfter(fenceFrom);
-      if (!f || f.index > o.index) break;
-      const e = fenceEnd(f);
-      if (e < 0) {
-        fenceFrom = f.index + f[0].length;
-        continue;
-      }
-      fenceFrom = e;
-      if (e > o.index) heldBy = e;
-    }
-    if (heldBy >= 0) {
-      from = heldBy;
-      continue;
-    }
-    // A tag alone in an inline code span is a mention.
-    if (o.index < lineFrom || o.index >= lineTo) {
-      lineFrom = text.lastIndexOf("\n", o.index - 1) + 1;
-      const eol = text.indexOf("\n", o.index);
-      lineTo = eol < 0 ? text.length : eol;
-      spans = codeSpans(text.slice(lineFrom, lineTo), lineFrom);
-    }
-    const span = spanAt(spans, o.index);
-    if (span && span.inner.length <= 200 && BARE_TAG.test(span.inner)) {
-      from = end;
-      continue;
-    }
-    const name = (o[1] ?? "<!--").toLowerCase();
-    let stop = -1;
-    let resume = -1;
-    if (name === "<!--") {
-      const c = text.indexOf("-->", end);
-      if (c >= 0) (stop = o.index), (resume = c + 3);
-    } else if (name === "pre") {
-      const re = tagsNamed("pre");
-      re.lastIndex = end;
-      for (let m = re.exec(text); m; m = re.exec(text)) {
-        if (m[1] === "/") {
-          (stop = o.index), (resume = m.index + m[0].length);
-          break;
-        }
-      }
-    } else if (/\/>$/.test(o[0])) {
-      (stop = o.index), (resume = end);
-    } else {
-      const re = tagsNamed(name);
-      re.lastIndex = end;
-      let depth = 1;
-      for (let m = re.exec(text); m; m = re.exec(text)) {
-        if (m[1] === "/") {
-          // Quoted: it sits inside the block's own JSON or text.
-          if (/["'`\\]/.test(text[m.index - 1] ?? "")) continue;
-          if (--depth === 0) {
-            (stop = o.index), (resume = m.index + m[0].length);
-            break;
-          }
-        } else if (!/\/>$/.test(m[0])) depth++;
-      }
-    }
-    if (resume < 0) {
-      // Never closes: it takes everything after it.
+  for (let o = OPEN.exec(text); o; o = OPEN.exec(text)) {
+    const afterName = o.index + o[0].length;
+    if (o[1]) {
+      // A comment: to its end, or to the end of the message.
+      const c = text.indexOf("-->", afterName);
+      if (c < 0) return takeRest(o.index);
       out.push(text.slice(copied, o.index), "\n");
-      return out.join("");
+      copied = OPEN.lastIndex = c + 3;
+      continue;
     }
-    out.push(text.slice(copied, stop), "\n");
-    copied = from = fenceFrom = resume;
+    const name = o[2]!.toLowerCase();
+    if (!machineName(name)) continue;
+    const end = tagEnd(text, afterName);
+    if (end < 0) return takeRest(o.index);
+    let resume = end;
+    if (!selfClosing(text, end)) {
+      resume = blockEnd(text, name, o.index, end);
+      if (resume < 0) return takeRest(o.index);
+    }
+    out.push(text.slice(copied, o.index), "\n");
+    copied = OPEN.lastIndex = resume;
   }
   out.push(text.slice(copied));
-  return out.join("");
+  return finish(out.join(""));
 }
