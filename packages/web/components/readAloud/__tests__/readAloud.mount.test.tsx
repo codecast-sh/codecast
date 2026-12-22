@@ -138,6 +138,8 @@ const btn = (c: HTMLElement) => c.querySelector("button[aria-label='Read aloud']
 const stopBar = () => w.document.querySelector("[role=status] button[aria-label='Stop reading']") as HTMLButtonElement | null;
 
 beforeEach(() => {
+  // A fresh window reports "prerender"; a person is looking at this one.
+  Object.defineProperty(w.document, "visibilityState", { value: "visible", configurable: true });
   spoken = [];
   cancels = 0;
   vendorCalls = [];

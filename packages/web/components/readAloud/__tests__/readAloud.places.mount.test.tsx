@@ -107,6 +107,7 @@ function seed(mode: "on" | "auto" | null, messages: Msg[], extra: object = {}) {
   useInboxStore.setState({
     currentUser: { _id: "u1", name: "Tester", ...(mode ? { read_aloud: mode } : {}) },
     messages: { [CONV]: messages },
+    sessions: {},
     tabs: [{ id: "t1", title: "Chat", path: `/inbox?s=${CONV}`, createdAt: 1 }],
     activeTabId: "t1",
     sidePanelSessionId: null,
@@ -143,6 +144,8 @@ const btn = (c: HTMLElement) => c.querySelector("button[aria-label='Read aloud']
 const stopBar = () => w.document.querySelector("[role=status] button[aria-label='Stop reading']") as HTMLButtonElement | null;
 
 beforeEach(() => {
+  // A fresh window reports "prerender"; a person is looking at this one.
+  Object.defineProperty(w.document, "visibilityState", { value: "visible", configurable: true });
   spoken = [];
   cancels = 0;
   vendorCalls = [];
@@ -435,3 +438,58 @@ test("at the day's limit a press is read by the browser voice and says so, and a
   await block.unmount();
   await runtime.unmount();
 }, 40_000);
+
+const sessionRow = (o: object) => ({ _id: CONV, message_count: 5, updated_at: Date.now(), last_heartbeat: Date.now(), agent_type: "claude_code", status: "active", last_role_is_user: false, agent_status: "idle", agent_status_updated_at: Date.now(), ...o });
+
+test("a daemon session that just went idle is not finished: the narration line is not read, the final answer is", async () => {
+  seed("auto", []);
+  useInboxStore.setState({ sessions: { [CONV]: sessionRow({ agent_status: "working" }) } } as any);
+  const runtime = await mount(<ReadAloudRuntime />);
+  await settle(100);
+  await act(async () => useInboxStore.setState({ messages: { [CONV]: [reply(5, "Let me check the next file.")] } } as any));
+  await act(async () => useInboxStore.setState({ sessions: { [CONV]: sessionRow({ agent_status: "idle", agent_status_updated_at: Date.now() }) } } as any));
+  // Past the settle time of the line itself, the status already says idle, and the final answer has not synced yet.
+  await settle(2200);
+  expect(spoken).toEqual([]);
+  await act(async () => useInboxStore.setState({ messages: { [CONV]: [reply(5, "Let me check the next file."), reply(6, "All done, the tests pass.")] } } as any));
+  await until(() => spoken.length > 0, "the final answer is read", 15_000);
+  expect(spoken).toEqual(["All done, the tests pass."]);
+  await runtime.unmount();
+}, 40_000);
+
+test("a turn that waits on a permission reads nothing", async () => {
+  seed("auto", []);
+  useInboxStore.setState({ sessions: { [CONV]: sessionRow({ agent_status: "permission_blocked" }) } } as any);
+  const runtime = await mount(<ReadAloudRuntime />);
+  await settle(100);
+  await act(async () => useInboxStore.setState({ messages: { [CONV]: [reply(5, "I need to run a command. May I?")] } } as any));
+  await settle(2800);
+  expect(spoken).toEqual([]);
+  expect(vendorCalls).toEqual([]);
+  await runtime.unmount();
+}, 30_000);
+
+test("a reply that arrived while the window was hidden is read when it is back", async () => {
+  seed("auto", []);
+  const runtime = await mount(<ReadAloudRuntime />);
+  await settle(100);
+  Object.defineProperty(w.document, "visibilityState", { value: "hidden", configurable: true });
+  await act(async () => useInboxStore.setState({ messages: { [CONV]: [reply(5, "Done while you were away.")] } } as any));
+  await settle(2600);
+  expect(spoken).toEqual([]);
+  Object.defineProperty(w.document, "visibilityState", { value: "visible", configurable: true });
+  await act(async () => void w.document.dispatchEvent(new w.Event("visibilitychange")));
+  await until(() => spoken.length > 0, "the waiting reply is read");
+  expect(spoken).toEqual(["Done while you were away."]);
+  await runtime.unmount();
+}, 30_000);
+
+test("a client clock ahead of the agent's machine does not hide a new reply", async () => {
+  seed("auto", []);
+  const runtime = await mount(<ReadAloudRuntime />);
+  await settle(100);
+  await act(async () => useInboxStore.setState({ messages: { [CONV]: [reply(5, "Stamped a minute behind.", Date.now() - 60_000)] } } as any));
+  await until(() => spoken.length > 0, "the reply is read", 12_000);
+  expect(spoken).toEqual(["Stamped a minute behind."]);
+  await runtime.unmount();
+}, 30_000);
