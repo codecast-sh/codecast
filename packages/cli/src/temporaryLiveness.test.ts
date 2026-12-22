@@ -23,6 +23,16 @@ describe("the real running check", () => {
     expect(await check({ psLines: async () => "codex\nvim notes.md" })(ID)).toBe(false);
   });
 
+  test("a Claude that registers while the last ps runs is seen: the registry is read again after ps answers", async () => {
+    // Started from the picker or with --continue, so its arguments carry no id and only its registration says whose it is.
+    let registered = false;
+    fs.rmSync(registry, { force: true });
+    expect(await check({ claudeAlive: () => registered, psLines: async () => { registered = true; return "1 0 0 /sbin/init\n99 1 1000 claude --continue\n"; } })(ID)).toBe(true);
+    // A Codex thread the daemon records during ps is seen the same way.
+    expect(await check({ psLines: async () => { register(ID); return ""; } })(ID)).toBe(true);
+    fs.rmSync(registry, { force: true });
+  });
+
   test("a Codex app-server thread the daemon holds counts though no process carries its id", async () => {
     fs.rmSync(registry, { force: true });
     expect(await check()(ID)).toBe(false);
@@ -62,7 +72,7 @@ describe("the real running check", () => {
     fs.writeFileSync(file, "{}\n");
     const old = new Date(Date.now() - 2 * RECENT_WRITE_MS);
     fs.utimesSync(file, old, old);
-    const remover = () => createRemover({ localConversation: () => ({ conversation: "conv-purged" }), claudeConfigDirs: () => [], codexHome: () => codex, isRunning: check(), isHeld: async () => false, opencodeRunning: async () => false, now: () => Date.now() });
+    const remover = () => createRemover({ localConversation: () => ({ conversation: "conv-purged" }), guessedLink: () => "none", claudeConfigDirs: () => [], codexHome: () => codex, isRunning: check(), isHeld: async () => false, opencodeRunning: async () => false, now: () => Date.now() });
     register(ID);
     const info = { expired_at: Date.now() - RECENT_WRITE_MS, conversation_id: "conv-purged" };
     expect(await remover().remove(ID, info)).toEqual([expect.objectContaining({ action: "busy" })]);
@@ -87,7 +97,7 @@ describe("a `ps` that failed knows nothing", () => {
     fs.utimesSync(file, old, old);
     fs.rmSync(registry, { force: true });
     let ps: string | null = null;
-    const remover = () => createRemover({ localConversation: () => ({ conversation: "conv-purged" }), claudeConfigDirs: () => [], codexHome: () => codex, isRunning: check({ psLines: async () => ps }), isHeld: async () => false, opencodeRunning: async () => false });
+    const remover = () => createRemover({ localConversation: () => ({ conversation: "conv-purged" }), guessedLink: () => "none", claudeConfigDirs: () => [], codexHome: () => codex, isRunning: check({ psLines: async () => ps }), isHeld: async () => false, opencodeRunning: async () => false });
     const info = { expired_at: Date.now() - RECENT_WRITE_MS, conversation_id: "conv-purged" };
     expect(await remover().remove(ID, info)).toEqual([expect.objectContaining({ action: "busy" })]);
     expect(fs.existsSync(file)).toBe(true);
@@ -138,7 +148,7 @@ describe("a process that holds the file open", () => {
     fs.rmSync(registry, { force: true });
     let lsof: LsofResult = { code: 0, stdout: "31337\n", stderr: "" };
     const asked: string[] = [];
-    const remover = () => createRemover({ localConversation: () => ({ conversation: "conv-purged" }), claudeConfigDirs: () => [], codexHome: () => codex, isRunning: check({ psLines: async () => "codex\nvim notes.md" }), isHeld: createFileHeld(async (f) => (asked.push(f), lsof)), opencodeRunning: async () => false });
+    const remover = () => createRemover({ localConversation: () => ({ conversation: "conv-purged" }), guessedLink: () => "none", claudeConfigDirs: () => [], codexHome: () => codex, isRunning: check({ psLines: async () => "codex\nvim notes.md" }), isHeld: createFileHeld(async (f) => (asked.push(f), lsof)), opencodeRunning: async () => false });
     const info = { expired_at: Date.now() - RECENT_WRITE_MS, conversation_id: "conv-purged" };
     expect(await remover().remove(ID, info)).toEqual([expect.objectContaining({ action: "busy" })]);
     lsof = { code: null, stdout: "", stderr: "" }; // lsof is not installed

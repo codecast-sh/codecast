@@ -55,12 +55,18 @@ export function registeredCodexThreads(file: string): Set<string> | null {
 }
 
 export function createIsRunning(deps: LivenessDeps): (sessionId: string) => Promise<boolean> {
-  return async (sessionId) => {
+  // The two registries: a Claude registers under its config dir, and a Codex thread in the daemon's record. Both are read again after `ps`, which can take seconds
+  // on a loaded machine: a Claude started from the picker or with --continue has no id in its arguments and shows only in its registration, which a
+  // process that came up during `ps` writes after the first read.
+  const registered = (sessionId: string): boolean => {
     if (deps.claudeAlive(sessionId)) return true;
     const threads = registeredCodexThreads(deps.codexRegistryFile());
-    if (threads === null || threads.has(sessionId.toLowerCase())) return true;
+    return threads === null || threads.has(sessionId.toLowerCase());
+  };
+  return async (sessionId) => {
+    if (registered(sessionId)) return true;
     const lines = await deps.psLines();
-    return lines === null || lines.includes(sessionId);
+    return lines === null || lines.includes(sessionId) || registered(sessionId);
   };
 }
 

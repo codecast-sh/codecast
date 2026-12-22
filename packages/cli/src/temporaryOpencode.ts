@@ -98,6 +98,9 @@ export async function deleteOpencodeSession(id: string, deps: Pick<FileDeps, "op
   } catch {
     return { agent, action: "busy", target: storeName(machine.store), reason: "the store could not be read again before the delete, so it is tried again" };
   }
+  // The proof once more, right before the command: the record can change while the process check and the read-back ran.
+  const lost = unproven?.();
+  if (lost) return { agent, target: storeName(machine.store), ...lost };
   try {
     const result = await deps.runAgent("opencode", ["session", "delete", id]);
     // A delete that timed out, exited non-zero or could not start (the binary not found, a locked store) may work next time.

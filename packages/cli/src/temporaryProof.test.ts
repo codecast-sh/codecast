@@ -30,7 +30,7 @@ function put(file: string): string {
 }
 const transcript = (id = ID) => put(path.join(world.claude, "projects", "proj", `${id}.jsonl`));
 const rollout = (id = ID) => put(path.join(world.codex, "sessions", "2026", "12", "21", `rollout-2026-12-21T10-00-00-${id}.jsonl`));
-const deps = (extra: Partial<FileDeps> = {}): FileDeps => ({ localConversation: () => ({ conversation: CONV }), claudeConfigDirs: () => [world.claude], codexHome: () => world.codex, isRunning: () => false, isHeld: async () => false, opencodeRunning: async () => false, ...extra });
+const deps = (extra: Partial<FileDeps> = {}): FileDeps => ({ localConversation: () => ({ conversation: CONV }), guessedLink: () => "none", claudeConfigDirs: () => [world.claude], codexHome: () => world.codex, isRunning: () => false, isHeld: async () => false, opencodeRunning: async () => false, ...extra });
 /** A session that expired after its files were last written (they are 20 minutes old), the way a recorded tombstone says so. */
 const remove = (id: string, extra: Partial<FileDeps> = {}, info: SessionInfo = {}) => createRemover(deps(extra)).remove(id, { expired_at: Date.now() - RECENT_WRITE_MS, conversation_id: CONV, ...info });
 

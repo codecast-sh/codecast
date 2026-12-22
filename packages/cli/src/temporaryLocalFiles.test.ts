@@ -33,7 +33,7 @@ const transcript = (id = ID, project = "proj") => put(path.join(world.claude, "p
 const rollout = (id = ID) => put(path.join(world.codex, "sessions", "2026", "12", "21", `rollout-2026-12-21T10-00-00-${id}.jsonl`));
 
 function deps(extra: Partial<FileDeps> = {}): FileDeps {
-  return { localConversation: () => ({ conversation: CONV }), claudeConfigDirs: () => [world.claude], codexHome: () => world.codex, codexProfilesDir: () => world.profiles, isRunning: () => false, isHeld: async () => false, opencodeRunning: async () => false, ...extra };
+  return { localConversation: () => ({ conversation: CONV }), guessedLink: () => "none", claudeConfigDirs: () => [world.claude], codexHome: () => world.codex, codexProfilesDir: () => world.profiles, isRunning: () => false, isHeld: async () => false, opencodeRunning: async () => false, ...extra };
 }
 /** A session that expired after its files were last written (they are 20 minutes old), the way a recorded tombstone says so. */
 const EXPIRED_AFTER_WRITES: SessionInfo = { expired_at: Date.now() - RECENT_WRITE_MS, conversation_id: CONV };

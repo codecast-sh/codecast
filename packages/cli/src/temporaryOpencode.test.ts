@@ -55,6 +55,7 @@ function run(extra: Partial<FileDeps> = {}, info: SessionInfo = EXPIRED) {
   const stores = (): OpencodeStore[] => [{ path: machine, profile: null }, { path: profile, profile: "work" }];
   const deps: FileDeps = {
     localConversation: () => ({ conversation: "conv-purged" }),
+    guessedLink: () => "none",
     claudeConfigDirs: () => [],
     codexHome: () => path.join(scratch, "no-codex"),
     isRunning: () => false,
@@ -360,6 +361,27 @@ describe("the machine's own record has to prove the OpenCode session is the dele
     const { calls, remove } = run({ localConversation: () => "unreadable" });
     expect(await remove()).toEqual([expect.objectContaining({ agent: "opencode", action: "busy", reason: expect.stringContaining("conversations.json") })]);
     expect(calls).toEqual([]);
+  });
+
+  test("a link the machine only guessed leaves it, a guess record that cannot be read waits, and the command never runs", async () => {
+    addSession(machine, OC);
+    const guessed = run({ guessedLink: () => "guessed" });
+    expect(await guessed.remove()).toEqual([expect.objectContaining({ agent: "opencode", action: "left", reason: expect.stringContaining("on a guess") })]);
+    const unreadable = run({ guessedLink: () => "unreadable" });
+    expect(await unreadable.remove()).toEqual([expect.objectContaining({ agent: "opencode", action: "busy", reason: expect.stringContaining("guessed") })]);
+    const none = run({ guessedLink: undefined });
+    expect(await none.remove()).toEqual([expect.objectContaining({ agent: "opencode", action: "left" })]);
+    expect([...guessed.calls, ...unreadable.calls, ...none.calls]).toEqual([]);
+    expect(has(machine, OC)).toBe(true);
+  });
+
+  test("a record that changes while the process check runs is read again right before the command, which never runs", async () => {
+    addSession(machine, OC);
+    let owner = "conv-purged";
+    const { calls, remove } = run({ localConversation: () => ({ conversation: owner }), opencodeRunning: async () => { owner = "conv-kept"; return false; } });
+    expect(await remove()).toEqual([expect.objectContaining({ agent: "opencode", action: "left", reason: expect.stringContaining("another conversation") })]);
+    expect(calls).toEqual([]);
+    expect(has(machine, OC)).toBe(true);
   });
 
   test("an id no store holds is nothing to prove", async () => {

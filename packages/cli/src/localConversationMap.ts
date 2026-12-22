@@ -17,31 +17,80 @@ export function readLocalConversationMap(): Record<string, string> {
   }
 }
 
-let strictMemo: { file: string; mtimeMs: number; size: number; map: Record<string, unknown> } | null = null;
+let strictMemo: { file: string; text: string; map: Record<string, unknown> } | null = null;
 
 /** The conversation this machine's own record links a session id to, read the strict way for a caller that acts on the answer (the cleanup of a
  *  deleted temporary session). `readLocalConversationMap` answers an empty map for a file it cannot read, which would read as "no entry". Here a
- *  missing file is no entry, and a file that cannot be read or parsed, or is not a map, is "unreadable". The parse is held while the file's size
- *  and modified time stay the same, since the file is large on a busy machine. */
+ *  missing file is no entry, and a file that cannot be read or parsed, or is not a map, is "unreadable". The file is read on every call, since a
+ *  stale answer is a wrong one: only the parse is held, and only while the text is exactly the same (the file is large on a busy machine). */
 export function localConversationEntry(sessionId: string): { conversation: string | null } | "unreadable" {
   const file = path.join(defaultConfigDir(), "conversations.json");
   try {
-    let stat: fs.Stats;
-    try { stat = fs.statSync(file); } catch (err) {
+    let text: string;
+    try { text = fs.readFileSync(file, "utf-8"); } catch (err) {
       const code = (err as NodeJS.ErrnoException)?.code;
       return code === "ENOENT" || code === "ENOTDIR" ? { conversation: null } : "unreadable";
     }
-    if (!stat.isFile()) return "unreadable";
-    if (!strictMemo || strictMemo.file !== file || strictMemo.mtimeMs !== stat.mtimeMs || strictMemo.size !== stat.size) {
-      const parsed: unknown = JSON.parse(fs.readFileSync(file, "utf-8"));
+    if (!strictMemo || strictMemo.file !== file || strictMemo.text !== text) {
+      const parsed: unknown = JSON.parse(text);
       if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return "unreadable";
-      strictMemo = { file, mtimeMs: stat.mtimeMs, size: stat.size, map: parsed as Record<string, unknown> };
+      strictMemo = { file, text, map: parsed as Record<string, unknown> };
     }
     const value = Object.hasOwn(strictMemo.map, sessionId) ? strictMemo.map[sessionId] : undefined;
     return { conversation: typeof value === "string" && value ? value : null };
   } catch {
     return "unreadable";
   }
+}
+
+// ── Links this machine only guessed ─────────────────────────────────────────
+// conversations.json says which conversation a session id belongs to, and the cleanup of a deleted temporary session takes that as proof the
+// session's files were that conversation's own. Most links are proven: the daemon assigned the id, matched the pane, started or resumed that
+// exact id, or minted the conversation from the transcript itself. A few are guesses (a started session matched to a transcript by its folder
+// alone, a lone new transcript in a folder, an entry restored from the server for a live session). A guess is recorded here, in a file beside
+// conversations.json, before the link is made, and the cleanup leaves the files of a guessed id. The file holds the conversation each id was
+// last guessed to belong to.
+const GUESSED_FILE = "guessed-links.json";
+
+/** Whether the link of a session id to a conversation was a guess. A file that is there and cannot be read or parsed is "unreadable", never "none". */
+export function guessedLinkState(sessionId: string, conversationId: string, configDir = defaultConfigDir()): "guessed" | "none" | "unreadable" {
+  let text: string;
+  try { text = fs.readFileSync(path.join(configDir, GUESSED_FILE), "utf-8"); } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    return code === "ENOENT" || code === "ENOTDIR" ? "none" : "unreadable";
+  }
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return "unreadable";
+    if (!Object.hasOwn(parsed, sessionId)) return "none";
+    const value = (parsed as Record<string, unknown>)[sessionId];
+    // Anything but another conversation's name is read as a guess: the safe side.
+    return typeof value === "string" && value !== conversationId ? "none" : "guessed";
+  } catch {
+    return "unreadable";
+  }
+}
+
+/** Record that a session id is about to be linked to a conversation on a guess. Call it before the link is written, and make the link only when it
+ *  returns: it throws when the mark cannot be written, and a file already there that cannot be read is never overwritten (the marks in it
+ *  would be lost). Atomic, so a reader never sees half a file. */
+export function markGuessedLink(sessionId: string, conversationId: string, configDir = defaultConfigDir()): void {
+  const file = path.join(configDir, GUESSED_FILE);
+  let marks: Record<string, unknown> = {};
+  try {
+    const parsed: unknown = JSON.parse(fs.readFileSync(file, "utf-8"));
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new Error(`${GUESSED_FILE} is not a map`);
+    marks = parsed as Record<string, unknown>;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code !== "ENOENT") throw err;
+  }
+  if (marks[sessionId] === conversationId) return;
+  marks[sessionId] = conversationId;
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.mkdirSync(configDir, { recursive: true });
+  fs.writeFileSync(tmp, JSON.stringify(marks), { mode: 0o600 });
+  fs.renameSync(tmp, file);
 }
 
 /** What the server said about one session the last time something asked

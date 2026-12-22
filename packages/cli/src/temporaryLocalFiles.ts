@@ -67,6 +67,8 @@ export interface FileDeps {
   claudeDirsUnreadable?: () => boolean;
   /** This machine's own record of which conversation a session id belongs to (the daemon's conversations.json): the entry for the id, `null` when there is none, "unreadable" when the record cannot be read. Without it nothing is proven and every file stays. */
   localConversation?: (sessionId: string) => { conversation: string | null } | "unreadable";
+  /** Whether this machine only guessed the link of the id to the conversation (a folder-only match, a lone new transcript, an entry restored from the server). A link that was guessed proves nothing. Without it nothing is proven and every file stays. */
+  guessedLink?: (sessionId: string, conversationId: string) => "guessed" | "none" | "unreadable";
   codexHome: () => string;
   /** The folder of saved Codex profiles, each profile's home a folder in it. Its homes are searched like the machine's. Absent: none. */
   codexProfilesDir?: () => string;
@@ -145,20 +147,27 @@ interface FileContext {
   sessionId: string;
   isHeld: FileDeps["isHeld"];
   isRunning: FileDeps["isRunning"];
+  /** The proof asked again, as the last step before the file goes (the first ask comes before the slow checks, and the record can change during them). */
+  recheck?: () => { action: "left" | "busy"; reason: string } | null;
 }
 
 /** Whether this machine's own record proves the id's files belonged to the purged session. A file goes only with proof, and a missing answer
  *  leaves it. The server names the conversation it purged under the id, and the machine's conversations.json (the daemon's record of which
  *  conversation each session id synced into) must link the id to that same conversation. A tombstone with no conversation, an id with no entry
  *  and an id linked to another conversation leave the file for good: the files cannot be shown to be that session's own, and an id a kept or
- *  ordinary conversation took points at that one. A record that cannot be read is tried again. Null: proven. */
-export function unprovenOwner(sessionId: string, info: SessionInfo, deps: Pick<FileDeps, "localConversation">): { action: "left" | "busy"; reason: string } | null {
+ *  ordinary conversation took points at that one. A link the machine only guessed (guessed-links.json) proves nothing and leaves the file for good.
+ *  A record that cannot be read is tried again. Null: proven. */
+export function unprovenOwner(sessionId: string, info: SessionInfo, deps: Pick<FileDeps, "localConversation" | "guessedLink">): { action: "left" | "busy"; reason: string } | null {
   if (!info.conversation_id) return { action: "left", reason: "the server's record names no conversation for this id, so nothing shows the file is the deleted session's own" };
   const local = deps.localConversation?.(sessionId);
   if (!local) return { action: "left", reason: "this machine has no way to tell which conversation the id belongs to, so nothing shows the file is the deleted session's own" };
   if (local === "unreadable") return { action: "busy", reason: "this machine's record of its sessions (conversations.json) cannot be read, so it is tried again" };
   if (local.conversation === null) return { action: "left", reason: "this machine's record of its sessions has no entry for the id, so nothing shows the file is the deleted session's own" };
   if (local.conversation !== info.conversation_id) return { action: "left", reason: "this machine's record links the id to another conversation than the deleted one" };
+  const guess = deps.guessedLink?.(sessionId, local.conversation);
+  if (!guess) return { action: "left", reason: "this machine has no way to tell whether the link of the id was only a guess, so nothing shows the file is the deleted session's own" };
+  if (guess === "unreadable") return { action: "busy", reason: "this machine's record of the links it only guessed cannot be read, so it is tried again" };
+  if (guess === "guessed") return { action: "left", reason: "this machine linked the id to the conversation on a guess (it never saw the process in the conversation's pane), so nothing shows the file is the deleted session's own" };
   return null;
 }
 
@@ -190,6 +199,9 @@ export async function removeFile(root: string, file: string, agent: Agent, ctx: 
   // `lsof` can take seconds and a Claude started in them (`claude --resume <id>`) has not opened the transcript yet, so ask again.
   try { running = await ctx.isRunning(ctx.sessionId); } catch { running = true; }
   if (running) return { agent, action: "busy", target: file, reason: "an agent for this session started while the file was checked" };
+  // The slow checks are done: the proof is read once more, so a link that changed during them is seen before the file goes.
+  const lost = ctx.recheck?.();
+  if (lost) return { agent, target: file, ...lost };
   let again: fs.BigIntStats;
   try { again = fs.lstatSync(file, { bigint: true }); } catch (err) { return isGone(err) ? null : { agent, action: "busy", target: file, reason: `cannot inspect it again (${code(err) ?? "error"})` }; }
   if (fingerprint(again) !== fingerprint(stat)) return { agent, action: "busy", target: file, reason: "changed while it was checked" };
@@ -236,6 +248,8 @@ export function createRemover(deps: FileDeps): Remover {
       const uuid = UUID.test(sessionId);
       const opencode = OPENCODE_ID.test(sessionId);
       if (!uuid && !opencode) return other.length ? other : [{ agent: "unknown", action: "refused", reason: "the id is neither a UUID nor an OpenCode session id, so it names no file of an agent this cleanup handles" }];
+      // The server's id and the machine's record are asked for in this exact spelling, and the file lookups below fold case: an id in capitals would match a lower-case file the record says nothing about.
+      if (uuid && sessionId !== sessionId.toLowerCase()) return [...other, { agent: "unknown", action: "refused", reason: "the id is not in lower case, so the files of the same uuid in lower case are not this id's" }];
       if (uuid && deps.claudeDirsUnreadable?.()) return [...other, { agent: "unknown", action: "busy", reason: "a Claude config dir on this machine cannot be read" }];
       const claude = uuid ? claudeCandidates(sessionId, deps.claudeConfigDirs()) : [];
       const codexHomes = uuid ? await codexIndexes() : null;
@@ -247,7 +261,7 @@ export function createRemover(deps: FileDeps): Remover {
         if (unproven) return [...other, { agent: "unknown", ...unproven }];
       }
       if (await deps.isRunning(sessionId)) return [...other, { agent: "unknown", action: "busy", reason: "an agent for this session runs on this machine" }];
-      const ctx: FileContext = { now: now(), cutoff: writeCutoff(info), sessionId, isHeld: deps.isHeld, isRunning: deps.isRunning };
+      const ctx: FileContext = { now: now(), cutoff: writeCutoff(info), sessionId, isHeld: deps.isHeld, isRunning: deps.isRunning, recheck: () => unprovenOwner(sessionId, info, deps) };
       const outcomes: Outcome[] = [];
       for (const c of claude) {
         const outcome = "outcome" in c ? c.outcome : await removeFile(c.root, c.file, "claude", ctx);

@@ -14486,7 +14486,7 @@ async function processOpencodeSessionPass(
         });
       }
 
-      if (matchedStartedConversation) {
+      if (matchedStartedConversation && await import("./localConversationMap.js").then((m) => m.markGuessedLink(sessionId, matchedStartedConversation!)).then(() => true, () => false)) { // matched by folder alone: a guess, recorded before the link
         conversationId = matchedStartedConversation;
         const tmuxEntry = startedSessionTmux.get(matchedStartedConversation);
         conversationCache[sessionId] = conversationId;
@@ -14768,7 +14768,7 @@ async function matchStartedStub(client: AgentClientId, sessionId: string, projec
     }
   }
   const conversationId = matchStartedConversation(entries, { sessionId: client === "claude" ? sessionId : undefined, tmuxSessionName, projectPath: proc ? null : projectPath });
-  if (!conversationId) return null;
+  if (!conversationId || (!tmuxSessionName && !(await import("./localConversationMap.js").then((m) => m.markGuessedLink(sessionId, conversationId)).then(() => true, () => false)))) return null; // a folder-only match is a guess: recorded before the link, and no link when it cannot be
   log(`Matched ${client} session ${sessionId.slice(0, 8)} to conversation ${conversationId.slice(0, 12)} via ${tmuxSessionName ? `tmux ${tmuxSessionName}` : "projectPath fallback"}`);
   return { conversationId };
 }
@@ -25283,7 +25283,7 @@ async function discoverAndLinkSession(
     // Fall back to single candidate only if process wasn't found at all —
     // if it was found in a different tmux session, it belongs to another conversation
     if (!linkedSessionId && candidates.length === 1 && !foundInOtherTmux) {
-      linkedSessionId = candidates[0];
+      linkedSessionId = await import("./localConversationMap.js").then((m) => m.markGuessedLink(candidates[0], conversationId)).then(() => candidates[0], () => null); // a guess: recorded before the link, and no link when it cannot be
     }
     if (linkedSessionId) {
       await link(linkedSessionId, "JSONL discovery");

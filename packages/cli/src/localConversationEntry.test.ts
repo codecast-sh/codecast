@@ -1,7 +1,7 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { localConversationEntry } from "./localConversationMap.js";
+import { guessedLinkState, localConversationEntry, markGuessedLink } from "./localConversationMap.js";
 import { isolateCodecastDir } from "./test-helpers/codecastDir.js";
 
 // The machine's own record of which conversation a session id synced into (conversations.json), read the strict way the cleanup of a deleted
@@ -53,6 +53,19 @@ describe("localConversationEntry", () => {
     expect(localConversationEntry("id-a")).toBe("unreadable");
   });
 
+  test("two saves of the same size within one clock tick are both seen: nothing stale is served", () => {
+    for (let i = 0; i < 300; i++) {
+      fs.writeFileSync(file(), JSON.stringify({ "id-a": "conv-T" }));
+      expect(localConversationEntry("id-a")).toEqual({ conversation: "conv-T" });
+      fs.writeFileSync(file(), JSON.stringify({ "id-a": "conv-K" }));
+      fs.utimesSync(file(), new Date(1_700_000_000_000), new Date(1_700_000_000_000));
+      expect(localConversationEntry("id-a")).toEqual({ conversation: "conv-K" });
+      fs.writeFileSync(file(), JSON.stringify({ "id-a": "conv-T" }));
+      fs.utimesSync(file(), new Date(1_700_000_000_000), new Date(1_700_000_000_000));
+      expect(localConversationEntry("id-a")).toEqual({ conversation: "conv-T" });
+    }
+  });
+
   test.skipIf(process.getuid?.() === 0)("a record that cannot even be looked at (the folder above it cannot be searched) is unreadable, not missing", () => {
     fs.writeFileSync(file(), JSON.stringify({ "id-a": "conv-1" }));
     fs.chmodSync(isolated.dir, 0o000);
@@ -61,5 +74,47 @@ describe("localConversationEntry", () => {
     } finally {
       fs.chmodSync(isolated.dir, 0o700);
     }
+  });
+});
+
+describe("the links this machine only guessed", () => {
+  const marks = () => path.join(isolated.dir, "guessed-links.json");
+  beforeEach(() => fs.rmSync(marks(), { force: true, recursive: true }));
+
+  test("no file is no mark, a mark names the conversation it was made for, and another conversation's mark says nothing", () => {
+    expect(guessedLinkState("id-a", "conv-1")).toBe("none");
+    markGuessedLink("id-a", "conv-1");
+    expect(guessedLinkState("id-a", "conv-1")).toBe("guessed");
+    expect(guessedLinkState("id-a", "conv-2")).toBe("none");
+    expect(guessedLinkState("id-b", "conv-1")).toBe("none");
+    expect(guessedLinkState("constructor", "conv-1")).toBe("none");
+    // A second guess for the same id replaces the first, and earlier marks of other ids stay.
+    markGuessedLink("id-b", "conv-9");
+    markGuessedLink("id-a", "conv-2");
+    expect([guessedLinkState("id-a", "conv-2"), guessedLinkState("id-a", "conv-1"), guessedLinkState("id-b", "conv-9")]).toEqual(["guessed", "none", "guessed"]);
+    expect(fs.readdirSync(isolated.dir).filter((f) => f.endsWith(".tmp"))).toEqual([]);
+  });
+
+  test("a file that is there and cannot be read or parsed is unreadable, never none", () => {
+    for (const text of ["{ not json", "", "[]", "null", "12"]) {
+      fs.writeFileSync(marks(), text);
+      expect(guessedLinkState("id-a", "conv-1"), text).toBe("unreadable");
+    }
+    fs.rmSync(marks());
+    fs.mkdirSync(marks());
+    expect(guessedLinkState("id-a", "conv-1")).toBe("unreadable");
+  });
+
+  test("a value that is not a conversation name is read as a guess", () => {
+    fs.writeFileSync(marks(), JSON.stringify({ "id-a": { conversation: "conv-1" }, "id-b": 7, "id-c": null }));
+    for (const id of ["id-a", "id-b", "id-c"]) expect(guessedLinkState(id, "conv-1")).toBe("guessed");
+  });
+
+  test("a mark is never written over a file that cannot be read, and then the caller must not make the link", () => {
+    fs.writeFileSync(marks(), "{ not json");
+    expect(() => markGuessedLink("id-a", "conv-1")).toThrow();
+    expect(fs.readFileSync(marks(), "utf-8")).toBe("{ not json");
+    fs.writeFileSync(marks(), "[]");
+    expect(() => markGuessedLink("id-a", "conv-1")).toThrow();
   });
 });
