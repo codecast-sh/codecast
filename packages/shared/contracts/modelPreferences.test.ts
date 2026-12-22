@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { AGENT_MODEL_CONFIG, listedModels } from "./agentClients";
+import { AGENT_MODEL_CONFIG, dynamicShape, listedModels } from "./agentClients";
 import { featuredModelsFor, launchRailOptions, liveRailOptions, modelInventoryIds, modelRail } from "./modelRail";
 import {
   MAX_MODEL_PREFERENCE_IDS,
@@ -400,7 +400,8 @@ describe("a move does what the list showed", () => {
     return keys(applyModelPreference(shown.map((key) => ({ key })) as any, pref).listed);
   }
 
-  it("a few thousand seeded moves on every client's list always read the way they were asked", () => {
+  // The seeded moves, read through `read`: the catalog's own list, or the rail the apps draw.
+  const seededMoves = (read: (agent: string, pref: ClientModelPreference | undefined) => string[]) => {
     let seed = 20261222;
     const rand = (n: number) => {
       seed = (seed + 0x6d2b79f5) | 0;
@@ -411,11 +412,11 @@ describe("a move does what the list showed", () => {
     let moves = 0;
     let refused = 0;
     for (const agent of Object.keys(AGENT_MODEL_CONFIG)) {
-      const all = readList(agent, undefined);
+      const all = read(agent, undefined);
       if (all.length < 2) continue;
       let pref: ClientModelPreference | undefined;
       for (let i = 0; i < 4000; i++) {
-        const shown = readList(agent, pref);
+        const shown = read(agent, pref);
         const pick = () => all[rand(all.length)];
         const roll = rand(10);
         if (roll < 2) { pref = applyModelPreferenceOp(pref, star(pick())); continue; }
@@ -445,7 +446,7 @@ describe("a move does what the list showed", () => {
           ? expectedAfter(shown, key, op.before)
           : shown;
         pref = applyModelPreferenceOp(pref, op);
-        expect(readList(agent, pref)).toEqual(want);
+        expect(read(agent, pref)).toEqual(want);
         // Stepping moves one place exactly.
         if (step) expect(want.indexOf(key)).toBe(at + dir);
         moves++;
@@ -453,6 +454,23 @@ describe("a move does what the list showed", () => {
     }
     expect(moves).toBeGreaterThan(3000);
     expect(refused).toBeGreaterThan(100);
+    };
+
+  it("a few thousand seeded moves on every client's list always read the way they were asked", () => {
+    seededMoves(readList);
+  });
+
+  // The rail a person sees, with a small machine inventory for the clients that read one: the same
+  // moves must land where the list showed them when the head is the machine's featured models.
+  const smallInventory = (agent: string) => {
+    const shape = dynamicShape(AGENT_MODEL_CONFIG[agent]);
+    return shape === "bare" ? ["claude-sonnet-5", "claude-opus-5", "gpt-5", "grok-4.6"] : shape ? ["anthropic/claude-sonnet-5", "anthropic/claude-opus-5", "openai/gpt-5", "mistral/mistral-large", "google/gemini-3-pro"] : undefined;
+  };
+  const railList = (agent: string, pref: ClientModelPreference | undefined) =>
+    keys(modelRail({ agentType: agent, launch: false, pref, inventory: smallInventory(agent) })!.models).filter((k) => k !== "default");
+
+  it("the same seeded moves, read through the rail the apps draw from a small machine inventory", () => {
+    seededMoves(railList);
   });
 
   it("two devices with old copies, moves among their operations, lose nothing (seeded)", () => {
@@ -483,6 +501,8 @@ describe("a move does what the list showed", () => {
         else if (roll === 3) op = show(key);
         else if (shown.includes(key)) op = modelStepOp(copies[d], shown, key, rand(2) ? 1 : -1);
         if (!op) continue;
+        // Device 1 is an older build: its moves name only `before`, as a client from before `after` does.
+        if (d === 1 && op.op === "move") { const { after: _dropped, ...old } = op; op = old as ModelPreferenceOp; expect("after" in op).toBe(false); }
         copies[d] = applyModelPreferenceOp(copies[d], op);
         server = applyModelPreferenceOp(server, op);
         if (op.op === "star") last.set(key, "star");
