@@ -2,11 +2,12 @@
 // tombstone holds after a daemon restart. A session it only expired is synced as ever: the server hides what arrives and
 // revives the session on a write newer than the expiry. Driven through the passes every watcher, the watchdog and a retry use.
 
-import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
+import { restorePath } from "./test-helpers/noFileWriter.js"; // before ./daemon.js: see the file
 import { processCodexSession, processSessionFile } from "./daemon.js";
 import { getPosition } from "./positionTracker.js";
 import type { RetryQueue } from "./retryQueue.js";
@@ -14,15 +15,19 @@ import type { SyncService } from "./syncService.js";
 import { codecastPath } from "./codecastDir.js";
 import { isolateCodecastDir } from "./test-helpers/codecastDir.js";
 import { strictStub } from "./test-helpers/strictStub.js";
+import { loadScaledMs } from "./test-helpers/machineLoad.js";
 import { applyServerTombstones, forgetTombstoneCache } from "./temporaryTombstones.js";
 import { runTemporaryCleanup } from "./temporaryCleanup.js";
 
 const isolated = isolateCodecastDir("temporary-tombstone-daemon-");
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "temporary-tombstone-daemon-"));
 const previousHome = process.env.HOME;
+// What a pass still costs in CPU (parsing, the store) grows with the machine's load, so the limit follows it.
+setDefaultTimeout(loadScaledMs(5_000));
 beforeAll(() => { process.env.HOME = path.join(scratch, "home"); });
 afterAll(() => {
   process.env.HOME = previousHome;
+  restorePath();
   isolated.restore();
   fs.rmSync(scratch, { recursive: true, force: true });
 });
