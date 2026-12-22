@@ -12,7 +12,8 @@ import { cliSessionClassifier, recencyRankOf, type RecencyRank } from "./cliSess
 import { mutation, query, internalMutation, internalQuery, type QueryCtx, type MutationCtx } from "./functions";
 import { v } from "convex/values";
 import { clipText } from "./lib/wellFormed";
-import { enqueueStartSession, modelIsFromDefault, resolveOwnerDevice } from "./lib/startQueue";
+import { enqueueStartSession, resolveOwnerDevice } from "./lib/startQueue";
+import { commandModelArgs, launchModelKeyOf, modelIsFromDefault } from "./lib/launchModel";
 import { fleetRowFields, subagentEnded } from "./subagentFleet";
 import { leaveStartQueue, startQueuedForResume } from "./lib/startQueue";
 import { CLOUD_UNPARK_PATCH, parkOnCloudHost, resolveCloudDevice, supersedeCloudSpawns, unparkForMove } from "./cloudPlacement";
@@ -13138,20 +13139,6 @@ export const reconfigureSession = mutation({
   },
 });
 
-/** The launch option key a conversation's stamped model names ("claude-opus"
- *  → "opus"), or undefined when the stamp is no launchable option and the
- *  launch should fall back to the user's default. */
-export function launchModelKeyOf(agentType: string | null | undefined, model: string | null | undefined): string | undefined {
-  if (!model) return undefined;
-  const agent = agentType || "claude_code";
-  const agentKey = modelAgentKey(agent);
-  const joined = splitJoinedModelEffort(agent, model);
-  const raw = joined ? joined.model : model;
-  const key = agentKey === "claude" && raw.startsWith("claude-") ? raw.slice("claude-".length) : raw;
-  const opt = findModelOption(agent, key);
-  return opt?.cliAlias ? opt.key : undefined;
-}
-
 const switchAgentType = v.union(
   v.literal("claude_code"),
   v.literal("codex"),
@@ -14147,10 +14134,7 @@ export async function enqueueKillAndResume(
     start: { agentType, ...(opts.model !== undefined ? { model: opts.model } : {}), ...(opts.effort !== undefined ? { effort: opts.effort } : {}), ...opts.start },
   });
   if (queued) return { deduplicated: false };
-  // `model_default` travels with `model`, and an explicit model replacing a queued default drops it.
-  const modelArgs = opts.model !== undefined
-    ? { model: opts.model, model_default: modelIsFromDefault(conv, opts.model) || undefined }
-    : {};
+  const modelArgs = commandModelArgs(conv, opts.model);
   const resumeArgs = {
     session_id: conv.session_id,
     conversation_id: conv._id,

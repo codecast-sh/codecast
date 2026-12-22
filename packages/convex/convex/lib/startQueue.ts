@@ -16,6 +16,7 @@ import { opencodeProfileStart } from "../opencodeProfileLaunch";
 import { activeTokenProfile } from "../ccAccountsShared";
 import { restartSlotClock } from "./fleetSlots";
 import { ownDevice } from "./ownDevice";
+import { modelIsFromDefault } from "./launchModel";
 
 export async function listResourceSnapshots(ctx: QueryCtx, userId: Id<"users">) {
   const rows = await ctx.db.query("machine_resources").withIndex("by_user", q => q.eq("user_id", userId)).take(100);
@@ -302,13 +303,6 @@ export async function resolveOwnerDevice(
     .withIndex("by_user_id", (q: any) => q.eq("user_id", userId))
     .collect();
   return pickOwnerDevice(devices as RoutableDevice[], opts, Date.now());
-}
-
-/** Whether `model` (a stamp or its option key) is the row's model and got there
- *  from the person's synced default, not from a pick or the agent's own report. */
-export function modelIsFromDefault(conv: { model?: string; model_from_default?: string }, model: string | undefined): boolean {
-  if (!model || !conv.model_from_default || conv.model !== conv.model_from_default) return false;
-  return model === conv.model || `claude-${model}` === conv.model;
 }
 
 /**

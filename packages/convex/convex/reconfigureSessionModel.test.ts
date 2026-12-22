@@ -6,7 +6,7 @@ import { convexTest } from "convex-test";
 import schema from "./schema";
 import { api } from "./_generated/api";
 import { allModules as modules } from "./testModules.testkit";
-import { launchModelKeyOf } from "./conversations";
+import { launchModelKeyOf } from "./lib/launchModel";
 
 describe("Antigravity session model reconfiguration and switching", () => {
   test("reconfigureSession accepts device-reported Antigravity models via findModelOption", async () => {
