@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { TAIL_BYTES } from "./temporaryMessageTime.js";
-import { CLOCK_SKEW_MS, PURGE_LAG_MS, RECENT_WRITE_MS, SERVER_GRACE_MS, createRemover, isSafeSessionId, writeCutoff, type FileDeps, type SessionInfo } from "./temporaryLocalFiles.js";
+import { CLOCK_SKEW_MS, PURGE_LAG_MS, RECENT_WRITE_MS, SERVER_GRACE_MS, createRemover, isSafeSessionId, removeFile, writeCutoff, type FileDeps, type SessionInfo } from "./temporaryLocalFiles.js";
 
 // Every agent directory here is a temp dir. No agent binary is ever run: the delete command is a stub.
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "temporary-files-"));
@@ -79,7 +79,7 @@ describe("symlinks are never followed", () => {
     const link = path.join(world.claude, "projects", "proj", `${ID}.jsonl`);
     fs.symlinkSync(target, link);
     const out = await remove(ID);
-    expect(out).toEqual([expect.objectContaining({ agent: "claude", action: "refused" })]);
+    expect(out).toEqual([expect.objectContaining({ agent: "claude", action: "refused", target: link, reason: "is a symlink, never followed" })]);
     expect(fs.lstatSync(link).isSymbolicLink()).toBe(true);
     expect(fs.readFileSync(target, "utf8")).toBe("keep\n");
   });
@@ -89,7 +89,7 @@ describe("symlinks are never followed", () => {
     const link = path.join(world.codex, "sessions", "2026", "12", "21", `rollout-2026-12-21T10-00-00-${ID}.jsonl`);
     fs.symlinkSync(target, link);
     const out = await remove(ID);
-    expect(out).toEqual([expect.objectContaining({ agent: "codex", action: "refused" })]);
+    expect(out).toEqual([expect.objectContaining({ agent: "codex", action: "refused", target: link, reason: "is a symlink, never followed" })]);
     expect(fs.existsSync(target) && fs.lstatSync(link).isSymbolicLink()).toBe(true);
   });
 
@@ -98,7 +98,7 @@ describe("symlinks are never followed", () => {
     const file = put(path.join(outsideProject, `${ID}.jsonl`), "keep\n");
     fs.symlinkSync(outsideProject, path.join(world.claude, "projects", "linked"));
     const out = await remove(ID);
-    expect(out).toEqual([expect.objectContaining({ agent: "claude", action: "refused" })]);
+    expect(out).toEqual([expect.objectContaining({ agent: "claude", action: "refused", target: path.join(world.claude, "projects", "linked", `${ID}.jsonl`), reason: "project folder is a symlink, never followed" })]);
     expect(fs.readFileSync(file, "utf8")).toBe("keep\n");
   });
 
@@ -107,7 +107,36 @@ describe("symlinks are never followed", () => {
     const file = put(path.join(world.outside, "proj", `${ID}.jsonl`), "keep\n");
     fs.symlinkSync(world.outside, path.join(world.claude, "projects"));
     const out = await remove(ID);
-    expect(out).toEqual([expect.objectContaining({ agent: "claude", action: "refused" })]);
+    expect(out).toEqual([expect.objectContaining({ agent: "claude", action: "refused", target: path.join(world.claude, "projects"), reason: "projects is not a real directory inside the agent directory" })]);
+    expect(fs.readFileSync(file, "utf8")).toBe("keep\n");
+  });
+
+  test("a Codex archived_sessions dir that is a symlink is refused the same way, its target untouched", async () => {
+    const file = put(path.join(world.outside, `rollout-2026-12-21T10-00-00-${ID}.jsonl`), "keep\n");
+    const archived = path.join(world.codex, "archived_sessions");
+    fs.symlinkSync(world.outside, archived);
+    expect(await remove(ID)).toEqual([expect.objectContaining({ agent: "codex", action: "refused", target: archived, reason: expect.stringContaining("never followed") })]);
+    expect(fs.readFileSync(file, "utf8")).toBe("keep\n");
+  });
+
+  test("a Codex date folder that is a symlink is not entered: its rollout is neither found nor touched", async () => {
+    const file = put(path.join(world.outside, `rollout-2026-12-21T10-00-00-${ID}.jsonl`), "keep\n");
+    fs.symlinkSync(world.outside, path.join(world.codex, "sessions", "2026", "linked"));
+    expect(await remove(ID)).toEqual([]);
+    expect(fs.readFileSync(file, "utf8")).toBe("keep\n");
+  });
+
+  test("a Claude transcript that is a folder, not a file, is refused as such", async () => {
+    const dir = path.join(world.claude, "projects", "proj", `${ID}.jsonl`);
+    put(path.join(dir, "inner.txt"), "keep\n");
+    expect(await remove(ID)).toEqual([expect.objectContaining({ agent: "claude", action: "refused", target: dir, reason: "is not a regular file" })]);
+    expect(fs.readFileSync(path.join(dir, "inner.txt"), "utf8")).toBe("keep\n");
+  });
+
+  test("a file that is a regular file but resolves outside the agent directory is refused (what a swap between the lookup and the unlink would look like)", async () => {
+    const file = put(path.join(world.outside, `${ID}.jsonl`), "keep\n");
+    const ctx = { now: Date.now(), cutoff: { after: Date.now() - 3_600_000, estimated: false }, sessionId: ID, isHeld: async () => false, isRunning: () => false };
+    expect(await removeFile(world.claude, file, "claude", ctx)).toEqual(expect.objectContaining({ action: "refused", reason: "resolves outside the agent directory" }));
     expect(fs.readFileSync(file, "utf8")).toBe("keep\n");
   });
 

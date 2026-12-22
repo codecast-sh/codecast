@@ -123,7 +123,7 @@ export function appendCleanupLog(line: string, now = Date.now()): void {
   } catch { /* a log that cannot be written must not stop the cleanup */ }
 }
 
-async function psLines(): Promise<string | null> {
+export async function psLines(): Promise<string | null> {
   const { execFileAsync } = await import("./proc.js");
   try {
     return (await execFileAsync("ps", ["-axww", "-o", "args="], { encoding: "utf-8", timeout: 5000, maxBuffer: 8 * 1024 * 1024 })).stdout;
@@ -131,7 +131,7 @@ async function psLines(): Promise<string | null> {
 }
 
 /** `lsof -w -t -- <file>`: exit 1 with no output is "nobody has it open". Anything else the liveness check reads as unknown. */
-async function lsofOf(file: string): Promise<LsofResult> {
+export async function lsofOf(file: string): Promise<LsofResult> {
   const { execFileAsync } = await import("./proc.js");
   try {
     const { stdout, stderr } = await execFileAsync("lsof", ["-w", "-t", "--", file], { encoding: "utf-8", timeout: 5000, maxBuffer: 1024 * 1024 });
