@@ -5,8 +5,10 @@ import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
 
 // Convex fails a query past 4,096 calls, and each listed row costs one for its
 // conversation, plus two for the headline and newest metrics of a running one.
-// A parked row has no process, so its insight and metrics are not read.
-export const LISTED_ROWS = 1_500;
+// A parked row has no process, so its insight and metrics are not read. Every
+// session is listed; past NAMED_ROWS (the longest parked) a row comes without
+// its conversation's title and folder, and the page shows its session id.
+export const NAMED_ROWS = 1_500;
 export const DETAILED_ROWS = 700;
 
 // The row set behind the /sessions page, which managedSessions.listActiveSessions
@@ -19,8 +21,7 @@ export async function performListActiveSessions(ctx: { db: QueryCtx["db"] }, use
     .collect();
   // The process monitor: a hosted row has no process to show or kill.
   const all = [...new Map([...recent, ...parked].map(s => [s._id, s])).values()].filter(isDaemonManagedRow);
-  const sessions = busiestRows(all, LISTED_ROWS);
-  if (all.length > sessions.length) console.warn(`listActiveSessions: listed ${sessions.length} of ${all.length} sessions (user ${userId})`);
+  const sessions = busiestRows(all, all.length);
 
   const results = [];
   for (const [i, session] of sessions.entries()) {
@@ -42,7 +43,7 @@ export async function performListActiveSessions(ctx: { db: QueryCtx["db"] }, use
     let isKilled = false;
     let ownerDeviceId: string | undefined;
 
-    if (session.conversation_id) {
+    if (session.conversation_id && i < NAMED_ROWS) {
       const conv = await ctx.db.get(session.conversation_id);
       if (conv) {
         // Killed rows are LISTED, not skipped. This is the process/tmux view,
