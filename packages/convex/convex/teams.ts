@@ -29,6 +29,7 @@ import { DEFAULT_TEAM_FEATURES, teamFeatureEnabled } from "@codecast/shared/cont
 import { readLocalViewRevision } from "./localFirstCommands";
 import { bumpWindow } from "./ipRateLimit";
 import { emailProven, workDomain } from "./lib/workDomain";
+import { emailFor, personNameFor } from "./lib/personNaming";
 import { TEAM_RECORDINGS_PURGE_GRACE_MS } from "./lib/r2";
 import { checkSeat, scheduleSeatSync, type SeatLimit } from "./lib/teamSeats";
 import {
@@ -596,7 +597,8 @@ export const getTeamMembers = query({
         return {
           _id: user._id,
           name: user.name,
-          email: user.email,
+          email: emailFor(user, { userId: authUserId, sharesTeam: !!callerMembership }),
+          display_name: user.name?.trim() ? undefined : personNameFor(user, { userId: authUserId, sharesTeam: !!callerMembership }),
           image: user.image,
           // Agent accounts (Mr Bot, Anchors). Callers that offer a member picker
           // for a HUMAN-only role (e.g. the session owners multi-select) filter
@@ -920,7 +922,7 @@ export const removeMember = mutation({
     if (team && authUserId !== args.member_user_id) {
       await recordAdminRemoval(ctx, team, memberUser?.email, authUserId);
     }
-    const memberName = memberUser?.name || memberUser?.email || "A member";
+    const memberName = personNameFor(memberUser, null);
     await ctx.scheduler.runAfter(0, internal.teamActivity.recordTeamActivity, {
       team_id: teamId,
       actor_user_id: args.member_user_id,
@@ -1031,8 +1033,8 @@ export const sendInviteEmail = mutation({
     const inviter = await ctx.db.get(authUserId);
     await ctx.scheduler.runAfter(0, internal.emails.send.sendTeamInvite, {
       to: email,
-      inviter_name: inviter?.name ?? inviter?.email ?? "A teammate",
-      inviter_email: inviter?.email,
+      inviter_name: personNameFor(inviter, { userId: authUserId }),
+      inviter_email: emailFor(inviter, { sharesTeam: true }) ?? undefined, // for the person this admin chose to invite: no address from one who hides it
       team_name: team.name,
       invite_url: `https://codecast.sh/join/${team.invite_code}`,
       expires_at: team.invite_code_expires_at,
@@ -1164,7 +1166,7 @@ export const removeFromTeam = mutation({
     const userToRemove = await ctx.db.get(args.user_id);
     const team = await ctx.db.get(args.team_id);
     await endMembership(ctx, args.user_id, args.team_id, authUserId);
-    const memberName = userToRemove?.name || userToRemove?.email || "A member";
+    const memberName = personNameFor(userToRemove, null);
     await ctx.scheduler.runAfter(0, internal.teamActivity.recordTeamActivity, {
       team_id: args.team_id,
       actor_user_id: args.user_id,

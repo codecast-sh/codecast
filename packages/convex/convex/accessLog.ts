@@ -11,6 +11,7 @@ import { internalMutation, mutation, query } from "./functions";
 import type { Id } from "./_generated/dataModel";
 import { recordRowAccess, recordStaffRead } from "./lib/accessLog";
 import { checkConversationAccess } from "./privacy";
+import { personNamer } from "./lib/personNaming";
 import { readableConversation } from "./conversations";
 import { resolveCallRef } from "./callReads";
 import { requireTeamAdmin } from "./lib/access";
@@ -117,12 +118,13 @@ export const listForTeam = query({
       .withIndex("by_team_at", (q) => q.eq("team_id", args.team_id))
       .order("desc")
       .paginate(args.paginationOpts);
-    const names = new Map<string, { name: string; email: string | null } | null>();
+    const namer = personNamer(ctx, userId);
+    const names = new Map<string, { name: string; address: string | null } | null>();
     const who = async (id: Id<"users">) => {
       const key = String(id);
       if (!names.has(key)) {
         const u = await ctx.db.get(id);
-        names.set(key, u ? { name: u.name || u.email || "Unknown", email: u.email ?? null } : null);
+        names.set(key, u ? { name: await namer.name(u), address: await namer.address(u) } : null);
       }
       return names.get(key);
     };
@@ -133,7 +135,7 @@ export const listForTeam = query({
         _id: r._id,
         at: r.at,
         actor: person?.name ?? r.actor_label ?? "Unknown",
-        actor_email: person?.email ?? null,
+        actor_email: person?.address ?? null,
         action: r.action,
         object_table: r.object_table,
         object_id: r.object_id,

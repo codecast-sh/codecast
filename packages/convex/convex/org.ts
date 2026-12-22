@@ -1,3 +1,4 @@
+import { personNameFor, personNamer, type Namer } from "./lib/personNaming";
 import { query } from "./functions";
 import { memberHandle } from "@codecast/shared/chat";
 import { isWholeWorkspaceRole } from "@codecast/shared/contracts/orgLead";
@@ -362,14 +363,14 @@ async function orgRoleRow(ctx: Ctx, role: any, anchors: ReturnType<typeof orgAnc
 // A standing agent's bot account sits on the roster for routing; it is a
 // seat's identity, drawn once under its role or anchor, never a person.
 // `managers` is who each member reports to (orgPeople.managersMap).
-function orgPersonRow(user: any, uid: Id<"users">, userId: Id<"users">, membershipById: Map<string, any>, managers: Map<string, OrgParty[]>) {
+async function orgPersonRow(user: any, uid: Id<"users">, userId: Id<"users">, membershipById: Map<string, any>, managers: Map<string, OrgParty[]>, namer: Namer) {
   if (!user || user.is_bot) return null;
   // Everyone they report to, people and roles alike (org-people.md P2, P3).
   const mine = managers.get(uid.toString()) ?? [];
   return {
     user_id: uid,
-    name: user.name ?? user.email ?? "",
-    handle: memberHandle(user) ?? undefined,
+    name: user.name ?? await namer.name(user),
+    handle: memberHandle({ github_username: user.github_username, name: user.name, is_bot: user.is_bot, email: await namer.address(user) }) ?? undefined,
     image: user.image ?? undefined,
     role: membershipById.get(uid.toString())?.role ?? "member",
     is_me: uid.toString() === userId.toString(),
@@ -388,12 +389,13 @@ export async function computeOrgTree(ctx: Ctx, userId: Id<"users">, teamId: Id<"
   const scan = await collectOrgSessions(ctx, userId, teamId, now);
   const team = teamId ? await ctx.db.get(teamId) : null;
   const caller = await ctx.db.get(userId);
+  const namer = personNamer(ctx, userId);
   const membershipById = new Map<string, any>(scan.memberships.map((m: any) => [m.user_id.toString(), m]));
   const managers = managersMap(scan.memberships, new Set<string>(scan.roles.filter((r: any) => r.status !== "retired").map((r: any) => String(r._id))), scan.roles);
 
   const people = await Promise.all(scan.memberIds.map(async (uid) => {
     const user = uid.toString() === userId.toString() ? caller : await ctx.db.get(uid);
-    const person = orgPersonRow(user, uid, userId, membershipById, managers);
+    const person = await orgPersonRow(user, uid, userId, membershipById, managers, namer);
     if (!person) return null;
     const mine = scan.byParent.get(`user:${uid.toString()}`) ?? [];
     return {
@@ -487,11 +489,12 @@ export async function computeOrgRoles(ctx: Ctx, userId: Id<"users">, teamId: Id<
   // The members, as identity only: who they are and which is the caller (the
   // role pickers and the chat listeners read that). Presence and the sessions
   // filed under each person are the full tree's.
+  const namer = personNamer(ctx, userId);
   const membershipById = new Map<string, any>(memberships.map((m: any) => [m.user_id.toString(), m]));
   const memberIds: Id<"users">[] = teamId ? memberships.map((m: any) => m.user_id) : [userId];
   const managers = managersMap(memberships, new Set<string>(roles.filter((r: any) => r.status !== "retired").map((r: any) => String(r._id))), roles);
   const people = await Promise.all(memberIds.map(async (uid) =>
-    orgPersonRow(uid.toString() === userId.toString() ? caller : await ctx.db.get(uid), uid, userId, membershipById, managers)));
+    orgPersonRow(uid.toString() === userId.toString() ? caller : await ctx.db.get(uid), uid, userId, membershipById, managers, namer)));
   const anchorRows = anchors.map((a: any) => orgAnchorRow(a));
   return {
     workspace: orgWorkspaceOf(userId, teamId, team, caller),
@@ -808,7 +811,7 @@ function actorCache(ctx: Ctx) {
     const roleId = ctx.db.normalizeId("org_roles", key);
     const p: Promise<FeedActor | undefined> = (roleId ? ctx.db.get(roleId) : ctx.db.get(userId)).then((u: any) => !u ? undefined
       : roleId ? { name: u.name ?? "", is_bot: true }
-      : { name: u.name ?? u.email ?? "", image: u.github_avatar_url || u.image || undefined, is_bot: !!u.bot_kind || undefined }).catch(() => undefined);
+      : { name: u.name ?? personNameFor(u, null), image: u.github_avatar_url || u.image || undefined, is_bot: !!u.bot_kind || undefined }).catch(() => undefined);
     users.set(key, p);
     return p;
   };
@@ -1605,7 +1608,7 @@ export const roleCard = query({
     let reports_to: { kind: "user" | "role"; name: string; short_id?: string; avatar?: string; icon?: any } | null = null;
     if (role.reports_to?.kind === "user") {
       const u: any = await ctx.db.get(role.reports_to.user_id);
-      reports_to = u ? { kind: "user", name: u.name ?? u.email ?? "someone", avatar: u.image ?? u.github_avatar_url ?? undefined } : null;
+      reports_to = u ? { kind: "user", name: await personNamer(ctx, userId).name(u), avatar: u.image ?? u.github_avatar_url ?? undefined } : null;
     } else if (role.reports_to?.kind === "role") {
       const r: any = await ctx.db.get(role.reports_to.role_id);
       reports_to = r ? { kind: "role", name: r.name, short_id: r.short_id, avatar: avatarOf(r), icon: r.icon ?? undefined } : null;
