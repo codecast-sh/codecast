@@ -4,8 +4,8 @@
 // one across windows.
 import { createReadAloud, READ_ALOUD_IDLE, type ReadAloud, type ReadAloudRequest, type ReadAloudState } from "@codecast/shared/contracts/readAloudPlayer";
 import { dictationRunning } from "@codecast/shared/contracts/dictation";
-import { getWalkieStatus, walkieCallState } from "../calls/walkie";
-import { microphoneBusyElsewhere, microphoneBusyHere, onMicrophoneClaimed } from "../dictation/crossWindow";
+import { walkieCallState } from "../calls/walkie";
+import { microphoneBusyElsewhere, microphoneBusyForSpeech, onMicrophoneClaimed } from "../dictation/crossWindow";
 import { claimVoiceAcrossWindows, listenForClaims } from "./crossWindow";
 import { webReadAloudHost, type ConvexAction } from "./host";
 import { placeShown } from "./place";
@@ -44,13 +44,13 @@ function readAloudCallBusy(): boolean {
 export function readAloudBusy(): string | null {
   if (readAloudCallBusy()) return READ_ALOUD_CALL_BUSY;
   if (dictationRunning()) return READ_ALOUD_DICTATING;
-  if (microphoneBusyHere() || getWalkieStatus().sending) return READ_ALOUD_MIC_BUSY;
+  if (microphoneBusyForSpeech()) return READ_ALOUD_MIC_BUSY;
   return null;
 }
 
 /** The same, and the other windows asked: before a message starts, and before each chunk of it here. */
 async function readAloudBusyAnywhere(first: boolean): Promise<string | null> {
-  return readAloudBusy() ?? (first && (await microphoneBusyElsewhere()) ? READ_ALOUD_MIC_BUSY : null);
+  return readAloudBusy() ?? (first && (await microphoneBusyElsewhere(true)) ? READ_ALOUD_MIC_BUSY : null);
 }
 
 function player(): ReadAloud {
