@@ -15,7 +15,6 @@ import { authTables } from "@convex-dev/auth/server";
 import { v } from "convex/values";
 import { AGENT_STATUSES, DAEMON_COMMANDS, TEAM_FEATURE_KEYS, type TeamFeatureKey } from "@codecast/shared/contracts";
 import { secretExtraFields } from "./lib/secretFields";
-import { userModelPreferenceFields } from "./lib/userModelPreferences";
 import { userPrivacyFields } from "./lib/userPrivacyFields";
 import { cloudAutoscaleValidator, cloudHostReportValidator, cloudPlacementProgressValidator, hostReadinessValidator, localMirrorValidator } from "./lib/cloudHostValidators";
 import { openTaskValidator } from "./lib/openTasksValidator";
@@ -399,6 +398,7 @@ export default defineSchema({
     // lands as a voice message with its unread and its push.
     walkie_snoozed_until: v.optional(v.number()),
     timezone: v.optional(v.string()),
+    hide_activity: v.optional(v.boolean()),
     ...userPrivacyFields,
     // The weekly card (weeklyCards.ts): built each Monday for the week just
     // ended and offered to share. Off unless the person turns it on.
