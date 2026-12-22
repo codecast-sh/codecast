@@ -10,7 +10,7 @@ import { offerFields } from "./hostOffer";
 import { isConvexId } from "../lib/entityLinks";
 import { temporaryErrorText } from "../lib/temporaryErrors";
 import type { DeleteNowOutcome } from "./temporaryDelete";
-import { DEFAULT_TEMPORARY_IDLE_MS, heldRev, messagesWitness, type TemporaryRow } from "@codecast/shared/contracts/temporarySessions";
+import { DEFAULT_TEMPORARY_IDLE_MS, heldRev, messagesWitness, type KeepAnswer, type TemporaryRow } from "@codecast/shared/contracts/temporarySessions";
 
 const GRACE_MS = 24 * 60 * 60_000;
 
@@ -42,7 +42,7 @@ export type TemporarySliceActions = {
   /** The server answered a Keep: the lock the Keep left on the session's row goes, and the row is the kept one the answer names, so
    *  every later state the feed brings (a Make temporary from another device, a Delete now) shows here as it comes. A row this window
    *  painted since (a Make temporary pressed behind the Keep) stays. Never dispatched. */
-  settleKept: (id: string, answer: { rev?: number; phase?: string; ignored?: true } | null | undefined) => void;
+  settleKept: (id: string, answer: KeepAnswer | null | undefined) => void;
   /** The server answered a dismissed notice: the lock the dismissal left on the row goes. Never dispatched. */
   settleDismissed: (id: string) => void;
   /** The server refused a Make temporary for good: the painted row goes and the kept row it replaced comes back. Never dispatched. */
@@ -176,6 +176,22 @@ const heldDelete = new Map<string, DeleteWitness>();
  *  there. A refusal for good puts it back (restoreRefusedMark). */
 const paintedOver = new Map<string, TemporaryRow | null>();
 
+// How a window re-reads the newest messages of a session it shows: registered by the hook that feeds them (useConversationMessages)
+// while it is mounted. A Delete now the server refused because the window's messages differ from its own is followed by one such
+// read, so that the person's next press names what the server holds.
+const tailRefetchers = new Map<string, () => void>();
+
+/** The hook that feeds a conversation's messages offers its re-read; returns what takes it back. */
+export function registerTailRefetcher(id: string, refetch: () => void): () => void {
+  tailRefetchers.set(id, refetch);
+  return () => { if (tailRefetchers.get(id) === refetch) tailRefetchers.delete(id); };
+}
+
+/** Re-read the newest messages of a session this window shows (nothing happens when none is mounted). */
+export function requestTailRefetch(id: string): void {
+  tailRefetchers.get(id)?.();
+}
+
 /** The one way out of what a write left on a row of this collection. A Keep, a dismissed notice and a Make temporary that painted a
  *  row each plant a lock on it when they take the row out or put one in, and an answer (or a refusal) is what retires it: a lock left
  *  behind hides every later state of the session in this window. `all` takes the field locks of a Delete now too (a refusal whose
@@ -210,7 +226,7 @@ export function learnRev(id: string, rev: unknown): void {
   if (learnedRev.size > LEARNED_MEMORY) learnedRev.delete(learnedRev.keys().next().value as string);
 }
 
-type WitnessState = { temporarySessions: Record<string, TemporaryRow>; sessions: Record<string, any>; conversations: Record<string, any>; messages?: Record<string, any[]> };
+type WitnessState = { temporarySessions: Record<string, TemporaryRow>; sessions: Record<string, any>; conversations: Record<string, any>; messages?: Record<string, any[]>; pagination?: Record<string, { replaysDropped?: number } | undefined> };
 
 /** The list row that knows the session best: the open conversation's live count updates `conversations` only and the sessions list
  *  row can lag behind it, so the conversation's own count is what the person is looking at when it has one (a count that fell is
@@ -223,7 +239,7 @@ export function listRowOf(state: Pick<WitnessState, "sessions" | "conversations"
 
 /** What a Delete now names right now, from a store state. */
 export function deleteWitness(state: WitnessState, id: string): DeleteWitness {
-  return { rev: heldRev(state.temporarySessions?.[id], learnedRev.get(id)), ...messagesWitness(listRowOf(state, id), state.messages?.[id]) };
+  return { rev: heldRev(state.temporarySessions?.[id], learnedRev.get(id)), ...messagesWitness(listRowOf(state, id), state.messages?.[id], state.pagination?.[id]?.replaysDropped ?? 0) };
 }
 
 /** The dialog of Delete now opened: what the person sees now is what its press names, whenever they confirm. */
@@ -238,16 +254,17 @@ export function releaseDeleteWitness(id: string): void {
 
 /** The sim's window seam for the press memory (store/__tests__/sim/windowSlots.ts). */
 export function __temporarySimSlots() {
-  type Slots = { windowId: string | null; lastSeq: number; learnedRev: Map<string, number>; heldDelete: Map<string, DeleteWitness>; paintedOver: Map<string, TemporaryRow | null> };
+  type Slots = { windowId: string | null; lastSeq: number; learnedRev: Map<string, number>; heldDelete: Map<string, DeleteWitness>; paintedOver: Map<string, TemporaryRow | null>; tailRefetchers: Map<string, () => void> };
   return {
-    fresh: (): Slots => ({ windowId: null, lastSeq: 0, learnedRev: new Map(), heldDelete: new Map(), paintedOver: new Map() }),
-    get: (): Slots => ({ windowId, lastSeq, learnedRev: new Map(learnedRev), heldDelete: new Map(heldDelete), paintedOver: new Map(paintedOver) }),
+    fresh: (): Slots => ({ windowId: null, lastSeq: 0, learnedRev: new Map(), heldDelete: new Map(), paintedOver: new Map(), tailRefetchers: new Map() }),
+    get: (): Slots => ({ windowId, lastSeq, learnedRev: new Map(learnedRev), heldDelete: new Map(heldDelete), paintedOver: new Map(paintedOver), tailRefetchers: new Map(tailRefetchers) }),
     set: (s: object) => {
       const slots = s as Slots;
       windowId = slots.windowId; lastSeq = slots.lastSeq;
       learnedRev.clear(); for (const [k, v] of slots.learnedRev) learnedRev.set(k, v);
       heldDelete.clear(); for (const [k, v] of slots.heldDelete) heldDelete.set(k, v);
       paintedOver.clear(); for (const [k, v] of slots.paintedOver) paintedOver.set(k, v);
+      tailRefetchers.clear(); for (const [k, v] of slots.tailRefetchers ?? []) tailRefetchers.set(k, v);
     },
   };
 }
@@ -334,15 +351,25 @@ export function createTemporarySlice(deps: { leaveSelection: (draft: any, id: st
       // The mark's own lock on the row it created: no row of the server's will ever come to retire it.
       releaseRowLocks(this, id, true);
     }) as unknown as TemporarySliceActions["settleMarkIgnored"],
-    settleKept: sync(function (this: Draft, id: string, answer: { rev?: number; phase?: string; ignored?: true } | null | undefined) {
+    settleKept: sync(function (this: Draft, id: string, answer: KeepAnswer | null | undefined) {
       // The Keep took the row out of the store, which left an exclude on it that hides the feed's row for good (the feed now sends
       // kept rows too, and an exclude is lifted only by a feed that stops sending the row).
       releaseRowLocks(this, id);
       if (this.temporarySessions[id]) return;
+      const rev = typeof answer?.rev === "number" ? { rev: answer.rev } : {};
       // A Keep the server ignored (a resent one the session has moved past: the phone made it temporary again, or it expired) says
-      // what the row is now, and it is not kept: the feed brings that row, and a kept one stored here would sit over it.
-      if (typeof answer?.phase === "string" && answer.phase !== "permanent") return;
-      this.temporarySessions[id] = { _id: id, conversation_id: id, phase: "kept", ...(typeof answer?.rev === "number" ? { rev: answer.rev } : {}) } as TemporaryRow;
+      // what the row is now, and it is not kept. Its answer draws that row here, since no push is coming for a feed that did not
+      // change while this Keep's lock held it back, and a kept row stored instead would sit over it.
+      if (answer?.phase === "active" || answer?.phase === "expired") {
+        this.temporarySessions[id] = {
+          _id: id, conversation_id: id, phase: answer.phase, created_at: answer.created_at ?? Date.now(), ...rev,
+          ...(answer.phase === "expired" ? { expired_at: answer.expired_at, delete_at: answer.delete_at } : {}),
+        } as TemporaryRow;
+        return;
+      }
+      // Anything else that is not a kept session (being deleted, or kept by something pointing at it) is the feed's to draw.
+      if (typeof answer?.phase === "string" && (answer.phase !== "permanent" || (answer.permanent_reason ?? "kept") !== "kept")) return;
+      this.temporarySessions[id] = { _id: id, conversation_id: id, phase: "kept", ...rev } as TemporaryRow;
     }) as unknown as TemporarySliceActions["settleKept"],
     settleDismissed: sync(function (this: Draft, id: string) {
       // Dismissing took the row out of the store, which left the same exclude: a session that comes back (kept rows stay in the feed,

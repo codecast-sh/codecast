@@ -9,6 +9,10 @@ import type { TranslateFn } from "../i18n/translate";
  *  names (convex lib/temporaryPress). It is a value the window holds, never a state a screen draws. */
 export type TemporaryPhase = "active" | "expired" | "permanent" | "kept";
 
+/** What a Keep answers: the revision it left the row at, and for a Keep that changed nothing (`ignored`: a replay, or a press its own
+ *  window passed since) the row it found, as the feed draws it, so the window that pressed it can show that row at once. */
+export type KeepAnswer = { phase: string; rev?: number; ignored?: true; created_at?: number; expired_at?: number; delete_at?: number; permanent_reason?: string };
+
 export type TemporaryRow = {
   _id: string;
   conversation_id: string;
@@ -33,6 +37,7 @@ export const TAIL_ROWS = 32;
 type TailMessage = {
   _id: unknown; timestamp: number; content?: string | null; thinking?: string | null;
   tool_calls?: ReadonlyArray<{ input?: unknown }> | null; tool_results?: ReadonlyArray<{ content?: unknown }> | null;
+  _creationTime?: number; role?: string; message_uuid?: string | null; images?: unknown; subtype?: string | null;
 };
 
 const textLength = (s: unknown): number => (typeof s === "string" ? s.length : 0);
@@ -71,6 +76,20 @@ export function tailSignature(rows: readonly TailMessage[]): string {
   return `${tail.length}.${fnv(text, 0x811c9dc5)}${fnv(text, 0x01000193)}`;
 }
 
+/** The signature of a tail as a window that drops replayed rows holds it. A batch sent again with no message uuids leaves two rows of
+ *  the same words at the same time on the server, and the window keeps one (its replay key: the uuid, or else every field of the row).
+ *  Reading the server's rows the same way, oldest first and the first of each kept, gives the signature that window can name. */
+export function tailSignatureWithoutReplays(rows: readonly TailMessage[]): string {
+  const seen = new Set<string>();
+  const kept = [...rows].sort((a, b) => a.timestamp - b.timestamp || (a._creationTime ?? 0) - (b._creationTime ?? 0)).filter((m) => {
+    const key = m.message_uuid ? `uuid:${m.message_uuid}` : `exact:${JSON.stringify([m.role, m.timestamp, m.content || "", m.thinking || "", m.tool_calls || null, m.tool_results || null, m.images || null, m.subtype || ""])}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  return tailSignature(kept);
+}
+
 type HeldMessage = TailMessage & { _isOptimistic?: boolean; _isQueued?: boolean; _isLocalQueue?: boolean; _isFailed?: boolean; _isSettled?: boolean };
 
 /** What a Delete now names of the messages a window holds (convex lib/temporaryPress messagesSame): the list row's count and transcript
@@ -79,7 +98,7 @@ type HeldMessage = TailMessage & { _isOptimistic?: boolean; _isQueued?: boolean;
  *  window with no list row names nothing, which the server reads as "saw nothing". A window that holds only part of the tail (it
  *  loaded neither everything nor rows older than the margin, such as one opened on a search hit) cannot say what the end holds and
  *  names no tail, which never matches. */
-export function messagesWitness(listRow: { message_count?: number; transcript_revision?: number } | null | undefined, loaded: readonly HeldMessage[] | undefined): { messages: number | null; transcript: number | null; tail: string | null } {
+export function messagesWitness(listRow: { message_count?: number; transcript_revision?: number } | null | undefined, loaded: readonly HeldMessage[] | undefined, replaysDropped = 0): { messages: number | null; transcript: number | null; tail: string | null } {
   if (!listRow) return { messages: null, transcript: null, tail: null };
   // A message the window wrote and the server has not echoed has no row of the server's to compare.
   const held = (loaded ?? []).filter((m) => !m._isOptimistic && !m._isQueued && !m._isLocalQueue && !m._isFailed && !m._isSettled);
@@ -87,7 +106,8 @@ export function messagesWitness(listRow: { message_count?: number; transcript_re
   const newest = held.reduce((t, m) => Math.max(t, m.timestamp), -Infinity);
   const older = held.filter((m) => m.timestamp < newest - TAIL_MARGIN_MS).length;
   // Whole: everything the session has, or a row beyond the margin (so nothing inside it is missing), or more rows inside it than a tail reads.
-  const whole = held.length >= count || older > 0 || held.length - older > TAIL_ROWS;
+  // `replaysDropped`: rows of the last full read the window dropped as sent twice (the list row's count still has them).
+  const whole = held.length + replaysDropped >= count || older > 0 || held.length - older > TAIL_ROWS;
   return { messages: count, transcript: listRow.transcript_revision ?? 0, tail: whole ? tailSignature(held) : null };
 }
 

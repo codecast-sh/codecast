@@ -1,5 +1,6 @@
 // A temporary session's marker in the session header, beside the Pages chip: how long until it expires. A press opens Keep and
 // Delete now. An ordinary session draws nothing.
+import { useRef } from 'react';
 import { Pressable, StyleSheet } from 'react-native';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { Text as RNText } from '@/components/Themed';
@@ -12,13 +13,17 @@ export function TemporaryChip({ conversationId, title, onDeleted }: { conversati
   const Theme = useTheme();
   const { t } = useI18n();
   const mark = useTemporaryMark(conversationId);
+  // The session this screen shows now: a delete confirmed after the screen moved to another session leaves nothing (the alert names,
+  // and deletes, the session it was opened for).
+  const shown = useRef(conversationId);
+  shown.current = conversationId;
   if (!conversationId || !mark || mark.row.phase !== 'active') return null;
   const line = mark.line ?? t('Temporary');
   return (
     <Pressable
       onPress={() => showActionSheet(line, [
         { label: t('Keep'), icon: 'check', onPress: () => { void keepSession(t, conversationId); } },
-        { label: t('Delete now'), icon: 'trash-2', destructive: true, onPress: () => confirmDeleteNow(t, conversationId, title, undefined, onDeleted) },
+        { label: t('Delete now'), icon: 'trash-2', destructive: true, onPress: () => confirmDeleteNow(t, conversationId, title, undefined, onDeleted && (() => { if (shown.current === conversationId) onDeleted(); })) },
       ])}
       style={styles.chip}
       hitSlop={6}

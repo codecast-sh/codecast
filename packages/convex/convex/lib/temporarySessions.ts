@@ -4,7 +4,7 @@
 // the hiding on the conversation's temporary_expired_at. sessionDelete.ts holds
 // the functions that call these (the person's own, and the sweep).
 import { HEARTBEAT_ALIVE_MS, STATUS_TRUST_TTL_MS } from "@codecast/shared/contracts";
-import { temporaryExpiresAt } from "@codecast/shared/contracts/temporarySessions";
+import { temporaryExpiresAt, type KeepAnswer } from "@codecast/shared/contracts/temporarySessions";
 import type { Doc, Id } from "../_generated/dataModel";
 import { PRIVATE_LOCK } from "../privacy";
 import { killConversation } from "../conversations";
@@ -125,10 +125,17 @@ export async function markTemporary(ctx: Ctx, userId: Id<"users">, conv: Doc<"co
   return { phase: "active", rev: next.rev };
 }
 
+/** The row a Keep that changed nothing found, for its answer. */
+const found = (row: Doc<"temporary_sessions">, ignored?: true): KeepAnswer => ({
+  phase: row.phase, rev: revOf(row), ...(ignored ? { ignored } : {}), created_at: row.created_at,
+  ...(row.phase === "expired" ? { expired_at: row.expired_at, delete_at: row.delete_at } : {}),
+  ...(row.phase === "permanent" ? { permanent_reason: row.permanent_reason ?? "other" } : {}),
+});
+
 /** Keep: the session is ordinary from now on, whether it was idle, inside its day after expiry, or marked by a press that has not
  *  landed yet (no row: the Keep writes the kept row itself, with a revision, so that Make temporary arriving later is passed over
  *  or told). A Keep always applies, except as a replay or a press its own window has passed since. */
-export async function keepTemporary(ctx: Ctx, userId: Id<"users">, conversationId: Id<"conversations">, row: Doc<"temporary_sessions"> | null, press?: Press): Promise<{ phase: string; rev?: number; ignored?: true }> {
+export async function keepTemporary(ctx: Ctx, userId: Id<"users">, conversationId: Id<"conversations">, row: Doc<"temporary_sessions"> | null, press?: Press): Promise<KeepAnswer> {
   const now = Date.now();
   if (row && row.user_id !== userId) throw new Error("Not a temporary session of yours");
   if (!row) {
@@ -140,12 +147,12 @@ export async function keepTemporary(ctx: Ctx, userId: Id<"users">, conversationI
     await ctx.db.insert("temporary_sessions", { user_id: userId, conversation_id: conv._id, session_id: conv.session_id, phase: "permanent", created_at: now, permanent_at: now, permanent_reason: "kept", notice_seen_at: now, kept_at: now, ...next });
     return { phase: "permanent", rev: next.rev };
   }
-  if (pressOrder(row, press) !== "new") return { phase: row.phase, rev: revOf(row), ignored: true };
+  if (pressOrder(row, press) !== "new") return found(row, true);
   if (row.phase === "deleting") throw new Error("This session is already being deleted");
   // A session something points at keeps the trace as its reason: only the person's own Keep moves it, and this one has nothing to move.
   if (row.phase === "permanent" && row.permanent_reason !== "kept") {
     if (press) await ctx.db.patch(row._id, { seqs: withSeq(row, press) });
-    return { phase: "permanent", rev: revOf(row) };
+    return found(row);
   }
   const next = applied(row, press, pressSaw(row, press));
   if (row.phase === "permanent") {

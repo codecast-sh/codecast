@@ -186,6 +186,22 @@ describe('temporary chip', () => {
     expect(alerts).toHaveLength(2);
   });
 
+  test('an alert opened on one session deletes that session, and leaves nothing when the screen has moved to another by then', async () => {
+    const B = 'jx' + 'b'.repeat(30);
+    state.temporarySessions = { [ID]: active, [B]: { ...active, _id: B, conversation_id: B } };
+    state.deleteTemporaryNow = (id: string) => { calls.push(`delete ${id}`); return Promise.resolve({ status: 'expired', delete_at: NOW }); };
+    let left = 0;
+    const r = render(<TemporaryChip conversationId={ID} title="First" onDeleted={() => { left += 1; }} />);
+    press(byId(r.root, 'temporary-chip')[0]);
+    TestRenderer.act(() => { sheets[0].items[1].onPress(); });
+    TestRenderer.act(() => { r.update(<TemporaryChip conversationId={B} title="Second" onDeleted={() => { left += 1; }} />); });
+    expect(alerts[0].message).toContain('First');
+    TestRenderer.act(() => { alerts[0].buttons![1].onPress?.(); });
+    await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+    expect(calls).toEqual([`delete ${ID}`]);
+    expect(left).toBe(0);
+  });
+
   test('leaves the session screen once the delete is accepted, and stays when something kept it', async () => {
     state.temporarySessions = { [ID]: active };
     let left = 0;

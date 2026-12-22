@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createTranslator } from "../i18n/translate";
-import { TAIL_MARGIN_MS, TAIL_ROWS, graceLine, heldRev, isPrivateForTemporary, limitLabel, messagesWitness, messageSig, permanentNotice, spanLabel, tailSignature, temporaryExpiresAt, temporaryStateLine } from "./temporarySessions";
+import { TAIL_MARGIN_MS, TAIL_ROWS, graceLine, heldRev, isPrivateForTemporary, limitLabel, messagesWitness, messageSig, permanentNotice, spanLabel, tailSignature, tailSignatureWithoutReplays, temporaryExpiresAt, temporaryStateLine } from "./temporarySessions";
 
 const t = createTranslator("en");
 const MIN = 60_000;
@@ -160,5 +160,35 @@ describe("the tail signature", () => {
     const held = [msg("a", T - 3), msg("b", T - 2)];
     const withUnsent = [...held, msg("mine", T, { _isOptimistic: true }), msg("queued", T, { _isQueued: true }), msg("failed", T, { _isFailed: true })];
     expect(messagesWitness(row, withUnsent)).toEqual(messagesWitness(row, held));
+  });
+});
+
+describe("a batch sent twice with no uuids", () => {
+  const T = 1_000_000;
+  const row = (id: string, creation: number, over: Record<string, unknown> = {}) => ({ _id: id, _creationTime: creation, timestamp: T, role: "assistant", content: "one", ...over });
+
+  test("the signature without replays is the one of the window that kept the first row of each, whichever order the rows come in", () => {
+    const first = row("a", 1);
+    const again = row("b", 2);
+    const other = row("c", 3, { timestamp: T + 10, content: "two" });
+    const window = tailSignature([first, other]);
+    expect(tailSignatureWithoutReplays([first, again, other])).toBe(window);
+    expect(tailSignatureWithoutReplays([other, again, first])).toBe(window);
+    expect(tailSignature([first, again, other])).not.toBe(window);
+  });
+
+  test("rows with a uuid are never taken for replays of each other, and a row that differs in any field is its own", () => {
+    const a = row("a", 1, { message_uuid: "u1" });
+    const b = row("b", 2, { message_uuid: "u2" });
+    expect(tailSignatureWithoutReplays([a, b])).toBe(tailSignature([a, b]));
+    const c = row("c", 3);
+    const d = row("d", 4, { thinking: "hm" });
+    expect(tailSignatureWithoutReplays([c, d])).toBe(tailSignature([c, d]));
+  });
+
+  test("a window that dropped rows from its last full read can still hold the whole session", () => {
+    const rows = [{ _id: "a", timestamp: T, content: "one" }, { _id: "c", timestamp: T + 10, content: "two" }];
+    expect(messagesWitness({ message_count: 3 }, rows).tail).toBeNull();
+    expect(messagesWitness({ message_count: 3 }, rows, 1).tail).toBe(tailSignature(rows));
   });
 });

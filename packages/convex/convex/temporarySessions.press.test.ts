@@ -5,6 +5,7 @@ import { describe, expect, test } from "bun:test";
 import { api } from "./_generated/api";
 import { HOUR, convOf, phase, pressNow, rowOf, seen, setup, sweep, temporary, type World } from "./temporarySessions.testkit";
 import { parsePress, revOf } from "./lib/temporaryPress";
+import { tailSignature } from "@codecast/shared/contracts/temporarySessions";
 
 type P = Record<string, unknown>;
 const send = (w: World, action: string, conv: unknown, p?: P) =>
@@ -169,6 +170,24 @@ describe("Make temporary after a Keep", () => {
     await w.t.run((ctx: any) => makePermanent(ctx, own, "decision"));
     expect((await rowOf(w.t, own))?.permanent_reason).toBe("decision");
     await expect(send(w, "markTemporary", own, await pressNow(w, own))).rejects.toThrow(/decision/);
+  });
+
+  // A Keep that changes nothing answers with the row it found as the feed draws it, so the window that pressed it can show that row.
+  test("a Keep that changed nothing answers with the row it found: active, expired with its times, or kept by something pointing at it", async () => {
+    const w = await setup();
+    const conv = await temporary(w, 10 * 60_000);
+    const keep = await pressNow(w, conv);
+    const row = await rowOf(w.t, conv);
+    // Sent again after the row moved on (the same seq): ignored, and told what the row is.
+    await w.t.run((ctx: any) => ctx.db.patch(row._id, { seqs: [{ w: keep.window, s: keep.seq }] }));
+    expect(await send(w, "keepTemporary", conv, keep)).toEqual({ phase: "active", rev: revOf(row), ignored: true, created_at: row.created_at });
+    await w.t.run((ctx: any) => ctx.db.patch(row._id, { phase: "expired", expired_at: 9000, delete_at: 99_000 }));
+    expect(await send(w, "keepTemporary", conv, keep)).toEqual({ phase: "expired", rev: revOf(row), ignored: true, created_at: row.created_at, expired_at: 9000, delete_at: 99_000 });
+    const pointed = await temporary(w, 10 * 60_000);
+    const { makePermanent } = await import("./lib/accessKeys");
+    await w.t.run((ctx: any) => makePermanent(ctx, pointed, "plan"));
+    const pRow = await rowOf(w.t, pointed);
+    expect(await send(w, "keepTemporary", pointed, await pressNow(w, pointed))).toEqual({ phase: "permanent", rev: revOf(pRow), created_at: pRow.created_at, permanent_reason: "plan" });
   });
 
   test("a press with no window names nothing: Keep applies, Make temporary on a kept session and Delete now are ignored", async () => {
@@ -412,6 +431,34 @@ describe("Delete now names the newest message", () => {
     expect(await send(w, "deleteTemporaryNow", conv, press as any)).toMatchObject({ status: "revived" });
     expect(await hidden(w, conv)).toBe(false);
   };
+
+  // An assistant batch with no uuids sent twice leaves two rows, and a window keeps the first: it names the tail it holds, which the
+  // server accepts as its own tail read that way (and only that way: the other row's id is not the window's).
+  test("two rows of one batch sent twice: the window that kept the first names a tail the server accepts, one that kept the other does not", async () => {
+    const w = await setup();
+    const conv = await temporary(w, 10 * 60_000);
+    const t = Date.now();
+    const first = await insert(w, conv, { content: "one", timestamp: t });
+    const second = await insert(w, conv, { content: "one", timestamp: t });
+    await w.t.run((ctx: any) => ctx.db.patch(conv, { message_count: 2 }));
+    const held = (id: any) => w.t.run(async (ctx: any) => tailSignature([await ctx.db.get(id)]));
+    await refused(w, conv, await pressNow(w, conv, { tail: await held(second) }));
+    expect(await send(w, "deleteTemporaryNow", conv, await pressNow(w, conv, { tail: await held(first) }))).toMatchObject({ status: "expired" });
+  });
+
+  // The count and the transcript revision are checked beside the tail: a message that is not in the tail's reach (deleted from far
+  // behind the head, or an edit that bumped the revision) still moves them.
+  test("the count and the transcript revision the window named must be the server's, whatever its tail says", async () => {
+    const w = await setup();
+    const conv = await temporary(w, 10 * 60_000);
+    await insert(w, conv, { content: "one" });
+    await w.t.run((ctx: any) => ctx.db.patch(conv, { message_count: 1, transcript_revision: 4 }));
+    await refused(w, conv, await pressNow(w, conv, { messages: 2 }));
+    await refused(w, conv, await pressNow(w, conv, { messages: 0 }));
+    await refused(w, conv, await pressNow(w, conv, { transcript: 3 }));
+    await refused(w, conv, await pressNow(w, conv, { transcript: null }));
+    expect(await send(w, "deleteTemporaryNow", conv, await pressNow(w, conv))).toMatchObject({ status: "expired" });
+  });
 
   test("the thinking, a tool call's input and a tool result's text each grow under one id without moving the count or a length the old signature read", async () => {
     const w = await setup();

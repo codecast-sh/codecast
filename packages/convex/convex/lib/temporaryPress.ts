@@ -79,8 +79,8 @@ export function applied(row: Pressed | null | undefined, press: Press | undefine
  *  The count alone can stay level or fall (a banner superseded by the answer, a branch switch, a message deleted beside one added),
  *  and a message can grow under one id or get its thinking or tool result, so the messages near the head are what moves with every
  *  turn. A value the press lacks cannot match, so a window with no list row is ignored, and so is one that holds only part of the tail. */
-export function messagesSame(conv: { message_count?: number; transcript_revision?: number } | null, tail: string, press: Press | undefined): boolean {
+export function messagesSame(conv: { message_count?: number; transcript_revision?: number } | null, tails: string | readonly string[], press: Press | undefined): boolean {
   if ((conv?.message_count ?? 0) !== (press?.messages ?? -1)) return false;
   if ((conv?.transcript_revision ?? 0) !== (press?.transcript ?? -1)) return false;
-  return press?.tail === tail;
+  return typeof press?.tail === "string" && (typeof tails === "string" ? [tails] : tails).includes(press.tail);
 }

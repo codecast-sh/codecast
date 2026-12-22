@@ -133,6 +133,44 @@ describe("the header marker", () => {
     await m.unmount();
   });
 
+  // The view switches to another conversation in place (the same component, new props): the review that was open on A is not an
+  // offer to delete B. Keyed by the conversation, as SessionTitlePills does, or not keyed, as a parent that drops the key would.
+  for (const keyed of [false, true]) {
+    test(`a review opened on one session never deletes another the view switched to (${keyed ? "keyed by conversation" : "no key"})`, async () => {
+      const B = "jx" + "b".repeat(30);
+      const row = (id: string) => ({ _id: id, conversation_id: id, phase: "active", created_at: Date.now(), rev: 1 });
+      const base = (id: string) => ({ _id: id, message_count: 0, updated_at: Date.now() });
+      useInboxStore.setState({ temporarySessions: { [ID]: row(ID), [B]: row(B) }, sessions: { [ID]: base(ID), [B]: base(B) }, conversations: { [ID]: base(ID), [B]: base(B) }, messages: {} } as any);
+      let swap: (id: string) => void = () => {};
+      const { useState } = await import("react");
+      function Host() { const [id, set] = useState(ID); swap = set; return <TemporaryPill key={keyed ? id : "same"} conversationId={id} title={id === ID ? "First" : "Second"} messages={0} />; }
+      const m = await mount(<Host />);
+      await open(m.q("[data-temporary-pill]")!);
+      await act(async () => item("Delete now")!.click());
+      await tick();
+      expect(body("[data-switch-review]")).not.toBeNull();
+      await act(async () => swap(B));
+      await tick();
+      expect(body("[data-switch-review]")).toBeNull();
+      expect(calls).toEqual([]);
+      expect(st().temporarySessions[ID].phase).toBe("active");
+      expect(st().temporarySessions[B].phase).toBe("active");
+      // The other session's own Delete now opens a review of its own and presses its own id.
+      await open(m.q("[data-temporary-pill]")!);
+      await act(async () => item("Delete now")!.click());
+      await tick();
+      await act(async () => body("[data-switch-confirm]")!.click());
+      await tick();
+      expect(calls.map((c) => c.args[0])).toEqual([B]);
+      await m.unmount();
+    });
+  }
+
+  test("the header's pills key the marker by conversation, so a view switched in place never carries one session's dialog to another", async () => {
+    const source = await Bun.file(new URL("./SessionTitlePills.tsx", import.meta.url)).text();
+    expect(source).toContain("<TemporaryPill key={conversationId} conversationId={conversationId}");
+  });
+
   test("a review open when the session leaves its clock does not come back when the session turns temporary again", async () => {
     const active = { _id: ID, conversation_id: ID, phase: "active", created_at: Date.now() };
     useInboxStore.setState({ temporarySessions: { [ID]: active }, sessions: { [ID]: { _id: ID, message_count: 0, updated_at: Date.now() } }, conversations: { [ID]: { _id: ID, message_count: 0 } }, messages: {} } as any);

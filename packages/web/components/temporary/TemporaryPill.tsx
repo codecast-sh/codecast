@@ -21,11 +21,13 @@ const PILL = "inline-flex min-w-0 max-w-[220px] flex-shrink items-center gap-1 r
 export function TemporaryPill({ conversationId, title, messages, agentRunning }: { conversationId: string; title: string; messages: number; agentRunning?: boolean }) {
   const t = useT();
   const mark = useTemporaryMark(conversationId);
-  const [reviewing, setReviewing] = useState(false);
+  // The session the review was opened for. The dialog asks about that session and deletes that one: a view that switches in place to
+  // another conversation, or a parent that drops this component's key, never points it at a different session.
+  const [reviewing, setReviewing] = useState<string | null>(null);
   const active = !!mark && mark.row.phase === "active";
-  // The session left its clock (expired, kept, deleted) while the dialog was open: the dialog goes with it and does not come back
-  // when the row turns active again (Make temporary on another device), which is a question nobody asked.
-  if (!active && reviewing) { setReviewing(false); releaseDeleteWitness(conversationId); }
+  // The session left its clock (expired, kept, deleted) while the dialog was open, or the view moved to another session: the dialog
+  // goes and does not come back when the row turns active again (Make temporary on another device), which is a question nobody asked.
+  if (reviewing && (!active || reviewing !== conversationId)) { setReviewing(null); releaseDeleteWitness(reviewing); }
   if (!active) return null;
   const fail = (e: unknown) => { if (!isParkedDispatchError(e)) toast.error(temporaryErrorText(e, t)); };
   const store = useInboxStore.getState;
@@ -41,14 +43,14 @@ export function TemporaryPill({ conversationId, title, messages, agentRunning }:
         <DropdownMenuContent align="start">
           <DropdownMenuItem onSelect={() => store().keepTemporary(conversationId).catch(fail)}>{t("Keep")}</DropdownMenuItem>
           {/* What the dialog shows is what its press names: captured as it opens, so a message that arrives behind it is not "seen". */}
-          <DropdownMenuItem onSelect={() => { holdDeleteWitness(store(), conversationId); setReviewing(true); }}>{t("Delete now")}</DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => { holdDeleteWitness(store(), conversationId); setReviewing(conversationId); }}>{t("Delete now")}</DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
-      {reviewing && (
+      {reviewing === conversationId && (
         <SwitchReview
           ledger={deleteTemporaryLedger(t, { title, messages, agentRunning })}
-          onClose={() => { setReviewing(false); releaseDeleteWitness(conversationId); }}
-          onConfirm={() => { settledDeleteNow(store(), conversationId).catch(fail); setReviewing(false); }}
+          onClose={() => { setReviewing(null); releaseDeleteWitness(reviewing); }}
+          onConfirm={() => { settledDeleteNow(store(), reviewing).catch(fail); setReviewing(null); }}
         />
       )}
     </>

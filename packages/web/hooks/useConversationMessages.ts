@@ -13,6 +13,7 @@ import { mergeUnconfirmedMessages } from "./conversationMessageMerge";
 import { HOSTED_AGENT_TYPE } from "@codecast/shared/contracts/assistant";
 import { conversationRenderEqual, metaWakeSig } from "./conversationRenderSig";
 import { withClearedInboxStamps } from "../store/syncProtocol";
+import { registerTailRefetcher } from "../store/temporarySlice";
 import { shareTokenArg } from "../lib/shareTokenScope";
 import { aroundWindowArgs, primedAroundWindow, deepenConversation, fetchMessagesAround, fetchOlderMessages, fetchOlderPage, readForward, rereadAnchor, WARM_DEEP_ROWS } from "./inboxWarm";
 
@@ -258,6 +259,14 @@ export function useConversationMessages(
       setSnapshotLoading(false);
     }
   }, [convex, convId, conversationId]);
+
+  // A Delete now the server refused because this window's messages differ from its own asks for one more read of the end of the
+  // session (store temporarySlice requestTailRefetch): the snapshot replaces the window with what the server holds now.
+  // eslint-disable-next-line no-restricted-syntax -- registers the re-read for the lifetime of the mount
+  useEffect(() => {
+    if (!useNormalMode) return;
+    return registerTailRefetcher(conversationId, () => { void fetchSnapshot(); });
+  }, [useNormalMode, conversationId, fetchSnapshot]);
 
   // Cold open: wait for the IDB hydration verdict, then either anchor on the
   // cached tail (zero network) or pay the one snapshot round trip.

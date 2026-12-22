@@ -10,7 +10,7 @@ export function SessionTitlePills({ conversationId, title, messages, agentRunnin
     <>
       <SessionCallPill conversationId={conversationId} />
       <BrowserPaneOfferChip conversationId={conversationId} />
-      <TemporaryPill conversationId={conversationId} title={title} messages={messages} agentRunning={agentRunning} />
+      <TemporaryPill key={conversationId} conversationId={conversationId} title={title} messages={messages} agentRunning={agentRunning} />
     </>
   );
 }

@@ -13,7 +13,7 @@ import { isPermanentDispatchError } from "../store/mutativeMiddleware";
 import { dropRejectedOrgIntent } from "../store/orgSlice";
 import { PRIORITY_ACTIONS } from "../store/prioritiesSlice";
 import { settleDeleteNowAnswer } from "../store/temporaryDelete";
-import { forgetPaint, learnRev, reportMarkIgnored } from "../store/temporarySlice";
+import { forgetPaint, learnRev, reportMarkIgnored, requestTailRefetch } from "../store/temporarySlice";
 import { offerRollbackToHost, offerRowsToHost } from "../store/syncReplication";
 import { recordSessionCommandDispatchError, SESSION_COMMAND_ACTIONS } from "./sessionCommands";
 import { deadRecordingPress } from "./calls/recordingPress";
@@ -99,14 +99,15 @@ export function makeDispatchBinding(
           const before = useInboxStore.getState();
           settleDeleteNowAnswer(before, args?.[0], res, lockIds);
           if (res?.status === "busy" || res?.status === "permanent" || res?.status === "revived" || res?.status === "changed") offerDeleteNowRefusal(action, args?.[0], before);
+          // Refused because the window's messages differ from the server's (one nobody saw change: a row edited while the window was
+          // closed, a message the window drops): read the end of the session again once, so the next press names what the server holds.
+          if ((res?.status === "revived" || res?.status === "changed") && !res.replay) requestTailRefetch(args?.[0]);
         }
         // The server answered a Make temporary, so its paint is settled (a refusal for good restores what it painted over, until then).
         if (action === "markTemporary" && typeof args?.[0] === "string") forgetPaint(args[0]);
-        // The lock a dismissal left on the row goes, here and on the host.
-        if (action === "dismissTemporaryNotice" && typeof args?.[0] === "string") {
-          useInboxStore.getState().settleDismissed(args[0]);
-          offerRowsToHost(action, "temporarySessions", [args[0]]);
-        }
+        // The lock a dismissal left on the row goes. The host needs nothing from this window: the row's removal reached it as the
+        // dismissal was pressed, and it plants no lock for a removal (the test "an answered dismiss" of temporarySettle).
+        if (action === "dismissTemporaryNotice" && typeof args?.[0] === "string") useInboxStore.getState().settleDismissed(args[0]);
         // A Make temporary the server ignored (sent again after a Keep): the row this window painted is the kept row, here and on the host.
         if (action === "markTemporary" && res?.ignored && typeof args?.[0] === "string") {
           useInboxStore.getState().settleMarkIgnored(args[0], res);

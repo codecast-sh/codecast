@@ -1222,6 +1222,8 @@ export type PaginationState = {
   loadedStartIndex: number;
   isSearchingForTarget: boolean;
   initialized: boolean;
+  /** Rows of the last full read of the window that were dropped as the same message sent twice (a batch with no uuids sent again). */
+  replaysDropped?: number;
 };
 
 export type ConversationMeta = Record<string, any>;
@@ -9990,7 +9992,7 @@ function retireAckedLockInDraft(draft: any, key: string, restore = true): void {
  *  mirror, which carries none) by the sent value, no newer than the send. */
 function settleAckedLocksInDraft(draft: any, lockIds: ReadonlySet<string>, sent?: ReadonlyArray<{ key: string; value: unknown }>, sentAt = Infinity): Array<{ key: string; value: unknown }> {
   const settled: Array<{ key: string; value: unknown }> = [];
-  const keys = sent ? sent.map((s) => s.key) : Object.keys(draft.pending ?? {}).filter(isAckSettledLockKey);
+  const keys = sent ? [...new Set([...sent.map((s) => s.key), ...Object.keys(draft.pending ?? {}).filter((k) => isAckSettledLockKey(k) && lockIds.has((draft.pending[k] as any)?.lock))])] : Object.keys(draft.pending ?? {}).filter(isAckSettledLockKey);
   for (const key of keys) {
     if (!isAckSettledLockKey(key)) continue;
     const entry = draft.pending[key] as any;
@@ -11908,7 +11910,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   // stamps and does not re-announce.
   settleAckedLocks: sync(function (this: Draft, lockIds: readonly string[]) {
     const settled = settleAckedLocksInDraft(this, new Set(lockIds));
-    if (settled.length) broadcastGesture({ kind: "settle", locks: settled, lockIds: [...lockIds], sentAt: Date.now(), ts: Date.now() }, bridgeUserId(this));
+    if (lockIds.length) broadcastGesture({ kind: "settle", locks: settled, lockIds: [...lockIds], sentAt: Date.now(), ts: Date.now() }, bridgeUserId(this));
   }),
 
   stampSyncAck: sync(function (
@@ -14065,7 +14067,9 @@ const inboxStoreConfig = (set: any, get: any) => ({
   }),
 
   setMessages: sync(function (this: Draft, convId: string, msgs: Message[], meta?: Partial<PaginationState>, source?: "cache") {
+    const received = msgs.length;
     msgs = dedupeReplayedMessages(msgs);
+    const replaysDropped = received - msgs.length;
     prunePendingEchoes(this, convId, msgs);
     // Server data only — pending messages are merged at read time.
     //
@@ -14084,7 +14088,8 @@ const inboxStoreConfig = (set: any, get: any) => ({
     );
     const merged = newerLocal.length > 0 ? [...msgs, ...newerLocal] : msgs;
     this.messages[convId] = merged;
-    const pag = { ...(this.pagination[convId] || DEFAULT_PAGINATION), ...meta };
+    // What a full read dropped is what the list row's count still has beyond the window (the cache keeps its own, as it wrote it).
+    const pag = { ...(this.pagination[convId] || DEFAULT_PAGINATION), ...meta, ...(source === "cache" ? {} : { replaysDropped }) };
     this.pagination[convId] = pag;
     if (source !== "cache") writeConversationMessages(convId, plainMessages(merged), plain(pag));
     evictInactiveMessages(this, convId);

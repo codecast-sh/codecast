@@ -10,7 +10,7 @@ import { CONVERSATION_ROW_TABLES, conversationRowEffects } from "./lib/conversat
 import { dropPrioritySession } from "./lib/prioritySessionCount";
 import { isRegulatedTeam } from "./lib/accessLog";
 import { mayDeleteRegulated, startDeletion } from "./regulatedDeletion";
-import { TAIL_ROWS, tailSignature } from "@codecast/shared/contracts/temporarySessions";
+import { TAIL_ROWS, tailSignature, tailSignatureWithoutReplays } from "@codecast/shared/contracts/temporarySessions";
 import { applied, messagesSame, pressOrder, pressSaw, revOf, withSeq, type Press } from "./lib/temporaryPress";
 import { DEFAULT_IDLE_MS, agentIsRunning, MAX_IDLE_MS, MIN_IDLE_MS, PURGE_LEASE_MS, deleteTemporarySessionRows, expireTemporary, idleMsFor, keepTemporary as keepTemporarySession, markTemporary as markTemporarySession } from "./lib/temporarySessions";
 import { temporaryRowOf } from "./lib/accessKeys";
@@ -201,7 +201,9 @@ export const deleteTemporaryNow = mutation({
     // The person looked at the row as it was (its revision) and at the messages as they were (lib/temporaryPress): anything newer is
     // work or a change they have not seen, and Delete now would hide it. Ignored and told, not remembered: the same press sent again
     // meets the same row and gets the same answer.
-    const tail = tailSignature(await ctx.db.query("messages").withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", row.conversation_id)).order("desc").take(TAIL_ROWS + 1));
+    const newest = await ctx.db.query("messages").withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", row.conversation_id)).order("desc").take(TAIL_ROWS + 1);
+    // Either as the server holds the rows or as a window that drops a batch sent twice holds them (shared tailSignatureWithoutReplays).
+    const tail = [tailSignature(newest), tailSignatureWithoutReplays(newest)];
     // A window that named no tail (it holds only part of the end, such as one opened on a search hit) is told so, not told a message came.
     if (!messagesSame(conv, tail, press)) return !press ? { status: "changed" as const, rev: revOf(row) } : press.tail == null ? { status: "changed" as const, unloaded: true as const, rev: revOf(row) } : { status: "revived" as const, rev: revOf(row) };
     if (!pressSaw(row, press)) return { status: (row.revived_rev ?? 0) > (press?.rev ?? 0) ? ("revived" as const) : ("changed" as const), rev: revOf(row) };
