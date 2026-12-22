@@ -5,6 +5,22 @@ import path from "node:path";
 import { QUEUE_START_SPACING_MS, RESUME_BURST_SPACING_MS, type QueueSample } from "@codecast/shared/contracts";
 import { QUEUE_ENTRY_MAX_AGE_MS, SWITCH_DRAIN_INTERVAL_MS, SwitchContinueQueue, type SwitchPark } from "./switchContinues.js";
 
+import { waitingForRestart } from "./switchContinueStatus.js";
+
+test("the heartbeat sees only the sessions still waiting for room", async () => {
+  const queue = host().make();
+  queue.start();
+  try {
+    queue.offer(offers(["a", "b"]));
+    expect(waitingForRestart()).toEqual(["a", "b"]);
+    await queue.drain();
+    expect(waitingForRestart()).toEqual(["b"]);
+  } finally {
+    queue.stop();
+  }
+  expect(waitingForRestart()).toEqual([]);
+});
+
 const GB = 1024 ** 3;
 
 function host(file?: string) {

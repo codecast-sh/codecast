@@ -428,11 +428,18 @@ export const requestAccountSwitch = mutation({
       ? await listBlockedConversations(ctx, userId, includeSubagents, false, null)
       : { blocked: [], skipped: [], topLevelCount: 0, subagentCount: 0, totalBlocked: 0 };
     const { topLevelCount, subagentCount, totalBlocked } = listed;
-    const candidates = scope ? listed.blocked.filter((c) => scope.has(c._id)) : listed.blocked;
+    // A whole-banner request can also dismiss skipped workers. It still only
+    // restarts the sessions the person saw, even if new ones parked in transit.
+    const selected = scope ?? (args.continue_client_ids ? new Set(Object.keys(args.continue_client_ids)) : null);
+    const candidates = selected ? listed.blocked.filter((c) => selected.has(c._id)) : listed.blocked;
     // A scoped revive dismisses nothing: the caller named its targets, and the
     // workers it did not name are someone else's decision.
     const skipped = scope ? [] : listed.skipped;
     const blocked = actedBlockedConversations(candidates, includeSubagents);
+    // A scoped selection that already recovered is never a pure account swap.
+    if (selected && !blocked.length && !args.dry_run && reviveWanted) {
+      return { devices: 0, conversations: 0, unreachable: 0, command_ids: [] };
+    }
     // Asked before the dry run answers, so the CLI's probe reports a refusal
     // before it asks to confirm a revive that would then be refused.
     if ((args.profile || args.email) && args.refuse_spent) {
@@ -481,7 +488,8 @@ export const requestAccountSwitch = mutation({
       continueBlocked: args.continue_blocked !== false,
       now,
       continueClientIds: args.continue_client_ids,
-      switchFleetHosts: !!(args.profile || args.email),
+      // Different selections can use different accounts in the same gesture.
+      switchFleetHosts: !selected && !!(args.profile || args.email),
     });
     // A switch that no device could execute is a failure, not a quiet no-op:
     // tell the caller which machines lack the account instead of letting the
@@ -2673,6 +2681,7 @@ export const listAccountProfiles = query({
           // off the keychain login (fleetAccount); absent = the login.
           launch_profile: d.cc_accounts?.launch_profile,
           fleet_store: d.cc_accounts?.fleet_store,
+          waiting_for_restart: d.cc_accounts?.waiting_for_restart,
           login_flow: d.cc_login_flow,
           session_tokens: true,
           mint_flow: d.cc_mint_flow,

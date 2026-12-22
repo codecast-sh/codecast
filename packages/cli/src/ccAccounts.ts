@@ -32,6 +32,7 @@ import { parseRateLimitFingerprint, parseScopedRateLimitWindow, type RateLimitFi
 import { attributeFingerprint } from "./ccMintIdentity.js";
 export { parseRateLimitFingerprint, parseScopedRateLimitWindow, type RateLimitFingerprint };
 import { renderProviderEnvFile, sourceFilePrefix } from "./providerKeyLaunch.js";
+import { waitingForRestart } from "./switchContinueStatus.js";
 import { defaultConfigDir } from "./config/configDir.js";
 import { FLEET_GATE_ACCOUNT, fleetStatePath, fleetStoreDir, readFleetState, type FleetState } from "./ccFleetState.js";
 export { FLEET_GATE_ACCOUNT, fleetStatePath, fleetStoreDir, readFleetState, type FleetState } from "./ccFleetState.js";
@@ -3089,6 +3090,7 @@ async function writeJsonAsync(file: string, value: unknown): Promise<void> {
 // ---------------------------------------------------------------------------
 
 export interface AccountsHeartbeatPayload {
+  waiting_for_restart?: string[];
   active_email?: string;
   active_uuid?: string;
   // When the active account last changed (see the activation stamp). The
@@ -3186,8 +3188,11 @@ export function invalidateAccountsCache(): void {
   asyncAccountsCache.invalidate();
 }
 
-export function getAccountsHeartbeatPayloadAsync(): Promise<AccountsHeartbeatPayload | null> {
-  return asyncAccountsCache.get();
+export async function getAccountsHeartbeatPayloadAsync(): Promise<AccountsHeartbeatPayload | null> {
+  const inventory = await asyncAccountsCache.get();
+  // Queue membership changes independently of the cached credential files.
+  const waiting = waitingForRestart();
+  return inventory && waiting.length ? { ...inventory, waiting_for_restart: waiting } : inventory;
 }
 
 /** A cached snapshot as the heartbeat may send it. `source` and `polled_at` are
