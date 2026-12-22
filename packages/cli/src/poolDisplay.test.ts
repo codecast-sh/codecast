@@ -57,16 +57,22 @@ describe("poolRealName and poolPick", () => {
   });
 });
 
-function cast(profiles: Record<string, object>, ...argv: string[]) {
+// a setup-token for a profile, so that a switch has something to carry the sessions on
+const TOKEN = `${["sk", "ant", "oat01"].join("-")}-${"A".repeat(95)}`;
+function cast(profiles: Record<string, object>, ...argv: string[]) { return castWith({ profiles, tokens: [] }, ...argv); }
+function castWith({ profiles, tokens }: { profiles: Record<string, object>; tokens: string[] }, ...argv: string[]) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "pool-display-"));
   fs.mkdirSync(path.join(home, ".codecast"));
   // a stand-in for `claude`, which a sign-in would run: it says what it was asked and stops
   fs.mkdirSync(path.join(home, "bin"));
   fs.writeFileSync(path.join(home, "bin", "claude"), '#!/bin/sh\necho "claude $@"\nexit 1\n', { mode: 0o755 });
   fs.writeFileSync(path.join(home, ".codecast", "cc-accounts.json"), JSON.stringify({ profiles: Object.fromEntries(Object.entries(profiles).map(([k, v]: any) => [k, (({ name: _n, ...rest }) => rest)(v)])) }));
-  const r = spawnSync(process.execPath, [path.join(import.meta.dir, "index.ts"), "accounts", ...argv], {
-    env: { PATH: `${path.join(home, "bin")}:${process.env.PATH}`, HOME: home, CODECAST_DIR: path.join(home, ".codecast") }, encoding: "utf8", timeout: 25_000,
-  });
+  const env = { PATH: `${path.join(home, "bin")}:${process.env.PATH}`, HOME: home, CODECAST_DIR: path.join(home, ".codecast") };
+  for (const name of tokens) {
+    const w = spawnSync(process.execPath, ["-e", `import { writeAccountToken } from ${JSON.stringify(path.join(import.meta.dir, "ccAccounts.ts"))}; writeAccountToken(${JSON.stringify(name)}, ${JSON.stringify(TOKEN)});`], { env, encoding: "utf8", timeout: 25_000 });
+    expect(w.status).toBe(0);
+  }
+  const r = spawnSync(process.execPath, [path.join(import.meta.dir, "index.ts"), "accounts", ...argv], { env, encoding: "utf8", timeout: 25_000 });
   const index = JSON.parse(fs.readFileSync(path.join(home, ".codecast", "cc-accounts.json"), "utf8"));
   fs.rmSync(home, { recursive: true, force: true });
   return { out: `${r.stdout}${r.stderr}`, profiles: Object.keys(index.profiles) };
@@ -102,5 +108,12 @@ describe("cast accounts", () => {
       expect(r.out).not.toMatch(/No saved profile/);
     }
     expect(cast(store, "signin", "pool-zed").out).toContain("--email zed@example.dev");
+  });
+  test("a switch onto a copy prints the label, and the address only of a copy whose sharer shows it", () => {
+    const withTokens = (...names: string[]) => ({ profiles: store, tokens: names });
+    const hiddenOne = castWith(withTokens("pool-mia.cole"), "use", "pool-mia-xyz123").out;
+    expect(hiddenOne).toContain("switched to pool-mia-xyz123");
+    expect(hiddenOne).not.toMatch(LEAK);
+    expect(castWith(withTokens("pool-zed"), "use", "pool-zed").out).toContain("switched to pool-zed (zed@example.dev)");
   });
 });
