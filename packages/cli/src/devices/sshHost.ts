@@ -28,32 +28,45 @@ export interface SshRouteFacts {
   deviceId: string;
   /** The cloud machine behind the device, as its managing machine reported it; absent for a laptop or a teammate's box. */
   cloudHost?: { instance_id?: string; managed_by?: string } | null;
-  /** This machine's own host registry: the only place codecast keeps a key for a host. */
-  registered: Pick<CloudHost, "id" | "deviceId" | "user" | "address" | "keyPath">[];
+  /** The hosts this machine launched, was given with `cast hosts add`, or adopted to move a session (hosts.json). */
+  registered: CloudHost[];
+  /** The hosts `cast check` let this machine into, for typechecks alone (check-hosts.json). */
+  checkHosts: CloudHost[];
   keyExists: (path: string) => boolean;
+  /** The ssh command that reaches a host with a known address. */
+  sshCommand: (host: CloudHost) => string;
+  /** This machine is the one that manages the host. */
+  managedHere: boolean;
   /** The managing machine's name, when it is one of the person's. */
   managerName?: string;
 }
 
 /**
  * What a bare `cast devices ssh-host <device>` prints: the saved label, then
- * whether THIS machine has a way in. codecast keeps a host's address and key
- * only on the machine that launched or adopted it, so "no ssh host saved" on
- * another one read as "set a label" when the machine held no key at all, and a
- * session made its own key and pushed it with the account's AWS login instead
- * (ct-116827).
+ * whether THIS machine has a way in. A host's address and key are kept per
+ * machine: by the one that launched it, and by any other that was given the
+ * host, moved a session there, or let itself in for `cast check`. With only
+ * "no ssh host saved" to go on, a session on a machine that held no key made
+ * its own and pushed it with the account's AWS login (ct-116827).
  */
 export function sshRouteLines(f: SshRouteFacts): string[] {
   const saved = f.saved ? `${f.name}: ssh ${f.saved}` : `${f.name} has no ssh host saved for attach commands (cast devices ssh-host ${f.needle} <host> saves one; it is a name and gives no access)`;
   if (f.isSelf) return [saved, "That is this machine."];
-  const host = f.registered.find((h) => h.deviceId === f.deviceId || (!!f.cloudHost?.instance_id && h.id === f.cloudHost.instance_id));
-  if (host?.address && host.keyPath && f.keyExists(host.keyPath)) {
-    return [saved, `From this machine: ssh -i ${host.keyPath} ${host.user}@${host.address} (its last known address)`];
+  const isIt = (h: CloudHost) => h.deviceId === f.deviceId || (!!f.cloudHost?.instance_id && h.id === f.cloudHost.instance_id);
+  const hasKey = (h: CloudHost) => !!h.keyPath && f.keyExists(h.keyPath);
+  const withoutSsh = `Work there without ssh: cast spawn --subagent --device ${f.needle} -- "<task>"`;
+
+  const host = f.registered.find(isIt);
+  if (host && hasKey(host)) {
+    return [saved, host.address
+      ? `From this machine: ${f.sshCommand(host)} (its last known address)`
+      : `This machine has a key for it (${host.keyPath}), but its address is not known until the host is up: cast hosts wake ${host.id}`];
   }
-  if (!f.cloudHost) return [saved];
-  const holder = f.managerName ? `${f.managerName} manages it and holds one` : "the machine that manages it holds one";
-  return [
-    saved,
-    `codecast has no key for it on this machine; ${holder}. Letting this machine in is a person's choice: ask them, and never push a key of your own with an AWS login. Work there without ssh: cast spawn --subagent --device ${f.needle} -- "<task>"`,
-  ];
+  if (f.checkHosts.some((h) => isIt(h) && hasKey(h))) {
+    return [saved, `This machine has a key for it that cast check put there for typechecks only. Using it for anything else is a person's choice: ask them. ${withoutSsh}`];
+  }
+  if (!host && !f.cloudHost) return [saved];
+  const missing = host?.keyPath ? `The key file codecast saved for it is gone from this machine (${host.keyPath})` : "This machine has no key for it";
+  const holder = f.managedHere ? ", which is the one that manages it" : f.managerName ? `; ${f.managerName} manages it` : "; another machine manages it";
+  return [saved, `${missing}${holder}. Letting this machine in is a person's choice: ask them, and never push a key of your own with an AWS login. ${withoutSsh}`];
 }
