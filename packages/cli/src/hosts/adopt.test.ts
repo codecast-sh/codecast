@@ -51,7 +51,7 @@ describe("adoptForCheck: a machine with no host, or none with room, adds one of 
       ...deps(calls), devices: async () => [{ device_id: "me", label: "home-mac" }, ...rows], self: () => "me", registered: () => [], removed: () => [],
       look: () => ({ state: "running", address: "1.2.3.4", mac: false, sshOpen: true }), grant: (h) => calls.push({ grant: h.id }), ...over,
     };
-    return { calls, run: (have?: string[]) => adoptForCheck(() => {}, have, d), upserts: () => calls.filter((c) => c.upsert).map((c) => c.upsert.id) };
+    return { calls, run: (have?: string[], signal?: AbortSignal) => adoptForCheck(() => {}, { have, signal }, d), upserts: () => calls.filter((c) => c.upsert).map((c) => c.upsert.id) };
   }
 
   test("registers one running host, and names the machine and the host", async () => {
@@ -69,6 +69,13 @@ describe("adoptForCheck: a machine with no host, or none with room, adds one of 
     expect((await c.run(["i-a", "i-d"])).why).toBe("none of your other machines is another running AWS host open to checks");
   });
 
+  test("a check whose answer no longer matters puts no key on a host it had begun to look at", async () => {
+    const over = new AbortController();
+    const c = check([row("a")], { look: () => { over.abort(); return { state: "running", address: "1.2.3.4", mac: false, sshOpen: true }; } });
+    expect(await c.run([], over.signal)).toEqual({});
+    expect(c.calls).toEqual([]);
+  });
+
   test("noOther only once every machine open to checks was looked at or can never take one; a failure that may pass is not that", async () => {
     const aws = (code: string) => () => { throw new AwsCliFailed(`An error occurred (${code}) when calling the DescribeInstances operation: no`); };
     const at = (over: object) => () => ({ state: "running" as const, address: "1.2.3.4", mac: false, sshOpen: true, ...over });
@@ -77,6 +84,8 @@ describe("adoptForCheck: a machine with no host, or none with room, adds one of 
     expect(await said([], {}, [])).toBe(true);
     expect(await said([row("a"), row("b")], { removed: () => ["i-b"] })).toBe(true);
     expect(await said([row("a"), row("b", {}, { reserved_for: "CI" })])).toBe(true);
+    // A registered host is one Check looks at itself, unless it is a Mac.
+    for (const platform of ["darwin", "linux"] as const) expect(await said([row("a"), row("b")], { registered: () => [{ id: "i-b", platform }] as any })).toBe(platform === "darwin");
     for (const never of [{ mac: true }, { sshOpen: false }, { state: "missing" as const, address: undefined }]) expect(await said([row("a"), row("b")], { look: at(never) })).toBe(true);
 
     expect(await said([row("a")], { devices: async () => { throw new Error("offline"); } })).toBe(false);

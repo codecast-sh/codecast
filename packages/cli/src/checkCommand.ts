@@ -81,7 +81,8 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
       if (short) unfit.push({ project: t.name, failure: new CheckFailure(`this machine cannot hold the ${t.name} typecheck`, "no-room", { short }) });
     }
   }
-  const sent = unfit.length ? sendUnfit(root, unfit, realDeps(root, note), needOf) : null;
+  const over = new AbortController();
+  const sent = unfit.length ? sendUnfit(root, unfit, realDeps(root, note, over.signal), needOf) : null;
   const orEnd = sent?.orEnd ?? (<T>(ask: () => Promise<T>) => ask());
   for (const target of wanted) {
     const project = target.name;
@@ -101,6 +102,11 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
       // that look phantom there are real: suggesting --fresh again would only restart it in a loop.
       const phantomCount = r.started || o.fresh || r.firstPass ? 0 : r.phantom;
       outcomes.push({ project, errors: r.errors, phantom: phantomCount, globalTsc: r.globalTsc });
+      // The change has its verdict: what was sent to a host is waited for no longer, and no host is added for it.
+      if (sent && r.errors > 0 && !over.signal.aborted) {
+        note(`${project} has type errors, so ${unfit.map((x) => x.project).join(" ")} is not waited for`);
+        over.abort();
+      }
       if (phantomCount) phantomExamples.push(...r.phantomExamples);
       if (!o.json) {
         if (r.diagnostics.trim()) console.log(r.diagnostics.trimEnd());

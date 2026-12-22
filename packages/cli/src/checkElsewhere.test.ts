@@ -414,6 +414,17 @@ describe("a program this machine could not hold with every watcher stopped goes 
     expect(started).toBe(false);
   });
 
+  test("once its answer no longer matters, no further host is asked and none is added", async () => {
+    const over = new AbortController();
+    const { deps, runs } = machines([{ id: "i-a", info: info({ load1: 0 }) }, { id: "i-b", info: info({ load1: 3 }) }], { "i-b": 0 });
+    const run = deps.run;
+    deps.signal = over.signal;
+    deps.run = async (...a) => { await run(...a); over.abort(); return { code: 2 }; };
+    deps.adopt = async () => { throw new Error("asked to adopt"); };
+    await sendUnfit("/wt", tooBig(), deps, () => null).done;
+    expect(runs.map((r) => r.host)).toEqual(["i-a"]);
+  });
+
   test("not having been able to look for another machine is no proof that none is big enough", async () => {
     for (const hosts of [[], [{ id: "i-small", info: small }]] as HostRoom[][]) {
       const { deps } = machines(hosts, {});

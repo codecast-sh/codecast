@@ -5725,7 +5725,7 @@ Whenever a failure has a next action, the last stderr line is "cast: hint: <next
   .option("--changed-since <ref>", "Only the projects whose program holds a file changed since <ref> (committed or not)")
   .option("--all", "Every project, whatever this tree changed")
   .option("--json", "Machine-readable: { project, errors, diagnostics } per project")
-  .option("--elsewhere", "When this machine has no room for a project's typecheck, its pass is too slow or its watcher dies, check it on a host with room (cast run hosts; with none registered it finds a running AWS host of yours, for checks alone) and answer with that verdict; with none, exit 2 (no room here), 75 (queue full or pass still running here) or 70 (watcher died) names every machine tried")
+  .option("--elsewhere", "When this machine has no room for a project's typecheck, its pass is too slow or its watcher dies, check it on a host with room (cast run hosts; with none registered, or every one full or silent, it adds running AWS hosts of yours one at a time, for checks alone) and answer with that verdict; with none, exit 2 (no room here), 75 (queue full or pass still running here) or 70 (watcher died) names every machine tried")
   .action(async (projects: string[], o: { fresh?: boolean; json?: boolean; changedSince?: string; all?: boolean; elsewhere?: boolean }) => {
     const { runCheckCommand } = await import("./checkCommand.js");
     await runCheckCommand(projects, o);

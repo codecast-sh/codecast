@@ -807,7 +807,7 @@ waiting`): the run's page shows the wait and the asks so far, and the step's
 output ends with how long it waited. The line names what the program needs beside what each
 machine has free. Only when no machine could hold it even when empty does it stop at once, with those numbers; a
 machine it could not look at (a failed lookup, one that is stopped or silent) is waited for. Type errors found on any
-machine fail the change at once, whatever the hosts say of the rest. When a queue stayed full, the line before
+machine fail the change, whatever the hosts say of the rest: found here, they also cancel the run on a host and add none. When a queue stayed full, the line before
 the stop's says how many live watchers held it, how many were mid-pass, and how
 many were idle. At its own deadline, short of
 the station's timeout (an hour in the check segment), it stops any ask still running and exits 2 itself, because a

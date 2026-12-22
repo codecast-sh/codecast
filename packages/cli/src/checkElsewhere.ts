@@ -91,6 +91,8 @@ export interface ElsewhereDeps {
   hosts: () => Promise<HostRoom[]>;
   /** Why this machine may send nothing to a cloud host (a profile or the team turned them off), or null. */
   refusal: () => string | null;
+  /** Aborted once the answer no longer matters: nothing more is asked or added, and a run on a host is cancelled. */
+  signal?: AbortSignal;
   /** Add one of this person's own hosts for checks, none of `have` (hosts/adopt.ts adoptForCheck). */
   adopt: (have: string[]) => Promise<{ adopted?: { id: string }; why?: string; noOther?: true }>;
   /** `cast check <projects>` on that host through `cast run`, waiting at most `maxWaitS`. */
@@ -154,7 +156,7 @@ export async function checkElsewhere(projects: string[], needGb: number, deps: E
   let allSeen: true | undefined;
   const looked = new Set<string>();
   const added = new Set<string>();
-  for (;;) {
+  while (!deps.signal?.aborted) {
     const hosts = (await deps.hosts()).filter((h) => !looked.has(h.id));
     for (const h of hosts) looked.add(h.id);
     for (const id of added) if (!looked.has(id)) { looked.add(id); tried.push({ machine: id, why: "did not answer", full: true }); }
@@ -174,6 +176,7 @@ export async function checkElsewhere(projects: string[], needGb: number, deps: E
     roomy.sort((a, b) => a.info.load1 / a.info.cpus - b.info.load1 / b.info.cpus || b.info.memAvailGb - a.info.memAvailGb);
     const order = [...roomy.map((r) => ({ id: r.id, how: `${gb(r.info.memAvailGb)} free` })), ...stopped.map((id) => ({ id, how: "stopped, waking it" }))];
     for (const { id, how } of order) {
+      if (deps.signal?.aborted) break;
       // Every host shares one budget: one left with too little time is named as not tried rather than started.
       const left = Math.floor(budgetS - elapsedS());
       if (left < MIN_HOST_WAIT_S) { tried.push({ machine: id, why: `not tried: the ${Math.round(budgetS / 60)} min for checking elsewhere ran out` }); continue; }
@@ -183,7 +186,7 @@ export async function checkElsewhere(projects: string[], needGb: number, deps: E
       tried.push({ machine: id, why: exitWhy(code, said), ...(code === 2 || code === EXIT_BUSY ? { full: true } : {}) });
     }
     // One more only when every one it has is full, a single one at a time: each puts this machine's key on that host.
-    if (!tried.every((t) => t.full) || budgetS - elapsedS() < MIN_HOST_WAIT_S) break;
+    if (deps.signal?.aborted || !tried.every((t) => t.full) || budgetS - elapsedS() < MIN_HOST_WAIT_S) break;
     const { adopted, why, noOther } = await deps.adopt([...looked]);
     if (noOther) allSeen = true;
     if (!adopted && why) {
@@ -237,7 +240,8 @@ export const remoteCheckArgv = (host: string, projects: string[], maxWaitS = HOS
   ["run", `--host=${host}`, "--queue-wait", String(Math.min(300, maxWaitS)), "--max-wait", String(maxWaitS), "--", "cast", "check", ...projects];
 
 /** The real machines and runs: the hosts `cast run` picks among, and `cast run --host <id> -- cast check <projects>` from `root`, its output streamed here. */
-export const realDeps = (root: string, note: (line: string) => void): ElsewhereDeps => ({
+export const realDeps = (root: string, note: (line: string) => void, signal?: AbortSignal): ElsewhereDeps => ({
+  signal,
   refusal: () => policyRefusal("cloud_hosts_disabled"),
   hosts: async () => {
     const { checkHostRoom, runHostRoom } = await import("./run/cli.js");
@@ -247,7 +251,7 @@ export const realDeps = (root: string, note: (line: string) => void): ElsewhereD
   },
   adopt: async (have) => {
     if (process.env.CAST_RUN_LOCAL_HOST) return { why: "CAST_RUN_LOCAL_HOST stands in for every host" };
-    const r = await (await import("./hosts/adopt.js")).adoptForCheck(note, have);
+    const r = await (await import("./hosts/adopt.js")).adoptForCheck(note, { have, signal });
     // A line of its own, which flow-check.sh repeats where the run record keeps it.
     if (r.adopted) console.error(`cast: adopted: ${r.adopted.machine} may now send typechecks, and nothing else, to ${r.adopted.host} (undo there: \`cast hosts rm ${r.adopted.id}\`)`);
     return r;
@@ -261,6 +265,9 @@ export const realDeps = (root: string, note: (line: string) => void): ElsewhereD
       // Streamed on as it comes; the end is kept, where the failure is.
       let end = "";
       child.stderr!.setEncoding("utf-8").on("data", (d: string) => { process.stderr.write(d); end = (end + d).slice(-16_384); });
+      // An interrupt is what cancels the run on the host too: any other signal only stops following it. That call takes up to 15 s.
+      const cancel = () => { child.kill("SIGINT"); setTimeout(() => child.kill("SIGKILL"), 20_000).unref(); };
+      if (signal?.aborted) cancel(); else signal?.addEventListener("abort", cancel, { once: true });
       child.on("error", (err) => resolve({ code: 70, said: err.message }));
       child.on("close", (code) => resolve({ code: code ?? 70, said: failureSaid(end) }));
     });
