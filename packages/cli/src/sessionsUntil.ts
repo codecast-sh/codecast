@@ -5,6 +5,7 @@
 // the shell ending: a session sat "waiting" on an open task for days after
 // every worker it watched had finished.
 
+import { parseDuration } from "@codecast/shared/time";
 import { normalizeWorkStateFilter, threadStateHeadline, WORK_STATES } from "@codecast/shared/contracts";
 
 // Everything but "working": the session's turn is over, whoever acts next.
@@ -30,6 +31,14 @@ export function parseUntilStates(value: string | boolean | undefined): Set<strin
   }
   if (out.size === 0) throw new Error("--until needs at least one state");
   return out;
+}
+
+/** How long a wait lasts (`--timeout` of `cast sessions --until` and `cast workflow runs --wait`; 9 minutes by default).
+ *  A plain number is seconds, as it is for `cast send --wait --timeout 45`. Throws on anything else. */
+export function waitTimeout(value: string | undefined): { ms: number; words: string } {
+  const raw = value?.trim() || "9m";
+  const words = /^\d+(\.\d+)?$/.test(raw) ? `${raw}s` : raw;
+  return { ms: parseDuration(words), words };
 }
 
 /** -w --until may stop: it has seen at least one session, and every session it
