@@ -2,9 +2,18 @@ import { v } from "convex/values";
 
 /**
  * Privacy settings on the users row that live outside schema.ts, which is at
- * its line pin. Spread into the `users` table.
+ * its line pin: who sees a person's activity, their sessions' metadata and their
+ * address. Spread into the `users` table.
  */
 export const userPrivacyFields = {
+  hide_activity: v.optional(v.boolean()),
+  share_session_metadata: v.optional(v.boolean()),
+  activity_visibility: v.optional(v.union(
+    v.literal("detailed"),
+    v.literal("summary"),
+    v.literal("minimal"),
+    v.literal("hidden")
+  )),
   // Keep this person's email to themselves. The setting is stored, and the helper
   // (lib/personNaming.ts) honors it: it gives the address and the part before the
   // @ to no one but the person and the admins of a team on that team's own page.

@@ -398,7 +398,6 @@ export default defineSchema({
     // lands as a voice message with its unread and its push.
     walkie_snoozed_until: v.optional(v.number()),
     timezone: v.optional(v.string()),
-    hide_activity: v.optional(v.boolean()),
     ...userPrivacyFields,
     // The weekly card (weeklyCards.ts): built each Monday for the week just
     // ended and offered to share. Off unless the person turns it on.
