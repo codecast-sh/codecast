@@ -479,6 +479,7 @@ export const poolForDevice = query({
     // (ccPool.ts runPoolPass), with the cast already on the host.
     if (isCiReservation(self)) return { seal, copies: [] };
     const copies = [];
+    const masks = mine.length ? await poolMasks(ctx, userId) : null; // which logins this reader may not read, and the label that stands for each
     for (const copy of mine) {
       const share: Share | null = await ctx.db.get(copy.share_id);
       if (!share || !(await mayDraw(ctx, share, userId))) continue;
@@ -496,9 +497,8 @@ export const poolForDevice = query({
       const holder = holderProfile(ownShare ? sealerFor(share, devices, now) : await holderDevice(ctx, share, now), share.email);
       copies.push({
         share_id: share._id,
-        // The login stays: the daemon installs the account and reports its usage under it. The profile's display name is
-        // built from the part before the @, so a contributor who hides theirs is named by their name instead.
-        email: share.email,
+        // The login stays for the daemon. A person who hides it is named by their name, and the machine shows the copy by `label`.
+        email: share.email, hidden: masks?.shareLabel(String(share._id)) !== undefined, label: masks?.profileLabel(String(share._id)),
         name: poolProfileName(await loginFor(namerFor(ctx, userId), share.email, contributor)),
         contributor_name: contributor ? await namerFor(ctx, userId).name(contributor) : "a teammate", // a hider is named by their name, never the part before the @
         tier: holder?.tier,
@@ -717,7 +717,7 @@ export const listPool = query({
       const key = String(id);
       if (!names.has(key)) {
         const u = await ctx.db.get(id);
-        names.set(key, u ? await namer.name(u) : "Someone");
+        names.set(key, u ? await namerFor(ctx, userId).name(u) : "Someone"); // a person who hides their address is named by their name, never by it
       }
       return names.get(key)!;
     };

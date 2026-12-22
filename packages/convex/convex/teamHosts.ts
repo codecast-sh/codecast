@@ -7,7 +7,7 @@
  * the box itself (the admin daemon's claim/report calls, every daemon's
  * heartbeat through linkTeamHostBeat).
  */
-import { poolMasks } from "./lib/poolLogins";
+import { poolMasks, type PoolMasks } from "./lib/poolLogins";
 import { v } from "convex/values";
 import { mintSetupToken, splitPresentedToken } from "@platform/auth/convex";
 import { cpuBusy, type MachineResourceSnapshot } from "@codecast/shared/contracts";
@@ -414,6 +414,7 @@ export async function listTeamHostsFor(ctx: QueryCtx, userId: Id<"users">) {
   const memberships = await ctx.db.query("team_memberships").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
   const now = Date.now();
   const namer = personNamer(ctx, userId);
+  let masksOf: Promise<PoolMasks> | undefined; // the viewer's own sign-in lines only, read once
   const out = [];
   for (const membership of memberships) {
     const team = await ctx.db.get(membership.team_id);
@@ -452,7 +453,7 @@ export async function listTeamHostsFor(ctx: QueryCtx, userId: Id<"users">) {
           // The account its sessions run on (fleetAccount): a pooled copy on
           // the fleet store counts the same as a login of its own.
           claude_signed_in: !!fleet.email,
-          claude_email: m.user_id === userId ? (await poolMasks(ctx, userId)).email(fleet.email) : undefined,
+          claude_email: m.user_id === userId ? (await (masksOf ??= poolMasks(ctx, userId))).email(fleet.email) : undefined,
           // The pooled accounts the viewer's user there holds and can switch onto.
           pool_accounts: m.user_id === userId ? await poolAccountsOf(ctx, userId, device, now) : undefined,
           // Whether any pooled account can reach the viewer's user there (a
@@ -461,7 +462,7 @@ export async function listTeamHostsFor(ctx: QueryCtx, userId: Id<"users">) {
           // The viewer's own Claude sign-in on the box, while one runs: the
           // code-paste page to open and the flow to answer (submitLoginCode).
           login_flow: m.user_id === userId && device?.cc_login_flow
-            ? { status: device.cc_login_flow.status, url: device.cc_login_flow.url, started_at: device.cc_login_flow.started_at, reason: device.cc_login_flow.reason }
+            ? (await (masksOf ??= poolMasks(ctx, userId))).flow({ status: device.cc_login_flow.status, url: device.cc_login_flow.url, started_at: device.cc_login_flow.started_at, reason: device.cc_login_flow.reason })
             : undefined,
           usage: online && report ? memberUsage((report as any).snapshot) : null,
           is_admin: m.user_id === host.admin_user_id && m.linux_user === host.admin_linux_user,

@@ -2193,6 +2193,7 @@ export const pinForResume = mutation({
     const conv = await ctx.db.get(args.conversation_id);
     if (!conv) return null;
     if (!(await canOwnerOrTeamAccess(ctx, userId, conv))) return null;
+    if (String(conv.user_id) !== String(userId)) return { cc_account: null, cc_account_auto: false }; // the pin may name a pooled copy: only the runner is told
     const device = await ctx.db
       .query("devices")
       .withIndex("by_user_device", (q: any) => q.eq("user_id", userId).eq("device_id", args.device_id))
