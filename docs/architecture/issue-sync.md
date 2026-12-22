@@ -908,9 +908,18 @@ therefore uses the mechanism Kaneo has (S13), the same code (`dropUnmoved` in `l
 - `external.seen` holds, per field, what Jira held when we last looked: a digest of the title, of the description as Markdown, the
   id of the status, a digest of each label (sorted) and the assignee's account id. A read records them (`readAfter`), and a push records what
   went through (the result it returns, `stampSeen`), never what it only meant to send.
-- A read of an issue that is older than the one the task holds (`external.remote_updated_at`, which a read sets; equal times apply)
-  brings its comments and nothing else: two fetches that land out of order cannot put an older title back. A restricted task, and the
-  read that lifts its level, are judged by the level's own times (below).
+- A read of an issue that is older than the one the task holds (`external.remote_updated_at`; equal times apply) brings nothing, its
+  comments included: two fetches that land out of order cannot put an older title back, nor a comment that was limited to a role since.
+  The newer read saw the issue as it is, and what only the older one saw is not the team's to keep (a comment that is still there comes
+  with the next read, which lists them all). The clock moves with every newer read, also one that changed nothing, and a comment
+  delivery applies the whole issue it read like any other. A restricted task, and the read that lifts its level, are judged by the
+  level's own times (below).
+- A write whose answer never came (a 502, a dropped connection, an action that died after the PUT) may have landed. The push says what
+  it is about to write of the title and the description before it writes (`external.sent`, a digest per field, the last four of each),
+  and Jira showing one of them is our own write: the guard of the next push and `dropUnmoved` count it as ours, so the person's next
+  edit goes out and the read that shows the first one puts nothing back over the second. A read that shows one settles it (and those
+  before it), a read that shows something else says Jira moved on, an answered push of the field clears them, and a restriction takes
+  them away with the text they stand for.
 - A remote field applies only when Jira has moved off what we saw. A read that shows Jira unchanged leaves a local edit that never
   got there (a 429, a status no transition reaches, an assignee Jira would not take) where it is, whatever Jira's `updated` says.
   When both sides changed the same field since `seen`, Jira wins, as on Kaneo.
@@ -935,7 +944,7 @@ therefore uses the mechanism Kaneo has (S13), the same code (`dropUnmoved` in `l
   and then moves the status, a read fetched between the two shows the new title and the old status, and it lands after the push is
   stamped. So a Jira push also records, per field it changed, the time it ended and the digest of what Jira held when the push
   looked (`external.pushed_over`; not the last read's record, which Jira may have moved off unread). The digest comes from the push's
-  own first read of the issue, for every field the push changed (title, description, status, labels and assignee alike). A read that was made at or before that time and still shows the replaced value says nothing about the
+  own first read of the issue, for every field the push changed (title, description, status, labels and assignee alike; labels go out as additions and removals, so a push that sent none replaced nothing and a label added in Jira meanwhile is news to the next read). A read that was made at or before that time and still shows the replaced value says nothing about the
   field: it is not applied and not recorded. A change made in Jira after the push ended is later than that time and applies, also when
   it moves the field back to the old value. A change made in Jira inside the window, to exactly the old value, is lost until the
   next edit (it cannot be told from the late read).
@@ -1020,11 +1029,14 @@ waits at the same page instead of losing it.
 
 A source has at most one such import waiting (`issue_sync_sources.import_wait`: the name of the chain and the time it goes on). A run
 that meets the limit while another chain waits is the duplicate and schedules nothing. A reconcile leaves a source whose chain waits
-alone, and a sync pressed meanwhile (the web, the CLI) starts no second chain: the source's note already says it goes on by itself, and
+alone (it reads the source again at its turn, since a chain may have begun to wait, or the source been paused, after the list was
+made), and a sync pressed meanwhile (the web, the CLI) starts no second chain: the source's note already says it goes on by itself, and
 the press returns at once. A continuation runs only while the source names its chain, so one that is not the current chain, one of a
-source that was paused (a pause clears the wait), removed or added again, stops without a request. A chain that died (its job lost, a
-deploy between) stops blocking when its time is over by 15 minutes: the next reconcile reads the source again. A sync that ends, or fails,
-clears the wait.
+source that was paused (a pause clears the wait), removed or added again, stops without a request. Only the chain ends or replaces a
+live wait: a run of another (a reconcile that ends, or fails) leaves it and its note as they are, and the run that was reading when the
+source was paused gets no wait from its limit. Each hop of the chain renews the wait, so a chain that has run for hours is never taken
+for a dead one; one whose job was lost (a deploy between) stops blocking when its time is over by 15 minutes, and the next reconcile reads
+the source again. The chain's own end, or failure, clears the wait. What `Retry-After` asks is waited out for 6 hours at most.
 
 A pull starts by asking who the token is (`GET /myself`). Jira answers a search with a token it does not know with 200 and an
 empty page, which would read as a healthy project and move the window, so a pull whose token has no account behind it is
@@ -1087,10 +1099,12 @@ the delivery's read, the read a push starts with, the check for issues moved out
 - The cleaning of the copies is read in pages. The transaction of the restriction marks the task, redacts it and its sessions, and
   nothing else. The comments, the history, the activity rows and the notifications are cleaned in scheduled steps
   (`issuePush.sweepCopies`, the first one too), each safe to run again, which stop when the level has been lifted. A step reads at most
-  2,000 rows and about 4 MB (`SWEEP_BYTES`, counted on what was read, in pages of 50 rows), whichever comes first: a history row holds
-  two texts of a description, so a count of rows alone says little of what a transaction takes. Convex allows a transaction about 16,000
-  documents read and 8,000 written, and a byte limit besides. A page that ends inside the rows of one time and reads nothing newer is
-  followed by one twice as long, so the rows of one time are not gone past (only a time held by more than 2,000 rows is). The notification
+  2,000 rows and 2 MiB (`SWEEP_BYTES`), whichever comes first, in pages of 8 rows. The bytes are counted as stored, in UTF-8 (a
+  Japanese description is three bytes a character, and a history row holds two of them), and a row may be 1 MiB, so a step ends having
+  read at most 2 MiB and one page, far below the 16 MiB a Convex transaction may read. A page that ends inside the rows of one time and reads
+  nothing newer is followed by one twice as long, so the rows of one time are not gone past (only a time held by more rows than a step
+  reads, or by more bytes than it may, is). A step that fails ends the chain, and nothing but a later read starts it again: the next
+  read of the issue that is still restricted begins the cleaning over from the comments (every step is safe to run again). The notification
   step goes through ten people at a time and carries the last person it did, not a place in the list: the list is made again at every step
   from the team's members and the task's followers, so a member who joined or left meanwhile does not move the rest. A person who left the team
   before their step is no longer in the list, and a notification of theirs that quoted the title stays. Until the last step has run, a row it
