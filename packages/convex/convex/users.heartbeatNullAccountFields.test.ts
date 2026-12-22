@@ -73,6 +73,7 @@ test("the heartbeat route accepts restart queues separately from the account inv
     return device?.waiting_for_restart;
   };
   expect(await beat({ waiting_for_restart: ["first", "second"] })).toEqual(["first", "second"]);
+  expect(await beat({ waiting_for_restart: [] })).toBeUndefined();
   expect(await beat({})).toBeUndefined();
   expect(await beat({ waiting_for_restart: [42] })).toBeUndefined();
   expect(await beat({ cc_accounts: { ...inventory, waiting_for_restart: ["legacy"] } })).toEqual(["legacy"]);
