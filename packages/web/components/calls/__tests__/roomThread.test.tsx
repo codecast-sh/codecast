@@ -666,7 +666,7 @@ test("the pinned listening line stays while no words have arrived, whatever was 
   // list no height; the switch beside it already says the room is live, so
   // it is short, with the long form on the title.
   const line = r.container.querySelector<HTMLElement>(".rt-head .rt-head-right .rt-listening")!;
-  expect(line.textContent).toBe("Nothing said yet");
+  expect(line.textContent).toBe("No transcript yet");
   expect(line.getAttribute("title")).toBe("Listening. Words show up here.");
   expect(r.container.querySelector(".rt-note")).toBeNull();
   expect(r.container.querySelector(".rt-line")?.textContent).toContain("hello room");
