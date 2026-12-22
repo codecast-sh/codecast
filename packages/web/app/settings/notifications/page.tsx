@@ -3,6 +3,7 @@ import { useCurrentUser } from "../../../hooks/useCurrentUser";
 import { useInboxStore } from "../../../store/inboxStore";
 import { useCallback } from "react";
 import { AvatarImg } from "../../../lib/avatarCache";
+import { memberDisplayName } from "../../../lib/liveEntities";
 import { Switch } from "../../../components/ui/switch";
 import type { Id } from "@codecast/convex/convex/_generated/dataModel";
 import {
@@ -139,7 +140,7 @@ export default function NotificationsSettingsPage() {
 
   if (!user) return null;
 
-  type TeamMember = { _id: Id<"users">; name?: string | null; email?: string | null; github_avatar_url?: string | null; title?: string | null };
+  type TeamMember = { _id: Id<"users">; name?: string | null; display_name?: string | null; github_username?: string | null; email?: string | null; github_avatar_url?: string | null; title?: string | null };
   const otherMembers = peopleOf(teamMembers as any[]).filter((m) => m._id !== user._id) as TeamMember[];
 
   return (
@@ -239,13 +240,13 @@ export default function NotificationsSettingsPage() {
                           fallback={
                             <span className="flex h-7 w-7 items-center justify-center rounded-full bg-sol-bg-highlight">
                               <span className="text-xs font-medium text-sol-text">
-                                {member.name?.[0]?.toUpperCase() || "?"}
+                                {memberDisplayName(member, "?")[0].toUpperCase()}
                               </span>
                             </span>
                           }
                         />
                         <span className="min-w-0">
-                          <span className="block truncate">{member.name || member.email}</span>
+                          <span className="block truncate">{memberDisplayName(member, "")}</span>
                           {member.title && <span className="block text-xs text-sol-text-muted">{member.title}</span>}
                         </span>
                       </span>
@@ -255,7 +256,7 @@ export default function NotificationsSettingsPage() {
                     <Switch
                       checked={!isMuted}
                       onCheckedChange={() => handleToggleMute(member._id)}
-                      aria-label={`Notifications from ${member.name || member.email}`}
+                      aria-label={`Notifications from ${memberDisplayName(member, "")}`}
                     />
                   </SettingsRow>
                 );

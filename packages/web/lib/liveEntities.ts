@@ -33,7 +33,7 @@ import { teamMembersOf } from "./activeTeam";
 import { priorityInStore } from "./priorityDetail";
 import type { SessionRoleSnapshot } from "../store/inboxStore";
 
-type Member = { _id: string; name?: string; email?: string; image?: string; github_avatar_url?: string; github_username?: string };
+type Member = { _id: string; name?: string | null; display_name?: string | null; email?: string | null; image?: string | null; github_avatar_url?: string | null; github_username?: string | null };
 type AssigneeInfo = ResolvedAssignee | null;
 
 /**
@@ -42,12 +42,12 @@ type AssigneeInfo = ResolvedAssignee | null;
  * doc chip. Chat's lib/chatViews calls this too.
  */
 export function memberDisplayName(m: Member | null | undefined, fallback = "Unknown"): string {
-  return m?.name || m?.github_username || m?.email || fallback;
+  return m?.name || m?.github_username || m?.display_name || m?.email || fallback;
 }
 
 /** Their face: an uploaded image, else whatever GitHub has. */
 export function memberAvatarUrl(m: Member | null | undefined): string | undefined {
-  return m?.image || m?.github_avatar_url;
+  return m?.image || m?.github_avatar_url || undefined;
 }
 
 /**
@@ -227,7 +227,7 @@ export function resolveSessionAuthor(
   const actingId = session.acting_user_id ?? conv?.acting_user_id;
   if (actingId) {
     const bot = teamMembers?.find((x) => x && x._id === actingId);
-    if (bot) return { name: bot.name || bot.email || "Workspace agent", avatar: bot.image || bot.github_avatar_url };
+    if (bot) return { name: bot.name || bot.display_name || bot.email || "Workspace agent", avatar: bot.image || bot.github_avatar_url };
     if (session.author_name) return { name: session.author_name, avatar: session.author_avatar ?? null };
   }
   // Authorship, not steering rights: a second-party-owned session is "mine"
@@ -241,7 +241,7 @@ export function resolveSessionAuthor(
 
   // Display: live roster first (instant rename/avatar), then source fields, then meta.
   const m = uid ? teamMembers?.find((x) => x && x._id === uid) : null;
-  if (m) return { name: m.name || m.email || "Unknown", avatar: m.image || m.github_avatar_url };
+  if (m) return { name: m.name || m.display_name || m.email || "Unknown", avatar: m.image || m.github_avatar_url };
   const name = session.author_name ?? conv?.user?.name ?? conv?.user?.email ?? null;
   if (name) return { name, avatar: session.author_avatar ?? conv?.user?.avatar_url ?? null };
   return null;

@@ -13,6 +13,7 @@ import { TeamPulseLine } from "./TeamPulseLine";
 import { PeopleLegend } from "./PeopleLegend";
 import { type PeopleRosterData } from "./usePeopleRoster";
 import { type TeamPulse } from "./teamPulse";
+import { memberDisplayName } from "../../lib/liveEntities";
 import "./people.css";
 
 /**
@@ -114,7 +115,7 @@ const StripFaces = memo(function StripFaces({
   emptyText: string | null;
 }) {
   const [showGone, setShowGone] = useState(false);
-  const goneNames = wall.gone.map((f) => f.member?.name || f.member?.email || "?").join(", ");
+  const goneNames = wall.gone.map((f) => memberDisplayName(f.member, "?")).join(", ");
   if (emptyText) {
     return <span className="truncate text-meta text-sol-text-dim">{emptyText}</span>;
   }
