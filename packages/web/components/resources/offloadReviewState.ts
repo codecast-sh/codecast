@@ -41,7 +41,7 @@ const round5 = (n: number) => Math.round(n / 5) * 5;
  * the hottest measure back to about 70%, all of it when that is not enough.
  * Otherwise half.
  */
-function startingPercent(plan: OffloadPlan): number {
+export function startingPercent(plan: OffloadPlan): number {
   const sample = plan.sourceSample;
   const peak = Math.max(sample.cpuPercent ?? 0, memoryUsed(sample) / Math.max(sample.memoryTotal, 1) * 100);
   if (!plan.incident || peak <= 70) return 50;
@@ -55,20 +55,21 @@ export type OffloadReviewInput = {
   sessions: ResourceSession[];
   /** Sessions ticked before opening review; without them the dial picks. */
   initialSelected?: string[];
+  initialPercent?: number;
   actions?: ResourceActions;
   actionsDisabledReason?: string;
 };
 
 export type ReceivingHost = { d: OffloadDestination; cs: OffloadCandidate[] };
 
-export function useOffloadReview({ plan: livePlan, sessions, initialSelected, actions, actionsDisabledReason }: OffloadReviewInput) {
+export function useOffloadReview({ plan: livePlan, sessions, initialSelected, initialPercent, actions, actionsDisabledReason }: OffloadReviewInput) {
   const [held] = useState(livePlan);
   const plan = useMemo(() => holdPlan(held, livePlan), [held, livePlan]);
   const byId = useMemo(() => new Map(sessions.map((s) => [s.sessionId, s])), [sessions]);
   const preselect = initialSelected?.length ? new Set(initialSelected) : undefined;
   // The dial picks the sessions; ticking a box by hand takes over until the dial moves again (null).
   // Undefined is the starting position, worked out once the movable sessions are known.
-  const [dial, setDial] = useState<number | null | undefined>(preselect ? null : undefined);
+  const [dial, setDial] = useState<number | null | undefined>(preselect ? null : initialPercent);
   // Choices survive new samples: the plan is rebuilt every sample, the user's review is not.
   const [edited, setChoices] = useState<Record<string, Choice>>({});
   const [chosenMode, setMode] = useState<string>(AUTO);
