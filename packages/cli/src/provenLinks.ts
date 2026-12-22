@@ -151,7 +151,8 @@ export function transcriptBeganAfter(file: string | undefined, startedAt: number
 /** The daemon gave `sessionId` to the agent it started for the conversation, so the id is the conversation's. Written down only when no
  *  transcript of that id began before the start: none yet (`file` names where it would be), or one whose head began after it. An id that was
  *  already in use, and anything unclear, is not proof. */
-export function recordAssignedLink(sessionId: string, conversationId: string, file: string | undefined, startedAt: number | undefined, now = Date.now()): void {
+export function recordAssignedLink(sessionId: string | undefined, conversationId: string, file: string | undefined, startedAt: number | undefined, now = Date.now()): void {
+  if (!sessionId || !file) return;
   let exists = true;
   try { fs.statSync(file); } catch (err) { if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") return; exists = false; }
   if (exists && !transcriptBeganAfter(file, startedAt, now)) return;

@@ -182,11 +182,12 @@ describe("an assigned id is proof only when no transcript of it began before the
 
   test("what is unclear is not written down: no place for the file, one that cannot be read, no date, an unknown start", () => {
     recordAssignedLink("id-1", "conv-1", undefined, PANE, NOW);
+    recordAssignedLink(undefined, "conv-1", transcript("noid.jsonl", [after]), PANE, NOW);
     recordAssignedLink("id-2", "conv-1", path.join(isolated.dir, "transcripts"), PANE, NOW);
     recordAssignedLink("id-3", "conv-1", transcript("nodate.jsonl", [{ type: "summary" }]), PANE, NOW);
     recordAssignedLink("id-4", "conv-1", transcript("nostart.jsonl", [after]), undefined, NOW);
     recordAssignedLink("id-5", "conv-1", path.join(transcript("plain.jsonl", [after]), "below-a-file.jsonl"), PANE, NOW);
-    for (const id of ["id-1", "id-2", "id-3", "id-4", "id-5"]) expect(provenLinkState(id, "conv-1"), id).toBe("none");
+    for (const id of ["id-1", "undefined", "id-2", "id-3", "id-4", "id-5"]) expect(provenLinkState(id, "conv-1"), id).toBe("none");
   });
 
   test("a codex rollout is dated by its session_meta, at the top and in its payload", () => {

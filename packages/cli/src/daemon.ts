@@ -14713,7 +14713,6 @@ export async function matchStartedStub(client: AgentClientId, sessionId: string,
   const assigned = matchStartedConversation(entries, { sessionId });
   if (assigned) {
     log(`Matched ${client} session ${sessionId.slice(0, 8)} to conversation ${assigned.slice(0, 12)} via assigned session id`);
-    // Only a Claude id was given to the agent on its command line. A transcript older than the start means the id was already in use.
     if (client === "claude") void import("./provenLinks.js").then((m) => m.recordAssignedLink(sessionId, assigned, file, startedSessionTmux.get(assigned)?.startedAt)).catch(() => {});
     return { conversationId: assigned };
   }
@@ -24782,9 +24781,7 @@ export async function discoverAndLinkSession(
     if (entry.sessionId) {
       const probe = await probeStartedPane(entry);
       if (probe.state === "ready") {
-        const assigned = entry.sessionId;
-        // The id was given to the agent on its command line (Claude only) and no transcript of it may predate the start.
-        if (entry.agentType === "claude") void import("./provenLinks.js").then((m) => m.recordAssignedLink(assigned, conversationId, path.join(projectDir, `${assigned}.jsonl`), entry.startedAt)).catch(() => {});
+        if (entry.agentType === "claude") void import("./provenLinks.js").then((m) => m.recordAssignedLink(entry.sessionId, conversationId, path.join(projectDir, `${entry.sessionId}.jsonl`), entry.startedAt)).catch(() => {});
         await link(entry.sessionId, "prompt readiness");
         return;
       }
