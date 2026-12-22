@@ -9561,33 +9561,34 @@ async function executeRemoteCommand(
             }
           }
 
-          // resume_session is only triggered by explicit user actions (kill & restart,
-          // repair). Always fall through to blank session — the user is asking us to restart,
-          // not silently give up. Clear any stale fatal reason so it doesn't block future
-          // auto-resume attempts either.
+          // resume_session is only triggered by explicit user actions (kill & restart, repair): never give up silently.
+          // Clear any stale fatal reason so it doesn't block future auto-resume attempts either.
           if (!reconstituted) {
             resumeFatalReasons.delete(sessionId);
-          }
-
-          if (!reconstituted) {
             const existingStarted = startedSessionTmux.get(conversationId);
             if (existingStarted && startedSessionGuard(existingStarted, false) === "skip_booting") {
               log(`[REMOTE] Fresh session ${existingStarted.tmuxSession} already started for ${conversationId.slice(0, 12)}, skipping duplicate`);
               result = JSON.stringify({ started_fresh: true, tmux_session: existingStarted.tmuxSession, deduplicated: true });
               break;
             }
+            // Refused for its account, it starts as it was asked to, never blank. A hold thrown here is the command's error.
+            if ((await import("./accountStartHold.js")).refusedStart(conversationId)) {
+              restartingSessionIds.delete(sessionId);
+              await (await import("./accountStartHold.js")).releaseAccountStart(conversationId, syncServiceRef, refusedStartRun);
+              await clearConversationDeliveryAndResumeState(conversationId, undefined, "resume_session_refused_start");
+              result = JSON.stringify({ started_fresh: true, tmux_session: startedSessionTmux.get(conversationId)?.tmuxSession });
+              break;
+            }
             const blankAgentType = resumeAgentType || "claude";
             log(`[REMOTE] Starting blank ${blankAgentType} session in ${cwd}`);
             try {
               const { entry: { tmuxSession, sessionId: blankSessionId } } = await launchBlankAgentPane({ conversationId, agentType: blankAgentType, cwd, config });
-              // Same redelivery contract as the resume branches above: a first
-              // message that exhausted its budget against the old pane, or on
-              // the previous owner, has to reach this one.
+              // Same redelivery contract as the resume branches above: a first message that
+              // exhausted its budget against the old pane, or on the previous owner, has to reach this one.
               await clearConversationDeliveryAndResumeState(conversationId, undefined, "resume_session_blank");
               result = JSON.stringify({ started_fresh: true, tmux_session: tmuxSession });
-              // A blank pane links to the conversation only once a prompt shows up
-              // in it; this line names the new session so a pane that never links
-              // can be traced back to here.
+              // A blank pane links to the conversation only once a prompt shows up in it; this
+              // line names the new session so a pane that never links can be traced back to here.
               log(`[REMOTE] Started fresh session ${tmuxSession} for conversation ${conversationId.slice(0, 12)} newSid=${blankSessionId?.slice(0, 8) ?? "-"} (the old session could not be resumed)`, "warn");
             } catch (spawnErr) {
               error = `Failed to start fresh session: ${spawnErr instanceof Error ? spawnErr.message : String(spawnErr)}`;
@@ -27868,7 +27869,6 @@ async function startFreshSessionForDelivery(
   const config = readConfig();
   // Refused for its account, it starts as it was asked to (account, worktree, model, definition), never blank.
   if (await (await import("./accountStartHold.js")).releaseAccountStart(conversationId, syncServiceRef, refusedStartRun)) return startedSessionTmux.get(conversationId) ?? null;
-
   let projectPath: string | null = null;
   let declaredAgentType: AgentClientId | null = null;
   let exportData: Awaited<ReturnType<typeof fetchExport>> | undefined;

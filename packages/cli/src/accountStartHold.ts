@@ -80,7 +80,7 @@ export function refuseAccountStart(start: { id: string; args?: string }, convers
 }
 
 /**
- * A delivery found no session for `conversationId`. When its start was refused for an account, run that start again
+ * A delivery or a restart found no session for `conversationId`. When its start was refused for an account, run that start again
  * and answer true once it is up, or throw the hold that keeps the message waiting. False: no start was refused.
  */
 export async function releaseAccountStart(conversationId: string, sync: SessionErrors, daemon: StartRunner): Promise<boolean> {
