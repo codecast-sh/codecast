@@ -17,7 +17,7 @@ import { clientAcceptsBracketedPaste, deliverTextIntoPane, deliveryTimeoutMsFor,
 import { blockAt, functionBlock } from "./sourceRegion";
 import { TmuxDeliveryExhaustedError, TmuxDeliveryJournal, TmuxDeliveryUncertainError, TmuxPaneHeldError } from "../tmuxDeliveryJournal";
 import { DeliveryEchoLedger } from "../deliveryEchoLedger";
-import { canonicalSlashCommand, stampDeliveryId, withoutDeliveryId } from "@codecast/shared/contracts";
+import { canonicalSlashCommand, stampDeliveryId, stampedFrameOpening, withoutDeliveryId } from "@codecast/shared/contracts";
 import { parseTranscriptFor } from "../parser";
 import { DELIVERY_FAILED_SUBTYPE, formatDeliveryFailedNotice, parseDeliveryFailedNotice } from "@codecast/shared/contracts/deliveryFailed";
 import { typedMenuReply, typedPollAnswer } from "../typedPollAnswer";
@@ -42,6 +42,7 @@ import { planHandoffTarget } from "../planHandoff";
 import { waitForHandHost } from "../handHostGrace";
 import { materializeFileTags } from "../../../shared/contracts/fileAttachment";
 import { createHibernationHarness } from "./hibernationHarness";
+import { awaitsRunTranscript } from "../triggerPane";
 
 
 
@@ -243,7 +244,7 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
     clearTimeout: (timer: { cancelled: boolean }) => { timer.cancelled = true; },
     pendingInteractivePrompts, lastEmittedSyntheticPrompt,
     closeSyntheticPrompt: async (...args: unknown[]) => { closed.push(args); lastEmittedSyntheticPrompt.delete("sid"); },
-    touchHostActivity: () => {}, pendingAgentSwitches: new Set(), planHandoffChildren: new Map(), planHandoffTarget, swapHeld: () => false,
+    touchHostActivity: () => {}, pendingAgentSwitches: new Set(), planHandoffChildren: new Map(), planHandoffTarget, swapHeld: () => false, awaitsRunTranscript,
     ownedByAnotherDevice: () => false, isRemoteDevice: () => false, codexAppServerInstance: undefined, readyCodexAppServer: async () => null,
     buildReverseConversationCache: () => cached ? { conv: "sid" } : {}, findSessionFile: () => ({ agentType: "claude" }),
     startedSessionTmux: new Map([["conv", { tmuxSession: "target", agentType: "claude", startedAt: clock.now }]]),
@@ -310,7 +311,7 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
     // along: a private one per fixture, so no test reads the machine's.
     tmuxDeliveryJournal: () => (journal ??= new TmuxDeliveryJournal(path.join(directory, "delivery.sqlite"))),
     deliveryEchoLedger: () => (echoes ??= new DeliveryEchoLedger(path.join(directory, "echoes.sqlite"))),
-    stampDeliveryId, withoutDeliveryId, canonicalSlashCommand,
+    stampDeliveryId, stampedFrameOpening, withoutDeliveryId, canonicalSlashCommand,
     parseTranscriptFor,
     selfHealIfTimersStalled: () => {}, assertLegacyDeliveryEnvelope: () => {},
     messagesInFlight: new Map(), conversationDeliveryActive: new Set(), injectedMessageTs,

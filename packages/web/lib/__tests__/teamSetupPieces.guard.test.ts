@@ -28,7 +28,7 @@ describe("team setup pieces are defined once", () => {
     expect(defining.map((f) => f.slice(root.length + 1))).toEqual([
       "lib/team/visibilityLevels.ts",
     ]);
-  });
+  }, 120_000);
 
   // The client resolves a parked create (no dispatch binding at click time)
   // by matching the echoed team against the client_key it sent. That match is

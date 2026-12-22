@@ -36,6 +36,7 @@ import { sha256Hex } from "./lib/hash";
 import { agentJudgeFields, judgeInputs } from "./momentsSchema";
 import { judgeRunRow, liveBodyKey, momentRefs, momentView, readKeptBody } from "./lib/momentBody";
 import { putChunk } from "./lib/replayChunks";
+import { deleteHeldObjects } from "./lib/replayWrites";
 import type { ModelCallResult } from "@codecast/shared/contracts/modelCall";
 import { linesSince, renderExpectations, type ExpectationsVersion } from "@codecast/shared/contracts/expectations";
 import {
@@ -330,6 +331,8 @@ export const markReady = internalMutation({
   },
   handler: async (ctx, args): Promise<boolean> => {
     const m = await ctx.db.get(args.moment_id);
+    // The row is gone (an opted-out person's recording took it while the extraction uploaded): nothing names the body, and a kept one never expires.
+    if (!m) await deleteHeldObjects(ctx, [args.body_key]);
     if (!m || m.status !== "extracting") return false;
     await ctx.db.patch(m._id, {
       status: "ready",

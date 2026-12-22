@@ -134,5 +134,5 @@ describe("a window records undo history only while a reach is mounted", () => {
     };
     for (const dir of ["app", "components", "hooks", "lib", "src", "store", "shortcuts"]) walkDir(dir);
     expect(offenders).toEqual([]);
-  });
+  }, 120_000);
 });

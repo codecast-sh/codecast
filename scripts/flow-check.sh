@@ -18,6 +18,8 @@
 # still running then is stopped here, since a Verify the runner kills exits
 # 124 and reads as a failed check. Then it ends as 2, and the stop's last line
 # repeats which machines the last ask tried, kept from its stderr as it streams.
+# A program too big for every machine even when empty (cast check's `cast: no fit:` line) stops it at once, with what it
+# needs beside what each has: no wait mends that. One that is only squeezed out now is waited for.
 # A project that passed stays passed: the tree does not change inside Verify, so
 # the next ask names only the projects still without a verdict. Asking for all of
 # them again let cast check stop this tree's idle watchers that had passed, to
@@ -136,8 +138,9 @@ waited() { [ -n "$waiting_since" ] && echo "waited $(((SECONDS - waiting_since) 
 # an older cast has no such command. In the foreground, so none lands after the station has ended.
 say_waiting() {
   [ -n "${FLOW_CHECK_STATION:-}" ] || return 0
+  local machines="${tried#no machine could check }"
   # shellcheck disable=SC2086
-  cast flow waiting $FLOW_CHECK_STATION "Waiting for a machine with room to typecheck: none after $(((SECONDS - began) / 60)) min and $tries ask$([ "$tries" -eq 1 ] || echo s); it asks for up to $((wait_s / 60)) min" >/dev/null 2>&1 || true
+  cast flow waiting $FLOW_CHECK_STATION "Waiting for a machine with room to typecheck: none after $(((SECONDS - began) / 60)) min and $tries ask$([ "$tries" -eq 1 ] || echo s); it asks for up to $((wait_s / 60)) min${tried:+. ${machines%%. *}}" >/dev/null 2>&1 || true
 }
 
 tries=1
@@ -164,6 +167,7 @@ while :; do
       echo "flow-check: cast check exited 70 with no verdict; asking once more" >&2
     fi
   elif no_room_yet "$code"; then
+    grep -q '^cast: no fit: ' "$err" && out_of_time
     [ "$(left)" -le "$pause_s" ] && out_of_time
     echo "flow-check: cast check exited $code with no verdict (no room yet); asking again in ${pause_s}s, $(($(left) / 60)) min left to wait" >&2
     [ -n "$waiting_since" ] || waiting_since=$SECONDS

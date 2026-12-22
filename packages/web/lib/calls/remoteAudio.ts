@@ -6,11 +6,11 @@
 // one listener while everybody else hears it (lib/calls/audioHealth has the
 // ways). callManager owns the Room and calls in here; nothing here connects or
 // leaves.
-import { Room, RemoteTrack, Track } from "livekit-client";
+import { Room, RemoteTrack, Track, type RemoteParticipant, type RemoteTrackPublication } from "livekit-client";
 import { useInboxStore } from "../../store/inboxStore";
 import { track as trackEvent } from "../analytics";
-import { arriving, arrivingNow, sendFault, unheardAfter, voiceFault, type SendFault, type VoiceFault } from "./audioHealth";
-import { micKindOf, newCallQuality, noteMic, noteVoices, summarizeCall, type CallQuality, type VoiceStats } from "./callQuality";
+import { arriving, arrivingNow, sendFault, soundingNow, soundMoved, spokeSince, unheardAfter, voiceFault, type SendFault, type VoiceFault } from "./audioHealth";
+import { micKindOf, newCallQuality, noteMic, noteSent, noteVoices, summarizeCall, type CallQuality, type VoiceStats } from "./callQuality";
 import { verifyClearMic } from "./joinPrefs";
 import { isKrispActiveOnRoom, micSenderState, noiseFilterFellBehind, noiseFilterStalls, repairMicSender, takeNoiseFilterErrors } from "./krispFilter";
 
@@ -109,7 +109,19 @@ let audioWatch: ReturnType<typeof setInterval> | null = null;
 let audioWatchBusy = false;
 let currentRoom: () => Room | null = () => null;
 let gestureArmed = false;
-const lastPackets = new Map<string, number | null>();
+// The last beat's readings, by published microphone (`v.key`) and never by
+// person: someone who leaves and comes back is a new microphone counting from
+// zero, and judged against the old one's total they read as silent.
+type LastBeat = { at: number; packets: number | null; energy: number | null; clock: number | null };
+const lastBeats = new Map<string, LastBeat>();
+// When the call's link last came back, and the store watch that notes it: a
+// drop can come and go between two beats.
+let linkBackAt = 0;
+let unwatchLink: (() => void) | null = null;
+// Voices last found decoding to nothing while their person talked, held until
+// sound comes out: a pause in the talk is no evidence that it was fixed.
+const soundless = new Set<string>();
+const resubscribed = new Set<string>();
 const audioMisses = new Map<string, number>();
 const reportedFaults = new Set<string>();
 
@@ -121,6 +133,12 @@ export function startAudioWatch(getRoom: () => Room | null) {
     takeNoiseFilterErrors();
     quality = newCallQuality();
     audioWatch = setInterval(() => void checkAudio(), AUDIO_WATCH_MS);
+    let dropped = !!useInboxStore.getState().call.reconnecting;
+    unwatchLink = useInboxStore.subscribe((s) => {
+      const now = !!s.call.reconnecting;
+      if (dropped && !now) linkBackAt = Date.now();
+      dropped = now;
+    });
   }
   checkOwnMic(getRoom());
 }
@@ -158,6 +176,7 @@ function stopAudioWatch() {
   audioWatch = null;
   ownMic = null;
   lastSent = null;
+  lastSentEnergy = null;
   sendMisses = 0;
   sendFaultSeen = null;
   reportedSendFaults.clear();
@@ -165,7 +184,12 @@ function stopAudioWatch() {
   const heard = quality && summarizeCall(quality);
   quality = null;
   if (heard) trackEvent("call_audio_quality", heard);
-  lastPackets.clear();
+  lastBeats.clear();
+  unwatchLink?.();
+  unwatchLink = null;
+  linkBackAt = 0;
+  soundless.clear();
+  resubscribed.clear();
   audioMisses.clear();
   reportedFaults.clear();
 }
@@ -178,13 +202,13 @@ function unblockOnGesture() {
 
 /** Each remote voice's microphone, as the watch and the repair read it. */
 function remoteVoices(r: Room) {
-  const out: { identity: string; key: string; track: RemoteTrack | null; expected: boolean }[] = [];
+  const out: { identity: string; key: string; person: RemoteParticipant; pub: RemoteTrackPublication; track: RemoteTrack | null; expected: boolean }[] = [];
   for (const p of r.remoteParticipants.values()) {
     const pub = p.getTrackPublication(Track.Source.Microphone);
     if (!pub) continue;
     const track = (pub.isSubscribed ? pub.track : null) as RemoteTrack | null;
     const live = !!track && track.mediaStreamTrack?.readyState === "live";
-    out.push({ identity: p.identity, key: `${p.identity}:${pub.trackSid}`, track, expected: live && !pub.isMuted });
+    out.push({ identity: p.identity, key: `${p.identity}:${pub.trackSid}`, person: p, pub, track, expected: live && !pub.isMuted });
   }
   return out;
 }
@@ -192,6 +216,27 @@ function remoteVoices(r: Room) {
 function elementPlays(el: HTMLMediaElement, track: RemoteTrack): boolean {
   const src = el.srcObject as MediaStream | null;
   return !!src?.getAudioTracks?.().includes(track.mediaStreamTrack);
+}
+
+/** How long an unsubscribe has to take the old copy down. */
+const UNSUBSCRIBE_MS = 2_000;
+
+/**
+ * A new copy of one voice from the server: the repair tried for a copy that
+ * arrives and decodes to nothing, which rebuilding the element cannot touch. A
+ * new copy gets a new receiver, the part of a rejoin this side can do alone;
+ * no call has yet shown it bringing a voice back. The old copy has to be gone
+ * before the new one is asked for, or the two requests cancel out; and the
+ * voice is asked for again whatever happens in between.
+ */
+async function resubscribe(pub: RemoteTrackPublication): Promise<void> {
+  if (typeof pub.setSubscribed !== "function") return;
+  pub.setSubscribed(false);
+  try {
+    for (let waited = 0; pub.track && waited < UNSUBSCRIBE_MS; waited += 50) await new Promise((r) => setTimeout(r, 50));
+  } finally {
+    pub.setSubscribed(true);
+  }
 }
 
 /** One beat of the watch: judge every voice, repair what is wrong, and name
@@ -203,11 +248,20 @@ export async function checkAudio(): Promise<VoiceFault[]> {
   audioWatchBusy = true;
   try {
     await checkOwnSend(r);
+    const at = Date.now();
     const readings = await Promise.all(
       remoteVoices(r).map(async (v) => {
         const held = audioEls.get(v.key);
         const stats = v.track ? await voiceStats(v.track) : null;
         const packets = stats?.packetsReceived ?? null;
+        const energy = stats?.totalAudioEnergy ?? null;
+        const clock = held?.el.currentTime ?? null;
+        const last = lastBeats.get(v.key);
+        const came = arriving(last?.packets, packets);
+        // A dropped signal link freezes the server's word on who is speaking.
+        const spoke =
+          !!last && v.expected && !useInboxStore.getState().call.reconnecting && spokeSince(v.person, last.at, at, linkBackAt);
+        const sounding = soundingNow(last?.energy, energy, spoke);
         const fault = voiceFault({
           identity: v.identity,
           expected: v.expected,
@@ -215,25 +269,39 @@ export async function checkAudio(): Promise<VoiceFault[]> {
           element: held && v.track
             ? { current: held.track === v.track && elementPlays(held.el, v.track), paused: held.el.paused }
             : null,
-          arriving: arrivingNow(lastPackets.get(v.identity), packets),
+          arriving: arrivingNow(last?.packets, packets),
+          sounding,
         });
-        const came = arriving(lastPackets.get(v.identity), packets);
-        lastPackets.set(v.identity, packets);
-        return { v, held, fault, arriving: came, stats };
+        lastBeats.set(v.key, { at, packets, energy, clock });
+        if (fault === "soundless") soundless.add(v.key);
+        else if (sounding || v.pub.isMuted) soundless.delete(v.key);
+        if (sounding) resubscribed.delete(v.key);
+        const unsure = fault === "ok" && soundless.has(v.key);
+        const stopped = clock !== null && clock === last?.clock;
+        return { v, held, fault, arriving: came, stats, unsure, stopped };
       }),
     );
     if (r !== currentRoom()) return [];
     if (quality) {
-      noteVoices(quality, readings.map((x) => ({ identity: x.v.identity, speaking: x.v.expected && x.arriving, stats: x.stats })));
+      noteVoices(quality, readings.map((x) => ({ identity: x.v.identity, speaking: x.v.expected && x.arriving, stats: x.stats, soundless: x.fault === "soundless", stopped: x.stopped })));
     }
     for (const { v, held, fault, arriving: came } of readings) {
       if (fault === "ok" || !v.track) continue;
-      if (!reportedFaults.has(`${v.identity}:${fault}`)) {
-        reportedFaults.add(`${v.identity}:${fault}`);
+      if (!reportedFaults.has(`${v.key}:${fault}`)) {
+        reportedFaults.add(`${v.key}:${fault}`);
         trackEvent("call_audio_fault", { fault, arriving: came });
       }
       // Nothing here can bring back a voice the speaker stopped sending.
       if (fault === "silent") continue;
+      if (fault === "soundless") {
+        // Once: each new copy is a gap of its own, and past the first the
+        // notice's own press asks for another.
+        if (!resubscribed.has(v.key)) {
+          resubscribed.add(v.key);
+          void resubscribe(v.pub);
+        }
+        continue;
+      }
       if (fault === "paused" && held) {
         held.el.play().catch(() => markAudioBlocked(true));
       } else {
@@ -243,7 +311,7 @@ export async function checkAudio(): Promise<VoiceFault[]> {
     }
     const unheard = unheardAfter(
       audioMisses,
-      readings.map((x) => ({ identity: x.v.identity, fault: x.fault, arriving: x.arriving })),
+      readings.map((x) => ({ identity: x.v.identity, fault: x.fault, arriving: x.arriving, unsure: x.unsure })),
     );
     // A voice whose element fails is this window's to repair; a voice whose
     // packets stopped is the speaker's (their own watch repairs it), so it is
@@ -279,6 +347,7 @@ async function voiceStats(track: RemoteTrack): Promise<VoiceStats | null> {
           concealedSamples: v.concealedSamples,
           silentConcealedSamples: v.silentConcealedSamples,
           totalSamplesDuration: v.totalSamplesDuration,
+          totalAudioEnergy: v.totalAudioEnergy,
           jitter: v.jitter,
         };
       });
@@ -300,21 +369,21 @@ async function voiceStats(track: RemoteTrack): Promise<VoiceStats | null> {
 // beat, repairs what it finds, and says so when the repair did not take.
 
 let lastSent: number | null = null;
+let lastSentEnergy: number | null = null;
 let sendMisses = 0;
 let sendFaultSeen: SendFault | null = null;
 const reportedSendFaults = new Set<SendFault>();
 
-async function packetsSent(sender: RTCRtpSender | undefined): Promise<number | null> {
-  if (!sender?.getStats) return null;
+/** What this side has sent so far: packets, and the sound that went into them. */
+async function sentTotals(sender: RTCRtpSender | undefined): Promise<{ packets: number | null; energy: number | null }> {
+  const out: { packets: number | null; energy: number | null } = { packets: null, energy: null };
   try {
-    let n: number | null = null;
-    (await sender.getStats()).forEach((v: any) => {
-      if (v.type === "outbound-rtp" && typeof v.packetsSent === "number") n = (n ?? 0) + v.packetsSent;
+    (await sender?.getStats?.())?.forEach((v: any) => {
+      if (v.type === "outbound-rtp" && typeof v.packetsSent === "number") out.packets = (out.packets ?? 0) + v.packetsSent;
+      if (v.type === "media-source" && typeof v.totalAudioEnergy === "number") out.energy = v.totalAudioEnergy;
     });
-    return n;
-  } catch {
-    return null;
-  }
+  } catch {}
+  return out;
 }
 
 function reportSendFault(r: Room, fault: SendFault, repaired: boolean) {
@@ -337,7 +406,9 @@ async function checkOwnSend(r: Room): Promise<SendFault> {
   const track: any = pub?.audioTrack ?? pub?.track;
   const call = useInboxStore.getState().call;
   const open = !!track && !pub.isMuted && !call.muted && !call.reconnecting;
-  const sent = open ? await packetsSent(track.sender) : null;
+  const { packets: sent, energy } = open ? await sentTotals(track.sender) : { packets: null, energy: null };
+  if (quality) noteSent(quality, soundMoved(lastSentEnergy, energy));
+  lastSentEnergy = energy;
   const fault = sendFault({ open, sender: micSenderState(r), sent }, lastSent);
   lastSent = sent;
   if (fault === "ok") {
@@ -381,6 +452,7 @@ export async function rebuildRoomAudio(r: Room | null): Promise<void> {
     const held = audioEls.get(v.key);
     if (held) dropAudioEl(v.key, held);
     if (v.track) attachAudio(v.track, v.identity);
+    if (soundless.has(v.key)) void resubscribe(v.pub);
   }
   audioMisses.clear();
   await playRoomAudio(r);

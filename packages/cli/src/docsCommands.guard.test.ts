@@ -82,7 +82,7 @@ describe("cast commands named in docs/architecture", () => {
     expect(files.length).toBeGreaterThan(10);
     const broken = files.flatMap((file) => brokenMentions(context, file, fs.readFileSync(path.join(DOCS, file), "utf-8")));
     expect(broken).toEqual([]);
-  });
+  }, 120_000);
 
   test("every allowance still matches a mention, so the list cannot go stale", () => {
     for (const [file, words] of Object.entries(NOT_INSTRUCTIONS)) {

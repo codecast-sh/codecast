@@ -51,6 +51,22 @@ describe("a target that starts at merge", () => {
     }
   });
 
+  test("sends a commit no CI has started on yet, without waiting for the pool; without start it waits", async () => {
+    for (const start of ["merge", undefined] as const) {
+      const { t, ctx } = await world(start);
+      await pushMain(t, ctx, [{ n: 2, files: ["cli/b.ts"] }], NOW - 60_000);
+      const out = await cliOf(ctx);
+      if (start) expect(deployOf(t, out!.deploy!).sha).toBe(sha(2));
+      else expect(out?.deploy).toBeUndefined();
+    }
+  });
+
+  test("a commit carried under a push whose head no CI has started on goes at that head", async () => {
+    const { t, ctx } = await world("merge");
+    await pushMain(t, ctx, [{ n: 2, files: ["cli/b.ts"] }, { n: 3, files: ["docs/x.md"] }], NOW - 60_000);
+    expect(deployOf(t, (await cliOf(ctx))!.deploy!).sha).toBe(sha(3));
+  });
+
   test("never sends a commit whose CI failed or broke, and goes past it to an older running one", async () => {
     for (const bad of ["failed", "infra"] as const) {
       const { t, ctx } = await world("merge");

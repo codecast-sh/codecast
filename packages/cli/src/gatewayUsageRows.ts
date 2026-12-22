@@ -32,10 +32,11 @@ const line = (label: string, w: GatewayWindow, fetchedAt: number, now: number): 
   rolled: isWindowRolled(w, now),
 });
 
-function unknownRow(id: string, provider: string, reason: string, hint?: string): AccountUsageRow {
+/** A row with no reading. `via` goes on a Claude provider profile's row and on no other, so the caller names it: there is no default. */
+export function unknownRow(id: string, provider: string, reason: string, { via, hint }: { via?: "claude-profile"; hint?: string } = {}): AccountUsageRow {
   return {
     provider,
-    via: "claude-profile",
+    ...(via ? { via } : {}),
     name: id,
     active: false,
     status: "no data",
@@ -46,6 +47,50 @@ function unknownRow(id: string, provider: string, reason: string, hint?: string)
     reading: "unknown",
     reason,
     ...(hint ? { hint } : {}),
+  };
+}
+
+/**
+ * A reading that carries no failure, as a row: its windows, or the reason it is
+ * unknown (no windows, or one that rolled after the reading). Shared with the
+ * external sources' rows (externalUsageRows.ts), so every reader's row follows
+ * one rule. `via` is set on a Claude provider profile's row.
+ */
+export function readingRow(
+  id: string,
+  provider: string,
+  r: Pick<GatewayReading, "fetched_at" | "session" | "weekly" | "monthly" | "quota">,
+  now: number,
+  via?: "claude-profile",
+): AccountUsageRow {
+  const windows = [
+    ...(r.session ? [line("Session (5h)", r.session, r.fetched_at, now)] : []),
+    ...(r.weekly ? [line("Week (7d)", r.weekly, r.fetched_at, now)] : []),
+    ...(r.monthly ? [line("Month", r.monthly, r.fetched_at, now)] : []),
+    ...(r.quota ?? []).map((w) => line("Quota", w, r.fetched_at, now)),
+  ];
+  if (!windows.length) return unknownRow(id, provider, "the reading carries no limit windows", { via });
+  const measured = windows.flatMap((w) => (w.percent === null ? [] : [w.percent]));
+  const worst = measured.length ? Math.max(...measured) : null;
+  // Same rule as every other row: one unmeasured window makes the row unknown unless a live window is already at its limit.
+  const unmeasured = windows.filter((w) => w.percent === null).map((w) => w.label);
+  if (unmeasured.length && !(worst !== null && worst >= 100)) {
+    const row = unknownRow(id, provider, `${[...new Set(unmeasured)].join(", ")} reset after the last reading (${formatAgo(now - r.fetched_at)}), so ${unmeasured.length > 1 ? "their" : "its"} usage is not measured yet`, { via });
+    return { ...row, windows: withoutPercents(windows), fetched_at: r.fetched_at };
+  }
+  return {
+    provider,
+    ...(via ? { via } : {}),
+    name: id,
+    active: false,
+    status: worst !== null && worst >= 100 ? "exhausted" : "headroom",
+    switch_target: false,
+    has_room: !(worst !== null && worst >= 100),
+    worst,
+    windows,
+    ...usageSlots(r, now),
+    reading: "known",
+    fetched_at: r.fetched_at,
   };
 }
 
@@ -66,45 +111,18 @@ export function buildGatewayUsageRows(
   return profiles.map(({ id, provider: byEndpoint }) => {
     const keyed = keys[id]?.provider;
     const provider = keyed ?? byEndpoint;
-    if (!provider) return unknownRow(id, "other", "no usage reader for this profile's endpoint");
-    if (ctx.remote) return unknownRow(id, provider, "usage is not read on a remote device");
-    if (!keyed) return unknownRow(id, provider, NO_USAGE_KEY_REASON, `cast usage key set ${id}`);
+    const unknown = (reason: string, hint?: string) => unknownRow(id, provider ?? "other", reason, { via: "claude-profile", hint });
+    if (!provider) return unknown("no usage reader for this profile's endpoint");
+    if (ctx.remote) return unknown("usage is not read on a remote device");
+    if (!keyed) return unknown(NO_USAGE_KEY_REASON, `cast usage key set ${id}`);
     const r = cache[id];
     // The daemon's last word predates the key (or the key's provider): nothing has been read with it yet.
     // A reading or refusal older than the key was made with an earlier key.
     const setAt = keys[id]?.set_at;
-    if (!r || r.provider !== provider || r.reason === NO_USAGE_KEY_REASON || (setAt !== undefined && r.fetched_at < setAt)) return unknownRow(id, provider, NOT_READ_YET);
-    if (r.reason) return unknownRow(id, provider, r.reason);
-    if (now - r.fetched_at > GATEWAY_READING_STALE_MS) return unknownRow(id, provider, "the last reading is stale, the daemon has not refreshed it");
-    const windows = [
-      ...(r.session ? [line("Session (5h)", r.session, r.fetched_at, now)] : []),
-      ...(r.weekly ? [line("Week (7d)", r.weekly, r.fetched_at, now)] : []),
-      ...(r.monthly ? [line("Month", r.monthly, r.fetched_at, now)] : []),
-      ...(r.quota ?? []).map((w) => line("Quota", w, r.fetched_at, now)),
-    ];
-    if (!windows.length) return unknownRow(id, provider, "the reading carries no limit windows");
-    const measured = windows.flatMap((w) => (w.percent === null ? [] : [w.percent]));
-    const worst = measured.length ? Math.max(...measured) : null;
-    // Same rule as every other row: one unmeasured window makes the row unknown unless a live window is already at its limit.
-    const unmeasured = windows.filter((w) => w.percent === null).map((w) => w.label);
-    if (unmeasured.length && !(worst !== null && worst >= 100)) {
-      const row = unknownRow(id, provider, `${[...new Set(unmeasured)].join(", ")} reset after the last reading (${formatAgo(now - r.fetched_at)}), so ${unmeasured.length > 1 ? "their" : "its"} usage is not measured yet`);
-      return { ...row, windows: withoutPercents(windows), fetched_at: r.fetched_at };
-    }
-    return {
-      provider,
-      via: "claude-profile",
-      name: id,
-      active: false,
-      status: worst !== null && worst >= 100 ? "exhausted" : "headroom",
-      switch_target: false,
-      has_room: !(worst !== null && worst >= 100),
-      worst,
-      windows,
-      ...usageSlots(r, now),
-      reading: "known",
-      fetched_at: r.fetched_at,
-    };
+    if (!r || r.provider !== provider || r.reason === NO_USAGE_KEY_REASON || (setAt !== undefined && r.fetched_at < setAt)) return unknown(NOT_READ_YET);
+    if (r.reason) return unknown(r.reason);
+    if (now - r.fetched_at > GATEWAY_READING_STALE_MS) return unknown("the last reading is stale, the daemon has not refreshed it");
+    return readingRow(id, provider, r, now, "claude-profile");
   });
 }
 

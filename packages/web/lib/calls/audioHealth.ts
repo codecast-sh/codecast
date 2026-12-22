@@ -29,14 +29,19 @@ export type VoiceProbe = {
   /** Packets moved since the last beat: true, false, or null before there
    *  are two readings to compare. */
   arriving?: boolean | null;
+  /** The voice came out of this machine's decoder since the last beat
+   *  (`soundingNow`): null while there is nothing to judge it by. */
+  sounding?: boolean | null;
 };
 
 /** What is wrong with one voice, or "ok". `missing`: no element at all.
  *  `stale`: an element bound to a track LiveKit has replaced. `paused`: the
  *  right element, not playing. `silent`: an open microphone whose packets
  *  stopped reaching this machine, which no repair here can fix: the speaker's
- *  side stopped sending (their own watch repairs it, `sendFault`). */
-export type VoiceFault = "ok" | "missing" | "stale" | "paused" | "silent";
+ *  side stopped sending (their own watch repairs it, `sendFault`).
+ *  `soundless`: the packets arrive, the room hears the person talking, and
+ *  nothing is decoded here. */
+export type VoiceFault = "ok" | "missing" | "stale" | "paused" | "silent" | "soundless";
 
 export function voiceFault(p: VoiceProbe): VoiceFault {
   if (!p.expected) return "ok";
@@ -44,13 +49,65 @@ export function voiceFault(p: VoiceProbe): VoiceFault {
   if (!p.element.current) return "stale";
   if (p.element.paused) return "paused";
   if (p.arriving === false) return "silent";
+  if (p.sounding === false) return "soundless";
   return "ok";
 }
 
 /** Packets moved since the last beat, or null when there is nothing to
- *  compare yet. */
+ *  compare yet: a count that went backwards is a new receiver's, starting
+ *  from zero. */
 export function arrivingNow(prev: number | null | undefined, now: number | null): boolean | null {
-  return prev == null || now == null ? null : now > prev;
+  return prev == null || now == null || now < prev ? null : now > prev;
+}
+
+/** The least a beat of anything audible adds to WebRTC's `totalAudioEnergy`
+ *  (level squared, times seconds). The server calls a person speaking from
+ *  about -35 dBFS, which passes this within a hundredth of a second. */
+const SOUND_ENERGY = 1e-6;
+
+/** Whether an energy total grew by anything audible since the last beat, or
+ *  null when there is nothing to compare (a new counter starts from zero). */
+export function soundMoved(prev: number | null | undefined, now: number | null): boolean | null {
+  return prev == null || now == null || now < prev ? null : now - prev >= SOUND_ENERGY;
+}
+
+/** How long a person has been speaking before their voice must have reached
+ *  this decoder: the server's word can come ahead of the jitter buffer. */
+const SPEECH_SETTLE_MS = 500;
+/** How far the server's word can trail the sound it is about. It measures in
+ *  400 ms windows and sends changes on a 400 ms loop of its own, and then the
+ *  word has to travel. */
+const SPEECH_NEWS_LAG_MS = 1_500;
+
+/** Must this person's speech have been decoded since `since`? LiveKit's server
+ *  measures speech on the audio it is sent, so its word holds whatever this
+ *  machine makes of its own copy. But only a start carries a time, the time
+ *  the news landed, so speech counts only when its sound falls after `since`
+ *  at either end of that lag: a word heard just before a beat is news just
+ *  after it. `trusted` is when the link last came back: a resume does not
+ *  repeat who is speaking, so what was known before it may be long over. */
+export function spokeSince(
+  p: { isSpeaking?: boolean; lastSpokeAt?: Date },
+  since: number,
+  now = Date.now(),
+  trusted = 0,
+): boolean {
+  const began = p.lastSpokeAt?.getTime();
+  if (began == null || began < trusted || now - began < SPEECH_SETTLE_MS) return false;
+  const newsFrom = since + SPEECH_NEWS_LAG_MS;
+  return p.isSpeaking ? now >= newsFrom : began >= newsFrom;
+}
+
+/**
+ * Is this voice coming out of the decoder? Packets prove only that something
+ * arrives: on 2026-12-21 a listener heard nothing of one person for seven
+ * minutes while that person's packets came in steadily and the room heard them
+ * talk (ct-116045). A quiet decoder is only a fault against speech, so a beat
+ * without any says nothing: null.
+ */
+export function soundingNow(prev: number | null | undefined, now: number | null, spoke: boolean): boolean | null {
+  const moved = soundMoved(prev, now);
+  return moved === false && !spoke ? null : moved;
 }
 
 // ── is my own voice leaving ───────────────────────────────────────────────
@@ -93,15 +150,17 @@ export function arriving(prev: number | null | undefined, now: number | null): b
  * The voices to tell the person about: faulted, and still faulted on the beat
  * after a repair was tried. A voice whose packets arrive and do not play, or an
  * open one whose packets stopped coming. One faulted beat is repaired
- * quietly; a badge that flashes for a fault already fixed is noise.
+ * quietly; a badge that flashes for a fault already fixed is noise. An
+ * `unsure` beat (a soundless voice whose person paused) leaves the count.
  */
 export function unheardAfter(
   misses: Map<string, number>,
-  readings: { identity: string; fault: VoiceFault; arriving: boolean }[],
+  readings: { identity: string; fault: VoiceFault; arriving: boolean; unsure?: boolean }[],
 ): string[] {
   const seen = new Set<string>();
   for (const r of readings) {
     seen.add(r.identity);
+    if (r.unsure) continue;
     // A silent voice is unheard by definition; every other fault counts only
     // while its packets reach this machine (the element is what fails).
     if (r.fault === "ok" || (!r.arriving && r.fault !== "silent")) misses.delete(r.identity);

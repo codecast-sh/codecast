@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { scanOpenBackgroundTasks } from "./backgroundTaskScan.js";
 import { HibernationWorkScan } from "./hibernationWork.js";
 
 const sid = "session";
@@ -374,3 +375,33 @@ describe("work from an earlier process", () => {
   });
 });
 
+// ct-116200 and ct-116395 (2026-12-22): `line land` ran 600s in the foreground, printed its place in the merge line and
+// was moved to the background. Its notice follows that output, in one of two wordings, so no text pattern anchored to
+// the result's start saw it: the daemon parked the driver 15 minutes later and the land process died with its host.
+describe("a foreground command the harness moved to the background after it had printed", () => {
+  const printed = "waiting for the lease: 19th in line\n";
+  const moved = [
+    "Command did not complete within its 600s timeout and was moved to the background (ID: job). Output is being written to: /tmp/job.output.",
+    "Command was moved to the background (ID: job) after running for 600s, the maximum for a foreground command. Output is being written to: /tmp/job.output.",
+  ];
+  for (const notice of moved) test(notice.slice(0, 45), () => {
+    const scan = new HibernationWorkScan(sid);
+    scan.consume(call("Bash", { command: "line land" }));
+    scan.consume({ ...result(printed + notice), toolUseResult: { stdout: printed, stderr: "", interrupted: false, backgroundTaskId: "job", timedOutAfterMs: 600000 } });
+    expect(scan.reason()).toBe("open-background-work");
+    scan.consume(delivered(notification("job", "completed")));
+    expect(scan.reason()).toBeNull();
+  });
+  // The scan the settle verdict and the watchdog's revive of a dead dormant session read.
+  test("the daemon's open task scan holds it too", () => {
+    const start = JSON.stringify({ ...result(printed + moved[1]), toolUseResult: { stdout: printed, backgroundTaskId: "job", timedOutAfterMs: 600000 } });
+    expect([...scanOpenBackgroundTasks(start)]).toEqual(["job"]);
+    expect([...scanOpenBackgroundTasks(`${start}\n${JSON.stringify(delivered(notification("job", "completed")))}`)]).toEqual([]);
+  });
+  test("a command that only prints such a notice opens nothing", () => {
+    const scan = new HibernationWorkScan(sid);
+    scan.consume(call("Bash", { command: "cat notes" }));
+    scan.consume({ ...result(printed + moved[0]), toolUseResult: { stdout: printed + moved[0], stderr: "", interrupted: false } });
+    expect(scan.reason()).toBeNull();
+  });
+});

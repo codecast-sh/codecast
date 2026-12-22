@@ -9,6 +9,7 @@ import { pushReceiptTables } from "./pushReceiptsSchema";
 import { projectRepoLinkTables } from "./projectRepoLinksSchema";
 import { conversationPageTables } from "./conversationPagesSchema";
 import { temporarySessionTables } from "./temporarySessionsSchema";
+import { pullRequestAuthorFields } from "./lib/pullRequestAuthorFields";
 import { defineSchema, defineTable } from "convex/server";
 import { authTables } from "@convex-dev/auth/server";
 import { v } from "convex/values";
@@ -589,6 +590,8 @@ export default defineSchema({
     // Opt-in features; default off. Enforced server-side at each feature's
     // access chokepoint (teamFeatures.requireTeamFeature), hidden client-side.
     features: v.optional(teamFeaturesValidator),
+    // Time with Org switched off does not count toward a role watch outage.
+    org_enabled_at: v.optional(v.number()),
     // Managed policy (shared/contracts/managedPolicy.ts), set by an admin in
     // Team settings > Managed devices. Enforced server side for the team's
     // workspace and for every device enrolled in the team (lib/teamPolicyGuard),
@@ -4208,7 +4211,7 @@ export default defineSchema({
       v.literal("closed"),
       v.literal("merged")
     ),
-    author_github_username: v.string(),
+    ...pullRequestAuthorFields,
     head_ref: v.optional(v.string()),
     base_ref: v.optional(v.string()),
     linked_session_ids: v.array(v.id("conversations")),
@@ -4236,7 +4239,6 @@ export default defineSchema({
     head_sha: v.optional(v.string()),
     base_sha: v.optional(v.string()),
     draft: v.optional(v.boolean()),
-    author_avatar_url: v.optional(v.string()),
     // GitHub's mergeable / mergeable_state ("clean", "behind", "dirty",
     // "blocked", "unstable", "unknown", "draft"). behind_by is the compare
     // API's count of base commits the head lacks.

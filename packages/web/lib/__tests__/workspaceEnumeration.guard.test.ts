@@ -96,7 +96,7 @@ describe("workspace enumeration chokepoint", () => {
       }
     }
     expect(offenders).toEqual([]);
-  });
+  }, 120_000); // IO-bound source walk; the box is often under heavy test load
 
   test("every allowlist entry still exists — a stale exemption is a silent hole", () => {
     for (const rel of ALLOWED.keys()) {

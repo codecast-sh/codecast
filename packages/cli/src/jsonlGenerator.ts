@@ -61,6 +61,8 @@ export interface ExportedConversation {
   git_root?: string | null;
   git_remote_url?: string | null;
   model: string | null;
+  /** `model` is only the person's synced default (codexDefaultModel.ts). */
+  model_default?: boolean;
   message_count: number;
   started_at: string;
   updated_at: string;

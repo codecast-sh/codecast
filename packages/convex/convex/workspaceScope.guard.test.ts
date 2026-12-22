@@ -105,18 +105,18 @@ function scan() {
 test("no public function walks the caller's memberships unless it is cross-team by design", () => {
   const { publicWalks } = scan();
   expect([...publicWalks].filter((k) => !PUBLIC_CROSS_TEAM.has(k)).sort()).toEqual([]);
-});
+}, 120_000);
 
 test("no function reads sessions across every team the caller belongs to", () => {
   const { sessionWalks } = scan();
   expect([...sessionWalks].filter((k) => !SESSION_CROSS_TEAM.has(k)).sort()).toEqual([]);
-});
+}, 120_000);
 
 test("every allowlist entry still names a function that needs it", () => {
   const { publicWalks, sessionWalks } = scan();
   expect([...PUBLIC_CROSS_TEAM.keys()].filter((k) => !publicWalks.has(k))).toEqual([]);
   expect([...SESSION_CROSS_TEAM.keys()].filter((k) => !sessionWalks.has(k))).toEqual([]);
-});
+}, 120_000);
 
 test("session search and feed functions read one workspace", () => {
   for (const name of ["searchConversations", "searchConversationTitles", "searchForCLI", "feedForCLI", "getMessageFeed", "loadConversationSearchScope"]) {

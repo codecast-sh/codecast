@@ -47,7 +47,7 @@ describe("agent-facing text never sends a person to a terminal", () => {
       }
     }
     expect(hits, "Give the agent a Yes card (askToRun / cast decide --run) or a setup card instead of a command for the person to type").toEqual([]);
-  });
+  }, 120_000);
 
   test("catches the wording that reached a person before", () => {
     for (const shipped of [

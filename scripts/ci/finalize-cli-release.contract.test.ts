@@ -679,9 +679,13 @@ describe("public release publication", () => {
 describe("the CI gate on the source commit", () => {
   /**
    * The gate step against a fake `gh` that answers from fixtures and a real clone whose main holds the source commit S
-   * and a later commit D on top of it. `runs` are main's push runs, newest first, by commit: "S" or "D".
+   * and a later commit D on top of it. `runs` are main's push runs, newest first, by commit: "S" or "D". `statuses` are
+   * the commit statuses GitHub holds on each, newest first; `pushedMinutesAgo` is the age of the runs.
    */
-  async function gate(runs: Array<{ id: number; on: "S" | "D"; status: string; conclusion: string | null; verify?: [string, string | null] }>, opts: { flaky?: boolean } = {}) {
+  async function gate(
+    runs: Array<{ id: number; on: "S" | "D"; status: string; conclusion: string | null; verify?: [string, string | null] }>,
+    opts: { flaky?: boolean; statuses?: Partial<Record<"S" | "D", object[]>>; pushedMinutesAgo?: number } = {},
+  ) {
     const root = mkdtempSync(join(tmpdir(), "finalize-ci-gate-"));
     const git = (cwd: string, ...args: string[]) => Bun.spawnSync(["git", "-C", cwd, ...args], { env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } }).stdout.toString().trim();
     try {
@@ -698,15 +702,17 @@ describe("the CI gate on the source commit", () => {
       const sha = { S, D };
       const fixtures = join(root, "fixtures");
       mkdirSync(fixtures);
-      const run = (r: (typeof runs)[number], i: number) => ({ id: r.id, head_sha: sha[r.on], status: r.status, conclusion: r.conclusion, created_at: new Date(Date.UTC(2026, 10, 26, 12, 0, 60 - i)).toISOString() });
+      const run = (r: (typeof runs)[number], i: number) => ({ id: r.id, head_sha: sha[r.on], status: r.status, conclusion: r.conclusion, created_at: new Date(Date.now() - (opts.pushedMinutesAgo ?? 1) * 60_000 - i * 1000).toISOString().replace(/\.\d+Z$/, "Z") });
       writeFileSync(join(fixtures, "main.json"), JSON.stringify({ workflow_runs: runs.map(run) }));
       writeFileSync(join(fixtures, "own.json"), JSON.stringify({ workflow_runs: runs.map(run).filter((r) => r.head_sha === S) }));
       for (const r of runs) writeFileSync(join(fixtures, `jobs-${r.id}.json`), JSON.stringify({ jobs: r.verify ? [{ name: "test-cli", status: "completed", conclusion: "success" }, { name: "verify", status: r.verify[0], conclusion: r.verify[1] }] : [] }));
+      for (const on of ["S", "D"] as const) writeFileSync(join(fixtures, `statuses-${sha[on]}.json`), JSON.stringify(opts.statuses?.[on] ?? []));
       const bin = join(root, "bin");
       mkdirSync(bin);
       writeFileSync(join(bin, "gh"), `#!/bin/bash
 path="$2"; filter="$4"
 case "$path" in
+  *"/commits/"*"/statuses?"*) id=\${path#*/commits/}; f=statuses-\${id%%/*}.json ;;
   *"/actions/workflows/ci.yml/runs?head_sha="*) f=own.json ;;
   *"/actions/workflows/ci.yml/runs?branch=main"*) f=main.json ;;
   *"/actions/runs/"*"/jobs"*) id=\${path#*/actions/runs/}; f=jobs-\${id%%/*}.json ;;
@@ -735,6 +741,39 @@ jq -r "$filter" "$FIXTURES/$f"
     expect(await gate([{ id: 2, on: "D", status: "completed", conclusion: "success", verify: ["completed", "success"] }, { id: 1, on: "S", status: "in_progress", conclusion: null, verify: ["in_progress", null] }]))
       .toMatchObject({ code: 1, out: expect.stringContaining("reached no verdict") });
   }, 30_000);
+
+  const status = (state: string, over: object = {}) => ({ context: "codecast/codecast-ci", state, description: `codecast-ci ${state}`, creator: { login: "codecast-sh[bot]" }, ...over });
+  const githubRed = { id: 1, on: "S", status: "completed", conclusion: "failure", verify: ["completed", "failure"] } as const;
+  const githubGreen = { id: 1, on: "S", status: "completed", conclusion: "success", verify: ["completed", "success"] } as const;
+  const as = (r: typeof githubRed | typeof githubGreen) => [{ ...r, verify: [...r.verify] as [string, string] }];
+
+  test("codecast CI's verdict on the source commit settles it, whatever GitHub's own run says or has yet to say", async () => {
+    // dp-7882: codecast CI passed the commit, and a flaky test failed GitHub's run of it.
+    expect(await gate(as(githubRed), { statuses: { S: [status("success"), status("pending")] } })).toMatchObject({ code: 0, out: expect.stringContaining("codecast CI is green on S") });
+    expect(await gate([{ id: 1, on: "S", status: "in_progress", conclusion: null }], { statuses: { S: [status("success")] } })).toMatchObject({ code: 0 });
+    expect(await gate(as(githubGreen), { statuses: { S: [status("failure")] } })).toMatchObject({ code: 1, out: expect.stringContaining("codecast CI ended failure on S") });
+    // Pending: GitHub's verdict is not taken until 10 minutes after the push, however long this step has waited.
+    expect(await gate(as(githubRed), { statuses: { S: [status("pending")] }, pushedMinutesAgo: 9 })).toMatchObject({ code: 1, out: expect.stringContaining("reached no verdict") });
+    expect(await gate(as(githubGreen), { statuses: { S: [status("pending")] }, pushedMinutesAgo: 11 })).toMatchObject({ code: 0, out: expect.stringContaining("CI verify is green on S") });
+  }, 60_000);
+
+  test("a later commit standing in for the source is judged by the same rule", async () => {
+    const later = (state: string, verify: string, pushedMinutesAgo?: number) =>
+      gate([{ id: 2, on: "D", status: "completed", conclusion: verify, verify: ["completed", verify] }, { id: 1, on: "S", status: "completed", conclusion: "cancelled" }], { statuses: { D: [status(state)] }, pushedMinutesAgo });
+    expect(await later("success", "failure")).toMatchObject({ code: 0, out: expect.stringContaining("codecast CI is green on D, which holds S") });
+    expect(await later("failure", "success")).toMatchObject({ code: 1, out: expect.stringContaining("codecast CI ended failure on D, the newest main run holding S") });
+    expect(await later("pending", "failure", 9)).toMatchObject({ code: 1, out: expect.stringContaining("reached no verdict") });
+    expect(await later("pending", "success", 9)).toMatchObject({ code: 1, out: expect.stringContaining("reached no verdict") });
+    expect(await later("pending", "success", 11)).toMatchObject({ code: 0, out: expect.stringContaining("CI verify is green on D, which holds S (run 2") });
+  }, 60_000);
+
+  test("only a verdict codecast's App posted on that commit's main run counts; without one GitHub's decides", async () => {
+    for (const no of [status("success", { creator: { login: "someone" } }), status("success", { context: "codecast/codecast-ci-landing" }), status("success", { description: "not triggered: no CI job runs for this change" }), status("error")])
+      expect(await gate(as(githubRed), { statuses: { S: [no] } }), JSON.stringify(no)).toMatchObject({ code: 1, out: expect.stringContaining("CI verify ended failure on S") });
+    // The source's GitHub run was replaced: codecast's pass on a later commit holding it counts, as GitHub's would.
+    expect(await gate([{ id: 2, on: "D", status: "in_progress", conclusion: null, verify: ["in_progress", null] }, { id: 1, on: "S", status: "completed", conclusion: "cancelled" }], { statuses: { D: [status("success")] } }))
+      .toMatchObject({ code: 0, out: expect.stringContaining("codecast CI is green on D, which holds S") });
+  }, 60_000);
 
   test("a 502 from GitHub's API is retried, not fatal", async () => {
     // Own run listing and its jobs each fail once.

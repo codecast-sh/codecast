@@ -50,6 +50,7 @@ export const TEMPORARY_TRACES: Record<string, TraceEntry> = {
 
 /** Tables whose rows outlive the session, with the session's id and words taken out of them. */
 export const TEMPORARY_SCRUBBED: Record<string, string> = {
+  recovery_passes: "Remove the session’s turn and account email while keeping the machine’s other turns.",
   project_memory: "a correction or decision learned across sessions: the id leaves conversation_ids, and a row this session alone supported goes (every row of the workspace, a page at a time)",
   day_timelines: "a day's timeline of events: only this session's events go, and a day that held only this session goes whole. The prose of a shared day stays as written",
   digests: "a day, week or month digest: only this session's events go, and a digest that held only this session goes whole. The prose of a shared digest stays as written",

@@ -167,7 +167,7 @@ jobs:
       # needs that directory's own install, the second a local LiveKit server.
       - name: Tests outside packages/ (scripts, infra)
         run: |
-          bun test ./scripts/line.test.ts ./infra/artifact-edge/worker.test.js ./infra/replay-player/src/clock.test.ts
+          bun test ./scripts/line.test.ts ./scripts/cli-release-ci-watch.test.ts ./infra/artifact-edge/worker.test.js ./infra/replay-player/src/clock.test.ts
           node --test infra/call-face-worker/turns.test.mjs
 
   build:
