@@ -65,14 +65,14 @@ export function resolveAssigneeInfo(
 ): AssigneeInfo {
   if (!assignee) return null;
   const m = teamMembers?.find((x) => x && x._id === assignee);
-  if (m) return { name: memberDisplayName(m), image: memberAvatarUrl(m), github_username: m.github_username };
+  if (m) return { name: memberDisplayName(m), image: memberAvatarUrl(m), github_username: m.github_username || undefined };
   // A role owns the task (org-roles-run-work.md R5): its face, name and handle
   // come from the org tree slice, so a rename or a new face shows on every task
   // at once, and a task just handed to a role shows it before the server echo.
   const role = roles?.find((r) => r && String(r._id) === assignee);
   if (role) return roleAssigneeInfo(role);
   if (currentUser && (assignee === currentUser._id || assignee === "me")) {
-    return { name: memberDisplayName(currentUser), image: memberAvatarUrl(currentUser), github_username: currentUser.github_username };
+    return { name: memberDisplayName(currentUser), image: memberAvatarUrl(currentUser), github_username: currentUser.github_username || undefined };
   }
   if (fallback) return fallback;
   // A bare name typed by hand ("Priya") names a person; an id nobody here can
