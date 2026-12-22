@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { TAIL_BYTES } from "./temporaryMessageTime.js";
-import { CLOCK_SKEW_MS, PURGE_LAG_MS, RECENT_WRITE_MS, SERVER_GRACE_MS, TRAILING_ROWS_MS, createRemover, isSafeSessionId, removeFile, writeCutoff, type FileDeps, type SessionInfo } from "./temporaryLocalFiles.js";
+import { CLOCK_SKEW_MS, RECENT_WRITE_MS, TRAILING_ROWS_MS, createRemover, isSafeSessionId, removeFile, writeCutoff, type FileDeps, type SessionInfo } from "./temporaryLocalFiles.js";
 
 // Every agent directory here is a temp dir. No agent binary is ever run: the delete command is a stub.
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "temporary-files-"));
@@ -135,7 +135,7 @@ describe("symlinks are never followed", () => {
 
   test("a file that is a regular file but resolves outside the agent directory is refused (what a swap between the lookup and the unlink would look like)", async () => {
     const file = put(path.join(world.outside, `${ID}.jsonl`), "keep\n");
-    const ctx = { now: Date.now(), cutoff: { after: Date.now() - 3_600_000, estimated: false }, sessionId: ID, isHeld: async () => false, isRunning: () => false };
+    const ctx = { now: Date.now(), cutoff: { after: Date.now() - 3_600_000 }, sessionId: ID, isHeld: async () => false, isRunning: () => false };
     expect(await removeFile(world.claude, file, "claude", ctx)).toEqual(expect.objectContaining({ action: "refused", reason: "resolves outside the agent directory" }));
     expect(fs.readFileSync(file, "utf8")).toBe("keep\n");
   });
@@ -233,7 +233,7 @@ describe.skipIf(asRoot)("a folder that exists and cannot be read is busy, never 
 
   test("a transcript inside a folder that cannot be read is busy when removeFile meets it", async () => {
     const t = transcript();
-    const ctx = { now: Date.now(), cutoff: { after: Date.now() - 3_600_000, estimated: false }, sessionId: ID, isHeld: async () => false, isRunning: () => false };
+    const ctx = { now: Date.now(), cutoff: { after: Date.now() - 3_600_000 }, sessionId: ID, isHeld: async () => false, isRunning: () => false };
     const out = await locked([path.dirname(t)], () => removeFile(world.claude, t, "claude", ctx));
     expect(out).toEqual(expect.objectContaining({ action: "busy", reason: expect.stringContaining("cannot be inspected") }));
     expect(fs.existsSync(t)).toBe(true);
@@ -383,29 +383,34 @@ describe("a file written after the session expired holds work the server never t
 });
 
 describe("a tombstone written before the server recorded the expiry time", () => {
+  // The delete time is no stand-in for it: a purge that runs days late would put a file written well after the expiry before an estimated bound.
   const deletedAt = Date.now() - 2 * RECENT_WRITE_MS;
-  const bound = deletedAt - SERVER_GRACE_MS - PURGE_LAG_MS - CLOCK_SKEW_MS;
   const setMtime = (file: string, at: number) => fs.utimesSync(file, new Date(at), new Date(at));
 
-  test("the bound comes from the delete time, a day of grace back: later writes stay, earlier ones go", async () => {
-    const late = transcript();
-    setMtime(late, deletedAt - SERVER_GRACE_MS + 60_000); // after the earliest the expiry could be
-    const inLag = rollout();
-    setMtime(inLag, deletedAt - SERVER_GRACE_MS - 60_000); // inside the lag the sweep may have had
+  test("the files are left however old they are, with only a delete time", async () => {
+    const old = transcript();
+    setMtime(old, deletedAt - 30 * 24 * 3_600_000);
+    const rolled = rollout();
+    setMtime(rolled, deletedAt - 30 * 24 * 3_600_000);
     const out = await createRemover(deps()).remove(ID, { deleted_at: deletedAt });
     expect(out.map((o) => `${o.agent}:${o.action}`).sort()).toEqual(["claude:left", "codex:left"]);
-    expect(out[0].reason).toContain("estimated from the delete time");
-    expect(fs.existsSync(late) && fs.existsSync(inLag)).toBe(true);
-
-    setMtime(late, bound - 60_000);
-    setMtime(inLag, bound - 60_000);
-    const gone = await createRemover(deps()).remove(ID, { deleted_at: deletedAt });
-    expect(gone.map((o) => o.action)).toEqual(["deleted", "deleted"]);
+    expect(out[0].reason).toContain("expiry unknown");
+    expect(fs.existsSync(old) && fs.existsSync(rolled)).toBe(true);
   });
 
-  test("a recorded expiry time wins over the delete time", () => {
-    expect(writeCutoff({ expired_at: 1_000_000, deleted_at: 9_999_999_999 })).toEqual({ after: 1_000_000 - CLOCK_SKEW_MS, estimated: false });
-    expect(writeCutoff({ deleted_at: 5_000_000_000 })).toEqual({ after: 5_000_000_000 - SERVER_GRACE_MS - PURGE_LAG_MS - CLOCK_SKEW_MS, estimated: true });
+  test("a purge three days after the expiry does not delete a file written two hours after the expiry", async () => {
+    const expiredAt = Date.now() - 4 * 24 * 3_600_000;
+    const late = transcript();
+    setMtime(late, expiredAt + 2 * 3_600_000);
+    expect(await createRemover(deps()).remove(ID, { deleted_at: expiredAt + 3 * 24 * 3_600_000 })).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("expiry unknown") })]);
+    expect(fs.existsSync(late)).toBe(true);
+    // The same file with the expiry recorded is left too, since it was written after it.
+    expect(await createRemover(deps()).remove(ID, { expired_at: expiredAt, deleted_at: expiredAt + 3 * 24 * 3_600_000 })).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("written after the session expired") })]);
+  });
+
+  test("a recorded expiry time is the only bound, whatever the delete time says", () => {
+    expect(writeCutoff({ expired_at: 1_000_000, deleted_at: 9_999_999_999 })).toEqual({ after: 1_000_000 - CLOCK_SKEW_MS });
+    expect(writeCutoff({ deleted_at: 5_000_000_000 })).toBeNull();
   });
 
   test("with neither time the file is left, and the outcome says the expiry is unknown", async () => {
@@ -635,14 +640,14 @@ describe("Delete now soon after a message: the last message the server held boun
 
   test("the bound: the last message plus the allowance, never past the expiry, and the expiry rule alone without the field", () => {
     const base = expiredAt - CLOCK_SKEW_MS;
-    expect(writeCutoff({ expired_at: expiredAt })).toEqual({ after: base, estimated: false });
-    expect(writeCutoff({ expired_at: expiredAt, last_message_at: expiredAt - 4 * 60_000 })).toEqual({ after: expiredAt - 4 * 60_000 + TRAILING_ROWS_MS, estimated: false, lastMessage: true });
-    expect(writeCutoff({ expired_at: expiredAt, last_message_at: lastMessage })).toEqual({ after: expiredAt, estimated: false, lastMessage: true });
-    expect(writeCutoff({ expired_at: expiredAt, last_message_at: expiredAt + 60_000 })).toEqual({ after: expiredAt, estimated: false, lastMessage: true });
-    expect(writeCutoff({ expired_at: expiredAt, last_message_at: expiredAt - 3 * 60 * 60_000 })).toEqual({ after: base, estimated: false });
-    expect(writeCutoff({ expired_at: expiredAt, last_message_at: Number.NaN })).toEqual({ after: base, estimated: false });
-    // Without an expiry the field is no bound at all: the estimate from the delete time stands.
-    expect(writeCutoff({ deleted_at: 5_000_000_000, last_message_at: 4_999_000_000 })).toEqual({ after: 5_000_000_000 - SERVER_GRACE_MS - PURGE_LAG_MS - CLOCK_SKEW_MS, estimated: true });
+    expect(writeCutoff({ expired_at: expiredAt })).toEqual({ after: base });
+    expect(writeCutoff({ expired_at: expiredAt, last_message_at: expiredAt - 4 * 60_000 })).toEqual({ after: expiredAt - 4 * 60_000 + TRAILING_ROWS_MS, lastMessage: true });
+    expect(writeCutoff({ expired_at: expiredAt, last_message_at: lastMessage })).toEqual({ after: expiredAt, lastMessage: true });
+    expect(writeCutoff({ expired_at: expiredAt, last_message_at: expiredAt + 60_000 })).toEqual({ after: expiredAt, lastMessage: true });
+    expect(writeCutoff({ expired_at: expiredAt, last_message_at: expiredAt - 3 * 60 * 60_000 })).toEqual({ after: base });
+    expect(writeCutoff({ expired_at: expiredAt, last_message_at: Number.NaN })).toEqual({ after: base });
+    // Without an expiry the field is no bound at all: nothing can be named, and the file is left.
+    expect(writeCutoff({ deleted_at: 5_000_000_000, last_message_at: 4_999_000_000 })).toBeNull();
   });
 });
 

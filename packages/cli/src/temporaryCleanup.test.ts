@@ -299,7 +299,7 @@ describe("a tombstone with no recorded expiry time", () => {
     const { deps, lines } = setup(server([], [{ session_id: DELETED, expired_at: undefined, deleted_at: clock - 3_600_000 }]));
     expect(await runTemporaryCleanup(deps)).toMatchObject({ deleted: 0, left: 1 });
     expect(fs.existsSync(file)).toBe(true);
-    expect(lines.some((l) => l.startsWith("left claude") && l.includes("estimated from the delete time"))).toBe(true);
+    expect(lines.some((l) => l.startsWith("left claude") && l.includes("expiry unknown"))).toBe(true);
   });
 });
 
