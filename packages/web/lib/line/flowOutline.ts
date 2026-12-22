@@ -40,8 +40,6 @@ export type OutlineStage = {
   limits: string[];
   /** A segment's steps, or a fan-out's branches. */
   inner: OutlineStage[];
-  /** The flow of the library a segment runs, by slug. */
-  runs: string | null;
 };
 
 /** A way the run ends: `stop` when it ends short (a machine stop marked so), with the stages that end it there and when. */
@@ -54,6 +52,8 @@ export type FlowOutline = {
   stages: OutlineStage[];
   /** Stations off the passing path (a fix the builder makes, a conflict round): reached by the stages' routes. */
   aside: OutlineStage[];
+  /** Another way through, when the start itself chooses (`change` run straight to main): what takes it, and its stages. */
+  ways: { when: string; stages: OutlineStage[] }[];
   /** The end a passing run reaches. */
   end: string | null;
   /** Every other way the run ends. */
@@ -140,6 +140,19 @@ function buildOutline(flow: Graph, stations: FlowStations, segmentWords: Segment
   const endEdge = toEnd.find((e) => /\boutcome\s*=\s*success\b/.test(e.condition ?? "")) ?? toEnd[0];
   const endLabel = model.end ?? (endEdge ? byId.get(segmentTopOf(endEdge.to))?.label ?? null : null);
 
+  /** What brings a run to an end, when the end's name does not say it: the edge's own label, or its one plain test. */
+  const endWhen = (e: FlowEdgeIn | undefined): string | null => {
+    if (!e) return null;
+    if (e.label) return plainWhen(edgeWords(e) ?? "") || null;
+    const alts = (e.condition ?? "").split(/\s+or\s+/i).map((alt) => alt.split(/\s+and\s+/i).filter((c) => !/^\(?\s*outcome\s*=/.test(c)));
+    // A test of several values ("failure and verify.exit_code != 2 and a check command") reads as none of them.
+    if (alts.some((a) => a.length !== 1)) return null;
+    const said = plainWhen(/[<>]/.test(e.condition ?? "") ? alts.map((a) => a[0]).join(" or ") : edgeWords(e) ?? "");
+    // What the end's own name holds already ("Rejected" on "review rejected") is not said again.
+    const name = (byId.get(segmentTopOf(e.to))?.label ?? "").toLowerCase().split(/\s+/);
+    return said && !RAW.test(said) && !/\bnot check\b/.test(said) && !name.every((w) => said.toLowerCase().includes(w)) ? said : null;
+  };
+
   const endsAt = (id: string) => {
     const outs = flow.edges.filter((e) => segmentTopOf(e.from) === id);
     return !mainAt.has(id) && outs.length > 0 && outs.every((e) => byId.get(segmentTopOf(e.to))?.type === "exit");
@@ -159,6 +172,19 @@ function buildOutline(flow: Graph, stations: FlowStations, segmentWords: Segment
     if (!e.from.includes(from)) e.from.push(from);
     if (when && when !== "otherwise" && !label.toLowerCase().includes(when.toLowerCase()) && !e.when.includes(when)) e.when.push(when);
     ends.set(label, e);
+  };
+
+  // A failure sent to the end a passing run reaches (the line's Ship, "not merged", into Exit) is an end of its own.
+  const failsInto = (e: FlowEdgeIn | undefined) => !!e && byId.get(segmentTopOf(e.to))?.label === endLabel && /\boutcome\s*=\s*failure\b/.test(e.condition ?? "");
+  const noteFailures = (id: string, from: string) => {
+    for (const e of flow.edges) {
+      if (segmentTopOf(e.from) !== id || !failsInto(e)) continue;
+      const said = endWhen(e) ?? "failed";
+      const label = said.charAt(0).toUpperCase() + said.slice(1);
+      const end = ends.get(label) ?? { label, stop: true, machine: false, from: [], when: [], otherwise: false };
+      if (!end.from.includes(from)) end.from.push(from);
+      ends.set(label, end);
+    }
   };
 
   /** Routes grouped by where they lead: one line per target, its conditions joined. */
@@ -184,7 +210,11 @@ function buildOutline(flow: Graph, stations: FlowStations, segmentWords: Segment
       if (n.toId === nextMain) continue;
       const target = byId.get(n.toId);
       const when = words(from, n.toId, n.when);
-      if (target?.type === "exit") { noteEnd(n.toId, label, when); continue; }
+      const edge = flow.edges.find((x) => segmentTopOf(x.from) === from && segmentTopOf(x.to) === n.toId && edgeWhen(x) === n.when);
+      if (target?.type === "exit") {
+        if (!failsInto(edge)) noteEnd(n.toId, label, n.when ? endWhen(edge) : "otherwise");
+        continue;
+      }
       if (stationById.get(n.toId)?.kind === "join") continue;
       // A station whose every way on ends the run (Land's Does not fit main) is that end, said by its name.
       if (endsAt(n.toId)) {
@@ -192,7 +222,7 @@ function buildOutline(flow: Graph, stations: FlowStations, segmentWords: Segment
         endStations.add(n.toId);
         // Said by the end it leads to, unless that is the flow's own end: then the station is an outcome of its own.
         const one = exits.length === 1 && byId.get(exits[0])?.label !== endLabel;
-        noteEnd(one ? exits[0] : n.toId, label, when, !one);
+        noteEnd(one ? exits[0] : n.toId, label, n.when ? endWhen(edge) : "otherwise", !one);
         continue;
       }
       const back = target?.backend === "subject" || (mainAt.has(n.toId) && (at === undefined || mainAt.get(n.toId)! <= at));
@@ -210,7 +240,7 @@ function buildOutline(flow: Graph, stations: FlowStations, segmentWords: Segment
       const label = one.kind === "agent" ? one.label : step.label;
       if (!top) sideRoutes(step, label, one.routes);
       // At the top its routes are the flow's (topRoutes): its step's own leave the segment by the same exits.
-      return { ...one, label, does: segmentPurpose(node, segmentWords) ?? one.does, runs: node?.segment_flow ?? null, ...(top ? { routes: [] } : {}) };
+      return { ...one, label, does: segmentPurpose(node, segmentWords) ?? one.does, ...(top ? { routes: [] } : {}) };
     }
     const s = plainStage(step.id, step.label, step.kind, node, step.slot?.does ?? null);
     s.inner = step.inner.map((x) => stageOf(x));
@@ -230,15 +260,19 @@ function buildOutline(flow: Graph, stations: FlowStations, segmentWords: Segment
     routes: [],
     limits: limitsOf(node, detail(id)),
     inner: [],
-    runs: kind === "segment" ? node?.segment_flow ?? null : null,
   });
+
+  /** Whether an edge's target is that place, or the fan-out's join on its only way there. */
+  const leadsOnlyTo = (id: string, place: string) => segmentTopOf(id) === segmentTopOf(place)
+    || (stationById.get(id)?.kind === "join" && flow.edges.filter((e) => e.from === id).every((e) => segmentTopOf(e.to) === segmentTopOf(place)));
 
   /** A drawn step's side routes: ends into the one list, the rest onto the stage. */
   function sideRoutes(step: DiagramStep, from: string, into: OutlineRoute[]) {
     for (const r of step.side) {
       const edge = flow.edges.find((e) => e.to === r.toId && inStep(step.id, e.from)) ?? flow.edges.find((e) => inStep(step.id, e.from) && segmentTopOf(e.to) === segmentTopOf(r.toId));
-      const when = edge ? edgeWords(edge) : null;
-      if (!r.leadsTo) { noteEnd(r.toId, from, when ?? (r.outcome !== byId.get(r.toId)?.label ? r.outcome : null)); continue; }
+      if (!r.leadsTo) { if (!failsInto(edge)) noteEnd(r.toId, from, edge?.condition || edge?.label ? endWhen(edge) : "otherwise"); continue; }
+      // A fan-out's branch goes on to the same place whether it passes or fails: that is the fan-out's way on, no choice.
+      if (branchOf.has(step.id) && flow.edges.filter((e) => inStep(step.id, e.from) && !inStep(step.id, e.to)).every((e) => leadsOnlyTo(e.to, r.toId))) continue;
       addRoute(into, { when: r.outcome, to: r.leadsTo, toId: r.toId, back: r.tone === "back" });
     }
   }
@@ -249,6 +283,7 @@ function buildOutline(flow: Graph, stations: FlowStations, segmentWords: Segment
     // A fan-out the diagram did not draw as a step (one a hub sends work to) still reads as its branches.
     if (!step && s.kind === "parallel") stage.inner = s.next.map((n) => { const b = stationById.get(n.toId); return plainStage(n.toId, b?.label ?? n.to, b?.kind ?? "agent", byId.get(n.toId), null); });
     topRoutes(s, stage.routes, stage.label);
+    noteFailures(s.kind === "parallel" ? joinOf(s) ?? s.id : s.id, stage.label);
     // A stage with one way on and no condition just goes there.
     if (stage.routes.length === 1 && stage.routes[0].when.split(" or ").includes("otherwise")) stage.routes[0].when = "";
     return stage;
@@ -276,6 +311,9 @@ function buildOutline(flow: Graph, stations: FlowStations, segmentWords: Segment
   // Off the path, in the order work first reaches them from the stages above, each said with where it comes from.
   const asideById = new Map(aside.map((x) => [x.id, x]));
   const ordered: OutlineStage[] = [];
+  // What the start itself chooses between: a way in no stage of the path leads to.
+  const starts = new Set(flow.nodes.filter((n) => n.type === "start").map((n) => n.id));
+  const waysIn = flow.edges.filter((e) => starts.has(e.from) && (e.condition || e.label) && asideById.has(segmentTopOf(e.to)));
   const queue = [...stages];
   const flat = (ss: OutlineStage[]): OutlineStage[] => ss.flatMap((x) => [x, ...flat(x.inner)]);
   const order = new Map<string, number>();
@@ -294,11 +332,29 @@ function buildOutline(flow: Graph, stations: FlowStations, segmentWords: Segment
       }
     }
   }
-  for (const x of aside) if (!ordered.includes(x)) ordered.push(x);
+  const ways: FlowOutline["ways"] = [];
+  for (const e of waysIn) {
+    const first = asideById.get(segmentTopOf(e.to))!;
+    if (ordered.includes(first)) continue;
+    const way = [first];
+    for (let i = 0; i < way.length; i++) for (const x of flat([way[i]])) for (const r of x.routes) {
+      const to = asideById.get(r.toId);
+      if (!to || ordered.includes(to)) continue;
+      if (!to.from.includes(x.label)) to.from.push(x.label);
+      if (!way.includes(to)) way.push(to);
+    }
+    // Its first stage is where it starts, so nothing leads there but its own ways back.
+    first.from = [];
+    way.forEach((x, i) => flat([x]).forEach((y) => { order.set(y.id, order.get(y.id) ?? stages.length * 100 + i); }));
+    ways.push({ when: plainWhen(edgeWords(e) ?? ""), stages: way });
+  }
+  const inWay = new Set(ways.flatMap((w) => w.stages));
+  for (const x of aside) if (!ordered.includes(x) && !inWay.has(x)) ordered.push(x);
+  const all = [...stages, ...ordered, ...inWay];
 
   // A route goes back when it leads to a stage of the main path at or before where work stands as it leaves (for a stage
   // off the path, the main stage that led to it), or to the builder. A detour into another stage off the path is no way back.
-  for (const top of [...stages, ...ordered]) for (const x of flat([top])) {
+  for (const top of all) for (const x of flat([top])) {
     const here = order.get(x.id) ?? reachedAt.get(top.id) ?? Infinity;
     for (const r of x.routes) {
       const there = order.get(r.toId) ?? order.get(segmentTopOf(r.toId));
@@ -306,16 +362,30 @@ function buildOutline(flow: Graph, stations: FlowStations, segmentWords: Segment
       r.when = plainWhen(r.when);
     }
   }
-  dropSharedSections(flat([...stages, ...ordered]));
+  // Another way in reads as the main path does: its own passing stages first, in order, then the stages that hand work
+  // back to them. The one route on from a stage of it is said by the next stage's "from".
+  for (const w of ways) {
+    const path = [w.stages[0]];
+    for (;;) {
+      const at = path[path.length - 1];
+      const on = at.routes.filter((r) => !r.back);
+      const next = on.length === 1 ? w.stages.find((x) => x.id === on[0].toId) : undefined;
+      if (!next || path.includes(next)) break;
+      at.routes = at.routes.filter((r) => r !== on[0]);
+      path.push(next);
+    }
+    w.stages = [...path, ...w.stages.filter((x) => !path.includes(x))];
+  }
+  dropSharedSections(flat(all));
 
   if (endLabel) ends.delete(endLabel);
   for (const e of ends.values()) e.when = e.when.filter((w) => !OUTCOME_KEYS.has(w.toLowerCase()));
   // The ends in the order a reader meets the stages that reach them.
   const seenAt = new Map<string, number>();
-  flat([...stages, ...ordered]).forEach((x, i) => { if (!seenAt.has(x.label)) seenAt.set(x.label, i); });
+  flat(all).forEach((x, i) => { if (!seenAt.has(x.label)) seenAt.set(x.label, i); });
   const firstFrom = (e: OutlineEnd) => Math.min(...e.from.map((f) => seenAt.get(f) ?? Infinity));
   for (const e of ends.values()) e.from.sort((a, b) => (seenAt.get(a) ?? Infinity) - (seenAt.get(b) ?? Infinity));
-  return { stages, aside: ordered, end: endLabel, ends: [...ends.values()].sort((a, b) => firstFrom(a) - firstFrom(b)), rules: rulesOf([...stages, ...ordered], detail) };
+  return { stages, aside: ordered, ways, end: endLabel, ends: [...ends.values()].sort((a, b) => firstFrom(a) - firstFrom(b)), rules: rulesOf(all, detail) };
 }
 
 /**
@@ -371,7 +441,7 @@ function describe(node: FlowNodeIn | undefined, d: StationDetail, shared: Readon
   if (!node) return null;
   if (node.type === "human") return node.asks_if ? `Asks a person when ${tidy(String(node.asks_if))}` : null;
   if (node.type === "command") return scriptComment(d.script);
-  return firstPlainSentence(d.prompt ?? null, shared);
+  return jobSentence(d.prompt ?? null, shared);
 }
 
 /** A person card's options from its labelled edges (`[S] Ship it :: Merge the change into main`). */
@@ -394,6 +464,7 @@ function plainWhen(when: string): string {
     .replace(/\b\w+\.json\.(\w+)/g, "$1")
     .replace(/\boutcome\s*=\s*success\s+and\s+/gi, "")
     .replace(/\boutcome\s*=\s*failure\b/gi, "it fails")
+    .replace(/\s*(>=|<=|>|<)\s*/g, (_, op: string) => ` ${{ ">=": "at least", "<=": "at most", ">": "above", "<": "below" }[op]} `)
     .replace(/([\w.]+)\s*!=\s*([\w.]+)/g, (_, a: string, b: string) => `${a.split(".").pop()!.replace(/_/g, " ")} is not ${b}`)
     .replace(/([\w.]+)\s*=\s*([\w.]+)/g, (_, a: string, b: string) => `${a.split(".").pop()!.replace(/_/g, " ")} is ${b}`)
     .replace(/\b(\w+) \1\b/g, "$1");
@@ -421,18 +492,20 @@ function dropSharedSections(all: OutlineStage[]) {
   }
 }
 
-/** A script's first comment block, joined across its wrapped lines, as its first sentence, without references to docs. */
+/** What a script's opening comment says it does: its first sentence, joined across wrapped lines, without the references
+ *  and the "The ship station:" that only name it. Null when that sentence is about files and values, not words. */
 export function scriptComment(script: string | undefined): string | null {
   const block: string[] = [];
   for (const line of (script ?? "").split("\n")) {
-    const m = line.match(/^\s*#(?!!)\s?(.*)$/);
-    if (m && m[1].trim()) { block.push(m[1].trim()); continue; }
+    const m = line.match(/^\s*#(?!!)(\s*)(.*)$/);
+    // A list under the sentence (indented, or bulleted) is no part of it.
+    if (m && m[2].trim() && !(block.length && (m[1].length > 2 || /^[-*]\s/.test(m[2])))) { block.push(m[2].trim()); continue; }
     if (block.length) break;
   }
-  const text = block.join(" ").replace(/\s*\((?:[^()]*\.md\b[^()]*|[A-Z]{1,4}\d+[a-z]?)\)/g, "").replace(/\s+/g, " ").trim();
-  if (text.length < 12) return null;
-  const first = text.match(/^.*?[.!?](?=\s|$)/)?.[0] ?? text;
-  return tidy(first);
+  const text = tidy(block.join(" ").replace(/\s*\((?:[^()]*(?:\$|\.(?:md|cast|ts|sh|json)\b)[^()]*|[A-Z]{1,4}\d+[a-z]?)\)/g, ""));
+  const first = (text.match(/^.*?[.!?](?=\s|$)/)?.[0] ?? text).replace(/^The [\w' -]{2,30}? (?:station|step)(?:'s check)?(?:, [^:]{0,60})?: /, "");
+  if (first.length < 12 || RAW.test(first) || CODE.test(first)) return null;
+  return first.charAt(0).toUpperCase() + first.slice(1);
 }
 
 /** Prose of a prompt, without code fences: what a reader's sentences come from. */
@@ -453,6 +526,8 @@ const NONE: ReadonlySet<string> = new Set();
 
 /** Text that is code, not words: a shell line, a JSON shape, a run's value, a file path. */
 const CODE = /&&|\|\||[{}]|\$\w+\.\w|\bjson\s*\{|(?:^|\s)\.?\.?\/[\w.-]+|\b[\w-]+\/[\w.-]+\/[\w./-]+|\b\w+\.(?:md|ts|sh|json|cast)\b/;
+/** What no sentence on the page holds: a run's variable, a result file, an operator, a name from the code. */
+const RAW = /\$\w|\.json\b|[<>={}]|\b[a-z]+_\w+/;
 const YOU = /\b(you|your|yours|yourself)\b/i;
 /** Verbs a prompt opens with ("You decide", "You own") that keep their meaning said of the stage. */
 const IRREGULAR: Record<string, string> = { are: "", have: "has", do: "does", can: "can", may: "may", must: "must", will: "will", should: "should", go: "goes" };
@@ -502,6 +577,49 @@ export function firstPlainSentence(text: string | null | undefined, shared: Read
   const read = said.map((s) => (ofStage ? thirdPerson(tidy(s)) : tidy(s)));
   // A sentence that still talks to the session ("The run is waiting on you") reads wrong on a page about the flow.
   const pick = read.find((s) => s.length >= 24 && !YOU.test(s) && !/\$\w/.test(s)) ?? read.find((s) => !/\$\w/.test(s) && s.length >= 24);
+  return pick ? clip(pick, 600) : null;
+}
+
+/** An order a prompt opens a sentence with ("Bring this checkout up to date"): what the stage does, said as it is. */
+const ORDER = /^(add|answer|ask|bring|build|check|compare|confirm|decide|deploy|draft|find|fix|judge|land|make|merge|post|publish|push|rebase|record|resolve|review|run|send|show|take|test|turn|update|verify|watch|write)\s/i;
+/** What a session is given or shown is not what it does. */
+const GIVEN = /^You\s+(?:only\s+)?(?:receive|see|get|have|know|can|may|must|should|will|need|are given)\b/i;
+
+/**
+ * The sentence of a prompt's opening that says what its stage does, said of the stage: what "you" do, "Your job is to",
+ * or what "Your verdict decides"; else an order, or the question it answers; else who it is. Null when none does: a
+ * sentence about the inputs or the reader would read as the stage's job.
+ */
+export function jobSentence(text: string | null | undefined, shared: ReadonlySet<string> = NONE): string | null {
+  if (!text || text.startsWith("@")) return null;
+  const said = sentences(text.split(/^##\s/m)[0]).slice(0, 8)
+    .filter((s) => !shared.has(s) && !s.endsWith(":") && !s.includes("``"))
+    // The run's own task is "the task"; a title or an id beside words that already name it goes.
+    .map((s) => tidy(s.replace(/\btask \$task_id(?::\s*\$task_title)?/g, "the task").replace(/\s*\(\$[\w.]+\)/g, "")))
+    .filter((s) => !RAW.test(s) && !CODE.test(s));
+  const whole = (s: string) => /[.!?]$/.test(s);
+  const up = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+  const own = (s: string) => s.replace(/\byour\b/g, "its").replace(/\byourself\b/g, "itself");
+  const does = (s: string): string | null => {
+    if (!whole(s) || GIVEN.test(s)) return null;
+    const job = s.match(/^Your job is to (.+)$/);
+    if (job) return up(own(job[1]));
+    const doing = s.match(/^You are (?:now )?(\w+ing\b.+)$/);
+    if (doing) return up(own(doing[1]));
+    if (/^Your \w+ (?!is\b|was\b|has\b)\w+s\b/.test(s)) return own(s.replace(/^Your/, "Its"));
+    return /^You\s+(?!are\b)/.test(s) ? thirdPerson(s) : null;
+  };
+  // The question itself, without what leads into it ("before it starts, check one thing: has anything settled it?").
+  const asks = (s: string): string | null => {
+    const q = s.match(/(?:^|: )((?:are|did|does|has|have|how|is|what|which|would) [^:]+\?)$/i)?.[1];
+    return q && (s.startsWith(q) || !/\bit\b/.test(q)) ? up(q) : null;
+  };
+  const role = (s: string) => (/^You are (the|a|an) /i.test(s) && !/ station of /.test(s) ? thirdPerson(s) : null);
+  const plain = (s: string | null): s is string => !!s && s.length >= 24 && !YOU.test(s);
+  const pick = said.map(does).find(plain)
+    ?? said.filter((s) => whole(s) && ORDER.test(s)).map(own).find(plain)
+    ?? said.map(asks).find(plain)
+    ?? said.map(role).find(plain);
   return pick ? clip(pick, 600) : null;
 }
 

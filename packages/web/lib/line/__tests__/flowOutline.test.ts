@@ -2,9 +2,11 @@
 // .cast beside its JSON, regenerated with fixtures/flowOutline/gen.ts, so the graph shapes are the parser's.
 import { describe, expect, test } from "bun:test";
 import { stationsOfNodes } from "../flowStations";
-import { firstPlainSentence, flowOutline, scriptComment, sections, thirdPerson } from "../flowOutline";
+import { firstPlainSentence, flowOutline, jobSentence, scriptComment, sections, thirdPerson } from "../flowOutline";
 import { flowDiagram } from "../flowDiagram";
 import { SHIPPED_FLOWS } from "../shippedFlows.generated";
+import { STATIONS, TEXTS } from "../shippedFlowStations.generated";
+import { segmentTopOf } from "@codecast/shared/contracts/flowPool";
 import change from "./fixtures/flowOutline/change.json";
 import queue from "./fixtures/flowOutline/queue.json";
 import loop from "./fixtures/flowOutline/loop.json";
@@ -25,8 +27,73 @@ describe("flowOutline", () => {
     expect(line.end).not.toBeNull();
   });
 
+  // The words as the page loads them: the shipped snapshot, its texts unpacked.
+  const TEXT = ["prompt", "guide", "script", "system", "doc"];
+  const shippedOutline = (f: any) => flowOutline(f, Object.fromEntries(Object.entries(STATIONS[f.slug] ?? {}).map(([id, d]) => [id, Object.fromEntries(Object.entries(d).map(([k, v]) => [k, TEXT.includes(k) ? TEXTS[v as number] : v]))])) as any);
+  const flat = (ss: any[]): any[] => ss.flatMap((s) => [s, ...flat(s.inner)]);
+  const everyStage = (o: ReturnType<typeof flowOutline>) => flat([...o.stages, ...o.aside, ...o.ways.flatMap((w) => w.stages)]);
+
+  test("no shipped flow puts a variable, a result file or an operator on the page", () => {
+    const raw: string[] = [];
+    for (const f of SHIPPED_FLOWS) {
+      const o = shippedOutline(f);
+      const said = [...everyStage(o).flatMap((s) => [s.does, ...s.routes.map((r: any) => r.when)]), ...o.ends.flatMap((e) => [e.label, ...e.when]), ...o.ways.map((w) => w.when)];
+      for (const x of said) if (x && /\$\w|\.json\b|\.cast\b|[<>={}]/.test(x)) raw.push(`${f.slug}: ${x}`);
+    }
+    expect(raw).toEqual([]);
+  });
+
+  test("every way a shipped flow ends is on its page, a failure sent to its passing end included", () => {
+    const missing: string[] = [];
+    for (const f of SHIPPED_FLOWS as any[]) {
+      const o = shippedOutline(f);
+      const label = (id: string) => f.nodes.find((n: any) => n.id === id)?.label;
+      const names = new Set([o.end, ...o.ends.map((e) => e.label)]);
+      for (const e of f.edges) {
+        const to = f.nodes.find((n: any) => n.id === e.to);
+        if (to?.type !== "exit" || to.segment_exit) continue;
+        const from = segmentTopOf(e.from);
+        // A station that only ends the run (Park) is said by its own name.
+        const own = f.edges.filter((x: any) => segmentTopOf(x.from) === from).every((x: any) => f.nodes.find((n: any) => n.id === segmentTopOf(x.to))?.type === "exit");
+        if (!names.has(to.label) && !(own && names.has(label(from)))) missing.push(`${f.slug}: ${e.from} -> ${to.label}`);
+      }
+      if (f.slug === "line" || f.slug === "prototype") expect(o.ends.find((e) => e.label === "Not merged")).toMatchObject({ stop: true, from: ["Ship"] });
+    }
+    expect(missing).toEqual([]);
+  });
+
+  test("a way the start itself chooses is read on its own, each stage said with what leads there", () => {
+    const o = shippedOutline(SHIPPED_FLOWS.find((f) => f.slug === "change"));
+    expect(o.ways.map((w) => w.when)).toEqual(["straight to main"]);
+    expect(o.ways[0].stages.filter((s) => s.label === "Fix findings").map((s) => s.from)).toEqual([["Check"], ["Review"]]);
+    for (const s of o.ways[0].stages.slice(1)) expect(s.from).not.toEqual([]);
+    // Its passing stages come first, in order, and name only the routes that leave them.
+    expect(o.ways[0].stages.slice(0, 4).map((s) => s.label)).toEqual(["Check", "Review", "Land", "Deploy"]);
+    expect(o.ways[0].stages[1].routes.map((r) => r.when)).toEqual(["changes asked"]);
+    expect(o.aside.map((s) => s.label)).not.toContain("Land");
+  });
+
+  test("a fan-out's branch that goes on the same way whether it passes or fails names no route", () => {
+    const checks = shippedOutline(SHIPPED_FLOWS.find((f) => f.slug === "personal")).stages.find((s) => s.label === "Check and review")!;
+    expect(checks.inner.flatMap((s) => s.routes)).toEqual([]);
+  });
+
+  test("a stage says its job, or nothing: never what it is given or who reads it", () => {
+    expect(jobSentence("Implement task $task_id: $task_title\n\nYou are building the one change that makes the failing check pass. The person who decides on it sees the proof.")).toBe("Building the one change that makes the failing check pass.");
+    expect(jobSentence("You turn task $task_id into acceptance criteria. The reviewer sees only the title.")).toBe("Turns the task into acceptance criteria.");
+    expect(jobSentence("You are the Find check station of a ship flow for task $task_id: $task_title. Your job is to find the check that must pass. You only find it: do not run it.")).toBe("Find the check that must pass.");
+    expect(jobSentence("You are the reviewer for task $task_id: $task_title\n\nYour verdict decides whether this branch ships. You receive only the branch.")).toBe("Its verdict decides whether this branch ships.");
+    expect(jobSentence("A build is expensive, so check one thing: has anything settled the problem?")).toBe("Has anything settled the problem?");
+    expect(jobSentence("The change has just landed on main. The deploy is what the docs say it is.")).toBeNull();
+  });
+
+  test("a script's comment that is about files, or runs into a list, says no more than its words", () => {
+    expect(scriptComment("# The eval station (LE8): the command writes $run_dir/reps.json for the card.")).toBeNull();
+    expect(scriptComment("# The Land station (personal.cast): pushes the commit, records it as the merge ($run_dir/merge.json), and stops.\n#   next  ship")).toBe("Pushes the commit, records it as the merge, and stops.");
+  });
+
   test("a script's comment is its whole first sentence, without references to docs", () => {
-    expect(scriptComment("# The rebase station (the-line.md L12): a card waits hours for its answer and\n# main moves on meanwhile. More.\nbun x")).toBe("The rebase station: a card waits hours for its answer and main moves on meanwhile.");
+    expect(scriptComment("# The rebase station (the-line.md L12): a card waits hours for its answer and\n# main moves on meanwhile. More.\nbun x")).toBe("A card waits hours for its answer and main moves on meanwhile.");
     expect(scriptComment("# The proof after the build (LE8): the reproduction passes now.")).toBe("The proof after the build: the reproduction passes now.");
   });
 
