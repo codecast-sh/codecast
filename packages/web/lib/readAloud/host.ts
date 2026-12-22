@@ -4,7 +4,7 @@
 // (@codecast/shared/contracts/readAloudPlayer).
 import { api } from "@codecast/convex/convex/_generated/api";
 import type { SpeakChunkResult } from "@codecast/shared/contracts/readAloud";
-import type { ReadAloudHost, type ReadAloudPlayback } from "@codecast/shared/contracts/readAloudPlayer";
+import type { ReadAloudHost, ReadAloudPlayback } from "@codecast/shared/contracts/readAloudPlayer";
 
 export type ConvexAction = { action: (fn: any, args: any) => Promise<any> };
 
