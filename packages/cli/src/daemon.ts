@@ -450,7 +450,7 @@ import { setBackgroundSessions, setGovernorBackground, holdForDelivery, isDelive
 import { BOOT_LOAD_RATIO_CAUTIOUS, bootPacingAfter, planBootPacing, type BootPacingPlan, type BootPacingTier } from "./bootPacing.js";
 import { followsCredentialStore, orcaPaneKeyOf, terminalProgramOf, terminalProgramOnTty, tmuxEnvNamesSession, tmuxSessionEnvUpdates, withoutSessionIds } from "./processEnv.js";
 import { latestJsonlPermissionModeFromFile, resumeEffortFlagFromFile, resumeModelFlagFromFile } from "./resumeCommand.js";
-import { CLAUDE_ONBOARDING_HOLD_REASON, isClaudeOnboardingScreen, noteOnboardingRelaunch, ONBOARDING_PANE_ERROR, backgroundAgentPanelOnPane, CLAUDE_COMPOSER_SCROLLED_ABOVE, CLAUDE_COMPOSER_SCROLLED_BELOW, CLAUDE_OVERPAINTED_RULE, CLAUDE_TURN_STATUS_LINE, CODEX_RESUMING_LINE, composerScrolledPastCaret, composerTextStart, GLYPHLESS_PROMPT_CLIENTS, GROK_TRUST_PANE_CAPTURE_LINES, classifyGlyphlessClientPaneState, classifyLivePaneFor, classifyTmuxLiveState, claudeTurnRunningOnPane, glyphlessPromptPattern, isClaudeBypassWarning, isClaudeIdleResumeDialog, isClaudeRewindDialog, isIdleResumeOptionRow, isAgentLoginScreen, isCodexTrustDialog, isCodexUpdateDialog, isCursorTrustDialog, isGrokTrustDialog, isResumeCwdPicker, livenessFromTmuxState, paneReconcileObservation, usesPaneStatusReconcile, type TmuxLiveState, agentAtLoginScreen } from "./tmuxPaneState.js";
+import { CLAUDE_ONBOARDING_HOLD_REASON, isClaudeOnboardingScreen, noteOnboardingRelaunch, ONBOARDING_PANE_ERROR, backgroundAgentPanelOnPane, CLAUDE_COMPOSER_SCROLLED_ABOVE, CLAUDE_COMPOSER_SCROLLED_BELOW, composerScrolledPastCaret, composerTextStart, extractTmuxLiveRegion, GLYPHLESS_PROMPT_CLIENTS, GROK_TRUST_PANE_CAPTURE_LINES, classifyGlyphlessClientPaneState, classifyLivePaneFor, classifyTmuxLiveState, claudeTurnRunningOnPane, glyphlessPromptPattern, isClaudeBypassWarning, isClaudeIdleResumeDialog, isClaudeRewindDialog, isIdleResumeOptionRow, isAgentLoginScreen, isCodexTrustDialog, isCodexUpdateDialog, isCursorTrustDialog, isGrokTrustDialog, isResumeCwdPicker, livenessFromTmuxState, paneReconcileObservation, usesPaneStatusReconcile, type TmuxLiveState, agentAtLoginScreen } from "./tmuxPaneState.js";
 import {
   fetchExport,
   hasResumableMessages,
@@ -15941,7 +15941,7 @@ async function findTmuxPaneForTty(tty: string, candidates: string[] = []): Promi
   return null;
 }
 
-import { autoDenyDeadline, COMPOSER_CARET_ROW, extractAssistantProseAbovePrompt, isAskUserQuestionMenu, isComposerRow, isMenuFooterRow, isTitledRule, limitDialogOnPane, liveSelectRows, parseInteractivePrompt, parseSelectDialog, resolveInteractiveQuestions, spendLimitDialogBanner, usageLimitMenuBanner, type InteractivePrompt } from "./interactivePrompt.js";
+import { autoDenyDeadline, extractAssistantProseAbovePrompt, isAskUserQuestionMenu, isComposerRow, limitDialogOnPane, liveSelectRows, parseInteractivePrompt, parseSelectDialog, resolveInteractiveQuestions, spendLimitDialogBanner, usageLimitMenuBanner, type InteractivePrompt } from "./interactivePrompt.js";
 export { autoDenyDeadline, extractAssistantProseAbovePrompt, limitDialogOnPane, menuFooterBelowOptions, parseInteractivePrompt, parseSelectDialog, spendLimitDialogBanner, usageLimitMenuBanner } from "./interactivePrompt.js";
 
 // A real AskUserQuestion's full tool_input (every question, header, option label AND
@@ -16644,95 +16644,6 @@ export function composerHoldsSplitPaste(composer: string, payload: string): bool
     at = found + needle.length;
   }
   return true;
-}
-
-// The Claude Code TUI renders its live UI (input box, or modal that replaces it) at the
-// very bottom of the pane, bracketed by box-drawing separator runs. Everything above
-// those separators is transcript — immutable history rendered as text — and must not
-// influence inject decisions. Extracting the live region first means scrollback can
-// never produce a false positive (the original bug: stale "Interrupted · What should
-// Claude do instead?" transcript matched forever).
-export function extractTmuxLiveRegion(paneContent: string): string {
-  const lines = paneContent.replace(/\s+$/, "").split("\n");
-  const TAIL = 25;
-  const tail = lines.slice(-TAIL);
-  const codexPrompt = tail.map((line) => /^\s*›(?:\s|$)/.test(line)).lastIndexOf(true);
-  if (codexPrompt >= 0) {
-    // Full-screen Codex (0.169) pins the composer to the bottom, a screen below this line.
-    const above = lines.slice(0, lines.length - tail.length + codexPrompt).filter((line) => line.trim()).at(-1);
-    if (above && CODEX_RESUMING_LINE.test(above)) return [above, ...tail.slice(codexPrompt)].join("\n");
-    const beforePrompt = tail.slice(0, codexPrompt);
-    const queue = beforePrompt.map((line) => /^\s*• Messages to be submitted after next tool call \(press esc to interrupt and send immediately\)\s*$/.test(line)).lastIndexOf(true);
-    if (queue >= 0 && beforePrompt.slice(queue + 1).every((line) => !line.trim() || /^\s{2,}\S/.test(line))) {
-      return tail.slice(queue).join("\n");
-    }
-    const working = beforePrompt.map((line) => /^\s*• .+\([^\n]*esc to interrupt\)\s*$/.test(line)).lastIndexOf(true);
-    if (working >= 0 && beforePrompt.slice(working + 1).every((line) => !line.trim())) {
-      return tail.slice(working).join("\n");
-    }
-  }
-  const isSep = (line: string) => /^[─━]{20,}\s*$/.test(line) || isTitledRule(line) || CLAUDE_OVERPAINTED_RULE.test(line);
-  const sepIdx: number[] = [];
-  for (let i = 0; i < tail.length; i++) {
-    if (isSep(tail[i])) sepIdx.push(i);
-  }
-  // A composer box taller than the tail leaves only its bottom rule in it: a
-  // long typed draft renders in full, where a paste collapses to one chip line.
-  // The pane then read "unknown" with no ❯ in view, and every later message
-  // held until a person pressed Enter (jx76rqh, 2026-10-05). When nothing under
-  // that lone rule is a dialog and the nearest rule above it opens onto the
-  // composer caret, the box runs from there.
-  let rows = tail;
-  let boxTop = sepIdx.length >= 2 ? sepIdx[sepIdx.length - 2] : -1;
-  if (sepIdx.length === 1) {
-    const below = tail.slice(sepIdx[0] + 1);
-    if (!below.some((line) => /[❯›]/.test(line) || isMenuFooterRow(line))) {
-      const bottom = lines.length - tail.length + sepIdx[0];
-      for (let i = bottom - 1; i >= 0; i--) {
-        if (!isSep(lines[i])) continue;
-        // A composer scrolled past its ❯ row opens onto the end of its draft,
-        // not the caret; its own top rule names it.
-        if (COMPOSER_CARET_ROW.test(lines[i + 1] ?? "") || CLAUDE_COMPOSER_SCROLLED_ABOVE.test(lines[i])) { rows = lines; boxTop = i; }
-        break;
-      }
-    }
-  }
-  if (boxTop >= 0) {
-    // Input box: take the box body AND everything below the box (the footer).
-    // The footer is where Claude Code renders "esc to interrupt" while it is
-    // generating — and the input box (❯) stays visible the whole time for
-    // type-ahead. Slicing to `bot` (box body only) hid that marker, so a busy
-    // agent showing its input box was misclassified "idle" and we pasted into
-    // it; the queued text never submitted, never acked, and retried forever.
-    // Nothing but the live footer renders below the box, so this can't pull in
-    // scrollback (the reason the region is narrowed in the first place).
-    const top = boxTop;
-    // Claude Code v2.1.270 stopped printing "esc to interrupt" in that footer.
-    // The running turn's only marker is now its own status line, rendered
-    // above the box ("✶ Perambulating… (50s · ↓ 161 tokens)"). Carry that line
-    // in from anywhere below the newest transcript item (⏺): Claude Code renders
-    // queued messages, a "⎿ Tip:" line and notices like "✔ Update installed"
-    // between the two, and reading only the nearest line classified a busy pane
-    // idle, which licensed a second write of a message the agent had queued
-    // (2026-09-29, jx74ek4). It cannot be scrollback: the finished form reads
-    // differently, and everything above the newest ⏺ is left out.
-    let status: string[] = [];
-    for (let i = top - 1; i >= 0 && !/^⏺/.test(rows[i]); i--) {
-      if (CLAUDE_TURN_STATUS_LINE.test(rows[i])) { status = [rows[i]]; break; }
-    }
-    // The box's top rule stays in the region: it is how the classifier tells
-    // the composer row ("❯ 5) …", a typed draft) from a dialog's cursor row
-    // (isComposerRow).
-    return [...status, ...rows.slice(top)].join("\n");
-  }
-  if (sepIdx.length === 1) {
-    // Modal or busy indicator: one separator, content lives below it. The
-    // rule stays in, as for a box (isComposerRow).
-    return tail.slice(sepIdx[0]).join("\n");
-  }
-  // No separators visible — could be spinner-only or unusual UI. Use a tight tail
-  // (5 lines) so transcript text from older turns can't reach the classifier.
-  return tail.slice(-5).join("\n");
 }
 
 // Every tmux launch types `env -u CLAUDECODE … <agent> …` into a fresh shell,
