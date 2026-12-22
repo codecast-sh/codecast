@@ -2350,7 +2350,8 @@ export async function applyTaskUpdate(
     if (wall && "run_at" in patch) patch.run_at = wall.run_at;
   }
 
-  assertWatchFits({ ...task, ...patch });
+  const edited = { ...task, ...patch };
+  if (edited.watch) assertWatchFits(edited, !!(await hostedHomeStamp(ctx, edited.originating_conversation_id)));
   // Which editable fields actually differ. The display_* resets ride along
   // with a prompt change but aren't edits themselves, so they never appear in
   // the audit line. event_filter is the one object field — compare by value.

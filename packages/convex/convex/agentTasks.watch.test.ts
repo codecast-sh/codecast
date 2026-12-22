@@ -5,6 +5,7 @@ import { hashToken } from "./apiTokens";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
 import { insertTask } from "./lib/triggerInsert";
+import { cancelTasksBoundToConversation, reactivateTasksCanceledOnKill } from "./lib/agentTaskRows";
 
 const auth = { api_token: "watch-test" };
 const minute = 60_000;
@@ -169,3 +170,52 @@ for (const kind of ["retry", "limit", "recheck", "resume"] as const) {
     }
   });
 }
+
+async function withHome(agent_type: "codecast" | "claude_code") {
+  const f = await fixture();
+  const home = await f.t.run((ctx) => ctx.db.insert("conversations", {
+    user_id: f.owner, agent_type, session_id: "watch-home", status: "active",
+    started_at: Date.now(), updated_at: Date.now(), message_count: 1, is_private: false,
+  }));
+  return { ...f, home };
+}
+
+for (const stop of ["pause", "kill"] as const) {
+  test(`${stop} closes the alert and a later outage after restart alerts once`, async () => {
+    const { t, args, owner, home, sweep, notices, row } = await withHome("claude_code");
+    await t.mutation(api.agentTasks.updateTask, { ...args, originating_conversation_id: home });
+    await sweep();
+    const [first] = await notices();
+    expect(first.read).toBe(false);
+    if (stop === "pause") await t.mutation(api.agentTasks.pauseTask, args);
+    else expect(await t.run((ctx) => cancelTasksBoundToConversation(ctx, owner, home))).toBe(1);
+    expect((await row())?.watch_alert_id).toBeUndefined();
+    expect((await notices())[0].read).toBe(true);
+    try {
+      setSystemTime(Date.now() + 7 * 86_400_000);
+      if (stop === "pause") await t.mutation(api.agentTasks.resumeTask, args);
+      else expect(await t.run((ctx) => reactivateTasksCanceledOnKill(ctx, owner, home))).toBe(1);
+      await sweep();
+      expect(await notices()).toHaveLength(1);
+      setSystemTime(Date.now() + 60 * minute);
+      await sweep();
+      await sweep();
+      expect(await notices()).toHaveLength(2);
+      expect((await notices()).filter((n) => !n.read)).toHaveLength(1);
+    } finally {
+      setSystemTime();
+    }
+  });
+}
+
+test("a watch cannot be created on, moved to or enabled on a hosted session", async () => {
+  const { t, args, owner, home, row } = await withHome("codecast");
+  const hosted = { originating_conversation_id: home, interval_ms: 86_400_000 };
+  await expect(t.run((ctx) => insertTask(ctx, owner, { ...watch, ...hosted, display_summary: watch.title }))).rejects.toThrow(/hosted session/);
+  await expect(t.mutation(api.agentTasks.updateTask, { ...args, ...hosted })).rejects.toThrow(/hosted session/);
+  expect((await row())?.originating_conversation_id).toBeUndefined();
+  await t.mutation(api.agentTasks.updateTask, { ...args, ...hosted, watch: false });
+  await expect(t.mutation(api.agentTasks.updateTask, { ...args, watch: true })).rejects.toThrow(/hosted session/);
+  await t.mutation(api.agentTasks.updateTask, { ...args, originating_conversation_id: null, watch: true });
+  expect((await row())?.watch).toBe(true);
+});
