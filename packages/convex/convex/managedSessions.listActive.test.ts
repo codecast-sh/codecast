@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { makeFakeDb } from "./testDb";
-import { DETAILED_ROWS, LISTED_ROWS, performListActiveSessions } from "./managedSessionsList";
+import { DETAILED_ROWS, NAMED_ROWS, performListActiveSessions } from "./managedSessionsList";
 
 // The /sessions page is the PROCESS/TMUX view, not the inbox. It used to drop
 // every killed row, so killing a session from that page made it vanish
@@ -111,15 +111,16 @@ describe("listActiveSessions on an account with thousands of sessions", () => {
 
   test("parked rows cost one call each, and running ones come first", async () => {
     const { listed, calls } = await list([...many("hibernated", 5_000, "p"), ...many("working", 20, "w")]);
-    expect(listed).toHaveLength(LISTED_ROWS);
+    expect(listed).toHaveLength(5_020);
     expect(listed.filter((r: any) => r.agent_status === "working")).toHaveLength(20);
-    expect(listed.every((r: any) => r.conversation_title)).toBe(true);
-    expect(calls()).toBeLessThan(LISTED_ROWS + 100);
+    expect(listed.slice(0, 20).every((r: any) => r.agent_status === "working")).toBe(true);
+    expect(listed.filter((r: any) => r.conversation_title)).toHaveLength(NAMED_ROWS);
+    expect(calls()).toBeLessThan(NAMED_ROWS + 100);
   });
 
   test("thousands of running rows stay under the limit", async () => {
     const { listed, calls } = await list(many("working", 3_000, "w"));
-    expect(listed).toHaveLength(LISTED_ROWS);
-    expect(calls()).toBe(2 + LISTED_ROWS + 2 * DETAILED_ROWS);
+    expect(listed).toHaveLength(3_000);
+    expect(calls()).toBe(2 + NAMED_ROWS + 2 * DETAILED_ROWS);
   });
 });
