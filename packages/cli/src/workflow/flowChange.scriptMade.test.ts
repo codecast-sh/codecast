@@ -152,3 +152,29 @@ test("a line of another session's is not this session's because its call holds t
   put("web/Fence.tsx", `${MINE.replace("'a'", "'b'")}open(p).read()\n`, now);
   expect((await previewSessionChange(root, ME, null, { fetch: false })).paths).not.toContain("web/Fence.tsx");
 });
+
+// Someone else deleting a block shares its closing lines with any block the session adds: that is no undo.
+for (const known of [true, false]) test(`another commit that deleted an unrelated block${known ? "" : ", by nobody a transcript shows,"} leaves the session's own block its own`, async () => {
+  const theirs = "export function b() {\n  if (x) {\n    run();\n  } else {\n    stop();\n  }\n}\n";
+  const mine = "export function mine() {\n  if (y) {\n    go();\n  } else {\n    rest();\n  }\n}\n";
+  const commit = (at: number, text: string) => { put("f.ts", text, at); git(at, "add", "f.ts"); git(at, "commit", "-q", "-m", "f", "--", "f.ts"); };
+  commit(now - 50 * MIN, `export const a = 1;\n${theirs}`);
+  commit(now - 30 * MIN, "export const a = 1;\n");
+  put("f.ts", `export const a = 1;\n${mine}`, now - 40 * MIN);
+  transcript(ME, call("h1", "Bash", { command: `python3 - <<'EOF'\np='f.ts'; s=open(p).read()\ns+='''\n${mine}'''\nopen(p,'w').write(s)\nEOF` }, now - 40 * MIN, now - 40 * MIN + 500));
+  if (known) transcript(OTHER, call("d1", "Edit", { file_path: path.join(root, "f.ts"), old_string: theirs, new_string: "" }, now - 31 * MIN, now - 31 * MIN + 100));
+  expect((await previewSessionChange(root, ME, null, { fetch: false })).paths).toContain("f.ts");
+});
+
+test("an undo of a landed line is seen however short the line is", async () => {
+  const commit = (at: number, text: string) => { put("s.ts", text, at); git(at, "add", "s.ts"); git(at, "commit", "-q", "-m", "s", "--", "s.ts"); };
+  commit(now - 50 * MIN, "a: 1,\nb: 1,\n");
+  commit(now - 36 * MIN, "a: 2,\nb: 2,\n");
+  put("s.ts", "a: 1,\nb: 2,\n", now - 20 * MIN);
+  put("own.ts", "mine\n", now);
+  transcript(ME, [
+    ...call("h1", "Bash", { command: `python3 - <<'EOF'\np='s.ts'; s=open(p).read()\ns=s.replace("a: 1,","a: 2,").replace("b: 1,","b: 2,")\nopen(p,'w').write(s)\nEOF` }, now - 40 * MIN, now - 40 * MIN + 500),
+    ...call("w1", "Write", { file_path: path.join(root, "own.ts"), content: "mine\n" }, now, now),
+  ]);
+  expect((await previewSessionChange(root, ME, null, { fetch: false })).paths).toEqual(["own.ts"]);
+});
