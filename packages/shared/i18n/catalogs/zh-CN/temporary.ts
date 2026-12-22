@@ -40,6 +40,7 @@ export const temporaryZhCN: Record<string, string> = {
   "Kept: it made a commit, so it no longer expires.": "已保留：它提交了代码，因此不再过期。",
   "Kept: something outside it now points at it, so it no longer expires.": "已保留：外部内容现在引用了它，因此不再过期。",
   "Could not change this session": "无法更改此会话",
+  "This session's agent is still running, so it cannot be deleted yet": "此会话的智能体仍在运行，暂时无法删除",
   "Delete this session now?": "现在删除此会话？",
   "\"{title}\" is hidden at once and its messages are deleted in a day. Keep works until then.": "「{title}」会立即隐藏，其消息将在一天后删除。在此之前仍可保留。",
   "Nothing expired in the last day": "过去一天内没有过期的会话",

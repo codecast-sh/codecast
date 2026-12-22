@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { useInboxStore } from "../inboxStore";
+import { createOptionsFromStub, useInboxStore } from "../inboxStore";
 import { startedTemporary } from "../temporarySlice";
+import { settledDeleteNow } from "../temporaryDelete";
 import type { TemporaryRow } from "@codecast/shared/contracts/temporarySessions";
 
 // The controls of a temporary session in the store: each paints the draft in the same tick and rides dispatch to the side effect
@@ -74,6 +75,33 @@ describe("temporary sessions in the store", () => {
     expect((st().sessions[ID] as any).temporary_expired_at).toBeUndefined();
   });
 
+  it("Delete now answered busy (not thrown) puts the session back on its clock and says why", async () => {
+    useInboxStore.setState({ temporarySessions: { [ID]: row() } } as any);
+    answer = () => ({ status: "busy" });
+    await expect(settledDeleteNow(st(), ID)).rejects.toThrow(/still running/);
+    expect(st().temporarySessions[ID]).toMatchObject({ phase: "active", created_at: 1000 });
+    expect(st().temporarySessions[ID].delete_at).toBeUndefined();
+    expect((st().sessions[ID] as any).temporary_expired_at).toBeNull();
+    expect((st().conversations[ID] as any).temporary_expired_at).toBeNull();
+  });
+
+  it("Delete now answered permanent shows the notice of what kept it, not a countdown, and lifts the hiding", async () => {
+    useInboxStore.setState({ temporarySessions: { [ID]: row() } } as any);
+    answer = () => ({ status: "permanent", reason: "plan" });
+    await settledDeleteNow(st(), ID);
+    expect(st().temporarySessions[ID]).toMatchObject({ phase: "permanent", permanent_reason: "plan" });
+    expect(st().temporarySessions[ID].delete_at).toBeUndefined();
+    expect((st().sessions[ID] as any).temporary_expired_at).toBeNull();
+  });
+
+  it("Delete now answered expired leaves the paint as it is", async () => {
+    useInboxStore.setState({ temporarySessions: { [ID]: row() } } as any);
+    answer = () => ({ status: "expired", delete_at: 99 });
+    await settledDeleteNow(st(), ID);
+    expect(st().temporarySessions[ID].phase).toBe("expired");
+    expect((st().sessions[ID] as any).temporary_expired_at).toBeGreaterThan(0);
+  });
+
   it("dismissing the notice drops the row", async () => {
     useInboxStore.setState({ temporarySessions: { [ID]: row({ phase: "permanent", permanent_reason: "task" }) } } as any);
     const write = st().dismissTemporaryNotice(ID);
@@ -123,5 +151,44 @@ describe("temporary sessions in the store", () => {
     useInboxStore.setState({ sessions: { [ID]: { _id: ID } } } as any);
     st().setStubTemporary(ID, true);
     expect((st().sessions[ID] as any)._temporary).toBeUndefined();
+  });
+});
+
+describe("a temporary stub's create", () => {
+  const STUB = "tempstub1";
+  const stubWith = (fields: Record<string, unknown>) =>
+    useInboxStore.setState({ sessions: { [STUB]: { _id: STUB, agent_type: "claude_code", project_path: "/work/app", git_root: "/work/app", ...fields } } } as any);
+  const teamFields = (o: any) => ({ private: o.private, team: o.team, team_visibility: o.team_visibility });
+
+  it("is private and names no team, whatever sharing was picked (the folder rule would share it, and the mark would then be refused)", () => {
+    stubWith({ _temporary: true });
+    expect(teamFields(createOptionsFromStub(st(), STUB))).toEqual({ private: true, team: undefined, team_visibility: undefined });
+    stubWith({ _temporary: true, _visibility: "summary" });
+    expect(teamFields(createOptionsFromStub(st(), STUB))).toEqual({ private: true, team: undefined, team_visibility: undefined });
+    stubWith({ _temporary: true, _visibility: "full" });
+    expect(teamFields(createOptionsFromStub(st(), STUB))).toEqual({ private: true, team: undefined, team_visibility: undefined });
+    stubWith({ _temporary: true, _team: "team" });
+    expect(teamFields(createOptionsFromStub(st(), STUB))).toEqual({ private: true, team: undefined, team_visibility: undefined });
+  });
+
+  it("leaves an ordinary stub's picks as they were", () => {
+    stubWith({ _visibility: "summary" });
+    expect(teamFields(createOptionsFromStub(st(), STUB))).toEqual({ private: undefined, team: undefined, team_visibility: "summary" });
+    stubWith({ _team: "team" });
+    expect(teamFields(createOptionsFromStub(st(), STUB))).toEqual({ private: undefined, team: true, team_visibility: undefined });
+  });
+
+  it("a hosted agent's create ignores a Temporary flag left on the stub, and marks nothing", async () => {
+    const created: any[] = [];
+    const marked: string[] = [];
+    useInboxStore.setState({
+      sessions: { [STUB]: { _id: STUB, agent_type: "codecast", _temporary: true } },
+      createSession: async (o: any) => { created.push(o); return ID; },
+      markTemporary: async (id: string) => { marked.push(id); },
+    } as any);
+    await st().createSessionFromStub(STUB);
+    await tick();
+    expect(created).toHaveLength(1);
+    expect(marked).toEqual([]);
   });
 });

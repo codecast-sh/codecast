@@ -32,6 +32,7 @@ import { startHostedConversation } from '@codecast/web/lib/startHostedConversati
 import { sayIfStartUnlinked } from '@codecast/web/lib/priorityStartLink';
 import { StartLinkNotice } from './StartLinkNotice';
 import { NewSessionTemporaryRow } from './NewSessionTemporaryRow';
+import { startSharing } from './temporaryStart';
 import { markWhenCreated } from '@codecast/web/store/temporarySlice';
 import { watchSessionCreate } from './watchSessionCreate';
 import { shareKeyOf, sharesSummary } from '@/lib/startLinkShare';
@@ -355,7 +356,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
         ...launchStampsForCreate(),
         // Linked at creation (lib/compose) to its priority, plan and task, as on web.
         ...linkedCreateArgs(start ?? null, task ?? null),
-        ...(shareSummary ? { team_visibility: 'summary' as const } : {}),
+        ...startSharing(temporary, shareSummary),
       }), start, (message) => appAlert("Not on the priority", message));
       // Temporary switch on: the session is marked once its create has a real id (web: startedTemporary).
       return temporary ? markWhenCreated(store, made) : made;
@@ -673,7 +674,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
             </RNView>
           )}
 
-          {start?.priority && !hosted ? (
+          {start?.priority && !hosted && !temporary ? (
             <StartLinkNotice priority={start.priority} path={projectPath.trim()} shared={shareSummary} onShare={(on) => setSharePressedFor(on ? shareKeyOf(projectPath, deviceId) : null)} />
           ) : null}
 

@@ -7,6 +7,7 @@ import { Timer } from "lucide-react";
 import { toast } from "sonner";
 import { useInboxStore } from "../../store/inboxStore";
 import { isParkedDispatchError } from "../../store/mutativeMiddleware";
+import { settledDeleteNow } from "../../store/temporaryDelete";
 import { useT } from "../../hooks/useI18n";
 import { useTemporaryMark } from "../../hooks/useTemporarySessions";
 import { serverErrorText } from "../../lib/errorCause";
@@ -16,7 +17,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 
 const PILL = "inline-flex min-w-0 max-w-[220px] flex-shrink items-center gap-1 rounded-full bg-sol-bg-highlight px-2 py-0.5 text-meta leading-4 text-sol-yellow hover:text-sol-text";
 
-export function TemporaryPill({ conversationId, title, messages }: { conversationId: string; title: string; messages: number }) {
+export function TemporaryPill({ conversationId, title, messages, agentRunning }: { conversationId: string; title: string; messages: number; agentRunning?: boolean }) {
   const t = useT();
   const mark = useTemporaryMark(conversationId);
   const [reviewing, setReviewing] = useState(false);
@@ -39,9 +40,9 @@ export function TemporaryPill({ conversationId, title, messages }: { conversatio
       </DropdownMenu>
       {reviewing && (
         <SwitchReview
-          ledger={deleteTemporaryLedger(t, { title, messages })}
+          ledger={deleteTemporaryLedger(t, { title, messages, agentRunning })}
           onClose={() => setReviewing(false)}
-          onConfirm={() => { setReviewing(false); store().deleteTemporaryNow(conversationId).catch(fail); }}
+          onConfirm={() => { setReviewing(false); settledDeleteNow(store(), conversationId).catch(fail); }}
         />
       )}
     </>

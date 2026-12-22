@@ -150,3 +150,17 @@ test("a Team pick in a folder that no longer offers it stays visible", async () 
   await open();
   expect(rows()).toEqual(["private", "summary", "full", "team"]);
 });
+
+test("a temporary session shows Only you and takes no pick, whatever the folder or an earlier pick says", async () => {
+  destination = team("full");
+  await render();
+  await pick("summary");
+  expect(words()).toBe("Acme · Summary");
+  useInboxStore.setState({ sessions: { ...useInboxStore.getState().sessions, [STUB]: { ...row(), _temporary: true } } } as any);
+  await render();
+  expect(words()).toBe("Only you");
+  expect(state()).toBe("private");
+  expect(trigger()!.hasAttribute("disabled")).toBe(true);
+  await open();
+  expect(options()).toEqual([]);
+});

@@ -7,10 +7,11 @@ import { serverErrorText } from '@codecast/web/lib/errorCause';
 import { isConvexId } from '@codecast/web/lib/entityLinks';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { isParkedDispatchError } from '@codecast/web/store/mutativeMiddleware';
+import { settledDeleteNow } from '@codecast/web/store/temporaryDelete';
 import { appAlert } from '@/lib/popups';
 
 type Translate = ReturnType<typeof useI18n>['t'];
-type Store = Pick<ReturnType<typeof useInboxStore.getState>, 'keepTemporary' | 'deleteTemporaryNow' | 'markTemporary' | 'dismissTemporaryNotice'>;
+type Store = Pick<ReturnType<typeof useInboxStore.getState>, 'keepTemporary' | 'deleteTemporaryNow' | 'settleDeleteNow' | 'markTemporary' | 'dismissTemporaryNotice'>;
 
 const fail = (t: Translate) => (e: unknown) => {
   if (!isParkedDispatchError(e)) appAlert(t('Could not change this session'), serverErrorText(e));
@@ -35,7 +36,7 @@ export function confirmDeleteNow(t: Translate, id: string, title: string, store:
     t('"{title}" is hidden at once and its messages are deleted in a day. Keep works until then.', { title: title || t('Untitled session') }),
     [
       { text: t('Cancel'), style: 'cancel' },
-      { text: t('Delete now'), style: 'destructive', onPress: () => { void store.deleteTemporaryNow(id).catch(fail(t)); } },
+      { text: t('Delete now'), style: 'destructive', onPress: () => { void settledDeleteNow(store, id).catch(fail(t)); } },
     ],
   );
 }

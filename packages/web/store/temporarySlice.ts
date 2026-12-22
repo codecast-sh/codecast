@@ -4,9 +4,10 @@
 // side effect of the same name (convex/dispatchSettings.ts); a server refusal rolls the draft back.
 import { toast } from "sonner";
 import { tActive } from "@codecast/shared/i18n";
-import { asyncAction, isParkedDispatchError } from "./mutativeMiddleware";
+import { asyncAction, isParkedDispatchError, sync } from "./mutativeMiddleware";
 import { isConvexId } from "../lib/entityLinks";
 import { serverErrorText } from "../lib/errorCause";
+import type { DeleteNowOutcome } from "./temporaryDelete";
 import { DEFAULT_TEMPORARY_IDLE_MS, type TemporaryRow } from "@codecast/shared/contracts/temporarySessions";
 
 const GRACE_MS = 24 * 60 * 60_000;
@@ -27,7 +28,10 @@ export type TemporarySliceActions = {
   /** Keep: the session is an ordinary one from now on, whether it was idle or inside its day after expiry. */
   keepTemporary: (id: string) => Promise<unknown>;
   /** Delete now: hidden at once, its rows go a day later (Keep still works in that day). Rejects while its agent runs. */
-  deleteTemporaryNow: (id: string) => Promise<unknown>;
+  deleteTemporaryNow: (id: string) => Promise<DeleteNowOutcome>;
+  /** Take Delete now's paint back for a refusal the server answered: busy puts the session back on its clock, permanent turns its row
+   *  into the notice of what kept it. Written by `settledDeleteNow`, never dispatched. */
+  settleDeleteNow: (id: string, outcome: DeleteNowOutcome) => void;
   /** Dismiss the one-line notice of a session that turned ordinary by itself. */
   dismissTemporaryNotice: (id: string) => Promise<unknown>;
   /** How long a temporary session may sit idle before it expires. */
@@ -75,6 +79,19 @@ export function createTemporarySlice(): TemporarySliceActions {
       row.delete_at = now + GRACE_MS;
       setHidden(this, id, now);
     }) as unknown as TemporarySliceActions["deleteTemporaryNow"],
+    settleDeleteNow: sync(function (this: Draft, id: string, outcome: DeleteNowOutcome) {
+      const row = this.temporarySessions[id];
+      if (!row || row.phase !== "expired" || !outcome) return;
+      delete row.expired_at;
+      delete row.delete_at;
+      if (outcome.status === "permanent") {
+        row.phase = "permanent";
+        row.permanent_reason = outcome.reason ?? "other";
+      } else {
+        row.phase = "active";
+      }
+      setHidden(this, id, null);
+    }) as unknown as TemporarySliceActions["settleDeleteNow"],
     dismissTemporaryNotice: asyncAction(function (this: Draft, id: string) {
       delete this.temporarySessions[id];
     }) as unknown as TemporarySliceActions["dismissTemporaryNotice"],

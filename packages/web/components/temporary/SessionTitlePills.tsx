@@ -5,12 +5,12 @@ import { SessionCallPill } from "../calls/SessionCallPill";
 import { BrowserPaneOfferChip } from "../browser/BrowserPaneOfferChip";
 import { TemporaryPill } from "./TemporaryPill";
 
-export function SessionTitlePills({ conversationId, title, messages }: { conversationId: string; title: string; messages: number }) {
+export function SessionTitlePills({ conversationId, title, messages, agentRunning }: { conversationId: string; title: string; messages: number; agentRunning?: boolean }) {
   return (
     <>
       <SessionCallPill conversationId={conversationId} />
       <BrowserPaneOfferChip conversationId={conversationId} />
-      <TemporaryPill conversationId={conversationId} title={title} messages={messages} />
+      <TemporaryPill conversationId={conversationId} title={title} messages={messages} agentRunning={agentRunning} />
     </>
   );
 }

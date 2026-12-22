@@ -3,6 +3,7 @@
 import { railRowPlacement, useInboxStore } from '@codecast/web/store/inboxStore';
 import { sessionStatusOf, type ActivityKind } from '@codecast/web/lib/sessionStatus';
 import { pendingDecisionConvIds } from '@codecast/web/lib/decisionQueue';
+import { useI18n } from '@codecast/web/hooks/useI18n';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { SessionStatusMark } from '@/components/marks';
 import type { RowPlacementProps, SessionData } from '@/components/SessionItem';
@@ -35,6 +36,7 @@ function askingConvIds(s: ReturnType<typeof useInboxStore.getState>): Set<string
 
 /** A temporary session's clock on its list row: drawn only while it is active (an expired one is hidden from the lists). */
 export function TemporaryRowMark({ id, color }: { id: string; color: string }) {
+  const { t } = useI18n();
   const active = useInboxStore((s) => s.temporarySessions?.[id]?.phase === 'active');
-  return active ? <FontAwesome name="clock-o" size={10} color={color} accessibilityLabel="Temporary" /> : null;
+  return active ? <FontAwesome name="clock-o" size={10} color={color} accessibilityLabel={t('Temporary')} /> : null;
 }

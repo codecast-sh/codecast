@@ -108,6 +108,22 @@ describe("the header marker", () => {
     await m.unmount();
   });
 
+  test("the review names the agent only for a session whose agent is running now", async () => {
+    useInboxStore.setState({ temporarySessions: { [ID]: { _id: ID, conversation_id: ID, phase: "active", created_at: Date.now() } } } as any);
+    const review = async (agentRunning: boolean) => {
+      const m = await mount(<TemporaryPill conversationId={ID} title="One-off" messages={4} agentRunning={agentRunning} />);
+      await open(m.q("[data-temporary-pill]")!);
+      await act(async () => item("Delete now")!.click());
+      await tick();
+      const text = body("[data-switch-review]")!.textContent!;
+      await act(async () => body("[data-switch-cancel]")!.click());
+      await m.unmount();
+      return text;
+    };
+    expect(await review(false)).not.toContain("Must be stopped");
+    expect(await review(true)).toContain("Must be stopped");
+  });
+
   test("an expired session's marker is not drawn in the header: it is hidden everywhere", async () => {
     useInboxStore.setState({ temporarySessions: { [ID]: { _id: ID, conversation_id: ID, phase: "expired", created_at: 1, delete_at: Date.now() + HOUR } } } as any);
     const m = await mount(<TemporaryPill conversationId={ID} title="One-off" messages={4} />);

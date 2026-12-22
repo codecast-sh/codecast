@@ -35,7 +35,8 @@ mock.module('@/lib/popups', () => ({
   showActionSheet: (title: string | undefined, items: never[]) => { sheets.push({ title, items }); },
   appAlert: (title: string, message?: string, buttons?: never[]) => { alerts.push({ title, message, buttons }); },
 }));
-mock.module('@codecast/web/hooks/useI18n', () => ({ useI18n: () => ({ locale: 'en', t: (m: string, v?: Record<string, unknown>) => translate('en', m, v as never) }) }));
+let LOCALE = 'en';
+mock.module('@codecast/web/hooks/useI18n', () => ({ useI18n: () => ({ locale: LOCALE, t: (m: string, v?: Record<string, unknown>) => translate(LOCALE as 'en', m, v as never) }) }));
 mock.module('@codecast/web/hooks/useCoarseNow', () => ({ useCoarseNow: () => NOW }));
 mock.module('@codecast/web/store/mutativeMiddleware', () => ({ isParkedDispatchError: () => false }));
 mock.module('@codecast/web/lib/errorCause', () => ({ serverErrorText: (e: unknown) => (e instanceof Error ? e.message : String(e)) }));
@@ -154,6 +155,24 @@ describe('temporary chip', () => {
     expect(calls).toEqual([`delete ${ID}`]);
   });
 
+  test('a busy answer (not a throw) takes the paint back and reads out why; a permanent one shows the notice instead', async () => {
+    state.temporarySessions = { [ID]: active };
+    const settled: unknown[] = [];
+    state.settleDeleteNow = (id: string, outcome: unknown) => { settled.push([id, outcome]); };
+    state.deleteTemporaryNow = () => Promise.resolve({ status: 'busy' });
+    press(byId(render(<TemporaryChip conversationId={ID} title="t" />).root, 'temporary-chip')[0]);
+    TestRenderer.act(() => { sheets[0].items[1].onPress(); });
+    TestRenderer.act(() => { alerts[0].buttons![1].onPress?.(); });
+    await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+    expect(settled).toEqual([[ID, { status: 'busy' }]]);
+    expect(alerts[1].message).toContain('still running');
+    state.deleteTemporaryNow = () => Promise.resolve({ status: 'permanent', reason: 'plan' });
+    TestRenderer.act(() => { alerts[0].buttons![1].onPress?.(); });
+    await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+    expect(settled[1]).toEqual([ID, { status: 'permanent', reason: 'plan' }]);
+    expect(alerts).toHaveLength(2);
+  });
+
   test('a refusal from the server reads out in an alert', async () => {
     state.temporarySessions = { [ID]: active };
     state.deleteTemporaryNow = () => Promise.reject(new Error('This session\'s agent is still running'));
@@ -250,7 +269,25 @@ describe('new session switch', () => {
   });
 });
 
+describe('what a new session carries for who sees it', () => {
+  test('Temporary sends private and no team visibility, whatever Share summary was pressed or the folder says', async () => {
+    const { startSharing } = await import('./temporaryStart');
+    expect(startSharing(true, true)).toEqual({ private: true });
+    expect(startSharing(true, false)).toEqual({ private: true });
+    expect(startSharing(false, true)).toEqual({ team_visibility: 'summary' });
+    expect(startSharing(false, false)).toEqual({});
+  });
+});
+
 describe('list row mark', () => {
+  test('its accessibility label goes through the translator', () => {
+    state.temporarySessions = { [ID]: active };
+    LOCALE = 'zh-CN';
+    try {
+      expect(render(<TemporaryRowMark id={ID} color="c" />).root.findAllByType('FontAwesome' as never)[0].props.accessibilityLabel).toBe('临时');
+    } finally { LOCALE = 'en'; }
+  });
+
   test('draws a clock only while the session is active', () => {
     expect(render(<TemporaryRowMark id={ID} color="c" />).toJSON()).toBeNull();
     state.temporarySessions = { [ID]: { ...active, phase: 'expired' } };

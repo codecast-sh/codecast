@@ -4618,7 +4618,7 @@ const ConversationViewInner = (
                 onDoubleClick={() => { if (isOwner) useInboxStore.setState({ renamingSessionId: conversation!._id }); }}
               />
             )}
-        titlePills={conversation && !guest && <SessionTitlePills conversationId={conversation._id.toString()} title={conversation.title || "This session"} messages={conversation.message_count ?? 0} />}
+        titlePills={conversation && !guest && <SessionTitlePills conversationId={conversation._id.toString()} title={conversation.title || "This session"} messages={conversation.message_count ?? 0} agentRunning={headerTurnRunning || isActiveAgentStatus(managedSession?.agent_status as LiveAgentStatus | undefined)} />}
 
         // A hosted conversation says its state once, in the composer's status
         // line (HostedStatusLine) or its approval card, never as a header pill.

@@ -3,7 +3,7 @@
 import type { TranslateFn } from "@codecast/shared/i18n";
 import type { SwitchLedger } from "./ConsequentialSwitch";
 
-export function deleteTemporaryLedger(t: TranslateFn, r: { title: string; messages: number }): SwitchLedger {
+export function deleteTemporaryLedger(t: TranslateFn, r: { title: string; messages: number; agentRunning?: boolean }): SwitchLedger {
   return {
     name: t("Delete temporary session"),
     subject: r.title,
@@ -13,7 +13,8 @@ export function deleteTemporaryLedger(t: TranslateFn, r: { title: string; messag
       { k: t("Hidden"), v: t("At once, on every device") },
       { k: t("Rows deleted"), v: t("In 24 hours"), tone: "warn" },
       { k: t("Undo"), v: t("Keep it from Recently expired") },
-      { k: t("Agent"), v: t("Must be stopped"), tone: "warn" },
+      // Only a session whose agent is running now has anything to stop: for any other the line would say what is not so.
+      ...(r.agentRunning ? [{ k: t("Agent"), v: t("Must be stopped"), tone: "warn" as const }] : []),
     ],
     confirm: t("Delete now"),
     keep: t("Cancel"),

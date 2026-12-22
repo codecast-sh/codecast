@@ -70,7 +70,8 @@ describe("mobile result-dependent create callers", () => {
   // (lib/startLinkShare).
   test("the start-link notice's Share summary, for the folder and machine picked now, is what shares the create", () => {
     const submit = sourceBetween("const handleSubmit", "\n  return (");
-    expect(submit).toContain("...(shareSummary ? { team_visibility: 'summary' as const } : {})");
+    expect(submit).toContain("...startSharing(temporary, shareSummary)");
+    expect(readFileSync(`${import.meta.dir}/../components/session/temporaryStart.ts`, "utf8")).toContain("shareSummary ? { team_visibility: 'summary' }");
     expect(sheetSource).toMatch(/const \[sharePressedFor, setSharePressedFor\] = useState<string \| null>\(null\)/);
     expect(sheetSource).toContain("const shareSummary = sharesSummary(sharePressedFor, projectPath, deviceId);");
     expect(sheetSource).toContain("shared={shareSummary} onShare={(on) => setSharePressedFor(on ? shareKeyOf(projectPath, deviceId) : null)}");

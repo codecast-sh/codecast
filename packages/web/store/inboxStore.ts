@@ -12974,7 +12974,8 @@ const inboxStoreConfig = (set: any, get: any) => ({
     const cur = (s.sessions[stubId] || s.conversations[stubId]) as any;
     const agentType = cur?.agent_type || fallback?.agentType || defaultAgentType(s);
     if (isHostedAgentType(agentType)) {
-      return startedTemporary(s, cur, s.createSession({
+      // The composer offers no Temporary switch for the hosted assistant, so a flag left on the stub by an earlier agent is not honored.
+      return s.createSession({
         agent_type: agentType,
         session_id: stubId,
         ...(cur?._linkedObject?.type && cur?._linkedObject?.id ? { linked_object: cur._linkedObject } : {}),
@@ -12982,7 +12983,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
         ...(fallback?.firstMessage
           ? { first_message: fallback.firstMessage.content, first_message_client_id: fallback.firstMessage.clientId }
           : {}),
-      }));
+      });
     }
     return startedTemporary(s, cur, s.createSession(createOptionsFromStub(s, stubId, fallback)));
   },
@@ -17069,9 +17070,11 @@ export function createOptionsFromStub(s: InboxStoreState, stubId: string, fallba
     // What the team sees (Hidden locks it private from the first write,
     // Summary or Full shares it at that level); Team asks for a team session
     // and outranks it; no pick sends nothing, so the folder rule decides.
-    ...(fallback?.private || (cur?._visibility === "private" && cur?._team !== "team") ? { private: true } : {}),
-    ...(!fallback?.private && cur?._team !== "team" && (cur?._visibility === "summary" || cur?._visibility === "full") ? { team_visibility: cur._visibility } : {}),
-    ...(cur?._team === "team" && !fallback?.private ? { team: true } : {}),
+    // A temporary session is private from its first write (markTemporary refuses one the team can read), so the Temporary switch
+    // outranks every sharing pick and the folder rule: it sends `private` and no team or visibility.
+    ...(fallback?.private || cur?._temporary || (cur?._visibility === "private" && cur?._team !== "team") ? { private: true } : {}),
+    ...(!fallback?.private && !cur?._temporary && cur?._team !== "team" && (cur?._visibility === "summary" || cur?._visibility === "full") ? { team_visibility: cur._visibility } : {}),
+    ...(cur?._team === "team" && !fallback?.private && !cur?._temporary ? { team: true } : {}),
     ...(targetDeviceId ? { target_device_id: targetDeviceId, target_picked: targetPicked } : {}),
     ...(cur?._linkedObject?.type && cur?._linkedObject?.id
       ? { linked_object: cur._linkedObject }
