@@ -11,7 +11,7 @@ import { registerSessionSendCommand, printSendResult } from "./sessionSendComman
 import { fleetCountText, type FleetCounts } from "./fleetCounts.js";
 import { Command, Help, InvalidArgumentError, Option } from "commander";
 import { randomUUID } from "node:crypto";
-import { probeDaemonPid, readDaemonPid } from "./daemonPid.js";
+import { probeDaemonPid, processStartedAtMs, readDaemonPid, versionStampPredates } from "./daemonPid.js";
 import type { GroupDeps } from "./commandGroups.js";
 import { activateGroup, groupTokenInArgv, registerGroupStubs } from "./commandGroupActivation.js";
 import { repoRootFor } from "./gitPlane.js";
@@ -580,7 +580,6 @@ interface DaemonState {
   lastHeartbeatTick?: number;
   lastWatchdogCheck?: number;
   runtimeVersion?: string;
-  runtimePid?: number;
   watchdogRestarts?: number;
   /** macOS App Data (TCC) outcome for Cursor's data dir (written by the daemon). */
   cursorAccess?: "granted" | "denied";
@@ -1010,25 +1009,32 @@ function kickstartManagedDaemon(force = false): boolean {
   return result.status === 0;
 }
 
-// Keep the job registered. A full stop sweeps up any replacement the
-// watchdog starts during the update. Only signal the pre-update instance.
-function restartUpdatedLaunchAgent(pid: number, wait: boolean): boolean {
-  const plist = getManagedDaemonPlistPath();
-  if (!plist || !process.getuid) return false;
-  const job = getMacLaunchdDaemonStatus();
-  if (job?.pid === pid) {
+/**
+ * Stop whichever daemon runs code from before `codeSince`, ahead of a
+ * startDaemon. A LaunchAgent stays registered: unloading it would also kill the
+ * replacement KeepAlive or the watchdog starts meanwhile. A changed pid does
+ * not show which code runs, since that replacement can come up before the new
+ * binary is in place; the time the process started does. A start time ps cannot
+ * give counts as old: one restart too many beats staying on old code.
+ */
+function stopOutdatedDaemon(codeSince: number): void {
+  if (!launchAgentStaysLoaded()) {
+    stopDaemon();
+    return;
+  }
+  for (const pid of new Set([getLaunchdDaemonPid(), getDaemonPid()])) {
+    if (!pid || (processStartedAtMs(pid) ?? 0) >= codeSince) continue;
     try { process.kill(pid, "SIGTERM"); } catch {}
-    if (wait && !waitForPidExit(pid, DAEMON_STOP_SIGKILL_MS)) {
+    if (!waitForPidExit(pid, DAEMON_STOP_SIGKILL_MS)) {
       try { process.kill(pid, "SIGKILL"); } catch {}
       waitForPidExit(pid, 2000);
     }
-  } else if (job?.pid) {
-    return true;
-  } else if (!job?.state) {
-    spawnSync("launchctl", ["bootstrap", `gui/${process.getuid()}`, plist], { stdio: "ignore" });
   }
-  kickstartManagedDaemon();
-  return true;
+}
+
+/** A messaging-only machine runs no daemon, so a restart there unloads the job. */
+function launchAgentStaysLoaded(): boolean {
+  return !!getManagedDaemonPlistPath() && !messagingOnly(readConfig());
 }
 
 function ownsDaemonInstallation(): boolean {
@@ -1066,9 +1072,7 @@ function ensureDaemonRunning(): void {
           if (!DAEMON_BUILD_ID) return;
           if (daemonBuildUnchanged(readRunningBuildId(), DAEMON_BUILD_ID)) return;
           if (!ownsDaemonInstallation()) return;
-          const stamp = process.platform === "darwin" ? readDaemonState() : null;
-          if (stamp?.runtimePid && (stamp.runtimePid !== pid || stamp.runtimeVersion !== runningVersion)) return;
-          if (restartUpdatedLaunchAgent(pid, false)) return;
+          if (versionStampPredates(readDaemonState()?.lastHeartbeatTick, pid)) return;
           if (!restartUserDaemonUnit(waitForPidExit, { noBlock: true })) {
             try { process.kill(pid, "SIGTERM"); } catch { return; }
             try { fs.unlinkSync(PID_FILE); } catch {}
@@ -1599,9 +1603,13 @@ function stopDaemon(): void {
  * behavior would have made.
  *
  * The child runs with auto-update disabled so it cannot start its own update.
+ *
+ * `installedAt`: when the new executable was in place. True means a daemon is
+ * up on the new code; a start that failed has printed why and set the exit code.
  */
-function bounceDaemonIfBuildChanged(previousPid: number | null): boolean {
-  if (!previousPid) return false;
+function bounceDaemonIfBuildChanged(daemonWasRunning: boolean, installedAt: number): boolean {
+  // One that came up during the update may run the old code too.
+  if (!daemonWasRunning && !isDaemonRunning()) return false;
 
   const runningBuild = readRunningBuildId();
 
@@ -1623,16 +1631,14 @@ function bounceDaemonIfBuildChanged(previousPid: number | null): boolean {
   if (!ownsInstallation) return false;
   if (daemonBuildUnchanged(runningBuild, installedBuild)) return false;
 
-  if (restartUpdatedLaunchAgent(previousPid, true)) return true;
-
   // A system unit restarts itself: a stop then start from here dies at the stop when this process is in the unit.
   const unit = findSystemDaemonUnit();
   const restart = unit ? systemdRestartArgs(unit, unitUsesWantedFlag(unit)) : null;
   if (restart && spawnSync("sudo", restart, { stdio: "ignore", timeout: 60_000 }).status === 0) return true;
   if (restartUserDaemonUnit(waitForPidExit)) return true;
-  const log = console.log; console.log = console.error; stopDaemon(); // its notes on stderr: the command that auto-updated may have its stdout captured
+  const log = console.log; console.log = console.error; stopOutdatedDaemon(installedAt); // its notes on stderr: the command that auto-updated may have its stdout captured
   startDaemon({ afterStop: true }); console.log = log;
-  return true;
+  return isDaemonRunning();
 }
 
 /**
@@ -2785,7 +2791,7 @@ async function runSync(): Promise<void> {
   const pid = getDaemonPid();
   if (pid === null) {
     startDaemon();
-  } else if (!bounceDaemonIfBuildChanged(pid)) {
+  } else if (!bounceDaemonIfBuildChanged(true, Date.now()) && getDaemonPid() === pid) {
     process.kill(pid, "SIGUSR2");
   }
   console.log(`${fmt.success(icons.check)} ${fmt.muted("The daemon is uploading unsynced conversations; progress is in")} ${fmt.cmd("~/.codecast/daemon.log")}`);
@@ -5151,30 +5157,29 @@ program
     // Leave the LaunchAgent registered throughout the download. The watchdog
     // can otherwise start another copy from the old installation.
     const viaUnit = userUnitRestarts();
-    const viaLaunchd = !!getManagedDaemonPlistPath();
-    const previousPid = viaLaunchd ? getDaemonPid() : null;
-    if (!viaUnit && !viaLaunchd) stopDaemon();
+    const staysUp = viaUnit || launchAgentStaysLoaded();
+    let codeSince = startedAt;
+    if (!staysUp) stopDaemon();
     const available = await checkForUpdates(true);
     if (available) {
       console.log(`Update available: v${getVersion()} -> v${available}, updating...`);
       const { success, error } = await performUpdate();
       if (success) {
+        codeSince = Date.now();
         const config = readConfig() || {};
         await refreshEnabledSnippets(config);
         console.log(`Updated to v${available}`);
         // A daemon started while the update ran (another cast command's
         // auto-start) runs the old code: stop it so the new one starts.
-        if (!viaUnit && !viaLaunchd && getDaemonPid()) stopDaemon();
+        if (!staysUp && getDaemonPid()) stopDaemon();
       } else {
         console.log(error === UPDATE_IN_PROGRESS ? "another update of this install is in progress; restarting without updating" : `Update failed${error ? ` (${error})` : ""}, restarting with current version`);
       }
     }
-    if (previousPid && restartUpdatedLaunchAgent(previousPid, true)) {
-      console.log("Daemon restart requested through launchd");
-    } else if (viaUnit && restartUserDaemonUnit(waitForPidExit)) {
+    if (viaUnit && restartUserDaemonUnit(waitForPidExit)) {
       console.log("Daemon restarted (codecast.service)");
     } else {
-      if (viaUnit) stopDaemon();
+      if (staysUp) stopOutdatedDaemon(codeSince);
       startDaemon({ afterStop: true });
     }
     ensureAutostart();
@@ -13117,9 +13122,10 @@ program
     // executable and the running daemon holds the old inode, so nothing needs
     // it down — and leaving it up removes the window where a failed update
     // left the machine with no daemon at all.
-    const previousPid = getDaemonPid();
+    const daemonWasRunning = isDaemonRunning();
 
     const { success, error } = await performUpdate();
+    const installedAt = Date.now();
     if (error === UPDATE_IN_PROGRESS) {
       console.error("Another cast process is updating this install; run `cast update` again in a minute.");
       process.exit(1);
@@ -13128,9 +13134,9 @@ program
       await refreshEnabledSnippets(config);
 
       const installed = available ?? getVersion();
-      if (bounceDaemonIfBuildChanged(previousPid)) {
+      if (bounceDaemonIfBuildChanged(daemonWasRunning, installedAt)) {
         console.log(`Updated to v${installed} and restarted daemon`);
-      } else if (previousPid) {
+      } else if (daemonWasRunning && isDaemonRunning()) {
         console.log(`Updated to v${installed}; daemon code unchanged, left it running`);
       } else {
         console.log(`Updated to v${installed}`);
@@ -23374,11 +23380,12 @@ if (!isStableContextFastPath && !isCredentialHelperFastPath(process.argv) && !pr
 
   // Same ordering as `cast update`: update first, then bounce the daemon only
   // if the new executable carries different daemon code.
-  const previousPid = getDaemonPid();
+  const daemonWasRunning = isDaemonRunning();
 
   console.error(`\nAuto-updating to v${available}...`);
   autoUpdateInstalling = true;
   const { success, error } = await performUpdate();
+  const installedAt = Date.now();
   // Another process is installing this release: not a failure to back off from.
   if (error === UPDATE_IN_PROGRESS) return;
   if (success) {
@@ -23389,7 +23396,7 @@ if (!isStableContextFastPath && !isCredentialHelperFastPath(process.argv) && !pr
       await withHarnessCause({ why: `automatic update to v${available}`, automatic: true }, () => refreshEnabledSnippets(config));
     }
 
-    if (bounceDaemonIfBuildChanged(previousPid)) {
+    if (bounceDaemonIfBuildChanged(daemonWasRunning, installedAt)) {
       console.error(`Updated to v${available} and restarted daemon.\n`);
     } else {
       console.error(`Updated to v${available}.\n`);

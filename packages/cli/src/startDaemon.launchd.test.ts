@@ -148,49 +148,158 @@ describe("binary watchdog loop, executed", () => {
   });
 });
 
-describe("a launchd update races a watchdog start", () => {
-  // Run the CLI's actual update decision with a simulated KeepAlive job. The
-  // replacement can arrive during the build check or while SIGTERM drains.
-  test.each(["build check", "shutdown", "pended"])("replacement during %s starts only once", (phase) => {
-    let pid: number | null = 123;
-    let starts = 0;
+// The real `cast restart` action and the real bounce after an update, against
+// one simulated launchd job. Each daemon remembers the code that was on disk
+// when it started, which is what these paths must get right.
+describe("a macOS restart ends on the new code", () => {
+  const OLD = "111111111111";
+  const NEW = "222222222222";
+  type Daemon = { pid: number; code: string; startedAt: number };
+
+  function machine(opts: { running?: boolean; messagingOnly?: boolean; kickstartFails?: boolean; pended?: boolean;
+    duringDownload?: (m: { die(): void; start(): void }) => void; duringBuildCheck?: (m: { start(): void }) => void } = {}) {
+    let now = 1_000_000;
+    let disk = OLD;
+    let loaded = true;
+    let nextPid = 100;
+    let daemon: Daemon | null = null;
+    const starts: Daemon[] = [];
     const signals: number[] = [];
-    const start = () => { pid = 456; starts++; };
-    const deps = {
-      process: { getuid: () => 501, env: {}, kill: (target: number) => {
-        signals.push(target);
-        pid = null;
-        if (phase === "shutdown") start();
-      } },
-      ownsDaemonInstallation: () => true,
-      readRunningBuildId: () => "111111111111",
+    const out: string[] = [];
+    const start = () => { if (!daemon) starts.push(daemon = { pid: ++nextPid, code: disk, startedAt: now }); };
+    const die = () => { daemon = null; };
+    if (opts.running !== false) start();
+    starts.length = 0;
+    const proc = { platform: "darwin", getuid: () => 501, env: {}, exitCode: 0, kill: (pid: number) => {
+      signals.push(pid);
+      if (daemon?.pid !== pid) return;
+      die();
+      if (loaded && !opts.pended && !opts.kickstartFails) start(); // KeepAlive
+    } };
+    const deps: Record<string, unknown> = {
+      process: proc,
+      Date: { now: () => now },
+      console: { log: (line: string) => out.push(line), error: (line: string) => out.push(line) },
+      program: { command: () => new Proxy({}, { get: (_t, key, self) => key === "action" ? (fn: unknown) => fn : () => self }) },
+      getManagedDaemonPlistPath: () => "/fixture/daemon.plist",
+      getMacLaunchdDaemonStatus: () => ({ configured: true, state: loaded ? (daemon ? "running" : "waiting") : null, pid: loaded ? daemon?.pid ?? null : null }),
+      getLaunchdDaemonPid: () => loaded ? daemon?.pid ?? null : null,
+      getDaemonPid: () => daemon?.pid ?? null,
+      isDaemonRunning: () => daemon !== null,
+      processStartedAtMs: (pid: number) => daemon?.pid === pid ? daemon.startedAt : null,
+      waitForPidExit: (pid: number) => daemon?.pid !== pid,
+      stopDaemon: () => { loaded = false; die(); },
+      spawnSync: (file: string, args: string[]) => {
+        now += 1000;
+        if (file === "cast") {
+          opts.duringBuildCheck?.({ start });
+          return { status: 0, stdout: disk };
+        }
+        if (file !== "launchctl") return { status: 0 };
+        if (args[0] === "bootstrap") loaded = true;
+        if (args[0] === "kickstart") expect(args).not.toContain("-k");
+        if (opts.kickstartFails) return { status: 1 };
+        start();
+        return { status: 0 };
+      },
+      performUpdate: async () => {
+        now += 1000;
+        opts.duringDownload?.({ die, start });
+        now += 1000;
+        disk = NEW;
+        now += 1000;
+        return { success: true };
+      },
+      readConfig: () => ({ messaging_only: opts.messagingOnly }),
+      messagingOnly: (config: { messaging_only?: boolean }) => !!config.messaging_only,
+      MESSAGING_ONLY_NO_DAEMON_MESSAGE: "messaging-only",
+      readRunningBuildId: () => OLD,
       selfExecArgv: () => ["cast", "_build-id"],
       BUILD_ID_VALUE_RE: /^[a-f0-9]{12}$/,
       daemonBuildUnchanged: (a: string, b: string) => a === b,
-      getManagedDaemonPlistPath: () => "/fixture/daemon.plist",
-      getMacLaunchdDaemonStatus: () => ({ configured: true, pid, state: pid ? "running" : "waiting" }),
-      waitForPidExit: (target: number) => target !== pid,
+      ownsDaemonInstallation: () => true,
       DAEMON_STOP_SIGKILL_MS: 1000,
-      spawnSync: (file: string, args: string[]) => {
-        if (file === "cast") {
-          if (phase === "build check") start();
-          return { status: 0, stdout: "222222222222" };
-        }
-        expect(args).toEqual(["kickstart", "gui/501/sh.codecast.daemon"]);
-        if (!pid || args.includes("-k")) start();
-        return { status: 0 };
-      },
-      findSystemDaemonUnit: () => null, restartUserDaemonUnit: () => false,
-      stopDaemon: () => { throw new Error("an update unloaded the job"); },
-      console: { log: () => {}, error: () => {} },
+      CONFIG_DIR: "/fixture",
+      UPDATE_IN_PROGRESS: "in progress",
+      checkForUpdates: async () => "9.9.9",
+      getVersion: () => "9.9.8",
+      daemonSupportedOnPlatform: () => true,
+      ensureTmux: () => true,
+      userUnitRestarts: () => false,
+      restartUserDaemonUnit: () => false,
+      findSystemDaemonUnit: () => null,
+      systemdDaemon: () => false,
+      userUnit: () => false,
     };
-    const functions = ["bounceDaemonIfBuildChanged", "restartUpdatedLaunchAgent", "kickstartManagedDaemon"]
+    for (const name of ["recordLoginShellPath", "saveTelemetryEnvChoice", "refreshEnabledSnippets", "ensureAutostart", "ensureConfigDir"]) deps[name] = () => {};
+
+    const functions = ["bounceDaemonIfBuildChanged", "stopOutdatedDaemon", "launchAgentStaysLoaded", "kickstartManagedDaemon", "startDaemon"]
       .map(name => functionBlock(source, name).text).join("\n");
-    const code = new Bun.Transpiler({ loader: "ts" }).transformSync(functions);
-    const bounce = new Function(...Object.keys(deps), `${code}; return bounceDaemonIfBuildChanged;`)(...Object.values(deps));
-    expect(bounce(123)).toBe(true);
-    expect(signals).toEqual(phase === "build check" ? [] : [123]);
-    expect(starts).toBe(1);
-    expect(pid).toBe(456);
+    const at = source.indexOf('program\n  .command("restart")');
+    const action = source.slice(at, source.indexOf("\n\nconst daemonCmd", at));
+    const code = new Bun.Transpiler({ loader: "ts" }).transformSync(`${functions}\nconst restart = ${action}\nexport { restart, bounceDaemonIfBuildChanged };`)
+      .replace(/export\s*{[^}]*};?/, "");
+    const cli = new Function(...Object.keys(deps), `${code}; return { restart, bounce: bounceDaemonIfBuildChanged };`)(...Object.values(deps));
+    return {
+      out, signals, starts, exitCode: () => proc.exitCode, daemon: () => daemon,
+      restart: () => cli.restart(undefined, {}),
+      // What `cast update` and an automatic update do around the bounce.
+      update: async (): Promise<boolean> => {
+        const wasRunning = daemon !== null;
+        await (deps.performUpdate as () => Promise<unknown>)();
+        return cli.bounce(wasRunning, now);
+      },
+    };
+  }
+
+  test.each(["restart", "update"] as const)("cast %s replaces the old daemon once", async (path) => {
+    for (const pended of [false, true]) {
+      const m = machine({ pended });
+      await m[path]();
+      expect(m.daemon()?.code).toBe(NEW);
+      expect(m.starts).toHaveLength(1);
+      expect(m.exitCode()).toBe(0);
+    }
+  });
+
+  test.each(["restart", "update"] as const)("cast %s replaces a daemon that came up from the old binary during the download", async (path) => {
+    for (const running of [false, true]) {
+      const m = machine({ running, duringDownload: ({ die, start }) => { die(); start(); } });
+      await m[path]();
+      expect(m.daemon()?.code).toBe(NEW);
+      expect(m.starts.map(d => d.code)).toEqual([OLD, NEW]);
+    }
+  });
+
+  test("a replacement that started after the install is left alone", async () => {
+    let died = false;
+    const m = machine({ duringDownload: ({ die }) => { die(); died = true; }, duringBuildCheck: ({ start }) => start() });
+    expect(await m.update()).toBe(true);
+    expect(died).toBe(true);
+    expect(m.signals).toEqual([]);
+    expect(m.starts.map(d => d.code)).toEqual([NEW]);
+  });
+
+  test("a start launchd refuses is reported, not called a restart", async () => {
+    const restarted = machine({ kickstartFails: true });
+    await restarted.restart();
+    expect(restarted.daemon()).toBeNull();
+    expect(restarted.exitCode()).toBe(1);
+    expect(restarted.out.join("\n")).toContain("Daemon did not start within 5s");
+    expect(restarted.out.join("\n")).not.toMatch(/Daemon (re)?started/);
+
+    const updated = machine({ kickstartFails: true });
+    expect(await updated.update()).toBe(false);
+    expect(updated.exitCode()).toBe(1);
+  });
+
+  test("a messaging-only machine ends with no daemon", async () => {
+    for (const path of ["restart", "update"] as const) {
+      const m = machine({ messagingOnly: true });
+      await m[path]();
+      expect(m.daemon()).toBeNull();
+      expect(m.starts).toEqual([]);
+      expect(m.out).toContain("messaging-only");
+    }
   });
 });

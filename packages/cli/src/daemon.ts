@@ -12,6 +12,7 @@ import type { SdkPermissionAnswer } from "./claudeSdk/protocol.js";
 import { DeliveryEchoLedger, deliveryEchoLedger, deliveryRecordUuid, echoCandidatesOf, transcriptRecordsSend } from "./deliveryEchoLedger.js";
 import { VersionedObservationSet } from "./versionedObservationSet.js";
 import { ProcessCwdCache } from "./processCwdCache.js";
+import { versionStampPredates } from "./daemonPid.js";
 import { PendingDeliveryHeldError, RetiredConversationHoldError, createDeliveryAdmission } from "./pendingDeliveryAdmission.js";
 import { handoffParentSessionId, linkPlanHandoffChild, planHandoffTarget } from "./planHandoff.js";
 import { createPendingDeliveryBatches } from "./pendingDeliveryBatches.js";
@@ -1667,7 +1668,6 @@ interface DaemonState {
   watchdogRestarts?: number;
   lastHeartbeatTick?: number;
   runtimeVersion?: string;
-  runtimePid?: number;
   lastSelfHealRestart?: number;
   // Loop freeze budget, written by the 30s monitor tick so `cast health` can
   // print it without asking the daemon.
@@ -31139,7 +31139,7 @@ async function main(): Promise<void> {
     else fs.rmSync(BUILD_FILE, { force: true });
   } catch {}
 
-  saveDaemonState({ connected: false, runtimeVersion: daemonVersion, runtimePid: process.pid, lastHeartbeatTick: Date.now() });
+  saveDaemonState({ connected: false, runtimeVersion: daemonVersion, lastHeartbeatTick: Date.now() });
 
   // Nobody watches the daemon: a locked keychain fails its calls instead of prompting (proc.ts).
   refuseKeychainCallsWhileLocked();
@@ -35012,7 +35012,7 @@ export async function runWatchdog(): Promise<void> {
       const state = readDaemonState();
       // A successor claims daemon.pid before it publishes its own version.
       // A version left by the previous process says nothing about this one.
-      if (state.runtimePid && state.runtimePid !== daemonPid) return;
+      if (versionStampPredates(state.lastHeartbeatTick, daemonPid)) return;
       const daemonVersion = state.runtimeVersion;
       // If runtimeVersion is missing, daemon predates this field -- assume outdated if min_cli_version is set
       const needsKill = daemonVersion
