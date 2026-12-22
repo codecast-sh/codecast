@@ -343,6 +343,8 @@ test("what reaches another person, another person's machine or a connected produ
     "orgProposals.ts:get", // enrichAuthor's name falls back to the address
     "orgProposals.ts:readProposal",
     "http.ts:(top level)", // /cli/search and /cli/feed answer with owner_email and author_email
+    "accountSwitch.ts:recoveryDecision", // the switch notice names the device owner's login to every owner of the session
+    "lineTrial.ts:trialQuota", // the trial page and the stored hold text name the trial owner's login
   ];
   for (const unit of reaches) expect({ unit, kind: ALLOWED.get(unit)?.kind }).toEqual({ unit, kind: "next" });
 });
