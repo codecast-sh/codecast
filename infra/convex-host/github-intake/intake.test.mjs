@@ -1,0 +1,331 @@
+// The intake against a stand-in backend: `node --test intake.test.mjs`.
+// Two tests run short here and long by hand before a rollout:
+//   LOAD_SECONDS=60 OUTAGE_SECONDS=600 node --test intake.test.mjs
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import fs from "node:fs/promises";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { createIntake } from "./intake.mjs";
+import { SECRET, StandInBackend, deliver, sign, until } from "./standin.testkit.mjs";
+
+const LOAD_SECONDS = Number(process.env.LOAD_SECONDS ?? 8);
+const OUTAGE_SECONDS = Number(process.env.OUTAGE_SECONDS ?? 6);
+
+let dir, backend, cleanups;
+beforeEach(async () => {
+  dir = await fs.mkdtemp(path.join(os.tmpdir(), "intake-"));
+  backend = new StandInBackend();
+  await backend.up();
+  cleanups = [() => backend.down(), () => fs.rm(dir, { recursive: true, force: true })];
+});
+afterEach(async () => { for (const clean of cleanups.reverse()) await clean(); });
+
+const files = async (sub) => (await fs.readdir(path.join(dir, sub)).catch(() => [])).sort();
+const range = (n, prefix = "d") => Array.from({ length: n }, (_, i) => `${prefix}-${i}`);
+
+async function start(options = {}) {
+  const lines = [];
+  const intake = await createIntake({ dir, secret: SECRET, backend: backend.url, log: (l) => lines.push(l), lingerMs: { ci: 50, main: 10 }, ...options });
+  await new Promise((done) => intake.server.listen(0, "127.0.0.1", done));
+  let stopped;
+  const stop = () => (stopped ??= intake.stop());
+  cleanups.push(stop);
+  return { ...intake, stop, lines, port: intake.server.address().port };
+}
+
+/** The service as it runs in production, so it can be killed. */
+async function startProcess(env = {}) {
+  const child = spawn(process.execPath, [fileURLToPath(new URL("./intake.mjs", import.meta.url))], {
+    env: { PATH: process.env.PATH, SPOOL_DIR: dir, GITHUB_APP_WEBHOOK_SECRET: SECRET, BACKEND_URL: backend.url, PORT: "0", HOST: "127.0.0.1", ...env },
+  });
+  let output = "";
+  for (const stream of [child.stdout, child.stderr]) stream.on("data", (chunk) => (output += chunk));
+  const exited = new Promise((done) => child.on("exit", done));
+  const kill = (signal = "SIGKILL") => { child.kill(signal); return exited; };
+  cleanups.push(() => kill());
+  return { child, kill, exited, output: () => output, port: async () => {
+    await until(() => /port (\d+)/.test(output), `the service listens: ${output}`);
+    return Number(output.match(/port (\d+)/)[1]);
+  } };
+}
+
+test("a delivery is on disk when GitHub gets its 200, and off it once the backend has it", async () => {
+  await backend.down();
+  const intake = await start();
+  const body = JSON.stringify({ action: "opened", text: "naïve 🚀\nsecond line" });
+  assert.equal((await deliver(intake.port, "a", { event: "pull_request", body })).status, 200);
+  const [name] = await files("queue");
+  assert.match(name, /^main-/);
+  assert.ok((await fs.readFile(path.join(dir, "queue", name), "utf8")).endsWith(body));
+  let seen;
+  backend.handle = (deliveries, fn) => { seen = { deliveries, fn }; };
+  await backend.up();
+  await until(() => backend.stored.has("a"), "the backend has it");
+  assert.equal(seen.fn, "githubIntake:storeDeliveries");
+  assert.deepEqual(seen.deliveries, [{ delivery_id: "a", event_type: "pull_request", signature: sign(body), body }]);
+  await until(async () => (await files("queue")).length === 0, "the file is gone");
+  assert.equal(intake.status().spool_bytes, 0);
+});
+
+test("whatever it does not take, it drops the connection on and keeps nothing", async () => {
+  const intake = await start({ maxBody: 1000 });
+  const body = "{}";
+  const cases = {
+    "forged signature": { signature: sign(body, "other-secret"), body },
+    "short signature": { signature: "sha256=00", body },
+    "changed body": { signature: sign(body), body: '{"x":1}' },
+    "no signature": { headers: { "X-Hub-Signature-256": "" } },
+    "no delivery id": { headers: { "X-GitHub-Delivery": "" } },
+    "no event": { headers: { "X-GitHub-Event": "" } },
+    "too big": { body: JSON.stringify("x".repeat(2000)) },
+    "installation": { event: "installation" },
+    "installation_repositories": { event: "installation_repositories" },
+  };
+  for (const [name, request] of Object.entries(cases)) assert.equal((await deliver(intake.port, name, request)).status, 0, name);
+  assert.equal(intake.status().declined, Object.keys(cases).length);
+  assert.deepEqual(await files("queue"), []);
+  assert.equal(backend.calls, 0);
+});
+
+test("a sender that hangs up mid-body does not take the service down", async () => {
+  const intake = await start();
+  await new Promise((done) => {
+    const req = http.request({ port: intake.port, host: "127.0.0.1", method: "POST", headers: { "Content-Length": 5000, "X-GitHub-Delivery": "a", "X-GitHub-Event": "push", "X-Hub-Signature-256": "sha256=00" } });
+    req.on("error", done);
+    req.write("half", () => setTimeout(() => req.destroy(new Error("hang up")), 50));
+  });
+  await until(() => intake.status().declined === 1, "it notices");
+  assert.equal((await deliver(intake.port, "b")).status, 200);
+});
+
+test("without a secret it does not start", async () => {
+  await assert.rejects(createIntake({ dir, secret: "", backend: backend.url }), /GITHUB_APP_WEBHOOK_SECRET/);
+});
+
+test("a full backlog, or a disk that fails, declines", async () => {
+  await backend.down();
+  const intake = await start({ maxSpoolBytes: 100 });
+  assert.equal((await deliver(intake.port, "a")).status, 200);
+  assert.equal((await deliver(intake.port, "b")).status, 0);
+  await fs.rm(path.join(dir, "queue"), { recursive: true });
+  const broken = await start({ dir: path.join(dir, "other") });
+  await fs.rm(path.join(dir, "other", "queue"), { recursive: true });
+  assert.equal((await deliver(broken.port, "c")).status, 0);
+});
+
+test("killed between accepting and forwarding: every accepted delivery arrives once, in order", async () => {
+  await backend.down();
+  const first = await startProcess();
+  const port = await first.port();
+  const accepted = [];
+  let sending = true;
+  // Six senders, so the kill lands while deliveries are being written.
+  const senders = Array.from({ length: 6 }, async (_, s) => {
+    for (let i = 0; sending; i++) if ((await deliver(port, `${s}-${i}`)).status === 200) accepted.push(`${s}-${i}`); else return;
+  });
+  await until(() => accepted.length >= 120, "120 are accepted");
+  await first.kill();
+  sending = false;
+  await Promise.all(senders);
+  assert.ok((await files("queue")).length >= accepted.length);
+
+  await backend.up();
+  await startProcess();
+  await until(() => accepted.every((id) => backend.stored.has(id)), "all accepted deliveries arrive");
+  assert.equal(new Set(backend.order).size, backend.order.length);
+  for (let s = 0; s < 6; s++) {
+    const mine = backend.order.filter((id) => id.startsWith(`${s}-`)).map((id) => Number(id.split("-")[1]));
+    assert.deepEqual(mine, [...mine].sort((a, b) => a - b));
+  }
+  await until(async () => (await files("queue")).length === 0, "the disk is empty");
+});
+
+test("killed after the backend committed but before it heard: sent again, dropped as duplicates", async () => {
+  let committed = 0;
+  backend.handle = (deliveries) => { committed += backend.store(deliveries).length; return new Promise(() => {}); };
+  const first = await startProcess();
+  const port = await first.port();
+  for (const id of range(20)) assert.equal((await deliver(port, id)).status, 200);
+  await until(() => committed > 0, "a batch is committed");
+  await first.kill();
+  backend.handle = null;
+  await startProcess();
+  await until(async () => backend.stored.size === 20 && (await files("queue")).length === 0, "all arrive");
+  assert.equal(backend.order.length, 20);
+});
+
+test("a stop sends nothing astray and exits at once", async () => {
+  backend.handle = () => new Promise(() => {});
+  const service = await startProcess();
+  const port = await service.port();
+  for (const id of range(5)) await deliver(port, id);
+  await until(() => backend.calls > 0, "a batch is on its way");
+  const started = Date.now();
+  assert.equal(await service.kill("SIGTERM"), 0);
+  assert.ok(Date.now() - started < 3000);
+  assert.equal((await files("queue")).length, 5);
+});
+
+test(`a backend down for ${OUTAGE_SECONDS} s: GitHub still gets fast answers, nothing is lost, pushes come through first`, async () => {
+  const intake = await start({ lingerMs: { ci: 1000, main: 100 } });
+  await backend.down();
+  // The Dec 22 rate for a real run; a short run packs in more to have a backlog.
+  const perSecond = OUTAGE_SECONDS >= 60 ? 20 : 100;
+  const ids = [];
+  const slowest = { ms: 0 };
+  const pending = [];
+  const began = Date.now();
+  for (let i = 0; i < OUTAGE_SECONDS * perSecond; i++) {
+    const at = began + (i * 1000) / perSecond;
+    if (at > Date.now()) await new Promise((done) => setTimeout(done, at - Date.now()));
+    const id = `o-${i}`;
+    ids.push(id);
+    pending.push(deliver(intake.port, id, { event: i % 25 ? "check_run" : "push", body: JSON.stringify({ id, pad: "x".repeat(8000) }) }).then((r) => {
+      assert.equal(r.status, 200);
+      slowest.ms = Math.max(slowest.ms, r.ms);
+    }));
+  }
+  await Promise.all(pending);
+  assert.equal(backend.stored.size, 0);
+  assert.equal((await files("queue")).length, ids.length);
+  backend.delayMs = 300;
+  await backend.up();
+  const up = Date.now();
+  await until(() => backend.stored.size === ids.length, "the backlog drains", 300_000);
+  const pushes = ids.filter((_, i) => i % 25 === 0).map((id) => backend.stored.get(id) - up);
+  const all = Math.max(...backend.stored.values()) - up;
+  console.log(`# outage ${OUTAGE_SECONDS}s: ${ids.length} held, slowest answer ${slowest.ms.toFixed(0)} ms, pushes in by ${Math.max(...pushes)} ms, all by ${all} ms, ${backend.maxInFlight} slots`);
+  // Caddy gives up at 3 s. How fast it really is, the line above says; a loaded CI disk decides that here.
+  assert.ok(slowest.ms < 2500, `slowest answer ${slowest.ms} ms`);
+  assert.ok(backend.maxInFlight <= 2);
+  assert.equal(backend.order.length, ids.length);
+  assert.ok(Math.max(...pushes) < all);
+  assert.equal(intake.status().failed, 0);
+});
+
+test(`40 deliveries a second for ${LOAD_SECONDS} s`, async () => {
+  const service = await startProcess();
+  const port = await service.port();
+  backend.delayMs = 600; // A batch on a busy backend.
+  const sent = new Map();
+  const answers = [];
+  const pending = [];
+  const began = Date.now();
+  for (let i = 0; i < LOAD_SECONDS * 40; i++) {
+    const at = began + i * 25;
+    if (at > Date.now()) await new Promise((done) => setTimeout(done, at - Date.now()));
+    const id = `l-${i}`;
+    sent.set(id, { at: Date.now(), main: i % 25 === 0 });
+    pending.push(deliver(port, id, { event: i % 25 ? "check_run" : "pull_request", body: JSON.stringify({ id, pad: "x".repeat(16_000) }) }).then((r) => {
+      assert.equal(r.status, 200);
+      answers.push(r.ms);
+    }));
+  }
+  await Promise.all(pending);
+  await until(() => backend.stored.size === sent.size, "all arrive", 30_000);
+  const at = (list, q) => [...list].sort((a, b) => a - b)[Math.min(list.length - 1, Math.floor(list.length * q))];
+  const delays = (main) => [...sent].filter(([, s]) => s.main === main).map(([id, s]) => backend.stored.get(id) - s.at);
+  console.log(`# load: ${sent.size} sent, answers p50 ${at(answers, 0.5).toFixed(1)} p99 ${at(answers, 0.99).toFixed(1)} max ${at(answers, 1).toFixed(1)} ms; in the backend after p50 ${at(delays(false), 0.5)} max ${at(delays(false), 1)} ms (CI), max ${at(delays(true), 1)} ms (pull requests); ${backend.calls} calls, largest ${backend.largest}, ${backend.maxInFlight} slots`);
+  assert.ok(at(answers, 0.99) < 1000);
+  assert.ok(at(delays(true), 1) < 4000);
+  assert.ok(backend.maxInFlight <= 2);
+  assert.ok(backend.calls < sent.size / 5);
+  assert.equal(backend.order.length, sent.size);
+});
+
+test("a batch stays inside its count and byte limits, and one big delivery still travels", async () => {
+  await backend.down();
+  const intake = await start({ batchCount: 10, batchBytes: 5000 });
+  for (const id of range(25)) await deliver(intake.port, id);
+  await deliver(intake.port, "big", { body: JSON.stringify("x".repeat(9000)) });
+  for (const id of range(4, "mid")) await deliver(intake.port, id, { body: JSON.stringify("x".repeat(2000)) });
+  const batches = [];
+  backend.handle = (deliveries) => { batches.push({ n: deliveries.length, bytes: deliveries.reduce((sum, d) => sum + d.body.length, 0) }); };
+  await backend.up();
+  await until(() => backend.stored.size === 30, "all arrive");
+  for (const b of batches) assert.ok(b.n <= 10 && (b.n === 1 || b.bytes <= 5000), JSON.stringify(b));
+  assert.ok(batches.some((b) => b.bytes > 5000));
+});
+
+test("one delivery the backend cannot store is set aside, the rest go through, and it is tried again later", async () => {
+  await backend.down();
+  const intake = await start();
+  for (const id of range(30)) await deliver(intake.port, id);
+  const failing = (deliveries) => (deliveries.some((d) => d.delivery_id === "d-13") ? [200, { status: "error", errorMessage: "boom" }] : undefined);
+  backend.handle = failing;
+  await backend.up();
+  await until(() => backend.stored.size === 29, "the others arrive");
+  await until(async () => (await files("failed")).length === 1, "it is set aside");
+  assert.equal(intake.status().ci.stalled, false);
+  backend.handle = null;
+  await intake.requeueFailed();
+  await until(() => backend.stored.has("d-13"), "it arrives");
+});
+
+test("a delivery whose signature the backend rejects is kept, not deleted", async () => {
+  backend.handle = (deliveries) => [200, { status: "success", value: deliveries.map(() => "bad_signature") }];
+  const intake = await start();
+  await deliver(intake.port, "a");
+  await until(async () => (await files("failed")).length === 1, "it is set aside");
+  assert.deepEqual(await files("queue"), []);
+});
+
+test("secret rotated, this service still on the old one: it declines, so Caddy uses the backend's route", async () => {
+  backend.secret = "new";
+  const intake = await start();
+  const body = "{}";
+  assert.equal((await deliver(intake.port, "a", { body, signature: sign(body, "new") })).status, 0);
+  assert.deepEqual([await files("queue"), await files("failed")], [[], []]);
+});
+
+test("secret rotated, the backend still on the old one: accepted deliveries wait, and a restart sends them once it is corrected", async () => {
+  backend.secret = "old";
+  const first = await start();
+  for (const id of range(5)) assert.equal((await deliver(first.port, id)).status, 200);
+  await until(async () => (await files("failed")).length === 5, "they are set aside");
+  assert.equal(backend.stored.size, 0);
+  await first.stop();
+  backend.secret = SECRET;
+  await start();
+  await until(async () => backend.stored.size === 5 && (await files("queue")).length === 0, "they arrive");
+  assert.deepEqual(await files("failed"), []);
+});
+
+test("a backend that refuses everything: nothing is set aside, new deliveries go to its own route, and it recovers", async () => {
+  backend.handle = () => [200, { status: "error", errorMessage: "Could not find public function" }];
+  const intake = await start({ maxBackoffMs: 200 });
+  for (const id of range(6)) await deliver(intake.port, id);
+  await until(() => intake.status().ci.stalled, "the lane stalls");
+  assert.equal((await deliver(intake.port, "late")).status, 0);
+  assert.deepEqual(await files("failed"), []);
+  backend.handle = null;
+  await until(() => backend.stored.size === 6 && !intake.status().ci.stalled, "it recovers");
+  assert.equal((await deliver(intake.port, "after")).status, 200);
+  await until(() => backend.stored.has("after"), "it arrives");
+});
+
+test("a busy backend is retried, and a batch too slow for it shrinks", async () => {
+  await backend.down();
+  const intake = await start({ maxBackoffMs: 50 });
+  for (const id of range(40)) await deliver(intake.port, id);
+  backend.handle = (deliveries) => (deliveries.length > 10 ? [503, { code: "ExpiredInQueue", message: "busy" }] : undefined);
+  await backend.up();
+  await until(() => backend.stored.size === 40, "all arrive");
+  assert.equal(intake.status().failed, 0);
+  assert.deepEqual(backend.order, range(40));
+});
+
+test("a file it cannot read does not stop the ones behind it", async () => {
+  await fs.mkdir(path.join(dir, "queue"), { recursive: true });
+  await fs.writeFile(path.join(dir, "queue", "ci-00000000000001-000000000-7"), "garbage");
+  await fs.writeFile(path.join(dir, "queue", "ci-00000000000002-000000000-7.tmp"), "half");
+  const intake = await start();
+  await deliver(intake.port, "a");
+  await until(() => backend.stored.has("a"), "the good one arrives");
+  assert.equal((await files("failed")).length, 1);
+  await until(async () => (await files("queue")).length === 0, "the queue is clear");
+});
