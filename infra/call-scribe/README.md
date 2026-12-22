@@ -11,4 +11,4 @@ The backend uses its existing LiveKit and OpenAI settings. Leave the shared secr
 
 Check with two test users on different microphones. Confirm a single live transcript, both speakers, matching playback times, and no words during an opt-out. Stop the worker and verify a client resumes on the same call. A gap during connection or takeover is possible. A job is keyed by its reservation id so stale results cannot enter the next run.
 
-For local checks, run `node --test infra/call-scribe/turns.test.mjs` from the root and `bun test convex/callRecordings.test.ts convex/calls.transcribeStop.test.ts` from packages/convex.
+For local checks, run `node --test infra/call-scribe/turns.test.mjs` from the root and `bun test convex/callScribe.test.ts convex/callRecordings.test.ts convex/calls.transcribeStop.test.ts` from packages/convex.

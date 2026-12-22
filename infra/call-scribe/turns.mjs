@@ -1,4 +1,4 @@
-import { createEndpointer, samplesToMs, ENDPOINTER_SAMPLE_RATE as rate } from "../../packages/shared/contracts/asrEndpointer.ts";
+import { createEndpointer, samplesToMs, MIN_COMMIT_SAMPLES, ENDPOINTER_SAMPLE_RATE as rate } from "../../packages/shared/contracts/asrEndpointer.ts";
 
 // Retain only the active utterance and a short lead-in. LiveKit can stop
 // delivering frames while a microphone is muted, so time comes from the
@@ -11,6 +11,7 @@ export function turns(send) {
   function emit(start, end, clock) {
     const from = Math.max(lastEnd, start - pad);
     const to = Math.min(vad.position, end + pad);
+    if (to - from < MIN_COMMIT_SAMPLES) return;
     const samples = new Int16Array(to - from);
     for (const frame of frames) {
       const left = Math.max(from, frame.at);
