@@ -7600,8 +7600,8 @@ export default defineSchema({
   }).index("by_artifact_version", ["artifact_id", "version", "path"]),
 
   image_uploads: defineTable({
-    user_id: v.id("users"), storage_id: v.id("_storage"), url: v.string(),
-  }).index("by_storage_id", ["storage_id"]).index("by_url", ["url"]),
+    user_id: v.id("users"), storage_id: v.id("_storage"), url: v.string(), storage_uuid: v.string(),
+  }).index("by_uuid", ["storage_uuid"]).index("by_url", ["url"]).index("by_user", ["user_id"]),
   // Bundle files a CLI uploaded ahead of its publish (POST /cli/artifacts/upload),
   // so big files never pass through the publish action's 64 MB heap as base64.
   // A row proves who uploaded the blob; the publish that attaches it deletes the

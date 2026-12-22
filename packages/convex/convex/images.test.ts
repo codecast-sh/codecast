@@ -3,6 +3,7 @@ import { convexTest } from "convex-test";
 import { presentToken } from "@platform/auth/convex";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
+import { purgeAccountPass } from "./accountDelete";
 import { hashToken } from "./apiTokens";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
@@ -42,7 +43,7 @@ async function setup() {
     return { id, url: await ctx.storage.getUrl(id) };
   });
   const exists = (id: Id<"_storage">) => t.run(async ctx => !!await ctx.db.system.get(id));
-  return { t, other, upload, post, page, file, exists };
+  return { t, owner, other, upload, post, page, file, exists };
 }
 
 test("only the uploader can remove, even when another account publishes the URL", async () => {
@@ -69,35 +70,40 @@ test("only the uploader can remove, even when another account publishes the URL"
   expect(await t.run(ctx => ctx.db.query("image_uploads").collect())).toEqual([]);
 });
 
-test("legacy cleanup defaults to counts only and removes only distinct referenced unowned images", async () => {
-  const { t, upload, file, page, exists } = await setup();
-  const image = await file("image");
-  const unrelated = await file("other");
-  const document = await file("text", "text/html");
-  const { url, storageId } = await (await upload()).json();
-  await t.run(ctx => (ctx.db as any).patch(storageId, { contentType: "image/png" }));
-  await page(`<img src="${image.url}"><img src="${url}"><img src="${unrelated.url}extra"><a href="${document.url}">`);
-  const args = { slug: "expired", storageIds: [image.id, image.id, unrelated.id, document.id, storageId] };
-  const cleanup = internal.images.removeLegacy;
-  expect(await t.action(cleanup, args)).toEqual({ matched: 1, unmatched: 3, deleted: 0 });
-  expect(await exists(image.id)).toBe(true);
-  expect(await t.action(cleanup, { ...args, dryRun: false })).toEqual({ matched: 1, unmatched: 3, deleted: 1 });
-  expect(await exists(image.id)).toBe(false);
-  for (const id of [unrelated.id, document.id, storageId]) expect(await exists(id)).toBe(true);
-  expect(await t.action(cleanup, args)).toEqual({ matched: 0, unmatched: 4, deleted: 0 });
-});
-
-test("legacy cleanup refuses oversized requests, missing pages, changed pages and missing HTML", async () => {
+test("legacy cleanup refuses oversized or malformed requests, missing pages, changed pages and missing HTML", async () => {
   const { t, file, page, exists } = await setup();
   const image = await file("image");
-  const args = { slug: "expired", storageIds: [image.id], dryRun: false };
+  const id = crypto.randomUUID();
+  const args = { slug: "expired", uuids: [id], dryRun: false };
   await expect(t.action(internal.images.removeLegacy, args)).rejects.toThrow("Page not found");
   const htmlId = await page(`<img src="${image.url}">`);
-  await expect(t.action(internal.images.removeLegacy, { ...args, storageIds: Array(101).fill(image.id) })).rejects.toThrow("100");
-  expect(await t.mutation(internal.images.removeReferenced, { ...args, htmlId, pageUrls: [] }))
-    .toEqual({ matched: 0, unmatched: 1, deleted: 0 });
-  await expect(t.mutation(internal.images.removeReferenced, { ...args, htmlId: image.id, pageUrls: [image.url!] })).rejects.toThrow("changed");
+  await expect(t.action(internal.images.removeLegacy, { ...args, uuids: Array(101).fill(id) })).rejects.toThrow("100");
+  await expect(t.action(internal.images.removeLegacy, { ...args, uuids: ["bad"] })).rejects.toThrow("UUIDs");
+  expect(await t.action(internal.images.removeLegacy, args)).toMatchObject({ notOnPage: 1, deleted: 0 });
+  await expect(t.mutation(internal.images.removeReferenced, { ...args, htmlId: image.id, page: [id] })).rejects.toThrow("changed");
   await t.run(ctx => ctx.storage.delete(htmlId));
   await expect(t.action(internal.images.removeLegacy, args)).rejects.toThrow("HTML missing");
   expect(await exists(image.id)).toBe(true);
+});
+
+test("the expired page is readable and an unsupported UUID lookup is distinct from a missing file", async () => {
+  const { t, page } = await setup();
+  const id = crypto.randomUUID();
+  // convex-test has no legacy getMetadata syscall.
+  await page(`<img src="https://some-deployment.convex.cloud/api/storage/${id}">`);
+  const args = { slug: "expired", uuids: [id] };
+  expect(await t.action(internal.images.removeLegacy, args)).toMatchObject({ lookupFailed: 1, alreadyGone: 0, deleted: 0 });
+  expect(await t.action(internal.images.removeLegacy, { ...args, dryRun: false })).toMatchObject({ refused: true, deleted: 0 });
+});
+
+test("deleting an account removes its image files and rows, including stale rows, and leaves other uploaders alone", async () => {
+  const { t, owner, other, upload, exists } = await setup();
+  const first = await (await upload()).json();
+  const stale = await (await upload(owner.token, "image/png", "stale")).json();
+  const kept = await (await upload(other.token, "image/png", "keep")).json();
+  await t.run(ctx => ctx.storage.delete(stale.storageId));
+  expect(await t.run(ctx => purgeAccountPass(ctx, owner.user_id))).toBe(false);
+  expect(await exists(first.storageId)).toBe(false);
+  expect(await exists(kept.storageId)).toBe(true);
+  expect(await t.run(async ctx => (await ctx.db.query("image_uploads").collect()).map(r => r.storage_id))).toEqual([kept.storageId]);
 });
