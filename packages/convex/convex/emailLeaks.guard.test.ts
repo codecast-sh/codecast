@@ -191,6 +191,8 @@ Object.assign(PROBES, {
   responseJson: fn("const user = await ctx.db.get(args.id);\nreturn Response.json(user);"),
   namespaceUnknown: fn("const user = await ctx.db.get(args.id);\ndeclare const Users: any;\nreturn Users.render(user).length;"),
   anyParameter: `${HEAD}const show = (u: any) => u;\nexport const f = query({ args: { id: v.id("users") }, handler: async (ctx, args) => {\nconst user = await ctx.db.get(args.id);\nreturn show(user);\n} });\n`,
+  anyParameterSpread: `${HEAD}const copy = (u: any) => ({ ...u });\nexport const f = query({ args: { id: v.id("users") }, handler: async (ctx, args) => {\nconst user = await ctx.db.get(args.id);\nreturn copy(user);\n} });\n`,
+  anyParameterStore: `${HEAD}declare const sink: any;\nconst keep = (u: any) => { sink.push(u); return 1; };\nexport const f = query({ args: { id: v.id("users") }, handler: async (ctx, args) => {\nconst user = await ctx.db.get(args.id);\nreturn keep(user);\n} });\n`,
   typedParameter: `${HEAD}const show = (u: Doc<"users">) => ({ name: u.name });\nexport const f = query({ args: { id: v.id("users") }, handler: async (ctx, args) => {\nconst user = await ctx.db.get(args.id);\nreturn show(user);\n} });\n`,
   rowIntoNew: fn("const user = await ctx.db.get(args.id);\nreturn new Response(user as any);"),
   rowIntoMethod: fn("const user = await ctx.db.get(args.id);\nreturn (await fetch('x', { body: user as any })).ok;"),
@@ -328,8 +330,7 @@ test("a query held in a variable is followed to its table, and one the scan cann
   expect(kinds("queryInVariable")).toEqual(["return"]);
   expect(kinds("queryInVariableOther")).toEqual([]);
   expect(kinds("queryReassigned")).toEqual(["return"]);
-  // The query is a parameter, so what the helper hands back is a maybe-row, and the row query goes into a function that returns it.
-  expect(kinds("queryAsParameter")).toEqual(["unresolved", "unresolved"]);
+  expect(kinds("queryAsParameter")).toEqual(["unresolved"]);
 });
 
 test("a spread, a rest or a copy of a users row is found", () => {
@@ -418,7 +419,10 @@ test("the four shapes of the fourth review are found: .page, a helper inside the
 test("a users row into a call the scan cannot follow is unresolved, and a call it can follow or knows to be harmless is not", () => {
   expect(kinds("responseJson")).toEqual(["unresolved"]);
   expect(kinds("namespaceUnknown")).toEqual(["unresolved"]);
-  expect(kinds("anyParameter")).toEqual(["unresolved"]);
+  // The function hands the row back, so the call is a row. When it spreads it or passes it on, the call is unresolved too.
+  expect(kinds("anyParameter")).toEqual(["return"]);
+  expect(kinds("anyParameterSpread")).toEqual(["return", "unresolved"]);
+  expect(kinds("anyParameterStore")).toEqual(["unresolved"]);
   expect(kinds("typedParameter")).toEqual([]);
   expect(kinds("rowIntoNew")).toEqual(["unresolved"]);
   expect(kinds("rowIntoMethod")).toEqual(["unresolved"]);
