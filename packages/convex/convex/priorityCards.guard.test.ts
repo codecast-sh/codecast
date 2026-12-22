@@ -44,8 +44,6 @@ const CLASSIFIED: Record<string, Kind> = {
   "lib/decisionTeam.ts:restampDecisionTeams": { handles: "a card is routed by its workspace, not its session's team" },
   "lib/decisionPush.ts:releaseDecisionPushes": { ignores: "a card is silent: it never pushes" },
   "lib/decisionRing.ts:cardsWaitingOn": { ignores: "counts ringing cards only (ringsPhone); a card is silent" },
-  "lib/askObserver.ts:agentCardsOf": { handles: "the observer never reads a priority card as the session's own ask" },
-  "lib/askObserver.ts:suggestionsOf": { ignores: "reads observer suggestions only; a priority card is never one" },
   "staleCards.ts:staleCardsOf": { ignores: "read-only count: a session's answered cards are only the approvals a re-ask repeats, and a card re-asked after an approval is stale like any other" },
   "lib/temporaryTraces.ts:traceOf": { ignores: "a card of any kind on a temporary session (a priority card too) is a pointer at it, so the session is permanent: nothing is deleted or handed over" },
   "lib/conversationRows.ts:CONVERSATION_ROW_TABLES": { ignores: "deleting a session deletes its rows; a card's corrections stay pending for the next pass" },
