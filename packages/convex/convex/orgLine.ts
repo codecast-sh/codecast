@@ -22,7 +22,7 @@ import { lineSlugOf } from "./orgRoles";
 import { isLineRunSlug, lineRouteFor } from "./workflows";
 import { seatPlace } from "./lib/seatPlace";
 import { deviceWorking, holdsSlot, findLinePool, poolCap, poolDeviceIds, poolFree, poolWorking, readOnce, readOnlyPass, runsWaitingOnAPerson, slotRuns, takeSlot, WORKING_RUN_STATUSES, type LinePool, type LineSlot, type PoolGap } from "./lib/linePlacement";
-import { recordedRepoForFolder } from "./lib/recordedRepo";
+import { recordedRepoForFolder } from "./lib/checkoutRepository";
 import { allRolesInBoundary, projectLeadRole, resolveRoleRef, userCanAccessRole } from "./lib/orgAccess";
 import { taskWork } from "./lib/orgOwnership";
 import { ownerOf, projectLeadOf } from "@codecast/shared/contracts/orgLead";

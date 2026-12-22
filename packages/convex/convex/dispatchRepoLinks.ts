@@ -4,7 +4,7 @@
 import { api } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import type { RepoLinkSession } from "@codecast/shared/contracts/projectRepoLink";
-import { recordedRepoForFolder } from "./lib/recordedRepo";
+import { recordedRepoForFolder } from "./lib/checkoutRepository";
 import { isServerId, type HandlerCtx } from "./dispatchHelpers";
 import { placement } from "./lib/repoLinkPlacement";
 
