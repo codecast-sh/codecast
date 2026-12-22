@@ -160,6 +160,14 @@ async function rescueDeleting(ctx: Ctx, row: Doc<"temporary_sessions">): Promise
   await dropDeadHeldRows(ctx, row.conversation_id);
 }
 
+const HOLDER_READ_CAP = 100;
+/** Another conversation of this person holds `sessionId` now. Fails closed: more holders than a read takes counts as held. */
+async function heldByAnotherConversation(ctx: Ctx, userId: unknown, sessionId: string, own: unknown): Promise<boolean> {
+  const holders = await ctx.db.query("conversations").withIndex("by_session_id", (q: any) => q.eq("session_id", sessionId)).take(HOLDER_READ_CAP + 1);
+  if (holders.length > HOLDER_READ_CAP) return true;
+  return holders.some((c: any) => String(c.user_id) === String(userId) && String(c._id) !== String(own));
+}
+
 export type DeleteOutcome = "done" | "more" | "permanent" | "busy";
 
 /** The one function that deletes a temporary session's rows, called at the end of its day and by Delete now once
@@ -206,6 +214,10 @@ export async function deleteTemporarySessionRows(ctx: Ctx, row: Doc<"temporary_s
   // It comes before the tombstones: they tell a daemon its local files may go, and a session that stays must not be listed.
   if (conv && (await agentIsRunning(ctx, conv, Date.now()))) return "busy";
   for (const sessionId of ids) {
+    // An id an ordinary conversation of this person holds now (a resumed or reused id) is not this session's to tombstone: the tombstone
+    // would tell a daemon to erase that conversation's files and stop its sync. Every holder is looked at, and a pile too long to
+    // read counts as held.
+    if (await heldByAnotherConversation(ctx, row.user_id, sessionId, row.conversation_id)) continue;
     const tombstone = await ctx.db.query("deleted_sessions").withIndex("by_user_session", (q: any) => q.eq("user_id", row.user_id).eq("session_id", sessionId)).first();
     if (!tombstone) await ctx.db.insert("deleted_sessions", { user_id: row.user_id, session_id: sessionId, conversation_id: String(row.conversation_id), deleted_at: Date.now(), temporary: true, ...(conv?.agent_type ? { agent_type: conv.agent_type } : {}), ...(row.expired_at !== undefined ? { expired_at: row.expired_at } : {}) });
   }

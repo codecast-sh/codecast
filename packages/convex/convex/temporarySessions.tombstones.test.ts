@@ -64,6 +64,22 @@ describe("item 4: only temporary tombstones are listed", () => {
     expect(second.expired.map((e) => e.session_id).sort()).toEqual(["real-a", "stub-a"]);
   });
 
+  test("an earlier id an ordinary conversation of the person holds now is not tombstoned, whoever else holds it first", async () => {
+    const w = await setup();
+    const conv = await temporary(w, 3 * HOUR, { session_id: "stub-held" });
+    await w.t.run((ctx: any) => ctx.db.patch(conv, { session_id: "real-held" }));
+    await sweep(w.t);
+    const plain = (user: any, id: string) => w.t.run((ctx: any) => ctx.db.insert("conversations", { user_id: user, agent_type: "claude_code", session_id: id, started_at: 1, updated_at: 1, message_count: 1, status: "active" }));
+    // Another person's conversation comes first in the index, the person's own second: a read of the first holder alone would miss it.
+    await plain(w.mate, "stub-held");
+    const ordinary = await plain(w.me, "stub-held");
+    await due(w.t);
+    await sweep(w.t);
+    expect(await convOf(w.t, conv)).toBeNull();
+    expect((await allPages(w, 500)).deleted.map((d) => d.session_id)).toEqual(["real-held"]);
+    expect(await convOf(w.t, ordinary)).not.toBeNull();
+  });
+
   test("a list longer than a page is read through the cursor, nothing twice and nothing missed", async () => {
     const w = await setup();
     await w.t.run(async (ctx: any) => {
