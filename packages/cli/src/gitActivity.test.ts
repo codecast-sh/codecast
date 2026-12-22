@@ -204,6 +204,59 @@ describe("GitActivityTailer", () => {
     expect(events.map(e => e.kind)).toEqual(["push"]);
   });
 
+  /** Makes every listing of the remote logs outlast the passes `pollPastDeadline` uses. */
+  const slowListing = () => {
+    const readdir = fs.promises.readdir;
+    spies.push(spyOn(fs.promises, "readdir").mockImplementation(((p: unknown, ...args: unknown[]) => new Promise((r) => setTimeout(r, 400)).then(() => (readdir as any)(p, ...args))) as any));
+  };
+  /** A poll whose read uses up the deadline, and then the end of that read. */
+  const pollPastDeadline = async (tailer: GitActivityTailer) => {
+    let read: Promise<unknown> | undefined;
+    class RecordingPass extends GitActivityPass {
+      override wait<T>(work: Promise<T>): Promise<T | undefined> { read ??= work; return super.wait(work); }
+    }
+    const events = await tailer.poll(new RecordingPass(200));
+    await read;
+    return events.map(e => e.kind);
+  };
+
+  for (const [folder, delay] of [["slow", 20], ["silent", 60_000]] as const) {
+    test(`a read that uses up every deadline holds a push back for one poll only, with a ${folder} folder`, async () => {
+      const repo = repoWithOrigin();
+      const other = path.join(dir, "other");
+      git(repo, "worktree", "add", "-q", "-b", "other", other);
+      const owners = new Map<string, Set<GitActivityTailer>>();
+      const reader = new GitActivityTailer(repo);
+      await reader.init(undefined, owners);
+      await new GitActivityTailer(other).init(undefined, owners);
+      git(repo, "push", "-q", "origin", "main");
+      slowListing();
+      const stat = fs.promises.stat;
+      spies.push(spyOn(fs.promises, "stat").mockImplementation(((target: fs.PathLike, ...rest: []) =>
+        target === repo ? new Promise((r) => setTimeout(r, delay).unref()).then(() => stat(target, ...rest)) : stat(target, ...rest)) as typeof stat));
+      expect(await pollPastDeadline(reader)).toEqual([]);
+      expect(await pollPastDeadline(reader)).toEqual(["push"]);
+      expect(await pollPastDeadline(reader)).toEqual([]);
+    });
+  }
+
+  test("a removed worktree sends nothing when its read uses up the deadline, and the next checkout does", async () => {
+    const repo = repoWithOrigin();
+    const gone = path.join(dir, "gone");
+    git(repo, "worktree", "add", "-q", "-b", "gone", gone);
+    const owners = new Map<string, Set<GitActivityTailer>>();
+    const first = new GitActivityTailer(gone);
+    const live = new GitActivityTailer(repo);
+    await first.init(undefined, owners);
+    await live.init(undefined, owners);
+    git(repo, "push", "-q", "origin", "main");
+    slowListing();
+    expect(await pollPastDeadline(first)).toEqual([]);
+    git(repo, "worktree", "remove", "--force", gone);
+    expect(await pollPastDeadline(first)).toEqual([]);
+    expect(await pollPastDeadline(live)).toEqual(["push"]);
+  });
+
   test("linked worktrees report a shared push once and keep local commits separate", async () => {
     const repo = repoWithOrigin();
     const other = path.join(dir, "other");

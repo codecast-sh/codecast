@@ -322,11 +322,16 @@ export class GitActivityTailer {
   /** The events since the last call. It waits for the read only until the pass's deadline; what the read finds after that comes back from the next poll. */
   async poll(pass = new GitActivityPass()): Promise<GitActivityEvent[]> {
     if (!this.headLog) return [];
+    // Asked alongside the read: asked after a read that used up the deadline, it
+    // would never be answered in time and would hold the pushes back every poll.
+    const gone = isMissing(this.root);
     this.reading ??= this.eachLog(pass, (file, size) => this.take(file, size)).finally(() => { this.reading = null; });
     await pass.wait(this.reading);
     const events = this.found.splice(0);
     const unclaimed = this.peers && this.remoteReader() === this && [...this.pushes.values()].some((pending) => !pending.reader);
-    if (unclaimed && (await pass.wait(this.liveReader())) === this) {
+    // A folder that has not answered by the deadline is taken to be there.
+    const mayDeliver = unclaimed && ((await pass.wait(gone)) ? (await pass.wait(this.liveReader())) === this : this.remoteReader() === this);
+    if (mayDeliver) {
       for (const [event, pending] of this.pushes) {
         if (pending.reader) continue;
         pending.reader = this;
