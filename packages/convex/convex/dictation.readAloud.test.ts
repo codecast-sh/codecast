@@ -1,0 +1,193 @@
+// Read aloud: the audio is made from a STORED message the caller may read,
+// behind the dictation switch's twin and the same vendor gate. A client never
+// sends the text; a stranger, a private session, a tool result or an
+// encrypted message never reaches the vendor.
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { convexTest } from "convex-test";
+import schema from "./schema";
+import { api } from "./_generated/api";
+import { allModules } from "./testModules.testkit";
+import { vendorUncoveredMessage } from "@codecast/shared/contracts/vendorCoverage";
+
+const realFetch = globalThis.fetch;
+const realKey = process.env.OPENAI_API_KEY;
+let posted: Array<{ url: string; auth: string | null; body: any }>;
+let respond: () => Response;
+
+const mp3 = () => new Response(new Uint8Array([1, 2, 3, 4]), { status: 200, headers: { "Content-Type": "audio/mpeg" } });
+const FENCE = "`".repeat(3);
+
+beforeEach(() => {
+  posted = [];
+  respond = mp3;
+  process.env.OPENAI_API_KEY = "test-key";
+  globalThis.fetch = (async (url: any, init: any) => {
+    posted.push({ url: String(url), auth: new Headers(init.headers).get("authorization"), body: JSON.parse(init.body) });
+    return respond();
+  }) as typeof fetch;
+});
+
+afterEach(() => {
+  globalThis.fetch = realFetch;
+  if (realKey === undefined) delete process.env.OPENAI_API_KEY;
+  else process.env.OPENAI_API_KEY = realKey;
+});
+
+async function setup(opts: { mode?: "on" | "auto"; regulated?: boolean } = {}) {
+  const t = convexTest(schema, allModules);
+  const ids = await t.run(async (ctx) => {
+    const ann = await ctx.db.insert("users", { name: "Ann", email: "ann@x.dev", ...(opts.mode ? { read_aloud: opts.mode } : {}) } as any);
+    const bob = await ctx.db.insert("users", { name: "Bob", email: "bob@x.dev", read_aloud: "on" } as any);
+    let team: string | undefined;
+    if (opts.regulated) {
+      team = await ctx.db.insert("teams", { name: "Clinic", invite_code: "CLINIC12", created_at: 1, policy: { regulated_data: true } } as any);
+      await ctx.db.insert("team_memberships", { user_id: ann, team_id: team as any, role: "admin", joined_at: 1 } as any);
+    }
+    const conv = (user_id: any, is_private: boolean, extra: object = {}) =>
+      ctx.db.insert("conversations", {
+        user_id,
+        is_private,
+        agent_type: "claude_code",
+        session_id: `s-${Math.random()}`,
+        started_at: 1,
+        updated_at: 1,
+        message_count: 1,
+        status: "active",
+        ...extra,
+      } as any);
+    const mine = await conv(ann, true, team ? { team_id: team } : {});
+    const bobs = await conv(bob, true);
+    const msg = (conversation_id: any, content: string | undefined, extra: object = {}) =>
+      ctx.db.insert("messages", { conversation_id, role: "assistant", content, timestamp: 1, ...extra } as any);
+    return {
+      ann,
+      bob,
+      reply: await msg(mine, "All done. Tests pass."),
+      long: await msg(mine, Array.from({ length: 400 }, (_, i) => `Sentence ${i} of a long reply.`).join(" ")),
+      codeOnly: await msg(mine, `${FENCE}\nrm -rf x\n${FENCE}`),
+      encrypted: await msg(mine, undefined, { is_encrypted: true, encrypted_content: "xx" }),
+      userMsg: await msg(mine, "please do it", { role: "user" }),
+      toolOnly: await msg(mine, "", { tool_results: [{ tool_use_id: "t", content: "SECRET-OUTPUT" }] }),
+      withResults: await msg(mine, "Result is fine.", { tool_results: [{ tool_use_id: "t", content: "SECRET-OUTPUT" }] }),
+      bobsReply: await msg(bobs, "Bob's private reply."),
+    };
+  });
+  return { t, ids, as: (id: string) => t.withIdentity({ subject: `${id}|session` }) };
+}
+
+describe("setReadAloud", () => {
+  test("writes the caller's own row, and off clears it", async () => {
+    const { t, ids, as } = await setup();
+    await as(ids.ann).mutation(api.dictation.setReadAloud, { mode: "auto" });
+    let rows = await t.run(async (ctx) => [await ctx.db.get(ids.ann), await ctx.db.get(ids.bob)]);
+    expect(rows[0]!.read_aloud).toBe("auto");
+    expect(rows[1]!.read_aloud).toBe("on");
+    await as(ids.ann).mutation(api.dictation.setReadAloud, { mode: "off" });
+    rows = await t.run(async (ctx) => [await ctx.db.get(ids.ann)]);
+    expect(rows[0]!.read_aloud).toBeUndefined();
+  });
+
+  test("refuses a signed-out caller", async () => {
+    const { t } = await setup();
+    await expect(t.mutation(api.dictation.setReadAloud, { mode: "on" })).rejects.toThrow("Not authenticated");
+  });
+});
+
+describe("speakMessage", () => {
+  test("a signed-out caller gets a line and nothing is sent", async () => {
+    const { t, ids } = await setup({ mode: "on" });
+    expect(await t.action(api.dictation.speakMessage, { message_id: ids.reply, chunk: 0 })).toMatchObject({ ok: false, reason: "signed_out" });
+    expect(posted).toHaveLength(0);
+  });
+
+  test("while the switch is off nothing is sent", async () => {
+    const { ids, as } = await setup();
+    expect(await as(ids.ann).action(api.dictation.speakMessage, { message_id: ids.reply, chunk: 0 })).toMatchObject({ ok: false, reason: "off" });
+    expect(posted).toHaveLength(0);
+  });
+
+  test("speaks a reply from the stored text, on the server's key", async () => {
+    const { ids, as } = await setup({ mode: "on" });
+    const res = await as(ids.ann).action(api.dictation.speakMessage, { message_id: ids.reply, chunk: 0 });
+    expect(res).toMatchObject({ ok: true, chunk: 0, chunks: 1, truncated: false, mime: "audio/mpeg" });
+    if (res.ok) expect(new Uint8Array(res.audio)).toEqual(new Uint8Array([1, 2, 3, 4]));
+    expect(posted).toHaveLength(1);
+    expect(posted[0]!.url).toContain("/v1/audio/speech");
+    expect(posted[0]!.auth).toBe("Bearer test-key");
+    expect(posted[0]!.body).toMatchObject({ input: "All done. Tests pass.", response_format: "mp3" });
+  });
+
+  test("a stranger's private reply is refused and nothing is sent", async () => {
+    const { ids, as } = await setup({ mode: "on" });
+    expect(await as(ids.ann).action(api.dictation.speakMessage, { message_id: ids.bobsReply, chunk: 0 })).toMatchObject({ ok: false, reason: "denied" });
+    expect(posted).toHaveLength(0);
+  });
+
+  test("the person's own message and a tool-only row are not spoken", async () => {
+    const { ids, as } = await setup({ mode: "on" });
+    expect(await as(ids.ann).action(api.dictation.speakMessage, { message_id: ids.userMsg, chunk: 0 })).toMatchObject({ ok: false, reason: "denied" });
+    expect(await as(ids.ann).action(api.dictation.speakMessage, { message_id: ids.toolOnly, chunk: 0 })).toMatchObject({ ok: false, reason: "empty" });
+    expect(posted).toHaveLength(0);
+  });
+
+  test("tool results never reach the vendor", async () => {
+    const { ids, as } = await setup({ mode: "on" });
+    await as(ids.ann).action(api.dictation.speakMessage, { message_id: ids.withResults, chunk: 0 });
+    expect(JSON.stringify(posted)).not.toContain("SECRET-OUTPUT");
+    expect(posted[0]!.body.input).toBe("Result is fine.");
+  });
+
+  test("code is never sent", async () => {
+    const { ids, as } = await setup({ mode: "on" });
+    expect(await as(ids.ann).action(api.dictation.speakMessage, { message_id: ids.codeOnly, chunk: 0 })).toMatchObject({ ok: false, reason: "empty" });
+    expect(posted).toHaveLength(0);
+  });
+
+  test("an encrypted message is left to the device", async () => {
+    const { ids, as } = await setup({ mode: "on" });
+    expect(await as(ids.ann).action(api.dictation.speakMessage, { message_id: ids.encrypted, chunk: 0 })).toMatchObject({ ok: false, reason: "encrypted" });
+    expect(posted).toHaveLength(0);
+  });
+
+  test("a long reply is chunked, capped, and each chunk is bounded", async () => {
+    const { ids, as } = await setup({ mode: "on" });
+    const first = await as(ids.ann).action(api.dictation.speakMessage, { message_id: ids.long, chunk: 0 });
+    expect(first).toMatchObject({ ok: true, chunks: 6, truncated: true });
+    expect(posted[0]!.body.input.length).toBeLessThanOrEqual(1200);
+    // Past the cap there is nothing to send.
+    expect(await as(ids.ann).action(api.dictation.speakMessage, { message_id: ids.long, chunk: 6 })).toMatchObject({ ok: false, reason: "empty" });
+    expect(await as(ids.ann).action(api.dictation.speakMessage, { message_id: ids.long, chunk: -1 })).toMatchObject({ ok: false, reason: "empty" });
+    expect(await as(ids.ann).action(api.dictation.speakMessage, { message_id: ids.long, chunk: 1.5 })).toMatchObject({ ok: false, reason: "empty" });
+    expect(posted).toHaveLength(1);
+  });
+
+  test("a regulated team without a BAA is refused with the guard's own words", async () => {
+    const { ids, as } = await setup({ mode: "on", regulated: true });
+    expect(await as(ids.ann).action(api.dictation.speakMessage, { message_id: ids.reply, chunk: 0 })).toEqual({
+      ok: false,
+      reason: "refused",
+      error: vendorUncoveredMessage("openai", "Clinic"),
+    });
+    expect(posted).toHaveLength(0);
+  });
+
+  test("with no key the answer says so and nothing is sent", async () => {
+    delete process.env.OPENAI_API_KEY;
+    const { ids, as } = await setup({ mode: "on" });
+    expect(await as(ids.ann).action(api.dictation.speakMessage, { message_id: ids.reply, chunk: 0 })).toMatchObject({ ok: false, reason: "unconfigured" });
+    expect(posted).toHaveLength(0);
+  });
+
+  test("a vendor failure is one plain line, not the vendor's words", async () => {
+    respond = () => new Response(JSON.stringify({ error: { message: "quota exceeded for org-secret" } }), { status: 429 });
+    const { ids, as } = await setup({ mode: "on" });
+    const res = await as(ids.ann).action(api.dictation.speakMessage, { message_id: ids.reply, chunk: 0 });
+    expect(res).toEqual({ ok: false, reason: "failed", error: "Read aloud failed" });
+  });
+
+  test("an empty clip is a failure, not silence", async () => {
+    respond = () => new Response(new Uint8Array([]), { status: 200 });
+    const { ids, as } = await setup({ mode: "on" });
+    expect(await as(ids.ann).action(api.dictation.speakMessage, { message_id: ids.reply, chunk: 0 })).toMatchObject({ ok: false, reason: "failed" });
+  });
+});
