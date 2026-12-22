@@ -1174,7 +1174,9 @@ export const publishDeviceAccounts = mutation({
       .withIndex("by_user_device", (q) => q.eq("user_id", userId).eq("device_id", args.device_id))
       .first();
     if (!device) return { published: false };
-    await ctx.db.patch(device._id, { cc_accounts: normalizeCcAccounts(args.cc_accounts) });
+    // The command that publishes has no restart queue; only the daemon's heartbeat says what waits.
+    const waiting = device.cc_accounts?.waiting_for_restart;
+    await ctx.db.patch(device._id, { cc_accounts: { ...normalizeCcAccounts(args.cc_accounts), ...(waiting ? { waiting_for_restart: waiting } : {}) } });
     return { published: true };
   },
 });

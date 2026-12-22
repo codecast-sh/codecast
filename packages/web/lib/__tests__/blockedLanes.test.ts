@@ -4,7 +4,7 @@
 // accounts (the line pool) are all spent, while the laptop holds accounts with
 // room that the pool keeps off those hosts on purpose.
 import { expect, test } from "bun:test";
-import { blockedLanes, partitionRestarts, restartBatches, openedDeviceIds, type LaneDevice, type LanePoolRow } from "../blockedLanes";
+import { blockedLanes, partitionRestarts, restartBatches, waitingRestartIds, openedDeviceIds, type LaneDevice, type LanePoolRow } from "../blockedLanes";
 
 const NOW = Date.UTC(2026, 10, 17, 12);
 const H = 3_600_000;
@@ -112,9 +112,9 @@ test("one Continue groups the same account across machines and respects the sele
 
 test("after the optimistic stamp expires only live queue entries stay out of Continue", () => {
   const blocked = [{ _id: "waiting" }, { _id: "offline" }, { _id: "new" }, { _id: "review", pending_api_error_kind: "safety" }];
-  expect(partitionRestarts(blocked, [
+  expect(partitionRestarts(blocked, waitingRestartIds([
     { online: true, waiting_for_restart: ["waiting", "review"] },
     { online: false, waiting_for_restart: ["offline"] },
-  ])).toEqual({ queued: [blocked[0]], remaining: blocked.slice(1) });
-  expect(partitionRestarts(blocked, [{ online: true }]).remaining).toEqual(blocked);
+  ]))).toEqual({ queued: [blocked[0]], remaining: blocked.slice(1) });
+  expect(partitionRestarts(blocked, waitingRestartIds([{ online: true }])).remaining).toEqual(blocked);
 });
