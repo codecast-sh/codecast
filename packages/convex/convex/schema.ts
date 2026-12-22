@@ -5485,6 +5485,15 @@ export default defineSchema({
     scheduled_id: v.optional(v.id("_scheduled_functions")),
   }).index("by_key", ["team_id", "repository", "date"]),
 
+  // When the last account recovery pass started, per machine (no device_id: the
+  // person's own pass). A check that came due before it has nothing left to
+  // answer (lib/recoveryPass.ts).
+  recovery_passes: defineTable({
+    user_id: v.id("users"),
+    device_id: v.optional(v.string()),
+    started_at: v.number(),
+  }).index("by_user_device", ["user_id", "device_id"]),
+
   notifications: defineTable({
     recipient_user_id: v.id("users"),
     type: v.union(

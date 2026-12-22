@@ -102,5 +102,5 @@ export async function scheduleRecoveryOnNewAccount(
   const key = (email?: string) => email?.trim().toLowerCase();
   const before = new Set((beat.previous.profiles ?? []).map((p) => key(p.email)).filter(Boolean));
   if (!(beat.ccAccounts.profiles ?? []).some((p) => key(p.email) && !before.has(key(p.email)))) return;
-  await ctx.scheduler.runAfter(0, internal.accountSwitch.autoSwitchCheck, { user_id: userId });
+  await ctx.scheduler.runAfter(0, internal.accountSwitch.autoSwitchCheck, { user_id: userId, due_at: Date.now() });
 }
