@@ -47,7 +47,7 @@ import {
 import { isRemoteDevice } from "./remote/device.js";
 import { teamHostHeartbeat } from "./hosts/teamMarker.js";
 import { submitAdoptJob } from "./ccAdoptLogin.js";
-import { chooseLaunchAccount, fallbackProfiles, type LaunchOption } from "@codecast/shared/contracts";
+import { canCarrySessions, chooseLaunchAccount, fallbackProfiles, usableAgainAt, type LaunchOption } from "@codecast/shared/contracts";
 import type { UsageRetryState } from "./usageRetry.js";
 
 const PROFILE_KEYCHAIN_PREFIX = "codecast-cc-account-";
@@ -1706,18 +1706,27 @@ function withLaunchFacts<P extends { name: string; uuid?: string; email?: string
   return { ...p, usage: usage[p.uuid || p.email || ""], setup_token: accountTokenInfo(p.name) };
 }
 
-/** Fleet onto auto-switch's pick besides `leaving`, else null. */
-export async function moveFleetToFallback(leaving: string | undefined, now: number): Promise<FleetState | null> {
+/** Fleet onto auto-switch's pick besides `leaving`, else null. With `orSpent`,
+ *  accounts at their limit come after those with room, soonest reset first
+ *  (an unknown reset last), as chooseLaunchAccount ranks them for a launch. */
+export async function moveFleetToFallback(
+  leaving: string | undefined,
+  now: number,
+  opts: { orSpent?: boolean } = {},
+): Promise<FleetState | null> {
   const { accounts: usage } = readUsageCache();
-  const candidates = fallbackProfiles(
-    listProfiles()
-      // A host's fleet carries only its pool copies (fleetStoreEnabled).
-      .filter((p) => p.name !== leaving && (!isRemoteDevice() || !!p.pool_share_id))
-      .map((p) => withLaunchFacts(p, usage)),
-    leaving ? readProfileIndex().profiles[leaving]?.email : undefined,
-    now,
-  );
-  for (const candidate of candidates) {
+  const others = listProfiles()
+    // A host's fleet carries only its pool copies (fleetStoreEnabled).
+    .filter((p) => p.name !== leaving && (!isRemoteDevice() || !!p.pool_share_id))
+    .map((p) => withLaunchFacts(p, usage));
+  const leavingEmail = leaving ? readProfileIndex().profiles[leaving]?.email : undefined;
+  const withRoom = fallbackProfiles(others, leavingEmail, now);
+  const spent = opts.orSpent
+    ? others
+      .filter((p) => p.email && p.email !== leavingEmail && canCarrySessions(p, now) && !withRoom.includes(p))
+      .sort((a, b) => (usableAgainAt(a.usage, now) ?? Number.MAX_VALUE) - (usableAgainAt(b.usage, now) ?? Number.MAX_VALUE))
+    : [];
+  for (const candidate of [...withRoom, ...spent]) {
     try {
       return await putFleetOn(candidate.name, now);
     } catch {
