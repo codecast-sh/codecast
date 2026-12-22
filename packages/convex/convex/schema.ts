@@ -4211,7 +4211,6 @@ export default defineSchema({
       v.literal("closed"),
       v.literal("merged")
     ),
-    author_github_username: v.string(),
     ...pullRequestAuthorFields,
     head_ref: v.optional(v.string()),
     base_ref: v.optional(v.string()),
@@ -4240,7 +4239,6 @@ export default defineSchema({
     head_sha: v.optional(v.string()),
     base_sha: v.optional(v.string()),
     draft: v.optional(v.boolean()),
-    author_avatar_url: v.optional(v.string()),
     // GitHub's mergeable / mergeable_state ("clean", "behind", "dirty",
     // "blocked", "unstable", "unknown", "draft"). behind_by is the compare
     // API's count of base commits the head lacks.

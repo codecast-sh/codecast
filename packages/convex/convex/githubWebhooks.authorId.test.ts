@@ -129,6 +129,14 @@ describe("a synchronize of a pull request by the new owner of an old login", () 
     expect(f.linked()).toEqual([]);
   });
 
+  test("the author's login and id go to the row write together", async () => {
+    const f = setup({ rowLogin: "ana", existingPr: true });
+    f.send(STRANGER);
+    await call(processPRSynchronizeEvent, f.ctx, { event_id: "event_1" });
+    const args = f.seen.find((s) => s.name === "githubWebhooks:applyPRSynchronize")?.args;
+    expect([args?.author_github_username, args?.author_github_id]).toEqual(["ana", "200"]);
+  });
+
   test("a renamed author's commit links through the id", async () => {
     const f = setup({ rowLogin: "ana", existingPr: true });
     f.send(RENAMED);

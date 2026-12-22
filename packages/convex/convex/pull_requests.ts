@@ -6,7 +6,7 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { requireUser } from "./lib/auth";
 import { commitRecordedBy, isConversationLinkable, normalizeRepository } from "./lib/gitRefs";
 import { patchPullRequest } from "./prShepherd";
-import { pullRequestAuthorFields } from "./lib/pullRequestAuthorFields";
+import { authorFieldsToWrite, pullRequestAuthorFields } from "./lib/pullRequestAuthorFields";
 import { moveRowPartFields, PR_LIST_PARTS, rowPartFields, withPrParts, writePrParts } from "./lib/prParts";
 import { prCommitValidator, prFileValidator } from "./lib/prPartValidators";
 import { linkPullRequestSessions, pullRequestsLinkedToConversation, syncPullRequestSessions, SESSION_CARD_MAX_SESSIONS, SESSION_CARD_PR_FIELDS } from "./lib/prSessions";
@@ -133,7 +133,7 @@ export const create = internalMutation({
       v.literal("merged")
     ),
     author_github_username: v.string(),
-    ...pullRequestAuthorFields,
+    author_github_id: pullRequestAuthorFields.author_github_id,
     linked_session_ids: v.array(v.id("conversations")),
   },
   handler: async (ctx, args) => {
@@ -188,7 +188,7 @@ export const syncPRFromGitHub = internalMutation({
       v.literal("merged")
     ),
     author_github_username: v.string(),
-    ...pullRequestAuthorFields,
+    author_github_id: pullRequestAuthorFields.author_github_id,
     // The caller read GitHub with the team's installation token, so the App serves this repository now.
     app_served: v.optional(v.boolean()),
     author_avatar_url: v.optional(v.string()),
@@ -212,12 +212,13 @@ export const syncPRFromGitHub = internalMutation({
       .withIndex("by_github_pr_id", (q) => q.eq("github_pr_id", args.github_pr_id))
       .first();
 
+    // The login and the id travel together. A write with no id leaves a stored pair alone.
+    const author = authorFieldsToWrite(existing, args.author_github_username, args.author_github_id);
     const fields = {
       title: args.title,
       body: args.body,
       state: args.state,
-      author_github_username: args.author_github_username,
-      ...(args.author_github_id ? { author_github_id: args.author_github_id } : {}),
+      ...author,
       author_avatar_url: args.author_avatar_url,
       head_ref: args.head_ref,
       base_ref: args.base_ref,
@@ -237,12 +238,16 @@ export const syncPRFromGitHub = internalMutation({
       if (args.app_served && existing.github_app_access) await ctx.db.patch(existing._id, { github_app_access: undefined });
       // A webhook may have moved the row past what the list says (a merge that
       // landed between the list call and this write); never rewind it.
-      if (existing.updated_at > args.updated_at) return { pr_id: existing._id, created: false };
+      if (existing.updated_at > args.updated_at) {
+        // Newer than the list, but a row without the id still gets it, with the login it was listed under.
+        if (!existing.author_github_id && args.author_github_id) await ctx.db.patch(existing._id, author);
+        return { pr_id: existing._id, created: false };
+      }
       const previousState = existing.state;
       await patchPullRequest(ctx, existing._id, fields);
       await recordPRMergedActivity(
         ctx,
-        { ...existing, ...args, _id: existing._id, team_id: existing.team_id },
+        { ...existing, ...args, ...author, _id: existing._id, team_id: existing.team_id },
         previousState,
         args.state,
       );
@@ -253,6 +258,7 @@ export const syncPRFromGitHub = internalMutation({
     const { base_sha, ...rowFields } = fields;
     const prId = await ctx.db.insert("pull_requests", {
       ...rowFields,
+      author_github_username: args.author_github_username,
       team_id: args.team_id,
       github_pr_id: args.github_pr_id,
       repository: normalizeRepository(args.repository),

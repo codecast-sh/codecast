@@ -5,6 +5,7 @@
 import { describe, expect, test } from "bun:test";
 import { getFunctionName } from "convex/server";
 import { getAuthorTokenForPR } from "./githubWebhooks";
+import { mapPull } from "./githubApi";
 import { ingestPull } from "./lib/pullIngest";
 import { linkPRToSession, syncPRFromGitHub, updatePRCommits, updatePRState } from "./pull_requests";
 import { makeFakeDb } from "./testDb";
@@ -111,12 +112,12 @@ describe("the list backfill (ingestPull)", () => {
       if (!handler) throw new Error(`unexpected call ${getFunctionName(ref)}`);
       return handler(args);
     };
-    const pull: any = {
-      id: 555, number: 12, title: "A change", body: "", state: "open", draft: false, head_sha: "h", base_sha: "b",
-      requested_reviewers: [], merged_at: null, created_at: 1, updated_at: 2, closed_at: null,
-      author_login: listed.login, author_github_id: listed.id, author_avatar_url: undefined, head_ref: "fix-thing", base_ref: "main",
-      labels: [], assignees: [], html_url: "",
-    };
+    // What GitHub's list sends, through the real mapping: the id comes from `user.id`.
+    const pull = mapPull({
+      id: 555, number: 12, title: "A change", body: "", state: "open", draft: false, user: { login: listed.login, ...(listed.id ? { id: Number(listed.id) } : {}) },
+      head: { sha: "h", ref: "fix-thing" }, base: { sha: "b", ref: "main" }, requested_reviewers: [], labels: [], assignees: [],
+      created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:01Z", merged_at: null, closed_at: null, html_url: "",
+    });
     await ingestPull({ runMutation: run, runAction: run, scheduler: w.scheduler }, { teamId: TEAM as any, repository: REPO, pull, token: "t", withFiles: true });
     return w;
   }

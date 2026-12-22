@@ -26,6 +26,7 @@ import { internal, api } from "./_generated/api";
 import { enqueueFromWebhook } from "./ciLeases";
 import { Doc, Id } from "./_generated/dataModel";
 import { recordPRMergedActivity, resolveActorUserIdForTeam } from "./pull_requests";
+import { authorFieldsToWrite, authorFromPayloadUser } from "./lib/pullRequestAuthorFields";
 import { recordExternalEvent } from "./externalEvents";
 import { recordCiRun, type CiRun } from "./ingest";
 import { JUDGING_TIMEOUT_MS, noteCiWorkflow, noteMainCiRun, notePayload } from "./mainRed";
@@ -496,6 +497,7 @@ export const processPRSynchronizeEvent = internalAction({
       head_sha: pr.head?.sha,
       base_sha: pr.base?.sha,
       draft: !!pr.draft,
+      ...authorFromPayloadUser(pr.user),
       actor_login: payload.sender?.login,
       actor_avatar_url: payload.sender?.avatar_url,
     });
@@ -542,6 +544,9 @@ export const applyPRSynchronize = internalMutation({
     head_sha: v.optional(v.string()),
     base_sha: v.optional(v.string()),
     draft: v.optional(v.boolean()),
+    // The author as the payload names them, both or neither (authorFromPayloadUser).
+    author_github_username: v.optional(v.string()),
+    author_github_id: v.optional(v.string()),
     actor_login: v.optional(v.string()),
     actor_avatar_url: v.optional(v.string()),
   },
@@ -550,6 +555,7 @@ export const applyPRSynchronize = internalMutation({
       head_sha: args.head_sha,
       base_sha: args.base_sha,
       draft: args.draft,
+      ...(args.author_github_username && args.author_github_id ? { author_github_username: args.author_github_username, author_github_id: args.author_github_id } : {}),
       checks: [],
     });
     if (!result) return { ok: false };
@@ -612,6 +618,7 @@ export const processPRClosedEvent = internalMutation({
       state: merged ? "merged" : "closed",
       merged_at: mergedAt ? new Date(mergedAt).getTime() : undefined,
       closed_at: closedAt ? new Date(closedAt).getTime() : Date.now(),
+      ...authorFromPayloadUser(prPayload.user),
       ...(merged && prPayload.merge_commit_sha ? { merge_commit_sha: String(prPayload.merge_commit_sha).toLowerCase() } : {}),
     });
     if (!result) {
@@ -691,6 +698,7 @@ export const processPRMetaEvent = internalMutation({
       base_sha: prPayload.base?.sha,
       base_ref: prPayload.base?.ref,
       requested_reviewers: requested,
+      ...authorFromPayloadUser(prPayload.user),
       ...prMetadataFrom(prPayload),
       auto_merge: autoMergeFrom(prPayload),
       task_ids: links.task_ids.length ? links.task_ids : existing.task_ids,
@@ -817,7 +825,7 @@ export const processReviewEvent = internalMutation({
     }
 
     const decision = await recomputeReviewDecision(ctx, pr);
-    const result = await patchPullRequest(ctx, pr._id, { review_decision: decision });
+    const result = await patchPullRequest(ctx, pr._id, { review_decision: decision, ...authorFromPayloadUser(prPayload.user) });
     if (!result) return { success: false };
     const updated = result.pr;
 
@@ -1890,6 +1898,8 @@ export const matchPRToConversation = internalMutation({
     const links = await resolveTaskLinksFromText(ctx, { userId: authorId, teamId }, args.title, args.body, args.head_ref);
     const shepherd = chooseShepherdConversation(conversations, args.repository, args.head_ref, committed);
 
+    // The login and the id travel together. An opened without an id leaves a stored pair alone.
+    const author = authorFieldsToWrite(existing, args.author_username, args.author_github_id);
     const fields = {
       team_id: teamId,
       github_pr_id: args.github_pr_id,
@@ -1898,8 +1908,6 @@ export const matchPRToConversation = internalMutation({
       title: args.title,
       body: args.body,
       state: "open" as const,
-      author_github_username: args.author_username,
-      ...(args.author_github_id ? { author_github_id: args.author_github_id } : {}),
       author_avatar_url: args.author_avatar_url,
       head_ref: args.head_ref,
       base_ref: args.base_ref,
@@ -1918,12 +1926,15 @@ export const matchPRToConversation = internalMutation({
       prId = existing._id;
       await ctx.db.patch(prId, {
         ...fields,
+        ...author,
         shepherd_conversation_id: existing.shepherd_conversation_id ?? shepherd?._id,
         shepherd_enabled: existing.shepherd_enabled ?? false,
       });
     } else {
       prId = await ctx.db.insert("pull_requests", {
         ...fields,
+        author_github_username: args.author_username,
+        ...author,
         pr_comment_posted: false,
         created_at: args.created_at,
         shepherd_conversation_id: shepherd?._id,
