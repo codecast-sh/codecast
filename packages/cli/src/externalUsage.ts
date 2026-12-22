@@ -70,8 +70,9 @@ const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typ
 const round2 = (n: number) => Math.round(n * 100) / 100;
 const KINDS = ["session", "weekly", "monthly"] as const;
 const ISO_WITH_OFFSET = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
-// C0 and C1 controls (an escape sequence in a label would reach the terminal), the zero-width and directional marks and the line and paragraph separators.
-const UNSAFE_TEXT = /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
+// Controls (an escape sequence in a label would reach the terminal), every invisible format character (zero-width, directional and tag
+// characters, U+FEFF, U+2060) and the line and paragraph separators, by Unicode category so none has to be listed.
+const UNSAFE_TEXT = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 
 const bad = (what: string): ParsedSource => ({ ok: false, reason: `unexpected response: ${what}` });
 const onlyKeys = (o: Record<string, unknown>, allowed: readonly string[]) => Object.keys(o).every((k) => allowed.includes(k));
