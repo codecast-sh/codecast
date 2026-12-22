@@ -370,13 +370,13 @@ test("with only remote voices nothing is spoken and the line says so, on every p
   const m = reply(1, "All done.");
   seed("on", [m]);
   // No key on the server, a team the vendor may not receive from, and a vendor that failed.
-  for (const answer of [NO_KEY, { ok: false, reason: "refused", error: "Not available for this team" }, { ok: false, reason: "failed", error: "Read aloud failed" }]) {
+  for (const answer of [NO_KEY, { ok: false, reason: "refused", error: "Not available for this team" }, { ok: false, reason: "failed", error: "Read aloud failed" }] as any[]) {
     toasts.length = 0;
     _resetReadAloudForTests();
     const ui = await mount(<Surface message={m} />, fakeConvex(answer));
     await act(async () => btn(ui.container)!.click());
     await until(() => toasts.length > 0, "the line shows");
-    expect(toasts).toEqual(["No voice available here"]);
+    expect(toasts).toEqual([answer.reason === "failed" ? "Read aloud failed" : "No voice available here"]);
     expect(spoken).toEqual([]);
     expect(readAloudState().phase).toBe("idle");
     await ui.unmount();
@@ -531,14 +531,23 @@ test("on Android the line is shown at once, on every path to the browser voice, 
   voices = [voice("English United States", true, "en_US", true)];
   const m = reply(1, "All done.");
   seed("on", [m]);
-  for (const answer of [NO_KEY, { ok: false, reason: "refused", error: "Not available for this team" }, { ok: false, reason: "failed", error: "Read aloud failed" }]) {
+  for (const answer of [NO_KEY, { ok: false, reason: "refused", error: "Not available for this team" }, { ok: false, reason: "failed", error: "Read aloud failed" }] as any[]) {
     toasts.length = 0;
     _resetReadAloudForTests();
     const ui = await mount(<Surface message={m} />, fakeConvex(answer));
     await act(async () => btn(ui.container)!.click());
     await until(() => toasts.length > 0, "the line shows");
-    expect(toasts).toEqual(["No voice available here"]);
+    expect(toasts).toEqual([answer.reason === "failed" ? "Read aloud failed" : "No voice available here"]);
     expect(spoken).toEqual([]);
     await ui.unmount();
   }
 }, 30_000);
+
+test("on Android a read ends without waiting for voices", async () => {
+  // A minute's wait, so a read that waited would still be going.
+  voices = [voice("English United States", true, "en_US", true)];
+  const read = sayText("Hello.", 60_000, 60_000);
+  expect(voiceListeners.size).toBe(0);
+  await expect(read.done).rejects.toThrow("No voice available here");
+  expect(spoken).toEqual([]);
+}, 5_000);

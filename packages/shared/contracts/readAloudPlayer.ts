@@ -75,6 +75,8 @@ const REFUSAL_LINES: Partial<Record<ReadAloudRefusal, string>> = {
 export const READ_ALOUD_NO_VOICE = "No voice available here";
 const NO_VOICE = READ_ALOUD_NO_VOICE;
 const PLAY_FAILED = "Read aloud stopped";
+/** The vendor failed this time: trying again may work. */
+const FAILED = "Read aloud failed";
 /** Longest a missing key (or a refused team) stays remembered, so a fixed one is noticed. */
 const VENDOR_MEMORY_MS = 5 * 60_000;
 
@@ -137,7 +139,7 @@ export function createReadAloud(host: ReadAloudHost): ReadAloud {
       // Stop pressed while the question was out (the other windows take a moment to answer): nothing is requested.
       if (id !== run) return { ok: false, reason: "failed", error: "" };
       if (why) return { busy: why };
-      return fetchChunk(messageId, n).catch((): SpeakChunkResult => ({ ok: false, reason: "failed", error: "Read aloud failed" }));
+      return fetchChunk(messageId, n).catch((): SpeakChunkResult => ({ ok: false, reason: "failed", error: FAILED }));
     };
     let pending = fetchAt(0);
     let played = false;
@@ -207,7 +209,11 @@ export function createReadAloud(host: ReadAloudHost): ReadAloud {
         if (!spoke && host.speakSystem && req.text) {
           error = limited ? (REFUSAL_LINES.limited ?? null) : null;
           if (error) set({ error });
-          await system(id, req.text);
+          await system(id, req.text).catch((e) => {
+            // With no voice here either, the person is told what the vendor said: a day's limit, or a failure worth another try.
+            const why = limited ? error : refusal === "failed" ? FAILED : null;
+            throw why && e instanceof Error && e.message === NO_VOICE ? new Error(why) : e;
+          });
         } else if (!spoke && !error) {
           error = NO_VOICE;
         }

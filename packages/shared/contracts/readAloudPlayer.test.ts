@@ -287,8 +287,13 @@ describe("createReadAloud: the device voice", () => {
 });
 
 describe("createReadAloud: a device with no voice it may use", () => {
-  test("the line for no voice reaches the person as written, from every path to the device voice", async () => {
-    for (const answer of [refused("unconfigured"), refused("refused"), refused("failed")]) {
+  test("the person is told why nothing was read: no voice, a failure worth another try, or the day's limit", async () => {
+    for (const [answer, line] of [
+      [refused("unconfigured"), "No voice available here"],
+      [refused("refused"), "No voice available here"],
+      [refused("failed", "raw vendor words"), "Read aloud failed"],
+      [refused("limited"), "Read aloud limit reached for today"],
+    ] as const) {
       let said = 0;
       const player = createReadAloud({
         fetchChunk: async () => answer,
@@ -301,7 +306,7 @@ describe("createReadAloud: a device with no voice it may use", () => {
       player.start({ messageId: "m1", text: "Hello.", scope: "c1" });
       await flush();
       expect(said).toBe(1);
-      expect(player.state).toMatchObject({ phase: "idle", error: "No voice available here" });
+      expect(player.state).toMatchObject({ phase: "idle", error: line });
     }
   });
 
