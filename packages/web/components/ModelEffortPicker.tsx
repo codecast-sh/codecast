@@ -239,7 +239,7 @@ export function ModelEffortRows({
         className={`group relative flex items-start gap-2 ${dragKey === m.key ? "opacity-40" : ""}`}
       >
         {hint0 && <div aria-hidden className={`pointer-events-none absolute left-1 right-1 h-0.5 rounded bg-sol-cyan ${hint0.after ? "-bottom-px" : "-top-px"}`} />}
-        <span className={`mt-0.5 w-3 text-center text-xs ${isCurrent(m.key) ? "text-sol-cyan" : "text-transparent"}`}>●</span>
+        <span className={`mt-0.5 w-3 shrink-0 text-center text-xs ${isCurrent(m.key) ? "text-sol-cyan" : "text-transparent"}`}>●</span>
         <span className="flex flex-col min-w-0 grow">
           {/* The star and the eye sit on the name's line, so the description keeps the row's width. */}
           <span className="flex items-center gap-1">
@@ -261,7 +261,7 @@ export function ModelEffortRows({
                   aria-label={isHidden ? t("Show") : t("Hide")}
                   title={isHidden ? t("Show") : t("Hide")}
                   onClick={(e) => { e.preventDefault(); e.stopPropagation(); prefs.hide(m.key, !isHidden); }}
-                  className={`rounded p-0.5 text-sol-text-muted transition-opacity hover:text-sol-text ${isHidden ? "" : REVEAL}`}
+                  className={`rounded p-0.5 text-sol-text-muted transition-opacity hover:text-sol-text ${isHidden ? "order-first" : REVEAL}`}
                 >
                   {isHidden ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
                 </button>
