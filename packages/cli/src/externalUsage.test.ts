@@ -301,6 +301,29 @@ describe("the poll", () => {
     expect(readExternalCache().sources.s!.accounts).toHaveLength(1);
   });
 
+  test("a key sent over http to loopback never goes through HTTP_PROXY", async () => {
+    const viaProxy: (string | null)[] = [];
+    const proxy = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req) => { viaProxy.push(req.headers.get("authorization")); return new Response(JSON.stringify(body())); } });
+    const direct: (string | null)[] = [];
+    const adapter = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req) => { direct.push(req.headers.get("authorization")); return new Response(JSON.stringify(body())); } });
+    const savedEnv = { HTTP_PROXY: process.env.HTTP_PROXY, http_proxy: process.env.http_proxy, NO_PROXY: process.env.NO_PROXY, no_proxy: process.env.no_proxy };
+    try {
+      process.env.HTTP_PROXY = process.env.http_proxy = `http://127.0.0.1:${proxy.port}`;
+      delete process.env.NO_PROXY;
+      delete process.env.no_proxy;
+      for (const host of ["localhost", "127.0.0.1"]) {
+        const r = await fetchSourceJson(`http://${host}:${adapter.port}/usage`, KEY);
+        expect(r.ok).toBe(true);
+      }
+      expect(viaProxy).toEqual([]);
+      expect(direct).toEqual([`Bearer ${KEY}`, `Bearer ${KEY}`]);
+    } finally {
+      for (const [k, v] of Object.entries(savedEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+      adapter.stop(true);
+      proxy.stop(true);
+    }
+  });
+
   test("a real adapter on localhost is read with its key, and a redirect it makes to another origin is not followed", async () => {
     const seen: { path: string; auth: string | null }[] = [];
     const elsewhere = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req) => { seen.push({ path: "elsewhere", auth: req.headers.get("authorization") }); return new Response(JSON.stringify(body())); } });

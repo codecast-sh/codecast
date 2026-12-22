@@ -125,7 +125,8 @@ export type SourceFetch = { ok: true; json: unknown } | { ok: false; reason: str
 
 /**
  * GET a source's URL, with its key as a Bearer token when it has one. A
- * redirect is followed only within the same origin, the key goes nowhere else,
+ * redirect is followed only within the same origin, the key goes nowhere else
+ * (and never through a proxy to an http loopback host),
  * and the URL is checked again at each hop. Every failure is a fixed phrase:
  * no error message, URL or header is passed on.
  */
@@ -147,6 +148,10 @@ export async function fetchSourceJson(
         headers: { Accept: "application/json", ...(key ? { Authorization: `Bearer ${key}` } : {}) },
         redirect: "manual",
         signal: controller.signal,
+        // The policy lets only a loopback host use http, and a key in clear text for it must not leave
+        // the machine: HTTP_PROXY would otherwise carry the request, key and all, to the proxy. https keeps
+        // the proxy settings, since a tunnel through a proxy still ends at the host the person named.
+        ...(target.protocol === "http:" ? { proxy: false } : {}),
       });
       if (res.status >= 300 && res.status < 400) {
         await res.body?.cancel().catch(() => {});
