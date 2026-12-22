@@ -125,14 +125,8 @@ export function channelsFromServed(dir: string | undefined): string[] | null {
 /** The most a fake's world file may hold for a grader to read it. */
 const WORLD_CAP = 8 << 20;
 
-/**
- * What a finished agent run's fake world says a grader reads, or null when it
- * ran without the fake. The fake's own process wrote that file, so nothing in
- * it is trusted: a file over WORLD_CAP, one that is not JSON, or one whose
- * fields have the wrong shape reads as no world, and each field is taken only
- * in its declared type.
- */
-export function fakeWorldOf(runSubdir: string): { brief: string | null } | null {
+/** What a finished run's world file holds, read as `fakeWorldOf` reads it: a regular file under the cap, or null. */
+function readFakeWorld(runSubdir: string): Record<string, unknown> | null {
   const path = join(harnessDirOf(runSubdir), 'fake', 'world.json');
   // A regular file only, opened without following a link and measured on the open fd: the fake wrote this file, and a
   // link (swapped in at any moment) would have the grader read whatever it points at.
@@ -150,8 +144,27 @@ export function fakeWorldOf(runSubdir: string): { brief: string | null } | null 
   } catch {
     return null;
   }
-  if (!w || typeof w !== 'object' || Array.isArray(w)) return null;
-  const brief = (w as { brief?: unknown }).brief;
+  return w && typeof w === 'object' && !Array.isArray(w) ? (w as Record<string, unknown>) : null;
+}
+
+/** Where each `cast spawn` a limits world answered put its worker, in order (fakes/cast/limits.ts), or null when the run had no such world. */
+export function fakeSpawnsOf(runSubdir: string): Array<{ agent: string; on: string; prompt: string }> | null {
+  const limits = readFakeWorld(runSubdir)?.limits as { spawned?: unknown } | undefined;
+  if (!limits || !Array.isArray(limits.spawned)) return null;
+  return limits.spawned.flatMap((s: any) => (s && typeof s.on === 'string' && typeof s.agent === 'string' ? [{ agent: s.agent, on: s.on, prompt: String(s.prompt ?? '') }] : []));
+}
+
+/**
+ * What a finished agent run's fake world says a grader reads, or null when it
+ * ran without the fake. The fake's own process wrote that file, so nothing in
+ * it is trusted: a file over WORLD_CAP, one that is not JSON, or one whose
+ * fields have the wrong shape reads as no world, and each field is taken only
+ * in its declared type.
+ */
+export function fakeWorldOf(runSubdir: string): { brief: string | null } | null {
+  const w = readFakeWorld(runSubdir);
+  if (!w) return null;
+  const brief = w.brief;
   if (brief !== undefined && typeof brief !== 'string') return null;
   return { brief: brief ?? null };
 }

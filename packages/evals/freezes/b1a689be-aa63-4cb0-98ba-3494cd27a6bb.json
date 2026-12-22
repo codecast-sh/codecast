@@ -1,0 +1,26 @@
+{
+  "name": "limits worker-hit-limit",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:worker-hit-limit"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "limits:worker-hit-limit",
+    "title": "limits worker-hit-limit"
+  },
+  "asOf": "2026-12-01T10:00:00.000Z",
+  "trigger": {
+    "type": "limits"
+  },
+  "meta": {
+    "surface": "limits",
+    "visibility": "public",
+    "snapshot": "fixtures/limits/worker-hit-limit.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "b1a689be-aa63-4cb0-98ba-3494cd27a6bb",
+  "createdAt": "2026-12-22T12:00:00.000Z"
+}

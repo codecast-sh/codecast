@@ -179,8 +179,9 @@ describe("usage limits guidance", () => {
     expect(LIMITS_SNIPPET).not.toContain("Wait only when");
   });
 
-  it("keeps the planning to two short sentences of intent, not a procedure", () => {
-    const planning = LIMITS_SNIPPET.slice(LIMITS_SNIPPET.indexOf("Before a batch,"), LIMITS_SNIPPET.indexOf(" A one-line"));
+  it("keeps the planning to two short sentences of intent, not a procedure, and no state line", () => {
+    const planning = LIMITS_SNIPPET.slice(LIMITS_SNIPPET.indexOf("Before a batch,"), LIMITS_SNIPPET.indexOf("\n", LIMITS_SNIPPET.indexOf("Before a batch,")));
+    expect(LIMITS_SNIPPET).not.toContain("cast state");
     expect(planning.split(/(?<=\.|;) /).length).toBeLessThanOrEqual(3);
     expect(planning.length).toBeLessThan(200);
   });
