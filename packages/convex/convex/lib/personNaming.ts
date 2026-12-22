@@ -350,11 +350,15 @@ export async function hidingAddresses(ctx: { db: any }, emails: Iterable<string>
 }
 
 /** A login on a shared account (a pool share), as this reader may read it. When the login is the account address of the
- *  person who shared it and the reader may not read that person's address, the person's name stands in. A login that is
- *  not their account address (a work account they sign in to) is left as it is: it is not theirs to hide. */
+ *  person who shared it, or the profile name a machine derives from it (the part before the @, with `pool-` or a
+ *  number added), and the reader may not read that person's address, the person's name stands in. A login that is not
+ *  their account address (a work account they sign in to) is left as it is: it is not theirs to hide. */
 export async function loginFor(namer: Namer, login: string, sharer: PersonRow): Promise<string> {
   const own = sharer?.email?.trim().toLowerCase();
-  if (!own || login.trim().toLowerCase() !== own) return login;
+  if (!own) return login;
+  const local = own.split("@")[0].replace(/[^a-z0-9._-]/g, "");
+  const bare = login.trim().toLowerCase().replace(/^pool-/, "").replace(/-\d+$/, "");
+  if (login.trim().toLowerCase() !== own && !(local && bare === local)) return login;
   return (await namer.address(sharer)) ? login : namer.name(sharer);
 }
 
