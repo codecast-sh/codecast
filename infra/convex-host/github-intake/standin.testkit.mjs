@@ -13,6 +13,7 @@ export const sign = (body, secret = SECRET) => "sha256=" + createHmac("sha256", 
 export class StandInBackend {
   stored = new Map(); // id -> arrival
   order = [];
+  routed = []; // Requests to its own routes, the webhook route among them.
   calls = 0;
   largest = 0;
   inFlight = 0;
@@ -29,7 +30,13 @@ export class StandInBackend {
       res.on("close", () => this.inFlight--);
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
-      const { path, args } = JSON.parse(Buffer.concat(chunks).toString());
+      const body = Buffer.concat(chunks).toString();
+      // Anything but a batch: one of the backend's own routes.
+      if (req.url !== "/api/mutation") {
+        this.routed.push({ url: req.url, id: req.headers["x-github-delivery"], signature: req.headers["x-hub-signature-256"], body });
+        return res.end("route");
+      }
+      const { path, args } = JSON.parse(body);
       this.calls++;
       if (this.delayMs) await new Promise((done) => setTimeout(done, this.delayMs));
       const [status, answer] = (await this.handle?.(args.deliveries, path)) ?? [200, { status: "success", value: this.store(args.deliveries) }];
