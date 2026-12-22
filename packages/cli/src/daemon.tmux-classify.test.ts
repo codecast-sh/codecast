@@ -810,7 +810,25 @@ const CODEX_RESUMED_PANE = `${CODEX_RESUMING_PANE_REPAINTED}
 
   matrix default · /tmp/matrix-codex-NDqA2Z`;
 
+// codex-cli 0.169 owns the whole screen: the marker stays at the top and the
+// composer sits at the bottom, a screen apart. It paints this for up to 2.5s
+// before exiting with "No saved session found" (ct-116387).
+const CODEX_FULL_SCREEN_RESUMING_PANE = `
+  >_ OpenAI Codex (v0.169.0)
+     /tmp/cxrepro/cwd
+  Resuming session…
+${"\n".repeat(40)}
+› Ask Codex to do anything
+
+  ? for shortcuts`;
+
 describe("codex resume", () => {
+  test("a full-screen pane still replaying is 'starting', and idle once its history is painted", () => {
+    expect(classifyTmuxLiveState(extractTmuxLiveRegion(CODEX_FULL_SCREEN_RESUMING_PANE))).toBe("starting");
+    const resumed = CODEX_FULL_SCREEN_RESUMING_PANE.replace("  Resuming session…", "  permissions: YOLO mode\n\n› Resuming session was slow\n\n• So it was.");
+    expect(classifyTmuxLiveState(extractTmuxLiveRegion(resumed))).toBe("idle");
+  });
+
   test("a pane still replaying its session is 'starting', not idle", () => {
     expect(classifyTmuxLiveState(extractTmuxLiveRegion(CODEX_RESUMING_PANE))).toBe("starting");
   });

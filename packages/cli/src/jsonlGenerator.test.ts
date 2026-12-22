@@ -2,7 +2,8 @@ import { afterEach, describe, expect, test } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { chooseClaudeTailMessagesForTokenBudget, fetchExport, generateClaudeCodeJsonl, hasResumableMessages, generateCodexJsonl, generatedSessionCwd, isHumanInstruction, writeCodexSession, type ExportResult, renderConversationHandoff } from "./jsonlGenerator.js";
+import { chooseClaudeTailMessagesForTokenBudget, fetchExport, generateClaudeCodeJsonl, hasResumableMessages, generateCodexJsonl, generatedSessionCwd, isHumanInstruction, resumableCodexTranscript, writeCodexSession, type ExportResult, renderConversationHandoff } from "./jsonlGenerator.js";
+import { getPosition, setPosition } from "./positionTracker.js";
 
 const originalFetch = globalThis.fetch;
 
@@ -723,6 +724,29 @@ describe("generateClaudeCodeJsonl", () => {
 });
 
 describe("generateCodexJsonl", () => {
+  test("a rebuilt transcript has the only name `codex resume` finds, and one written under an older name is renamed to it", () => {
+    const codexHome = fs.mkdtempSync(path.join(os.tmpdir(), "codecast-codex-home-"));
+    try {
+      const id = "019c95d9-ef8b-7d43-b08f-647d85b2e5a6";
+      expect(path.basename(writeCodexSession("{}\n", id, undefined, codexHome).filePath)).toStartWith("rollout-2");
+      for (const old of ["remote", "cc-import"]) {
+        fs.rmSync(path.join(codexHome, "sessions"), { recursive: true });
+        const { filePath } = writeCodexSession(`${old}\n`, id, old, codexHome);
+        setPosition(filePath, 7);
+        const next = resumableCodexTranscript(filePath);
+        expect(path.basename(next)).toBe(path.basename(filePath).replace(old, "rollout"));
+        expect(fs.readFileSync(next, "utf8")).toBe(`${old}\n`);
+        expect(fs.existsSync(filePath)).toBe(false);
+        expect(getPosition(next)).toBe(7);
+        expect(resumableCodexTranscript(next)).toBe(next);
+      }
+      const { filePath: imported } = writeCodexSession("{}\n", id, "codecast-fork", codexHome);
+      expect(resumableCodexTranscript(imported)).toBe(imported);
+    } finally {
+      fs.rmSync(codexHome, { recursive: true, force: true });
+    }
+  });
+
   test("returns the rollout path it writes", () => {
     const codexHome = fs.mkdtempSync(path.join(os.tmpdir(), "codecast-codex-home-"));
     try {
