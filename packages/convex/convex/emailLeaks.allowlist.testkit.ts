@@ -149,7 +149,7 @@ export const ALLOWED = new Map<string, Allowed>([
   ["conversations.ts:webGet", name(1)],
   ["daemonLogs.ts:adminGetUsers", server(1, "the staff console, behind the isStaff gate")],
   ["daemonLogs.ts:adminList", server(1, "the staff console, behind the isStaff gate")],
-  ["data.ts:scopedFetch", row(1, "a row of any scoped table, spread to compute its access stamp")],
+  ["data.ts:scopedFetch", row(1, "a row of the table it is asked for, spread only to compute its access stamp and not returned")],
   ["decisionAreas.ts:areasRoster", next(2, "the areas roster")],
   ["decisionAreas.ts:nameOfUser", name(1)],
   ["decisionAreas.ts:parseDaysArg", match(2)],
