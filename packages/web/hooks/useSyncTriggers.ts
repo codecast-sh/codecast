@@ -62,8 +62,8 @@ export function useSyncTriggers(enabled = true) {
   return useSyncCollection("agentTasks", api.agentTasks.webList, enabled ? feed.args : "skip", feed.keepHistory ? keepHistory : undefined);
 }
 
-/** Feeder: the viewer's complete trigger set, finished history included, as a
- *  snapshot. Mounted by the surfaces that list history (the triggers page). */
+/** Feeder: the viewer's armed triggers and their finished history (the newest
+ *  FINISHED_HISTORY_CAP, convex/agentTasks.ts), as a snapshot. Mounted by the surfaces that list history (the triggers page). */
 export function useSyncTriggerHistory(enabled = true) {
   return useSyncCollection("agentTasks", api.agentTasks.webList, enabled ? {} : "skip");
 }

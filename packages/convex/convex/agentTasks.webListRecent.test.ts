@@ -3,7 +3,7 @@
 import { expect, test } from "bun:test";
 import { makeFakeDb, schemaIndexes } from "./testDb";
 import schema from "./schema";
-import { armedAndRecentlyFinished } from "./agentTasks";
+import { armedAndRecentlyFinished, FINISHED_HISTORY_CAP, RUN_CONVERSATION_READS, webList } from "./agentTasks";
 
 const USER = "user_1" as any;
 const row = (n: number, status: string, user = USER) => ({ _id: `t${n}`, _creationTime: n, user_id: user, status, retry_count: 0 });
@@ -23,4 +23,41 @@ test("returns every armed trigger and the newest finished ones up to the limit",
 test("a zero limit returns only the armed triggers", async () => {
   const db = makeFakeDb({ agent_tasks: [row(1, "completed"), row(2, "scheduled")] }, { indexes: schemaIndexes(schema) });
   expect((await armedAndRecentlyFinished({ db }, USER, 0)).map((t: any) => t._id)).toEqual(["t2"]);
+});
+
+// The triggers page asks for the history without a limit. One account's ~9,600
+// rows named over 4,000 conversations, and every load failed Convex's
+// 4,096-read limit (2026-12-21).
+test("the triggers page's list stays under the read limit on a long history", async () => {
+  const N = 5000;
+  // Each finished trigger ran in one conversation and was armed from another.
+  const conversations = Array.from({ length: N }, (_, n) => [
+    { _id: `run${n}`, user_id: USER, session_id: `s${n}`, title: `Run ${n}` },
+    { _id: `home${n}`, user_id: USER, session_id: `h${n}`, title: `Home ${n}` },
+  ]).flat();
+  // The one armed trigger is the oldest row, and its last run is a raw session uuid.
+  const tasks = Array.from({ length: N }, (_, n) => n === 0
+    ? { ...row(0, "scheduled"), last_run_session_uuid: "s0" }
+    : { ...row(n, "completed"), last_run_conversation_id: `run${n}`, originating_conversation_id: `home${n}` });
+  const db = makeFakeDb({ agent_tasks: tasks, conversations }, { indexes: schemaIndexes(schema) });
+  let reads = 0;
+  const ctx = {
+    auth: { getUserIdentity: async () => ({ subject: `${USER}|session` }) },
+    db: {
+      get: (id: any) => { reads++; return db.get(id); },
+      query: (table: any) => { reads++; return db.query(table); },
+    },
+  };
+  const out: any[] = await (webList as any)._handler(ctx, {});
+
+  expect(reads).toBeGreaterThanOrEqual(RUN_CONVERSATION_READS);
+  expect(reads).toBeLessThan(4096);
+  expect(out).toHaveLength(1 + FINISHED_HISTORY_CAP);
+  const byId = new Map(out.map((t) => [t._id, t]));
+  expect(byId.get("t0")).toMatchObject({ last_run_conversation_id: "run0", last_run_conversation_title: "Run 0" });
+  expect(byId.get(`t${N - 1}`)).toMatchObject({ last_run_conversation_title: `Run ${N - 1}`, originating_conversation_title: `Home ${N - 1}` });
+  // Past the lookups a row keeps its link and goes without the title.
+  const oldest = byId.get(`t${N - FINISHED_HISTORY_CAP}`);
+  expect(oldest.last_run_conversation_id).toBe(`run${N - FINISHED_HISTORY_CAP}`);
+  expect(oldest.last_run_conversation_title).toBeUndefined();
 });
