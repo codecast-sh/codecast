@@ -1,0 +1,9 @@
+import { opencodeStoreNote } from "@codecast/shared/contracts/opencodeProfile";
+
+// An OpenCode store on this machine that this codecast cannot read. The words and the rule for showing them are
+// shared with the phone (opencodeStoreNote). It is not a daemon state, so it sits beside the freeze line, not in it.
+export function DeviceOpencodeLine({ d }: { d: { online: boolean; opencode_store_unreadable?: boolean } }) {
+  const note = opencodeStoreNote(d);
+  if (!note) return null;
+  return <div className="mt-1 text-meta font-mono truncate text-sol-yellow">{note}</div>;
+}

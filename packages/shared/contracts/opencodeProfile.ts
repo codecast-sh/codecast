@@ -50,3 +50,10 @@ export function normalizeOpencodeProfileInventory(raw: unknown): Omit<DeviceOpen
     isModelName: isOpencodeModelName,
   });
 }
+
+/** What a machine's row says when an OpenCode store on it has neither generation's tables: the words and the one rule for
+ *  showing them. Null for a machine that is not beating (a flag its daemon wrote before it went quiet is no news), and
+ *  for a row from a daemon that does not send the field. It concerns OpenCode sessions only, so it is never a daemon state. */
+export function opencodeStoreNote(row: { online: boolean; opencode_store_unreadable?: boolean | null }): string | null {
+  return row.online && row.opencode_store_unreadable === true ? "Can't read this OpenCode version, update codecast" : null;
+}

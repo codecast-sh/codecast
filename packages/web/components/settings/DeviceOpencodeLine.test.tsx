@@ -1,0 +1,22 @@
+import { describe, expect, test } from "bun:test";
+import { renderToStaticMarkup } from "react-dom/server";
+import { DeviceOpencodeLine } from "./DeviceOpencodeLine";
+import type { Device } from "../DeviceBadge";
+
+const row = (over: Partial<Device> = {}) => ({ online: true, ...over }) as Device;
+const show = (d: Device) => renderToStaticMarkup(<DeviceOpencodeLine d={d} />);
+
+describe("DeviceOpencodeLine", () => {
+  test("a machine whose OpenCode store cannot be read says so, and what to do", () => {
+    expect(show(row({ opencode_store_unreadable: true }))).toContain("Can&#x27;t read this OpenCode version, update codecast");
+  });
+
+  test("a row from an older daemon, or one that can read its store, shows nothing", () => {
+    expect(show(row())).toBe("");
+    expect(show(row({ opencode_store_unreadable: false }))).toBe("");
+  });
+
+  test("a machine that is not beating shows nothing, whatever its daemon wrote before it went quiet", () => {
+    expect(show(row({ online: false, opencode_store_unreadable: true }))).toBe("");
+  });
+});

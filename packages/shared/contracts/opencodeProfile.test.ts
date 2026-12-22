@@ -7,6 +7,7 @@ import {
   isOpencodeModelName,
   isOpencodeProfileId,
   normalizeOpencodeProfileInventory,
+  opencodeStoreNote,
 } from "./opencodeProfile";
 
 describe("the profile id rule", () => {
@@ -102,5 +103,21 @@ describe("normalizeOpencodeProfileInventory", () => {
     const kept = normalizeOpencodeProfileInventory({ collected_at: -1, profiles: [] })!;
     expect(kept.profiles).toEqual([]);
     expect(kept.collected_at).toBeGreaterThanOrEqual(before);
+  });
+});
+
+describe("opencodeStoreNote", () => {
+  test("a machine that is beating and cannot read an OpenCode store says what is wrong and what to do", () => {
+    expect(opencodeStoreNote({ online: true, opencode_store_unreadable: true })).toBe("Can't read this OpenCode version, update codecast");
+  });
+
+  test("no note from a daemon that does not send the field, or one that reads its store", () => {
+    expect(opencodeStoreNote({ online: true })).toBeNull();
+    expect(opencodeStoreNote({ online: true, opencode_store_unreadable: false })).toBeNull();
+    expect(opencodeStoreNote({ online: true, opencode_store_unreadable: null })).toBeNull();
+  });
+
+  test("no note from a machine that is not beating", () => {
+    expect(opencodeStoreNote({ online: false, opencode_store_unreadable: true })).toBeNull();
   });
 });
