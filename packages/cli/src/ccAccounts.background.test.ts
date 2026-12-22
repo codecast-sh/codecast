@@ -4,8 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import { functionBlock } from "./test-helpers/sourceRegion.js";
 import * as proc from "./proc.js";
-import { accountHeartbeatFields, refreshActiveCredential, refreshProfileCredential, accountLaunchFilePath, activeAccountIdentity, activeAccountSummary, deleteProfileStoreAsync, ensureProfileStoreAsync, getAccountsHeartbeatPayload, getAccountsHeartbeatPayloadAsync, invalidateAccountsCache, profileStoreDir, writeProfileStoreCredentials } from "./ccAccounts.js";
-import { trackSwitchQueue, untrackSwitchQueue } from "./ccFleetState.js";
+import { refreshActiveCredential, refreshProfileCredential, accountLaunchFilePath, activeAccountIdentity, activeAccountSummary, deleteProfileStoreAsync, ensureProfileStoreAsync, getAccountsHeartbeatPayload, getAccountsHeartbeatPayloadAsync, invalidateAccountsCache, profileStoreDir, writeProfileStoreCredentials } from "./ccAccounts.js";
+import { trackSwitchQueue, untrackSwitchQueue, waitingForRestart } from "./ccFleetState.js";
 
 let root: string;
 let savedEnv: Record<string, string | undefined>;
@@ -46,17 +46,17 @@ test("asynchronous account inventory preserves payloads and sees metadata change
   expect(result).toEqual(getAccountsHeartbeatPayload());
 });
 
-test("account heartbeats report a draining restart queue even with unchanged credentials", async () => {
+test("a restart queue reports beside the account inventory, never inside it", async () => {
   fs.writeFileSync(index(), JSON.stringify({ profiles: { test: { saved_at: 1 } } }));
   const queue = { waiting: ["a", "b"] };
   trackSwitchQueue(queue);
   try {
-    const beat = await accountHeartbeatFields();
-    expect(beat.cc_accounts).toEqual(getAccountsHeartbeatPayload());
-    expect(beat.cc_accounts).not.toHaveProperty("waiting_for_restart");
-    expect(beat.waiting_for_restart).toEqual(["a", "b"]);
+    expect(await getAccountsHeartbeatPayloadAsync()).not.toHaveProperty("waiting_for_restart");
+    expect(waitingForRestart()).toEqual(["a", "b"]);
+    const beat = functionBlock(fs.readFileSync(new URL("./daemon.ts", import.meta.url), "utf8"), "sendHeartbeat").text;
+    expect(beat).toContain("\n        waiting_for_restart: waitingForRestart(),");
     queue.waiting = [];
-    expect((await accountHeartbeatFields()).waiting_for_restart).toBeUndefined();
+    expect(waitingForRestart()).toEqual([]);
   } finally {
     untrackSwitchQueue(queue);
   }
