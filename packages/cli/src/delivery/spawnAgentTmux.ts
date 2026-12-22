@@ -29,6 +29,7 @@
  * live daemon or a real tmux server.
  */
 
+import { scopePane } from "../memoryScope.js";
 import * as fs from "fs";
 import * as path from "path";
 import { isLaunchToken, LAUNCH_TOKEN_VAR } from "../agentEnv.js";
@@ -55,6 +56,7 @@ const defaultTmux: TmuxRunner = async (args, opts) => {
 };
 
 export interface SpawnAgentTmuxDeps {
+  memoryError?: (message: string) => void;
   /** ~/.codecast/config.json (for agent flags etc.). */
   config: Config | null;
   /** Structured logger from the daemon; level optional. */
@@ -252,6 +254,7 @@ export async function spawnAgentTmux(
     // the daemon's shell, so an injection attempt stays inert text. The token
     // assignment in front of it is hex by construction (isLaunchToken), so it
     // stays a variable assignment and can carry nothing else.
+    if (deps.memoryError) await scopePane(req.tmuxSession, tmux, deps.memoryError);
     const command = isLaunchToken(req.launchToken)
       ? `${LAUNCH_TOKEN_VAR}=${req.launchToken} ${req.command}`
       : req.command;

@@ -11,7 +11,7 @@
  * real logged-in profile should be watchable: the human can see what it is
  * doing and take the wheel. `--headless` is available for unattended runs.
  */
-
+import { spawnScoped } from "../memoryScope.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import { prepareBrowserApp } from "./appIdentity.js";
@@ -394,7 +394,7 @@ export async function launchManagedChrome(opts: LaunchOptions): Promise<number> 
         stdio: ["ignore", "ignore", "ignore"],
         detached: true,
       })
-    : spawn(bin, args, { stdio: ["ignore", logFd, logFd], detached: true, env });
+    : spawnScoped("shared", bin, args, { stdio: ["ignore", logFd, logFd], detached: true, env });
   if (typeof logFd === "number") fs.closeSync(logFd);
   let spawnError: Error | null = null;
   child.on("error", (err) => {

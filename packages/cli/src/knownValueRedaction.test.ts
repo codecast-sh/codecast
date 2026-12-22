@@ -218,6 +218,9 @@ describe("store", () => {
     const store = new KnownValueStore({ home, configDir, env: () => ({}), cwds: () => cwds });
     try {
       store.rebuild();
+      // Only the first listing is guaranteed synchronous. A slow read defers
+      // subsequent directories, so track the immediate redaction fixture first.
+      store.trackCwd(cwds[7]);
       for (const cwd of cwds) store.trackCwd(cwd);
       // One listing per new directory, not one per directory per new cwd (was 45,150).
       expect(lists.mock.calls.length).toBeLessThanOrEqual(cwds.length);

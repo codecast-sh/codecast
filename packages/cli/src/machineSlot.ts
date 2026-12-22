@@ -12,6 +12,7 @@
  * `cast slot run` (slotCommand.ts).
  */
 
+import { ciPlaces } from "./memoryScope.js";
 import * as os from "node:os";
 import { acquireFileSlot, listFileSlots, type SlotEntry } from "./lockFile.js";
 import { codecastPath } from "./codecastDir.js";
@@ -46,6 +47,7 @@ export async function takeMachineSlot(name: string, opts: { waitMs?: number; wha
   const places = cap + (opts.setAside ? 1 : 0);
   const taken = (verb: string) => `all ${cap} ${name} slots on this machine${opts.setAside ? " and the one kept for deploys" : ""} ${verb} taken`;
   let pressure = false;
+  let sharedRoom = Infinity;
   let checkedAt = -Infinity;
   const room = () => {
     if (Date.now() - checkedAt >= PRESSURE_RECHECK_MS) {
@@ -53,7 +55,8 @@ export async function takeMachineSlot(name: string, opts: { waitMs?: number; wha
       const memory = machineMemoryProbe.read();
       pressure = !!memory && underPressure(memory, os.totalmem());
     }
-    return pressure ? 1 : places;
+    if (name === "local_ci") sharedRoom = ciPlaces();
+    return Math.min(sharedRoom, pressure ? 1 : places);
   };
   try {
     const release = await acquireFileSlot(machineSlotDir(name), places, {
@@ -64,12 +67,12 @@ export async function takeMachineSlot(name: string, opts: { waitMs?: number; wha
       signals: opts.signals,
       describe: `${name} slots`,
       what: opts.what,
-      onWait: () => opts.onWait?.(pressure ? "the machine is short of memory" : taken("are")),
+      onWait: () => opts.onWait?.(sharedRoom === 0 ? "the shared memory limit has too little room for Local CI" : pressure ? "the machine is short of memory" : taken("are")),
     });
     return { release };
   } catch (err) {
     const message = (err as Error).message;
-    return { release: null, why: opts.stop?.() ? "the run ended while it waited" : pressure ? "the machine stayed short of memory" : /are taken/.test(message) ? taken("stayed") : message };
+    return { release: null, why: opts.stop?.() ? "the run ended while it waited" : sharedRoom === 0 ? "the shared memory limit had too little room for Local CI" : pressure ? "the machine stayed short of memory" : /are taken/.test(message) ? taken("stayed") : message };
   }
 }
 

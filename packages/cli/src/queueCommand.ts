@@ -5,6 +5,7 @@
  * by the server, per session and per machine (shared/contracts/subagentFleet.ts).
  */
 
+import { memoryReport } from "./memoryReport.js";
 import { listQueue } from "./check.js";
 import { watcherStatus } from "./checkStatus.js";
 import { fmtGb } from "./watcherMemory.js";
@@ -22,6 +23,7 @@ type WorkerRow = SlotRow & { title: string | null; machine_limit?: number; held?
 export type StartQueueRow = { id: string; short_id: string | null; title: string | null; place: number; rank: number | null; queued_at: number };
 
 export type QueueReport = {
+  memory?: ReturnType<typeof memoryReport>;
   check: { cap: number; memory?: { heldBytes: number; budgetBytes: number }; running: Array<{ project: string; root: string; pid: number; checking: boolean; errors?: number; holdBytes?: number }>; waiting: Array<{ project: string; root: string; pid: number; at: number }> };
   interactive_jobs: { cap: number; running: SlotEntry[]; waiting: SlotEntry[] };
   slots: Array<{ name: string; cap: number; running: SlotEntry[]; waiting: SlotEntry[] }>;
@@ -31,10 +33,11 @@ export type QueueReport = {
   start_queue?: { rows: StartQueueRow[] };
 };
 
-export function localQueues(): Pick<QueueReport, "check" | "interactive_jobs" | "slots"> {
+export function localQueues(): Pick<QueueReport, "memory" | "check" | "interactive_jobs" | "slots"> {
   const jobs = listFileSlots(INTERACTIVE_JOB_SLOTS_DIR());
   const status = watcherStatus();
   return {
+    memory: memoryReport(),
     check: {
       cap: status.maxWatchers,
       memory: { heldBytes: status.heldBytes, budgetBytes: status.budgetBytes },
@@ -98,6 +101,14 @@ export function renderQueueReport(r: QueueReport, now = Date.now()): string {
   const head = (name: string, running: number, cap: string, waiting: number) =>
     lines.push(`${name}  ${running}/${cap} running${waiting ? `, ${waiting} waiting` : ""}`);
 
+  if (r.memory) {
+    const { host, service, slice, oldSessions, serviceBudget } = r.memory;
+    const usage = (group: typeof service) => `${fmtGb(group.anon)} anonymous, ${fmtGb(group.current)} including cache, ${group.max ? fmtGb(group.max) + " cap" : "uncapped"}`;
+    lines.push(`Memory on ${host}`, `  Daemon service  ${usage(service)}`,
+      `  Agent and CI slice  ${slice.max ? usage(slice) : "inactive"}`,
+      `  Agent trees still in the service  ${oldSessions ?? "unknown"}`);
+    if (serviceBudget) lines.push(`  Service budget after old sessions exit  ${fmtGb(serviceBudget)}`);
+  }
   head("Typecheck watchers", r.check.running.length, String(r.check.cap), r.check.waiting.length);
   if (r.check.memory) lines[lines.length - 1] += `; ${fmtGb(r.check.memory.heldBytes)} of ${fmtGb(r.check.memory.budgetBytes)} memory reserved`;
   for (const w of r.check.running) lines.push(`  ${w.project} @ ${w.root}  pid ${w.pid}  ${w.checking ? "checking" : `${w.errors ?? "?"} errors`}${w.holdBytes ? `  ${fmtGb(w.holdBytes)}` : ""}`);

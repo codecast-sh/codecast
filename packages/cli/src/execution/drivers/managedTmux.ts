@@ -67,7 +67,7 @@ export interface ManagedTmuxIo {
     name: string;
     value: string;
   }): Promise<void>;
-  launchLiteral(input: { tmuxSession: string; command: string }): Promise<void>;
+  launchLiteral(input: { tmuxSession: string; command: string; conversationId: string }): Promise<void>;
   /**
    * Return the complete live/dead candidate set for either the conversation tags
    * or the deterministic operation session name. The latter includes an untagged
@@ -215,7 +215,7 @@ export class ManagedTmuxRuntimeDriver implements RuntimeDriver {
       ]>) {
         await this.io.setSessionOption({ tmuxSession, name, value: tags[key] });
       }
-      await this.io.launchLiteral({ tmuxSession, command: launch.command });
+      await this.io.launchLiteral({ tmuxSession, command: launch.command, conversationId: request.target.conversationId });
     } catch (error) {
       return {
         state: "ambiguous",
