@@ -45,7 +45,8 @@ test("a teammate's form locks what the trigger runs and leaves its title open", 
   const f = await formFor("users_mate");
   expect(f.prompt!.disabled).toBe(true);
   expect(f.project!.disabled).toBe(true);
-  expect(f.readOnly!.disabled).toBe(true);
+  // grok cannot be fenced read-only, so the box is not offered at all.
+  expect(f.readOnly).toBeNull();
   // A stored client the toggle does not list (grok) is offered beside claude and codex, and pressed.
   expect(f.agentButtons.length).toBe(3);
   // The shared toggle marks a locked option aria-disabled and ignores its press.
@@ -63,7 +64,7 @@ test("the owner's form is unlocked", async () => {
   const f = await formFor("users_samvit");
   expect(f.prompt!.disabled).toBe(false);
   expect(f.project!.disabled).toBe(false);
-  expect(f.readOnly!.disabled).toBe(false);
+  expect(f.readOnly).toBeNull();
   for (const b of f.agentButtons) expect(b.getAttribute("aria-disabled")).toBeNull();
   await f.unmount();
 });

@@ -47,12 +47,13 @@ test("a copy of a teammate's pinned trigger says it has no pin, and sends none",
   await f.unmount();
 });
 
-test("a new trigger and an edit show none", async () => {
+test("a new trigger shows none, and an edit shows the pin it carries with the control that takes it off", async () => {
   const fresh = await mount({});
   expect(pinText(fresh.host)).toBeUndefined();
   await fresh.unmount();
   const edit = await mount({ editTask: pinned });
-  expect(pinText(edit.host)).toBeUndefined();
+  expect(pinText(edit.host)).toBeTruthy();
+  expect([...edit.host.querySelectorAll("button")].some((b) => b.getAttribute("aria-label") === "Remove the pin")).toBe(true);
   await edit.unmount();
 });
 

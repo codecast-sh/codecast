@@ -258,6 +258,9 @@ export type TriggerEdit = {
   title?: string;
   mode?: string;
   agent_type?: string;
+  /** "" takes the pin off (the server's rule), as it does for the command line. */
+  cc_account?: string;
+  claude_profile?: string;
   project_path?: string;
   schedule_type?: "once" | "recurring" | "event";
   interval_ms?: number;
@@ -11118,6 +11121,8 @@ const inboxStoreConfig = (set: any, get: any) => ({
     if (fields.prompt?.trim()) t.prompt = fields.prompt.trim();
     if (fields.mode !== undefined) t.mode = fields.mode === "apply" ? "apply" : "propose";
     if (fields.agent_type !== undefined) t.agent_type = fields.agent_type || "claude";
+    if (fields.cc_account !== undefined) t.cc_account = fields.cc_account || undefined;
+    if (fields.claude_profile !== undefined) t.claude_profile = fields.claude_profile || undefined;
     if (fields.project_path !== undefined) t.project_path = fields.project_path || undefined;
     if (fields.schedule_type === "recurring" && fields.interval_ms) {
       t.schedule_type = "recurring";

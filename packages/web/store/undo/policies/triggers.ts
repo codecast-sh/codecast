@@ -38,6 +38,8 @@ function priorTriggerFields(prior: any, edited: Record<string, unknown>): Record
   const out: Record<string, unknown> = {};
   for (const k of TRIGGER_TEXT_FIELDS) if (k in edited && prior[k] != null) out[k] = prior[k];
   if ("project_path" in edited) out.project_path = prior.project_path ?? "";
+  // A pin comes back with the agent it was taken off with ("" is how the server clears one).
+  for (const k of ["cc_account", "claude_profile"] as const) if (k in edited) out[k] = prior[k] ?? "";
   if ("schedule_type" in edited || "interval_ms" in edited || "run_at" in edited) {
     out.schedule_type = prior.schedule_type;
     if (prior.schedule_type === "recurring") out.interval_ms = prior.interval_ms;
