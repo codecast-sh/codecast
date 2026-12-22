@@ -6,8 +6,9 @@
  * commits "ahead" whether or not its work landed, and a rebase or `git apply`
  * landing gives the same change a new SHA anyway. So each worktree's own work
  * is taken as the diff from the commit it was created at (its reflog's first
- * entry) to its working tree, untracked files included, and each file in it
- * is compared with main:
+ * entry), or from the main it has since moved onto (worktreeBase), to its
+ * working tree, untracked files included, and each file in it is compared
+ * with main:
  *
  *   same      the file's content already equals main's
  *   absorbed  main and the worktree both changed it, and main already holds
@@ -147,19 +148,49 @@ export function parseWorktreeList(out: string): WorktreeEntry[] {
   return entries;
 }
 
+/** The commit or ref that stands for main in `root`'s repository: origin's default branch, or the main checkout's own commit when there is no origin. Never "HEAD", which in a worktree means the worktree's own. */
+export async function mainRefOf(root: string): Promise<string> {
+  if (!(await tryGit(root, ["remote", "get-url", "origin"]))) return tryGit(root, ["rev-parse", "--verify", "--quiet", "HEAD"]);
+  return (await tryGit(root, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])) || "origin/main";
+}
+
+/** Reflog actions that wrote a commit in the tree, against those that moved it to one made elsewhere (a reset, a checkout, a fast-forward, a rebase's start and finish). */
+const COMMITTED = /^(commit|cherry-pick|revert|am)\b|^(rebase|pull)\b.*\((pick|reword|edit|squash|fixup|continue|merge)\)/;
+
 /**
- * The commit a worktree was created at: the first entry of its branch's
- * reflog, else of its own HEAD reflog; for the main checkout, where it forked
- * from origin/main. Falls back to the merge base when the reflog is gone.
+ * The commit a tree's own work is measured from. That is the one it was cut
+ * at (the first entry of its branch's reflog, else of its own HEAD reflog)
+ * for as long as the branch stands on the main it was cut from. A branch that
+ * has since taken a newer main (a rebase, a merge, a reset) is measured from
+ * where it now leaves main: from its cut, main's own commits would read as
+ * the tree's work, and pruning 52 such trees wrote 38 GB of patches holding
+ * 8 MB of it (union-line-1, 2026-12-18).
+ *
+ * Commits the tree itself made that main now has by the same id stay its
+ * work, so it is measured from before the first of them: main may have
+ * reverted them since, and only their content says whether they landed.
+ *
+ * For the main checkout, and when the reflog is gone, it is the merge base.
+ * `mainRef` must not name the tree's own HEAD (mainRefOf).
  */
 export async function worktreeBase(entry: WorktreeEntry, mainRef: string): Promise<string> {
-  if (!entry.primary) {
-    for (const ref of [entry.branch, "HEAD"].filter(Boolean)) {
-      const first = (await tryGit(entry.path, ["reflog", "show", "--format=%H", ref])).split("\n").filter(Boolean).pop();
-      if (first && (await tryGit(entry.path, ["cat-file", "-e", `${first}^{commit}`]).then(() => true))) return first;
-    }
+  const fork = await tryGit(entry.path, ["merge-base", "HEAD", mainRef]);
+  if (entry.primary) return fork;
+  let cut = "";
+  const own = new Set<string>();
+  for (const ref of [entry.branch, "HEAD"].filter(Boolean)) {
+    const log = (await tryGit(entry.path, ["reflog", "show", "--format=%H %gs", ref])).split("\n").filter(Boolean);
+    for (const line of log) if (COMMITTED.test(line.slice(line.indexOf(" ") + 1).split(":")[0])) own.add(line.split(" ")[0]);
+    const first = log.pop()?.split(" ")[0];
+    if (!cut && first && (await git(entry.path, ["cat-file", "-e", `${first}^{commit}`]).then(() => true, () => false))) cut = first;
   }
-  return tryGit(entry.path, ["merge-base", "HEAD", mainRef]);
+  if (!cut || !fork) return cut || fork;
+  const cutFork = await tryGit(entry.path, ["merge-base", cut, mainRef]);
+  if (cutFork === fork) return cut;
+  // Parents come after their children, so the last of the tree's commits here is its earliest.
+  const taken = (await git(entry.path, ["rev-list", "--topo-order", "--parents", fork, ...(cutFork ? [`^${cutFork}`] : [])])).split("\n").map((l) => l.split(" "));
+  const earliest = taken.filter(([sha]) => own.has(sha)).pop();
+  return earliest ? earliest[1] ?? cut : fork;
 }
 
 /**
@@ -507,8 +538,7 @@ export interface RepoScan {
 export async function scanRepo(root: string, opts: { roster: RosterRow[] | null; processCwds: string[]; runTreesInUse?: RunTreesInUse; concurrency?: number; fetch?: boolean; now?: number; only?: string[] }): Promise<RepoScan> {
   const origin = await tryGit(root, ["remote", "get-url", "origin"]);
   if (opts.fetch !== false && origin) await tryGit(root, ["fetch", "--quiet", "origin"], { timeoutMs: 60_000 });
-  const defaultBranch = (await tryGit(root, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])) || "origin/main";
-  const mainRef = origin ? defaultBranch : "HEAD";
+  const mainRef = await mainRefOf(root);
   const repo = path.basename(root);
   const now = opts.now ?? Date.now();
   const ctx: ScanContext = {

@@ -2,8 +2,9 @@
  * Bring an isolated worker's changes into its parent's checkout.
  *
  * The worker's own change is what `cast land` calls a tree's work: the diff
- * from the commit its worktree was cut at to its working state, untracked
- * files included (land/scan.ts worktreeBase, withWorkingIndex). Each changed
+ * from the commit its worktree was cut at, or the main it has since moved
+ * onto, to its working state, untracked files included (land/scan.ts
+ * worktreeBase, withWorkingIndex). Each changed
  * file is then judged against the PARENT's working copy rather than main:
  *
  *   same   the parent already holds the worker's version: nothing to do
@@ -28,7 +29,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { execFileAsync, spawn } from "./proc.js";
-import { fileVerdict, parseRawDiff, readBlobs, withWorkingIndex, worktreeBase } from "./land/scan.js";
+import { fileVerdict, parseRawDiff, readBlobs, withWorkingIndex, mainRefOf, worktreeBase } from "./land/scan.js";
 
 export type MergeBackResult =
   | { state: "merged"; files: string[] }
@@ -116,7 +117,7 @@ export async function mergeBack(worktreePath: string, targetPath: string): Promi
   const ref = mergedBackRef(worktree);
   const merged = await tryGit(worktree, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
   const branch = await tryGit(worktree, ["rev-parse", "--abbrev-ref", "HEAD"]);
-  const base = merged || await worktreeBase({ path: worktree, branch: branch === "HEAD" ? "" : branch, head: "", locked: false, primary: false }, "HEAD");
+  const base = merged || await worktreeBase({ path: worktree, branch: branch === "HEAD" ? "" : branch, head: "", locked: false, primary: false }, await mainRefOf(target));
   if (!base) return fail("cannot tell which commit the worktree was cut from");
 
   const { rows, tree } = await withWorkingIndex(worktree, async (env) => ({

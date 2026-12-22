@@ -142,6 +142,33 @@ test("a destroyed worktree is deleted once its grace is over, with no git probe;
   expect([fs.existsSync(old), fs.existsSync(fresh)]).toEqual([false, true]);
 });
 
+test("a worktree that vanishes while the sweep reads its neighbours stops nothing: the later trees and every root's trash still go (union-line-1, 2026-12-21)", async () => {
+  const { work, repo } = world();
+  const root = path.join(repo, ".codecast", "worktrees");
+  git(repo, "update-ref", "refs/remotes/origin/main", "HEAD");
+  for (const name of ["a", "b", "c"]) git(repo, "worktree", "add", "-q", "-b", `codecast/${name}`, path.join(root, name));
+  // A second checkout, swept after the first, whose own trash is due.
+  const checkout = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "host-sweep-home-")), "repo");
+  execFileSync("git", ["clone", "-q", repo, checkout]);
+  const gone = path.join(checkout, ".codecast", "worktrees", "gone");
+  fs.mkdirSync(gone, { recursive: true });
+  const old = moveToTrash(gone);
+  const past = new Date(Date.now() - TRASH_GRACE_MS - 60_000);
+  fs.utimesSync(old, past, past);
+  // The names are read by the time the first tree asks who sits in it: whichever of the others comes next has gone.
+  let vanished = "";
+  const processCwds = async () => {
+    const names = fs.readdirSync(root).filter((n) => !n.startsWith(TRASH_PREFIX));
+    vanished = path.join(root, names[1]);
+    fs.rmSync(vanished, { recursive: true });
+    return [];
+  };
+  const r = await sweepHostDisk({ workDir: work, checkouts: [checkout], inUsePaths: [], processCwds, processArgs: async () => [], log: () => {} });
+  const left = ["a", "b", "c"].map((n) => path.join(root, n)).filter((p) => p !== vanished);
+  expect(r.released.sort()).toEqual([...left, old].sort());
+  expect(fs.existsSync(old)).toBe(false);
+}, 30_000);
+
 test("trash left under a worktree that is kept goes too (codecast-browser, 2026-12-21)", async () => {
   const { work, repo } = world();
   const parent = path.join(repo, ".codecast", "worktrees", "parent");
