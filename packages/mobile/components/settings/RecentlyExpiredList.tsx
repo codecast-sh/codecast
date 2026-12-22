@@ -9,9 +9,11 @@ import { useRecentlyExpired } from '@codecast/web/hooks/useTemporarySessions';
 import { Text as RNText } from '@/components/Themed';
 import { SettingsGroup, settingsStyles } from '@/components/settings/SettingsUI';
 import { keepSession } from '@/components/session/temporaryControls';
-import { Spacing, themedStyles } from '@/constants/Theme';
+import { Spacing, themedStyles, useTheme } from '@/constants/Theme';
 
 export function RecentlyExpiredList() {
+  // Repaints when the phone turns dark or light while the list is open (its sheet reads the palette).
+  useTheme();
   const { t } = useI18n();
   const rows = useRecentlyExpired();
   const now = useCoarseNow(60_000);

@@ -5,8 +5,10 @@
 // the idle limit is picked from a sheet; the new-session switch toggles; the list row's clock draws only while active.
 import { beforeAll, beforeEach, describe, expect, mock, test } from 'bun:test';
 import React from 'react';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { setActiveLocale, tActive, translate } from '@codecast/shared/i18n';
-import { permanentNotice, tailSignature } from '@codecast/shared/contracts/temporarySessions';
+import { permanentNotice, tailSignature, temporaryChipLine, temporaryComposerWords, temporaryDeleteWords, temporaryStateLine } from '@codecast/shared/contracts/temporarySessions';
 
 const host = (name: string) => name;
 mock.module('react-native', () => ({
@@ -18,7 +20,7 @@ const palette = new Proxy({}, { get: (_t, k) => `color:${String(k)}` });
 mock.module('@/constants/Theme', () => ({
   themedStyles: (build: (t: unknown) => unknown) => build(palette),
   useTheme: () => palette,
-  chipShell: {}, chipQuiet: () => ({}), chipText: {}, CHROME_FONT_CAP: 1.2,
+  chipShell: { maxWidth: 160, height: 22 }, chipQuiet: () => ({}), chipText: {}, CHROME_FONT_CAP: 1.2, CHIP_HEIGHT: 22,
   Spacing: new Proxy({}, { get: () => 8 }),
 }));
 mock.module('@expo/vector-icons/FontAwesome', () => ({ default: host('FontAwesome') }));
@@ -63,8 +65,13 @@ mock.module('@codecast/web/hooks/useTemporarySessions', () => ({
   useTemporaryMark: (id: string | null) => {
     const row = id ? useStore((s) => s.temporarySessions?.[id]) : undefined;
     if (!row) return null;
-    return { row, expiresAt: NOW + 12 * 60_000, line: row.phase === 'active' ? 'Expires in 12 minutes' : 'Deleted in 3 hours' };
+    // The lines are the shared functions the web hook calls, so a change of wording or rounding is read here too.
+    const expiresAt = NOW + 12 * 60_000 + 30_000;
+    const idle = state.temporarySettings?.idle_ms ?? 3_600_000;
+    return { row, expiresAt, line: temporaryStateLine(tActive, row, expiresAt, NOW, idle), chip: temporaryChipLine(tActive, row, expiresAt, NOW, idle) };
   },
+  useTemporaryDeleteWords: () => temporaryDeleteWords(tActive, useStore((s) => s.temporarySettings?.idle_ms)),
+  useTemporaryComposerWords: (id: string | null | undefined) => temporaryComposerWords(tActive, useStore((s) => (id ? s.temporarySessions?.[id]?.phase : undefined))),
   useRecentlyExpired: () => Object.values(useStore((s) => s.temporarySessions) ?? {}).filter((r: any) => r.phase === 'expired'),
   useTemporaryIdleMs: () => useStore((s) => s.temporarySettings?.idle_ms ?? 3_600_000),
 }));
@@ -77,6 +84,7 @@ let TemporaryChip: typeof import('./TemporaryChip').TemporaryChip;
 let TemporaryNoticeBar: typeof import('./TemporaryNoticeBar').TemporaryNoticeBar;
 let NewSessionTemporaryRow: typeof import('./NewSessionTemporaryRow').NewSessionTemporaryRow;
 let useTemporaryRows: typeof import('./temporaryControls').useTemporaryRows;
+let useTemporaryComposerWords: typeof import('./temporaryControls').useTemporaryComposerWords;
 let RecentlyExpiredList: typeof import('../settings/RecentlyExpiredList').RecentlyExpiredList;
 let TemporarySessionsGroup: typeof import('../settings/TemporarySessionsGroup').TemporarySessionsGroup;
 let TemporaryRowMark: typeof import('../inbox/RowStatusMark').TemporaryRowMark;
@@ -89,7 +97,7 @@ beforeAll(async () => {
   ({ TemporaryChip } = await import('./TemporaryChip'));
   ({ TemporaryNoticeBar } = await import('./TemporaryNoticeBar'));
   ({ NewSessionTemporaryRow } = await import('./NewSessionTemporaryRow'));
-  ({ useTemporaryRows } = await import('./temporaryControls'));
+  ({ useTemporaryRows, useTemporaryComposerWords } = await import('./temporaryControls'));
   ({ RecentlyExpiredList } = await import('../settings/RecentlyExpiredList'));
   ({ TemporarySessionsGroup } = await import('../settings/TemporarySessionsGroup'));
   ({ TemporaryRowMark } = await import('../inbox/RowStatusMark'));
@@ -122,12 +130,44 @@ const press = (n: Inst) => TestRenderer.act(() => { n.props.onPress(); });
 const active = { _id: ID, conversation_id: ID, phase: 'active', created_at: NOW - 1000 };
 
 describe('temporary chip', () => {
-  test('shows the state line of an active temporary session and nothing otherwise', () => {
+  test('shows the time left of an active temporary session, short, and nothing for an ordinary one', () => {
     expect(render(<TemporaryChip conversationId={ID} title="t" />).toJSON()).toBeNull();
-    state.temporarySessions = { [ID]: { ...active, phase: 'expired', delete_at: NOW + 1 } };
+    state.temporarySessions = { [ID]: { ...active, phase: 'kept' } };
     expect(render(<TemporaryChip conversationId={ID} title="t" />).toJSON()).toBeNull();
     state.temporarySessions = { [ID]: active };
-    expect(textOf(byId(render(<TemporaryChip conversationId={ID} title="t" />).root, 'temporary-chip')[0])).toBe('Expires in 12 minutes');
+    const chip = byId(render(<TemporaryChip conversationId={ID} title="t" />).root, 'temporary-chip')[0];
+    expect(textOf(chip)).toBe('12 min left');
+    expect(chip.props.accessibilityLabel).toBe('Expires in 12 minutes');
+  });
+
+  // An expired session that is still open looks like a kept one unless it says when it goes. The chip stays, red, with the
+  // day's countdown, and its sheet offers Keep alone: Delete now has nothing left to do.
+  test('an expired session still open says when it will be deleted, and offers Keep alone', () => {
+    state.temporarySessions = { [ID]: { ...active, phase: 'expired', delete_at: NOW + 23 * 3_600_000 + 5 * 60_000 } };
+    const chip = byId(render(<TemporaryChip conversationId={ID} title="t" />).root, 'temporary-chip')[0];
+    expect(textOf(chip)).toBe('Deleted in 23 hr');
+    expect(chip.props.accessibilityLabel).toBe('Deleted in 23 hours');
+    press(chip);
+    expect(sheets[0].title).toBe('Deleted in 23 hours');
+    expect(sheets[0].items.map((i) => i.label)).toEqual(['Keep']);
+    TestRenderer.act(() => { sheets[0].items[0].onPress(); });
+    expect(calls).toEqual([`keep ${ID}`]);
+  });
+
+  // A small phone or a large text size: the time left is the one thing in the row nobody can scroll to. It never truncates, it
+  // keeps its 44 point touch target, and the shell's 160 point cap does not apply to it.
+  test('never cuts its text off and keeps a 44 point hit area', () => {
+    state.temporarySessions = { [ID]: active };
+    const chip = byId(render(<TemporaryChip conversationId={ID} title="t" />).root, 'temporary-chip')[0];
+    const flat = Object.assign({}, ...[chip.props.style].flat());
+    expect(flat.maxWidth).toBeUndefined();
+    expect(flat.flexShrink).toBe(0);
+    const slop = chip.props.hitSlop;
+    expect(22 + slop.top + slop.bottom).toBeGreaterThanOrEqual(44);
+    const text = chip.findAll((n) => n.type === 'Text')[0];
+    expect(text.props.numberOfLines).toBe(1);
+    expect(text.props.ellipsizeMode).toBe('clip');
+    expect(Object.assign({}, ...[text.props.style].flat()).flexShrink).toBe(0);
   });
 
   test('Keep is one press', () => {
@@ -237,6 +277,8 @@ describe('temporary chip', () => {
     TestRenderer.act(() => { alerts[0].buttons![1].onPress?.(); });
     await Promise.resolve(); await Promise.resolve();
     expect(alerts[1].message).toContain('still running');
+    // Titled for what was asked, not for a failure of the session.
+    expect(alerts[1].title).toBe('Not deleted');
   });
 });
 
@@ -264,7 +306,7 @@ describe('a Delete now sent again with no press waiting', () => {
     const settled: unknown[] = [];
     const bus = { settleDeleteNow: (id: string, o: unknown) => { settled.push([id, o]); }, settleAckedLocks: () => {} };
     settleDeleteNowAnswer(bus, ID, { status: 'busy' });
-    expect(alerts.at(-1)!.title).toBe('Could not delete this session');
+    expect(alerts.at(-1)!.title).toBe('Not deleted');
     expect(alerts.at(-1)!.message).toContain('still running');
     settleDeleteNowAnswer(bus, ID, { status: 'permanent', reason: 'plan' });
     expect(alerts.at(-1)!.message).toBe(permanentNotice(tActive, 'plan'));
@@ -309,7 +351,7 @@ describe('more-actions rows', () => {
   }
   test('offers Make temporary on the person\'s own session, and it marks', () => {
     const [row] = rows(ID, { user_id: 'me' });
-    expect(row.label).toBe('Make temporary');
+    expect(row.label).toBe('Delete after sitting idle');
     TestRenderer.act(() => { row.onPress(); });
     expect(calls).toEqual([`mark ${ID}`]);
   });
@@ -317,7 +359,7 @@ describe('more-actions rows', () => {
     expect(rows(ID, { user_id: 'me', is_private: false, team_id: 't1' })).toEqual([]);
     expect(rows(ID, { user_id: 'me', is_private: true, team_visibility: 'summary', team_id: 't1' })).toEqual([]);
     expect(rows(ID, { user_id: 'me', team_visibility: 'full' })).toEqual([]);
-    expect(rows(ID, { user_id: 'me', is_private: true, team_visibility: 'private', team_id: 't1' }).map((r) => r.label)).toEqual(['Make temporary']);
+    expect(rows(ID, { user_id: 'me', is_private: true, team_visibility: 'private', team_id: 't1' }).map((r) => r.label)).toEqual(['Delete after sitting idle']);
   });
   test('offers nothing on another person\'s, a subagent, a stub or no session', () => {
     expect(rows(ID, { user_id: 'someone' })).toEqual([]);
@@ -329,11 +371,29 @@ describe('more-actions rows', () => {
   test('offers Make temporary again on a kept session, whose row is only the stamp of its Keep', () => {
     state.temporarySessions = { [ID]: { _id: ID, conversation_id: ID, phase: 'kept', created_at: 1, rev: 3 } };
     const [row] = rows(ID, { user_id: 'me' });
-    expect(row.label).toBe('Make temporary');
+    expect(row.label).toBe('Delete after sitting idle');
     TestRenderer.act(() => { row.onPress(); });
     expect(calls).toEqual([`mark ${ID}`]);
-    state.temporarySessions = { [ID]: { ...active, phase: 'expired' } };
-    expect(rows(ID, { user_id: 'me' })).toEqual([]);
+  });
+  // The session is open and hidden, waiting to be deleted: the menu lets the person keep it, with the same press as the chip.
+  test('offers Keep this session, and not Make temporary, on one that expired and is not yet deleted', () => {
+    state.temporarySessions = { [ID]: { ...active, phase: 'expired', delete_at: NOW + 3_600_000 } };
+    const found = rows(ID, { user_id: 'me' });
+    expect(found.map((r) => r.label)).toEqual(['Keep this session']);
+    TestRenderer.act(() => { found[0].onPress(); });
+    expect(calls).toEqual([`keep ${ID}`]);
+  });
+  // The words are the person's own setting, one shared function for the switch and the menu row.
+  test('names the person\'s own idle limit, in the singular and plural, and none before it has loaded', () => {
+    const label = () => rows(ID, { user_id: 'me' })[0].label;
+    expect(label()).toBe('Delete after sitting idle');
+    for (const [ms, words] of [
+      [3_600_000, 'Delete after 1 hour idle'], [4 * 3_600_000, 'Delete after 4 hours idle'], [15 * 60_000, 'Delete after 15 minutes idle'],
+      [24 * 3_600_000, 'Delete after 1 day idle'], [7 * 24 * 3_600_000, 'Delete after 7 days idle'],
+    ] as const) {
+      state.temporarySettings = { idle_ms: ms };
+      expect(label()).toBe(words);
+    }
   });
   test('offers Keep this session on a temporary one', () => {
     state.temporarySessions = { [ID]: active };
@@ -341,6 +401,34 @@ describe('more-actions rows', () => {
     expect(row.label).toBe('Keep this session');
     TestRenderer.act(() => { row.onPress(); });
     expect(calls).toEqual([`keep ${ID}`]);
+  });
+});
+
+// The composer of an open session that expired must not read as the composer of a kept one: sending into it brings it back, as the
+// server does (it revives an expired session on a newer message), and it is still temporary.
+describe('composer words', () => {
+  const words = (id: string | undefined) => {
+    let out: string | null = 'unset';
+    const Probe = () => { out = useTemporaryComposerWords(id); return null; };
+    render(<Probe />);
+    return out;
+  };
+  test('an expired session says what sending does, and no other session says anything', () => {
+    expect(words(ID)).toBeNull();
+    state.temporarySessions = { [ID]: active };
+    expect(words(ID)).toBeNull();
+    state.temporarySessions = { [ID]: { ...active, phase: 'kept' } };
+    expect(words(ID)).toBeNull();
+    state.temporarySessions = { [ID]: { ...active, phase: 'expired', delete_at: NOW + 1 } };
+    expect(words(ID)).toBe('Sending brings it back, still temporary');
+    expect(words(undefined)).toBeNull();
+  });
+  test('the session screen puts the chip first in its row and the words in its composer', () => {
+    const src = readFileSync(join(import.meta.dir, '../../app/session/[id].tsx'), 'utf8');
+    const row = src.slice(src.indexOf('<RNView style={styles.metaRow}'));
+    expect(row.indexOf('<TemporaryChip')).toBeGreaterThan(-1);
+    expect(row.indexOf('<TemporaryChip')).toBeLessThan(row.indexOf('styles.metaStrip'));
+    expect(src).toMatch(/expiredTemporaryWords \?\? \(isActive/);
   });
 });
 
@@ -387,6 +475,17 @@ describe('new session switch', () => {
     expect(sw.props.value).toBe(false);
     TestRenderer.act(() => { sw.props.onValueChange(true); });
     expect(seen).toEqual([true]);
+  });
+
+  // Nothing on the switch says "temporary" alone: it says what happens, from the person's own setting, and when it changes the
+  // switch changes with it.
+  test('says what happens from the person\'s own idle limit, and follows a change of it', () => {
+    const r = render(<NewSessionTemporaryRow value={false} onValueChange={() => {}} />);
+    const row = () => byId(r.root, 'new-session-temporary')[0];
+    expect(textOf(row())).toBe('Delete after sitting idle');
+    TestRenderer.act(() => { state.temporarySettings = { idle_ms: 4 * 3_600_000 }; (globalThis as any).__tempListeners.forEach((l: () => void) => l()); });
+    expect(textOf(row())).toBe('Delete after 4 hours idle');
+    expect(r.root.findAllByType('SettingsSwitch' as never)[0].props.accessibilityLabel).toBe('Delete after 4 hours idle');
   });
 });
 

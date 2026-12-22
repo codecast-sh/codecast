@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createTranslator } from "../i18n/translate";
-import { TAIL_MARGIN_MS, TAIL_ROWS, graceLine, heldRev, isPrivateForTemporary, limitLabel, messagesWitness, messageSig, permanentNotice, spanLabel, tailSignature, tailSignatureWithoutReplays, temporaryExpiresAt, temporaryStateLine } from "./temporarySessions";
+import { TAIL_MARGIN_MS, TAIL_ROWS, graceLine, heldRev, isPrivateForTemporary, limitLabel, messagesWitness, messageSig, permanentNotice, shortSpanLabel, spanLabel, tailSignature, tailSignatureWithoutReplays, temporaryChipLine, temporaryComposerWords, temporaryDeleteWords, temporaryExpiresAt, temporaryStateLine } from "./temporarySessions";
 
 const t = createTranslator("en");
 const MIN = 60_000;
@@ -8,10 +8,13 @@ const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
 
 describe("temporary session contract", () => {
-  test("a countdown rounds up under an hour and down from an hour, so it never promises more time than is left", () => {
-    expect(spanLabel(t, 0)).toBe("1 minute");
-    expect(spanLabel(t, 1)).toBe("1 minute");
-    expect(spanLabel(t, 61_000)).toBe("2 minutes");
+  test("a countdown rounds down in every unit, so it never promises more time than is left", () => {
+    expect(spanLabel(t, 0)).toBe("less than a minute");
+    expect(spanLabel(t, 1)).toBe("less than a minute");
+    expect(spanLabel(t, MIN - 1)).toBe("less than a minute");
+    expect(spanLabel(t, MIN)).toBe("1 minute");
+    expect(spanLabel(t, 61_000)).toBe("1 minute");
+    expect(spanLabel(t, 2 * MIN - 1)).toBe("1 minute");
     expect(spanLabel(t, HOUR - 1)).toBe("59 minutes");
     expect(spanLabel(t, HOUR)).toBe("1 hour");
     expect(spanLabel(t, HOUR + 1)).toBe("1 hour");
@@ -20,7 +23,55 @@ describe("temporary session contract", () => {
     expect(spanLabel(t, DAY - 1)).toBe("23 hours");
     expect(spanLabel(t, DAY)).toBe("1 day");
     expect(spanLabel(t, 3 * DAY + HOUR)).toBe("3 days");
-    expect(spanLabel(t, -5)).toBe("1 minute");
+    expect(spanLabel(t, -5)).toBe("less than a minute");
+  });
+
+  test("the short countdown of a chip says the same time in the same rounding", () => {
+    expect(shortSpanLabel(t, 0)).toBe("<1 min");
+    expect(shortSpanLabel(t, MIN - 1)).toBe("<1 min");
+    expect(shortSpanLabel(t, 14 * MIN + 59_000)).toBe("14 min");
+    expect(shortSpanLabel(t, HOUR - 1)).toBe("59 min");
+    expect(shortSpanLabel(t, HOUR)).toBe("1 hr");
+    expect(shortSpanLabel(t, DAY - 1)).toBe("23 hr");
+    expect(shortSpanLabel(t, DAY)).toBe("1 d");
+    expect(shortSpanLabel(t, 3 * DAY + HOUR)).toBe("3 d");
+    // Whatever it counts, the chip and the sentence never differ in what they promise.
+    for (const ms of [MIN, 14 * MIN + 59_000, HOUR + 1, DAY - 1, 5 * DAY]) {
+      const long = spanLabel(t, ms);
+      const short = shortSpanLabel(t, ms);
+      const n = (x: string) => Number(x.match(/\d+/)?.[0] ?? 0);
+      expect(n(short)).toBe(n(long));
+    }
+  });
+
+  test("the chip line says time left while it counts down and when it is deleted once it expired, and a notice has none", () => {
+    expect(temporaryChipLine(t, { phase: "active" }, 14 * MIN + 20_000, 0)).toBe("14 min left");
+    expect(temporaryChipLine(t, { phase: "active" }, 3 * HOUR, 0, 4 * HOUR)).toBe("3 hr left");
+    expect(temporaryChipLine(t, { phase: "expired", delete_at: 23 * HOUR + 5 * MIN }, 0, 0)).toBe("Deleted in 23 hr");
+    expect(temporaryChipLine(t, { phase: "expired", delete_at: 20 * MIN }, 0, 0)).toBe("Deleted in 20 min");
+    expect(temporaryChipLine(t, { phase: "permanent" }, 0, 0)).toBeNull();
+    // Under the idle limit however far behind the clock is, as the sentence is.
+    expect(temporaryChipLine(t, { phase: "active" }, HOUR + 45_000, 0, HOUR)).toBe("1 hr left");
+    // Never longer than the sentence's own time: a chip of 22 characters fits a small phone's header at any text size.
+    for (const line of [temporaryChipLine(t, { phase: "active" }, 59 * MIN, 0), temporaryChipLine(t, { phase: "expired", delete_at: 23 * HOUR }, 0, 0)]) expect((line ?? "").length).toBeLessThanOrEqual(18);
+  });
+
+  test("the switch and the menu row say when the session is deleted, from the person's own limit", () => {
+    expect(temporaryDeleteWords(t, HOUR)).toBe("Delete after 1 hour idle");
+    expect(temporaryDeleteWords(t, 4 * HOUR)).toBe("Delete after 4 hours idle");
+    expect(temporaryDeleteWords(t, 15 * MIN)).toBe("Delete after 15 minutes idle");
+    expect(temporaryDeleteWords(t, MIN)).toBe("Delete after 1 minute idle");
+    expect(temporaryDeleteWords(t, 7 * DAY)).toBe("Delete after 7 days idle");
+    expect(temporaryDeleteWords(t, DAY)).toBe("Delete after 1 day idle");
+    // A setting that has not loaded says no number, and one that changed says the new one.
+    expect(temporaryDeleteWords(t, undefined)).toBe("Delete after sitting idle");
+    expect(temporaryDeleteWords(t, null)).toBe("Delete after sitting idle");
+    expect(temporaryDeleteWords(t, HOUR)).not.toBe(temporaryDeleteWords(t, 4 * HOUR));
+  });
+
+  test("a session that expired says what sending does, and no other state says it", () => {
+    expect(temporaryComposerWords(t, "expired")).toBe("Sending brings it back, still temporary");
+    for (const phase of ["active", "permanent", "kept", undefined] as const) expect(temporaryComposerWords(t, phase)).toBeNull();
   });
 
   test("a limit reads as the person set it", () => {
@@ -48,14 +99,16 @@ describe("temporary session contract", () => {
     // The clock still reads 45s before the message: the expiry is a limit and 45s away, which is over the limit.
     expect(temporaryStateLine(t, { phase: "active" }, sent + HOUR, sent - 45_000)).toBe("Expires in 1 hour");
     expect(temporaryStateLine(t, { phase: "active" }, sent + HOUR, sent + 30_000)).toBe("Expires in 59 minutes");
+    // The clock ticks every half minute, so it can be 30s behind: that only ever reads short.
+    expect(temporaryStateLine(t, { phase: "active" }, sent + 10 * MIN, sent - 25_000)).toBe("Expires in 10 minutes");
     expect(temporaryStateLine(t, { phase: "active" }, sent + 4 * HOUR, sent - 45_000, 4 * HOUR)).toBe("Expires in 4 hours");
     expect(temporaryStateLine(t, { phase: "active" }, sent + 4 * HOUR, sent + 60_000, 4 * HOUR)).toBe("Expires in 3 hours");
   });
 
-  test("the cap is what keeps a short limit from reading over itself: a 15-minute limit with the clock 45s behind says 15 minutes, not 16", () => {
+  test("the cap is what keeps a short limit from reading over itself: a 15-minute limit with the clock 45s behind says 15 minutes, not 16, and 30s on says 14", () => {
     const sent = 2_000_000;
     expect(temporaryStateLine(t, { phase: "active" }, sent + 15 * MIN, sent - 45_000, 15 * MIN)).toBe("Expires in 15 minutes");
-    expect(temporaryStateLine(t, { phase: "active" }, sent + 15 * MIN, sent + 30_000, 15 * MIN)).toBe("Expires in 15 minutes");
+    expect(temporaryStateLine(t, { phase: "active" }, sent + 15 * MIN, sent + 30_000, 15 * MIN)).toBe("Expires in 14 minutes");
     expect(temporaryStateLine(t, { phase: "active" }, sent + 15 * MIN, sent + 5 * MIN, 15 * MIN)).toBe("Expires in 10 minutes");
   });
 
@@ -66,7 +119,7 @@ describe("temporary session contract", () => {
     expect(graceLine(t, now + 90 * MIN, now)).toBe("Deleted in 1 hour");
     expect(graceLine(t, now + 20 * MIN, now)).toBe("Deleted in 20 minutes");
     expect(temporaryStateLine(t, { phase: "expired", delete_at: now + 2 * DAY }, 0, now)).toBe("Deleted in 1 day");
-    expect(graceLine(t, undefined, now)).toBe("Deleted in 1 minute");
+    expect(graceLine(t, undefined, now)).toBe("Deleted in less than a minute");
   });
 
   test("only a session the team cannot read is offered Make temporary", () => {

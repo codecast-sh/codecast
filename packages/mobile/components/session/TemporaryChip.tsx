@@ -1,13 +1,19 @@
-// A temporary session's marker in the session header, beside the Pages chip: how long until it expires. A press opens Keep and
-// Delete now. An ordinary session draws nothing.
+// A temporary session's marker in the session header, first in its row: how long until it expires ("14 min left"), or once it
+// expired and until its rows go, when it will be deleted ("Deleted in 23 hr"). A press opens Keep, and Delete now while it counts
+// down. An ordinary session draws nothing. The chip never truncates (its neighbours in the row shrink instead) and its hit area is
+// 44 points tall.
 import { useRef } from 'react';
 import { Pressable, StyleSheet } from 'react-native';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { Text as RNText } from '@/components/Themed';
-import { chipShell, chipQuiet, chipText, CHROME_FONT_CAP, themedStyles, useTheme } from '@/constants/Theme';
+import { CHIP_HEIGHT, chipShell, chipQuiet, chipText, CHROME_FONT_CAP, themedStyles, useTheme } from '@/constants/Theme';
 import { showActionSheet } from '@/lib/popups';
 import { useI18n } from '@codecast/web/hooks/useI18n';
 import { confirmDeleteNow, keepSession, useTemporaryMark } from './temporaryControls';
+
+/** The smallest touch target the platform guidelines ask for: the chip is a few points shorter, the rest is hit slop. */
+export const TEMPORARY_CHIP_HIT_SIZE = 44;
+const HIT_SLOP = Math.ceil(Math.max(0, TEMPORARY_CHIP_HIT_SIZE - CHIP_HEIGHT) / 2);
 
 export function TemporaryChip({ conversationId, title, onDeleted }: { conversationId: string | null; title: string; onDeleted?: () => void }) {
   const Theme = useTheme();
@@ -17,27 +23,31 @@ export function TemporaryChip({ conversationId, title, onDeleted }: { conversati
   // and deletes, the session it was opened for).
   const shown = useRef(conversationId);
   shown.current = conversationId;
-  if (!conversationId || !mark || mark.row.phase !== 'active') return null;
+  const phase = mark?.row.phase;
+  if (!conversationId || !mark || (phase !== 'active' && phase !== 'expired')) return null;
+  const expired = phase === 'expired';
   const line = mark.line ?? t('Temporary');
   return (
     <Pressable
       onPress={() => showActionSheet(line, [
         { label: t('Keep'), icon: 'check', onPress: () => { void keepSession(t, conversationId); } },
-        { label: t('Delete now'), icon: 'trash-2', destructive: true, onPress: () => confirmDeleteNow(t, conversationId, title, undefined, onDeleted && (() => { if (shown.current === conversationId) onDeleted(); })) },
+        // The session is already hidden and its rows go when the day ends: Delete now has nothing left to do.
+        ...(expired ? [] : [{ label: t('Delete now'), icon: 'trash-2' as const, destructive: true, onPress: () => confirmDeleteNow(t, conversationId, title, undefined, onDeleted && (() => { if (shown.current === conversationId) onDeleted(); })) }]),
       ])}
       style={styles.chip}
-      hitSlop={6}
+      hitSlop={{ top: HIT_SLOP, bottom: HIT_SLOP, left: HIT_SLOP, right: HIT_SLOP }}
       accessibilityRole="button"
       accessibilityLabel={line}
       testID="temporary-chip"
     >
-      <FontAwesome name="clock-o" size={11} color={Theme.yellow} />
-      <RNText style={styles.text} maxFontSizeMultiplier={CHROME_FONT_CAP}>{line}</RNText>
+      <FontAwesome name="clock-o" size={11} color={expired ? Theme.red : Theme.yellow} />
+      <RNText style={[styles.text, expired && { color: Theme.red }]} maxFontSizeMultiplier={CHROME_FONT_CAP} numberOfLines={1} ellipsizeMode="clip">{mark.chip ?? line}</RNText>
     </Pressable>
   );
 }
 
 const styles = themedStyles((Theme) => StyleSheet.create({
-  chip: { ...chipShell, ...chipQuiet(Theme) },
-  text: { ...chipText, color: Theme.textMuted },
+  // No maxWidth (the shell caps a chip at 160) and no shrinking: the chip is the one thing in the row that is read whole.
+  chip: { ...chipShell, ...chipQuiet(Theme), maxWidth: undefined, flexShrink: 0, minWidth: TEMPORARY_CHIP_HIT_SIZE, justifyContent: 'center' },
+  text: { ...chipText, color: Theme.textMuted, flexShrink: 0 },
 }));

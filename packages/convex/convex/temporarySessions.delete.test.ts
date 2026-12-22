@@ -171,6 +171,20 @@ describe("a message that had not synced before the expiry", () => {
     expect(messages.map((m: any) => m.content)).toEqual(expect.arrayContaining(["older", "newer"]));
   });
 
+  // What the composer of an expired, still open session says ("Sending brings it back, still temporary") is what the server does.
+  test("a message sent into an open expired session brings it back, still temporary, with the day of grace gone", async () => {
+    const w = await setup();
+    const conv = await temporary(w, 3 * HOUR);
+    await sweep(w.t);
+    expect(await phase(w.t, conv)).toBe("expired");
+    await send(w, conv, "back again", Date.now());
+    expect(await phase(w.t, conv)).toBe("active");
+    const row = await w.t.run((ctx: any) => ctx.db.query("temporary_sessions").first());
+    expect(row).toMatchObject({ conversation_id: conv, phase: "active" });
+    expect(row.delete_at).toBeUndefined();
+    expect((await convOf(w.t, conv)).temporary_expired_at).toBeUndefined();
+  });
+
   test("is purged with the rest by the delete, and a write after the delete is refused", async () => {
     const w = await setup();
     const conv = await temporary(w, 3 * HOUR);

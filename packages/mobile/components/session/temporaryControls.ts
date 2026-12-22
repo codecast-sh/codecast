@@ -5,7 +5,7 @@
 import { useI18n } from '@codecast/web/hooks/useI18n';
 import { holdDeleteWitness, releaseDeleteWitness, setTemporaryMarkFailureReporter } from '@codecast/web/store/temporarySlice';
 import { tActive } from '@codecast/shared/i18n';
-import { useTemporaryMark } from '@codecast/web/hooks/useTemporarySessions';
+import { useTemporaryComposerWords, useTemporaryDeleteWords, useTemporaryMark } from '@codecast/web/hooks/useTemporarySessions';
 import { temporaryErrorText } from '@codecast/web/lib/temporaryErrors';
 import { isConvexId } from '@codecast/web/lib/entityLinks';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
@@ -22,12 +22,17 @@ setTemporaryMarkFailureReporter((e) => appAlert(tActive('Could not make this ses
 
 // A Delete now the outbox sent again after its press was gone: the answer's refusal is told here, in the press's own words.
 setDeleteNowRefusalReporter((outcome) => appAlert(
-  tActive('Could not delete this session'),
+  tActive('Not deleted'),
   refusalWords(outcome),
 ));
 
 const fail = (t: Translate) => (e: unknown) => {
   if (!isParkedDispatchError(e)) appAlert(t('Could not change this session'), temporaryErrorText(e, t));
+};
+
+// A Delete now that did not go through is titled for what was asked, whatever the reason (a refusal, a transport failure).
+const failDelete = (t: Translate) => (e: unknown) => {
+  if (!isParkedDispatchError(e)) appAlert(t('Not deleted'), temporaryErrorText(e, t));
 };
 
 export function keepSession(t: Translate, id: string, store: Store = useInboxStore.getState()) {
@@ -51,7 +56,7 @@ export function confirmDeleteNow(t: Translate, id: string, title: string, store:
     t('"{title}" is hidden at once and its messages are deleted in a day. Keep works until then.', { title: title || t('Untitled session') }),
     [
       { text: t('Cancel'), style: 'cancel', onPress: () => releaseDeleteWitness(id) },
-      { text: t('Delete now'), style: 'destructive', onPress: () => { void settledDeleteNow(store, id).then((outcome) => { if (outcome?.status === 'expired') onDeleted?.(); }, fail(t)); } },
+      { text: t('Delete now'), style: 'destructive', onPress: () => { void settledDeleteNow(store, id).then((outcome) => { if (outcome?.status === 'expired') onDeleted?.(); }, failDelete(t)); } },
     ],
   );
 }
@@ -61,16 +66,18 @@ export function canMakeTemporary(id: string, hasRow: boolean, session: SessionLi
   return !!session && !hasRow && isConvexId(id) && !!me && String(me) === String(session.user_id ?? '') && !session.parent_conversation_id && !session.is_subagent && isPrivateForTemporary(session);
 }
 
-/** The More-actions rows of a session's lifecycle: Make temporary for an ordinary one, Keep this session for a temporary one. */
+/** The More-actions rows of a session's lifecycle: the row that makes an ordinary one temporary (it says when it is deleted: "Delete
+ *  after 1 hour idle"), Keep this session for a temporary one, also once it expired and until its rows go. */
 export function useTemporaryRows(conversationId: string | null | undefined, session: SessionLike | undefined) {
   const { t } = useI18n();
+  const deleteWords = useTemporaryDeleteWords();
   const id = conversationId ?? '';
   const row = useInboxStore((s) => (id ? s.temporarySessions?.[id] : undefined));
   const me = useInboxStore((s) => s.currentUser?._id);
-  if (row?.phase === 'active') return [{ key: 'temporary', label: t('Keep this session'), icon: 'clock' as const, onPress: () => { void keepSession(t, id); } }];
+  if (row?.phase === 'active' || row?.phase === 'expired') return [{ key: 'temporary', label: t('Keep this session'), icon: 'clock' as const, onPress: () => { void keepSession(t, id); } }];
   // A kept session's row is only the stamp of its Keep: it is an ordinary session to offer Make temporary on.
   if (!canMakeTemporary(id, !!row && row.phase !== 'kept', session, me)) return [];
-  return [{ key: 'temporary', label: t('Make temporary'), icon: 'clock' as const, onPress: () => { void makeTemporary(t, id); } }];
+  return [{ key: 'temporary', label: deleteWords, icon: 'clock' as const, onPress: () => { void makeTemporary(t, id); } }];
 }
 
-export { useTemporaryMark };
+export { useTemporaryComposerWords, useTemporaryDeleteWords, useTemporaryMark };

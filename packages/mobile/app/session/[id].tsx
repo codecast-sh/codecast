@@ -88,7 +88,7 @@ import { AssignmentChip, AssignedToYouBanner } from '@/components/AssignmentChip
 import { SessionPagesChip } from '@/components/session/SessionPagesChip';
 import { TemporaryChip } from '@/components/session/TemporaryChip';
 import { TemporaryNoticeBar } from '@/components/session/TemporaryNoticeBar';
-import { useTemporaryRows } from '@/components/session/temporaryControls';
+import { useTemporaryComposerWords, useTemporaryRows } from '@/components/session/temporaryControls';
 import { SessionPriorityChip } from '@/components/session/SessionPriorityChip';
 import { RoleFailoverBanner } from '@/components/org/RoleFailoverBanner';
 import { useSessionHuddle } from '@/components/calls/SessionHuddleButton';
@@ -2572,10 +2572,12 @@ function MessageInput({ conversationId, isActive, isOwner, draft, autoFocus, hos
       ? mobileComposerStatus(managedSession.agent_status, placedState)
       : undefined;
 
+  // A session that expired and is not yet deleted: the composer says sending brings it back, still temporary.
+  const expiredTemporaryWords = useTemporaryComposerWords(conversationId);
   // The web composer's resting words for the same exchange (lib/hostedComposer).
   const placeholder = hosted
     ? allowanceOut ?? hostedComposerWords(hostedLast, waitsOnAnswer)
-    : isActive ? MOBILE_COMPOSER_PLACEHOLDER.active : MOBILE_COMPOSER_PLACEHOLDER.idle;
+    : expiredTemporaryWords ?? (isActive ? MOBILE_COMPOSER_PLACEHOLDER.active : MOBILE_COMPOSER_PLACEHOLDER.idle);
 
   // The suggested reply (the person's own setting, else the workspace's team
   // default, same rule as web) shows in the empty box where the words would
@@ -4584,9 +4586,12 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
         >
             <RNView style={styles.floatingSessionCard}>
             <RNView style={styles.metaRow}>
+              {/* The temporary marker leads the row and is never cut: the chips after it shrink (scroll) instead. */}
+              <TemporaryChip conversationId={isConvexId(conversation._id) ? String(conversation._id) : null} title={conversation.title || ''} onDeleted={() => (router.canGoBack() ? router.back() : goToTab(router, '/(tabs)/inbox'))} />
               <ScrollView
                 horizontal
                 showsHorizontalScrollIndicator={false}
+                style={styles.metaStrip}
                 contentContainerStyle={styles.sessionMeta}
               >
                 {/* Every chip wears one quiet shell; only its icon carries color.
@@ -4613,7 +4618,6 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
                   </RNView>
                 ) : null}
                 <SessionPagesChip conversationId={isConvexId(conversation._id) ? String(conversation._id) : null} />
-                <TemporaryChip conversationId={isConvexId(conversation._id) ? String(conversation._id) : null} title={conversation.title || ''} onDeleted={() => (router.canGoBack() ? router.back() : goToTab(router, '/(tabs)/inbox'))} />
                 {!hosted ? (
                   <ModelSwitcherChip
                     conversationId={conversation._id}
@@ -5226,7 +5230,10 @@ const styles = themedStyles((Theme, look) => StyleSheet.create({
   metaRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    gap: 6,
   },
+  // The chips after the temporary marker take what is left of the row and scroll inside it.
+  metaStrip: { flex: 1, minWidth: 0 },
   // Shared shell for every metadata chip (agent, model, branch, device,
   // usage, links): one neutral outline, so the row reads as one set.
   metaChip: { ...chipShell, ...chipQuiet(Theme) },

@@ -132,13 +132,33 @@ export function temporaryExpiresAt(lastActiveAt: number | undefined, createdAt: 
   return Math.max(lastActiveAt ?? 0, createdAt) + idleMs;
 }
 
-/** A countdown as one short phrase ("12 minutes", "3 hours", "1 day"). Under an hour it rounds up, so it never reads zero before it
- *  ends. From an hour up it rounds down, so it never promises more time than is left (the clock behind it can be a minute late). */
-export function spanLabel(t: TranslateFn, ms: number): string {
+/** What a countdown says before it is worded: whole days and hours from an hour up, whole minutes under it, and "under" for the last
+ *  minute. Every unit rounds down, so a countdown never reads more time than is left (a clock a minute behind, or one that ticks every
+ *  half minute, only ever makes it read short). */
+function spanParts(ms: number): { unit: "day" | "hour" | "minute" | "under"; count: number } {
   const left = Math.max(ms, 0);
-  if (left >= DAY) return t("{count, plural, one {# day} other {# days}}", { count: Math.floor(left / DAY) });
-  if (left >= HOUR) return t("{count, plural, one {# hour} other {# hours}}", { count: Math.floor(left / HOUR) });
-  return t("{count, plural, one {# minute} other {# minutes}}", { count: Math.min(59, Math.max(1, Math.ceil(left / MINUTE))) });
+  if (left >= DAY) return { unit: "day", count: Math.floor(left / DAY) };
+  if (left >= HOUR) return { unit: "hour", count: Math.floor(left / HOUR) };
+  if (left >= MINUTE) return { unit: "minute", count: Math.floor(left / MINUTE) };
+  return { unit: "under", count: 0 };
+}
+
+/** A countdown as one short phrase ("12 minutes", "3 hours", "1 day", "less than a minute"), rounded down. */
+export function spanLabel(t: TranslateFn, ms: number): string {
+  const { unit, count } = spanParts(ms);
+  if (unit === "day") return t("{count, plural, one {# day} other {# days}}", { count });
+  if (unit === "hour") return t("{count, plural, one {# hour} other {# hours}}", { count });
+  if (unit === "minute") return t("{count, plural, one {# minute} other {# minutes}}", { count });
+  return t("less than a minute");
+}
+
+/** The same countdown for a chip that must not be cut off ("14 min", "3 hr", "1 d", "<1 min"). */
+export function shortSpanLabel(t: TranslateFn, ms: number): string {
+  const { unit, count } = spanParts(ms);
+  if (unit === "day") return t("{count} d", { count });
+  if (unit === "hour") return t("{count} hr", { count });
+  if (unit === "minute") return t("{count} min", { count });
+  return t("<1 min");
 }
 
 /** A limit as the person set it ("15 minutes", "4 hours", "7 days"): exact, where a countdown rounds. */
@@ -168,6 +188,27 @@ export function temporaryStateLine(t: TranslateFn, row: Pick<TemporaryRow, "phas
   if (row.phase === "active") return t("Expires in {span}", { span: spanLabel(t, expiresInMs(expiresAt, now, idleMs)) });
   if (row.phase === "expired") return graceLine(t, row.delete_at, now);
   return null;
+}
+
+/** The marker chip's line, short enough to never be cut off: "14 min left" while it counts down, "Deleted in 23 hr" inside the day after
+ *  it expired (the full sentence, `temporaryStateLine`, heads the sheet and the tooltip). Null for a row with no clock (a notice). */
+export function temporaryChipLine(t: TranslateFn, row: Pick<TemporaryRow, "phase" | "delete_at">, expiresAt: number, now: number, idleMs: number = DEFAULT_TEMPORARY_IDLE_MS): string | null {
+  if (row.phase === "active") return t("{span} left", { span: shortSpanLabel(t, expiresInMs(expiresAt, now, idleMs)) });
+  if (row.phase === "expired") return t("Deleted in {span}", { span: shortSpanLabel(t, deletedInMs(row.delete_at, now)) });
+  return null;
+}
+
+/** What the switch and the menu row that make a session temporary say, from the person's own idle limit: "Delete after 1 hour idle".
+ *  Before the limit has loaded it names no number, so it never says an hour about a person whose limit is a day. */
+export function temporaryDeleteWords(t: TranslateFn, idleMs: number | null | undefined): string {
+  if (typeof idleMs !== "number" || !(idleMs > 0)) return t("Delete after sitting idle");
+  return t("Delete after {limit} idle", { limit: limitLabel(t, idleMs) });
+}
+
+/** The composer's resting words in a session that expired and is not yet deleted: a message sent there brings it back (the server
+ *  revives an expired session on a newer message, with a fresh idle clock), and it is still temporary. Null for any other state. */
+export function temporaryComposerWords(t: TranslateFn, phase: TemporaryPhase | undefined): string | null {
+  return phase === "expired" ? t("Sending brings it back, still temporary") : null;
 }
 
 /** Whether a session can be made temporary as far as its own row says: the team cannot read it. The server refuses a shared one
