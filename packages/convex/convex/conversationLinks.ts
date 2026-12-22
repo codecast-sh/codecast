@@ -193,7 +193,8 @@ export async function addConversationToWorkItem(
   const field = entityType === "task" ? "conversation_ids" : "session_ids";
   const existing: any[] = (item as any)[field] || [];
   const missing = !existing.some((id: any) => id.toString() === conversationId.toString());
-  const patch = { ...(missing ? { [field]: [...existing, conversationId] } : {}), ...extraPatch };
+  // A plan's update stamp moves with its list: the delete of a temporary session finds a teammate's plan by it (lib/temporaryFullTrace).
+  const patch = { ...(missing ? { [field]: [...existing, conversationId], ...(entityType === "plan" ? { updated_at: Date.now() } : {}) } : {}), ...extraPatch };
   if (Object.keys(patch).length > 0) await ctx.db.patch(item._id, patch);
   await linkConversationToEntityBestEffort(ctx, userId, {
     entityType, entityId: String(item._id), conversationId, relationship: "work",

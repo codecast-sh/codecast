@@ -7373,6 +7373,7 @@ export default defineSchema({
     .index("by_user_status", ["user_id", "status"])
     .index("by_team_id", ["team_id"])
     .index("by_team_status", ["team_id", "status"])
+    .index("by_team_updated", ["team_id", "updated_at"])
     .index("by_workspace", ["workspace"])
     .index("by_created_from_conversation_id", ["created_from_conversation_id"])
     .index("by_project_id", ["project_id"])
