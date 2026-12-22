@@ -16,7 +16,7 @@ import {
   AGENT_MODEL_CONFIG, AGENT_PICKER_OPTIONS, compareMachineChips, fromConvexAgentType, isHostedAgentType, toConvexAgentType,
   type AgentClientId, type DeviceClaudeProfileInventory, type DeviceModelInventory,
 } from '@codecast/shared/contracts';
-import { featuredModelsFor, hiddenInventoryModels, launchRailOptions } from '@codecast/shared/contracts/modelRail';
+import { modelInventoryIds, modelRail } from '@codecast/shared/contracts/modelRail';
 import { defaultMachineId, intendedMachineId, listedMachines, projectOfPath, savedDefaultProject } from '@codecast/web/lib/machinePicker';
 import { firstServableProject, machineLacksProject, projectPathOnPick, routeProjectPick } from '@codecast/web/lib/sessionMachines';
 import { ModelEffortSheet } from '@/components/ModelEffortSheet';
@@ -388,35 +388,17 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
   // with no model UI (cursor, gemini), which hides the chip entirely.
   const modelCfg = hosted ? undefined : AGENT_MODEL_CONFIG[agentId];
   const selectedDevice = devices.find((d) => d.device_id === selectedDeviceId);
-  // model_inventory is the {hash, collected_at, clients} record the daemon
-  // heartbeats (DeviceModelInventory), keyed by client id inside `clients` —
-  // never a flat id list. The literal narrowing matches the keys the contract
-  // declares; a future dynamic client extends both together.
-  const inventoryIds = agentId === "opencode" || agentId === "pi" || agentId === "antigravity"
-    ? selectedDevice?.model_inventory?.clients?.[agentId]
-    : undefined;
+  // The picked machine's own heartbeat-reported inventory is the only list that
+  // reflects what will actually launch (a dynamic client's namespace is open).
+  const inventoryIds = useMemo(() => modelInventoryIds(selectedDevice ? [selectedDevice] : [], agentId), [selectedDevice, agentId]);
   const { pref } = useModelPreference(agentId);
   const { defaultKey } = useDefaultModelPin(agentId);
   const keep = useMemo(() => modelKeepKeys(pref, model, defaultKey), [pref, model, defaultKey]);
-  const rail = useMemo(() => {
-    if (!modelCfg) return null;
-    const base = launchRailOptions(modelCfg, pref, keep);
-    if (!modelCfg.dynamic) return base;
-    // Dynamic clients (opencode, pi) address an open provider/model namespace,
-    // so the picked machine's heartbeat-reported inventory is the only list that
-    // reflects what will actually launch. Default + the live featured head,
-    // mirroring web's ModelEffortMenu — the curated aliases are dropped so the
-    // same model can't appear twice under two keys.
-    const featured = featuredModelsFor(agentId, inventoryIds ?? [], pref, keep);
-    // The catalog stands in only when the inventory itself names no featured model, as on the web:
-    // a person who hid every one of them gets an empty head, with the hidden count to open them.
-    if (featured.length === 0 && featuredModelsFor(agentId, inventoryIds ?? []).length === 0) return base;
-    return {
-      models: [...base.models.filter((m) => m.key === "default"), ...featured],
-      hidden: hiddenInventoryModels(inventoryIds ?? [], featured, modelCfg.models, pref),
-      efforts: base.efforts,
-    };
-  }, [modelCfg, inventoryIds, pref, keep, agentId]);
+  // Default row, featured head, catalog fallback and hidden list: modelRail decides all of it, as on the web.
+  const rail = useMemo(
+    () => (modelCfg ? modelRail({ agentType: agentId, launch: true, inventory: inventoryIds, pref, keep }) : null),
+    [modelCfg, agentId, inventoryIds, pref, keep],
+  );
   // What the machine can start decides what shows: a profile it lacks reads as the default account.
   const profile = newSessionProfile(agentId, selectedDevice, profileChoice, selectedDeviceId ?? null);
   const profileStamps = profile?.stamps ?? {};

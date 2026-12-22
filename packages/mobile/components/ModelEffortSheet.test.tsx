@@ -48,13 +48,15 @@ beforeEach(() => {
   st()._setDispatch(async (action: string, args: unknown[]) => { writes.push([action, args]); return null; }, { owner });
 });
 
+let setOpen: (open: boolean) => void = () => {};
 function render() {
-  const cfg = contracts.AGENT_MODEL_CONFIG.claude;
   const Sheet = () => {
+    const [open, setOpenState] = React.useState(true);
+    setOpen = setOpenState;
     const pref = (store.useInboxStore((s: any) => s.currentUser?.model_preferences?.claude)) as any;
-    const rail = rails.launchRailOptions(cfg, pref);
+    const rail = rails.modelRail({ agentType: 'claude_code', launch: true, pref })!;
     return React.createElement(sheet.ModelEffortSheet, {
-      visible: true, onClose: () => {}, models: rail.models, hidden: rail.hidden, agentType: 'claude_code',
+      visible: open, onClose: () => setOpenState(false), models: rail.models, hidden: rail.hidden, agentType: 'claude_code',
       efforts: rail.efforts, modelKey: 'default', effortKey: null, onSelect: () => {},
     });
   };
@@ -81,11 +83,16 @@ test('the pencil opens the arrangement controls, and star, hide and move write t
   expect(labels(tree)).toEqual(['Default', 'Sonnet', 'Fable', 'Opus', 'Haiku']);
   press(tool(tree, 'Hide', 0));
   press(tool(tree, 'Move down', 0));
-  expect(writes.map((w) => w[0])).toEqual(['setModelPreference', 'setModelPreference', 'setModelPreference']);
+  // Each control sends the operation it means, never the whole list.
+  expect(writes.map((w) => w[1])).toEqual([
+    ['claude', { op: 'star', key: 'sonnet' }],
+    ['claude', { op: 'hide', key: 'sonnet' }],
+    ['claude', { op: 'move', key: 'fable', before: 'haiku', shown: ['fable', 'opus', 'haiku'] }],
+  ]);
 });
 
 test('a hidden model leaves the list and comes back from the hidden count', () => {
-  st().setModelPreference('claude', { hidden: ['fable'] });
+  st().setModelPreference('claude', { op: 'hide', key: 'fable' });
   const tree = render();
   expect(labels(tree)).toEqual(['Default', 'Opus', 'Sonnet', 'Haiku']);
   press(tool(tree, 'Hidden models'));
@@ -96,7 +103,7 @@ test('a hidden model leaves the list and comes back from the hidden count', () =
 });
 
 test('an arrow that would change nothing is off: at an end, and across the line under the starred models', () => {
-  st().setModelPreference('claude', { starred: ['opus'] });
+  st().setModelPreference('claude', { op: 'star', key: 'opus' });
   const tree = render();
   press(tool(tree, 'Arrange models'));
   // Listed: Opus (starred), Fable, Sonnet, Haiku.
@@ -111,4 +118,19 @@ test('pinning writes the default model, as on the web', () => {
   press(tool(tree, 'Make default', 1));
   expect(st().currentUser.default_models).toEqual({ claude: 'opus' });
   expect(writes.at(-1)).toEqual(['setDefaultModel', ['claude', 'opus']]);
+});
+
+test('a sheet opens plain: closing it leaves arranging and the hidden list', () => {
+  st().setModelPreference('claude', { op: 'hide', key: 'fable' });
+  const tree = render();
+  press(tool(tree, 'Arrange models'));
+  press(tool(tree, 'Hidden models'));
+  expect(tree.root.findAll((n) => n.props.accessibilityLabel === 'Star').length).toBeGreaterThan(0);
+  TestRenderer.act(() => setOpen(false));
+  TestRenderer.act(() => setOpen(true));
+  // No arrange controls, and the hidden model is not listed until the count is pressed again.
+  expect(tree.root.findAll((n) => n.props.accessibilityLabel === 'Star').length).toBe(0);
+  expect(JSON.stringify(tree.toJSON())).not.toContain('Fable');
+  press(tool(tree, 'Hidden models'));
+  expect(JSON.stringify(tree.toJSON())).toContain('Fable');
 });
