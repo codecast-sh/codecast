@@ -3,8 +3,9 @@ name: Check the released CLI on an Apple silicon Mac
 # Starts the published darwin-arm64 binary and drives the agent's Chrome with it, once a day and on demand. The cut
 # (cut-cli-release.yml) cannot: on GitHub it runs on an Intel Mac, and on the signing Mac it skips the launch test,
 # which swaps the account's default keychain. It runs apart from the release so that a shortage of GitHub's arm64 Macs
-# never holds one. A red run here means the CLI people already have is broken on Apple silicon; a run cancelled
-# without starting means GitHub had no Mac.
+# never holds one. Before reading a red run as a broken CLI, look at its launch job: GitHub also ends the run as a
+# failure when it had no Mac, and then the job is cancelled after 15 minutes with no steps. A step that failed means
+# the CLI people already have is broken on Apple silicon.
 on:
   schedule:
     - cron: "20 9 * * *"
