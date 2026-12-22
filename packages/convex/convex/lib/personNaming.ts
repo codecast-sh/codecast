@@ -94,6 +94,25 @@ export function emailFor(person: PersonRow, viewer: EmailViewer): string | null 
 // viewer who may not read the address, the way publicStoredAuthor treats it.
 const ADDRESS = /[^\s@]+@[^\s@]+/;
 
+/** Whether a display name is the person's own address, or spells it in pieces: anything shaped like an address, and for
+ *  a person who hides theirs also the part before the @ of their address or of one of their other addresses. */
+export function nameIsOwnAddress(person: PersonRow, name: string | null | undefined): boolean {
+  const n = name?.trim().toLowerCase();
+  if (!n) return false;
+  if (ADDRESS.test(n)) return true;
+  return person?.hide_email === true && [person.email, ...(person.alternate_emails ?? [])].some((a) => a?.trim().toLowerCase().split("@")[0] === n);
+}
+
+/** The one rule for a hider's stored name: it never holds their own address. Every writer of `users.name` and every write
+ *  that can make the name one (turning the setting on, moving or adding an address, a sign-in) clears the name through
+ *  this after the write. A person who turns the setting off keeps no name and gets one back through the profile. */
+export async function clearAddressName(ctx: { db: any }, userId: unknown): Promise<boolean> {
+  const user = await ctx.db.get(userId);
+  if (user?.hide_email !== true || !nameIsOwnAddress(user, user.name)) return false;
+  await ctx.db.patch(userId, { name: undefined });
+  return true;
+}
+
 /** How a person is named to this viewer: their display name, then their GitHub
  *  username, then their email when `emailFor` gives it to this viewer, else
  *  "Teammate". Never builds the part before the @, and never returns an address
@@ -103,15 +122,23 @@ const ADDRESS = /[^\s@]+@[^\s@]+/;
 export function personNameFor(person: PersonRow, viewer: EmailViewer): string {
   const address = emailFor(person, viewer);
   const name = person?.name?.trim();
-  const shown = name && (address || isSelf(person, viewer) || !ADDRESS.test(name)) ? name : undefined;
+  const shown = name && (address || isSelf(person, viewer) || !nameIsOwnAddress(person, name)) ? name : undefined;
   return shown || person?.github_username || address || NEUTRAL_TEAMMATE;
+}
+
+/** The name somebody outside the team sees for a person, or null when they have shown none: a name that is an address
+ *  (sign-in fills some with one) is none, and so is one that spells the address of a person who hides it. The one
+ *  copy: sendAttribution re-exports it. */
+export function publicPersonName(u: PersonRow): string | null {
+  const name = u?.name?.trim();
+  return (name && !nameIsOwnAddress(u, name) ? name : null) || u?.github_username || null;
 }
 
 /** A person's name for text that is stored in a row or sent to others: their name unless it is an address (sign-in fills
  *  some with one), else their GitHub login, else `fallback`. Never an address and never the part before the @. */
 export function plainNameOf(person: PersonRow | null | undefined, fallback?: string): string | undefined {
   const name = person?.name?.trim();
-  return (name && !ADDRESS.test(name) ? name : undefined) || person?.github_username || fallback;
+  return (name && !nameIsOwnAddress(person, name) ? name : undefined) || person?.github_username || fallback;
 }
 
 async function membershipOf(ctx: { db: any }, userId: { toString(): string }, teamId: unknown) {
@@ -270,7 +297,7 @@ export function personNamer(ctx: { db: any }, userId: unknown): Namer {
     async name(person) {
       // A name that is an address is no name: the viewer decides it like the address itself (personNameFor).
       const name = person?.name?.trim();
-      if (name && !ADDRESS.test(name)) return name;
+      if (name && !nameIsOwnAddress(person, name)) return name;
       if (!name && person?.github_username) return person.github_username;
       return personNameFor(person, name || person?.email?.trim() ? await viewer(person) : null);
     },
