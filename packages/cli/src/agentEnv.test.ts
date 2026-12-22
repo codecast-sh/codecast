@@ -152,6 +152,25 @@ describe.skipIf(process.platform === "win32")("osUserName", () => {
     }
   });
 
+  test.skipIf(process.platform !== "linux")("a command with no USER reads linger for this user, so its agents keep their memory limits", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "linger-"));
+    try {
+      const read = `console.log(require("./memoryScope.ts").managerProblem(${JSON.stringify(dir)}))`;
+      fs.writeFileSync(path.join(dir, me), "");
+      expect(under(null, read)).toBe(under(me, read));
+      expect(under(null, read)).not.toContain("Linger is off");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // ccKeychain.ts repeats Claude Code's own rule for the keychain account, $USER first.
+  test("nothing else in the CLI asks Bun for the username", () => {
+    const reads = [...new Bun.Glob("**/*.ts").scanSync(import.meta.dir)]
+      .filter((f) => !f.endsWith(".test.ts") && /userInfo\([^)]*\)\??\.username/.test(fs.readFileSync(path.join(import.meta.dir, f), "utf-8")));
+    expect(reads.sort()).toEqual(["agentEnv.ts", "ccKeychain.ts"]);
+  });
+
   // The daemon's tmux calls start the server, and its panes keep the environment they were started from.
   test("a daemon started with no USER names the user in every tmux call", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tmux-user-"));
