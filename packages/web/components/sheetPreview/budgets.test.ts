@@ -35,11 +35,19 @@ describe("column widths", () => {
     expect(tab.widths!.length).toBe(100);
   });
 
-  test("the editor's import reads the same file and ends too", async () => {
-    const head = `<cols><col min="1e300" max="1e300" width="9" customWidth="1"/>${`<col min="1" max="201" width="9" customWidth="1"/>`.repeat(50_000)}</cols>`;
-    const [table] = await readXlsx(workbookOf(sheetOf(row1(cell("A1", 1)), head)));
-    expect(table.widths!.length).toBeLessThanOrEqual(1_000);
+  test("the editor's import reads a tag for every column a sheet has, and refuses a file with more", async () => {
+    const book = (tags: number) => workbookOf(sheetOf(row1(cell("A1", 1)), `<cols><col min="1e300" max="1e300" width="9" customWidth="1"/>${`<col min="1" max="201" width="9" customWidth="1"/>`.repeat(tags - 1)}</cols>`));
+    const [table] = await readXlsx(book(16_384));
+    expect(table.widths!.length).toBe(201);
     expect(table.grid).toEqual([["1"]]);
+    await expect(readXlsx(book(16_385))).rejects.toMatchObject({ code: "too-large", message: expect.stringContaining("column widths") });
+  });
+
+  test("one range in the editor's import reaches column 1,000, or 200 past where it starts", async () => {
+    const last = async (min: number) => (await readXlsx(workbookOf(sheetOf(row1(cell("A1", 1)), `<cols><col min="${min}" max="16384" width="9" customWidth="1"/></cols>`))))[0].widths!.at(-1)!.col;
+    expect(await last(1)).toBe(1_000);
+    expect(await last(1_500)).toBe(1_700);
+    expect(await last(16_300)).toBe(16_384);
   });
 });
 

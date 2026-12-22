@@ -3,9 +3,10 @@
 // last allowed one reads, the next is refused, and a refusal is the import's own error, never a cut-short list
 // (which would hand a cell another cell's string or format). They assert on counts, not on time or memory.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { heapStats } from "bun:jsc";
 import { SHEET_PREVIEW_MAX_SLOTS, SHEET_PREVIEW_ZIP } from "../sheetPreview/limits";
 import { workbookOf, zipOf } from "../sheetPreview/__tests__/xlsxFixture";
-import { readSheetFile, readXlsx, SheetFileError, textOf } from "./importFile";
+import { readSheetFile, readXlsx, SheetFileError, textOf, wholeTextOf } from "./importFile";
 import { readXlsxPreview } from "./xlsxPreview";
 
 setDefaultTimeout(30_000);
@@ -102,14 +103,46 @@ describe("a list the file repeats", () => {
     await refused(() => readXlsx(far(612)), "cells");
   });
 
-  test("a dropdown whose typed list is longer than Excel allows is left out, like one read from a range", async () => {
-    const list = (items: string) => workbookOf(sheet(`${one}<dataValidations><dataValidation type="list" sqref="A1"><formula1>"${items}"</formula1></dataValidation></dataValidations>`));
-    expect((await readXlsx(list("a,b")))[0].lists).toHaveLength(1);
-    expect((await readXlsx(list("a,".repeat(5_000))))[0].lists).toBeUndefined();
+  test("dropdown options stop at 1,000,000 across the workbook in the editor's import", async () => {
+    const list = (n: number) => `<dataValidation type="list" sqref="A1"><formula1>"${"a,".repeat(n)}"</formula1></dataValidation>`;
+    const book = (n: number) => workbookOf([{ name: "S", xml: `${one}<dataValidations>${list(5_000)}</dataValidations>` }, { name: "T", xml: `${one}<dataValidations>${list(n)}</dataValidations>` }]);
+    const [s, t] = await readXlsx(book(995_000));
+    expect([s.lists![0].values.length, t.lists![0].values.length]).toEqual([5_000, 995_000]);
+    await refused(() => readXlsx(book(995_001)), "dropdown options");
   });
 });
 
 describe("the text of a cell", () => {
+  /** String objects alive because of what `read` gave back. */
+  const stringsHeld = async (read: () => unknown) => {
+    const count = () => {
+      Bun.gc(true);
+      return heapStats().objectTypeCounts.string ?? 0;
+    };
+    const before = count();
+    const out = await read();
+    const held = count() - before;
+    expect(out).toBeTruthy();
+    return held;
+  };
+
+  test("is joined once from its runs in both readers, not grown run by run", async () => {
+    // Grown one at a time, a text is an object for every run it was made of.
+    const xml = "<t>ab</t>".repeat(50_000);
+    expect(await stringsHeld(() => textOf(xml, 100_000))).toBeLessThan(1_000);
+    expect(await stringsHeld(() => wholeTextOf(xml, { left: 100_000 }))).toBeLessThan(1_000);
+  });
+
+  test("that starts with = is marked once, however many cells use its shared string", async () => {
+    const text = `=${"x".repeat(100_000)}`;
+    const cells = Array.from({ length: 20_000 }, (_, i) => `<row r="${i + 1}"><c r="A${i + 1}" t="s"><v>0</v></c></row>`).join("");
+    const bytes = workbookOf(sheet(`<sheetData>${cells}</sheetData>`), { parts: { "xl/sharedStrings.xml": `<sst><si><t>${text}</t></si></sst>` } });
+    let grid: string[][] = [];
+    expect(await stringsHeld(async () => (grid = (await readXlsx(bytes))[0].grid))).toBeLessThan(5_000);
+    expect(grid).toHaveLength(20_000);
+    expect(grid[19_999][0]).toBe(`'${text}`);
+  });
+
   test("ends at 32,767 characters and at 100,000 runs", () => {
     expect(textOf(`<t>${"a".repeat(50_000)}</t>`)).toHaveLength(32_767);
     expect(textOf("<t>a</t>".repeat(300_000))).toHaveLength(32_767);
@@ -128,11 +161,13 @@ describe("the text of a cell", () => {
 
 describe("a delimited file in the editor's import", () => {
   const read = (text: string, name = "a.csv") => readSheetFile(new File([text], name)).then((t) => t[0].grid);
-  test("keeps the 50,000 rows and 16,384 columns a sheet has, and reads past the rest", async () => {
+  test("keeps the first 50,000 rows, and refuses more columns than a sheet has instead of dropping them", async () => {
     expect(await read(",\n".repeat(60_000))).toHaveLength(50_000);
-    const wide = await read(`${"x,".repeat(20_000)}x\ny`);
+    // Empty fields on the end of a line are not columns.
+    const wide = await read(`${"x,".repeat(16_384)},,\ny`);
     expect(wide[0]).toHaveLength(16_384);
     expect(wide[1]).toEqual(["y"]);
+    await refused(() => read(`${"x,".repeat(16_384)}x\ny`), "columns");
   });
 
   test("still reads quotes, semicolons and the sep= line, and keeps leading zeros as text", async () => {
