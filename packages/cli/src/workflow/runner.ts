@@ -422,6 +422,14 @@ async function cliCall(options: RunOptions, route: string, body: Record<string, 
 // first transcript sync before the station reads it as never having run.
 const EMPTY_HAND_GRACE_MS = 120_000;
 
+// Answer delivery and the daemon bringing a session back can take 90 seconds. Give that wake the
+// same grace as a first sync. A new terminal pin settles immediately, even within the grace.
+function waitsForDecision(card: { blocking?: boolean; silent?: boolean; status: string; resolved_at?: number }): boolean {
+  if (!card.blocking || card.silent) return false;
+  return card.status === "checking" || card.status === "pending"
+    || (card.status === "answered" && Date.now() - (card.resolved_at ?? 0) < EMPTY_HAND_GRACE_MS);
+}
+
 // A session node (backend=session) is a hand: a real codecast session started
 // through /cli/spawn exactly as `cast spawn --unattended` starts one, so it is
 // reachable with cast send/read and opened with the unattended opening
@@ -1120,6 +1128,20 @@ async function waitOnStation(
     if (!subject && pinned?.status === "dormant" && (state !== "done" || asleepOnItsWait(row, pinned.status)) && !row.is_killed && !row.awaiting_input && !row.blocked_on) {
       await holdDormant(row);
       continue;
+    }
+    // A station can end its turn on a blocking decision without pinning dormant. Hibernation then reads
+    // as done even though the answer will wake this same session. A presenter hands its card to the next
+    // gate instead, so waiting here would prevent the gate from ever adopting it.
+    if (!subject && !row.is_killed && !row.blocked_on && !row.awaiting_input && !presentsDecision(node, graph)
+      && (!pinned?.status || pinned.status === "working" || pinned.status === "dormant")) {
+      const listed = await cliCall(options, "/cli/decide", { action: "ls", session_id: conversationId });
+      if (!listed) continue;
+      if (listed.decisions?.some(waitsForDecision)) {
+        watch.active();
+        askedOnce = false;
+        await endIfCancelled();
+        continue;
+      }
     }
     // A reviewer that left no verdict is asked once to finish before it settles (verdictAsk.ts).
     if (node.reviewer && !subject && await holdForVerdict((route, body) => cliCall(options, route, body), verdictAsk, {
