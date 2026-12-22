@@ -16,8 +16,7 @@ import { launchedHeadless } from "@codecast/shared/contracts/runsInParent";
 import { query } from "./_generated/server";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import type { ChangeEntity, ChangeScope } from "./changeLog";
-import { TRIGGER_PIN_ACCOUNT_FIELDS } from "./lib/shareHiddenFields";
-import { accessStampFromDoc, authorizedFor, heldKeysFor, isUserGrant, type AccessStamp } from "./lib/accessKeys";
+import { TRIGGER_PIN_ACCOUNT_FIELDS, accessStampFromDoc, authorizedFor, heldKeysFor, isUserGrant, type AccessStamp } from "./lib/accessKeys";
 export { accessStampFromDoc, authorizedFor, type AccessStamp };
 
 export type SyncScopeKey = string; // "user:<id>" | "team:<id>"

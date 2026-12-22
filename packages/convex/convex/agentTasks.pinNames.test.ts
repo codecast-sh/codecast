@@ -5,7 +5,7 @@ import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { api } from "./_generated/api";
 import { hashToken } from "./apiTokens";
 import { conversationForAccess, stampInboxViewerFields } from "./conversations";
-import { TRIGGER_PIN_ACCOUNT_FIELDS } from "./lib/shareHiddenFields";
+import { TRIGGER_PIN_ACCOUNT_FIELDS } from "./lib/accessKeys";
 import { projectAction } from "./syncLog";
 import { T0, pinWorld } from "./pinWorld.testkit";
 

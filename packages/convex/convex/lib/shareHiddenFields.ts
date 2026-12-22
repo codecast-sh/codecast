@@ -32,8 +32,3 @@ export const SHARE_HIDDEN_CONVERSATION_FIELDS = [
   "title_embedding",
   "peer_transfer",
 ] as const;
-
-/** The conversation fields that name the account a trigger's run is held to. A reader who is not the trigger's owner gets
- *  none of them once the run holds a pin (`cc_pin_fixed` is a boolean): every place that hides `cc_account` from such a
- *  reader hides this whole list, so a new field that names the account joins here and nowhere else. */
-export const TRIGGER_PIN_ACCOUNT_FIELDS = ["cc_account", "cc_account_model_pin"] as const;

@@ -73,9 +73,9 @@ export const ALLOWED = new Map<string, Allowed>([
   ["accountSwitch.ts:recoveryDecision", next(4, "the login addresses of the person's own device, which autoSwitchCheck puts in a notice to every owner of the session (describeDecision)")],
   ["accountSwitch.ts:removeAccountProfile", account(3)],
   ["accountSwitch.ts:reportMintFlow", account(2)],
-  ["accountSwitch.ts:requestAccountSwitch", account(10)],
+  ["accountSwitch.ts:requestAccountSwitch", account(12)],
   ["accountSwitch.ts:requestLoginFlow", account(3)],
-  ["accountSwitch.ts:spentTargetRefusal", account(7)],
+  ["lib/switchCommands.ts:spentTargetRefusal", account(7)],
   ["accountSwitch.ts:switchAheadCheck", account(7)],
   ["accountSwitch.ts:throttleContinueCheck", account(4)], // compares the owner's own logins to pick which stopped sessions may go on
   ["admin_mergeUser.ts:mergeDuplicateUser", server(8, "an internal staff merge compares the two accounts' addresses")],
