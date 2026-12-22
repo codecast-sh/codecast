@@ -11,12 +11,22 @@ let callPhase = 'idle';
 let recorderPhase = 'idle';
 let remote: (args: { message_id: string; chunk: number }) => Promise<unknown> = async () => ({ ok: false, reason: 'unconfigured', error: 'x' });
 
+/** Where the next clip fails while it is made, or null. */
+let failAt: 'dir' | 'create' | 'write' | 'player' | 'listener' | null = null;
+let dirExists = false;
+let dirDeleteThrows = false;
+let dirDeletes = 0;
+const removed: string[] = [];
+const boom = (what: string) => new Error(`native ${what} failed: /secret/path`);
+
 const audioModule = {
   setAudioModeAsync: async (o: { playsInSilentMode: boolean }) => void log.push(`mode silent=${o.playsInSilentMode}`),
   createAudioPlayer: (src: { uri: string }) => {
+    if (failAt === 'player') throw boom('player');
     log.push(`player ${src.uri}`);
     return {
       addListener: (_: string, cb: (s: { didJustFinish: boolean }) => void) => {
+        if (failAt === 'listener') throw boom('listener');
         finishListener = cb;
         return { remove: () => log.push('unlisten') };
       },
@@ -26,29 +36,49 @@ const audioModule = {
     };
   },
 };
-class FakeFile {
-  uri: string;
-  constructor(_dir: unknown, name: string) {
-    this.uri = `file:///cache/${name}`;
+class FakeDirectory {
+  constructor(public parent: unknown, public name: string) {}
+  get exists() {
+    return dirExists;
   }
   create() {
+    if (failAt === 'dir') throw boom('folder');
+    dirExists = true;
+  }
+  delete() {
+    dirDeletes++;
+    if (dirDeleteThrows) throw boom('folder delete');
+    dirExists = false;
+    files.clear();
+  }
+}
+class FakeFile {
+  uri: string;
+  constructor(dir: FakeDirectory, name: string) {
+    this.uri = `file:///cache/${dir.name}/${name}`;
+  }
+  create() {
+    if (failAt === 'create') throw boom('create');
     files.add(this.uri);
   }
   write(bytes: Uint8Array) {
+    if (failAt === 'write') throw boom('write');
     log.push(`write ${bytes.length}`);
   }
   delete() {
-    files.delete(this.uri);
+    // Like the real one: a file that is not there is an error.
+    if (!files.delete(this.uri)) throw boom('delete');
+    removed.push(this.uri);
   }
 }
 mock.module('../optionalNative', () => ({
-  optionalNative: (name: string) => (native ? (name === 'ExpoAudio' ? audioModule : { File: FakeFile, Paths: { cache: 'cache' } }) : null),
+  optionalNative: (name: string) => (native ? (name === 'ExpoAudio' ? audioModule : { File: FakeFile, Directory: FakeDirectory, Paths: { cache: 'cache' } }) : null),
 }));
 mock.module('../calls/callManager', () => ({ getCallSnapshot: () => ({ phase: callPhase }) }));
 mock.module('../recorder', () => ({ getRecorderSnapshot: () => ({ phase: recorderPhase }) }));
 
 const player = await import('./player');
-const { readAloudAvailable } = await import('./available');
+const { readAloudAvailable, clearReadAloudClips } = await import('./available');
 const { _resetDictationForTests, createDictation } = await import('@codecast/shared/contracts/dictation');
 const flush = async () => {
   for (let i = 0; i < 20; i++) await Promise.resolve();
@@ -60,6 +90,11 @@ beforeEach(() => {
   player._resetReadAloudForTests();
   log.length = 0;
   files.clear();
+  removed.length = 0;
+  failAt = null;
+  dirExists = false;
+  dirDeleteThrows = false;
+  dirDeletes = 0;
   finishListener = null;
   native = true;
   callPhase = 'idle';
@@ -73,7 +108,7 @@ test('a clip is written, played, and its file is deleted when it finishes', asyn
   expect(player.startReadAloud({ conversationId: 'c', messageId: 'm', text: 'Hi.' })).toBeNull();
   await flush();
   expect(log).toContain('write 3');
-  expect(log.some((l) => l.startsWith('player file:///cache/read-aloud-'))).toBe(true);
+  expect(log.some((l) => l.startsWith('player file:///cache/read-aloud/read-aloud-'))).toBe(true);
   expect(log).toContain('mode silent=true');
   expect(log).toContain('play');
   expect(files.size).toBe(1);
@@ -186,4 +221,85 @@ test('the client stays while any screen that took it is mounted', async () => {
   expect(player.startReadAloud({ conversationId: 'A', messageId: 'm2', text: 'Hi.' })).toBeNull();
   await flush();
   expect(player.readAloudState()).toMatchObject({ phase: 'idle', error: 'Read aloud failed' });
+});
+
+// A clip lives in a folder of its own, so one sweep can empty it.
+test('a clip is written into its own folder of the cache', async () => {
+  player.startReadAloud({ conversationId: 'c', messageId: 'm', text: 'Hi.' });
+  await flush();
+  expect([...files]).toHaveLength(1);
+  expect([...files][0]).toMatch(/^file:\/\/\/cache\/read-aloud\/read-aloud-\d+-\d+\.mp3$/);
+});
+
+test('what a killed run left in the folder is deleted before the first clip plays', async () => {
+  dirExists = true;
+  files.add('file:///cache/read-aloud/read-aloud-old-1.mp3');
+  player.startReadAloud({ conversationId: 'c', messageId: 'm', text: 'Hi.' });
+  await flush();
+  expect([...files].some((f) => f.includes('old'))).toBe(false);
+  expect(files.size).toBe(1);
+  expect(dirDeletes).toBe(1);
+  // Once per process: the next clip does not sweep again.
+  finishListener!({ didJustFinish: true });
+  await flush();
+  player.startReadAloud({ conversationId: 'c', messageId: 'm2', text: 'Hi.' });
+  await flush();
+  expect(dirDeletes).toBe(1);
+});
+
+test('the sweep at app start empties the folder once, and never throws', () => {
+  dirExists = true;
+  files.add('file:///cache/read-aloud/read-aloud-old-1.mp3');
+  expect(() => clearReadAloudClips()).not.toThrow();
+  expect(files.size).toBe(0);
+  clearReadAloudClips();
+  expect(dirDeletes).toBe(1);
+  // A folder that will not go, a binary without the module and a folder that is not there.
+  player._resetReadAloudForTests();
+  dirExists = true;
+  dirDeleteThrows = true;
+  expect(() => clearReadAloudClips()).not.toThrow();
+  player._resetReadAloudForTests();
+  native = false;
+  expect(() => clearReadAloudClips()).not.toThrow();
+  player._resetReadAloudForTests();
+  native = true;
+  dirExists = false;
+  dirDeletes = 0;
+  clearReadAloudClips();
+  expect(dirDeletes).toBe(0);
+});
+
+test('a clip that fails halfway while it is made leaves no file, whatever step failed', async () => {
+  for (const step of ['dir', 'create', 'write', 'player', 'listener'] as const) {
+    player._resetReadAloudForTests();
+    player.bindReadAloudConvex(convex);
+    log.length = 0;
+    files.clear();
+    failAt = step;
+    player.startReadAloud({ conversationId: 'c', messageId: 'm', text: 'Hi.' });
+    await flush();
+    expect(files.size).toBe(0);
+    // One plain line, never the platform's words.
+    expect(player.readAloudState()).toMatchObject({ phase: 'idle', error: 'Read aloud stopped' });
+    expect(log).not.toContain('play');
+    if (step === 'listener') expect(log).toContain('remove');
+  }
+});
+
+test('starting another message while one plays deletes the first clip', async () => {
+  player.startReadAloud({ conversationId: 'c', messageId: 'm', text: 'Hi.' });
+  await flush();
+  const first = [...files][0];
+  player.startReadAloud({ conversationId: 'c', messageId: 'm2', text: 'Hi.' });
+  await flush();
+  expect(removed).toContain(first);
+  expect(files.has(first!)).toBe(false);
+  expect(files.size).toBe(1);
+});
+
+test('the app empties the clip folder when it starts', async () => {
+  const layout = await Bun.file(new URL('../../app/_layout.tsx', import.meta.url)).text();
+  expect(layout).toContain("import { clearReadAloudClips } from '@/lib/readAloud/available';");
+  expect(layout).toMatch(/useEffect\(\(\) => \{ if \(!STORE_SHOTS\) clearReadAloudClips\(\); \}, \[\]\);/);
 });

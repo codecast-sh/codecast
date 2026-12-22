@@ -1,8 +1,10 @@
 // The phone's one Read aloud player: the shared controller (what plays when,
 // one voice at a time) over the server's vendor voice, played with
 // the audio player the app already ships (expo-audio). The clip is written to
-// the cache folder only for as long as it plays (expo-file-system, which
-// arrives with expo), then deleted. Both modules load through optionalNative:
+// a folder of its own in the cache only for as long as it plays
+// (expo-file-system), then deleted. The folder is emptied once at app start and
+// before the process's first clip (clearReadAloudClips), and a clip's file goes
+// whenever making the clip fails halfway. Both modules load through optionalNative:
 // where either is missing the action is absent (readAloudAvailable) and a
 // started read says so. There is no system voice here: that needs a native
 // module an installed binary does not have (expo-speech).
@@ -11,7 +13,7 @@ import type { SpeakChunkResult } from '@codecast/shared/contracts/readAloud';
 import { dictationRunning } from '@codecast/shared/contracts/dictation';
 import { createReadAloud, READ_ALOUD_IDLE, type ReadAloud, type ReadAloudHost, type ReadAloudPlayback, type ReadAloudRequest, type ReadAloudState } from '@codecast/shared/contracts/readAloudPlayer';
 import { getCallSnapshot } from '../calls/callManager';
-import { getAudio, getFileSystem, readAloudAvailable, _resetReadAloudModulesForTests } from './available';
+import { CLIP_FOLDER, clearReadAloudClips, getAudio, getFileSystem, readAloudAvailable, _resetReadAloudModulesForTests } from './available';
 import { getRecorderSnapshot } from '../recorder';
 
 type ConvexAction = { action: (fn: any, args: any) => Promise<any> };
@@ -34,29 +36,52 @@ function playClip(bytes: ArrayBuffer): ReadAloudPlayback {
   // Setting the audio mode for playback ends a running recording: look again at the moment of playing.
   const busy = readAloudBusy();
   if (busy) throw new Error(busy);
-  const file = new fs.File(fs.Paths.cache, `read-aloud-${Date.now()}-${++clipSeq}.mp3`);
-  file.create({ overwrite: true });
-  file.write(new Uint8Array(bytes));
-  const player = a.createAudioPlayer({ uri: file.uri });
+  // Before the first clip of the process: what an earlier run left is gone (the app also does this at start).
+  clearReadAloudClips();
+  const dir = new fs.Directory(fs.Paths.cache, CLIP_FOLDER);
+  const file = new fs.File(dir, `read-aloud-${Date.now()}-${++clipSeq}.mp3`);
+  let player: ReturnType<NonNullable<typeof a>['createAudioPlayer']> | undefined;
+  let sub: { remove(): void } | undefined;
+  try {
+    dir.create({ idempotent: true, intermediates: true });
+    file.create({ overwrite: true });
+    file.write(new Uint8Array(bytes));
+    player = a.createAudioPlayer({ uri: file.uri });
+    sub = player.addListener('playbackStatusUpdate', (status) => {
+      if (status.didJustFinish) end();
+    });
+  } catch (e) {
+    // Whatever was made so far goes: no file stays for a clip that never played.
+    try {
+      sub?.remove();
+    } catch {}
+    try {
+      player?.remove();
+    } catch {}
+    try {
+      file.delete();
+    } catch {}
+    // The platform's own words never reach the person.
+    throw new Error('Read aloud stopped');
+  }
+  const clipPlayer = player;
+  const clipSub = sub;
   let finish!: (err?: Error) => void;
   const done = new Promise<void>((resolve, reject) => {
     finish = (err) => (err ? reject(err) : resolve());
   });
   let over = false;
-  const sub = player.addListener('playbackStatusUpdate', (status) => {
-    if (status.didJustFinish) end();
-  });
   const limit = setTimeout(() => end(), CLIP_LIMIT_MS);
   function end(err?: Error) {
     if (over) return;
     over = true;
     clearTimeout(limit);
     try {
-      sub.remove();
+      clipSub.remove();
     } catch {}
     try {
-      player.pause();
-      player.remove();
+      clipPlayer.pause();
+      clipPlayer.remove();
     } catch {}
     try {
       file.delete();
@@ -66,7 +91,7 @@ function playClip(bytes: ArrayBuffer): ReadAloudPlayback {
   void (async () => {
     try {
       await a.setAudioModeAsync({ playsInSilentMode: true });
-      if (!over) player.play();
+      if (!over) clipPlayer.play();
     } catch (e) {
       end(e instanceof Error ? e : new Error('Read aloud stopped'));
     }
