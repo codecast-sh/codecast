@@ -23,10 +23,11 @@ import {
 } from "./wipSnapshot.js";
 import { knownValueNames, setKnownValuesForTest } from "./knownValueRedaction.js";
 import { createTurnSnapshot } from "./treeSnapshot.js";
+import { pollUntil } from "./test-helpers/pollUntil.js";
 
-// Real git per test, several commands each: 3 to 4s on a loaded machine, so
-// the 5s default times out under load.
-setDefaultTimeout(30_000);
+// Real git per test, several commands each: building one repo took over 30s at
+// a load of 500, so the 5s default times out under load.
+setDefaultTimeout(180_000);
 
 // Real git repos, not mocks: this module is git plumbing, and the properties that
 // matter (a temp index leaves the real one alone, .gitignore excludes secrets,
@@ -780,7 +781,7 @@ function holdSlots(): () => Promise<unknown> {
   return () => { release(); return Promise.all(held); };
 }
 async function untilQueued(count: number): Promise<void> {
-  while (snapshotAdds.waiting() < count) await Bun.sleep(5);
+  await pollUntil(() => snapshotAdds.waiting() >= count, `${count} snapshot adds to queue for a slot`);
 }
 
 describe("snapshot adds share two slots", () => {
@@ -832,5 +833,33 @@ describe("snapshot adds share two slots", () => {
     const snap = (await pending)!;
     expect(snap.changedPaths).toEqual(["tracked.txt"]);
     expect(snap.tookMs).toBeLessThanOrEqual(Date.now() - started - waited);
+  });
+
+  // "Rewind to here": the files have moved, and the answer waits on this snapshot (rewindFilesDaemon.ts).
+  test("a snapshot a person waits on goes ahead of other checkouts' queued ones, after its own checkout's earlier one", async () => {
+    const [mine, other] = [repo(), repo()];
+    fs.writeFileSync(path.join(mine.cwd, "tracked.txt"), "v2\n");
+    const release = holdSlots();
+    let otherDone = false;
+    const background = createTurnSnapshot(other.cwd).then((s) => { otherDone = true; return s; });
+    try {
+      await untilQueued(1);
+      const earlier = createTurnSnapshot(mine.cwd);
+      await untilQueued(2);
+      // Both slots stay held throughout: these two resolve without one.
+      const asked = createTurnSnapshot(mine.cwd, { hurry: true });
+      const [first, second] = await Promise.all([earlier, asked]);
+      expect(first!.changedPaths).toEqual(["tracked.txt"]);
+      expect(second).toMatchObject({ sha: first!.sha, unchanged: true });
+      expect({ otherDone, waiting: snapshotAdds.waiting() }).toEqual({ otherDone: false, waiting: 1 });
+      // The checkout's next background snapshot queues again.
+      const later = createTurnSnapshot(mine.cwd);
+      await untilQueued(2);
+      await release();
+      expect((await later)!.unchanged).toBe(true);
+    } finally {
+      await release();
+    }
+    expect(await background).not.toBeNull();
   });
 });

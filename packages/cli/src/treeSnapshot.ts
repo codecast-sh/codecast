@@ -160,6 +160,26 @@ function clearStaleLock(lock: string): void {
 // not race on the index file.
 const serialized = keyedSerial();
 
+// Per checkout, what lets its queued snapshots go without a slot (snapshotAdd).
+const hurries = new Map<string, AbortController>();
+
+/**
+ * The signal a snapshot asked for now adds under. One a person waits on fires
+ * it, for itself and for every earlier snapshot of the checkout: those run
+ * first, so left queueing behind other checkouts they would hold it up too.
+ * Later ones queue as usual.
+ */
+function hurrySignal(stateDir: string, hurry: boolean): AbortSignal {
+  const controller = hurries.get(stateDir) ?? new AbortController();
+  if (hurry) {
+    hurries.delete(stateDir);
+    controller.abort();
+  } else {
+    hurries.set(stateDir, controller);
+  }
+  return controller.signal;
+}
+
 /**
  * Entries the persistent index must not carry into the next pass, unless HEAD
  * tracks them (a tracked file matching an ignore pattern is still content, a
@@ -222,13 +242,16 @@ async function dropUnwanted(top: string, head: string, env: NodeJS.ProcessEnv, o
  * `opts.paths`: when the caller knows which paths changed (the turn's Edit and
  * Write calls), only those are re-read; the rest of the index is trusted. Pass
  * nothing to walk the whole tree (still cheap: stat only).
+ * `opts.hurry`: a person is waiting on this snapshot, so it waits only for
+ * its own checkout, never for a slot other checkouts hold.
  */
 export async function createTurnSnapshot(
   cwd: string,
-  opts: { paths?: string[]; exclude?: string[] } = {},
+  opts: { paths?: string[]; exclude?: string[]; hurry?: boolean } = {},
 ): Promise<TurnSnapshot | null> {
   const stateDir = await snapshotStateDir(cwd);
   if (!stateDir) return null;
+  const hurry = hurrySignal(stateDir, opts.hurry === true);
   return serialized(stateDir, async () => {
     const started = Date.now();
     const head = await gitTry(cwd, ["rev-parse", "--verify", "HEAD"]);
@@ -252,9 +275,9 @@ export async function createTurnSnapshot(
       // created then deleted in one turn; a .env it wrote), so filter first:
       // keep a path that is on disk or in the index, and drop the ignored.
       const named = await namedPathsToAdd(cwd, opts.paths, env);
-      if (named.length) queuedMs = await snapshotAdd(cwd, ["add", "-A", "--", ...named, ...excludes], env);
+      if (named.length) queuedMs = await snapshotAdd(cwd, ["add", "-A", "--", ...named, ...excludes], env, hurry);
     } else {
-      queuedMs = await snapshotAdd(cwd, ["add", "-A", "--", ".", ...excludes], env);
+      queuedMs = await snapshotAdd(cwd, ["add", "-A", "--", ".", ...excludes], env, hurry);
     }
     await dropUnwanted(top, head, env, { ignored: false });
     const tree = await git(cwd, ["write-tree"], env);
