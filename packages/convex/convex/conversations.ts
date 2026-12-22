@@ -12,7 +12,7 @@ import { cliSessionClassifier, recencyRankOf, type RecencyRank } from "./cliSess
 import { mutation, query, internalMutation, internalQuery, type QueryCtx, type MutationCtx } from "./functions";
 import { v } from "convex/values";
 import { clipText } from "./lib/wellFormed";
-import { enqueueStartSession, resolveOwnerDevice } from "./lib/startQueue";
+import { enqueueStartSession, modelIsFromDefault, resolveOwnerDevice } from "./lib/startQueue";
 import { fleetRowFields, subagentEnded } from "./subagentFleet";
 import { leaveStartQueue, startQueuedForResume } from "./lib/startQueue";
 import { CLOUD_UNPARK_PATCH, parkOnCloudHost, resolveCloudDevice, supersedeCloudSpawns, unparkForMove } from "./cloudPlacement";
@@ -5453,6 +5453,7 @@ export const exportConversationMessagesPage = query({
         git_root: conv.git_root || null,
         git_remote_url: normalizeRemoteAddress(conv.git_remote_url || null),
         model: conv.model || null,
+        ...(modelIsFromDefault(conv, conv.model) ? { model_default: true } : {}),
         message_count: conv.message_count || 0,
         started_at: new Date(conv.started_at).toISOString(),
         updated_at: new Date(conv.updated_at).toISOString(),
@@ -6045,6 +6046,7 @@ export const forkConversation = mutation({
       project_hash: original.project_hash,
       project_path: original.project_path,
       model: original.model,
+      model_from_default: original.model_from_default,
       ...claudeProfileCarry(original, authUserId, original.agent_type),
       ...codexProfileCarry(original, authUserId, original.agent_type),
       started_at: now,
@@ -6385,6 +6387,7 @@ export const forkFromMessage = mutation({
       project_hash: original.project_hash,
       project_path: forkProjectPath,
       model: isAgentSwitch ? undefined : original.model,
+      model_from_default: isAgentSwitch ? undefined : original.model_from_default,
       ...claudeProfileCarry(original, userId, daemonAgentType),
       ...codexProfileCarry(original, userId, daemonAgentType),
       started_at: now,
@@ -13000,6 +13003,7 @@ export const reconfigureSession = mutation({
       patch.model = undefined;
       patch.effort = undefined;
     }
+    if (args.model !== undefined) patch.model_from_default = undefined; // a pick by hand
     const reconfAgent = args.agent_type || conv.agent_type || "claude_code";
     const launchCfg = AGENT_MODEL_CONFIG[modelAgentKey(reconfAgent)];
     // A profile pick (or leaving one) carries its own model: the provider's id, checked against the machine below.
@@ -13223,6 +13227,7 @@ export const switchSessionAgent = mutation({
     const launchCfg = AGENT_MODEL_CONFIG[modelAgentKey(nextAgent)];
     const launchModelOpt = args.model ? findModelOption(nextAgent, args.model) : undefined;
     if (args.model !== undefined) {
+      patch.model_from_default = undefined; // a pick by hand
       if (args.model !== "default" && !launchModelOpt) throw new Error(`Unknown model: ${args.model}`);
       patch.model = args.model === "default" || !launchModelOpt?.cliAlias
         ? undefined
@@ -14117,7 +14122,7 @@ export async function resolveRestartTarget(
 export async function enqueueKillAndResume(
   ctx: MutationCtx,
   userId: Id<"users">,
-  conv: { _id: Id<"conversations">; session_id?: string; project_path?: string; git_root?: string; agent_type?: string; fork_status?: string; fork_daemon_args?: string; register_only?: boolean },
+  conv: { _id: Id<"conversations">; session_id?: string; project_path?: string; git_root?: string; agent_type?: string; fork_status?: string; fork_daemon_args?: string; register_only?: boolean; model?: string; model_from_default?: string },
   // requestId: the client's id for this restart (store restartSession).
   // It lands on the resume row, the one whose outcome IS the restart's, so the
   // row the click painted settles from it. A replayed request queues nothing.
@@ -14142,6 +14147,10 @@ export async function enqueueKillAndResume(
     start: { agentType, ...(opts.model !== undefined ? { model: opts.model } : {}), ...(opts.effort !== undefined ? { effort: opts.effort } : {}), ...opts.start },
   });
   if (queued) return { deduplicated: false };
+  // `model_default` travels with `model`, and an explicit model replacing a queued default drops it.
+  const modelArgs = opts.model !== undefined
+    ? { model: opts.model, model_default: modelIsFromDefault(conv, opts.model) || undefined }
+    : {};
   const resumeArgs = {
     session_id: conv.session_id,
     conversation_id: conv._id,
@@ -14149,7 +14158,7 @@ export async function enqueueKillAndResume(
     agent_type: agentType,
     ...(opts.forceReconstitute ? { force_reconstitute: true } : {}),
     ...(opts.switchAgent ? { switch_agent: true, force_reconstitute: true } : {}),
-    ...(opts.model !== undefined ? { model: opts.model } : {}),
+    ...modelArgs,
     ...(opts.effort !== undefined ? { effort: opts.effort } : {}),
   };
   if (opts.switchAgent && conv.fork_status === "copying") {
@@ -14185,7 +14194,7 @@ export async function enqueueKillAndResume(
         await ctx.db.patch(queued._id, {
           args: JSON.stringify({
             ...JSON.parse(queued.args || "{}"),
-            ...(opts.model !== undefined ? { model: opts.model } : {}),
+            ...modelArgs,
             ...(opts.effort !== undefined ? { effort: opts.effort } : {}),
           }),
         });

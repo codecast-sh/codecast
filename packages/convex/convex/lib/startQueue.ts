@@ -304,6 +304,13 @@ export async function resolveOwnerDevice(
   return pickOwnerDevice(devices as RoutableDevice[], opts, Date.now());
 }
 
+/** Whether `model` (a stamp or its option key) is the row's model and got there
+ *  from the person's synced default, not from a pick or the agent's own report. */
+export function modelIsFromDefault(conv: { model?: string; model_from_default?: string }, model: string | undefined): boolean {
+  if (!model || !conv.model_from_default || conv.model !== conv.model_from_default) return false;
+  return model === conv.model || `claude-${model}` === conv.model;
+}
+
 /**
  * Enqueue a `start_session` command routed to the device that owns the session,
  * and stamp that ownership on the conversation so it stays in sync with routing.
@@ -448,18 +455,20 @@ export async function enqueueStartSession(
   // it. Only launchable options qualify (cliAlias); resumes are unaffected —
   // the daemon re-derives a resumed session's model from its transcript.
   let model = profiled ? profiled.model : opts.model;
+  // A relaunch hands back the row's stamp: still the default if that is where it came from.
+  let modelIsDefault = !profiled && !!conv && modelIsFromDefault(conv, model);
   if (!model && !profiled) {
     const userRow = await ctx.db.get(userId);
     const preferred = userRow?.default_models?.[opts.agentType];
     if (preferred && findModelOption(opts.agentType, preferred)?.cliAlias) {
       model = preferred;
+      modelIsDefault = true;
       // Stamp the badge like dispatch does for explicit picks, but never
       // clobber a model the conversation already knows (an explicit pick's
       // stamp, or a prior session's rollup).
       if (conv && !conv.model) {
-        await ctx.db.patch(opts.conversationId, {
-          model: opts.agentType === "claude" ? `claude-${preferred}` : preferred,
-        });
+        const stamp = opts.agentType === "claude" ? `claude-${preferred}` : preferred;
+        await ctx.db.patch(opts.conversationId, { model: stamp, model_from_default: stamp });
       }
     }
   }
@@ -476,6 +485,9 @@ export async function enqueueStartSession(
   if (opts.homeOk) args.home_ok = true;
   if (opts.prompt) args.prompt = opts.prompt;
   if (model) args.model = model;
+  // The daemon alone knows its Codex provider, and a default may name a model
+  // that provider lacks (cli codexDefaultModel.ts). Older daemons ignore this.
+  if (model && modelIsDefault) args.model_default = true;
   if (opts.effort) args.effort = opts.effort;
   // A Claude launch that names no account is pinned to the profile covering
   // that machine's current login when it has a live setup-token. Stamped on

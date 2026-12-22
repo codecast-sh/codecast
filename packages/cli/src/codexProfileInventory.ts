@@ -19,11 +19,11 @@ import { codexHome } from "./codexUsage.js";
 import { createInventoryReporter, type ProfileHomeKind } from "./profileShared.js";
 
 const MAX_CONFIG_BYTES = 256 * 1024;
-// A top-level `model = "id"` line, read before the first table header.
-const TOP_LEVEL_MODEL_RE = /^\s*model\s*=\s*(?:"([^"\n]*)"|'([^'\n]*)')\s*(?:#.*)?$/;
+// A top-level `key = "value"` line, read before the first table header.
+const TOP_LEVEL_STRING_RE = /^\s*([A-Za-z0-9_-]+)\s*=\s*(?:"([^"\n]*)"|'([^'\n]*)')\s*(?:#.*)?$/;
 
-/** The model a home's config.toml pins at its top level, if it is a safe id. */
-async function configModel(home: string): Promise<string | undefined> {
+/** The string a home's config.toml sets for `key` at its top level. */
+export async function codexConfigValue(home: string, key: string): Promise<string | undefined> {
   let text: string;
   try {
     const file = path.join(home, "config.toml");
@@ -35,12 +35,16 @@ async function configModel(home: string): Promise<string | undefined> {
   }
   for (const line of text.split("\n")) {
     if (/^\s*\[/.test(line)) break;
-    const found = TOP_LEVEL_MODEL_RE.exec(line.replace(/\r$/, ""));
-    if (!found) continue;
-    const id = (found[1] ?? found[2] ?? "").trim();
-    return isCodexModelId(id) ? id : undefined;
+    const found = TOP_LEVEL_STRING_RE.exec(line.replace(/\r$/, ""));
+    if (found?.[1] === key) return (found[2] ?? found[3] ?? "").trim() || undefined;
   }
   return undefined;
+}
+
+/** The model a home's config.toml pins at its top level, if it is a safe id. */
+async function configModel(home: string): Promise<string | undefined> {
+  const id = await codexConfigValue(home, "model");
+  return id && isCodexModelId(id) ? id : undefined;
 }
 
 /** Which home a saved profile's Codex runs in on this machine: the machine's
