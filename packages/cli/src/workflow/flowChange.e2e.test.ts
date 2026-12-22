@@ -306,6 +306,16 @@ describe("a named branch's fix comes back to the run", () => {
     const third = await run("model");
     expect(git(here, "rev-parse", "ct-1-checks")).toBe(tips.checks);
 
+    // Left on no branch: a commit made there refuses and stays, and at the branch's own commit the tree is made afresh (ct-113562).
+    git(third, "switch", "-q", "--detach");
+    write(third, "model.txt", "only here\n");
+    git(third, "commit", "-qam", "never pushed");
+    const loose = git(third, "rev-parse", "HEAD");
+    await expect(run("model")).rejects.toThrow(/is on no branch/);
+    expect(git(third, "rev-parse", "HEAD")).toBe(loose);
+    git(third, "switch", "-q", "--detach", tips.model);
+    expect(await run("model")).toBe(third);
+
     const runDir = path.join(sandbox, "run-dir-reused");
     writeFrozenChange(runDir, { source: "branch", session: "jx7aaaa", base: tips.model, tip: tips.model, branch: "ct-1-model", worktree: slug, paths: ["model.txt"], shared: [], held: [] });
     const refrozen = await refreezeSessionChange(here, runDir, third);
