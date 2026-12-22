@@ -12,6 +12,7 @@ import { isRegulatedTeam } from "./lib/accessLog";
 import { mayDeleteRegulated, startDeletion } from "./regulatedDeletion";
 import { DEFAULT_IDLE_MS, MAX_IDLE_MS, MIN_IDLE_MS, PURGE_LEASE_MS, deleteTemporarySessionRows, expireTemporary, idleMsFor, keepTemporary as keepTemporarySession, markTemporary as markTemporarySession } from "./lib/temporarySessions";
 import { temporaryRowOf } from "./lib/accessKeys";
+import { verifyApiToken } from "./apiTokens";
 
 // Deleting a session removes it for everyone: the agent is torn down like a
 // kill, the conversation row goes at once (the change-tracked db emits the
@@ -269,9 +270,10 @@ export const listRecentlyExpired = query({
  *  Paged: a call reads one of two sources (expired, then deleted) at most `limit` rows, and `next` is
  *  the cursor of the following call, null once the last source is read. */
 export const temporaryTombstones = query({
-  args: { cursor: v.optional(v.string()), limit: v.optional(v.number()) },
+  args: { cursor: v.optional(v.string()), limit: v.optional(v.number()), api_token: v.optional(v.string()) },
   handler: async (ctx, args) => {
-    const userId = await getAuthUserId(ctx);
+    // The daemon has no web session: it reads this with its api token, like every other query it makes.
+    const userId = (await getAuthUserId(ctx)) ?? (args.api_token ? (await verifyApiToken(ctx, args.api_token))?.userId ?? null : null);
     const none = { expired: [] as { session_id: string; delete_at?: number }[], deleted: [] as { session_id: string; deleted_at: number }[], next: null as string | null };
     if (!userId) return none;
     const numItems = Math.max(1, Math.min(args.limit ?? TOMBSTONE_PAGE, TOMBSTONE_PAGE));

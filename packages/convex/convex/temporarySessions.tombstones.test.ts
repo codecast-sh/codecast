@@ -2,6 +2,8 @@
 // delete leaves the transcript on disk today, and a daemon that read it as "erase" would destroy files nobody asked to.
 import { describe, expect, test } from "bun:test";
 import { api } from "./_generated/api";
+import { presentToken } from "@platform/auth/convex";
+import { hashToken } from "./apiTokens";
 import { HOUR, convOf, phase, row, setup, sweep, temporary, due } from "./temporarySessions.testkit";
 
 const list = (w: any, args: Record<string, unknown> = {}) => w.as(w.me).query(api.sessionDelete.temporaryTombstones, args as any);
@@ -65,5 +67,19 @@ describe("item 4: only temporary tombstones are listed", () => {
     const w = await setup();
     await w.t.run((ctx: any) => row(ctx, "deleted_sessions", { user_id: w.mate, session_id: "theirs", conversation_id: "x", deleted_at: 1, temporary: true }));
     expect((await allPages(w, 500)).deleted).toEqual([]);
+  });
+
+  test("the daemon reads the list with its api token, and only its own person's rows", async () => {
+    const w = await setup();
+    await w.t.run(async (ctx: any) => {
+      await ctx.db.insert("api_tokens", { user_id: w.me, token_hash: await hashToken("daemon_token_fixture"), name: "mac", created_at: 1, last_used_at: 1, device_id: "dev-1" });
+      await row(ctx, "deleted_sessions", { user_id: w.me, session_id: "mine", conversation_id: "x", deleted_at: 1, temporary: true });
+      await row(ctx, "deleted_sessions", { user_id: w.mate, session_id: "theirs", conversation_id: "x", deleted_at: 1, temporary: true });
+    });
+    const asDaemon = (args: Record<string, unknown>) => w.t.query(api.sessionDelete.temporaryTombstones, args as any);
+    const second: any = await asDaemon({ api_token: presentToken("daemon_token_fixture", "dev-1"), cursor: JSON.stringify({ source: "deleted", cursor: null }) });
+    expect(second.deleted.map((d: any) => d.session_id)).toEqual(["mine"]);
+    expect(await asDaemon({ api_token: presentToken("not_a_token", "dev-1"), cursor: JSON.stringify({ source: "deleted", cursor: null }) })).toMatchObject({ deleted: [], expired: [] });
+    expect(await asDaemon({})).toMatchObject({ deleted: [], expired: [] });
   });
 });
