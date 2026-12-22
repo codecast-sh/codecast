@@ -3,8 +3,9 @@
  *
  * Before a tree goes, its whole change (base to working state, untracked
  * files and binaries included) is written to the archive with a note of where
- * it came from, and its branch is kept as refs/codecast/land-archive/<branch>.
- * A pruned tree can come back with `git worktree add <dir> <that ref>` and
+ * it came from, its branch is kept as refs/codecast/land-archive/<branch>, and
+ * the patch's base as refs/codecast/land-archive-base/<archive name>. A pruned
+ * tree can come back with `git worktree add <dir> <the base ref>` and
  * `git apply` of the patch. The directory itself goes to a trash sibling
  * (workspace/trash.ts) and is deleted in the background, because unlinking a
  * worktree's node_modules takes longer than the whole scan.
@@ -19,6 +20,8 @@ import { deleteInBackground, trashWhile } from "../workspace/trash.js";
 import { withWorkingIndex, type FileVerdict, type TreeReport } from "./scan.js";
 
 export const ARCHIVE_REF_PREFIX = "refs/codecast/land-archive/";
+/** Keeps the commit a patch applies to, which may be one worktreeBase wrote and no branch holds. */
+export const ARCHIVE_BASE_REF_PREFIX = "refs/codecast/land-archive-base/";
 
 export function archiveDir(): string {
   return codecastPath("land", "archive");
@@ -74,6 +77,7 @@ export async function pruneTree(tree: TreeReport, repoRoot: string): Promise<Pru
     fs.mkdirSync(dir, { recursive: true });
     const name = archiveName(tree);
     archived = path.join(dir, `${name}.patch`);
+    await git(repoRoot, ["update-ref", `${ARCHIVE_BASE_REF_PREFIX}${name}`, tree.base]);
     fs.writeFileSync(archived, await treePatch(tree));
     fs.writeFileSync(path.join(dir, `${name}.json`), JSON.stringify({
       repo: tree.repo, path: tree.path, branch: tree.branch, head: tree.head, base: tree.base,
@@ -82,10 +86,10 @@ export async function pruneTree(tree: TreeReport, repoRoot: string): Promise<Pru
     }, null, 2));
   }
 
-  // The branch outlives the tree under an archive ref; the branch name itself is freed.
+  // The tree's commits outlive it under an archive ref, by its branch, whose name is freed, or by its archive name when it is on none.
   let branchRef: string | null = null;
-  if (tree.branch && tree.head) {
-    branchRef = `${ARCHIVE_REF_PREFIX}${tree.branch}`;
+  if (tree.head) {
+    branchRef = `${ARCHIVE_REF_PREFIX}${tree.branch || archiveName(tree)}`;
     await git(repoRoot, ["update-ref", branchRef, tree.head]);
   }
 

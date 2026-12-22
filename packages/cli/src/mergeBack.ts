@@ -117,7 +117,7 @@ export async function mergeBack(worktreePath: string, targetPath: string): Promi
   const ref = mergedBackRef(worktree);
   const merged = await tryGit(worktree, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
   const branch = await tryGit(worktree, ["rev-parse", "--abbrev-ref", "HEAD"]);
-  const base = merged || await worktreeBase({ path: worktree, branch: branch === "HEAD" ? "" : branch, head: "", locked: false, primary: false }, await mainRefOf(target));
+  const base = merged || await worktreeBase({ path: worktree, branch: branch === "HEAD" ? "" : branch, head: "", locked: false, primary: false }, await mainRefOf(target)).catch(() => "");
   if (!base) return fail("cannot tell which commit the worktree was cut from");
 
   const { rows, tree } = await withWorkingIndex(worktree, async (env) => ({
