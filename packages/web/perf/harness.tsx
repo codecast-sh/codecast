@@ -395,6 +395,12 @@ async function until(check: () => boolean, what: string, maxMs = 30_000) {
 // "name xN" per distinct value, most frequent first.
 const tally = (xs: string[]) => [...xs.reduce((m, x) => m.set(x, (m.get(x) ?? 0) + 1), new Map<string, number>())].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([x, n]) => `${x} x${n}`);
 
+// A pane is ready once its comments rail is on the page: the rail loads as a
+// chunk of its own and writes its width to the store as it mounts. On a busy
+// host the chunk outlasts settle's quiet window, and that write was counted
+// against the first run (append 2 for 1, switch 1 for 2).
+const railMounted = () => until(() => !!host.querySelector("[data-comment-rail]"), "the comments rail to mount");
+
 // Everything one action caused: React commits, store writes, Convex asks, DOM
 // mutations and forced layouts.
 async function measure(action: () => Promise<void>): Promise<Report> {
@@ -458,6 +464,7 @@ async function setupSwitch(): Promise<Bench> {
     await until(() => host.textContent!.includes(`Last line of answer 199 in ${id.slice(-6)}`), `conversation ${id} to paint`);
   };
   await show(a);
+  await railMounted();
   await settle();
   await show(b);
   await settle();
@@ -481,6 +488,7 @@ async function setupAppend(): Promise<Bench> {
   mount();
   await render(<InboxConversation sessionId={a} isIdle autoFocusInput={false} />);
   await until(() => host.textContent!.includes(`Last line of answer 199 in ${a.slice(-6)}`), `conversation ${a} to paint`);
+  await railMounted();
   await settle();
   let n = 200;
   return {
