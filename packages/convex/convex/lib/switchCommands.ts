@@ -19,6 +19,7 @@ import {
 } from "../ccAccountsShared";
 import { fleetHostFollowsSwitch } from "../ccSwitchAhead";
 import { poolUsageOverlay } from "../accountPool";
+import { runsOnClaudeProfile } from "../sessionLaunch";
 import { withSafetyBlock, isReservedDevice, isUsageExhausted, exhaustedLabel, peggedWindow, formatCountdown, standingLabel } from "@codecast/shared/contracts";
 
 export async function hasUndeliveredContinue(ctx: { db: any }, conversationId: Id<"conversations">): Promise<boolean> {
@@ -70,6 +71,8 @@ export async function insertSwitchCommands(
 ): Promise<{
   devices: number;
   routed: number;
+  // Of the routed, in a switch: sessions on a Claude provider profile. They restart on that profile, the account does not reach them.
+  onProfile: number;
   // Of the routed: killed + resumed by a daemon command vs. sent a plain
   // continue (no-switch revives only; a switch restarts everything).
   restarted: number;
@@ -191,6 +194,7 @@ export async function insertSwitchCommands(
 
   const commandIds: Id<"daemon_commands">[] = [];
   let routed = 0;
+  let onProfile = 0;
   let restarted = 0;
   let unswitchable = 0;
   const unswitchableDevices: string[] = [];
@@ -227,7 +231,8 @@ export async function insertSwitchCommands(
       }
     }
     routed += convs.length;
-    for (const c of convs) if (c.cc_pin_fixed === true) await ctx.db.patch(c._id, { cc_pin_fixed: false }); // only a switch gets here with one: false = a person moved it (never undefined, which means never pinned)
+    if (switchRequested) onProfile += convs.filter(runsOnClaudeProfile).length;
+    for (const c of convs) if (c.cc_pin_fixed === true && !runsOnClaudeProfile(c)) await ctx.db.patch(c._id, { cc_pin_fixed: false }); // only a switch gets here with one: false = a person moved it (never undefined, which means never pinned)
     // A switch restarts every targeted blocked session because its process is
     // bound to the credential it read at launch. That holds on the fleet store
     // too: a running Claude Code does not pick up a rewritten store, so a
@@ -308,7 +313,7 @@ export async function insertSwitchCommands(
       );
     }
   }
-  return { devices: commandIds.length, routed, restarted, messaged, unswitchable, unswitchableDevices, waitingOnPrimaryDevices, commandIds, sentIds, restartIds };
+  return { devices: commandIds.length, routed, onProfile, restarted, messaged, unswitchable, unswitchableDevices, waitingOnPrimaryDevices, commandIds, sentIds, restartIds };
 }
 
 // A manual switch moves the whole fleet, the cloud hosts that draw the pool

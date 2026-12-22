@@ -37,6 +37,23 @@ describe("a person asks for another account for a parked run on a provider profi
     expect(await w.cmds()).toEqual([]);
   });
 
+  // The web's blocked banner names its ticked sessions, whatever each runs on: one on a profile must not stop the rest.
+  test("beside sessions that can move it stops nothing: all restart, it keeps its profile and its pin, and it is counted apart", async () => {
+    const free = (session_id: string) => ({ ...fixedParked, session_id, cc_account: "fleet", cc_account_auto: true, cc_pin_fixed: undefined });
+    const w = await pinWorld([free("one"), parkedOnProfile, free("two")], { device: { claude_profiles: profiles } });
+    const res: any = await w.as.mutation(api.accountSwitch.requestAccountSwitch, { profile: "spare", conversation_ids: w.ids.convs });
+    expect(res).toMatchObject({ conversations: 3, restarted: 3, on_profile: 1, unreachable: 0 });
+    expect(new Set((await w.cmds()).flatMap((c: any) => JSON.parse(c.args).conversation_ids))).toEqual(new Set(w.ids.convs));
+    expect([(await w.row(w.ids.convs[0])).cc_account, (await w.row(w.ids.convs[2])).cc_account]).toEqual(["spare", "spare"]);
+    expect(await w.row(w.ids.convs[1])).toMatchObject({ claude_profile: "claude-go", cc_pin_fixed: true });
+    expect((await w.row(w.ids.convs[1])).cc_account).toBeUndefined();
+  });
+
+  test("continuing it on its own profile is not a switch, so nothing refuses it and nothing is counted as left on a profile", async () => {
+    const w = await pinWorld([{ ...parkedOnProfile, cc_pin_fixed: undefined }], { device: { claude_profiles: profiles } });
+    expect(await w.as.mutation(api.accountSwitch.requestAccountSwitch, { conversation_ids: [w.ids.convs[0]] })).toMatchObject({ conversations: 1, on_profile: 0 });
+  });
+
   test("and a fleet-wide switch that restarts it never writes an account beside the profile", async () => {
     const w = await pinWorld([{ ...parkedOnProfile, cc_pin_fixed: undefined }], { device: { claude_profiles: profiles } });
     await w.as.mutation(api.accountSwitch.requestAccountSwitch, { profile: "spare" });

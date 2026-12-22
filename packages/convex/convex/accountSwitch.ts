@@ -445,9 +445,10 @@ export const requestAccountSwitch = mutation({
     // workers it did not name are someone else's decision.
     const skipped = scope ? [] : listed.skipped;
     const blocked = actedBlockedConversations(candidates, includeSubagents);
-    // Named runs on a provider profile run on that profile's credentials, which another account cannot move. A switch that
-    // reported success while the run stayed where it was would be worse than this refusal.
-    if ((args.profile || args.email) && scope && blocked.some((c) => !onClaudeAccount(c))) throw new Error("A session on a provider profile can't move to another account. Change its profile instead.");
+    // A run on a provider profile runs on that profile's credentials, which another account cannot move. Named alone it is
+    // refused, since a success would say it moved. Beside sessions that do move it must not stop them: it restarts on its
+    // own profile and is counted in `on_profile`.
+    if ((args.profile || args.email) && scope && blocked.length > 0 && !blocked.some(onClaudeAccount)) throw new Error("A session on a provider profile can't move to another account. Change its profile instead.");
     // Asked before the dry run answers, so the CLI's probe reports a refusal
     // before it asks to confirm a revive that would then be refused.
     if ((args.profile || args.email) && args.refuse_spent) {
@@ -557,6 +558,8 @@ export const requestAccountSwitch = mutation({
     return {
       devices: res.devices,
       conversations: res.routed,
+      // Of those, the ones on a provider profile: restarted on that profile, not on the account.
+      on_profile: res.onProfile,
       // No-switch revives split: sessions a message reaches vs. sessions
       // killed + resumed first (signed out, or pinned to another account).
       restarted: res.restarted,
