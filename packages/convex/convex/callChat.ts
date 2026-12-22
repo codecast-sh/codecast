@@ -19,6 +19,7 @@
 // (postEvent), so the timeline reads in one order with the words and the
 // typed lines. An event row is nobody's line: it is never relayed to the fed
 // sessions and never "mine".
+import { personNamer, personNameFor } from "./lib/personNaming";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { internalMutation, mutation, query, type MutationCtx } from "./_generated/server";
@@ -84,13 +85,14 @@ export const list = query({
           .order("desc")
           .take(take);
     rows.reverse();
+    const namer = personNamer(ctx, userId);
     const users = new Map<string, { name: string; image?: string }>();
     const agents = new Map<string, AgentIdentity | null>();
     for (const r of rows) {
       const key = String(r.user_id);
       if (!users.has(key)) {
         const u = await ctx.db.get(r.user_id);
-        users.set(key, { name: u?.name ?? u?.email ?? "someone", image: u?.image ?? undefined });
+        users.set(key, { name: u ? await namer.name(u) : "someone", image: u?.image ?? undefined });
       }
       if (r.agent_conversation_id && !agents.has(String(r.agent_conversation_id))) {
         agents.set(String(r.agent_conversation_id), await agentIdentity(ctx, r.agent_conversation_id));
@@ -284,7 +286,7 @@ export const post = mutation({
     const live = await liveTranscriptFor(ctx, args.room_key);
     if (!live) return;
     const poster = await ctx.db.get(userId);
-    await relayLineToFeeds(ctx, live._id, poster?.name ?? poster?.email ?? "Someone", text, attachments.map((a) => a.storage_id));
+    await relayLineToFeeds(ctx, live._id, personNameFor(poster, null), text, attachments.map((a) => a.storage_id));
   },
 });
 
