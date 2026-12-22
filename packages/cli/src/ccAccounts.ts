@@ -3245,24 +3245,24 @@ export function isLegacyDerivedName(name: string, email: string | undefined): bo
  * current derivation (the email's local part: claude2). Moves the secret
  * snapshot along with the index row; returns the renames performed. */
 export async function migrateLegacyProfileNames(): Promise<Array<{ from: string; to: string }>> {
-  const index = readProfileIndex();
   const renames: Array<{ from: string; to: string }> = [];
-  for (const [name, meta] of Object.entries(index.profiles)) {
+  for (const [name, meta] of Object.entries(readProfileIndex().profiles)) {
     if (!isLegacyDerivedName(name, meta.email)) continue;
-    const desired = deriveProfileName(
-      meta.email,
-      Object.keys(index.profiles).filter((n) => n !== name),
-    );
-    if (desired === name) continue;
     // Sessions are pinned to this name and run on its store; a rename would log them out.
     if (fs.existsSync(profileStoreDir(name))) continue;
     const raw = await readProfileSecretAsync(name, true);
     if (raw === null) continue;
+    const profiles = readProfileIndex().profiles;
+    if (profiles[name]?.email !== meta.email) continue;
+    const desired = deriveProfileName(meta.email, Object.keys(profiles).filter(n => n !== name));
+    if (desired === name) continue;
     await writeSnapshotAsync(desired, raw);
     const credentials = JSON.stringify(safeParse(raw)?.credentials);
     if (credentials && credentialHealth(credentials).usable) await writeProfileStoreCredentialsAsync(desired, credentials);
     await deleteProfileSecret(name);
-    index.profiles[desired] = meta;
+    // Other saves can finish during the keychain calls. Apply only this rename.
+    const index = readProfileIndex();
+    index.profiles[desired] = index.profiles[name] ?? meta;
     delete index.profiles[name];
     renames.push({ from: name, to: desired });
     // A later rename can fail independently. Keep each completed move reachable.
