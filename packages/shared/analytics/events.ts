@@ -218,32 +218,6 @@ export const CODECAST_EVENTS = defineCatalog({
   // Krisp would not come off the microphone cleanly. `step` is what threw,
   // `error` the DOMException or Error name.
   call_noise_filter_error: { step: { type: "string", max: 16 }, error: { type: "string", max: 32 } },
-  // Why a seated huddle has or lacks a live transcript (web lib/calls/scribeTrace,
-  // ct-116041): the seat this window took (`upgraded`: a listening seat its
-  // person then joined on purpose), each change of the auto-scribe's
-  // verdict with what it was made from, and what each automatic ask came to.
-  // `error` is an error class name, never its message.
-  call_scribe_seat: {
-    room: { type: "string", values: ["dm", "channel", "session", "other"] },
-    how: { type: "string", values: ["joined", "rejoined", "upgraded"] },
-    deliberate: { type: "boolean" },
-  },
-  call_scribe_decision: {
-    room: { type: "string", values: ["dm", "channel", "session", "other"] },
-    verdict: { type: "string", values: ["start", "yield", "stop", "hold"] },
-    deliberate: { type: "boolean" },
-    roster: COUNT,
-    live: { type: "string", values: ["loading", "none", "open", "mine", "other"] },
-    me: { type: "boolean" },
-    scribe_active: { type: "boolean" },
-    transcribe_off: { type: "boolean" },
-    lapsed: { type: "boolean" },
-  },
-  call_scribe_ask: {
-    room: { type: "string", values: ["dm", "channel", "session", "other"] },
-    outcome: { type: "string", values: ["scribe", "not_scribe", "error", "no_convex", "no_room", "other_room", "in_flight"] },
-    error: { type: "string", max: 32, optional: true },
-  },
   call_rejoined: { attempts: COUNT, ms: COUNT },
   call_rejoin_failed: { attempts: COUNT, ms: COUNT },
 });

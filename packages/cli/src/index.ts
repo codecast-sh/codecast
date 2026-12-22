@@ -580,6 +580,7 @@ interface DaemonState {
   lastHeartbeatTick?: number;
   lastWatchdogCheck?: number;
   runtimeVersion?: string;
+  runtimePid?: number;
   watchdogRestarts?: number;
   /** macOS App Data (TCC) outcome for Cursor's data dir (written by the daemon). */
   cursorAccess?: "granted" | "denied";
@@ -958,16 +959,7 @@ function isDaemonRunning(): boolean {
 }
 
 function getMacLaunchdDaemonStatus(): { configured: boolean; state: string | null; pid: number | null } | null {
-  if (process.platform !== "darwin" || !process.getuid) return null;
-
-  const home = process.env.HOME;
-  if (!home) return null;
-
-  const plistPath = path.join(home, "Library", "LaunchAgents", "sh.codecast.daemon.plist");
-  if (!fs.existsSync(plistPath)) {
-    return null;
-  }
-
+  if (!getManagedDaemonPlistPath()) return null;
   const domain = `gui/${process.getuid!()}/sh.codecast.daemon`;
   const result = spawnSync("launchctl", ["print", domain], { encoding: "utf-8" });
   const output = `${result.stdout || ""}\n${result.stderr || ""}`;
@@ -1010,17 +1002,37 @@ function systemdDaemon(action: "start" | "stop"): boolean {
   return spawnSync("sudo", ["-n", "systemctl", ...verb, unit], { stdio: "ignore", timeout: 60_000 }).status === 0;
 }
 
-function kickstartManagedDaemon(): boolean {
-  const status = getMacLaunchdDaemonStatus();
-  if (!status?.configured || !process.getuid) return false;
+function kickstartManagedDaemon(force = false): boolean {
+  if (!getManagedDaemonPlistPath() || !process.getuid) return false;
 
   const domain = `gui/${process.getuid!()}/sh.codecast.daemon`;
-  const result = spawnSync("launchctl", ["kickstart", "-k", domain], { stdio: "ignore" });
+  const result = spawnSync("launchctl", ["kickstart", ...(force ? ["-k"] : []), domain], { stdio: "ignore" });
   return result.status === 0;
 }
 
+// Keep the job registered. A full stop sweeps up any replacement the
+// watchdog starts during the update. Only signal the pre-update instance.
+function restartUpdatedLaunchAgent(pid: number, wait: boolean): boolean {
+  const plist = getManagedDaemonPlistPath();
+  if (!plist || !process.getuid) return false;
+  const job = getMacLaunchdDaemonStatus();
+  if (job?.pid === pid) {
+    try { process.kill(pid, "SIGTERM"); } catch {}
+    if (wait && !waitForPidExit(pid, DAEMON_STOP_SIGKILL_MS)) {
+      try { process.kill(pid, "SIGKILL"); } catch {}
+      waitForPidExit(pid, 2000);
+    }
+  } else if (job?.pid) {
+    return true;
+  } else if (!job?.state) {
+    spawnSync("launchctl", ["bootstrap", `gui/${process.getuid()}`, plist], { stdio: "ignore" });
+  }
+  kickstartManagedDaemon();
+  return true;
+}
+
 function ownsDaemonInstallation(): boolean {
-  if (!getMacLaunchdDaemonStatus()?.configured) return true;
+  if (!getManagedDaemonPlistPath()) return true;
   const { executablePath, args } = getExecutableInfo();
   return daemonLauncherMatchesCommand(fs.readFileSync(DAEMON_LAUNCHER_SCRIPT_PATH, "utf-8"), executablePath, args);
 }
@@ -1030,7 +1042,8 @@ function ensureDaemonRunning(): void {
   if (autostartDisabledByEnv()) return;
   const config = readConfig();
   if (!config?.auth_token || messagingOnly(config)) return;
-  if (isDaemonRunning()) {
+  const pid = getDaemonPid();
+  if (pid) {
     try {
       const runningVersion = fs.existsSync(VERSION_FILE)
         ? fs.readFileSync(VERSION_FILE, "utf-8").trim()
@@ -1053,8 +1066,10 @@ function ensureDaemonRunning(): void {
           if (!DAEMON_BUILD_ID) return;
           if (daemonBuildUnchanged(readRunningBuildId(), DAEMON_BUILD_ID)) return;
           if (!ownsDaemonInstallation()) return;
-          const pid = getDaemonPid();
-          if (pid && !restartUserDaemonUnit(waitForPidExit, { noBlock: true })) {
+          const stamp = process.platform === "darwin" ? readDaemonState() : null;
+          if (stamp?.runtimePid && (stamp.runtimePid !== pid || stamp.runtimeVersion !== runningVersion)) return;
+          if (restartUpdatedLaunchAgent(pid, false)) return;
+          if (!restartUserDaemonUnit(waitForPidExit, { noBlock: true })) {
             try { process.kill(pid, "SIGTERM"); } catch { return; }
             try { fs.unlinkSync(PID_FILE); } catch {}
             startDaemonQuiet();
@@ -1585,8 +1600,8 @@ function stopDaemon(): void {
  *
  * The child runs with auto-update disabled so it cannot start its own update.
  */
-function bounceDaemonIfBuildChanged(daemonWasRunning: boolean): boolean {
-  if (!daemonWasRunning) return false;
+function bounceDaemonIfBuildChanged(previousPid: number | null): boolean {
+  if (!previousPid) return false;
 
   const runningBuild = readRunningBuildId();
 
@@ -1607,6 +1622,8 @@ function bounceDaemonIfBuildChanged(daemonWasRunning: boolean): boolean {
 
   if (!ownsInstallation) return false;
   if (daemonBuildUnchanged(runningBuild, installedBuild)) return false;
+
+  if (restartUpdatedLaunchAgent(previousPid, true)) return true;
 
   // A system unit restarts itself: a stop then start from here dies at the stop when this process is in the unit.
   const unit = findSystemDaemonUnit();
@@ -1662,14 +1679,8 @@ function startDaemon(opts: { afterStop?: boolean } = {}): void {
     return;
   }
 
-  // If a LaunchAgent plist exists, drive it through launchd instead of spawning
-  // a parallel process. bootstrap loads a job launchd has never seen and its
-  // RunAtLoad spawns the daemon. On a job that is already loaded it is a no-op,
-  // and launchd does not respawn a loaded KeepAlive job on its own once its
-  // recent runs all ended in a crash — it holds the spawn pended. Every
-  // watchdog update-kill ends in Bun's shutdown segfault, so that count only
-  // climbs (2026-09-15: daemon dead 90 min while this printed "Daemon
-  // started"). kickstart forces the spawn regardless.
+  // RunAtLoad starts a new job. A loaded job may be pended after crashes,
+  // so kickstart it without killing an instance that just appeared.
   const managedPlistPath = getManagedDaemonPlistPath();
   const launchdUid = process.getuid ? `gui/${process.getuid()}` : null;
   if (managedPlistPath && launchdUid) {
@@ -2774,7 +2785,7 @@ async function runSync(): Promise<void> {
   const pid = getDaemonPid();
   if (pid === null) {
     startDaemon();
-  } else if (!bounceDaemonIfBuildChanged(true)) {
+  } else if (!bounceDaemonIfBuildChanged(pid)) {
     process.kill(pid, "SIGUSR2");
   }
   console.log(`${fmt.success(icons.check)} ${fmt.muted("The daemon is uploading unsynced conversations; progress is in")} ${fmt.cmd("~/.codecast/daemon.log")}`);
@@ -5137,9 +5148,12 @@ program
     const startedAt = Date.now();
     recordLoginShellPath(CONFIG_DIR);
     await saveTelemetryEnvChoice();
-    // Under the user unit nothing stops first: see restartUserDaemonUnit.
+    // Leave the LaunchAgent registered throughout the download. The watchdog
+    // can otherwise start another copy from the old installation.
     const viaUnit = userUnitRestarts();
-    if (!viaUnit) stopDaemon();
+    const viaLaunchd = !!getManagedDaemonPlistPath();
+    const previousPid = viaLaunchd ? getDaemonPid() : null;
+    if (!viaUnit && !viaLaunchd) stopDaemon();
     const available = await checkForUpdates(true);
     if (available) {
       console.log(`Update available: v${getVersion()} -> v${available}, updating...`);
@@ -5150,12 +5164,14 @@ program
         console.log(`Updated to v${available}`);
         // A daemon started while the update ran (another cast command's
         // auto-start) runs the old code: stop it so the new one starts.
-        if (!viaUnit && getDaemonPid()) stopDaemon();
+        if (!viaUnit && !viaLaunchd && getDaemonPid()) stopDaemon();
       } else {
         console.log(error === UPDATE_IN_PROGRESS ? "another update of this install is in progress; restarting without updating" : `Update failed${error ? ` (${error})` : ""}, restarting with current version`);
       }
     }
-    if (viaUnit && restartUserDaemonUnit(waitForPidExit)) {
+    if (previousPid && restartUpdatedLaunchAgent(previousPid, true)) {
+      console.log("Daemon restart requested through launchd");
+    } else if (viaUnit && restartUserDaemonUnit(waitForPidExit)) {
       console.log("Daemon restarted (codecast.service)");
     } else {
       if (viaUnit) stopDaemon();
@@ -13102,7 +13118,7 @@ program
     // executable and the running daemon holds the old inode, so nothing needs
     // it down — and leaving it up removes the window where a failed update
     // left the machine with no daemon at all.
-    const daemonWasRunning = getDaemonPid() !== null;
+    const previousPid = getDaemonPid();
 
     const { success, error } = await performUpdate();
     if (error === UPDATE_IN_PROGRESS) {
@@ -13113,9 +13129,9 @@ program
       await refreshEnabledSnippets(config);
 
       const installed = available ?? getVersion();
-      if (bounceDaemonIfBuildChanged(daemonWasRunning)) {
+      if (bounceDaemonIfBuildChanged(previousPid)) {
         console.log(`Updated to v${installed} and restarted daemon`);
-      } else if (daemonWasRunning) {
+      } else if (previousPid) {
         console.log(`Updated to v${installed}; daemon code unchanged, left it running`);
       } else {
         console.log(`Updated to v${installed}`);
@@ -22382,7 +22398,7 @@ program
     config.cursor_sync = action;
     writeConfig(config);
     if (action === "off") {
-      kickstartManagedDaemon();
+      kickstartManagedDaemon(true);
       console.log("Cursor sync disabled.");
       return;
     }
@@ -22396,7 +22412,7 @@ program
     } else {
       console.log("Restarting the daemon to start Cursor sync...");
     }
-    if (!kickstartManagedDaemon()) {
+    if (!kickstartManagedDaemon(true)) {
       ensureDaemonRunning();
     }
     if (process.platform !== "darwin") {
@@ -23359,7 +23375,7 @@ if (!isStableContextFastPath && !isCredentialHelperFastPath(process.argv) && !pr
 
   // Same ordering as `cast update`: update first, then bounce the daemon only
   // if the new executable carries different daemon code.
-  const daemonWasRunning = getDaemonPid() !== null;
+  const previousPid = getDaemonPid();
 
   console.error(`\nAuto-updating to v${available}...`);
   autoUpdateInstalling = true;
@@ -23374,7 +23390,7 @@ if (!isStableContextFastPath && !isCredentialHelperFastPath(process.argv) && !pr
       await withHarnessCause({ why: `automatic update to v${available}`, automatic: true }, () => refreshEnabledSnippets(config));
     }
 
-    if (bounceDaemonIfBuildChanged(daemonWasRunning)) {
+    if (bounceDaemonIfBuildChanged(previousPid)) {
       console.error(`Updated to v${available} and restarted daemon.\n`);
     } else {
       console.error(`Updated to v${available}.\n`);

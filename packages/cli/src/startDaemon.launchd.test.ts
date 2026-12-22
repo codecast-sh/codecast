@@ -1,3 +1,4 @@
+import { functionBlock } from "./test-helpers/sourceRegion.js";
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "child_process";
 import fs from "fs";
@@ -144,5 +145,52 @@ describe("binary watchdog loop, executed", () => {
     r.cleanup();
     expect(live).toBe("");
     expect(rotated.length).toBe(100);
+  });
+});
+
+describe("a launchd update races a watchdog start", () => {
+  // Run the CLI's actual update decision with a simulated KeepAlive job. The
+  // replacement can arrive during the build check or while SIGTERM drains.
+  test.each(["build check", "shutdown", "pended"])("replacement during %s starts only once", (phase) => {
+    let pid: number | null = 123;
+    let starts = 0;
+    const signals: number[] = [];
+    const start = () => { pid = 456; starts++; };
+    const deps = {
+      process: { getuid: () => 501, env: {}, kill: (target: number) => {
+        signals.push(target);
+        pid = null;
+        if (phase === "shutdown") start();
+      } },
+      ownsDaemonInstallation: () => true,
+      readRunningBuildId: () => "111111111111",
+      selfExecArgv: () => ["cast", "_build-id"],
+      BUILD_ID_VALUE_RE: /^[a-f0-9]{12}$/,
+      daemonBuildUnchanged: (a: string, b: string) => a === b,
+      getManagedDaemonPlistPath: () => "/fixture/daemon.plist",
+      getMacLaunchdDaemonStatus: () => ({ configured: true, pid, state: pid ? "running" : "waiting" }),
+      waitForPidExit: (target: number) => target !== pid,
+      DAEMON_STOP_SIGKILL_MS: 1000,
+      spawnSync: (file: string, args: string[]) => {
+        if (file === "cast") {
+          if (phase === "build check") start();
+          return { status: 0, stdout: "222222222222" };
+        }
+        expect(args).toEqual(["kickstart", "gui/501/sh.codecast.daemon"]);
+        if (!pid || args.includes("-k")) start();
+        return { status: 0 };
+      },
+      findSystemDaemonUnit: () => null, restartUserDaemonUnit: () => false,
+      stopDaemon: () => { throw new Error("an update unloaded the job"); },
+      console: { log: () => {}, error: () => {} },
+    };
+    const functions = ["bounceDaemonIfBuildChanged", "restartUpdatedLaunchAgent", "kickstartManagedDaemon"]
+      .map(name => functionBlock(source, name).text).join("\n");
+    const code = new Bun.Transpiler({ loader: "ts" }).transformSync(functions);
+    const bounce = new Function(...Object.keys(deps), `${code}; return bounceDaemonIfBuildChanged;`)(...Object.values(deps));
+    expect(bounce(123)).toBe(true);
+    expect(signals).toEqual(phase === "build check" ? [] : [123]);
+    expect(starts).toBe(1);
+    expect(pid).toBe(456);
   });
 });
