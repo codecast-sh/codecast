@@ -6,6 +6,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { createHash } from "node:crypto";
+import { writeFileAtomicAsync } from "../fsAtomic.js";
 import { execFileAsync } from "../proc.js";
 import { repositoryKeyOfRemote } from "@codecast/shared/contracts";
 import type { RepoFlow, RepoFlowsReport } from "@codecast/shared/contracts/repoFlows";
@@ -71,11 +72,18 @@ export async function reportRepoFlows(cwd: string, post: (report: RepoFlowsRepor
   const report = root ? repoFlowsReport(root, await gitOut(root, ["remote", "get-url", "origin"]), await safeStartFactsAsync(root)) : null;
   if (!report) return "skipped";
   const mark = path.join(cacheDir, `${createHash("sha256").update(report.root).digest("hex").slice(0, 16)}.hash`);
+  let same = false;
   try {
-    if (fs.readFileSync(mark, "utf-8") === report.hash && now - fs.statSync(mark).mtimeMs < RESEND_MS) return "unchanged";
+    same = await fs.promises.readFile(mark, "utf8") === report.hash;
+    if (same && now - (await fs.promises.stat(mark)).mtimeMs < RESEND_MS) return "unchanged";
   } catch { /* never sent */ }
   if (!(await post(report))) return "skipped";
-  fs.mkdirSync(cacheDir, { recursive: true });
-  fs.writeFileSync(mark, report.hash);
+  if (same) {
+    const sent = new Date();
+    await fs.promises.utimes(mark, sent, sent);
+  } else {
+    await fs.promises.mkdir(cacheDir, { recursive: true });
+    await writeFileAtomicAsync(mark, report.hash);
+  }
   return "sent";
 }
