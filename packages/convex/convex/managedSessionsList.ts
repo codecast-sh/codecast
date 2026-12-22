@@ -1,7 +1,15 @@
 import type { QueryCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
-import { isDaemonManagedRow, listLiveManagedSessions } from "./lib/liveSessions";
+import { busiestRows, isDaemonManagedRow, listLiveManagedSessions } from "./lib/liveSessions";
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
+
+// Convex fails a query past 4,096 calls, and each listed row costs one for its
+// conversation, plus two for the headline and newest metrics of a running one.
+// A parked row has no process, so its insight and metrics are not read. Every
+// session is listed; past NAMED_ROWS (the longest parked) a row comes without
+// its conversation's title and folder, and the page shows its session id.
+export const NAMED_ROWS = 1_500;
+export const DETAILED_ROWS = 700;
 
 // The row set behind the /sessions page, which managedSessions.listActiveSessions
 // serves. Split from the query wrapper (like performRegisterManagedSession) so
@@ -12,10 +20,12 @@ export async function performListActiveSessions(ctx: { db: QueryCtx["db"] }, use
     .withIndex("by_user_status", q => q.eq("user_id", userId).eq("agent_status", "hibernated"))
     .collect();
   // The process monitor: a hosted row has no process to show or kill.
-  const sessions = [...new Map([...recent, ...parked].map(s => [s._id, s])).values()].filter(isDaemonManagedRow);
+  const all = [...new Map([...recent, ...parked].map(s => [s._id, s])).values()].filter(isDaemonManagedRow);
+  const sessions = busiestRows(all, all.length);
 
   const results = [];
-  for (const session of sessions) {
+  for (const [i, session] of sessions.entries()) {
+    const detailed = i < DETAILED_ROWS && session.agent_status !== "hibernated";
     let conversationTitle: string | undefined;
     let projectPath: string | undefined;
     let agentType: string | undefined;
@@ -33,7 +43,7 @@ export async function performListActiveSessions(ctx: { db: QueryCtx["db"] }, use
     let isKilled = false;
     let ownerDeviceId: string | undefined;
 
-    if (session.conversation_id) {
+    if (session.conversation_id && i < NAMED_ROWS) {
       const conv = await ctx.db.get(session.conversation_id);
       if (conv) {
         // Killed rows are LISTED, not skipped. This is the process/tmux view,
@@ -63,11 +73,11 @@ export async function performListActiveSessions(ctx: { db: QueryCtx["db"] }, use
         lastMessagePreview = conv.last_message_preview;
         lastMessageRole = conv.last_message_role;
 
-        const insight = await ctx.db
+        const insight = detailed ? await ctx.db
           .query("session_insights")
           .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", session.conversation_id))
           .order("desc")
-          .first();
+          .first() : null;
         if (insight) {
           headline = insight.headline || insight.summary?.slice(0, 120);
         }
@@ -82,11 +92,11 @@ export async function performListActiveSessions(ctx: { db: QueryCtx["db"] }, use
     // idle) and prefer it. This page is the ONLY consumer of
     // listActiveSessions, so the extra per-session read never touches the hot
     // inbox subscription the throttle exists to protect.
-    const latestMetric = await ctx.db
+    const latestMetric = detailed ? await ctx.db
       .query("session_metrics")
       .withIndex("by_session_collected", (q: any) => q.eq("session_id", session.session_id))
       .order("desc")
-      .first();
+      .first() : null;
 
     results.push({
       _id: session._id,

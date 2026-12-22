@@ -1,0 +1,83 @@
+{
+ "slug": "detour",
+ "label": "Detour",
+ "description": null,
+ "nodes": [
+  {
+   "id": "start",
+   "label": "start",
+   "shape": "Mdiamond",
+   "type": "start"
+  },
+  {
+   "id": "push",
+   "label": "Push",
+   "shape": "parallelogram",
+   "type": "command",
+   "script": "echo push"
+  },
+  {
+   "id": "ci",
+   "label": "CI",
+   "shape": "parallelogram",
+   "type": "command",
+   "script": "echo ci"
+  },
+  {
+   "id": "merge",
+   "label": "Merge",
+   "shape": "parallelogram",
+   "type": "command",
+   "script": "echo merge"
+  },
+  {
+   "id": "wait",
+   "label": "Wait for main",
+   "shape": "parallelogram",
+   "type": "command",
+   "script": "echo wait"
+  },
+  {
+   "id": "exit",
+   "label": "Merged",
+   "shape": "Msquare",
+   "type": "exit"
+  }
+ ],
+ "edges": [
+  {
+   "from": "start",
+   "to": "push"
+  },
+  {
+   "from": "push",
+   "to": "merge",
+   "condition": "outcome = success"
+  },
+  {
+   "from": "push",
+   "to": "ci",
+   "label": "review off",
+   "condition": "outcome = retry"
+  },
+  {
+   "from": "ci",
+   "to": "merge"
+  },
+  {
+   "from": "merge",
+   "to": "exit",
+   "condition": "outcome = success"
+  },
+  {
+   "from": "merge",
+   "to": "wait",
+   "label": "main is red",
+   "condition": "outcome = retry"
+  },
+  {
+   "from": "wait",
+   "to": "merge"
+  }
+ ]
+}

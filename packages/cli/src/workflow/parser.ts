@@ -416,7 +416,9 @@ function expandFlows(raw: RawGraph, dir: string | undefined, read: ReadFile, res
       nodes.set(`${p}${sid}`, copy);
     }
     // The node itself is the segment's entry: a step that passes straight on, named for the segment.
-    nodes.set(id, { shape: "diamond", label: segLabel, segment: id, segment_label: segLabel, ...marks, segment_entry: true, ...(slot ? { slot } : {}) });
+    // Its own graph's description says what the segment does, for a reader that draws the flow without parsing it.
+    const segDescription: Record<string, Attr> = seg.attrs.description ? { segment_description: withParams(String(seg.attrs.description)) } : {};
+    nodes.set(id, { shape: "diamond", label: segLabel, segment: id, segment_label: segLabel, ...marks, ...segDescription, segment_entry: true, ...(slot ? { slot } : {}) });
     // A free_visit names the station its edge spends no visit of, by the name the run gives it.
     for (const e of seg.edges) edges.push({ ...e, from: rename(e.from), to: rename(e.to), ...(e.condition ? { condition: rewriteCondition(e.condition) } : {}), ...(e.free_visit && inner.includes(e.free_visit) ? { free_visit: rename(e.free_visit) } : {}) });
   }

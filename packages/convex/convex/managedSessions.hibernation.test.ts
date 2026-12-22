@@ -101,7 +101,7 @@ describe("hibernation status mutation ordering", () => {
     expect(f.row().hibernated_at).toBe(500);
   });
 
-  test("stale reaper preserves intentional parks and drops stopped rows with stale stamps", async () => {
+  test("stale reaper preserves parks that still wait and drops stopped rows with stale stamps", async () => {
     const f = fixture({ agent_status: "hibernated", hibernated_at: 10, last_heartbeat: Date.now() - 2 * 3600_000 });
     f.db._tables.managed_sessions.push({ _id: "dead", last_heartbeat: Date.now() - 2 * 3600_000, agent_status: "stopped", hibernated_at: 10 });
     expect(await (reapStaleManagedSessions as any)._handler(f.ctx, {})).toEqual({ deleted: 1, more: false });
