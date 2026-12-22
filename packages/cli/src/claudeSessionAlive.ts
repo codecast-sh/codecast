@@ -15,7 +15,17 @@ export interface ProcessProbe {
   alive(pid: number): boolean;
   /** The process's start in the form `registered` has (clock ticks, or `ps lstart` in UTC), or null when the system could not say. */
   startOf(pid: number, registered: string): string | null;
+  /** This process's pid namespace (`pid:[4026531836]` from /proc/self/ns/pid), or null where there is none to read. */
+  pidNamespace?(): string | null;
 }
+
+const ownPidNamespace = (): string | null => {
+  try {
+    return fs.readlinkSync("/proc/self/ns/pid");
+  } catch {
+    return null;
+  }
+};
 
 const liveProcessProbe: ProcessProbe = {
   alive(pid) {
@@ -40,6 +50,7 @@ const liveProcessProbe: ProcessProbe = {
       return null;
     }
   },
+  pidNamespace: ownPidNamespace,
 };
 
 const sameStart = (a: string, b: string) => a.trim().replace(/\s+/g, " ") === b.trim().replace(/\s+/g, " ");
@@ -71,7 +82,8 @@ export function claudeSessionProcessAlive(sessionsDir: string, sessionId: string
  *  Only a `sessions` folder that is not there (ENOENT) means none. A folder that cannot be listed is unknown, and so is a
  *  `<pid>.json` that cannot be read or parsed while the pid in its name is alive (a registration being written, or a file
  *  from a Claude that is up): a dead pid in the name makes one broken old file mean nothing, so it does not hold every session
- *  for good. `claudeSessionProcessAlive` keeps its answers for its other callers, which hold work back and fail open. */
+ *  for good. A registration of a Claude in another pid namespace (a container that shares the config dir) is unknown too, since
+ *  its pid means nothing here. `claudeSessionProcessAlive` keeps its answers for its other callers, which hold work back and fail open. */
 export function claudeSessionProcessState(sessionsDir: string, sessionId: string, probe: ProcessProbe = liveProcessProbe): "alive" | "none" | "unknown" {
   let names: string[];
   try {
@@ -82,24 +94,42 @@ export function claudeSessionProcessState(sessionsDir: string, sessionId: string
   let unknown = false;
   for (const name of names) {
     if (!/^\d+\.json$/.test(name)) continue;
-    let reg: { pid?: unknown; sessionId?: unknown; procStart?: unknown } | null = null;
+    let reg: { pid?: unknown; sessionId?: unknown; procStart?: unknown; pidDomain?: unknown } | null = null;
     try {
       const parsed: unknown = JSON.parse(fs.readFileSync(path.join(sessionsDir, name), "utf-8"));
       if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) reg = parsed;
     } catch { /* unreadable: decided below */ }
+    const namedPid = Number.parseInt(name, 10);
     if (!reg) {
-      if (probe.alive(Number.parseInt(name, 10))) unknown = true;
+      if (probe.alive(namedPid)) unknown = true;
       continue;
     }
     // A registration that names no session (the field is missing, or is not a string) may belong to any session: while its process runs, nothing can be said.
     if (typeof reg.sessionId !== "string") {
-      if (probe.alive(typeof reg.pid === "number" ? reg.pid : Number.parseInt(name, 10))) unknown = true;
+      if (probe.alive(typeof reg.pid === "number" ? reg.pid : namedPid)) unknown = true;
       continue;
     }
-    if (reg.sessionId !== sessionId || typeof reg.pid !== "number" || !probe.alive(reg.pid)) continue;
+    if (reg.sessionId !== sessionId) continue;
+    if (foreignPidNamespace(reg.pidDomain, probe)) {
+      unknown = true;
+      continue;
+    }
+    // A registration with no numeric pid is read by the pid in its file name, as the one without a session is.
+    const pid = typeof reg.pid === "number" ? reg.pid : namedPid;
+    if (!probe.alive(pid)) continue;
     if (typeof reg.procStart !== "string") return "alive";
-    const start = probe.startOf(reg.pid);
+    const start = probe.startOf(pid, reg.procStart);
     if (start === null || sameStart(start, reg.procStart)) return "alive";
   }
   return unknown ? "unknown" : "none";
+}
+
+/** True when the registration's pid belongs to a pid namespace other than ours, or one we cannot compare with. A `pidDomain`
+ *  without a `pid:[N]` part (macOS) says nothing about namespaces. */
+function foreignPidNamespace(pidDomain: unknown, probe: ProcessProbe): boolean {
+  if (typeof pidDomain !== "string") return false;
+  const registered = /pid:\[\d+\]/.exec(pidDomain)?.[0];
+  if (!registered) return false;
+  const own = probe.pidNamespace?.() ?? null;
+  return own !== registered;
 }

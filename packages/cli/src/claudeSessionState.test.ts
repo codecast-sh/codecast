@@ -87,6 +87,51 @@ describe("the strict answer for the cleanup: only a folder that is not there mea
     expect(claudeSessionProcessState(dir, ID, probe([500], "Tue Dec 22 08:00:00 2026"))).toBe("none");
   });
 
+  test("a registration naming the session with no numeric pid is read by the pid in its file name", () => {
+    reg(700, { sessionId: ID });
+    reg(701, { pid: "701", sessionId: ID });
+    expect(claudeSessionProcessState(dir, ID, probe([700]))).toBe("alive");
+    expect(claudeSessionProcessState(dir, ID, probe([701]))).toBe("alive");
+    expect(claudeSessionProcessState(dir, ID, probe([]))).toBe("none");
+  });
+
+  test("a start in clock ticks is asked for in clock ticks: the probe gets the registered form", () => {
+    reg(800, { pid: 800, sessionId: ID, procStart: "118415987" });
+    const asked: string[] = [];
+    const ticks = (own: string): ProcessProbe => ({ alive: () => true, startOf: (_pid, registered) => { asked.push(registered); return own; } });
+    expect(claudeSessionProcessState(dir, ID, ticks("118415987"))).toBe("alive");
+    expect(claudeSessionProcessState(dir, ID, ticks("118415988"))).toBe("none");
+    expect(asked).toEqual(["118415987", "118415987"]);
+  });
+
+  // The real probe: this test's own process, so it needs /proc.
+  test.skipIf(process.platform !== "linux")("through the real probe on Linux, the right ticks are alive and ticks off by one are none", () => {
+    const ticks = fs.readFileSync(`/proc/${process.pid}/stat`, "utf-8").split(") ").pop()!.split(" ")[19];
+    reg(process.pid, { pid: process.pid, sessionId: ID, procStart: ticks });
+    expect(claudeSessionProcessState(dir, ID)).toBe("alive");
+    reg(process.pid, { pid: process.pid, sessionId: ID, procStart: String(Number(ticks) - 1) });
+    expect(claudeSessionProcessState(dir, ID)).toBe("none");
+    // The registration's namespace is read against this process's own.
+    const own = fs.readlinkSync("/proc/self/ns/pid");
+    reg(process.pid, { pid: process.pid, sessionId: ID, procStart: ticks, pidDomain: `linux:0123456789abcdef0123456789abcdef:${own}` });
+    expect(claudeSessionProcessState(dir, ID)).toBe("alive");
+    reg(process.pid, { pid: process.pid, sessionId: ID, procStart: ticks, pidDomain: "linux:0123456789abcdef0123456789abcdef:pid:[1]" });
+    expect(claudeSessionProcessState(dir, ID)).toBe("unknown");
+  });
+
+  test("a registration from another pid namespace is unknown, whatever its pid says", () => {
+    const ns = (own: string | null): ProcessProbe => ({ ...probe([900]), pidNamespace: () => own });
+    reg(900, { pid: 900, sessionId: ID, pidDomain: "linux:0123456789abcdef0123456789abcdef:pid:[4026532999]" });
+    expect(claudeSessionProcessState(dir, ID, ns("pid:[4026531836]"))).toBe("unknown");
+    expect(claudeSessionProcessState(dir, ID, ns(null))).toBe("unknown");
+    // Our own namespace: the pid means something. A domain with no namespace part (macOS) says nothing. Another session's registration is not ours.
+    expect(claudeSessionProcessState(dir, ID, ns("pid:[4026532999]"))).toBe("alive");
+    reg(900, { pid: 900, sessionId: ID, pidDomain: "darwin:abc" });
+    expect(claudeSessionProcessState(dir, ID, ns(null))).toBe("alive");
+    reg(900, { pid: 900, sessionId: "99999999-8888-4777-8666-555555555555", pidDomain: "linux:0123456789abcdef0123456789abcdef:pid:[4026532999]" });
+    expect(claudeSessionProcessState(dir, ID, ns("pid:[4026531836]"))).toBe("none");
+  });
+
   test("files that are not <pid>.json are not registrations", () => {
     reg(600);
     fs.renameSync(path.join(dir, "600.json"), path.join(dir, "notes.json"));
