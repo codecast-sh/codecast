@@ -44,6 +44,7 @@ import { realtimeWebhook as recallRealtimeWebhook, statusWebhook as recallStatus
 import { RECALL_REALTIME_PATH, RECALL_STATUS_PATH } from "./lib/recall";
 import { claimFrontier } from "./lib/claimFrontier";
 import { withChatMessageIds } from "./chatMessageIds";
+import { heartbeatArgsFor } from "./lib/heartbeatArgs";
 import { heartbeatTailnetArg } from "./lib/heartbeatTailnet";
 import { recordProfileReports } from "./lib/heartbeatProfiles";
 import {
@@ -2396,7 +2397,7 @@ http.route({
         });
       }
 
-      const result = await ctx.runMutation(api.users.daemonHeartbeat, {
+      const result = await ctx.runMutation(api.users.daemonHeartbeat, heartbeatArgsFor({
         api_token,
         version,
         platform,
@@ -2447,7 +2448,7 @@ http.route({
           ? { key: team_host.key, linux_user: team_host.linux_user }
           : undefined,
         tailnet: heartbeatTailnetArg(tailnet),
-      });
+      }));
 
       if (result.error) {
         return new Response(JSON.stringify({ error: result.error }), {
