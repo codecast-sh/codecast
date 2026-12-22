@@ -1,8 +1,8 @@
 # GitHub App webhook intake
 
-Answers GitHub for `POST /api/webhooks/github-app` and hands the deliveries to the backend in batches. `intake.mjs` says how it works and why; `Caddyfile.new` holds the route and its fallback.
+Answers GitHub for `POST /api/webhooks/github-app` and hands the deliveries to the backend in batches. `intake.mjs` says how it works and why; `route.caddy` and `hop.caddy` hold the route and its fallback.
 
-**It is switched off.** Nothing here runs on the host, and `../Caddyfile`, the live file, does not mention it. `Caddyfile.new` is that file plus the route, and goes live only through `switch.sh`. After a switch, make `../Caddyfile` match.
+**It is switched off.** Nothing here runs on the host, and `../Caddyfile`, the live file, does not mention it. `switch.sh` puts the route into the host's file as it finds it (`add-route.sh`), so whatever else changed there stays. After a switch, commit the same change: `./add-route.sh ../Caddyfile > /tmp/c && cat /tmp/c > ../Caddyfile`. The tests hold before and after it.
 
 - **200** means the delivery is on disk. It is sent to `githubIntake:storeDeliveries`, which checks GitHub's signature again and drops an id it has.
 - **Anything else** (service down, stuck, or declining a delivery) goes to the backend's own webhook route, by Caddy's retry. Installation events always go there.
@@ -28,7 +28,7 @@ Needs SSH to `convex-prod` with sudo. Nothing in Cloudflare, AWS or the GitHub A
    sudo docker exec codecast-caddy caddy version      # must be 2.11.2 or newer
    sudo docker inspect codecast-caddy --format '{{json .Config.Cmd}} {{json .Mounts}}'
    ```
-   Stop here if it is older: on 2.8 and 2.10 the fallback answers 502. The command must be `caddy run --config /etc/caddy/Caddyfile …`; the mounts name the live Caddyfile (`$LIVE` below). Diff `$LIVE` against `git show 738a45a28:infra/convex-host/Caddyfile`; carry over anything that differs.
+   Stop here if it is older: on 2.8 and 2.10 the fallback answers 502. The command must be `caddy run --config /etc/caddy/Caddyfile …`; the mounts name the live Caddyfile (`$LIVE` below). See what the switch would change, which must be the route and the hop and nothing else: `./add-route.sh "$LIVE" | diff "$LIVE" -` in this directory.
 2. **Start the service.** No traffic reaches it yet. Copy this directory to `/srv/convex-github-intake`, then:
    ```bash
    cd /srv/convex-github-intake
@@ -46,7 +46,7 @@ Needs SSH to `convex-prod` with sudo. Nothing in Cloudflare, AWS or the GitHub A
    sleep 15; curl -s 127.0.0.1:3220/healthz
    ```
    Go on only with `200`, `"sent":1` and `"failed":0`. `failed` means the secret is wrong; `stalled` or `waiting` means the function is missing or the backend is not answering (`sudo docker compose logs`).
-4. **Switch Caddy over, with the script.** `Caddyfile.new` came along with this directory.
+4. **Switch Caddy over, with the script.**
    ```bash
    sudo ./switch.sh "$LIVE"
    ```
@@ -67,4 +67,4 @@ Never take a 200 as proof. Caddy answers a request that no site matches with an 
 
 ## Tests
 
-`node --test intake.test.mjs` runs in CI. `caddy.test.mjs` (the real Caddyfile, over HTTPS, by its real name) and `switch.test.mjs` need `CADDY_BIN`; run them whenever the route, the script or the host's Caddy version changes.
+`node --test intake.test.mjs` runs in CI. `caddy.test.mjs` (the live Caddyfile with the route, over HTTPS, by its real name) and `switch.test.mjs` need `CADDY_BIN`; run them whenever the route, the script or the host's Caddy version changes.

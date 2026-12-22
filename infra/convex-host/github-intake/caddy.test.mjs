@@ -1,4 +1,4 @@
-// The real Caddyfile.new over HTTPS, asked for convex.codecast.sh, in front of
+// The live Caddyfile with the intake's route, over HTTPS, asked for convex.codecast.sh, in front of
 // the real intake. Every test checks where a delivery ended up: in the
 // backend's store through a batch, or at the backend's own webhook route. A
 // status alone proves nothing, since Caddy answers a request no site matches
@@ -17,7 +17,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, afterEach, before, test } from "node:test";
 import { createIntake } from "./intake.mjs";
-import { SECRET, StandInBackend, sign, until } from "./standin.testkit.mjs";
+import { SECRET, StandInBackend, sign, until, withRoute } from "./standin.testkit.mjs";
 
 const CADDY = process.env.CADDY_BIN ?? "caddy";
 const HOST = "convex.codecast.sh";
@@ -96,7 +96,7 @@ before(async () => {
   [site, intakePort] = [await freePort(), await freePort()];
   // Everything else in the file stays as it is: only the certificate source (a
   // stock binary has no Cloudflare module) and the port numbers change.
-  let config = await fs.readFile(process.env.CADDYFILE ?? new URL("./Caddyfile.new", import.meta.url), "utf8");
+  let config = withRoute(process.env.CADDYFILE);
   const swap = (from, to) => { assert.ok(config.includes(from), `the Caddyfile has ${from}`); config = config.replaceAll(from, to); };
   swap("	acme_dns cloudflare {env.CLOUDFLARE_API_TOKEN}", `	local_certs\n	skip_install_trust\n	http_port ${ports.http}\n	https_port ${site}`);
   swap(":3210", `:${backend.port}`);
