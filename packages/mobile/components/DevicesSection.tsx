@@ -40,6 +40,8 @@ export type Device = {
   agent_profile_looks?: AgentProfileLooks;
   /** An OpenCode store here has neither generation's tables (opencodeStoreNote words it). */
   opencode_store_unreadable?: boolean;
+  /** The newer codecast release this machine could take, when it knows of one. */
+  update_available?: string;
 };
 
 /** Naming lives in the shared contract so the phone and the web agree. */

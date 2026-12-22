@@ -7,8 +7,14 @@ const row = (over: Partial<Device> = {}) => ({ online: true, ...over }) as Devic
 const show = (d: Device) => renderToStaticMarkup(<DeviceOpencodeLine d={d} />);
 
 describe("DeviceOpencodeLine", () => {
-  test("a machine whose OpenCode store cannot be read says so, and what to do", () => {
-    expect(show(row({ opencode_store_unreadable: true }))).toContain("Can&#x27;t read this OpenCode version, update codecast");
+  test("a machine whose OpenCode store cannot be read says so, and to update when there is something to update to", () => {
+    expect(show(row({ opencode_store_unreadable: true, update_available: "1.2.3" }))).toContain("Can&#x27;t read this OpenCode version, update codecast");
+  });
+
+  test("on the newest codecast it does not send the person to an update that is not there", () => {
+    const html = show(row({ opencode_store_unreadable: true }));
+    expect(html).toContain("Can&#x27;t read this OpenCode version yet");
+    expect(html).not.toContain("update codecast");
   });
 
   test("a row from an older daemon, or one that can read its store, shows nothing", () => {
