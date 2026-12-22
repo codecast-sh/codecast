@@ -9,12 +9,13 @@
 //     `member.user.email`, `(await ctx.db.get(id))?.email`, `byId.get(id)?.email`,
 //     `x ? x.email : null`, `{ email: m.email }` in a map), `["email"]`,
 //     `alternate_emails`, or a stored copy such as `.author_email`
-//   - destructures one: `const { email } = user`
+//   - destructures one: `const { email } = user`, or by assignment: `({ email } = user)`
 //   - spreads a users row (`{ ...user }`, `[...users]`), rests one
 //     (`const { password, ...rest } = user`) or copies one with `Object.assign`,
 //     `structuredClone` or `JSON.stringify`
 //   - is a public query, mutation or action whose return type holds a users row,
 //     directly or in a list or an object (`return await ctx.db.get(id)`)
+//   - does any of that in packages/shared, where the helpers that take a users row live (keys `shared/<path>`)
 // What a users row is comes from the table behind an id, never from the name of a
 // variable: the validators (`v.id("users")` in the args), the schema (a field such
 // as `m.user_id` is a users id in every table that has it), a type (`Id<"users">`,
@@ -70,6 +71,9 @@ Object.assign(PROBES, {
   destructureRenamed: stmt("const { name, email: address } = row;"),
   destructureParam: stmt("const g = ({ email }: any) => email;"),
   destructureStored: stmt("const g = ({ author_email }: any) => author_email;"),
+  destructureAssign: stmt("let email; ({ email } = row); return email;"),
+  destructureAssignRenamed: stmt("let address; ({ email: address } = row); return address;"),
+  okAssignOther: stmt("let name; ({ name } = row); return name;"),
   // A whole users row, in every shape the review lists. The id of each get comes from the types.
   returnGetByArg: fn("return await ctx.db.get(args.id);"),
   returnGetByTypedId: `${HEAD}import type { QueryCtx } from "./_generated/server";\nconst load = (ctx: QueryCtx, id: Id<"users">) => ctx.db.get(id);\nexport const f = query({ args: {}, handler: async (ctx) => load(ctx, "x" as Id<"users">) });\n`,
@@ -155,8 +159,8 @@ test("a split entry gives each part its own count and reason, and a `next` part 
     expect({ key, bare: a.parts!.filter((p) => !p.why.trim() || p.n < 1).length }).toEqual({ key, bare: 0 });
     expect({ key, kind: a.kind }).toEqual({ key, kind: a.parts!.some((p) => p.kind === "next") ? "next" : a.parts![0].kind });
   }
-  // The four places the review named keep their `next` part.
-  for (const key of ["teamDiscovery.ts:requestToJoin", "teams.ts:addTeamMember", "slackSync.ts:pushContext", "artifacts.ts:submitComments"]) {
+  // The places the review named that this branch leaves to the labels branch keep their `next` part. submitComments is closed here.
+  for (const key of ["teamDiscovery.ts:requestToJoin", "teams.ts:addTeamMember", "slackSync.ts:pushContext"]) {
     expect({ key, next: ALLOWED.get(key)?.parts?.some((p) => p.kind === "next") }).toEqual({ key, next: true });
   }
 });
@@ -167,6 +171,14 @@ test("the scan finds every shape the guard exists for", () => {
   expect(kinds("destructureRenamed")).toEqual(["destructure"]);
   expect(kinds("destructureParam")).toEqual(["destructure"]);
   expect(kinds("destructureStored")).toEqual(["destructure"]);
+  expect(kinds("destructureAssign")).toEqual(["destructure"]);
+  expect(kinds("destructureAssignRenamed")).toEqual(["destructure"]);
+  expect(kinds("okAssignOther")).toEqual([]);
+});
+
+test("the helpers in packages/shared are scanned, under their own keys", () => {
+  expect([...FOUND.keys()].some((k) => k.startsWith("shared/chat/handles.ts:"))).toBe(true);
+  expect([...FOUND.keys()].every((k) => !k.startsWith("../"))).toBe(true);
 });
 
 test("a public function that returns a users row is found, whatever the id or the variable is called", () => {
