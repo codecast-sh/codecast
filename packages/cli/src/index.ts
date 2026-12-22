@@ -761,15 +761,7 @@ function writeConfig(config: Config): void {
   writeStoredConfig(CONFIG_FILE, config);
 }
 
-/** Waits for `pending`, but never longer than `ms`: a failure path that exits right after must not hang on a slow server. */
-async function withCap(pending: Promise<unknown>, ms = 1_000): Promise<void> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  await Promise.race([pending.catch(() => {}), new Promise<void>((resolve) => { timer = setTimeout(resolve, ms); })]);
-  clearTimeout(timer);
-}
-
-/** Resolves once the report is sent (or uploads are off). Callers that exit right after pass it to `withCap`. */
-function logCliError(command: string, error: string): Promise<void> {
+function logCliError(command: string, error: string): void {
   const LOG_FILE = path.join(CONFIG_DIR, "daemon.log");
   const timestamp = new Date().toISOString();
   const line = `[${timestamp}] [CLI ERROR] ${command}: ${error}\n`;
@@ -781,9 +773,19 @@ function logCliError(command: string, error: string): Promise<void> {
   const config = readConfig();
   if (config?.auth_token && config?.convex_url) {
     const siteUrl = config.convex_url.replace(".cloud", ".site");
-    return import("./telemetrySwitch.js").then((m) => m.postCliLog(siteUrl, config.auth_token!, "error", `[CLI] ${command}: ${error}`, { metadata: { command, error }, cli_version: getVersion() }));
+    fetch(`${siteUrl}/cli/log`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        api_token: config.auth_token,
+        level: "error",
+        message: `[CLI] ${command}: ${error}`,
+        metadata: { command, error },
+        cli_version: getVersion(),
+        platform: process.platform,
+      }),
+    }).catch(() => {});
   }
-  return Promise.resolve();
 }
 
 interface FullReadResult {
@@ -1066,15 +1068,6 @@ function ensureDaemonRunning(): void {
   }
   try {
     startDaemonQuiet();
-  } catch {}
-}
-
-// A launchd or systemd daemon never sees this shell's CODECAST_TELEMETRY_DISABLED, so the commands that start it (cast start,
-// cast restart, first-run onboarding) save the choice in daemon.state for the daemon to read, and say so when it flips.
-// No other command writes it.
-async function saveTelemetryEnvChoice(): Promise<void> {
-  try {
-    (await import("./telemetrySwitch.js")).saveEnvChoiceAndSay(path.join(CONFIG_DIR, "log-queue.json"));
   } catch {}
 }
 
@@ -1791,7 +1784,6 @@ async function runOnboarding(config: Config): Promise<void> {
     console.log("CODECAST_NO_AUTOSTART is set: not starting the daemon here; whatever supervises it starts it.");
   } else if (!isDaemonRunning()) {
     console.log("Starting daemon...");
-    await saveTelemetryEnvChoice();
     startDaemon();
   }
 
@@ -4907,7 +4899,6 @@ program
   .action(async (options: any) => {
     const startedAt = Date.now();
     recordLoginShellPath(CONFIG_DIR);
-    await saveTelemetryEnvChoice();
     startDaemon();
     if (!daemonSupportedOnPlatform() || messagingOnly(readConfig())) process.exit(1); // startDaemon printed why; a script needs the failing status
     // Ensure autostart is configured so daemon restarts on reboot/crash
@@ -5133,7 +5124,6 @@ program
     }
     const startedAt = Date.now();
     recordLoginShellPath(CONFIG_DIR);
-    await saveTelemetryEnvChoice();
     // Under the user unit nothing stops first: see restartUserDaemonUnit.
     const viaUnit = userUnitRestarts();
     if (!viaUnit) stopDaemon();
@@ -5712,7 +5702,7 @@ at its top runs one \`bun check\` per ask instead (\`cast guide check\`).
   cast check cli web                    two projects by name
   cast check cli --fresh                restart the watcher first (it reports errors not on disk)
   cast check --changed-since origin/main
-  cast check --elsewhere                with no room here, a slow pass or a dead watcher, check on a host
+  cast check --elsewhere                with no room here, or a pass that outlives the wait, check on a host
   cast check-status                     the watchers on this machine and their learned sizes
 
 Exit codes: 0 clean, 1 type errors, 2 unknown project. The rest mean the tool failed and the
@@ -5725,7 +5715,7 @@ Whenever a failure has a next action, the last stderr line is "cast: hint: <next
   .option("--changed-since <ref>", "Only the projects whose program holds a file changed since <ref> (committed or not)")
   .option("--all", "Every project, whatever this tree changed")
   .option("--json", "Machine-readable: { project, errors, diagnostics } per project")
-  .option("--elsewhere", "When this machine has no room for a project's typecheck, its pass is too slow or its watcher dies, check it on a host with room (cast run hosts; with none registered it finds a running AWS host of yours, for checks alone) and answer with that verdict; with none, exit 2 (no room here), 75 (queue full or pass still running here) or 70 (watcher died) names every machine tried")
+  .option("--elsewhere", "When this machine has no room for a project's typecheck, or its pass outlives the wait, check it on a host with room (cast run hosts) and answer with that verdict; with none, exit 2 (no room here) or 75 (queue full or pass still running here) names every machine tried")
   .action(async (projects: string[], o: { fresh?: boolean; json?: boolean; changedSince?: string; all?: boolean; elsewhere?: boolean }) => {
     const { runCheckCommand } = await import("./checkCommand.js");
     await runCheckCommand(projects, o);
@@ -8167,7 +8157,7 @@ program
 
       if (!response.ok) {
         const text = await response.text();
-        await withCap(logCliError("resume", `HTTP ${response.status}: ${text.slice(0, 200)}`));
+        logCliError("resume", `HTTP ${response.status}: ${text.slice(0, 200)}`);
         console.error(`Server error: ${response.status}`);
         process.exit(1);
       }
@@ -8177,7 +8167,7 @@ program
       try {
         result = JSON.parse(responseText);
       } catch {
-        await withCap(logCliError("resume", `Invalid JSON response: ${responseText.slice(0, 200)}`));
+        logCliError("resume", `Invalid JSON response: ${responseText.slice(0, 200)}`);
         console.error("Server returned invalid response");
         process.exit(1);
       }
@@ -23368,6 +23358,14 @@ if (!isStableContextFastPath && !isCredentialHelperFastPath(process.argv) && !pr
   } else {
     recordUpdateFailure(available);
     showUpdateNotice(available);
+  }
+});
+
+program.on("command:*", (operands) => {
+  if (operands.length > 0) {
+    logCliError("unknown-command", `Unknown command: ${operands.join(" ")}`);
+    console.error(`error: unknown command '${operands.join(" ")}'`);
+    process.exit(1);
   }
 });
 
