@@ -261,6 +261,26 @@ describe("mergeBranch", () => {
     } finally { r.done(); }
   });
 
+  test("a branch that removes what two commits built passes only when it reverts both", () => {
+    const r = gitRepo();
+    try {
+      r.commit("x.txt", "before\n", "add x");
+      const a = r.commit("x.txt", "after\n", "feat: x");
+      const b = r.commit("x.txt", "after\nand more\n", "fix: x");
+      r.git(r.work, "push", "-q", "origin", "main");
+      r.git(r.work, "checkout", "-q", "-b", "b");
+      r.commit("x.txt", "before\n", `Remove x\n\nThis reverts commit ${a}.`);
+      r.git(r.work, "push", "-q", "origin", "b");
+      const held = mergeBranch({ cwd: r.work, branch: "b", into: "main", pr_url: null });
+      expect(held.kind).toBe("left");
+      expect(held.kind === "left" ? held.reason : "").toContain(`x.txt from ${b.slice(0, 10)}`);
+      r.git(r.work, "commit", "-q", "--amend", "-m", `Remove x\n\nThis reverts commit ${b}.\nThis reverts commit ${a}.`);
+      r.git(r.work, "push", "-q", "-f", "origin", "b");
+      expect(mergeBranch({ cwd: r.work, branch: "b", into: "main", pr_url: null }).kind).toBe("merged");
+      expect(r.git(r.origin, "show", "main:x.txt")).toBe("before");
+    } finally { r.done(); }
+  });
+
   test("a deletion of the branch's own is held with the rest when the landing also sets main back, as a squash over a stale tree does", () => {
     const r = gitRepo();
     try {
