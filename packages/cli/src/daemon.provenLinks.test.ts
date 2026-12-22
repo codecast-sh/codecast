@@ -29,6 +29,7 @@ fs.writeFileSync(path.join(dir, "started-sessions.json"), JSON.stringify({
   "T-process-by-folder": started("/byfolder"),
   "T-upgrade": started("/upgrade"),
   "T-lost": started("/lost"),
+  "T-save": started("/save"),
   "T-damaged": started("/damaged"),
   ...Object.fromEntries(COMPARED.map((id, i) => [`T-cmp-${i}`, started(`/cmp${i}`, { sessionId: id })])),
 }));
@@ -57,9 +58,8 @@ function rollout(cwd: string, id = randomUUID()) {
   fs.utimesSync(file, old, old);
   return { id, file };
 }
-async function sync(r: { id: string; file: string }, answer?: string) {
+async function sync(r: { id: string; file: string }, answer?: string, cache: Record<string, string> = {}) {
   const w = server(answer);
-  const cache: Record<string, string> = {};
   await d.processCodexSession(r.file, r.id, w.s, "user", undefined, cache, queue, {}, {}, () => {});
   flushProvenLinks();
   const old = new Date(Date.now() - H);
@@ -99,6 +99,19 @@ describe("the starts the daemon knows", () => {
     expect(provenLinkState(r.id, "T-pane")).toBe("proven");
     await purge(r.id, "T-pane");
     expect(fs.existsSync(r.file)).toBe(false);
+  });
+});
+
+describe("an entry goes when the id is linked to another conversation", () => {
+  test("a save of conversations.json that holds the id under another conversation drops its entry, and the ones still linked stay", async () => {
+    const { recordProvenLink } = await import("./provenLinks.js");
+    recordProvenLink("id-moved", "T-old", Date.now() - 5 * 60_000);
+    recordProvenLink("id-kept", "T-keep", Date.now() - 5 * 60_000);
+    // Any start saves conversations.json: this one's record already holds the two ids.
+    const r = rollout("/save");
+    d.cacheSessionProcess(r.id, { pid: process.pid, tty: "/dev/pts/9", sessionId: r.id, termProgram: "test" }, "cc-codex-save:0.0");
+    await sync(r, undefined, { "id-moved": "T-other", "id-kept": "T-keep" });
+    expect([provenLinkState("id-moved", "T-old"), provenLinkState("id-kept", "T-keep"), provenLinkState(r.id, "T-save")]).toEqual(["none", "proven", "proven"]);
   });
 });
 
