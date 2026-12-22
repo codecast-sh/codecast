@@ -553,3 +553,100 @@ describe("createReadAloud: a new reply fails in silence", () => {
     expect(r.log.filter((l) => l.startsWith("fetch"))).toEqual(["fetch m1#0", "fetch m3#0", "fetch m4#0"]);
   });
 });
+
+describe("createReadAloud: the day's limit", () => {
+  test("a press at the limit is read by the device voice and says the limit", async () => {
+    const r = rig({ vendor: async () => refused("limited") });
+    r.player.start({ messageId: "m1", text: "One." });
+    await flush();
+    expect(r.log).toContain("say One.");
+    expect(r.player.state.error).toBe("Read aloud limit reached for today");
+  });
+
+  test("a new reply at the limit is not read and says nothing", async () => {
+    const r = rig({ vendor: async () => refused("limited") });
+    r.player.enqueue({ messageId: "m1", text: "One." });
+    await flush();
+    expect(r.log.filter((l) => l.startsWith("say"))).toEqual([]);
+    expect(r.player.state).toMatchObject({ phase: "idle", error: null });
+  });
+});
+
+describe("createReadAloud: a microphone that is open", () => {
+  function rigWithBusy(opts: { chunks?: number; vendor?: boolean } = {}) {
+    const log: string[] = [];
+    const clips: ReturnType<typeof clip>[] = [];
+    const mic = { why: null as string | null, firsts: [] as boolean[] };
+    const host: ReadAloudHost = {
+      fetchChunk: opts.vendor === false ? undefined : (m, n) => (log.push(`fetch ${m}#${n}`), Promise.resolve(audio(n, opts.chunks ?? 1))),
+      playAudio: opts.vendor === false ? undefined : (a) => {
+        const c = clip(log, `audio${new Uint8Array(a)[0]}`);
+        log.push(`play audio${new Uint8Array(a)[0]}`);
+        clips.push(c);
+        return c.playback;
+      },
+      speakSystem: (text) => {
+        const c = clip(log, `system:${text}`);
+        log.push(`say ${text}`);
+        clips.push(c);
+        return c.playback;
+      },
+      busy: (first) => (mic.firsts.push(first), mic.why),
+    };
+    return { player: createReadAloud(host), log, clips, mic };
+  }
+
+  test("nothing is fetched or said when the microphone is open at the start, and a press is told why", async () => {
+    const r = rigWithBusy();
+    r.mic.why = "Not while the microphone is in use";
+    r.player.start({ messageId: "m1", text: "One." });
+    await flush();
+    expect(r.log).toEqual([]);
+    expect(r.player.state).toMatchObject({ phase: "idle", error: "Not while the microphone is in use" });
+  });
+
+  test("a new reply into an open microphone is dropped in silence", async () => {
+    const r = rigWithBusy();
+    r.mic.why = "Not while the microphone is in use";
+    r.player.enqueue({ messageId: "m1", text: "One." });
+    await flush();
+    expect(r.log).toEqual([]);
+    expect(r.player.state).toMatchObject({ phase: "idle", error: null });
+  });
+
+  test("the microphone opening between chunks ends the read before the next chunk plays", async () => {
+    const r = rigWithBusy({ chunks: 3 });
+    r.player.start({ messageId: "m1", text: "One." });
+    await flush();
+    expect(r.log).toContain("play audio0");
+    r.mic.why = "Not while the microphone is in use";
+    r.clips[0]!.end();
+    await flush();
+    expect(r.log.filter((l) => l.startsWith("play"))).toEqual(["play audio0"]);
+    expect(r.player.state.phase).toBe("idle");
+  });
+
+  test("the first chunk asks with first=true and later ones with false", async () => {
+    const r = rigWithBusy({ chunks: 2 });
+    r.player.start({ messageId: "m1", text: "One." });
+    await flush();
+    r.clips[0]!.end();
+    await flush();
+    expect(r.mic.firsts[0]).toBe(true);
+    expect(r.mic.firsts.slice(1).every((f) => f === false)).toBe(true);
+    expect(r.mic.firsts.length).toBeGreaterThan(2);
+  });
+
+  test("the device voice is asked before each chunk too", async () => {
+    const r = rigWithBusy({ vendor: false });
+    const long = `${"A sentence that goes on. ".repeat(60)}`;
+    r.player.start({ messageId: "m1", text: long });
+    await flush();
+    expect(r.clips.length).toBe(1);
+    r.mic.why = "Not while the microphone is in use";
+    r.clips[0]!.end();
+    await flush();
+    expect(r.clips.length).toBe(1);
+    expect(r.player.state.phase).toBe("idle");
+  });
+});
