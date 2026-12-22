@@ -133,6 +133,14 @@ test("words selected inside the grid, a link's text, are the browser's to copy",
   expect(prevented).toBe(false);
 });
 
+test("copy gives the whole text of a cell the grid shows the start of", () => {
+  mount(<SheetPreviewGrid tab={tab({ rows: [["y".repeat(3_000), "z"]], totalRows: 1, totalCols: 2 })} height={300} />);
+  expect(cellAt(1, 1).textContent!.length).toBeLessThan(500);
+  press(cellAt(1, 1));
+  press(cellAt(1, 2), { shiftKey: true });
+  expect(copy().set).toEqual([["text/plain", `${"y".repeat(3_000)}\tz`]]);
+});
+
 test("a negative frozen pane draws the grid as if it had none", () => {
   mount(<SheetPreviewGrid tab={tab({ frozen: { rows: -5, cols: -1 } })} height={300} />);
   expect(cellAt(3, 3).textContent).toBe("6");
