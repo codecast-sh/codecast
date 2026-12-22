@@ -35,7 +35,8 @@ export function resumeLeavesSdkFolder(bindingCwd: string | undefined, projectPat
 }
 
 /** Who chose a session's Claude account: a person (`--account`) or the machine. */
-export type AccountPinBy = "person" | "machine";
+/** Who chose the pin: a person, the machine (it yields when spent), or a trigger (it never moves and never falls back). */
+export type AccountPinBy = "person" | "machine" | "task";
 
 /**
  * A message a machine sent reached a session whose agent is waiting on the person's answer. It

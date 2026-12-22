@@ -472,11 +472,14 @@ export function resumePinFor(
     cc_account?: string | null;
     cc_account_auto?: boolean | null;
     cc_account_model_pin?: ModelPin | null;
+    cc_pin_fixed?: boolean | null;
     model?: string | null;
   },
   device: ContinueDevice | undefined,
   now: number,
 ): string | undefined {
+  // A trigger's pin is who pays for its run: it holds on a parked or spent account too, and the run fails or waits.
+  if (conv.cc_pin_fixed === true && conv.cc_account) return conv.cc_account;
   // A session moved alone onto an account with room on its model
   // (lib/modelLimitPins.ts) resumes there, not on the fleet's account.
   const held = heldModelPin(conv, device, now);

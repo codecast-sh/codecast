@@ -26643,7 +26643,7 @@ export async function buildClaudeResumeCommand(a: {
   // No pin at all = the fleet store, else the launch profile after a token
   // switch, else the keychain: the same rule as a fresh launch.
   const pinnedAccount = resumePin ? resumePin.cc_account ?? undefined : convInfo?.cc_account ?? undefined;
-  const pinBy = (resumePin ? resumePin.cc_account_auto : convInfo?.cc_account_auto) ? "machine" : "person";
+  const pinBy = resumePin?.cc_pin_fixed ? "task" : (resumePin ? resumePin.cc_account_auto : convInfo?.cc_account_auto) ? "machine" : "person";
   // An empty prefix means the pin did not resolve to a launch file, so this
   // resume lands on the keychain login after all — and then it DOES hold the
   // credential the refresh gate protects. Attribute what happens, not what
@@ -27731,11 +27731,11 @@ async function blankLaunchAccount(conversationId: string | undefined): Promise<{
   const info = conversationId && syncServiceRef ? await syncServiceRef.getProjectInfo(conversationId, { strict: true }).catch(() => undefined) : null; // one strict read: the profile's answer and the pin's
   const profile = await claudeProfileLaunchFor(syncServiceRef, conversationId, undefined, info); // its own credentials and model, never a Claude account
   if (profile) return profile;
-  let pin: string | undefined, pinBy: "person" | "machine" = "person";
+  let pin: string | undefined, pinBy: "person" | "machine" | "task" = "person";
   if (conversationId && syncServiceRef) {
     const read = (await syncServiceRef.pinForResume(conversationId).catch(() => null)) ?? info ?? null;
     pin = read?.cc_account ?? undefined;
-    if (read?.cc_account_auto) pinBy = "machine";
+    pinBy = (read as { cc_pin_fixed?: boolean } | null)?.cc_pin_fixed ? "task" : read?.cc_account_auto ? "machine" : pinBy;
   }
   return launchAccountOf(conversationId, pin, log, { pinBy });
 }
@@ -33396,7 +33396,7 @@ async function main(): Promise<void> {
       // The same answer the tmux resume asks for (buildClaudeResumeCommand).
       const pin = await syncService.pinForResume(convId).catch(() => null);
       if (!pin) return { account: saved };
-      return { account: pin.cc_account ?? undefined, ...(pin.cc_account_auto ? { pinBy: "machine" as const } : {}) };
+      return { account: pin.cc_account ?? undefined, ...(pin.cc_pin_fixed ? { pinBy: "task" as const } : pin.cc_account_auto ? { pinBy: "machine" as const } : {}) };
     },
     mayResume: async (convId, sessionId, userInitiated) => !backendSwitchHeld(convId, sessionId) && resumeAllowed(sessionId, convId, userInitiated ? { userInitiated: true } : undefined),
     resumeCwd: async (convId, sessionId, cwd) => { const placed = await resolveResumeCwdOrRefuse({ recordedCwd: cwd, conversationId: convId }); return placed ? { cwd: placed } : { refused: await refuseResumeNoLocalCheckout(sessionId, convId, cwd) }; },

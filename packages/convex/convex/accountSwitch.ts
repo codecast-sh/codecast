@@ -2243,7 +2243,7 @@ export const pinForResume = mutation({
     device_id: v.string(),
     api_token: v.optional(v.string()),
   },
-  handler: async (ctx, args): Promise<{ cc_account: string | null; cc_account_auto: boolean } | null> => {
+  handler: async (ctx, args): Promise<{ cc_account: string | null; cc_account_auto: boolean; cc_pin_fixed?: boolean } | null> => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!userId) return null;
     const conv = await ctx.db.get(args.conversation_id);
@@ -2267,7 +2267,7 @@ export const pinForResume = mutation({
     }
     // A pin the machine chose (or one this answer rewrote) yields to an account
     // with room when its own is spent; a person's --account does not.
-    return { cc_account: pin ?? null, cc_account_auto: rewritten || conv.cc_account_auto === true };
+    return { cc_account: pin ?? null, cc_account_auto: rewritten || conv.cc_account_auto === true, ...(conv.cc_pin_fixed === true ? { cc_pin_fixed: true } : {}) };
   },
 });
 

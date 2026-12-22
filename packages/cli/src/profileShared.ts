@@ -70,9 +70,16 @@ export async function assertAccountShared(conversationId: string | undefined, ac
 }
 
 /** What `launchAccountPrefix` answers for a launch of `conversationId` on `account`, after the gate: the one way a launch resolves a saved Claude account. */
-export async function launchAccountOf(conversationId: string | undefined, account: string | undefined, warn?: (msg: string) => void, opts?: { pinBy?: "person" | "machine" }): Promise<{ prefix: string; account?: string }> {
+export async function launchAccountOf(conversationId: string | undefined, account: string | undefined, warn?: (msg: string) => void, opts?: { pinBy?: "person" | "machine" | "task" }): Promise<{ prefix: string; account?: string }> {
   await assertAccountShared(conversationId, account);
-  return (await import("./ccAccounts.js")).launchAccountPrefix(account, warn, opts);
+  const launch = (await import("./ccAccounts.js")).launchAccountPrefix(account, warn, { pinBy: opts?.pinBy === "task" ? "person" : opts?.pinBy });
+  // A trigger's pin is a choice about who pays: an account this machine cannot launch on stops the resume, which
+  // would otherwise land on the keychain login with an empty prefix.
+  if (opts?.pinBy === "task" && account && (!launch.prefix || launch.account !== account)) {
+    const { PIN_NEVER_FALLS_BACK } = await import("@codecast/shared/contracts/triggerAgent");
+    throw new Error(`Account "${account}" is signed out on this machine (sign in again: cast accounts signin ${account}). ${PIN_NEVER_FALLS_BACK}`);
+  }
+  return launch;
 }
 
 /** A preflight for a command that is about to stop a session (switch_claude_backend): why the pin the server holds for its conversation may not launch, or undefined. Reads the pin only when the conversation belongs to an extra server. */

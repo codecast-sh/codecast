@@ -141,6 +141,23 @@ export async function applyReactivate(ctx: TaskCtx, task: Doc<"agent_tasks">) {
   return true;
 }
 
+/** The pins a trigger's run carries on its own conversation row, for a spawned run only (an inject trigger has no
+ *  run of its own). Every later launch of the run reads its account and profile from that row: a person's reply,
+ *  a revived pane, limit recovery. `cc_pin_fixed` tells the account rules (resumePinFor, the switch and the model
+ *  room moves) that this pin is a choice about who pays and is never moved to an account with room. */
+export function runPinsOf(
+  task: Pick<Doc<"agent_tasks">, "cc_account" | "claude_profile" | "originating_conversation_id">,
+  conv: Pick<Doc<"conversations">, "cc_account" | "claude_profile" | "cc_pin_fixed" | "cc_account_auto">,
+): Record<string, unknown> {
+  if (task.originating_conversation_id || (!task.cc_account && !task.claude_profile)) return {};
+  const patch: Record<string, unknown> = {};
+  if (conv.cc_account !== task.cc_account) patch.cc_account = task.cc_account;
+  if (conv.claude_profile !== task.claude_profile) patch.claude_profile = task.claude_profile;
+  if (conv.cc_pin_fixed !== true) patch.cc_pin_fixed = true;
+  if (conv.cc_account_auto === true) patch.cc_account_auto = false;
+  return patch;
+}
+
 // Resolve a spawned run's conversation (session_id IS the uuid the daemon
 // assigned via `claude --session-id`) and stamp agent_task_id on it, so the run
 // stays attributable to its schedule forever — not just while it's the latest.
@@ -193,6 +210,7 @@ export async function stampRunConversation(
       patch.inbox_stashed_at = Date.now();
     }
   }
+  Object.assign(patch, runPinsOf(task, conv));
   if (Object.keys(patch).length > 0) {
     await ctx.db.patch(conv._id, patch);
     Object.assign(conv, patch);

@@ -2503,7 +2503,7 @@ export class SyncService {
    * continue on — then the server rewrites the row and answers with the
    * corrected pin. Falls back to the raw row read when the call fails, so an
    * old server or a blip never blocks a resume. */
-  async pinForResume(conversationId: string): Promise<{ cc_account: string | null; cc_account_auto?: boolean } | null> {
+  async pinForResume(conversationId: string): Promise<{ cc_account: string | null; cc_account_auto?: boolean; cc_pin_fixed?: boolean } | null> {
     if (!this.apiToken) return null;
     try {
       const res = await this.mutate("accountSwitch:pinForResume" as any, {
@@ -2514,7 +2514,7 @@ export class SyncService {
       // `cc_account_auto`: the machine chose this pin, so a launch may move off
       // it when its account is spent (chooseLaunchAccount). An old server omits it.
       return res && typeof res === "object"
-        ? { cc_account: (res as any).cc_account ?? null, ...((res as any).cc_account_auto === true ? { cc_account_auto: true } : {}) }
+        ? { cc_account: (res as any).cc_account ?? null, ...((res as any).cc_account_auto === true ? { cc_account_auto: true } : {}), ...((res as any).cc_pin_fixed === true ? { cc_pin_fixed: true } : {}) }
         : null;
     } catch {
       return null;

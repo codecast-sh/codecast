@@ -99,7 +99,7 @@ export async function pinModelLimitParks(
   for (const { conv, family } of opts.parks) {
     const held = conv.cc_account_model_pin as ModelPin | undefined;
     if (held && held.profile === conv.cc_account && held.at >= blockedAt(conv)) continue;
-    if (conv.cc_account && conv.cc_account_auto !== true) continue;
+    if (conv.cc_pin_fixed === true || (conv.cc_account && conv.cc_account_auto !== true)) continue;
     const ownerId = conv.owner_device_id ?? opts.primary.device_id;
     const device = opts.online.find((d) => d.device_id === ownerId) ?? (ownerId === opts.primary.device_id ? opts.primary : undefined);
     if (!device?.cc_accounts || runsPushedLogin(device)) continue;
