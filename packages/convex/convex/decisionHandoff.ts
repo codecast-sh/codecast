@@ -24,6 +24,7 @@
 // Party: whom the web's pass picker offers for a card from a workspace other
 // than the one the viewer has open. A card can be triaged from any workspace,
 // and only its own team's people can take it (passCore refuses the rest).
+import { emailFor, personNamer } from "./lib/personNaming";
 import { mutation, query } from "./functions";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
@@ -295,9 +296,10 @@ export async function handoffPartyCore(ctx: Ctx, userId: Id<"users">, decisionId
   if (!(await isTeamMember(ctx, userId, teamId))) return null;
   const org = await teamOrg(ctx, teamId);
   const people: HandoffPerson[] = [];
+  const viewer = { userId, sharesTeam: true }; // a member of the card's team (checked above)
   for (const u of org.users.values()) {
     if (u.is_bot) continue;
-    people.push({ _id: String(u._id), name: u.name ?? null, email: u.email ?? null, image: u.image ?? null, github_avatar_url: u.github_avatar_url ?? null, github_username: u.github_username ?? null });
+    people.push({ _id: String(u._id), name: u.name ?? null, email: emailFor(u, viewer), image: u.image ?? null, github_avatar_url: u.github_avatar_url ?? null, github_username: u.github_username ?? null });
   }
   const owner = (row.holder?.kind === "user" ? row.holder.id : userId) as Id<"users">;
   const escalate_to = (await escalationTargets(ctx, teamId, owner, userId, org)).map(String);
@@ -330,7 +332,7 @@ export const passForCli = mutation({
     const r = await passCore(ctx, auth.userId, args.decision_id, { kind: "user", id: String(named.people[0]) }, args.note);
     if ("error" in r) return r;
     const target = await ctx.db.get(named.people[0]);
-    return { ...r, short_id: row.short_id, to: { _id: named.people[0], name: target?.name ?? target?.email ?? null } };
+    return { ...r, short_id: row.short_id, to: { _id: named.people[0], name: target ? await personNamer(ctx, auth.userId).name(target) : null } };
   },
 });
 
@@ -343,8 +345,9 @@ export const escalateForCli = mutation({
     if ("error" in r) return r;
     const row = await findDecision(ctx, args.decision_id);
     const names = [];
+    const namer = personNamer(ctx, auth.userId);
     for (const role of r.roles ?? []) names.push(`@${role.handle}`);
-    for (const id of r.to) { const u = await ctx.db.get(id); names.push(u?.name ?? u?.email ?? "a teammate"); }
+    for (const id of r.to) { const u = await ctx.db.get(id); names.push(u ? await namer.name(u) : "a teammate"); }
     return { escalated: true, short_id: row?.short_id, to: names };
   },
 });
