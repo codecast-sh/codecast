@@ -7219,12 +7219,11 @@ async function executeRemoteCommand(
           // guarded and idempotent — and the owner==local case never reaches it.
           if (command === "kill_session") {
             const sessionIdHint = typeof parsedArgs?.session_id === "string" && parsedArgs.session_id ? parsedArgs.session_id : undefined;
+            await (await import("./accountStartHold.js")).killAccountStart(convId, parsedArgs.cause);
             const swept = await killLocalPanesForConversation(convId, sessionIdHint, "OWNER");
-            // The owner runs the real teardown, but the local delivery/resume
-            // caches are OURS and would otherwise survive the kill and suppress
-            // (or resurrect) the next message. Always clear them — and always say
-            // so: a silent swept-0 is indistinguishable from the command never
-            // arriving, which is how this path stayed invisible.
+            // The owner runs the real teardown, but the local delivery/resume caches are OURS and would otherwise survive the
+            // kill and suppress (or resurrect) the next message. Always clear them — and always say so: a silent swept-0 is
+            // indistinguishable from the command never arriving, which is how this path stayed invisible.
             await clearConversationDeliveryAndResumeState(convId, sessionIdHint, "OWNER");
             log(swept > 0
               ? `[OWNER] kill_session for ${String(convId).slice(0, 12)} swept ${swept} local pane(s) and cleared in-flight resume state before deferring to the owner`
@@ -7531,7 +7530,7 @@ async function executeRemoteCommand(
         break;
       }
       case "start_session": {
-        const parsed = commandArgs ? JSON.parse(commandArgs) : {};
+        const parsed = await (await import("./accountStartHold.js")).startArgs(commandId, commandArgs);
         const startSteps = stepTimer();
         // A hosted conversation runs in codecast's backend; no machine starts it.
         if (isHostedAgentType(parsed.agent_type)) {
@@ -7780,7 +7779,7 @@ async function executeRemoteCommand(
 
         // Before the old backend is torn down or a worktree made, so a refused start leaves both as they were.
         if ((error = await refuseMissingAgent(agentType, "start_session", conversationId))) break;
-        if ((error = (await import("./accountStartHold.js")).refuseAccountStart({ id: commandId, args: commandArgs }, conversationId, syncServiceRef, log))) break;
+        if ((error = (await import("./accountStartHold.js")).refuseAccountStart(commandId, parsed, conversationId, syncServiceRef, log))) break;
         const claudeProfile = agentType === "claude" ? await claudeProfileLaunchFor(syncServiceRef, conversationId, requestedClaudeProfile(parsed)) : null; // throws, backend untouched, when the profile is not here
         const codexLaunch = agentType === "codex" ? await import("./codexProfileLaunch.js") : null;
         const codexProfile = codexLaunch ? await codexLaunch.codexProfileLaunchFor(syncServiceRef, conversationId, codexLaunch.requestedCodexProfile(parsed)) : null; // the same for Codex
@@ -7806,7 +7805,6 @@ async function executeRemoteCommand(
             await clearConversationDeliveryAndResumeState(conversationId, undefined, "RECONFIG");
           }
         }
-
 
         let worktreeResult: WorktreeResult | null = null;
 
@@ -8038,6 +8036,7 @@ async function executeRemoteCommand(
             try {
               // A start replaces whatever host ran the conversation, on purpose.
               turnClaims().releaseConversation(conversationId);
+              (await import("./accountStartHold.js")).requireNotStopped(conversationId);
               await startClaudeSdkSession({
                 conversationId,
                 sessionId: assignedClaudeSessionId,
@@ -8089,14 +8088,14 @@ async function executeRemoteCommand(
         if (launchPrompt) cmdText += launchPrompt.fragment;
 
         try {
-          // Kill-before-create makes start_session idempotent: clicking the folder
-          // switcher repeatedly just keeps respawning into the latest cwd.
+          // Kill-before-create makes start_session idempotent: clicking the folder switcher repeatedly just keeps
+          // respawning into the latest cwd.
           if (conversationId) {
-            // Belt-and-suspenders: also kill an untracked tmux that happens to use
-            // this agent's deterministic name. The teardown above already handled
-            // the tracked backend, started-session registry, and delivery state.
+            // Belt-and-suspenders: also kill an untracked tmux that happens to use this agent's deterministic name. The
+            // teardown above already handled the tracked backend, started-session registry, and delivery state.
             try { await tmuxExec(["kill-session", "-t", tmuxSession]); } catch {}
           }
+          (await import("./accountStartHold.js")).requireNotStopped(conversationId);
           await tmuxExec(["new-session", "-d", ...TMUX_SIZE_ARGS, "-s", tmuxSession, "-c", cwd], { timeout: 5000 });
           // Tag the tmux so warm-restart can rebuild startedSessionTmux from `tmux ls`.
           if (conversationId) {
@@ -8105,11 +8104,9 @@ async function executeRemoteCommand(
           await setTmuxSessionOption(tmuxSession, "@codecast_agent_type", agentType).catch(() => {});
           await setTmuxSessionOption(tmuxSession, "@codecast_project_path", cwd).catch(() => {});
           if (agentType === "claude") {
-            // The OAuth refresh gate: this pane holds the machine's active
-            // credential unless it was pinned to a dormant profile's store. The
-            // stamp carries the same account name accountSourcePrefix exports as
-            // CODECAST_CC_ACCOUNT, so the gate survives a daemon restart even for
-            // panes started by an older build (ct-49526).
+            // The OAuth refresh gate: this pane holds the machine's active credential unless it was pinned to a dormant
+            // profile's store. The stamp carries the same account name accountSourcePrefix exports as CODECAST_CC_ACCOUNT,
+            // so the gate survives a daemon restart even for panes started by an older build (ct-49526).
             if (launchedAccount) {
               await setTmuxSessionOption(tmuxSession, "@codecast_cc_account", launchedAccount).catch(() => {});
             }
@@ -8546,6 +8543,7 @@ async function executeRemoteCommand(
         // A kill wins over a backend switch in progress: the switch stops without starting the other
         // side, and the kill waits for it to let go so a resume behind this kill (a Restart) can run.
         await cancelBackendSwitch(conversationId, sessionIdHint);
+        if ((error = await (await import("./accountStartHold.js")).killAccountStart(conversationId, parsed.cause))) break;
         const switchKill = parsed.switch_agent === true || pendingAgentSwitches.has(conversationId);
         const killed = switchKill
           ? await killConversationBackendsForAgentSwitch(conversationId, sessionIdHint)
@@ -10415,6 +10413,8 @@ async function executeRemoteCommand(
   } catch (err) {
     error = err instanceof Error ? err.message : String(err);
   }
+
+  if (command === "start_session" && result && !error) (await import("./accountStartHold.js")).recordAccountStart(JSON.parse(commandArgs || "{}").conversation_id, null); // up: a saved start is spent
 
   // The outcome, beside the "Executing command" line. Bodies are logged only
   // for session lifecycle commands: other results can carry tokens.

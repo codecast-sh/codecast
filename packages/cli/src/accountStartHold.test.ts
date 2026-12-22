@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import * as path from "node:path";
-import { recordAccountStart, refusedStart } from "./accountStartHold.js";
+import { carriedStart, recordAccountStart, refusedStart } from "./accountStartHold.js";
 import { accountSourcePrefix, startAccountProblem, writeAccountToken } from "./ccAccounts.js";
 import { codecastPath } from "./codecastDir.js";
 import { isolatedStartOf, isolatedWorktree, recordIsolatedStart } from "./isolatedStart.js";
@@ -38,13 +38,16 @@ const spawnArgs = (account: string, more: object = {}) => ({
   cc_account: account, cc_account_required: true, ...more,
 });
 
-async function daemon(opts: { live?: object; worktree?: () => object | Promise<object> } = {}) {
+async function daemon(opts: { live?: object; worktree?: () => object | Promise<object>; pane?: () => Promise<void>; sdk?: boolean; elsewhere?: boolean } = {}) {
   const typed: string[] = [];
   const panes: string[] = [];
   const errors: string[] = [];
   const reports: Array<{ id: string; error?: string }> = [];
   const claims: string[] = [];
   const cleared: string[] = [];
+  const hosts: string[] = [];
+  /** The teardowns a kill ran, each with the panes open by then. */
+  const kills: string[][] = [];
   const results: Record<string, unknown> = {};
   const cut = await cutDaemon([
     "startFreshSessionForDelivery", "launchBlankAgentPane", "blankLaunchAccount", "executeCommandBatch", "executeRemoteCommand",
@@ -53,15 +56,18 @@ async function daemon(opts: { live?: object; worktree?: () => object | Promise<o
   ], {
     processedCommandIds: new Set(), processedPollCommandIds: new Set(), DETACHED_COMMANDS: new Set(), OUTCOME_LOGGED_COMMANDS: new Set(),
     primedClaims: new Map(), pendingAgentSwitches: new Map(), pendingSessionStarts: new Map(), startedSessionTmux: new Map(),
-    CONFIG_DIR: codecastPath("."), TMUX_SIZE_ARGS: [], activeConfig: null, claudeSdkBackend: null,
+    CONFIG_DIR: codecastPath("."), TMUX_SIZE_ARGS: [], activeConfig: null,
+    claudeSdkBackend: opts.sdk ? { owns: () => hosts.length > 0, stop: async () => {} } : null, sdkBackendRefusal: async () => null,
+    turnClaims: () => ({ releaseConversation: () => {} }), startClaudeSdkSession: async ({ cwd }: { cwd: string }) => { hosts.push(cwd); },
+    ownedByAnotherDevice: () => opts.elsewhere === true, deviceId: () => "device-1", killLocalPanesForConversation: async () => 0, discardPrimedClaim: () => {},
     log: () => {}, logDelivery: () => {}, logConvexFailure: () => {}, commandLogContext: () => "", dropClaim: () => {}, holdClaim: () => {},
     cloudAgents: { start: async () => null, forConversation: () => null }, refuseMissingAgent: async () => undefined, stableLaunchOptions: () => null,
     launchScopeRefusal: () => null, claudeProfileLaunchFor: async () => null, hasTmux: () => true, isRemoteDevice: () => false,
     teardownConversationBackendsLive: async () => ({}), replyStreamFragment: async () => "", waitingLaunchPrompt: async () => null,
-    markLaunched: () => {}, disclaimPrefix: () => "", chooseClaudeBackend: () => "tmux", ensureStableHookForLaunch: () => {},
+    markLaunched: () => {}, disclaimPrefix: () => "", chooseClaudeBackend: () => (opts.sdk ? "sdk" : "tmux"), ensureStableHookForLaunch: () => {},
     setTmuxSessionOption: async () => {}, stampCodexPaneAccount: async () => {}, touchHostActivity: () => {}, discoverAndLinkSession: async () => {},
     USER_RESUME: {}, STARTED_SESSION_BOOT_WINDOW_MS: 120_000, mayReconstituteResumeTranscript: () => true, claudeProfileProblem: async () => undefined, folderFetchFailures: { forgetConversation: () => {} },
-    backendSwitchHeld: () => false, cancelBackendSwitch: async () => {}, killConversationBackends: async () => ({ result: "killed" }),
+    backendSwitchHeld: () => false, cancelBackendSwitch: async () => {}, killConversationBackends: async () => { kills.push([...panes]); return { result: "killed" }; },
     resumeInFlight: new Map(), conversationResumeFailures: new Map(), restartingSessionIds: new Map(), resumeFatalReasons: new Map(),
     CONVERSATION_RESUME_MAX_FAILURES: 3, CONVERSATION_RESUME_COOLDOWN_MS: 60_000, readTitleCache: () => ({}),
     resumeOrRepair: async (_: string, resume: () => Promise<boolean>, repair: () => Promise<boolean>) => ((await resume()) || (await repair()) ? "resumed" : null),
@@ -79,39 +85,45 @@ async function daemon(opts: { live?: object; worktree?: () => object | Promise<o
     // The command was reported when it was refused, so the server grants it to nobody again.
     requestCommandClaim: async (_site: string, _token: string, id: string) => { claims.push(id); return { claimed: false, reason: "already_executed" }; },
     postCommandResult: async (_site: string, _token: string, id: string, result?: string, error?: string) => { reports.push({ id, error }); results[id] = result && JSON.parse(result); },
-    createWorktree: async (_root: string, name: string) => {
-      const made = (await opts.worktree?.()) ?? { worktreeName: name, worktreeBranch: name, worktreePath: path.join(repo, ".worktrees", name), portIndex: 7 };
+    createWorktree: async (root: string, name: string) => {
+      const made = (await opts.worktree?.()) ?? { worktreeName: name, worktreeBranch: name, worktreePath: path.join(root, ".worktrees", name), portIndex: 7 };
       if ("worktreePath" in made) mkdirSync(made.worktreePath as string, { recursive: true });
       return made;
     },
-    tmuxExec: async (args: string[]) => { if (args[0] === "new-session") panes.push(args[args.indexOf("-c") + 1]); return ""; },
+    tmuxExec: async (args: string[]) => {
+      if (args[0] !== "new-session") return "";
+      await opts.pane?.();
+      panes.push(args[args.indexOf("-c") + 1]);
+      return "";
+    },
     typeIntoPane: async (_: string, text: string) => { typed.push(text); },
     syncServiceRef: {
       setSessionError: async (_: string, error: string) => { errors.push(error); },
       // Both reads of the conversation's account fail: a launch that asks the server runs on the default login.
       getProjectInfo: async () => { throw new Error("offline"); },
       pinForResume: async () => { throw new Error("offline"); },
+      getConversationOwnerInfo: async () => ({ ownerDeviceId: "device-2" }),
       claimConversationForStart: async () => ({ won: true }),
       claimSession: async () => {}, registerManagedSession: async () => {},
     },
   });
+  const batch = async (cmds: Array<{ id: string; command: string; args: string }>) => {
+    for (const cmd of cmds) cut.primedClaims.set(cmd.id, Promise.resolve({ claimed: true }));
+    await cut.executeCommandBatch(cmds, { convex_url: "https://x.convex.cloud", auth_token: "t" }, "TEST");
+  };
   return {
-    typed, panes, errors, reports, claims, cleared, results, restarting: cut.restartingSessionIds as Map<string, number>,
+    typed, panes, hosts, errors, reports, claims, cleared, kills, results, restarting: cut.restartingSessionIds as Map<string, number>,
     deliver: () => cut.startFreshSessionForDelivery(conv) as Promise<{ tmuxSession: string; worktreePath?: string } | null>,
-    start: async (id: string, args: object) => {
-      cut.primedClaims.set(id, Promise.resolve({ claimed: true }));
-      await cut.executeCommandBatch([{ id, command: "start_session", args: JSON.stringify(args) }], { convex_url: "https://x.convex.cloud", auth_token: "t" }, "TEST");
-    },
+    start: (id: string, args: object) => batch([{ id, command: "start_session", args: JSON.stringify(args) }]),
+    kill: (id: string, cause: string) => batch([{ id, command: "kill_session", args: JSON.stringify({ conversation_id: conv, session_id: SESSION, cause }) }]),
     blank: () => cut.launchBlankAgentPane({ conversationId: conv, agentType: "claude", cwd: repo, config: null }) as Promise<unknown>,
     /** The commands a Restart or a resume of the conversation sends (conversations.ts enqueueKillAndResume, daemonCommandUtils.ts). */
-    resume: async (id: string, more: object = {}, kill = true) => {
+    resume: async (id: string, more: object = {}, kill = true, cause = "restart") => {
       const target = { conversation_id: conv, session_id: SESSION };
-      const cmds = [
-        ...(kill ? [{ id: `${id}-kill`, command: "kill_session", args: JSON.stringify({ ...target, cause: "restart" }) }] : []),
+      await batch([
+        ...(kill ? [{ id: `${id}-kill`, command: "kill_session", args: JSON.stringify({ ...target, cause }) }] : []),
         { id, command: "resume_session", args: JSON.stringify({ ...target, project_path: repo, agent_type: "claude_code", ...more }) },
-      ];
-      for (const cmd of cmds) cut.primedClaims.set(cmd.id, Promise.resolve({ claimed: true }));
-      await cut.executeCommandBatch(cmds, { convex_url: "https://x.convex.cloud", auth_token: "t" }, "TEST");
+      ]);
     },
   };
 }
@@ -248,11 +260,12 @@ describe("the first message of a spawn refused for its account", () => {
   });
 });
 
+const isolated = () => spawnArgs("late", {
+  isolated: true, worktree_name: "fix-login", model: "opus", effort: "high",
+  definition: { name: "reviewer", description: "Reviews", system_prompt: "Review only.", disallowed_tools: ["Bash", "Write"] },
+});
+
 describe("a restart of a spawn refused for its account", () => {
-  const isolated = () => spawnArgs("late", {
-    isolated: true, worktree_name: "fix-login", model: "opus",
-    definition: { name: "reviewer", description: "Reviews", system_prompt: "Review only.", disallowed_tools: ["Bash", "Write"] },
-  });
   const routes: Array<[string, object, boolean]> = [
     ["Restart and cast restart", {}, true],
     ["cast restart --repair", { force_reconstitute: true }, true],
@@ -301,6 +314,156 @@ describe("a restart of a spawn refused for its account", () => {
   });
 });
 
+describe("a switch of a spawn refused for its account", () => {
+  const other = () => {
+    const folder = path.join(codecastPath("."), "other");
+    mkdirSync(folder, { recursive: true });
+    execFileSync("git", ["init", "-q", folder]);
+    return folder;
+  };
+  const target = () => ({ conversation_id: conv, agent_type: "claude" });
+  // What each switch sends (conversations.ts reconfigureSession and switchSessionProject): nothing of how it was spawned.
+  const switches: Array<[string, (d: Awaited<ReturnType<typeof daemon>>) => Promise<string>, RegExp]> = [
+    ["a model change", async (d) => {
+      await d.start("cmd-2", { ...target(), session_id: SESSION, project_path: repo, model: "sonnet" });
+      return repo;
+    }, /--model '?sonnet/],
+    ["a project switch", async (d) => {
+      const folder = other();
+      await d.kill("cmd-2-kill", "switch_project");
+      await d.start("cmd-2", { ...target(), project_path: folder });
+      return folder;
+    }, /--model '?opus/],
+  ];
+
+  for (const [name, run, model] of switches) {
+    for (const signedIn of [false, true]) {
+      test(`${name}, ${signedIn ? "once" : "before"} it is signed in: keeps its worktree, definition and effort`, async () => {
+        const d = await daemon();
+        await d.start("cmd-1", isolated());
+        if (signedIn) signIn("late");
+        const folder = await run(d);
+        expect(d.reports.at(-1)).toEqual({ id: "cmd-2", error: undefined });
+        expect(d.panes).toEqual([path.join(folder, ".worktrees", "fix-login")]);
+        expect(d.typed[0]).toMatch(model);
+        expect(d.typed[0]).toContain("--effort high");
+        expect(d.typed[0]).toContain("'--disallowedTools' 'Bash' 'Write'");
+        expect(refusedStart(conv)).toBeNull();
+      });
+    }
+  }
+
+  test("leaves the saved start when the new one does not come up", async () => {
+    let full = true;
+    const d = await daemon({ worktree: () => (full ? { error: "no space" } : { worktreeName: "w", worktreeBranch: "w", worktreePath: path.join(repo, "w"), portIndex: 1 }) });
+    await d.start("cmd-1", isolated());
+    await d.start("cmd-2", { ...target(), project_path: repo, model: "sonnet" });
+    expect(d.reports.at(-1)?.error).toContain("could not make worktree fix-login");
+    expect(d.panes).toEqual([]);
+    expect(refusedStart(conv)?.id).toBe("cmd-1");
+    full = false;
+    signIn("late");
+    await d.deliver();
+    expect(d.panes).toEqual([path.join(repo, "w")]);
+  });
+
+  test("saves the whole start again when the new one is refused for an account too", async () => {
+    const d = await daemon();
+    await d.start("cmd-1", isolated());
+    await d.start("cmd-2", spawnArgs("later", { model: "sonnet" }));
+    expect(refusedStart(conv)?.id).toBe("cmd-2");
+    expect(JSON.parse(refusedStart(conv)!.args)).toEqual({ ...isolated(), cc_account: "later", model: "sonnet" });
+  });
+
+  test("to another agent carries no model or effort", async () => {
+    const d = await daemon();
+    await d.start("cmd-1", isolated());
+    const { isolated: own, worktree_name, definition } = isolated() as Record<string, unknown>;
+    const start = { conversation_id: conv, agent_type: "codex", project_path: repo };
+    expect(carriedStart(JSON.stringify(start))).toEqual({ ...start, isolated: own, worktree_name, definition });
+    expect(d.panes).toEqual([]);
+  });
+});
+
+describe("while the saved start is running again", () => {
+  /** A held spawn whose replay waits inside createWorktree, or as its pane opens, until `go`. */
+  const replaying = async (at: "worktree" | "pane" = "worktree", sdk = false) => {
+    const reached = Promise.withResolvers<void>();
+    const go = Promise.withResolvers<void>();
+    let first = true;
+    const wait = async () => {
+      if (!first) return;
+      first = false;
+      reached.resolve();
+      await go.promise;
+    };
+    const d = await daemon(at === "pane" ? { pane: wait } : { sdk, worktree: async () => {
+      await wait();
+      return { worktreeName: "w", worktreeBranch: "w", worktreePath: path.join(repo, "w"), portIndex: 1 };
+    } });
+    await d.start("cmd-1", isolated());
+    signIn("late");
+    const delivery = d.deliver().then((entry) => ({ entry, err: null }), (err) => ({ entry: null, err }));
+    await reached.promise;
+    return { d, go: go.resolve, delivery };
+  };
+
+  for (const sdk of [false, true]) test(`a kill stops it before its ${sdk ? "Agent SDK host" : "pane"} opens, and keeps the saved start`, async () => {
+    const { d, go, delivery } = await replaying("worktree", sdk);
+    const kill = d.kill("cmd-2", "killSession");
+    await Bun.sleep(20);
+    expect(d.reports.map((r) => r.id)).toEqual(["cmd-1"]); // nothing is said to be killed while it may still open
+    go();
+    await kill;
+    expect((await delivery).err).toBeInstanceOf(BlankStartHoldError);
+    expect([...d.panes, ...d.hosts]).toEqual([]);
+    expect(d.reports.at(-1)).toEqual({ id: "cmd-2", error: undefined });
+    expect(refusedStart(conv)?.id).toBe("cmd-1");
+  });
+
+  test("a kill that comes as its pane opens tears that pane down", async () => {
+    const { d, go, delivery } = await replaying("pane");
+    const kill = d.kill("cmd-2", "killSession");
+    await Bun.sleep(20);
+    expect(d.kills).toEqual([]);
+    go();
+    await Promise.all([kill, delivery]);
+    expect(d.kills).toEqual([[path.join(repo, ".worktrees", "fix-login")]]);
+  });
+
+  for (const [route, more, kill, cause] of [["Restart", {}, true, "restart"], ["cast restart --repair", { force_reconstitute: true }, true, "repair"], ["cast resume", {}, false, ""]] as const) {
+    test(`${route} says the session is already starting, and leaves it to`, async () => {
+      const { d, go, delivery } = await replaying();
+      await d.resume("cmd-2", more, kill, cause);
+      expect(d.reports.at(-1)).toEqual({ id: "cmd-2", error: "the session is already starting" });
+      expect(d.kills).toEqual([]);
+      go();
+      expect((await delivery).entry?.worktreePath).toBe(path.join(repo, "w"));
+      expect(d.panes).toEqual([path.join(repo, "w")]);
+    });
+  }
+
+  test("a switch takes its place", async () => {
+    const { d, go, delivery } = await replaying();
+    const start = d.start("cmd-2", { conversation_id: conv, agent_type: "claude", project_path: repo, model: "sonnet" });
+    await Bun.sleep(20);
+    go();
+    await Promise.all([start, delivery]);
+    expect(d.panes).toEqual([path.join(repo, "w")]);
+    expect(d.typed).toEqual([expect.stringMatching(/--model '?sonnet/)]);
+    expect(refusedStart(conv)).toBeNull();
+  });
+
+  test("deleting the session stops it and forgets the saved start", async () => {
+    const { d, go, delivery } = await replaying();
+    const kill = d.kill("cmd-2", "delete");
+    go();
+    await Promise.all([kill, delivery]);
+    expect(d.panes).toEqual([]);
+    expect(refusedStart(conv)).toBeNull();
+  });
+});
+
 describe("the saved start", () => {
   const file = () => codecastPath("refused-account-starts.json");
   const saved = () => JSON.parse(readFileSync(file(), "utf8"));
@@ -323,6 +486,32 @@ describe("the saved start", () => {
     recordAccountStart(old, null);
     expect(Object.keys(saved())).not.toContain(old);
     expect(saved()[conv].id).toBe("cmd-1");
+  });
+
+  test("is removed with its session when another machine owns it by then", async () => {
+    const d = await daemon({ elsewhere: true });
+    await d.start("cmd-1", isolated());
+    await d.kill("cmd-2", "delete");
+    expect(d.kills).toEqual([]);
+    expect(refusedStart(conv)).toBeNull();
+  });
+
+  test("is cleared once a start on the Agent SDK is up", async () => {
+    const d = await daemon({ sdk: true });
+    await d.start("cmd-1", isolated());
+    await d.start("cmd-2", { conversation_id: conv, agent_type: "claude", project_path: repo });
+    expect(d.hosts).toEqual([path.join(repo, ".worktrees", "fix-login")]);
+    expect(refusedStart(conv)).toBeNull();
+  });
+
+  test("is removed with its session, and kept through any other kill", async () => {
+    const d = await daemon();
+    await d.start("cmd-1", isolated());
+    await d.kill("cmd-2", "killSession");
+    expect(saved()[conv].id).toBe("cmd-1");
+    await d.kill("cmd-3", "delete");
+    expect(readFileSync(file(), "utf8")).not.toContain(conv);
+    expect(refusedStart(conv)).toBeNull();
   });
 
   test("is forgotten when a blank pane of the conversation opens", async () => {
