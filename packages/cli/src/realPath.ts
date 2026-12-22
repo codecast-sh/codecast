@@ -4,26 +4,47 @@ import * as path from "path";
 type Call = { op: "stat" | "lstat" | "readlink" | "realpath"; at: string };
 
 /**
+ * An existing path with every link in it followed, one part at a time as the
+ * system does: a `..` in a link's text goes up from where the parts before it
+ * lead, so taking it out by name first would name another folder.
+ */
+function* withoutLinks(p: string): Generator<Call, string, any> {
+  const parts = p.split(path.sep);
+  let at: string = path.sep;
+  while (parts.length) {
+    const part = parts.shift()!;
+    if (!part || part === ".") continue;
+    if (part === "..") { at = path.dirname(at); continue; }
+    const next = path.join(at, part);
+    const entry: fs.Stats = yield { op: "lstat", at: next };
+    if (!entry.isSymbolicLink()) { at = next; continue; }
+    const to: string = yield { op: "readlink", at: next };
+    if (path.isAbsolute(to)) at = path.sep;
+    parts.unshift(...to.split(path.sep));
+  }
+  return at;
+}
+
+/**
  * Where an existing path really leads. Bun's realpath opens the folder it
  * resolves, and on a Mac that open never returns for an automount root such as
  * /home (Bun 1.4.4 and 1.4.5; stat, lstat and readlink answer at once). It is
  * the folder every Linux session path leads to: it froze the daemon on
  * 2026-12-08 and hung `cast spawn -C /home/...` for 38 minutes on 2026-12-22.
- * So on a Mac a mount root (its device is not its parent's) is resolved through
- * its links and its parent, and everything else by realpath, which also gives
- * the name its case on disk.
+ * So on a Mac a path that leads to a mount root (its device is not its
+ * parent's) is named by following its links, and every other one by realpath,
+ * which also gives the name its case on disk.
  */
 function* realPathSteps(p: string): Generator<Call, string, any> {
-  const parent = path.dirname(p);
-  if (process.platform !== "darwin" || parent === p) return yield { op: "realpath", at: p };
+  if (process.platform !== "darwin") return yield { op: "realpath", at: p };
+  // First, so a path that is missing or loops fails here and the walk below ends.
   const self: fs.Stats = yield { op: "stat", at: p };
+  const place = yield* withoutLinks(p);
+  const parent = path.dirname(place);
+  if (parent === place) return place;
   const up: fs.Stats = yield { op: "stat", at: parent };
   if (self.dev === up.dev) return yield { op: "realpath", at: p };
-  const link: fs.Stats = yield { op: "lstat", at: p };
-  const realParent = yield* realPathSteps(parent);
-  if (!link.isSymbolicLink()) return path.join(realParent, path.basename(p));
-  const to: string = yield { op: "readlink", at: p };
-  return yield* realPathSteps(path.resolve(realParent, to));
+  return path.join(yield* realPathSteps(parent), path.basename(place));
 }
 
 /** Something is at `p` (a dangling link counts), or nobody can tell. */

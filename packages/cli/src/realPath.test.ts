@@ -10,23 +10,38 @@ setDefaultTimeout(30_000);
 const onMac = process.platform === "darwin";
 const enoent = (p: string) => Object.assign(new Error(`ENOENT: ${p}`), { code: "ENOENT" });
 
-test("a Linux path on a Mac resolves through the automounted /home without calling realpath on it", () => {
+/** A Mac's file calls over `tree`: a path is a folder on a device, or a link's text. `realpath` holds what the system answers; any other path given to it fails the test. */
+function mac(tree: Record<string, number | string>, realpath: Record<string, string>): RealPathIo {
+  const at = (p: string) => { if (!(p in tree)) throw enoent(p); return tree[p]!; };
+  const leads: Record<string, string> = { "/home": "/System/Volumes/Data/home", "/vault/d": "/vol/dir", "/vault/L": "/vol/notes", "/vault/M": "/vol" };
+  return {
+    stat: (p) => ({ dev: at(leads[p] ?? p) }) as fs.Stats,
+    lstat: (p) => { const v = at(p); return { dev: typeof v === "number" ? v : 1, isSymbolicLink: () => typeof v === "string" } as fs.Stats; },
+    readlink: (p) => at(p) as string,
+    realpath: (p) => { if (p in realpath) return realpath[p]!; at(p); throw new Error(`realpath(${p}) hangs or was not expected`); },
+  };
+}
+
+function onMacIo<T>(run: () => T): T {
   const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
   Object.defineProperty(process, "platform", { ...platform, value: "darwin" });
-  try {
-    // /home links to the automount root /System/Volumes/Data/home, a device of its own; realpath of either never returns.
-    const devices: Record<string, number> = { "/": 1, "/home": 7, "/System/Volumes/Data/home": 7, "/System/Volumes/Data": 1, "/System/Volumes": 1, "/System": 1 };
-    const stat = (p: string) => { if (!(p in devices)) throw enoent(p); return { dev: devices[p], isSymbolicLink: () => p === "/home" } as fs.Stats; };
-    const io: RealPathIo = {
-      stat,
-      lstat: stat,
-      readlink: () => "/System/Volumes/Data/home",
-      realpath: (p) => { if (devices[p] === 7) throw new Error(`realpath(${p}) hangs on a Mac`); if (!(p in devices)) throw enoent(p); return p; },
-    };
-    expect(deepestRealPathSync("/home/ubuntu/work/app", io)).toBe("/System/Volumes/Data/home/ubuntu/work/app");
-  } finally {
-    Object.defineProperty(process, "platform", platform);
-  }
+  try { return run(); } finally { Object.defineProperty(process, "platform", platform); }
+}
+
+test("a Linux path on a Mac resolves through the automounted /home without calling realpath on it", () => {
+  // /home links to the automount root /System/Volumes/Data/home, a device of its own; realpath of either never returns.
+  const io = mac({ "/": 1, "/home": "/System/Volumes/Data/home", "/System": 1, "/System/Volumes": 1, "/System/Volumes/Data": 1, "/System/Volumes/Data/home": 7 }, { "/System/Volumes/Data": "/System/Volumes/Data" });
+  expect(onMacIo(() => deepestRealPathSync("/home/ubuntu/work/app", io))).toBe("/System/Volumes/Data/home/ubuntu/work/app");
+});
+
+test("a link whose text goes through another link and then .. leads where the system takes it, on another volume too", () => {
+  // /vault/d leads to /vol/dir on a second volume, so d/.. is /vol, never /vault.
+  const io = mac(
+    { "/": 1, "/vault": 1, "/vault/notes": 1, "/vault/d": "/vol/dir", "/vault/L": "d/../notes", "/vault/M": "d/..", "/vol": 9, "/vol/dir": 9, "/vol/notes": 9 },
+    { "/vault/L": "/vol/notes", "/vault": "/vault", "/": "/" },
+  );
+  expect(onMacIo(() => deepestRealPathSync("/vault/L/evil.md", io))).toBe("/vol/notes/evil.md");
+  expect(onMacIo(() => deepestRealPathSync("/vault/M/evil.md", io))).toBe("/vol/evil.md");
 });
 
 test.skipIf(!onMac)("on a real Mac, both forms answer for /home and a spawn's folder check finishes", () => {
