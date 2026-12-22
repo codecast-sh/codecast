@@ -194,6 +194,18 @@ export function registerFlowStations(flow: Command, deps: FlowDeps): Command {
       if (!r.ok) process.exit(1);
     });
 
+  // What a station's own script is waiting on, for the run's page (scripts/flow-check.sh). It returns once the line is
+  // posted: one landing after the station ended would show it running again.
+  flow
+    .command("waiting <line>", { hidden: true })
+    .description("Say on a running station what it waits on")
+    .requiredOption("--run <id>", "The run")
+    .requiredOption("--node <id>", "The station's id in the run")
+    .option("--at <id>", "The fan-out the station is a branch of, where the run stands (default: the station)")
+    .action(async (line: string, opts: { run: string; node: string; at?: string }) => {
+      await deps.cliPost("/cli/workflow-runs/progress", { run_id: opts.run, current_node_id: opts.at ?? opts.node, node_id: opts.node, node_status: "running", result_preview: line }, { throwOnError: true });
+    });
+
   // The change flow's Verdicts station (workflow/changeVerdicts.ts): where a round's CI and review send the run.
   flow
     .command("verdicts")

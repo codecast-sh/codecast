@@ -13,6 +13,7 @@ import { isolateCodecastDir, type IsolatedCodecastDir } from "./test-helpers/cod
 import { machineMemoryProbe, recordPeak, type MachineMemory, type Peak } from "./watcherMemory.js";
 import { CheckFailure, summarize } from "./checkOutcome.js";
 import { evalCondition } from "./workflow/condition.js";
+import { liveWords } from "./checkCapacity.js";
 import { capacityFor, checkProject, COLD_BUILDS_ENV, listQueue, listWatchers, makeRoom, readWatchState, watchDir, watcherIdentity, writeWatchState, type WatchState } from "./check.js";
 
 const GB = 2 ** 30;
@@ -216,4 +217,19 @@ describe("the refusal is the machine's, never the change's", () => {
     expect(summarize([{ project: "web", errors: 0 }]).exit).toBe(0);
     expect(summarize([{ project: "web", errors: 2 }]).exit).toBe(1);
   });
+});
+
+test("a full queue says who holds the watchers: passes someone asked for, idle ones, and those idle past the recent-ask time", () => {
+  const now = 100 * 60_000;
+  const at = (min: number) => now - min * 60_000;
+  const words = liveWords([
+    { root: "/a", startedAt: at(90), askedAt: at(0), inProgress: true },
+    { root: "/a", startedAt: at(90), askedAt: at(5), inProgress: false },
+    { root: "/b", startedAt: at(90), askedAt: at(40), inProgress: false },
+    // Never asked since it started: its start is the last sign anyone wanted it.
+    { root: "/b", startedAt: at(20), inProgress: false },
+    // Still building, though its asker left: the machine is busy, not idle.
+    { root: "/b", startedAt: at(90), askedAt: at(8), inProgress: true },
+  ], now);
+  expect(words).toBe("5 live watchers in 2 trees: 1 mid-pass for an ask, 1 mid-pass with nobody waiting, 3 idle (2 not asked in 15 min)");
 });
