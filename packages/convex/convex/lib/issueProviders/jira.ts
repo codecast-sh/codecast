@@ -22,6 +22,10 @@
 //    JQL dates are in the searching user's time zone, so the window is written as
 //    minutes back from now (`updated >= "-90m"`), which no time zone moves.
 //
+//  - Ids are a site's own: every project, issue and comment id we store carries the site
+//    (`acme.atlassian.net:10001`, jiraMapping.ts), and `bare` takes it off before a call.
+//  - A credential Jira no longer knows can read as an empty answer, so every pull begins by asking who it is.
+//
 // Jira Data Center speaks REST v2 with a personal access token and wiki markup.
 // Its webhooks carry no signature in the public documentation, which refuses
 // them here, so only Cloud is built; the transport and the mapping are the seam.
@@ -33,16 +37,20 @@ import { scrubEndpoint, scrubbingErrors } from "../issueEndpoint";
 import { OutboundUrlError } from "../outboundUrlGuard";
 import { MAX_PUSH_RETRIES, retryDelay } from "../pushRetry";
 import { diffAgainstTask, type NormalizedComment, type NormalizedIssue } from "../issueMapping";
+import { adfLoss } from "./adfLoss";
 import * as api from "./jiraApi";
 import { markdownToAdf } from "./markdownToAdf";
 import {
   JIRA_FIELDS,
+  bareId,
   canonicalDescription,
   canonicalLabels,
   canonicalTitle,
   normalizeJiraComment,
   normalizeJiraIssue,
   pickTransition,
+  scopedId,
+  siteKey,
 } from "./jiraMapping";
 import type { IssueProviderAdapter, ProviderConn } from "./types";
 
@@ -50,17 +58,30 @@ const MINUTE = 60_000;
 /** The signature header's method: the only one Jira documents, and the only one trusted. */
 const SIGNATURE_METHOD = "sha256";
 
-/** An issue and every comment on it, from a read of the issue (its embedded comment page, and the rest when it was cut). */
+/** The site a connection is for, as the ids we store name it. */
+const siteOf = (conn: ProviderConn): string => siteKey(conn.endpoint?.base_url);
+/** The id Jira knows, from one we stored; refused when it is another site's. */
+const bare = (conn: ProviderConn, id: string): string => bareId(siteOf(conn), id);
+
+const MAX_COMMENT_PAGES = 20;
+
+/**
+ * An issue and every comment on it, from a read of the issue. A search embeds at most a page of comments and
+ * does not say which ones, so when the embedded list is not the whole of it the comments are listed from the
+ * first, in order, rather than carried on from where an unknown page stopped.
+ */
 export async function withComments(conn: ProviderConn, raw: any, now: number = Date.now()): Promise<{ issue: NormalizedIssue; comments: NormalizedComment[] }> {
   const issue = normalizeJiraIssue(raw, { now, site: conn.endpoint?.base_url });
   const embedded = raw?.fields?.comment;
-  const rows: any[] = Array.isArray(embedded?.comments) ? [...embedded.comments] : [];
+  let rows: any[] = Array.isArray(embedded?.comments) ? [...embedded.comments] : [];
   const total = Number(embedded?.total);
-  // The embedded page can be cut short: read on from where it stopped, a bounded number of pages.
-  for (let pages = 0; Number.isFinite(total) && rows.length < total && pages < 20; pages++) {
-    const more = await api.listComments(conn, issue.id, rows.length);
-    if (!Array.isArray(more?.comments) || more.comments.length === 0) break;
-    rows.push(...more.comments);
+  if (Number.isFinite(total) && rows.length < total) {
+    rows = [];
+    for (let pages = 0; rows.length < total && pages < MAX_COMMENT_PAGES; pages++) {
+      const more = await api.listComments(conn, String(raw.id), rows.length);
+      if (!Array.isArray(more?.comments) || more.comments.length === 0) break;
+      rows.push(...more.comments);
+    }
   }
   return { issue, comments: rows.map((c) => normalizeJiraComment(c, issue.id, { now })) };
 }
@@ -87,8 +108,8 @@ async function accountFor(conn: ProviderConn, issueId: string, emails: string[])
  * note for the task when nothing was moved, and undefined when it was or
  * there was nothing to do.
  */
-async function moveStatus(conn: ProviderConn, issueId: string, wanted: string, statusName: string | undefined): Promise<{ moved: boolean; note?: string }> {
-  const now = await api.getIssue(conn, issueId, ["status", "resolution"]);
+async function moveStatus(conn: ProviderConn, issueId: string, wanted: string, statusName: string | undefined, read?: any): Promise<{ moved: boolean; note?: string }> {
+  const now = read ?? await api.getIssue(conn, issueId, ["status", "resolution"]);
   const status = now?.fields?.status;
   const current = { name: status?.name, categoryKey: status?.statusCategory?.key, resolution: now?.fields?.resolution?.name };
   const choice = pickTransition(await api.listTransitions(conn, issueId), wanted, current, statusName);
@@ -103,6 +124,7 @@ async function moveStatus(conn: ProviderConn, issueId: string, wanted: string, s
 export const jiraAdapter: IssueProviderAdapter = {
   id: "jira",
   customEndpoint: true,
+  keepsLocalParent: true,
 
   async connect(ctx, scope) {
     const found = await ctx.runQuery(internal.tokenConnectors.tokenConnectionFor, {
@@ -130,38 +152,58 @@ export const jiraAdapter: IssueProviderAdapter = {
     return diff;
   },
 
+  // Jira rewrites a comment we post (a one-line summary, a list as Jira writes it): the same text in its spelling is the same comment.
+  sameComment: (local, remote) => local === remote || canonicalDescription(local) === remote,
+
   async pushTask(_ctx, conn, info, want) {
     const ext = info.external;
     if (!ext.id) return { skipped: "no_issue" };
+    // An issue that left the project we hold it under is not ours to write to.
+    if (ext.gone) return { skipped: "gone" };
+    if (!["title", "description", "labels", "assignee", "status"].some((f) => want.has(f))) return { skipped: "nothing_to_push" };
+    const id = bare(conn, ext.id);
+    // One read first: where the issue lives now, its status, and the description it holds, which a push must not destroy.
+    const head = await api.getIssue(conn, id, ["project", "status", "resolution", "description"]);
+    const key = String(head?.key ?? ext.identifier ?? "The issue");
+    if (ext.project_id && head?.fields?.project?.id !== undefined && scopedId(siteOf(conn), head.fields.project.id) !== ext.project_id) {
+      throw new Error(`${key} now lives in another Jira project than the one imported, so nothing was sent to it: import its new project, or move it back`);
+    }
+    const notes: string[] = [];
     const fields: Record<string, unknown> = {};
     if (want.has("title") && canonicalTitle(info.title)) fields.summary = canonicalTitle(info.title);
-    if (want.has("description")) fields.description = info.description.trim() ? markdownToAdf(info.description) : null;
+    if (want.has("description")) {
+      // Markdown cannot say all that ADF can, and a PUT replaces the document whole: a description Jira holds that would not
+      // come back whole from Markdown (a macro, a colour, a panel) is left as it is, and the other fields still go.
+      const loss = adfLoss(head?.fields?.description);
+      if (loss) notes.push(`${key}: its description holds ${loss}, which codecast cannot write back, so the description was not sent: edit it in Jira`);
+      else fields.description = info.description.trim() ? markdownToAdf(info.description) : null;
+    }
     if (want.has("labels")) fields.labels = canonicalLabels(info.labels);
     let wrote = false;
     if (Object.keys(fields).length > 0) {
-      await api.updateIssue(conn, ext.id, fields);
+      await api.updateIssue(conn, id, fields);
       wrote = true;
     }
     if (want.has("assignee")) {
       if (info.assignee_cleared) {
-        await api.assignIssue(conn, ext.id, null);
+        await api.assignIssue(conn, id, null);
         wrote = true;
       } else {
         // Only a person whose email Jira shows can be matched. Anyone else is left as they are.
-        const account = await accountFor(conn, ext.id, info.assignee_emails);
+        const account = await accountFor(conn, id, info.assignee_emails);
         if (account) {
-          await api.assignIssue(conn, ext.id, account);
+          await api.assignIssue(conn, id, account);
           wrote = true;
         }
       }
     }
-    let note: string | undefined;
     if (want.has("status")) {
-      const moved = await moveStatus(conn, ext.id, info.status, info.status_name);
-      note = moved.note;
+      const moved = await moveStatus(conn, id, info.status, info.status_name, head);
+      if (moved.note) notes.push(moved.note);
       if (moved.moved) wrote = true;
     }
-    if (note) return { pushed: true, refused: { labels: [], note } };
+    const note = notes.join(" ").slice(0, 480);
+    if (note) return { pushed: true, refused: { labels: [], note: scrubEndpoint(note, conn.endpoint, [conn.token]) } };
     return wrote ? { pushed: true } : { skipped: "nothing_to_push" };
   },
 
@@ -175,9 +217,10 @@ export const jiraAdapter: IssueProviderAdapter = {
   },
 
   async createIssue(_ctx, conn, source, info) {
-    const projectId = source.external_id;
+    const projectId = bare(conn, source.external_id);
     const project = await api.getProject(conn, projectId);
-    const types: any[] = Array.isArray(project?.issueTypes) ? project.issueTypes.filter((t: any) => !t?.subtask) : [];
+    // A plain issue type: not a sub-task, and the base of the hierarchy (an Epic sits above it). "Task" when there is one.
+    const types: any[] = (Array.isArray(project?.issueTypes) ? project.issueTypes : []).filter((t: any) => !t?.subtask && (t?.hierarchyLevel ?? 0) === 0);
     const type = types.find((t) => String(t?.name).toLowerCase() === "task") ?? types[0];
     if (!type?.id) return { skipped: "no_issue_type" };
     const fields: Record<string, unknown> = { project: { id: projectId }, issuetype: { id: String(type.id) }, summary: canonicalTitle(info.title) || "Untitled" };
@@ -187,19 +230,28 @@ export const jiraAdapter: IssueProviderAdapter = {
     const account = info.assignee_emails.length > 0 ? await accountForNew(conn, projectId, info.assignee_emails) : undefined;
     if (account) fields.assignee = { accountId: account };
     const created = await api.createIssue(conn, fields);
-    // A new issue starts in the workflow's first status. Moving it on is best effort: no transition is no error.
-    await moveStatus(conn, created.id, info.status, undefined).catch((error) => {
-      if (!(error instanceof api.JiraApiError)) throw error;
-    });
-    return { issue: normalizeJiraIssue(await api.getIssue(conn, created.id, JIRA_FIELDS), { site: conn.endpoint?.base_url }) };
+    // From here the issue exists at Jira. Whatever fails after this must not lose its id, or the task stays unlinked and the next
+    // reconcile imports the issue a second time: moving it on and reading it back are best effort, and the id is what is returned.
+    const site = conn.endpoint?.base_url;
+    const made = {
+      id: created.id,
+      key: created.key,
+      fields: { summary: fields.summary, labels: fields.labels ?? [], project: { id: projectId, key: source.external_key }, updated: new Date().toISOString(), status: { name: "To Do", statusCategory: { key: "new" } } },
+    };
+    try {
+      await moveStatus(conn, String(created.id), info.status, undefined);
+      return { issue: normalizeJiraIssue(await api.getIssue(conn, String(created.id), JIRA_FIELDS), { site }) };
+    } catch {
+      return { issue: normalizeJiraIssue(made, { site }) };
+    }
   },
 
   async pushComment(conn, ext, text) {
-    if (!ext.id || !text.trim()) return null;
-    const created = await api.createComment(conn, ext.id, markdownToAdf(text));
+    if (!ext.id || ext.gone || !text.trim()) return null;
+    const created = await api.createComment(conn, bare(conn, ext.id), markdownToAdf(text));
     if (!created?.id) return null;
     const base = conn.endpoint?.base_url;
-    return { id: String(created.id), ...(base ? { url: `${base}/browse/${encodeURIComponent(ext.identifier)}?focusedCommentId=${encodeURIComponent(String(created.id))}` } : {}) };
+    return { id: scopedId(siteOf(conn), created.id), ...(base ? { url: `${base}/browse/${encodeURIComponent(ext.identifier)}?focusedCommentId=${encodeURIComponent(String(created.id))}` } : {}) };
   },
 
   async verifyWebhook(req) {
@@ -224,10 +276,16 @@ export const jiraAdapter: IssueProviderAdapter = {
   },
 
   async pull(conn, source, { since, resume, maxPages }, apply) {
+    // Who the credential is, before anything is read or any window moves: a token Jira no longer knows can be answered with an empty
+    // search, and a pull that read nothing would be stamped as done.
+    const project = bare(conn, source.external_id);
+    await api.myself(conn);
     // Jira's search takes whole minutes. The window starts a minute early, so an issue changed in the minute `since` falls in is not missed.
-    const window = since === undefined ? "" : ` AND updated >= "-${Math.max(1, Math.ceil((Date.now() - since) / MINUTE)) + 1}m"`;
-    const jql = `${projectJql(source.external_id)}${window} ORDER BY updated ASC, key ASC`;
-    let token: string | undefined = resume.after;
+    // A run that continues keeps the minutes it began with (they ride in the page token), because a page token belongs to one query.
+    const carried = /^(\d+):([\s\S]*)$/.exec(resume.after ?? "");
+    const minutes = carried ? Number(carried[1]) : since === undefined ? undefined : Math.max(1, Math.ceil((Date.now() - since) / MINUTE)) + 1;
+    const jql = `${projectJql(project)}${minutes === undefined ? "" : ` AND updated >= "-${minutes}m"`} ORDER BY updated ASC, key ASC`;
+    let token: string | undefined = carried ? carried[2] || undefined : resume.after;
     for (let page = 0; page < maxPages; page++) {
       const result = await api.searchIssues(conn, jql, JIRA_FIELDS, token);
       const now = Date.now();
@@ -238,7 +296,24 @@ export const jiraAdapter: IssueProviderAdapter = {
       token = result?.isLast === false || (result?.isLast === undefined && result?.nextPageToken) ? result.nextPageToken : undefined;
       if (!token) return {};
     }
-    return { next: { after: token } };
+    return { next: { after: minutes === undefined ? token : `${minutes}:${token}` } };
+  },
+
+  // An issue moved to another project leaves the search of this one and says nothing: ask which of the issues we hold now sit
+  // in a project that is not the source's (50 ids to a query, the most a page holds), and apply those as gone.
+  async afterPull(ctx, conn, source) {
+    const refs = (internal as any).kaneoWebhooks;
+    const held: Array<{ id: string; project_id?: string }> = await ctx.runQuery(refs.heldJiraBySource, { source_id: source._id });
+    const project = bare(conn, source.external_id);
+    for (let at = 0; at < held.length; at += api.SEARCH_PAGE) {
+      const chunk = held.slice(at, at + api.SEARCH_PAGE);
+      const jql = `id in (${chunk.map((h) => bare(conn, h.id)).join(",")}) AND project != ${project}`;
+      const found = await api.searchIssues(conn, jql, ["project"]);
+      for (const raw of Array.isArray(found?.issues) ? found.issues : []) {
+        const mine = chunk.find((h) => h.id === scopedId(siteOf(conn), raw.id));
+        if (mine) await ctx.runMutation(refs.markJiraGone, { source_id: source._id, issue_id: mine.id, project_id: mine.project_id });
+      }
+    }
   },
 
   async listCandidates(ctx, scope) {
@@ -252,7 +327,7 @@ export const jiraAdapter: IssueProviderAdapter = {
         for (const p of values) {
           if (!p?.id || p.archived) continue;
           // The key rides along: a push links an issue by it, and a name alone cannot say which project is meant.
-          out.push({ kind: "jira_project", external_id: String(p.id), external_key: String(p.key ?? ""), name: api.safeLabel(conn, `${p.key} · ${p.name}`) });
+          out.push({ kind: "jira_project", external_id: scopedId(siteOf(conn), p.id), external_key: String(p.key ?? ""), name: api.safeLabel(conn, `${p.key} · ${p.name}`) });
         }
         if (res?.isLast !== false || values.length === 0) break;
         at += values.length;

@@ -17,8 +17,9 @@ const NOBODYS_SECRET = "no-source-no-secret";
 /** The issue a comment event belongs to, when the delivery does not name it: the comment's own address ends `/issue/<id>/comment/<id>`. */
 function issueIdOf(payload: any): string | undefined {
   const direct = payload?.issue?.id;
-  if (typeof direct === "string" || typeof direct === "number") return String(direct);
-  const fromComment = /\/issue\/(\d+)\/comment\//.exec(String(payload?.comment?.self ?? ""));
+  // Digits only: the id is put in a path, and a Jira id is a number.
+  if ((typeof direct === "string" || typeof direct === "number") && /^\d{1,18}$/.test(String(direct))) return String(direct);
+  const fromComment = /\/issue\/(\d{1,18})\/comment\//.exec(String(payload?.comment?.self ?? ""));
   return fromComment?.[1];
 }
 
@@ -44,14 +45,14 @@ export const jiraWebhook = httpAction(async (ctx, request) => {
   const event = payload.webhookEvent;
   const issueId = issueIdOf(payload);
   if (typeof event !== "string" || !issueId) return json(200, { skipped: "malformed" });
-  // The secret binds a delivery to its source's project when the delivery says which one it is about.
+  // Only ids go on: the delivery is a nudge, and the issue is read again from Jira. The project it names rides along, since an
+  // issue that was moved arrives naming its new one, and only the handler knows whether we hold it under the old.
   const project = payload.issue?.fields?.project?.id;
-  if (project !== undefined && String(project) !== target.project_id) return json(200, { skipped: "other_project" });
-  // Only ids go on: the delivery is a nudge, and the issue is read again from Jira.
   await ctx.scheduler.runAfter(0, (internal as any).kaneoWebhooks.onJiraDelivery, {
     source_id: target.source_id,
     event: event.slice(0, 64),
-    issue_id: issueId.slice(0, 32),
+    issue_id: issueId,
+    ...(project !== undefined && /^\d{1,18}$/.test(String(project)) ? { project: String(project) } : {}),
     ...(payload.comment?.id !== undefined ? { comment_id: String(payload.comment.id).slice(0, 32) } : {}),
   });
   return json(200, { ok: true });

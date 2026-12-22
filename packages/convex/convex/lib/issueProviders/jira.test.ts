@@ -6,7 +6,7 @@ import { OutboundUrlError } from "../outboundUrlGuard";
 import { jiraAdapter } from "./jira";
 import { JiraApiError } from "./jiraApi";
 import { normalizeJiraIssue } from "./jiraMapping";
-import { CONN, adf, fakeJira, issue, transition, type JiraCall } from "./jira.testkit";
+import { CONN, adf, alive, fakeJira, issue, sid, transition, type JiraCall } from "./jira.testkit";
 import type { NewTaskInfo, TaskPushInfo } from "./types";
 
 const realFetch = globalThis.fetch;
@@ -14,7 +14,7 @@ beforeEach(() => { delete process.env.ISSUE_SYNC_ALLOWED_PRIVATE_HOSTS; });
 afterEach(() => { globalThis.fetch = realFetch; });
 
 const info = (over: Partial<TaskPushInfo> = {}): TaskPushInfo => ({
-  external: { provider: "jira", id: "10001", identifier: "ENG-7", project_id: "10000" },
+  external: { provider: "jira", id: sid("10001"), identifier: "ENG-7", project_id: sid("10000") },
   title: "Fix the sync",
   description: "It drops events.",
   status: "open",
@@ -143,13 +143,13 @@ describe("a failed push is tried again only when waiting can help", () => {
 });
 
 describe("createIssue", () => {
-  const source = { provider: "jira" as const, kind: "jira_project", external_id: "10000", external_key: "ENG", user_id: "u" as any };
+  const source = { provider: "jira" as const, kind: "jira_project", external_id: sid("10000"), external_key: "ENG", user_id: "u" as any };
   const fresh = (over: Partial<NewTaskInfo> = {}): NewTaskInfo => ({ title: "New thing", description: "Body", status: "open", labels: ["x y"], assignee_emails: [], ...over });
 
   test("an issue is made in the project as its plain Task type, never a sub-task, and read back as the link", async () => {
     const jira = play();
     const out = await jiraAdapter.createIssue({}, CONN, source, fresh());
-    expect(out).toMatchObject({ issue: { provider: "jira", id: "10001", identifier: "ENG-7" } });
+    expect(out).toMatchObject({ issue: { provider: "jira", id: sid("10001"), identifier: "ENG-7" } });
     const body = jira.calls.find((c) => c.method === "POST" && c.path === "/rest/api/3/issue")!.body;
     expect(body.fields).toMatchObject({ project: { id: "10000" }, issuetype: { id: "3" }, summary: "New thing", labels: ["x-y"] });
     expect(body.fields.description.type).toBe("doc");
@@ -158,7 +158,7 @@ describe("createIssue", () => {
   test("a status the workflow cannot reach from the start is left, and the issue is still linked", async () => {
     const jira = play({ transitions: [] });
     const out = await jiraAdapter.createIssue({}, CONN, source, fresh({ status: "done" }));
-    expect(out).toMatchObject({ issue: { id: "10001" } });
+    expect(out).toMatchObject({ issue: { id: sid("10001") } });
     expect(writes(jira)).toEqual(["POST /issue"]);
   });
 
@@ -171,83 +171,100 @@ describe("createIssue", () => {
 describe("pushComment", () => {
   test("a comment is posted as ADF and its id and page come back", async () => {
     const jira = play();
-    const out = await jiraAdapter.pushComment(CONN, { provider: "jira", id: "10001", identifier: "ENG-7" }, "Looks **good**");
-    expect(out).toEqual({ id: "9001", url: "https://acme.atlassian.net/browse/ENG-7?focusedCommentId=9001" });
+    const out = await jiraAdapter.pushComment(CONN, { provider: "jira", id: sid("10001"), identifier: "ENG-7" }, "Looks **good**");
+    expect(out).toEqual({ id: sid("9001"), url: "https://acme.atlassian.net/browse/ENG-7?focusedCommentId=9001" });
     expect(jira.calls.find((c) => c.method === "POST")!.body.body).toMatchObject({ type: "doc" });
   });
 
   test("an empty comment, or an issue with no id, posts nothing", async () => {
     const jira = play();
-    expect(await jiraAdapter.pushComment(CONN, { provider: "jira", id: "10001", identifier: "ENG-7" }, "  ")).toBeNull();
+    expect(await jiraAdapter.pushComment(CONN, { provider: "jira", id: sid("10001"), identifier: "ENG-7" }, "  ")).toBeNull();
     expect(await jiraAdapter.pushComment(CONN, { provider: "jira", id: "", identifier: "" }, "hi")).toBeNull();
     expect(jira.calls).toEqual([]);
   });
 });
 
 describe("pull", () => {
-  const source = { provider: "jira" as const, kind: "jira_project", external_id: "10000", user_id: "u" as any };
+  const source = { provider: "jira" as const, kind: "jira_project", external_id: sid("10000"), user_id: "u" as any };
   const collect = async (resume: any = {}, since?: number, maxPages = 5) => {
     const got: Array<{ id: string; comments: string[] }> = [];
     const res = await jiraAdapter.pull(CONN, source, { since, resume, maxPages }, async (i, c) => { got.push({ id: i.id, comments: c.map((x) => x.body) }); });
     return { got, res };
   };
+  const searches = (jira: { calls: JiraCall[] }) => jira.calls.filter((c) => c.path === "/rest/api/3/search/jql");
 
   test("a first pull asks for the whole project, oldest change first, and applies each issue with its comments", async () => {
     const a = issue({ id: "1", key: "ENG-1" }, { comment: { comments: [{ id: "c1", body: adf("hello"), created: "2026-12-01T10:00:00.000+0000" }], total: 1, startAt: 0, maxResults: 100 } });
-    const jira = fakeJira(() => ({ body: { issues: [a, issue({ id: "2", key: "ENG-2" })], isLast: true } }));
+    const jira = fakeJira(alive(() => ({ body: { issues: [a, issue({ id: "2", key: "ENG-2" })], isLast: true } })));
     globalThis.fetch = jira.fetch;
     const { got, res } = await collect();
-    expect(got).toEqual([{ id: "1", comments: ["hello"] }, { id: "2", comments: [] }]);
+    expect(got).toEqual([{ id: sid("1"), comments: ["hello"] }, { id: sid("2"), comments: [] }]);
     expect(res).toEqual({});
-    expect(jira.calls[0].body.jql).toBe("project = 10000 ORDER BY updated ASC, key ASC");
-    expect(jira.calls[0].path).toBe("/rest/api/3/search/jql");
-    expect(jira.calls[0].body.fields).toContain("comment");
+    // Who the token is comes first, then the search, by the bare id Jira knows.
+    expect(jira.calls[0].path).toBe("/rest/api/3/myself");
+    const [search] = searches(jira);
+    expect(search.body.jql).toBe("project = 10000 ORDER BY updated ASC, key ASC");
+    expect(search.body.fields).toContain("comment");
+    expect(search.body.fields).not.toContain("parent");
   });
 
   test("a reconcile asks for what changed in minutes back from now, which no time zone moves, with a minute to spare", async () => {
-    const jira = fakeJira(() => ({ body: { issues: [], isLast: true } }));
+    const jira = fakeJira(alive(() => ({ body: { issues: [], isLast: true } })));
     globalThis.fetch = jira.fetch;
     await collect({}, Date.now() - 20 * 60_000 - 1000);
-    expect(jira.calls[0].body.jql).toBe('project = 10000 AND updated >= "-22m" ORDER BY updated ASC, key ASC');
+    expect(searches(jira)[0].body.jql).toBe('project = 10000 AND updated >= "-22m" ORDER BY updated ASC, key ASC');
     await collect({}, Date.now() + 5_000);
-    expect(jira.calls[1].body.jql).toContain('updated >= "-2m"');
+    expect(searches(jira)[1].body.jql).toContain('updated >= "-2m"');
   });
 
   test("pages follow the token, and a pull that stops at its page cap says where to go on", async () => {
     let n = 0;
-    const jira = fakeJira((call) => {
+    const jira = fakeJira(alive(() => {
       n++;
       return { body: { issues: [issue({ id: String(n), key: `ENG-${n}` })], isLast: false, nextPageToken: `t${n}` } };
-    });
+    }));
     globalThis.fetch = jira.fetch;
     const { got, res } = await collect({}, undefined, 2);
-    expect(got.map((g) => g.id)).toEqual(["1", "2"]);
+    expect(got.map((g) => g.id)).toEqual([sid("1"), sid("2")]);
     expect(res).toEqual({ next: { after: "t2" } });
-    expect(jira.calls.map((c) => c.body.nextPageToken)).toEqual([undefined, "t1"]);
+    expect(searches(jira).map((c) => c.body.nextPageToken)).toEqual([undefined, "t1"]);
     const resumed = await collect({ after: "t2" }, undefined, 1);
-    expect(jira.calls[2].body.nextPageToken).toBe("t2");
+    expect(searches(jira)[2].body.nextPageToken).toBe("t2");
     expect(resumed.res).toEqual({ next: { after: "t3" } });
   });
 
-  test("a comment list cut short is read on from where it stopped", async () => {
+  test("a run that continues keeps the minutes it began with, so a page token is read against the query that made it", async () => {
+    const jira = fakeJira(alive(() => ({ body: { issues: [issue()], isLast: false, nextPageToken: "t1" } })));
+    globalThis.fetch = jira.fetch;
+    const first = await collect({}, Date.now() - 20 * 60_000 - 1000, 1);
+    expect(first.res).toEqual({ next: { after: "22:t1" } });
+    // Long after, and with a later `since`: the window of the first page is the one asked again.
+    const next = await collect(first.res.next, Date.now() - 1000, 1);
+    const asked = searches(jira);
+    expect(asked[1].body.jql).toContain('updated >= "-22m"');
+    expect(asked[1].body.nextPageToken).toBe("t1");
+    expect(next.res).toEqual({ next: { after: "22:t1" } });
+  });
+
+  test("a comment list cut short is read again from the start, because the embedded page is not a prefix to trust", async () => {
     const embedded = { comments: [{ id: "c1", body: adf("one"), created: "2026-12-01T10:00:00.000+0000" }], total: 3, startAt: 0, maxResults: 1 };
-    const jira = fakeJira((call) => {
+    const jira = fakeJira(alive((call) => {
       if (call.path === "/rest/api/3/search/jql") return { body: { issues: [issue({}, { comment: embedded })], isLast: true } };
-      if (call.path === "/rest/api/3/issue/10001/comment") return { body: { comments: [{ id: "c2", body: adf("two") }, { id: "c3", body: adf("three") }], total: 3, startAt: 1 } };
+      if (call.path === "/rest/api/3/issue/10001/comment") return { body: { comments: [{ id: "c1", body: adf("one") }, { id: "c2", body: adf("two") }, { id: "c3", body: adf("three") }], total: 3, startAt: 0 } };
       return undefined;
-    });
+    }));
     globalThis.fetch = jira.fetch;
     const { got } = await collect();
     expect(got[0].comments).toEqual(["one", "two", "three"]);
-    expect(jira.calls[1].query.get("startAt")).toBe("1");
+    expect(jira.calls.find((c) => c.path.endsWith("/comment"))!.query.get("startAt")).toBe("0");
   });
 
   test("a rate limit that does not clear is thrown, after what was read has been applied", async () => {
     let n = 0;
-    globalThis.fetch = fakeJira(() => (++n === 1 ? { body: { issues: [issue()], isLast: false, nextPageToken: "t1" } } : { status: 429, body: {}, headers: { "Retry-After": "90" } })).fetch;
+    globalThis.fetch = fakeJira(alive(() => (++n === 1 ? { body: { issues: [issue()], isLast: false, nextPageToken: "t1" } } : { status: 429, body: {}, headers: { "Retry-After": "90" } }))).fetch;
     const got: string[] = [];
     const error = await jiraAdapter.pull(CONN, source, { resume: {}, maxPages: 5 }, async (i) => { got.push(i.id); }).catch((e) => e);
-    expect(got).toEqual(["10001"]);
+    expect(got).toEqual([sid("10001")]);
     expect(error.status).toBe(429);
     expect(error.message).toContain("retry in 90s");
   });
@@ -260,8 +277,8 @@ describe("pull", () => {
 
   test("a source with no numeric project id is refused rather than searched by a guess", async () => {
     const jira = play();
-    await expect(jiraAdapter.pull(CONN, { ...source, external_id: "ENG OR 1=1" }, { resume: {}, maxPages: 1 }, async () => {})).rejects.toThrow("no project id");
-    expect(jira.calls).toEqual([]);
+    await expect(jiraAdapter.pull(CONN, { ...source, external_id: sid("ENG OR 1=1") }, { resume: {}, maxPages: 1 }, async () => {})).rejects.toThrow();
+    expect(jira.calls.filter((c) => c.path.includes("search"))).toEqual([]);
   });
 });
 
@@ -279,8 +296,8 @@ describe("listCandidates", () => {
       runAction: async () => ({ ok: true, token: CONN.token, config: { email: CONN.user }, endpoint: CONN.endpoint }),
     };
     expect(await jiraAdapter.listCandidates(ctx, { userId: "u" as any })).toEqual([
-      { kind: "jira_project", external_id: "10000", external_key: "ENG", name: "ENG · Engineering" },
-      { kind: "jira_project", external_id: "10002", external_key: "OPS", name: "OPS · Operations" },
+      { kind: "jira_project", external_id: sid("10000"), external_key: "ENG", name: "ENG · Engineering" },
+      { kind: "jira_project", external_id: sid("10002"), external_key: "OPS", name: "OPS · Operations" },
     ]);
     expect(calls).toEqual([0, 2]);
   });

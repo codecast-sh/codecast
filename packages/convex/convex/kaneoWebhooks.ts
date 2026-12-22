@@ -262,21 +262,58 @@ export const heardFrom = internalMutation({
   },
 });
 
-/** The issue a Jira id stands for, as the issue we hold marked as gone, with the source that holds it. Null when we hold none. */
+/** The issue a Jira id stands for, as the issue we hold marked as gone, with the task and the source that holds it. Null when we hold none. */
 export const heldJiraIssue = internalQuery({
   args: { issue_id: v.string() },
-  handler: async (ctx, args): Promise<{ source_id?: string; issue: NormalizedIssue } | null> => {
+  handler: async (ctx, args): Promise<{ task_id: string; source_id?: string; issue: NormalizedIssue } | null> => {
     const task = await ctx.db
       .query("tasks")
       .withIndex("by_external", (q) => q.eq("external.provider", "jira").eq("external.id", args.issue_id))
       .first();
     if (!task?.external) return null;
-    return { source_id: task.external.source_id ? String(task.external.source_id) : undefined, issue: goneJiraIssue(task) };
+    return { task_id: String(task._id), source_id: task.external.source_id ? String(task.external.source_id) : undefined, issue: goneJiraIssue(task) };
+  },
+});
+
+/** The Jira issues a source holds that are not already gone: a reconcile asks Jira which of them now sit in another project. */
+export const heldJiraBySource = internalQuery({
+  args: { source_id: v.id("issue_sync_sources") },
+  handler: async (ctx, args): Promise<Array<{ id: string; project_id?: string }>> => {
+    const tasks = await ctx.db.query("tasks").withIndex("by_external_source", (q) => q.eq("external.source_id", args.source_id).eq("external.gone", undefined)).take(HELD_TASKS_MAX);
+    return tasks.filter((t) => t.external?.provider === "jira").map((t) => ({ id: t.external!.id, project_id: t.external!.project_id }));
+  },
+});
+
+/**
+ * Apply a Jira issue as gone (deleted, or moved to a project the source is not), if the task is still what the caller
+ * looked at: held by this source, under the project the caller saw, and not already gone (as `markGone` does for Kaneo).
+ */
+export const markJiraGone = internalMutation({
+  args: { source_id: v.id("issue_sync_sources"), issue_id: v.string(), project_id: v.optional(v.string()) },
+  handler: async (ctx, args): Promise<{ applied?: true; skipped?: string }> => {
+    const task = await ctx.db
+      .query("tasks")
+      .withIndex("by_external", (q) => q.eq("external.provider", "jira").eq("external.id", args.issue_id))
+      .first();
+    const ext = task?.external;
+    if (!task || !ext) return { skipped: "no_task" };
+    if (ext.gone || ext.source_id !== args.source_id || ext.project_id !== args.project_id) return { skipped: "changed" };
+    await applyRemoteInner(ctx, { source_id: args.source_id, issue: goneJiraIssue(task) } as any);
+    return { applied: true };
   },
 });
 
 export const onJiraDelivery = internalAction({
-  args: { source_id: v.id("issue_sync_sources"), event: v.string(), issue_id: v.string(), comment_id: v.optional(v.string()) },
+  args: {
+    source_id: v.id("issue_sync_sources"),
+    event: v.string(),
+    issue_id: v.string(),
+    comment_id: v.optional(v.string()),
+    /** The project the delivery says the issue is in, so a delivery for another project is dropped without a read. */
+    project: v.optional(v.string()),
+    /** Set by the delivery's own retry: the issue is read now, whether or not a task holds it yet. */
+    deferred: v.optional(v.boolean()),
+  },
   handler: async (ctx, args): Promise<{ skipped?: string; applied?: boolean; error?: string }> =>
     await (await import("./lib/issueProviders/jiraWebhook")).handleJiraDelivery(ctx, args),
 });

@@ -50,7 +50,7 @@ describe("the requests", () => {
       expect(call.headers.get("cf-access-client-secret")).toBe(GATEWAY_SECRET);
     }
     expect(jira.calls[1].body).toEqual({ jql: "project = 10000", fields: ["summary"], maxResults: 50, nextPageToken: "tok" });
-    expect(jira.calls[4].body).toEqual({ body: { type: "doc" } });
+    expect(jira.calls[4].body).toEqual({ body: { type: "doc" }, properties: [{ key: "sd.public.comment", value: { internal: true } }] });
     expect(jira.calls[5].body).toEqual({ fields: { summary: "T" } });
     expect(jira.calls[6].body).toEqual({ accountId: null });
     expect(jira.calls[8].body).toEqual({ transition: { id: "31" } });

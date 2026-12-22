@@ -3,11 +3,17 @@ import {
   canonicalDescription,
   canonicalLabels,
   canonicalTitle,
+  bareId,
+  isRestrictedComment,
+  jiraIdOf,
   jiraStatusFor,
   jiraTime,
   normalizeJiraComment,
   normalizeJiraIssue,
   pickTransition,
+  scopedId,
+  siteKey,
+  siteOfId,
 } from "./jiraMapping";
 import { adf, issue, transition } from "./jira.testkit";
 
@@ -77,6 +83,62 @@ describe("pickTransition", () => {
   });
 });
 
+describe("a move that does not fit the workflow is not forced", () => {
+  const start = transition("11", "Start", "In Progress", "indeterminate");
+  const todo = transition("5", "Reopen", "To Do", "new");
+
+  test("an issue already in the category the wanted one falls back to stays where it is", () => {
+    // Review wants "in review", the workflow has none, and the issue is in progress already: moving it to "In Progress" again is no move.
+    expect(pickTransition([start], "in_review", { name: "In Progress", categoryKey: "indeterminate" })).toEqual({ same: true });
+    expect(pickTransition([todo], "backlog", { name: "To Do", categoryKey: "new" })).toEqual({ same: true });
+  });
+
+  test("a status named as the task last held it is taken, then one named for the category, and a stuck one only when nothing else leads there", () => {
+    const blocked = transition("12", "Block", "Blocked", "indeterminate");
+    const review = transition("13", "Review", "In Review", "indeterminate");
+    const current = { name: "To Do", categoryKey: "new" };
+    expect(pickTransition([blocked, start], "in_progress", current)).toMatchObject({ transition: { id: "11" } });
+    expect(pickTransition([blocked, review, start], "in_review", current)).toMatchObject({ transition: { id: "13" } });
+    expect(pickTransition([blocked], "in_progress", current)).toMatchObject({ transition: { id: "12" } });
+    expect(pickTransition([blocked, start], "in_progress", current, "Blocked")).toMatchObject({ transition: { id: "12" } });
+  });
+});
+
+describe("a Jira id belongs to a site", () => {
+  test("it is told by the host in lower case, port and all, and an id has the site it came from in front", () => {
+    expect(siteKey("https://Acme.Atlassian.net/")).toBe("acme.atlassian.net");
+    expect(siteKey("https://jira.corp.example:8443/x")).toBe("jira.corp.example:8443");
+    expect(siteKey("nonsense")).toBe("");
+    expect(scopedId("acme.atlassian.net", 10001)).toBe("acme.atlassian.net:10001");
+    expect(scopedId("acme.atlassian.net", "")).toBe("");
+    expect(siteOfId("jira.corp.example:8443:10001")).toBe("jira.corp.example:8443");
+    expect(jiraIdOf("jira.corp.example:8443:10001")).toBe("10001");
+  });
+
+  test("an id of another site is refused, and so is anything that is not a number, since the id is put in a path", () => {
+    expect(bareId("acme.atlassian.net", "acme.atlassian.net:10001")).toBe("10001");
+    expect(() => bareId("acme.atlassian.net", "beta.atlassian.net:10001")).toThrow("another site");
+    expect(() => bareId("acme.atlassian.net", "acme.atlassian.net:10001/../x")).toThrow();
+    expect(() => bareId("acme.atlassian.net", "10001")).toThrow();
+  });
+
+  test("an issue with no site to say whose it is is never stored under a bare id", () => {
+    expect(() => normalizeJiraIssue({ id: "1", key: "A-1", fields: {} }, { now: 1 })).toThrow("which site");
+    expect(normalizeJiraIssue({ id: "1", key: "A-1", fields: {} }, { now: 1, site: "https://acme.atlassian.net" }).id).toBe("acme.atlassian.net:1");
+  });
+});
+
+describe("a comment only some people can see", () => {
+  test("a visibility restriction or a service desk comment that is not public is flagged, and an ordinary one is not", () => {
+    expect(isRestrictedComment({ id: "1" })).toBe(false);
+    expect(isRestrictedComment({ id: "1", jsdPublic: true })).toBe(false);
+    expect(isRestrictedComment({ id: "1", visibility: { type: "role", value: "Administrators" } })).toBe(true);
+    expect(isRestrictedComment({ id: "1", jsdPublic: false })).toBe(true);
+    expect(normalizeJiraComment({ id: "1", body: adf("x"), jsdPublic: false }, "acme.atlassian.net:10001").restricted).toBe(true);
+    expect(normalizeJiraComment({ id: "1", body: adf("x") }, "acme.atlassian.net:10001").restricted).toBeFalsy();
+  });
+});
+
 describe("echo: our value in Jira's spelling", () => {
   test("a title is one line within the limit, and a label has no spaces", () => {
     expect(canonicalTitle("  Fix\nthe   sync ")).toBe("Fix the   sync");
@@ -100,8 +162,8 @@ describe("normalize", () => {
     });
     const n = normalizeJiraIssue(raw, { now: 1 });
     expect(n).toMatchObject({
-      provider: "jira", id: "10001", identifier: "ENG-7", number: 7, url: "https://acme.atlassian.net/browse/ENG-7",
-      team_key: "ENG", project_id: "10000", title: "Fix the sync", description: "**bold**", status: "in_review", state_name: "In Review",
+      provider: "jira", id: "acme.atlassian.net:10001", identifier: "ENG-7", number: 7, url: "https://acme.atlassian.net/browse/ENG-7",
+      team_key: "ENG", project_id: "acme.atlassian.net:10000", title: "Fix the sync", description: "**bold**", status: "in_review", state_name: "In Review",
       assignee_id: "acc1", assignee_email: "ada@acme.dev", assignee_label: "Ada Lovelace", labels: ["bug", "p1"],
       remote_updated_at: Date.parse("2026-12-01T10:00:00Z"), remote_created_at: Date.parse("2026-11-01T10:00:00Z"),
     });
@@ -120,8 +182,8 @@ describe("normalize", () => {
   });
 
   test("a comment reads its ADF body as Markdown", () => {
-    const c = normalizeJiraComment({ id: "9", author: { displayName: "Ada", emailAddress: "ada@acme.dev" }, body: adf("hi *there*"), created: "2026-12-01T10:00:00.000+0100", updated: "2026-12-01T10:05:00.000+0100" }, "10001");
-    expect(c).toMatchObject({ provider: "jira", id: "9", issue_id: "10001", body: "hi \\*there\\*", author: "Ada", author_email: "ada@acme.dev", created_at: Date.parse("2026-12-01T09:00:00Z") });
+    const c = normalizeJiraComment({ id: "9", author: { displayName: "Ada", emailAddress: "ada@acme.dev" }, body: adf("hi *there*"), created: "2026-12-01T10:00:00.000+0100", updated: "2026-12-01T10:05:00.000+0100" }, "acme.atlassian.net:10001");
+    expect(c).toMatchObject({ provider: "jira", id: "acme.atlassian.net:9", issue_id: "acme.atlassian.net:10001", body: "hi \\*there\\*", author: "Ada", author_email: "ada@acme.dev", created_at: Date.parse("2026-12-01T09:00:00Z") });
   });
 
   test("Jira's offset with no colon is read, and nonsense falls back", () => {

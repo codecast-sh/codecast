@@ -18,10 +18,47 @@ import { adfToMarkdown } from "./adfToMarkdown";
 import { markdownToAdf } from "./markdownToAdf";
 
 /** The fields a read asks Jira for, on a search and on one issue. */
-export const JIRA_FIELDS = ["summary", "description", "status", "resolution", "assignee", "labels", "updated", "created", "project", "comment", "parent"] as const;
+export const JIRA_FIELDS = ["summary", "description", "status", "resolution", "assignee", "labels", "updated", "created", "project", "comment"] as const;
 
 /** A summary may hold 255 characters. */
 export const MAX_SUMMARY_CHARS = 255;
+
+/* ---------------- Ids belong to a site ---------------- */
+
+// Jira ids are unique per site, not across Jira: every Cloud site has a project 10000 and an issue 10001. The
+// engine looks a task or a comment up by provider and id alone, so an id kept bare would let one team's
+// source on one site overwrite another team's task from another. The site (host and port, lower case) is
+// part of every project, issue and comment id we store (`acme.atlassian.net:10001`) and is taken off before
+// any call to Jira or comparison with what Jira says.
+
+/** The site an address names: the host and port in lower case, which is what tells two Jira sites apart. */
+export function siteKey(address: string | undefined): string {
+  try {
+    return new URL(String(address)).host.toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
+/** An id of a site's: the same id on another site is another id. Empty stays empty. */
+export const scopedId = (site: string, id: unknown): string => (id === undefined || id === null || String(id) === "" ? "" : `${site}:${String(id)}`);
+
+/** The site a scoped id names. */
+export const siteOfId = (id: string): string => id.slice(0, Math.max(0, id.lastIndexOf(":")));
+
+/** The id Jira knows, from one we stored. */
+export const jiraIdOf = (id: string): string => id.slice(id.lastIndexOf(":") + 1);
+
+/**
+ * The id Jira knows, from one we stored, for a call to the connected site. An id of another site (the
+ * connection was pointed elsewhere after the source was made) is refused, never sent to this one.
+ */
+export function bareId(site: string, id: string): string {
+  if (!site || siteOfId(id) !== site || !/^\d{1,18}$/.test(jiraIdOf(id))) {
+    throw new Error("This Jira item belongs to another site than the one connected: reconnect that site, or remove the source and import the project again");
+  }
+  return jiraIdOf(id);
+}
 
 /* ---------------- Time ---------------- */
 
@@ -75,12 +112,26 @@ export type TransitionChoice =
   | { same: true }
   | { why: string };
 
+/** What a status is usually called in each of our categories: a name that says it beats the first one listed. */
+const NAME_HINT: Record<string, RegExp> = {
+  backlog: /backlog|triage/i,
+  open: /^(to ?do|open|reopened|new|ready)\b/i,
+  in_progress: /progress|doing|develop|started|working/i,
+  in_review: /review/i,
+  done: /^(done|resolved|closed|complete|finished|released)\b/i,
+  dropped: /won'?t|cancel|reject|declin|duplicate|obsolete/i,
+};
+/** A status that says work is stuck is never the first answer to "in progress". */
+const STUCK = /block|hold|wait|pause|impediment|stuck/i;
+
 /**
  * The transition that moves an issue to our `wanted` category, or the reason
  * there is none. Chosen from what Jira offers from the issue's current status:
  *  - The status the task last held at Jira (`statusName`) wins when a transition leads to it.
- *  - Else a transition whose target maps to the wanted category, one that asks for no extra field first.
+ *  - Else a transition whose target maps to the wanted category and is named like it, then any that is not a
+ *    stuck status, and one that asks for no extra field first.
  *  - Review with no review status is In Progress, and Backlog with no backlog status is To Do, as on Linear.
+ *    An issue that is already there is left where it is: a fallback never moves it on to something else.
  * Done and Won't Do never stand in for each other, since closing something as
  * done that a person meant to drop is a claim they did not make.
  * The note names the current status and what is offered, never more.
@@ -91,15 +142,23 @@ export function pickTransition(
   current: { name?: string; categoryKey?: string; resolution?: string | null },
   statusName?: string,
 ): TransitionChoice {
-  if (jiraStatusFor(current.categoryKey, current.name, current.resolution) === wanted) return { same: true };
+  const now = jiraStatusFor(current.categoryKey, current.name, current.resolution);
+  if (now === wanted) return { same: true };
   const offered = transitions.filter((t) => t.isAvailable !== false && !!t.to);
   const leadingTo = (category: string) => offered.filter((t) => targetCategory(t) === category);
   const fallbacks: Record<string, string[]> = { in_review: ["in_progress"], backlog: ["open"] };
   let candidates = leadingTo(wanted);
-  for (const alt of fallbacks[wanted] ?? []) if (candidates.length === 0) candidates = leadingTo(alt);
+  if (candidates.length === 0) {
+    for (const alt of fallbacks[wanted] ?? []) {
+      if (now === alt) return { same: true };
+      if (candidates.length === 0) candidates = leadingTo(alt);
+    }
+  }
   const usable = candidates.filter(plain);
+  const chosenCategory = candidates[0] ? targetCategory(candidates[0]) : wanted;
   const named = statusName ? usable.find((t) => (t.to?.name ?? "").toLowerCase() === statusName.toLowerCase()) : undefined;
-  const chosen = named ?? usable[0];
+  const hinted = usable.find((t) => NAME_HINT[chosenCategory]?.test(t.to?.name ?? ""));
+  const chosen = named ?? hinted ?? usable.find((t) => !STUCK.test(t.to?.name ?? "")) ?? usable[0];
   if (chosen) return { transition: chosen };
   const names = offered.map((t) => `"${t.to?.name ?? t.name ?? t.id}"`).slice(0, 8).join(", ");
   const from = `"${current.name ?? "its status"}"`;
@@ -144,18 +203,20 @@ export function normalizeJiraIssue(raw: any, opts: JiraNormalizeOpts = {}): Norm
   const f = raw?.fields ?? {};
   const key = String(raw?.key ?? "");
   const site = opts.site || siteOf(raw?.self);
+  const host = siteKey(site);
+  // An id with no site to say whose it is would be every site's: nothing is stored under one.
+  if (!host) throw new Error("Jira did not say which site this issue is on");
   const assignee = f.assignee ?? undefined;
   const status = f.status;
   const number = Number(/-(\d+)$/.exec(key)?.[1]);
   return {
     provider: "jira",
-    id: String(raw?.id ?? ""),
+    id: scopedId(host, raw?.id),
     identifier: key || String(raw?.id ?? ""),
     url: site && key ? `${site}/browse/${encodeURIComponent(key)}` : "",
     number: Number.isFinite(number) ? number : undefined,
     team_key: typeof f.project?.key === "string" ? f.project.key : undefined,
-    project_id: f.project?.id !== undefined ? String(f.project.id) : undefined,
-    parent_issue_id: f.parent?.id !== undefined ? String(f.parent.id) : undefined,
+    project_id: f.project?.id !== undefined ? scopedId(host, f.project.id) : undefined,
     title: String(f.summary ?? ""),
     description: adfToMarkdown(f.description),
     status: jiraStatusFor(status?.statusCategory?.key, status?.name, f.resolution?.name),
@@ -173,12 +234,18 @@ export function normalizeJiraIssue(raw: any, opts: JiraNormalizeOpts = {}): Norm
   };
 }
 
+/** A comment only some can see: limited to a role or group, or an internal note on a service project. It is not the team's. */
+export const isRestrictedComment = (raw: any): boolean => !!raw?.visibility || raw?.jsdPublic === false;
+
+/** `issueId` is the issue's scoped id: the comment is of the same site. */
 export function normalizeJiraComment(raw: any, issueId: string, opts: { deleted?: boolean; now?: number } = {}): NormalizedComment {
   const now = opts.now ?? Date.now();
   const author = raw?.author;
+  const site = siteOfId(issueId);
+  if (!site) throw new Error("A Jira comment needs the issue it belongs to, with its site");
   return {
     provider: "jira",
-    id: String(raw?.id ?? ""),
+    id: scopedId(site, raw?.id),
     issue_id: issueId,
     body: adfToMarkdown(raw?.body),
     author: typeof author?.displayName === "string" ? author.displayName : undefined,
@@ -186,6 +253,7 @@ export function normalizeJiraComment(raw: any, issueId: string, opts: { deleted?
     created_at: jiraTime(raw?.created, now),
     updated_at: raw?.updated ? jiraTime(raw.updated, now) : undefined,
     deleted: opts.deleted || undefined,
+    restricted: isRestrictedComment(raw) || undefined,
   };
 }
 

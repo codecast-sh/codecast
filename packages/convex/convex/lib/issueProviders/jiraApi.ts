@@ -157,8 +157,13 @@ export type JiraComments = { comments: any[]; total: number; startAt: number; ma
 export const listComments = async (conn: ProviderConn, idOrKey: string, startAt: number, io: JiraIo = {}) =>
   call<JiraComments>(conn, "GET", `/issue/${seg(idOrKey)}/comment?startAt=${startAt}&maxResults=${COMMENT_PAGE}&orderBy=created`, undefined, io);
 
+/**
+ * A comment on a service project is visible to the customer unless the property below says it is internal.
+ * What we post is the team's notes, so it goes as internal where the project has the distinction, and the
+ * property is ignored where it has none.
+ */
 export const createComment = async (conn: ProviderConn, idOrKey: string, body: unknown, io: JiraIo = {}) =>
-  call<any>(conn, "POST", `/issue/${seg(idOrKey)}/comment`, { body }, io);
+  call<any>(conn, "POST", `/issue/${seg(idOrKey)}/comment`, { body, properties: [{ key: "sd.public.comment", value: { internal: true } }] }, io);
 
 export const updateIssue = async (conn: ProviderConn, idOrKey: string, fields: Record<string, unknown>, io: JiraIo = {}) =>
   call<void>(conn, "PUT", `/issue/${seg(idOrKey)}`, { fields }, io);
@@ -188,6 +193,19 @@ export const getProject = async (conn: ProviderConn, idOrKey: string, io: JiraIo
 
 export const listProjects = async (conn: ProviderConn, startAt: number, io: JiraIo = {}) =>
   call<{ values?: any[]; isLast?: boolean; startAt?: number; total?: number }>(conn, "GET", `/project/search?startAt=${startAt}&maxResults=50&orderBy=name`, undefined, io);
+
+/**
+ * Who the credential is: an authenticated answer, with an account. Jira answers a token it no longer knows as
+ * if nobody had signed in (a search with such a token is reported to answer 200 and an empty list), so an
+ * answer with no account is a dead token like a 401 is.
+ */
+export async function myself(conn: ProviderConn, io: JiraIo = {}): Promise<{ accountId: string }> {
+  const me = await call<any>(conn, "GET", "/myself", undefined, io);
+  if (!me || typeof me !== "object" || typeof me.accountId !== "string" || !me.accountId) {
+    throw new JiraApiError("Jira answered 401: it does not know this token any more, reconnect Jira", 401);
+  }
+  return me;
+}
 
 export const createIssue = async (conn: ProviderConn, fields: Record<string, unknown>, io: JiraIo = {}) =>
   call<{ id: string; key: string }>(conn, "POST", "/issue", { fields }, io);
