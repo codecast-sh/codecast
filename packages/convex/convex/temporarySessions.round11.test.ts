@@ -21,6 +21,8 @@ const teamTask = (w: World, extra: Record<string, unknown> = {}) =>
   w.t.run((ctx: any) => row(ctx, "tasks", { user_id: w.mate, team_id: w.team, workspace: `team:${w.team}`, short_id: "ct-verdict", title: "T", status: "in_review", updated_at: 1, created_at: 1, ...extra }));
 const teamPlan = (w: World, extra: Record<string, unknown> = {}) =>
   w.t.run((ctx: any) => row(ctx, "plans", { user_id: w.mate, team_id: w.team, workspace: `team:${w.team}`, short_id: "pl-short1", title: "Plan", updated_at: Date.now() + 10, ...extra }));
+const teamDoc = (w: World, extra: Record<string, unknown> = {}) =>
+  w.t.run((ctx: any) => row(ctx, "docs", { user_id: w.mate, team_id: w.team, workspace: `team:${w.team}`, title: "Doc", updated_at: 1, created_at: 1, ...extra }));
 
 describe("a review verdict given before the mark on a teammate's team task", () => {
   test("tasks.update stamps the task, and marking the session is refused", async () => {
@@ -56,7 +58,76 @@ describe("a review verdict given before the mark on a teammate's team task", () 
     const budget = { left: 3000 };
     const result = await check(w, conv, budget);
     expect(result.trace).toBeNull();
-    expect(3000 - budget.left).toBeLessThan(200);
+    // Under the 40 old tasks alone, so a read that lost its lower bound fails here.
+    expect(3000 - budget.left).toBeLessThan(40);
+  });
+});
+
+describe("a row routed to one team and readable by another", () => {
+  // tasks.update moves team_id and leaves the workspace, which is what decides who can write (lib/access).
+  const otherTeam = (w: World) => w.t.run((ctx: any) => ctx.db.insert("teams", { name: "Other", invite_code: "OTHER", created_at: 1 }));
+
+  test("a verdict on a task its owner moved to a team the reviewer is not in is found", async () => {
+    const w = await setup();
+    const t = await token(w);
+    const other = await otherTeam(w);
+    const conv = await bare(w, { session_id: "sess-v3" });
+    await Bun.sleep(5);
+    await teamTask(w, { team_id: other });
+    await w.t.mutation(api.tasks.update, { api_token: t, short_id: "ct-verdict", conversation_id: String(conv), review_verdict: "approve" } as any);
+    await expect(mark(w, conv)).rejects.toThrow(/Something already points at this session \(task\)/);
+  });
+
+  test("a verdict on a task assigned to the person in a team they are not in is found", async () => {
+    const w = await setup();
+    const t = await token(w);
+    const other = await otherTeam(w);
+    const conv = await bare(w, { session_id: "sess-v4" });
+    await Bun.sleep(5);
+    await teamTask(w, { team_id: other, workspace: `team:${other}`, assignee: String(w.me) });
+    await w.t.mutation(api.tasks.update, { api_token: t, short_id: "ct-verdict", conversation_id: String(conv), review_verdict: "approve" } as any);
+    await expect(mark(w, conv)).rejects.toThrow(/Something already points at this session \(task\)/);
+  });
+
+  test("a plan and a doc of the reader's workspace are found the same way", async () => {
+    const w = await setup();
+    const other = await otherTeam(w);
+    const conv = await bare(w, { session_id: "sess-p3" });
+    const plan = await teamPlan(w, { team_id: other, entries: [{ type: "progress", timestamp: 1, content: "x", session_id: "sess-p3" }] });
+    expect((await check(w, conv)).trace).toBe("plan");
+    await w.t.run((ctx: any) => ctx.db.delete(plan));
+    expect((await check(w, conv)).trace).toBeNull();
+    await teamDoc(w, { team_id: other, updated_at: Date.now() + 10, entries: [{ type: "note", timestamp: 1, content: "x", session_id: "sess-p3" }] });
+    expect((await check(w, conv)).trace).toBe("doc");
+  });
+
+  test("a task from before the workspace was stored is found", async () => {
+    const w = await setup();
+    const conv = await bare(w);
+    await teamTask(w, { workspace: undefined, updated_at: Date.now() + 10, review_verdict: { verdict: "approve", at: 1, by_conversation_id: conv } });
+    expect((await check(w, conv)).trace).toBe("task");
+  });
+});
+
+describe("a doc entry written with the session's short id", () => {
+  test("on a teammate's doc is found, through the real writer, and marking is refused", async () => {
+    const w = await setup();
+    const t = await token(w);
+    const conv = await bare(w, { short_id: "abc1234", session_id: "sess-d1" });
+    await Bun.sleep(5);
+    const doc = await teamDoc(w);
+    await w.t.mutation(api.docs.addComment, { api_token: t, id: doc, content: "a note", session_id: "abc1234" } as any);
+    expect((await check(w, conv)).trace).toBe("doc");
+    await expect(mark(w, conv)).rejects.toThrow(/Something already points at this session \(doc\)/);
+  });
+
+  test("on the person's own doc is found too", async () => {
+    const w = await setup();
+    const t = await token(w);
+    const conv = await bare(w, { short_id: "abc1234", session_id: "sess-d2" });
+    const doc = await teamDoc(w, { user_id: w.me, team_id: undefined, workspace: `user:${w.me}` });
+    await w.t.mutation(api.docs.addComment, { api_token: t, id: doc, content: "a note", session_id: "abc1234" } as any);
+    await expect(mark(w, conv)).rejects.toThrow(/Something already points at this session \(doc\)/);
   });
 });
 
