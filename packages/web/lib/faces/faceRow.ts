@@ -148,6 +148,10 @@ export type FaceCard =
       /** The call plane is still on its way in (accept, token, media): the
        *  card says so until the room is up, so a Join reads as joining. */
       joining?: boolean;
+      /** Still joining after longer than a join takes (a bad connection). */
+      stalled?: boolean;
+      /** The join did not land, and why. Nobody is in a call here. */
+      failed?: string;
       /** A private huddle (started private and still locked): only the people
        *  rung in see it, join it and read its record. */
       private: boolean;
@@ -168,7 +172,7 @@ export type FaceCard =
   /** `hangUp`: the ring goes out from a room the viewer sits in alone, so
    *  Cancel ends the call with it rather than leaving them on a line with
    *  nobody. */
-  | { kind: "ring-out"; roomKey: string; to: string; name: string; cancel: true; status: string; hangUp: boolean };
+  | { kind: "ring-out"; stalled?: boolean; roomKey: string; to: string; name: string; cancel: true; status: string; hangUp: boolean };
 
 export type FaceRow = {
   entries: FaceEntry[];
@@ -238,6 +242,8 @@ export type FaceRowInput = {
     roomKey: string | null;
     muted: boolean;
     micDenied: boolean;
+    stalled?: boolean;
+    error?: string | null;
     camera: boolean;
     speaking: string[];
     /** Who has a camera up in the call, by identity. The same list in every
@@ -476,7 +482,11 @@ function cardOf(
   // ring goes out, so until somebody else is seated the card is the ring out
   // (ringing, declined, no answer), not a live call with nobody on it.
   const ringOutHere = other ? undefined : input.rings.outgoing.find((r) => r.room_key === room && r.status !== "accepted");
-  if (room && mode === "call" && ringOutHere) return ringOutCard(ringOutHere, true);
+  if (room && mode === "call" && ringOutHere) {
+    const card = ringOutCard(ringOutHere, true);
+    // Nobody has been rung yet: the ring goes out once this side is seated.
+    return input.call.stalled ? { ...card, stalled: true } : card;
+  }
   if (room && mode) {
     const end = true as const;
     const mute = mode === "call";
@@ -514,6 +524,8 @@ function cardOf(
       words: walkieHeld ? stageWordsFor(input, mode, name) : null,
       hearing,
       joining: mode === "call" && input.call.phase === "connecting" && input.call.roomKey === room,
+      ...(mode === "call" && input.call.stalled && input.call.roomKey === room ? { stalled: true } : {}),
+      ...(mode === "call" && input.call.phase === "error" && input.call.roomKey === room ? { failed: input.call.error || "Could not join the huddle" } : {}),
       private: !!input.roomPrivate,
       locked: !input.roomPrivate && !!input.roomLocked,
       ...(walkieHeld && mode === "burst" ? callTargets(others) : {}),
@@ -536,7 +548,7 @@ function callTargets(others: FaceEntry[]): { callTo?: string[] } {
   return ids.length ? { callTo: ids } : {};
 }
 
-function ringOutCard(r: FaceRowInput["rings"]["outgoing"][number], hangUp: boolean): FaceCard {
+function ringOutCard(r: FaceRowInput["rings"]["outgoing"][number], hangUp: boolean): Extract<FaceCard, { kind: "ring-out" }> {
   return {
     kind: "ring-out",
     roomKey: r.room_key,
@@ -778,7 +790,7 @@ export function faceRowInputSig(
     liveRoomsSig(st.liveRooms),
     lockedRoomsSig(st.callRooms),
     walkieRowSig(walkie),
-    `${call.phase}|${call.roomKey ?? ""}|${call.muted ? 1 : 0}|${call.micDenied ? 1 : 0}|${call.camera ? 1 : 0}|${call.speaking.join(",")}|${call.cameras.join(",")}|${(call.guests ?? []).map((g) => `${g.identity}:${g.muted ? 1 : 0}`).join(",")}|${call.left ? `${call.left.roomKey}@${call.left.at}` : ""}|${call.onOtherDevice ? `${call.onOtherDevice.roomKey}@${call.onOtherDevice.at}` : ""}|${machineMayHoldSeat() ? 1 : 0}`,
+    `${call.phase}|${call.roomKey ?? ""}|${call.muted ? 1 : 0}|${call.micDenied ? 1 : 0}|${call.stalled ? 1 : 0}|${call.phase === "error" ? call.error ?? "" : ""}|${call.camera ? 1 : 0}|${call.speaking.join(",")}|${call.cameras.join(",")}|${(call.guests ?? []).map((g) => `${g.identity}:${g.muted ? 1 : 0}`).join(",")}|${call.left ? `${call.left.roomKey}@${call.left.at}` : ""}|${call.onOtherDevice ? `${call.onOtherDevice.roomKey}@${call.onOtherDevice.at}` : ""}|${machineMayHoldSeat() ? 1 : 0}`,
     st.followLeaderId ?? "",
     ringsSig(st.myCalls),
     announcement ? `${announcement.roomKey}|${announcement.at}` : "",
@@ -824,6 +836,8 @@ export function faceRowInputFrom(
       roomKey: call.roomKey,
       muted: call.muted,
       micDenied: call.micDenied,
+      stalled: call.stalled,
+      error: call.error,
       camera: call.camera,
       speaking: call.speaking,
       cameras: call.cameras,

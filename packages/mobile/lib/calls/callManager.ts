@@ -15,6 +15,7 @@
 import { Room, RoomEvent, Track, ConnectionState } from "livekit-client";
 import type { Participant, RemoteParticipant, LocalParticipant } from "livekit-client";
 import { getLivekit, ensureLivekitGlobals, callsNativeAvailable } from "./livekitNative";
+import { untilConnected } from "@codecast/web/lib/calls/joinRetry";
 import { bindCallReactions, unbindCallReactions } from "@codecast/web/lib/calls/callReactionStore";
 
 const MOBILE_AUDIO_PUBLISH = {
@@ -273,8 +274,9 @@ export async function joinCall(roomKey: string, opts: JoinOpts = {}): Promise<vo
     });
     if (superseded()) return;
     // `client`: this seat hears only its own mic (phoneScribeRule reads it).
-    const { url, token } = await convex.action(api.calls.mintAccessToken, { room_key: roomKey, client: "phone" });
-    if (superseded()) return;
+    const minted = await untilConnected(() => convex!.action(api.calls.mintAccessToken, { room_key: roomKey, client: "phone" }), () => superseded());
+    if (!minted || superseded()) return;
+    const { url, token } = minted;
     await dictationDone;
     if (superseded()) return;
     if (!opts.callKitManaged) {

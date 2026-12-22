@@ -15,6 +15,7 @@ import {
   type ChatMember,
 } from "../../lib/chatViews";
 import { hueFor, initials } from "../../lib/avatarInitials";
+import { roomPresence } from "../../lib/calls/roomPresence";
 import { useInboxStore } from "../../store/inboxStore";
 import { isThreadsPin, readPins } from "../../lib/sidebarPins";
 import { supersededChannelId } from "../../hooks/useChatSync";
@@ -93,7 +94,7 @@ function RailRow({
   const roomKey = chatViewRoomKey(c, viewer, members);
   // The same question HuddleButton asks: the strip has no room for the chip,
   // so a live room shows as a ring on the tile and a word in the tooltip.
-  const live = useInboxStore((st) => !standalone && (st.callOccupancy[roomKey]?.length ?? 0) > 0);
+  const live = useInboxStore((st) => !standalone && roomPresence(st, roomKey) === "live");
   const cls = [
     "ch-chan",
     active ? "ch-chan-active" : "",

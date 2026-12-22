@@ -83,6 +83,8 @@ export function VoiceHostPanel({ urlRoom, params }: { urlRoom: string | null; pa
     (st: any) => st.call.camera,
     (st: any) => st.call.sharing,
     (st: any) => st.call.micDenied,
+    (st: any) => st.call.stalled,
+    (st: any) => st.call.error,
     (st: any) => st.call.left,
     // The rings, as their ids: the sound is keyed by the invite it is for.
     (st: any) => (st.myCalls?.incoming ?? []).map((i: any) => i._id).join("|"),
@@ -335,7 +337,7 @@ export function VoiceHostPanel({ urlRoom, params }: { urlRoom: string | null; pa
   const tiles = useSyncExternalStore(subscribeCallTiles, getCallTiles, getCallTiles);
   useWatchEffect(() => {
     publishVoiceMirror();
-  }, [call.phase, call.roomKey, call.muted, call.camera, call.micDenied, call.speaking, call.onOtherDevice, call.left, tiles]);
+  }, [call.phase, call.roomKey, call.muted, call.camera, call.micDenied, call.stalled, call.error, call.speaking, call.onOtherDevice, call.left, tiles]);
 
   if (view === "panel") {
     markSharesSeen(tiles);

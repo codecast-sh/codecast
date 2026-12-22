@@ -14,6 +14,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 let CALLS_ENABLED = true;
 let OCCUPANCY: Record<string, unknown[]> = {};
+let FEED = { answered: true, caughtUp: true };
+const state = () => ({ callOccupancy: OCCUPANCY, liveRooms: [], callFeed: FEED, call: { roomKey: null } });
 
 const realTeamFeatures = { ...(await import("../../lib/teamFeatures")) };
 const realStore = { ...(await import("../../store/inboxStore")) };
@@ -28,8 +30,8 @@ mock.module("../../lib/teamFeatures", () => ({
 }));
 mock.module("../../store/inboxStore", () => ({
   ...realStore,
-  useInboxStore: (selector: (st: any) => unknown) => selector({ callOccupancy: OCCUPANCY }),
-  useTrackedStore: () => ({ callOccupancy: OCCUPANCY, call: { roomKey: null } }),
+  useInboxStore: (selector: (st: any) => unknown) => selector(state()),
+  useTrackedStore: state,
 }));
 
 const { HuddleButton, SessionHuddleButton } = await import("../calls/OccupancyChip");
@@ -79,6 +81,21 @@ describe("the huddle button on an empty room", () => {
     const markup = renderToStaticMarkup(<SessionHuddleButton conversationId="conv1" />);
     expect(title(markup)).toContain("Talk to this session");
     expect(markup).not.toContain("Huddle");
+  });
+
+  // ct-116786: with the call feed cut off, a channel with a huddle running
+  // offered "Start a huddle and buzz the whole team".
+  test("a room this window has not heard about offers no new call", () => {
+    const buzz = { memberIds: ["a", "b"], wholeTeam: true };
+    const markup = () => renderToStaticMarkup(<HuddleButton roomKey="channel:ch1" channelBuzz={buzz} />);
+    expect(markup()).not.toContain("disabled=\"\"");
+    FEED = { answered: false, caughtUp: true };
+    expect(markup()).toContain("disabled=\"\"");
+    expect(title(markup())).toBe("Checking for a live huddle");
+    FEED = { answered: true, caughtUp: false };
+    expect(markup()).toContain("disabled=\"\"");
+    expect(markup()).toContain("<span>Reconnecting</span>");
+    FEED = { answered: true, caughtUp: true };
   });
 
   test("calling switched off draws nothing at all", () => {
