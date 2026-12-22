@@ -11,6 +11,21 @@
 /** Largest file the daemon will carry into a conversation. */
 export const MAX_USER_FILE_SIZE = 25_000_000;
 
+/** The largest image the conversation accepts; anything bigger is dropped on its way to the thread. */
+export const MAX_IMAGE_SIZE = 5_000_000;
+
+// Raster formats only. SVG is deliberately excluded: served from our storage
+// origin it would execute script on direct navigation, and the inline-image
+// pipeline has no reason to carry documents.
+export const UPLOADABLE_IMAGE_TYPES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/gif",
+  "image/webp",
+  "image/avif",
+  "image/bmp",
+]);
+
 /** Extension -> media type. Lowercase, no leading dot. */
 const MEDIA_TYPES: Record<string, string> = {
   png: "image/png",

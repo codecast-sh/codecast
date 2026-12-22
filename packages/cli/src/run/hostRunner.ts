@@ -521,7 +521,7 @@ export async function hostRunnerMain(args: string[], parts: { slots: typeof runn
     const capGb = Math.max(1, Math.min(Math.max(spec.memoryGb * 2, 8), memInfo().total * 0.9));
     const unit = `cast-run-${id}`;
     // A user scope outlives the ssh session only with linger on (provisioned hosts have it); without, it would die with the session.
-    const scoped = !spec.keepDaemons && PLATFORM === "linux" && (scopeOk ??= sh("loginctl", ["show-user", os.userInfo().username, "-p", "Linger", "--value"]).out === "yes" && sh("systemd-run", ["--user", "--scope", "-q", "--", "true"]).ok);
+    const scoped = !spec.keepDaemons && PLATFORM === "linux" && (scopeOk ??= sh("loginctl", ["show-user", sh("id", ["-un"]).out, "-p", "Linger", "--value"]).out === "yes" && sh("systemd-run", ["--user", "--scope", "-q", "--", "true"]).ok);
     const argv = scoped ? ["systemd-run", "--user", "--scope", "-q", `--unit=${unit}`, "-p", `MemoryMax=${Math.floor(capGb * 1024)}M`, "-p", "MemorySwapMax=0", "--", ...spec.argv] : spec.argv;
     const tr = now();
     const child = cp.spawn(argv[0]!, argv.slice(1), { cwd, detached: true, stdio: ["ignore", "pipe", "pipe"], env });

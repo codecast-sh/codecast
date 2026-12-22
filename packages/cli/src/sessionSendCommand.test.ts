@@ -223,6 +223,19 @@ describe("--done and --fyi", () => {
     expect(cli.requests[0].body).toMatchObject({ intent: "done", body: "merged; nothing left for you" });
   });
 
+  test.each([["inform", "inform"], ["done", "done"], ["request", undefined]])("--intent %s sends the intent a received message shows", async (word, intent) => {
+    const cli = command({ CODEX_THREAD_ID: "t" });
+    await cli.run("--intent", word, "main is red");
+    expect(cli.requests[0].body.intent).toBe(intent);
+    expect(cli.requests[0].body.body).toBe("main is red");
+  });
+
+  test("--intent beside --fyi or --done is refused before posting", async () => {
+    const cli = command({ CODEX_THREAD_ID: "t" });
+    await expect(cli.run("--intent", "inform", "--done", "x")).rejects.toThrow("pass one of them");
+    expect(cli.requests).toEqual([]);
+  });
+
   test("--fyi sends intent inform", async () => {
     const cli = command({ CODEX_THREAD_ID: "t" });
     await cli.run("--fyi", "main is red");
