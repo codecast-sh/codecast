@@ -754,7 +754,7 @@ describe("every daemon launch site goes through the profile", () => {
 
   test("a spawn's required account refuses before the profile, the teardown, the worktree and the launch", () => {
     const start = source.slice(source.indexOf('case "start_session": {'), source.indexOf('case "start_session": {') + 40_000);
-    const check = start.indexOf(".refuseAccountStart({ id: commandId, args: commandArgs }, conversationId, syncServiceRef, log))) break;");
+    const check = start.indexOf(".refuseAccountStart(commandId, parsed, conversationId, syncServiceRef, log))) break;");
     expect(check).toBeGreaterThan(0);
     for (const step of ["claudeProfileLaunchFor(", "teardownConversationBackendsLive(", "isolatedWorktree("]) {
       expect(start.indexOf(step)).toBeGreaterThan(check);
