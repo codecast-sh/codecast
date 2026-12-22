@@ -11,6 +11,9 @@ import { useHiddenBucketsOpen } from "../hooks/useHiddenBucketsOpen";
 import { useConvex, useMutation } from "convex/react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
+import type { FunctionReturnType } from "convex/server";
+import { settingsDataKey } from "../lib/settingsData";
+import { useShallow } from "zustand/react/shallow";
 import { useRouter } from "next/navigation";
 import { ContextMenu, CursorPopover, useContextMenu, CtxItem, CtxHeader, CtxSeparator } from "./ui/context-menu";
 import { SessionMenuItems } from "./menus/ObjectContextMenus";
@@ -296,29 +299,18 @@ function AccountPoolFeeder() {
   return null;
 }
 
-const useRestartAccounts = () => useQueryNoThrow(api.accountSwitch.listAccountProfiles, {}).data;
-
-/** Tells the panel which sessions wait to restart, and only when that set changes: every usage reading moves the account rows. */
-function RestartQueueFeeder({ onChange }: { onChange: (ids: string[]) => void }) {
-  const key = waitingRestartIds(useRestartAccounts()?.devices ?? []).join(",");
-  useWatchEffect(() => onChange(key ? key.split(",") : []), [key, onChange]);
-  return null;
-}
-
-type BlockedSessionsBannerProps = Parameters<typeof BlockedSessionsBanner>[0];
-function LiveBlockedSessionsBanner(props: Omit<BlockedSessionsBannerProps, "accountData">) {
-  return <BlockedSessionsBanner {...props} accountData={useRestartAccounts()} />;
-}
+type AccountProfiles = FunctionReturnType<typeof api.accountSwitch.listAccountProfiles>;
+/** The account rows every window already holds (useSyncSettings feeds them). */
+const accountProfilesOf = (st: ReturnType<typeof useInboxStore.getState>) =>
+  st.settingsData[settingsDataKey("accountProfiles", st.currentUser?._id) ?? ""]?.value as AccountProfiles | undefined;
 
 export function BlockedSessionsBanner({
-  accountData,
   blocked,
   onOpen,
   forced,
   onClearForced,
   fresh,
 }: {
-  accountData: ReturnType<typeof useRestartAccounts>;
   blocked: InboxSession[];
   onOpen?: (session: InboxSession) => void;
   // The header's blocked-pill is the PERMANENT trigger for this banner: it
@@ -345,6 +337,8 @@ export function BlockedSessionsBanner({
   // Which sessions the continue restarts. null = all of them; the first tick or
   // untick makes it an explicit set.
   const [picked, setPicked] = useState<Set<string> | null>(null);
+  // Usage readings move these rows, so a banner with nothing to show leaves them alone.
+  const accountData = useInboxStore((st) => (blocked.length > 0 ? accountProfilesOf(st) : undefined));
   const acknowledgeMutation = useMutation(api.accountSwitch.acknowledgeBlocked);
   // The X is a durable, cross-device snooze (24h) — a banner that resurrects
   // on every reload isn't dismissible. Permanent removal is per-session:
@@ -2307,7 +2301,8 @@ function SessionListPanelImpl({
     () => blockedInboxSessions(s.sessions as Record<string, InboxSession>, s.blockedReviveRequestedAt, Date.now(), meId),
     [s.sessions, s.blockedReviveRequestedAt, coarseNow, meId],
   );
-  const [waitingRestarts, setWaitingRestarts] = useState<string[]>([]);
+  // Shallow, so a usage reading that leaves the queue alone does not redraw the panel.
+  const waitingRestarts = useInboxStore(useShallow((st) => waitingRestartIds(accountProfilesOf(st)?.devices ?? [])));
   const { remaining: blockedSessions, queued } = useMemo(
     () => partitionRestarts(blockedCandidates, waitingRestarts),
     [blockedCandidates, waitingRestarts],
@@ -3387,22 +3382,19 @@ function SessionListPanelImpl({
             </div>
           )
         ) : (<>
-        {blockedCandidates.length > 0 && <RestartQueueFeeder onChange={setWaitingRestarts} />}
         {queued.length > 0 && (
           <div role="status" className="mx-2 mt-2 px-3 py-1 text-meta text-sol-text-muted">
             {t("{count, plural, one {# session waiting to restart} other {# sessions waiting to restart}}", { count: queued.length })}
           </div>
         )}
-        {blockedSessions.length > 0 && (
-          <LiveBlockedSessionsBanner
-            key={blockedIncidentTs}
-            blocked={blockedSessions}
-            onOpen={handleSelect}
-            forced={blockedBannerForced}
-            onClearForced={() => setBlockedBannerForced(false)}
-            fresh={blockedIncidentTs > 0}
-          />
-        )}
+        <BlockedSessionsBanner
+          key={blockedIncidentTs}
+          blocked={blockedSessions}
+          onOpen={handleSelect}
+          forced={blockedBannerForced}
+          onClearForced={() => setBlockedBannerForced(false)}
+          fresh={blockedIncidentTs > 0}
+        />
         {showStalePrompt && (
           <div className="m-2 rounded-md border border-sol-yellow/30 bg-sol-yellow/[0.06]">
             <div className="px-3 py-2.5">
