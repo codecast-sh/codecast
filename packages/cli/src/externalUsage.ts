@@ -28,6 +28,7 @@ import { atomicWriteFile } from "./atomicWrite.js";
 import { defaultConfigDir } from "./config/configDir.js";
 import { readJsonCapped, type GatewayWindow } from "./gatewayUsage.js";
 import { readUsageSources, type LoadedUsageSource } from "./usageSources.js";
+import { sourceUse } from "./usageSourceUse.js";
 import { checkUsageSourceUrl } from "./usageSourceUrl.js";
 
 const REQUEST_TIMEOUT_MS = 10_000;
@@ -194,20 +195,32 @@ export function readExternalCache(): ExternalCache {
 // ---- the poll --------------------------------------------------------------
 
 async function readOne(s: LoadedUsageSource, now: number, fetchImpl: typeof fetch | undefined): Promise<ExternalReading> {
-  if (s.problem) return { fetched_at: now, reason: s.problem };
   const res = await fetchSourceJson(s.url, s.key, { fetchImpl });
   if (!res.ok) return { fetched_at: now, reason: res.reason };
   const parsed = parseUsageSourceResponse(res.json, now);
   return parsed.ok ? { fetched_at: now, accounts: parsed.accounts } : { fetched_at: now, reason: parsed.reason };
 }
 
-/** Read every registered source once and write what came back. Returns the readings by source name. Never throws. */
-export async function pollExternalUsage(opts: { now?: number; fetchImpl?: typeof fetch } = {}): Promise<Record<string, ExternalReading>> {
+/**
+ * Read every registered source that is in use once and write what came back.
+ * A source that is set aside is not asked and holds no reading (the rows say why,
+ * from its setup): its profile has a usage key of its own, its profile or agent
+ * is gone, another source reads that profile, or the entry is unusable. Returns
+ * the readings by source name. Never throws. `profileIds` and `keyedProfiles`
+ * are the test seam for the profiles on this machine and the ones with a usage key.
+ */
+export async function pollExternalUsage(
+  opts: { now?: number; fetchImpl?: typeof fetch; profileIds?: ReadonlySet<string>; keyedProfiles?: ReadonlySet<string> } = {},
+): Promise<Record<string, ExternalReading>> {
   const now = opts.now ?? Date.now();
   const out: Record<string, ExternalReading> = {};
   try {
     const { sources } = readUsageSources();
-    await Promise.all(sources.map(async (s) => {
+    const needsProfiles = sources.some((s) => s.maps_to.kind === "profile");
+    const profileIds = opts.profileIds ?? (needsProfiles ? new Set((await (await import("./claudeProfileInventory.js")).collectClaudeProviderProfileDirs()).map((p) => p.profile.id)) : new Set<string>());
+    const keyedProfiles = opts.keyedProfiles ?? (needsProfiles ? new Set((await import("./usageKeys.js")).listUsageKeys().map((k) => k.profile)) : new Set<string>());
+    const use = sourceUse(sources, profileIds, keyedProfiles);
+    await Promise.all(sources.filter((s) => !use.get(s.name)).map(async (s) => {
       out[s.name] = await readOne(s, now, opts.fetchImpl);
     }));
     if (Object.keys(out).length || fs.existsSync(cachePath())) {

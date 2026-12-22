@@ -265,12 +265,27 @@ describe("the poll", () => {
     expect(readExternalCache().sources.good!.accounts![0]!.weekly!.percent).toBe(12.35);
   });
 
-  test("an entry whose URL the policy refuses is recorded as unknown with that reason and not requested", async () => {
+  test("an entry whose URL the policy refuses is not requested and holds no reading", async () => {
     fs.writeFileSync(path.join(dir, "usage-sources.json"), JSON.stringify({ version: 1, sources: { bad: { url: "http://example.com/u", maps_to: { kind: "agent", id: "codex" } } } }));
     const { calls, fetchImpl } = fakeFetch(() => new Response(JSON.stringify(body())));
     const out = await pollExternalUsage({ now, fetchImpl });
-    expect(out.bad!.reason).toContain("http is only allowed");
+    expect(out).toEqual({});
     expect(calls).toHaveLength(0);
+  });
+
+  test("a source that is set aside is never asked, so its key stays home", async () => {
+    // go has a usage key of its own, gone is no profile here, nope is no agent, and dup is the second source of go2
+    setUsageSource("a-keyed", { url: "https://keyed.example.com/v1", key: KEY, maps_to: { kind: "profile", id: "go" } });
+    setUsageSource("b-gone", { url: "https://gone.example.com/v1", key: KEY, maps_to: { kind: "profile", id: "gone" } });
+    setUsageSource("c-nope", { url: "https://nope.example.com/v1", key: KEY, maps_to: { kind: "agent", id: "nope" } });
+    setUsageSource("d-first", { url: "https://first.example.com/v1", key: KEY, maps_to: { kind: "profile", id: "go2" } });
+    setUsageSource("e-dup", { url: "https://dup.example.com/v1", key: KEY, maps_to: { kind: "profile", id: "go2" } });
+    setUsageSource("f-agent", { url: "https://agent.example.com/v1", key: KEY, maps_to: { kind: "agent", id: "codex" } });
+    const { calls, fetchImpl } = fakeFetch(() => new Response(JSON.stringify(body([{ id: "go2", label: "x", windows: [win("weekly", 5)] }]))));
+    const out = await pollExternalUsage({ now, fetchImpl, profileIds: new Set(["go", "go2"]), keyedProfiles: new Set(["go"]) });
+    expect(Object.keys(out).sort()).toEqual(["d-first", "f-agent"]);
+    expect(calls.map((c) => c.url).sort()).toEqual(["https://agent.example.com/v1", "https://first.example.com/v1"]);
+    expect(Object.keys(readExternalCache().sources).sort()).toEqual(["d-first", "f-agent"]);
   });
 
   test("a failure after a good reading replaces it with the reason: the old percents do not linger", async () => {
