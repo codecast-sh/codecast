@@ -51,6 +51,8 @@
 //   - a row passed to a function whose parameter is typed `any`, which then stores it somewhere the scan does not
 //     trace (a variable declared outside the function, `sink.push(u)`). A return or a spread of it is reported.
 //   - a row pushed into a variable declared outside the function and not defined by it (`declare const sink`).
+//   - a row copied through more than twelve variables in a row (`const a1 = a0; const a2 = a1; ...`, probed with
+//     sixteen). The scan stops following at that depth and says nothing. Six are followed.
 //   - an id of a table the scan cannot tell because the argument is `v.any()`. A row got with it is only
 //     "maybe a row", and a maybe-row handed to a call is not reported.
 //   - a row passed in the args of `ctx.runMutation`, `ctx.runQuery` or `ctx.runAction` and `ctx.scheduler.runAfter`
@@ -230,6 +232,11 @@ Object.assign(PROBES, {
   silentRunAfterRow: fn('const user = await ctx.db.get(args.id);\nawait ctx.scheduler.runAfter(0, internal.things.keep, { user });\nreturn 1;'),
   silentPickFromHolder: fn('const scope = { who: await ctx.db.get(args.id), n: 1 };\nconst pick = (s: any) => s.who;\nreturn pick(scope);'),
   silentSink: `${HEAD}declare const sink: any;\nexport const f = query({ args: { id: v.id("users") }, handler: async (ctx, args) => {\nconst user = await ctx.db.get(args.id);\nsink.push(user);\nreturn 1;\n} });\n`,
+  cycleOrder: fn('let x: any = null;\nlet y: any = await ctx.db.get(args.id);\ny = x;\nx = y;\nconst first = { ...y };\nreturn { ...x };'),
+  cycleOrderB: fn('let x: any = null;\nlet y: any = await ctx.db.get(args.id);\ny = x;\nx = y;\nconst first = { ...x };\nreturn { ...y };'),
+  silentLongChain: fn('const a0 = await ctx.db.get(args.id);\nconst a1 = a0;\nconst a2 = a1;\nconst a3 = a2;\nconst a4 = a3;\nconst a5 = a4;\nconst a6 = a5;\nconst a7 = a6;\nconst a8 = a7;\nconst a9 = a8;\nconst a10 = a9;\nconst a11 = a10;\nconst a12 = a11;\nconst a13 = a12;\nconst a14 = a13;\nconst a15 = a14;\nconst a16 = a15;\nreturn { ...a16 };'),
+  longChain: fn('const a0 = await ctx.db.get(args.id);\nconst a1 = a0;\nconst a2 = a1;\nconst a3 = a2;\nconst a4 = a3;\nconst a5 = a4;\nconst a6 = a5;\nreturn { ...a6 };'),
+  chainThenShort: fn('const a0 = await ctx.db.get(args.id);\nconst a1 = a0;\nconst a2 = a1;\nconst a3 = a2;\nconst a4 = a3;\nconst a5 = a4;\nconst a6 = a5;\nconst a7 = a6;\nconst a8 = a7;\nconst a9 = a8;\nconst a10 = a9;\nconst a11 = a10;\nconst a12 = a11;\nconst a13 = a12;\nconst a14 = a13;\nconst a15 = a14;\nconst a16 = a15;\nconst late = { ...a16 };\nconst early = { ...a5 };\nreturn 1;'),
   typedParameter: `${HEAD}const show = (u: Doc<"users">) => ({ name: u.name });\nexport const f = query({ args: { id: v.id("users") }, handler: async (ctx, args) => {\nconst user = await ctx.db.get(args.id);\nreturn show(user);\n} });\n`,
   rowIntoNew: fn("const user = await ctx.db.get(args.id);\nreturn new Response(user as any);"),
   rowIntoMethod: fn("const user = await ctx.db.get(args.id);\nreturn (await fetch('x', { body: user as any })).ok;"),
@@ -484,10 +491,17 @@ test("an id is no row, a type that indexes a row is no row, and a held member an
   // A helper that declares what it hands back is taken at its word, for users as for any other table.
   expect(kinds("annotatedHelper")).toEqual([]);
   expect(kinds("annotatedHelperUsers")).toEqual(["return", "spread"]);
+  // Two names that define each other: what one is must not depend on which of them the scan asks about first.
+  // A row copied through six variables is still a row. Through sixteen, the scan gives up and says nothing.
+  expect(kinds("longChain")).toEqual(["return", "spread"]);
+  // What the deep end of a chain gave up on is not remembered for the near end: a5 is a row whichever is asked first.
+  expect(kinds("chainThenShort")).toEqual(["spread"]);
+  expect(kinds("cycleOrder")).toEqual(["return", "spread", "spread"]);
+  expect(kinds("cycleOrderB")).toEqual(["return", "spread", "spread"]);
 });
 
 test("what stays silent is exactly what the header names, and nothing else is claimed", () => {
-  for (const name of ["silentComputedKey", "silentHolderIntoCall", "silentHolderReceiver", "silentAnyValidator", "silentRunWithRow", "silentRunAfterRow", "silentPickFromHolder", "silentSink", "anyParameterStore"]) {
+  for (const name of ["silentComputedKey", "silentHolderIntoCall", "silentHolderReceiver", "silentAnyValidator", "silentRunWithRow", "silentRunAfterRow", "silentPickFromHolder", "silentSink", "silentLongChain", "anyParameterStore"]) {
     expect({ name, kinds: kinds(name) }).toEqual({ name, kinds: [] });
   }
 });
