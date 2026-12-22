@@ -32,6 +32,7 @@ import {
 import { folderCovers } from "@codecast/shared/team/folderLists";
 import type { Config } from "./types.js";
 import { defaultConfigDir } from "./configDir.js";
+import { osUserName } from "../agentEnv.js";
 
 export type { RestrictionKey };
 
@@ -47,7 +48,7 @@ export function managedProfilePaths(): string[] {
   if (override) return [override];
   if (process.platform === "darwin") {
     let user = process.env.USER;
-    try { user = os.userInfo().username; } catch { /* keep $USER */ }
+    try { user = osUserName(); } catch { /* keep $USER */ }
     return user ? [MANAGED_PREFS_MAC_PATH, managedPrefsMacUserPath(user)] : [MANAGED_PREFS_MAC_PATH];
   }
   // Linux, and WSL with it. Windows native has no managed store.
