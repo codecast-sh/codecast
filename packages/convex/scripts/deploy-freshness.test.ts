@@ -9,8 +9,9 @@ const REPO = join(import.meta.dir, "..", "..", "..");
 const made: string[] = [];
 afterAll(() => { for (const d of made) rmSync(d, { recursive: true, force: true }); });
 
-/** `during` is what happens while the typecheck runs, as shell run in a second clone. */
-function deploy(during: string) {
+/** `during` is what happens while the typecheck runs, as shell run in a second clone. `passed` is the commit Land says its
+ *  CI passed, and `dirty` leaves an uncommitted backend file in the tree. */
+function deploy(during: string, o: { passed?: "head" | "other"; dirty?: boolean } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "deploy-fresh-"));
   made.push(dir);
   const [work, other, bin, pushed] = ["work", "other", "bin", "pushed"].map((n) => join(dir, n)) as [string, string, string, string];
@@ -34,12 +35,26 @@ function deploy(during: string) {
   git(dir, "clone", "-q", "origin.git", "other");
   mkdirSync(bin);
   const shim = (name: string, body: string) => { writeFileSync(join(bin, name), `#!/bin/bash\n${body}\n`); chmodSync(join(bin, name), 0o755); };
-  shim("bun", `case "$1" in scripts/typecheck.ts) cd '${other}' && { ${during}; } ;; esac`);
+  const checked = join(dir, "checked");
+  if (o.passed) env.CAST_LANDING_CI_SHA = o.passed === "head" ? git(work, "rev-parse", "HEAD").toString().trim() : "0".repeat(40);
+  if (o.dirty) { mkdirSync(join(work, "packages/convex/convex"), { recursive: true }); writeFileSync(join(work, "packages/convex/convex/x.ts"), "export {}\n"); }
+  shim("bun", `case "$1" in scripts/typecheck.ts) touch '${checked}'; cd '${other}' && { ${during}; } ;; esac`);
   shim("npx", `echo "$@" > '${pushed}'`);
   shim("cast", "exit 0");
   const r = spawnSync("bash", [join(work, "packages/convex/deploy.sh")], { cwd: work, env, encoding: "utf-8" });
-  return { code: r.status, stderr: r.stderr, pushed: existsSync(pushed) };
+  return { code: r.status, stderr: r.stderr, pushed: existsSync(pushed), checked: existsSync(checked) };
 }
+
+describe("deploy.sh under a Land whose CI passed the tree (ct-116801)", () => {
+  test("a clean tree at the commit the landing CI passed is pushed without a second typecheck", () => {
+    expect(deploy("exit 1", { passed: "head" })).toMatchObject({ code: 0, pushed: true, checked: false });
+  });
+
+  test("another commit's pass, or uncommitted backend files on top of it, still typechecks, and a red one refuses", () => {
+    expect(deploy("exit 1", { passed: "other" })).toMatchObject({ code: 1, pushed: false, checked: true });
+    expect(deploy("exit 1", { passed: "head", dirty: true })).toMatchObject({ code: 1, pushed: false, checked: true });
+  });
+});
 
 describe("deploy.sh and a main that moves", () => {
   test("pushes when main stood still while it typechecked", () => {
