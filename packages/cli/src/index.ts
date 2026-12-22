@@ -128,7 +128,7 @@ import {
   noTeamMessage,
   type Workspace,
 } from "./resolveWorkspace.js";
-import { listProfiles, saveProfile, verifyActiveIdentity, switchFleetTo, launchProfileName, deleteProfile, getAccountsHeartbeatPayload, CcAccountError, accountLaunchInfo, accountTokenInfo, writeAccountToken, removeAccountToken, ensureProfileStore, profileStoreDir, adoptProfileStoreCredential, auditProfileIdentities, repairProfileIdentities, credentialHealth, readActiveCredential, type ProfileAudit } from "./ccAccounts.js"; import { poolShown } from "./poolDisplay.js";
+import { listProfiles, saveProfile, verifyActiveIdentity, switchFleetTo, launchProfileName, deleteProfile, getAccountsHeartbeatPayload, CcAccountError, accountLaunchInfo, accountTokenInfo, writeAccountToken, removeAccountToken, ensureProfileStore, profileStoreDir, adoptProfileStoreCredential, auditProfileIdentities, repairProfileIdentities, credentialHealth, readActiveCredential, type ProfileAudit } from "./ccAccounts.js"; import { poolMask, poolPick, poolShown } from "./poolDisplay.js";
 import { buildAllProviderUsage, buildUsageReport, loadUsageProfiles, renderAccountUsage, renderUsageReport, mountUsageSubcommands, withOtherProviders } from "./usageCommand.js";
 import { recoveryModeOf, titleLine, type RecoveryMode } from "@codecast/shared/contracts";
 import { TRIGGER_PRECHECK_MODES, triggerPrecheckMode, type TriggerPrecheckMode } from "@codecast/shared/contracts";
@@ -4437,9 +4437,9 @@ accountsCmd
               ? ` ${c.yellow}· token expired — mint again from Settings${c.reset}`
               : ` ${c.dim}· token, ${Math.ceil((setup.expires_at - Date.now()) / 86400000)}d left${c.reset}`)
           : p.login_expired_at
-            ? ` ${c.yellow}· login expired — cast accounts signin ${p.name}${c.reset}`
+            ? ` ${c.yellow}· login expired — cast accounts signin ${poolShown(p).name}${c.reset}`
             : launch
-              ? (launch.expires_at <= Date.now() ? ` ${c.yellow}· refresh lifetime over — cast accounts signin ${p.name}${c.reset}` : ` ${c.dim}· sessions${c.reset}`)
+              ? (launch.expires_at <= Date.now() ? ` ${c.yellow}· refresh lifetime over — cast accounts signin ${poolShown(p).name}${c.reset}` : ` ${c.dim}· sessions${c.reset}`)
               : "";
         const reserved = p.reserved_for ? ` ${c.dim}· reserved for ${p.reserved_for}, never an auto-switch target${c.reset}` : "";
         console.log(`${mark} ${c.cyan}${poolShown(p).name}${c.reset} ${poolShown(p).email ?? ""}${tier}${tokenNote}${reserved}${roleNote}`);
@@ -4535,13 +4535,13 @@ accountsCmd
   .command("rm <name>")
   .alias("remove")
   .description("Delete a saved account profile from this machine (the account itself is untouched; re-adding it takes one /login)")
-  .action(async (name: string) => {
+  .action(async (typed: string) => {
     try {
-      const meta = await deleteProfile(name);
-      console.log(`${c.green}✓${c.reset} removed ${c.cyan}${name}${c.reset}${poolShown({ ...meta, name }).email ? ` (${poolShown({ ...meta, name }).email})` : ""}`);
+      const pick = poolPick(listProfiles(), typed), meta = await deleteProfile(pick.name);
+      console.log(`${c.green}✓${c.reset} removed ${c.cyan}${pick.shown}${c.reset}${poolShown({ ...meta, name: pick.name }).email ? ` (${poolShown({ ...meta, name: pick.name }).email})` : ""}`);
       console.log(`${c.dim}  log into that account again anytime to re-enroll it${c.reset}`);
     } catch (err) {
-      console.error(err instanceof CcAccountError ? err.message : String(err));
+      console.error(poolMask(listProfiles(), err instanceof CcAccountError ? err.message : String(err)));
       process.exit(1);
     }
     await publishAccountsInventory();
@@ -4555,23 +4555,23 @@ accountsCmd
     "OAuth page for that account; the credential lands in the profile's own store, so the\n" +
     "machine's current login is untouched. Sessions pinned to the profile work again after."
   )
-  .action(async (name: string) => {
+  .action(async (typed: string) => {
     try {
-      const profile = listProfiles().find((p) => p.name === name);
-      if (!profile) throw new CcAccountError(`No saved profile "${name}" on this machine`);
+      const name = poolPick(listProfiles(), typed).name, profile = listProfiles().find((p) => p.name === name);
+      if (!profile) throw new CcAccountError(`No saved profile "${typed}" on this machine`);
       const dir = profileStoreDir(name);
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-      console.log(`${c.dim}Signing into ${profile.email ?? name} in the browser…${c.reset}`);
-      const run = spawnSync("claude", ["auth", "login", "--claudeai", ...(profile.email ? ["--email", profile.email] : [])], {
+      console.log(`${c.dim}Signing into ${poolShown(profile).email ?? poolShown(profile).name} in the browser…${c.reset}`);
+      const run = spawnSync("claude", ["auth", "login", "--claudeai", ...(profile.email && !poolPick([profile], name).hidden ? ["--email", profile.email] : [])], {
         stdio: "inherit",
         env: { ...process.env, CLAUDE_SECURESTORAGE_CONFIG_DIR: dir },
       });
       if (run.status !== 0) throw new CcAccountError("the sign-in did not complete");
       const identity = await adoptProfileStoreCredential(name);
-      console.log(`${c.green}✓${c.reset} ${c.cyan}${name}${c.reset} signed in again${identity.email ? ` (${identity.email})` : ""}`);
+      console.log(`${c.green}✓${c.reset} ${c.cyan}${poolShown(profile).name}${c.reset} signed in again${identity.email && !poolPick([profile], name).hidden ? ` (${identity.email})` : ""}`);
       ensureProfileStore(name);
     } catch (err) {
-      console.error(err instanceof CcAccountError ? err.message : String(err));
+      console.error(poolMask(listProfiles(), err instanceof CcAccountError ? err.message : String(err)));
       process.exit(1);
     }
     await publishAccountsInventory();
@@ -4623,7 +4623,7 @@ accountsCmd
   .option("--yes", "skip the confirmation when many sessions would be revived")
   .option("--include-subagents", "also revive blocked subagent workers (by default they are dismissed from the blocked set instead — their parent has usually moved on)")
   .option("--force", "with --continue: switch even onto an account with no room")
-  .action(async (name: string, options: any) => {
+  .action(async (typed: string, options: any) => { const pick = poolPick(listProfiles(), typed), name = pick.name;
     if (options.continue) {
       // Daemon-orchestrated: swap + kill blocked sessions + enqueue continues,
       // in that order (killing first keeps the delivery rail from injecting
@@ -4642,7 +4642,7 @@ accountsCmd
       const result = await cliPost("/cli/accounts/switch", reviveArgs);
       const n = result.conversations ?? 0;
       console.log(
-        `${c.green}✓${c.reset} switch to ${c.cyan}${name}${c.reset} requested on ${result.devices ?? 0} device(s)` +
+        `${c.green}✓${c.reset} switch to ${c.cyan}${pick.shown}${c.reset} requested on ${result.devices ?? 0} device(s)` +
         (n > 0 ? `; ${n} blocked session(s) will be restarted + continued` : "; no blocked sessions to revive") +
         subNote
       );
@@ -4650,16 +4650,16 @@ accountsCmd
     }
     try {
       const result = await switchFleetTo(name);
-      console.log(`${c.green}✓${c.reset} switched to ${c.cyan}${name}${c.reset}${result.toEmail ? ` (${result.toEmail})` : ""}${result.mode === "token" ? " on its setup-token" : ""}`);
+      console.log(`${c.green}✓${c.reset} switched to ${c.cyan}${pick.shown}${c.reset}${result.toEmail && !pick.hidden ? ` (${result.toEmail})` : ""}${result.mode === "token" ? " on its setup-token" : ""}`);
       if (result.mode === "fleet") {
         console.log(`${c.dim}  running sessions codecast launched follow within about 30s; the keychain login stays${c.reset}`);
       } else {
         if (result.from) console.log(`${c.dim}  outgoing account re-saved as "${result.from}"${c.reset}`);
         if (result.mode === "token") console.log(`${c.dim}  the saved login is dead, so the keychain login stays; sessions codecast starts or resumes run on the token${c.reset}`);
-        console.log(`${c.dim}  running sessions keep the old account until restarted — new/resumed ones use ${name}${c.reset}`);
+        console.log(`${c.dim}  running sessions keep the old account until restarted — new/resumed ones use ${pick.shown}${c.reset}`);
       }
     } catch (err) {
-      console.error(err instanceof CcAccountError ? err.message : String(err));
+      console.error(poolMask(listProfiles(), err instanceof CcAccountError ? err.message : String(err)));
       process.exit(1);
     }
     await publishAccountsInventory();
