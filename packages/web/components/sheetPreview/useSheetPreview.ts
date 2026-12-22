@@ -101,8 +101,11 @@ export function useSheetPreview(url: string | null, name: string, size?: number,
       stall = setTimeout(() => abort.abort(), SHEET_PREVIEW_STALL_MS);
     };
     let live = true;
+    /** The first outcome stands: a download that failed, a parse that answered after the cutoff, a second answer. */
+    let settled = false;
     const settle = (next: SheetPreviewState) => {
-      if (!live) return;
+      if (!live || settled) return;
+      settled = true;
       clearTimeout(timer);
       clearTimeout(stall);
       setState(next);
@@ -117,7 +120,7 @@ export function useSheetPreview(url: string | null, name: string, size?: number,
         if (!bytes) return settle({ status: "failed", failure: tooLarge() });
         timer = setTimeout(() => {
           stopParse?.();
-          settle({ status: "failed", failure: { message: "This file took too long to read", code: "too-large" } });
+          settle({ status: "failed", failure: { message: "Took too long to open", code: "timeout" } });
         }, SHEET_PREVIEW_PARSE_TIMEOUT_MS);
         stopParse = parseOffThread(bytes, name, (r) => settle(r.ok ? { status: "ready", data: r.data } : { status: "failed", failure: r.failure }));
       } catch {
