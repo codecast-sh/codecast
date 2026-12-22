@@ -7,7 +7,7 @@
 import { mutation, query } from "./functions";
 import { memberHandle } from "@codecast/shared/chat";
 import { cleanProfilePatch, personShortLine, type PersonProfile, type ReportWaits } from "@codecast/shared/contracts/personProfile";
-import { personName } from "./lib/sessionTell";
+import { namerFor } from "./lib/personNaming";
 import { coverDepth, roleManagers } from "@codecast/shared/contracts/orgLead";
 import { isActiveTask } from "@codecast/shared/tasks";
 import { canAccessConversation, canAccessTask } from "./lib/access";
@@ -405,7 +405,7 @@ export async function computePersonDetail(ctx: Ctx, callerId: Id<"users">, teamI
   if (!m) return null;
   const user: any = await ctx.db.get(userId);
   if (!user || user.is_bot) return null;
-  const nameOf = async (id: string) => personName(await ctx.db.get(id as Id<"users">));
+  const nameOf = async (id: string) => namerFor(ctx, callerId).name(await ctx.db.get(id as Id<"users">));
   const roles: any[] = await ctx.db.query("org_roles").withIndex("by_team", (q: any) => q.eq("team_id", teamId)).collect();
   const live = roles.filter((r) => r.status !== "retired");
   const up = managersMap(all, new Set(live.map((r) => String(r._id))), roles);
@@ -415,7 +415,7 @@ export async function computePersonDetail(ctx: Ctx, callerId: Id<"users">, teamI
   const updater = m.profile_updated ? await nameOf(String(m.profile_updated.by)) : "";
   return {
     user_id: userId,
-    name: personName(user),
+    name: await namerFor(ctx, callerId).name(user),
     handle: memberHandle(user) ?? undefined,
     role: m.role ?? "member",
     is_me: String(userId) === String(callerId),
@@ -516,7 +516,7 @@ export async function roleReportsOf(
     }
     tasks.sort((a, b) => a.updated_at - b.updated_at);
 
-    const name = personName(user);
+    const name = await namerFor(ctx, viewerId).name(user);
     out.push({
       user_id: uid,
       name,
