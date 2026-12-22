@@ -151,9 +151,9 @@ default project; the same brief `cast task update` checks the goal_ref
 against), and the cause with its signals, and writes four fields:
 
 - `goal_ref`: the initiative metric or project goal the cause threatens,
-  `line` for a change to the line itself, or `none`. A cause with `none`
-  parks: admission passes it by, and a run that grounds it so ends at Park
-  (`readyWithGoal`, `packages/shared/contracts/goalsBrief.ts`).
+  `line` for a change to the line itself, or `none`. A cause with `none` parks
+  as `suggested` and never reaches a person unless its signal count crosses
+  the workspace threshold.
 - `category`: `code` | `prompt` | `ux` | `infra` | `data` | `line`.
 - `risk`: `low` | `review` | `plan`. `plan` means architecture, cross cutting
   design, schema, billing or anything in the protected decision categories:
@@ -195,12 +195,7 @@ highest priority first, while all of these hold:
   heartbeat), the slots are those machines' `runs`, and each run goes to
   the one with the most free slots, in `root` plus the role's folder under
   its repository root, with `runner_device` set. The repository is matched
-  by `normalizeGitOrigin` of the origin in the runner's git plane. When no
-  machine of the runner reports the role's folder (the machine that held it
-  is gone, or has no live session there), the repository is the one the
-  role's standing session recorded, else the one the runner's sessions in
-  that folder, or in a checkout holding it, recorded; if the recorded root does not contain the folder,
-  the run works at the checkout's root (`findLinePool`).
+  by `normalizeGitOrigin` of the origin in the runner's git plane.
   Otherwise the runner's own machine takes at most `LINE_RUNS_PER_RUNNER`
   (4), counted across every line role that person runs, minus runs on pool
   machines.
@@ -425,13 +420,7 @@ wherever that work already appears.
   it, dropped when a person drops it. A run never writes over a status the line
   already decided, and every status the line writes goes through the one task
   status path, so it lands in the task's history and notifies like a person's
-  change. An open cause names a run only while that run can still act on it:
-  live, or waiting to be resumed at a station. Any other run lets go when the
-  cause opens again, so ground, the regroup, the quiet close and admission
-  read it again (`packages/convex/convex/lib/runHold.ts`). At the run's own
-  end a cause the line would start again (ready, with a goal it serves) keeps
-  it until a person requeues it, since the next run would meet what this one
-  met.
+  change.
 - **The task page tells the cause's story.** Under the station strip: the
   signals behind it, the goal it serves, its risk and readiness, the card and
   its answer, every run with its outcome, and the watch.
