@@ -10227,6 +10227,7 @@ async function executeRemoteCommand(
         // the SESSION_COMMANDS single-owner guard (which would skip it because we
         // no longer own the conversation). Reap every local backend so no stale
         // copy keeps running here, as move_to_device does after a transfer.
+        // With drop_start, sent once the session is up elsewhere, only those saved starts go.
         const parsed = commandArgs ? JSON.parse(commandArgs) : {};
         const conversationId: string | undefined = parsed.conversation_id;
         const sessionId: string | undefined = parsed.session_id;
@@ -10234,10 +10235,9 @@ async function executeRemoteCommand(
           error = "release_session: missing conversation_id";
           break;
         }
-        // Race guard: if ownership bounced back to us (A→B→A before we polled
-        // move 1's release), this command is stale — tearing down would kill a
-        // session we rightfully run. Fail-open on lookup error: the command
-        // only exists because ownership moved away, so cleanup is the norm.
+        if (parsed.drop_start) { (await import("./accountStartHold.js")).dropAccountStart(conversationId, parsed.drop_start); result = JSON.stringify({ dropped: true }); break; }
+        // Race guard: ownership back on us (A→B→A before we polled move 1's release) means tearing down would kill a
+        // session we rightfully run. Fail-open on lookup error: the command only exists because ownership moved away.
         try {
           const info = await syncServiceRef?.getConversationOwnerInfo(conversationId);
           if (info?.ownerDeviceId === deviceId()) {
@@ -10247,7 +10247,7 @@ async function executeRemoteCommand(
           }
         } catch { /* fall through and release */ }
         log(`[RELEASE] releasing ${conversationId.slice(0, 12)} — ownership moved to another device`);
-        await (await import("./accountStartHold.js")).killAccountStart(conversationId, parsed.drop_start ? "delete" : "release"); // dropped once the new machine reported
+        await (await import("./accountStartHold.js")).killAccountStart(conversationId, "release");
         await stopLocalSessionBackends(conversationId, sessionId).catch(() => {});
         const stopped = sessionId ? await stopSessionProcessesOutsideTree(sessionId) : [];
         await clearConversationDeliveryAndResumeState(conversationId, sessionId, "release_session").catch(() => {});

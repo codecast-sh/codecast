@@ -158,6 +158,11 @@ export async function killAccountStart(conversationId: string, cause: unknown): 
   return (await stopReplay(conversationId)) || replay?.opening ? undefined : STILL_ENDING;
 }
 
+/** The session is up elsewhere: forget the saved start if it is one of `ids`. A newer one stays. */
+export function dropAccountStart(conversationId: string, ids: string[]): void {
+  if (ids.includes(refusedStart(conversationId)?.id as string)) save(conversationId, null);
+}
+
 /** Read as a delivery begins, for releaseAccountStart to see a kill that came since. */
 export function accountStartKills(conversationId: string): number {
   return kills.get(conversationId) ?? 0;

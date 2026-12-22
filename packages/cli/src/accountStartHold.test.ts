@@ -673,7 +673,7 @@ describe("the saved start", () => {
     await d.start("cmd-1", spawnArgs("work"));
     await d.release("cmd-2");
     expect(refusedStart(conv)?.id).toBe("cmd-1");
-    await d.release("cmd-3", { drop_start: true });
+    await d.release("cmd-3", { drop_start: ["cmd-1"] });
     expect(refusedStart(conv)).toBeNull();
   });
 

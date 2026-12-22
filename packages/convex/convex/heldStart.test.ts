@@ -280,3 +280,104 @@ describe("the other ways a held session is deleted", () => {
     expect(await sent("kill_session")).toEqual([kill("old", conv)]);
   });
 });
+
+describe("who still holds a copy", () => {
+  const drops = async (sent: (command: string) => Promise<any[]>) => (await sent("release_session")).filter((c: any) => c.drop_start).map((c: any) => c.device);
+  const register = (t: any, conv: Id<"conversations">) =>
+    t.mutation(api.managedSessions.registerManagedSession, { api_token: presentToken("secret", "old"), session_id: "sess1", pid: 1, conversation_id: conv, device_id: "new" });
+
+  test("the normal delete kills every machine with one, however late", async () => {
+    const { conv, me, as, held, move, sent, pending } = await setup();
+    await held();
+    await move();
+    await as(me).mutation(api.sessionDelete.deleteSession, { conversation_id: conv });
+    later(30 * DAYS);
+    expect((await sent("kill_session")).filter((c: any) => c.cause === "delete" && c.device).map((c: any) => c.device).sort()).toEqual(["new", "old"]);
+    expect((await pending("old")).map((c: any) => c.command)).toEqual(["kill_session"]);
+  });
+
+  test("a machine whose replay failed for another reason is still known to hold it", async () => {
+    const { start, held, report, move, sent, latest } = await setup();
+    await held();
+    await report(start, "worktree could not be made");
+    await move();
+    await report(await latest());
+    expect(await drops(sent)).toEqual(["old"]);
+  });
+
+  test("a different start bringing the session up drops the copies", async () => {
+    const { me, conv, run, held, move, report, sent } = await setup();
+    await held();
+    await move();
+    const fresh = await run((ctx) => ctx.db.insert("daemon_commands", { user_id: me, command: "start_session", args: JSON.stringify({ agent_type: "codex", conversation_id: conv }), created_at: Date.now(), target_device_id: "new" }));
+    await report(fresh);
+    expect(await drops(sent)).toEqual(["old"]);
+  });
+
+  test("a different start refused for its account keeps them known", async () => {
+    const { me, conv, run, held, move, report, sent, as, pending } = await setup();
+    await held();
+    await move();
+    const fresh = await run((ctx) => ctx.db.insert("daemon_commands", { user_id: me, command: "start_session", args: JSON.stringify({ ...START, conversation_id: conv }), created_at: Date.now(), target_device_id: "new" }));
+    await report(fresh, REFUSED);
+    await as(me).mutation(api.users.deleteConversationsForPath, { path_prefix: "/src" });
+    expect((await sent("kill_session")).map((c: any) => c.device).sort()).toEqual(["new", "old"]);
+    expect((await pending("new")).map((c: any) => c.command)).toEqual(["kill_session"]);
+  });
+
+  test("a session registering before its start is reported drops them", async () => {
+    const { t, conv, held, move, sent, run, latest } = await setup();
+    await held();
+    await move();
+    const id = await latest();
+    await register(t, conv);
+    expect(await drops(sent)).toEqual(["old"]);
+    expect((await run((ctx) => ctx.db.get(id))).error).toBe("superseded");
+  });
+});
+
+describe("the release that drops the old copy", () => {
+  /** The drop releases a machine would be handed now. */
+  const drops = async (t: any, device_id: string) =>
+    (await t.query(api.users.getMyPendingCommands, { api_token: presentToken("secret", "old"), device_id }))
+      .filter((c: any) => c.command === "release_session").map((c: any) => JSON.parse(c.args).drop_start).filter(Boolean);
+  const startedOnNew = async () => {
+    const s = await setup();
+    await s.held();
+    await s.move();
+    await s.report(await s.latest());
+    return s;
+  };
+
+  test("waits for a machine that was away, and names the start it saved", async () => {
+    const { t, start } = await startedOnNew();
+    later(30 * DAYS);
+    expect(await drops(t, "old")).toEqual([[start]]);
+    expect(await drops(t, "old")).toEqual([[start]]);
+  });
+
+  test("reaches a machine the session is back on, and nothing starts it again there", async () => {
+    const { t, move, start, sent } = await startedOnNew();
+    const before = (await sent("start_session")).length;
+    await move("old");
+    later(30 * DAYS);
+    expect(await drops(t, "old")).toEqual([[start]]);
+    expect(await sent("start_session")).toHaveLength(before);
+  });
+
+  test("still goes once the session is deleted", async () => {
+    const { t, conv, run, start } = await startedOnNew();
+    await run((ctx) => ctx.db.delete(conv));
+    later(30 * DAYS);
+    expect(await drops(t, "old")).toEqual([[start]]);
+  });
+
+  test("an ordinary release still expires", async () => {
+    const { t, move } = await setup();
+    await move();
+    const releases = async () => (await t.query(api.users.getMyPendingCommands, { api_token: presentToken("secret", "old"), device_id: "old" })).filter((c: any) => c.command === "release_session");
+    expect(await releases()).toHaveLength(1);
+    later(DAYS);
+    expect(await releases()).toEqual([]);
+  });
+});

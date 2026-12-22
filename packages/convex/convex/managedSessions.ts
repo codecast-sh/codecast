@@ -23,6 +23,7 @@ import { scheduleClearOnIdle, scheduleSessionWaiters, scheduleWorkerSettle } fro
 import { closeSessionRepliesAfterTurn } from "./chatSessionReplies";
 import { onRoundTurnEnded } from "./chatRounds";
 import { scheduleGoalJudge } from "./lib/sessionGoalTrigger";
+import { endHeldStart } from "./daemonCommandUtils";
 import { releaseDecisionPushes } from "./lib/decisionPush";
 
 // A status CHANGE is the entry point to the needs-input push (see
@@ -195,6 +196,7 @@ export async function performRegisterManagedSession(
           // before the session came up. Piggyback the clear on the ownership patch
           // we already write (no extra read/write). setSessionError handles the
           // reverse: refusing to WRITE such a banner while the session is live.
+          await endHeldStart(ctx, effectiveConversationId, stampDeviceId);
           await ctx.db.patch(effectiveConversationId, { owner_device_id: stampDeviceId, session_error: undefined, held_start: undefined });
         }
         return existing._id;
@@ -235,6 +237,7 @@ export async function performRegisterManagedSession(
     // any stale "no local checkout" banner — a fresh local process disproves it
     // (see the matching patch on the re-registration path above).
     if (stampDeviceId && effectiveConversationId) {
+      await endHeldStart(ctx, effectiveConversationId, stampDeviceId);
       await ctx.db.patch(effectiveConversationId, { owner_device_id: stampDeviceId, session_error: undefined, held_start: undefined });
     }
 

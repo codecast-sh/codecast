@@ -465,14 +465,38 @@ export async function reissueMissedKills(ctx: DbCtx, userId: Id<"users">, device
 // machine `waits_for_device`: it does not expire, so it reaches a machine that was away. `held_on` in its args names the
 // other machines that still hold a copy.
 
-type Holder = { device_id: string; user_id: any };
+/** `saved`: the start_session ids whose copy that machine may hold. */
+type Holder = { device_id: string; user_id: any; saved?: string[] };
+
+function oneEach(holders: Holder[]): Holder[] {
+  const byDevice = new Map<string, Holder>();
+  for (const holder of holders) {
+    const saved = [...new Set([...(byDevice.get(holder.device_id)?.saved ?? []), ...(holder.saved ?? [])])];
+    byDevice.set(holder.device_id, { ...holder, saved });
+  }
+  return [...byDevice.values()];
+}
 
 /** Every machine that may hold a copy of the start `command` carries, with the queue each one polls. */
 function holdersOf(command: any, ownerDeviceId: string | undefined): Holder[] {
   const args = JSON.parse(command.args || "{}");
+  // `held_on` names the refusing machine too; the error covers a row refused before it did.
   const refused = command.error?.startsWith("Not started:") ? (command.target_device_id ?? ownerDeviceId) : undefined;
-  const all: Holder[] = [...(args.held_on ?? []), ...(refused ? [{ device_id: refused, user_id: command.user_id }] : [])];
-  return all.filter((holder, i) => all.findIndex((other) => other.device_id === holder.device_id) === i);
+  return oneEach([...(args.held_on ?? []), ...(refused ? [{ device_id: refused, user_id: command.user_id, saved: [command._id] }] : [])]);
+}
+
+/** The session is up on `deviceId`: every other machine forgets its copy. */
+async function releaseHolders(ctx: any, conv: any, holders: Holder[], deviceId: string): Promise<void> {
+  for (const holder of holders) {
+    await releasePreviousOwner(ctx, {
+      queueUserId: holder.user_id,
+      conversationId: conv._id,
+      sessionId: conv.session_id,
+      priorDeviceId: holder.device_id,
+      newDeviceId: deviceId,
+      dropStart: holder.saved,
+    });
+  }
 }
 
 /** Close a waiting command that no machine must run any more. */
@@ -497,19 +521,30 @@ export async function noteHeldStart(
   const target = command.target_device_id;
   if (target && conv.owner_device_id && target !== conv.owner_device_id) return;
   const up = result !== undefined && !error;
-  const held = args.cc_account_required && error?.startsWith("Not started:") ? command._id : up ? undefined : conv.held_start;
-  if (held !== conv.held_start) await ctx.db.patch(conv._id, { held_start: held });
-  if (!up) return;
-  for (const holder of (args.held_on ?? []) as Holder[]) {
-    await releasePreviousOwner(ctx, {
-      queueUserId: holder.user_id,
-      conversationId: conv._id,
-      sessionId: conv.session_id,
-      priorDeviceId: holder.device_id,
-      newDeviceId: target ?? conv.owner_device_id,
-      dropStart: true,
-    });
+  const refused = !!args.cc_account_required && !!error?.startsWith("Not started:");
+  if (!up && !refused) return;
+  const device = target ?? conv.owner_device_id;
+  // A fresh start takes the place of one still held: what held that one is still to be told.
+  const prior = conv.held_start && conv.held_start !== command._id ? await ctx.db.get(conv.held_start) : null;
+  await cancelWaiting(ctx, prior, "superseded");
+  const holders = oneEach([...(args.held_on ?? []), ...(prior ? holdersOf(prior, conv.owner_device_id) : [])]);
+  if (refused) {
+    const held_on = oneEach([...holders, ...(device ? [{ device_id: device, user_id: command.user_id, saved: [command._id] }] : [])]);
+    await ctx.db.patch(command._id, { args: JSON.stringify({ ...args, held_on }) });
   }
+  const held = refused ? command._id : undefined;
+  if (held !== conv.held_start) await ctx.db.patch(conv._id, { held_start: held });
+  if (up) await releaseHolders(ctx, conv, holders, device);
+}
+
+/** A live session registered on `deviceId` before any report cleared the held start. The caller clears the field. */
+export async function endHeldStart(ctx: any, conversationId: any, deviceId: string): Promise<void> {
+  const conv = await ctx.db.get(conversationId);
+  if (!conv?.held_start) return;
+  const start = await ctx.db.get(conv.held_start);
+  if (!start) return;
+  await cancelWaiting(ctx, start, "superseded");
+  await releaseHolders(ctx, conv, holdersOf(start, conv.owner_device_id), deviceId);
 }
 
 /** Send the refused start to the machine the session moved to, in place of a resume with nothing to resume. */
@@ -536,7 +571,7 @@ export async function sendHeldStart(
   return id;
 }
 
-/** Whether a waiting command is still wanted: a kill always, a start only while its session waits for it on that machine. */
+/** Whether a waiting command is still wanted: a start only while its session waits for it on that machine, the rest always. */
 export async function stillWaitedFor(ctx: any, command: { _id: any; command: string; args?: string; target_device_id?: string }): Promise<boolean> {
   if (command.command !== "start_session") return true;
   const conv = await ctx.db.get(JSON.parse(command.args || "{}").conversation_id);

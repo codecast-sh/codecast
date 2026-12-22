@@ -21,7 +21,7 @@ let n = 0;
 let conv: string;
 beforeEach(() => {
   dir = isolateCodecastDir();
-  conv = `conv${process.pid}x${++n}`;
+  conv = `moved${process.pid}x${++n}`;
   repo = path.join(codecastPath("."), "project");
   mkdirSync(repo, { recursive: true });
   execFileSync("git", ["init", "-q", repo]);
@@ -87,5 +87,47 @@ describe("a start the server moved", () => {
     await Promise.all([delivery, released]);
     expect(d.panes).toEqual([]);
     expect(refusedStart(conv)?.id).toBe("cmd-1");
+  });
+});
+
+describe("the release that drops a saved start, however late it comes", () => {
+  test("takes only the start it names and touches no session, twice over", async () => {
+    const d = await daemon();
+    await d.start("cmd-1", spawnArgs("late"));
+    await d.release("cmd-2", { drop_start: ["cmd-1"] });
+    await d.release("cmd-2b", { drop_start: ["cmd-1"] });
+    expect(refusedStart(conv)).toBeNull();
+    expect(d.cleared).toEqual([]);
+    expect(d.kills).toEqual([]);
+    expect(d.reports.slice(1).map((r) => r.error)).toEqual([undefined, undefined]);
+  });
+
+  test("leaves a newer saved start", async () => {
+    const d = await daemon();
+    await d.start("cmd-3", spawnArgs("late"));
+    await d.release("cmd-4", { drop_start: ["cmd-1"] });
+    expect(refusedStart(conv)?.id).toBe("cmd-3");
+    expect(d.cleared).toEqual([]);
+  });
+});
+
+describe("a session moved back to the machine that holds a copy", () => {
+  test("never runs it once the drop release says it ran elsewhere", async () => {
+    const d = await daemon();
+    await d.start("cmd-1", spawnArgs("late"));
+    signIn("late");
+    await d.release("cmd-2", { drop_start: ["cmd-1"] });
+    await d.deliver();
+    expect(d.typed.join()).not.toContain("go");
+    expect(refusedStart(conv)).toBeNull();
+  });
+
+  test("runs the start once when it had run nowhere", async () => {
+    const d = await daemon();
+    await d.start("cmd-1", spawnArgs("late"));
+    signIn("late");
+    await d.start("cmd-3", spawnArgs("late", { owner_only: true }));
+    expect(d.panes).toHaveLength(1);
+    expect(refusedStart(conv)).toBeNull();
   });
 });

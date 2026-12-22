@@ -27,8 +27,11 @@ export async function releasePreviousOwner(
     sessionId: string | undefined;
     priorDeviceId: string | undefined;
     newDeviceId: string;
-    /** The new machine was sent the refused start (daemonCommandUtils.ts), so this one forgets its saved copy. */
-    dropStart?: boolean;
+    /**
+     * The session came up elsewhere (daemonCommandUtils.ts): this machine forgets these saved starts, however late it
+     * hears, and nothing else happens to it.
+     */
+    dropStart?: string[];
   },
 ): Promise<void> {
   if (!opts.priorDeviceId || opts.priorDeviceId === opts.newDeviceId) return;
@@ -38,10 +41,11 @@ export async function releasePreviousOwner(
     args: JSON.stringify({
       conversation_id: opts.conversationId,
       ...(opts.sessionId ? { session_id: opts.sessionId } : {}),
-      ...(opts.dropStart ? { drop_start: true } : {}),
+      ...(opts.dropStart ? { drop_start: opts.dropStart } : {}),
     }),
     created_at: Date.now(),
     target_device_id: opts.priorDeviceId,
+    ...(opts.dropStart ? { waits_for_device: true } : {}),
   });
 }
 
