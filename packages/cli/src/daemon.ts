@@ -184,7 +184,7 @@ import {
   readProfileStoreCredentialsAsync,
   readProfileSecretCredentialsAsync,
   syncActiveProfileStore,
-  readActiveOauth,
+  readActiveOauthAsync,
   ingestStatusLineUsage,
   extractSetupToken,
   fetchRateLimitFingerprint,
@@ -5288,7 +5288,7 @@ async function comparableAccessToken(profile: string): Promise<string | null> {
     if (((await activeCredentialExpiresAt()) ?? 0) <= now + 60_000) {
       await refreshActiveCredential().catch(() => null);
     }
-    const token = readActiveOauth()?.accessToken;
+    const token = (await readActiveOauthAsync())?.accessToken;
     return typeof token === "string" && token ? token : null;
   }
   const raw = await readProfileSecretCredentialsAsync(profile);
@@ -5804,7 +5804,7 @@ async function maybeAutoSaveAccount(): Promise<void> {
     // part (claude2). Rename still-auto-named profiles to the new form.
     profileNamesMigrated = true;
     try {
-      for (const r of migrateLegacyProfileNames()) {
+      for (const r of await migrateLegacyProfileNames()) {
         log(`[ACCOUNTS] Renamed profile "${r.from}" → "${r.to}" (names now use the email's local part)`);
       }
     } catch (err) {
@@ -8656,7 +8656,7 @@ async function executeRemoteCommand(
         // active login (auto-enroll would resurrect it a heartbeat later).
         if (typeof parsed.remove === "string" && parsed.remove) {
           try {
-            const meta = deleteProfile(parsed.remove);
+            const meta = await deleteProfile(parsed.remove);
             result = JSON.stringify({ removed: parsed.remove, email: meta.email ?? null });
             log(`[ACCOUNTS] Removed profile "${parsed.remove}"${meta.email ? ` (${meta.email})` : ""}`);
             // Confirm the shrunken inventory upstream now — the web already
