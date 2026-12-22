@@ -105,14 +105,16 @@ export async function adoptedReask(
   ctx: Ctx,
   run: Pick<Doc<"workflow_runs">, "_id" | "task_id" | "workflow_id">,
   nodeId: string,
-  card: Pick<Doc<"session_decisions">, "_id" | "status" | "context_md" | "conversation_id" | "reask">,
+  card: Pick<Doc<"session_decisions">, "_id" | "status" | "context_md" | "conversation_id">,
   since: ReadonlyArray<string> | undefined,
 ): Promise<Pick<Doc<"session_decisions">, "context_md" | "reask">> {
-  if (card.status !== "pending" || card.reask || card.context_md?.startsWith("**Asked again.**")) return {};
+  if (card.status !== "pending" || card.context_md?.startsWith("**Asked again.**")) return {};
   const previous = await previousGateAnswer(ctx, run, nodeId, card.conversation_id);
   if (!previous) return {};
   const note = await formatReask(ctx, run._id, previous, "reference");
   const body = card.context_md?.trim();
-  if (!note || body?.endsWith(note)) return {};
-  return { reask: { previous: previous.short_id, since: recentStops(since) }, context_md: [body, note].filter(Boolean).join("\n\n") };
+  if (!note) return {};
+  const reask = { previous: previous.short_id, since: recentStops(since) };
+  if (body?.endsWith(note)) return { reask };
+  return { reask, context_md: [body, note].filter(Boolean).join("\n\n") };
 }
