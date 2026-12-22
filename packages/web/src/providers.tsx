@@ -14,7 +14,7 @@ import { DesktopProvider } from "@/components/DesktopProvider";
 import { OpenInDesktopHandoff } from "@/components/OpenInDesktopHandoff";
 import { ShortcutProvider, setKeyBindings, isMac } from "@/shortcuts";
 import { shortcutCatalog } from "@/shortcuts/registry";
-import { identifyTraits } from "@codecast/shared/analytics/identify";
+import { identifyTraits } from "@codecast/shared/analytics";
 import { desktopMenuKeys } from "@codecast/shared/contracts/keyBindings";
 import { dispatchRefusalReason } from "@/lib/dispatchBinding";
 import { bridge } from "@/lib/desktop";
