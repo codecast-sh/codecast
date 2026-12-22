@@ -226,3 +226,51 @@ test("prune keeps the commits of a tree on no branch, though none of them are it
   const r = await pruneTree(t, root);
   expect(git(root, "rev-parse", r.branchRef!)).toBe(work);
 });
+
+test("work a tree was cut from is not its own once the tree rebased and landed it by id", async () => {
+  const parent = cut("parent");
+  commit(parent, "feature.ts", "f1\nf2\nf3\nf4\n");
+  const worker = cut("worker", "parent");
+  mainMoves();
+  commit(worker, "own.ts", "own\n");
+  git(worker, "rebase", "-q", "origin/main");
+  git(worker, "push", "-q", "origin", "HEAD:main");
+  write(parent, "feature.ts", "f1\nf2\nf3\nf4\nparent's next line\n");
+  expect(names(await scanned(worker))).toEqual(["own.ts"]);
+  expect(await mergeBack(worker, parent)).toEqual({ state: "merged", files: ["own.ts"] });
+});
+
+test("a fix the tree folded into a commit it was cut with stays its work after landing by id", async () => {
+  const parent = cut("parent");
+  write(parent, "kept file.ts", "k\n");
+  commit(parent, "feature.ts", "f1\n");
+  const worker = cut("worker", "parent");
+  mainMoves();
+  write(worker, "feature.ts", "f1\nthe worker's fix\n");
+  git(worker, "commit", "-qa", "--amend", "--no-edit");
+  git(worker, "rebase", "-q", "origin/main");
+  git(worker, "push", "-q", "origin", "HEAD:main");
+  expect(names(await scanned(worker))).toEqual(["feature.ts"]);
+});
+
+test("a tree reset to an older main than its cut is measured from that older main", async () => {
+  mainMoves(3);
+  const tree = cut("older");
+  git(tree, "reset", "-q", "--hard", "HEAD~2");
+  commit(tree, "own.ts", "own\n");
+  expect(names(await scanned(tree))).toEqual(["own.ts"]);
+  // Only its branch moved back: the files still stand on the cut.
+  const mixed = cut("older-mixed");
+  git(mixed, "reset", "-q", "HEAD~2");
+  expect(names(await scanned(mixed))).toEqual([]);
+});
+
+test("a tree whose first reflog entry has no message is measured from whole commit ids", async () => {
+  const at = git(root, "rev-parse", "HEAD");
+  const tree = path.join(dir, "detached");
+  git(root, "worktree", "add", "-q", "--detach", tree);
+  expect((await scanned(tree)).base).toBe(at);
+  mainMoves();
+  git(tree, "reset", "-q", "--hard", "origin/main");
+  expect((await scanned(tree)).base).toBe(git(root, "rev-parse", "origin/main"));
+});

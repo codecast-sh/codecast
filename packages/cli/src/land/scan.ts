@@ -161,19 +161,15 @@ const COMMITTED = /^(commit|cherry-pick|revert|am)\b|^(rebase|pull)\b.*\((pick|r
 /** Fixed, so that one tree scanned twice is measured from one and the same commit. */
 const BASE_IDENTITY = Object.fromEntries(["AUTHOR", "COMMITTER"].flatMap((who) => [[`GIT_${who}_NAME`, "codecast"], [`GIT_${who}_EMAIL`, "land@codecast.sh"], [`GIT_${who}_DATE`, "@0 +0000"]]));
 
-/** Merge commit `theirs` into `ours` without touching any checkout, and commit the result. A file they conflict on takes `theirs`'s version, whole. */
-async function mergeCommits(cwd: string, ours: string, theirs: string, mergeBase?: string): Promise<string> {
-  const args = ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", ...(mergeBase ? [`--merge-base=${mergeBase}`] : []), ours, theirs];
-  // Exit 1 is a merge with conflicts: the tree and the conflicted paths are on stdout all the same.
-  const out = await git(cwd, args).catch((err) => { if (err?.code === 1 && err.stdout) return String(err.stdout); throw err; });
-  let [tree, ...conflicted] = out.split("\0").filter(Boolean);
-  if (conflicted.length) {
+/** Commit `tree` on `parents`, with `files` as commit `from` holds them (absent where it has none). */
+async function commitBase(cwd: string, tree: string, parents: string[], files: string[] = [], from = ""): Promise<string> {
+  if (files.length) {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cast-land-base-"));
     try {
       const env = { GIT_INDEX_FILE: path.join(tmp, "index") };
       await git(cwd, ["read-tree", tree], { env });
-      await git(cwd, ["update-index", "--force-remove", "--", ...conflicted], { env });
-      const kept = (await git(cwd, ["ls-tree", "-r", "-z", "--full-tree", theirs, "--", ...conflicted.map((p) => `:(literal)${p}`)])).split("\0").filter(Boolean);
+      await git(cwd, ["update-index", "--force-remove", "--", ...files], { env });
+      const kept = (await git(cwd, ["ls-tree", "-r", "-z", "--full-tree", from, "--", ...files.map((p) => `:(literal)${p}`)])).split("\0").filter(Boolean);
       for (const row of kept) {
         const [, mode, sha, file] = /^(\d+) \w+ ([0-9a-f]+)\t([\s\S]+)$/.exec(row)!;
         await git(cwd, ["update-index", "--add", "--cacheinfo", `${mode},${sha},${file}`], { env });
@@ -183,7 +179,26 @@ async function mergeCommits(cwd: string, ours: string, theirs: string, mergeBase
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   }
-  return (await git(cwd, ["commit-tree", tree, "-p", ours, "-p", theirs, "-m", "the base a tree's own work is measured from"], { env: BASE_IDENTITY })).trim();
+  return (await git(cwd, ["commit-tree", tree, ...parents.flatMap((p) => ["-p", p]), "-m", "the base a tree's own work is measured from"], { env: BASE_IDENTITY })).trim();
+}
+
+/** Merge commit `theirs` into `ours` without touching any checkout, and commit the result. A file they conflict on takes `theirs`'s version, whole. */
+async function mergeCommits(cwd: string, ours: string, theirs: string, mergeBase: string): Promise<string> {
+  // Exit 1 is a merge with conflicts: the tree and the conflicted paths are on stdout all the same.
+  const out = await git(cwd, ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", `--merge-base=${mergeBase}`, ours, theirs])
+    .catch((err) => { if (err?.code === 1 && err.stdout) return String(err.stdout); throw err; });
+  const [tree, ...conflicted] = out.split("\0").filter(Boolean);
+  return commitBase(cwd, tree, [ours, theirs], conflicted, theirs);
+}
+
+/** What the non-merge commits in `range` add and remove in each file, whatever their ids, messages and line numbers: a replayed commit's changes read as the original's, a revised file's do not. A path git must quote is left out. */
+async function changesOf(cwd: string, range: string[]): Promise<Array<{ file: string; change: string }>> {
+  const log = await git(cwd, ["-c", "core.quotePath=false", "log", "--no-merges", "--format=%x00", "--patch", "--unified=0", "--binary", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", ...range]);
+  return log.split(/\0|^(?=diff --git )/m).filter((p) => p.startsWith("diff --git a/")).map((patch) => {
+    // `a/<path> b/<path>`, the same path twice.
+    const names = patch.slice("diff --git ".length, patch.indexOf("\n"));
+    return { file: names.slice(2, (names.length - 1) / 2), change: patch.replace(/^(@@ |index ).*$/gm, "").trim() };
+  });
 }
 
 /**
@@ -234,7 +249,7 @@ export async function worktreeBase(entry: WorktreeEntry, mainRef: string): Promi
   const own = new Set<string>();
   const stood = [await tryGit(tree, ["rev-parse", "HEAD"])];
   for (const ref of [entry.branch, "HEAD"].filter(Boolean)) {
-    const log = (await tryGit(tree, ["reflog", "show", "--format=%H %gs", ref])).split("\n").filter(Boolean).map((l) => ({ sha: l.slice(0, l.indexOf(" ")), action: l.slice(l.indexOf(" ") + 1).split(":")[0] }));
+    const log = (await tryGit(tree, ["reflog", "show", "--format=%H %gs", ref])).split("\n").filter(Boolean).map((l) => /^(\S+) ?([^:]*)/.exec(l)!).map(([, sha, action]) => ({ sha, action }));
     for (const e of log) if (COMMITTED.test(e.action)) own.add(e.sha);
     if (ref === "HEAD") stood.push(...log.map((e) => e.sha));
     const first = log.pop()?.sha;
@@ -257,11 +272,18 @@ export async function worktreeBase(entry: WorktreeEntry, mainRef: string): Promi
     seen.add(main);
     if (!(await filesStandOn(main, cutFork, at, tree, working))) continue;
     try {
-      let base = cut === cutFork && (await git(tree, ["merge-base", "--is-ancestor", cut, main]).then(() => true, () => false)) ? main : await mergeCommits(tree, cut, main);
+      // The cut's main is named as the merge base, so that an older main than it takes back what came between.
+      let base = cut === cutFork ? main : await mergeCommits(tree, cut, main, cutFork);
+      const landed = (await git(tree, ["rev-list", "--topo-order", "--parents", main, `^${cutFork}`])).split("\n").map((l) => l.split(" ")).filter(([sha, parent, merged]) => parent && !merged && own.has(sha));
+      const cutWith = landed.length && cut !== cutFork ? new Set((await changesOf(tree, [cut, `^${cutFork}`])).map((c) => c.change)) : new Set<string>();
       // Newest first, so each comes out of a base that no longer holds what was built on it.
-      for (const line of (await git(tree, ["rev-list", "--topo-order", "--parents", main, `^${cutFork}`])).split("\n")) {
-        const [sha, parent, merged] = line.split(" ");
-        if (parent && !merged && own.has(sha)) base = await mergeCommits(tree, base, parent, sha);
+      for (const [sha, parent] of landed) {
+        // A rebase replays what the tree was cut with too: a file such a commit changes just as it did there stays in the base.
+        const changes = cutWith.size ? await changesOf(tree, ["-1", sha]) : [];
+        const revised = new Set(changes.filter((c) => !cutWith.has(c.change)).map((c) => c.file));
+        const replayed = [...new Set(changes.map((c) => c.file))].filter((f) => !revised.has(f));
+        const without = await mergeCommits(tree, base, parent, sha);
+        base = replayed.length ? await commitBase(tree, `${without}^{tree}`, [without], replayed, base) : without;
       }
       return base;
     } catch (err) {
