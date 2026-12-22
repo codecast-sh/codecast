@@ -31,6 +31,7 @@ describe.skipIf(!hasTmux())("the pane of a resumed forked session", () => {
   const argsFile = path.join(cwd, "args");
   const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "forked-resume-home-")));
   const realHome = process.env.HOME;
+  const realPath = process.env.PATH;
   const projectDir = path.join(home, ".claude", "projects", cwd.replace(/[^A-Za-z0-9]/g, "-"));
   const shim = writeShimScript({ sessionId: crypto.randomUUID() });
   let ranAs = "";
@@ -41,8 +42,15 @@ describe.skipIf(!hasTmux())("the pane of a resumed forked session", () => {
     // The daemon roots its transcript lookups at process.env.HOME on each call.
     process.env.HOME = home;
     fs.mkdirSync(bin);
-    // Sourced under a plain /bin/bash shebang, so ps names the process "claude".
-    fs.writeFileSync(path.join(bin, "claude"), `#!/bin/bash\necho "$*" >> '${argsFile}'\n. '${shim}'\n`, { mode: 0o755 });
+    // The daemon runs the claude it finds on its own PATH, by absolute path on
+    // macOS, so the stand-in leads that PATH too: the installed claude never runs.
+    process.env.PATH = `${bin}:${realPath}`;
+    // bash runs through a link named claude, because ps names a script by its
+    // own file on Linux and by its interpreter on macOS.
+    const named = path.join(cwd, "named");
+    fs.mkdirSync(named);
+    fs.symlinkSync("/bin/bash", path.join(named, "claude"));
+    fs.writeFileSync(path.join(bin, "claude"), `#!/bin/bash\necho "$*" >> '${argsFile}'\nexec '${named}/claude' '${shim}'\n`, { mode: 0o755 });
     fs.mkdirSync(projectDir, { recursive: true });
     fs.writeFileSync(path.join(projectDir, `${forkedId}.jsonl`), `${JSON.stringify({
       type: "user", uuid: crypto.randomUUID(), parentUuid: null, sessionId: forkedId, cwd,
@@ -65,6 +73,7 @@ describe.skipIf(!hasTmux())("the pane of a resumed forked session", () => {
     cleanupShimScript(shim);
     if (realHome === undefined) delete process.env.HOME;
     else process.env.HOME = realHome;
+    process.env.PATH = realPath;
     fs.rmSync(home, { recursive: true, force: true });
     fs.rmSync(cwd, { recursive: true, force: true });
   });

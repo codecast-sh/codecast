@@ -451,6 +451,23 @@ describe("the approval card", () => {
     expect(cards(notEngineer.db)[0].asked_user_ids).toEqual(["u_ashot"]);
   });
 
+  test("with a run behind it and no area owner, the author is found by GitHub id: never whoever holds their old login, never the placeholder org sync made", async () => {
+    const askedOf = async (row: object, people: any[]) => {
+      const all = [...people, { _id: "u_ashot", name: "Ashot" }];
+      const w = world({
+        workflow_runs: [run(reviewed(true))], users: [...all, { _id: "host", name: "Host" }], pull_requests: [{ ...prRow, ...row }],
+        team_memberships: all.map((u, i) => ({ _id: `m${i}`, team_id: "team1", user_id: u._id, role: u._id === "u_ashot" ? "admin" : "member", joined_at: i })),
+      });
+      await (settle as any)._handler(w.ctx, { ...args, judged: [], people: { title: "Bump", author_login: "jason-gh", engineers: [] } });
+      return cards(w.db)[0]?.asked_user_ids;
+    };
+    const jason = { _id: "u_jason", name: "Jason Benn", email: "jason@example.dev", github_username: "jason-gh", github_id: "200" };
+    expect(await askedOf({ author_github_username: "jason-gh", author_github_id: "300" }, [jason])).toEqual(["u_ashot"]);
+    expect(await askedOf({ author_github_username: "jason-gh", author_github_id: "200" }, [{ _id: "u_synced", name: "jason-gh", github_username: "jason-gh", github_id: "200" }, jason])).toEqual(["u_jason"]);
+    // Renamed since they signed in: still the author.
+    expect(await askedOf({ author_github_username: "jason-gh", author_github_id: "200" }, [{ ...jason, github_username: "jason-old" }])).toEqual(["u_jason"]);
+  });
+
   test("Cam's change: the card goes to the engineer, never to Cam", async () => {
     // Cam asked, by codecast's record: the task is his.
     const w = world({ tasks: [{ _id: "t1", user_id: "u_cam" }] });
