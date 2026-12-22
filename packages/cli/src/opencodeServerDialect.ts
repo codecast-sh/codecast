@@ -107,10 +107,6 @@ export function mapOpencodeEventV2(raw: OpencodeRawEvent): OpencodeServerEvent |
   return { type: raw.type, sessionId, workState, raw };
 }
 
-/** The header OpenCode 2.x reads a request's directory from (`?directory=` is ignored there). */
-const directoryHeader = (directory?: string): Record<string, string> | undefined =>
-  directory ? { "x-opencode-directory": encodeURIComponent(directory) } : undefined;
-
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 /** A 2.x session info: `{id, title, location: {directory}, projectID, parentID}`. */
@@ -139,9 +135,10 @@ export const OPENCODE_V2: OpencodeDialect = {
   eventPath: "/api/event",
   mapEvent: mapOpencodeEventV2,
   async createSession(call, body, directory) {
-    // The location in the body is where the session lives, the header picks the services the request runs in; a child session takes its parent's.
+    // 2.x ignores `?directory=`. The body's location is where the session lives (a child session takes its parent's),
+    // so no `x-opencode-directory` header is sent: the create route does not read it (protocol/src/groups/session.ts).
     const payload = { ...body, ...(directory && !body.parentID ? { location: { directory } } : {}) };
-    return sessionOf(unwrap(await call<unknown>("POST", "/api/session", payload, directoryHeader(directory)), "a session create"), "a session create");
+    return sessionOf(unwrap(await call<unknown>("POST", "/api/session", payload), "a session create"), "a session create");
   },
   async fork(call, sessionId, opts) {
     // A fork lives where its parent lives: 2.x has no directory on the fork route.
@@ -161,10 +158,11 @@ export const OPENCODE_V2: OpencodeDialect = {
   },
   // `synthetic` with `resume: false` only queues the text in the session's inbox: the server rings no doorbell and
   // starts no turn (core/src/session/synthetic.ts), so nothing is spent until the person's own next message, which
-  // takes it along. The reader skips `synthetic` messages, so the history never syncs back to codecast.
-  async seedHistory(call, sessionId, text, directory) {
+  // takes it along. The reader skips `synthetic` messages, so the history never syncs back to codecast. The route finds the
+  // session by id, so it takes no directory.
+  async seedHistory(call, sessionId, text) {
     const answer = unwrap(
-      await call<unknown>("POST", `/api/session/${encodeURIComponent(sessionId)}/synthetic`, { text, description: SEED_LABEL, resume: false }, directoryHeader(directory)),
+      await call<unknown>("POST", `/api/session/${encodeURIComponent(sessionId)}/synthetic`, { text, description: SEED_LABEL, resume: false }),
       "a history import",
     );
     if (!isRecord(answer) || typeof answer.id !== "string") throw new OpencodeUnsupportedError("OpenCode 2.x answered a history import without an item id");

@@ -341,7 +341,8 @@ describe("rebuilding a conversation as a 2.x session starts no model turn", () =
     expect(created).toMatchObject({ id: "ses_created", directory: "/tmp/my project" });
     const create = fake.calls.find((c) => c.path === "/api/session" && c.method === "POST")!;
     expect(create.body).toEqual({ title: "Rebuilt", location: { directory: "/tmp/my project" } });
-    expect(create.headers["x-opencode-directory"]).toBe(encodeURIComponent("/tmp/my project"));
+    // the body's location is what places the session: the create route does not read the directory header
+    expect(create.headers["x-opencode-directory"]).toBeUndefined();
 
     const text = "[Codecast import] the whole history";
     const appended = await server.appendUserMessage("ses_created", text, { directory: "/tmp/my project" });
@@ -349,7 +350,7 @@ describe("rebuilding a conversation as a 2.x session starts no model turn", () =
     const seeded = fake.calls.find((c) => c.path === "/api/session/ses_created/synthetic")!;
     expect(seeded.body).toMatchObject({ text, resume: false });
     expect(seeded.body).not.toHaveProperty("noReply");
-    expect(seeded.headers["x-opencode-directory"]).toBe(encodeURIComponent("/tmp/my project"));
+    expect(seeded.headers["x-opencode-directory"]).toBeUndefined();
     // what the fake would count as a turn: a resume that is not false, or a prompt
     expect(fake.turns).toBe(0);
     expect(fake.inbox).toEqual([text]);
