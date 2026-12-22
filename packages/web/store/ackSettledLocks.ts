@@ -11,8 +11,11 @@
 // field after the ack retires it (store syncProtocol), the exact echo or not:
 // the server had the change by then, so its answer is the truth (someone
 // else's change at the same moment, a follower's, a leave sent offline). A
-// value the store saw before the ack is never put back: a feed that batches
-// its pushes can still hold the newer answer. A lock that never hears its
+// value the store saw before the ack is not put back: a feed that batches
+// its pushes can still hold the newer answer. The exception is a decision the
+// store already saw settled for good: the server dropped this answer and wrote
+// nothing, so no push follows, and the answer seen is the one that lands
+// (inboxStore decisionClosedOnServer). A lock that never hears its
 // acknowledgement (a window that closed) is bounded like a triage lock
 // (HIDDEN_OVERRIDE_SETTLE_MS; releaseSettledFieldLocks and the owners read's apply).
 export const ACK_SETTLED_LOCK_FIELDS: Readonly<Record<string, readonly string[] | "every">> = {
