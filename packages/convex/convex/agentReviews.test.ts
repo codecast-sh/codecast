@@ -162,6 +162,11 @@ describe("agent reviews", () => {
     // The judge's own page reads the same way.
     const page: any = await (await signedIn()).query(api.lineStages.reviews, { project: String(ids.project), judge: "review" });
     expect([...page.running, ...page.recent].map((r: any) => r.account)).toEqual([null, "the elsewhere account"]);
+    // A running review reads the same way, on both pages.
+    await t.run(async (ctx) => { for (const r of await ctx.db.query("agent_reviews").collect()) await ctx.db.patch(r._id, { account: "p1" }); });
+    const live: any = await (await signedIn()).query(api.lineStages.reviews, { project: String(ids.project), judge: "review" });
+    const status2: any = await t.query(api.agentReviews.statusForCli, { ...scope, source: "app", batch: "b1" });
+    expect([...live.running, ...live.recent, ...status2.running, ...status2.recent].map((r: any) => r.account)).toEqual(Array(live.running.length + live.recent.length + status2.running.length + status2.recent.length).fill("the elsewhere account"));
   }, 120_000);
 
   test("other publishers' queued reviews ahead in the queue do not starve a machine's own", async () => {
