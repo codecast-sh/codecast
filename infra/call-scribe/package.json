@@ -1,0 +1,7 @@
+{
+  "name": "call-scribe",
+  "private": true,
+  "type": "module",
+  "scripts": { "start": "node worker.mjs", "test": "node --test turns.test.mjs" },
+  "dependencies": { "@livekit/rtc-node": "1.1.0" }
+}

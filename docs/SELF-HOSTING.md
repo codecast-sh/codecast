@@ -711,6 +711,7 @@ Each is off until its variables are set on the Convex deployment (`npx convex en
 | Feature | Variables |
 |---------|-----------|
 | Calls (huddles, transcripts) | `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` |
+| Optional server transcription for huddles | Start the [call scribe worker](../infra/call-scribe/README.md) with `CONVEX_SITE_URL` and a dedicated `CALL_SCRIBE_SECRET`. Then set the same secret on Convex alongside `OPENAI_API_KEY` and the LiveKit settings. Leave the secret unset for client transcription. |
 | Slack | `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET`, `SLACK_SIGNING_SECRET` (`SLACK_REDIRECT_BASE` defaults to `CONVEX_SITE_URL`) |
 | Linear | `LINEAR_OAUTH_CLIENT_ID`, `LINEAR_OAUTH_CLIENT_SECRET`, `LINEAR_WEBHOOK_SECRET` |
 | Issue trackers on a private network | `ISSUE_SYNC_ALLOWED_PRIVATE_HOSTS` (unset by default: full refusal, see below) |

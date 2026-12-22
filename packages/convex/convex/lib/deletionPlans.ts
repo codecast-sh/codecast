@@ -143,6 +143,7 @@ function plans() {
   // ── A call: its record, transcript and recordings ───────────────────────
   const call = {
     children: [
+      under("call_scribes", "by_transcript", "transcript_id"),
       under("transcript_segments", "by_transcript_seq", "transcript_id", HEAVY),
       under("call_guest_attendance", "by_transcript", "transcript_id"),
       under("call_chat_messages", "by_transcript", "transcript_id"),
