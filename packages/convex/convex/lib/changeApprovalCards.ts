@@ -18,6 +18,7 @@
 // A review that gave no mechanism answer is asked again, never carded. One card per judged diff and question, and at
 // most one open per pull request: a card whose diff or question no longer stands is withdrawn.
 // Approval cards count against no open-card cap: codecast has none per person (a role's caps.cards counts runs).
+import { personNameFor } from "./personNaming";
 import type { Doc, Id } from "../_generated/dataModel";
 import { nextShortId } from "../counters";
 import { makePermanent } from "./accessKeys";
@@ -37,7 +38,7 @@ export type CardReason = "judged" | "mechanism" | "review" | "unreadable" | "hel
 export type Person = { user_id: Id<"users"> | null; name: string; also?: Id<"users">[] };
 
 const firstName = (name: string | null | undefined) => String(name ?? "").trim().split(/\s+/)[0]?.toLowerCase() ?? "";
-const nameOfUser = (u: any): string => u?.name || u?.github_username || u?.email?.split("@")[0] || "a person";
+const nameOfUser = (u: any): string => (u ? personNameFor(u, null) : "a person");
 
 async function personOf(ctx: { db: any }, userId: Id<"users"> | string | null | undefined): Promise<Person | null> {
   // A user id read from a file may be no id at all here: get() would throw on it.

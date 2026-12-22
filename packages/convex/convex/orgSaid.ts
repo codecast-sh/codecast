@@ -1,3 +1,4 @@
+import { personNameFor } from "./lib/personNaming";
 import { Id } from "./_generated/dataModel";
 import { scopedFetch } from "./data";
 import { namedTextOf, namesRecord, recordWords } from "./lib/orgActivity";
@@ -62,7 +63,7 @@ function chatAuthors(ctx: Ctx) {
   const users = new Map<string, any>();
   const userOf = async (id: any) => { const k = String(id); if (!users.has(k)) users.set(k, await ctx.db.get(id)); return users.get(k); };
   return {
-    nameOf: async (m: any) => { const u = await userOf(m.user_id); return (u?.name ?? u?.email ?? "?") as string; },
+    nameOf: async (m: any) => { const u = await userOf(m.user_id); return (u ? personNameFor(u, null) : "?") as string; },
     isPerson: async (m: any) => m.author_kind !== "agent" && !(await userOf(m.user_id))?.is_bot,
   };
 }
@@ -195,7 +196,7 @@ export async function readGoalCandidates(ctx: Ctx, userId: Id<"users">, teamId: 
   const names = new Map<string, string>();
   const nameOfUser = async (id: any) => {
     const k = String(id);
-    if (!names.has(k)) { const u: any = await ctx.db.get(id); names.set(k, u?.name ?? u?.email ?? "?"); }
+    if (!names.has(k)) { const u: any = await ctx.db.get(id); names.set(k, u ? personNameFor(u, null) : "?"); }
     return names.get(k)!;
   };
   // Answered decisions: what a member chose, with the question it answered.

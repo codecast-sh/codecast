@@ -36,6 +36,7 @@
 //              approvals of an unchanged diff, and a Revise or Drop on any of them takes back the task's. A commit no run reported is not evaluated at all: nothing posts on it.
 //
 // Nothing posts for a repository until an admin opts it in (setGate), "shadow" first, under its own context.
+import { personNameFor } from "./lib/personNaming";
 import { v } from "convex/values";
 import { internalAction, internalMutation, internalQuery, mutation, query } from "./functions";
 import { internal } from "./_generated/api";
@@ -359,7 +360,7 @@ export const gateFor = internalQuery({
 
 const nameOf = async (ctx: any, userId: Id<"users"> | undefined): Promise<string> => {
   const u: any = userId ? await ctx.db.get(userId) : null;
-  return u?.name || u?.github_username || u?.email?.split("@")[0] || "a person";
+  return u ? personNameFor(u, null) : "a person";
 };
 
 /**

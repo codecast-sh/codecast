@@ -1,3 +1,4 @@
+import { namerFor } from "./lib/personNaming";
 import { normalizeRemoteAddress } from "@codecast/shared/contracts/remoteUrl";
 import { hostsLineWork } from "./ccSwitchAhead";
 import { peerLinkRowsByDevice } from "./lib/peerLinkRows";
@@ -637,9 +638,9 @@ export async function performReparentSessionToDevice(
         )
         .first()
     : null;
-  const nameOf = (u: any): string | undefined => u?.name || u?.email || undefined;
-  const fromUser = crossUser ? nameOf(await ctx.db.get(conv.user_id)) : undefined;
-  const toUser = crossUser ? nameOf(await ctx.db.get(runnerId)) : undefined;
+  const nameOf = async (u: any): Promise<string | undefined> => (u ? namerFor(ctx, userId).name(u) : undefined); // as the one who moves it may read them
+  const fromUser = crossUser ? await nameOf(await ctx.db.get(conv.user_id)) : undefined;
+  const toUser = crossUser ? await nameOf(await ctx.db.get(runnerId)) : undefined;
 
   const patch: any = {
     owner_device_id: args.device_id,

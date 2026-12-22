@@ -20,6 +20,7 @@
 // googleOAuth.ts — and each revoke path is named by id in the answer
 // rather than duplicated here.
 
+import { personNameFor } from "./lib/personNaming";
 import { v } from "convex/values";
 import { query } from "./functions";
 import { getAuthenticatedUserId } from "./pendingMessages";
@@ -38,14 +39,15 @@ import {
 } from "@codecast/shared/contracts";
 import { Id } from "./_generated/dataModel";
 
-/** The installer's display name — their name, else email, else honest null. */
+/** The installer's display name for the viewer, or honest null. A team connection proves the team they share. */
 async function installerName(
   ctx: { db: any },
   userId: Id<"users"> | undefined,
+  viewer: { userId: Id<"users">; sharesTeam: boolean },
 ): Promise<string | null> {
   if (!userId) return null;
   const user = await ctx.db.get(userId);
-  return user?.name ?? user?.email ?? null;
+  return user ? personNameFor(user, viewer) : null;
 }
 
 /** S1.5 health stamps as the connector writes them; undefined until it has. */
@@ -91,7 +93,7 @@ async function connectedAt(ctx: { db: any }, id: AppId, lens: Lens): Promise<Con
       id,
       status: "connected",
       scope,
-      by: await installerName(ctx, row.connected_by),
+      by: await installerName(ctx, row.connected_by, { userId, sharesTeam: scope === "team" }),
       by_me: String(row.connected_by) === String(userId),
       at: row.created_at,
       detail: row.account_label ?? undefined,
@@ -139,7 +141,7 @@ async function connectedAt(ctx: { db: any }, id: AppId, lens: Lens): Promise<Con
       id,
       status: "connected",
       scope,
-      by: await installerName(ctx, install.installed_by_user_id),
+      by: await installerName(ctx, install.installed_by_user_id, { userId, sharesTeam: scope === "team" }),
       by_me: String(install.installed_by_user_id) === String(userId),
       at: install.created_at,
       detail: installs.map((i: any) => i.workspace_name ?? i.workspace_id).join(", ") || undefined,
@@ -164,7 +166,7 @@ async function connectedAt(ctx: { db: any }, id: AppId, lens: Lens): Promise<Con
     id,
     status: "connected",
     scope,
-    by: await installerName(ctx, install.installed_by_user_id),
+    by: await installerName(ctx, install.installed_by_user_id, { userId, sharesTeam: scope === "team" }),
     by_me: String(install.installed_by_user_id ?? "") === String(userId),
     at: install.created_at,
     detail: install.account_login,
