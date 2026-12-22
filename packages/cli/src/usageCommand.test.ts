@@ -8,6 +8,7 @@ import {
   USAGE_WARN_PERCENT,
   withServerPoolMeters,
 } from "./usageCommand";
+import { poolShown } from "./ccAccounts";
 
 const now = 1_800_000_000_000;
 const H = 60 * 60 * 1000;
@@ -558,12 +559,13 @@ describe("pool copies read the server's meter", () => {
       ],
     );
     const rows = buildAccountUsage(profiles, now);
+    // A copy's row never spells the address its profile name was built from (see poolShown).
     expect(rows.map((r) => [r.name, r.status, r.switch_target])).toEqual([
       ["work", "active", false],
-      ["pool-arc", "exhausted", false],
-      ["pool-riley", "headroom", true],
+      ["shared by a teammate (sh1)", "exhausted", false],
+      ["shared by a teammate (sh2)", "headroom", true],
     ]);
-    expect(rows.find((r) => r.name === "pool-riley")?.reason).toBeUndefined();
+    expect(rows[2].reason).toBeUndefined();
   });
 
   test("the server's answer replaces the local one, and a copy it no longer lists is gone", () => {
@@ -589,5 +591,26 @@ describe("pool copies read the server's meter", () => {
     ), now);
     expect(rows[0]!.reason).toBe("the pool meter could not be read from the server: fetch failed");
     expect(rows[1]!.reason).toBe("no usage reading from the daemon yet");
+  });
+});
+
+describe("a pooled copy never prints the address its owner hides", () => {
+  const colors = c;
+  const copy = { name: "pool-mia.cole", email: "mia.cole@example.dev", active: true, pool_share_id: "share-ab12cd", pool_contributor: "Mia" };
+
+  test("the active row, the fallbacks and the account rows name the share by who shared it", () => {
+    const out = renderUsageReport(buildUsageReport([copy, { ...copy, name: "pool-mia.cole-2", active: false }], now, null), colors);
+    expect(out).not.toContain("mia.cole");
+    expect(out).not.toContain("example.dev");
+    expect(out).toContain("shared by Mia (ab12cd)");
+    const rows = buildAccountUsage([copy], now);
+    expect(JSON.stringify(rows)).not.toContain("mia");
+    expect(rows[0].name).toBe("shared by Mia (ab12cd)");
+  });
+
+  test("a name that is not built from the address stays, and an address kept by its person is untouched", () => {
+    expect(poolShown({ ...copy, name: "pool-teammate" })).toEqual({ name: "pool-teammate", email: undefined });
+    expect(poolShown({ name: "work", email: "w@x.com" })).toEqual({ name: "work", email: "w@x.com" });
+    expect(poolShown({ ...copy, pool_contributor: "mia@example.dev" }).name).toBe("shared by a teammate (ab12cd)");
   });
 });
