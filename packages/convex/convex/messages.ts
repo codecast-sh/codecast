@@ -1275,6 +1275,7 @@ export const addMessage = mutation({
       // An escalated wait ends with the next message (owners model).
       ...endedEscalationPatch(conversation, newMessageCount - supersededBanners),
     };
+    noteRowsRemoved(conversation, convPatch, supersededBanners);
     stampFirstPrompt(conversation, [{ role: args.role, content: safeContent, tool_results: args.tool_results }], convPatch);
     await answerTeamSessionFromTranscript(ctx, conversation, opener);
     await rollUpUsage(ctx, conversation, [{ usage: args.usage, api_message_id: args.api_message_id, inserted: true, model: args.model, timestamp: msgTimestamp }], convPatch, now);
@@ -1439,6 +1440,17 @@ const MAX_BATCH_SIZE = 25;
 // the client's watermark triggers a snapshot refetch. Streaming patches target
 // the newest row and stay inside the margin, so they bump nothing.
 const OLD_ROW_EDIT_MARGIN_MS = 120_000;
+
+// The rule Delete now's message check stands on: at one `transcript_revision` a conversation's `message_count` only ever grows. A press
+// names the count and the revision its window saw, so an equal count at an equal revision means no row came and none went. Every write
+// that takes a message row away raises the revision in the same patch, because a removal beside as many additions leaves the count where
+// it was and, when everything it touched sits outside the tail the press signs, nothing else moves. The writers that remove a row from a
+// conversation that lives on are the banner supersession (the single message path and the batch path, through supersedeApiErrorBanners)
+// and deleteMessagesByUuid, and each calls this. A reading window already refetches its snapshot when the revision moves
+// (hooks/useConversationMessages), so a raised revision costs each open window one page read, which writes nothing.
+function noteRowsRemoved(conversation: { transcript_revision?: number }, patch: Record<string, unknown>, removed: number): void {
+  if (removed > 0) patch.transcript_revision = (conversation.transcript_revision ?? 0) + 1;
+}
 
 // Deletes Claude Code API/auth-error banner messages (see isApiErrorBanner) that
 // precede `beforeTs` in a conversation — used to retract a stale banner once a
@@ -2025,6 +2037,7 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
       // An escalated wait ends with the next message (owners model).
       ...endedEscalationPatch(conversation, newMessageCount - supersededBanners),
     };
+    noteRowsRemoved(conversation, convPatch, supersededBanners);
     stampFirstPrompt(conversation, args.messages, convPatch);
     await answerTeamSessionFromTranscript(ctx, conversation, lastTurnOpener);
     await rollUpUsage(ctx, conversation, usageRows, convPatch, Date.now());
@@ -2316,9 +2329,9 @@ export const deleteMessagesByUuid = mutation({
     }
 
     if (deleted > 0) {
-      await ctx.db.patch(args.conversation_id, {
-        message_count: Math.max(0, conversation.message_count - deleted),
-      });
+      const patch: Record<string, unknown> = { message_count: Math.max(0, conversation.message_count - deleted) };
+      noteRowsRemoved(conversation, patch, deleted);
+      await ctx.db.patch(args.conversation_id, patch);
     }
 
     return { deleted };
