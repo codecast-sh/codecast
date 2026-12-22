@@ -30,6 +30,11 @@ export async function convexClient(opts: { timeoutMs?: number; server?: { convex
   return { client, token, api: apiMod.api };
 }
 
+/** The Convex address this machine's daemon and pushes use (config.json's, never a folder rule's extra server). */
+export function convexUrlOf(): string {
+  return JSON.parse(fs.readFileSync(path.join(defaultConfigDir(), "config.json"), "utf-8")).convex_url;
+}
+
 /**
  * A new token bound to `deviceId`, minted by a bound credential: this
  * machine's own unless `apiToken` (a presentation, `<secret>.<its device>`)

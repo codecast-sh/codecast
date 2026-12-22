@@ -1,15 +1,75 @@
 /**
- * `cast hosts logins <id>`: which of this laptop's logins travel to a host.
- * The setting lives on the host's registry entry (CloudHost.logins), rides
- * onto the RemoteHost every push path dials (toRemoteHost), and
- * collectAgentAuthBundle leaves out what it turns off.
+ * `cast hosts logins <id>`: which of this laptop's logins travel to a host,
+ * and which of its AWS profiles. The setting lives on the host's registry
+ * entry (CloudHost.logins), rides onto the RemoteHost every push path dials
+ * (toRemoteHost), and collectAgentAuthBundle leaves out what it turns off.
  */
 import type { Command } from "commander";
 import { fmt, icons } from "../colors.js";
-import { patchHost, resolveCloudHost } from "../browser/cloudHost.js";
-import { describeHostLogins, HOST_LOGIN_NAMES, hostLoginSetting } from "../remote/agentAuth.js";
+import { patchHost, reachableRemoteHosts, resolveCloudHost, type CloudHost } from "../browser/cloudHost.js";
+import { execFileAsync } from "../proc.js";
+import { describeHostLogins, HOST_LOGIN_NAMES, hostLoginSetting, hostLoginTravels, laptopHome, readHostAwsProfiles, readLocalAwsProfileNames } from "../remote/agentAuth.js";
+import { awsProfileChange, awsProfileNames, codecastServerTime, type AwsProfileSetting } from "../remote/awsProfiles.js";
+import { convexUrlOf } from "../remote/convexClient.js";
+import { sshBase, sshDestination } from "../remote/session-move.js";
 
-export function registerHostLoginsCommand(hosts: Command): void {
+export interface HostLoginsDeps {
+  /** The profile names in the host's ~/.aws, or null when it did not answer (it is never woken for this). */
+  hostProfiles: (h: CloudHost) => Promise<string[] | null>;
+  serverTime: () => Promise<number>;
+}
+
+/** Section headers only: no key leaves the host. */
+const HEADERS = `for f in credentials config; do echo "== $f"; grep -hE '^[[:space:]]*\\[' ~/.aws/$f 2>/dev/null; done; true`;
+
+export function parseHostAwsHeaders(out: string): string[] {
+  const [creds = "", config = ""] = out.split(/^== credentials$/m).pop()!.split(/^== config$/m);
+  return awsProfileNames(config, creds);
+}
+
+const defaultDeps: HostLoginsDeps = {
+  hostProfiles: async (h) => {
+    const [remote] = await reachableRemoteHosts([], undefined, [h]);
+    if (!remote) return null;
+    try {
+      return parseHostAwsHeaders((await execFileAsync("ssh", [...sshBase(remote), sshDestination(remote), HEADERS], { encoding: "utf-8", timeout: 20_000 })).stdout);
+    } catch {
+      return null;
+    }
+  },
+  serverTime: () => codecastServerTime(convexUrlOf()),
+};
+
+/** What pushing `profiles` (null: the whole folder again) does to the host, said before anything is stored. */
+export function awsChangeLines(id: string, profiles: string[] | null, onHost: string[] | null, here: string[]): string[] {
+  const seen = onHost ?? here;
+  const source = onHost ? "" : ` (${id} did not answer, so this goes by this machine's ~/.aws)`;
+  if (!profiles) return [`${id} will get every AWS profile on this machine again: ${here.join(", ")}.`];
+  const { loses, defaultReplaced } = awsProfileChange(seen, profiles);
+  const lines = [`${id} will hold only ${profiles.join(", ")}, with ${profiles[0]} also as default.`];
+  lines.push(loses.length ? `It loses: ${loses.join(", ")}${source}.` : `It loses no other named profile${source}.`);
+  if (defaultReplaced) lines.push(`Its default changes from the keys it has now to ${profiles[0]}'s, so anything there that calls aws without a profile runs as ${profiles[0]}.`);
+  return lines;
+}
+
+interface LoginsOptions { off?: string; only?: string; on?: string; all?: boolean; awsProfile?: string[] | false; yes?: boolean }
+
+async function awsSetting(h: CloudHost, asked: string[] | false, yes: boolean, deps: HostLoginsDeps): Promise<AwsProfileSetting | null> {
+  const profiles = asked === false ? null : [...new Set(asked.map((n) => n.trim()).filter(Boolean))];
+  const here = readLocalAwsProfileNames(laptopHome());
+  if (profiles) {
+    const read = readHostAwsProfiles(profiles, laptopHome());
+    if ("refused" in read) throw new Error(`${read.refused}; nothing changed`);
+  } else if (!here.length) {
+    throw new Error("this machine has no AWS profiles to give back; run this on the one that has them. Nothing changed");
+  }
+  for (const l of awsChangeLines(h.id, profiles, await deps.hostProfiles(h), here)) console.log(l);
+  if (!yes) return null;
+  // Never behind this machine's own last change: the header counts whole seconds.
+  return { profiles, set_at: Math.max(await deps.serverTime(), (h.logins?.aws?.set_at ?? 0) + 1) };
+}
+
+export function registerHostLoginsCommand(hosts: Command, deps: HostLoginsDeps = defaultDeps): void {
   hosts
     .command("logins <id>")
     .description("Choose which of this laptop's logins travel to a host; with no option, show the setting (the Claude login always travels)")
@@ -17,14 +77,23 @@ export function registerHostLoginsCommand(hosts: Command): void {
     .option("--only <names>", "Only these logins (comma list)")
     .option("--on <names>", "Turn these back on, keeping the rest of the setting")
     .option("--all", "Every login")
-    .addHelpText("after", `\nLogins: ${HOST_LOGIN_NAMES.join(", ")}\nA host added from now on starts with aws, kube, pgpass, netrc and git-credentials off.`)
-    .action((id: string, o: { off?: string; only?: string; on?: string; all?: boolean }) => {
+    .option("--aws-profile <name>", "Of the aws login, only this profile (repeat for more; the first is also the host's default)", (v: string, prev: string[] | false | undefined) => [...(prev || []), v])
+    .option("--no-aws-profile", "Undo --aws-profile: the aws login is every profile again")
+    .option("--yes", "Make the --aws-profile change; without it, only say what the host would lose")
+    .addHelpText("after", `\nLogins: ${HOST_LOGIN_NAMES.join(", ")}\nA host added from now on starts with aws, kube, pgpass, netrc and git-credentials off.\n--aws-profile holds against your other machines too, once they run this version: the newest change wins, whichever machine it was made on.`)
+    .action(async (id: string, o: LoginsOptions) => {
       try {
         const h = resolveCloudHost(id);
-        const next = hostLoginSetting(h.logins, o);
+        let next = hostLoginSetting(h.logins, o);
+        if (o.awsProfile !== undefined) {
+          const aws = await awsSetting(h, o.awsProfile, !!o.yes, deps);
+          if (!aws) { console.log("Nothing changed. Add --yes to do it."); process.exitCode = 1; return; }
+          next = { ...(next ?? { off: [] }), aws };
+        }
         if (next === h.logins) { console.log(`logins to ${h.id}: ${describeHostLogins(h.logins)}`); return; }
         patchHost(h.id, { logins: next });
         console.log(`${fmt.success(icons.check)} logins to ${h.id}: ${describeHostLogins(next)} (the daemon pushes the new set within a minute while the host is awake)`);
+        if (next?.aws?.profiles && !hostLoginTravels(next, "aws")) console.log(`aws is off for ${h.id}, so nothing is sent yet: cast hosts logins ${h.id} --on aws sends those profiles alone`);
       } catch (err) {
         console.error(`${fmt.error(icons.cross)} ${(err as Error).message}`);
         process.exit(1);
