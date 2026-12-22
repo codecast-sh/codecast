@@ -1,89 +1,117 @@
 // How a person is named to another viewer, and who may read a hidden email
-// (lib/personNaming.ts), plus the setting that hides it (users.hide_email).
+// (lib/personNaming.ts: never to a viewer outside the person's teams), plus the setting that hides it (users.hide_email).
 import { describe, expect, test } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "./schema";
 import { api } from "./_generated/api";
 import { allModules } from "./testModules.testkit";
 import { projectCurrentUserMetadata } from "./smallViewContracts";
-import { NEUTRAL_TEAMMATE, adminPageViewer, emailFor, emailHidden, personNameFor } from "./lib/personNaming";
+import { NEUTRAL_TEAMMATE, adminPageViewer, emailFor, emailHidden, personNameFor, teamViewer } from "./lib/personNaming";
 
 const MIA = "mia.cole@example.dev";
 const person = (over: Record<string, unknown> = {}) => ({ _id: "u_mia", email: MIA, ...over });
+// Who is reading: someone on no shared team, a teammate, a team admin on the team page, the person.
 const stranger = { userId: "u_other" };
+const teammate = { userId: "u_other", sharesTeam: true };
+const admin = { userId: "u_other", sharesTeam: true, teamAdminPage: true };
 
 describe("emailFor", () => {
-  test("a person who has not hidden theirs is read as before, by anyone", () => {
-    expect(emailFor(person(), stranger)).toBe(MIA);
-    expect(emailFor(person({ hide_email: false }), stranger)).toBe(MIA);
-    expect(emailFor(person(), null)).toBe(MIA);
+  test("a person who has not hidden theirs is read by a teammate as before", () => {
+    expect(emailFor(person(), teammate)).toBe(MIA);
+    expect(emailFor(person({ hide_email: false }), teammate)).toBe(MIA);
   });
 
-  test("a person who hides theirs keeps it from every other viewer", () => {
+  test("it is never given to a viewer who is not on a team with them, hidden or not", () => {
+    for (const hide_email of [true, false, undefined]) {
+      const p = person({ hide_email });
+      expect(emailFor(p, null)).toBeNull();
+      expect(emailFor(p, undefined)).toBeNull();
+      expect(emailFor(p, {})).toBeNull();
+      expect(emailFor(p, stranger)).toBeNull();
+      expect(emailFor(p, { userId: undefined, sharesTeam: false })).toBeNull();
+      expect(emailFor(p, { userId: "u_other", sharesTeam: false })).toBeNull();
+    }
+  });
+
+  test("a person who hides theirs keeps it from every other viewer, teammates included", () => {
     const hider = person({ hide_email: true });
     expect(emailHidden(hider)).toBe(true);
+    expect(emailFor(hider, teammate)).toBeNull();
     expect(emailFor(hider, stranger)).toBeNull();
     expect(emailFor(hider, null)).toBeNull();
-    expect(emailFor(hider, {})).toBeNull();
-    expect(emailFor(hider, { userId: undefined })).toBeNull();
     // Being an admin somewhere else is not the team page.
-    expect(emailFor(hider, { userId: "u_other", teamAdminPage: false })).toBeNull();
+    expect(emailFor(hider, { userId: "u_other", sharesTeam: true, teamAdminPage: false })).toBeNull();
   });
 
   test("they still read it themselves, and a team admin reads it on the team page", () => {
     const hider = person({ hide_email: true });
     expect(emailFor(hider, { userId: "u_mia" })).toBe(MIA);
-    expect(emailFor(hider, { userId: "u_other", teamAdminPage: true })).toBe(MIA);
+    expect(emailFor(hider, admin)).toBe(MIA);
+    expect(emailFor(person(), { userId: "u_mia" })).toBe(MIA);
   });
 
   test("a row with no id is nobody's own, and an unresolved viewer matches nothing", () => {
     expect(emailFor({ email: MIA, hide_email: true }, { userId: undefined })).toBeNull();
-    expect(emailFor({ _id: undefined, email: MIA, hide_email: true }, { userId: undefined })).toBeNull();
+    expect(emailFor({ _id: undefined, email: MIA }, { userId: undefined })).toBeNull();
   });
 
   test("no email, no row", () => {
-    expect(emailFor(person({ email: undefined }), stranger)).toBeNull();
-    expect(emailFor(person({ email: "  " }), stranger)).toBeNull();
-    expect(emailFor(null, stranger)).toBeNull();
+    expect(emailFor(person({ email: undefined }), teammate)).toBeNull();
+    expect(emailFor(person({ email: "  " }), teammate)).toBeNull();
+    expect(emailFor(null, teammate)).toBeNull();
   });
 });
 
 describe("personNameFor", () => {
-  test("a display name wins, trimmed", () => {
+  test("a display name wins, trimmed, for every viewer", () => {
     expect(personNameFor(person({ name: " Mia Cole ", github_username: "miac" }), stranger)).toBe("Mia Cole");
+    expect(personNameFor(person({ name: "Mia Cole" }), null)).toBe("Mia Cole");
   });
 
   test("then the GitHub username", () => {
-    expect(personNameFor(person({ github_username: "miac" }), stranger)).toBe("miac");
-    expect(personNameFor(person({ name: "   ", github_username: "miac", hide_email: true }), stranger)).toBe("miac");
+    expect(personNameFor(person({ github_username: "miac" }), teammate)).toBe("miac");
+    expect(personNameFor(person({ name: "   ", github_username: "miac", hide_email: true }), teammate)).toBe("miac");
   });
 
-  test("a nameless person who has not hidden their email is named by it, as today", () => {
-    expect(personNameFor(person(), stranger)).toBe(MIA);
+  test("a nameless teammate who has not hidden their email is named by it, as today", () => {
+    expect(personNameFor(person(), teammate)).toBe(MIA);
   });
 
-  test("a nameless person who hides it is the neutral word, never the address or its local part", () => {
-    const name = personNameFor(person({ hide_email: true }), stranger);
+  test("a nameless person who hides it is the neutral word to a teammate, never the address or its local part", () => {
+    const name = personNameFor(person({ hide_email: true }), teammate);
     expect(name).toBe(NEUTRAL_TEAMMATE);
     expect(name).toBe("Teammate");
     expect(name).not.toContain("mia");
   });
 
+  test("a viewer who is not on a team with them, and a null viewer, never get an address", () => {
+    for (const hide_email of [true, false, undefined]) {
+      for (const viewer of [null, undefined, {}, stranger, { userId: "u_other", sharesTeam: false }]) {
+        const name = personNameFor(person({ hide_email }), viewer);
+        expect(name).toBe("Teammate");
+        expect(name).not.toContain("@");
+        expect(name).not.toContain("mia");
+      }
+    }
+  });
+
   test("the person themselves and a team admin on the team page read the address", () => {
     const hider = person({ hide_email: true });
     expect(personNameFor(hider, { userId: "u_mia" })).toBe(MIA);
-    expect(personNameFor(hider, { userId: "u_other", teamAdminPage: true })).toBe(MIA);
+    expect(personNameFor(hider, admin)).toBe(MIA);
   });
 
-  test("a teammate with a name is the name for everybody, hiding or not", () => {
+  test("a person with a name is the name for everybody, hiding or not", () => {
     for (const hide_email of [true, false, undefined]) {
-      expect(personNameFor(person({ name: "Mia Cole", hide_email }), stranger)).toBe("Mia Cole");
+      for (const viewer of [null, stranger, teammate, admin]) {
+        expect(personNameFor(person({ name: "Mia Cole", hide_email }), viewer)).toBe("Mia Cole");
+      }
     }
   });
 
   test("nobody at all is the neutral word", () => {
-    expect(personNameFor(null, stranger)).toBe("Teammate");
-    expect(personNameFor({}, stranger)).toBe("Teammate");
+    expect(personNameFor(null, teammate)).toBe("Teammate");
+    expect(personNameFor({}, teammate)).toBe("Teammate");
   });
 });
 
@@ -107,15 +135,32 @@ async function world() {
   return { t, as, ...ids };
 }
 
-describe("adminPageViewer", () => {
-  test("an admin of the listed team is the team page, anyone else is not", async () => {
-    const { t, team, other, admin, member } = await world();
+describe("teamViewer and adminPageViewer", () => {
+  test("a member of the listed team shares it, an admin of it is also the team page, anyone else is neither", async () => {
+    const { t, team, other, mia, admin, member } = await world();
     await t.run(async (ctx) => {
-      expect(await adminPageViewer(ctx, admin, team)).toEqual({ userId: admin, teamAdminPage: true });
-      expect(await adminPageViewer(ctx, member, team)).toEqual({ userId: member, teamAdminPage: false });
+      expect(await adminPageViewer(ctx, admin, team)).toEqual({ userId: admin, sharesTeam: true, teamAdminPage: true });
+      expect(await adminPageViewer(ctx, member, team)).toEqual({ userId: member, sharesTeam: true, teamAdminPage: false });
       // An admin of another team, or a member of this one, gets nothing extra.
+      expect(await adminPageViewer(ctx, mia, other)).toEqual({ userId: mia, sharesTeam: false, teamAdminPage: false });
       expect((await adminPageViewer(ctx, admin, other))?.teamAdminPage).toBe(false);
       expect(await adminPageViewer(ctx, null, team)).toEqual({ userId: null });
+      expect(await teamViewer(ctx, member, team)).toEqual({ userId: member, sharesTeam: true });
+      expect(await teamViewer(ctx, mia, other)).toEqual({ userId: mia, sharesTeam: false });
+      expect(await teamViewer(ctx, null, team)).toEqual({ userId: null });
+    });
+  });
+
+  test("a teammate reads an address that is not hidden, a viewer outside the team does not", async () => {
+    const { t, team, other, mia, member } = await world();
+    await t.run(async (ctx) => {
+      const row = await ctx.db.get(mia);
+      expect(emailFor(row, await teamViewer(ctx, member, team))).toBe(MIA);
+      expect(personNameFor(row, await teamViewer(ctx, member, team))).toBe(MIA);
+      const outsider = await ctx.db.insert("users", { name: "Out", email: "out@example.dev" } as any);
+      expect(emailFor(row, await teamViewer(ctx, outsider, team))).toBeNull();
+      expect(personNameFor(row, await teamViewer(ctx, outsider, team))).toBe("Teammate");
+      expect(emailFor(row, await teamViewer(ctx, member, other))).toBeNull();
     });
   });
 
@@ -126,6 +171,7 @@ describe("adminPageViewer", () => {
       const row = await ctx.db.get(mia);
       expect(emailFor(row, await adminPageViewer(ctx, admin, team))).toBe(MIA);
       expect(emailFor(row, await adminPageViewer(ctx, member, team))).toBeNull();
+      expect(emailFor(row, await teamViewer(ctx, member, team))).toBeNull();
       expect(emailFor(row, await adminPageViewer(ctx, mia, team))).toBe(MIA);
     });
   });
