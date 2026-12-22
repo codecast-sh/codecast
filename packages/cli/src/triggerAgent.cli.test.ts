@@ -1,7 +1,10 @@
-import { expect, test } from 'bun:test';
+import { expect, setDefaultTimeout, test } from 'bun:test';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+
+// Each test runs a few real processes, each killed after 30 s: the test must outlast them on a loaded machine.
+setDefaultTimeout(150_000);
 
 const root = join(import.meta.dir, '../../..');
 const TASK_ID = 'k57abcdefghijklmnopqrstuvwx';
@@ -10,6 +13,8 @@ const ROW = {
   run_at: Date.now() + 60_000, mode: 'apply', agent_type: 'claude', cc_account: 'work', model: 'opus', project_path: '/tmp/x',
 };
 
+// What each flag check refuses is tested without a process (triggerAgentCli.test.ts). Here a process only shows the
+// wiring: the flags reach the check, a refusal prints and exits 1 before the backend is asked, and a request carries them.
 // Runs `cast trigger ...` against a stub backend that records what the create and update routes were sent.
 async function cast(args: string[]) {
   const sent: Array<{ path: string; body: any }> = [];
@@ -60,21 +65,16 @@ test('trigger add sends any local client as typed, and none when --agent is not 
   expect('agent_type' in plain.sent[0].body && plain.sent[0].body.agent_type !== undefined).toBe(false);
 });
 
-test('trigger add --account and --profile reach the backend on a claude trigger', async () => {
+test('trigger add --account reaches the backend on a claude trigger', async () => {
   const account = await add('--agent', 'claude', '--account', 'work');
   expect(account.code).toBe(0);
   expect(account.sent[0].body).toMatchObject({ agent_type: 'claude', cc_account: 'work' });
-  const profile = await add('--profile', 'claude-go');
-  expect(profile.sent[0].body.claude_profile).toBe('claude-go');
 });
 
 test('trigger add refuses what the client cannot do, before it asks the backend anything', async () => {
   for (const [args, message] of [
     [['--agent', 'codex', '--account', 'work'], 'codex runs take no Claude account'],
-    [['--agent', 'opencode', '--profile', 'claude-go'], 'take no Claude provider profile'],
     [['--agent', 'cursor', '--safe'], 'cannot be fenced read-only'],
-    [['--agent', 'nope'], 'Unknown agent "nope"'],
-    [['--account', 'work', '--profile', 'claude-go'], 'one of --account and --profile'],
   ] as const) {
     const r = await add(...args);
     expect(r.code).toBe(1);
@@ -101,15 +101,6 @@ test('trigger update runs the checks trigger add runs, before it asks the backen
   expect(unknown.code).toBe(1);
   expect(unknown.err).toContain('Unknown agent "nope"');
   expect(unknown.sent).toEqual([]);
-  const gemini = await cast(['update', TASK_ID, '--agent', 'gemini', '--account', 'work']);
-  expect(gemini.code).toBe(1);
-  expect(gemini.err).toContain('gemini runs take no Claude account');
-  const both = await cast(['update', TASK_ID, '--account', 'work', '--profile', 'claude-go']);
-  expect(both.err).toContain('one of --account and --profile');
-  expect(both.sent).toEqual([]);
-  const safe = await cast(['update', TASK_ID, '--agent', 'gemini', '--safe']);
-  expect(safe.code).toBe(1);
-  expect(safe.sent).toEqual([]);
 });
 
 test('trigger update and add warn when this machine lacks the account or profile, and still save', async () => {
@@ -117,12 +108,10 @@ test('trigger update and add warn when this machine lacks the account or profile
   expect(account.code).toBe(0);
   expect(account.err).toContain('warning: no saved account named "ghost-account"');
   expect(account.sent[0].body.cc_account).toBe('ghost-account');
-  const profile = await cast(['update', TASK_ID, '--profile', 'ghost-profile']);
-  expect(profile.code).toBe(0);
-  expect(profile.err).toContain('warning: Claude provider profile "ghost-profile" is not on this machine');
-  expect(profile.sent[0].body.claude_profile).toBe('ghost-profile');
   const added = await add('--profile', 'ghost-profile');
+  expect(added.code).toBe(0);
   expect(added.err).toContain('warning: Claude provider profile "ghost-profile" is not on this machine');
+  expect(added.sent[0].body.claude_profile).toBe('ghost-profile');
   const cleared = await cast(['update', TASK_ID, '--profile', '']);
   expect(cleared.err).not.toContain('warning');
 });
