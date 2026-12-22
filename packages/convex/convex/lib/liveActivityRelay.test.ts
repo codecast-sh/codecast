@@ -13,7 +13,8 @@ import schema from "../schema";
 import { internal } from "../_generated/api";
 import { allModules } from "../testModules.testkit";
 import { APNS_LIVE_ACTIVITY_TOPIC } from "../apns";
-import { buildLiveActivityPayload, liveActivitySessionOf, stripLiveActivityContentState } from "../liveActivity";
+import { buildLiveActivityPayload, stripLiveActivityContentState } from "../liveActivity";
+import { liveActivitySessionOf } from "./liveActivitySessions";
 import { sha256Hex } from "./hash";
 import {
   LIVE_ACTIVITY_RELAY_LIMITS,

@@ -1,11 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import {
   buildLiveActivityPayload,
-  collectLiveActivitySessions,
   performLiveActivityRefresh,
   resolveLiveActivityPush,
-  liveActivitySessionOf,
 } from "./liveActivity";
+import { collectLiveActivitySessions, liveActivitySessionOf } from "./lib/liveActivitySessions";
 import {
   LIVE_ACTIVITY_ATTRIBUTES_TYPE,
   LIVE_ACTIVITY_PUSH_INTERVAL_MS,
