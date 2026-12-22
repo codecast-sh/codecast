@@ -43,10 +43,31 @@ describe("a run on any local client", () => {
   });
 
   it("says what a definition could not give the client", () => {
-    const definition = { name: "reviewer", tools: ["Read"], disallowed_tools: ["Bash"], system_prompt: "Be brief" } as any;
+    const definition = { name: "reviewer", system_prompt: "Be brief", subagents: [{ name: "h", description: "d", prompt: "p" }] } as any;
     const launch = buildRunLaunch(task({ agent_type: "cursor", agent_definition: "reviewer" }), {} as any, definition);
     expect(launch.warnings.join(" ")).toContain("definition reviewer: ignoring");
-    expect(launch.warnings.join(" ")).toContain("tools (cursor has no tool allowlist flag)");
+    expect(launch.warnings.join(" ")).toContain("subagents (cursor takes no --agents)");
+  });
+
+  it("does not run a read-only definition unfenced on a client that has no fence", () => {
+    const definition = { name: "auditor", agent: "codex", mode: "propose" } as any;
+    // The definition names the client, the trigger itself is not read-only: the definition's limit still holds.
+    expect(() => buildRunLaunch(task({ agent_type: undefined, agent_definition: "auditor" }), {} as any, definition)).toThrow(/codex runs cannot be fenced read-only.*"auditor" is read-only/);
+    for (const agent of ["opencode", "cursor", "gemini", "grok", "pi"]) {
+      expect(() => buildRunLaunch(task({ agent_type: agent, agent_definition: "auditor" }), {} as any, { ...definition, agent })).toThrow(/read-only/);
+    }
+    // The same definition on claude is fenced, as it always was.
+    const claude = buildRunLaunch(task({ agent_type: "claude", agent_definition: "auditor" }), {} as any, { ...definition, agent: "claude" });
+    expect(claude.extraAgentArgs).toContain("--disallowedTools");
+  });
+
+  it("does not run a definition's tool limits on a client that cannot hold them", () => {
+    const allow = { name: "reader", tools: ["Read"] } as any;
+    const deny = { name: "careful", disallowed_tools: ["Bash"] } as any;
+    expect(() => buildRunLaunch(task({ agent_type: "cursor", agent_definition: "reader" }), {} as any, allow)).toThrow(/cursor takes no tool allowlist/);
+    expect(() => buildRunLaunch(task({ agent_type: "cursor", agent_definition: "careful" }), {} as any, deny)).toThrow(/cursor takes no tool denylist/);
+    expect(() => buildRunLaunch(task({ agent_type: "pi", agent_definition: "careful" }), {} as any, deny)).toThrow(/pi takes no tool denylist/);
+    expect(buildRunLaunch(task({ agent_type: "pi", agent_definition: "reader" }), {} as any, allow).extraAgentArgs).toContain("--tools");
   });
 
   it("lets a definition pick the client when the trigger names none", () => {

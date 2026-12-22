@@ -1,7 +1,7 @@
 // `cast trigger add` and `update`: the agent and the account pin a trigger's runs launch on, checked where the
 // person types them. A client that cannot do what was asked says so now, not at 3 am in a run nobody watches.
 import { LOCAL_AGENT_CLIENTS } from "@codecast/shared/contracts";
-import { triggerAgentNotes, triggerAgentRefusal, triggerClientNames, triggerClientOf } from "@codecast/shared/contracts/triggerAgent";
+import { type TriggerDefinitionLimits, triggerAgentNotes, triggerAgentRefusal, triggerClientNames, triggerClientOf } from "@codecast/shared/contracts/triggerAgent";
 
 export const TRIGGER_AGENT_HELP = `Agent: ${Object.keys(LOCAL_AGENT_CLIENTS).join(", ")} (default: claude, or the --as definition's)`;
 
@@ -16,8 +16,8 @@ export interface TriggerAgentFlags {
 }
 
 export interface TriggerAgentDeps {
-  /** The definition's client, or undefined when it names none. Throws when the definition cannot be read. */
-  definitionAgent?: (name: string) => Promise<string | undefined>;
+  /** The definition's client and limits, or undefined when it names none. Throws when the definition cannot be read. */
+  definition?: (name: string) => Promise<(TriggerDefinitionLimits & { agent?: string }) | undefined>;
   /** Why this machine has no such saved account, or null. */
   accountProblem?: (name: string) => string | null | Promise<string | null>;
 }
@@ -31,9 +31,11 @@ export async function checkTriggerAgent(
 ): Promise<{ agent?: string; error?: string }> {
   const agent = flags.agent ? flags.agent.toLowerCase().replace(/^claude[_-]code$/, "claude") : undefined;
   let effective = agent;
-  if (!agent && flags.as && deps.definitionAgent) {
+  let definition: (TriggerDefinitionLimits & { agent?: string }) | undefined;
+  if (flags.as && deps.definition) {
     try {
-      effective = await deps.definitionAgent(flags.as);
+      definition = await deps.definition(flags.as);
+      if (!agent) effective = definition?.agent;
     } catch (err) {
       say(`could not read the definition "${flags.as}" to check what its client can do: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -44,9 +46,10 @@ export async function checkTriggerAgent(
     mode: flags.safe ? "propose" : flags.mode,
     cc_account: flags.account,
     claude_profile: flags.profile,
+    definition,
   });
   if (refusal) return { error: refusal };
-  for (const note of triggerAgentNotes({ agent_type: effective, agent_definition: flags.as })) say(`note: ${note}`);
+  for (const note of triggerAgentNotes({ agent_type: effective, agent_definition: flags.as, definition })) say(`note: ${note}`);
   // The run starts on the machine the trigger is bound to, which may not be this one: a missing account here is a
   // warning, and the run itself is what fails when its own machine lacks the pin.
   if (flags.account && !flags.device && deps.accountProblem) {
@@ -59,12 +62,12 @@ export async function checkTriggerAgent(
 /** The checks' real lookups: the definition from the backend, the account from this machine's saved ones. */
 export function liveTriggerAgentDeps(): TriggerAgentDeps {
   return {
-    definitionAgent: async (name) => {
+    definition: async (name) => {
       const { convexClient } = await import("./remote/cli.js");
       const { client, token, api } = await convexClient();
-      const def: { agent?: string } | null = await client.query(api.agentDefinitions.resolve, { api_token: token, name });
+      const def: (TriggerDefinitionLimits & { agent?: string }) | null = await client.query(api.agentDefinitions.resolve, { api_token: token, name });
       if (!def) throw new Error("no such definition (cast agent ls)");
-      return def.agent;
+      return { ...def, name };
     },
     // Loaded here: the account store is not on the boot path of a command that pins nothing.
     accountProblem: async (name) => (await import("./ccAccounts.js")).pinnedAccountProblem(name),

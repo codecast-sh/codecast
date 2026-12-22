@@ -64,6 +64,18 @@ export interface TriggerAgentChoice {
   claude_profile?: string | null;
   /** The trigger already exists: a Codex run it armed read-only has always run unfenced, and keeps running. */
   existing?: boolean;
+  /** The `--as` definition the run launches as: what it limits (read-only, a tool list) must hold on the client it
+   *  runs on, or the run does not start. */
+  definition?: TriggerDefinitionLimits | null;
+}
+
+/** What a definition says about the run that a client either enforces or cannot honor. */
+export interface TriggerDefinitionLimits {
+  name?: string;
+  mode?: string | null;
+  tools?: readonly string[] | null;
+  disallowed_tools?: readonly string[] | null;
+  subagents?: readonly unknown[] | null;
 }
 
 const ACCOUNT_NAME_RE = /^[a-z0-9][a-z0-9._-]{0,40}$/i;
@@ -84,16 +96,28 @@ export function triggerAgentRefusal(choice: TriggerAgentChoice): string | null {
     if (!support.profile) return `${client} runs take no Claude provider profile: --profile is for claude runs`;
     if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(choice.claude_profile)) return `"${choice.claude_profile}" is not a profile id: see cast profiles ls`;
   }
-  const readOnly = choice.mode === "propose";
-  if (readOnly && !support.readOnlyFence && !(choice.existing && client === "codex")) {
-    return `${client} runs cannot be fenced read-only (the tool fence is claude's): drop --safe, or run it as claude`;
+  const def = choice.definition;
+  const defName = def?.name ? ` "${def.name}"` : "";
+  const defReadOnly = def?.mode === "propose";
+  const readOnly = choice.mode === "propose" || defReadOnly;
+  if (readOnly && !support.readOnlyFence && !(choice.existing && client === "codex" && !defReadOnly)) {
+    return defReadOnly
+      ? `${client} runs cannot be fenced read-only (the tool fence is claude's) and the definition${defName} is read-only: run it as claude, or set the definition's mode to apply`
+      : `${client} runs cannot be fenced read-only (the tool fence is claude's): drop --safe, or run it as claude`;
+  }
+  // A tool list is a limit on what the run may do, so a client that cannot hold it does not run it unlimited.
+  if (def?.tools?.length && !support.definitionTools) {
+    return `${client} takes no tool allowlist, so the limits of the definition${defName} cannot hold: run it as claude, or drop its tools`;
+  }
+  if (def?.disallowed_tools?.length && !support.readOnlyFence) {
+    return `${client} takes no tool denylist, so the limits of the definition${defName} cannot hold: run it as claude, or drop its disallowed tools`;
   }
   return null;
 }
 
 /** What a client cannot do in a run that is still allowed: each is said at `trigger add`, in the words of what the
  *  person asked for. */
-export function triggerAgentNotes(choice: { agent_type?: string | null; agent_definition?: string | null }): string[] {
+export function triggerAgentNotes(choice: { agent_type?: string | null; agent_definition?: string | null; definition?: TriggerDefinitionLimits | null }): string[] {
   const client = triggerClientOf(choice.agent_type);
   if (!client) return [];
   const support = TRIGGER_CLIENT_SUPPORT[client];
@@ -102,7 +126,7 @@ export function triggerAgentNotes(choice: { agent_type?: string | null; agent_de
     notes.push(`the ${client} run is linked to this trigger once its session syncs, and one parked at a usage limit starts over at its next firing instead of resuming`);
   }
   if (choice.agent_definition) {
-    if (!support.definitionTools) notes.push(`${client} takes no tool allowlist or denylist, so the definition's tool policy does not apply`);
+    if (choice.definition?.subagents?.length && client !== "claude") notes.push(`${client} cannot start the definition's helpers, so they do not apply`);
     if (!support.definitionPrompt) notes.push(`${client} has no system prompt flag, so the definition's prompt does not apply`);
   }
   return notes;

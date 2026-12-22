@@ -65,9 +65,26 @@ describe("triggerAgentNotes", () => {
 
   it("says what a definition loses on a client", () => {
     const notes = triggerAgentNotes({ agent_type: "cursor", agent_definition: "reviewer" }).join(" ");
-    expect(notes).toContain("tool policy");
     expect(notes).toContain("prompt");
-    expect(triggerAgentNotes({ agent_type: "pi", agent_definition: "reviewer" }).join(" ")).not.toContain("tool policy");
+    expect(triggerAgentNotes({ agent_type: "pi", agent_definition: "reviewer" }).join(" ")).not.toContain("system prompt flag");
+  });
+});
+
+describe("a definition's limits", () => {
+  it("count as the run's own: a read-only definition needs a fence, a tool list needs a client that holds it", () => {
+    expect(triggerAgentRefusal({ agent_type: "codex", definition: { name: "auditor", mode: "propose" } })).toContain('the definition "auditor" is read-only');
+    // A Codex row armed read-only before the check keeps running, a read-only definition on it does not.
+    expect(triggerAgentRefusal({ agent_type: "codex", mode: "propose", existing: true })).toBeNull();
+    expect(triggerAgentRefusal({ agent_type: "codex", mode: "propose", existing: true, definition: { name: "a", mode: "propose" } })).not.toBeNull();
+    expect(triggerAgentRefusal({ agent_type: "claude", definition: { name: "a", mode: "propose", tools: ["Read"], disallowed_tools: ["Bash"] } })).toBeNull();
+    expect(triggerAgentRefusal({ agent_type: "cursor", definition: { tools: ["Read"] } })).toContain("no tool allowlist");
+    expect(triggerAgentRefusal({ agent_type: "pi", definition: { tools: ["read"] } })).toBeNull();
+    expect(triggerAgentRefusal({ agent_type: "pi", definition: { disallowed_tools: ["bash"] } })).toContain("no tool denylist");
+  });
+
+  it("note what is only a preference", () => {
+    expect(triggerAgentNotes({ agent_type: "gemini", agent_definition: "d", definition: { subagents: [{}] } }).join(" ")).toContain("helpers");
+    expect(triggerAgentNotes({ agent_type: "claude", agent_definition: "d", definition: { subagents: [{}] } }).join(" ")).not.toContain("helpers");
   });
 });
 

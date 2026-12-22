@@ -36,17 +36,25 @@ describe("cast trigger add: the agent and its pin", () => {
   it("says what a client gives up", async () => {
     const out = await run({ agent: "opencode", as: "reviewer" });
     expect(out.said.join("\n")).toContain("note: the opencode run is linked to this trigger once its session syncs");
-    expect(out.said.join("\n")).toContain("tool allowlist");
+    expect(out.said.join("\n")).toContain("system prompt flag");
   });
 
   it("checks the client a definition picks when none was typed", async () => {
-    const out = await run({ as: "scout", account: "work" }, { definitionAgent: async () => "opencode" });
+    const out = await run({ as: "scout", account: "work" }, { definition: async () => ({ agent: "opencode" }) });
     expect(out.error).toContain("opencode runs take no Claude account");
-    expect((await run({ as: "scout", safe: true }, { definitionAgent: async () => "claude" })).error).toBeUndefined();
+    expect((await run({ as: "scout", safe: true }, { definition: async () => ({ agent: "claude" }) })).error).toBeUndefined();
+  });
+
+  it("refuses a definition whose limits the client cannot hold, at add", async () => {
+    const readOnly = await run({ as: "auditor" }, { definition: async () => ({ agent: "codex", mode: "propose", name: "auditor" }) });
+    expect(readOnly.error).toContain('the definition "auditor" is read-only');
+    const tools = await run({ as: "reader", agent: "gemini" }, { definition: async () => ({ tools: ["Read"], name: "reader" }) });
+    expect(tools.error).toContain("gemini takes no tool allowlist");
+    expect((await run({ as: "auditor", agent: "claude" }, { definition: async () => ({ agent: "codex", mode: "propose", name: "auditor" }) })).error).toBeUndefined();
   });
 
   it("says so when the definition cannot be read, instead of checking nothing quietly", async () => {
-    const out = await run({ as: "scout" }, { definitionAgent: async () => { throw new Error("offline"); } });
+    const out = await run({ as: "scout" }, { definition: async () => { throw new Error("offline"); } });
     expect(out.said.join("\n")).toContain('could not read the definition "scout"');
   });
 

@@ -44,7 +44,7 @@ export function buildRunLaunch(
   if (!client) throw new Error(`${launch.agent} runs on codecast's own servers, not on a machine: a trigger cannot start it here`);
   // A pin or a read-only run the client cannot honor stops the run here, as it stopped the add. A Codex trigger armed
   // read-only before this check has always run unfenced, and still does.
-  const refusal = triggerAgentRefusal({ agent_type: client, mode: task.mode, cc_account: task.cc_account, claude_profile: task.claude_profile, existing: true });
+  const refusal = triggerAgentRefusal({ agent_type: client, mode: task.mode, cc_account: task.cc_account, claude_profile: task.claude_profile, existing: true, definition });
   if (refusal) throw new Error(refusal);
   if (client !== "claude" && client !== "codex") return buildClientRunLaunch(task, config, client, launch, definition);
   const agentType = client;
