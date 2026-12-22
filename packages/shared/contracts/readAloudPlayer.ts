@@ -12,6 +12,8 @@
 // - Chunks stream: while one plays the next is fetched, so a long reply starts
 //   after one chunk, not after all of them.
 // - Stop is immediate and final: nothing fetched late ever plays.
+// - Never into an open microphone: the host's `busy` is asked before a message
+//   starts and before each chunk, and what it names is said, not read.
 // - A new reply (auto-read) is read in silence about its failures, and one
 //   the browser will not play without a press pauses auto-read until a press.
 // - One failure is one failure: only "no key on this deployment" is remembered
@@ -46,6 +48,13 @@ export type ReadAloudHost = {
   playAudio?(audio: ArrayBuffer, mime: string): ReadAloudPlayback;
   /** The device's own voice. Absent: none here. */
   speakSystem?(text: string): ReadAloudPlayback;
+  /**
+   * Why nothing may be said now (an open microphone: dictation, a recording, a
+   * huddle), as the line to show, or null. Asked before a message starts and
+   * before each chunk. `first` is true for the first chunk of a message, where
+   * a host may afford a slower question (the other windows) than between chunks.
+   */
+  busy?(first: boolean): string | null | Promise<string | null>;
   now?: () => number;
 };
 
@@ -144,18 +153,26 @@ export function createReadAloud(host: ReadAloudHost): ReadAloud {
   };
 
   /** The vendor voice, chunk by chunk. Returns the refusal when nothing played yet. */
-  const vendor = async (id: number, messageId: string): Promise<{ ok: true } | { ok: false; refusal: ReadAloudRefusal; error: string; played: boolean; blocked?: boolean }> => {
+  const vendor = async (id: number, messageId: string): Promise<{ ok: true } | { ok: false; refusal: ReadAloudRefusal; error: string; played: boolean; blocked?: boolean; busy?: boolean }> => {
     const { fetchChunk, playAudio } = host;
     if (!fetchChunk || !playAudio) return { ok: false, refusal: "unconfigured", error: NO_VOICE, played: false };
-    const fetchAt = (n: number) => fetchChunk(messageId, n).catch((): SpeakChunkResult => ({ ok: false, reason: "failed", error: "Read aloud failed" }));
+    const fetchAt = async (n: number): Promise<SpeakChunkResult | { busy: string }> => {
+      const why = await host.busy?.(n === 0);
+      if (why) return { busy: why };
+      return fetchChunk(messageId, n).catch((): SpeakChunkResult => ({ ok: false, reason: "failed", error: "Read aloud failed" }));
+    };
     let pending = fetchAt(0);
     let played = false;
     for (let n = 0; ; n++) {
       const got = await pending;
       if (id !== run) return { ok: true };
+      if ("busy" in got) return { ok: false, refusal: "failed", error: got.busy, played, busy: true };
       if (!got.ok) return { ok: false, refusal: got.reason, error: got.error, played };
       const more = n + 1 < got.chunks;
       if (more) pending = fetchAt(n + 1);
+      const open = await host.busy?.(false);
+      if (id !== run) return { ok: true };
+      if (open) return { ok: false, refusal: "failed", error: open, played, busy: true };
       set({ phase: "playing", voice: "vendor" });
       played = true;
       let finished: boolean;
@@ -173,7 +190,10 @@ export function createReadAloud(host: ReadAloudHost): ReadAloud {
     const { chunks } = speakChunks(text);
     if (!chunks.length) return false;
     set({ phase: "playing", voice: "system" });
-    for (const chunk of chunks) {
+    for (const [n, chunk] of chunks.entries()) {
+      const why = await host.busy?.(n === 0);
+      if (id !== run) return true;
+      if (why) throw new Error(why);
       const finished = await play(id, host.speakSystem!(chunk));
       if (!finished) return true;
     }
@@ -201,18 +221,23 @@ export function createReadAloud(host: ReadAloudHost): ReadAloud {
         const refusal: ReadAloudRefusal | null = skipped ?? (v && !v.ok ? v.refusal : null);
         const played = !!v && !v.ok && v.played;
         blocked = !!v && !v.ok && !!v.blocked;
+        const busy = !!v && !v.ok && !!v.busy;
         // Remembered: no key anywhere, and a refused team for its own messages. Nothing else is.
         if (!skipped && !played) {
           if (refusal === "unconfigured") unconfiguredUntil = now() + VENDOR_MEMORY_MS;
           else if (refusal === "refused" && req.scope) refusedUntil.set(req.scope, now() + VENDOR_MEMORY_MS);
         }
         const detail = v && !v.ok ? v.error : null;
-        if (played || blocked) error = detail;
+        if (played || blocked || busy) error = detail;
         else if (refusal && refusal !== "unconfigured") error = REFUSAL_LINES[refusal] ?? detail;
         // Nothing played by the vendor, and no reason that forbids another voice: the device reads it.
-        const spoke = v?.ok === true || played || (!!refusal && FINAL.has(refusal)) || blocked;
+        // The day's allowance of the vendor voice is spent: a press is still read by the device's
+        // voice, with the limit said. A new reply is not read at all, and says nothing.
+        const limited = refusal === "limited";
+        const spoke = v?.ok === true || played || (!!refusal && FINAL.has(refusal)) || blocked || busy || (limited && !!req.auto);
         if (!spoke && host.speakSystem && req.text) {
-          error = null;
+          error = limited ? (REFUSAL_LINES.limited ?? null) : null;
+          if (error) set({ error });
           await system(id, req.text);
         } else if (!spoke && !error) {
           error = NO_VOICE;
