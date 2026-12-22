@@ -20,9 +20,14 @@ export function teammateLabel(u: PersonRow): string {
   return u?.name?.trim() || u?.email || "A teammate";
 }
 
+/** The name somebody outside the team sees for a person, or null when they have shown none. */
+export function publicPersonName(u: PersonRow): string | null {
+  return u?.name?.trim() || u?.github_username || null;
+}
+
 /** A teammate as somebody outside the team sees them: a chosen name only. */
 export function publicPersonLabel(u: PersonRow): string {
-  return u?.name?.trim() || u?.github_username || "A teammate";
+  return publicPersonName(u) ?? "A teammate";
 }
 
 /** Their picture, from whichever source they have one. */

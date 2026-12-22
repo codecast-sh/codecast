@@ -61,6 +61,8 @@ import type { SessionActivity } from "@codecast/shared/contracts";
 import { attachmentViews, extractSessionImages, type SessionImageEntry } from "./sessionImages";
 import { trustedImageOrigin, latestImagePreviewUrl, listConversationFileChanges } from "./lib/messageReads";
 import { noteWatchedActivity } from "./lib/sessionWatchers";
+import { publicPersonLabel } from "./lib/personLabel";
+import { publicPersonName, publicTranscriptMessages } from "./sendAttribution";
 import { limitResetsPatch } from "./lib/spendCaps";
 export { latestImagePreviewUrl, listConversationFileChanges };
 
@@ -2618,9 +2620,13 @@ export const getSharedMessage = query({
       }
     }
 
+    // A link holder reads sender names as people show themselves today.
+    const [shownMessage, ...shownContext] = await publicTranscriptMessages(
+      ctx, conversation, "shared", [message, ...(sharedMessages.length > 0 ? sharedMessages : [message])],
+    );
     return {
-      message,
-      contextMessages: sharedMessages.length > 0 ? sharedMessages : [message],
+      message: shownMessage,
+      contextMessages: sharedMessages.length > 0 ? shownContext : [shownMessage],
       conversation: {
         _id: conversation._id,
         title: conversation.title,
@@ -2633,7 +2639,7 @@ export const getSharedMessage = query({
       // link keeps working if the token is minted later, and only when the
       // sharer opted in.
       conversationShareToken: share.include_conversation_link ? (conversation.share_token ?? null) : null,
-      user: user ? { name: user.name, image: user.image } : null,
+      user: user ? { name: publicPersonLabel(user), image: user.image } : null,
       note: share.note,
       sharedAt: share.created_at,
     };
@@ -2679,16 +2685,18 @@ export const webGet = query({
     if (!message) return null;
     const conversation = await ctx.db.get(message.conversation_id);
     if (!conversation) return null;
-    if ((await checkConversationAccess(ctx, userId, conversation, args.share_token)) === "denied") return null;
+    const level = await checkConversationAccess(ctx, userId, conversation, args.share_token);
+    if (level === "denied") return null;
     const user = await ctx.db.get(conversation.user_id);
     // A person's message names its sender (a teammate can type into a shared session).
     const sender = message.role === "user" && message.from_user_id && message.from_user_id !== conversation.user_id
       ? await ctx.db.get(message.from_user_id)
       : user;
     const reply = args.with_reply && message.role === "user" ? await firstReplyTo(ctx, message) : null;
+    const [shownMessage] = await publicTranscriptMessages(ctx, conversation, level, [message]);
     return {
-      message,
-      contextMessages: [message],
+      message: shownMessage,
+      contextMessages: [shownMessage],
       author: sender ? { name: sender.name, image: sender.image } : null,
       reply,
       conversation: {
@@ -2726,8 +2734,11 @@ export const getSharedMessageMeta = query({
     if (!conversation || !(await messageShareHolds(ctx, share, conversation))) return null;
 
     const user = await ctx.db.get(conversation.user_id);
+    const author = publicPersonName(user);
 
-    const raw = message.content?.trim() || "";
+    // The preview is clipped from text a link holder reads, so the names in it are rewritten first.
+    const [shown] = await publicTranscriptMessages(ctx, conversation, "shared", [message]);
+    const raw = shown.content?.trim() || "";
     const plain = raw.replace(/[*_`#~\[\]()>]/g, "").replace(/\n{2,}/g, " ").replace(/\n/g, " ").trim();
     const messagePreview = plain.length > 200 ? plain.slice(0, 200) + "..." : plain;
 
@@ -2739,13 +2750,13 @@ export const getSharedMessageMeta = query({
       || messagePreview
       || conversation.subtitle
       || conversation.idle_summary
-      || `Shared ${message.role === "user" ? "prompt" : "response"}${user?.name ? ` from ${user.name}` : ""}`;
+      || `Shared ${message.role === "user" ? "prompt" : "response"}${author ? ` from ${author}` : ""}`;
 
     return {
       title,
       description,
       role: message.role,
-      author: user?.name || null,
+      author,
       note: share.note || null,
     };
   },

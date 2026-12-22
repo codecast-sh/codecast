@@ -36,6 +36,8 @@ import { sessionWaiting } from "./lib/sendOutcome";
 import { cardNoteLines, commentTargets, liveCardsOnPage } from "./lib/cardPageComments";
 import { findConversationByAnyRef } from "./conversationSessionLookup";
 import { isTeamMember, isVisibilityShareable } from "./privacy";
+import { publicPersonLabel } from "./lib/personLabel";
+import { withPublicAuthorNames } from "./lib/commentAuthors";
 import type { WorkspaceKey } from "./lib/accessKeys";
 import { pageWorkspace, stampPageWorkspace } from "./lib/pageWorkspace";
 import { pageThreadParticipants, touchThread } from "./threadReads";
@@ -212,7 +214,7 @@ export const bySlug = internalQuery({
       .query("artifact_comments")
       .withIndex("by_artifact", (q) => q.eq("artifact_id", artifact._id))
       .collect();
-    const open = comments.filter((c) => c.status === "open").sort((a, b) => a.created_at - b.created_at);
+    const open = await withPublicAuthorNames(ctx, comments.filter((c) => c.status === "open").sort((a, b) => a.created_at - b.created_at));
     // Roles derive the way "Send all" reads them; the team read happens only
     // when a non-owner account commented.
     const teammates = open.some((c) => c.author_user_id && c.author_user_id !== artifact.user_id)
@@ -1173,10 +1175,6 @@ async function sendCommentsToSession(
 // the #i= fragment and sends with comment posts. Resolution is server-side:
 // name/avatar/user_id are stamped from the users table, never from the page.
 
-function commenterDisplayName(user: Doc<"users">): string {
-  return user.name || user.github_username || user.email?.split("@")[0] || "teammate";
-}
-
 function commenterAvatar(user: Doc<"users">): string | undefined {
   return user.github_avatar_url || user.image || undefined;
 }
@@ -1196,7 +1194,7 @@ async function resolveCommentIdentity(
   if (!row || row.artifact_id !== artifactId) return null;
   const user = await ctx.db.get(row.user_id);
   if (!user) return null;
-  return { user, name: commenterDisplayName(user), avatar: commenterAvatar(user) };
+  return { user, name: publicPersonLabel(user), avatar: commenterAvatar(user) };
 }
 
 export type PageAdmission = {
@@ -1230,7 +1228,7 @@ export async function pageAdmission(
   if (!identity && !presented.identity_token) {
     const userId = await getAuthUserId(ctx as never).catch(() => null);
     const user = userId ? await ctx.db.get(userId) : null;
-    if (user) identity = { user, name: commenterDisplayName(user), avatar: commenterAvatar(user) };
+    if (user) identity = { user, name: publicPersonLabel(user), avatar: commenterAvatar(user) };
   }
   return await admissionFor(ctx, artifact, identity, isOwner, presented);
 }
@@ -1266,7 +1264,7 @@ export async function commentAdmission(
  */
 export async function accountAdmission(ctx: { db: QueryCtx["db"] }, artifact: Doc<"artifacts">, userId: Id<"users">): Promise<PageAdmission> {
   const user = await ctx.db.get(userId);
-  const identity = user ? { user, name: commenterDisplayName(user), avatar: commenterAvatar(user) } : null;
+  const identity = user ? { user, name: publicPersonLabel(user), avatar: commenterAvatar(user) } : null;
   return await admissionFor(ctx, artifact, identity, false, {});
 }
 
@@ -1358,7 +1356,7 @@ export const mintCommentIdentity = mutation({
         created_at: Date.now(),
       });
     }
-    return { token, name: commenterDisplayName(user), avatar: commenterAvatar(user) ?? null };
+    return { token, name: publicPersonLabel(user), avatar: commenterAvatar(user) ?? null };
   },
 });
 
@@ -1387,7 +1385,7 @@ export const commenterContext = internalQuery({
         const u = await ctx.db.get(id as Id<"users">);
         if (!u || u.is_bot) continue;
         roster.push({
-          name: commenterDisplayName(u),
+          name: publicPersonLabel(u),
           username: u.github_username ?? null,
           avatar: commenterAvatar(u) ?? null,
         });
@@ -2348,7 +2346,7 @@ export async function appInfoFor(ctx: { db: QueryCtx["db"] }, artifact: Doc<"art
     version: artifact.version,
     updated_at: artifact.updated_at,
     app: resolvePageApp(artifact.app, artifact.title),
-    owner: { name: owner ? commenterDisplayName(owner) : null },
+    owner: { name: owner ? publicPersonLabel(owner) : null },
     icons: { "512": appIconUrl(artifact.slug, 512, gate), "1024": appIconUrl(artifact.slug, 1024, gate) },
     relation,
     policy: { install, fullAccess: pagePolicy.fullAccess },

@@ -8,6 +8,7 @@ import { attachSenderIdentities } from "./conversations";
 // conversation owner (the "teammate message shows my avatar" bug).
 
 const OWNER = "user-owner" as any;
+const CONV = { _id: "conv-1" as any, user_id: OWNER };
 const TEAMMATE = "user-teammate" as any;
 
 const db = makeFakeDb({
@@ -20,19 +21,19 @@ const ctx = { db } as any;
 
 describe("attachSenderIdentities", () => {
   test("a teammate's user turn gets the sender's name and avatar", async () => {
-    const [msg] = await attachSenderIdentities(ctx, OWNER, [
+    const [msg] = await attachSenderIdentities(ctx, CONV, [
       { role: "user", from_user_id: TEAMMATE, content: "why not just contacts?" } as any,
-    ]);
+    ], "team");
     expect((msg as any).sender_name).toBe("Samvit Ramadurgam");
     expect((msg as any).sender_avatar_url).toBe("https://img/samvit.png");
   });
 
   test("owner turns and unstamped turns stay bare", async () => {
-    const msgs = await attachSenderIdentities(ctx, OWNER, [
+    const msgs = await attachSenderIdentities(ctx, CONV, [
       { role: "user", from_user_id: OWNER, content: "self send" } as any,
       { role: "user", content: "typed at the terminal" } as any,
       { role: "assistant", content: "reply" } as any,
-    ]);
+    ], "owner");
     for (const m of msgs) {
       expect((m as any).sender_name).toBeUndefined();
       expect((m as any).sender_avatar_url).toBeUndefined();
@@ -40,9 +41,28 @@ describe("attachSenderIdentities", () => {
   });
 
   test("a sender with no user row (deleted account) stays bare rather than mislabeled", async () => {
-    const [msg] = await attachSenderIdentities(ctx, OWNER, [
+    const [msg] = await attachSenderIdentities(ctx, CONV, [
       { role: "user", from_user_id: "user-gone" as any, content: "orphan" } as any,
-    ]);
+    ], "team");
     expect((msg as any).sender_name).toBeUndefined();
+  });
+});
+
+describe("attachSenderIdentities for a share-link viewer", () => {
+  const nameless = makeFakeDb({ users: [{ _id: TEAMMATE, email: "samvit@union.app" }] });
+
+  test("a sender with no name is the neutral word, never the address or its local part", async () => {
+    const [msg] = await attachSenderIdentities({ db: nameless } as any, CONV, [
+      { role: "user", from_user_id: TEAMMATE, content: "hi" } as any,
+    ], "shared");
+    expect((msg as any).sender_name).toBe("A teammate");
+    expect(JSON.stringify(msg)).not.toContain("samvit");
+  });
+
+  test("a sender with a name keeps it", async () => {
+    const [msg] = await attachSenderIdentities(ctx, CONV, [
+      { role: "user", from_user_id: TEAMMATE, content: "hi" } as any,
+    ], "shared");
+    expect((msg as any).sender_name).toBe("Samvit Ramadurgam");
   });
 });

@@ -32,6 +32,7 @@ import { cliSessionClassifier } from "../cliSessionClassifier";
 import { pendingQueueDecisions } from "./decisionInbox";
 import { currentDecisions } from "./superseded";
 import { siteUrl } from "./siteUrl";
+import { publicPersonName } from "./personLabel";
 
 const { sheetTable } = dashboardData;
 
@@ -182,8 +183,11 @@ async function people(ctx: Db, scope: ReaderScope): Promise<Array<{ user_id: Id<
   return out.sort((a, b) => String(a.user_id).localeCompare(String(b.user_id)));
 }
 
+// A published page's data reaches whoever may open the page: never an address.
+// A person who has shown no name is told apart from the others by the tail of
+// their id, which reveals nothing about them.
 function personName(user: any, id: unknown): string {
-  return user?.name || user?.github_username || user?.email?.split("@")[0] || String(id).slice(-6);
+  return publicPersonName(user) ?? `A teammate ${String(id).slice(-6)}`;
 }
 
 // ── readers ──

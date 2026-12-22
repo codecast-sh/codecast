@@ -271,8 +271,11 @@ export function isAgentMessage(rawContent: string | null | undefined): boolean {
 // The body is the sender's own text, so it cannot carry a frame tag of its
 // own (neutralizeFrameTags): the wrapper ends only at its real close.
 export function formatUserMessage(fromName: string, body: string): string {
-  return `<user-message from="${neutralizeFrameTags(fromName.replace(/"/g, "'").replace(/[\r\n]+/g, " "))}">\n${neutralizeFrameTags(body)}\n</user-message>`;
+  return `<user-message from="${cleanFrameLabel(fromName)}">\n${neutralizeFrameTags(body)}\n</user-message>`;
 }
+
+/** A name as an attribute value of a frame: no quote, line break or frame tag that would end it early. */
+export const cleanFrameLabel = (name: string): string => neutralizeFrameTags(name.replace(/"/g, "'").replace(/[\r\n]+/g, " "));
 
 export function isUserMessage(rawContent: string | null | undefined): boolean {
   if (!rawContent) return false;

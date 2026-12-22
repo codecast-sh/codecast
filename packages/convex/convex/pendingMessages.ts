@@ -54,7 +54,7 @@ import { cancelRows, claimView, isUnconfirmedRow, SEND_HISTORY_READ_LIMIT, sendR
 import { byQueueOrder, headOfEachQueue, isControlMessage, isWaitingInQueue, queueAtBefore } from "./lib/sessionQueue";
 export { headOfEachQueue, isControlMessage };
 import { formatJointMessage, jointPartsOf } from "@codecast/shared/contracts/jointMessage";
-import { composerSendContent, jointTurnVouched } from "./sendAttribution";
+import { composerSendContent, jointTurnVouched, pendingAuthors, publicTranscriptOf } from "./sendAttribution";
 import { isBriefOf, withTaskBrief } from "./lib/taskBrief";
 import { profileStamps, sameProfileStamps } from "./lib/pendingProfileStamps";
 import { quotesWaiting, stampQuotesSent } from "./quoteDrafts";
@@ -2031,17 +2031,13 @@ export const cliQueue = query({
       .query("pending_messages")
       .withIndex("by_conversation_id", (q) => q.eq("conversation_id", conv._id))
       .collect();
-    const names = new Map<string, string>();
-    for (const m of rows) {
-      const key = m.from_user_id.toString();
-      if (names.has(key)) continue;
-      const u: any = await ctx.db.get(m.from_user_id);
-      names.set(key, u?.name || u?.github_username || u?.email?.split("@")[0] || "Someone");
-    }
+    const level = await checkConversationAccess(ctx, userId, conv as any);
+    const names = await pendingAuthors(ctx, rows, level);
+    const readAs = await publicTranscriptOf(ctx, conv, level, rows.map((m) => m.content), rows.map((m) => m.from_user_id));
     const shown = (m: (typeof rows)[number]) => ({
-      message_id: m._id, created_at: m.created_at, status: m.status as string, content: m.content,
+      message_id: m._id, created_at: m.created_at, status: m.status as string, content: readAs(m.content),
       hold_reason: m.delivery_disposition_reason ?? null, retry_count: m.retry_count ?? 0,
-      from_name: names.get(m.from_user_id.toString()) ?? null,
+      from_name: names.get(m.from_user_id.toString())?.name ?? null,
     });
     return {
       short_id: conv.short_id ?? conv._id.toString().slice(0, 7),
@@ -2076,7 +2072,8 @@ export const getConversationPendingMessage = query({
     // message waiting to go into it, whoever sent it, with their face. Each
     // is about to land in the transcript they already read, and a shared
     // session's people steer it together (reorder, merge).
-    const sharedQueue = isOwner || (!!conversation && (await checkConversationAccess(ctx, authUserId, conversation)) !== "denied");
+    const level = conversation ? await checkConversationAccess(ctx, authUserId, conversation) : "denied";
+    const sharedQueue = isOwner || level !== "denied";
     // The oldest undelivered message, whatever its current status. Every
     // delivery attempt flips a row to "injected" and a hold flips it back, so
     // preferring "pending" hopped the card between queued messages on each
@@ -2089,16 +2086,11 @@ export const getConversationPendingMessage = query({
     // message the transcript does not hold yet, and each must render. A
     // session that stays down queues several; showing only the oldest hid
     // the rest for 33 hours on 2026-09-30.
-    const authors = new Map<string, { name: string; image?: string }>();
-    for (const m of msgs) {
-      const key = m.from_user_id.toString();
-      if (authors.has(key)) continue;
-      const u: any = await ctx.db.get(m.from_user_id);
-      authors.set(key, { name: u?.name || u?.github_username || u?.email?.split("@")[0] || "Someone", image: u?.image || u?.github_avatar_url || undefined });
-    }
+    const authors = await pendingAuthors(ctx, msgs, level);
+    const readAs = conversation ? await publicTranscriptOf(ctx, conversation, level, msgs.map((m) => m.content), msgs.map((m) => m.from_user_id)) : (t: any) => t;
     const shown = (m: (typeof msgs)[number]) => ({
       message_id: m._id, client_id: m.client_id, created_at: m.created_at, delivered_at: m.delivered_at, queue_at: m.queue_at, retry_count: m.retry_count,
-      status: m.status as string, content: m.content, hold_reason: m.delivery_disposition_reason, hold_screen: m.delivery_hold_screen,
+      status: m.status as string, content: readAs(m.content), hold_reason: m.delivery_disposition_reason, hold_screen: m.delivery_hold_screen,
       delivery_status: m.delivery_status, queued: m.queued,
       from_user_id: m.from_user_id, from_name: authors.get(m.from_user_id.toString())?.name, from_image: authors.get(m.from_user_id.toString())?.image,
     });

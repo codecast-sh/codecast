@@ -1,6 +1,7 @@
 import type { Id } from "./_generated/dataModel";
-import { formatUserMessage, neutralizeFrameTags, restoreFrameTags } from "@codecast/shared/contracts";
+import { cleanFrameLabel, formatUserMessage, neutralizeFrameTags, restoreFrameTags } from "@codecast/shared/contracts";
 import { parseJointMessage } from "@codecast/shared/contracts/jointMessage";
+import type { AccessLevel } from "./privacy";
 
 /**
  * A direct send may carry a joint turn ("send together"): the sender's words
@@ -22,12 +23,17 @@ async function freshComposerDrafts(ctx: { db: any }, conversationId: Id<"convers
     .query("doc_presence")
     .withIndex("by_doc", (q: any) => q.eq("doc_id", `compose:${conversationId}`))
     .collect();
-  return drafts.filter((p: any) => p.updated_at > Date.now() - 30_000);
+  const live = drafts.filter((p: any) => p.updated_at > Date.now() - 30_000);
+  return Promise.all(live.map(async (p: any) => ({ ...p, public_name: publicPersonLabel(await ctx.db.get(p.user_id)) })));
 }
 
+// A part names its author the way the composer showed them. A share-link
+// guest's presence row reads as their public label (docSync.listPresence), so
+// that label (public_name) vouches as well as the name stored on the row; the
+// draft text must match either way.
 const partVouched = (fresh: any[], senderName: string | undefined, part: { from: string; body: string }): boolean =>
   part.from === senderName
-    || fresh.some((p: any) => p.user_name === part.from && (p.draft_text ?? "").trim() === part.body);
+    || fresh.some((p: any) => (p.user_name === part.from || p.public_name === part.from) && (p.draft_text ?? "").trim() === part.body);
 
 const USER_PART_RE = /<user-message\s+from="([^"]*)"[^>]*>([\s\S]*?)<\/user-message>/g;
 
@@ -54,4 +60,224 @@ export async function composerSendContent(ctx: { db: any }, conversationId: Id<"
     at = m.index! + m[0].length;
   }
   return out + neutralizeFrameTags(content.slice(at));
+}
+
+type Named = { name?: string | null; email?: string | null; github_username?: string | null } | null | undefined;
+
+/** A person as somebody outside the team sees them, or null when they have
+ *  shown no name: a name they chose, then their GitHub username. Never any
+ *  part of the address. Same rule as personLabel.publicPersonLabel
+ *  (publicViews.noEmail.test.ts keeps the two equal). */
+export function publicPersonName(user: Named): string | null {
+  return user?.name?.trim() || user?.github_username || null;
+}
+
+// A name written down as free text (a log entry's author, a transcript wrapper's
+// sender) was the writer's team name at the time, which falls back to the full
+// address. A stranger reads it with the address taken out.
+const ADDRESS = /[^\s@]+@[^\s@]+/;
+
+/** A stored author string as a stranger may read it: an address becomes the neutral label. */
+export function publicStoredAuthor(author: string | undefined | null): string | undefined {
+  if (author === undefined || author === null) return undefined;
+  return ADDRESS.test(author) ? NEUTRAL_PERSON : author;
+}
+
+/** The neutral word a public view uses for a person who has shown no name. */
+export const NEUTRAL_PERSON = "A teammate";
+
+/** publicPersonName, with the neutral word when there is none. */
+export function publicPersonLabel(user: Named): string {
+  return publicPersonName(user) ?? NEUTRAL_PERSON;
+}
+
+/** A person's name as a reader of this access level sees it. */
+export function personNameForAccess(user: Named, access: AccessLevel | undefined): string {
+  if (access === "owner" || access === "team") return user?.name || user?.email?.split("@")[0] || "Unknown";
+  return publicPersonLabel(user);
+}
+
+// Who sent each message waiting in a session's queue, named for the reader's
+// access level: the team reads the name they know, a share-link viewer reads a
+// name the person chose to show and never any part of the address.
+export async function pendingAuthors(
+  ctx: { db: { get: (id: Id<"users">) => Promise<any> } },
+  rows: Array<{ from_user_id: Id<"users"> }>,
+  level: AccessLevel | undefined,
+): Promise<Map<string, { name: string; image?: string }>> {
+  const authors = new Map<string, { name: string; image?: string }>();
+  for (const m of rows) {
+    const key = m.from_user_id.toString();
+    if (authors.has(key)) continue;
+    const u = await ctx.db.get(m.from_user_id);
+    // The team keeps the queue's own wording: GitHub username before the address, "Someone" last.
+    const name = level === "owner" || level === "team"
+      ? u?.name || u?.github_username || u?.email?.split("@")[0] || "Someone"
+      : publicPersonLabel(u);
+    authors.set(key, { name, image: u?.image || u?.github_avatar_url || undefined });
+  }
+  return authors;
+}
+
+// The names a transcript's wrappers carry, rewritten for a reader outside the
+// team. A cross-user send is stored as <user-message from="NAME"> (or
+// <session-message ... name="NAME">) with whatever the team saw at the time:
+// the person's name, else the part of their address before the @, and a joint
+// turn or taken suggestion stores the composer's own label, which is the full
+// address for a person with no name. The stored text never changes, so a
+// share-link viewer's copy is rewritten at read time, from who the value
+// names today.
+const FRAME_OPEN_RE = /<(user-message|session-message)((?:\s+[a-z_-]+="[^"]*")*)>/g;
+const FRAME_NAME_ATTR_RE = /(\s(?:from|name)=")([^"]*)"/g;
+
+/** The words an address can be stored as, mapped to the public label of the
+ *  person it names: the whole address and the part before the @. Two people
+ *  who share a local part make it ambiguous, and it reads as the neutral word. */
+export type TranscriptNames = Map<string, string>;
+
+export function transcriptNamesOf(users: Named[]): TranscriptNames {
+  const names: TranscriptNames = new Map();
+  // Addresses compare lowercased: an account stored as Al.B@e.com was sent as al.b@e.com too.
+  const add = (key: string, label: string, ambiguousOk: boolean) => {
+    const known = names.get(key.toLowerCase());
+    names.set(key.toLowerCase(), known === undefined || known === label || !ambiguousOk ? label : NEUTRAL_PERSON);
+  };
+  for (const u of users) {
+    const email = u?.email?.trim();
+    if (!email) continue;
+    const label = cleanFrameLabel(publicPersonLabel(u));
+    add(email, label, false);
+    const local = email.split("@")[0];
+    if (local) add(local, label, true);
+  }
+  return names;
+}
+
+// A clipped preview can end inside an opening tag, which FRAME_OPEN_RE cannot
+// match: its name would go out as stored.
+const UNCLOSED_FRAME_TAIL_RE = /<(?:user|session)-message\b[^>]*$/;
+
+/** The text without an opening frame tag the clip left unclosed at its end. */
+export const dropUnclosedFrameTag = <T extends string | null | undefined>(text: T): T =>
+  (typeof text === "string" ? text.replace(UNCLOSED_FRAME_TAIL_RE, "") : text) as T;
+
+function nameValuesIn(text: string | null | undefined, into: Set<string>) {
+  if (typeof text !== "string" || !text.includes("-message")) return;
+  for (const frame of text.matchAll(FRAME_OPEN_RE)) {
+    for (const attr of frame[2].matchAll(FRAME_NAME_ATTR_RE)) {
+      // A session message's `from` is a session id, not a person.
+      if (attr[1].trim().startsWith("from") && frame[1] === "session-message") continue;
+      if (attr[2]) into.add(attr[2]);
+    }
+  }
+}
+
+/** The text as a reader of this access level sees it: for a viewer outside the
+ *  team, every sender name that is an address or the part before the @ of
+ *  someone in `names` reads as that person's public label. Other names stay:
+ *  an accepted guest suggestion carries the guest's own. The team and the
+ *  owner read the text as written. */
+export function publicTranscriptText<T extends string | null | undefined>(text: T, level: AccessLevel | undefined, names: TranscriptNames): T {
+  if (level === "owner" || level === "team" || typeof text !== "string" || !text.includes("-message")) return text;
+  // A name no account maps to stays as stored, unless it is an address (a former
+  // member, a guest whose presence has ended): the neutral word, as publicStoredAuthor reads it.
+  // A bare local part of someone no longer in `names` cannot be told from text alone.
+  const shown = (value: string) => names.get(value.toLowerCase()) ?? publicStoredAuthor(value)!;
+  return text.replace(FRAME_OPEN_RE, (open: string, tag: string, attrs: string) =>
+    open.replace(attrs, () => attrs.replace(FRAME_NAME_ATTR_RE, (all: string, lead: string, value: string) =>
+      tag === "session-message" && lead.trim().startsWith("from") ? all : `${lead}${shown(value)}"`))) as T;
+}
+
+export type TranscriptRewrite = <T extends string | null | undefined>(text: T) => T;
+
+/** What a query needs to run publicTranscriptText over each text it returns:
+ *  built once per query, from the people the texts could name (the session's
+ *  owner and team, whoever sent into it, whoever has a draft in its composer).
+ *  Reads nothing, and returns the text unchanged, for the team and the owner,
+ *  and when no text carries a sender wrapper. `strict` is for a clip whose
+ *  sender the caller cannot pin down: a name that is neither a known address
+ *  nor a current public label reads as the neutral word. */
+export async function publicTranscriptOf(
+  ctx: { db: any },
+  conversation: { _id: Id<"conversations">; user_id: Id<"users">; team_id?: Id<"teams"> | null },
+  level: AccessLevel | undefined,
+  texts: Iterable<string | null | undefined>,
+  senderIds: Iterable<Id<"users"> | null | undefined> = [],
+  strict = false,
+): Promise<TranscriptRewrite> {
+  const unchanged: TranscriptRewrite = (text) => text;
+  if (level === "owner" || level === "team") return unchanged;
+  const values = new Set<string>();
+  for (const t of texts) nameValuesIn(t, values);
+  if (values.size === 0) return unchanged;
+  const ids = new Map<string, Id<"users">>();
+  for (const id of [conversation.user_id, ...senderIds]) if (id) ids.set(String(id), id);
+  if (conversation.team_id) {
+    const members = await ctx.db.query("team_memberships").withIndex("by_team_id", (q: any) => q.eq("team_id", conversation.team_id)).collect();
+    for (const m of members) ids.set(String(m.user_id), m.user_id);
+  }
+  const drafts = await ctx.db.query("doc_presence").withIndex("by_doc", (q: any) => q.eq("doc_id", `compose:${conversation._id}`)).collect();
+  for (const p of drafts) ids.set(String(p.user_id), p.user_id);
+  const users = await Promise.all([...ids.values()].map((id) => ctx.db.get(id) as Promise<Named>));
+  const names = transcriptNamesOf(users);
+  if (strict) {
+    const shown = new Set(users.map((u) => cleanFrameLabel(publicPersonLabel(u))));
+    for (const v of values) if (!names.has(v.toLowerCase()) && !shown.has(v)) names.set(v.toLowerCase(), NEUTRAL_PERSON);
+  }
+  return (text) => publicTranscriptText(text, level, names);
+}
+
+type TranscriptMessage = { role?: string; from_user_id?: Id<"users">; content?: string | null };
+
+/** The messages as a reader of this access level reads their text: for a
+ *  share-link viewer, sender names in the wrappers are today's public labels.
+ *  Run it before any preview is clipped from the text. */
+export async function publicTranscriptMessages<T extends TranscriptMessage>(
+  ctx: { db: any },
+  conversation: { _id: Id<"conversations">; user_id: Id<"users">; team_id?: Id<"teams"> | null },
+  access: AccessLevel | undefined,
+  messages: T[],
+): Promise<T[]> {
+  const rewrite = await publicTranscriptOf(
+    ctx, conversation, access,
+    messages.map((m) => (m.role === "user" ? m.content : null)),
+    messages.map((m) => m.from_user_id),
+  );
+  return messages.map((m) => {
+    const content = m.role === "user" && typeof m.content === "string" ? rewrite(m.content) : m.content;
+    return content === m.content ? m : { ...m, content };
+  });
+}
+
+type Previewed = { _id: Id<"conversations">; user_id: Id<"users">; team_id?: Id<"teams"> | null; first_prompt?: string | null; last_message_preview?: string | null };
+
+/** The conversation's stored first_prompt and last_message_preview as a reader
+ *  of this access level reads them: for a share-link viewer, an unclosed
+ *  opening tag the stored clip left is dropped and sender names are today's
+ *  public labels. Only the fields the row has; nothing for the team and the owner. */
+export async function publicPreviewFields(
+  ctx: { db: any },
+  conversation: Previewed,
+  access: AccessLevel | undefined,
+): Promise<{ first_prompt?: string; last_message_preview?: string }> {
+  if (access === "owner" || access === "team") return {};
+  const keys = (["first_prompt", "last_message_preview"] as const).filter((k) => typeof conversation[k] === "string");
+  const texts = keys.map((k) => dropUnclosedFrameTag(conversation[k]));
+  // A preview holds a wrapper, and the row it was clipped from is not always
+  // the first or last user row (a tool result is a user row, a low-signal first
+  // row is skipped), so those two rows are only a best effort at who to look
+  // up, for a sender who then keeps the real name. Two reads, only then. Strict
+  // is what makes it safe: a name nobody shown on the page owns reads as the
+  // neutral word in the preview, never in the transcript.
+  const senders: Id<"users">[] = [];
+  if (texts.some((t) => typeof t === "string" && t.includes("-message"))) {
+    for (const order of ["asc", "desc"] as const) {
+      const row = await ctx.db.query("messages")
+        .withIndex("by_conversation_role_timestamp", (q: any) => q.eq("conversation_id", conversation._id).eq("role", "user"))
+        .order(order).first();
+      if (row?.from_user_id) senders.push(row.from_user_id);
+    }
+  }
+  const rewrite = await publicTranscriptOf(ctx, conversation, access, texts, senders, true);
+  return Object.fromEntries(keys.map((k) => [k, rewrite(dropUnclosedFrameTag(conversation[k]!))]));
 }
