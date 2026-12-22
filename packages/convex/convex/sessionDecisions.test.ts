@@ -339,6 +339,62 @@ describe("the race", () => {
     expect(row.resolved_by).toBe(HOST);
   });
 
+  describe("--for-human on a landing card (ct-116167)", () => {
+    const landOptions = [
+      { label: "Ship", description: "lands now", route: "ship" },
+      { label: "Revise", description: "your note goes to the builder", route: "revise" },
+      { label: "No", description: "stays off main", route: "drop" },
+    ];
+    // sd-7495's shape: a station nested under its run's log posts the card, then the gate takes it up.
+    const landingCard = async (o: { landing?: boolean; gated?: boolean }) => {
+      const world = seed({
+        workflow_runs: [{
+          _id: "workflow_runs_1", user_id: HOST, team_id: TEAM, status: "paused", primary_conversation_id: "conversations_runlog",
+          ...(o.landing ? { landing: { repository: "acme/app", first_sha: "a".repeat(40), sha: "a".repeat(40), at: NOW } } : {}),
+        }],
+      });
+      world.tables.conversations.push(
+        { _id: "conversations_runlog", session_id: "sess-runlog", user_id: HOST, team_id: TEAM, message_count: 1, is_workflow_primary: true, workflow_run_id: "workflow_runs_1" },
+        { _id: "conversations_present", session_id: "sess-present", user_id: HOST, team_id: TEAM, message_count: 1, parent_conversation_id: "conversations_runlog" },
+      );
+      const asked = await askCore(world.ctx, { userId: HOST }, { session_id: "sess-present", question: "Ship the rebuilt landing?", options: landOptions, context_md: "What changes.", category: "review" });
+      expect(asked.error).toBeUndefined();
+      const row = world.tables.session_decisions[0];
+      row.status = "pending"; // its readers passed it
+      if (o.gated) Object.assign(row, { workflow_run_id: "workflow_runs_1", gate_node_id: "land__card__decide" });
+      const relay = (answer_index: number) => answerCore(world.ctx, { userId: HOST }, { decision_id: "sd-1", session_id: "sess-plain", for_human: true, answer_index });
+      return { ...world, row, relay };
+    };
+
+    for (const gated of [true, false]) {
+      test(`a relayed Ship is refused and the card stays open for the person (${gated ? "at its gate" : "no gate has taken it up"})`, async () => {
+        const { ctx, tables, row, relay } = await landingCard({ landing: true, gated });
+        const r = await relay(0);
+        expect(r.error).toContain("Your human answers this one on the card");
+        expect(r.error).toContain("sd-1");
+        expect(row).toMatchObject({ status: "pending" });
+        expect(row.answered_by).toBeUndefined();
+        expect(tables.decision_inbox.map((i) => i.status)).toEqual(["pending"]);
+        // The person's own Ship then settles the same card.
+        const own = await answerCore(ctx, { userId: HOST }, { decision_id: "sd-1", answer_index: 0 });
+        expect(own.answered_by).toEqual({ kind: "user", id: HOST });
+        expect(tables.session_decisions).toHaveLength(1);
+      });
+    }
+
+    test("a relayed Revise still stands: it lands nothing", async () => {
+      const { row, relay } = await landingCard({ landing: true, gated: true });
+      expect((await relay(1)).error).toBeUndefined();
+      expect(row).toMatchObject({ status: "answered", answer_index: 1, answered_by: { kind: "user", id: HOST, via: "conversations_plain" } });
+    });
+
+    test("a run that recorded no landing commit takes a relayed Ship as before", async () => {
+      const { row, relay } = await landingCard({ landing: false, gated: true });
+      expect((await relay(0)).error).toBeUndefined();
+      expect(row).toMatchObject({ status: "answered", answer_index: 0, answered_by: { kind: "user", id: HOST, via: "conversations_plain" } });
+    });
+  });
+
   test("--for-human from an agent account's session is refused: a bot speaks for nobody", async () => {
     const { ctx, tables } = seed();
     await askApproach(ctx);
