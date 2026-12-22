@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { useInboxStore } from "../inboxStore";
-import { markPostCreate, markWhenCreated, setTemporaryMarkFailureReporter } from "../temporarySlice";
+import { __temporarySimSlots, holdDeleteWitness, learnRev, listRowOf, markPostCreate, markWhenCreated, releaseDeleteWitness, setTemporaryMarkFailureReporter } from "../temporarySlice";
 import { makeDispatchBinding } from "../../lib/dispatchBinding";
 import { temporaryErrorText } from "../../lib/temporaryErrors";
 import { setFollowerTee } from "../syncReplication";
@@ -15,6 +15,8 @@ const row = (over: Partial<TemporaryRow> = {}): TemporaryRow => ({ _id: ID, conv
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const later = async () => { for (let i = 0; i < 12; i++) await tick(); };
 const owner = {};
+/** A window just loaded: its learned revisions and held dialog witnesses are gone (its seq counter and id are the page's). */
+const freshWindow = () => { const slots = __temporarySimSlots(); slots.set({ ...slots.fresh(), windowId: slots.get().windowId, lastSeq: slots.get().lastSeq }); };
 
 type Sent = { action: string; args: any[]; result: any };
 
@@ -22,67 +24,110 @@ describe("the press travels with the write", () => {
   let sent: Sent[];
   beforeEach(() => {
     sent = [];
-    useInboxStore.setState({ temporarySessions: { [ID]: row() }, pending: {}, sessions: { [ID]: { _id: ID, title: "x" } }, conversations: { [ID]: { _id: ID } } } as any);
+    freshWindow();
+    useInboxStore.setState({ temporarySessions: { [ID]: row() }, pending: {}, messages: {}, sessions: { [ID]: { _id: ID, title: "x" } }, conversations: { [ID]: { _id: ID } } } as any);
     st()._setDispatch(async (action: string, args: any[], _patches: any, result: any) => { sent.push({ action, args, result }); return null; }, { owner });
   });
   afterEach(() => st()._clearDispatch(owner));
 
-  it("Make temporary, Keep and Delete now each send an id of their own and no time", async () => {
+  it("Make temporary, Keep and Delete now each send the window and a seq of their own, and no time", async () => {
     useInboxStore.setState({ temporarySessions: {} } as any);
     await st().markTemporary(ID);
     useInboxStore.setState({ temporarySessions: { [ID]: row() } } as any);
     await st().deleteTemporaryNow(ID);
     await st().keepTemporary(ID);
     expect(sent.map((s) => s.action)).toEqual(["markTemporary", "deleteTemporaryNow", "keepTemporary"]);
-    for (const s of sent) {
-      expect(typeof s.result.press.id).toBe("string");
-      expect(s.result.press).not.toHaveProperty("at");
+    const presses = sent.map((s) => s.result.press);
+    for (const p of presses) {
+      expect(typeof p.window).toBe("string");
+      expect(Object.keys(p).filter((k) => /^(at|after|kept|revived|id)$/.test(k))).toEqual([]);
     }
-    expect(new Set(sent.map((s) => s.result.press.id)).size).toBe(3);
+    expect(new Set(presses.map((p) => p.window)).size).toBe(1);
+    expect(presses[1].seq).toBe(presses[0].seq + 1);
+    expect(presses[2].seq).toBe(presses[1].seq + 1);
   });
 
-  it("each names the server values the window holds: the Keep it saw, the messages and the revival", async () => {
-    useInboxStore.setState({ temporarySessions: { [ID]: { ...row({ phase: "kept" }), kept_at: 4242 } }, sessions: { [ID]: { _id: ID, message_count: 9 } } } as any);
+  it("each names the revision the window holds: the kept row's own, or the one an answer carried", async () => {
+    useInboxStore.setState({ temporarySessions: { [ID]: row({ phase: "kept", rev: 4 }) } } as any);
     await st().markTemporary(ID);
-    expect(sent[0].result.press).toMatchObject({ kept: 4242 });
-    useInboxStore.setState({ temporarySessions: { [ID]: row({ revived_at: 777 }) } } as any);
-    await st().deleteTemporaryNow(ID);
-    expect(sent[1].result.press).toMatchObject({ messages: 9, revived: 777 });
+    expect(sent[0].result.press).toMatchObject({ rev: 4 });
+    useInboxStore.setState({ temporarySessions: {} } as any);
+    learnRev(ID, 9);
+    learnRev(ID, 6);
+    await st().markTemporary(ID);
+    expect(sent[1].result.press).toMatchObject({ rev: 9 });
   });
 
   it("a value the window does not hold is sent as none, never as a number that could pass for 'nothing changed'", async () => {
-    useInboxStore.setState({ temporarySessions: { [ID]: row() }, sessions: {}, conversations: {} } as any);
-    await st().deleteTemporaryNow(ID);
-    expect(sent[0].result.press).toMatchObject({ messages: null, revived: null });
-    // A session row without a count holds none yet: 0, which the server reads as less than it has.
-    useInboxStore.setState({ temporarySessions: { [ID]: row() }, sessions: { [ID]: { _id: ID } } } as any);
-    await st().deleteTemporaryNow(ID);
-    expect(sent[1].result.press).toMatchObject({ messages: 0 });
-    useInboxStore.setState({ temporarySessions: {} } as any);
-    await st().markTemporary(ID);
-    expect(sent[2].result.press).toMatchObject({ kept: null });
+    const OTHER = "k17unknownconversationid000000";
+    useInboxStore.setState({ temporarySessions: { [OTHER]: row({ _id: OTHER, conversation_id: OTHER }) }, sessions: {}, conversations: {} } as any);
+    await st().deleteTemporaryNow(OTHER);
+    expect(sent[0].result.press).toMatchObject({ rev: null, messages: null, transcript: null, newest: null });
+    // A list row without a count holds none yet: 0, which the server reads as less than it has.
+    useInboxStore.setState({ sessions: { [OTHER]: { _id: OTHER } } } as any);
+    await st().deleteTemporaryNow(OTHER);
+    expect(sent[1].result.press).toMatchObject({ messages: 0, transcript: 0, newest: null });
   });
 
-  // A press carries no time, so a device clock that is right, fast or slow makes the same press: only its id differs.
+  it("Delete now names the count, the transcript revision and the newest message the window holds", async () => {
+    useInboxStore.setState({
+      sessions: { [ID]: { _id: ID, message_count: 9, transcript_revision: 2 } },
+      messages: { [ID]: [{ _id: "m1", timestamp: 1, content: "abc" }, { _id: "m2", timestamp: 5, content: "hello", tool_calls: [{}] }, { _id: "mine", timestamp: 9, content: "unsent", _isOptimistic: true }] },
+    } as any);
+    await st().deleteTemporaryNow(ID);
+    expect(sent[0].result.press).toMatchObject({ messages: 9, transcript: 2, newest: { id: "m2", sig: "5.1.0" } });
+  });
+
+  it("the open conversation's live count wins over a lagging sessions row, so a message the person saw is not told as new on every press", async () => {
+    useInboxStore.setState({ sessions: { [ID]: { _id: ID, message_count: 3 } }, conversations: { [ID]: { _id: ID, message_count: 5 } } } as any);
+    expect(listRowOf(st() as any, ID)).toMatchObject({ message_count: 5 });
+    await st().deleteTemporaryNow(ID);
+    expect(sent[0].result.press).toMatchObject({ messages: 5 });
+    useInboxStore.setState({ sessions: { [ID]: { _id: ID, message_count: 7 } }, conversations: { [ID]: { _id: ID, message_count: 5 } } } as any);
+    expect(listRowOf(st() as any, ID)).toMatchObject({ message_count: 7 });
+    useInboxStore.setState({ sessions: { [ID]: { _id: ID, message_count: 5, transcript_revision: 1 } }, conversations: { [ID]: { _id: ID, message_count: 5, transcript_revision: 3 } } } as any);
+    expect(listRowOf(st() as any, ID)).toMatchObject({ transcript_revision: 3 });
+  });
+
+  it("the dialog's witness is what the press names: a message that arrives behind the open dialog is not seen", async () => {
+    useInboxStore.setState({ sessions: { [ID]: { _id: ID, message_count: 2 } }, messages: { [ID]: [{ _id: "m1", timestamp: 1, content: "a" }] } } as any);
+    holdDeleteWitness(st() as any, ID);
+    useInboxStore.setState({ sessions: { [ID]: { _id: ID, message_count: 3 } }, messages: { [ID]: [{ _id: "m1", timestamp: 1, content: "a" }, { _id: "m2", timestamp: 2, content: "new" }] } } as any);
+    await st().deleteTemporaryNow(ID);
+    expect(sent[0].result.press).toMatchObject({ messages: 2, newest: { id: "m1" } });
+    // The witness is used once: the next press names what the window holds then.
+    useInboxStore.setState({ temporarySessions: { [ID]: row() } } as any);
+    await st().deleteTemporaryNow(ID);
+    expect(sent[1].result.press).toMatchObject({ messages: 3, newest: { id: "m2" } });
+    // A dialog closed without a press lets go of its witness.
+    holdDeleteWitness(st() as any, ID);
+    releaseDeleteWitness(ID);
+    useInboxStore.setState({ temporarySessions: { [ID]: row() }, sessions: { [ID]: { _id: ID, message_count: 4 } } } as any);
+    await st().deleteTemporaryNow(ID);
+    expect(sent[2].result.press).toMatchObject({ messages: 4 });
+  });
+
+  // A press carries no time, so a device clock that is right, fast or slow makes the same press: only its seq differs.
   for (const [label, skew] of [["right", 0], ["10 s fast", 10_000], ["3 h fast", 3 * 3600_000], ["3 h slow", -3 * 3600_000]] as const) {
     it(`the press is the same on a clock that is ${label}`, async () => {
       const real = Date.now;
       Date.now = () => real() + skew;
       try {
-        useInboxStore.setState({ temporarySessions: { [ID]: { ...row({ phase: "kept" }), kept_at: 4242 } }, sessions: { [ID]: { _id: ID, message_count: 9 } } } as any);
+        useInboxStore.setState({ temporarySessions: { [ID]: row({ phase: "kept", rev: 4 }) }, sessions: { [ID]: { _id: ID, message_count: 9 } } } as any);
         await st().markTemporary(ID);
-        useInboxStore.setState({ temporarySessions: { [ID]: row({ revived_at: 777 }) } } as any);
+        useInboxStore.setState({ temporarySessions: { [ID]: row({ rev: 5 }) } } as any);
         await st().deleteTemporaryNow(ID);
       } finally { Date.now = real; }
-      const strip = (p: any) => { const { id: _id, after: _after, ...rest } = p; return rest; };
-      expect(sent.map((s) => strip(s.result.press))).toEqual([{ kept: 4242 }, { messages: 9, revived: 777 }]);
+      const strip = (p: any) => { const { window: _w, seq: _s, ...rest } = p; return rest; };
+      expect(sent.map((s) => strip(s.result.press))).toEqual([{ rev: 4 }, { rev: 5, messages: 9, transcript: 0, newest: null }]);
     });
   }
 
   it("a Delete now with nothing to expire still sends its press, so the server can tell a replay from a new press", async () => {
     useInboxStore.setState({ temporarySessions: {} } as any);
     await st().deleteTemporaryNow(ID);
-    expect(sent[0].result.press.id).toBeTruthy();
+    expect(sent[0].result.press.window).toBeTruthy();
+    expect(sent[0].result.press.seq).toBeGreaterThan(0);
   });
 });
 
@@ -232,9 +277,9 @@ describe("the switch turned off and on again while the create is in flight", () 
   });
 });
 
-// The press names the last one this window sent for the session, so the server tells a press after the window's own Keep from an
-// old one without a clock (convex lib/temporaryPress).
-describe("a press names the last press this window sent for the session", () => {
+// Every press of a window takes the next seq, one counter per page load, so the server tells a replay (the same seq) from a press
+// overtaken by a newer one of the window (a lower seq) without a clock (convex lib/temporaryPress).
+describe("a window numbers its presses", () => {
   const A = "k17chainaconversationid00000000";
   const OTHER = "k17otherconversationid0000000000";
   let sent: Sent[];
@@ -245,20 +290,19 @@ describe("a press names the last press this window sent for the session", () => 
   });
   afterEach(() => st()._clearDispatch(owner));
 
-  it("mark, Keep, mark: each names the one before it, and another session starts a chain of its own", async () => {
+  it("mark, Keep, mark: the seqs only rise, whatever the session", async () => {
     await st().markTemporary(A);
     await st().keepTemporary(A);
     await st().markTemporary(OTHER);
     await st().markTemporary(A);
-    const [m1, k1, other, m2] = sent.map((s) => s.result.press);
-    expect(m1.after).toBeUndefined();
-    expect(k1.after).toBe(m1.id);
-    expect(other.after).toBeUndefined();
-    expect(m2.after).toBe(k1.id);
+    const seqs = sent.map((s) => s.result.press.seq);
+    expect(seqs).toEqual([...seqs].sort((x, y) => x - y));
+    expect(new Set(seqs).size).toBe(4);
+    expect(new Set(sent.map((s) => s.result.press.window)).size).toBe(1);
   });
 
-  // Keep, then Make temporary, both while offline: the outbox sends them again with what it stored, the chain unchanged.
-  it("both pressed offline and drained together: the stored presses still chain", async () => {
+  // Keep, then Make temporary, both while offline: the outbox sends them again with what it stored, the seqs unchanged.
+  it("both pressed offline and drained together: the stored presses keep their seqs", async () => {
     const outbox = new Map<string, any>();
     (st() as any)._setOutbox(
       async (e: any) => { outbox.set(e.id, structuredClone(e)); },
@@ -278,7 +322,7 @@ describe("a press names the last press this window sent for the session", () => 
     await later();
     const keep = drained.find((d) => d.action === "keepTemporary")!;
     const mark = drained.find((d) => d.action === "markTemporary")!;
-    expect(mark.result.press.after).toBe(keep.result.press.id);
+    expect(mark.result.press.seq).toBeGreaterThan(keep.result.press.seq);
     expect(keep.result.press).toEqual(first.find((d) => d.action === "keepTemporary")!.result.press);
     expect(mark.result.press).toEqual(first.find((d) => d.action === "markTemporary")!.result.press);
   });
@@ -288,26 +332,27 @@ describe("a Make temporary the server ignored", () => {
   let told: unknown[];
   beforeEach(() => {
     told = [];
+    freshWindow();
     setTemporaryMarkFailureReporter((e) => told.push(temporaryErrorText(e)));
     useInboxStore.setState({ temporarySessions: {}, pending: {}, sessions: { [ID]: { _id: ID } }, conversations: { [ID]: { _id: ID } } } as any);
   });
   afterEach(() => { st()._clearDispatch(owner); setTemporaryMarkFailureReporter(() => {}); });
   const answers = (answer: unknown) => st()._setDispatch(makeDispatchBinding(async () => answer), { owner });
 
-  it("kept again since the person looked: the row holds that Keep, the person reads one line, and the next press names it", async () => {
-    answers({ phase: "permanent", ignored: true, reason: "kept", kept_at: 777 });
+  it("kept since the person looked: the painted row goes, the person reads one line, and the next press names the revision the answer carried", async () => {
+    answers({ phase: "permanent", ignored: true, reason: "kept", rev: 7 });
     await st().markTemporary(ID);
-    expect(st().temporarySessions[ID]).toMatchObject({ phase: "kept", kept_at: 777 });
-    expect(told).toEqual(["it was kept on another device"]);
+    expect(st().temporarySessions[ID]).toBeUndefined();
+    expect(told).toEqual(["it was kept since you looked"]);
     const sent: any[] = [];
     st()._setDispatch(async (_a: string, _args: any[], _p: any, result: any) => { sent.push(result); return { phase: "active" }; }, { owner });
     await st().markTemporary(ID);
-    expect(sent[0].press.kept).toBe(777);
+    expect(sent[0].press.rev).toBe(7);
     expect(st().temporarySessions[ID]).toMatchObject({ phase: "active" });
   });
 
   it("the server holds the session in another phase: the painted row stays, whatever the reason", async () => {
-    answers({ phase: "active", ignored: true, reason: "kept", kept_at: 777 });
+    answers({ phase: "active", ignored: true, reason: "kept", rev: 7 });
     await st().markTemporary(ID);
     expect(st().temporarySessions[ID]).toMatchObject({ phase: "active" });
   });
@@ -324,6 +369,74 @@ describe("a Make temporary the server ignored", () => {
     await st().markTemporary(ID);
     expect(st().temporarySessions[ID]).toMatchObject({ phase: "active" });
     expect(told).toEqual([]);
+  });
+});
+
+// Keep takes the row out of the store, which leaves an exclude on it. The feed sends kept rows too, so the exclude never lifted and the
+// window ignored every later state of the session: the laptop kept it, the phone made it temporary, and the laptop showed an ordinary
+// session. The answer to the Keep drops the lock and stores the kept row.
+describe("after a Keep, the window shows every later state of the session", () => {
+  const feed = (rows: Array<Record<string, unknown>>) => st().syncTable("temporarySessions" as any, rows as any);
+  const kept = (rev: number) => ({ _id: ID, conversation_id: ID, phase: "kept", rev });
+  beforeEach(() => {
+    freshWindow();
+    useInboxStore.setState({ temporarySessions: { [ID]: row({ rev: 2 }) }, pending: {}, sessions: { [ID]: { _id: ID } }, conversations: { [ID]: { _id: ID } } } as any);
+  });
+  afterEach(() => { setFollowerTee(st(), null); st()._clearDispatch(owner); });
+
+  it("Keep on the laptop, Make temporary on the phone, Delete now on the phone: each state shows", async () => {
+    st()._setDispatch(makeDispatchBinding(async () => ({ phase: "permanent", rev: 3 })), { owner });
+    await st().keepTemporary(ID);
+    await later();
+    expect(st().temporarySessions[ID]).toMatchObject({ phase: "kept", rev: 3 });
+    expect((st().pending as any)[`temporarySessions:${ID}`]).toBeUndefined();
+    feed([kept(3)]);
+    expect(st().temporarySessions[ID]).toMatchObject({ phase: "kept" });
+    feed([row({ rev: 4 })]);
+    expect(st().temporarySessions[ID]).toMatchObject({ phase: "active", rev: 4 });
+    feed([row({ phase: "expired", rev: 5, expired_at: 9, delete_at: 99 })]);
+    expect(st().temporarySessions[ID]).toMatchObject({ phase: "expired", rev: 5 });
+  });
+
+  it("the session's 301st kept row is not in the feed: the row goes with the push, and the next press still names the revision the Keep left", async () => {
+    st()._setDispatch(makeDispatchBinding(async () => ({ phase: "permanent", rev: 7 })), { owner });
+    await st().keepTemporary(ID);
+    await later();
+    feed([]);
+    expect(st().temporarySessions[ID]).toBeUndefined();
+    const sent: any[] = [];
+    st()._setDispatch(async (_a: string, _args: any[], _p: any, result: any) => { sent.push(result); return { phase: "active", rev: 8 }; }, { owner });
+    await st().markTemporary(ID);
+    expect(sent[0].press.rev).toBe(7);
+  });
+
+  it("a Make temporary pressed behind the Keep, before its answer, keeps its painted row", async () => {
+    let release!: (v: unknown) => void;
+    st()._setDispatch(makeDispatchBinding(() => new Promise((r) => { release = r; })), { owner });
+    const keep = st().keepTemporary(ID);
+    useInboxStore.setState({ temporarySessions: { [ID]: row({ rev: 2 }) } } as any);
+    release({ phase: "permanent", rev: 3 });
+    await keep;
+    await later();
+    expect(st().temporarySessions[ID]).toMatchObject({ phase: "active" });
+  });
+
+  it("two windows: the follower's Keep reaches the host with the kept row, and the host shows the phone's later states", async () => {
+    const muts: any[] = [];
+    st()._setDispatch(makeDispatchBinding(async () => ({ phase: "permanent", rev: 3 })), { owner });
+    setFollowerTee(st(), recordingFollowerTee(muts));
+    try { await st().keepTemporary(ID); await later(); } finally { setFollowerTee(st(), null); }
+    expect(st().temporarySessions[ID]).toMatchObject({ phase: "kept" });
+    const heard = muts.filter((m) => m.type === "mut");
+    // The host: it held the active row, hears the follower's writes, and then the server's feed brings the phone's state.
+    useInboxStore.setState({ temporarySessions: { [ID]: row({ rev: 2 }) }, pending: {} } as any);
+    for (const m of heard) applyMutAsHost(m.updates);
+    expect(st().temporarySessions[ID]).toMatchObject({ phase: "kept", rev: 3 });
+    expect((st().pending as any)[`temporarySessions:${ID}`]).toBeUndefined();
+    feed([row({ rev: 4 })]);
+    expect(st().temporarySessions[ID]).toMatchObject({ phase: "active", rev: 4 });
+    feed([row({ phase: "expired", rev: 5, expired_at: 9, delete_at: 99 })]);
+    expect(st().temporarySessions[ID]).toMatchObject({ phase: "expired" });
   });
 });
 

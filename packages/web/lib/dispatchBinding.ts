@@ -13,7 +13,7 @@ import { isPermanentDispatchError } from "../store/mutativeMiddleware";
 import { dropRejectedOrgIntent } from "../store/orgSlice";
 import { PRIORITY_ACTIONS } from "../store/prioritiesSlice";
 import { settleDeleteNowAnswer } from "../store/temporaryDelete";
-import { reportMarkIgnored } from "../store/temporarySlice";
+import { learnRev, reportMarkIgnored } from "../store/temporarySlice";
 import { offerRollbackToHost, offerRowsToHost } from "../store/syncReplication";
 import { recordSessionCommandDispatchError, SESSION_COMMAND_ACTIONS } from "./sessionCommands";
 import { deadRecordingPress } from "./calls/recordingPress";
@@ -88,17 +88,24 @@ export function makeDispatchBinding(
         // settle on whatever the server answers since (store settleAckedLocks).
         if ((action === "applySessionOwners" || action === "answerDecision" || PRIORITY_ACTIONS.has(action)) && lockIds?.size) useInboxStore.getState().settleAckedLocks([...lockIds]);
         if (action === "keepTemporary" && lockIds?.size) useInboxStore.getState().settleAckedLocks([...lockIds]);
+        // The Keep's own lock on the row goes and the kept row comes in, here and on the host (which holds the lock its mirror planted).
+        if (action === "keepTemporary" && typeof args?.[0] === "string") {
+          useInboxStore.getState().settleKept(args[0], res);
+          offerRowsToHost(action, "temporarySessions", [args[0]]);
+        }
+        // The revision the server left the row at: what the next press of this window names (a row the feed does not hold has no other).
+        if ((action === "markTemporary" || action === "keepTemporary" || action === "deleteTemporaryNow") && typeof args?.[0] === "string") learnRev(args[0], res?.rev);
         if (action === "deleteTemporaryNow") {
           const before = useInboxStore.getState();
           settleDeleteNowAnswer(before, args?.[0], res, lockIds);
-          if (res?.status === "busy" || res?.status === "permanent" || res?.status === "revived") offerDeleteNowRefusal(action, args?.[0], before);
+          if (res?.status === "busy" || res?.status === "permanent" || res?.status === "revived" || res?.status === "changed") offerDeleteNowRefusal(action, args?.[0], before);
         }
         // A Make temporary the server ignored (sent again after a Keep): the row this window painted goes, here and on the host.
         if (action === "markTemporary" && res?.ignored && typeof args?.[0] === "string") {
           useInboxStore.getState().settleMarkIgnored(args[0], res);
           offerRowsToHost(action, "temporarySessions", [args[0]]);
-          // Ignored because the session was kept again since the person looked, not as a replay: they pressed it and nothing
-          // happened, so they read why.
+          // Ignored because the session was kept since the person looked, not as a replay: they pressed it and nothing happened,
+          // so they read why. A press ignored for this is not remembered, so its resend is told too, once per send.
           if (res.reason === "kept") reportMarkIgnored();
         }
         return res;

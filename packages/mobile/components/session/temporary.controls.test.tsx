@@ -157,6 +157,21 @@ describe('temporary chip', () => {
     expect(calls).toEqual([`delete ${ID}`]);
   });
 
+  test('the dialog takes what the person sees when it opens, and lets go of it when it is cancelled', async () => {
+    const { __temporarySimSlots } = await import('@codecast/web/store/temporarySlice');
+    const held = () => __temporarySimSlots().get().heldDelete.get(ID);
+    state.temporarySessions = { [ID]: active };
+    state.sessions = { [ID]: { _id: ID, message_count: 2 } };
+    state.messages = { [ID]: [{ _id: 'm1', timestamp: 1, content: 'a' }, { _id: 'm2', timestamp: 2, content: 'b' }] };
+    press(byId(render(<TemporaryChip conversationId={ID} title="t" />).root, 'temporary-chip')[0]);
+    TestRenderer.act(() => { sheets[0].items[1].onPress(); });
+    expect(held()).toMatchObject({ messages: 2, newest: { id: 'm2' } });
+    state.sessions = { [ID]: { _id: ID, message_count: 3 } };
+    expect(held()).toMatchObject({ messages: 2 });
+    TestRenderer.act(() => { alerts[0].buttons![0].onPress?.(); });
+    expect(held()).toBeUndefined();
+  });
+
   test('a busy answer (not a throw) takes the paint back and reads out why; a permanent one shows the notice instead', async () => {
     state.temporarySessions = { [ID]: active };
     state.deleteTemporaryNow = () => Promise.resolve({ status: 'busy' });
@@ -190,6 +205,9 @@ describe('temporary chip', () => {
     open();
     await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
     state.deleteTemporaryNow = () => Promise.resolve({ status: 'revived' });
+    open();
+    await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+    state.deleteTemporaryNow = () => Promise.resolve({ status: 'changed' });
     open();
     await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
     expect(left).toBe(1);
@@ -292,6 +310,15 @@ describe('more-actions rows', () => {
     expect(rows('stub-1', { user_id: 'me' })).toEqual([]);
     expect(rows(undefined, undefined)).toEqual([]);
   });
+  test('offers Make temporary again on a kept session, whose row is only the stamp of its Keep', () => {
+    state.temporarySessions = { [ID]: { _id: ID, conversation_id: ID, phase: 'kept', created_at: 1, rev: 3 } };
+    const [row] = rows(ID, { user_id: 'me' });
+    expect(row.label).toBe('Make temporary');
+    TestRenderer.act(() => { row.onPress(); });
+    expect(calls).toEqual([`mark ${ID}`]);
+    state.temporarySessions = { [ID]: { ...active, phase: 'expired' } };
+    expect(rows(ID, { user_id: 'me' })).toEqual([]);
+  });
   test('offers Keep this session on a temporary one', () => {
     state.temporarySessions = { [ID]: active };
     const [row] = rows(ID, { user_id: 'me' });
@@ -379,18 +406,18 @@ describe('a refused mark after the create', () => {
   });
 });
 
-describe('a mark the server ignored because the session was kept on another device', () => {
+describe('a mark the server ignored because the session was kept since the person looked', () => {
   test('is told in an alert, in the person\'s language', async () => {
     const { reportMarkIgnored } = await import('@codecast/web/store/temporarySlice');
     alerts.length = 0;
     reportMarkIgnored();
-    expect(alerts).toEqual([{ title: 'Could not make this session temporary', message: 'it was kept on another device', buttons: undefined }]);
+    expect(alerts).toEqual([{ title: 'Could not make this session temporary', message: 'it was kept since you looked', buttons: undefined }]);
     LOCALE = 'zh-CN';
     setActiveLocale('zh-CN');
     try {
       alerts.length = 0;
       reportMarkIgnored();
-      expect(alerts[0].message).toBe('它已在另一台设备上被保留');
+      expect(alerts[0].message).toBe('自你查看后它已被保留');
     } finally { LOCALE = 'en'; setActiveLocale('en'); }
   });
 });

@@ -8,6 +8,8 @@ import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { allModules } from "./testModules.testkit";
 import type { PurgeNode } from "./lib/purgeTree";
+import { revOf } from "./lib/temporaryPress";
+import { messageSig } from "@codecast/shared/contracts/temporarySessions";
 
 setDefaultTimeout(240_000);
 export const tables = (schema as any).tables as Record<string, any>;
@@ -111,19 +113,24 @@ export const live = (w: World, conv: Id<"conversations">, status: string, ageMs 
 export const due = (t: any) =>
   t.run(async (ctx: any) => { for (const r of await ctx.db.query("temporary_sessions").collect()) await ctx.db.patch(r._id, { delete_at: Date.now() - 1000, created_at: Date.now() + 60_000 }); });
 
-/** What a window shows the person about a session, as its press names it (lib/temporaryPress): the Keep stamp, the message count and the revival stamp. */
-export async function seen(w: World, conv: unknown): Promise<{ kept: number | null; messages: number; revived: number | null }> {
+/** What a window shows the person about a session, as its press names it (lib/temporaryPress): the row's revision, the message count and
+ *  transcript revision of the list row, and the newest message by id and signature. */
+export async function seen(w: World, conv: unknown): Promise<{ rev: number | null; messages: number; transcript: number; newest: { id: string; sig: string } | null }> {
   return w.t.run(async (ctx: any) => {
     const c = await ctx.db.get(conv);
     const r = await ctx.db.query("temporary_sessions").withIndex("by_conversation", (q: any) => q.eq("conversation_id", conv)).first();
-    return { kept: r?.kept_at ?? (r?.permanent_reason === "kept" ? r.permanent_at : undefined) ?? null, messages: c?.message_count ?? 0, revived: r?.revived_at ?? null };
+    const last = await ctx.db.query("messages").withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", conv)).order("desc").first();
+    return { rev: r ? revOf(r) : null, messages: c?.message_count ?? 0, transcript: c?.transcript_revision ?? 0, newest: last ? { id: String(last._id), sig: messageSig(last) } : null };
   });
 }
-let pressSeq = 0;
-/** A press that saw the session as it is now. */
-export async function pressNow(w: World, conv: unknown, over: Record<string, unknown> = {}) {
-  return { id: `t${++pressSeq}`, ...(await seen(w, conv)), ...over };
+const seqs = new Map<string, number>();
+/** A press that saw the session as it is now, from a window (one per page load: its seq goes 1, 2, 3 per session). */
+export async function pressNow(w: World, conv: unknown, over: Record<string, unknown> = {}, window = "win-A") {
+  const key = `${window}:${String(conv)}`;
+  const seq = (seqs.get(key) ?? 0) + 1;
+  seqs.set(key, seq);
+  return { window, seq, ...(await seen(w, conv)), ...over };
 }
 /** Delete now and Make temporary as a window that looks at the session right now presses them. */
-export const deleteNow = async (w: World, conv: unknown) => w.as(w.me).mutation(api.sessionDelete.deleteTemporaryNow, { conversation_id: conv as any, press: await pressNow(w, conv) as any });
-export const markNow = async (w: World, conv: unknown) => w.as(w.me).mutation(api.sessionDelete.markTemporary, { conversation_id: conv as any, press: await pressNow(w, conv) as any });
+export const deleteNow = async (w: World, conv: unknown, window?: string) => w.as(w.me).mutation(api.sessionDelete.deleteTemporaryNow, { conversation_id: conv as any, press: await pressNow(w, conv, {}, window) as any });
+export const markNow = async (w: World, conv: unknown, window?: string) => w.as(w.me).mutation(api.sessionDelete.markTemporary, { conversation_id: conv as any, press: await pressNow(w, conv, {}, window) as any });

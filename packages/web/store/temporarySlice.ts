@@ -10,7 +10,7 @@ import { offerFields } from "./hostOffer";
 import { isConvexId } from "../lib/entityLinks";
 import { temporaryErrorText } from "../lib/temporaryErrors";
 import type { DeleteNowOutcome } from "./temporaryDelete";
-import { DEFAULT_TEMPORARY_IDLE_MS, type TemporaryRow } from "@codecast/shared/contracts/temporarySessions";
+import { DEFAULT_TEMPORARY_IDLE_MS, heldRev, messagesWitness, type TemporaryRow } from "@codecast/shared/contracts/temporarySessions";
 
 const GRACE_MS = 24 * 60 * 60_000;
 
@@ -36,9 +36,13 @@ export type TemporarySliceActions = {
    *  window (ackSettledLocks), which retires them on the first push after it. Written by makeDispatchBinding through
    *  settleDeleteNowAnswer, never dispatched. */
   settleDeleteNow: (id: string, outcome: DeleteNowOutcome) => void;
-  /** The server ignored a Make temporary (sent again, or the session was kept again since the person looked) and holds the session
-   *  ordinary: the painted row goes, and the Keep it names is held. Never dispatched. */
-  settleMarkIgnored: (id: string, held: { phase?: string; kept_at?: number }) => void;
+  /** The server ignored a Make temporary (sent again, or the session was kept since the person looked) and holds the session
+   *  ordinary: the painted row goes. Never dispatched. */
+  settleMarkIgnored: (id: string, held: { phase?: string }) => void;
+  /** The server answered a Keep: the lock the Keep left on the session's row goes, and the row is the kept one the answer names, so
+   *  every later state the feed brings (a Make temporary from another device, a Delete now) shows here as it comes. A row this window
+   *  painted since (a Make temporary pressed behind the Keep) stays. Never dispatched. */
+  settleKept: (id: string, answer: { rev?: number } | null | undefined) => void;
   /** The Temporary switch's intent on a new session's own row, kept until its create has a real id and the mark has been sent. */
   stampPostCreateTemporary: (id: string) => void;
   clearPostCreateTemporary: (id: string) => void;
@@ -145,73 +149,107 @@ export function markWhenCreated<T>(store: Pick<TemporarySliceActions, "markTempo
   return created;
 }
 
-/** The last press this window sent for each session (an id). A press names it as `after`, so the server can tell a press that came
- *  after the window's own Keep (or mark) from an old one, with no clock (convex lib/temporaryPress). A reload forgets it for new
- *  presses, and the presses already in the outbox keep theirs. Bounded: the oldest forgets first. */
-const lastPressOf = new Map<string, string>();
-const PRESS_MEMORY = 200;
+/** What a press names (convex lib/temporaryPress): the window (random, one per page load), a seq that goes up with every press of the
+ *  window, and what the person was looking at, values the server wrote. Never a time. A value the window does not hold is sent as null,
+ *  which the server reads as "saw nothing", so a missing value can only make the press ignored and told, never apply over something
+ *  unseen. */
+export type Press = { window: string; seq: number; rev?: number | null; messages?: number | null; transcript?: number | null; newest?: { id: string; sig: string } | null };
+export type DeleteWitness = { rev: number | null; messages: number | null; transcript: number | null; newest: { id: string; sig: string } | null };
 
-/** What a press names of what the person was looking at (convex lib/temporaryPress): server-written values the window holds, never a
- *  time. A value the window does not hold is sent as null, which the server reads as "saw nothing", so a missing value can only make
- *  the press ignored and told, never apply over something unseen. */
-export type PressWitness = { kept?: number | null; messages?: number | null; revived?: number | null };
-export type Press = PressWitness & { id: string; after?: string };
+const newWindowId = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+/** This page load's id, drawn at its first press (a window that never presses draws none, and a fresh window slot holds none). */
+let windowId: string | null = null;
+let lastSeq = 0;
+/** The revision of each session's row the server last answered with: what a press names when the feed holds no row (a kept session
+ *  beyond the feed's newest, or one whose Keep answer is ahead of the feed). Memory only: a reload learns it from the feed or from the
+ *  first answer. */
+const learnedRev = new Map<string, number>();
+const LEARNED_MEMORY = 500;
+/** The witness a Delete now's dialog captured when it opened, read by the press that confirms it (a message that arrives behind the
+ *  dialog is not seen by the person). */
+const heldDelete = new Map<string, DeleteWitness>();
 
 /** The press of a button: made when it is pressed and returned from the action, which the engine keeps unchanged in the outbox and
  *  hands the server on every send, so a write sent again is told from a new press. */
-function newPress(session: string, witness: PressWitness): Press {
-  const after = lastPressOf.get(session);
-  const press: Press = { id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`, ...(after ? { after } : {}), ...witness };
-  lastPressOf.delete(session);
-  lastPressOf.set(session, press.id);
-  if (lastPressOf.size > PRESS_MEMORY) lastPressOf.delete(lastPressOf.keys().next().value as string);
-  return press;
+function newPress(witness: Omit<Press, "window" | "seq">): Press {
+  return { window: (windowId ??= newWindowId()), seq: ++lastSeq, ...witness };
+}
+
+/** What the server answered with for a row's revision (every answer of the three presses carries it). */
+export function learnRev(id: string, rev: unknown): void {
+  if (typeof rev !== "number") return;
+  learnedRev.set(id, Math.max(rev, learnedRev.get(id) ?? 0));
+  if (learnedRev.size > LEARNED_MEMORY) learnedRev.delete(learnedRev.keys().next().value as string);
+}
+
+type WitnessState = { temporarySessions: Record<string, TemporaryRow>; sessions: Record<string, any>; conversations: Record<string, any>; messages?: Record<string, any[]> };
+
+/** The list row that knows the session best: the open conversation's live count updates `conversations` only and the sessions list
+ *  row can lag behind it, so the one with more messages (then the newer transcript) is what the person is looking at. */
+export function listRowOf(state: Pick<WitnessState, "sessions" | "conversations">, id: string): Record<string, any> | undefined {
+  const [a, b] = [state.sessions?.[id], state.conversations?.[id]];
+  if (!a || !b) return a ?? b;
+  const [ac, bc] = [a.message_count ?? 0, b.message_count ?? 0];
+  return ac !== bc ? (ac > bc ? a : b) : (a.transcript_revision ?? 0) >= (b.transcript_revision ?? 0) ? a : b;
+}
+
+/** What a Delete now names right now, from a store state. */
+export function deleteWitness(state: WitnessState, id: string): DeleteWitness {
+  return { rev: heldRev(state.temporarySessions?.[id], learnedRev.get(id)), ...messagesWitness(listRowOf(state, id), state.messages?.[id]) };
+}
+
+/** The dialog of Delete now opened: what the person sees now is what its press names, whenever they confirm. */
+export function holdDeleteWitness(state: WitnessState, id: string): void {
+  heldDelete.set(id, deleteWitness(state, id));
+}
+
+/** The dialog closed without a press. */
+export function releaseDeleteWitness(id: string): void {
+  heldDelete.delete(id);
 }
 
 /** The sim's window seam for the press memory (store/__tests__/sim/windowSlots.ts). */
 export function __temporarySimSlots() {
-  type Slots = { lastPressOf: Map<string, string> };
+  type Slots = { windowId: string | null; lastSeq: number; learnedRev: Map<string, number>; heldDelete: Map<string, DeleteWitness> };
   return {
-    fresh: (): Slots => ({ lastPressOf: new Map() }),
-    get: (): Slots => ({ lastPressOf: new Map(lastPressOf) }),
-    set: (s: object) => { lastPressOf.clear(); for (const [k, v] of (s as Slots).lastPressOf) lastPressOf.set(k, v); },
+    fresh: (): Slots => ({ windowId: null, lastSeq: 0, learnedRev: new Map(), heldDelete: new Map() }),
+    get: (): Slots => ({ windowId, lastSeq, learnedRev: new Map(learnedRev), heldDelete: new Map(heldDelete) }),
+    set: (s: object) => {
+      const slots = s as Slots;
+      windowId = slots.windowId; lastSeq = slots.lastSeq;
+      learnedRev.clear(); for (const [k, v] of slots.learnedRev) learnedRev.set(k, v);
+      heldDelete.clear(); for (const [k, v] of slots.heldDelete) heldDelete.set(k, v);
+    },
   };
 }
 
-/** A Make temporary the server ignored because the session was kept again since the person looked: said in one line, where a refused
- *  mark is said. A replay it ignored by id is silent. */
+/** A Make temporary the server ignored because the session was kept since the person looked: said in one line, where a refused mark
+ *  is said. A replay it ignored by its seq is silent. */
 export function reportMarkIgnored(): void {
-  reportMarkFailure(new Error("it was kept on another device"));
-}
-
-/** The message count a window holds of a session, from whichever list has its row (a row with no count holds none yet: 0, which the
- *  server reads as less than it has, so Delete now is ignored rather than applied over a message the window has not got). */
-function messagesSeen(d: Draft, id: string): number | null {
-  const row = d.sessions[id] ?? d.conversations[id];
-  if (row) return typeof row.message_count === "number" ? row.message_count : 0;
-  const temporary = d.temporarySessions[id];
-  return typeof temporary?.message_count === "number" ? temporary.message_count : null;
+  reportMarkFailure(new Error("it was kept since you looked"));
 }
 
 export function createTemporarySlice(deps: { leaveSelection: (draft: any, id: string) => void; read: () => { sessions: Record<string, any>; conversations: Record<string, any> } }): TemporarySliceActions {
   return {
     markTemporary: asyncAction(function (this: Draft, id: string) {
-      // The Keep this window saw: a kept row holds its stamp (the feed's, or the answer of a Make temporary it ignored).
+      // The revision this window saw: the feed's row (a kept session's too), or what the last answer carried.
       const held = this.temporarySessions[id];
-      const press = newPress(id, { kept: held?.phase === "kept" && typeof held.kept_at === "number" ? held.kept_at : null });
-      // The painted row has no clock to show: it is the person's own mark, until the feed brings the server's row.
+      const press = newPress({ rev: heldRev(held, learnedRev.get(id)) });
+      // The painted row is the person's own mark, until the feed brings the server's row.
       if (!held || held.phase === "kept") this.temporarySessions[id] = { _id: id, conversation_id: id, phase: "active", created_at: held?.created_at ?? Date.now() };
       return { press };
     }) as unknown as TemporarySliceActions["markTemporary"],
     keepTemporary: asyncAction(function (this: Draft, id: string) {
       delete this.temporarySessions[id];
       setHidden(this, id, null);
-      return { press: newPress(id, {}) };
+      return { press: newPress({}) };
     }) as unknown as TemporarySliceActions["keepTemporary"],
     deleteTemporaryNow: asyncAction(function (this: Draft, id: string) {
       const row = this.temporarySessions[id];
-      // What the person was looking at: the messages of the session, and the last time a message revived it (null: never).
-      const press = newPress(id, { messages: messagesSeen(this, id), revived: typeof row?.revived_at === "number" ? row.revived_at : null });
+      // What the person was looking at: the dialog's, when it captured one as it opened, else what the window holds now.
+      const held = heldDelete.get(id);
+      heldDelete.delete(id);
+      const press = newPress(held ?? deleteWitness(this as unknown as WitnessState, id));
       if (!row || row.phase !== "active") return { press };
       const now = Date.now();
       row.phase = "expired";
@@ -238,15 +276,22 @@ export function createTemporarySlice(deps: { leaveSelection: (draft: any, id: st
         row.phase = "active";
       }
     }) as unknown as TemporarySliceActions["settleDeleteNow"],
-    settleMarkIgnored: sync(function (this: Draft, id: string, held: { phase?: string; kept_at?: number }) {
-      // The server ignored a Make temporary and holds the session as an ordinary one: the row this window painted goes, and a Keep
-      // the answer names is the one the next press names (the feed brings the same row).
+    settleMarkIgnored: sync(function (this: Draft, id: string, held: { phase?: string }) {
+      // The server ignored a Make temporary and holds the session as a kept one: the row this window painted goes. The revision the
+      // answer carried is learned (learnRev), so the next press names it whether or not the feed holds the row.
       if (held.phase !== "permanent" || this.temporarySessions[id]?.phase !== "active") return;
-      if (typeof held.kept_at === "number") this.temporarySessions[id] = { _id: id, conversation_id: id, phase: "kept", created_at: this.temporarySessions[id].created_at, kept_at: held.kept_at };
-      else delete this.temporarySessions[id];
+      delete this.temporarySessions[id];
       // The mark's own lock on the row it created: no row of the server's will ever come to retire it.
       delete this.pending[`temporarySessions:${id}`];
     }) as unknown as TemporarySliceActions["settleMarkIgnored"],
+    settleKept: sync(function (this: Draft, id: string, answer: { rev?: number } | null | undefined) {
+      // The Keep took the row out of the store, which left an exclude on it that hides the feed's row for good (the feed now sends
+      // kept rows too, and an exclude is lifted only by a feed that stops sending the row).
+      const lock = this.pending[`temporarySessions:${id}`] as { type?: string } | undefined;
+      if (lock?.type === "exclude") delete this.pending[`temporarySessions:${id}`];
+      if (this.temporarySessions[id]) return;
+      this.temporarySessions[id] = { _id: id, conversation_id: id, phase: "kept", ...(typeof answer?.rev === "number" ? { rev: answer.rev } : {}) } as TemporaryRow;
+    }) as unknown as TemporarySliceActions["settleKept"],
     stampPostCreateTemporary: sync(function (this: Draft, id: string) {
       for (const table of [this.sessions, this.conversations]) if (table[id]) table[id]._postCreateTemporary = true;
     }) as unknown as TemporarySliceActions["stampPostCreateTemporary"],

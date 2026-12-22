@@ -5,8 +5,8 @@
 // Nothing here is stored twice: the expiry time of an active session is its last activity plus the person's idle limit.
 import type { TranslateFn } from "../i18n/translate";
 
-/** `kept` is a session the person kept: it has no countdown and no notice, and holds only the stamp of its Keep, which a Make temporary
- *  names (convex lib/temporaryPress). It is a stamp the window holds, never a state a screen draws. */
+/** `kept` is a session the person kept: it has no countdown and no notice, and holds only the revision of the row, which a Make temporary
+ *  names (convex lib/temporaryPress). It is a value the window holds, never a state a screen draws. */
 export type TemporaryPhase = "active" | "expired" | "permanent" | "kept";
 
 export type TemporaryRow = {
@@ -20,11 +20,36 @@ export type TemporaryRow = {
   title?: string | null;
   agent_type?: string;
   message_count?: number;
-  /** The stamp of the Keep (phase kept): the server's own value, a Make temporary names it. */
-  kept_at?: number;
-  /** The stamp of the last revival of an active session: a Delete now names it. */
-  revived_at?: number;
+  /** The row's revision: raised by every applied press and every revival, the value a press names (convex lib/temporaryPress). */
+  rev?: number;
 };
+
+/** What a message signature is made of: the length of its text and the number of its tool calls and results. A message that grows under
+ *  one id changes it, and so does one whose tool result lands. */
+export function messageSig(m: { content?: string | null; tool_calls?: unknown[] | null; tool_results?: unknown[] | null }): string {
+  return `${m.content?.length ?? 0}.${m.tool_calls?.length ?? 0}.${m.tool_results?.length ?? 0}`;
+}
+
+type HeldMessage = { _id: string; timestamp: number; content?: string | null; tool_calls?: unknown[] | null; tool_results?: unknown[] | null; _isOptimistic?: boolean; _isQueued?: boolean; _isLocalQueue?: boolean; _isFailed?: boolean; _isSettled?: boolean };
+
+/** What a Delete now names of the messages a window holds (convex lib/temporaryPress messagesSame): the list row's count and transcript
+ *  revision, and the newest message the window has loaded by id and signature. A streaming message grows under one id and a deleted
+ *  message can be replaced by another without the count moving, so the count alone is not enough. A window with no list row names
+ *  nothing, which the server reads as "saw nothing". One with the row but no loaded messages names no newest, which the server ignores when the session has a message. */
+export function messagesWitness(listRow: { message_count?: number; transcript_revision?: number } | null | undefined, loaded: readonly HeldMessage[] | undefined): { messages: number | null; transcript: number | null; newest: { id: string; sig: string } | null } {
+  if (!listRow) return { messages: null, transcript: null, newest: null };
+  let newest: HeldMessage | undefined;
+  // A message the window wrote and the server has not echoed has no row of the server's to compare.
+  for (const m of loaded ?? []) if (!m._isOptimistic && !m._isQueued && !m._isLocalQueue && !m._isFailed && !m._isSettled && (!newest || m.timestamp >= newest.timestamp)) newest = m;
+  return { messages: listRow.message_count ?? 0, transcript: listRow.transcript_revision ?? 0, newest: newest ? { id: String(newest._id), sig: messageSig(newest) } : null };
+}
+
+/** The revision of a row a press names: the larger of the row's own and the one an answer of the server carried (a row the feed
+ *  does not hold, such as the 301st kept session, is still named by its answer). Null: the window knows no row. */
+export function heldRev(row: { rev?: number } | null | undefined, learned: number | undefined): number | null {
+  const held = [row?.rev, learned].filter((n): n is number => typeof n === "number");
+  return held.length ? Math.max(...held) : null;
+}
 
 export const DEFAULT_TEMPORARY_IDLE_MS = 60 * 60_000;
 /** The idle limits a person picks from (the server accepts a minute to 30 days). */
@@ -136,7 +161,7 @@ export function temporaryRefusalText(t: TranslateFn, message: string): string {
     case "This session is already being deleted": return t("This session is already being deleted");
     case "Not a temporary session of yours": return t("Not a temporary session of yours");
     case "Conversation not found": return t("Conversation not found");
-    case "it was kept on another device": return t("it was kept on another device");
+    case "it was kept since you looked": return t("it was kept since you looked");
     case "Idle time must be between a minute and 30 days": return t("Idle time must be between a minute and 30 days");
     default: return message;
   }

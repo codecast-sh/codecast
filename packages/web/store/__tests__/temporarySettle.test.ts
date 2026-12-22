@@ -52,11 +52,27 @@ describe("what a server push does after Delete now was answered", () => {
   // to be taken back through, and stayed on the session for good.
   it("kept on another device while the answer was on its way: the row is gone and the hiding goes with the refusal", async () => {
     answer = () => { useInboxStore.setState({ temporarySessions: {} } as any); return { status: "permanent", reason: "kept" }; };
-    await settledDeleteNow(st(), ID);
+    // The press that waits is told the session was kept since the person looked: nothing on screen would say so.
+    await expect(settledDeleteNow(st(), ID)).rejects.toThrow(/Kept/);
     expect(hiddenAt()).toEqual({ session: null, conversation: null });
     // The lock on a row that is gone is acked, and the first row the server sends for it retires it.
     pushAll([row()], null);
     expect(lockKeys()).toEqual([]);
+  });
+
+  it("changed since the person looked (another device kept and marked it again): the session stays on its clock and the press says why", async () => {
+    answer = () => ({ status: "changed", rev: 6 });
+    await expect(settledDeleteNow(st(), ID)).rejects.toThrow(/changed since you looked/);
+    pushAll([row({ rev: 6 })], null);
+    expect(st().temporarySessions[ID]).toMatchObject({ phase: "active", rev: 6 });
+    expect(hiddenAt()).toEqual({ session: null, conversation: null });
+    expect(lockKeys()).toEqual([]);
+    expect(refusalWords({ status: "changed" })).toBe("This session changed since you looked, so it was not deleted");
+  });
+
+  it("a replay of a refusal is silent: the press that waits is not told twice", async () => {
+    answer = () => ({ status: "revived", replay: true });
+    await expect(settledDeleteNow(st(), ID)).resolves.toMatchObject({ status: "revived", replay: true });
   });
 
   it("permanent: the notice stays and the session stays in the lists through the pushes that follow", async () => {

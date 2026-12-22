@@ -44,12 +44,12 @@ describe("listTemporary", () => {
     expect((await w.as(w.me).query(api.sessionDelete.listTemporary, {})).map((r: any) => r.conversation_id)).toEqual([traced]);
   });
 
-  test("a kept session is the stamp of its Keep, and another person's session and a signed-out caller get nothing", async () => {
+  test("a kept session is the revision of its Keep, and another person's session and a signed-out caller get nothing", async () => {
     const w = await setup();
     const kept = await temporary(w, 10 * 60_000);
     await w.as(w.me).mutation(api.sessionDelete.keepTemporary, { conversation_id: kept });
-    // A Keep is not a row to draw: it is the stamp a Make temporary must name (lib/temporaryPress), as a row of its own phase.
-    expect(await w.as(w.me).query(api.sessionDelete.listTemporary, {})).toMatchObject([{ conversation_id: kept, phase: "kept", kept_at: expect.any(Number) }]);
+    // A Keep is not a row to draw: it is the revision a Make temporary must name (lib/temporaryPress), as a row of its own phase.
+    expect(await w.as(w.me).query(api.sessionDelete.listTemporary, {})).toMatchObject([{ conversation_id: kept, phase: "kept", rev: expect.any(Number) }]);
     const mine = await temporary(w, 10 * 60_000);
     expect(await w.as(w.mate).query(api.sessionDelete.listTemporary, {})).toEqual([]);
     expect(await w.t.query(api.sessionDelete.listTemporary, {})).toEqual([]);

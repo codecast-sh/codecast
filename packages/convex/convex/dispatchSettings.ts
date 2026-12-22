@@ -44,9 +44,10 @@ export const SETTINGS_SIDE_EFFECTS: Record<string, (ctx: Ctx, userId: unknown, a
   // Temporary sessions (store temporarySlice): the session's own header and menu, the Recently expired view and Settings. Each runs
   // the public mutation of the same name (sessionDelete.ts), which holds every rule (owner only, never a running agent, the day of grace).
   // A stub id that has not become a conversation yet normalizes to nothing and the write is dropped: the store only dispatches a real one.
-  // The press of the button rides in the action's result (the store's return value, kept unchanged in the outbox), so a write sent again
-  // is told from a new press (lib/temporaryPress). A client that sends none is applied as before. The answer names what the server
-  // holds when it ignored a replay, so the window settles its paint to it.
+  // The press of the button rides in the action's result (the store's return value, kept unchanged in the outbox): the window, its seq
+  // and the revision and messages the person was looking at (lib/temporaryPress). A client that sends none names nothing, so its Make
+  // temporary on a kept session and its Delete now are ignored, and its Keep applies. The answer carries the row's revision, and says
+  // what the server holds when it ignored a press, so the window settles its paint to it.
   markTemporary: async (ctx, _userId, [conversationId]: [string], result?: any) => {
     const id = ctx.db.normalizeId("conversations", String(conversationId));
     const press = parsePress(result?.press);

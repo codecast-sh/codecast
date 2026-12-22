@@ -24,6 +24,9 @@ const { NewSessionTemporarySwitch } = await import("./NewSessionTemporarySwitch"
 const { TemporarySessionsSection } = await import("../settings/TemporarySessionsSection");
 const { agentMustStop, offersMakeTemporary } = await import("./temporaryRules");
 const { createRoot } = await import("react-dom/client");
+const { SessionLifecycleItems } = await import("../menus/SessionLifecycleItems");
+const { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } = await import("../ui/dropdown-menu");
+const { useTemporaryMark } = await import("../../hooks/useTemporarySessions");
 
 afterAll(() => {
   closeDomWindow(dom);
@@ -35,15 +38,17 @@ const HOUR = 3_600_000;
 const st = () => useInboxStore.getState();
 const owner = {};
 let calls: Array<{ action: string; args: any[] }>;
+let presses: any[];
 
 beforeEach(() => {
   calls = [];
+  presses = [];
   useInboxStore.setState({
     temporarySessions: {}, temporarySettings: { idle_ms: HOUR, default_idle_ms: HOUR }, pending: {},
     sessions: { [ID]: { _id: ID, updated_at: Date.now() - 10 * 60_000 } }, conversations: { [ID]: { _id: ID } },
     clientState: { ui: { locale: "en" } },
   } as any);
-  st()._setDispatch(async (action: string, args: any[]) => { calls.push({ action, args }); return null; }, { owner });
+  st()._setDispatch(async (action: string, args: any[], _patches: any, result: any) => { calls.push({ action, args }); presses.push(result?.press); return null; }, { owner });
 });
 afterEach(() => st()._clearDispatch(owner));
 
@@ -109,6 +114,26 @@ describe("the header marker", () => {
     await m.unmount();
   });
 
+  test("a message that arrives behind the open review is not seen: the press names the messages of the moment it opened", async () => {
+    useInboxStore.setState({
+      temporarySessions: { [ID]: { _id: ID, conversation_id: ID, phase: "active", created_at: Date.now() } },
+      sessions: { [ID]: { _id: ID, message_count: 2, updated_at: Date.now() } }, conversations: { [ID]: { _id: ID, message_count: 2 } },
+      messages: { [ID]: [{ _id: "m1", timestamp: 1, content: "first" }, { _id: "m2", timestamp: 2, content: "second" }] },
+    } as any);
+    const m = await mount(<TemporaryPill conversationId={ID} title="One-off" messages={2} />);
+    await open(m.q("[data-temporary-pill]")!);
+    await act(async () => item("Delete now")!.click());
+    await tick();
+    useInboxStore.setState({
+      sessions: { [ID]: { _id: ID, message_count: 3, updated_at: Date.now() } }, conversations: { [ID]: { _id: ID, message_count: 3 } },
+      messages: { [ID]: [{ _id: "m1", timestamp: 1, content: "first" }, { _id: "m2", timestamp: 2, content: "second" }, { _id: "m3", timestamp: 3, content: "arrived behind the dialog" }] },
+    } as any);
+    await act(async () => body("[data-switch-confirm]")!.click());
+    await tick();
+    expect(presses.at(-1)).toMatchObject({ messages: 2, newest: { id: "m2" } });
+    await m.unmount();
+  });
+
   test("the review names the agent only for a session whose agent is running now", async () => {
     useInboxStore.setState({ temporarySessions: { [ID]: { _id: ID, conversation_id: ID, phase: "active", created_at: Date.now() } } } as any);
     const review = async (agentRunning: boolean) => {
@@ -165,6 +190,48 @@ describe("the header marker", () => {
     const m = await mount(<TemporaryPill conversationId={ID} title="One-off" messages={4} />);
     expect(m.container.innerHTML).toBe("");
     await m.unmount();
+  });
+});
+
+describe("a kept session's row is only the stamp of its Keep", () => {
+  const ME = "user-me";
+  const labels = async () => {
+    useInboxStore.setState({ currentUser: { _id: ME } } as any);
+    const m = await mount(<DropdownMenu open><DropdownMenuTrigger>menu</DropdownMenuTrigger><DropdownMenuContent><SessionLifecycleItems id={ID} session={{ user_id: ME }} /></DropdownMenuContent></DropdownMenu>);
+    const out = [...document.body.querySelectorAll('[role="menuitem"]')].map((n) => n.textContent);
+    await m.unmount();
+    return out;
+  };
+  const kept = { _id: ID, conversation_id: ID, phase: "kept", created_at: 1, rev: 3 };
+
+  test("the session menu offers Make temporary again on a kept session, Keep on an active one, and neither mark on an expired one", async () => {
+    useInboxStore.setState({ temporarySessions: { [ID]: kept } } as any);
+    expect(await labels()).toContain("Make temporary");
+    expect(await labels()).not.toContain("Keep this session");
+    useInboxStore.setState({ temporarySessions: { [ID]: { ...kept, phase: "active" } } } as any);
+    expect(await labels()).toContain("Keep this session");
+    expect(await labels()).not.toContain("Make temporary");
+    useInboxStore.setState({ temporarySessions: { [ID]: { ...kept, phase: "expired" } } } as any);
+    expect(await labels()).not.toContain("Make temporary");
+    useInboxStore.setState({ temporarySessions: {} } as any);
+    expect(await labels()).toContain("Make temporary");
+  });
+
+  test("it has no marker, no clock and no notice", async () => {
+    useInboxStore.setState({ temporarySessions: { [ID]: kept } } as any);
+    let seen: unknown = "unset";
+    const Probe = () => { seen = useTemporaryMark(ID); return null; };
+    const m = await mount(<Probe />);
+    expect(seen).toBeNull();
+    useInboxStore.setState({ temporarySessions: { [ID]: { ...kept, phase: "active" } } } as any);
+    await tick();
+    expect(seen).toMatchObject({ row: { phase: "active" } });
+    await m.unmount();
+    const pill = await mount(<TemporaryPill conversationId={ID} title="One-off" messages={4} />);
+    useInboxStore.setState({ temporarySessions: { [ID]: kept } } as any);
+    await tick();
+    expect(pill.container.innerHTML).toBe("");
+    await pill.unmount();
   });
 });
 

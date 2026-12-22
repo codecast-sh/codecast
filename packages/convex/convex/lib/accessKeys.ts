@@ -385,7 +385,7 @@ export async function reviveOnActivity(ctx: Ctx, conv: { _id: unknown; temporary
   const row = await temporaryRowOf(ctx, conv._id);
   if (!row || row.phase === "deleting") return false;
   if (row.phase !== "expired" || !(newestTimestamp > (conv.temporary_expired_at as number))) return true;
-  await ctx.db.patch(row._id, { phase: "active", expired_at: undefined, delete_at: undefined, status_before: undefined, inbox_killed_before: undefined, trace_scan: undefined, revived_at: Date.now() });
+  await ctx.db.patch(row._id, { phase: "active", expired_at: undefined, delete_at: undefined, status_before: undefined, inbox_killed_before: undefined, trace_scan: undefined, revived_at: Date.now(), rev: (row.rev ?? 1) + 1, revived_rev: (row.rev ?? 1) + 1 });
   await restoreHidden(ctx, row);
   return true;
 }

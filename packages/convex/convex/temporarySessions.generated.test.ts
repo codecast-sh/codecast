@@ -1,0 +1,165 @@
+// Two devices press at random against one session while a third place writes to it, with offline spells, answers that never arrive
+// (the press goes again), reloads, resends in between and every order of arrival the engine can produce: its sends overtake a retrying
+// one (the store's outbox orders by the cells a write touches, and these presses touch none), so any order is allowed here.
+// The windows build their presses with the same functions the store does (shared contracts/temporarySessions: heldRev and
+// messagesWitness) from a view they refresh the way the feed and the message list do. Any throw fails the run: the world has no
+// refusal a press may expect.
+import { afterAll, describe, expect, test } from "bun:test";
+import { api } from "./_generated/api";
+import { heldRev, messagesWitness } from "@codecast/shared/contracts/temporarySessions";
+import { HOUR, convOf, rowOf, setup, temporary, type World } from "./temporarySessions.testkit";
+
+type P = { window: string; seq: number; rev: number | null; messages?: number | null; transcript?: number | null; newest?: { id: string; sig: string } | null };
+type Entry = { id: string; action: string; press: P; told?: "told" | "silent" };
+type Win = {
+  name: string; windowId: string; seq: number; learned?: number; online: boolean; loaded: boolean;
+  view: { row?: { phase: string; rev: number }; list?: { message_count?: number; transcript_revision?: number }; messages: any[] };
+  queue: Entry[]; lost: Entry[];
+};
+
+/** What the runs did, so a pass that exercised nothing fails: every kind of answer and of write happens often enough. */
+const stats = { applied: 0, told: 0, silent: 0, deleteApplied: 0, deleteTold: 0, keepNoRow: 0, countFell: 0, grew: 0 };
+
+const rng = (seed: number) => () => { seed |= 0; seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+const ordinary = (w: World) => w.t.run((ctx: any) => ctx.db.insert("conversations", { user_id: w.me, team_id: w.team, agent_type: "claude_code", session_id: crypto.randomUUID(), started_at: 1, updated_at: Date.now() - 3 * HOUR, message_count: 0, status: "active", is_private: true, team_visibility: "private", title: "One-off" })) as Promise<any>;
+
+async function run(seed: number, unmarked: boolean) {
+  const rand = rng(seed);
+  const pick = <T,>(xs: readonly T[]): T => xs[Math.floor(rand() * xs.length)];
+  const w = await setup();
+  const conv = unmarked ? await ordinary(w) : await temporary(w, 10 * 60_000);
+  const send = (action: string, p: P) => w.as(w.me).mutation(api.dispatch.dispatch, { action, args: [String(conv)], result: { press: p } } as any) as Promise<any>;
+  const ts = (() => { let n = Date.now(); return () => ++n; })();
+  const say = (uuid: string, content: string) => w.as(w.me).mutation(api.messages.addMessages, { conversation_id: conv, messages: [{ message_uuid: uuid, role: "assistant", content, timestamp: ts() }] } as any);
+  const drop = (uuid: string) => w.as(w.me).mutation(api.messages.deleteMessagesByUuid, { conversation_id: conv, message_uuids: [uuid] } as any);
+  const wins: Win[] = ["A", "B"].map((name) => ({ name, windowId: `w-${seed}-${name}-0`, seq: 0, online: true, loaded: true, view: { messages: [] }, queue: [], lost: [] }));
+  let uuids: Array<{ id: string; len: number }> = [];
+  let n = 0;
+  // The row as the person could see it. A silent press records its seq, so the seqs are compared apart.
+  const snapshot = async (withSeqs = false) => { const r: any = await rowOf(w.t, conv); const { seqs, ...rest } = r ?? {}; return JSON.stringify([withSeqs ? r : rest, (await convOf(w.t, conv))?.temporary_expired_at !== undefined, (await convOf(w.t, conv))?.message_count]); };
+  const all = async () => w.t.run(async (ctx: any) => ctx.db.query("messages").withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", conv)).collect());
+
+  /** What a window shows after it reads the feed, its list row and the messages (the sync of a real window). */
+  async function sync(d: Win) {
+    const feed = (await w.as(w.me).query(api.sessionDelete.listTemporary, {})).find((r: any) => r.conversation_id === conv) as any;
+    const c = await convOf(w.t, conv);
+    d.view = { row: feed ? { phase: feed.phase, rev: feed.rev } : undefined, list: c ? { message_count: c.message_count, transcript_revision: c.transcript_revision } : undefined, messages: d.loaded ? await all() : [] };
+  }
+  const build = (d: Win, action: string): P => {
+    const base = { window: d.windowId, seq: ++d.seq, rev: heldRev(d.view.row, d.learned) };
+    return action === "deleteTemporaryNow" ? { ...base, ...messagesWitness(d.view.list, d.view.messages) } : base;
+  };
+  // What the test knows of the server without asking it: told answers, per press.
+  const toldWhen = new Map<string, string>();
+  const first = new Map<string, "told" | "silent" | "applied">();
+  let lastRev = 0;
+
+  async function deliver(d: Win, e: Entry, canLose: boolean) {
+    const before = await snapshot();
+    const beforeSeqs = await snapshot(true);
+    const rowBefore = await rowOf(w.t, conv);
+    const convBefore = await convOf(w.t, conv);
+    const newestBefore = (await all()).sort((a: any, b: any) => b.timestamp - a.timestamp)[0];
+    const answer = await send(e.action, e.press); // any throw fails the run
+    const rowAfter = await rowOf(w.t, conv);
+    const kind: "told" | "silent" | "applied" =
+      e.action === "markTemporary" ? (answer.ignored ? (answer.reason === "kept" ? "told" : "silent") : (rowAfter?.rev !== rowBefore?.rev ? "applied" : "silent"))
+      : e.action === "keepTemporary" ? (answer.ignored ? "silent" : "applied")
+      : answer.status === "revived" || answer.status === "changed" ? (answer.replay ? "silent" : "told") : answer.status === "expired" && !answer.replay && rowBefore?.phase === "active" ? "applied" : "silent";
+    // A press that changed nothing says so, and one that changed the row raised its revision by exactly one.
+    stats[kind]++;
+    if (e.action === "deleteTemporaryNow" && kind === "applied") stats.deleteApplied++;
+    if (e.action === "deleteTemporaryNow" && kind === "told") stats.deleteTold++;
+    if (e.action === "keepTemporary" && !rowBefore && kind === "applied") stats.keepNoRow++;
+    if (kind !== "applied") expect(await snapshot()).toBe(before);
+    // ...and an ignored one that was told is not remembered, so its resend gets the same answer.
+    if (kind === "told") expect(await snapshot(true)).toBe(beforeSeqs);
+    if (kind === "applied") { expect((rowAfter?.rev ?? 1)).toBe((rowBefore?.rev ?? 0) + 1); }
+    expect((rowAfter?.rev ?? 1)).toBeGreaterThanOrEqual(lastRev);
+    lastRev = rowAfter?.rev ?? lastRev;
+    // A press ignored once is told again at its resend, unless its own window has passed it since.
+    const prior = first.get(e.id);
+    if (prior === "applied") expect(kind).toBe("silent"); // once applied, every resend is a replay
+    // A told press whose row has not moved since is told again at its resend (it is never remembered), unless its window passed it.
+    const toldAt = toldWhen.get(e.id);
+    const passed = (rowAfter?.seqs?.find((x: any) => x.w === e.press.window)?.s ?? 0) > e.press.seq;
+    if (toldAt !== undefined && toldAt === `${rowBefore?.rev}.${rowBefore?.phase}.${convBefore?.temporary_expired_at}` && !passed) expect(kind).toBe("told");
+    if (kind === "told") toldWhen.set(e.id, `${rowBefore?.rev}.${rowBefore?.phase}.${convBefore?.temporary_expired_at}`);
+    if (prior === undefined || prior === "silent" || kind === "applied") first.set(e.id, kind);
+    // Nothing unseen is hidden: a Delete now that hid the session named the messages as they were.
+    if (e.action === "deleteTemporaryNow" && kind === "applied") {
+      expect(e.press.messages).toBe(convBefore?.message_count ?? 0);
+      expect(e.press.transcript).toBe(convBefore?.transcript_revision ?? 0);
+      // A window that named no newest message saw a session with none; one that named it named the one the session had.
+      expect(e.press.newest?.id).toBe(newestBefore ? String(newestBefore._id) : undefined);
+    }
+    // A mark that undid a Keep saw it, or came right after its own window's press with nothing between.
+    if (e.action === "markTemporary" && kind === "applied" && rowBefore?.phase === "permanent") {
+      const own = rowBefore.last_press?.w === e.press.window && rowBefore.last_press?.s < e.press.seq && rowBefore.last_press?.rev === rowBefore.rev;
+      expect(e.press.rev === rowBefore.rev || own).toBe(true);
+    }
+    if (e.action === "keepTemporary") expect(answer.ignored === true && kind !== "silent").toBe(false);
+    if (canLose && rand() < 0.3) { d.lost.push(e); return; }
+    if (typeof answer.rev === "number") d.learned = Math.max(d.learned ?? 0, answer.rev);
+  }
+  async function drain(d: Win) {
+    d.online = true;
+    while (d.queue.length) await deliver(d, d.queue.splice(Math.floor(rand() * d.queue.length), 1)[0], true);
+    for (const e of d.lost.splice(0)) await deliver(d, e, false);
+    await sync(d);
+  }
+
+  /** A write of the third place (the person's agent, a resync, the turn engine): a message added, grown, swapped or removed, or a revival. */
+  async function writeOne() {
+    const what = pick(["add", "grow", "swap", "dropOld", "revive"] as const);
+    if (what === "add" || uuids.length === 0) { const id = `m${++n}`; await say(id, "x".repeat(1 + Math.floor(rand() * 5))); uuids.push({ id, len: 1 }); }
+    else if (what === "grow") { stats.grew++; const m = uuids[uuids.length - 1]; m.len += 2; await say(m.id, "x".repeat(m.len)); }
+    else if (what === "dropOld") { if (uuids.length > 1) { stats.countFell++; const m = uuids.shift()!; await drop(m.id); } } // the count falls, the newest message stays
+    else if (what === "swap") { const m = uuids.pop()!; await drop(m.id); const id = `m${++n}`; await say(id, "y"); uuids.push({ id, len: 1 }); }
+    else if ((await rowOf(w.t, conv))?.phase === "active") { // an expiry, then a message after it
+      await w.t.run(async (ctx: any) => { const r = await ctx.db.query("temporary_sessions").first(); await ctx.db.patch(r._id, { phase: "expired", expired_at: Date.now() - 1000, delete_at: Date.now() + 23 * HOUR }); await ctx.db.patch(conv, { temporary_expired_at: Date.now() - 1000 }); });
+      const id = `m${++n}`; await say(id, "back"); uuids.push({ id, len: 1 });
+    }
+  }
+
+  for (const d of wins) await sync(d);
+  for (let step = 0; step < 36; step++) {
+    const d = pick(wins);
+    const roll = rand();
+    if (roll < 0.10) { d.online = false; continue; }
+    if (roll < 0.22) { await drain(d); continue; }
+    if (roll < 0.28) { d.windowId = `w-${seed}-${d.name}-${step}`; d.seq = 0; d.learned = undefined; await sync(d); continue; } // a reload: the outbox keeps its presses
+    if (roll < 0.33) { d.loaded = !d.loaded; await sync(d); continue; }
+    if (roll < 0.37 && d.lost.length) { await deliver(d, pick(d.lost), false); continue; }                       // a resend in between
+    if (roll < 0.52) { await writeOne(); continue; } // a third place writes
+    // Delete now is offered by a window that shows a temporary row (a session with none has nothing to delete).
+    const action = pick(d.view.row ? ["markTemporary", "markTemporary", "keepTemporary", "deleteTemporaryNow"] as const : ["markTemporary", "markTemporary", "keepTemporary"] as const);
+    if (d.online && rand() < 0.5) await sync(d); // a window that is online has usually heard the server's last push
+    const e: Entry = { id: `${d.name}${++n}`, action, press: build(d, action) };
+    if (d.online && rand() < 0.4) await writeOne(); // a write lands between the press being made and arriving
+    if (d.online) await deliver(d, e, true); else d.queue.push(e);
+  }
+  for (const d of wins) await drain(d);
+  for (const d of wins) await drain(d);
+  // Settled: the row is in one state, a hidden session is an expired one, and nothing is still waiting.
+  const row = await rowOf(w.t, conv);
+  const hiddenNow = (await convOf(w.t, conv))?.temporary_expired_at !== undefined;
+  if (row) { expect(["active", "expired", "permanent"]).toContain(row.phase); expect(hiddenNow).toBe(row.phase === "expired"); }
+  else expect(hiddenNow).toBe(false);
+  for (const d of wins) { expect(d.queue).toEqual([]); expect(d.lost).toEqual([]); }
+}
+
+afterAll(() => {
+  // The runs reached every branch the oracle judges (a vacuous pass would hold with none of them).
+  expect(stats.applied).toBeGreaterThan(100);
+  expect(stats.told).toBeGreaterThan(30);
+  expect(stats.deleteApplied).toBeGreaterThan(10);
+  expect(stats.deleteTold).toBeGreaterThan(10);
+  expect(stats.keepNoRow).toBeGreaterThan(5);
+  expect(stats.countFell).toBeGreaterThan(10);
+  expect(stats.grew).toBeGreaterThan(10);
+});
+
+describe("two devices and a third place, random presses", () => {
+  for (let seed = 1; seed <= 40; seed++) test(`seed ${seed}${seed % 2 ? " (starts unmarked)" : ""}`, () => run(seed, seed % 2 === 1));
+});

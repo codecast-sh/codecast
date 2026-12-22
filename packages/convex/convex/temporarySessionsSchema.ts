@@ -58,15 +58,18 @@ export const temporarySessionTables = {
     // A trace written while the delete was running (phase "deleting"): the first reason. The delete stops at its next pass,
     // before it removes the conversation, and the session is permanent (lib/temporarySessions rescueDeleting).
     rescue_reason: v.optional(v.string()),
-    // The ids of the last presses this row applied (Make temporary, Keep, Delete now) and when a new message last revived it, so
-    // a write sent again is told from a new press (lib/temporaryPress).
-    presses: v.optional(v.array(v.string())),
+    // The row's revision (lib/temporaryPress): raised by every applied press and every revival, carried on when a mark replaces the row.
+    // Absent reads as 1. A press names the revision its window held. revived_rev is the revision the last revival wrote, which tells a
+    // Delete now that a new message came in from one that another device changed.
+    rev: v.optional(v.number()),
+    revived_rev: v.optional(v.number()),
     revived_at: v.optional(v.number()),
-    // The stamp of the person's last Keep: written by every Keep (an already kept row too), strictly greater than the one before, and
-    // kept when a later mark replaces the row. A Make temporary names the one it saw (lib/temporaryPress). last_press is the newest
-    // press applied with the stamp as it left it, which a press that names it as `after` is checked against.
+    // The newest press applied, with the revision it left, and the highest seq applied per window (the newest 16 windows), so a press
+    // of one window is ordered against another of its own whatever order they arrive in.
+    last_press: v.optional(v.object({ w: v.string(), s: v.number(), rev: v.number() })),
+    seqs: v.optional(v.array(v.object({ w: v.string(), s: v.number() }))),
+    // When the person last kept it, for the order of the Keeps the feed sends (never compared with a clock).
     kept_at: v.optional(v.number()),
-    last_press: v.optional(v.object({ id: v.string(), kept_at: v.optional(v.number()) })),
   })
     .index("by_conversation", ["conversation_id"])
     // The tombstone read of an expired session (lib/deletedSessions).
@@ -75,7 +78,7 @@ export const temporarySessionTables = {
     // The notices still waiting to be seen: a permanent row with no notice_seen_at (listTemporary). The rows that never have one
     // to show (kept, or never temporary) are written with notice_seen_at set, so they are not in this read.
     .index("by_user_phase_notice", ["user_id", "phase", "notice_seen_at"])
-    // The Keeps of the person (listTemporary sends the newest, so a window holds the stamp a Make temporary must name).
+    // The Keeps of the person (listTemporary sends the newest, so a window holds the revision a Make temporary must name).
     .index("by_user_phase_kept", ["user_id", "phase", "kept_at"])
     // The sweep: every active row, and every expired row ordered by when it goes.
     .index("by_phase_delete_at", ["phase", "delete_at"]),

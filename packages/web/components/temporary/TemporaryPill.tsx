@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import { useInboxStore } from "../../store/inboxStore";
 import { isParkedDispatchError } from "../../store/mutativeMiddleware";
 import { settledDeleteNow } from "../../store/temporaryDelete";
+import { holdDeleteWitness, releaseDeleteWitness } from "../../store/temporarySlice";
 import { useT } from "../../hooks/useI18n";
 import { useTemporaryMark } from "../../hooks/useTemporarySessions";
 import { temporaryErrorText } from "../../lib/temporaryErrors";
@@ -35,14 +36,15 @@ export function TemporaryPill({ conversationId, title, messages, agentRunning }:
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start">
           <DropdownMenuItem onSelect={() => store().keepTemporary(conversationId).catch(fail)}>{t("Keep")}</DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => setReviewing(true)}>{t("Delete now")}</DropdownMenuItem>
+          {/* What the dialog shows is what its press names: captured as it opens, so a message that arrives behind it is not "seen". */}
+          <DropdownMenuItem onSelect={() => { holdDeleteWitness(store(), conversationId); setReviewing(true); }}>{t("Delete now")}</DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
       {reviewing && (
         <SwitchReview
           ledger={deleteTemporaryLedger(t, { title, messages, agentRunning })}
-          onClose={() => setReviewing(false)}
-          onConfirm={() => { setReviewing(false); settledDeleteNow(store(), conversationId).catch(fail); }}
+          onClose={() => { setReviewing(false); releaseDeleteWitness(conversationId); }}
+          onConfirm={() => { settledDeleteNow(store(), conversationId).catch(fail); setReviewing(false); }}
         />
       )}
     </>

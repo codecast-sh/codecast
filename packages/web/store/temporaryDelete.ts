@@ -10,15 +10,16 @@ import { tActive } from "@codecast/shared/i18n";
 
 /** What the server answered to Delete now (convex sessionDelete.deleteTemporaryNow, handed back whole by the dispatch side effect): it
  *  never throws for these, so its transaction keeps what it did (the stop of a hosted runner, the make-permanent). */
-export type DeleteNowOutcome = { status: "expired" | "busy" | "permanent" | "revived"; delete_at?: number; reason?: string; replay?: true } | null | undefined;
+export type DeleteNowOutcome = { status: "expired" | "busy" | "permanent" | "revived" | "changed"; delete_at?: number; reason?: string; replay?: true; rev?: number } | null | undefined;
 
 const stillRunning = () => tActive("This session's agent is still running, so it cannot be deleted yet");
 const revivedWords = () => tActive("A new message came in, so this session was not deleted");
+const changedWords = () => tActive("This session changed since you looked, so it was not deleted");
 
 /** What a refusal says, to the press that waits for it and to the one nobody waits for. A session that turned permanent has its own
  *  words by what kept it, the person's own Keep included. */
 export function refusalWords(outcome: NonNullable<DeleteNowOutcome>): string {
-  return outcome.status === "busy" ? stillRunning() : outcome.status === "revived" ? revivedWords() : permanentNotice(tActive, outcome.reason);
+  return outcome.status === "busy" ? stillRunning() : outcome.status === "revived" ? revivedWords() : outcome.status === "changed" ? changedWords() : permanentNotice(tActive, outcome.reason);
 }
 
 // The sessions a press is waiting on right now (a count, since a second press can overlap the first). Its answer is told by that press.
@@ -68,7 +69,9 @@ export async function settledDeleteNow(store: { deleteTemporaryNow: (id: string)
   const release = claim(id);
   try {
     const outcome = await store.deleteTemporaryNow(id);
-    if (outcome?.status === "busy" || (outcome?.status === "revived" && !outcome.replay)) throw new Error(refusalWords(outcome));
+    // Told to the press that waits, so its caller's catch says so: busy, a new message or a change since the person looked, and a
+    // session the person kept elsewhere (nothing on screen would say so: the feed takes its row away). A replay is silent.
+    if (!outcome?.replay && (outcome?.status === "busy" || outcome?.status === "revived" || outcome?.status === "changed" || (outcome?.status === "permanent" && outcome.reason === "kept"))) throw new Error(refusalWords(outcome));
     return outcome;
   } finally {
     release();

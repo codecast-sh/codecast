@@ -22,7 +22,7 @@ import { temporaryPlan } from "./temporaryPurge";
 import { scrubDerived } from "./temporaryScrub";
 import { fullTraceCheck } from "./temporaryFullTrace";
 import { sessionIdsOf, shareTrace, teammateTrace, traceOf } from "./temporaryTraces";
-import { keptStampAfter, keptStampOf, pressApplied, pressFollows, pressSawKeep, withPress, type Press } from "./temporaryPress";
+import { applied, pressOrder, pressSaw, revOf, withSeq, type Press } from "./temporaryPress";
 
 export { TEMPORARY_KEPT } from "./temporaryTables";
 
@@ -84,23 +84,27 @@ export async function agentIsRunning(ctx: Ctx, conv: Doc<"conversations">, now: 
 /** Start a session as temporary: owner only, and only a session that is private right now. Temporary means nobody else
  *  sees it, so a session that is shared, on a team's board or reachable by anyone but its runner is refused, not marked
  *  and left for a sweep to make permanent later. Everything else that already points at it is refused too. */
-export async function markTemporary(ctx: Ctx, userId: Id<"users">, conv: Doc<"conversations">, press?: Press): Promise<{ phase: string; ignored?: true; reason?: "replay" | "kept"; kept_at?: number }> {
+export type MarkAnswer = { phase: string; rev?: number; ignored?: true; reason?: "replay" | "kept" };
+
+export async function markTemporary(ctx: Ctx, userId: Id<"users">, conv: Doc<"conversations">, press?: Press): Promise<MarkAnswer> {
   if (conv.user_id !== userId) throw new Error("Only the session's owner can make it temporary");
   if (conv.persistent || conv.parent_conversation_id) throw new Error("Only a session of its own can be temporary");
   if (await priorityOfOwnSession(ctx, conv)) throw new Error("A priority's own session cannot be temporary");
   const existing = await temporaryRowOf(ctx, conv._id);
-  // A press this row applied before, sent again (lib/temporaryPress): it undoes nothing, and the person is not told.
-  if (existing && pressApplied(existing, press)) return { phase: existing.phase, ignored: true, reason: "replay" };
-  // The session was kept again since the person looked (or they saw no Keep where there is one), unless the window pressed it after
-  // its own Keep: the person is told, and the press is remembered so that its replay is silent. The answer carries the stamp, which
-  // the window names on the second press.
-  if (existing && existing.phase === "permanent" && existing.permanent_reason === "kept" && !pressSawKeep(existing, press) && !pressFollows(existing, press)) {
-    if (press) await ctx.db.patch(existing._id, { presses: withPress(existing, press) });
-    return { phase: existing.phase, ignored: true, reason: "kept", kept_at: keptStampOf(existing) };
-  }
-  if (existing && existing.phase !== "permanent") {
-    if (press) await ctx.db.patch(existing._id, { presses: withPress(existing, press), last_press: { id: press.id, ...(existing.kept_at !== undefined ? { kept_at: existing.kept_at } : {}) } });
-    return { phase: existing.phase };
+  if (existing) {
+    // A press this row applied (the same seq), or one its own window has passed since (a Keep that comes after the Make temporary
+    // pressed next): it undoes nothing and the person is not told.
+    if (pressOrder(existing, press) !== "new") return { phase: existing.phase, rev: revOf(existing), ignored: true, reason: "replay" };
+    const kept = existing.phase === "permanent" && existing.permanent_reason === "kept";
+    // The session was kept (again) since the person looked: ignored and told, and not remembered, so the same press sent again gets
+    // the same answer. Their next press names the revision the answer carries.
+    if (kept && !pressSaw(existing, press)) return { phase: existing.phase, rev: revOf(existing), ignored: true, reason: "kept" };
+    if (!kept && existing.phase !== "permanent") {
+      // Already temporary (or expired, or being deleted): nothing to do. The press is remembered, so an older one of its window that
+      // arrives after it is passed over.
+      if (press) await ctx.db.patch(existing._id, { seqs: withSeq(existing, press) });
+      return { phase: existing.phase, rev: revOf(existing) };
+    }
   }
   // Something made it permanent (a decision, a commit, a share): that is not undone by asking again. Only the person's own Keep is.
   if (existing && existing.permanent_reason !== "kept") throw new Error(`Something already points at this session (${existing.permanent_reason}), so it cannot be temporary`);
@@ -110,38 +114,47 @@ export async function markTemporary(ctx: Ctx, userId: Id<"users">, conv: Doc<"co
   if (check.trace) throw new Error(`Something already points at this session (${check.trace}), so it cannot be temporary`);
   // A session with no team and no privacy set is private by default, and is locked here so a later change goes through the visibility chokepoint (a legacy row with a team and no flag is not private: shareTrace refused it above).
   if (conv.is_private !== true || conv.team_visibility !== "private") await patchConversationVisibility(ctx, conv, PRIVATE_LOCK);
-  const presses = withPress(existing, press);
-  // The stamp of the last Keep stays through the mark, so the next Keep goes on from it.
-  const keptAt = keptStampOf(existing);
+  const next = applied(existing, press);
   const fields = {
     user_id: userId, conversation_id: conv._id, session_id: conv.session_id, phase: "active" as const, created_at: Date.now(),
-    ...(presses ? { presses } : {}), ...(keptAt !== undefined ? { kept_at: keptAt } : {}),
-    ...(press ? { last_press: { id: press.id, ...(keptAt !== undefined ? { kept_at: keptAt } : {}) } } : {}),
+    ...(existing?.revived_rev !== undefined ? { revived_rev: existing.revived_rev } : {}), ...next,
   };
   if (existing) await ctx.db.replace(existing._id, fields);
   else await ctx.db.insert("temporary_sessions", fields);
-  return { phase: "active" };
+  return { phase: "active", rev: next.rev };
 }
 
-/** Keep: the session is ordinary from now on, whether it was idle or inside its day of grace. Every Keep writes a new stamp, on an
- *  already kept row too (lib/temporaryPress), which a later Make temporary must name. */
-export async function keepTemporary(ctx: Ctx, userId: Id<"users">, row: Doc<"temporary_sessions">, press?: Press): Promise<{ ignored?: true; kept_at?: number }> {
-  if (row.user_id !== userId) throw new Error("Only the session's owner can keep it");
-  // A Keep this row applied before, sent again after a newer Make temporary, must not keep the session the person marked since.
-  if (pressApplied(row, press)) return { ignored: true };
-  if (row.phase === "deleting") throw new Error("This session is already being deleted");
-  const keptAt = keptStampAfter(keptStampOf(row), Date.now());
-  const record = { ...(press ? { presses: withPress(row, press), last_press: { id: press.id, kept_at: keptAt } } : {}) };
-  if (row.phase === "permanent") {
-    // A session something points at keeps the trace as its reason: only the person's own Keep moves the stamp.
-    if (row.permanent_reason !== "kept") { if (press) await ctx.db.patch(row._id, { presses: withPress(row, press) }); return {}; }
-    await ctx.db.patch(row._id, { kept_at: keptAt, permanent_at: keptAt, ...record });
-    return { kept_at: keptAt };
+/** Keep: the session is ordinary from now on, whether it was idle, inside its day after expiry, or marked by a press that has not
+ *  landed yet (no row: the Keep writes the kept row itself, with a revision, so that Make temporary arriving later is passed over
+ *  or told). A Keep always applies, except as a replay or a press its own window has passed since. */
+export async function keepTemporary(ctx: Ctx, userId: Id<"users">, conversationId: Id<"conversations">, row: Doc<"temporary_sessions"> | null, press?: Press): Promise<{ phase: string; rev?: number; ignored?: true }> {
+  const now = Date.now();
+  if (row && row.user_id !== userId) throw new Error("Not a temporary session of yours");
+  if (!row) {
+    // No mark has landed: a session with no row is ordinary, and only a press (which can be ordered against the mark) writes one.
+    const conv = await ctx.db.get(conversationId) as Doc<"conversations"> | null;
+    if (!conv || conv.user_id !== userId || !press) throw new Error("Not a temporary session of yours");
+    if (conv.persistent || conv.parent_conversation_id) throw new Error("Only a session of its own can be temporary");
+    const next = applied(null, press);
+    await ctx.db.insert("temporary_sessions", { user_id: userId, conversation_id: conv._id, session_id: conv.session_id, phase: "permanent", created_at: now, permanent_at: now, permanent_reason: "kept", notice_seen_at: now, kept_at: now, ...next });
+    return { phase: "permanent", rev: next.rev };
   }
-  await ctx.db.patch(row._id, { kept_at: keptAt, ...record });
+  if (pressOrder(row, press) !== "new") return { phase: row.phase, rev: revOf(row), ignored: true };
+  if (row.phase === "deleting") throw new Error("This session is already being deleted");
+  // A session something points at keeps the trace as its reason: only the person's own Keep moves it, and this one has nothing to move.
+  if (row.phase === "permanent" && row.permanent_reason !== "kept") {
+    if (press) await ctx.db.patch(row._id, { seqs: withSeq(row, press) });
+    return { phase: "permanent", rev: revOf(row) };
+  }
+  const next = applied(row, press);
+  if (row.phase === "permanent") {
+    // Kept already (its feed order is its first Keep): this Keep only moves the revision and the window's seq.
+    await ctx.db.patch(row._id, next);
+    return { phase: "permanent", rev: next.rev };
+  }
+  await ctx.db.patch(row._id, { kept_at: now, ...next });
   await makePermanent(ctx, row.conversation_id, "kept");
-  await ctx.db.patch(row._id, { permanent_at: keptAt });
-  return { kept_at: keptAt };
+  return { phase: "permanent", rev: next.rev };
 }
 
 export type ExpireOutcome = "expired" | "permanent" | "busy" | "not_due" | "gone";
