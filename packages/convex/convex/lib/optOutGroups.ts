@@ -54,16 +54,22 @@ export async function shrinkGroup(ctx: Ctx, groupId: Id<"event_groups">, field: 
   if (tally && typeof held?.[field] === "number") await ctx.db.patch(tally._id, { fields_json: tallyJson({ ...held, [field]: Math.max(0, (held[field] as number) - n) }) });
 }
 
-/** Removes the person's aliases in one group. Answers how many rows went, and takes the group's people count down by one when any did (`alreadyRemoved`: the caller took one already). */
-async function dropAliases(ctx: Ctx, groupId: Id<"event_groups">, keys: Iterable<string>, alreadyRemoved = 0): Promise<number> {
+/**
+ * Removes the person's aliases in one group. Answers how many rows went. The group's people count goes down by one only
+ * when their id alias goes (here, or `idGone`: the caller took it already), never for another key alone. The id alias is
+ * written with every occurrence they sent and removed once, so the count falls once per person per group however many
+ * pages their samples there span (a later page that finds only a second name takes nothing off).
+ */
+async function dropAliases(ctx: Ctx, groupId: Id<"event_groups">, keys: Iterable<string>, idKey: string, idGone = false): Promise<number> {
   let removed = 0;
   for (const key of keys) {
     for (const r of await ctx.db.query("event_group_users").withIndex("by_group_user", (q: any) => q.eq("group_id", groupId).eq("user_key", key)).take(ALIASES_READ)) {
       await ctx.db.delete(r._id);
       removed++;
+      if (key === idKey) idGone = true;
     }
   }
-  if (removed + alreadyRemoved) await shrinkGroup(ctx, groupId, "users", 1);
+  if (idGone) await shrinkGroup(ctx, groupId, "users", 1);
   return removed;
 }
 
@@ -129,7 +135,7 @@ export async function purgeSamples(ctx: Ctx, userId: Id<"users">, user: { email?
     for (const s of samples) await ctx.db.delete(s._id);
     if (!group) continue;
     await shrinkGroup(ctx, groupId, "sample_count", samples.length);
-    spent += (await dropAliases(ctx, groupId, keys)) * COST.alias;
+    spent += (await dropAliases(ctx, groupId, keys, String(userId).toLowerCase())) * COST.alias;
   }
   // A full read says more may follow, whatever an odd budget left over: the caller schedules the next page on a spent budget.
   return rows.length >= limit ? Math.max(spent, budget) : spent;
@@ -146,7 +152,7 @@ export async function purgeAliases(ctx: Ctx, userId: Id<"users">, user: { email?
   let spent = rows.length * COST.alias;
   for (const r of rows) {
     await ctx.db.delete(r._id);
-    spent += (await dropAliases(ctx, r.group_id, keys.filter((k) => k !== idKey), 1)) * COST.alias;
+    spent += (await dropAliases(ctx, r.group_id, keys.filter((k) => k !== idKey), idKey, true)) * COST.alias;
   }
   return spent;
 }
