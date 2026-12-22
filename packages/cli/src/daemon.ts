@@ -4876,7 +4876,11 @@ async function ensureProfileStores(reason: string): Promise<void> {
 async function absorbProfileStores(): Promise<void> {
   const active = activeProfileName();
   for (const name of liveClaudeProfiles()) {
-    if (await absorbProfileStore(name)) log(`[CC-STORE] absorbed the pair a live session rotated for "${name}"`);
+    try {
+      if (await absorbProfileStore(name)) log(`[CC-STORE] absorbed the pair a live session rotated for "${name}"`);
+    } catch (err) {
+      log(`[CC-STORE] absorb failed for "${name}": ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
   if (!active) return;
   const activeHeld = liveClaudeSessions().some((s) => s.account === active);

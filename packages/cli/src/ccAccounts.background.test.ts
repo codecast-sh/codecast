@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { functionBlock } from "./test-helpers/sourceRegion.js";
 import * as proc from "./proc.js";
 import { refreshActiveCredential, refreshProfileCredential, accountLaunchFilePath, activeAccountIdentity, activeAccountSummary, deleteProfileStoreAsync, ensureProfileStoreAsync, getAccountsHeartbeatPayload, getAccountsHeartbeatPayloadAsync, invalidateAccountsCache, profileStoreDir, writeProfileStoreCredentials } from "./ccAccounts.js";
 
@@ -390,3 +391,28 @@ test.if(process.platform === "darwin")("removal waits for a slow keychain and ke
     setKeychainLockProbeForTests(null);
   }
 }, 30_000);
+
+test.if(process.platform === "darwin")("an unreadable live profile does not block another snapshot or the active login", async () => {
+  const { absorbProfileStore, syncActiveProfileStore, profileStoreKeychainService } = await import("./ccAccounts.js");
+  const state = fakeLogins();
+  state.failRead = "codecast-cc-account-other";
+  const rotated = JSON.stringify({ claudeAiOauth: { accessToken: "rotated", refreshToken: "new", expiresAt: Date.now() + 7200000 } });
+  state.items.set(profileStoreKeychainService(profileStoreDir("test")), rotated);
+  const logs: string[] = [];
+  const deps = {
+    absorbProfileStore, syncActiveProfileStore,
+    activeProfileName: () => "test",
+    liveClaudeProfiles: () => ["other", "test"],
+    liveClaudeSessions: () => [{ account: "test" }],
+    log: (line: string) => logs.push(line),
+    pushCredentialToRemoteHosts: async () => {},
+  };
+  const source = fs.readFileSync(new URL("./daemon.ts", import.meta.url), "utf8");
+  const code = new Bun.Transpiler({ loader: "ts" }).transformSync(functionBlock(source, "absorbProfileStores").text);
+  const absorb = new Function(...Object.keys(deps), `${code}; return absorbProfileStores;`)(...Object.values(deps));
+  await absorb();
+  expect(logs.some(line => line.includes("other"))).toBe(true);
+  expect(logs.some(line => line.includes("absorbed") && line.includes("test"))).toBe(true);
+  expect(JSON.parse(state.items.get("codecast-cc-account-test")!).credentials).toEqual(JSON.parse(rotated));
+  expect(state.items.get(state.active)).toBe(rotated);
+});
