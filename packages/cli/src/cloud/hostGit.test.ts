@@ -158,20 +158,32 @@ describe("origin parsing", () => {
 });
 
 describe("laptop identity", () => {
-  test("--git-identity parses Name <email>, and wins over the repo and the global config", () => {
+  test("--git-identity parses Name <email> and wins; the global config wins over the checkout's own", () => {
     expect(parseIdentityOverride('Ada Lovelace <ada@example.com>')).toEqual({ name: "Ada Lovelace", email: "ada@example.com" });
     expect(parseIdentityOverride("<ada@example.com>")).toEqual({ name: undefined, email: "ada@example.com" });
     fs.writeFileSync(laptopGitconfig, "[user]\n\tname = Global\n\temail = global@example.com\n");
     const repo = makeRepo("laptop");
     git(repo, "config", "user.name", "Local");
     git(repo, "config", "user.email", "local@example.com");
-    expect(laptopIdentity(repo, "Ada <ada@example.com>")).toEqual({ name: "Ada", email: "ada@example.com" });
-    expect(laptopIdentity(repo)).toEqual({ name: "Local", email: "local@example.com" });
-    expect(laptopIdentity(undefined)).toEqual({ name: "Global", email: "global@example.com" });
+    expect(laptopIdentity(repo, "Ada <ada@example.com>")).toEqual({ name: "Ada", email: "ada@example.com", fromCheckout: false });
+    expect(laptopIdentity(repo)).toEqual({ name: "Global", email: "global@example.com", fromCheckout: false });
+    expect(laptopIdentity(undefined)).toEqual({ name: "Global", email: "global@example.com", fromCheckout: false });
+    fs.writeFileSync(laptopGitconfig, "");
+    expect(laptopIdentity(repo)).toEqual({ name: "Local", email: "local@example.com", fromCheckout: true });
+  });
+
+  test("an includeIf gitdir: profile in the global config applies to a checkout under it, over the checkout's own identity", () => {
+    const repo = makeRepo("work/laptop");
+    git(repo, "config", "user.email", "t@t");
+    const profile = path.join(dir, "work.gitconfig");
+    fs.writeFileSync(profile, "[user]\n\temail = work@example.com\n");
+    fs.writeFileSync(laptopGitconfig, `[user]\n\tname = Global\n\temail = global@example.com\n[includeIf "gitdir:${fs.realpathSync(dir)}/work/"]\n\tpath = ${profile}\n`);
+    expect(laptopIdentity(repo)).toEqual({ name: "Global", email: "work@example.com", fromCheckout: false });
+    expect(laptopIdentity(makeRepo("home"))).toEqual({ name: "Global", email: "global@example.com", fromCheckout: false });
   });
 
   test("nothing configured anywhere resolves to nothing", () => {
-    expect(laptopIdentity(undefined)).toEqual({ name: undefined, email: undefined });
+    expect(laptopIdentity(undefined)).toEqual({ name: undefined, email: undefined, fromCheckout: false });
   });
 });
 
@@ -247,11 +259,11 @@ describe("hostGitScript on a redirected HOME", () => {
     expect(git(hostHome, "config", "--file", hostFile(".gitconfig"), "user.email")).toBe("ada@example.com");
   });
 
-  test("identity: mirrored from the laptop (repo-local over global), push.autoSetupRemote set, repo-local placeholder unset", () => {
+  test("identity: mirrored from the laptop's global config, never the checkout's own; push.autoSetupRemote set, repo-local placeholder unset", () => {
     fs.writeFileSync(laptopGitconfig, "[user]\n\tname = Global\n\temail = global@example.com\n");
     const laptop = makeRepo("laptop", { origin: "git@github.com:o/r.git" });
-    git(laptop, "config", "user.name", "Local");
-    git(laptop, "config", "user.email", "local@example.com");
+    git(laptop, "config", "user.name", "t");
+    git(laptop, "config", "user.email", "t@t");
     const hostRepo = makeRepo("host-repo");
     git(hostRepo, "config", "user.name", "codecast");
     git(hostRepo, "config", "user.email", "codecast@local");
@@ -261,8 +273,8 @@ describe("hostGitScript on a redirected HOME", () => {
     expect(state.identity).toBe("mirrored");
     expect(state.access.origin).toBe("git@github.com:o/r.git");
     const gc = hostFile(".gitconfig");
-    expect(git(hostHome, "config", "--file", gc, "user.name")).toBe("Local");
-    expect(git(hostHome, "config", "--file", gc, "user.email")).toBe("local@example.com");
+    expect(git(hostHome, "config", "--file", gc, "user.name")).toBe("Global");
+    expect(git(hostHome, "config", "--file", gc, "user.email")).toBe("global@example.com");
     expect(git(hostHome, "config", "--file", gc, "--includes", "push.autoSetupRemote")).toBe("true");
     expect(fs.readFileSync(gc, "utf8")).toContain(mirrored);
     expect(mode(".gitconfig")).toBe(0o600);
@@ -270,6 +282,38 @@ describe("hostGitScript on a redirected HOME", () => {
     expect(spawnSync("git", ["-C", hostRepo, "config", "--local", "--get", "user.name"], { env: process.env }).status).not.toBe(0);
     // The laptop's own global config was never written by the host script.
     expect(fs.readFileSync(laptopGitconfig, "utf-8")).toBe("[user]\n\tname = Global\n\temail = global@example.com\n");
+  });
+
+  test("identity: a checkout's own identity fills an empty host and never replaces one the host has", () => {
+    const laptop = makeRepo("laptop", { origin: makeBareOrigin() });
+    git(laptop, "config", "user.name", "Local");
+    git(laptop, "config", "user.email", "local@example.com");
+    const email = () => git(hostHome, "config", "--file", hostFile(".gitconfig"), "user.email");
+    expect(ready({ localGitRoot: laptop }).identity).toBe("mirrored");
+    expect(email()).toBe("local@example.com");
+    fs.writeFileSync(hostFile(".gitconfig"), "[user]\n\tname = Host Owner\n\temail = owner@example.com\n");
+    expect(ready({ localGitRoot: laptop }).identity).toBe("kept");
+    expect(email()).toBe("owner@example.com");
+  });
+
+  // Laptop global, checkout and flag against a host with an owner, and an empty one.
+  const HALVES: Array<[string, { global?: string; flag?: string }, string, string]> = [
+    ["a global email alone", { global: "email = me@example.com" }, "Host Owner <me@example.com>", "codecast <me@example.com>"],
+    ["a global name alone", { global: "name = Me" }, "Me <owner@example.com>", "Me <codecast@local>"],
+    ["a name-only flag", { flag: "Ada" }, "Ada <owner@example.com>", "Ada <codecast@local>"],
+    ["an email-only flag", { flag: "<ada@example.com>" }, "Host Owner <ada@example.com>", "codecast <ada@example.com>"],
+  ];
+  test.each(HALVES)("identity: %s reaches the host, and the checkout never fills the other half", (_name, given, owned, empty) => {
+    fs.writeFileSync(laptopGitconfig, given.global ? `[user]\n\t${given.global}\n` : "");
+    const laptop = makeRepo("laptop", { origin: makeBareOrigin() });
+    git(laptop, "config", "user.name", "t");
+    git(laptop, "config", "user.email", "t@t");
+    const gc = hostFile(".gitconfig");
+    for (const [before, after] of [["[user]\n\tname = Host Owner\n\temail = owner@example.com\n", owned], ["", empty]]) {
+      fs.writeFileSync(gc, before);
+      expect(ready({ localGitRoot: laptop, gitIdentity: given.flag }).identity).toBe("mirrored");
+      expect(`${git(hostHome, "config", "--file", gc, "user.name")} <${git(hostHome, "config", "--file", gc, "user.email")}>`).toBe(after);
+    }
   });
 
   test("identity: --git-identity wins over both, and a real repo-local identity on the host is left alone", () => {
