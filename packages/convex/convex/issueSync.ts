@@ -858,17 +858,15 @@ async function pushNow(ctx: any, args: { task_id: Id<"tasks">; fields: string[];
       if (outcome.skipped === "restricted") await ctx.runMutation(internal.issuePush.holdForLift, { task_id: args.task_id, fields: args.fields, restricted_at: outcome.restricted_at });
       return { skipped: outcome.skipped };
     }
-    // The whole outcome is stamped as it is, so a field the adapter learns to report cannot be forgotten here. A refused label is the one
-    // exception to a plain success: the rest of the push landed, and the task says which labels did not and why, instead of the whole write
-    // dying on one label. The provider's set wins on the next inbound (S3), so the history row is what remains of the label a person put on.
+    // The whole outcome is stamped as it is, so a field the adapter learns to report cannot be forgotten here. A refused label is the one exception: the rest of the push
+    // landed, and the task says which labels did not and why. The provider's set wins on the next inbound (S3), so the history row is what remains of the label a person put on.
     const { pushed: _pushed, refused, ...landed } = outcome;
     await ctx.runMutation(internal.issueSync.stampPushed, { task_id: args.task_id, fields: args.fields, ...landed, built, ...(refused ? { error: refused.note.slice(0, 500), refused_labels: refused.labels } : {}) });
     return { pushed: args.fields, ...(refused ? { error: refused.labels.join(", ") } : {}) };
   } catch (error) {
     // Never throw out of an outbound push: the write already landed on our side. A reconcile only pulls, so
     // the error stamped below stays until the next edit pushes again (S5), unless the adapter retries this failure.
-    // What the push got through before it failed (a title written, then a status move refused) is stamped like a push that ended there,
-    // or the next edit of that field would be judged as Jira's change and lost; the retry carries the rest.
+    // What landed before a half-failed push (a title written, then a status move refused) is stamped like a push that ended there, or the next edit of it would be lost; the retry carries the rest.
     const message = messageFor(error, conn);
     console.error(`issueSync.pushTask ${args.task_id}: ${message}`);
     const landed = landedOf(error);
