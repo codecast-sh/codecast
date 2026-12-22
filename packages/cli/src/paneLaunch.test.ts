@@ -1,3 +1,4 @@
+import { agentLaunchLine } from "./shellQuote.js";
 import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
@@ -50,9 +51,9 @@ describe("typing a launch into a fresh shell (real tmux)", () => {
         const sent: string[][] = [];
         await typeLineIntoShell("launch", typed, { tmux: async (args) => { sent.push(args); return tmux(...args); } });
         await pollUntil(launched(marker), "the launch to run", { ms: 10_000 });
-        // The question took the first typing's `.`; the line was cleared and typed again, and Enter pressed once.
+        // The question took the first typing's first key; the line was cleared and typed again, and Enter pressed once.
         const keys = sent.filter((a) => a[0] === "send-keys").map((a) => a.slice(3).join(" "));
-        expect(keys).toEqual([`-l ${typed}`, "C-e C-u", `-l ${typed}`, "Enter"]);
+        expect(keys).toEqual([`-l ${agentLaunchLine(typed)}`, "C-e C-u", `-l ${agentLaunchLine(typed)}`, "Enter"]);
         expect(tmux("capture-pane", "-p", "-J", "-t", "launch")).not.toContain("Permission denied");
       });
     } finally {
@@ -81,13 +82,23 @@ describe("typing a launch into a fresh shell (real tmux)", () => {
     }
   }, 60_000);
 
+  test.skipIf(!Bun.which("tmux"))("the agent launch uses login functions and exports without alias expansion", async () => {
+    await withPane(["bash", "--norc", "--noprofile", "-i"], async (tmux, dir) => {
+      tmux("send-keys", "-t", "launch", "export KEPT=ok; helper(){ test x$KEPT = xok; }; alias helper=false", "Enter");
+      const marker = path.join(dir, "marker");
+      await typeLineIntoShell("launch", `helper && printf 'launched' > ${marker} || echo failed > ${marker}`, { tmux: async (args) => tmux(...args) });
+      await pollUntil(() => fs.existsSync(marker), "the launch to run", { ms: 10_000 });
+      expect(fs.readFileSync(marker, "utf8")).toBe("launched");
+    });
+  }, 60_000);
+
   test.skipIf(!Bun.which("tmux"))("a shell with no startup prompt takes the launch on the first try", async () => {
     await withPane(["bash", "--norc", "--noprofile", "-i"], async (tmux, dir) => {
       const marker = path.join(dir, "marker");
       const sent: string[][] = [];
       await typeLineIntoShell("launch", `sh -c 'printf launched > "$0"' ${marker}`, { tmux: async (args) => { sent.push(args); return tmux(...args); } });
       await pollUntil(launched(marker), "the launch to run", { ms: 10_000 });
-      expect(sent.filter((a) => a[0] === "send-keys").map((a) => a.slice(3))).toEqual([["-l", `sh -c 'printf launched > "$0"' ${marker}`], ["Enter"]]);
+      expect(sent.filter((a) => a[0] === "send-keys").map((a) => a.slice(3))).toEqual([["-l", agentLaunchLine(`sh -c 'printf launched > "$0"' ${marker}`)], ["Enter"]]);
     });
   }, 60_000);
 

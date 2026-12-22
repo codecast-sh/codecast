@@ -1,3 +1,4 @@
+import { agentLaunchLine } from "../shellQuote.js";
 import { describe, test, expect } from "bun:test";
 import * as os from "os";
 import * as fs from "fs";
@@ -82,9 +83,9 @@ describe("spawnAgentTmux — arg sanitization", () => {
     // so the shell never sees `;` or `"` as syntax.
     const sendLiteral = calls.find((a) => a[0] === "send-keys" && a.includes("-l"));
     expect(sendLiteral).toBeDefined();
-    expect(sendLiteral).toContain(evil);
+    expect(sendLiteral!.at(-1)).toContain(evil);
     // The literal command is the LAST arg, after `-l` — not spliced into a shell line.
-    expect(sendLiteral![sendLiteral!.length - 1]).toBe(evil);
+    expect(sendLiteral![sendLiteral!.length - 1]).toBe(agentLaunchLine(evil));
     // No argv was ever assembled as a single interpolated shell command.
     expect(calls.some((a) => a.length === 1 && /rm -rf/.test(a[0]))).toBe(false);
   });
@@ -144,7 +145,7 @@ describe("spawnAgentTmux — launch token", () => {
     expect(res.ok).toBe(true);
 
     const sendLiteral = calls.find((a) => a[0] === "send-keys" && a.includes("-l"))!;
-    expect(sendLiteral[sendLiteral.length - 1]).toBe(`CODECAST_LAUNCH_TOKEN=${token} bash /tmp/run.sh`);
+    expect(sendLiteral[sendLiteral.length - 1]).toBe(agentLaunchLine(`CODECAST_LAUNCH_TOKEN=${token} bash /tmp/run.sh`));
   });
 
   test("a token that was not minted here never reaches the pane", async () => {
@@ -161,7 +162,7 @@ describe("spawnAgentTmux — launch token", () => {
     );
     expect(res.ok).toBe(true);
     const sendLiteral = calls.find((a) => a[0] === "send-keys" && a.includes("-l"))!;
-    expect(sendLiteral[sendLiteral.length - 1]).toBe("bash /tmp/run.sh");
+    expect(sendLiteral[sendLiteral.length - 1]).toBe(agentLaunchLine("bash /tmp/run.sh"));
   });
 });
 
