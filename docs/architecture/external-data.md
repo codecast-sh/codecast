@@ -104,7 +104,9 @@ later ticks. A paused source stays paused. Storing a connection again
 workspace (`resumeSourcesOnConnect`; an app source also refetches its
 manifest, and a source naming a deleted connection row reads through the new
 one), and so does a person's resume (`cast sources resume`, or Resume on the
-Ops source list). `cast sources ls` and the web source list print the status
+Ops source list). An app checked by signature stops only when one watch is
+refused twice running: it reads codecast's public keys over the network, so a
+slow codecast can make it refuse a good signature once. `cast sources ls` and the web source list print the status
 and `last_error`.
 
 Write-only ingest keys (`cc_ing_<random>`) are safe to ship in a browser
@@ -1019,7 +1021,7 @@ person does it (`/ops/apps?app=<src-N>`) and exit non-zero. Every outside write,
 an app's `do` and a Sentry status change alike, passes the one check
 `writeRefusal` (`@codecast/shared/contracts/appConnector`), and a refusal names
 that page.
-- Watches turn polled readers into `check` or `job` groups, which is how Union's invariants and job failures arrive without codecast reading its database. A watch that fails (an HTTP error, rows that do not map) records `last_error` in `watch_state` and an error row in the call audit, and nothing else: the source stays `active`, no group or transition is written, no trigger fires. A lost connection is different (X1, Lost connections): no connection, or a 401 or 403 from the app, stops the source in `error` after at most one audited call, and the watches are not polled again until a connection is stored or a person resumes it.
+- Watches turn polled readers into `check` or `job` groups, which is how Union's invariants and job failures arrive without codecast reading its database. A watch that fails (an HTTP error, rows that do not map) records `last_error` in `watch_state` and an error row in the call audit, and nothing else: the source stays `active`, no group or transition is written, no trigger fires. A lost connection is different (X1, Lost connections): no connection, or a 401 or 403 from the app (twice running for a signed connection), stops the source in `error`, and the watches are not polled again until a connection is stored or a person resumes it.
 
 Raw SQL is never a reader.
 

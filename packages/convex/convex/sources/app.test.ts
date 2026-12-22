@@ -509,6 +509,55 @@ describe("watches", () => {
     expect(w.scheduled.map((s) => s.name)).toContain("sources/app:refreshSourceManifest");
   });
 
+  test("a signed source outlives one refusal, and stops when the same watch is refused twice running", async () => {
+    process.env.CODECAST_SIGNING_KEY = JSON.stringify(await generateSigningKey("k1"));
+    const start = Date.now();
+    let status = 200;
+    const answer = () => (status === 200 ? Response.json([]) : new Response("no", { status }));
+    const w = await world({
+      noConnection: true,
+      create: { base_url: BASE },
+      routes: { [`GET ${BASE}/codecast/invariants`]: answer, [`GET ${BASE}/codecast/jobs/failed`]: answer },
+    });
+    await app.refreshManifestFor(w.actionCtx("u1"), w.source, String(w.db._tables.app_installations[0]._id), w.fetchImpl);
+    const row = () => w.db._tables.event_sources[0];
+    const poll = async (at: number) => {
+      const seen = w.calls.length;
+      await app.pollSourceWatches(w.actionCtx(), w.source._id, w.fetchImpl, at);
+      return w.calls.length - seen;
+    };
+    const HOUR = 3600_000;
+
+    status = 401;
+    expect(await poll(start)).toBe(2);
+    expect(row().status).toBe("active");
+    status = 200;
+    expect(await poll(start + HOUR)).toBe(2);
+    expect(row().watch_state.some((s: any) => s.last_error)).toBe(false);
+
+    status = 401;
+    await poll(start + 2 * HOUR);
+    expect(row().status).toBe("active");
+    await poll(start + 3 * HOUR);
+    expect(row()).toMatchObject({ status: "error", last_error: expect.stringContaining("refused codecast's signature (401)") });
+    expect(await poll(start + 4 * HOUR)).toBe(0);
+  });
+
+  test("a refused manifest refresh leaves a signed source polling on the manifest it holds", async () => {
+    process.env.CODECAST_SIGNING_KEY = JSON.stringify(await generateSigningKey("k1"));
+    let refuse = false;
+    const w = await world({
+      noConnection: true,
+      create: { base_url: BASE },
+      routes: { [`GET ${BASE}/codecast/manifest`]: () => (refuse ? new Response("no", { status: 401 }) : Response.json(MANIFEST)) },
+    });
+    const id = String(w.db._tables.app_installations[0]._id);
+    await app.refreshManifestFor(w.actionCtx("u1"), w.source, id, w.fetchImpl);
+    refuse = true;
+    await app.refreshManifestFor(w.actionCtx("u1"), w.source, id, w.fetchImpl);
+    expect(w.db._tables.event_sources[0].status).toBe("active");
+  });
+
   test("no connection at all stops the source without a fetch or an audit row", async () => {
     const w = await world();
     await app.refreshManifestFor(w.actionCtx("u1"), w.source, "ai_app", w.fetchImpl);
