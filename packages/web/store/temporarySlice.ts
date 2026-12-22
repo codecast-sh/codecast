@@ -68,6 +68,13 @@ export function setTemporaryMarkFailureReporter(report: (error: unknown) => void
   reportMarkFailure = report;
 }
 
+/** Whether a new-session stub is a temporary one: its Temporary switch is on (`_temporary`, the web composer), or its create already
+ *  carries the intent (`_postCreateTemporary`, which the phone's sheet sets and which every create stamps on its row). The one check for
+ *  every line that decides sharing or marking, so a create re-issued from the stub keeps the session private as the first one did. */
+export function isTemporaryStub(row: { _temporary?: boolean; _postCreateTemporary?: boolean } | null | undefined): boolean {
+  return !!(row?._temporary || row?._postCreateTemporary);
+}
+
 const marking = new Set<string>();
 
 /** Mark a session whose create has landed, once however many paths arrive at its real id (the create's own answer, the rekey, a reload).
@@ -94,8 +101,8 @@ export function resumePostCreateTemporary(store: Pick<TemporarySliceActions, "ma
 /** A new-session stub whose Temporary switch is on: the intent goes on the session's own row, which carries it through the rekey and a
  *  reload, and once its create has a real conversation id the session is marked temporary (it was created private, so the mark holds).
  *  `created` is returned unchanged. */
-export function startedTemporary<T>(store: Pick<TemporarySliceActions, "markTemporary" | "stampPostCreateTemporary" | "clearPostCreateTemporary">, stub: { _temporary?: boolean } | undefined, sessionId: string, created: Promise<T>): Promise<T> {
-  return stub?._temporary ? markWhenCreated(store, sessionId, created) : created;
+export function startedTemporary<T>(store: Pick<TemporarySliceActions, "markTemporary" | "stampPostCreateTemporary" | "clearPostCreateTemporary">, stub: { _temporary?: boolean; _postCreateTemporary?: boolean } | undefined, sessionId: string, created: Promise<T>): Promise<T> {
+  return isTemporaryStub(stub) ? markWhenCreated(store, sessionId, created) : created;
 }
 
 /** The same for a caller that holds the create's promise itself (the phone's sheet). A create that is parked in the outbox rejects

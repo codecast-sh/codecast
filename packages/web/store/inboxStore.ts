@@ -400,7 +400,7 @@ import { createRepoIconsSlice, type RepoIconsSliceActions } from "./repoIconsSli
 import { createProjectRepoLinksSlice, type ProjectRepoLinksSliceActions } from "./projectRepoLinksSlice";
 import { createVoiceSettingsSlice, type VoiceSettingsSliceActions, type VoiceSettingsSliceState } from "./voiceSettingsSlice";
 import { createPhoneSettingsSlice, type PhoneSettingsSliceActions, type PhoneSettingsSliceState } from "./phoneSettingsSlice";
-import { createTemporarySlice, resumePostCreateTemporary, startedTemporary, type TemporarySettingsState, type TemporarySliceActions } from "./temporarySlice";
+import { createTemporarySlice, isTemporaryStub, resumePostCreateTemporary, startedTemporary, type TemporarySettingsState, type TemporarySliceActions } from "./temporarySlice";
 import { createLineWorkflowSlice, type LineWorkflowSliceActions } from "./lineWorkflowSlice";
 import { createLineSlice, type LineSliceActions } from "./lineSlice";
 import { createPrioritiesSlice, type PrioritiesSliceActions } from "./prioritiesSlice";
@@ -17029,6 +17029,7 @@ export function rosterEscalationTargets(ownerId: string, tree: Pick<OrgTree, "pe
  *  links, worktree, context): the composer's send and Ship it (lib/fireAndForget) both create from these. */
 export function createOptionsFromStub(s: InboxStoreState, stubId: string, fallback?: { agentType?: string; projectPath?: string; gitRoot?: string; private?: boolean; model?: string; targetDeviceId?: string; firstMessage?: { content: string; clientId: string } }) {
   const cur = (s.sessions[stubId] || s.conversations[stubId]) as any;
+  const temporary = isTemporaryStub(cur);
   const agentType = cur?.agent_type || fallback?.agentType || defaultAgentType(s);
   const projectPath = cur?.project_path ?? fallback?.projectPath;
   const gitRoot = cur?.git_root ?? fallback?.gitRoot ?? projectPath;
@@ -17077,9 +17078,9 @@ export function createOptionsFromStub(s: InboxStoreState, stubId: string, fallba
     // and outranks it; no pick sends nothing, so the folder rule decides.
     // A temporary session is private from its first write (markTemporary refuses one the team can read), so the Temporary switch
     // outranks every sharing pick and the folder rule: it sends `private` and no team or visibility.
-    ...(fallback?.private || cur?._temporary || (cur?._visibility === "private" && cur?._team !== "team") ? { private: true } : {}),
-    ...(!fallback?.private && !cur?._temporary && cur?._team !== "team" && (cur?._visibility === "summary" || cur?._visibility === "full") ? { team_visibility: cur._visibility } : {}),
-    ...(cur?._team === "team" && !fallback?.private && !cur?._temporary ? { team: true } : {}),
+    ...(fallback?.private || temporary || (cur?._visibility === "private" && cur?._team !== "team") ? { private: true } : {}),
+    ...(!fallback?.private && !temporary && cur?._team !== "team" && (cur?._visibility === "summary" || cur?._visibility === "full") ? { team_visibility: cur._visibility } : {}),
+    ...(cur?._team === "team" && !fallback?.private && !temporary ? { team: true } : {}),
     ...(targetDeviceId ? { target_device_id: targetDeviceId, target_picked: targetPicked } : {}),
     ...(cur?._linkedObject?.type && cur?._linkedObject?.id
       ? { linked_object: cur._linkedObject }

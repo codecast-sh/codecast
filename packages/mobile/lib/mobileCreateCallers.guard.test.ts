@@ -77,6 +77,14 @@ describe("mobile result-dependent create callers", () => {
     expect(sheetSource).toContain("shared={shareSummary} onShare={(on) => setSharePressedFor(on ? shareKeyOf(projectPath, deviceId) : null)}");
   });
 
+  // The Temporary switch makes the session private at the create (startSharing) and marks it once the create has an id: the mark is
+  // this line, behavior-tested in the store (markWhenCreated), so without it the switch would start an ordinary session.
+  test("a create with the Temporary switch on is marked once it has an id", () => {
+    const submit = sourceBetween("const handleSubmit", "\n  return (");
+    expect(submit).toContain("return temporary ? markWhenCreated(store, stubId, made) : made;");
+    expect(sheetSource).toContain("import { markWhenCreated } from '@codecast/web/store/temporarySlice';");
+  });
+
   // A refused create must not vanish silently once the sheet is gone: it is
   // raised with a retry that reuses the stub's session_id. A parked create is
   // durable and needs no prompt.

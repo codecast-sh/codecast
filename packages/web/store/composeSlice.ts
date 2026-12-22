@@ -223,7 +223,7 @@ export function createComposeSlice(set: any, get: any): ComposeSliceState {
       const row = this.sessions[id];
       if (!row || isConvexId(id)) return;
       if (on) row._temporary = true;
-      else delete row._temporary;
+      else { delete row._temporary; delete row._postCreateTemporary; }
     }),
   };
 }

@@ -17,6 +17,8 @@
 import { BarChart2, ChevronDown, Users, type LucideIcon } from "lucide-react";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import { isConvexId, useInboxStore } from "../../store/inboxStore";
+import { isTemporaryStub } from "../../store/temporarySlice";
+import { useT } from "../../hooks/useI18n";
 import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
 import { TEAM_SHARE_MODE_LABEL, type TeamShareMode } from "../../lib/teamFeedRows";
 import { TEAM_SHARE_MODES } from "../../lib/teamShareModes";
@@ -50,9 +52,10 @@ function RowGlyph({ glyph, className }: { glyph: Glyph; className: string }) {
 }
 
 export function NewSessionSharing({ conversationId }: { conversationId: string }) {
+  const t = useT();
   const sig = useInboxStore((st) => {
     const row: any = (st.sessions as any)[conversationId] ?? (st.conversations as any)?.[conversationId];
-    return [row?._visibility ?? "", row?._team === "team" ? "1" : "", row?.git_root || row?.project_path || "", row?._start?.priority ?? "", row?._temporary ? "1" : ""].join("\u0001");
+    return [row?._visibility ?? "", row?._team === "team" ? "1" : "", row?.git_root || row?.project_path || "", row?._start?.priority ?? "", isTemporaryStub(row) ? "1" : ""].join("\u0001");
   });
   const [picked, team, path, priority, temporary] = sig.split("\u0001");
   // A Start names its priority: a folder no rule names goes to the priority's
@@ -63,7 +66,7 @@ export function NewSessionSharing({ conversationId }: { conversationId: string }
   if (temporary) {
     const only = TEAM_SHARE_MODES.find((m) => m.value === "private");
     return (
-      <button type="button" disabled data-new-session-sharing="private" data-temporary-override className={`${FOOT_PICK} cursor-default opacity-70`} title="A temporary session is only yours">
+      <button type="button" disabled data-new-session-sharing="private" data-temporary-override className={`${FOOT_PICK} cursor-default opacity-70`} title={t("A temporary session is only yours")}>
         {only && <RowGlyph glyph={{ path: only.icon }} className={`w-3.5 h-3.5 shrink-0 ${only.tone ?? ""}`} />}
         {TEAM_SHARE_MODE_LABEL.private}
       </button>

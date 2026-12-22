@@ -5,6 +5,7 @@ export const temporaryZhCN: Record<string, string> = {
   "Temporary sessions": "临时会话",
   "Temporary: the session is deleted after it sits idle, unless you keep it": "临时：会话闲置一段时间后会被删除，除非你保留它",
   "Start a session as temporary and it deletes itself once it sits idle.": "将会话设为临时后，闲置一段时间会自动删除。",
+  "A temporary session is only yours": "临时会话只有你自己可见",
   "Expire after idle for": "闲置多久后过期",
   "Recently expired": "最近已过期",
   "Untitled session": "未命名会话",

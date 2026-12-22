@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { createOptionsFromStub, useInboxStore } from "../inboxStore";
-import { markWhenCreated, setTemporaryMarkFailureReporter, startedTemporary } from "../temporarySlice";
+import { isTemporaryStub, markWhenCreated, setTemporaryMarkFailureReporter, startedTemporary } from "../temporarySlice";
 import { settledDeleteNow } from "../temporaryDelete";
 import { declareViewNav } from "../viewNav";
 import type { TemporaryRow } from "@codecast/shared/contracts/temporarySessions";
@@ -256,16 +256,27 @@ describe("a temporary stub's create", () => {
   const stubWith = (fields: Record<string, unknown>) =>
     useInboxStore.setState({ sessions: { [STUB]: { _id: STUB, agent_type: "claude_code", project_path: "/work/app", git_root: "/work/app", ...fields } } } as any);
   const teamFields = (o: any) => ({ private: o.private, team: o.team, team_visibility: o.team_visibility });
+  const PRIVATE = { private: true, team: undefined, team_visibility: undefined };
+  // The actions these tests replace come back as they were: the files that run after this one use the real ones.
+  const real = { createSession: st().createSession, markTemporary: st().markTemporary };
+  afterEach(() => useInboxStore.setState(real as any));
 
   it("is private and names no team, whatever sharing was picked (the folder rule would share it, and the mark would then be refused)", () => {
     stubWith({ _temporary: true });
-    expect(teamFields(createOptionsFromStub(st(), STUB))).toEqual({ private: true, team: undefined, team_visibility: undefined });
+    expect(teamFields(createOptionsFromStub(st(), STUB))).toEqual(PRIVATE);
     stubWith({ _temporary: true, _visibility: "summary" });
-    expect(teamFields(createOptionsFromStub(st(), STUB))).toEqual({ private: true, team: undefined, team_visibility: undefined });
+    expect(teamFields(createOptionsFromStub(st(), STUB))).toEqual(PRIVATE);
     stubWith({ _temporary: true, _visibility: "full" });
-    expect(teamFields(createOptionsFromStub(st(), STUB))).toEqual({ private: true, team: undefined, team_visibility: undefined });
+    expect(teamFields(createOptionsFromStub(st(), STUB))).toEqual(PRIVATE);
     stubWith({ _temporary: true, _team: "team" });
-    expect(teamFields(createOptionsFromStub(st(), STUB))).toEqual({ private: true, team: undefined, team_visibility: undefined });
+    expect(teamFields(createOptionsFromStub(st(), STUB))).toEqual(PRIVATE);
+  });
+
+  it("a create re-issued from a stub that only carries the intent (the phone's sheet, a first create that did not answer) stays private in a team-shared folder", () => {
+    for (const picks of [{}, { _visibility: "summary" }, { _visibility: "full" }, { _team: "team" }, { _team: "team", _visibility: "full" }]) {
+      stubWith({ _postCreateTemporary: true, ...picks });
+      expect(teamFields(createOptionsFromStub(st(), STUB))).toEqual(PRIVATE);
+    }
   });
 
   it("leaves an ordinary stub's picks as they were", () => {
@@ -273,6 +284,16 @@ describe("a temporary stub's create", () => {
     expect(teamFields(createOptionsFromStub(st(), STUB))).toEqual({ private: undefined, team: undefined, team_visibility: "summary" });
     stubWith({ _team: "team" });
     expect(teamFields(createOptionsFromStub(st(), STUB))).toEqual({ private: undefined, team: true, team_visibility: undefined });
+  });
+
+  it("the switch reads on from either mark, and turning it off takes both away", () => {
+    expect(isTemporaryStub({ _temporary: true })).toBe(true);
+    expect(isTemporaryStub({ _postCreateTemporary: true })).toBe(true);
+    expect(isTemporaryStub({})).toBe(false);
+    expect(isTemporaryStub(undefined)).toBe(false);
+    stubWith({ _temporary: true, _postCreateTemporary: true });
+    st().setStubTemporary(STUB, false);
+    expect(isTemporaryStub(st().sessions[STUB] as any)).toBe(false);
   });
 
   it("a hosted agent's create ignores a Temporary flag left on the stub, and marks nothing", async () => {
@@ -287,5 +308,48 @@ describe("a temporary stub's create", () => {
     await tick();
     expect(created).toHaveLength(1);
     expect(marked).toEqual([]);
+  });
+
+  it("the composer's create marks the new session once it has an id, for the switch and for an intent left by an earlier create", async () => {
+    for (const fields of [{ _temporary: true }, { _postCreateTemporary: true }]) {
+      const created: any[] = [];
+      const marked: string[] = [];
+      stubWith(fields);
+      useInboxStore.setState({
+        createSession: async (o: any) => { created.push(o); return ID; },
+        markTemporary: async (id: string) => { marked.push(id); },
+      } as any);
+      await st().createSessionFromStub(STUB);
+      await later();
+      expect(created).toHaveLength(1);
+      expect(created[0]).toMatchObject({ private: true });
+      expect(marked).toEqual([ID]);
+    }
+  });
+});
+
+describe("the Temporary intent on a session row", () => {
+  const owner = {};
+  let calls: Array<{ action: string; args: any[] }>;
+  beforeEach(() => {
+    calls = [];
+    useInboxStore.setState({ temporarySessions: {}, pending: {}, sessions: {}, conversations: {} } as any);
+    st()._setDispatch(async (action: string, args: any[]) => { calls.push({ action, args }); return null; }, { owner });
+  });
+  afterEach(() => { st()._clearDispatch(owner); setTemporaryMarkFailureReporter(() => {}); });
+
+  it("is picked up after a reload: a row that already has its real id and still holds the intent is marked", async () => {
+    useInboxStore.setState({ sessions: { [ID]: { _id: ID, _postCreateTemporary: true } } } as any);
+    st().resumePostCreateSessionIntents();
+    await later();
+    expect(calls.filter((c) => c.action === "markTemporary")).toEqual([{ action: "markTemporary", args: [ID] }]);
+    expect((st().sessions[ID] as any)._postCreateTemporary).toBeUndefined();
+  });
+
+  it("survives the server's own push of the row, which never carries it", () => {
+    useInboxStore.setState({ sessions: { [ID]: { _id: ID, session_id: ID, title: "One-off", _postCreateTemporary: true } } } as any);
+    st().syncTable("sessions", [{ _id: ID, session_id: ID, title: "One-off question", updated_at: 5 }] as any);
+    expect((st().sessions[ID] as any).title).toBe("One-off question");
+    expect((st().sessions[ID] as any)._postCreateTemporary).toBe(true);
   });
 });
