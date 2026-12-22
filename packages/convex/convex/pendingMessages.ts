@@ -55,7 +55,7 @@ import { cancelRows, claimView, isUnconfirmedRow, SEND_HISTORY_READ_LIMIT, sendR
 import { byQueueOrder, headOfEachQueue, isControlMessage, isWaitingInQueue, queueAtBefore } from "./lib/sessionQueue";
 export { headOfEachQueue, isControlMessage };
 import { formatJointMessage, jointPartsOf } from "@codecast/shared/contracts/jointMessage";
-import { composerSendContent, jointTurnVouched, pendingAuthors, publicTranscriptOf, SYSTEM_SENDER } from "./sendAttribution";
+import { composerSendContent, jointTurnBody, pendingAuthors, publicTranscriptOf, SYSTEM_SENDER } from "./sendAttribution";
 import { isBriefOf, withTaskBrief } from "./lib/taskBrief";
 import { quotesWaiting, stampQuotesSent } from "./quoteDrafts";
 
@@ -1140,7 +1140,7 @@ export async function performSessionSend(
     content: args.raw
       ? body
       : args.direct
-      ? (await jointTurnVouched(ctx, target._id, senderName, body) ? body : formatUserMessage(senderName ?? "a teammate", body))
+      ? ((await jointTurnBody(ctx, target._id, senderUser, body)) ?? formatUserMessage(senderName ?? "a teammate", body))
       : formatSessionMessage(fromShortId, body, { name: fromName, intent: args.intent }),
     image_storage_ids: args.image_storage_ids?.length ? args.image_storage_ids : undefined,
     client_id: args.client_id,
