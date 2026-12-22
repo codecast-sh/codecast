@@ -272,8 +272,15 @@ export const listRecentlyExpired = query({
 export const temporaryTombstones = query({
   args: { cursor: v.optional(v.string()), limit: v.optional(v.number()), api_token: v.optional(v.string()) },
   handler: async (ctx, args) => {
-    // The daemon has no web session: it reads this with its api token, like every other query it makes.
-    const userId = (await getAuthUserId(ctx)) ?? (args.api_token ? (await verifyApiToken(ctx, args.api_token))?.userId ?? null : null);
+    // The daemon has no web session: it reads this with its api token, like every other query it makes. A token that was given and
+    // does not verify (revoked, wrong device) is an error and not an empty list: the daemon prunes what a complete list lacks.
+    // A plain call with no token and no session still answers empty, as every web caller expects.
+    let userId: Id<"users"> | null;
+    if (args.api_token) {
+      const auth = await verifyApiToken(ctx, args.api_token);
+      if (!auth) throw new Error("the api token is not valid");
+      userId = auth.userId;
+    } else userId = await getAuthUserId(ctx);
     const none = { expired: [] as { session_id: string; delete_at?: number }[], deleted: [] as { session_id: string; deleted_at: number; agent_type?: string; expired_at?: number }[], next: null as string | null };
     if (!userId) return none;
     const numItems = Math.max(1, Math.min(args.limit ?? TOMBSTONE_PAGE, TOMBSTONE_PAGE));
