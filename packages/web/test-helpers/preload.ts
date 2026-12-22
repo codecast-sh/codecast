@@ -8,8 +8,14 @@
 // replace, and the next file to link DocumentDetailLayout died on it. Stubbing
 // the hook here keeps the editor loadable everywhere; nothing under bun test
 // can exercise the real sync, so nothing loses coverage.
-import { mock } from "bun:test";
+import { mock, setDefaultTimeout } from "bun:test";
 import { dirname, join } from "node:path";
+
+// A mount test loads the app's modules inside its first test, and on a busy host with a cold disk that alone passes
+// bun's 5 s limit (20 s seen, ct-116973). The test is then torn down mid-body and reports "document is not defined".
+// bunfig.toml has no such setting. Under --parallel (CI) and for a file run alone this reaches every file; in one
+// serial run of many files bun applies it to the first only.
+setDefaultTimeout(60_000);
 
 // The auth principal tracker (lib/authPrincipal) captures `localStorage` once,
 // when the store first loads. Bun has none, so a file that loads the store
