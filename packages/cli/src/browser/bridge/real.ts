@@ -33,7 +33,7 @@ import { bridgeBrowser, launchRealChrome, realChromeRunning, settlePairingPage, 
 import { realChromePid } from "../localChrome.js";
 import { BRIDGE_STORE_URL } from "./protocol.js";
 import { isRemoteDevice } from "../../remote/device.js";
-import { lastLinkedLaptop, probeLaptopLink, readLaptopLink, readLaptopLinkClosed, revokedVerdict, switchNotice, type LinkVerdict } from "./laptopLink.js";
+import { lastLinkedLaptop, ownUserId, pickLaptopLink, readLaptopLinks, probeLaptopLink, readLaptopLink, readLaptopLinkClosed, revokedVerdict, switchNotice, type LinkVerdict } from "./laptopLink.js";
 
 const cloneScope = new AsyncLocalStorage<boolean>();
 
@@ -138,6 +138,9 @@ export function extensionPaired(): boolean {
 /** The laptop's bridge, proven this invocation, when this host reaches it with the extension on it. */
 let laptopBridge: (ProvenBridge & { laptop: string }) | null = null;
 let hostBrowserVerdict: LinkVerdict | null = null;
+let selectedDevice: string | undefined;
+// A subscription runs in another process, possibly after a different laptop links.
+export const browserDestination = () => selectedDevice;
 
 /**
  * Decide, once per invocation, which Chrome a cloud host's commands drive:
@@ -146,9 +149,26 @@ let hostBrowserVerdict: LinkVerdict | null = null;
  * choice changed since the last command here. A no-op off a remote device,
  * and on one with no link file or its own paired extension.
  */
-export async function selectHostBrowser(note: (line: string) => void = (l) => console.error(fmt.muted(l))): Promise<LinkVerdict | null> {
+export async function selectHostBrowser(note: (line: string) => void = (l) => console.error(fmt.muted(l)), on?: string): Promise<LinkVerdict | null> {
   laptopBridge = null;
+  selectedDevice = undefined;
   hostBrowserVerdict = null;
+  if (on !== undefined) {
+    if (!hostHasNoHumanChrome()) throw new Error("--on requires a cloud host with a managed browser");
+    if (on === "host") {
+      selectedDevice = on;
+      return null;
+    }
+    if (!on.trim()) throw new Error("--on requires host, laptop, a laptop name or a device id");
+    const picked = pickLaptopLink(readLaptopLinks(browserHome(), ownUserId()), on);
+    if ("error" in picked) throw new Error(picked.error);
+    const verdict = await probeLaptopLink(picked.link);
+    if (verdict.mode !== "laptop") throw new Error(verdict.reason);
+    selectedDevice = picked.link.device || picked.link.laptop;
+    laptopBridge = { ...verdict.bridge, laptop: verdict.laptop };
+    hostBrowserVerdict = verdict;
+    return verdict;
+  }
   if (!isRemoteDevice() || humanExtensionPaired()) return null;
   const link = readLaptopLink();
   // The link's own connection removes the file when it ends, so a laptop
@@ -281,6 +301,7 @@ export function hostHasNoHumanChrome(): boolean {
 export function stickyTarget(sessionKey: string | null, opts: { settle?: boolean } = {}): StickyMode {
   if (isAdvancedClone()) return "clone";
   if (hostOwnsBrowser()) return hostChromeLive ? "real" : "clone";
+  if (selectedDevice) return "real";
   if (explicitTarget(sessionKey) === "pane") return "pane";
   if (opts.settle) setStickyTarget(sessionKey, "real");
   return "real";
@@ -305,7 +326,7 @@ export function isRealMode(opts: TargetFlags, sessionKey: string | null): boolea
  * one verb, the same way it overrides everything else.
  */
 export function isPaneMode(opts: TargetFlags, sessionKey: string | null): boolean {
-  if (opts.real || opts.clone || isAdvancedClone() || hostOwnsBrowser()) return false;
+  if (opts.real || opts.clone || isAdvancedClone() || hostOwnsBrowser() || selectedDevice) return false;
   return opts.pane === true || explicitTarget(sessionKey) === "pane";
 }
 
