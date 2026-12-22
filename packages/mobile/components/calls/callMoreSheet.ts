@@ -82,7 +82,7 @@ export function useAddPeople(call: CallSnapshot): () => void {
     showActionSheet(
       "Ring into this call",
       members.map((m) => ({
-        label: m.name ?? m.email ?? "Teammate",
+        label: m.name ?? m.display_name ?? m.email ?? "Teammate",
         icon: "phone-call" as const,
         onPress: () => {
           void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
