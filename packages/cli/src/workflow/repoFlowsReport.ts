@@ -35,7 +35,7 @@ export function repoFlowsReport(root: string, remote: string | null, facts = saf
     if (flowGraphAttr(src, "draft")) continue;
     let snap: ReturnType<typeof flowSnapshot>;
     // A graph that does not parse has nothing to draw.
-    try { snap = flowSnapshot(f.replace(/\.cast$/, ""), src, "repo", file, facts); } catch { continue; }
+    try { snap = flowSnapshot(f.replace(/\.cast$/, ""), src, "repo", file, facts, { words: true }); } catch { continue; }
     if (!snap.nodes.length) continue;
     flows.push({ slug: snap.slug, name: snap.name, kind: snap.kind, label: snap.label, description: snap.description, takes: snap.takes, nodes: snap.nodes as RepoFlow["nodes"], edges: snap.edges });
   }

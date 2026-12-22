@@ -1,0 +1,13 @@
+digraph drive {
+  graph [kind="segment", label="Drive", description="One session pushes, has the change judged and lands it", takes="task,branch"]
+  start [shape=Mdiamond]
+  drive [label="Drive the landing", backend=session, agent=claude, timeout=172800, prompt="You drive $task_id to main. You own the landing until main holds it.\n\n## How a round goes\n\nPush the change, then have it judged three ways at once.\n\n## Waiting\n\nLong waits run in the background.\n\n`land` is the only way main moves."]
+  presenter [subagent_of="drive", label="Posts the card a person answers", prompt="Ask Ship, Revise or Drop."]
+  merged  [shape=Msquare, label="Merged"]
+  dropped [shape=Msquare, label="Not merged: dropped", stop="dropped"]
+  stopped [shape=Msquare, label="Not merged", machine=true, stop="stopped"]
+  start -> drive
+  drive -> merged  [condition="drive.json.outcome = merged", label="merged"]
+  drive -> dropped [condition="drive.json.outcome = dropped", label="dropped"]
+  drive -> stopped
+}
