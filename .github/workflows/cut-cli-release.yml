@@ -70,7 +70,10 @@ jobs:
     # A dispatch from any other branch builds that branch's commit; only a dry
     # run may do that, so a branch never signs and stages release binaries.
     if: github.ref == 'refs/heads/main' || inputs.dry_run
-    runs-on: macos-15
+    # Intel on purpose. GitHub's arm64 Macs ran short on Dec 22 2026: 15 of 27 of this repository's macos-15 jobs after
+    # 11:50Z never got one, while an Intel Mac started in 3 seconds. Either host builds both darwin binaries; the
+    # checks that run one use the host's own (HOST_ARTIFACT), and codecast's signing Mac runs the arm64 one.
+    runs-on: macos-15-intel
     timeout-minutes: 90
     steps:
       # The commit main pointed at when the cut was dispatched, not main when a
@@ -263,10 +266,13 @@ jobs:
             grep -q "^Authority=$CODECAST_SIGN_IDENTITY$" <<<"$info"
             echo "$artifact: signed by $CODECAST_SIGN_IDENTITY"
           done
-          chmod +x codecast-darwin-arm64
-          actual=$(./codecast-darwin-arm64 --version | tr -d '[:space:]')
+          # The one this Mac can run: an Intel Mac cannot run arm64.
+          host_artifact="codecast-darwin-$(uname -m | sed 's/x86_64/x64/')"
+          echo "HOST_ARTIFACT=$host_artifact" >> "$GITHUB_ENV"
+          chmod +x "$host_artifact"
+          actual=$("./$host_artifact" --version | tr -d '[:space:]')
           if [[ "$actual" != "$RELEASE_VERSION" ]]; then
-            echo "::error::darwin-arm64 reports version $actual, expected $RELEASE_VERSION"
+            echo "::error::$host_artifact reports version $actual, expected $RELEASE_VERSION"
             exit 1
           fi
 
@@ -275,7 +281,7 @@ jobs:
         run: |
           set -euo pipefail
           cd packages/cli
-          bun scripts/verify-no-autoload.ts ../web/binaries/codecast-darwin-arm64
+          bun scripts/verify-no-autoload.ts "../web/binaries/$HOST_ARTIFACT"
 
       - name: Verify the embedded cast computer helper
         # build-binaries.sh already built, signed and verified the helper; this
@@ -351,7 +357,7 @@ jobs:
           APPLESCRIPT
           approval_pid=$!
           trap 'kill -KILL "$approval_pid" 2>/dev/null || true; cat "$RUNNER_TEMP/browser-approval.log"' EXIT
-          bun scripts/test-browser-branding.ts ../web/binaries/codecast-darwin-arm64
+          bun scripts/test-browser-branding.ts "../web/binaries/$HOST_ARTIFACT"
 
       - name: Collect browser launch diagnostics
         if: failure()
