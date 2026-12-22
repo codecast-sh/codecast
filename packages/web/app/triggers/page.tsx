@@ -54,7 +54,7 @@ import { PageFrame, PageHeader } from "../../components/ui/page-header";
 import { TriggersLegacyHeader } from "./TriggersLegacyHeader";
 import { useMountEffect } from "../../hooks/useMountEffect";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
-import { triggerClientOf } from "@codecast/shared/contracts/triggerAgent";
+import { triggerClientOf, triggerPinLabel } from "@codecast/shared/contracts/triggerAgent";
 import { FeatureUpsell } from "../../components/agentFeatures/FeatureUpsell";
 import { Button } from "../../components/ui/button";
 import { SwitchReview } from "../../components/consequential/ConsequentialSwitch";
@@ -210,6 +210,8 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
   // hosted conversation. It takes no agent or project and runs on a schedule
   // only (webCreate starts its home conversation).
   const hostedRoutine = (editTask ?? seedTask)?.hosted_home === true;
+  // Only a claude run takes a pin: a copy moved to another agent starts unpinned, and says so by showing none.
+  const copiedPin = !isEdit && agent === "claude" && !hostedRoutine && seedTask && triggerPinLabel(seedTask) ? triggerPinLabel(seedTask) : undefined;
   // A mail example only once mail is connected (lane.ts firstAsks' rule).
   const mailAbilities = useLaneMailAbilities();
 
@@ -273,7 +275,8 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
         if (!isTriggerEditable((row ?? editTask).status)) { toast.error("Can't edit — it may be running or finished"); return; }
         gestureToast("Saved", () => state.editTrigger(editTask._id, args));
       } else {
-        await create(args);
+        // A copy of a pinned trigger keeps its pin, which the server reads off the original: this client names none.
+        await create(copiedPin ? { ...args, copy_pins_from: seedTask._id } : args);
         toast.success(kind === "now" ? "Queued, runs within a minute" : "Trigger set");
       }
       onClose();
@@ -395,6 +398,7 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
             ]}
           />
           {readOnlyBox}
+          {copiedPin && <span className="text-meta text-sol-text-dim font-mono">{copiedPin}</span>}
         </FormRow>
       )}
       {!hostedRoutine && (

@@ -1992,8 +1992,10 @@ export const webCreate = mutation({
     project_path: v.optional(v.string()),
     max_runtime_ms: v.optional(v.number()),
     precheck: v.optional(v.string()),
+    // A copy of a trigger takes its pins from the original, never from the client: the web names no account.
+    copy_pins_from: v.optional(v.id("agent_tasks")),
   },
-  handler: async (ctx, args) => {
+  handler: async (ctx, { copy_pins_from, ...args }) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Unauthorized");
     const title = args.title?.trim() || args.prompt.slice(0, 60);
@@ -2010,8 +2012,10 @@ export const webCreate = mutation({
         originating_conversation_id: home.conversation_id,
       });
     }
-    refuseTaskAgent(args);
-    return await insertTask(ctx, userId, { ...args, title });
+    const original = copy_pins_from ? await ctx.db.get(copy_pins_from) : null;
+    const copy = { ...args, ...(original && String(original.user_id) === String(userId) ? pinsOf(original) : {}) };
+    refuseTaskAgent(copy);
+    return await insertTask(ctx, userId, { ...copy, title });
   },
 });
 

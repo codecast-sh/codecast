@@ -1,7 +1,7 @@
 // A trigger's agent and account pins: any local client, an optional saved account or provider profile, and the
 // refusals that keep a pin from ever meaning anything but who pays (contracts/triggerAgent).
 import { describe, expect, test } from "bun:test";
-import { claimTask, createTask, updateTask } from "./agentTasks";
+import { claimTask, createTask, updateTask, webCreate } from "./agentTasks";
 import { hashToken } from "./apiTokens";
 import { makeFakeDb } from "./testDb";
 
@@ -185,5 +185,26 @@ describe("a pin on a trigger that runs inside a session", () => {
     // Dropping the pin while binding it is one edit that leaves nothing stored and ignored.
     await (updateTask as any)._handler(ctx, { api_token: "me-token", task_id: "agent_tasks_pinned", originating_conversation_id: "conversations_home", cc_account: "" });
     expect(tables.agent_tasks[1].cc_account).toBeUndefined();
+  });
+});
+
+describe("a copy made on the web", () => {
+  const as = (ctx: any, userId: string) => ({ ...ctx, auth: { getUserIdentity: async () => ({ subject: `${userId}|sess`, tokenIdentifier: "x" }) } });
+  const copy = (ctx: any, extra: Record<string, unknown> = {}) =>
+    (webCreate as any)._handler(as(ctx, ME), { prompt: "review", schedule_type: "once", run_at: Date.now() + 60_000, agent_type: "claude", ...extra });
+
+  test("takes the pin from the original it is a copy of", async () => {
+    const { ctx, tables } = await seed([scheduled({ cc_account: "work" }), scheduled({ _id: "agent_tasks_prof", short_id: "tr-2", claude_profile: "claude-go" })]);
+    await copy(ctx, { copy_pins_from: "agent_tasks_check" });
+    await copy(ctx, { copy_pins_from: "agent_tasks_prof" });
+    expect(tables.agent_tasks.slice(2).map((t) => [t.cc_account, t.claude_profile])).toEqual([["work", undefined], [undefined, "claude-go"]]);
+  });
+
+  test("never takes one from somebody else's trigger, and a copy on another agent is refused with the pin it would carry", async () => {
+    const { ctx, tables } = await seed([scheduled({ cc_account: "work", user_id: "users_other" })]);
+    await copy(ctx, { copy_pins_from: "agent_tasks_check" });
+    expect(tables.agent_tasks[1].cc_account).toBeUndefined();
+    const mine = await seed([scheduled({ cc_account: "work" })]);
+    await expect(copy(mine.ctx, { copy_pins_from: "agent_tasks_check", agent_type: "codex" })).rejects.toThrow(/codex runs take no Claude account/);
   });
 });
