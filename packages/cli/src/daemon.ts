@@ -7782,6 +7782,7 @@ async function executeRemoteCommand(
         // Before the old backend is torn down or a worktree made, so a refused start leaves both as they were.
         if ((error = await refuseMissingAgent(agentType, "start_session", conversationId))) break;
         const accountProblem = startAccountProblem(parsed);
+        if (conversationId) (await import("./accountStartHold.js")).recordAccountStart(conversationId, accountProblem ? String(parsed.cc_account) : null);
         if (accountProblem) {
           error = `Not started: ${accountProblem}`;
           log(`[REMOTE] start_session refused: ${accountProblem}`);
@@ -27810,6 +27811,7 @@ async function launchBlankAgentPane(opts: {
   if (raced) return { entry: raced, started: false };
 
   await tmuxExec(["new-session", "-d", ...TMUX_SIZE_ARGS, "-s", tmuxSession, "-c", cwd], { timeout: 5000 });
+  (await import("./accountStartHold.js")).recordAccountStart(conversationId, null);
   // Tagged so findLiveTmuxForConversation and warm restarts find it; an
   // untagged pane is orphaned and a later fresh start spawns a duplicate.
   await setTmuxSessionOption(tmuxSession, "@codecast_conversation_id", conversationId).catch(() => {});
@@ -27857,6 +27859,13 @@ async function startFreshSessionForDelivery(
       `Reusing live tmux ${reusable.tmuxSession} for conv=${conversationId.slice(0, 12)} instead of starting fresh`,
     );
     return reusable;
+  }
+
+  // Its start was refused for an account not signed in here; started now it would run on the default login.
+  const accountHold = (await import("./accountStartHold.js")).accountStartHold(conversationId);
+  if (accountHold) {
+    syncServiceRef?.setSessionError(conversationId, `Not started: ${accountHold}`).catch(() => {});
+    throw new BlankStartHoldError("claude", accountHold);
   }
 
   const config = readConfig();
