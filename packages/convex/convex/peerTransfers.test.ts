@@ -154,10 +154,10 @@ describe("getConversationWithMeta", () => {
   });
 
   test("conversationForAccess drops the transfer row for team access and keeps it for the owner", () => {
-    const conversation = { _id: "c", title: "x", peer_transfer: { phase: "failed", reason: "100.64.0.7" } };
-    expect(conversationForAccess(conversation, "owner").peer_transfer).toEqual(conversation.peer_transfer);
-    expect(conversationForAccess(conversation, "team")).toEqual({ _id: "c", title: "x" } as any);
-    expect((conversationForAccess(conversation, "shared") as any).peer_transfer).toBeUndefined();
+    const conversation = { _id: "c", title: "x", user_id: "u1", peer_transfer: { phase: "failed", reason: "100.64.0.7" } };
+    expect(conversationForAccess(conversation, "owner", "u1").peer_transfer).toEqual(conversation.peer_transfer);
+    expect(conversationForAccess(conversation, "team", "u2")).toEqual({ _id: "c", title: "x", user_id: "u1" } as any);
+    expect((conversationForAccess(conversation, "shared", null) as any).peer_transfer).toBeUndefined();
   });
 
   test("sends a finished transfer as null, so a merging client drops the row", async () => {
