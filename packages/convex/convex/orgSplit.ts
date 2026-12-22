@@ -16,7 +16,7 @@ import { performCreateRole, performProvisionRole, performRetireRole, resolveScop
 import { beginAreaHandoff, type AreaMove } from "./orgHandoff";
 import { EMPTY_SCOPE } from "./lib/orgScope";
 import { roleCharterOf } from "./lib/roleCharter";
-import { carriedModel } from "./lib/launchModel";
+import { carriedModel } from "./lib/startQueue";
 
 export type SplitHalf = { name: string; handle: string; avatar?: string; refs: string[] };
 export type SplitArgs = {

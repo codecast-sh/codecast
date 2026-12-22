@@ -57,7 +57,7 @@ import { standingReportsToFields } from "./lib/standingSeat";
 import { stampSeatOwners } from "./sessionOwners";
 import { doorArgs, sharedOwnersReads, withOwnersAudit } from "./lib/ownersAudit";
 import { enqueueKillAndResume, resolveRestartTarget } from "./conversations";
-import { carriedModel } from "./lib/launchModel";
+import { carriedModel } from "./lib/startQueue";
 import { performSetThreadState } from "./lib/threadStateWrite";
 import { performReparentSessionToDevice } from "./devices";
 import { ACTIVE_AGENT_STATUSES, isBootstrapPrompt, normalizeThreadState, parseThreadStateStatus } from "@codecast/shared/contracts";
