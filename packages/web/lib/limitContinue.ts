@@ -59,6 +59,18 @@ export function otherModelFor(family: string): { key: string; label: string } {
 }
 
 /**
+ * What a switch of the blocked sessions did, for its toast. A session on a
+ * provider profile restarts with the others and stays on its profile, so it is
+ * never counted among the ones that continue on the account.
+ */
+export function switchedLine(account: string, res: { conversations: number; on_profile?: number }): string {
+  const kept = res.on_profile ?? 0;
+  const moved = res.conversations - kept;
+  return `Switching to ${account} — ${moved} blocked session${moved === 1 ? "" : "s"} will continue on it` +
+    (kept > 0 ? `, ${kept} on a provider profile will continue on ${kept === 1 ? "that profile" : "their profiles"}` : "");
+}
+
+/**
  * Continue a session parked on one model's limit on another model: the way on
  * when no other account has room on the spent model (limitContinueTarget with
  * its family finds none). The parked agent sits idle at its prompt, so /model

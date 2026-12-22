@@ -1,9 +1,13 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, setDefaultTimeout } from "bun:test";
 import { SyncService } from "./syncService.js";
 import { PinUnavailableError, blankLaunchPin, launchAccountOf, pinByOf, rememberFixedPin, resumePinOf, sdkResumeAccount, sdkStartAccount } from "./profileShared.js";
 import { blankLaunchAccount, buildClaudeResumeCommand, setSyncServiceForTests } from "./daemon.js";
 import { type IsolatedCodecastDir, isolateCodecastDir } from "./test-helpers/codecastDir.js";
+import { loadScaledMs } from "./test-helpers/machineLoad.js";
 import { claudeProfileDirsPersisted } from "./claudeConfigDirs.js";
+
+// The resume tests read the real daemon's launch path, which takes seconds on a busy machine.
+setDefaultTimeout(loadScaledMs(20_000));
 
 // A resumed run keeps the pin it was started under. The server's answer for a parked row (pinForResume) can fail, and
 // the raw row (getProjectInfo) is read then: it must carry the same flag, or the trigger's pin is taken for a person's,

@@ -58,13 +58,14 @@ test("a new trigger shows none, and an edit shows the pin it carries with the co
 });
 
 // The server takes the pin off the original the copy names: the form sends that name, and only while the copy shows a pin.
-async function submitted(props: Record<string, unknown>, switchToCodex = false) {
+async function submitted(props: Record<string, unknown>, switchToCodex = false, removePin = false) {
   const sent: any[] = [];
   const real = convex.mutation.bind(convex);
   (convex as any).mutation = async (_ref: unknown, args: any) => { sent.push(args); return { task_id: "new", short_id: "tr-9" }; };
   try {
     const f = await mount(props);
     if (switchToCodex) await act(async () => ([...f.host.querySelectorAll("button")].find((b) => b.textContent?.trim() === "codex") as HTMLButtonElement).click());
+    if (removePin) await act(async () => (f.host.querySelector('button[aria-label="Remove the pin"]') as HTMLButtonElement).click());
     await act(async () => ([...f.host.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Set trigger") as HTMLButtonElement).click());
     const confirm = [...document.body.querySelectorAll("button")].find((b) => /^(Set trigger|Confirm|Start|Arm)/.test(b.textContent?.trim() ?? "") && !f.host.contains(b));
     await act(async () => (confirm as HTMLButtonElement).click());
@@ -79,4 +80,10 @@ test("a copy of my pinned trigger names the original so the server copies its pi
   expect((await submitted({ seedTask: pinned }))[0]).toMatchObject({ copy_pins_from: "tr1", agent_type: "claude" });
   expect((await submitted({ seedTask: pinned }, true))[0].copy_pins_from).toBeUndefined();
   expect((await submitted({ seedTask: { ...pinned, user_id: "users_other", cc_account: undefined, pinned: true } }))[0].copy_pins_from).toBeUndefined();
+});
+
+test("a copy whose pin the person took off carries no account: the pin decides who pays", async () => {
+  const sent = (await submitted({ seedTask: pinned }, false, true))[0];
+  expect(sent).toMatchObject({ agent_type: "claude" });
+  expect([sent.copy_pins_from, sent.cc_account, sent.claude_profile]).toEqual([undefined, undefined, undefined]);
 });

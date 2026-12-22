@@ -75,6 +75,7 @@ import { toastWriteError } from "../lib/dispatchBinding";
 import { animatedCloseSessions, animatedHideSessions, fileSessionsAsRest } from "../store/undoActions";
 
 import { soundKill } from "../lib/sounds";
+import { switchedLine } from "../lib/limitContinue";
 import { latestSessionCommand, requestAccountSwitchCommand, switchPending } from "../lib/sessionCommands";
 import { ShortcutTooltip } from "./KeyboardShortcutsHelp";
 import { X, ChevronsRight, ChevronRight, ChevronDown, Star, Workflow, Play, Pause, Settings2, ArrowUpRight, Zap, Copy, ArrowUp, ArrowDown, Globe } from "lucide-react";
@@ -653,7 +654,7 @@ function BlockedSessionsBanner({
       const dismissed = (res as { dismissed_subagents?: number }).dismissed_subagents ?? 0;
       toast.success(
         (targetLabel
-          ? `Switching to ${targetLabel} — ${res.conversations} blocked session${res.conversations === 1 ? "" : "s"} will continue on it`
+          ? switchedLine(targetLabel, res)
           : `Queued "continue" to ${res.conversations} blocked session${res.conversations === 1 ? "" : "s"} on the current account` +
             (restarted > 0 ? ` (${restarted} restarted first)` : "")) +
           (res.unreachable > 0 ? ` (${res.unreachable} unreachable: daemon offline)` : "") +
