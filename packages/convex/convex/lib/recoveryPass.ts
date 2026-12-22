@@ -7,7 +7,9 @@
 // anything else, so a covered check commits on one small read. Only passes
 // write it, never the message or heartbeat paths, whose writes would contend.
 import type { Doc, Id } from "../_generated/dataModel";
-import { blockedAt } from "../ccAccountsShared";
+import { blockedAt, earliestUsageResetAt } from "../ccAccountsShared";
+import { isUsageExhausted, type CcUsage } from "@codecast/shared/contracts";
+import { hasModelRoom } from "./modelRoom";
 
 /** How long after a check came due a pass must start to answer for it: long
  *  enough that the write which booked the check has committed. */
@@ -42,24 +44,50 @@ export async function readRecoveryPass(
     .first();
 }
 
-type Park = Pick<Doc<"conversations">, "_id" | "pending_api_error_at" | "updated_at">;
+type Park = Doc<"conversations">;
+type Account = { email?: string; usage?: CcUsage | null };
+type Turn = NonNullable<Doc<"recovery_passes">["turns"]>[number];
 
-// A meter refresh says nothing about whether a restart landed. Only a newer
-// park on the same conversation makes it eligible again.
-export function untriedIn(pass: Doc<"recovery_passes"> | null) {
-  const turns = new Map(pass?.turns?.map((t) => [t.id, t.at]));
-  return (c: Park) => (turns.get(c._id) ?? -1) < blockedAt(c);
-}
-
-// Keep only this incident's rows, bounded by the blocked conversation scan.
-export async function recordTurns(
-  ctx: { db: any }, pass: Doc<"recovery_passes"> | null, sent: Park[], blocked: Park[], now: number,
-) {
-  if (!pass || !sent.length) return;
-  const stopped = new Set(blocked.map((c) => c._id));
-  const turns = new Map(pass.turns?.filter((t) => stopped.has(t.id)).map((t) => [t.id, t.at]));
-  for (const c of sent) turns.set(c._id, now);
-  await ctx.db.patch(pass._id, { turns: Array.from(turns, ([id, at]) => ({ id, at })) });
+// An independent check can retry a skipped send. The follow-ups it books
+// share a start time so a row that cannot move yields to the next batch.
+// A queued command needs stronger evidence, even after its TTL has elapsed.
+export function recoveryTurns(pass: Doc<"recovery_passes"> | null, now: number, claude?: Account, codex?: Account) {
+  const turns = new Map(pass?.turns?.map((t) => [t.id, t]));
+  const accountFor = (c: Park) => c.agent_type === "codex" ? codex : claude;
+  const eligible = (c: Park, started?: number) => {
+    const t = turns.get(c._id);
+    if (!t || t.at < blockedAt(c)) return true;
+    if (t.reset_at && t.reset_at <= now) return true;
+    if (started !== undefined && t.at >= started) return false;
+    if (t.skipped) return true;
+    const active = accountFor(c);
+    if (t.account && active?.email && t.account !== active.email) return true;
+    return c.agent_type !== "codex" && isUsageExhausted(active?.usage, now);
+  };
+  // A staged release checks only whether this probe already sent the row.
+  const waiting = (c: Park, since: number) => (turns.get(c._id)?.at ?? -1) < since || blockedAt(c) > since;
+  const recoveredModel = (c: Park, family: string) => {
+    const t = turns.get(c._id);
+    return !!t?.reset_at && t.at >= blockedAt(c) && t.reset_at <= now &&
+      (!c.cc_account || c.cc_account_auto) && hasModelRoom(claude?.usage, family, now);
+  };
+  async function record(ctx: { db: any }, blocked: Park[], considered: Park[], sentIds: Park["_id"][], target?: Account) {
+    if (!pass || !considered.length) return;
+    const stopped = new Set(blocked.map((c) => c._id));
+    const sent = new Set(sentIds);
+    for (const id of turns.keys()) if (!stopped.has(id)) turns.delete(id);
+    for (const c of considered) {
+      const account = target ?? accountFor(c);
+      const turn: Turn = {
+        id: c._id, at: now, account: account?.email,
+        reset_at: account && earliestUsageResetAt([account], now),
+      };
+      if (!sent.has(c._id)) turn.skipped = true;
+      turns.set(c._id, turn);
+    }
+    await ctx.db.patch(pass._id, { turns: [...turns.values()] });
+  }
+  return { eligible, waiting, recoveredModel, record };
 }
 
 /**

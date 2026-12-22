@@ -74,7 +74,7 @@ import { PoolReads, poolUsageOverlay } from "./accountPool";
 import { deliverSessionNotificationToParties } from "./lib/sessionNotify";
 import { canOwnerOrTeamAccess } from "./privacy";
 import { recoveryFleet } from "./lib/hostRecovery";
-import { capPass, claimRecoveryPass, isPassPark, readRecoveryPass, recordTurns, untriedIn } from "./lib/recoveryPass";
+import { capPass, claimRecoveryPass, isPassPark, readRecoveryPass, recoveryTurns } from "./lib/recoveryPass";
 import { withSafetyBlock, describeDecision, peggedWindowLabel, oauthApprovalCode, fleetModels, DAEMON_COMMAND_TTL_MS, isUsageExhausted, exhaustedLabel, peggedWindow, formatCountdown, standingLabel } from "@codecast/shared/contracts";
 import { spendCapsOf } from "./lib/spendCaps";
 import { runsOnClaudeProfile } from "./sessionLaunch";
@@ -1240,7 +1240,7 @@ async function continueLimitParks(
   ctx: { db: any; scheduler: { runAt: (at: number, fn: any, args: any) => Promise<any> } },
   userId: Id<"users">,
   input: { blocked: Doc<"conversations">[]; online: Doc<"devices">[]; primary: Doc<"devices">; now: number },
-): Promise<{ restarted: number; messaged: number; probe: ReturnType<typeof pickLimitProbe>; throttle_check_at?: number }> {
+): Promise<{ restarted: number; sentIds: Id<"conversations">[]; probe: ReturnType<typeof pickLimitProbe>; throttle_check_at?: number }> {
   const { blocked, online, primary, now } = input;
   const picked = blocked.length > 1 ? pickLimitProbe(blocked, now) : null;
   const probe = picked && { ...picked, staged: blocked.map((c) => c._id) };
@@ -1255,10 +1255,10 @@ async function continueLimitParks(
     now,
     continueClientIds: limitContinueClientIds(sending, bucket),
   });
-  if (!probe) return { restarted: res.restarted, messaged: res.messaged, probe: null };
+  if (!probe) return { restarted: res.restarted, sentIds: res.sentIds, probe: null };
   const at = now + THROTTLE_CONTINUE_SPACING_MS;
   await ctx.scheduler.runAt(at, internal.accountSwitch.throttleContinueCheck, { user_id: userId });
-  return { restarted: res.restarted, messaged: res.messaged, probe, throttle_check_at: at };
+  return { restarted: res.restarted, sentIds: res.sentIds, probe, throttle_check_at: at };
 }
 
 export const throttleContinueCheck = internalMutation({
@@ -1288,13 +1288,16 @@ export const throttleContinueCheck = internalMutation({
       // The rows the person's pass staged: a host's parks are its own pass's.
       const hosts = new Set(online.filter(runsOwnFleet).map((d) => d.device_id));
       const pass = await readRecoveryPass(ctx, args);
-      const untried = untriedIn(pass);
+      const accounts = primary.codex_accounts;
+      const turns = recoveryTurns(pass, now,
+        primary.cc_accounts?.profiles.find((p) => p.email === fleetAccount(primary.cc_accounts, now).email),
+        accounts?.profiles.find((p) => p.email === accounts.active_email));
       // A fresh refusal still stops the release. Only the sessions selected
       // with this probe can receive its paced continues.
       const staged = probe.staged && new Set(probe.staged);
       const step = limitProbeStep(uncapped.filter((c) =>
         onClaudeAccount(c) && isPassPark(c, hosts, undefined) && (!staged || staged.has(c._id) || blockedAt(c) > probe.at) &&
-        (c._id === probe.conversation_id || untried(c))), probe, now);
+        (c._id === probe.conversation_id || turns.waiting(c, probe.at))), probe, now);
       if (step.step === "reparked") {
         // The account is still spent. The account loop reads the new park
         // against the continue it already recorded (continueHasNewEvidence)
@@ -1318,7 +1321,7 @@ export const throttleContinueCheck = internalMutation({
         now,
         continueClientIds: limitContinueClientIds(step.batch, probe.bucket),
       });
-      await recordTurns(ctx, pass, step.batch, uncapped, now);
+      await turns.record(ctx, uncapped, step.batch, res.sentIds);
       if (step.remaining > 0) {
         const at = now + THROTTLE_CONTINUE_SPACING_MS;
         await book(at);
@@ -1747,7 +1750,7 @@ export const autoSwitchCheck = internalMutation({
   // pass of its own and leaves those hosts' Claude parks to it.
   // due_at: when an event-driven check came due; one pass covers every check
   // due before it (claimRecoveryPass).
-  args: { user_id: v.id("users"), device_id: v.optional(v.string()), due_at: v.optional(v.number()) },
+  args: { user_id: v.id("users"), device_id: v.optional(v.string()), due_at: v.optional(v.number()), sweep_at: v.optional(v.number()) },
   handler: async (ctx, args) => {
     const now = Date.now();
     const pass = await claimRecoveryPass(ctx, args, now);
@@ -1768,7 +1771,7 @@ export const autoSwitchCheck = internalMutation({
       }
     }
     // Every re-check this pass books is for the same machine.
-    const again = { user_id: args.user_id, ...(args.device_id ? { device_id: args.device_id } : {}) };
+    const again = { user_id: args.user_id, ...(args.sweep_at !== undefined ? { sweep_at: args.sweep_at } : {}), ...(args.device_id ? { device_id: args.device_id } : {}) };
     const primary = await recoveryFleet(ctx, args.user_id, args.device_id, online, laptop);
     if (!primary) return { acted: "off" };
     // Ask-first: never change the account without the human approving. A
@@ -1800,9 +1803,10 @@ export const autoSwitchCheck = internalMutation({
     if (holdsManualTarget(manualHold) || awaitsManualTarget(manualHold)) return { acted: "stay" };
     const attempts = state.attempts ?? [];
     // Book the next check, unless one is already booked that lands sooner.
-    const bookRecheck = async (at: number) => {
+    const followUp = { ...again, sweep_at: args.sweep_at ?? now };
+    const bookRecheck = async (at: number, check = again) => {
       if (state.next_check_at && state.next_check_at > now && at >= state.next_check_at) return;
-      await ctx.scheduler.runAt(at, internal.accountSwitch.autoSwitchCheck, again);
+      await ctx.scheduler.runAt(at, internal.accountSwitch.autoSwitchCheck, check);
       await ctx.db.patch(primary._id, { cc_auto_switch_state: { ...state, next_check_at: at } });
     };
     const inThisPass = (c: Doc<"conversations">) => isPassPark(c, ownFleetHosts, args.device_id);
@@ -1831,9 +1835,14 @@ export const autoSwitchCheck = internalMutation({
       await bookRecheck(Math.max(now, state.throttle_check_at) + THROTTLE_CONTINUE_SPACING_MS);
       return { acted: "probe_settling" };
     }
-    const { taken, left } = capPass(listed.blocked.filter(actable).filter(untriedIn(pass)), MAX_REVIVE);
-    const recordSent = (rows: Doc<"conversations">[], probe?: { conversation_id: string } | null) =>
-      recordTurns(ctx, pass, probe ? rows.filter((c) => c._id === probe.conversation_id) : rows, listed.blocked, now);
+    const activeEmail = heldFleet.email;
+    const activeProfiles = dropLineHostRefused(heldProfiles, primary, activeEmail);
+    const activeProfile = activeProfiles.find((p) => p.email && p.email === activeEmail);
+    const codex = primary.codex_accounts;
+    const turns = recoveryTurns(pass, now, activeProfile, codex?.profiles.find((p) => p.email === codex.active_email));
+    const { taken, left } = capPass(listed.blocked.filter((c) => actable(c) && turns.eligible(c, args.sweep_at)), MAX_REVIVE);
+    const recordContinue = (rows: Doc<"conversations">[], res: { probe: { conversation_id: string } | null; sentIds: Id<"conversations">[] }) =>
+      turns.record(ctx, listed.blocked, res.probe ? rows.filter((c) => c._id === res.probe?.conversation_id) : rows, res.sentIds);
     const blocked = [...taken, ...[...parents, ...stations].filter(actable)];
     const limitBlocked = blocked.filter((c) => c.pending_api_error_kind === "limit");
     // A park is evidence about the account the session RAN on, and a Codex
@@ -1856,8 +1865,15 @@ export const autoSwitchCheck = internalMutation({
     // so they are read only when a park needs them.
     const claudeParks = limitBlocked.filter((c) => c.agent_type !== "codex");
     const split = await splitModelLimitParks(ctx, claudeParks, claudeParks.length ? await runningClaudeModels(ctx, args.user_id, now) : []);
+    // Once the active account has room on this model again, continue there.
     const claudeLimit = split.fleet;
-    const pinned = allowSwitch ? await pinModelLimitParks(ctx, args.user_id, { parks: split.minority, online, primary, now }) : [];
+    const minority: typeof split.minority = [];
+    for (const park of split.minority) {
+      if (turns.recoveredModel(park.conv, park.family)) claudeLimit.push(park.conv);
+      else minority.push(park);
+    }
+    const pinned = allowSwitch ? await pinModelLimitParks(ctx, args.user_id, { parks: minority, online, primary, now }) : [];
+    await turns.record(ctx, listed.blocked, minority.map((p) => p.conv), pinned.map((p) => p.conversation_id));
     const authParks = blocked.filter((c) => c.pending_api_error_kind === "auth");
     const { restart: authRestart, dead: authDead } = splitAuthParks(
       authParks,
@@ -1882,10 +1898,7 @@ export const autoSwitchCheck = internalMutation({
         state = { ...state, exhausted_at: undefined, last_decision: staleAsk ? undefined : state.last_decision };
         await ctx.db.patch(primary._id, { cc_auto_switch_state: state });
       }
-      if (left) {
-        await recordSent(taken);
-        await bookRecheck(now + AUTO_SWITCH_COOLDOWN_MS + 5_000);
-      }
+      if (left) await bookRecheck(now + AUTO_SWITCH_COOLDOWN_MS + 5_000, followUp);
       return pinned.length ? { acted: "model_pin", dismissed, pinned } : { acted: "nothing_blocked", dismissed };
     }
     // Auto mode switches on its own. A proposal left over from ask mode would
@@ -1908,13 +1921,6 @@ export const autoSwitchCheck = internalMutation({
     // What the human sees on the meter that closed, and where the loop would
     // move — the reason every switch/proposal is recorded with, so the park
     // card can explain the account change instead of it happening silently.
-    // Pool copies read their holder's meter and drop out once their share
-    // stops counting (poolUsageOverlay): one ranking over own and pool alike.
-    // The account the fleet runs on: the keychain login, or the launch profile
-    // after a token switch (fleetAccount). Every "active" read below means this.
-    const activeEmail = fleetAccount(primary.cc_accounts, now).email;
-    const activeProfiles = dropLineHostRefused(await poolUsageOverlay(ctx, args.user_id, primary.cc_accounts?.profiles ?? []), primary, activeEmail);
-    const activeProfile = activeProfiles.find((p) => p.email && p.email === activeEmail);
     const buildDecision = (kind: RecoveryDecisionKind, target?: DecisionTarget) =>
       recoveryDecision(primary, kind, claudeLimit.length + authSwitch.length, now, target);
 
@@ -1945,7 +1951,7 @@ export const autoSwitchCheck = internalMutation({
     const bookFollowUp = async (otherProvider: number): Promise<number | undefined> => {
       if (left + otherProvider === 0) return undefined;
       const at = now + AUTO_SWITCH_COOLDOWN_MS + 5_000;
-      await ctx.scheduler.runAt(at, internal.accountSwitch.autoSwitchCheck, again);
+      await ctx.scheduler.runAt(at, internal.accountSwitch.autoSwitchCheck, followUp);
       return at;
     };
 
@@ -2014,7 +2020,7 @@ export const autoSwitchCheck = internalMutation({
       if (codexDecision.action === "continue") {
         const res = await continueLimitParks(ctx, args.user_id, { blocked: codexLimit, online, primary, now });
         if (res.probe) state = { ...state, limit_probe: res.probe, throttle_check_at: res.throttle_check_at };
-        if (left || res.restarted || res.messaged) await recordSent(codexLimit, res.probe);
+        await recordContinue(codexLimit, res);
         await recordAction("codex_continue", [AUTO_SWITCH_CODEX_CONTINUE_KEY], await bookFollowUp(targets.length));
         console.log(`autoSwitchCheck: continuing ${res.probe ? 1 : codexLimit.length} of ${codexLimit.length} Codex limit-parked conversation(s)`);
         return { acted: "codex_continue", conversations: codexLimit.length, restarted: res.restarted };
@@ -2122,7 +2128,7 @@ export const autoSwitchCheck = internalMutation({
         ? { ...(await insertSwitchCommands(ctx, args.user_id, { profile: undefined, blocked: claudeLimit, online, primary, continueBlocked: true, now })), probe: null, throttle_check_at: undefined }
         : await continueLimitParks(ctx, args.user_id, { blocked: claudeLimit, online, primary, now });
       if (res.probe) state = { ...state, limit_probe: res.probe, throttle_check_at: res.throttle_check_at };
-      if (left || res.restarted || res.messaged) await recordSent(claudeLimit, res.probe);
+      await recordContinue(claudeLimit, res);
       await recordAction("continue", [AUTO_SWITCH_CONTINUE_KEY], await bookFollowUp(codexLimit.length), buildDecision("continue", activeProfile));
       await releaseWorkers();
       return {
@@ -2137,7 +2143,7 @@ export const autoSwitchCheck = internalMutation({
       const switched = targets;
       const targetProfile = activeProfiles.find((p) => p.name === decision.profile);
       const outgoingProfile = activeProfiles.find((p) => p.email && p.email === activeEmail);
-      await insertSwitchCommands(ctx, args.user_id, {
+      const res = await insertSwitchCommands(ctx, args.user_id, {
         profile: decision.profile,
         blocked: switched,
         online,
@@ -2145,7 +2151,7 @@ export const autoSwitchCheck = internalMutation({
         continueBlocked: true,
         now,
       });
-      await recordSent(switched);
+      await turns.record(ctx, listed.blocked, switched, res.sentIds, targetProfile);
       await recordAction(
         `switch:${decision.profile}`,
         [...(outgoingProfile ? [outgoingProfile.name] : []), decision.profile],
