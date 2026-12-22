@@ -15,7 +15,7 @@ import * as nodePath from "node:path";
 import { routeProbe } from "./workers/bridge.js";
 import { promisify } from "node:util";
 import { SLOW_SYNC_SPAWN_MS, reportKeychainLock, reportSpawnTimeout, timeSync } from "./slowSync.js";
-import { loginKeychainLocked } from "./keychainLock.js";
+import { loginKeychainLocked, loginKeychainLockedAsync } from "./keychainLock.js";
 
 export type {
   ChildProcess,
@@ -102,11 +102,11 @@ let keychainWasLocked = false;
 export function refuseKeychainCallsWhileLocked(on = true): void {
   refuseLockedKeychain = on;
 }
-function lockedKeychainRefusal(file: unknown, args: unknown): Error | null {
-  if (!refuseLockedKeychain || typeof file !== "string" || nodePath.basename(file) !== "security") return null;
-  // Lock and unlock leave the keychain usable; only a read or write prompts.
-  if (Array.isArray(args) && /^(un)?lock-keychain$/.test(String(args[0]))) return null;
-  const locked = loginKeychainLocked();
+function guardedKeychainCall(file: unknown, args: unknown): boolean {
+  return refuseLockedKeychain && typeof file === "string" && nodePath.basename(file) === "security"
+    && !(Array.isArray(args) && /^(un)?lock-keychain$/.test(String(args[0])));
+}
+function lockedKeychainRefusal(locked: boolean, file: unknown, args: unknown): Error | null {
   if (locked !== keychainWasLocked) {
     keychainWasLocked = locked;
     reportKeychainLock(locked);
@@ -117,8 +117,15 @@ function lockedKeychainRefusal(file: unknown, args: unknown): Error | null {
 
 function gateSync<T extends (...args: never[]) => unknown>(fn: T, refused: (error: Error) => unknown): T {
   return ((...args: unknown[]) => {
-    const error = lockedKeychainRefusal(args[0], args[1]);
-    return error ? refused(error) : (fn as unknown as (...a: unknown[]) => unknown)(...args);
+    const run = () => (fn as unknown as (...a: unknown[]) => unknown)(...args);
+    if (!guardedKeychainCall(args[0], args[1])) return run();
+    const error = lockedKeychainRefusal(loginKeychainLocked(), args[0], args[1]);
+    if (error) return refused(error);
+    // The service can stall between the status check and the command.
+    const index = Array.isArray(args[1]) ? 2 : 1;
+    const opts = args[index] as cp.SpawnSyncOptions | undefined;
+    args[index] = { ...opts, timeout: Math.min(opts?.timeout || 500, 500), killSignal: "SIGKILL" };
+    return run();
   }) as unknown as T;
 }
 
@@ -158,9 +165,13 @@ export const execFile: typeof cp.execFile = wrap(cp.execFile);
 export const execFileSync: typeof cp.execFileSync = gateSync(wrapSync("execFileSync", cp.execFileSync), error => { throw error; });
 /** The promise form of the wrapped execFile, shared so no caller promisifies its own copy. */
 const execFileDirectAsync = promisify(execFile);
-export const execFileAsync: typeof execFileDirectAsync = ((file: string, args: string[], options?: unknown) => {
-  const refused = lockedKeychainRefusal(file, args);
-  if (refused) return Promise.reject(refused);
+export const execFileAsync: typeof execFileDirectAsync = (async (file: string, args: string[], options?: unknown) => {
+  if (guardedKeychainCall(file, args)) {
+    const refused = lockedKeychainRefusal(await loginKeychainLockedAsync(), file, args);
+    if (refused) throw refused;
+    const opts = options as cp.ExecFileOptions | undefined;
+    options = { ...opts, timeout: opts?.timeout || KEYCHAIN_READ_TIMEOUT_MS };
+  }
   return routeProbe(file, args, options, opts => execFileDirectAsync(file, args, opts as cp.ExecFileOptionsWithStringEncoding));
 }) as typeof execFileDirectAsync;
 
