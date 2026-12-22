@@ -253,9 +253,13 @@ function fakeLogins(slowSnapshot = false) {
   const run = proc.execFileAsync;
   const security = path.join(root, "security");
   if (slowSnapshot) fs.writeFileSync(security, '#!/bin/sh\n/bin/sleep 2\nprintf "%s" "$8" > "$HOME/saved"\n', { mode: 0o755 });
-  const state = { unavailable: false, failWrite: "", writes: [] as string[], items, active };
+  const state = { unavailable: false, failRead: "", rotate: "", pending: 0, peak: 0, failWrite: "", writes: [] as string[], items, active };
   spies.push(spyOn(proc, "execFileSync").mockImplementation(() => { throw new Error("sync keychain call"); }));
   spies.push(spyOn(proc, "keychainReadAsync").mockImplementation(async args => {
+    state.peak = Math.max(state.peak, ++state.pending);
+    await Promise.resolve();
+    state.pending--;
+    if (args[2] === state.failRead) throw Object.assign(new Error("inaccessible"), { code: 36 });
     if (state.unavailable) throw Object.assign(new Error("unavailable"), { code: "KEYCHAIN_LOCKED" });
     const value = items.get(args[2]!);
     if (!value) throw Object.assign(new Error("missing"), { code: 44 });
@@ -263,9 +267,11 @@ function fakeLogins(slowSnapshot = false) {
   }));
   spies.push(spyOn(proc, "execFileAsync").mockImplementation((async (file: string, args: string[], options: any) => {
     if (file === "/usr/bin/id") return { stdout: "test-owner\n" };
+    if (args[0] === "delete-generic-password") return run(security, args, options);
     const service = args[5]!;
     if (state.failWrite === service) throw new Error("unavailable");
     if (slowSnapshot && service === "codecast-cc-account-test") await run(security, args, options);
+    if (state.rotate && service === "codecast-cc-account-test") items.set(active, state.rotate);
     state.writes.push(service);
     items.set(service, args[7]!);
     return { stdout: "" };
@@ -322,3 +328,65 @@ test.if(process.platform === "darwin")("a live rotation retries the active item 
   expect(state.items.get(state.active)).toBe(rotated);
   expect(await syncActiveProfileStore("test")).toBe(false);
 });
+
+function addThirdProfile() {
+  const data = JSON.parse(fs.readFileSync(index(), "utf8"));
+  data.profiles.third = { uuid: "third-user" };
+  fs.writeFileSync(index(), JSON.stringify(data));
+  return "codecast-cc-account-third";
+}
+
+test.if(process.platform === "darwin")("a duplicate protects the outgoing login without allowing a duplicate save", async () => {
+  const { switchFleetTo, snapshotActiveCredential } = await import("./ccAccounts.js");
+  const state = fakeLogins();
+  const third = addThirdProfile();
+  state.items.set(third, snapshot.replace("test-refresh", "spent"));
+  await expect(switchFleetTo("other")).rejects.toThrow(/Refusing to save/);
+  expect(state.items.get(state.active)).toBe(credentials);
+  state.items.set(third, snapshot);
+  await expect(snapshotActiveCredential("test", credentials)).rejects.toThrow(/Refusing to save/);
+  expect(await switchFleetTo("other")).toMatchObject({ from: null, to: "other" });
+  expect(state.writes).toEqual([state.active]);
+});
+
+test.if(process.platform === "darwin")("a switch checks unrelated profiles together and preserves a rotation during save", async () => {
+  const { switchFleetTo } = await import("./ccAccounts.js");
+  const state = fakeLogins();
+  state.failRead = addThirdProfile();
+  state.rotate = credentials.replace("test-refresh", "rotated").replace("test-access", "new-access");
+  expect(await switchFleetTo("other")).toMatchObject({ from: "test", to: "other" });
+  expect(state.peak).toBeGreaterThan(1);
+  expect(JSON.parse(state.items.get("codecast-cc-account-test")!).credentials).toEqual(JSON.parse(state.rotate));
+});
+
+test.if(process.platform === "darwin")("removal waits for a slow keychain and keeps the index until both items are gone", async () => {
+  const { deleteProfile, profileStoreKeychainService } = await import("./ccAccounts.js");
+  const { setKeychainLockProbeForTests } = await import("./keychainLock.js");
+  fakeLogins();
+  const security = path.join(root, "security");
+  const services = ["codecast-cc-account-other", profileStoreKeychainService(profileStoreDir("other"))];
+  for (const service of services) fs.writeFileSync(path.join(root, service), "fake");
+  fs.writeFileSync(security, `#!/bin/sh
+[ -f "$HOME/$3" ] || exit 44
+[ -f "$HOME/fail-$3" ] && exit 36
+/bin/rm "$HOME/$3"
+`, { mode: 0o755 });
+  proc.refuseKeychainCallsWhileLocked();
+  setKeychainLockProbeForTests(() => [process.execPath, "-e", "Bun.sleepSync(2000); process.exit(0)"]);
+  try {
+    for (const service of [services[1]!, services[0]!]) {
+      const failure = path.join(root, "fail-" + service);
+      fs.writeFileSync(failure, "");
+      await expect(deleteProfile("other")).rejects.toThrow();
+      expect(JSON.parse(fs.readFileSync(index(), "utf8")).profiles.other).toBeDefined();
+      expect(fs.existsSync(path.join(root, service))).toBe(true);
+      fs.unlinkSync(failure);
+    }
+    await deleteProfile("other");
+    expect(JSON.parse(fs.readFileSync(index(), "utf8")).profiles.other).toBeUndefined();
+    for (const service of services) expect(fs.existsSync(path.join(root, service))).toBe(false);
+  } finally {
+    proc.refuseKeychainCallsWhileLocked(false);
+    setKeychainLockProbeForTests(null);
+  }
+}, 30_000);

@@ -4524,7 +4524,7 @@ accountsCmd
   .description("Delete a saved account profile from this machine (the account itself is untouched; re-adding it takes one /login)")
   .action(async (name: string) => {
     try {
-      const meta = deleteProfile(name);
+      const meta = await deleteProfile(name);
       console.log(`${c.green}✓${c.reset} removed ${c.cyan}${name}${c.reset}${meta.email ? ` (${meta.email})` : ""}`);
       console.log(`${c.dim}  log into that account again anytime to re-enroll it${c.reset}`);
     } catch (err) {
