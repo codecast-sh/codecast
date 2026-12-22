@@ -12,15 +12,15 @@ const landOptions = [
   { label: "Revise", description: "your note goes to the builder", route: "revise" },
   { label: "No", description: "stays off main", route: "drop" },
 ];
-// The two shapes a landing has in production: script stations with a gate, and one session that drives it all
-// (its only command node is the exit step the parser generates for the segment).
+// The two shapes a landing has in production: script stations with a gate, whose push records the landing commit, and
+// one session that drives it all and records none (its only command node is the exit step generated for the segment).
 const FLOWS = {
   stations: {
     nodes: [{ id: "land__push", type: "command" }, { id: "land__card__present", type: "agent", backend: "session" }, { id: "land__card__decide", type: "human" }],
     at: { node_id: "land__push", status: "running" },
   },
   driver: {
-    nodes: [{ id: "drive__drive", type: "agent", backend: "session" }, { id: "drive__merged", type: "command", segment_exit: "done" }],
+    nodes: [{ id: "drive__drive", type: "agent", backend: "session" }, { id: "drive__presenter", type: "agent", subagent_of: "drive__drive" }, { id: "drive__merged", type: "command", segment_exit: "done" }],
     at: { node_id: "drive__drive", status: "running", session_id: "jx7driv" },
   },
 };
@@ -62,7 +62,8 @@ describe("--for-human on a landing card", () => {
   for (const [name, flow, o] of shapes) {
     test(`a relayed Ship is refused and the card stays open for the person: a card ${name}`, async () => {
       const w = world(flow);
-      await w.land();
+      if (flow === "stations") await w.land();
+      expect(!!w.run.landing).toBe(flow === "stations");
       const row = await w.card(o);
       const r = await w.relay(0);
       expect(r.error).toContain("Your human answers this one on the card");
@@ -78,44 +79,32 @@ describe("--for-human on a landing card", () => {
 
   test("a relayed Revise still stands: it lands nothing", async () => {
     const w = world("driver");
-    await w.land();
     const row = await w.card();
     expect((await w.relay(1)).error).toBeUndefined();
     expect(row).toMatchObject(relayed(1));
   });
 
-  test("every other card takes a relayed answer: a run with no landing commit, a merged run's task, a card that offers no Ship", async () => {
+  test("every other card takes a relayed answer: a run with no landing commit, a session flow that lands nothing, a merged run's task, a card that offers no Ship", async () => {
     const direct = world("stations"); // codecast's own path to main records no landing commit
     const gated = await direct.card({ gate: "decide" });
     expect((await direct.relay(0)).error).toBeUndefined();
     expect(gated).toMatchObject(relayed(0));
 
+    const review = world("driver"); // the library's review flow: one session, no script, nobody to post a card
+    review.tables.workflows[0].nodes = [{ id: "review", type: "agent", backend: "session" }];
+    const reviewed = await review.card();
+    expect((await review.relay(0)).error).toBeUndefined();
+    expect(reviewed).toMatchObject(relayed(0));
+
     const merged = world("driver");
-    await merged.land();
     merged.run.status = "completed";
     const later = await merged.card({ session: "sess-ask" });
     expect((await merged.relay(0)).error).toBeUndefined();
     expect(later).toMatchObject(relayed(0));
 
     const plain = world("driver");
-    await plain.land();
     const question = await plain.card({ options: [{ label: "Sonnet", description: "faster" }, { label: "Opus", description: "slower" }] as any });
     expect((await plain.relay(0)).error).toBeUndefined();
     expect(question).toMatchObject(relayed(0));
-  });
-});
-
-describe("cast flow record-landing from a session", () => {
-  test("a driver reports its push; a session beside script stations, a stranger and an idle run do not", async () => {
-    const driver = world("driver");
-    expect(await driver.land()).toEqual({ first_sha: SHA });
-    expect(driver.run.landing).toMatchObject({ repository: "acme/app", sha: SHA });
-    await expect(recordRunLandingCore(driver.ctx, "users_boss" as any, { run_id: "workflow_runs_1", repository: "acme/app", sha: SHA })).rejects.toThrow("Only the run's own runner");
-    driver.run.status = "paused";
-    await expect(driver.land()).rejects.toThrow("is not a running script station");
-
-    const stations = world("stations");
-    Object.assign(stations.run, { current_node_id: "land__card__present", node_statuses: [{ node_id: "land__card__present", status: "running", session_id: "jx7pres" }] });
-    await expect(stations.land()).rejects.toThrow("is not a running script station");
   });
 });
