@@ -197,3 +197,50 @@ export async function probeOpencodeDialect(fetchFn: typeof fetch, baseUrl: strin
   if (isRecord(v2.body) && typeof v2.body.pid === "number" && isRecord(v2.body.paths)) return { kind: "ready", dialect: OPENCODE_V2 };
   return { kind: "wait", why: `/global/health ${v1.status}, /api/info ${v2.status}` };
 }
+
+// ── Starting the serve child ─────────────────────────────────────────────────
+
+/** `opencode --version` stdout, or null when it could not be run in time. */
+export type ReadOpencodeVersion = (binary: string, env: NodeJS.ProcessEnv) => Promise<string | null>;
+
+export const readOpencodeVersion: ReadOpencodeVersion = async (binary, env) => {
+  const { execFileAsync, whichBin } = await import("./proc.js");
+  try {
+    const bin = whichBin(binary, env.PATH) ?? binary;
+    return (await execFileAsync(bin, ["--version"], { env, encoding: "utf8", timeout: 5_000 })).stdout;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * The OPENCODE_CONFIG_CONTENT a serve child starts with. Any 2.x server process runs the automation scheduler, and
+ * the sidecar stops itself after a minute idle, so a due automation could start a paid turn and be cut. With
+ * `automations: false` the process takes no part: v2.6.6 never takes the scheduler lease for it (core/src/automation.ts
+ * `hasEnabledRows`), v2.5.1 takes it but runs nothing and leaves each due slot for the next process that has them on.
+ * The content loads after the person's own files (core/src/config.ts). 1.x is never sent the key, since it may refuse
+ * a config it does not know, so the major version has to be known: it comes from `--version`, never from the server's
+ * dialect, and when it cannot be read the child starts as before. What the person already has in the variable is kept:
+ * merged when it is a JSON object, left exactly as it is (and never quoted) when it is anything else.
+ */
+export async function serveConfigContent(
+  binary: string,
+  env: NodeJS.ProcessEnv,
+  readVersion: ReadOpencodeVersion = readOpencodeVersion,
+): Promise<{ content?: string; note?: string }> {
+  let major: number | null = null;
+  try {
+    const out = await readVersion(binary, env);
+    if (out !== null) major = (await import("./opencodeProfileCli.js")).opencodeMajorVersion(out);
+  } catch {}
+  if (major === null) return { note: "could not read the OpenCode version, starting it without turning automations off" };
+  if (major < 2) return {};
+  const existing = env.OPENCODE_CONFIG_CONTENT;
+  if (existing === undefined || existing.trim() === "") return { content: JSON.stringify({ automations: false }) };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(existing);
+  } catch {}
+  if (!isRecord(parsed)) return { content: existing, note: "OPENCODE_CONFIG_CONTENT is not a JSON object, so automations are not turned off for this server" };
+  return { content: JSON.stringify({ ...parsed, automations: false }) };
+}

@@ -41,7 +41,7 @@ import { spawn, type ChildProcess } from "./proc.js";
 import * as readline from "readline";
 import { agentSpawnPath } from "./agentSpawnPath.js";
 import { randomBytes } from "crypto";
-import type { OpencodeCall, OpencodeDialect } from "./opencodeServerDialect.js";
+import type { OpencodeCall, OpencodeDialect, ReadOpencodeVersion } from "./opencodeServerDialect.js";
 
 /** Coarse work-state the daemon's `sendAgentStatus` understands. The SSE stream is
  *  mapped down to this; content deltas are ignored (the DB path owns content). */
@@ -105,6 +105,11 @@ export interface OpencodeServerOptions {
    *  lives for one fork burst rather than forever after the first fork.
    *  0 disables the timeout. */
   idleTimeoutMs?: number;
+  /** Injectable for tests: loads the dialect module. Defaults to a dynamic import of it. */
+  loadDialect?: () => Promise<typeof import("./opencodeServerDialect.js")>;
+  /** Injectable for tests: `opencode --version` stdout, or null. A server built with a fake `spawnFn` has no real
+   *  binary to ask, so by default it asks nothing and starts as it always did. */
+  readVersion?: ReadOpencodeVersion;
 }
 
 const OPENCODE_USERNAME = "opencode";
@@ -244,6 +249,14 @@ export class OpencodeServer extends EventEmitter {
   private password = "";
   /** The API this launch speaks, asked of the server once it is up. */
   private dialect: OpencodeDialect | null = null;
+  private loadDialect: () => Promise<typeof import("./opencodeServerDialect.js")>;
+  private readVersion: ReadOpencodeVersion | undefined;
+  /** What the serve child's env gains, asked once per instance: undefined until asked. */
+  private serveEnvExtra: Record<string, string> | undefined;
+  private serveEnvAsk: Promise<void> | null = null;
+  /** A start is waiting for the version answer, and which one: stop() and a newer start() void an older one. */
+  private spawnPending = false;
+  private spawnGen = 0;
 
   constructor(opts: OpencodeServerOptions) {
     super();
@@ -256,16 +269,21 @@ export class OpencodeServer extends EventEmitter {
     this.fetchImpl = opts.fetchImpl || fetch;
     this.healthTimeoutMs = opts.healthTimeoutMs ?? DEFAULT_HEALTH_TIMEOUT_MS;
     this.idleTimeoutMs = opts.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
+    this.loadDialect = opts.loadDialect ?? (() => import("./opencodeServerDialect.js"));
+    this.readVersion = opts.readVersion;
+    if (!opts.readVersion && opts.spawnFn) this.serveEnvExtra = {};
   }
 
   start(): void {
-    if (this.process) return;
+    if (this.process || this.spawnPending) return;
     this.stopped = false;
     this.spawnProcess();
   }
 
   stop(): void {
     this.stopped = true;
+    this.spawnGen++;
+    this.spawnPending = false;
     if (this.restartTimer) {
       clearTimeout(this.restartTimer);
       this.restartTimer = null;
@@ -296,7 +314,44 @@ export class OpencodeServer extends EventEmitter {
     return `http://${this.hostname}:${this.resolvedPort}`;
   }
 
+  /** The env every child of this server starts from. */
+  private baseEnv(): NodeJS.ProcessEnv {
+    return { ...process.env, PATH: agentSpawnPath(process.env.HOME && `${process.env.HOME}/.opencode/bin`) };
+  }
+
+  /** Asks `opencode --version` once per instance and keeps what a 2.x child needs on top of its env (see
+   *  serveConfigContent). Never throws: when it cannot be answered the child starts as it always did. */
+  private askServeEnv(): Promise<void> {
+    this.serveEnvAsk ??= (async () => {
+      let extra: Record<string, string> = {};
+      try {
+        const { serveConfigContent } = await this.loadDialect();
+        const env = this.baseEnv();
+        const { content, note } = await serveConfigContent(this.opencodeBinary, env, this.readVersion);
+        if (note) this.log(`[opencode-server] ${note}`);
+        if (content !== undefined && content !== env.OPENCODE_CONFIG_CONTENT) extra = { OPENCODE_CONFIG_CONTENT: content };
+      } catch (err: any) {
+        this.log(`[opencode-server] could not prepare the server's environment: ${err?.message ?? err}`);
+      }
+      this.serveEnvExtra = extra;
+    })();
+    return this.serveEnvAsk;
+  }
+
   private spawnProcess(): void {
+    if (this.serveEnvExtra !== undefined) return this.launch();
+    // The child's env depends on the version, so the first spawn of an instance waits for the answer (bounded by the
+    // version call's own timeout). stop() or a newer start() voids this one, and a child that appeared meanwhile wins.
+    const gen = ++this.spawnGen;
+    this.spawnPending = true;
+    void this.askServeEnv().then(() => {
+      if (gen !== this.spawnGen) return;
+      this.spawnPending = false;
+      if (!this.stopped && !this.process) this.launch();
+    });
+  }
+
+  private launch(): void {
     const args = ["serve", "--hostname", this.hostname, "--port", String(this.requestedPort)];
     this.log(`[opencode-server] spawning: ${this.opencodeBinary} ${args.join(" ")}`);
     this.lastSpawnTime = Date.now();
@@ -315,8 +370,8 @@ export class OpencodeServer extends EventEmitter {
         cwd: this.cwd,
         stdio: ["ignore", "pipe", "pipe"],
         env: {
-          ...process.env,
-          PATH: agentSpawnPath(process.env.HOME && `${process.env.HOME}/.opencode/bin`),
+          ...this.baseEnv(),
+          ...this.serveEnvExtra,
           OPENCODE_SERVER_USERNAME: OPENCODE_USERNAME,
           OPENCODE_SERVER_PASSWORD: this.password,
           // OpenCode 2.x reads OPENCODE_PASSWORD first: one exported by a login shell would otherwise lock this client out.
@@ -403,34 +458,51 @@ export class OpencodeServer extends EventEmitter {
   /** Ask the server which API it speaks until it answers (bounded by healthTimeoutMs), then
    *  mark ready, reset backoff, and open the SSE stream. */
   private async confirmHealthy(): Promise<void> {
-    const deadline = Date.now() + this.healthTimeoutMs;
-    const { probeOpencodeDialect } = await import("./opencodeServerDialect.js");
-    let why = "";
-    while (Date.now() < deadline && !this.stopped && this.process) {
-      const probe = await probeOpencodeDialect(this.fetchImpl, this.baseUrl, this.headers());
-      if (probe.kind === "ready") {
-        this.dialect = probe.dialect;
-        this.healthy = true;
-        this.restartDelay = 1000;
-        this.consecutiveQuickExits = 0;
-        this.log(`[opencode-server] ready on ${this.baseUrl} (${probe.dialect.name} API)`);
-        this.emit("ready", this.resolvedPort);
-        this.subscribeEvents();
-        // A sidecar that becomes ready but is never forked through must still
-        // tear itself down — arm the idle countdown now, fork() re-arms it.
-        this.armIdleTimer();
-        return;
+    // The child this check belongs to: a late answer or failure of an old start must not touch a newer child.
+    const child = this.process;
+    const mine = () => !this.stopped && this.process === child;
+    try {
+      const deadline = Date.now() + this.healthTimeoutMs;
+      const { probeOpencodeDialect } = await this.loadDialect();
+      let why = "";
+      while (Date.now() < deadline && mine()) {
+        const probe = await probeOpencodeDialect(this.fetchImpl, this.baseUrl, this.headers());
+        if (!mine()) return;
+        if (probe.kind === "ready") {
+          this.dialect = probe.dialect;
+          this.healthy = true;
+          this.restartDelay = 1000;
+          this.consecutiveQuickExits = 0;
+          this.log(`[opencode-server] ready on ${this.baseUrl} (${probe.dialect.name} API)`);
+          this.emit("ready", this.resolvedPort);
+          this.subscribeEvents();
+          // A sidecar that becomes ready but is never forked through must still
+          // tear itself down — arm the idle countdown now, fork() re-arms it.
+          this.armIdleTimer();
+          return;
+        }
+        why = probe.why;
+        await new Promise((r) => setTimeout(r, 250));
       }
-      why = probe.why;
-      await new Promise((r) => setTimeout(r, 250));
+      if (!this.healthy && mine()) {
+        this.log("[opencode-server] health check timed out — killing unhealthy process");
+        this.failStart(new Error(`opencode serve health check timed out${why ? ` (answered neither the 1.x nor the 2.x API: ${why})` : ""}`));
+      }
+    } catch (err: any) {
+      // Anything thrown here (the dialect module failing to load, a probe that throws) would otherwise be an unhandled
+      // rejection with the child left running and nothing to restart it.
+      if (!mine()) return;
+      this.log(`[opencode-server] could not confirm the server is ready: ${err?.message ?? err}`);
+      this.failStart(err instanceof Error ? err : new Error(String(err)));
     }
-    if (!this.healthy && !this.stopped) {
-      this.log("[opencode-server] health check timed out — killing unhealthy process");
-      this.emit("error", new Error(`opencode serve health check timed out${why ? ` (answered neither the 1.x nor the 2.x API: ${why})` : ""}`));
-      // Don't leak a spawned-but-never-healthy child: kill it. Its `close`
-      // handler then schedules a backoff restart (self-recovery), the same
-      // shape every other failure path here uses. (The prior code emitted
-      // 'error' but left the process running forever — see ct-39150.)
+  }
+
+  /** The start of this child failed: say so and kill it. Its `close` handler then schedules the backoff restart (self-recovery),
+   *  the same shape every other failure path here uses. A child left running after an 'error' once leaked forever (ct-39150). */
+  private failStart(err: Error): void {
+    try {
+      this.emit("error", err);
+    } finally {
       this.killProcess();
     }
   }
