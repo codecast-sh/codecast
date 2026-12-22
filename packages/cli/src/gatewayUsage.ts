@@ -288,16 +288,21 @@ export async function pollGatewayUsage(
 let inFlight = false;
 
 /**
- * The daemon's tick (the Claude and Codex usage cadence). Skips a remote
- * device, which never reads usage, and a tick while one is running. `opts` is
- * the test seam: the profiles, the fetch, the clock and whether this is remote.
+ * The daemon's tick (the Claude and Codex usage cadence), for the gateways and
+ * the registered usage sources. Skips a remote device, which never reads usage,
+ * and a tick while one is running. `opts` is the test seam: the profiles, the
+ * fetch, the clock and whether this is remote.
  */
 export async function maintainGatewayUsage(opts: Parameters<typeof pollGatewayUsage>[0] & { remote?: boolean } = {}): Promise<void> {
   if (inFlight) return;
   inFlight = true;
   try {
     const remote = opts.remote ?? (await import("./remote/device.js")).isRemoteDevice();
-    if (!remote) await pollGatewayUsage(opts);
+    if (!remote) {
+      await pollGatewayUsage(opts);
+      // The usage sources the person registered (usageSources.ts) ride the same tick.
+      await (await import("./externalUsage.js")).pollExternalUsage({ now: opts.now, fetchImpl: opts.fetchImpl });
+    }
   } finally {
     inFlight = false;
   }
