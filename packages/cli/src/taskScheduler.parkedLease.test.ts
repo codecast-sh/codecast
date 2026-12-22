@@ -25,7 +25,11 @@ async function fire(shape: Record<string, unknown>, paneFails = false, onRenew?:
   if (register) (scheduler as any).registerRun = register;
   scheduler.syncService.renewTaskLease = async (id: string) => { renewed.push(id); onRenew?.(scheduler); return true; };
   const real = runLaunch.prepareRunLaunch;
-  const prepared = account ? spyOn(runLaunch, "prepareRunLaunch").mockImplementation(async (...args: Parameters<typeof real>) => ({ ...(await real(...args)), account } as any)) : null;
+  // The account stands in for what the real launch resolves on this machine, so the pin is kept from it: no test depends on
+  // the profiles or accounts of the home it runs in.
+  const prepared = account
+    ? spyOn(runLaunch, "prepareRunLaunch").mockImplementation(async (task: any, ...rest) => ({ ...(await real({ ...task, claude_profile: undefined, cc_account: undefined }, ...rest)), account } as any))
+    : null;
   const has = spyOn(tmux, "hasTmux").mockReturnValue(true);
   const pane = spyOn(spawnModule, "spawnAgentTmux").mockResolvedValue((paneFails ? { ok: false, reason: "no pane" } : { ok: true }) as any);
   try {
