@@ -56,6 +56,13 @@ describe("what a stored agent value runs as", () => {
     expect(triggerAgentRefusal({ agent_type: "codex", mode: "propose", ...limits })).toContain("cannot be fenced read-only");
   });
 
+  test("a definition's denied tools need a client that can deny them, whatever the row stored", () => {
+    const denies = { name: "d", disallowed_tools: ["Bash"] };
+    expect(triggerAgentRefusal({ agent_type: "codex", storedAgent: "codex", mode: "apply", existing: true, definition: denies })).toContain("takes no tool denylist");
+    expect(triggerAgentRefusal({ agent_type: "opencode", mode: "apply", definition: denies })).toContain("takes no tool denylist");
+    expect(triggerAgentRefusal({ agent_type: "claude", mode: "apply", definition: denies })).toBeNull();
+  });
+
   // The exception is the row's own: a definition that picks codex is read-only now, and the row stores no agent.
   test("a definition that picks codex, or a row that stores another agent, never takes the exception, whatever client it derives", () => {
     const readOnly = { name: "d", agent: "codex", mode: "propose" };

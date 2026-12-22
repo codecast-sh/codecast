@@ -1,16 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import * as fs from "fs";
 import { dir, installSchedulerHarness, makeScheduler, spawnTask } from "./test-helpers/taskSchedulerHarness.js";
 import { type IsolatedCodecastDir, isolateCodecastDir } from "./test-helpers/codecastDir.js";
 import * as spawnModule from "./delivery/spawnAgentTmux.js";
 import * as tmux from "./tmux.js";
 import * as runLaunch from "./triggerRunLaunch.js";
+import * as liveGate from "./ccLiveGate.js";
 
 // The server keeps a parked run's session id on the trigger until the run is alive, so a launch that fails (an account
 // signed out, no pane) is resumed again by the next claim. The daemon says "alive" with the first lease renewal.
 installSchedulerHarness();
 let home: IsolatedCodecastDir;
 beforeEach(() => { home = isolateCodecastDir("parked-lease-"); });
-afterEach(() => home.restore());
+// The run writes its prompt and script under /tmp, named by the last six characters of the task id.
+afterEach(() => { home.restore(); for (const ext of ["txt", "sh"]) fs.rmSync(`/tmp/codecast-task-${"task-parked-lease".slice(-6)}.${ext}`, { force: true }); });
 
 const PARKED = "11111111-2222-3333-4444-555555555555";
 
@@ -64,6 +67,19 @@ describe("the pane of a run pinned to an account", () => {
 
   it("is tagged with the account at spawn, so the next reconcile of live sessions keeps the named entry", async () => {
     expect((await fire({}, false, undefined, pinned)).spawned.map((r) => r.ccAccount)).toEqual(["work"]);
+  });
+
+  it("is marked live for the OAuth refresh gate under that account, and not when it holds none", async () => {
+    const mark = spyOn(liveGate, "markClaudeSessionLive").mockImplementation(() => {});
+    try {
+      await fire({}, false, undefined, pinned);
+      expect(mark.mock.calls.map((c) => c[1])).toEqual(["work"]);
+      mark.mockClear();
+      await fire({});
+      expect(mark).not.toHaveBeenCalled();
+    } finally {
+      mark.mockRestore();
+    }
   });
 
   it("is tagged with none when the run holds no pin", async () => {

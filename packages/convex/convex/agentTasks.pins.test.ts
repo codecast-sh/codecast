@@ -153,6 +153,15 @@ describe("a daemon older than the pins", () => {
     expect((await claim(ctx, { run_pins: true }))?.cc_account).toBe("work");
   });
 
+  test("writes the note on the trigger once, and a poll that finds it already there writes nothing", async () => {
+    const { ctx } = await seed([scheduled({ cc_account: "work" })]);
+    const written: string[] = [];
+    const patch = ctx.db.patch.bind(ctx.db);
+    ctx.db.patch = async (id: any, fields: any) => { if ("last_run_summary" in fields) written.push(fields.last_run_summary); return patch(id, fields); };
+    for (let i = 0; i < 3; i++) expect(await claim(ctx)).toBeNull();
+    expect(written).toHaveLength(1);
+  });
+
   test("a daemon that honors pins claims it", async () => {
     const { ctx, tables } = await seed([scheduled({ cc_account: "work" })]);
     const claimed = await claim(ctx, { run_pins: true });

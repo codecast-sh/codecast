@@ -17,7 +17,7 @@ afterEach(async () => { await claudeProfileDirsPersisted(); home.restore(); });
 // stops the resume: without it the launch lands on the keychain login, a choice about who pays nobody made.
 describe("a resume under a trigger's pin", () => {
   it("fails when the pinned account cannot launch here, and a person's pin still falls back", async () => {
-    await expect(launchAccountOf(undefined, "gone", undefined, { pinBy: "task" })).rejects.toThrow(/Account "gone" is signed out on this machine.*who pays/);
+    await expect(launchAccountOf(undefined, "gone", undefined, { pinBy: "task" })).rejects.toThrow(/account this trigger is pinned to is signed out on this machine.*who pays/);
     expect(await launchAccountOf(undefined, "gone", undefined, { pinBy: "person" })).toEqual({ prefix: "", account: undefined });
   });
 

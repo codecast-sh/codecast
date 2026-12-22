@@ -80,7 +80,8 @@ export async function launchAccountOf(conversationId: string | undefined, accoun
   // would otherwise land on the keychain login with an empty prefix.
   if (opts?.pinBy === "task" && account && (!launch.prefix || launch.account !== account)) {
     const { PIN_NEVER_FALLS_BACK } = await import("@codecast/shared/contracts/triggerAgent");
-    throw new PinUnavailableError(`Account "${account}" is signed out on this machine (sign in again: cast accounts signin ${account}). ${PIN_NEVER_FALLS_BACK}`);
+    // No account name: this lands on the session's error, which whoever may see the session reads. The trigger's own log names it.
+    throw new PinUnavailableError(`The account this trigger is pinned to is signed out on this machine. Sign in again from Settings. ${PIN_NEVER_FALLS_BACK}`);
   }
   return launch;
 }

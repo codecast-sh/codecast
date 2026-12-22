@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { SyncService } from "./syncService.js";
 import { CLAUDE_PROFILE_MEMO, PinLookupError, PinUnavailableError, blankLaunchPin, launchAccountOf, pinByOf, resumePinOf, sdkResumeAccount, sdkStartAccount } from "./profileShared.js";
-import { buildClaudeResumeCommand, setSyncServiceForTests } from "./daemon.js";
+import { blankLaunchAccount, buildClaudeResumeCommand, setSyncServiceForTests } from "./daemon.js";
 import { type IsolatedCodecastDir, isolateCodecastDir } from "./test-helpers/codecastDir.js";
 import { claudeProfileDirsPersisted } from "./claudeConfigDirs.js";
 import { defaultConfigDir } from "./config/configDir.js";
@@ -90,8 +90,19 @@ describe("a blank launch of a conversation", () => {
   it("stops on a trigger's pin the machine cannot launch, where a person's pin still falls back to the login", async () => {
     const task = await blankLaunchPin(null, "c1", { cc_account: "gone", cc_pin_fixed: true });
     await expect(launchAccountOf("c1", task.pin, () => {}, { pinBy: task.pinBy })).rejects.toBeInstanceOf(PinUnavailableError);
+    // The error is written on the session, which a teammate may read: it does not name the account.
+    await expect(launchAccountOf("c1", task.pin, () => {}, { pinBy: task.pinBy })).rejects.not.toThrow(/gone/);
     const person = await blankLaunchPin(null, "c1", { cc_account: "gone" });
     expect((await launchAccountOf("c1", person.pin, () => {}, { pinBy: person.pinBy })).prefix).toBe("");
+  });
+});
+
+describe("a blank launch of a conversation held to a trigger's pin", () => {
+  it("stops when the machine cannot launch on it, where a person's pin still falls back to the login", async () => {
+    setSyncServiceForTests(lookupFails({ cc_pin_fixed: true }) as never);
+    await expect(blankLaunchAccount("conv1")).rejects.toBeInstanceOf(PinUnavailableError);
+    setSyncServiceForTests(lookupFails({}) as never);
+    expect((await blankLaunchAccount("conv1")).prefix).toBe("");
   });
 });
 

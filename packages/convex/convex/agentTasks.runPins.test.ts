@@ -104,6 +104,19 @@ describe("a fixed pin never moves", () => {
     expect(fixed.conv.cc_account).toBe("work");
   });
 
+  test("releases a fixed run from its pin only for a person's switch of the runs they named", async () => {
+    const dev = { _id: "d1", device_id: "dev", user_id: ME, cc_accounts: device.cc_accounts } as any;
+    const run = async (opts: Record<string, unknown>) => {
+      const { ctx, tables } = await seed(task({ cc_account: "work" }), { ...parked, owner_device_id: "dev", cc_pin_fixed: true }, [dev]);
+      const out = await insertSwitchCommands(ctx, ME, { blocked: [tables.conversations[0] as any], online: [dev], primary: dev, now, ...opts } as any);
+      return { out, fixed: tables.conversations[0].cc_pin_fixed };
+    };
+    expect(await run({ profile: "fleet", continueBlocked: true, releasePins: true })).toMatchObject({ out: { routed: 1 }, fixed: undefined });
+    expect(await run({ profile: "fleet", continueBlocked: true })).toMatchObject({ out: { routed: 0 }, fixed: true });
+    // Naming the runs without naming an account is a continue, which never releases anything.
+    expect(await run({ continueBlocked: true, releasePins: true })).toMatchObject({ out: { routed: 0, messaged: 1 }, fixed: true });
+  });
+
   test("a switch leaves a fixed run where it is and a continue goes out on its own account", async () => {
     const dev = { _id: "d1", device_id: "dev", user_id: ME, cc_accounts: device.cc_accounts } as any;
     const run = async (conv: Record<string, unknown>, opts: Record<string, unknown>) => {

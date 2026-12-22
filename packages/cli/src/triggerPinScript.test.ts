@@ -1,4 +1,4 @@
-import { describe, expect, it } from "bun:test";
+import { afterAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -9,6 +9,7 @@ import { buildRunScript } from "./triggerRunLaunch.js";
 // A pinned run's credential file that cannot be read stops the run. The tolerant source the machine's own launches
 // use would carry on to the keychain login, which the pin said not to use.
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pin-script-"));
+afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
 const run = (accountPrefix: string, marker: string) => {
   const promptFile = path.join(dir, `${marker}.txt`);
   const scriptFile = path.join(dir, `${marker}.sh`);

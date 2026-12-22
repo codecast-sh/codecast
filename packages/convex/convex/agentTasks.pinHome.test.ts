@@ -48,6 +48,15 @@ describe("which conversation takes a trigger's pin", () => {
     expect(pinned(await w.row(w.ids.convs[0]))).toMatchObject({ account: undefined, fixed: undefined });
   });
 
+  test("the session that armed the trigger is never pinned, even when it was born after the claim", async () => {
+    const w = await pinWorld([{ session_id: "armer" }, { session_id: "run" }]);
+    const id = await w.t.run((ctx: any) => ctx.db.insert("agent_tasks", taskOf(w.ids.user, { cc_account: "work", firing_claimed_at: 1, created_by_conversation_id: w.ids.convs[0] })));
+    await w.t.mutation(api.agentTasks.linkRunConversation, { api_token: TOKEN, task_id: id, run_session_uuid: "armer" });
+    expect(pinned(await w.row(w.ids.convs[0]))).toMatchObject({ account: undefined, fixed: undefined });
+    await w.t.mutation(api.agentTasks.linkRunConversation, { api_token: TOKEN, task_id: id, run_session_uuid: "run" });
+    expect(pinned(await w.row(w.ids.convs[1]))).toMatchObject({ account: "work", fixed: true });
+  });
+
   test("a run being resumed is never pinned: it keeps the account it began on, even if the trigger holds a pin now", async () => {
     const w = await pinWorld([{ session_id: "u1" }]);
     const id = await w.t.run((ctx: any) => ctx.db.insert("agent_tasks", taskOf(w.ids.user, { schedule_type: "recurring", interval_ms: 86400000, cc_account: "work", last_run_session_uuid: "u1", firing_claimed_at: later() })));
