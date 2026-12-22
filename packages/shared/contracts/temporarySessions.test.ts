@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createTranslator } from "../i18n/translate";
-import { graceLine, isPrivateForTemporary, limitLabel, permanentNotice, spanLabel, temporaryExpiresAt, temporaryStateLine } from "./temporarySessions";
+import { TAIL_MARGIN_MS, TAIL_ROWS, graceLine, heldRev, isPrivateForTemporary, limitLabel, messagesWitness, messageSig, permanentNotice, spanLabel, tailSignature, temporaryExpiresAt, temporaryStateLine } from "./temporarySessions";
 
 const t = createTranslator("en");
 const MIN = 60_000;
@@ -88,5 +88,77 @@ describe("temporary session contract", () => {
     expect(permanentNotice(t, undefined)).toBe(permanentNotice(t, "something-new"));
     // The person's own Keep is not something that points at the session.
     expect(permanentNotice(t, "kept")).toBe("Kept: you chose to keep it, so it no longer expires.");
+  });
+});
+
+describe("the revision a press names", () => {
+  test("the larger of the row's and the one the last answer carried, whichever holds it", () => {
+    expect(heldRev({ rev: 4 }, 9)).toBe(9);
+    expect(heldRev({ rev: 9 }, 4)).toBe(9);
+    expect(heldRev({ rev: 4 }, undefined)).toBe(4);
+    expect(heldRev(undefined, 6)).toBe(6);
+    expect(heldRev({}, undefined)).toBeNull();
+    expect(heldRev(null, undefined)).toBeNull();
+  });
+});
+
+describe("the tail signature", () => {
+  const msg = (id: string, timestamp: number, over: Record<string, unknown> = {}) => ({ _id: id, timestamp, content: "text", ...over });
+  const T = 1_000_000;
+
+  test("signs what grows under an id: text, thinking, each tool input and result, and their counts", () => {
+    const base = msg("a", T, { thinking: "hm", tool_calls: [{ input: "{}" }], tool_results: [{ content: "ok" }] });
+    const sig = (m: object) => messageSig(m);
+    expect(sig({ ...base, content: "text!" })).not.toBe(sig(base));
+    expect(sig({ ...base, thinking: "hmm" })).not.toBe(sig(base));
+    expect(sig({ ...base, tool_calls: [{ input: "{ }" }] })).not.toBe(sig(base));
+    expect(sig({ ...base, tool_results: [{ content: "okay" }] })).not.toBe(sig(base));
+    expect(sig({ ...base, tool_results: [{ content: "ok" }, { content: "" }] })).not.toBe(sig(base));
+    expect(sig({ ...base })).toBe(sig(base));
+  });
+
+  test("covers the messages within the margin of the newest and no others, whatever order they are given in", () => {
+    const rows = [msg("a", T - TAIL_MARGIN_MS - 1), msg("b", T - TAIL_MARGIN_MS), msg("c", T)];
+    expect(tailSignature(rows)).toBe(tailSignature([...rows].reverse()));
+    expect(tailSignature(rows)).toBe(tailSignature([msg("zz", T - TAIL_MARGIN_MS - 1, { content: "other" }), ...rows.slice(1)]));
+    expect(tailSignature(rows)).not.toBe(tailSignature([rows[0], msg("b", T - TAIL_MARGIN_MS, { content: "edited" }), rows[2]]));
+    expect(tailSignature(rows)).not.toBe(tailSignature(rows.slice(1, 2).concat(rows[2], msg("d", T + 1))));
+    expect(tailSignature([])).toBe(tailSignature([]));
+    expect(tailSignature([])).not.toBe(tailSignature([msg("a", T)]));
+  });
+
+  test("reads at most TAIL_ROWS messages and cuts between timestamps, never through a group that shares one", () => {
+    const many = Array.from({ length: TAIL_ROWS + 5 }, (_, i) => msg(`m${i}`, T - (TAIL_ROWS + 5 - i)));
+    // The oldest five are outside the cut: editing them changes nothing, editing the sixth does.
+    const edit = (i: number) => many.map((m, j) => (j === i ? { ...m, content: "edited" } : m));
+    expect(tailSignature(edit(0))).toBe(tailSignature(many));
+    expect(tailSignature(edit(5))).not.toBe(tailSignature(many));
+    // Rows that tie at the cut leave together: the same group on both sides whichever of them a reader happened to take.
+    const tied = Array.from({ length: TAIL_ROWS + 1 }, (_, i) => msg(`t${i}`, i < 2 ? T - 100 : T - 100 + i));
+    const names = (rows: ReturnType<typeof msg>[]) => tailSignature(rows);
+    expect(names(tied)).toBe(names([...tied].reverse()));
+    expect(names(tied)).toBe(names(tied.map((m) => (m._id === "t0" || m._id === "t1" ? { ...m, content: "edited" } : m))));
+  });
+
+  test("a window names its tail only when it holds all of it: every message, one beyond the margin, or more than a tail reads", () => {
+    const row = { message_count: 3, transcript_revision: 1 };
+    const three = [msg("a", T - 3), msg("b", T - 2), msg("c", T - 1)];
+    expect(messagesWitness(row, three).tail).toBe(tailSignature(three));
+    expect(messagesWitness(row, three.slice(1)).tail).toBeNull();
+    expect(messagesWitness(row, []).tail).toBeNull();
+    expect(messagesWitness({ message_count: 0 }, []).tail).toBe(tailSignature([]));
+    const beyond = [msg("old", T - TAIL_MARGIN_MS - 5), msg("b", T - 2), msg("c", T - 1)];
+    expect(messagesWitness({ message_count: 90 }, beyond).tail).toBe(tailSignature(beyond));
+    const many = Array.from({ length: TAIL_ROWS + 1 }, (_, i) => msg(`m${i}`, T - i));
+    expect(messagesWitness({ message_count: 900 }, many).tail).toBe(tailSignature(many));
+    expect(messagesWitness({ message_count: 900 }, many.slice(1)).tail).toBeNull();
+    expect(messagesWitness(null, three)).toEqual({ messages: null, transcript: null, tail: null });
+  });
+
+  test("a message the window wrote and the server has not echoed is not part of what it saw", () => {
+    const row = { message_count: 2 };
+    const held = [msg("a", T - 3), msg("b", T - 2)];
+    const withUnsent = [...held, msg("mine", T, { _isOptimistic: true }), msg("queued", T, { _isQueued: true }), msg("failed", T, { _isFailed: true })];
+    expect(messagesWitness(row, withUnsent)).toEqual(messagesWitness(row, held));
   });
 });

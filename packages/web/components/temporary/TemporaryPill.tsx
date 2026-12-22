@@ -22,7 +22,11 @@ export function TemporaryPill({ conversationId, title, messages, agentRunning }:
   const t = useT();
   const mark = useTemporaryMark(conversationId);
   const [reviewing, setReviewing] = useState(false);
-  if (!mark || mark.row.phase !== "active") return null;
+  const active = !!mark && mark.row.phase === "active";
+  // The session left its clock (expired, kept, deleted) while the dialog was open: the dialog goes with it and does not come back
+  // when the row turns active again (Make temporary on another device), which is a question nobody asked.
+  if (!active && reviewing) { setReviewing(false); releaseDeleteWitness(conversationId); }
+  if (!active) return null;
   const fail = (e: unknown) => { if (!isParkedDispatchError(e)) toast.error(temporaryErrorText(e, t)); };
   const store = useInboxStore.getState;
   return (

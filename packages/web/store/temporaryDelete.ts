@@ -10,16 +10,17 @@ import { tActive } from "@codecast/shared/i18n";
 
 /** What the server answered to Delete now (convex sessionDelete.deleteTemporaryNow, handed back whole by the dispatch side effect): it
  *  never throws for these, so its transaction keeps what it did (the stop of a hosted runner, the make-permanent). */
-export type DeleteNowOutcome = { status: "expired" | "busy" | "permanent" | "revived" | "changed"; delete_at?: number; reason?: string; replay?: true; rev?: number } | null | undefined;
+export type DeleteNowOutcome = { status: "expired" | "busy" | "permanent" | "revived" | "changed"; delete_at?: number; reason?: string; replay?: true; rev?: number; unloaded?: true } | null | undefined;
 
 const stillRunning = () => tActive("This session's agent is still running, so it cannot be deleted yet");
 const revivedWords = () => tActive("A new message came in, so this session was not deleted");
 const changedWords = () => tActive("This session changed since you looked, so it was not deleted");
+const unloadedWords = () => tActive("This window has not loaded the end of this session, so it was not deleted. Jump to the latest message and try again");
 
 /** What a refusal says, to the press that waits for it and to the one nobody waits for. A session that turned permanent has its own
  *  words by what kept it, the person's own Keep included. */
 export function refusalWords(outcome: NonNullable<DeleteNowOutcome>): string {
-  return outcome.status === "busy" ? stillRunning() : outcome.status === "revived" ? revivedWords() : outcome.status === "changed" ? changedWords() : permanentNotice(tActive, outcome.reason);
+  return outcome.status === "busy" ? stillRunning() : outcome.status === "revived" ? revivedWords() : outcome.status === "changed" ? (outcome.unloaded ? unloadedWords() : changedWords()) : permanentNotice(tActive, outcome.reason);
 }
 
 // The sessions a press is waiting on right now (a count, since a second press can overlap the first). Its answer is told by that press.

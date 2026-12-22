@@ -5,7 +5,7 @@ import { makeDispatchBinding } from "../../lib/dispatchBinding";
 import { temporaryErrorText } from "../../lib/temporaryErrors";
 import { setFollowerTee } from "../syncReplication";
 import { applyMutAsHost, recordingFollowerTee } from "./replicationTestKit";
-import type { TemporaryRow } from "@codecast/shared/contracts/temporarySessions";
+import { tailSignature, type TemporaryRow } from "@codecast/shared/contracts/temporarySessions";
 
 // The press of a button travels with the write (convex lib/temporaryPress): made when it is pressed, returned from the action as its
 // result, which the engine keeps unchanged in the outbox. And the Temporary intent a person turned off reaches the sync host too.
@@ -58,15 +58,28 @@ describe("the press travels with the write", () => {
     expect(sent[1].result.press).toMatchObject({ rev: 9 });
   });
 
+  it("Keep names the revision the window held, read before the Keep takes the row out, so the window's next press can follow it", async () => {
+    useInboxStore.setState({ temporarySessions: { [ID]: row({ rev: 5 }) } } as any);
+    await st().keepTemporary(ID);
+    expect(sent[0].result.press).toMatchObject({ rev: 5 });
+    // The row is gone from the store now: the next press names what the window learned, or nothing.
+    useInboxStore.setState({ temporarySessions: {} } as any);
+    await st().keepTemporary(ID);
+    expect(sent[1].result.press.rev).toBeNull();
+    learnRev(ID, 8);
+    await st().keepTemporary(ID);
+    expect(sent[2].result.press).toMatchObject({ rev: 8 });
+  });
+
   it("a value the window does not hold is sent as none, never as a number that could pass for 'nothing changed'", async () => {
     const OTHER = "k17unknownconversationid000000";
     useInboxStore.setState({ temporarySessions: { [OTHER]: row({ _id: OTHER, conversation_id: OTHER }) }, sessions: {}, conversations: {} } as any);
     await st().deleteTemporaryNow(OTHER);
-    expect(sent[0].result.press).toMatchObject({ rev: null, messages: null, transcript: null, newest: null });
+    expect(sent[0].result.press).toMatchObject({ rev: null, messages: null, transcript: null, tail: null });
     // A list row without a count holds none yet: 0, which the server reads as less than it has.
     useInboxStore.setState({ sessions: { [OTHER]: { _id: OTHER } } } as any);
     await st().deleteTemporaryNow(OTHER);
-    expect(sent[1].result.press).toMatchObject({ messages: 0, transcript: 0, newest: null });
+    expect(sent[1].result.press).toMatchObject({ messages: 0, transcript: 0, tail: tailSignature([]) });
   });
 
   it("Delete now names the count, the transcript revision and the newest message the window holds", async () => {
@@ -75,7 +88,12 @@ describe("the press travels with the write", () => {
       messages: { [ID]: [{ _id: "m1", timestamp: 1, content: "abc" }, { _id: "m2", timestamp: 5, content: "hello", tool_calls: [{}] }, { _id: "mine", timestamp: 9, content: "unsent", _isOptimistic: true }] },
     } as any);
     await st().deleteTemporaryNow(ID);
-    expect(sent[0].result.press).toMatchObject({ messages: 9, transcript: 2, newest: { id: "m2", sig: "5.1.0" } });
+    // The window holds two of the nine messages the session has, none older than the margin: it names no tail, which never matches.
+    expect(sent[0].result.press).toMatchObject({ messages: 9, transcript: 2, tail: null });
+    // Holding all of them, it names the tail of the two it holds as they are (the unsent one is not the server's).
+    useInboxStore.setState({ temporarySessions: { [ID]: row() }, sessions: { [ID]: { _id: ID, message_count: 2, transcript_revision: 2 } } } as any);
+    await st().deleteTemporaryNow(ID);
+    expect(sent[1].result.press).toMatchObject({ messages: 2, transcript: 2, tail: tailSignature([{ _id: "m1", timestamp: 1, content: "abc" }, { _id: "m2", timestamp: 5, content: "hello", tool_calls: [{}] }]) });
   });
 
   it("the open conversation's live count wins over a lagging sessions row, so a message the person saw is not told as new on every press", async () => {
@@ -83,22 +101,29 @@ describe("the press travels with the write", () => {
     expect(listRowOf(st() as any, ID)).toMatchObject({ message_count: 5 });
     await st().deleteTemporaryNow(ID);
     expect(sent[0].result.press).toMatchObject({ messages: 5 });
+    // A count that fell (a message deleted, a banner superseded) is the live one: the sessions row has not caught up.
     useInboxStore.setState({ sessions: { [ID]: { _id: ID, message_count: 7 } }, conversations: { [ID]: { _id: ID, message_count: 5 } } } as any);
-    expect(listRowOf(st() as any, ID)).toMatchObject({ message_count: 7 });
+    expect(listRowOf(st() as any, ID)).toMatchObject({ message_count: 5 });
+    useInboxStore.setState({ temporarySessions: { [ID]: row() } } as any);
+    await st().deleteTemporaryNow(ID);
+    expect(sent[1].result.press).toMatchObject({ messages: 5 });
+    // No count on the conversation yet: the sessions row's.
+    useInboxStore.setState({ sessions: { [ID]: { _id: ID, message_count: 7, transcript_revision: 2 } }, conversations: { [ID]: { _id: ID } } } as any);
+    expect(listRowOf(st() as any, ID)).toMatchObject({ message_count: 7, transcript_revision: 2 });
     useInboxStore.setState({ sessions: { [ID]: { _id: ID, message_count: 5, transcript_revision: 1 } }, conversations: { [ID]: { _id: ID, message_count: 5, transcript_revision: 3 } } } as any);
     expect(listRowOf(st() as any, ID)).toMatchObject({ transcript_revision: 3 });
   });
 
   it("the dialog's witness is what the press names: a message that arrives behind the open dialog is not seen", async () => {
-    useInboxStore.setState({ sessions: { [ID]: { _id: ID, message_count: 2 } }, messages: { [ID]: [{ _id: "m1", timestamp: 1, content: "a" }] } } as any);
+    useInboxStore.setState({ sessions: { [ID]: { _id: ID, message_count: 1 } }, messages: { [ID]: [{ _id: "m1", timestamp: 1, content: "a" }] } } as any);
     holdDeleteWitness(st() as any, ID);
-    useInboxStore.setState({ sessions: { [ID]: { _id: ID, message_count: 3 } }, messages: { [ID]: [{ _id: "m1", timestamp: 1, content: "a" }, { _id: "m2", timestamp: 2, content: "new" }] } } as any);
+    useInboxStore.setState({ sessions: { [ID]: { _id: ID, message_count: 2 } }, messages: { [ID]: [{ _id: "m1", timestamp: 1, content: "a" }, { _id: "m2", timestamp: 2, content: "new" }] } } as any);
     await st().deleteTemporaryNow(ID);
-    expect(sent[0].result.press).toMatchObject({ messages: 2, newest: { id: "m1" } });
+    expect(sent[0].result.press).toMatchObject({ messages: 1, tail: tailSignature([{ _id: "m1", timestamp: 1, content: "a" }]) });
     // The witness is used once: the next press names what the window holds then.
     useInboxStore.setState({ temporarySessions: { [ID]: row() } } as any);
     await st().deleteTemporaryNow(ID);
-    expect(sent[1].result.press).toMatchObject({ messages: 3, newest: { id: "m2" } });
+    expect(sent[1].result.press).toMatchObject({ messages: 2, tail: tailSignature([{ _id: "m1", timestamp: 1, content: "a" }, { _id: "m2", timestamp: 2, content: "new" }]) });
     // A dialog closed without a press lets go of its witness.
     holdDeleteWitness(st() as any, ID);
     releaseDeleteWitness(ID);
@@ -119,7 +144,7 @@ describe("the press travels with the write", () => {
         await st().deleteTemporaryNow(ID);
       } finally { Date.now = real; }
       const strip = (p: any) => { const { window: _w, seq: _s, ...rest } = p; return rest; };
-      expect(sent.map((s) => strip(s.result.press))).toEqual([{ rev: 4 }, { rev: 5, messages: 9, transcript: 0, newest: null }]);
+      expect(sent.map((s) => strip(s.result.press))).toEqual([{ rev: 4 }, { rev: 5, messages: 9, transcript: 0, tail: null }]);
     });
   }
 
@@ -339,10 +364,10 @@ describe("a Make temporary the server ignored", () => {
   afterEach(() => { st()._clearDispatch(owner); setTemporaryMarkFailureReporter(() => {}); });
   const answers = (answer: unknown) => st()._setDispatch(makeDispatchBinding(async () => answer), { owner });
 
-  it("kept since the person looked: the painted row goes, the person reads one line, and the next press names the revision the answer carried", async () => {
+  it("kept since the person looked: the kept row takes the painted one's place, the person reads one line, and the next press names the revision the answer carried", async () => {
     answers({ phase: "permanent", ignored: true, reason: "kept", rev: 7 });
     await st().markTemporary(ID);
-    expect(st().temporarySessions[ID]).toBeUndefined();
+    expect(st().temporarySessions[ID]).toMatchObject({ phase: "kept", rev: 7 });
     expect(told).toEqual(["it was kept since you looked"]);
     const sent: any[] = [];
     st()._setDispatch(async (_a: string, _args: any[], _p: any, result: any) => { sent.push(result); return { phase: "active" }; }, { owner });

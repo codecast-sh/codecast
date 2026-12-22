@@ -4,7 +4,7 @@
 import { describe, expect, test } from "bun:test";
 import { api } from "./_generated/api";
 import { HOUR, convOf, phase, pressNow, rowOf, seen, setup, sweep, temporary, type World } from "./temporarySessions.testkit";
-import { parsePress } from "./lib/temporaryPress";
+import { parsePress, revOf } from "./lib/temporaryPress";
 
 type P = Record<string, unknown>;
 const send = (w: World, action: string, conv: unknown, p?: P) =>
@@ -121,6 +121,19 @@ describe("Make temporary after a Keep", () => {
     await expect(w.as(w.mate).mutation(api.sessionDelete.keepTemporary, { conversation_id: conv, press: await pressNow(w, conv) as any })).rejects.toThrow(/Not a temporary session of yours/);
   });
 
+  test("a Keep with no row writes a kept row only for a session that could be temporary: not a persistent one, a subagent's, or another person's", async () => {
+    const w = await setup();
+    const persistent = await ordinary(w, { persistent: true });
+    await expect(send(w, "keepTemporary", persistent, await pressNow(w, persistent))).rejects.toThrow(/Only a session of its own/);
+    const parent = await ordinary(w);
+    const child = await ordinary(w, { parent_conversation_id: parent });
+    await expect(send(w, "keepTemporary", child, await pressNow(w, child))).rejects.toThrow(/Only a session of its own/);
+    expect(await rowOf(w.t, persistent)).toBeNull();
+    expect(await rowOf(w.t, child)).toBeNull();
+    const plain = await ordinary(w);
+    expect(await send(w, "keepTemporary", plain, await pressNow(w, plain))).toMatchObject({ phase: "permanent" });
+  });
+
   test("a session something else made permanent is refused as before, never swallowed as 'kept since you looked'", async () => {
     const w = await setup();
     const conv = await temporary(w, 10 * 60_000);
@@ -132,16 +145,180 @@ describe("Make temporary after a Keep", () => {
     expect((await rowOf(w.t, conv))?.permanent_reason).toBe("decision");
   });
 
+  test("a Make temporary that did not see a session something else made permanent is still refused, not told 'kept'", async () => {
+    const w = await setup();
+    const conv = await temporary(w, 10 * 60_000);
+    const { makePermanent } = await import("./lib/accessKeys");
+    await w.t.run((ctx: any) => makePermanent(ctx, conv, "decision"));
+    await expect(send(w, "markTemporary", conv, await pressNow(w, conv, { rev: 0 }))).rejects.toThrow(/decision/);
+  });
+
+  test("a Keep of a session something else made permanent changes nothing on it, and a decision after the person's Keep takes the reason over", async () => {
+    const w = await setup();
+    const conv = await temporary(w, 10 * 60_000);
+    const { makePermanent } = await import("./lib/accessKeys");
+    await w.t.run((ctx: any) => makePermanent(ctx, conv, "decision"));
+    const before = await rowOf(w.t, conv);
+    const answer = await send(w, "keepTemporary", conv, await pressNow(w, conv));
+    expect(answer).toMatchObject({ phase: "permanent", rev: revOf(before) });
+    expect(revOf(await rowOf(w.t, conv))).toBe(revOf(before));
+    // The person keeps another session, then something points at it: the reason is the pointer's, so it can no longer be made temporary.
+    const own = await temporary(w, 10 * 60_000);
+    await send(w, "keepTemporary", own, await pressNow(w, own));
+    expect((await rowOf(w.t, own))?.permanent_reason).toBe("kept");
+    await w.t.run((ctx: any) => makePermanent(ctx, own, "decision"));
+    expect((await rowOf(w.t, own))?.permanent_reason).toBe("decision");
+    await expect(send(w, "markTemporary", own, await pressNow(w, own))).rejects.toThrow(/decision/);
+  });
+
   test("a press with no window names nothing: Keep applies, Make temporary on a kept session and Delete now are ignored", async () => {
     const w = await setup();
     const conv = await temporary(w, 10 * 60_000);
     expect(parsePress({ id: "old", at: 1 })).toBeUndefined();
-    expect(await send(w, "deleteTemporaryNow", conv)).toMatchObject({ status: "revived" });
+    expect(await send(w, "deleteTemporaryNow", conv)).toMatchObject({ status: "changed" });
     expect(await hidden(w, conv)).toBe(false);
     expect(await send(w, "keepTemporary", conv)).toMatchObject({ phase: "permanent" });
     expect(await send(w, "markTemporary", conv)).toMatchObject({ ignored: true, reason: "kept" });
     const fresh = await ordinary(w);
     expect(await send(w, "markTemporary", fresh)).toMatchObject({ phase: "active" });
+  });
+});
+
+// A Keep always applies, but it is the window's last change to the row only when it saw the row. Otherwise the same window's Make
+// temporary after it would "follow" a Keep that came after the phone's, and apply over a session kept on the phone.
+describe("a Keep that did not see the row is no one's last change", () => {
+  /** The laptop looked at rev r0, then went offline and pressed Keep, Make temporary and Delete now: it names what it held (the row, then none). */
+  const offline = async (w: World, conv: any) => {
+    const keep = await pressNow(w, conv, {}, "laptop");
+    const [mark, del] = [await pressNow(w, conv, { rev: null }, "laptop"), await pressNow(w, conv, { rev: null }, "laptop")];
+    return { keep, mark, del };
+  };
+
+  test("the laptop's Keep then its Make temporary, with no other device, ends temporary", async () => {
+    const w = await setup();
+    const conv = await temporary(w, 10 * 60_000);
+    const { keep, mark } = await offline(w, conv);
+    expect(await send(w, "keepTemporary", conv, keep)).toMatchObject({ phase: "permanent" });
+    expect(await rowOf(w.t, conv)).toMatchObject({ last_press: { w: "laptop", s: keep.seq } });
+    expect(await send(w, "markTemporary", conv, mark)).toMatchObject({ phase: "active" });
+    expect(await phase(w.t, conv)).toBe("active");
+  });
+
+  test("the phone's Keep between: the laptop's Make temporary is ignored as kept and told, and its Delete now is refused as kept", async () => {
+    const w = await setup();
+    const conv = await temporary(w, 10 * 60_000);
+    const { keep, mark, del } = await offline(w, conv);
+    expect(await send(w, "keepTemporary", conv, await pressNow(w, conv, {}, "phone"))).toMatchObject({ phase: "permanent" });
+    // The laptop's Keep still applies (a Keep always does) and is nobody's last change.
+    const kept = await send(w, "keepTemporary", conv, keep);
+    expect(kept).toMatchObject({ phase: "permanent" });
+    expect((await rowOf(w.t, conv))!.last_press).toBeUndefined();
+    const told = await send(w, "markTemporary", conv, mark);
+    expect(told).toMatchObject({ ignored: true, reason: "kept" });
+    expect(await send(w, "markTemporary", conv, mark)).toMatchObject({ ignored: true, reason: "kept" });
+    expect(await send(w, "deleteTemporaryNow", conv, del)).toMatchObject({ status: "permanent", reason: "kept" });
+    expect(await phase(w.t, conv)).toBe("permanent");
+    await sweep(w.t);
+    expect(await hidden(w, conv)).toBe(false);
+  });
+
+  test("a Keep that names no revision, or an older one, is no one's last change either", async () => {
+    const w = await setup();
+    const conv = await temporary(w, 10 * 60_000);
+    await send(w, "keepTemporary", conv, await pressNow(w, conv, { rev: null }, "laptop"));
+    expect((await rowOf(w.t, conv))!.last_press).toBeUndefined();
+    expect(await send(w, "markTemporary", conv, await pressNow(w, conv, { rev: null }, "laptop"))).toMatchObject({ ignored: true, reason: "kept" });
+  });
+
+  test("a Keep on a session with no row is the window's last change: nothing was there to miss", async () => {
+    const w = await setup();
+    const conv = await ordinary(w);
+    const keep = await pressNow(w, conv, { rev: null }, "laptop");
+    await send(w, "keepTemporary", conv, keep);
+    expect(await rowOf(w.t, conv)).toMatchObject({ rev: 1, last_press: { w: "laptop", s: keep.seq, rev: 1 } });
+  });
+
+  test("a window passed out of the row's memory by sixteen others is still ignored: only the row's last change can be followed", async () => {
+    const w = await setup();
+    const conv = await temporary(w, 10 * 60_000);
+    const { keep, mark } = await offline(w, conv);
+    await send(w, "keepTemporary", conv, keep);
+    // Sixteen other windows keep it again, each having seen the row as the one before left it: the laptop's seq is forgotten.
+    for (let i = 0; i < 16; i++) await send(w, "keepTemporary", conv, await pressNow(w, conv, {}, `other-${i}`));
+    const row = await rowOf(w.t, conv);
+    expect(row!.seqs).toHaveLength(16);
+    expect(row!.seqs!.some((e: any) => e.w === "laptop")).toBe(false);
+    expect(await send(w, "markTemporary", conv, mark)).toMatchObject({ ignored: true, reason: "kept" });
+    expect(await phase(w.t, conv)).toBe("permanent");
+  });
+});
+
+// A Make temporary on an expired row changes nothing, so it must not be remembered: the Keep of the same window that comes after it
+// (its first send failed and it was retried) would be passed over, and the session deleted a day later with the screen showing it kept.
+describe("Keep, then Make temporary, on an expired session, when the Keep arrives late", () => {
+  test("the mark does nothing and records nothing, and the retried Keep applies", async () => {
+    const w = await setup();
+    const conv = await temporary(w, 10 * 60_000);
+    await expire(w, conv);
+    const keep = await pressNow(w, conv, {}, "laptop");
+    const mark = await pressNow(w, conv, {}, "laptop");
+    expect(await send(w, "markTemporary", conv, mark)).toMatchObject({ phase: "expired" });
+    expect((await rowOf(w.t, conv))!.seqs).toBeUndefined();
+    expect(await send(w, "keepTemporary", conv, keep)).toMatchObject({ phase: "permanent" });
+    expect(await phase(w.t, conv)).toBe("permanent");
+    await sweep(w.t);
+    expect(await hidden(w, conv)).toBe(false);
+  });
+
+  test("on an active row the mark is still remembered, so a Keep pressed before it that arrives after it is passed over", async () => {
+    const w = await setup();
+    const conv = await temporary(w, 10 * 60_000);
+    const keep = await pressNow(w, conv, {}, "laptop");
+    const mark = await pressNow(w, conv, {}, "laptop");
+    await send(w, "markTemporary", conv, mark);
+    expect(await send(w, "keepTemporary", conv, keep)).toMatchObject({ ignored: true });
+    expect(await phase(w.t, conv)).toBe("active");
+  });
+});
+
+describe("the windows a row remembers", () => {
+  test("a seventeenth window pushes the oldest out, and a window's own newer seq replaces its entry instead of adding one", async () => {
+    const w = await setup();
+    const conv = await temporary(w, 10 * 60_000);
+    await send(w, "keepTemporary", conv, await pressNow(w, conv, {}, "w-0"));
+    for (let i = 1; i <= 16; i++) await send(w, "keepTemporary", conv, await pressNow(w, conv, {}, `w-${i}`));
+    let ws = (await rowOf(w.t, conv))!.seqs.map((e: any) => e.w);
+    expect(ws).toEqual(Array.from({ length: 16 }, (_, i) => `w-${i + 1}`));
+    await send(w, "keepTemporary", conv, await pressNow(w, conv, {}, "w-5"));
+    ws = (await rowOf(w.t, conv))!.seqs.map((e: any) => e.w);
+    expect(ws).toHaveLength(16);
+    expect(ws.filter((x: string) => x === "w-5")).toHaveLength(1);
+    expect(ws[15]).toBe("w-5");
+  });
+
+  test("a window's older press arriving after sixteen other windows passed it out of memory does not follow its newer one", async () => {
+    const w = await setup();
+    const conv = await temporary(w, 10 * 60_000);
+    await send(w, "keepTemporary", conv, await pressNow(w, conv));
+    // The laptop pressed Delete now (seq 2), then Make temporary (seq 3), and the Make temporary arrives first and applies over the kept row.
+    const stale = await pressNow(w, conv, {}, "laptop");
+    const mark = await pressNow(w, conv, {}, "laptop");
+    expect(await send(w, "markTemporary", conv, mark)).toMatchObject({ phase: "active" });
+    // Sixteen other windows press Make temporary on the active row: nothing changes, and each is remembered, the laptop is forgotten.
+    for (let i = 0; i < 16; i++) await send(w, "markTemporary", conv, await pressNow(w, conv, {}, `other-${i}`));
+    expect((await rowOf(w.t, conv))!.seqs!.some((e: any) => e.w === "laptop")).toBe(false);
+    expect(await send(w, "deleteTemporaryNow", conv, stale)).toMatchObject({ status: "changed" });
+    expect(await hidden(w, conv)).toBe(false);
+  });
+
+  test("a Delete now on a row that already expired records its seq, so the same press sent again is a replay", async () => {
+    const w = await setup();
+    const conv = await temporary(w, 10 * 60_000);
+    await expire(w, conv);
+    const del = await pressNow(w, conv);
+    expect(await send(w, "deleteTemporaryNow", conv, del)).toMatchObject({ status: "expired" });
+    expect((await rowOf(w.t, conv))!.seqs).toEqual([{ w: "win-A", s: del.seq }]);
+    expect(await send(w, "deleteTemporaryNow", conv, del)).toMatchObject({ status: "expired", replay: true });
   });
 });
 
@@ -225,9 +402,71 @@ describe("Delete now", () => {
   });
 });
 
-// What the press names of the messages: the count, the transcript revision, and the newest message by id and signature. A message that
-// grows under one id, a banner deleted while the answer is added, and a branch switch leave the count where it was.
+// What the press names of the messages: the count, the transcript revision, and the signature of the tail (the messages within two
+// minutes of the newest, by id and by the lengths of their text, thinking, tool inputs and results). A message that grows under one id,
+// a banner deleted while the answer is added, and a branch switch leave the count where it was.
 describe("Delete now names the newest message", () => {
+  const insert = (w: World, conv: any, over: Record<string, unknown>) => w.t.run((ctx: any) => ctx.db.insert("messages", { conversation_id: conv, role: "assistant", content: "x", timestamp: Date.now(), ...over })) as Promise<any>;
+  const patch = (w: World, id: any, over: Record<string, unknown>) => w.t.run((ctx: any) => ctx.db.patch(id, over));
+  const refused = async (w: World, conv: any, press: unknown) => {
+    expect(await send(w, "deleteTemporaryNow", conv, press as any)).toMatchObject({ status: "revived" });
+    expect(await hidden(w, conv)).toBe(false);
+  };
+
+  test("the thinking, a tool call's input and a tool result's text each grow under one id without moving the count or a length the old signature read", async () => {
+    const w = await setup();
+    const conv = await temporary(w, 10 * 60_000);
+    const id = await insert(w, conv, { content: "call", thinking: "hm", tool_calls: [{ id: "t1", name: "Bash", input: "{}" }], tool_results: [{ tool_use_id: "t1", content: "ok" }] });
+    await w.t.run((ctx: any) => ctx.db.patch(conv, { message_count: 1 }));
+    for (const change of [{ thinking: "hm, and then some more of it" }, { tool_calls: [{ id: "t1", name: "Bash", input: "{\"command\":\"ls\"}" }] }, { tool_results: [{ tool_use_id: "t1", content: "ok, and the rest of the output" }] }]) {
+      const press = await pressNow(w, conv);
+      await patch(w, id, change);
+      await refused(w, conv, press);
+    }
+  });
+
+  test("a message near the head that is not the newest, edited in place, is not hidden unseen", async () => {
+    const w = await setup();
+    const conv = await temporary(w, 10 * 60_000);
+    const t = Date.now();
+    const older = await insert(w, conv, { content: "the tool call", timestamp: t - 30_000, tool_calls: [{ id: "t1", name: "Bash", input: "{}" }] });
+    await insert(w, conv, { content: "the answer", timestamp: t });
+    await w.t.run((ctx: any) => ctx.db.patch(conv, { message_count: 2 }));
+    const press = await pressNow(w, conv);
+    // 30 seconds behind the head: inside the margin, so the edit moves no transcript revision.
+    await patch(w, older, { tool_results: [{ tool_use_id: "t1", content: "the result landed late" }] });
+    expect((await seen(w, conv)).transcript).toBe((press as any).transcript);
+    await refused(w, conv, press);
+  });
+
+  test("an edit beyond the margin is the transcript revision's, and the rows beyond the thirty-second newest inside it are no one's", async () => {
+    const w = await setup();
+    const conv = await temporary(w, 10 * 60_000);
+    const t = Date.now();
+    const rows: any[] = [];
+    for (let i = 0; i < 40; i++) rows.push(await insert(w, conv, { content: `m${i}`, timestamp: t - (40 - i) * 100 }));
+    await w.t.run((ctx: any) => ctx.db.patch(conv, { message_count: 40 }));
+    const press = await pressNow(w, conv);
+    await patch(w, rows[0], { content: "edited, 40th from the head and inside the margin" });
+    expect(await send(w, "deleteTemporaryNow", conv, press as any)).toMatchObject({ status: "expired" });
+    const again = await temporary(w, 10 * 60_000);
+    const mine: any[] = [];
+    for (let i = 0; i < 40; i++) mine.push(await insert(w, again, { content: `m${i}`, timestamp: t - (40 - i) * 100 }));
+    await w.t.run((ctx: any) => ctx.db.patch(again, { message_count: 40 }));
+    const second = await pressNow(w, again);
+    await patch(w, mine[39], { content: "the newest, edited" });
+    await refused(w, again, second);
+  });
+
+  test("a tie in timestamps at the cut leaves the whole group out, on both sides alike", async () => {
+    const w = await setup();
+    const conv = await temporary(w, 10 * 60_000);
+    const t = Date.now();
+    for (let i = 0; i < 34; i++) await insert(w, conv, { content: `m${i}`, timestamp: i < 3 ? t - 1000 : t - 1000 + i });
+    await w.t.run((ctx: any) => ctx.db.patch(conv, { message_count: 34 }));
+    expect(await send(w, "deleteTemporaryNow", conv, await pressNow(w, conv))).toMatchObject({ status: "expired" });
+  });
+
   test("a streaming message that grows under one id is not hidden unseen, and the person's second press applies", async () => {
     const w = await setup();
     const conv = await temporary(w, 10 * 60_000);
@@ -273,7 +512,7 @@ describe("Delete now names the newest message", () => {
     await say(w, conv, "o2", "newer", t - 1000);
     const press = await pressNow(w, conv);
     await drop(w, conv, "o1");
-    expect((await seen(w, conv)).newest).toEqual((press as any).newest);
+    expect((await seen(w, conv)).messages).toBeLessThan((press as any).messages);
     expect(await send(w, "deleteTemporaryNow", conv, press)).toMatchObject({ status: "revived" });
     expect(await hidden(w, conv)).toBe(false);
   });
@@ -303,12 +542,12 @@ describe("Delete now names the newest message", () => {
     const w = await setup();
     const conv = await temporary(w, 10 * 60_000);
     await say(w, conv, "u1", "hello");
-    expect(await send(w, "deleteTemporaryNow", conv, { ...(await pressNow(w, conv)), newest: null })).toMatchObject({ status: "revived" });
+    expect(await send(w, "deleteTemporaryNow", conv, { ...(await pressNow(w, conv)), tail: null })).toMatchObject({ status: "changed", unloaded: true });
     const empty = await temporary(w, 10 * 60_000);
-    expect(await send(w, "deleteTemporaryNow", empty, { ...(await pressNow(w, empty)), newest: null })).toMatchObject({ status: "expired" });
+    expect(await send(w, "deleteTemporaryNow", empty, { ...(await pressNow(w, empty)) })).toMatchObject({ status: "expired" });
     const other = await temporary(w, 10 * 60_000);
     await say(w, other, "u1", "hello");
-    expect(await send(w, "deleteTemporaryNow", other, { ...(await pressNow(w, other)), messages: null, transcript: null, newest: null })).toMatchObject({ status: "revived" });
+    expect(await send(w, "deleteTemporaryNow", other, { ...(await pressNow(w, other)), messages: null, transcript: null, tail: null })).toMatchObject({ status: "changed", unloaded: true });
   });
 
   test("two API error banners before the press, then one new message and the answer: the count is level, and the session is not hidden unseen", async () => {
@@ -325,7 +564,7 @@ describe("Delete now names the newest message", () => {
     expect(await send(w, "deleteTemporaryNow", conv, press)).toMatchObject({ status: "revived" });
     expect(await hidden(w, conv)).toBe(false);
     // A window that names only the count (a list row without messages) is ignored as well, level or not.
-    expect(await send(w, "deleteTemporaryNow", conv, { ...press, newest: null })).toMatchObject({ status: "revived" });
+    expect(await send(w, "deleteTemporaryNow", conv, { ...press, tail: null })).toMatchObject({ status: "changed", unloaded: true });
   });
 
   test("a window's own last press does not stand for the revision after a revival: the follows rule names the revision it saw", async () => {

@@ -38,11 +38,15 @@ export type TemporarySliceActions = {
   settleDeleteNow: (id: string, outcome: DeleteNowOutcome) => void;
   /** The server ignored a Make temporary (sent again, or the session was kept since the person looked) and holds the session
    *  ordinary: the painted row goes. Never dispatched. */
-  settleMarkIgnored: (id: string, held: { phase?: string }) => void;
+  settleMarkIgnored: (id: string, held: { phase?: string; rev?: number; reason?: string }) => void;
   /** The server answered a Keep: the lock the Keep left on the session's row goes, and the row is the kept one the answer names, so
    *  every later state the feed brings (a Make temporary from another device, a Delete now) shows here as it comes. A row this window
    *  painted since (a Make temporary pressed behind the Keep) stays. Never dispatched. */
-  settleKept: (id: string, answer: { rev?: number } | null | undefined) => void;
+  settleKept: (id: string, answer: { rev?: number; phase?: string; ignored?: true } | null | undefined) => void;
+  /** The server answered a dismissed notice: the lock the dismissal left on the row goes. Never dispatched. */
+  settleDismissed: (id: string) => void;
+  /** The server refused a Make temporary for good: the painted row goes and the kept row it replaced comes back. Never dispatched. */
+  restoreRefusedMark: (id: string) => void;
   /** The Temporary switch's intent on a new session's own row, kept until its create has a real id and the mark has been sent. */
   stampPostCreateTemporary: (id: string) => void;
   clearPostCreateTemporary: (id: string) => void;
@@ -153,8 +157,8 @@ export function markWhenCreated<T>(store: Pick<TemporarySliceActions, "markTempo
  *  window, and what the person was looking at, values the server wrote. Never a time. A value the window does not hold is sent as null,
  *  which the server reads as "saw nothing", so a missing value can only make the press ignored and told, never apply over something
  *  unseen. */
-export type Press = { window: string; seq: number; rev?: number | null; messages?: number | null; transcript?: number | null; newest?: { id: string; sig: string } | null };
-export type DeleteWitness = { rev: number | null; messages: number | null; transcript: number | null; newest: { id: string; sig: string } | null };
+export type Press = { window: string; seq: number; rev?: number | null; messages?: number | null; transcript?: number | null; tail?: string | null };
+export type DeleteWitness = { rev: number | null; messages: number | null; transcript: number | null; tail: string | null };
 
 const newWindowId = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
 /** This page load's id, drawn at its first press (a window that never presses draws none, and a fresh window slot holds none). */
@@ -168,11 +172,35 @@ const LEARNED_MEMORY = 500;
 /** The witness a Delete now's dialog captured when it opened, read by the press that confirms it (a message that arrives behind the
  *  dialog is not seen by the person). */
 const heldDelete = new Map<string, DeleteWitness>();
+/** What a Make temporary painted over, per session, until the server answers it: the kept row it replaced, or null when nothing was
+ *  there. A refusal for good puts it back (restoreRefusedMark). */
+const paintedOver = new Map<string, TemporaryRow | null>();
+
+/** The one way out of what a write left on a row of this collection. A Keep, a dismissed notice and a Make temporary that painted a
+ *  row each plant a lock on it when they take the row out or put one in, and an answer (or a refusal) is what retires it: a lock left
+ *  behind hides every later state of the session in this window. `all` takes the field locks of a Delete now too (a refusal whose
+ *  paint is being replaced as a whole). */
+function releaseRowLocks(draft: { pending: Record<string, unknown> }, id: string, all = false): void {
+  const key = `temporarySessions:${id}`;
+  const lock = draft.pending[key] as { type?: string } | undefined;
+  if (lock && (all || lock.type === "exclude")) delete draft.pending[key];
+  if (all) for (const k of Object.keys(draft.pending)) if (k.startsWith(`${key}:`)) delete draft.pending[k];
+}
+
+/** Whether an answer is older than the row the feed already delivered: its revision is below the row's, so the row is newer than what
+ *  the server answered and the answer says nothing about it. An answer or a row without one is not compared. */
+const behind = (row: { rev?: number } | undefined, answer: { rev?: number } | null | undefined): boolean =>
+  typeof row?.rev === "number" && typeof answer?.rev === "number" && answer.rev < row.rev;
 
 /** The press of a button: made when it is pressed and returned from the action, which the engine keeps unchanged in the outbox and
  *  hands the server on every send, so a write sent again is told from a new press. */
 function newPress(witness: Omit<Press, "window" | "seq">): Press {
   return { window: (windowId ??= newWindowId()), seq: ++lastSeq, ...witness };
+}
+
+/** The server answered a Make temporary: the paint is the row's now (or the ignored answer settled it), so a refusal has nothing to restore. */
+export function forgetPaint(id: string): void {
+  paintedOver.delete(id);
 }
 
 /** What the server answered with for a row's revision (every answer of the three presses carries it). */
@@ -185,12 +213,12 @@ export function learnRev(id: string, rev: unknown): void {
 type WitnessState = { temporarySessions: Record<string, TemporaryRow>; sessions: Record<string, any>; conversations: Record<string, any>; messages?: Record<string, any[]> };
 
 /** The list row that knows the session best: the open conversation's live count updates `conversations` only and the sessions list
- *  row can lag behind it, so the one with more messages (then the newer transcript) is what the person is looking at. */
+ *  row can lag behind it, so the conversation's own count is what the person is looking at when it has one (a count that fell is
+ *  still the live one: a larger one is a row that has not caught up). Its transcript revision too, else the sessions row's. */
 export function listRowOf(state: Pick<WitnessState, "sessions" | "conversations">, id: string): Record<string, any> | undefined {
   const [a, b] = [state.sessions?.[id], state.conversations?.[id]];
-  if (!a || !b) return a ?? b;
-  const [ac, bc] = [a.message_count ?? 0, b.message_count ?? 0];
-  return ac !== bc ? (ac > bc ? a : b) : (a.transcript_revision ?? 0) >= (b.transcript_revision ?? 0) ? a : b;
+  if (typeof b?.message_count !== "number") return a ?? b;
+  return { ...a, ...b, transcript_revision: b.transcript_revision ?? a?.transcript_revision };
 }
 
 /** What a Delete now names right now, from a store state. */
@@ -210,15 +238,16 @@ export function releaseDeleteWitness(id: string): void {
 
 /** The sim's window seam for the press memory (store/__tests__/sim/windowSlots.ts). */
 export function __temporarySimSlots() {
-  type Slots = { windowId: string | null; lastSeq: number; learnedRev: Map<string, number>; heldDelete: Map<string, DeleteWitness> };
+  type Slots = { windowId: string | null; lastSeq: number; learnedRev: Map<string, number>; heldDelete: Map<string, DeleteWitness>; paintedOver: Map<string, TemporaryRow | null> };
   return {
-    fresh: (): Slots => ({ windowId: null, lastSeq: 0, learnedRev: new Map(), heldDelete: new Map() }),
-    get: (): Slots => ({ windowId, lastSeq, learnedRev: new Map(learnedRev), heldDelete: new Map(heldDelete) }),
+    fresh: (): Slots => ({ windowId: null, lastSeq: 0, learnedRev: new Map(), heldDelete: new Map(), paintedOver: new Map() }),
+    get: (): Slots => ({ windowId, lastSeq, learnedRev: new Map(learnedRev), heldDelete: new Map(heldDelete), paintedOver: new Map(paintedOver) }),
     set: (s: object) => {
       const slots = s as Slots;
       windowId = slots.windowId; lastSeq = slots.lastSeq;
       learnedRev.clear(); for (const [k, v] of slots.learnedRev) learnedRev.set(k, v);
       heldDelete.clear(); for (const [k, v] of slots.heldDelete) heldDelete.set(k, v);
+      paintedOver.clear(); for (const [k, v] of slots.paintedOver) paintedOver.set(k, v);
     },
   };
 }
@@ -236,13 +265,19 @@ export function createTemporarySlice(deps: { leaveSelection: (draft: any, id: st
       const held = this.temporarySessions[id];
       const press = newPress({ rev: heldRev(held, learnedRev.get(id)) });
       // The painted row is the person's own mark, until the feed brings the server's row.
-      if (!held || held.phase === "kept") this.temporarySessions[id] = { _id: id, conversation_id: id, phase: "active", created_at: held?.created_at ?? Date.now() };
+      if (!held || held.phase === "kept") {
+        paintedOver.set(id, held ? { ...held } : null);
+        this.temporarySessions[id] = { _id: id, conversation_id: id, phase: "active", created_at: Date.now() };
+      }
       return { press };
     }) as unknown as TemporarySliceActions["markTemporary"],
     keepTemporary: asyncAction(function (this: Draft, id: string) {
+      // The revision this window saw, read before the row goes: a Keep that names it is the window's last change to the row, which its
+      // next press follows. A Keep that names another, or none, still applies but is no one's last change.
+      const press = newPress({ rev: heldRev(this.temporarySessions[id], learnedRev.get(id)) });
       delete this.temporarySessions[id];
       setHidden(this, id, null);
-      return { press: newPress({}) };
+      return { press };
     }) as unknown as TemporarySliceActions["keepTemporary"],
     deleteTemporaryNow: asyncAction(function (this: Draft, id: string) {
       const row = this.temporarySessions[id];
@@ -266,6 +301,17 @@ export function createTemporarySlice(deps: { leaveSelection: (draft: any, id: st
       // whether or not the row is still here: a Keep on another device takes the row out of the feed and the hiding would stay.
       releaseHidden(this, id);
       const row = this.temporarySessions[id];
+      // An answer older than the row the feed has brought since says nothing about it.
+      if (behind(row, outcome)) return;
+      // A write that failed for good: the engine put the phase back, and the clock it painted is still on the row.
+      if (outcome.status === "changed" && row?.phase === "active") { delete row.expired_at; delete row.delete_at; }
+      if (outcome.status === "permanent" && outcome.reason === "kept" && (!row || row.phase === "expired" || row.phase === "permanent")) {
+        // The person's own Keep, here or on another device: the kept row, as the feed sends it, and no notice (a kept session has
+        // nothing to dismiss). Whole, so the paint's field lock has nothing of its own left to hold.
+        this.temporarySessions[id] = { _id: id, conversation_id: id, phase: "kept", ...(typeof outcome.rev === "number" ? { rev: outcome.rev } : {}) } as TemporaryRow;
+        releaseRowLocks(this, id);
+        return;
+      }
       if (!row || row.phase !== "expired") return;
       delete row.expired_at;
       delete row.delete_at;
@@ -276,22 +322,47 @@ export function createTemporarySlice(deps: { leaveSelection: (draft: any, id: st
         row.phase = "active";
       }
     }) as unknown as TemporarySliceActions["settleDeleteNow"],
-    settleMarkIgnored: sync(function (this: Draft, id: string, held: { phase?: string }) {
-      // The server ignored a Make temporary and holds the session as a kept one: the row this window painted goes. The revision the
-      // answer carried is learned (learnRev), so the next press names it whether or not the feed holds the row.
-      if (held.phase !== "permanent" || this.temporarySessions[id]?.phase !== "active") return;
-      delete this.temporarySessions[id];
+    settleMarkIgnored: sync(function (this: Draft, id: string, held: { phase?: string; rev?: number; reason?: string }) {
+      // The server ignored a Make temporary and holds the session as a permanent one: the row this window painted goes. When it was
+      // kept since the person looked, the kept row takes its place (a replay says nothing of what the row is: the Keep's own answer
+      // or the feed brings it). The revision the answer carried is learned (learnRev), so the next press names it whether or not the
+      // feed holds the row.
+      const row = this.temporarySessions[id];
+      if (held.phase !== "permanent" || row?.phase !== "active" || behind(row, held)) return;
+      if (held.reason === "kept") this.temporarySessions[id] = { _id: id, conversation_id: id, phase: "kept", ...(typeof held.rev === "number" ? { rev: held.rev } : {}) } as TemporaryRow;
+      else delete this.temporarySessions[id];
       // The mark's own lock on the row it created: no row of the server's will ever come to retire it.
-      delete this.pending[`temporarySessions:${id}`];
+      releaseRowLocks(this, id, true);
     }) as unknown as TemporarySliceActions["settleMarkIgnored"],
-    settleKept: sync(function (this: Draft, id: string, answer: { rev?: number } | null | undefined) {
+    settleKept: sync(function (this: Draft, id: string, answer: { rev?: number; phase?: string; ignored?: true } | null | undefined) {
       // The Keep took the row out of the store, which left an exclude on it that hides the feed's row for good (the feed now sends
       // kept rows too, and an exclude is lifted only by a feed that stops sending the row).
-      const lock = this.pending[`temporarySessions:${id}`] as { type?: string } | undefined;
-      if (lock?.type === "exclude") delete this.pending[`temporarySessions:${id}`];
+      releaseRowLocks(this, id);
       if (this.temporarySessions[id]) return;
+      // A Keep the server ignored (a resent one the session has moved past: the phone made it temporary again, or it expired) says
+      // what the row is now, and it is not kept: the feed brings that row, and a kept one stored here would sit over it.
+      if (typeof answer?.phase === "string" && answer.phase !== "permanent") return;
       this.temporarySessions[id] = { _id: id, conversation_id: id, phase: "kept", ...(typeof answer?.rev === "number" ? { rev: answer.rev } : {}) } as TemporaryRow;
     }) as unknown as TemporarySliceActions["settleKept"],
+    settleDismissed: sync(function (this: Draft, id: string) {
+      // Dismissing took the row out of the store, which left the same exclude: a session that comes back (kept rows stay in the feed,
+      // and a new mark makes one again) shows from here on.
+      releaseRowLocks(this, id);
+    }) as unknown as TemporarySliceActions["settleDismissed"],
+    restoreRefusedMark: sync(function (this: Draft, id: string) {
+      // The server refused this window's Make temporary for good (a session that started a subagent, one something points at): the
+      // row it painted goes, and the kept row it painted over comes back, whole and with its revision (a field-by-field rollback
+      // leaves a phase lock that hides the next Keep). Only while the paint is still what the store holds: a row the feed brought since
+      // has a revision and is the server's word.
+      const was = paintedOver.get(id);
+      paintedOver.delete(id);
+      if (was === undefined) return;
+      const row = this.temporarySessions[id];
+      if (row && !(row.phase === "active" && row.rev === undefined)) return;
+      releaseRowLocks(this, id, true);
+      if (was) this.temporarySessions[id] = was;
+      else delete this.temporarySessions[id];
+    }) as unknown as TemporarySliceActions["restoreRefusedMark"],
     stampPostCreateTemporary: sync(function (this: Draft, id: string) {
       for (const table of [this.sessions, this.conversations]) if (table[id]) table[id]._postCreateTemporary = true;
     }) as unknown as TemporarySliceActions["stampPostCreateTemporary"],

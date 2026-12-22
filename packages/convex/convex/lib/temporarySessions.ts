@@ -100,9 +100,10 @@ export async function markTemporary(ctx: Ctx, userId: Id<"users">, conv: Doc<"co
     // the same answer. Their next press names the revision the answer carries.
     if (kept && !pressSaw(existing, press)) return { phase: existing.phase, rev: revOf(existing), ignored: true, reason: "kept" };
     if (!kept && existing.phase !== "permanent") {
-      // Already temporary (or expired, or being deleted): nothing to do. The press is remembered, so an older one of its window that
-      // arrives after it is passed over.
-      if (press) await ctx.db.patch(existing._id, { seqs: withSeq(existing, press) });
+      // Already temporary (or expired, or being deleted): nothing to do. On an active row the press is remembered, so an older one of its
+      // window that arrives after it is passed over (a Keep, then the Make temporary pressed next). On an expired row it is not: it
+      // changed nothing, and a Keep of the same window that arrives after it must still apply, or the session is deleted a day later.
+      if (press && existing.phase === "active") await ctx.db.patch(existing._id, { seqs: withSeq(existing, press) });
       return { phase: existing.phase, rev: revOf(existing) };
     }
   }
@@ -146,7 +147,7 @@ export async function keepTemporary(ctx: Ctx, userId: Id<"users">, conversationI
     if (press) await ctx.db.patch(row._id, { seqs: withSeq(row, press) });
     return { phase: "permanent", rev: revOf(row) };
   }
-  const next = applied(row, press);
+  const next = applied(row, press, pressSaw(row, press));
   if (row.phase === "permanent") {
     // Kept already (its feed order is its first Keep): this Keep only moves the revision and the window's seq.
     await ctx.db.patch(row._id, next);

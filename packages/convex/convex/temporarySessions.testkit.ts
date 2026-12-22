@@ -9,7 +9,7 @@ import type { Id } from "./_generated/dataModel";
 import { allModules } from "./testModules.testkit";
 import type { PurgeNode } from "./lib/purgeTree";
 import { revOf } from "./lib/temporaryPress";
-import { messageSig } from "@codecast/shared/contracts/temporarySessions";
+import { TAIL_ROWS, tailSignature } from "@codecast/shared/contracts/temporarySessions";
 
 setDefaultTimeout(240_000);
 export const tables = (schema as any).tables as Record<string, any>;
@@ -114,13 +114,13 @@ export const due = (t: any) =>
   t.run(async (ctx: any) => { for (const r of await ctx.db.query("temporary_sessions").collect()) await ctx.db.patch(r._id, { delete_at: Date.now() - 1000, created_at: Date.now() + 60_000 }); });
 
 /** What a window shows the person about a session, as its press names it (lib/temporaryPress): the row's revision, the message count and
- *  transcript revision of the list row, and the newest message by id and signature. */
-export async function seen(w: World, conv: unknown): Promise<{ rev: number | null; messages: number; transcript: number; newest: { id: string; sig: string } | null }> {
+ *  transcript revision of the list row, and the signature of the tail of messages it holds (all of them, as the rows are stored). */
+export async function seen(w: World, conv: unknown): Promise<{ rev: number | null; messages: number; transcript: number; tail: string }> {
   return w.t.run(async (ctx: any) => {
     const c = await ctx.db.get(conv);
     const r = await ctx.db.query("temporary_sessions").withIndex("by_conversation", (q: any) => q.eq("conversation_id", conv)).first();
-    const last = await ctx.db.query("messages").withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", conv)).order("desc").first();
-    return { rev: r ? revOf(r) : null, messages: c?.message_count ?? 0, transcript: c?.transcript_revision ?? 0, newest: last ? { id: String(last._id), sig: messageSig(last) } : null };
+    const rows = await ctx.db.query("messages").withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", conv)).order("desc").take(TAIL_ROWS + 1);
+    return { rev: r ? revOf(r) : null, messages: c?.message_count ?? 0, transcript: c?.transcript_revision ?? 0, tail: tailSignature(rows) };
   });
 }
 const seqs = new Map<string, number>();

@@ -24,24 +24,71 @@ export type TemporaryRow = {
   rev?: number;
 };
 
-/** What a message signature is made of: the length of its text and the number of its tool calls and results. A message that grows under
- *  one id changes it, and so does one whose tool result lands. */
-export function messageSig(m: { content?: string | null; tool_calls?: unknown[] | null; tool_results?: unknown[] | null }): string {
-  return `${m.content?.length ?? 0}.${m.tool_calls?.length ?? 0}.${m.tool_results?.length ?? 0}`;
+/** How far behind its newest message a session's tail reaches, and how many messages at most. The margin is the one convex
+ *  messages.ts OLD_ROW_EDIT_MARGIN_MS draws: an edit to a row further behind the conversation head bumps `transcript_revision`, which a
+ *  press names, so everything a press must see for itself is inside it. */
+export const TAIL_MARGIN_MS = 120_000;
+export const TAIL_ROWS = 32;
+
+type TailMessage = {
+  _id: unknown; timestamp: number; content?: string | null; thinking?: string | null;
+  tool_calls?: ReadonlyArray<{ input?: unknown }> | null; tool_results?: ReadonlyArray<{ content?: unknown }> | null;
+};
+
+const textLength = (s: unknown): number => (typeof s === "string" ? s.length : 0);
+
+/** What one message is signed by: the lengths of everything that grows or lands under its id (its text, its thinking, each tool call's
+ *  input and each tool result's content), and how many calls and results there are. */
+export function messageSig(m: Omit<TailMessage, "_id" | "timestamp">): string {
+  const calls = m.tool_calls ?? [];
+  const results = m.tool_results ?? [];
+  return [textLength(m.content), textLength(m.thinking), calls.length, calls.reduce((n, c) => n + textLength(c?.input), 0), results.length, results.reduce((n, r) => n + textLength(r?.content), 0)].join(".");
 }
 
-type HeldMessage = { _id: string; timestamp: number; content?: string | null; tool_calls?: unknown[] | null; tool_results?: unknown[] | null; _isOptimistic?: boolean; _isQueued?: boolean; _isLocalQueue?: boolean; _isFailed?: boolean; _isSettled?: boolean };
+const fnv = (s: string, seed: number): string => {
+  let h = seed >>> 0;
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
+  return h.toString(16).padStart(8, "0");
+};
+
+/** The messages a tail signature covers: those within TAIL_MARGIN_MS of the newest, the newest TAIL_ROWS of them, cut between
+ *  timestamps (never through a group that shares one). Only the newest TAIL_ROWS + 1 rows decide it, so the server reads that many. */
+function tailOf<T extends TailMessage>(rows: readonly T[]): T[] {
+  const sorted = [...rows].sort((a, b) => b.timestamp - a.timestamp);
+  if (!sorted.length) return [];
+  const floor = sorted[0].timestamp - TAIL_MARGIN_MS;
+  const inMargin = sorted.filter((m) => m.timestamp >= floor);
+  const boundary = inMargin.length > TAIL_ROWS ? inMargin[TAIL_ROWS].timestamp : -Infinity;
+  return inMargin.filter((m) => m.timestamp > boundary).sort((a, b) => a.timestamp - b.timestamp || (String(a._id) < String(b._id) ? -1 : 1));
+}
+
+/** The signature of a session's tail, by what the person's window and the server both hold: the count, and a digest of each message's id
+ *  and signature. Both sides compute it from rows as they hold them, so a message that arrived, grew, lost its thinking or got its tool
+ *  result since the window looked changes it, whichever message near the head it was. */
+export function tailSignature(rows: readonly TailMessage[]): string {
+  const tail = tailOf(rows);
+  const text = tail.map((m) => `${String(m._id)}:${messageSig(m)}`).join("|");
+  return `${tail.length}.${fnv(text, 0x811c9dc5)}${fnv(text, 0x01000193)}`;
+}
+
+type HeldMessage = TailMessage & { _isOptimistic?: boolean; _isQueued?: boolean; _isLocalQueue?: boolean; _isFailed?: boolean; _isSettled?: boolean };
 
 /** What a Delete now names of the messages a window holds (convex lib/temporaryPress messagesSame): the list row's count and transcript
- *  revision, and the newest message the window has loaded by id and signature. A streaming message grows under one id and a deleted
- *  message can be replaced by another without the count moving, so the count alone is not enough. A window with no list row names
- *  nothing, which the server reads as "saw nothing". One with the row but no loaded messages names no newest, which the server ignores when the session has a message. */
-export function messagesWitness(listRow: { message_count?: number; transcript_revision?: number } | null | undefined, loaded: readonly HeldMessage[] | undefined): { messages: number | null; transcript: number | null; newest: { id: string; sig: string } | null } {
-  if (!listRow) return { messages: null, transcript: null, newest: null };
-  let newest: HeldMessage | undefined;
+ *  revision, and the signature of the tail the window has loaded. A streaming message grows under one id, a deleted message can be
+ *  replaced by another without the count moving, and an edit near the head bumps no revision, so the count alone is not enough. A
+ *  window with no list row names nothing, which the server reads as "saw nothing". A window that holds only part of the tail (it
+ *  loaded neither everything nor rows older than the margin, such as one opened on a search hit) cannot say what the end holds and
+ *  names no tail, which never matches. */
+export function messagesWitness(listRow: { message_count?: number; transcript_revision?: number } | null | undefined, loaded: readonly HeldMessage[] | undefined): { messages: number | null; transcript: number | null; tail: string | null } {
+  if (!listRow) return { messages: null, transcript: null, tail: null };
   // A message the window wrote and the server has not echoed has no row of the server's to compare.
-  for (const m of loaded ?? []) if (!m._isOptimistic && !m._isQueued && !m._isLocalQueue && !m._isFailed && !m._isSettled && (!newest || m.timestamp >= newest.timestamp)) newest = m;
-  return { messages: listRow.message_count ?? 0, transcript: listRow.transcript_revision ?? 0, newest: newest ? { id: String(newest._id), sig: messageSig(newest) } : null };
+  const held = (loaded ?? []).filter((m) => !m._isOptimistic && !m._isQueued && !m._isLocalQueue && !m._isFailed && !m._isSettled);
+  const count = listRow.message_count ?? 0;
+  const newest = held.reduce((t, m) => Math.max(t, m.timestamp), -Infinity);
+  const older = held.filter((m) => m.timestamp < newest - TAIL_MARGIN_MS).length;
+  // Whole: everything the session has, or a row beyond the margin (so nothing inside it is missing), or more rows inside it than a tail reads.
+  const whole = held.length >= count || older > 0 || held.length - older > TAIL_ROWS;
+  return { messages: count, transcript: listRow.transcript_revision ?? 0, tail: whole ? tailSignature(held) : null };
 }
 
 /** The revision of a row a press names: the larger of the row's own and the one an answer of the server carried (a row the feed

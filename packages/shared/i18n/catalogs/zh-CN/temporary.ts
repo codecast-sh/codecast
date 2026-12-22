@@ -32,6 +32,7 @@ export const temporaryZhCN: Record<string, string> = {
   "Could not make this session temporary": "无法将此会话设为临时",
   "it was kept since you looked": "自你查看后它已被保留",
   "This session changed since you looked, so it was not deleted": "自你查看后此会话已有变化，因此没有被删除",
+  "This window has not loaded the end of this session, so it was not deleted. Jump to the latest message and try again": "此窗口尚未加载该会话的末尾，因此没有被删除。请跳到最新消息后再试",
   "Could not make this session temporary: {reason}": "无法将此会话设为临时：{reason}",
   "Kept: it started a subagent, so it no longer expires.": "已保留：它启动了子智能体，因此不再过期。",
   "Kept: it started another session, so it no longer expires.": "已保留：它启动了另一个会话，因此不再过期。",

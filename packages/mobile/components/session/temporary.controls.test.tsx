@@ -6,7 +6,7 @@
 import { beforeAll, beforeEach, describe, expect, mock, test } from 'bun:test';
 import React from 'react';
 import { setActiveLocale, tActive, translate } from '@codecast/shared/i18n';
-import { permanentNotice } from '@codecast/shared/contracts/temporarySessions';
+import { permanentNotice, tailSignature } from '@codecast/shared/contracts/temporarySessions';
 
 const host = (name: string) => name;
 mock.module('react-native', () => ({
@@ -165,7 +165,7 @@ describe('temporary chip', () => {
     state.messages = { [ID]: [{ _id: 'm1', timestamp: 1, content: 'a' }, { _id: 'm2', timestamp: 2, content: 'b' }] };
     press(byId(render(<TemporaryChip conversationId={ID} title="t" />).root, 'temporary-chip')[0]);
     TestRenderer.act(() => { sheets[0].items[1].onPress(); });
-    expect(held()).toMatchObject({ messages: 2, newest: { id: 'm2' } });
+    expect(held()).toMatchObject({ messages: 2, tail: tailSignature(state.messages[ID]) });
     state.sessions = { [ID]: { _id: ID, message_count: 3 } };
     expect(held()).toMatchObject({ messages: 2 });
     TestRenderer.act(() => { alerts[0].buttons![0].onPress?.(); });

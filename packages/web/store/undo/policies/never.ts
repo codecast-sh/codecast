@@ -246,6 +246,8 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
   setTemporaryIdle: SETTINGS,
   setStubTemporary: DRAFT,
   settleKept: never("settle: the row a Keep's answer names, nothing to undo"),
+  settleDismissed: never("settle: the lock a dismissed notice left, nothing to undo"),
+  restoreRefusedMark: never("settle: the row a refused Make temporary painted over, nothing to undo"),
   settleMarkIgnored: never("settle: takes back the row of a Make temporary the server ignored, nothing to undo"),
   stampPostCreateTemporary: DRAFT,
   clearPostCreateTemporary: DRAFT,

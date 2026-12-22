@@ -6,10 +6,10 @@
 // refusal a press may expect.
 import { afterAll, describe, expect, test } from "bun:test";
 import { api } from "./_generated/api";
-import { heldRev, messagesWitness } from "@codecast/shared/contracts/temporarySessions";
+import { heldRev, messagesWitness, tailSignature } from "@codecast/shared/contracts/temporarySessions";
 import { HOUR, convOf, rowOf, setup, temporary, type World } from "./temporarySessions.testkit";
 
-type P = { window: string; seq: number; rev: number | null; messages?: number | null; transcript?: number | null; newest?: { id: string; sig: string } | null };
+type P = { window: string; seq: number; rev: number | null; messages?: number | null; transcript?: number | null; tail?: string | null };
 type Entry = { id: string; action: string; press: P; told?: "told" | "silent" };
 type Win = {
   name: string; windowId: string; seq: number; learned?: number; online: boolean; loaded: boolean;
@@ -18,7 +18,7 @@ type Win = {
 };
 
 /** What the runs did, so a pass that exercised nothing fails: every kind of answer and of write happens often enough. */
-const stats = { applied: 0, told: 0, silent: 0, deleteApplied: 0, deleteTold: 0, keepNoRow: 0, countFell: 0, grew: 0 };
+const stats = { endedKept: 0, applied: 0, told: 0, silent: 0, deleteApplied: 0, deleteTold: 0, keepNoRow: 0, countFell: 0, grew: 0 };
 
 const rng = (seed: number) => () => { seed |= 0; seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 const ordinary = (w: World) => w.t.run((ctx: any) => ctx.db.insert("conversations", { user_id: w.me, team_id: w.team, agent_type: "claude_code", session_id: crypto.randomUUID(), started_at: 1, updated_at: Date.now() - 3 * HOUR, message_count: 0, status: "active", is_private: true, team_visibility: "private", title: "One-off" })) as Promise<any>;
@@ -47,19 +47,24 @@ async function run(seed: number, unmarked: boolean) {
   }
   const build = (d: Win, action: string): P => {
     const base = { window: d.windowId, seq: ++d.seq, rev: heldRev(d.view.row, d.learned) };
+    // A Keep takes the row out of the window's store (the real client deletes it), so its next press names only what the window learned.
+    if (action === "keepTemporary") d.view = { ...d.view, row: undefined };
     return action === "deleteTemporaryNow" ? { ...base, ...messagesWitness(d.view.list, d.view.messages) } : base;
   };
   // What the test knows of the server without asking it: told answers, per press.
   const toldWhen = new Map<string, string>();
   const first = new Map<string, "told" | "silent" | "applied">();
   let lastRev = 0;
+  // The last press the server applied, as the person's windows can tell it: who sent it, whether it saw the row it changed, and the
+  // revision it left. A press follows it only when it came from the same window, later, with the row where that press left it.
+  let prev: { window: string; seq: number; saw: boolean; revAfter: number } | undefined;
 
   async function deliver(d: Win, e: Entry, canLose: boolean) {
     const before = await snapshot();
     const beforeSeqs = await snapshot(true);
     const rowBefore = await rowOf(w.t, conv);
     const convBefore = await convOf(w.t, conv);
-    const newestBefore = (await all()).sort((a: any, b: any) => b.timestamp - a.timestamp)[0];
+    const tailBefore = tailSignature(await all());
     const answer = await send(e.action, e.press); // any throw fails the run
     const rowAfter = await rowOf(w.t, conv);
     const kind: "told" | "silent" | "applied" =
@@ -90,14 +95,14 @@ async function run(seed: number, unmarked: boolean) {
     if (e.action === "deleteTemporaryNow" && kind === "applied") {
       expect(e.press.messages).toBe(convBefore?.message_count ?? 0);
       expect(e.press.transcript).toBe(convBefore?.transcript_revision ?? 0);
-      // A window that named no newest message saw a session with none; one that named it named the one the session had.
-      expect(e.press.newest?.id).toBe(newestBefore ? String(newestBefore._id) : undefined);
+      // The tail the window named is the tail the session had: a window that held only part of it named none and was told so.
+      expect(e.press.tail).toBe(tailBefore);
     }
-    // A mark that undid a Keep saw it, or came right after its own window's press with nothing between.
-    if (e.action === "markTemporary" && kind === "applied" && rowBefore?.phase === "permanent") {
-      const own = rowBefore.last_press?.w === e.press.window && rowBefore.last_press?.s < e.press.seq && rowBefore.last_press?.rev === rowBefore.rev;
-      expect(e.press.rev === rowBefore.rev || own).toBe(true);
-    }
+    // A press that changed a row it did not just create saw it: it named its revision, or came right after its own window's applied
+    // press that had itself seen the row, with nothing in between. A Keep always applies, seen or not, but only a Keep that saw counts.
+    const saw = rowBefore === null || e.press.rev === rowBefore.rev || (!!prev && prev.saw && prev.window === e.press.window && prev.seq < e.press.seq && prev.revAfter === rowBefore.rev);
+    if (kind === "applied" && rowBefore && e.action !== "keepTemporary") expect(saw).toBe(true);
+    if (kind === "applied") prev = { window: e.press.window, seq: e.press.seq, saw, revAfter: rowAfter?.rev ?? 1 };
     if (e.action === "keepTemporary") expect(answer.ignored === true && kind !== "silent").toBe(false);
     if (canLose && rand() < 0.3) { d.lost.push(e); return; }
     if (typeof answer.rev === "number") d.learned = Math.max(d.learned ?? 0, answer.rev);
@@ -139,8 +144,16 @@ async function run(seed: number, unmarked: boolean) {
     if (d.online && rand() < 0.4) await writeOne(); // a write lands between the press being made and arriving
     if (d.online) await deliver(d, e, true); else d.queue.push(e);
   }
+  // The last press of the person is a Keep, from a window that may or may not have heard the server's last push, and every press
+  // pressed before it still travels (offline queues, lost answers). Whatever order they arrive in, the session ends kept.
+  const last = pick(wins);
+  if (last.online && rand() < 0.5) await sync(last);
+  const lastKeep: Entry = { id: `${last.name}${++n}`, action: "keepTemporary", press: build(last, "keepTemporary") };
+  if (last.online) await deliver(last, lastKeep, true); else last.queue.push(lastKeep);
   for (const d of wins) await drain(d);
   for (const d of wins) await drain(d);
+  expect(await rowOf(w.t, conv)).toMatchObject({ phase: "permanent", permanent_reason: "kept" });
+  stats.endedKept++;
   // Settled: the row is in one state, a hidden session is an expired one, and nothing is still waiting.
   const row = await rowOf(w.t, conv);
   const hiddenNow = (await convOf(w.t, conv))?.temporary_expired_at !== undefined;
@@ -151,6 +164,7 @@ async function run(seed: number, unmarked: boolean) {
 
 afterAll(() => {
   // The runs reached every branch the oracle judges (a vacuous pass would hold with none of them).
+  expect(stats.endedKept).toBe(60);
   expect(stats.applied).toBeGreaterThan(100);
   expect(stats.told).toBeGreaterThan(30);
   expect(stats.deleteApplied).toBeGreaterThan(10);
@@ -161,5 +175,5 @@ afterAll(() => {
 });
 
 describe("two devices and a third place, random presses", () => {
-  for (let seed = 1; seed <= 40; seed++) test(`seed ${seed}${seed % 2 ? " (starts unmarked)" : ""}`, () => run(seed, seed % 2 === 1));
+  for (let seed = 1; seed <= 60; seed++) test(`seed ${seed}${seed % 2 ? " (starts unmarked)" : ""}`, () => run(seed, seed % 2 === 1));
 });

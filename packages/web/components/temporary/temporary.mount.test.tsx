@@ -18,6 +18,7 @@ const restoreGlobals = replaceGlobals({
 });
 
 const { useInboxStore } = await import("../../store/inboxStore");
+const { tailSignature } = await import("@codecast/shared/contracts/temporarySessions");
 const { TemporaryPill } = await import("./TemporaryPill");
 const { TemporaryNotice } = await import("./TemporaryNotice");
 const { NewSessionTemporarySwitch } = await import("./NewSessionTemporarySwitch");
@@ -114,6 +115,42 @@ describe("the header marker", () => {
     await m.unmount();
   });
 
+  test("closing the review without confirming lets go of the witness it took, so a later press names what the window holds then", async () => {
+    useInboxStore.setState({
+      temporarySessions: { [ID]: { _id: ID, conversation_id: ID, phase: "active", created_at: Date.now() } },
+      sessions: { [ID]: { _id: ID, message_count: 0, updated_at: Date.now() } }, conversations: { [ID]: { _id: ID, message_count: 0 } }, messages: {},
+    } as any);
+    const { __temporarySimSlots } = await import("../../store/temporarySlice");
+    const held = () => __temporarySimSlots().get().heldDelete.get(ID);
+    const m = await mount(<TemporaryPill conversationId={ID} title="One-off" messages={0} />);
+    await open(m.q("[data-temporary-pill]")!);
+    await act(async () => item("Delete now")!.click());
+    await tick();
+    expect(held()).toBeDefined();
+    await act(async () => body("[data-switch-cancel]")!.click());
+    await tick();
+    expect(held()).toBeUndefined();
+    await m.unmount();
+  });
+
+  test("a review open when the session leaves its clock does not come back when the session turns temporary again", async () => {
+    const active = { _id: ID, conversation_id: ID, phase: "active", created_at: Date.now() };
+    useInboxStore.setState({ temporarySessions: { [ID]: active }, sessions: { [ID]: { _id: ID, message_count: 0, updated_at: Date.now() } }, conversations: { [ID]: { _id: ID, message_count: 0 } }, messages: {} } as any);
+    const m = await mount(<TemporaryPill conversationId={ID} title="One-off" messages={0} />);
+    await open(m.q("[data-temporary-pill]")!);
+    await act(async () => item("Delete now")!.click());
+    await tick();
+    expect(body("[data-switch-confirm]")).not.toBeNull();
+    // Kept on another device while the review was open, then made temporary again there.
+    await act(async () => { useInboxStore.setState({ temporarySessions: { [ID]: { ...active, phase: "kept", rev: 3 } } } as any); });
+    expect(body("[data-switch-confirm]")).toBeNull();
+    await act(async () => { useInboxStore.setState({ temporarySessions: { [ID]: { ...active, rev: 4 } } } as any); });
+    await tick();
+    expect(body("[data-switch-confirm]")).toBeNull();
+    expect(m.q("[data-temporary-pill]")).not.toBeNull();
+    await m.unmount();
+  });
+
   test("a message that arrives behind the open review is not seen: the press names the messages of the moment it opened", async () => {
     useInboxStore.setState({
       temporarySessions: { [ID]: { _id: ID, conversation_id: ID, phase: "active", created_at: Date.now() } },
@@ -130,7 +167,7 @@ describe("the header marker", () => {
     } as any);
     await act(async () => body("[data-switch-confirm]")!.click());
     await tick();
-    expect(presses.at(-1)).toMatchObject({ messages: 2, newest: { id: "m2" } });
+    expect(presses.at(-1)).toMatchObject({ messages: 2, tail: tailSignature([{ _id: "m1", timestamp: 1, content: "first" }, { _id: "m2", timestamp: 2, content: "second" }]) });
     await m.unmount();
   });
 

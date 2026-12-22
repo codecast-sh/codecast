@@ -13,7 +13,7 @@ import { isPermanentDispatchError } from "../store/mutativeMiddleware";
 import { dropRejectedOrgIntent } from "../store/orgSlice";
 import { PRIORITY_ACTIONS } from "../store/prioritiesSlice";
 import { settleDeleteNowAnswer } from "../store/temporaryDelete";
-import { learnRev, reportMarkIgnored } from "../store/temporarySlice";
+import { forgetPaint, learnRev, reportMarkIgnored } from "../store/temporarySlice";
 import { offerRollbackToHost, offerRowsToHost } from "../store/syncReplication";
 import { recordSessionCommandDispatchError, SESSION_COMMAND_ACTIONS } from "./sessionCommands";
 import { deadRecordingPress } from "./calls/recordingPress";
@@ -100,7 +100,14 @@ export function makeDispatchBinding(
           settleDeleteNowAnswer(before, args?.[0], res, lockIds);
           if (res?.status === "busy" || res?.status === "permanent" || res?.status === "revived" || res?.status === "changed") offerDeleteNowRefusal(action, args?.[0], before);
         }
-        // A Make temporary the server ignored (sent again after a Keep): the row this window painted goes, here and on the host.
+        // The server answered a Make temporary, so its paint is settled (a refusal for good restores what it painted over, until then).
+        if (action === "markTemporary" && typeof args?.[0] === "string") forgetPaint(args[0]);
+        // The lock a dismissal left on the row goes, here and on the host.
+        if (action === "dismissTemporaryNotice" && typeof args?.[0] === "string") {
+          useInboxStore.getState().settleDismissed(args[0]);
+          offerRowsToHost(action, "temporarySessions", [args[0]]);
+        }
+        // A Make temporary the server ignored (sent again after a Keep): the row this window painted is the kept row, here and on the host.
         if (action === "markTemporary" && res?.ignored && typeof args?.[0] === "string") {
           useInboxStore.getState().settleMarkIgnored(args[0], res);
           offerRowsToHost(action, "temporarySessions", [args[0]]);
@@ -304,7 +311,19 @@ export function applyDispatchFailure(action: string, error: unknown, args?: unkn
     // host, whose mirror would stay with no push coming. The rollback runs once this handler returns: offer what the window holds then.
     if (TEMPORARY_ROW_ACTIONS.has(action) && Array.isArray(args)) {
       const ids = action === "setTemporaryIdle" ? null : typeof args[0] === "string" ? [args[0]] : [];
-      setTimeout(() => offerRowsToHost(action, action === "setTemporaryIdle" ? "temporarySettings" : "temporarySessions", ids), 0);
+      // A Make temporary refused for good paints nothing the server will ever confirm: the kept row it replaced comes back.
+      setTimeout(() => {
+        if (action === "markTemporary" && typeof args[0] === "string") useInboxStore.getState().restoreRefusedMark(args[0]);
+        offerRowsToHost(action, action === "setTemporaryIdle" ? "temporarySettings" : "temporarySessions", ids);
+      }, 0);
+    }
+    // A Delete now refused for good (not the person's session, signed out) is not one of the server's answers: the engine put the phase
+    // back, and the clock the paint added goes the way a changed session's does.
+    if (action === "deleteTemporaryNow" && Array.isArray(args) && typeof args[0] === "string") {
+      setTimeout(() => {
+        useInboxStore.getState().settleDeleteNow(args[0], { status: "changed" });
+        offerRowsToHost(action, "temporarySessions", [args[0]]);
+      }, 0);
     }
     // A refused daemon command has no echo coming: its painted row ends failed.
     if (SESSION_COMMAND_ACTIONS.has(action) && Array.isArray(args) && typeof args[0] === "string") {
