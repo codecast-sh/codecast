@@ -22,7 +22,7 @@ export type TraceEntry = { reason: PermanentReason; index: boolean; write: boole
 export const TEMPORARY_TRACES: Record<string, TraceEntry> = {
   conversations: { reason: "child_session", index: true, write: false, note: "a child, spawned, handed-off, forked or restored session, or a subagent" },
   workflow_runs: { reason: "child_session", index: true, write: false, note: "a workflow run the session spawned" },
-  tasks: { reason: "task", index: true, write: true, note: "a task made from or linked to the session (created_from, first link, or any later entry of conversation_ids: the delete's check reads the owner's tasks, and a teammate's task that lists the session is found through entity_conversations, whoever wrote the entry)" },
+  tasks: { reason: "task", index: true, write: true, note: "a task made from or linked to the session (created_from, first link, or any later entry of conversation_ids: the delete's check reads the owner's tasks, and a teammate's task that lists the session is found through entity_conversations, whoever wrote the entry), and a verdict given with tasks.update is read on the team's tasks written since the session began" },
   task_comments: { reason: "task", index: false, write: true, note: "a task comment written from the session" },
   agent_tasks: { reason: "task", index: true, write: true, note: "a schedule or trigger the session made or that injects into it (armed ones: reason schedule), or whose last run it was (patchTask, and the delete's check pages the owner's schedules)" },
   plans: { reason: "plan", index: true, write: true, note: "a plan made from the session or listing it in session_ids" },
@@ -50,6 +50,7 @@ export const TEMPORARY_TRACES: Record<string, TraceEntry> = {
 
 /** Tables whose rows outlive the session, with the session's id and words taken out of them. */
 export const TEMPORARY_SCRUBBED: Record<string, string> = {
+  recovery_passes: "Remove the session’s turn and account email while keeping the machine’s other turns.",
   project_memory: "a correction or decision learned across sessions: the id leaves conversation_ids, and a row this session alone supported goes (every row of the workspace, a page at a time)",
   day_timelines: "a day's timeline of events: only this session's events go, and a day that held only this session goes whole. The prose of a shared day stays as written",
   digests: "a day, week or month digest: only this session's events go, and a digest that held only this session goes whole. The prose of a shared digest stays as written",

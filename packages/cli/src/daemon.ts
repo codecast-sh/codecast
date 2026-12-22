@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import "./bunIsolation.js";
+import { reportMemoryKill, scopePane } from "./memoryScope.js";
 import { LOGIN_PATH_FILENAME } from "./loginShellPath.js";
 import { parsePollMessage, pollDeclineText, pollMenuSteps, selectDialogOption } from "./pollMessage.js";
 import { ClaudeSdkBackend, SdkQuestionOpenError } from "./claudeSdk/backend.js";
@@ -15,8 +16,8 @@ import { PendingDeliveryHeldError, RetiredConversationHoldError, createDeliveryA
 import { handoffParentSessionId, linkPlanHandoffChild, planHandoffTarget } from "./planHandoff.js";
 import { createPendingDeliveryBatches } from "./pendingDeliveryBatches.js";
 import { pendingMessageFinished, pendingMessageOutcome, prepareTmuxDelivery, receiptSettled, TmuxDeliveryExhaustedError, TmuxDeliveryUncertainError, TmuxPaneHeldError, type TmuxDeliveryIdentity, type TmuxDeliveryJournal, tmuxDeliveryJournal } from "./tmuxDeliveryJournal.js";
-import { ACTIVE_AGENT_STATUSES, AGENT_CLIENTS, LOCAL_AGENT_CLIENTS, CODEX_EFFORT_LEVELS, DECLARED_VERDICT_STATUSES, HEARTBEAT_FLUSH_INTERVAL_MS, isCompactionSummaryMessage, MID_TURN_AGENT_STATUSES, SETTLE_VERDICT_STATUSES, SNIPPET_CATALOG, STABLE_ENV_CONVERSATION_ID, STABLE_ENV_EXCLUDE, STABLE_ENV_MODE, agentForksNatively, agentReconstitutes, authorizesTeardown, CLOUD_SESSION_SOURCES, cloudSessionSyncOn, classifyApiErrorBanner, isCloudAgentActionName, confineToOwningDevice, findModelOption, fromConvexAgentType, modelOptionKey, isClaudeAutoContinueLine, isCodexSafetyError, isLocalCommandLine, isRecoveryContinueClientId, type ApiErrorBannerKind, isMachineDeliveredMessage, isValidPaneTarget, isValidBrowserStreamKey, isMachineSetting, MACHINE_SETTINGS, machineSettingValues, normalizeSubagentCaps, snippetBySlug, verdictFromProbe, worktreeOfPath, localAgentClient, isHostedAgentType } from "@codecast/shared/contracts";
-import { CLOUD_START_RUN_MS, canonicalSlashCommand, codePasteSignInUrl, deviceCodePrompt, isHomeDirectoryPath, stampDeliveryId, withoutDeliveryId } from "@codecast/shared/contracts";
+import { ACTIVE_AGENT_STATUSES, AGENT_CLIENTS, LOCAL_AGENT_CLIENTS, CODEX_EFFORT_LEVELS, DECLARED_VERDICT_STATUSES, HEARTBEAT_FLUSH_INTERVAL_MS, isCompactionSummaryMessage, MID_TURN_AGENT_STATUSES, SETTLE_VERDICT_STATUSES, SNIPPET_CATALOG, STABLE_ENV_CONVERSATION_ID, STABLE_ENV_EXCLUDE, STABLE_ENV_MODE, agentForksNatively, agentReconstitutes, authorizesTeardown, CLOUD_SESSION_SOURCES, cloudSessionSyncOn, classifyApiErrorBanner, isCloudAgentActionName, confineToOwningDevice, fromConvexAgentType, isClaudeAutoContinueLine, isCodexSafetyError, isLocalCommandLine, isRecoveryContinueClientId, type ApiErrorBannerKind, isMachineDeliveredMessage, isValidPaneTarget, isValidBrowserStreamKey, isMachineSetting, MACHINE_SETTINGS, machineSettingValues, normalizeSubagentCaps, snippetBySlug, verdictFromProbe, worktreeOfPath, localAgentClient, isHostedAgentType } from "@codecast/shared/contracts";
+import { CLOUD_START_RUN_MS, canonicalSlashCommand, codePasteSignInUrl, deviceCodePrompt, isHomeDirectoryPath, stampDeliveryId, stampedFrameOpening, withoutDeliveryId } from "@codecast/shared/contracts";
 import { DELIVERY_FAILED_SUBTYPE, formatDeliveryFailedNotice } from "@codecast/shared/contracts/deliveryFailed";
 import { isClosedSession, materializeFileTags } from "@codecast/shared/contracts";
 import { downloadAttachedFile } from "./attachedFileDownload.js";
@@ -31,7 +32,7 @@ import { ingestRetainedWeight } from "./workers/ingestTransport.js";
 import { awaitDeliveryEcho, computeIngestSyncDelta, provenSyncedPrefix, samePersistedFile, transcriptSignatureWatermark, ingestIdentity, ingestMessageTitle, ingestRecord, ingestSource, readTranscriptIngest, retryOnIngestCapacity, sameIngestFile, serializeTranscript, validateTranscriptIngest } from "./workers/ingestClient.js";
 import { checkTranscriptDeadline, outsideTranscriptDeadline } from "./workers/ingestDeadline.js";
 import { commandOf, selfArgv, selfExecArgv, selfExecInfo } from "./selfExec.js";
-import { cursorPassBoundary, readCodexSessionMetaHeadAsync, readCompleteLines, readCompleteLinesSync, readIngestWindow, sessionMetaHeadCut } from "./transcriptWindow.js";
+import { cursorPassBoundary, readCodexSessionMetaHeadAsync, readCompleteLines, readIngestWindow, sessionMetaHeadCut } from "./transcriptWindow.js";
 export { sessionMetaHeadCut, readCodexSessionMetaHeadAsync } from "./transcriptWindow.js";
 export { readCompleteLines, readCompleteLinesSync, cursorPassBoundary, type PassBoundary, type ReadWindowOpts } from "./transcriptWindow.js";
 import { registerAppServerSpawnTracking, TmuxSpawnRegistry } from "./tmuxSpawns.js";
@@ -48,7 +49,6 @@ import { isProcessRunning, readPidFile, releasePidFileIfOwned, tryAcquirePidFile
 export { releasePidFileIfOwned, tryAcquirePidFileLock };
 import { setSlowSyncSink, timeSyncFs } from "./slowSync.js";
 import { raiseThreadToInteractiveQos } from "./threadQos.js";
-import { countingSemaphore } from "./semaphore.js";
 import { poolFile } from "./sim/pool.js";
 import { AccountLifecycleGate } from "./accountLifecycleGate.js";
 import { MAX_CODEX_RECOVERY_ATTEMPTS, applyPolicyInPlace, appendAppServerPartialDelta, buildAppServerPartialMessages, buildAppServerStreamingTailMessages, codexResumeParams, persistedPolicyFor, recoverCodexTurn, registerPolicyPersistenceHandlers, rememberAppServerPartialStart, removeAppServerPartial, settledCodexRecord, loadedThreadProfile, recordedCodexPin, type AppServerStreamingPartial, type AppServerTurnProgress, type PersistedCodexThread } from "./codexTurnRecovery.js";
@@ -64,7 +64,7 @@ import {
   parkSdkHostedSession, sdkHostedSessions, type HibernationGateIo,
 } from "./hibernation.js";
 export { IDLE_PARK_REQUEST_MAX_PASSES, reapSkipBucket, resetHibernationRefusalsForTests, resetIdleParkRequestForTests, summarizeReapSkips } from "./hibernation.js";
-import { scanOpenBackgroundTasksInto, type OpenTaskInfo, type OpenTaskTimes, type PendingTaskCall } from "./backgroundTaskScan.js";
+import { SCAN_CHUNK_BYTES, openBackgroundTasks, primeOpenTaskScan, type OpenTaskInfo } from "./backgroundTaskScan.js";
 import { parseWorkflowJournal, snapshotIsCurrent, workflowHostGone, workflowRunLastActivity } from "./workflowRunLive.js";
 import { HibernationWorkScan } from "./hibernationWork.js";
 import { ParkLedger } from "./parkLedger.js";
@@ -110,7 +110,7 @@ import { readInputIdleMs } from "./inputIdle.js";
 import { folderFetchGate } from "./folderFetchGate.js";
 import { startHostWorkTicks } from "./hostWorkTicks.js";
 import { execGitIn, getCheckoutLocation, getGitLocation, repoCheckoutRoot } from "./gitLocation.js";
-import { copyAgentAuthToRemoteAsync, copyCredentialToRemoteAsync, copyProviderKeysToRemoteAsync, currentBranch, listScalewayHosts, readPushableCredentialAsync, remoteHome, shq, type RemoteHost } from "./remote/session-move.js";
+import { copyAgentAuthToRemoteAsync, copyCredentialToRemoteAsync, copyProviderKeysToRemoteAsync, currentBranch, listScalewayHosts, readPushableCredentialAsync, remoteHome, type RemoteHost } from "./remote/session-move.js";
 import { AGENT_AUTH_WATCH_FILES, agentAuthHostKey, agentAuthPushGroups, keptLoginNote, agentAuthWatchDirs, assertNoLaptopPaths, bundleHash, collectAgentAuthBundle, describeBundle, laptopHome, planAgentAuthPush, primeGhToken } from "./remote/agentAuth.js";
 import { reachableCredentialHosts, dialRemoteHost, dialsWithoutWaking, hostForDevice, noteDialError, reachableRemoteHost, readHosts, sshReachable, toRemoteHost, type CloudHost } from "./browser/cloudHost.js";
 import {
@@ -152,7 +152,6 @@ import {
 } from "./ccLiveGate.js";
 import { readFleetState } from "./ccFleetState.js";
 import {
-  startAccountProblem,
   ACCOUNT_LAUNCH_UNSET,
   adoptPushedCredential,
   FLEET_GATE_ACCOUNT,
@@ -160,7 +159,7 @@ import {
   maintainFleetStore,
   switchFleetTo,
   fleetStoreDir,
-  saveProfile,
+  snapshotActiveCredential,
   getAccountsHeartbeatPayloadAsync,
   autoSaveActiveProfile,
   migrateLegacyProfileNames,
@@ -183,9 +182,8 @@ import {
   profileStoreDir,
   readProfileStoreCredentialsAsync,
   readProfileSecretCredentialsAsync,
-  writeActiveCredential,
-  credentialIsFresher,
-  readActiveOauth,
+  syncActiveProfileStore,
+  readActiveOauthAsync,
   ingestStatusLineUsage,
   extractSetupToken,
   fetchRateLimitFingerprint,
@@ -262,7 +260,7 @@ import {
 } from "./daemonMarkers.js";
 import { agentSpawnPath } from "./agentSpawnPath.js";
 import { claudeMissingError } from "./stableClaudeBinary.js";
-import { deadStartedPaneShell, EXITED_AGENT_SHELLS, typeLineIntoShell, wholeSessionKillBlock } from "./paneLaunch.js";
+import { deadStartedPaneShell, EXITED_AGENT_SHELLS, paneLaunchLine, typeLineIntoShell, wholeSessionKillBlock } from "./paneLaunch.js";
 import { claudeBannerText, extractCwd, extractGrokCwd, extractMuseCwd, extractSummaryTitle, extractTeamInfo, isGrokInternalSession, parseSessionFile, parseTranscriptFor, type ParsedMessage } from "./parser.js";
 import { codexLaunchFlags, extractCodexCwd, extractCodexForkRoot, extractCodexSessionMetadata, isCodexProgramLaunch } from "./codexSessionMeta.js";
 import { headlessRunStaysOutOfInbox, inheritedConversationOfHeadless, repairLeakedHeadlessRunsOnStart } from "./headlessRuns.js";
@@ -315,8 +313,7 @@ import { DAEMON_BUILD_ID } from "./daemonBuildId.js";
 import { harnessRefreshDue, markHarnessRefreshed } from "./harnessRefreshStamp.js";
 import { decideSourceRestart, type SourceRestartState } from "./sourceRestart.js";
 import { startShadowFsmonitorReaper } from "./shadowFsmonitorReap.js";
-import { diskFullHold, freeDiskShare } from "./diskFull.js";
-import { blankStartRefusal, isolatedWorktree, resumableIn } from "./isolatedStart.js";
+import { blankStartRefusal, forgetRemakeFailure, isolatedResumeCwd, isolatedWorktree, remakeFailure } from "./isolatedStart.js";
 import { createWorktreeLegacy, type WorktreeResult } from "./worktreeLegacy.js";
 import { BUILD_ID_VALUE_RE, daemonBuildUnchanged } from "./daemonBuildGate.js";
 import { decideEscape, turnLooksActive } from "./escapeInterrupt.js";
@@ -498,7 +495,7 @@ import type { AgentClientId, AgentDefinitionSpec, CloudSessionSource, HeartbeatT
 import { planGatedSnippets } from "./gatedSnippets";
 import { declaredPinStatus, readThreadStateStamp } from "./threadStateStamp.js";
 import { compactionVerdict, noteCompactionStatus, spendCompactionVerdict } from "./idleCompactionVerdict.js";
-import { jsonlMessageText, transcriptTailTurnStartTs, transcriptTurnStartTs } from "./transcriptTurnStart.js";
+import { classifyTranscriptTail, classifyTranscriptTailFor, isInterruptControlMessage, transcriptTailEndsInterrupted, transcriptTailLastRealRole, transcriptTailLastRealTimestamp, transcriptTailTurnStartTs, transcriptTurnStartTs } from "./transcriptTurnStart.js";
 // The launchd job helpers live in launchdDaemonJob.ts; the parser stays importable from here for its tests.
 import { DAEMON_LAUNCHD_LABEL, isManagedByLaunchd, isManagedByLaunchdAsync, readLaunchdDaemonJob, readLaunchdDaemonJobAsync } from "./launchdDaemonJob.js";
 export { parseLaunchdPrintPid } from "./launchdDaemonJob.js";
@@ -590,23 +587,20 @@ function tmuxExecSync(args: string[], opts?: { timeout?: number; killSignal?: st
 }
 
 /** Type a launch line (typedLaunchLine) once the shell shows it whole, then Enter (typeLineIntoShell); a pane that never takes it closes. */
-async function typeIntoPane(target: string, command: string): Promise<void> {
+async function typeIntoPane(target: string, command: string, conversationId?: string): Promise<void> {
+  await scopePane(target, async (args) => (await tmuxExec(args)).stdout, (message, agentAlive) => {
+    log(message, "warn");
+    if (conversationId && syncServiceRef) reportMemoryKill(syncServiceRef, conversationId, message, agentAlive).catch(logConvexFailure);
+  });
   await typeLineIntoShell(target, typedLaunchLine(command), { tmux: async (args) => (await tmuxExec(args)).stdout }).catch(async (err) => {
     log(`[LAUNCH] ${err instanceof Error ? err.message : String(err)}; closing it`, "warn");
     await killTmuxSessionAndTree(target.split(":")[0], "launch-not-taken").catch(() => {});
     throw err;
   });
 }
-/** The line to type into a starting shell for `command`: the command itself when short, else a `. script` line (see typeIntoPane). Any terminal's line buffer is as small as a tmux pane's. */
 export function typedLaunchLine(command: string): string {
-  if (Buffer.byteLength(command) <= PANE_TYPED_LINE_MAX) return command;
-  const dir = path.join(CONFIG_DIR, LAUNCH_SCRIPTS_DIRNAME);
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const file = path.join(dir, `${randomUUID()}.sh`);
-  fs.writeFileSync(file, `rm -f ${shq(file)}\n${command}\n`, { mode: 0o600 });
-  return `. ${shq(file)}`;
+  return paneLaunchLine(command, path.join(CONFIG_DIR, LAUNCH_SCRIPTS_DIRNAME));
 }
-const PANE_TYPED_LINE_MAX = 512;
 // paneContentAfterLaunchEcho finds a script-launched command by this name in its echo.
 const LAUNCH_SCRIPTS_DIRNAME = "launch-scripts";
 
@@ -710,7 +704,7 @@ async function resolveResumeCwdOrRefuse(opts: {
 }): Promise<string | null> {
   const conversationId = opts.conversationId;
   const svc = syncServiceRef;
-  const local = await resolveResumeCwd({
+  const found = await resolveResumeCwd({
     cwdOverride: opts.cwdOverride,
     recordedCwd: opts.recordedCwd,
     recordedRoot: opts.projectInfo?.git_root ?? null,
@@ -730,8 +724,11 @@ async function resolveResumeCwdOrRefuse(opts: {
         }
       : undefined,
   });
-  if (local) return resumableIn(conversationId, local) && !(await (await import("./servers/boot.js")).placeRefusal(conversationId, local, "resume_session", log)) ? local : null;
   const recorded = opts.cwdOverride || opts.recordedCwd;
+  if (found) {
+    const local = await isolatedResumeCwd(conversationId, opts.recordedCwd || recorded, found, createWorktree, log);
+    return local && !(await (await import("./servers/boot.js")).placeRefusal(conversationId, local, "resume_session", log)) ? local : null;
+  }
   return conversationId && recorded ? fetchFolderFromPeers(conversationId, recorded).then(async (dir) => dir && await (await import("./servers/boot.js")).placeRefusal(conversationId, dir, "resume_session", log) ? null : dir) : null;
 }
 
@@ -912,13 +909,15 @@ async function refuseResumeNoLocalCheckout(
       log(`[REMOTE] resume ${short}: no local checkout for ${recordedCwd ?? "<unknown>"}, owned by ${owner.slice(0, 8)} — staying silent`);
       return refused;
     }
+    // The checkout is here; only the session's own worktree could not be made again (isolatedStart.ts).
+    const unmade = remakeFailure(conversationId);
     const info = await syncServiceRef.getProjectInfo(conversationId).catch(() => null);
     const remote = info?.git_remote_url ?? null;
     // Nothing to clone: a session no machine owns stays silent rather than
     // flashing a dead-end "clone it first". One THIS machine owns has no other
     // runner (a move just handed it here), so silence would leave it stopped
     // with nothing on screen: name the folder this machine lacks instead.
-    if (!noLocalCheckoutBannerActionable({ remote, recordedPath: recordedCwd })) {
+    if (!unmade && !noLocalCheckoutBannerActionable({ remote, recordedPath: recordedCwd })) {
       if (owner === deviceId() && recordedCwd) {
         const err = missingResumeFolderError(recordedCwd, peerFailure, cantTravel);
         syncServiceRef.setSessionError(conversationId, err).catch(() => {});
@@ -929,7 +928,7 @@ async function refuseResumeNoLocalCheckout(
       log(`[REMOTE] resume ${short}: no local checkout and no remote/path to act on — staying silent (cleared any stale banner)`);
       return refused;
     }
-    const err = noLocalCheckoutError(remote, recordedCwd);
+    const err = unmade ?? noLocalCheckoutError(remote, recordedCwd);
     syncServiceRef.setSessionError(conversationId, err).catch(() => {});
     log(`[REMOTE] resume refused for ${short}: ${err}`);
     return err;
@@ -4842,7 +4841,13 @@ async function ensureProfileStores(reason: string): Promise<void> {
     if (action === "wait") return;
     if (action === "delete") {
       const dropped: string[] = [];
-      for (const name of profiles) if (await deleteProfileStoreAsync(name)) dropped.push(name);
+      for (const name of profiles) {
+        try {
+          if (await deleteProfileStoreAsync(name)) dropped.push(name);
+        } catch (err) {
+          log(`[CC-STORE] cleanup failed for "${name}": ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
       // Deleting a store throws away a browser sign-in. Say so: the silence
       // here is what hid the poisoned probe for a day.
       if (dropped.length) log(`[CC-STORE] dropped the credential store for ${dropped.join(", ")} — this Claude Code cannot use them`);
@@ -4877,18 +4882,18 @@ async function ensureProfileStores(reason: string): Promise<void> {
 async function absorbProfileStores(): Promise<void> {
   const active = activeProfileName();
   for (const name of liveClaudeProfiles()) {
-    if (await absorbProfileStore(name)) log(`[CC-STORE] absorbed the pair a live session rotated for "${name}"`);
+    try {
+      if (await absorbProfileStore(name)) log(`[CC-STORE] absorbed the pair a live session rotated for "${name}"`);
+    } catch (err) {
+      log(`[CC-STORE] absorb failed for "${name}": ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
   if (!active) return;
   const activeHeld = liveClaudeSessions().some((s) => s.account === active);
   if (!activeHeld) return;
-  if (await absorbProfileStore(active)) {
-    const [snapshot, keychain] = await Promise.all([readProfileSecretCredentialsAsync(active), readActiveCredentialAsync()]);
-    if (snapshot && credentialIsFresher(snapshot, keychain)) {
-      writeActiveCredential(snapshot);
-      log(`[CC-STORE] keychain updated from the pair a session pinned to "${active}" rotated`);
-      pushCredentialToRemoteHosts("token_refresh").catch(() => {});
-    }
+  if (await syncActiveProfileStore(active)) {
+    log(`[CC-STORE] keychain updated from the pair a session pinned to "${active}" rotated`);
+    pushCredentialToRemoteHosts("token_refresh").catch(() => {});
   }
 }
 
@@ -4914,51 +4919,6 @@ let loginFlowActive = false;
 // (the relaunch killed it) and any outcome it reported would clobber the
 // fresh flow's pending stamp.
 let loginFlowGeneration = 0;
-
-// The last meaningful line of the dying pane — the CLI's own error is the most
-// honest "why" we can report ("Login cancelled", a network error, …).
-/** True once `claude auth login` has said it signed in. */
-export function loginPaneSucceeded(pane: string): boolean {
-  return /login successful/i.test(pane);
-}
-
-export function summarizeLoginPaneTail(pane: string): string | null {
-  const lines = pane
-    .split("\n")
-    .map((l) => l.replace(/\s+/g, " ").trim())
-    .filter((l) => l.length > 0);
-  // The CLI writes its error on the prompt's own line ("Paste code here if
-  // prompted > Login failed: …"); the prompt alone says nothing.
-  const tail = lines[lines.length - 1]?.replace(/^.*paste code here if prompted >\s*/i, "");
-  if (!tail) return null;
-  // A refused code: it was mistyped, already used, or expired (they last minutes).
-  if (/login failed: request failed with status code 400/i.test(tail)) {
-    return "Claude refused that code. Codes work once and expire within minutes; open the sign-in page again for a fresh one.";
-  }
-  return tail.slice(0, 160);
-}
-
-// A sign-in pane's command (`command` is shell text, its inputs already
-// escaped; `env` is set for that process only). The pane inherits the
-// daemon's launchd PATH (no ~/.local/bin, where the claude binary lives), so
-// the command must carry a full PATH itself. The trailing sleep keeps a dead
-// CLI's pane alive past the watcher's next 2s poll: an instantly-dying pane
-// vanishes before the first capture and reduces the failure report to the
-// generic fallback.
-export function agentLoginPaneCommand(command: string, env: Record<string, string> = {}): string {
-  const vars = Object.entries(env).map(([k, v]) => `${k}=${shellEscapeForSh(v)} `).join("");
-  return `PATH=${shellEscapeForSh(agentSpawnPath())} ${vars}${command}; sleep 4`;
-}
-
-export function buildLoginFlowCommand(email: string | undefined, storeDir?: string, browserHook?: string): string {
-  // A profile sign-in lands in that profile's own credential store, so the
-  // machine's keychain login is untouched by it. The $BROWSER hook records the
-  // sign-in URL instead of opening it (see writeBrowserHook).
-  return agentLoginPaneCommand(`claude auth login --claudeai${email ? ` --email ${shellEscapeForSh(email)}` : ""}`, {
-    ...(storeDir ? { CLAUDE_SECURESTORAGE_CONFIG_DIR: storeDir } : {}),
-    ...(browserHook ? { BROWSER: browserHook } : {}),
-  });
-}
 
 function loginUrlPath(): string {
   return path.join(CONFIG_DIR, "login-flow.url");
@@ -5012,6 +4972,7 @@ async function startUtilityPane(name: string, command: string): Promise<void> {
 async function runCloudAgentLogin({ argv, headlessArgv, missing, deviceCode }: CloudAgentLoginCommand): Promise<CloudAgentDeviceCode | void> {
   // A CLI that is not there would die in the pane, and the dialog would wait out its whole sign-in for nothing.
   if (!whichBin(argv[0], agentSpawnPath())) throw new Error(missing);
+  const { agentLoginPaneCommand, summarizeLoginPaneTail } = await import("./agentLoginPane.js");
   const pane = `${argv[0]}-login-flow`;
   // The person is on another device, or this machine has no browser: the
   // headless sign-in prints a page and a code that finish it anywhere.
@@ -5079,6 +5040,7 @@ async function startLoginFlow(email: string | undefined, force = false, profile?
   try {
     fs.rmSync(loginUrlPath(), { force: true });
     fs.writeFileSync(loginFlowMetaPath(), JSON.stringify({ email, profile }), { mode: 0o600 });
+    const { buildLoginFlowCommand } = await import("./agentLoginPane.js");
     const hook = writeBrowserHook("login-browser-hook.sh", loginUrlPath());
     await startUtilityPane(LOGIN_FLOW_TMUX, buildLoginFlowCommand(email, profile ? profileStoreDir(profile) : undefined, hook));
     log(`[LOGIN-FLOW] started browser sign-in${email ? ` for ${email}` : ""}${profile ? ` into profile "${profile}"` : ""} (tmux ${LOGIN_FLOW_TMUX})${force ? " [forced relaunch]" : ""}`);
@@ -5103,6 +5065,7 @@ async function watchLoginFlow(
   // Adopted from an earlier daemon: its URL was reported already.
   adopted = false,
 ): Promise<void> {
+  const { loginPaneSucceeded, summarizeLoginPaneTail } = await import("./agentLoginPane.js");
   const deadline = Date.now() + LOGIN_FLOW_TIMEOUT_MS;
   let lastPane = "";
   let urlHandled = adopted;
@@ -5247,12 +5210,6 @@ function handleSignInUrl(urlPath: string, pane: string, openHere: boolean, repor
   return true;
 }
 
-// Same PATH rule as the login flow (the pane inherits launchd's PATH); the
-// trailing sleep keeps a dying CLI's last words capturable.
-export function buildMintFlowCommand(hookPath: string): string {
-  return agentLoginPaneCommand("claude setup-token", { BROWSER: hookPath });
-}
-
 function openInDefaultBrowser(url: string): void {
   spawn(process.platform === "darwin" ? "open" : "xdg-open", [url], { stdio: "ignore", detached: true }).unref();
 }
@@ -5268,6 +5225,7 @@ async function startMintFlow(profile: string, force = false, startedAt?: number)
       const meta = listProfiles().find((p) => p.name === profile);
       if (!meta) throw new Error(`no saved profile "${profile}" on this machine`);
       fs.rmSync(mintUrlPath(), { force: true });
+      const { buildMintFlowCommand } = await import("./agentLoginPane.js");
       const hook = writeBrowserHook("mint-browser-hook.sh", mintUrlPath());
       await startUtilityPane(MINT_FLOW_TMUX, buildMintFlowCommand(hook));
       log(`[MINT-FLOW] started setup-token mint for "${profile}"${meta.email ? ` (${meta.email})` : ""}${force ? " [forced relaunch]" : ""}`);
@@ -5293,7 +5251,7 @@ async function comparableAccessToken(profile: string): Promise<string | null> {
     if (((await activeCredentialExpiresAt()) ?? 0) <= now + 60_000) {
       await refreshActiveCredential().catch(() => null);
     }
-    const token = readActiveOauth()?.accessToken;
+    const token = (await readActiveOauthAsync())?.accessToken;
     return typeof token === "string" && token ? token : null;
   }
   const raw = await readProfileSecretCredentialsAsync(profile);
@@ -5310,6 +5268,7 @@ async function comparableAccessToken(profile: string): Promise<string | null> {
 }
 
 async function watchMintFlow(profile: string, email: string | undefined, gen: number, startedAt?: number): Promise<void> {
+  const { summarizeLoginPaneTail } = await import("./agentLoginPane.js");
   const deadline = Date.now() + MINT_FLOW_TIMEOUT_MS;
   let lastPane = "";
   let urlHandled = false;
@@ -5809,7 +5768,7 @@ async function maybeAutoSaveAccount(): Promise<void> {
     // part (claude2). Rename still-auto-named profiles to the new form.
     profileNamesMigrated = true;
     try {
-      for (const r of migrateLegacyProfileNames()) {
+      for (const r of await migrateLegacyProfileNames()) {
         log(`[ACCOUNTS] Renamed profile "${r.from}" → "${r.to}" (names now use the email's local part)`);
       }
     } catch (err) {
@@ -5824,7 +5783,7 @@ async function maybeAutoSaveAccount(): Promise<void> {
     if (!key || autoSaveDecidedAccounts.has(key)) return;
     if (payload.active_email && payload.profiles.some((p) => p.email === payload.active_email)) return;
     autoSaveDecidedAccounts.add(key);
-    const saved = autoSaveActiveProfile();
+    const saved = await autoSaveActiveProfile();
     if (saved) {
       log(`[ACCOUNTS] Auto-saved active login as profile "${saved.name}"${saved.email ? ` (${saved.email})` : ""}`);
     }
@@ -7220,12 +7179,11 @@ async function executeRemoteCommand(
           // guarded and idempotent — and the owner==local case never reaches it.
           if (command === "kill_session") {
             const sessionIdHint = typeof parsedArgs?.session_id === "string" && parsedArgs.session_id ? parsedArgs.session_id : undefined;
+            await (await import("./accountStartHold.js")).killAccountStart(convId, parsedArgs.cause);
             const swept = await killLocalPanesForConversation(convId, sessionIdHint, "OWNER");
-            // The owner runs the real teardown, but the local delivery/resume
-            // caches are OURS and would otherwise survive the kill and suppress
-            // (or resurrect) the next message. Always clear them — and always say
-            // so: a silent swept-0 is indistinguishable from the command never
-            // arriving, which is how this path stayed invisible.
+            // The owner runs the real teardown, but the local delivery/resume caches are OURS and would otherwise survive the
+            // kill and suppress (or resurrect) the next message. Always clear them — and always say so: a silent swept-0 is
+            // indistinguishable from the command never arriving, which is how this path stayed invisible.
             await clearConversationDeliveryAndResumeState(convId, sessionIdHint, "OWNER");
             log(swept > 0
               ? `[OWNER] kill_session for ${String(convId).slice(0, 12)} swept ${swept} local pane(s) and cleared in-flight resume state before deferring to the owner`
@@ -7532,7 +7490,7 @@ async function executeRemoteCommand(
         break;
       }
       case "start_session": {
-        const parsed = commandArgs ? JSON.parse(commandArgs) : {};
+        const parsed = await (await import("./accountStartHold.js")).startArgs(commandId, commandArgs, syncServiceRef);
         const startSteps = stepTimer();
         // A hosted conversation runs in codecast's backend; no machine starts it.
         if (isHostedAgentType(parsed.agent_type)) {
@@ -7781,13 +7739,7 @@ async function executeRemoteCommand(
 
         // Before the old backend is torn down or a worktree made, so a refused start leaves both as they were.
         if ((error = await refuseMissingAgent(agentType, "start_session", conversationId))) break;
-        const accountProblem = startAccountProblem(parsed);
-        if (accountProblem) {
-          error = `Not started: ${accountProblem}`;
-          log(`[REMOTE] start_session refused: ${accountProblem}`);
-          if (conversationId) syncServiceRef?.setSessionError(conversationId, error).catch(logConvexFailure);
-          break;
-        }
+        if ((error = (await import("./accountStartHold.js")).refuseAccountStart(commandId, parsed, conversationId, syncServiceRef, log))) break;
         const claudeProfile = agentType === "claude" ? await claudeProfileLaunchFor(syncServiceRef, conversationId, requestedClaudeProfile(parsed)) : null; // throws, backend untouched, when the profile is not here
         const codexLaunch = agentType === "codex" ? await import("./codexProfileLaunch.js") : null;
         const codexProfile = codexLaunch ? await codexLaunch.codexProfileLaunchFor(syncServiceRef, conversationId, codexLaunch.requestedCodexProfile(parsed)) : null; // the same for Codex
@@ -7813,7 +7765,6 @@ async function executeRemoteCommand(
             await clearConversationDeliveryAndResumeState(conversationId, undefined, "RECONFIG");
           }
         }
-
 
         let worktreeResult: WorktreeResult | null = null;
 
@@ -7846,8 +7797,7 @@ async function executeRemoteCommand(
         // keeps the impure pieces: reading the config accessor + flag helpers, the
         // one-time codex-bypass notification, and the arg sanitizer.
         const binary = launchBinary(agentType, { warn: log });
-        // A start carries a picker key ("opus") or a stored model id ("claude-opus-5-5"); both name one option.
-        const requestedModelOpt = requestedModelKey ? findModelOption(agentType, requestedModelKey) ?? findModelOption(agentType, modelOptionKey(requestedModelKey, agentType)) : undefined;
+        const requestedModelOpt = await (await import("./codexDefaultModel.js")).launchOptionHere(agentType, parsed, cwd, codexAppServerInstance, log);
         const { binaryArgs: rawLaunchArgs, notifyCodexBypass } = buildLaunchArgs({
           agentType,
           configuredArgs: getConfiguredAgentArgs(agentType, config),
@@ -8046,6 +7996,7 @@ async function executeRemoteCommand(
             try {
               // A start replaces whatever host ran the conversation, on purpose.
               turnClaims().releaseConversation(conversationId);
+              (await import("./accountStartHold.js")).requireNotStopped(conversationId);
               await startClaudeSdkSession({
                 conversationId,
                 sessionId: assignedClaudeSessionId,
@@ -8097,14 +8048,14 @@ async function executeRemoteCommand(
         if (launchPrompt) cmdText += launchPrompt.fragment;
 
         try {
-          // Kill-before-create makes start_session idempotent: clicking the folder
-          // switcher repeatedly just keeps respawning into the latest cwd.
+          // Kill-before-create makes start_session idempotent: clicking the folder switcher repeatedly just keeps
+          // respawning into the latest cwd.
           if (conversationId) {
-            // Belt-and-suspenders: also kill an untracked tmux that happens to use
-            // this agent's deterministic name. The teardown above already handled
-            // the tracked backend, started-session registry, and delivery state.
+            // Belt-and-suspenders: also kill an untracked tmux that happens to use this agent's deterministic name. The
+            // teardown above already handled the tracked backend, started-session registry, and delivery state.
             try { await tmuxExec(["kill-session", "-t", tmuxSession]); } catch {}
           }
+          (await import("./accountStartHold.js")).requireNotStopped(conversationId);
           await tmuxExec(["new-session", "-d", ...TMUX_SIZE_ARGS, "-s", tmuxSession, "-c", cwd], { timeout: 5000 });
           // Tag the tmux so warm-restart can rebuild startedSessionTmux from `tmux ls`.
           if (conversationId) {
@@ -8113,11 +8064,9 @@ async function executeRemoteCommand(
           await setTmuxSessionOption(tmuxSession, "@codecast_agent_type", agentType).catch(() => {});
           await setTmuxSessionOption(tmuxSession, "@codecast_project_path", cwd).catch(() => {});
           if (agentType === "claude") {
-            // The OAuth refresh gate: this pane holds the machine's active
-            // credential unless it was pinned to a dormant profile's store. The
-            // stamp carries the same account name accountSourcePrefix exports as
-            // CODECAST_CC_ACCOUNT, so the gate survives a daemon restart even for
-            // panes started by an older build (ct-49526).
+            // The OAuth refresh gate: this pane holds the machine's active credential unless it was pinned to a dormant
+            // profile's store. The stamp carries the same account name accountSourcePrefix exports as CODECAST_CC_ACCOUNT,
+            // so the gate survives a daemon restart even for panes started by an older build (ct-49526).
             if (launchedAccount) {
               await setTmuxSessionOption(tmuxSession, "@codecast_cc_account", launchedAccount).catch(() => {});
             }
@@ -8130,7 +8079,7 @@ async function executeRemoteCommand(
               transcript: path.join(claudeProfile?.projectsDir ?? path.join(process.env.HOME || "", ".claude", "projects"), claudeProjectDirName(cwd), `${assignedClaudeSessionId}.jsonl`),
             }, launchPrompt.text);
           }
-          await typeIntoPane(tmuxSession, cmdText);
+          await typeIntoPane(tmuxSession, cmdText, conversationId);
           const resultObj: Record<string, any> = { tmux_session: tmuxSession, agent_type: agentType, project_path: cwd };
           if (worktreeResult) {
             resultObj.worktree_name = worktreeResult.worktreeName;
@@ -8554,6 +8503,7 @@ async function executeRemoteCommand(
         // A kill wins over a backend switch in progress: the switch stops without starting the other
         // side, and the kill waits for it to let go so a resume behind this kill (a Restart) can run.
         await cancelBackendSwitch(conversationId, sessionIdHint);
+        if ((error = await (await import("./accountStartHold.js")).killAccountStart(conversationId, parsed.cause))) break;
         const switchKill = parsed.switch_agent === true || pendingAgentSwitches.has(conversationId);
         const killed = switchKill
           ? await killConversationBackendsForAgentSwitch(conversationId, sessionIdHint)
@@ -8642,7 +8592,9 @@ async function executeRemoteCommand(
         if (typeof parsed.save_as === "string" && parsed.save_as) {
           try {
             await verifyActiveIdentity();
-            const meta = saveProfile(parsed.save_as);
+            const credential = await readActiveCredentialAsync(true);
+            if (!credential) throw new Error("No active Claude Code credential found");
+            const meta = await snapshotActiveCredential(parsed.save_as, credential);
             result = JSON.stringify({ saved: meta.name, email: meta.email ?? null });
             log(`[ACCOUNTS] Saved active account as profile "${meta.name}"${meta.email ? ` (${meta.email})` : ""}`);
             // Push the refreshed profile inventory upstream now — the Settings
@@ -8659,7 +8611,7 @@ async function executeRemoteCommand(
         // active login (auto-enroll would resurrect it a heartbeat later).
         if (typeof parsed.remove === "string" && parsed.remove) {
           try {
-            const meta = deleteProfile(parsed.remove);
+            const meta = await deleteProfile(parsed.remove);
             result = JSON.stringify({ removed: parsed.remove, email: meta.email ?? null });
             log(`[ACCOUNTS] Removed profile "${parsed.remove}"${meta.email ? ` (${meta.email})` : ""}`);
             // Confirm the shrunken inventory upstream now — the web already
@@ -8953,9 +8905,10 @@ async function executeRemoteCommand(
         }
         const sessionId = parsed.session_id;
         const conversationId = parsed.conversation_id;
+        const resumeModel = await (await import("./codexDefaultModel.js")).launchModelHere(fromConvexAgentType(parsed.agent_type), parsed, parsed.project_path, codexAppServerInstance);
         const resumeOptions: ResumeOptions = {
           ...USER_RESUME,
-          ...(typeof parsed.model === "string" ? { model: parsed.model } : {}),
+          ...(resumeModel !== undefined ? { model: resumeModel } : {}),
           ...(typeof parsed.effort === "string" ? { effort: parsed.effort } : {}),
           ...(fromConvexAgentType(parsed.agent_type) === "codex" ? { codexProfile: (await import("./codexProfileLaunch.js")).carriedCodexProfile(parsed) } : {}),
         };
@@ -8969,6 +8922,7 @@ async function executeRemoteCommand(
         if (fromConvexAgentType(parsed.agent_type) === "opencode" && (error = await (await import("./opencodeProfileLaunch.js")).opencodeResumeProblem(syncServiceRef, parsed, conversationId))) break; // also refuses a fork, rebuild or switch of a profile session
         if (conversationId) {
           folderFetchFailures.forgetConversation(conversationId);
+          forgetRemakeFailure(conversationId);
           (await import("./sessionTransfer.js")).forgetSessionFetchFailures(conversationId);
           // A resume sent through codecast is a launch of a conversation that
           // already lives there: its transcript syncs whatever the folder rules.
@@ -9568,33 +9522,34 @@ async function executeRemoteCommand(
             }
           }
 
-          // resume_session is only triggered by explicit user actions (kill & restart,
-          // repair). Always fall through to blank session — the user is asking us to restart,
-          // not silently give up. Clear any stale fatal reason so it doesn't block future
-          // auto-resume attempts either.
+          // resume_session is only triggered by explicit user actions (kill & restart, repair): never give up silently.
+          // Clear any stale fatal reason so it doesn't block future auto-resume attempts either.
           if (!reconstituted) {
             resumeFatalReasons.delete(sessionId);
-          }
-
-          if (!reconstituted) {
             const existingStarted = startedSessionTmux.get(conversationId);
             if (existingStarted && startedSessionGuard(existingStarted, false) === "skip_booting") {
               log(`[REMOTE] Fresh session ${existingStarted.tmuxSession} already started for ${conversationId.slice(0, 12)}, skipping duplicate`);
               result = JSON.stringify({ started_fresh: true, tmux_session: existingStarted.tmuxSession, deduplicated: true });
               break;
             }
+            // Refused for its account, it starts as it was asked to, never blank. A hold thrown here is the command's error.
+            if ((await import("./accountStartHold.js")).refusedStart(conversationId)) {
+              restartingSessionIds.delete(sessionId);
+              await (await import("./accountStartHold.js")).releaseAccountStart(conversationId, syncServiceRef, refusedStartRun);
+              await clearConversationDeliveryAndResumeState(conversationId, undefined, "resume_session_refused_start");
+              result = JSON.stringify({ started_fresh: true, tmux_session: startedSessionTmux.get(conversationId)?.tmuxSession });
+              break;
+            }
             const blankAgentType = resumeAgentType || "claude";
             log(`[REMOTE] Starting blank ${blankAgentType} session in ${cwd}`);
             try {
               const { entry: { tmuxSession, sessionId: blankSessionId } } = await launchBlankAgentPane({ conversationId, agentType: blankAgentType, cwd, config });
-              // Same redelivery contract as the resume branches above: a first
-              // message that exhausted its budget against the old pane, or on
-              // the previous owner, has to reach this one.
+              // Same redelivery contract as the resume branches above: a first message that
+              // exhausted its budget against the old pane, or on the previous owner, has to reach this one.
               await clearConversationDeliveryAndResumeState(conversationId, undefined, "resume_session_blank");
               result = JSON.stringify({ started_fresh: true, tmux_session: tmuxSession });
-              // A blank pane links to the conversation only once a prompt shows up
-              // in it; this line names the new session so a pane that never links
-              // can be traced back to here.
+              // A blank pane links to the conversation only once a prompt shows up in it; this
+              // line names the new session so a pane that never links can be traced back to here.
               log(`[REMOTE] Started fresh session ${tmuxSession} for conversation ${conversationId.slice(0, 12)} newSid=${blankSessionId?.slice(0, 8) ?? "-"} (the old session could not be resumed)`, "warn");
             } catch (spawnErr) {
               error = `Failed to start fresh session: ${spawnErr instanceof Error ? spawnErr.message : String(spawnErr)}`;
@@ -10422,6 +10377,8 @@ async function executeRemoteCommand(
     error = err instanceof Error ? err.message : String(err);
   }
 
+  if (command === "start_session" && result && !error) (await import("./accountStartHold.js")).recordAccountStart(JSON.parse(commandArgs || "{}").conversation_id, null); // up: a saved start is spent
+
   // The outcome, beside the "Executing command" line. Bodies are logged only
   // for session lifecycle commands: other results can carry tokens.
   const body = OUTCOME_LOGGED_COMMANDS.has(command) && result ? ` result=${result.slice(0, 160)}` : "";
@@ -10663,8 +10620,8 @@ export { generateTitleFromMessage } from "./workers/ingestMetadata.js";
 // Muse's tail classifier lives in the ingest worker module (the single home —
 // unlike the older pi/grok classifiers, which predate that seam and exist in
 // both places) and is wired into the daemon's classifier map below.
-import { classifyCursorTranscriptTail, classifyGrokTranscriptTail, classifyMuseTranscriptTail, classifyOpencodeTranscriptTail, classifyPiTranscriptTail } from "./workers/ingestMetadata.js";
-import { antigravityLastModel, classifyAntigravityTranscriptTail } from "./antigravityTranscript.js";
+import { classifyGrokTranscriptTail, classifyOpencodeTranscriptTail, classifyPiTranscriptTail } from "./workers/ingestMetadata.js";
+import { antigravityLastModel } from "./antigravityTranscript.js";
 import { ANTIGRAVITY_CONVERSATION_ID_RE, antigravityOpenFileCandidates, antigravitySessionIdFromPath } from "./antigravityPaths.js";
 export { classifyGrokTranscriptTail, classifyOpencodeTranscriptTail, classifyPiTranscriptTail };
 
@@ -15569,6 +15526,11 @@ async function ttyOfPid(pid: number): Promise<string> {
 }
 
 async function rejectsForeignProcess(sessionId: string, pid: number, via: string, registeredAtSec?: number): Promise<boolean> {
+  return (await foreignProcessVerdict(sessionId, pid, via, registeredAtSec)) !== null;
+}
+
+/** Null when `pid` may be this session's; "unconfirmed" when it is foreign by the claim index alone (settleForeignVerdict). */
+async function foreignProcessVerdict(sessionId: string, pid: number, via: string, registeredAtSec?: number): Promise<"confirmed" | "unconfirmed" | null> {
   const ledger = launchTokenLedger();
   const identity = await describeProcessIdentity(pid);
   // A pid the OS handed to a new process after the registration bound it to
@@ -15576,18 +15538,21 @@ async function rejectsForeignProcess(sessionId: string, pid: number, via: string
   // names no session of its own (ct-49537).
   if (registrationPredatesProcess(registeredAtSec, identity.processStartSec)) {
     log(`[IDENTITY] pid=${pid} (${via}) started after session ${shortId(sessionId)} was bound to it — reused pid, not using it`);
-    return true;
+    return "confirmed";
   }
-  const { verdict, declared, reason } = judgeProcessIdentity({
-    sessionId,
-    ...identity,
-    staleLaunchToken: (token) => ledger.isStaleToken(token),
+  const facts = { sessionId, ...identity, staleLaunchToken: (token: string) => ledger.isStaleToken(token) };
+  if (judgeProcessIdentity(facts).verdict !== "foreign") return null;
+  const { verdict, declared, reason, confirmed } = await (await import("./foreignVerdict.js")).settleForeignVerdict({
+    ...facts, pid, isHookRegistration, registryDir: path.join(CONFIG_DIR, "session-registry"), freshClaims: () => hookClaimsForPid(pid, { fresh: true }),
   });
-  if (verdict !== "foreign") return false;
+  if (verdict !== "foreign") { // the index is behind: the next lookup refreshes it in the background
+    hookClaimsIndexedAt = Math.min(hookClaimsIndexedAt, 1);
+    return null;
+  }
   log(reason === "stale-token"
     ? `[IDENTITY] pid=${pid} (${via}) is a superseded launch of ${shortId(sessionId)} — not using it`
     : `[IDENTITY] pid=${pid} (${via}) runs session ${shortId(declared!)}, not ${shortId(sessionId)} — not using it`);
-  return true;
+  return confirmed ? "confirmed" : "unconfirmed";
 }
 
 // The last SessionStart claim of a session whose process was found dead, kept
@@ -15630,12 +15595,13 @@ async function findSessionProcessImpl(sessionId: string, agentType: AgentClientI
           try { fs.unlinkSync(registryFile); } catch {}
         } else if ((await execAsync(`ps -o comm= -p ${pid} 2>/dev/null`)).stdout.trim()) {
           // Alive and a claude-like process.
+          const foreign = agentType !== "codex" && await foreignProcessVerdict(sessionId, pid, "registry", typeof reg.ts === "number" ? reg.ts : undefined);
           if (agentType === "codex") {
             log(`Ignoring registry candidate for codex session ${shortId(sessionId)} (pid=${pid})`);
-          } else if (await rejectsForeignProcess(sessionId, pid, "registry", typeof reg.ts === "number" ? reg.ts : undefined)) {
+          } else if (foreign) {
             // The pid lives on but runs another session now (a reused pid, or an
             // in-process switch): this registration is stale, not this session's.
-            try { fs.unlinkSync(registryFile); } catch {}
+            if (foreign === "confirmed") try { fs.unlinkSync(registryFile); } catch {}
           } else {
           const result = { pid, tty, sessionId, termProgram };
           cacheSessionProcess(sessionId, result);
@@ -16860,212 +16826,10 @@ function reconcileStatusFromPane(
   sendAgentStatus(syncService, conversationId, sessionId, target);
 }
 
-// Recognizes the synthetic control message Claude Code appends when the user
-// interrupts a turn (ESC / Ctrl-C): "[Request interrupted ...]" or
-// "[Request cancelled ...]". It is NOT a fresh prompt — the agent was stopped
-// and is now parked at the prompt waiting on the user. Mirrors the web's
-// isInterruptControlMessage and the server's isInterruptMsg so all three layers
-// agree that an interrupt is not "the agent's move."
-export function isInterruptControlMessage(text: string | null | undefined): boolean {
-  const t = text?.trim();
-  if (!t) return false;
-  return t.startsWith("[Request interrupted") || t.startsWith("[Request cancelled");
-}
-
-// Classifies the most recent *real* message in a JSONL tail. `system`/meta lines
-// (and any partially-written final line that won't parse) are skipped so we land
-// on the last genuine user/assistant turn. The signal is structural:
-//   - assistant + stop_reason end_turn/stop_sequence/max_tokens -> turn ended (idle)
-//   - assistant + stop_reason tool_use                          -> mid-turn (active)
-//   - user (fresh prompt or tool_result)                        -> agent's move (active)
-//   - assistant with no/streaming stop_reason, or nothing real  -> unknown (defer)
-// AskUserQuestion-blocked sessions read as `active` (their last assistant turn is a
-// pending tool_use), so they are never mistaken for idle; the open-poll/needs-input
-// path owns that case.
-// `skipLocalCommands` passes over slash commands run at the prompt (/model,
-// /exit), which start no turn: the turn claims ask whether the last TURN ended.
-export function classifyTranscriptTail(tailContent: string, opts: { skipLocalCommands?: boolean } = {}): TranscriptTurnState {
-  const lines = tailContent.split("\n");
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const line = lines[i].trim();
-    if (!line) continue;
-    let d: { type?: string; message?: { role?: string; stop_reason?: string | null; content?: unknown } };
-    try {
-      d = JSON.parse(line);
-    } catch {
-      continue; // partial/corrupt line (e.g. mid-write tail) -> skip
-    }
-    const role = d.message?.role ?? (d.type === "user" || d.type === "assistant" ? d.type : undefined);
-    if (role === "assistant") {
-      const sr = d.message?.stop_reason;
-      if (sr === "tool_use") return "active";
-      if (sr === "end_turn" || sr === "stop_sequence" || sr === "max_tokens") return "idle";
-      return "unknown"; // streaming / unrecognized stop_reason -> defer
-    }
-    if (role === "user") {
-      // A [Request interrupted]/[Request cancelled] control message is not a fresh
-      // prompt: the user stopped the agent mid-turn and it is now parked at the
-      // prompt. Reading it as "active" (the agent's move) is exactly what kept
-      // bare-terminal interrupted sessions latched in "working" — the reconcile
-      // heartbeat re-derived "active" every cycle, so reconciledStatus flipped a
-      // freshly-idle session back to working forever, and the server never saw an
-      // idle status to route into needs-input. An interrupt is turn-ended (idle),
-      // mirroring Codex's task_aborted. (tmux sessions self-heal via the pane
-      // reconcile; bare-terminal ones have only this transcript signal.)
-      const text = jsonlMessageText(d.message?.content);
-      if (opts.skipLocalCommands && isLocalCommandLine(text.trimStart())) continue;
-      if (isInterruptControlMessage(text)) return "idle";
-      return "active";
-    }
-    // system/meta entry -> keep scanning for the last real message
-  }
-  return "unknown";
-}
-
 export { openTaskStart } from "./backgroundTaskStart.js";
 export { openTaskStartId, scanOpenBackgroundTasks, type OpenTaskInfo, type OpenTaskTimes } from "./backgroundTaskScan.js";
-
-// Incremental wrapper for scanOpenBackgroundTasks. Turn-end and reconcile both
-// consult it, and reconcile runs on every heartbeat. The old version cached by
-// file size and re-read the WHOLE transcript on any size change — but the very
-// sessions this is called for ("waiting" on background work) are the ones whose
-// transcript grows on every tick, so the cache never hit and each heartbeat
-// re-materialized a multi-MB file as a JS string (+ its split() array). Measured
-// 2026-08-15: one 31MB transcript = +140MB RSS per scan; several live sessions
-// pushed daemon phys_footprint to a 934MB peak. JSONL is append-only, so keep the
-// scanner's `open` set plus the byte offset consumed and scan only the new
-// bytes — same verdict, O(delta) memory. The offset only advances past complete
-// lines, so a half-written tail is re-read (not skipped) on the next call. A
-// shrink (rotation/rewrite) resets to a full scan.
-export const SCAN_CHUNK_BYTES = 4 * 1024 * 1024;
-type OpenTaskScanState = {
-  offset: number;
-  open: Set<string>;
-  openedAt: OpenTaskTimes;
-  info: Map<string, OpenTaskInfo>;
-  pendingCalls: Map<string, PendingTaskCall>;
-  sessionId?: string;
-};
-const openTaskScanCache = new Map<string, OpenTaskScanState>();
-/** How far the open task scan has read a transcript (tests and diagnostics). */
-export function openTaskScanOffset(transcriptPath: string): number | undefined {
-  return openTaskScanCache.get(transcriptPath)?.offset;
-}
-// `notBefore` is the restart fence: a task armed before it belongs to a
-// replaced agent process and is dead however open the transcript says it is
-// (see OpenTaskTimes). Callers pass the agent's process start when known.
-export function openBackgroundTaskIds(transcriptPath: string, sessionId?: string, notBefore?: number): string[] {
-  return openBackgroundTasks(transcriptPath, sessionId, notBefore).map((t) => t.id);
-}
-
-// The open tasks with what the scanner knows about each (see OpenTaskInfo) —
-// the transcript's claim, fenced by process generation but NOT yet checked
-// against live processes (verifiedOpenTasks does that).
-// The scan state for a transcript, reset when the file shrank or the session
-// changed. Shared by the sync scan and the async prime so both advance the
-// same offset.
-function openTaskScanState(transcriptPath: string, size: number, sessionId?: string): OpenTaskScanState {
-  let state = openTaskScanCache.get(transcriptPath);
-  if (state && (state.offset > size || state.sessionId !== sessionId)) state = undefined;
-  if (!state) state = { offset: 0, open: new Set<string>(), openedAt: new Map<string, number>(), info: new Map(), pendingCalls: new Map(), sessionId };
-  return state;
-}
-
-function consumeOpenTaskChunk(state: OpenTaskScanState, content: string, bytesConsumed: number): void {
-  scanOpenBackgroundTasksInto(state.open, content, state.sessionId, state.openedAt, state.info, state.pendingCalls);
-  state.offset += bytesConsumed;
-}
-
-/**
- * Scan a transcript's unscanned bytes for open tasks off the loop, one
- * SCAN_CHUNK_BYTES window per step with a yield between. The heartbeat
- * maintenance path awaits this before the synchronous scan, so the sync scan
- * (which hook paths must keep, they cannot await) only ever covers the delta
- * since the last prime instead of a whole transcript after a restart.
- */
-// At most this many transcripts prime at once: each chunk in flight is one
-// SCAN_CHUNK_BYTES buffer plus its decoded string, and the warm restart scan
-// asks for every recovered session in one tick.
-const openTaskPrimeSlots = countingSemaphore(4);
-export async function primeOpenTaskScan(transcriptPath: string, sessionId?: string, opts?: { front?: boolean }): Promise<void> {
-  try {
-    const size = (await fs.promises.stat(transcriptPath)).size;
-    const state = openTaskScanState(transcriptPath, size, sessionId);
-    // Cached before the first read, so a synchronous scan that lands while a
-    // read is in flight shares this state instead of building its own.
-    openTaskScanCache.set(transcriptPath, state);
-    // The slot is only for the read. A primed transcript (one stat of work)
-    // must not queue behind the fleet's whole transcript reads: after a
-    // restart every recovered session is queued at once, and the prompt
-    // checks and question card path await a prime before they capture.
-    if (state.offset >= size) return;
-    await openTaskPrimeSlots.run(() => primeOpenTaskScanNow(transcriptPath, state, size), opts);
-  } catch {
-    // unreadable transcript: the sync scan makes the same (empty) claim
-  }
-}
-async function primeOpenTaskScanNow(transcriptPath: string, state: OpenTaskScanState, size: number): Promise<void> {
-  try {
-    while (state.offset < size) {
-      const at = state.offset;
-      const { content, bytesConsumed } = await readIngestWindow(transcriptPath, at, size - at, { step: SCAN_CHUNK_BYTES });
-      // A hook path scanned synchronously during the read: it replaced the
-      // state or moved the offset past this chunk, so the chunk is already
-      // covered. Applying it again replayed its lines after later ones (a
-      // task closed later came back open) and left the offset past EOF,
-      // which the next sync scan read as a shrink and rescanned in full.
-      if (openTaskScanCache.get(transcriptPath) !== state) return;
-      if (state.offset !== at) continue;
-      if (!bytesConsumed) break; // torn trailing line at EOF
-      consumeOpenTaskChunk(state, content, bytesConsumed);
-      await new Promise((resolve) => setImmediate(resolve));
-    }
-  } catch {
-    // unreadable transcript: the sync scan makes the same (empty) claim
-  }
-}
-
-export function openBackgroundTasks(transcriptPath: string, sessionId?: string, notBefore?: number): OpenTaskInfo[] {
-  try {
-    const size = fs.statSync(transcriptPath).size;
-    const state = openTaskScanState(transcriptPath, size, sessionId);
-    if (size > state.offset) {
-      // Chunked, not one read of (size - offset): the FIRST scan of a session
-      // covers the whole transcript, and at boot the daemon first-scans every
-      // waiting session back to back — one-shot reads made that a ~500MB burst.
-      // A window caps per-scan memory at SCAN_CHUNK_BYTES regardless of file
-      // size, and a line longer than the window grows it one window at a time
-      // (readCompleteLinesSync), never to the whole remaining file. Each pass
-      // consumes only complete lines; the partial tail is re-read next call.
-      timeSyncFs("openBackgroundTasks", transcriptPath, () => {
-        const fd = fs.openSync(transcriptPath, "r");
-        // One buffer for every window of this scan, not one per window.
-        const buffer = Buffer.allocUnsafe(Math.min(SCAN_CHUNK_BYTES, size - state.offset));
-        try {
-          while (state.offset < size) {
-            const { content, bytesConsumed } = readCompleteLinesSync(fd, state.offset, size - state.offset, { step: SCAN_CHUNK_BYTES, buffer });
-            if (!bytesConsumed) break; // torn trailing line at EOF -> defer to next call
-            consumeOpenTaskChunk(state, content, bytesConsumed);
-          }
-        } finally {
-          fs.closeSync(fd);
-        }
-      });
-      openTaskScanCache.set(transcriptPath, state);
-    }
-    const infoFor = (id: string): OpenTaskInfo => state!.info.get(id) ?? { id, kind: "background" };
-    if (notBefore === undefined) return [...state.open].map(infoFor);
-    // 60s of slack: the process start comes from ps etime (1s resolution) and
-    // the transcript stamps come from the agent's own clock.
-    const fence = notBefore - 60_000;
-    return [...state.open].filter((id) => {
-      const at = state!.openedAt.get(id);
-      return at === undefined || at >= fence;
-    }).map(infoFor);
-  } catch {
-    return []; // unreadable transcript -> no claim of open work
-  }
-}
+export { SCAN_CHUNK_BYTES, openBackgroundTaskIds, openBackgroundTasks, openTaskScanOffset, primeOpenTaskScan } from "./backgroundTaskScan.js";
+export { classifyCodexTranscriptTail, classifyTranscriptTail, classifyTranscriptTailFor, isInterruptControlMessage, transcriptTailEndsInterrupted, transcriptTailLastRealRole, transcriptTailLastRealTimestamp } from "./transcriptTurnStart.js";
 
 // ---- Process check for open tasks ----------------------------------------
 // The harness runs every shell-backed task (a background Bash, a command it
@@ -17270,141 +17034,6 @@ export function resolveTurnEndStatus(sessionId: string, transcript?: SessionFile
 }
 
 export { transcriptTailTurnStartTs }; // the turn-start readers live in transcriptTurnStart.ts
-
-// True when the newest real message in a Claude JSONL tail is the synthetic
-// "[Request interrupted ...]" control message — the user stopped the turn.
-// Mirrors classifyTranscriptTail's line-scanning (which deliberately maps an
-// interrupt to the same "idle" as a normal turn end, so it can't be used to
-// tell the two apart).
-export function transcriptTailEndsInterrupted(tailContent: string): boolean {
-  const lines = tailContent.split("\n");
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const line = lines[i].trim();
-    if (!line) continue;
-    let d: { type?: string; message?: { role?: string; content?: unknown } };
-    try {
-      d = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    const role = d.message?.role ?? (d.type === "user" || d.type === "assistant" ? d.type : undefined);
-    if (role === "user") {
-      const text = jsonlMessageText(d.message?.content);
-      // A slash command run after the interrupt (/model, /exit) starts no
-      // turn: the interrupt is still the last word.
-      if (isLocalCommandLine(text.trimStart())) continue;
-      return isInterruptControlMessage(text);
-    }
-    if (role === "assistant") return false;
-  }
-  return false;
-}
-
-// Codex's rollout JSONL marks turn boundaries with `event_msg` records instead of
-// a per-message stop_reason. A turn ends with `task_complete` (and `turn_aborted`/
-// `task_aborted` for interrupted ones); a turn is in flight after `task_started`
-// or a fresh `user_message`. Everything else (`agent_message`, `token_count`,
-// `response_item` deltas) is intra-turn noise we scan past. We read the tail back
-// to front and decide on the first boundary event, mirroring classifyTranscriptTail
-// so reconciledStatus can treat both agent types identically.
-export function classifyCodexTranscriptTail(tailContent: string): TranscriptTurnState {
-  const lines = tailContent.split("\n");
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const line = lines[i].trim();
-    if (!line) continue;
-    let d: { type?: string; payload?: { type?: string } };
-    try {
-      d = JSON.parse(line);
-    } catch {
-      continue; // partial/corrupt line (mid-write tail) -> skip
-    }
-    if (d.type !== "event_msg") continue;
-    const t = d.payload?.type;
-    if (t === "task_complete" || t === "turn_complete" || t === "task_aborted" || t === "turn_aborted") return "idle";
-    if (t === "task_started" || t === "user_message") return "active";
-    // token_count / agent_message / reasoning etc. -> intra-turn, keep scanning
-  }
-  return "unknown";
-}
-
-// The single client -> transcript-tail classifier mapping. claude, codex, pi, grok
-// and muse have a tail classifier; cursor/gemini return undefined, which every caller treats as
-// "this client's transcript format isn't classified — defer" (the old
-// `agentType !== "claude" && agentType !== "codex"` gate). A new jsonl client wires
-// its classifier in here rather than adding another branch at each reconcile site.
-// Kept daemon-side (not on the shared descriptor) so shared stays free of daemon
-// types. Mirrors the parser.ts parseTranscriptFor dispatch.
-const CLASSIFY_TRANSCRIPT_TAIL_BY_CLIENT: Partial<
-  Record<AgentClientId, (tailContent: string) => TranscriptTurnState>
-> = {
-  claude: classifyTranscriptTail,
-  codex: classifyCodexTranscriptTail,
-  opencode: classifyOpencodeTranscriptTail,
-  pi: classifyPiTranscriptTail,
-  grok: classifyGrokTranscriptTail,
-  muse: classifyMuseTranscriptTail,
-  cursor: classifyCursorTranscriptTail,
-  antigravity: classifyAntigravityTranscriptTail,
-};
-
-export function classifyTranscriptTailFor(
-  agentType: AgentClientId,
-): ((tailContent: string) => TranscriptTurnState) | undefined {
-  return CLASSIFY_TRANSCRIPT_TAIL_BY_CLIENT[agentType];
-}
-
-// The role of the most recent *real* (non-system/meta) message in a Claude JSONL
-// tail, or null if none parses. Mirrors classifyTranscriptTail's role logic so the
-// two stay consistent. Used to recover a stuck permission_blocked: an answered
-// prompt's tail ends in a USER turn (the AskUserQuestion answer / a permissioned
-// tool's tool_result is a type:"user" entry appended after the blocking assistant
-// tool_use), while a still-pending prompt ends in the assistant tool_use.
-export function transcriptTailLastRealRole(tailContent: string): "user" | "assistant" | null {
-  const lines = tailContent.split("\n");
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const line = lines[i].trim();
-    if (!line) continue;
-    let d: { type?: string; message?: { role?: string } };
-    try {
-      d = JSON.parse(line);
-    } catch {
-      continue; // partial/corrupt line (mid-write tail) -> skip
-    }
-    const role = d.message?.role ?? (d.type === "user" || d.type === "assistant" ? d.type : undefined);
-    if (role === "user" || role === "assistant") return role;
-    // system/meta entry -> keep scanning for the last real message
-  }
-  return null;
-}
-
-// The wall-clock timestamp of the most recent *real* message in a Claude JSONL
-// tail (epoch ms), or null when none parses or carries one. Same scan as
-// transcriptTailLastRealRole, reading the `timestamp` field real turns carry and
-// meta lines don't.
-//
-// This is the honest "when did anything actually happen" clock, and file mtime is
-// NOT: metadata touches rewrite mtime with no new content (2026-08-03 — two
-// transcripts whose last real message was 13 days old carried an mtime from that
-// morning). Any gate measured in days must use this, not fs.statSync.
-export function transcriptTailLastRealTimestamp(tailContent: string): number | null {
-  const lines = tailContent.split("\n");
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const line = lines[i].trim();
-    if (!line) continue;
-    let d: { type?: string; timestamp?: unknown; message?: { role?: string } };
-    try {
-      d = JSON.parse(line);
-    } catch {
-      continue; // partial/corrupt line (mid-write tail) -> skip
-    }
-    const role = d.message?.role ?? (d.type === "user" || d.type === "assistant" ? d.type : undefined);
-    if (role !== "user" && role !== "assistant") continue; // system/meta -> keep scanning
-    if (typeof d.timestamp !== "string") return null;
-    const ms = Date.parse(d.timestamp);
-    return Number.isFinite(ms) ? ms : null;
-  }
-  return null;
-}
 
 // permission_blocked is a latch with no other recovery path: the daemon doesn't
 // drive AskUserQuestion resolution, reconciledStatus deliberately skips it, and the
@@ -18910,11 +18539,12 @@ export function tmuxComposerPayloadMatcher(payload: string): ((pane: string) => 
   // reads exactly like two copies of itself, so it opts out of the count and
   // keeps the plain prefix match rather than failing every delivery.
   const countable = stripComposerChrome(payload).indexOf(prefix, prefix.length) === -1;
+  const opening = stripComposerChrome(stampedFrameOpening(payload)); // past the 40 characters two sends from one sender can share
   return (pane: string) => {
     const composer = tmuxComposerRegion(pane);
     if (composer === null) return false;
     const stripped = stripComposerChrome(composer);
-    return stripped.startsWith(prefix) && (!countable || stripped.indexOf(prefix, prefix.length) === -1);
+    return stripped.startsWith(prefix) && stripped.startsWith(opening) && (!countable || stripped.indexOf(prefix, prefix.length) === -1);
   };
 }
 
@@ -27068,7 +26698,7 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
     const launchLine = resumeLaunchLine({ agentType, cwd, pane: tmuxSession, sessionId, resumeAccountPrefix, resumeCmd, profiled: !!opencodeProfile });
     const releaseSpawn = await accountLifecycleGate.acquireResume(agentType);
     try {
-      await typeIntoPane(tmuxSession, launchLine);
+      await typeIntoPane(tmuxSession, launchLine, conversationId);
       if (agentType === "claude") {
         await new Promise(resolve => setTimeout(resolve, CLAUDE_SPAWN_CREDENTIAL_GRACE_MS));
       }
@@ -27702,7 +27332,7 @@ async function recoverBlankCodexForDelivery(
   const unavailable = () => !server?.running || pendingSessionStarts.has(conversationId)
     || appServerConversations.has(conversationId) || persistedAppServerThreads.has(conversationId);
   if (unavailable()) return false;
-  const params = blankCodexRecoveryParams(data, projectPath, resolveCodexPermissionDefaults(config));
+  const params = blankCodexRecoveryParams({ ...data, conversation: { ...data.conversation, model: await (await import("./codexDefaultModel.js")).launchModelHere("codex", data.conversation, projectPath, server) } }, projectPath, resolveCodexPermissionDefaults(config));
   if (!params) return false;
   const builtContext = await buildCodexStableContext(config, projectPath!, {}, conversationId);
   if (unavailable()) return false;
@@ -27809,6 +27439,7 @@ async function launchBlankAgentPane(opts: {
   if (raced) return { entry: raced, started: false };
 
   await tmuxExec(["new-session", "-d", ...TMUX_SIZE_ARGS, "-s", tmuxSession, "-c", cwd], { timeout: 5000 });
+  (await import("./accountStartHold.js")).recordAccountStart(conversationId, null);
   // Tagged so findLiveTmuxForConversation and warm restarts find it; an
   // untagged pane is orphaned and a later fresh start spawns a duplicate.
   await setTmuxSessionOption(tmuxSession, "@codecast_conversation_id", conversationId).catch(() => {});
@@ -27819,7 +27450,7 @@ async function launchBlankAgentPane(opts: {
     markClaudeSessionLive(tmuxSession, account.account); await setTmuxSessionOption(tmuxSession, FLEET_STORE_OPTION, fleetStoreStamp(account.prefix)).catch(() => {});
   }
   await stampCodexPaneAccount(agentType, tmuxSession, conversationId);
-  await typeIntoPane(tmuxSession, cmdText);
+  await typeIntoPane(tmuxSession, cmdText, conversationId);
   const entry: StartedSessionInfo = { tmuxSession, projectPath: cwd, startedAt: Date.now(), agentType, sessionId, ...(account.opencodeProfile ? { opencodeProfile: account.opencodeProfile } : {}) };
   startedSessionTmux.set(conversationId, entry);
   discoverAndLinkSession(conversationId, tmuxSession, cwd).catch(err => {
@@ -27828,9 +27459,13 @@ async function launchBlankAgentPane(opts: {
   return { entry, started: true };
 }
 
+/** How a start refused for its account is run again (accountStartHold.ts). */
+const refusedStartRun = { readConfig, forgetProcessedCommand, primedClaims, executeCommandBatch, started: (id: string) => startedSessionTmux.has(id) || !!claudeSdkBackend?.owns(id) || appServerConversations.has(id) };
+
 async function startFreshSessionForDelivery(
   conversationId: string,
 ): Promise<StartedSessionInfo | null> {
+  const killsBefore = (await import("./accountStartHold.js")).accountStartKills(conversationId);
   const verdict = await freshDeliveryStartVerdict(conversationId);
   if (verdict.kind === "reuse") return verdict.entry;
   if (verdict.kind === "held") {
@@ -27839,16 +27474,14 @@ async function startFreshSessionForDelivery(
   }
   // Blank in its checkout, an isolated hand works outside its worktree: held until the conversation starts again.
   const isolatedOnly = blankStartRefusal(conversationId);
-  if (isolatedOnly) {
+  if (isolatedOnly && !(await import("./accountStartHold.js")).refusedStart(conversationId)) {
     syncServiceRef?.setSessionError(conversationId, `Not started: ${isolatedOnly}. Start it again to send its message.`).catch(() => {});
     throw new BlankStartHoldError("claude", isolatedOnly);
   }
 
-  // Before spawning ANOTHER blank session, consult tmux for a live one already
-  // tagged with this conversation. Guards against the double-start where the
-  // in-memory cache lost track of a running session (resume fallback, restart
-  // reload) and a redundant session would otherwise be created and the live one
-  // orphaned.
+  // Before spawning ANOTHER blank session, consult tmux for a live one already tagged with this conversation.
+  // Guards against the double-start where the in-memory cache lost track of a running session (resume fallback,
+  // restart reload) and a redundant session would otherwise be created and the live one orphaned.
   const reusable = await findLiveTmuxForConversation(conversationId);
   if (reusable) {
     startedSessionTmux.set(conversationId, reusable);
@@ -27859,6 +27492,8 @@ async function startFreshSessionForDelivery(
   }
 
   const config = readConfig();
+  // Refused for its account, it starts as it was asked to (account, worktree, model, definition), never blank.
+  if (await (await import("./accountStartHold.js")).releaseAccountStart(conversationId, syncServiceRef, refusedStartRun, killsBefore)) return startedSessionTmux.get(conversationId) ?? null;
   let projectPath: string | null = null;
   let declaredAgentType: AgentClientId | null = null;
   let exportData: Awaited<ReturnType<typeof fetchExport>> | undefined;
@@ -30252,37 +29887,15 @@ async function checkForForcedUpdate(syncService: SyncService): Promise<boolean> 
   }
 }
 
-// A cloud host keeps its own disk (hostDiskSweep.ts): every few hours, and
-// sooner when it runs short, counted across daemon restarts (hostSweepSchedule.ts).
-// Only cloud hosts sweep, so both modules load at the first check, never at boot.
-const HOST_SWEEP_LOW_DISK_SHARE = 0.15;
-let hostSweeps: ReturnType<typeof import("./hostSweepSchedule.js").hostSweepSchedule> | null = null;
-let hostSweepInFlight = false;
-
+// Only cloud hosts sweep their disk, so the module loads at the first check, never at boot.
 async function sweepHostDiskIfDue(): Promise<void> {
-  if (!isRemoteDevice() || hostSweepInFlight || !syncServiceRef) return;
-  const workDir = path.join(process.env.HOME || "", "work");
-  const free = freeDiskShare(process.env.HOME || "/");
-  // A run that failed on the full disk (diskFull.ts) holds the machine's line runs until the sweep frees room.
-  const low = (free !== null && free < HOST_SWEEP_LOW_DISK_SHARE) || diskFullHold(process.env.HOME || "/") !== null;
-  hostSweepInFlight = true;
-  try {
-    hostSweeps ??= (await import("./hostSweepSchedule.js")).hostSweepSchedule(CONFIG_DIR);
-    if (!(await hostSweeps.due(low))) return;
-    await hostSweeps.mark();
-    const rows = await syncServiceRef.liveSessionsOnThisDevice();
-    const inUsePaths = rows.flatMap((r) => [r.project_path, r.cloud_checkout_path]).filter((p): p is string => !!p);
-    // The agent session ids behind the live conversations: a workspace records who acquired it by those.
-    const liveConvs = new Set(rows.map((r) => r.conversation_id));
-    const liveSessionIds = new Set(Object.entries(conversationCacheRef ?? readConversationCache()).filter(([, conv]) => liveConvs.has(conv)).map(([sid]) => sid));
-    const { sweepHostDisk } = await import("./hostDiskSweep.js");
-    const r = await sweepHostDisk({ workDir, checkouts: await enumerateLocalRootsAsync(process.env.HOME || ""), inUsePaths, liveSessionIds, runTreesInUse: runTreesInUseVia(liveWorkflowRunIds), log });
-    log(`[DISK] sweep${low && free !== null ? ` (disk ${Math.round((1 - free) * 100)}% full)` : ""}: released ${r.released.length}, kept ${r.kept.length}${r.kept.length ? ` (${r.kept.slice(0, 5).map((k) => `${path.basename(k.path)}: ${k.reason}`).join("; ")})` : ""}`);
-  } catch (err) {
-    log(`[DISK] sweep failed: ${err instanceof Error ? err.message : String(err)}`);
-  } finally {
-    hostSweepInFlight = false;
-  }
+  const svc = syncServiceRef;
+  if (!isRemoteDevice() || !svc) return;
+  await (await import("./hostSweepRun.js")).sweepHostDiskIfDue({
+    configDir: CONFIG_DIR, home: process.env.HOME || "", log,
+    liveSessions: () => svc.liveSessionsOnThisDevice(), conversationOf: () => conversationCacheRef ?? readConversationCache(),
+    runTreesInUse: runTreesInUseVia(liveWorkflowRunIds),
+  });
 }
 
 // Source mode: restart onto the source when the daemon's own code changes
@@ -33391,6 +33004,7 @@ async function main(): Promise<void> {
         });
       });
     }),
+    memoryError: (id, message, agentAlive) => void reportMemoryKill(syncService, id, message, agentAlive).catch(logConvexFailure),
     turnError: (convId, sessionId, err) => log(`[claude-sdk] turn for ${shortId(sessionId)} ended on ${err.kind}: ${err.message.slice(0, 200)}`),
     resumeAccount: async (convId, saved) => {
       // The same answer the tmux resume asks for (buildClaudeResumeCommand).
@@ -34142,8 +33756,8 @@ async function main(): Promise<void> {
               async setSessionOption({ tmuxSession, name, value }) {
                 await setTmuxSessionOption(tmuxSession, name, value);
               },
-              async launchLiteral({ tmuxSession, command }) {
-                await typeIntoPane(`${tmuxSession}:0.0`, command);
+              async launchLiteral({ tmuxSession, command, conversationId }) {
+                await typeIntoPane(`${tmuxSession}:0.0`, command, conversationId);
               },
               async listCandidates({ expectedTmuxSession }) {
                 let names: string[];

@@ -140,6 +140,18 @@ describe("a profile that is the machine's signed-in account when its thread is r
     expect(rolloutIn(profileDir("work"), text)).toBe(true);
   });
 
+  test("a copy still under way never replaces what the thread wrote after another copy finished", async () => {
+    const text = ("x".repeat(79) + "\n").repeat(60_000);
+    const source = writeRollout(machine.home, THREAD, text);
+    const target = path.join(profileDir("work"), path.relative(machine.home, source));
+    const copies = [1, 2, 3].map(() => copyThreadRollouts(machine.home, profileDir("work"), THREAD));
+    await Promise.race(copies);
+    // Codex resumes the thread in its new home as soon as one copy is in.
+    fs.appendFileSync(target, "new turn\n");
+    await Promise.all(copies);
+    expect(fs.readFileSync(target, "utf8") === `${text}new turn\n`).toBe(true);
+  });
+
   test("an older copy in the target never replaces a longer one, and a longer one replaces an older copy", async () => {
     const stale = writeRollout(machine.home, THREAD, "a\n");
     writeRollout(profileDir("work"), THREAD, "a\nb\nc\n");

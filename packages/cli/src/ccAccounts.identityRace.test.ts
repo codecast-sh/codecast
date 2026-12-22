@@ -163,7 +163,7 @@ describe("profile identity stays attached to the captured credential", () => {
         access_token: "beta-access-3", refresh_token: "beta-refresh-3", expires_in: 28800,
       })) as unknown as typeof fetch;
       expect((await refreshActiveCredential({ fetchImpl })).refreshed).toBe(true);
-      expect(resnapshotActiveProfile()).toBe("beta");
+      expect(await resnapshotActiveProfile()).toBe("beta");
       expect(readSnapshot("beta").credentials.claudeAiOauth.accessToken).toBe("beta-access-3");
       expect(readSnapshot("alpha").credentials.claudeAiOauth.accessToken).toBe("alpha-access-1");
     });

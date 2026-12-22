@@ -73,6 +73,8 @@ const CURRENT_USER_METADATA_FIELDS = [
   "telemetry_opt_out",
   "timezone",
   "hide_activity",
+  // Settings > Profile reads the switch off currentUser; a dropped field reads as off, which would show a hidden email as shown.
+  "hide_email",
   "username",
   "public_profile_enabled",
   "share_session_metadata",

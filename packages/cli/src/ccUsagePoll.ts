@@ -22,7 +22,8 @@ import {
   readUsageCache,
   refreshActiveCredential,
   refreshProfileCredential,
-  resnapshotActiveProfile,
+  snapshotActiveCredential,
+  listProfiles,
   usageCachePath,
   type CcProfile,
   type CcUsageSnapshot,
@@ -107,7 +108,10 @@ export async function refreshUsageSnapshots(
       } catch {}
       // The rotation spent the previous refresh token. Fold the new pair into
       // the saved profile before a later switch restores the spent one.
-      resnapshotActiveProfile();
+      const match = fresh && listProfiles(fresh).find(profile => profile.active);
+      if (fresh && match) await snapshotActiveCredential(match.name, fresh).catch(() => {
+        summary.failed.push({ name: match.name, reason: "Could not save the renewed active login to its profile" });
+      });
     } else if (rotated.dead) {
       const doomed = readProfileIndex();
       const match = Object.entries(doomed.profiles).find(([, meta]) => (meta.uuid || meta.email) === activeKey);
@@ -160,7 +164,13 @@ export async function refreshUsageSnapshots(
       if (!viaSetupToken(key, name)) summary.skipped.push(name); // dead grant — keep last snapshot, no retry
       continue;
     }
-    const raw = await readProfileSecretAsync(name);
+    let raw: string | null;
+    try {
+      raw = await readProfileSecretAsync(name, true);
+    } catch {
+      summary.failed.push({ name, reason: "Could not read the saved login. Will retry on the next poll." });
+      continue;
+    }
     let profile: CcProfile | null = null;
     try {
       profile = raw ? parseProfile(raw) : null;

@@ -81,8 +81,8 @@ function sourceFiles(dir: string): string[] {
   return out;
 }
 
-// A secret's satellite tables live in secretValuesSchema.ts, and stay covered.
-const TABLES = workspaceKeyedTables(["schema.ts", "secretValuesSchema.ts"].map((f) => readFileSync(join(DIR, f), "utf8")).join("\n"));
+// A secret's satellite tables live in secretValuesSchema.ts and the org's in orgSchema.ts, and stay covered.
+const TABLES = workspaceKeyedTables(["schema.ts", "secretValuesSchema.ts", "orgSchema.ts"].map((f) => readFileSync(join(DIR, f), "utf8")).join("\n"));
 const READS = sourceFiles(DIR)
   .map((path) => relative(DIR, path))
   .filter((file) => !EXEMPT_FILES.has(file))
@@ -90,7 +90,7 @@ const READS = sourceFiles(DIR)
 
 describe("work items list only through the workspace key", () => {
   test("the workspace-keyed tables come from the schema", () => {
-    for (const t of ["tasks", "docs", "plans", "projects", "initiatives", "workflows", "signals"]) expect(TABLES.has(t)).toBe(true);
+    for (const t of ["tasks", "docs", "plans", "projects", "initiatives", "workflows", "signals", "org_changes"]) expect(TABLES.has(t)).toBe(true);
   });
 
   test("every team-index read of a workspace-keyed table is gated or allowed with a reason", () => {

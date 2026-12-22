@@ -244,3 +244,19 @@ export class InvalidateSync {
     }
   };
 }
+
+/** Runs work one at a time per key within this process, in the order it was asked for.
+ *  Work that throws does not stop the work queued behind it. */
+export function keyedSerial(): <T>(key: string, fn: () => Promise<T>) => Promise<T> {
+  const inflight = new Map<string, Promise<unknown>>();
+  return async <T>(key: string, fn: () => Promise<T>): Promise<T> => {
+    const prev = inflight.get(key) ?? Promise.resolve();
+    const run = prev.catch(() => {}).then(fn);
+    inflight.set(key, run);
+    try {
+      return await run;
+    } finally {
+      if (inflight.get(key) === run) inflight.delete(key);
+    }
+  };
+}
