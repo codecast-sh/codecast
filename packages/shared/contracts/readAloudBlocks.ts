@@ -116,7 +116,7 @@ export function lastRealMark(line: string): number {
 
 /** Joined names (lower case, no `-`, `_`, `:` or `.`) of tags a harness or a model writes around text that is not prose. */
 const EXACT = new Set([
-  "think", "thinks", "thinking", "thought", "thoughts", "reason", "reasons", "reasoning", "scratchpad", "redacted", "redactedthinking", "analysis",
+  "think", "thinks", "thinking", "thought", "thoughts", "reason", "reasons", "reasoning", "scratchpad", "redacted", "redactedthinking", "analysis", "reflection", "reflections",
   "antthinking", "antthought", "chainofthought", "innerthought", "innerthoughts", "innermonologue",
   "tool", "tools", "toolcall", "toolcalls", "tooluse", "toolresult", "toolresults", "toolresponse", "toolresponses", "tooloutput", "tooloutputs", "toolinput", "toolcode",
   "function", "functions", "functioncall", "functioncalls", "functionresult", "functionresults", "functionresponse", "functionoutput", "invoke", "invokes", "parameter", "parameters",
@@ -127,7 +127,7 @@ const EXACT = new Set([
 /** A first word that makes `word-more`, `word_more` and `word:more` a machine name (`tool_use_id`, `antml:invoke`, `function-calls`). */
 const FAMILY = new Set(["tool", "tools", "function", "functions", "think", "thinking", "thought", "thoughts", "reason", "reasoning", "invoke", "parameter", "scratchpad", "redacted", "antml", "analysis"]);
 /** Plain words that stay ordinary when something comes in front of them (`code:analysis`, `my_pre`). */
-const NO_PREFIX = new Set(["pre", "stdout", "stderr", "analysis", "reason", "reasons", "thought", "thoughts", "parameter", "parameters", "argkey", "argvalue", "taskresult", "citationentries", "newdiagnostics"]);
+const NO_PREFIX = new Set(["reflection", "reflections", "pre", "stdout", "stderr", "analysis", "reason", "reasons", "thought", "thoughts", "parameter", "parameters", "argkey", "argvalue", "taskresult", "citationentries", "newdiagnostics"]);
 /** The longest tag name that can be a machine's. A longer one is some other name, and is not split into its words. */
 const NAME_MAX = 64;
 
@@ -135,7 +135,7 @@ const NAME_MAX = 64;
  * Whether a tag name is one of a machine's. By family and with the words
  * joined: `toolResult`, `tool-result`, `TOOL_RESULT` and `function_calls` are
  * names, with an optional prefix before a `:` or `_` (`antml:thinking`,
- * `mm:think`), as are `tool-anything`, `command-*`, `local-command-*` and
+ * `mm_thought`), as are `tool-anything`, `command-*`, `local-command-*` and
  * `bash-*`. `toolbar`, `tooltip`, `thinker`, `commander`, `output`, `details`
  * and `summary` are not.
  */
@@ -153,7 +153,7 @@ export function machineName(name: string): boolean {
     if (i > 0 && !/[:_]/.test(words[i]!.sep)) continue;
     const rest = words.slice(i).map((x) => x.w);
     const joined = rest.join("");
-    if (EXACT.has(joined) && (i === 0 || words[0]!.w === "antml" || !NO_PREFIX.has(joined))) return true;
+    if (EXACT.has(joined) && (i === 0 || words[0]!.w === "antml" || words[0]!.w === "mm" || !NO_PREFIX.has(joined))) return true;
     if (i <= 1 && rest.length > 1 && FAMILY.has(rest[0]!)) return true;
     if (i === 0 && rest.length > 1 && (rest[0] === "command" || rest[0] === "bash" || (rest[0] === "local" && rest[1] === "command" && rest.length > 2))) return true;
   }

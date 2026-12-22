@@ -57,7 +57,8 @@ describe("a closer that is real", () => {
   test("in a quote, in a list item, with a stray backtick before it", () => {
     expect(speakableText(`> reasoning ${S}\n> </think>\nAnswer.`)).toBe(`${START}\nAnswer.`);
     expect(speakableText(`- reasoning ${S} </think> Answer item\n- Next.`)).toBe(`${START}\nAnswer item\nNext.`);
-    expect(speakableText(`x ${S} \`</think> real answer`)).toBe(`${START}\nreal answer`);
+    // a lone backtick in the paragraph: which side is code is unknown, so the rest of it is not read
+    expect(speakableText(`x ${S} \`</think> real answer`)).toBe(START);
   });
   test("the words after it are read whatever their indent", () => {
     expect(speakableText(`reason ${S}</think>      Answer words here.`)).toBe(`${START}\nAnswer words here.`);

@@ -23,8 +23,16 @@ const ROWS: Array<[name: string, text: string, said: string]> = [
   ["8 a fence left open at the end", `${F}\n</think>\n${F}\nprose\n${F}\ncode ${Z}1`, START],
   ["8 a fence that never closes", `${F}\n</think>\nexport ${Z}1`, CUT],
   ["9 an odd backtick before the closer", `${Z}1 calls \`foo\nbar\` first.</think>Use \`baz\` here.`, `${START}\nUse baz here.`],
-  ["9 a lone backtick", `${Z}1 the \` char is odd.</think>Use \`baz\` here.`, `${START}\nUse baz here.`],
+  ["9 a lone backtick", `${Z}1 the \` char is odd.</think>Use \`baz\` here.`, START],
   ["10 a span that is not only the mark", `Use \`cat </think>\` then \`run ${Z}1\` now.`, START],
+  // Ashot's table for ec2bb2081, one row each (the same at speakMessage in the convex test)
+  ["A1 the closer glued to the reasoning's closing fence", `The customer ${Z}1 churned.\n\n${F}sh\ncurl -H "X-Trace: ${Z}2" x\n${F}</think>\n\nRun it:\n\n${F}sh\nrun ${Z}3\n${F}\n\nDone.`, `${START}\nRun it:\nDone.`],
+  ["A2 a fence never closed, then an answer with code", `The customer ${Z}1 churned.\n\n${F}sh\nls\n</think>\n\nAnswer here.\n\n${F}sh\nrun ${Z}2\n${F}`, START],
+  ["A3 an odd backtick on the closer's line", `${Z}1 is the customer, use \`bun test</think>The answer is \`bar\`.`, START],
+  ["A4 a table whose last row ends in the closer", `The customer ${Z}1 churned.\n\n| a | b |\n|---|---|\n| 1 | 2 </think> |\n\nAnswer here.`, `${START}\nAnswer here.`],
+  ["A5 an insight box holding the closer", `The customer ${Z}1 churned.\n\n★ Insight ─────\nWe stop here </think>\n─────\n\nAnswer here.`, `${START}\nAnswer here.`],
+  ["A6 one span over several lines, the closer on its second", `The customer ${Z}1 churned.\n\nRun \`curl -H "X-Trace: ${Z}2"\n  </think> --data x\` link now.`, START],
+  ["C a fence with a language inside another one", `${Z}1 plan.\n${F}\n${F}ts\n</think>\n${F}\n\nAnswer here.\n\n${F}sh\nrun ${Z}2\n${F}`, START],
   ["a mark alone in its span is a mention", "Use `</think>` then `run` now.", "Use then run now."],
   ["a mark in a fence closed with a command after", `${F}\n</think>\n${F}\n\nThen run it.\n\n${F}sh\nrun ${Z}1\n${F}`, "Then run it."],
 ];

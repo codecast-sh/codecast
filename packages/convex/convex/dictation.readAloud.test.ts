@@ -53,6 +53,13 @@ const WALK_ROWS: Array<[text: string, says: string]> = [
   [`Plan ZEBRA1.\n${FENCE}sh\nls\n${FENCE}</think>\n\nRun this:\n\n${FENCE}sh\nrun ZEBRA2\n${FENCE}\n\nDone.`, "The start of this reply was not read. Run this: Done."],
   ["ZEBRA1 calls `foo\nbar` first.</think>Use `baz` here.", "The start of this reply was not read. Use baz here."],
   ["Use `cat </think>` then `run ZEBRA1` now.", "The start of this reply was not read."],
+  // Ashot's table, one row each, at the real call:
+  [`The customer ZEBRA1 churned.\n\n${FENCE}sh\ncurl -H "X-Trace: ZEBRA2" x\n${FENCE}</think>\n\nRun it:\n\n${FENCE}sh\nrun ZEBRA3\n${FENCE}\n\nDone.`, "The start of this reply was not read. Run it: Done."],
+  [`The customer ZEBRA1 churned.\n\n${FENCE}sh\nls\n</think>\n\nAnswer here.\n\n${FENCE}sh\nrun ZEBRA2\n${FENCE}`, "The start of this reply was not read."],
+  ["ZEBRA1 is the customer, use `bun test</think>The answer is `bar`.", "The start of this reply was not read."],
+  ["The customer ZEBRA1 churned.\n\n| a | b |\n|---|---|\n| 1 | 2 </think> |\n\nAnswer here.", "The start of this reply was not read. Answer here."],
+  ["The customer ZEBRA1 churned.\n\n★ Insight ─────\nWe stop here </think>\n─────\n\nAnswer here.", "The start of this reply was not read. Answer here."],
+  ["The customer ZEBRA1 churned.\n\nRun `curl -H \"X-Trace: ZEBRA2\"\n  </think> --data x` link now.", "The start of this reply was not read."],
 ];
 const MACHINE_OPEN = `Checking now.\n<tool_result>${"SECRET-OUTPUT ".repeat(50)}`;
 

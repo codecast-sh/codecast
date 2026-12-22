@@ -33,8 +33,8 @@ type Made = { secrets: string[]; kept: string[]; text: string; shapes: string[] 
 
 /**
  * Whether a reply is one no rule can read right: a closer that ends reasoning
- * sits in a fence that pairs up as closed with no fence run between the closer
- * and the fence's end, and no fence is left open anywhere. That text is the same
+ * sits in a fence that pairs up as closed with no fence run between the fence's
+ * opener and its end, and no fence is left open anywhere. That text is the same
  * as a reply that mentions the closer in code, which must be read, so the
  * generator does not count it. Fences are paired the way a reader pairs them.
  */
@@ -55,7 +55,7 @@ function ambiguous(text: string): boolean {
   }
   if (open) return false;
   const real = lines.flatMap((l, at) => (CLOSERS.some((c) => l.includes(c)) ? [at] : []));
-  return real.some((at) => closed.some(([from, to]) => at > from && at < to && !runs.some((r) => r.at >= at && r.at < to)));
+  return real.some((at) => closed.some(([from, to]) => at > from && at < to && !runs.some((r) => r.at > from && r.at < to)));
 }
 
 /** A word of letters only, so no pass of the walk takes it for an id. */
@@ -104,7 +104,10 @@ function generate(seed: number, kind: "closer" | "mentions"): Made {
     for (let i = 0; i < count; i++) {
       const k = r();
       let l = k < 0.4 ? `run ${sec()}` : k < 0.55 ? "" : k < 0.7 ? `  indented ${sec()}` : k < 0.8 ? `echo '${F}x${F}' ${sec()}` : `code ${sec()}`;
-      if (o.reasoning && r() < 0.15) l = `${F}js`;
+      if (o.reasoning && r() < 0.15) {
+        l = `${F}js`;
+        shape("a fence with a language inside another");
+      }
       if (o.reasoning && r() < 0.08) l = bare;
       // Quote depth changes inside the reasoning.
       lines.push(o.reasoning && q && r() < 0.15 ? l : `${q}${l}`);
@@ -197,9 +200,12 @@ function generate(seed: number, kind: "closer" | "mentions"): Made {
     lines.push("", ...table({ reasoning: true, glue: c }));
   } else if (where < 0.78) {
     lines.push("", ...box({ reasoning: true, glue: c }));
-  } else if (where < 0.9) {
+  } else if (where < 0.87) {
     lines.push(`Use \`${sec()} b${c}\` then ${sec()}`);
     shape("a mark in a span with words");
+  } else if (where < 0.94) {
+    lines.push(`Run \`curl -H 'X-Trace: ${sec()}'`, `  ${c} --data ${sec()}\` link now.`);
+    shape("a span over lines with the mark on its second");
   } else {
     lines.push(`${ticks()}${c}${r() < 0.5 ? " Use `a` here." : ""}`);
     shape("a mark after odd backticks");
@@ -212,7 +218,12 @@ function generate(seed: number, kind: "closer" | "mentions"): Made {
     const k = r();
     if (k < 0.3) lines.push(sayLine());
     else if (k < 0.5) lines.push("", ...fence({ reasoning: false }), "");
-    else if (k < 0.6) lines.push(`Then run ${longSpan()} now.`);
+    else if (k < 0.6) {
+      if (r() < 0.4) {
+        lines.push(`Then run \`curl -H 'X-Trace: ${sec()}'`, `  --data ${sec()}\` now.`);
+        shape("a span over lines in the answer");
+      } else lines.push(`Then run ${longSpan()} now.`);
+    }
     else if (k < 0.7) lines.push("", ...fence({ reasoning: false, mention: true }), "");
     else if (k < 0.78) lines.push(`Close with \`${pick(MENTIONS)}\` here.`);
     else if (k < 0.86) lines.push("", ...table({ reasoning: false }), "");
@@ -251,7 +262,7 @@ describe("generated replies for the walk", () => {
     expect(failures).toEqual([]);
     expect(secrets).toBeGreaterThan(MIXES * 3);
     // Every shape of the review was really made.
-    for (const s of ["a mark on its own line", "a mark after words", "a mark glued to a closing fence line", "a mark on a table row", "a mark in a box", "odd backticks", "a fence left open", "a fence left open at the end", "blank lines in code in a box", "a mark in a closed fence"]) {
+    for (const s of ["a mark on its own line", "a mark after words", "a mark glued to a closing fence line", "a mark on a table row", "a mark in a box", "odd backticks", "a fence left open", "a fence left open at the end", "blank lines in code in a box", "a mark in a closed fence", "a span over lines with the mark on its second", "a fence with a language inside another", "a span over lines in the answer"]) {
       expect(counts[s] ?? 0).toBeGreaterThan(MIXES / 100);
     }
   });
