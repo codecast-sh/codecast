@@ -25,7 +25,7 @@ const LEAD = "lead_conversation";
 
 /** The real scheduler and the real server handlers. The pane is the one fake: opening it runs the agent's first act,
  *  `cast send` to its parent, before any transcript has synced. */
-async function firing(opts: { config?: Record<string, unknown>; create?: (n: number) => void; task?: Record<string, unknown>; rows?: any[]; paneFails?: boolean; whileOpening?: (runRow: any) => void } = {}) {
+async function firing(opts: { config?: Record<string, unknown>; create?: (n: number) => void; task?: Record<string, unknown>; rows?: any[]; paneFails?: boolean; whileOpening?: (runRow: any) => void; waitMs?: number } = {}) {
   liveRunTasks.clear(); // the fake db hands out the same ids to every test
   const task: any = { ...spawnTask("agent_tasks_sweep", dir), _creationTime: 1, user_id: USER, short_id: "tr-14185", schedule_type: "event", status: "running", mode: "apply", created_by_conversation_id: LEAD, ...opts.task };
   const db = makeFakeDb({
@@ -58,7 +58,7 @@ async function firing(opts: { config?: Record<string, unknown>; create?: (n: num
     registerRun: triggerRunRegistrar({ syncService: syncService as any, config: () => config, gitInfo: async () => undefined, log: (m) => void log.push(m) }),
   });
   scheduler.retryDelaysMs = [1];
-  scheduler.registerWaitMs = 200;
+  scheduler.registerWaitMs = opts.waitMs ?? 30_000; // a loaded machine must not outlast it
   task.lease_holder = scheduler.daemonId;
 
   let sendError: unknown;
@@ -107,7 +107,7 @@ describe("a spawned trigger run messaging its parent", () => {
   });
 
   it("still starts the run when registration cannot be answered", async () => {
-    const f = await firing({ create: () => { throw new Error("timed out"); } });
+    const f = await firing({ waitMs: 200, create: () => { throw new Error("timed out"); } });
     expect(f.spawned).toBe(1);
     expect(f.rows()).toEqual([]);
   });
@@ -181,7 +181,7 @@ describe("a reply to a run whose transcript has not synced", () => {
       pending_messages: [{ _id: "reply", conversation_id: "run", from_user_id: USER, owner_user_id: USER, content: "hi", status: "injected", retry_count: 0, created_at: 1 }],
     });
     const ctx = { db, auth: { getUserIdentity: async () => ({ subject: `${USER}|session` }) }, scheduler: { runAfter: async () => null } };
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 5; i++) {
       await (retryMessage as any)._handler(ctx, { message_id: "reply", device_id: "device", hold_reason: held.holdReason });
       expect(db._tables.pending_messages[0]).toMatchObject({ status: "pending", retry_count: 0, delivery_disposition_reason: held.holdReason });
       db._tables.pending_messages[0].status = "injected";

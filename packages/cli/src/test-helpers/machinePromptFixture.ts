@@ -42,6 +42,7 @@ import { planHandoffTarget } from "../planHandoff";
 import { waitForHandHost } from "../handHostGrace";
 import { materializeFileTags } from "../../../shared/contracts/fileAttachment";
 import { createHibernationHarness } from "./hibernationHarness";
+import { awaitsRunTranscript } from "../triggerPane";
 
 
 
@@ -243,7 +244,7 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
     clearTimeout: (timer: { cancelled: boolean }) => { timer.cancelled = true; },
     pendingInteractivePrompts, lastEmittedSyntheticPrompt,
     closeSyntheticPrompt: async (...args: unknown[]) => { closed.push(args); lastEmittedSyntheticPrompt.delete("sid"); },
-    touchHostActivity: () => {}, pendingAgentSwitches: new Set(), planHandoffChildren: new Map(), planHandoffTarget, swapHeld: () => false,
+    touchHostActivity: () => {}, pendingAgentSwitches: new Set(), planHandoffChildren: new Map(), planHandoffTarget, swapHeld: () => false, awaitsRunTranscript,
     ownedByAnotherDevice: () => false, isRemoteDevice: () => false, codexAppServerInstance: undefined, readyCodexAppServer: async () => null,
     buildReverseConversationCache: () => cached ? { conv: "sid" } : {}, findSessionFile: () => ({ agentType: "claude" }),
     startedSessionTmux: new Map([["conv", { tmuxSession: "target", agentType: "claude", startedAt: clock.now }]]),
