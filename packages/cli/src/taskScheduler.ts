@@ -269,6 +269,9 @@ export class TaskScheduler {
     }
 
     this.log(`Claimed task "${task.title}" (${task._id})`);
+    // The firing is the claimed row, not the polled copy: a pin, an agent or a mode edited between the poll and the
+    // claim is on it, and the launch must not run the older one (a pin is a choice about who pays).
+    task = { ...task, ...claimed };
 
     // The claimed row's message is the one this firing carries (claimTask
     // clears it unless the firing continues a woken one); the polled copy may

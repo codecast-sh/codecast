@@ -34,6 +34,16 @@ describe("a run that cannot launch as its trigger asks", () => {
     expect(fs.existsSync(promptFile(task._id))).toBe(false);
   });
 
+  it("launches the claimed row: a pin set between the poll and the claim is the one that holds", async () => {
+    pointCodecastDir(fs.mkdtempSync(path.join(os.tmpdir(), "pins-")));
+    const polled = { ...spawnTask("task-pin-late", dir), agent_type: "claude" };
+    const { scheduler, calls } = makeScheduler([polled], { claimResult: (t) => ({ ...t, cc_account: "set-after-the-poll" }) });
+    await scheduler.poll();
+    expect(calls.failed).toHaveLength(1);
+    expect(calls.failed[0].error).toContain('no saved account named "set-after-the-poll"');
+    expect(fs.existsSync(promptFile(polled._id))).toBe(false);
+  });
+
   it("fails an account pinned on an agent that cannot take one", async () => {
     const task = { ...spawnTask("task-codex-pin", dir), agent_type: "codex", cc_account: "work" };
     const { scheduler, calls } = makeScheduler([task], { claimResult: (t) => t });
