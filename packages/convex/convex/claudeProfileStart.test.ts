@@ -106,7 +106,7 @@ describe("a start under a Claude provider profile", () => {
     expect(row.claude_profile_model).toBeUndefined();
     expect(row.model).toBe("claude-opus");
     const [start] = await starts();
-    expect(Object.keys(start.args).sort()).toEqual(["agent_type", "conversation_id", "model", "project_path"]);
+    expect(Object.keys(start.args).sort()).toEqual(["agent_type", "conversation_id", "model", "model_default", "project_path"]);
   });
 
   test("a restart of the blank session keeps the profile and its model", async () => {

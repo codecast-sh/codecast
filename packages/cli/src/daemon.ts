@@ -491,6 +491,7 @@ import { ClaudeCloudWatcher, cloudEventUuid } from "./claudeCloud.js";
 import { CloudAgentHoldError, CloudAgentRegistry, CloudAgentUnsentError, cloudAgentAdapters, logTag as cloudAgentLogTag, readMetaJson, withMirrorSynced, writeMirrorSynced, type CloudAgentDeviceCode, type CloudAgentGit, type CloudAgentLoginCommand } from "./cloudAgents/index.js";
 import { CLOUD_MIRROR_LOCAL_GIT_FIELDS, cloudMirrorRepoFacts } from "./cloudAgents/poll.js";
 import { arrivedFolder, conventionSeed, resolveLocalProjectPath, resolveLocalRepoPath, resolveResumeCwd, pickProjectPath, claudeProjectDirName, decodePiCwdSlug, chooseSessionTranscript, type TranscriptCandidate } from "./projectPathResolver.js";
+import { launchModelHere } from "./codexDefaultModel.js";
 import { blankCodexRecoveryParams, buildLaunchArgs, claudeNeverAsks, claudeSessionIdArgs, getConfiguredAgentArgs, getDefaultParamFlags, getPermissionFlags, claudePermissionFlagsFor, codexPermissionsFromArgs, launchBinary } from "./launchCommand.js";
 import { reconciledStatus, reconciledStatusWithTasks, type TranscriptTurnState } from "./statusReconcile.js";
 export { reconciledStatus, reconciledStatusWithTasks, type TranscriptTurnState } from "./statusReconcile.js";
@@ -7847,7 +7848,9 @@ async function executeRemoteCommand(
         // one-time codex-bypass notification, and the arg sanitizer.
         const binary = launchBinary(agentType, { warn: log });
         // A start carries a picker key ("opus") or a stored model id ("claude-opus-5-5"); both name one option.
-        const requestedModelOpt = requestedModelKey ? findModelOption(agentType, requestedModelKey) ?? findModelOption(agentType, modelOptionKey(requestedModelKey, agentType)) : undefined;
+        const launchModelKey = await launchModelHere(agentType, parsed, cwd, codexAppServerInstance);
+        if (requestedModelKey && !launchModelKey) log(`[DEFAULT-MODEL] Codex here is not on OpenAI: using its own configured model, not the synced default ${requestedModelKey}`);
+        const requestedModelOpt = launchModelKey ? findModelOption(agentType, launchModelKey) ?? findModelOption(agentType, modelOptionKey(launchModelKey, agentType)) : undefined;
         const { binaryArgs: rawLaunchArgs, notifyCodexBypass } = buildLaunchArgs({
           agentType,
           configuredArgs: getConfiguredAgentArgs(agentType, config),
@@ -8953,9 +8956,10 @@ async function executeRemoteCommand(
         }
         const sessionId = parsed.session_id;
         const conversationId = parsed.conversation_id;
+        const resumeModel = await launchModelHere(fromConvexAgentType(parsed.agent_type), parsed, parsed.project_path, codexAppServerInstance);
         const resumeOptions: ResumeOptions = {
           ...USER_RESUME,
-          ...(typeof parsed.model === "string" ? { model: parsed.model } : {}),
+          ...(resumeModel !== undefined ? { model: resumeModel } : {}),
           ...(typeof parsed.effort === "string" ? { effort: parsed.effort } : {}),
           ...(fromConvexAgentType(parsed.agent_type) === "codex" ? { codexProfile: (await import("./codexProfileLaunch.js")).carriedCodexProfile(parsed) } : {}),
         };
@@ -27702,7 +27706,8 @@ async function recoverBlankCodexForDelivery(
   const unavailable = () => !server?.running || pendingSessionStarts.has(conversationId)
     || appServerConversations.has(conversationId) || persistedAppServerThreads.has(conversationId);
   if (unavailable()) return false;
-  const params = blankCodexRecoveryParams(data, projectPath, resolveCodexPermissionDefaults(config));
+  const model = await launchModelHere("codex", data.conversation, projectPath, server) ?? null;
+  const params = blankCodexRecoveryParams({ ...data, conversation: { ...data.conversation, model } }, projectPath, resolveCodexPermissionDefaults(config));
   if (!params) return false;
   const builtContext = await buildCodexStableContext(config, projectPath!, {}, conversationId);
   if (unavailable()) return false;

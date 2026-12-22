@@ -248,6 +248,7 @@ interface TurnAccumulator {
 }
 
 const DEFAULT_TIMEOUT_MS = 30_000;
+const CONFIG_READ_TIMEOUT_MS = 5_000;
 const THREAD_START_TIMEOUT_MS = 60_000;
 const MAX_RESTART_DELAY_MS = 30_000;
 // A server that turned itself off (codex missing, or exiting at once) tries
@@ -656,6 +657,13 @@ export class CodexAppServer extends EventEmitter {
    *  probe never starts a second app-server in a home that already has one (codexUsage.ts). */
   rateLimitsRead(): Promise<unknown | null> {
     return this.sendRequest("account/rateLimits/read", {}, 20_000).then((result) => result ?? null, () => null);
+  }
+
+  /** The model provider Codex's config resolves to in `cwd` (null when it names none, Codex's own default). Rejects
+   *  when the server is not running or predates config/read. */
+  async configuredProvider(cwd?: string): Promise<string | null> {
+    const response = await this.sendRequest("config/read", cwd ? { cwd } : {}, CONFIG_READ_TIMEOUT_MS) as { config: { model_provider?: string | null } };
+    return response.config.model_provider ?? null;
   }
 
   async turnInterrupt(threadId: string, turnId: string): Promise<void> {

@@ -946,6 +946,10 @@ export default defineSchema({
     // project", which no link places later (session-projects.md SP7).
     project_via_link: v.optional(v.string()),
     model: v.optional(v.string()),
+    // The `model` stamp a launch took from users.default_models, not from a
+    // pick. While `model` still equals it, commands carrying that model say so
+    // (modelIsFromDefault); a pick by hand clears it.
+    model_from_default: v.optional(v.string()),
     // Last-known effort level (low|medium|high|max), same lifecycle as `model`:
     // stamped optimistically by the web picker / at create, confirmed by the
     // rollup parsing "Set effort level to X" / "with X effort" switch echoes.

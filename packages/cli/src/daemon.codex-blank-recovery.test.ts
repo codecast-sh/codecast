@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { launchModelHere } from "./codexDefaultModel";
 import { blankCodexRecoveryParams } from "./launchCommand";
 import { buildBlankLaunchArgs, sessionStartConversationId } from "./daemon";
 import { functionBlock } from "./test-helpers/sourceRegion";
@@ -9,7 +10,7 @@ const recovery = new Bun.Transpiler({ loader: "ts" }).transformSync(functionBloc
 const permissions = { approvalPolicy: "never", sandbox: "danger-full-access" } as const;
 const blank = { conversation: { agent_type: "codex", model: null, message_count: 0 }, messages: [] };
 
-function fixture(server: { running: boolean; threadStart: (...args: any[]) => Promise<any> }) {
+function fixture(server: { running: boolean; configuredProvider?: () => Promise<string | null>; threadStart: (...args: any[]) => Promise<any> }) {
   const bindings = new Map<string, string>();
   const starts = new Map<string, string>();
   const persisted = new Map<string, unknown>();
@@ -18,7 +19,7 @@ function fixture(server: { running: boolean; threadStart: (...args: any[]) => Pr
   const deps = {
     readyCodexAppServer: async () => server, pendingSessionStarts: starts,
     appServerConversations: bindings, persistedAppServerThreads: persisted,
-    blankCodexRecoveryParams, resolveCodexPermissionDefaults: () => permissions,
+    launchModelHere, blankCodexRecoveryParams, resolveCodexPermissionDefaults: () => permissions,
     buildCodexStableContext: async () => { hooks.context(); return { text: "Project instructions", data: {} }; },
     startCodexThreadThenRecordStableContext: async (start: () => Promise<unknown>, record: () => void) => { const result = await start(); record(); return result; },
     recordStableContext: () => { events.push("context"); },
@@ -49,6 +50,18 @@ describe("blank Codex delivery recovery", () => {
     expect(f.events).toEqual(["context", "register", "bind", "active", "managed", "connected", "heartbeat"]);
     expect(await f.run("conversation", blank, "/project", {})).toBe(false);
     expect(calls).toHaveLength(1);
+  });
+
+  test("the synced default gives way to the machine's own model on another provider, a picked model does not", async () => {
+    const started = async (provider: string, conversation: object) => {
+      const calls: any[] = [];
+      const f = fixture({ running: true, configuredProvider: async () => provider, threadStart: async (params) => { calls.push(params); return { thread: { id: "native-thread" } }; } });
+      expect(await f.run("conversation", { ...blank, conversation: { ...blank.conversation, model: "gpt-6.3-astra", ...conversation } }, "/project", {})).toBe(true);
+      return calls[0].model;
+    };
+    expect(await started("amazon-bedrock", { model_default: true })).toBeUndefined();
+    expect(await started("amazon-bedrock", {})).toBe("gpt-6.3-astra");
+    expect(await started("openai", { model_default: true })).toBe("gpt-6.3-astra");
   });
 
   test("never replaces history, another agent, an absent checkout, or a saved thread", async () => {
