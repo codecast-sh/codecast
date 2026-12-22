@@ -32,9 +32,14 @@ setDefaultTimeout(120_000);
 beforeAll(async () => {
   const { JSDOM } = await import("jsdom");
   dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>", { url: "https://local.codecast.sh", pretendToBeVisual: true });
-  for (const key of ["window", "document", "navigator", "HTMLElement", "Element", "Node", "Event", "MouseEvent"]) {
-    Object.defineProperty(globalThis, key, { value: (dom.window as any)[key], configurable: true, writable: true });
+  for (const key of ["window", "document", "navigator", "HTMLElement", "Element", "Node", "Event", "MouseEvent", "MutationObserver", "getComputedStyle", "getSelection"]) {
+    Object.defineProperty(globalThis, key, { value: key.startsWith("get") ? (dom.window as any)[key].bind(dom.window) : (dom.window as any)[key], configurable: true, writable: true });
   }
+  // What the sheet's grid asks of a browser.
+  (globalThis as any).ResizeObserver = class { observe() {} disconnect() {} unobserve() {} };
+  (globalThis as any).requestAnimationFrame = (f: () => void) => setTimeout(f, 0);
+  (globalThis as any).cancelAnimationFrame = (n: number) => clearTimeout(n);
+  (dom.window.HTMLElement.prototype as any).scrollTo = function () {};
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
   React = await import("react");
   act = React.act;
@@ -76,4 +81,54 @@ test("a spreadsheet too large to preview says the limit, and the card has one Do
   expect(document.body.textContent).toContain("Too large to preview (over 10 MB)");
   expect([...document.querySelectorAll("button")].filter((b) => b.textContent === "Download")).toHaveLength(1);
   act(() => root.unmount());
+});
+
+const book = { name: "budget.xlsx", media_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", size: 2_048, storage_id: "st_1", tool_use_id: "toolu_1", display: "render" as const };
+const retryButton = () => [...document.querySelectorAll("button")].find((b) => b.textContent === "Retry") as HTMLButtonElement | undefined;
+const until = async (seen: () => unknown) => {
+  for (let i = 0; i < 400 && !seen(); i++) await act(async () => void (await new Promise((done) => setTimeout(done, 25))));
+};
+
+test("a spreadsheet whose download failed says so, and Retry beside it reads it again", async () => {
+  await import("../sheetPreview/SheetPreview");
+  const { workbookOf } = await import("../sheetPreview/__tests__/xlsxFixture");
+  const bytes = workbookOf([{ name: "Q3", xml: '<sheetData><row r="1"><c r="A1" t="str"><v>Rent</v></c></row></sheetData>' }]);
+  const realWorker = (globalThis as any).Worker;
+  (globalThis as any).Worker = undefined;
+  let asked = 0;
+  globalThis.fetch = (async () => {
+    if (asked++ === 0) throw new TypeError("Failed to fetch");
+    return new Response(bytes as any);
+  }) as unknown as typeof fetch;
+  const root = createRoot(document.getElementById("root")!);
+  try {
+    await act(async () => root.render(<SentFileBlock files={[book]} />));
+    await until(retryButton);
+    expect(document.body.textContent).toContain("Couldn't load this file");
+    expect(document.body.textContent).not.toContain("Can't read this file");
+    await act(async () => retryButton()!.click());
+    await until(() => document.querySelector("table"));
+    expect(document.querySelector("table")?.textContent).toContain("Rent");
+    expect(asked).toBe(2);
+  } finally {
+    act(() => root.unmount());
+    (globalThis as any).Worker = realWorker;
+  }
+});
+
+test("a file that is no spreadsheet offers no Retry, since another try reads the same bytes", async () => {
+  await import("../sheetPreview/SheetPreview");
+  const realWorker = (globalThis as any).Worker;
+  (globalThis as any).Worker = undefined;
+  globalThis.fetch = (async () => new Response("not a workbook")) as unknown as typeof fetch;
+  const root = createRoot(document.getElementById("root")!);
+  try {
+    await act(async () => root.render(<SentFileBlock files={[book]} />));
+    await until(() => document.body.textContent?.includes("Can't read this file"));
+    expect(document.body.textContent).toContain("Can't read this file");
+    expect(retryButton()).toBeUndefined();
+  } finally {
+    act(() => root.unmount());
+    (globalThis as any).Worker = realWorker;
+  }
 });

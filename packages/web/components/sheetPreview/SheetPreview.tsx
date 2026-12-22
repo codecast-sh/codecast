@@ -7,7 +7,8 @@ import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useT } from "../../hooks/useI18n";
 import { ErrorBoundary } from "../ErrorBoundary";
 import { SHEET_PREVIEW_MAX_COLS } from "./limits";
-import { failureText } from "./kind";
+import { buttonVariants } from "../ui/button";
+import { canRetry, failureText } from "./kind";
 import { SheetPreviewGrid } from "./SheetPreviewGrid";
 import { useSheetPreview } from "./useSheetPreview";
 import type { SheetPreviewFailure } from "./parse";
@@ -22,8 +23,8 @@ export type SheetPreviewProps = {
   height?: number | string;
   /** Beside any note about what is not drawn, and with a failure: Download. */
   actions?: ReactNode;
-  /** Draws a failure in the caller's own style; the default is one line with `actions`. */
-  failure?: (f: { failure: SheetPreviewFailure; message: string; retry: () => void }) => ReactNode;
+  /** Draws a failure in the caller's own style; the default is one line with Retry, when that can help, and `actions`. */
+  failure?: (f: { failure: SheetPreviewFailure; message: string }) => ReactNode;
 };
 
 export function SheetPreview({ url, name, size, height = 448, actions, failure }: SheetPreviewProps) {
@@ -40,14 +41,18 @@ export function SheetPreview({ url, name, size, height = 448, actions, failure }
       </div>
     );
   }
-  const retry = () => setAttempt((n) => n + 1);
-  /** A failed read, in the caller's own style or as one line with `actions`. */
+  /** A failed read, in the caller's own style or as one line with the ways past it. */
   const failed = (f: SheetPreviewFailure) => {
     const message = failureText(t, f);
-    if (failure) return <>{failure({ failure: f, message, retry })}</>;
+    if (failure) return <>{failure({ failure: f, message })}</>;
     return (
       <div className="flex items-center gap-3 px-3 py-2 text-xs text-sol-text-dim" role="status">
         <span className="min-w-0 flex-1">{message}</span>
+        {canRetry(f) && (
+          <button type="button" className={buttonVariants({ variant: "outline", size: "xs" })} onClick={() => setAttempt((n) => n + 1)}>
+            {t("Retry")}
+          </button>
+        )}
         {actions}
       </div>
     );
