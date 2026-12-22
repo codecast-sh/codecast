@@ -87,6 +87,15 @@ export type NewTaskInfo = Omit<TaskPushInfo, "external" | "assignee_cleared" | "
   parent_issue_id?: string;
 };
 
+/** What a push got to Jira before it failed: the fields that landed, with what Jira holds of them now and what they replaced. A push that throws after a write carries this on the error (`landed`), so the engine stamps it and retries the rest. */
+export type PushLanded = { fields: string[]; seen?: Record<string, string>; replaced?: Record<string, string> };
+export const landedOf = (error: unknown): PushLanded | undefined => (error as { landed?: PushLanded } | null)?.landed;
+export function withLanded<E>(error: E, landed: PushLanded): E {
+  if (landed.fields.length === 0) return error;
+  if (error !== null && typeof error === "object") return Object.assign(error as object, { landed }) as E;
+  return Object.assign(new Error(String(error)), { landed }) as E;
+}
+
 export type PushOutcome =
   /** The write landed. `refused` lists labels the tracker would not take; the rest of the push stands. */
   | { pushed: true; refused?: { labels: string[]; note: string }; seen?: Record<string, string>; unsent?: string[]; replaced?: Record<string, string> }

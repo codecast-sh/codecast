@@ -1,5 +1,6 @@
 // The lease a push of a Kaneo task takes (lib/pushLease, issue-sync.md S13).
 import { v } from "convex/values";
+import type { Id } from "./_generated/dataModel";
 import { internalMutation } from "./functions";
 import { internal } from "./_generated/api";
 import { LEASE_MS, beginPush, endPush, lostStamp } from "./lib/pushLease";
@@ -34,12 +35,42 @@ export const holdForLift = internalMutation({
   },
 });
 
+/** The comments one task holds for the lift: more than a person writes under one level. */
+const COMMENTS_WAITING_MAX = 200;
+
+/**
+ * A comment a person asked to push that finds its task restricted: it is marked, and the lift sends the marked ones (and only those:
+ * a note codecast writes for itself is never asked for, and never goes). A comment that Jira holds already loses its mark.
+ */
+export const holdComment = internalMutation({
+  args: { comment_id: v.id("task_comments") },
+  handler: async (ctx, args) => {
+    const comment = await ctx.db.get(args.comment_id);
+    const task = comment ? await ctx.db.get(comment.task_id) : null;
+    if (!comment || comment.external || !task?.external?.restricted) return await unmarkComment(ctx, comment?.task_id, args.comment_id);
+    const waiting = task.external.comments_waiting ?? [];
+    if (waiting.includes(args.comment_id)) return;
+    await ctx.db.patch(task._id, { external: { ...task.external, comments_waiting: [...waiting, args.comment_id].slice(-COMMENTS_WAITING_MAX) } });
+  },
+});
+
+/** A comment was sent (or is gone): its mark goes. */
+export async function unmarkComment(ctx: any, taskId: Id<"tasks"> | undefined, commentId: Id<"task_comments">): Promise<void> {
+  const task = taskId ? await ctx.db.get(taskId) : null;
+  const waiting: Id<"task_comments">[] | undefined = task?.external?.comments_waiting;
+  if (!task || !waiting?.includes(commentId)) return;
+  const rest = waiting.filter((id) => id !== commentId);
+  const { comments_waiting: _w, ...external } = task.external;
+  await ctx.db.patch(task._id, { external: rest.length ? { ...external, comments_waiting: rest } : external });
+}
+
 const sweepValidator = v.object({
   stage: v.union(v.literal("comments"), v.literal("history"), v.literal("events"), v.literal("notifications")),
   cursor: v.optional(v.number()),
   strict: v.optional(v.boolean()),
   before: v.optional(v.record(v.string(), v.boolean())),
-  recipient: v.optional(v.number()),
+  after: v.optional(v.string()),
+  page: v.optional(v.number()),
   title: v.optional(v.boolean()),
 });
 
@@ -110,7 +141,10 @@ export async function pushInOrder<T>(ctx: any, args: { task_id: any; fields: str
   if (slot.busy) return { skipped: "queued" };
   try {
     const info = await ctx.runQuery(internal.issueSync.taskPushContext, { task_id: args.task_id });
-    return info ? await run(ctx, { task_id: args.task_id, fields: slot.fields, attempt: args.attempt, since: args.since }, info, slot.lease) : { skipped: "no_external" };
+    if (info) return await run(ctx, { task_id: args.task_id, fields: slot.fields, attempt: args.attempt, since: args.since }, info, slot.lease);
+    // The level landed between the first look at the task and the lease: what this push took (`slot.fields`, with what was queued) waits for the lift, like what the first look found.
+    await ctx.runMutation(refs().holdForLift, { task_id: args.task_id, fields: slot.fields });
+    return { skipped: "no_external" };
   } finally {
     await ctx.runMutation(refs().end, { task_id: args.task_id, lease: slot.lease });
   }

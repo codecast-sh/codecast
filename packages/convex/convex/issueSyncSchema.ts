@@ -46,6 +46,8 @@ export const taskExternalValidator = v.object({
   lifted_at: v.optional(v.number()),
   /** The fields that waited to be pushed when the level was set, or were edited under it: pushed once it is lifted. */
   push_after_lift: v.optional(v.array(v.string())),
+  /** Comments a person asked to push (`schedulePushComment`) that found the task restricted: sent once it is lifted, each mark cleared when its comment is. No other comment is ever sent by the lift. */
+  comments_waiting: v.optional(v.array(v.id("task_comments"))),
   push_fields: v.optional(v.array(v.string())),
   push_queued: v.optional(v.array(v.string())),
   assignee_label: v.optional(v.string()),
@@ -88,6 +90,8 @@ export const issueSyncTables = {
     last_synced_at: v.optional(v.number()),
     /** Pulls completed, counted by markSourceSynced: the step a provider that reads part of the source each time rotates by. */
     comment_round: v.optional(v.number()),
+    /** The import that waits out a rate limit, the one chain a source has: its name and when it goes on. A run that is not this chain stops, and nothing else starts a pull while it waits. */
+    import_wait: v.optional(v.object({ chain: v.string(), until: v.number() })),
     /** Jira: the creation time of the last held task a pull asked about, when the source holds more than one pull asks about. */
     held_after: v.optional(v.number()),
     last_webhook_at: v.optional(v.number()),

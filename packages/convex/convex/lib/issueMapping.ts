@@ -463,13 +463,6 @@ export function externalFacts(ext: any): string {
 }
 
 /**
- * What a read of a provider with no per-field version may not apply (Kaneo and Jira). A field a push is writing or has
- * waiting shows a value in flight (lib/pushLease), and a field the provider still holds as we last saw it (`seen`, from a read
- * or from our own push) brings nothing new, so a local value that never reached it stays. A field the provider moved applies,
- * which makes the provider the winner when both sides changed one field since `seen`. A task with no record applies
- * whatever differs. `keep` names fields the caller applies whatever `seen` says.
- */
-/**
  * A read fetched before a push ended that still shows the value the push replaced: it says nothing about the field. A push writes
  * its fields one after the other, so a read taken between two of them lands after the push is stamped and, being newer than the
  * time the push began, would put the old value back. A change made at the provider after the push ended is later than `at`.
@@ -494,6 +487,13 @@ export function pushedOver(ext: any, args: { fields: string[]; unsent?: string[]
   return Object.keys(out).length ? out : undefined;
 }
 
+/**
+ * What a read of a provider with no per-field version may not apply (Kaneo and Jira). A field a push is writing or has
+ * waiting shows a value in flight (lib/pushLease), and a field the provider still holds as we last saw it (`seen`, from a read
+ * or from our own push) brings nothing new, so a local value that never reached it stays. A field the provider moved applies,
+ * which makes the provider the winner when both sides changed one field since `seen`. A task with no record applies
+ * whatever differs. `keep` names fields the caller applies whatever `seen` says.
+ */
 export function dropUnmoved<D extends TaskDiff>(diff: D, task: DiffableTask, issue: NormalizedIssue, keep: ReadonlySet<string> = new Set()): D {
   for (const field of pushingFields(task.external)) delete (diff as Record<string, unknown>)[field];
   for (const field of Object.keys(diff)) if (overtaken(task.external, issue, field)) delete (diff as Record<string, unknown>)[field];

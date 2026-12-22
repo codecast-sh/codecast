@@ -56,10 +56,11 @@ import {
   normalizeJiraIssue,
   pickTransition,
   scopedId,
+  seenOf,
   siteKey,
   textHash,
 } from "./jiraMapping";
-import type { IssueProviderAdapter, ProviderConn } from "./types";
+import { withLanded, type IssueProviderAdapter, type ProviderConn } from "./types";
 
 const MINUTE = 60_000;
 /** The signature header's method: the only one Jira documents, and the only one trusted. */
@@ -221,7 +222,7 @@ export const jiraAdapter: IssueProviderAdapter = {
     if (!["title", "description", "labels", "assignee", "status"].some((f) => want.has(f))) return { skipped: "nothing_to_push" };
     const id = bare(conn, ext.id);
     // One read first: where the issue lives now, its status, the labels and the description it holds, which a push must not destroy.
-    const head = await api.getIssue(conn, id, ["project", "status", "resolution", "summary", "description", "labels", "security", "issuerestriction", "updated"]);
+    const head = await api.getIssue(conn, id, ["project", "status", "resolution", "summary", "description", "labels", "assignee", "security", "issuerestriction", "updated"]);
     // Raised after the task was last read: nothing of the task goes to an issue that is under a security level. The engine takes the
     // task out then and holds what it was sending for the lift, with the time Jira says the issue last changed (the level's own).
     if (isRestrictedIssue(head?.fields)) return { skipped: "restricted", restricted_at: jiraTime(head?.fields?.updated, Date.now()) };
@@ -230,8 +231,8 @@ export const jiraAdapter: IssueProviderAdapter = {
     const notes: string[] = [];
     // The fields asked for that were not sent (the push stamps only what went out: a field Jira moved first, or that would lose content, stays open to the next read).
     const unsent: string[] = [];
-    // The digest of what Jira held of each field this push changed, as this push's own first read showed it: what a read fetched meanwhile can still show.
-    const replaced: Record<string, string> = {};
+    // The fields that went through (or that Jira was found to hold already), in the order they did.
+    const landed: string[] = [];
     const fields: Record<string, unknown> = {};
     let update: Record<string, unknown> | undefined;
     // What Jira holds of each field once this push is over, for the fields that really went through (or that Jira was found to hold already).
@@ -245,7 +246,6 @@ export const jiraAdapter: IssueProviderAdapter = {
       } else {
         fields.summary = canonicalTitle(info.title);
         seen.title = textHash(fields.summary as string);
-        if (typeof summary === "string") replaced.title = textHash(summary);
       }
     }
     // Markdown cannot say all that ADF can, and a PUT replaces the document whole: a description Jira holds that would not
@@ -268,7 +268,6 @@ export const jiraAdapter: IssueProviderAdapter = {
       unsent.push("description");
     } else if (want.has("description") && !loss) {
       fields.description = info.description.trim() ? markdownToAdf(info.description) : null;
-      replaced.description = textHash(jiraHolds);
       seen.description = textHash(canonicalDescription(info.description));
     }
     if (want.has("labels")) {
@@ -285,54 +284,72 @@ export const jiraAdapter: IssueProviderAdapter = {
       // the next edit of ours leaves it alone instead of taking it off as a label we dropped.
       seen.labels = labelsSeen([...ours]);
     }
-    let wrote = false;
-    if (Object.keys(fields).length > 0 || update) {
-      await api.updateIssue(conn, id, fields, {}, update);
-      wrote = true;
-    }
-    if (want.has("assignee")) {
-      try {
-        if (info.assignee_cleared) {
-          await api.assignIssue(conn, id, null);
-          seen.assignee = "";
-          wrote = true;
-        } else {
-          // Only a person whose email Jira shows can be matched. Anyone else is left as they are.
-          const account = await accountFor(conn, id, info.assignee_emails);
-          if (account) {
-            await api.assignIssue(conn, id, account);
-            seen.assignee = account;
-            wrote = true;
-          } else unsent.push("assignee");
-        }
-      } catch (error) {
-        // A failure that waiting can help is thrown for the retry. One that would come back the same must not stop the status move after it, or leave the fields above written and the rest silently undone.
-        if (jiraAdapter.pushRetry!(error, 0) !== null) throw error;
-        notes.push(`${key}: the assignee was not changed (${error instanceof Error ? error.message : "Jira refused it"})`);
-        unsent.push("assignee");
-      }
-    }
-    if (want.has("status")) {
-      const moved = await moveStatus(conn, id, info.status, info.status_name, head);
-      if (moved.note) {
-        notes.push(moved.note);
-        unsent.push("status");
-      }
-      if (moved.moved) {
+    // From here the issue is written: a failure past a write carries what landed (`withLanded`), so the engine stamps it and retries only the rest.
+    const held = seenOf(head?.fields ?? {});
+    // What Jira held of each field that went through, as this push's own first read showed it: what a read fetched meanwhile can still show.
+    const only = (record: Record<string, string> | undefined) => {
+      const out = Object.fromEntries(landed.filter((f) => record?.[f] !== undefined).map((f) => [f, record![f]]));
+      return Object.keys(out).length > 0 ? out : undefined;
+    };
+    try {
+      let wrote = false;
+      if (Object.keys(fields).length > 0 || update) {
+        await api.updateIssue(conn, id, fields, {}, update);
         wrote = true;
-        if (head?.fields?.status?.id !== undefined) replaced.status = String(head.fields.status.id);
+        if ("summary" in fields) landed.push("title");
+        if ("description" in fields) landed.push("description");
       }
-      // A move that was refused leaves Jira where it was. A task that has recorded nothing of its status yet (one just made here) takes
-      // the status Jira held when this push looked, so a read of the same issue is not taken for Jira's move.
-      const held = head?.fields?.status?.id;
-      if (moved.reached !== undefined) seen.status = moved.reached;
-      else if (ext.seen?.status === undefined && held !== undefined) seen.status = String(held);
+      if (want.has("labels")) landed.push("labels");
+      if (want.has("assignee")) {
+        try {
+          if (info.assignee_cleared) {
+            await api.assignIssue(conn, id, null);
+            seen.assignee = "";
+            landed.push("assignee");
+            wrote = true;
+          } else {
+            // Only a person whose email Jira shows can be matched. Anyone else is left as they are.
+            const account = await accountFor(conn, id, info.assignee_emails);
+            if (account) {
+              await api.assignIssue(conn, id, account);
+              seen.assignee = account;
+              landed.push("assignee");
+              wrote = true;
+            } else unsent.push("assignee");
+          }
+        } catch (error) {
+          // A failure that waiting can help is thrown for the retry. One that would come back the same must not stop the status move after it, or leave the fields above written and the rest silently undone.
+          if (jiraAdapter.pushRetry!(error, 0) !== null) throw error;
+          notes.push(`${key}: the assignee was not changed (${error instanceof Error ? error.message : "Jira refused it"})`);
+          unsent.push("assignee");
+        }
+      }
+      if (want.has("status")) {
+        const moved = await moveStatus(conn, id, info.status, info.status_name, head);
+        if (moved.note) {
+          notes.push(moved.note);
+          unsent.push("status");
+        }
+        if (moved.moved) {
+          wrote = true;
+          landed.push("status");
+        }
+        // A move that was refused leaves Jira where it was. A task that has recorded nothing of its status yet (one just made here) takes
+        // the status Jira held when this push looked, so a read of the same issue is not taken for Jira's move.
+        const was = head?.fields?.status?.id;
+        if (moved.reached !== undefined) seen.status = moved.reached;
+        else if (ext.seen?.status === undefined && was !== undefined) seen.status = String(was);
+      }
+      const recorded = Object.keys(seen).length > 0 ? seen : undefined;
+      const replaced = only(held);
+      const note = notes.join(" ").slice(0, 480);
+      const rest = { seen: recorded, ...(unsent.length ? { unsent } : {}), ...(replaced ? { replaced } : {}) };
+      if (note) return { pushed: true, refused: { labels: [], note: scrubEndpoint(note, conn.endpoint, [conn.token]) }, ...rest };
+      // A push that wrote nothing still says what Jira holds when that is what the task asked for (a status the issue is already in).
+      return wrote || recorded ? { pushed: true, ...rest } : { skipped: "nothing_to_push" };
+    } catch (error) {
+      throw withLanded(error, { fields: landed, seen: only(seen), replaced: only(held) });
     }
-    const recorded = Object.keys(seen).length > 0 ? seen : undefined;
-    const note = notes.join(" ").slice(0, 480);
-    if (note) return { pushed: true, refused: { labels: [], note: scrubEndpoint(note, conn.endpoint, [conn.token]) }, seen: recorded, ...(unsent.length ? { unsent } : {}), ...(Object.keys(replaced).length ? { replaced } : {}) };
-    // A push that wrote nothing still says what Jira holds when that is what the task asked for (a status the issue is already in).
-    return wrote || recorded ? { pushed: true, seen: recorded, ...(unsent.length ? { unsent } : {}), ...(Object.keys(replaced).length ? { replaced } : {}) } : { skipped: "nothing_to_push" };
   },
 
   // A rate limit, a server error, a timeout or a dropped connection says "not now": the same fields are pushed
@@ -358,6 +375,10 @@ export const jiraAdapter: IssueProviderAdapter = {
     const account = info.assignee_emails.length > 0 ? await accountForNew(conn, projectId, info.assignee_emails) : undefined;
     if (account) fields.assignee = { accountId: account };
     const created = await api.createIssue(conn, fields);
+    // The status and the time the issue has now, as Jira says them: a read of it is then judged like any other (a workflow that starts in a
+    // status the task calls backlog is no move of anyone's), and the task's own clock is not what the next reads are held against. An answer
+    // that cannot be read leaves the guess below, and the first status move of a task still open is read as it was.
+    const made0 = await api.getIssue(conn, created.id, ["status", "updated"]).catch(() => undefined);
     // From here the issue exists at Jira, and the task is linked at once from what the create returned: a reconcile or a delivery that comes
     // before the status is moved finds the link instead of importing the issue a second time. The status goes as an ordinary push the engine
     // schedules in the same step as the link (`then`), so it takes the lease, records what it did, says on the task why it could not, and is
@@ -372,8 +393,8 @@ export const jiraAdapter: IssueProviderAdapter = {
         labels: fields.labels ?? [],
         assignee: account ? { accountId: account } : null,
         project: { id: projectId, key: source.external_key },
-        updated: new Date().toISOString(),
-        status: { name: "To Do", statusCategory: { key: "new" } },
+        updated: made0?.fields?.updated ?? new Date().toISOString(),
+        status: made0?.fields?.status ?? { name: "To Do", statusCategory: { key: "new" } },
       },
     };
     return { issue: normalizeJiraIssue(made, { site: conn.endpoint?.base_url }), then: info.status !== "open" ? ["status"] : undefined };
@@ -414,15 +435,17 @@ export const jiraAdapter: IssueProviderAdapter = {
     // Who the credential is, before anything is read or any window moves: a token Jira no longer knows can be answered with an empty
     // search, and a pull that read nothing would be stamped as done.
     const project = bare(conn, source.external_id);
-    await api.myself(conn);
     // Jira's search takes whole minutes. The window starts a minute early, so an issue changed in the minute `since` falls in is not missed.
     // A run that continues keeps the minutes it began with (they ride in the page token), because a page token belongs to one query.
     const carried = /^(\d+):([\s\S]*)$/.exec(resume.after ?? "");
     const minutes = carried ? Number(carried[1]) : since === undefined ? undefined : Math.max(1, Math.ceil((Date.now() - since) / MINUTE)) + 1;
     const jql = `${projectJql(project)}${minutes === undefined ? "" : ` AND updated >= "-${minutes}m"`} ORDER BY updated ASC, key ASC`;
     let token: string | undefined = carried ? carried[2] || undefined : resume.after;
+    let known = false;
     for (let page = 0; page < maxPages; page++) {
       try {
+        if (!known) await api.myself(conn);
+        known = true;
         const result = await api.searchIssues(conn, jql, JIRA_FIELDS, token);
         const now = Date.now();
         for (const raw of Array.isArray(result?.issues) ? result.issues : []) {
@@ -433,7 +456,10 @@ export const jiraAdapter: IssueProviderAdapter = {
       } catch (error) {
         // A rate limit says "not now", and a run that starts again at the first page would meet it at the same place for ever on a big
         // project: the run goes on from the page it was reading, after the wait Jira asked for. What the page applied before stays (a read is safe to repeat).
-        if (error instanceof api.JiraApiError && error.status === 429) return { next: { after: minutes === undefined ? token : `${minutes}:${token ?? ""}` }, wait: error.retryAfterMs ?? RATE_LIMIT_WAIT_MS };
+        // The minutes ride only with a page token, which belongs to the query they made: with none the run starts again from `since`, and
+        // counts the minutes then. Carried alone they would be counted from the first look, and the window would start too late.
+        // The first request of a run with nothing to go on from (the check of who the credential is) is the plain error.
+        if (error instanceof api.JiraApiError && error.status === 429 && (known || token !== undefined)) return { next: { after: token === undefined ? undefined : minutes === undefined ? token : `${minutes}:${token}` }, wait: error.retryAfterMs ?? RATE_LIMIT_WAIT_MS };
         throw error;
       }
       if (!token) return {};

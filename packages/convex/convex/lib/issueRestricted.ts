@@ -4,7 +4,7 @@
 
 import type { Doc, Id } from "../_generated/dataModel";
 import { parseStoredList, storeList } from "@codecast/shared/tasks";
-import { digestsOfSeen, labelsSeen, textHash } from "./issueProviders/jiraMapping";
+import { canonicalLabel, digestsOfSeen, labelsSeen, textHash } from "./issueProviders/jiraMapping";
 import { internal } from "../_generated/api";
 
 /** What stays on a task whose issue is restricted: its key, and nothing the issue said. */
@@ -41,7 +41,8 @@ export function readWrote(
   if (values.description !== undefined) out.description = textDigest(values.description);
   if (values.labels !== undefined) {
     const known = digestsOfSeen(prev?.labels);
-    const before = new Set(labelsBefore.map(textHash));
+    // Jira spells a label its own way (a space becomes a dash): the person's label and Jira's spelling of it are one.
+    const before = new Set(labelsBefore.map((l) => textHash(canonicalLabel(l))));
     // What this read added, with what earlier reads added that is still on the task.
     const wrote = values.labels.map(textHash).filter((d) => !before.has(d) || known.has(d));
     const labels = [...new Set(wrote)].sort().join(" ");
@@ -64,7 +65,8 @@ function contentOf(task: Doc<"tasks">) {
   const wrote = task.external?.from_jira ?? {};
   const record = digestsOfSeen(wrote.labels);
   return {
-    title: wrote.title !== undefined && wrote.title === textDigest(task.title),
+    // Any title Jira ever had: a person who put an earlier one back wrote nothing that Jira did not.
+    title: titlesOf(task.external).has(textDigest(task.title)),
     description: wrote.description !== undefined && wrote.description === textDigest(task.description),
     labels: labelList(task.labels).filter((l) => record.has(textHash(l))),
   };
@@ -80,7 +82,7 @@ export async function keepReplaced(ctx: any, task: Doc<"tasks">, diff: { title?:
   const record = digestsOfSeen(wrote.labels);
   const placeholder = restrictedTitle(task.external?.identifier ?? "");
   const kept: Array<[Content, string]> = [];
-  if (diff.title !== undefined && task.title && task.title !== placeholder && wrote.title !== textDigest(task.title)) kept.push(["title", task.title]);
+  if (diff.title !== undefined && task.title && task.title !== placeholder && !titlesOf(task.external).has(textDigest(task.title))) kept.push(["title", task.title]);
   if (diff.description !== undefined && task.description && wrote.description !== textDigest(task.description)) kept.push(["description", task.description]);
   if (diff.labels !== undefined) {
     // Only a label of a person's that the read takes off: one that stays needs no row.
@@ -109,6 +111,10 @@ export function restrictionAfter(issue: { deleted?: boolean; remote_updated_at: 
 const SESSION_TITLE_CHARS = 80;
 /** Rows one step of the cleaning reads, so that a task with a long history is cleaned in several short transactions (docs S14). */
 export const SWEEP_ROWS = 2000;
+/** Bytes of rows one step reads as well: a history row holds two descriptions, so a count of rows alone says little of what a transaction takes. */
+export const SWEEP_BYTES = 4_000_000;
+/** Rows one read takes, so that the bytes are counted between reads. */
+const SWEEP_PAGE = 50;
 /** The people whose notifications one step of the cleaning goes through. */
 const SWEEP_RECIPIENTS = 10;
 
@@ -202,21 +208,21 @@ export async function redactRestricted(ctx: any, task: Doc<"tasks">, at: number,
   }
 
   await ctx.db.insert("task_history", { task_id: task._id, actor_type: "system", action: "sync_restricted", created_at: now });
-  const next = await sweepRestricted(ctx, { ...task, external: { ...rest, restricted: true, restricted_at: at, from_jira, ...(seen ? { seen } : {}) } } as Doc<"tasks">, { stage: "comments", title: titles.size > 0, before: task.source === "import" ? { title: true, description: true, labels: true } : {} });
-  if (next) await ctx.scheduler.runAfter(0, internal.issuePush.sweepCopies, { task_id: task._id, sweep: next });
+  // The copies (comments, history, events, notifications) are cleaned in scheduled steps that count rows and bytes: this transaction marks and redacts the task alone.
+  await ctx.scheduler.runAfter(0, internal.issuePush.sweepCopies, { task_id: task._id, sweep: { stage: "comments", title: titles.size > 0, before: task.source === "import" ? { title: true, description: true, labels: true } : {} } });
   return { redacted: true };
 }
 
 /** Where the cleaning of the copies of a restricted task stands: the table it is in, the page it reached, and what it carries between pages. */
-export type Sweep = { stage: "comments" | "history" | "events" | "notifications"; cursor?: number; strict?: boolean; before?: Record<string, boolean>; recipient?: number; title?: boolean };
+export type Sweep = { stage: "comments" | "history" | "events" | "notifications"; cursor?: number; strict?: boolean; before?: Record<string, boolean>; after?: string; title?: boolean; page?: number };
 const STAGES: Sweep["stage"][] = ["comments", "history", "events", "notifications"];
 
 /**
- * One step of the cleaning of the copies a restricted task has (docs S14), reading at most `rows` (`SWEEP_ROWS`) rows, and the state to go on
+ * One step of the cleaning of the copies a restricted task has (docs S14), reading at most `maxRows` (`SWEEP_ROWS`) rows, and the state to go on
  * from, or null when it is done. Every action is safe to repeat. It does nothing for a task that is no longer restricted: a level
  * lifted meanwhile has had its comments and fields read in again, and those are not for this step to take out.
  */
-export async function sweepRestricted(ctx: any, task: Doc<"tasks">, sweep: Sweep, rows = SWEEP_ROWS): Promise<Sweep | null> {
+export async function sweepRestricted(ctx: any, task: Doc<"tasks">, sweep: Sweep, maxRows = SWEEP_ROWS): Promise<Sweep | null> {
   const ext: any = task.external;
   if (!ext?.restricted) return null;
   const placeholder = restrictedTitle(ext.identifier);
@@ -226,12 +232,13 @@ export async function sweepRestricted(ctx: any, task: Doc<"tasks">, sweep: Sweep
     const mine = all.filter((l) => !record.has(textHash(l)));
     return mine.length === all.length ? undefined : storeList(mine);
   };
-  let budget = rows;
+  let budget = maxRows;
+  let bytes = 0;
   let state: Sweep = sweep;
-  while (budget > 0) {
+  while (budget > 0 && bytes < SWEEP_BYTES) {
     const { stage } = state;
     const advance = (): Sweep | null => {
-      const { cursor: _c, strict: _s, ...keep } = state;
+      const { cursor: _c, strict: _s, page: _p, ...keep } = state;
       return STAGES.indexOf(stage) + 1 < STAGES.length ? { ...keep, stage: STAGES[STAGES.indexOf(stage) + 1] } : null;
     };
     if (stage === "notifications") {
@@ -244,26 +251,29 @@ export async function sweepRestricted(ctx: any, task: Doc<"tasks">, sweep: Sweep
       const followers = await ctx.db.query("entity_subscriptions").withIndex("by_entity", (q: any) => q.eq("entity_type", "task").eq("entity_id", String(task._id))).collect();
       const assignee = task.assignee ? ctx.db.normalizeId("users", task.assignee) : null;
       const people = [...new Set([task.user_id, assignee, ...members.map((m: any) => m.user_id), ...followers.map((f: any) => f.user_id)].filter(Boolean).map(String))].sort();
-      const from = state.recipient ?? 0;
-      for (const recipient of people.slice(from, from + SWEEP_RECIPIENTS)) {
+      // Where it stopped is the last person done, not a place in the list: the list is made again at every step, and a member who left
+      // meanwhile (or joined) would move every place after them. A person who left before their step is not in the list, and their notifications stay.
+      const todo = people.filter((p) => state.after === undefined || p > state.after);
+      const batch = todo.slice(0, SWEEP_RECIPIENTS);
+      for (const recipient of batch) {
         const quoted = await ctx.db.query("notifications").withIndex("by_recipient_entity", (q: any) => q.eq("recipient_user_id", recipient).eq("entity_id", String(task._id))).collect();
-        budget -= quoted.length + 1;
         for (const n of quoted) if (n.entity_type === "task" && n.message !== placeholder) await ctx.db.patch(n._id, { message: placeholder });
       }
-      return from + SWEEP_RECIPIENTS < people.length ? { ...state, recipient: from + SWEEP_RECIPIENTS } : null;
+      return todo.length > batch.length ? { ...state, after: batch[batch.length - 1] } : null;
     }
     const table = stage === "comments" ? "task_comments" : stage === "history" ? "task_history" : "external_events";
     const index = stage === "history" ? "by_task_id" : "by_task_created";
     // Convex allows one paginated query to a function, so a page is a `take` from where the last one ended: by the time a row was
     // created (`_creationTime` for the history, which is unique), and from the same time again when a page ended inside rows of one time.
     const { cursor, strict } = state;
-    const want = budget;
+    const want = Math.min(budget, state.page ?? SWEEP_PAGE);
     const rows: any[] = await ctx.db.query(table).withIndex(index, (q: any) => {
       const own = q.eq("task_id", task._id);
       if (cursor === undefined) return own;
       return stage === "history" ? own.gt("_creationTime", cursor) : strict ? own.gt("created_at", cursor) : own.gte("created_at", cursor);
     }).take(want);
     budget -= rows.length + 1;
+    for (const row of rows) bytes += JSON.stringify(row).length;
     const stamp = (row: any): number => (stage === "history" ? row._creationTime : row.created_at);
     const done = rows.length < want;
     const end = rows.length ? stamp(rows[rows.length - 1]) : cursor;
@@ -291,7 +301,12 @@ export async function sweepRestricted(ctx: any, task: Doc<"tasks">, sweep: Sweep
         before[row.field] = false;
       }
     }
-    if (!done) return { ...state, before, cursor: end, strict: stage !== "history" && end === cursor };
+    if (!done) {
+      // A page that ended inside rows of one time and read nothing newer: the next one is twice as long (up to the step's rows), and only a time held by more rows than that is gone past.
+      const stuck = stage !== "history" && end === cursor;
+      state = { ...state, before, cursor: end, strict: stuck && want >= maxRows, page: stuck ? Math.min((state.page ?? SWEEP_PAGE) * 2, maxRows) : undefined };
+      continue;
+    }
     const next = advance();
     if (!next) return null;
     state = { ...next, before };
@@ -314,14 +329,18 @@ export async function afterLift(ctx: any, before: Doc<"tasks">, after: Doc<"task
     await ctx.db.patch(after._id, { external: rest });
   }
   if (fields.size > 0) await ctx.scheduler.runAfter(0, internal.issueSync.pushTask, { task_id: after._id, fields: [...fields] });
-  // The comments written here meanwhile were not sent (a restricted task sends nothing): they go now, the oldest first, a few at a time.
-  const written = await ctx.db.query("task_comments").withIndex("by_task_created", (q: any) => q.eq("task_id", after._id).gte("created_at", before.external?.synced_at ?? 0)).take(LIFT_COMMENTS + 1);
-  const unsent = written.filter((c: Doc<"task_comments">) => !c.external).slice(0, LIFT_COMMENTS);
-  for (const [i, comment] of unsent.entries()) await ctx.scheduler.runAfter(i * 1000, internal.issueSync.pushComment, { comment_id: comment._id });
+  // The comments a person asked to push while the task was restricted (`pushComment` marked them) go now, the oldest first, one a second.
+  // Each mark goes when its comment is sent, so one that failed, or that meets a new level first, stays for the next lift.
+  const marked = (before.external?.comments_waiting ?? []) as Id<"task_comments">[];
+  const live: Id<"task_comments">[] = [];
+  for (const id of marked) if (await ctx.db.get(id)) live.push(id);
+  for (const [i, id] of live.entries()) await ctx.scheduler.runAfter(i * 1000, internal.issueSync.pushComment, { comment_id: id });
+  // A comment deleted meanwhile has nothing to send and no later step to clear its mark.
+  if (live.length !== marked.length) {
+    const { comments_waiting: _c, ...kept } = (await ctx.db.get(after._id)).external;
+    await ctx.db.patch(after._id, { external: live.length ? { ...kept, comments_waiting: live } : kept });
+  }
 }
-
-/** How many comments written while a task was restricted go out when it is lifted. */
-const LIFT_COMMENTS = 50;
 
 /**
  * An event of Jira's activity that was scheduled before the level and runs after it: it carries the issue's title, and a task that is

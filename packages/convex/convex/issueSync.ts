@@ -27,7 +27,7 @@ import {
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { issueProviderValidator, issueSyncSourceKindValidator } from "./issueSyncSchema";
-import { handOff, pushInOrder, pushStateOf, pushesInOrder, retryPush, stampLost, withPending } from "./issuePush";
+import { handOff, pushInOrder, pushStateOf, pushesInOrder, retryPush, stampLost, unmarkComment, withPending } from "./issuePush";
 import { beginPush } from "./lib/pushLease";
 import { linkedFieldTs, pushedAfterCreate } from "./lib/issueCreate";
 import { afterLift, keepReplaced, readWrote, redactRestricted, restrictionAfter } from "./lib/issueRestricted";
@@ -45,7 +45,7 @@ import {
 } from "./lib/issueMapping";
 import { adapterFor } from "./lib/issueProviders";
 import { upsertComment } from "./lib/issueComments";
-import type { PullResume, ProviderConn } from "./lib/issueProviders/types";
+import { landedOf, type PullResume, type ProviderConn } from "./lib/issueProviders/types";
 import { scrubEndpoint } from "./lib/issueEndpoint";
 import * as githubIssuesApi from "./githubIssuesApi";
 import { createDataContext } from "./data";
@@ -67,7 +67,7 @@ import { connectionReaches, githubDeliveryServesSource, hasPersonalConnection, l
 import { teamTaskStatuses } from "@codecast/shared/tasks";
 import { mintProjectShortId } from "./lib/projectShortId";
 import { fireTriggers, maybeDelegate, recordFeedEvent } from "./lib/issueSyncDelegation";
-import { finishPull } from "./lib/issueImport";
+import { finishPull, importWaits } from "./lib/issueImport";
 
 /** A provider issue normalized to one shape before it touches a task (S2). */
 export const normalizedIssueValidator = v.object({
@@ -551,7 +551,9 @@ export async function applyRemoteInner(ctx: any, args: ApplyArgs) {
   let diff: TaskDiff = {};
   // A comment on a task whose level this read no longer finds is the first news of the lift: the read takes the issue in whole (a
   // comment-only read leaves the task marked, and what it wrote would then outlive the next level, which finds the mark set).
-  const commentOnly = args.comment_only && !task?.external?.restricted;
+  // A Jira read older than the one the task already holds (two fetches landing out of order) puts nothing back: only its comments count. Equal times are applied.
+  const stale = issue.provider === "jira" && !issue.deleted && !!task?.external && issue.remote_updated_at < (task.external.remote_updated_at ?? 0);
+  const commentOnly = (args.comment_only || stale) && !task?.external?.restricted;
 
   if (!task) {
     // Nothing to attach a comment or a deletion to, and no home to create in.
@@ -856,38 +858,22 @@ async function pushNow(ctx: any, args: { task_id: Id<"tasks">; fields: string[];
       if (outcome.skipped === "restricted") await ctx.runMutation(internal.issuePush.holdForLift, { task_id: args.task_id, fields: args.fields, restricted_at: outcome.restricted_at });
       return { skipped: outcome.skipped };
     }
-    if (outcome.refused) {
-      // The rest of the push landed; the task says which labels did not
-      // and why, instead of the whole write dying on one label. The
-      // provider's set wins on the next inbound (S3), so the history row
-      // is what remains of the label a person put on and Linear refused.
-      await ctx.runMutation(internal.issueSync.stampPushed, {
-        task_id: args.task_id,
-        fields: args.fields,
-        seen: outcome.seen,
-        unsent: outcome.unsent,
-        replaced: outcome.replaced,
-        built,
-        error: outcome.refused.note.slice(0, 500),
-        refused_labels: outcome.refused.labels,
-      });
-      return { pushed: args.fields, error: outcome.refused.labels.join(", ") };
-    }
-
-    await ctx.runMutation(internal.issueSync.stampPushed, { task_id: args.task_id, fields: args.fields, seen: outcome.seen, unsent: outcome.unsent, replaced: outcome.replaced, built });
-    return { pushed: args.fields };
+    // The whole outcome is stamped as it is, so a field the adapter learns to report cannot be forgotten here. A refused label is the one
+    // exception to a plain success: the rest of the push landed, and the task says which labels did not and why, instead of the whole write
+    // dying on one label. The provider's set wins on the next inbound (S3), so the history row is what remains of the label a person put on.
+    const { pushed: _pushed, refused, ...landed } = outcome;
+    await ctx.runMutation(internal.issueSync.stampPushed, { task_id: args.task_id, fields: args.fields, ...landed, built, ...(refused ? { error: refused.note.slice(0, 500), refused_labels: refused.labels } : {}) });
+    return { pushed: args.fields, ...(refused ? { error: refused.labels.join(", ") } : {}) };
   } catch (error) {
     // Never throw out of an outbound push: the write already landed on our side. A reconcile only pulls, so
     // the error stamped below stays until the next edit pushes again (S5), unless the adapter retries this failure.
+    // What the push got through before it failed (a title written, then a status move refused) is stamped like a push that ended there,
+    // or the next edit of that field would be judged as Jira's change and lost; the retry carries the rest.
     const message = messageFor(error, conn);
     console.error(`issueSync.pushTask ${args.task_id}: ${message}`);
-    await ctx.runMutation(internal.issueSync.stampPushed, {
-      task_id: args.task_id,
-      fields: [],
-      built,
-      error: message.slice(0, 500),
-    });
-    await retryPush(ctx, adapterFor(ext.provider), error, args);
+    const landed = landedOf(error);
+    await ctx.runMutation(internal.issueSync.stampPushed, { task_id: args.task_id, fields: [], ...landed, built, error: message.slice(0, 500) });
+    await retryPush(ctx, adapterFor(ext.provider), error, { ...args, fields: args.fields.filter((f) => !landed?.fields.includes(f)) });
     return { error: message };
   }
 }
@@ -959,9 +945,11 @@ export const stampComment = internalMutation({
     author: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
+    const comment = await ctx.db.get(args.comment_id);
     await ctx.db.patch(args.comment_id, {
       external: { provider: args.provider, id: args.id, url: args.url, author: args.author, ours: true },
     });
+    await unmarkComment(ctx, comment?.task_id, args.comment_id);
   },
 });
 
@@ -969,7 +957,10 @@ export const pushComment = internalAction({
   args: { comment_id: v.id("task_comments") },
   handler: async (ctx, args): Promise<{ pushed?: boolean; skipped?: string; error?: string }> => {
     const info: any = await ctx.runQuery(internal.issueSync.commentPushContext, { comment_id: args.comment_id });
-    if (!info) return { skipped: "no_external" };
+    if (!info) {
+      await ctx.runMutation(internal.issuePush.holdComment, { comment_id: args.comment_id });
+      return { skipped: "no_external" };
+    }
     const ext = info.external;
     let conn: ProviderConn | null = null;
     try {
@@ -1105,12 +1096,16 @@ export const markSourceSynced = internalMutation({
     auth_failed: v.optional(v.boolean()),
     /** The round the pull read (`comment_round`): pulls that read the same one step it once. */
     round: v.optional(v.number()),
+    /** An import that waits out a rate limit: the source's one chain. A sync that ends normally or in an error clears it. */
+    import_wait: v.optional(v.object({ chain: v.string(), until: v.number() })),
   },
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<{ held: boolean }> => {
     const now = Date.now();
     const source = await ctx.db.get(args.source_id);
-    if (!source) return;
-    const patch: Record<string, any> = { updated_at: now, last_error: args.error };
+    if (!source) return { held: false };
+    // Another chain waits already: this one is the duplicate and leaves the record as it is.
+    if (args.import_wait && importWaits(source, now) && source.import_wait?.chain !== args.import_wait.chain) return { held: false };
+    const patch: Record<string, any> = { updated_at: now, last_error: args.error, import_wait: args.import_wait };
     if (!args.error) {
       patch.last_synced_at = now;
       if (args.round !== undefined) patch.comment_round = Math.max(source.comment_round ?? 0, args.round + 1);
@@ -1124,6 +1119,7 @@ export const markSourceSynced = internalMutation({
     // is recorded, the status stays paused.
     if (args.auth_failed && source.status !== "paused") patch.status = "error";
     await ctx.db.patch(args.source_id, patch);
+    return { held: true };
   },
 });
 
@@ -1185,15 +1181,19 @@ export const importSource = internalAction({
     round: v.optional(v.number()),
     /** Rate limits in a row this chain has waited out. */
     limited: v.optional(v.number()),
+    /** The waiting chain this run continues: it runs only while the source names it. */
+    chain: v.optional(v.string()),
   },
   handler: async (ctx, args): Promise<{ applied?: number; error?: string }> => {
     const source: any = await ctx.runQuery(internal.issueSync.getSource, { source_id: args.source_id });
     if (!source) return { error: "no_source" };
+    // A continuation that is not the source's current chain, or of a source paused meanwhile, stops. A sync pressed while a chain waits starts no second one: the source's note says it goes on by itself.
+    if (args.chain !== undefined ? source.status === "paused" || source.import_wait?.chain !== args.chain : importWaits(source)) return { applied: 0 };
     // A chain of continuations keeps the round its first run read, so it steps the count once.
     const round = args.round ?? roundFor(source);
     try {
       const { applied, next, wait } = await pullSource(ctx, { ...source, comment_round: round }, args.since, { page: args.page, after: args.after });
-      await finishPull(ctx, args.source_id, args.since, next, args.hop ?? 0, round, wait ? { wait, stalled: next?.after === args.after ? (args.limited ?? 0) + 1 : 1 } : undefined);
+      await finishPull(ctx, args.source_id, args.since, next, args.hop ?? 0, round, { chain: args.chain, ...(wait ? { wait, stalled: next?.after === args.after ? (args.limited ?? 0) + 1 : 1 } : {}) });
       return { applied };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -1213,6 +1213,7 @@ export const reconcileSources = internalAction({
   handler: async (ctx): Promise<{ sources: number }> => {
     const sources: any[] = await ctx.runQuery(internal.issueSync.listActiveSources, {});
     for (const source of sources) {
+      if (importWaits(source)) continue;   // its import waits out a rate limit and goes on by itself
       try {
         const since = source.last_synced_at ? source.last_synced_at - RECONCILE_OVERLAP_MS : undefined;
         const { next, wait } = await pullSource(ctx, source, since);
@@ -1382,6 +1383,7 @@ async function updateSourceFor(ctx: any, userId: Id<"users">, id: Id<"issue_sync
   if (args.definition !== undefined) patch.spawn_definition = args.definition.trim() || undefined;
   // Resuming a paused or errored source clears the error that parked it.
   if (args.status === "active") patch.last_error = undefined;
+  if (args.status === "paused") patch.import_wait = undefined;   // a pause ends the waiting chain: its continuation finds none and stops
   await ctx.db.patch(id, patch);
   return { success: true };
 }

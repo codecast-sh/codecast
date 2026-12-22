@@ -248,7 +248,7 @@ function siteOf(self: unknown): string {
  * What Jira holds of each field now, as a record to compare later (docs S14): a read leaves our value alone while Jira's is the one
  * we last saw, and our own push records what it wrote in the same form. A field the answer does not carry has no record.
  */
-function seenOf(f: any): Record<string, string> | undefined {
+export function seenOf(f: any): Record<string, string> | undefined {
   const out: Record<string, string> = {};
   if (typeof f.summary === "string") out.title = textHash(f.summary);
   if (f.description !== undefined) out.description = textHash(adfToMarkdown(f.description));
