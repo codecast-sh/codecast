@@ -10,8 +10,9 @@
 // cli/src/checkOutcome.ts lists them), the machine is short of the room a typecheck needs, and a fresh tsc there is
 // the load this avoids. A deploy asks with --elsewhere, as the change flow's Check does: with no verdict here, a host
 // with room checks this tree, and its verdict is the answer. A Land that had waited 45 minutes for its turn gave it up
-// over three minutes in this machine's queue (ct-116197, Dec 22). With no verdict anywhere the check is red with
-// cast's reason, and the push waits for a later try.
+// over three minutes in this machine's queue (ct-116197, Dec 22). A machine with no host to ask is left with its own
+// queue, which empties as its passes finish, so a full queue (75) is asked again for BUSY_WAIT_MS (ct-116277, the same
+// day). With no verdict anywhere the check is red with cast's reason, and the push waits for a later try.
 //
 // As a script it exits 0 green, 1 red (the diagnostics on stdout).
 
@@ -29,6 +30,22 @@ const FUNCTIONS = join(PKG, "convex");
 const ELSEWHERE_ASK_MS = 45 * 60_000;
 /** What a command stopped at its time limit exits with, as cast's own pass past its wait does: no verdict. */
 const TIMED_OUT = 124;
+const QUEUE_FULL = 75;
+/** How long a deploy keeps asking while the queue is full here and on every host. */
+export const BUSY_WAIT_MS = 15 * 60_000;
+
+type Answer = { code: number; stdout: string };
+
+/** Ask again while the queue is full, until BUSY_WAIT_MS has passed. Any other answer is final. */
+export async function askUntilRoom(ask: () => Promise<Answer>, now = Date.now, sleep = (ms: number) => new Promise<unknown>((r) => setTimeout(r, ms))): Promise<Answer> {
+  const until = now() + BUSY_WAIT_MS;
+  for (;;) {
+    const answer = await ask();
+    if (answer.code !== QUEUE_FULL || now() >= until) return answer;
+    console.error("the typecheck queue is still full; asking again");
+    await sleep(5_000);
+  }
+}
 
 /** A command's exit and stdout. One stopped at `timeoutMs` answers TIMED_OUT at once with no output: what it had printed,
  *  or a child it leaves prints later, is not its answer. */
@@ -61,10 +78,10 @@ export function castCheckVerdict(code: number, stdout: string): CheckResult | nu
 }
 
 /** `o.elsewhere`: with no verdict on this machine, take a host's (a deploy, whose tree is what it pushes). */
-export async function typecheck(o: { elsewhere?: boolean; askMs?: number } = {}, run = capture): Promise<CheckResult> {
+export async function typecheck(o: { elsewhere?: boolean; askMs?: number } = {}, run = capture, wait: (ask: () => Promise<Answer>) => Promise<Answer> = askUntilRoom): Promise<CheckResult> {
   if (o.elsewhere) {
     // Text, since --json keeps cast to this machine's own answer: its exit is the verdict, its stdout the diagnostics.
-    const r = await run(["cast", "check", "convex", "--elsewhere"], ROOT, o.askMs ?? ELSEWHERE_ASK_MS);
+    const r = await wait(() => run(["cast", "check", "convex", "--elsewhere"], ROOT, o.askMs ?? ELSEWHERE_ASK_MS));
     if (r.code === 0) return { errors: 0, diagnostics: "" };
     if (r.code === 1 && r.stdout.trim()) return { errors: 1, diagnostics: r.stdout.trimEnd() };
     // An older cast refuses the option (1, saying nothing on stdout), and a machine without cast has 127: both go on below.

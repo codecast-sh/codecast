@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { capture, castCheckVerdict, typecheck } from "./typecheck";
+import { askUntilRoom, BUSY_WAIT_MS, capture, castCheckVerdict, typecheck } from "./typecheck";
 
 describe("the convex typecheck before a push", () => {
   test("takes cast check's row for convex, and runs tsc only where cast is missing", () => {
@@ -25,7 +25,7 @@ describe("the convex typecheck before a push", () => {
   test("a deploy takes the verdict of `cast check --elsewhere`, and refuses with no verdict anywhere", async () => {
     const ask = async (there: { code: number; stdout: string }, here = { code: 0, stdout: JSON.stringify([{ project: "convex", errors: 0 }]) }, elsewhere = true) => {
       const asked: string[] = [];
-      const r = await typecheck({ elsewhere }, async (cmd) => { asked.push(cmd.slice(1).join(" ")); return cmd.includes("--elsewhere") ? there : here; });
+      const r = await typecheck({ elsewhere }, async (cmd) => { asked.push(cmd.slice(1).join(" ")); return cmd.includes("--elsewhere") ? there : here; }, (ask) => ask());
       return { ...r, asked };
     };
     const [json, away] = ["check convex --json", "check convex --elsewhere"];
@@ -52,6 +52,21 @@ describe("the convex typecheck before a push", () => {
     const r = await typecheck({ elsewhere: true, askMs: 300 }, (_cmd, cwd, ms) => capture(late, cwd, ms));
     expect(r.errors).toBe(1);
     expect(r.diagnostics).toStartWith("cast check convex gave no verdict (exit 124)");
+  });
+
+  test("a deploy asks a full queue again until it has room, for a bounded time, and takes any other answer", async () => {
+    const deploy = async (codes: number[]) => {
+      let at = 0, asks = 0;
+      const r = await typecheck({ elsewhere: true },
+        async () => { at += 180_000; return { code: codes[Math.min(asks++, codes.length - 1)]!, stdout: "" }; },
+        (ask) => askUntilRoom(ask, () => at, async (ms) => { at += ms; }));
+      return { errors: r.errors, asks, at };
+    };
+    expect(await deploy([75, 75, 0])).toMatchObject({ errors: 0, asks: 3 });
+    for (const code of [2, 70, 124]) expect(await deploy([code, 0])).toMatchObject({ errors: 1, asks: 1 });
+    const full = await deploy([75]);
+    expect(full.errors).toBe(1);
+    expect(full.at).toBeLessThan(BUSY_WAIT_MS + 200_000);
   });
 
   test("deploy.sh typechecks through it and never runs the Convex CLI's own fresh tsc", () => {
