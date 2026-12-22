@@ -15,6 +15,10 @@ export type Source = {
   sf: ts.SourceFile;
   /** imported name -> the file it comes from and the name it has there */
   imports: Map<string, { file: string; name: string }>;
+  /** `import * as Users from "./users"`: the name and the file it stands for */
+  namespaces: Map<string, string>;
+  /** `export * from "./x"`: the files whose exports this file has too */
+  stars: string[];
   /** top-level function or registered function by name */
   defs: Map<string, ts.Node>;
   /** top-level `type X = ...` by name */
@@ -28,8 +32,10 @@ export class Tree {
 
   /** The tree file a relative import points at, or null. */
   resolveImport(from: string, spec: string): string | null {
-    if (!spec.startsWith(".")) return null;
-    const base = resolve(dirname(from), spec);
+    // `@codecast/shared/contracts/x` is the shared package's source next to this folder's package: read to follow, never scanned.
+    const shared = /^@codecast\/shared\/(.+)$/.exec(spec);
+    if (!shared && !spec.startsWith(".")) return null;
+    const base = shared ? resolve(ROOT, "../../shared", shared[1]) : resolve(dirname(from), spec);
     for (const c of [`${base}.ts`, join(base, "index.ts"), base]) {
       if (this.virtual.has(c) || (c.endsWith(".ts") && existsSync(c) && statSync(c).isFile())) return c;
     }
@@ -49,12 +55,22 @@ export class Tree {
       }
     }
     const sf = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-    const src: Source = { path, sf, imports: new Map(), defs: new Map(), types: new Map() };
+    const src: Source = { path, sf, imports: new Map(), namespaces: new Map(), stars: [], defs: new Map(), types: new Map() };
     this.sources.set(path, src);
     for (const st of sf.statements) {
-      if (ts.isImportDeclaration(st) && ts.isStringLiteralLike(st.moduleSpecifier) && st.importClause?.namedBindings && ts.isNamedImports(st.importClause.namedBindings)) {
+      if (ts.isImportDeclaration(st) && ts.isStringLiteralLike(st.moduleSpecifier) && st.importClause?.namedBindings && ts.isNamespaceImport(st.importClause.namedBindings)) {
+        const file = this.resolveImport(path, st.moduleSpecifier.text);
+        if (file) src.namespaces.set(st.importClause.namedBindings.name.text, file);
+      } else if (ts.isImportDeclaration(st) && ts.isStringLiteralLike(st.moduleSpecifier) && st.importClause?.namedBindings && ts.isNamedImports(st.importClause.namedBindings)) {
         const file = this.resolveImport(path, st.moduleSpecifier.text);
         if (file) for (const el of st.importClause.namedBindings.elements) src.imports.set(el.name.text, { file, name: (el.propertyName ?? el.name).text });
+      } else if (ts.isExportDeclaration(st) && st.moduleSpecifier && ts.isStringLiteralLike(st.moduleSpecifier) && !st.exportClause) {
+        const file = this.resolveImport(path, st.moduleSpecifier.text);
+        if (file) src.stars.push(file);
+      } else if (ts.isExportDeclaration(st) && st.moduleSpecifier && ts.isStringLiteralLike(st.moduleSpecifier) && st.exportClause && ts.isNamedExports(st.exportClause)) {
+        // `export { a as b } from "./x"`: b is a's function, found in x.
+        const file = this.resolveImport(path, st.moduleSpecifier.text);
+        if (file) for (const el of st.exportClause.elements) if (!src.imports.has(el.name.text)) src.imports.set(el.name.text, { file, name: (el.propertyName ?? el.name).text });
       } else if (ts.isTypeAliasDeclaration(st)) src.types.set(st.name.text, st.type);
       else if (ts.isFunctionDeclaration(st) && st.name) src.defs.set(st.name.text, st);
       else if (ts.isVariableStatement(st)) {

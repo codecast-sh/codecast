@@ -157,11 +157,54 @@ Object.assign(PROBES, {
   okProjection: fn("const user = await ctx.db.get(args.id);\nreturn user ? { _id: user._id, name: user.name } : null;"),
   okTask: fn("const t = await ctx.db.get(args.id);\nreturn { ...t };", '{ id: v.id("tasks") }'),
   okInternal: fn("return await ctx.db.get(args.id);", '{ id: v.id("users") }', "internalQuery"),
-  okHelper: `${HEAD}declare const emailFor: (a: unknown, b: unknown) => string | null; declare const viewer: unknown;\nexport const f = query({ args: { id: v.id("users") }, handler: async (ctx, args) => {\nconst user = await ctx.db.get(args.id);\nreturn { email: emailFor(user, viewer) };\n} });\n`,
+  okHelper: `${HEAD}import { emailFor } from "./lib/personNaming";\ndeclare const viewer: unknown;\nexport const f = query({ args: { id: v.id("users") }, handler: async (ctx, args) => {\nconst user = await ctx.db.get(args.id);\nreturn { email: emailFor(user, viewer) };\n} });\n`,
   okName: fn("const user = await ctx.db.get(args.id);\nreturn { name: user?.name ?? user?.github_username };"),
   twoFields: stmt("const a = { a: row.email, b: member.email };"),
   okWrite: stmt("row.email = x;"),
   okComment: stmt("// user.email\nconst a = 'user.email';"),
+});
+
+// The fourth review: four ordinary shapes the scan missed, and the general rule that ends the hunt for shapes.
+const CALL_HEAD = `${HEAD}import { personNameFor } from "./lib/personNaming";\n`;
+const USERS_ALL = 'const users = await ctx.db.query("users").collect();';
+Object.assign(PROBES, {
+  // `.page` of a users query is rows.
+  pageResult: fn('const result = await ctx.db.query("users").paginate({ numItems: 5, cursor: null });\nreturn { people: result.page };', "{}"),
+  pageDestructured: fn('const { page } = await ctx.db.query("users").paginate({ numItems: 5, cursor: null });\nreturn page;', "{}"),
+  pageOther: fn('const result = await ctx.db.query("tasks").paginate({ numItems: 5, cursor: null });\nreturn { items: result.page };', "{}"),
+  // A function declared inside the handler.
+  localHelperTyped: fn("const load = async (id: Id<\"users\">) => await ctx.db.get(id);\nreturn await load(args.id);"),
+  localHelperUntyped: fn("const load = async (id: any) => await ctx.db.get(id);\nreturn await load(args.id);"),
+  localHelperOther: fn("const load = async (id: Id<\"tasks\">) => await ctx.db.get(id);\nreturn await load(args.id);", '{ id: v.id("tasks") }'),
+  localFunction: fn("async function load(id: Id<\"users\">) { return await ctx.db.get(id); }\nreturn await load(args.id);"),
+  // A named loader and a named mapper.
+  namedLoader: fn("const load = async (id: Id<\"users\">) => await ctx.db.get(id);\nreturn await Promise.all(args.ids.map(load));", '{ ids: v.array(v.id("users")) }'),
+  namedLoaderUntyped: fn("const load = async (id: any) => await ctx.db.get(id);\nreturn await Promise.all(args.ids.map(load));", '{ ids: v.array(v.id("users")) }'),
+  namedLoaderOther: fn("const load = async (id: Id<\"tasks\">) => await ctx.db.get(id);\nreturn await Promise.all(args.ids.map(load));", '{ ids: v.array(v.id("tasks")) }'),
+  namedMapper: `${HEAD}const withRole = (u: Doc<"users">) => ({ ...u, role: "member" });\nexport const f = query({ args: {}, handler: async (ctx) => {\n${USERS_ALL}\nreturn users.map(withRole);\n} });\n`,
+  namedMapperProjection: `${HEAD}const withRole = (u: Doc<"users">) => ({ name: u.name, role: "member" });\nexport const f = query({ args: {}, handler: async (ctx) => {\n${USERS_ALL}\nreturn users.map(withRole);\n} });\n`,
+  namedMapperOther: `${HEAD}const withRole = (u: Doc<"tasks">) => ({ title: u.title });\nexport const f = query({ args: {}, handler: async (ctx) => {\nconst tasks = await ctx.db.query("tasks").collect();\nreturn tasks.map(withRole);\n} });\n`,
+  namedMapperUnknown: `${HEAD}declare const decorate: any;\nexport const f = query({ args: {}, handler: async (ctx) => {\n${USERS_ALL}\nreturn users.map(decorate);\n} });\n`,
+  namedFlatMapper: `${HEAD}const pair = (u: Doc<"users">) => [u, u];\nexport const f = query({ args: {}, handler: async (ctx) => {\n${USERS_ALL}\nreturn users.flatMap(pair);\n} });\n`,
+  namedPredicate: `${HEAD}declare const isActive: any;\nexport const f = query({ args: {}, handler: async (ctx) => {\n${USERS_ALL}\nreturn users.filter(isActive).length;\n} });\n`,
+  // The general rule: a users row into a call the scan cannot follow is unresolved.
+  responseJson: fn("const user = await ctx.db.get(args.id);\nreturn Response.json(user);"),
+  namespaceUnknown: fn("const user = await ctx.db.get(args.id);\ndeclare const Users: any;\nreturn Users.render(user).length;"),
+  anyParameter: `${HEAD}const show = (u: any) => u;\nexport const f = query({ args: { id: v.id("users") }, handler: async (ctx, args) => {\nconst user = await ctx.db.get(args.id);\nreturn show(user);\n} });\n`,
+  typedParameter: `${HEAD}const show = (u: Doc<"users">) => ({ name: u.name });\nexport const f = query({ args: { id: v.id("users") }, handler: async (ctx, args) => {\nconst user = await ctx.db.get(args.id);\nreturn show(user);\n} });\n`,
+  rowIntoNew: fn("const user = await ctx.db.get(args.id);\nreturn new Response(user as any);"),
+  rowIntoMethod: fn("const user = await ctx.db.get(args.id);\nreturn (await fetch('x', { body: user as any })).ok;"),
+  harmlessCalls: fn("const user = await ctx.db.get(args.id);\nif (!user) return null;\nconsole.log(user);\nawait ctx.db.patch(user._id, { name: String(user.name) });\nreturn personNameFor(user, null);").replace(HEAD, CALL_HEAD),
+  concatRows: fn(`${USERS_ALL}\nconst out: any[] = [];\nreturn out.concat(users);`, "{}"),
+  allSettled: fn("return await Promise.allSettled(args.ids.map((id) => ctx.db.get(id)));", '{ ids: v.array(v.id("users")) }'),
+  dbAlias: fn("const d = ctx.db;\nreturn await d.get(args.id);"),
+  dbAliasQuery: fn('const d = ctx.db;\nreturn await d.query("users").collect();', "{}"),
+  dbAliasOther: fn('const d = ctx.db;\nreturn await d.query("tasks").collect();', "{}"),
+  noHandlerKey: `${HEAD}export const f = query(async (ctx) => await ctx.db.query("users").collect());\n`,
+  noHandlerKeyOther: `${HEAD}export const f = query(async (ctx) => await ctx.db.query("tasks").collect());\n`,
+  nsTarget: `${HEAD}export const loadUser = async (ctx: any, id: Id<"users">) => await ctx.db.get(id);\nexport const loadTask = async (ctx: any, id: Id<"tasks">) => await ctx.db.get(id);\n`,
+  nsCall: `${HEAD}import * as Users from "./nsTarget.probe";\nexport const f = query({ args: { id: v.id("users") }, handler: async (ctx, args) => await Users.loadUser(ctx, args.id) });\n`,
+  nsCallOther: `${HEAD}import * as Users from "./nsTarget.probe";\nexport const f = query({ args: { id: v.id("tasks") }, handler: async (ctx, args) => await Users.loadTask(ctx, args.id) });\n`,
 });
 
 // One scan for every test in this file: building the program is the cost, and it is paid at load.
@@ -285,7 +328,8 @@ test("a query held in a variable is followed to its table, and one the scan cann
   expect(kinds("queryInVariable")).toEqual(["return"]);
   expect(kinds("queryInVariableOther")).toEqual([]);
   expect(kinds("queryReassigned")).toEqual(["return"]);
-  expect(kinds("queryAsParameter")).toEqual(["unresolved"]);
+  // The query is a parameter, so what the helper hands back is a maybe-row, and the row query goes into a function that returns it.
+  expect(kinds("queryAsParameter")).toEqual(["unresolved", "unresolved"]);
 });
 
 test("a spread, a rest or a copy of a users row is found", () => {
@@ -349,4 +393,46 @@ test("what reached another person, another person's machine or a connected produ
   for (const unit of closed) expect({ unit, kind: ALLOWED.get(unit)?.kind }).not.toEqual({ unit, kind: "next" });
   for (const unit of closed) expect({ unit, listed: ALLOWED.has(unit) }).toEqual({ unit, listed: true });
   for (const unit of ["orgProposals.ts:get", "orgProposals.ts:readProposal"]) expect({ unit, kind: ALLOWED.get(unit)?.kind }).toEqual({ unit, kind: "next" });
+});
+
+test("the four shapes of the fourth review are found: .page, a helper inside the handler, a named loader, a named mapper", () => {
+  expect(kinds("pageResult")).toEqual(["return"]);
+  expect(kinds("pageDestructured")).toEqual(["return"]);
+  expect(kinds("pageOther")).toEqual([]);
+  expect(kinds("localHelperTyped")).toEqual(["return"]);
+  expect(kinds("localHelperUntyped")).toEqual(["unresolved"]);
+  expect(kinds("localHelperOther")).toEqual([]);
+  expect(kinds("localFunction")).toEqual(["return"]);
+  expect(kinds("namedLoader")).toEqual(["return"]);
+  expect(kinds("namedLoaderUntyped")).toEqual(["unresolved"]);
+  expect(kinds("namedLoaderOther")).toEqual([]);
+  expect(kinds("namedMapper")).toEqual(["return", "spread"]);
+  expect(kinds("namedMapperProjection")).toEqual([]);
+  expect(kinds("namedMapperOther")).toEqual([]);
+  // Two hits: the rows go into a callback the scan cannot find, and what the map hands back may hold them.
+  expect(kinds("namedMapperUnknown")).toEqual(["unresolved", "unresolved"]);
+  expect(kinds("namedFlatMapper")).toEqual(["return"]);
+  expect(kinds("namedPredicate")).toEqual(["unresolved"]);
+});
+
+test("a users row into a call the scan cannot follow is unresolved, and a call it can follow or knows to be harmless is not", () => {
+  expect(kinds("responseJson")).toEqual(["unresolved"]);
+  expect(kinds("namespaceUnknown")).toEqual(["unresolved"]);
+  expect(kinds("anyParameter")).toEqual(["unresolved"]);
+  expect(kinds("typedParameter")).toEqual([]);
+  expect(kinds("rowIntoNew")).toEqual(["unresolved"]);
+  expect(kinds("rowIntoMethod")).toEqual(["unresolved"]);
+  expect(kinds("harmlessCalls")).toEqual([]);
+});
+
+test("a concat, allSettled, an alias of ctx.db, a registration without handler and a namespace import are followed", () => {
+  expect(kinds("concatRows")).toEqual(["return"]);
+  expect(kinds("allSettled")).toEqual(["return"]);
+  expect(kinds("dbAlias")).toEqual(["return"]);
+  expect(kinds("dbAliasQuery")).toEqual(["return"]);
+  expect(kinds("dbAliasOther")).toEqual([]);
+  expect(kinds("noHandlerKey")).toEqual(["return"]);
+  expect(kinds("noHandlerKeyOther")).toEqual([]);
+  expect(kinds("nsCall")).toEqual(["return"]);
+  expect(kinds("nsCallOther")).toEqual([]);
 });

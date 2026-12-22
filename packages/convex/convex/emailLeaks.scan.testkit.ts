@@ -40,7 +40,7 @@ import { Analysis, COPIERS, type V, isFunctionNode, literalHandler, registration
 export { ROOT };
 
 export type HitKind = "read" | "destructure" | "spread" | "rest" | "return" | "unresolved";
-export type Hit = { unit: string; kind: HitKind; line: number; pos: number; end: number };
+export type Hit = { unit: string; kind: HitKind; line: number; pos: number; end: number; why?: string };
 
 // Names ending like an address that are settings or index names, not addresses.
 const NOT_ADDRESSES = new Set(["hide_email", "match_people_by_email", "by_email"]);
@@ -66,7 +66,8 @@ function publicHandler(call: ts.CallExpression): { node: ts.Node; fn: ts.Functio
     const node = ts.isMethodDeclaration(handler) ? handler : ts.isPropertyAssignment(handler) ? handler.initializer : handler;
     return { node, fn: literalHandler(node) };
   }
-  if (name === "httpAction" && call.arguments[0]) return { node: call.arguments[0], fn: literalHandler(call.arguments[0]) };
+  // `httpAction(async (ctx, req) => ...)` and `query(async (ctx) => ...)`, a registration with no `handler` key.
+  if (["httpAction", "query", "mutation", "action"].includes(name) && call.arguments[0] && literalHandler(call.arguments[0])) return { node: call.arguments[0], fn: literalHandler(call.arguments[0]) };
   return null;
 }
 
@@ -92,7 +93,7 @@ function hitsOf(tree: Tree, fields: Map<string, Set<string>>, src: Source): Hit[
   const hits: Hit[] = [];
   for (const stmt of sf.statements) {
     const unit = unitName(stmt);
-    const add = (kind: HitKind, node: ts.Node) => hits.push({ unit, kind, line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1, pos: node.getStart(sf), end: node.getEnd() });
+    const add = (kind: HitKind, node: ts.Node, why?: string) => hits.push({ unit, kind, line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1, pos: node.getStart(sf), end: node.getEnd(), ...(why ? { why } : {}) });
     const flag = (kind: HitKind, node: ts.Node, v: V) => {
       if (v === "R" || v === "H") add(kind, node);
       else if (v === "U") add("unresolved", node);
@@ -116,7 +117,10 @@ function hitsOf(tree: Tree, fields: Map<string, Set<string>>, src: Source): Hit[
         }
       } else if (ts.isSpreadAssignment(n) || ts.isSpreadElement(n)) {
         if (!(ts.isSpreadElement(n) && ts.isCallExpression(n.parent) && COPIERS.has(calleeName(n.parent)))) flag("spread", n, facts().verdict(n.expression));
+      } else if (ts.isNewExpression(n)) {
+        if (facts().rowIntoUnknownCall(n)) add("unresolved", n, facts().rowIntoUnknownCall(n)!);
       } else if (ts.isCallExpression(n)) {
+        if (!COPIERS.has(calleeName(n)) && facts().rowIntoUnknownCall(n)) add("unresolved", n, facts().rowIntoUnknownCall(n)!);
         if (COPIERS.has(calleeName(n))) for (const arg of n.arguments) flag("spread", arg, facts().verdict(arg));
         const handler = publicHandler(n);
         if (handler?.fn) for (const r of returnsOf(handler.fn)) flag("return", r, facts().verdict(r));
