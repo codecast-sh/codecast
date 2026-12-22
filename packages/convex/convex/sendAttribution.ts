@@ -1,6 +1,6 @@
 import type { Id } from "./_generated/dataModel";
 import { cleanFrameLabel, formatUserMessage, neutralizeFrameTags, restoreFrameTags } from "@codecast/shared/contracts";
-import { parseJointMessage } from "@codecast/shared/contracts/jointMessage";
+import { formatJointMessage, parseJointMessage } from "@codecast/shared/contracts/jointMessage";
 import type { AccessLevel } from "./privacy";
 import { personNamer, personNameFor, type Namer } from "./lib/personNaming";
 
@@ -10,13 +10,31 @@ import { personNamer, personNameFor, type Namer } from "./lib/personNaming";
  * The wrapper is the attribution, so it goes out as written only when every
  * part someone else is named on matches that person's draft in the shared
  * composer right now; otherwise the whole body is the sender's, wrapped in
- * their name like any direct send.
+ * their name like any direct send. Returns the body to send (the sender's own
+ * parts signed with the name the server calls them), or null when it is not one.
  */
-export async function jointTurnVouched(ctx: { db: any }, conversationId: Id<"conversations">, senderName: string | undefined, body: string): Promise<boolean> {
+export async function jointTurnBody(ctx: { db: any }, conversationId: Id<"conversations">, sender: Named, body: string): Promise<string | null> {
   const parts = parseJointMessage(body);
-  if (!parts) return false;
+  if (!parts) return null;
   const fresh = await freshComposerDrafts(ctx, conversationId);
-  return parts.every((part) => partVouched(fresh, senderName, part));
+  const own = ownSignatures(sender);
+  if (!parts.every((part) => partVouched(fresh, own, part))) return null;
+  return resignedBody(parts, body, own, personNameFor(sender, null));
+}
+
+/** What a composer signs a person's own part with. A tab that is already open signs a person with no name by the part
+ *  before the @ of their address, so that word is accepted for matching and never written down. */
+function ownSignatures(user: Named): Set<string> {
+  const out = new Set<string>();
+  if (!user) return out;
+  for (const s of [personNameFor(user, null), user.name?.trim(), user.github_username, user.email?.split("@")[0]]) if (s) out.add(s);
+  return out;
+}
+
+/** The parts with the sender's own signed by `label`; the body untouched when nothing differs. */
+function resignedBody(parts: Array<{ from: string; body: string }>, body: string, own: Set<string>, label: string): string {
+  if (!parts.some((p) => own.has(p.from) && p.from !== label)) return body;
+  return formatJointMessage(parts.map((p) => (own.has(p.from) ? { ...p, from: label } : p)));
 }
 
 async function freshComposerDrafts(ctx: { db: any }, conversationId: Id<"conversations">): Promise<any[]> {
@@ -32,8 +50,8 @@ async function freshComposerDrafts(ctx: { db: any }, conversationId: Id<"convers
 // guest's presence row reads as their public label (docSync.listPresence), so
 // that label (public_name) vouches as well as the name stored on the row; the
 // draft text must match either way.
-const partVouched = (fresh: any[], senderName: string | undefined, part: { from: string; body: string }): boolean =>
-  part.from === senderName
+const partVouched = (fresh: any[], own: Set<string>, part: { from: string; body: string }): boolean =>
+  own.has(part.from)
     || fresh.some((p: any) => (p.user_name === part.from || p.public_name === part.from) && (p.draft_text ?? "").trim() === part.body);
 
 const USER_PART_RE = /<user-message\s+from="([^"]*)"[^>]*>([\s\S]*?)<\/user-message>/g;
@@ -45,19 +63,21 @@ const USER_PART_RE = /<user-message\s+from="([^"]*)"[^>]*>([\s\S]*?)<\/user-mess
  * would read to the agent as another sender. A <user-message> part stays only
  * when it is a joint turn or a taken suggestion the server can vouch for (it
  * names the sender, or matches that person's live draft in this composer, as
- * jointTurnVouched rules); every other frame tag is neutralized, which reads
+ * jointTurnBody rules); every other frame tag is neutralized, which reads
  * the same in the transcript.
  */
 export async function composerSendContent(ctx: { db: any }, conversationId: Id<"conversations">, senderUserId: Id<"users">, content: string): Promise<string> {
   if (neutralizeFrameTags(content) === content) return content;
   const sender: any = await ctx.db.get(senderUserId);
-  const senderName = sender ? personNameFor(sender, null) : undefined;
+  const own = ownSignatures(sender);
+  const label = sender ? personNameFor(sender, null) : undefined;
   const fresh = await freshComposerDrafts(ctx, conversationId);
   let out = "";
   let at = 0;
   for (const m of content.matchAll(USER_PART_RE)) {
     const part = { from: restoreFrameTags(m[1].trim()), body: restoreFrameTags(m[2].trim()) };
-    out += neutralizeFrameTags(content.slice(at, m.index)) + (partVouched(fresh, senderName, part) ? formatUserMessage(part.from, part.body) : neutralizeFrameTags(m[0]));
+    const from = label && own.has(part.from) ? label : part.from;
+    out += neutralizeFrameTags(content.slice(at, m.index)) + (partVouched(fresh, own, part) ? formatUserMessage(from, part.body) : neutralizeFrameTags(m[0]));
     at = m.index! + m[0].length;
   }
   return out + neutralizeFrameTags(content.slice(at));
