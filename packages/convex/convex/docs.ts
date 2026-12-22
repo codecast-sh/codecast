@@ -2344,6 +2344,8 @@ export const webPromoteToPlan = mutation({
     const doc = await ctx.db.get(args.doc_id);
     if (!doc || doc.user_id !== userId) throw new Error("Doc not found");
     if (doc.team_id) await requireTeamMembership(ctx, userId, doc.team_id);
+    // A board keeps its readers, so it stays a board, like on every other retype (docTypeChangeAllowed).
+    if (!docTypeChangeAllowed(doc.doc_type, "plan")) throw new Error(`A ${doc.doc_type} cannot become a plan`);
 
     if (doc.plan_id) {
       const existing = await ctx.db.get(doc.plan_id);
