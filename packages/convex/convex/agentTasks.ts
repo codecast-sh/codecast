@@ -1540,7 +1540,16 @@ export const runTaskNow = mutation({
 // happens here at read time. Shared by webList (the /schedules page) and
 // listTasks (the CLI's /cli/tasks/list) so both surfaces agree on
 // last_run_conversation_id — `cast trigger log` reads it from listTasks.
-async function withResolvedRunConversations(
+//
+// Each conversation costs one read, and Convex fails a query past 4,096. An
+// account's finished triggers pile up for good, and the triggers page reads
+// them all: past ~4,000 conversations it failed on every load. So the lookups
+// stop at RUN_CONVERSATION_READS, spent on the armed triggers first and then
+// the newest finished ones. An older row keeps its ids and goes without
+// titles; webGet resolves one trigger's titles whatever its age.
+export const RUN_CONVERSATION_READS = 2000;
+
+export async function withResolvedRunConversations(
   ctx: TaskCtx,
   userId: Id<"users">,
   tasks: Doc<"agent_tasks">[]
@@ -1548,10 +1557,21 @@ async function withResolvedRunConversations(
   // Enrich with conversation titles so rows can link to the last run and
   // the originating session without N client queries.
   const convIds = new Set<Id<"conversations">>();
-  for (const t of tasks) {
-    if (t.last_run_conversation_id) convIds.add(t.last_run_conversation_id);
-    if (t.originating_conversation_id) convIds.add(t.originating_conversation_id);
-    if (t.created_by_conversation_id) convIds.add(t.created_by_conversation_id);
+  // Raw session uuids stored because the conversation had not synced at
+  // write time: the last run (the --context-current path) and the creator
+  // (a trigger armed before its own session's row existed).
+  const pendingUuids = new Set<string>();
+  const isArmed = (t: Doc<"agent_tasks">) => (ARMED_TASK_STATUSES as readonly string[]).includes(t.status);
+  const byNeed = [...tasks].sort((a, b) => Number(isArmed(b)) - Number(isArmed(a)) || b._creationTime - a._creationTime);
+  const lookUp = <T>(wanted: Set<T>, key: T | undefined) => {
+    if (key && convIds.size + pendingUuids.size < RUN_CONVERSATION_READS) wanted.add(key);
+  };
+  for (const t of byNeed) {
+    lookUp(convIds, t.last_run_conversation_id);
+    lookUp(convIds, t.originating_conversation_id);
+    lookUp(convIds, t.created_by_conversation_id);
+    if (!t.last_run_conversation_id) lookUp(pendingUuids, t.last_run_session_uuid);
+    if (!t.created_by_conversation_id) lookUp(pendingUuids, t.created_by_session_uuid);
   }
   const titles = new Map<string, string>();
   await Promise.all(
@@ -1561,20 +1581,9 @@ async function withResolvedRunConversations(
     })
   );
 
-  // Raw session uuids stored because the conversation had not synced at
-  // write time: the last run (the --context-current path) and the creator
-  // (a trigger armed before its own session's row existed).
   const uuidToConv = new Map<string, { id: Id<"conversations">; title: string }>();
-  const pendingUuids = [
-    ...new Set(
-      tasks.flatMap((t) => [
-        ...(t.last_run_session_uuid && !t.last_run_conversation_id ? [t.last_run_session_uuid] : []),
-        ...(t.created_by_session_uuid && !t.created_by_conversation_id ? [t.created_by_session_uuid] : []),
-      ])
-    ),
-  ];
   await Promise.all(
-    pendingUuids.map(async (uuid) => {
+    [...pendingUuids].map(async (uuid) => {
       const conv = await ctx.db
         .query("conversations")
         .withIndex("by_session_id", (q: any) => q.eq("session_id", uuid))
