@@ -2,7 +2,7 @@ import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { internalMutation } from "./functions";
 import { internal } from "./_generated/api";
-import type { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
 import { deleteBookmarkWithRevision } from "./bookmarkViewWrites";
 import { forgetVoice } from "./lib/voiceForget";
@@ -57,6 +57,13 @@ const AFTER_CONVERSATIONS: ReadonlyArray<readonly [string, string, string]> = [
 
 const PASS_BUDGET = 500;
 const CONVERSATIONS_PER_PASS = 100;
+
+// A missing blob leaves only the ownership row to remove. Other storage
+// failures must abort the mutation so the uploader can retry.
+export async function deleteImageUpload(ctx: MutationCtx, image: Doc<"image_uploads">): Promise<void> {
+  if (await ctx.db.system.get(image.storage_id)) await ctx.storage.delete(image.storage_id);
+  await ctx.db.delete(image._id);
+}
 
 async function deleteOwned(
   ctx: MutationCtx,
@@ -120,6 +127,13 @@ export async function purgeAccountPass(ctx: MutationCtx, userId: Id<"users">): P
     .take(budget);
   for (const b of bookmarks) await deleteBookmarkWithRevision(ctx, b);
   budget -= bookmarks.length;
+  if (budget <= 0) return true;
+
+  // Public image addresses outlive every embed. Remove the blob with the
+  // ownership record so account deletion cannot leave an undeletable image.
+  const images = await ctx.db.query("image_uploads").withIndex("by_user", q => q.eq("user_id", userId)).take(budget);
+  for (const image of images) await deleteImageUpload(ctx, image);
+  budget -= images.length;
   if (budget <= 0) return true;
 
   budget = await deletePrePairingTexts(ctx, userId, budget);

@@ -8459,8 +8459,8 @@ async function convertAndLaunch(
   console.log(`  ${data.messages.length} messages exported`);
 
   if (targetAgent === "codex") {
-    const { jsonl, sessionId } = generateCodexJsonl(data);
-    writeCodexSession(jsonl, sessionId, "cc-import");
+    const { jsonl, sessionId } = generateCodexJsonl(data, { modelProvider: await (await import("./codexDefaultModel.js")).codexProviderIn() });
+    writeCodexSession(jsonl, sessionId);
     console.log(`  Written Codex session: ${sessionId}`);
     const resolvedArgs = extraArgs ?? getAgentArgs(config, "codex");
     launchCodex(sessionId, resolvedArgs, showArgsHint, projectPath);
@@ -12508,8 +12508,8 @@ program
         }
 
         if (targetAgent === "codex") {
-          const { jsonl, sessionId } = generateCodexJsonl(data);
-          writeCodexSession(jsonl, sessionId, "cc-import");
+          const { jsonl, sessionId } = generateCodexJsonl(data, { modelProvider: await (await import("./codexDefaultModel.js")).codexProviderIn() });
+          writeCodexSession(jsonl, sessionId);
           const resolvedArgs = options.claudeArgs ?? getAgentArgs(config, "codex") ?? "";
           const cmd = `codex resume ${sessionId}${resolvedArgs ? " " + resolvedArgs : ""}`;
           console.log(`\nResume command:\n  ${cmd}`);

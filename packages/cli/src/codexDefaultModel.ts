@@ -17,12 +17,15 @@ const OPENAI_PROVIDER = "openai";
 
 type ProviderSource = Pick<CodexAppServer, "configuredProvider">;
 
+/** The provider a Codex home's config.toml names, for a transcript rebuilt into it. */
+export const codexProviderIn = async (home: string = codexHome()): Promise<string> => (await codexConfigValue(home, "model_provider")) ?? OPENAI_PROVIDER;
+
 /** The provider this machine's Codex uses in `cwd`: asked of the running
  *  app-server, which resolves every config layer, else read from config.toml. */
 async function machineCodexProvider(server: ProviderSource | null | undefined, cwd: string | null | undefined, home: string): Promise<string> {
   const told = server ? await server.configuredProvider(cwd ?? undefined).catch(() => undefined) : undefined;
   if (told !== undefined) return told ?? OPENAI_PROVIDER;
-  return (await codexConfigValue(home, "model_provider")) ?? OPENAI_PROVIDER;
+  return codexProviderIn(home);
 }
 
 /** The model to launch with, given a command's (or an export's) `model` and
