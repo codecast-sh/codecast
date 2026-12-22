@@ -40,8 +40,11 @@ async function world() {
     const content: string = await t.run(async (ctx) => {
       await performSessionSend(ctx, ids.gus, { to: "jxpr001", body: "me too", direct: true });
       const row: any = (await ctx.db.query("pending_messages").collect()).find((p: any) => String(p.conversation_id) === String(ids.conv));
-      expect(row.content).toContain(`from="${LOCAL}"`);
-      return row.content;
+      expect(row.content).not.toContain(LOCAL);
+      // A row stored before #602 named a nameless sender by the part of their address, and the public views scrub it.
+      const legacy = row.content.replace(/from="[^"]*"/, `from="${LOCAL}"`);
+      await ctx.db.patch(row._id, { content: legacy });
+      return legacy;
     });
     await add({ role: "user", content, timestamp });
   };

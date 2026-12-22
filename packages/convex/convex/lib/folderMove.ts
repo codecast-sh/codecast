@@ -18,6 +18,7 @@
 // No function definitions here: sessionDecisions imports this module and this
 // module imports askCore from it, the same shape as lib/personWait.ts.
 
+import { personNameFor } from "./personNaming";
 import type { Doc, Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
 import { formatFolderMovedNotice, isHostedAgentType, repositoryKeyOfRemote, titleLine } from "@codecast/shared/contracts";
@@ -280,7 +281,7 @@ export async function moveToFolderCore(ctx: Ctx, conv: Conv, target: FolderTarge
   });
   await ctx.db.patch(conv._id, { folder_move: stamp(card.id, "widen", conv) });
   const owner = await ctx.db.get(conv.user_id);
-  return { moved: false, direction, dir: target.dir, workspace, card, waiting_on: owner?.name || owner?.email || "your person" };
+  return { moved: false, direction, dir: target.dir, workspace, card, waiting_on: owner ? personNameFor(owner, null) : "your person" };
 }
 
 /**

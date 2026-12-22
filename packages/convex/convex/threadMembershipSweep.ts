@@ -1,3 +1,4 @@
+import { personNameFor } from "./lib/personNaming";
 import { v } from "convex/values";
 import { internalMutation, internalAction } from "./functions";
 import { internal } from "./_generated/api";
@@ -154,7 +155,7 @@ export const sweepPage = internalMutation({
     const perUser: Record<string, Record<string, number>> = {};
     const bump = async (id: Id<"users">, field: string) => {
       const user = await userOf(id);
-      const name = user?.name ?? user?.email ?? String(id);
+      const name = user ? personNameFor(user, null) : String(id);
       (perUser[name] ??= {})[field] = (perUser[name][field] ?? 0) + 1;
     };
 
