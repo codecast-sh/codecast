@@ -213,9 +213,9 @@ test("a split entry gives each part its own count and reason, and a `next` part 
     expect({ key, bare: a.parts!.filter((p) => !p.why.trim() || p.n < 1).length }).toEqual({ key, bare: 0 });
     expect({ key, kind: a.kind }).toEqual({ key, kind: a.parts!.some((p) => p.kind === "next") ? "next" : a.parts![0].kind });
   }
-  // The four places the review named are closed, each with its own `server` part and none left for later.
+  // The places the review named write a name into a stored or sent text: none keeps a `next` part, they name no address.
   for (const key of ["teamDiscovery.ts:requestToJoin", "teams.ts:addTeamMember", "slackSync.ts:pushContext", "artifacts.ts:submitComments"]) {
-    expect({ key, next: ALLOWED.get(key)?.parts?.some((p) => p.kind === "next") ?? false }).toEqual({ key, next: false });
+    expect({ key, next: ALLOWED.get(key)?.kind === "next" }).toEqual({ key, next: false });
   }
 });
 
@@ -330,21 +330,23 @@ test("a second read in a listed function, an unlisted one, and a stale entry all
   expect(hits("twoFields")).toHaveLength(2);
 });
 
-// Each of these gives an address to someone other than its owner today, so the surfaces PR of #602 has to move it.
-test("what reaches another person, another person's machine or a connected product is marked next", () => {
-  const reaches = [
-    "teamHosts.ts:accountGitIdentity", // claimMember returns the git identity to the daemon of whoever runs the machine
-    "teamHosts.ts:performJoinTeamHost", // the Linux user name comes from the part before the @ and list shows it
-    "sources/app.ts:callContext", // the address goes to the connected product in X-Codecast-Actor
-    "changes.ts:projectCommit", // the commit author's address on the team's changes page
-    "issueSync.ts:providerAssignee", // a teammate's addresses sent to the connected tracker
+// Each of these gave an address to someone other than its owner. It is no longer `next`: either it names no address now, or
+// the address stays on purpose and the PR lists it as an exception (the product needs it). The two that name a person by
+// address when they have no name are the labels branch's.
+test("what reached another person, another person's machine or a connected product is closed or written down", () => {
+  const closed = [
+    "teamHosts.ts:accountGitIdentity", // a person who hides gets a no-reply address and a name that is not the address
+    "teamHosts.ts:performJoinTeamHost", // the Linux user name is not built from a hider's address, or a name that is the address
+    "sources/app.ts:callContext", // a person who hides is the product's actor by id
+    "changes.ts:projectCommit", // the address stays inside the changes pipeline
+    "issueSync.ts:providerAssignee", // sent to the connected tracker to find the person: an exception
     "issueSync.ts:taskPushContext",
     "issueSync.ts:newTaskPushContext",
-    "orgProposals.ts:get", // enrichAuthor's name falls back to the address
-    "orgProposals.ts:readProposal",
-    "http.ts:(top level)", // /cli/search and /cli/feed answer with owner_email and author_email
-    "accountSwitch.ts:recoveryDecision", // the switch notice names the device owner's login to every owner of the session
-    "lineTrial.ts:trialQuota", // the trial page and the stored hold text name the trial owner's login
+    "http.ts:(top level)", // /cli/search and /cli/feed answer with what the namer gives the caller
+    "accountSwitch.ts:recoveryDecision", // the switch notice names the logins to the device's owner only
+    "lineTrial.ts:trialQuota", // the trial's login goes to the person who turned the trial on only
   ];
-  for (const unit of reaches) expect({ unit, kind: ALLOWED.get(unit)?.kind }).toEqual({ unit, kind: "next" });
+  for (const unit of closed) expect({ unit, kind: ALLOWED.get(unit)?.kind }).not.toEqual({ unit, kind: "next" });
+  for (const unit of closed) expect({ unit, listed: ALLOWED.has(unit) }).toEqual({ unit, listed: true });
+  for (const unit of ["orgProposals.ts:get", "orgProposals.ts:readProposal"]) expect({ unit, kind: ALLOWED.get(unit)?.kind }).toEqual({ unit, kind: "next" });
 });

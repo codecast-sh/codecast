@@ -10,7 +10,7 @@
 import { makeFunctionReference } from "convex/server";
 import { api } from "./_generated/api";
 import schema from "./schema";
-import { hideWorld } from "./hideEmail.testkit";
+import { hideWorld, MIA } from "./hideEmail.testkit";
 import { allModules } from "./testModules.testkit";
 
 /** The marker: the address in full and the part before the @, in any case. */
@@ -36,7 +36,7 @@ export async function sweepWorld(opts: { hide?: boolean; coOwner?: boolean } = {
       : k === "room_key" ? ws
       : /user_id|actor_id|author_id|assignee|created_by/.test(k) ? String(w.mia)
       : /color/.test(k) ? "#fff"
-      : /email/.test(k) ? "nobody@none.dev"
+      : /email/.test(k) ? (table ? MIA : "nobody@none.dev") // every stored address field holds the hider's, so an answer that returns one is found; an argument is only an address somebody typed
       : k === "doc_id" ? `compose:${ids.conversations ?? "x"}` : "x";
   const synth = (val: Kind | undefined, k: string, table: string, depth = 0): any => {
     switch (kindOf(val)) {
@@ -87,6 +87,7 @@ export async function sweepWorld(opts: { hide?: boolean; coOwner?: boolean } = {
     }
   }
   const filled = Object.keys(ids).length;
+  const seeded = await markerCounts(w.t); // what the fill itself put there: only more than this was stored by a function
   const former = await w.t.run((ctx: any) => ctx.db.insert("users", { name: "Former", email: "former.mate@example.dev", team_id: w.team }));
   const people: Record<Viewer, any> = { teammate: w.max, former, stranger: w.out, anon: null, hider: w.mia };
   const tokens: Partial<Record<Viewer, string>> = {};
@@ -132,7 +133,7 @@ export async function sweepWorld(opts: { hide?: boolean; coOwner?: boolean } = {
     .filter(([p]) => !/_generated/.test(p))
     .map(async ([p, load]) => [p.replace(/^\.\//, "").replace(/\.[jt]s$/, ""), await load().catch(() => null)] as const)))
     .filter((m): m is readonly [string, Record<string, any>] => !!m[1]);
-  return { w, ids, filled, tables: Object.keys(tables).length, people, caller, argsFor, modules };
+  return { w, ids, filled, seeded, tables: Object.keys(tables).length, people, caller, argsFor, modules };
 }
 
 /** Where the marker sits in a value, as `path=text`. */
@@ -185,15 +186,23 @@ export const sweepQueries = (sw: Awaited<ReturnType<typeof sweepWorld>>) => run(
 export const MUTATIONS_LEFT_OUT = /signOut|deleteAccount|leaveTeam|removeMember|deleteTeam|updateProfile|setHideEmail|revoke/i;
 export const sweepMutations = (sw: Awaited<ReturnType<typeof sweepWorld>>) => run(sw, "mutation", MUTATION_VIEWERS, MUTATIONS_LEFT_OUT);
 
-/** Every stored value and every scheduled job's arguments that hold the marker, `table.path=text` or `JOB name.path=text`. */
-export async function storedMarkers(sw: Awaited<ReturnType<typeof sweepWorld>>): Promise<string[]> {
-  return sw.w.t.run(async (ctx: any) => {
-    const out: string[] = [];
-    for (const t of Object.keys(schema.tables)) {
-      if (t === "users" || t.startsWith("auth")) continue;
-      for (const d of await ctx.db.query(t).collect()) for (const h of markerPaths(d)) out.push(t + h);
+/** How many times each stored value and each scheduled job's argument holds the marker, `table.path=text` or `JOB name.path=text`. */
+async function markerCounts(t: { run: (f: (ctx: any) => Promise<any>) => Promise<any> }): Promise<Map<string, number>> {
+  return t.run(async (ctx: any) => {
+    const out = new Map<string, number>();
+    const add = (k: string) => out.set(k, (out.get(k) ?? 0) + 1);
+    for (const table of Object.keys(schema.tables)) {
+      if (table === "users" || table.startsWith("auth")) continue;
+      for (const d of await ctx.db.query(table).collect()) for (const h of markerPaths(d)) add(table + h);
     }
-    for (const j of await ctx.db.system.query("_scheduled_functions").collect()) for (const h of markerPaths(j.args)) out.push(`JOB ${j.name}${h}`);
-    return [...new Set(out)] as string[];
-  });
+    for (const j of await ctx.db.system.query("_scheduled_functions").collect()) for (const h of markerPaths(j.args)) add(`JOB ${j.name}${h}`);
+    return [...out]; // a plain array: a Map cannot leave `t.run`
+  }).then((entries: [string, number][]) => new Map(entries));
+}
+
+/** The stored values and scheduled job arguments that hold the marker beyond what the fill put there, `table.path=text`
+ *  or `JOB name.path=text`: a row a function wrote, or a job it scheduled. */
+export async function storedMarkers(sw: Awaited<ReturnType<typeof sweepWorld>>): Promise<string[]> {
+  const now = await markerCounts(sw.w.t);
+  return [...now].filter(([k, n]) => n > (sw.seeded.get(k) ?? 0)).map(([k]) => k);
 }
