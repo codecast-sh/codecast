@@ -194,13 +194,16 @@ export type TranscriptRewrite = <T extends string | null | undefined>(text: T) =
  *  built once per query, from the people the texts could name (the session's
  *  owner and team, whoever sent into it, whoever has a draft in its composer).
  *  Reads nothing, and returns the text unchanged, for the team and the owner,
- *  and when no text carries a sender wrapper. */
+ *  and when no text carries a sender wrapper. `strict` is for a clip whose
+ *  sender the caller cannot pin down: a name that is neither a known address
+ *  nor a current public label reads as the neutral word. */
 export async function publicTranscriptOf(
   ctx: { db: any },
   conversation: { _id: Id<"conversations">; user_id: Id<"users">; team_id?: Id<"teams"> | null },
   level: AccessLevel | undefined,
   texts: Iterable<string | null | undefined>,
   senderIds: Iterable<Id<"users"> | null | undefined> = [],
+  strict = false,
 ): Promise<TranscriptRewrite> {
   const unchanged: TranscriptRewrite = (text) => text;
   if (level === "owner" || level === "team") return unchanged;
@@ -217,6 +220,10 @@ export async function publicTranscriptOf(
   for (const p of drafts) ids.set(String(p.user_id), p.user_id);
   const users = await Promise.all([...ids.values()].map((id) => ctx.db.get(id) as Promise<Named>));
   const names = transcriptNamesOf(users);
+  if (strict) {
+    const shown = new Set(users.map((u) => cleanFrameLabel(publicPersonLabel(u))));
+    for (const v of values) if (!names.has(v.toLowerCase()) && !shown.has(v)) names.set(v.toLowerCase(), NEUTRAL_PERSON);
+  }
   return (text) => publicTranscriptText(text, level, names);
 }
 
@@ -256,9 +263,12 @@ export async function publicPreviewFields(
   if (access === "owner" || access === "team") return {};
   const keys = (["first_prompt", "last_message_preview"] as const).filter((k) => typeof conversation[k] === "string");
   const texts = keys.map((k) => dropUnclosedFrameTag(conversation[k]));
-  // A preview holds a wrapper: whoever sent the first and the last user message
-  // may be nobody the page names any more (a nameless link guest, a former
-  // member), so those two rows say who to look up. Two reads, only then.
+  // A preview holds a wrapper, and the row it was clipped from is not always
+  // the first or last user row (a tool result is a user row, a low-signal first
+  // row is skipped), so those two rows are only a best effort at who to look
+  // up, for a sender who then keeps the real name. Two reads, only then. Strict
+  // is what makes it safe: a name nobody shown on the page owns reads as the
+  // neutral word in the preview, never in the transcript.
   const senders: Id<"users">[] = [];
   if (texts.some((t) => typeof t === "string" && t.includes("-message"))) {
     for (const order of ["asc", "desc"] as const) {
@@ -268,6 +278,6 @@ export async function publicPreviewFields(
       if (row?.from_user_id) senders.push(row.from_user_id);
     }
   }
-  const rewrite = await publicTranscriptOf(ctx, conversation, access, texts, senders);
+  const rewrite = await publicTranscriptOf(ctx, conversation, access, texts, senders, true);
   return Object.fromEntries(keys.map((k) => [k, rewrite(dropUnclosedFrameTag(conversation[k]!))]));
 }
