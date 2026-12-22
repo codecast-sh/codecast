@@ -236,7 +236,7 @@ export async function scopeTallies(ctx: Db, workspaceKey: string, sourceId: Id<"
     : await ctx.db.query("event_sources").withIndex("by_workspace_name", (q: any) => q.eq("workspace", workspaceKey)).collect();
   for (const s of sources) {
     if (s.replay_tally_at !== undefined) continue;
-    const any = await ctx.db.query("replays").withIndex("by_source_started", (q: any) => q.eq("source_id", s._id)).first();
+    const any = await ctx.db.query("replays").withIndex("by_source_started", (q: any) => q.eq("source_id", s._id)).filter((q: any) => q.eq(q.field("opted_out_at"), undefined)).first();
     if (any) return null;
   }
   const rows: Doc<"replay_tallies">[] = sourceId

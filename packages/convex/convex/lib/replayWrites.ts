@@ -12,7 +12,7 @@ import { INGEST_SHORT_ID_PREFIX, type IngestItem, type SourceProvider } from "@c
 import { REPLAY_DOM_LIMITS, REPLAY_STYLE_LIMITS, type ReplayChunkKind } from "@codecast/shared/contracts/replayPlayer";
 import { patchReplay } from "./replayIndex";
 import { moveTally } from "./replayTallies";
-import { sourceOwnerOptedOut } from "./telemetryOptOut";
+import { optedOutAmong, sourceOwnerOptedOut } from "./telemetryOptOut";
 
 type ReplayItem = Extract<IngestItem, { type: "replay" }>;
 type Db = { db: any };
@@ -69,13 +69,25 @@ export async function ensureReplay(ctx: Db, source: Doc<"event_sources">, extern
     created_at: now,
     updated_at: now,
   };
-  // A source's first recording starts its tallies at zero, so they are whole from here on (lib/replayTallies.ts).
-  if (source.replay_tally_at === undefined && !(await ctx.db.query("replays").withIndex("by_source_started", (q: any) => q.eq("source_id", source._id)).first())) {
-    await ctx.db.patch(source._id, { replay_tally_at: now });
-  }
+  await startTalliesIfEmpty(ctx, source, now);
   const id = await ctx.db.insert("replays", row);
   await moveTally(ctx, { workspace: row.workspace, source_id: row.source_id }, null, row, now);
   return { ...row, _id: id, _creationTime: now } as Doc<"replays">;
+}
+
+/**
+ * A source's first recording starts its tallies at zero, so they are whole from here on (lib/replayTallies.ts). The
+ * stub of a recording dropped for an opted-out person is no recording: it counts nowhere, so it neither blocks
+ * this start nor needs to be the one that makes it.
+ */
+async function startTalliesIfEmpty(ctx: Db, source: Doc<"event_sources">, now: number): Promise<void> {
+  if (source.replay_tally_at !== undefined) return;
+  const counted = await ctx.db
+    .query("replays")
+    .withIndex("by_source_started", (q: any) => q.eq("source_id", source._id))
+    .filter((q: any) => q.eq(q.field("opted_out_at"), undefined))
+    .first();
+  if (!counted) await ctx.db.patch(source._id, { replay_tally_at: now });
 }
 
 /** The workspace of the stub left for a recording whose person opted out: no viewer's key matches it, so no list or search shows the row. */
@@ -88,11 +100,13 @@ const LATE_UPLOAD_SWEEP_MS = REPLAY_LIMITS.signed_url_ttl_s * 1000 + 60_000;
  * that recording is already here goes: the row is replaced by a bare stub that names no person, no url and no
  * chunk, its cached timeline is blanked and its tally goes, and its chunks are removed from the bucket
  * (replays.deleteChunks). The stub (`opted_out_at`) is what a later chunk sign finds, so it answers with no
- * upload URL and writes nothing.
+ * upload URL and writes nothing. A recording whose row already names a different person than `userId` stays.
  */
-export async function dropOptedOutReplay(ctx: WriteCtx, source: Doc<"event_sources">, externalId: string, now: number): Promise<void> {
+export async function dropOptedOutReplay(ctx: WriteCtx, source: Doc<"event_sources">, externalId: string, now: number, userId?: string): Promise<void> {
   const row = await findReplay(ctx, source._id, externalId);
   if (row?.opted_out_at !== undefined) return;
+  // The ingest key and a replay id are all a caller holds: a recording that already names another person is not theirs to clear.
+  if (row?.user?.id !== undefined && row.user.id !== userId) return;
   if (!row && !(await takeFromWindow(ctx.db, `replay-new:${source._id}`, REPLAYS_NEW_PER_HOUR, 3600_000, 1)).granted) return;
   const stub = {
     workspace: OPTED_OUT_REPLAY_WORKSPACE,
@@ -109,6 +123,7 @@ export async function dropOptedOutReplay(ctx: WriteCtx, source: Doc<"event_sourc
     updated_at: now,
   };
   if (!row) {
+    await startTalliesIfEmpty(ctx, source, now);
     await ctx.db.insert("replays", stub);
     return;
   }
@@ -117,11 +132,23 @@ export async function dropOptedOutReplay(ctx: WriteCtx, source: Doc<"event_sourc
   // actions reach, and a delete there would make every one of them a row-deleting action (deleteActions.guard).
   for (const t of await ctx.db.query("replay_timelines").withIndex("by_replay", (q: any) => q.eq("replay_id", row._id)).collect()) await ctx.db.patch(t._id, { timeline_md: "", updated_at: now });
   // The stylesheets are shared by content across a source's recordings of a day, so they stay.
-  const keys = [...row.chunk_keys, ...(row.dom_chunk_keys ?? [])];
+  // The converter's saved state of a long vendor import sits in the same bucket.
+  const keys = [...row.chunk_keys, ...(row.dom_chunk_keys ?? []), ...[row.import_rest?.carry_key, row.read_to?.carry_key].filter((k): k is string => !!k)];
   await ctx.db.replace(row._id, stub);
   if (!keys.length) return;
   await ctx.scheduler.runAfter(0, internal.replays.deleteChunks, { keys, attempt: 0 });
   await ctx.scheduler.runAfter(LATE_UPLOAD_SWEEP_MS, internal.replays.deleteChunks, { keys, attempt: 0 });
+}
+
+/**
+ * A vendor import (replays.openImport) of a recording whose person opted out of telemetry, or one already dropped:
+ * the stub it stands as, and nothing is read, stored or filled in over it. Null when the import may go on.
+ */
+export async function refuseOptedOutImport(ctx: WriteCtx, source: Doc<"event_sources">, externalId: string, userId: string | undefined, now: number): Promise<Doc<"replays"> | null> {
+  const named = userId && (await optedOutAmong(ctx, [userId])).size > 0;
+  if (named) await dropOptedOutReplay(ctx, source, externalId, now, userId);
+  const row = await findReplay(ctx, source._id, externalId);
+  return row && (named || row.opted_out_at !== undefined) ? row : null;
 }
 
 /**
