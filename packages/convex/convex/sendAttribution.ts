@@ -133,6 +133,8 @@ export async function pendingAuthors(
 // names today.
 const FRAME_OPEN_RE = /<(user-message|session-message)((?:\s+[a-z_-]+="[^"]*")*)>/g;
 const FRAME_NAME_ATTR_RE = /(\s(?:from|name)=")([^"]*)"/g;
+// What a system message carries as its sender (formatSessionMessage("unknown", ...)).
+const SYSTEM_FROM_RE = /\sfrom="unknown"/;
 
 /** The words an address can be stored as, mapped to the public label of the
  *  person it names: the whole address and the part before the @. Two people
@@ -168,9 +170,12 @@ export const dropUnclosedFrameTag = <T extends string | null | undefined>(text: 
 function nameValuesIn(text: string | null | undefined, into: Set<string>) {
   if (typeof text !== "string" || !text.includes("-message")) return;
   for (const frame of text.matchAll(FRAME_OPEN_RE)) {
+    const system = frame[1] === "session-message" && SYSTEM_FROM_RE.test(frame[2]);
     for (const attr of frame[2].matchAll(FRAME_NAME_ATTR_RE)) {
       // A session message's `from` is a session id, not a person.
       if (attr[1].trim().startsWith("from") && frame[1] === "session-message") continue;
+      // The system's own sender is not a name to look up (the strict reader would call it unknown).
+      if (system && attr[2] === SYSTEM_SENDER) continue;
       if (attr[2]) into.add(attr[2]);
     }
   }
@@ -186,10 +191,18 @@ export function publicTranscriptText<T extends string | null | undefined>(text: 
   // A name no account maps to stays as stored, unless it is an address (a former
   // member, a guest whose presence has ended): the neutral word, as publicStoredAuthor reads it.
   // A bare local part of someone no longer in `names` cannot be told from text alone.
-  const shown = (value: string) => names.get(value.toLowerCase()) ?? publicStoredAuthor(value)!;
-  return text.replace(FRAME_OPEN_RE, (open: string, tag: string, attrs: string) =>
-    open.replace(attrs, () => attrs.replace(FRAME_NAME_ATTR_RE, (all: string, lead: string, value: string) =>
-      tag === "session-message" && (lead.trim().startsWith("from") || value === SYSTEM_SENDER) ? all : `${lead}${shown(value)}"`))) as T;
+  // The system's own sender is the one name read as written: a session-message from
+  // "unknown" named SYSTEM_SENDER, and only when no account maps to that word (a
+  // person whose address is codecast@... reads as their label).
+  return text.replace(FRAME_OPEN_RE, (open: string, tag: string, attrs: string) => {
+    const system = tag === "session-message" && SYSTEM_FROM_RE.test(attrs);
+    return open.replace(attrs, () => attrs.replace(FRAME_NAME_ATTR_RE, (all: string, lead: string, value: string) => {
+      if (tag === "session-message" && lead.trim().startsWith("from")) return all;
+      const mapped = names.get(value.toLowerCase());
+      if (mapped === undefined && system && value === SYSTEM_SENDER) return all;
+      return `${lead}${mapped ?? publicStoredAuthor(value)!}"`;
+    }));
+  }) as T;
 }
 
 export type TranscriptRewrite = <T extends string | null | undefined>(text: T) => T;
