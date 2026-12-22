@@ -182,7 +182,7 @@ const leading = (s: string) => s.length - s.trimStart().length;
  * the line that closes it, or -1 when none does ahead: such a fence runs to the
  * end of its quote or list item.
  */
-type Fence = { ch: string; len: number; depth: number; listIndent: number; column: number; closer: number };
+type Fence = { ch: string; len: number; depth: number; listIndent: number; column: number; closer: number; from: number };
 
 /** What the closer searches have found out, so a message full of unclosed fences is looked through once. */
 type CloserSearch = { budget: number; missing: Map<string, number> };
@@ -270,6 +270,7 @@ export function speakableText(content: string | null | undefined): string {
   const n = lines.length;
   const fenceAt: number[] = [];
   const breakAt: number[] = [];
+  const paraAt: number[] = [0];
   const runsTo: number[] = [0];
   if (text.includes(CLOSER_MARK)) {
     fenceAt[n] = breakAt[n] = n;
@@ -278,7 +279,10 @@ export function speakableText(content: string | null | undefined): string {
       fenceAt[j] = start ? j : fenceAt[j + 1]!;
       breakAt[j] = start || !lines[j]!.trim() ? j : breakAt[j + 1]!;
     }
-    for (let j = 0; j < n; j++) runsTo[j + 1] = runsTo[j]! + (lines[j]!.match(/`+/g)?.length ?? 0);
+    for (let j = 0; j < n; j++) {
+      runsTo[j + 1] = runsTo[j]! + (lines[j]!.match(/`+/g)?.length ?? 0);
+      paraAt[j + 1] = breakAt[j] === j ? j + 1 : paraAt[j]!;
+    }
   }
   const search: CloserSearch = { budget: 200_000, missing: new Map() };
   const out: string[] = [];
@@ -326,9 +330,11 @@ export function speakableText(content: string | null | undefined): string {
     if (at < 0) return l.replaceAll(CLOSER_MARK, " ");
     dropEverything(l.slice(0, at));
     const rest = l.slice(at + 1).replaceAll(CLOSER_MARK, " ").trimStart();
-    // An odd number of backtick runs in the rest of the paragraph: which side is code is unknown.
+    // An odd number of backtick runs in the paragraph: which side is code is unknown, and the rest of it is not read.
     const end = breakAt[i + 1]!;
-    if (((rest.match(/`+/g)?.length ?? 0) + runsTo[end]! - runsTo[i + 1]!) % 2 === 0) return rest;
+    const whole = runsTo[end]! - runsTo[paraAt[i]!]!;
+    const after = (rest.match(/`+/g)?.length ?? 0) + runsTo[end]! - runsTo[i + 1]!;
+    if (whole % 2 === 0 && after % 2 === 0) return rest;
     skipUntil = end;
     if (words(rest) || end > i + 1) lostAfter = true;
     return "";
@@ -356,7 +362,7 @@ export function speakableText(content: string | null | undefined): string {
         if (i < fence.closer) {
           // A mark in a fence is a mention only when the pairing is certain: the fence closes, no fence run starts between the mark and its end, and the mark is not shallower than the fence. Whether the message has an unclosed fence anywhere is known at the end.
           if (marked) {
-            if (depth[i]! < fence.depth || fenceAt[i] !== fence.closer) {
+            if (depth[i]! < fence.depth || fenceAt[fence.from + 1] !== fence.closer) {
               giveUp();
               break;
             }
@@ -427,7 +433,7 @@ export function speakableText(content: string | null | undefined): string {
       const column = open[1]!.replace(/\t/g, "    ").length;
       const closer = findCloser(search, lines, depth, i + 1, ch, open[3]!.length, column, depth[i]!);
       if (closer < 0) unclosedSeen = true;
-      fence = { ch, len: open[3]!.length, depth: depth[i]!, listIndent: listed ? column : 0, column, closer };
+      fence = { ch, len: open[3]!.length, depth: depth[i]!, listIndent: listed ? column : 0, column, closer, from: i };
       above = "other";
       continue;
     }
@@ -440,7 +446,7 @@ export function speakableText(content: string | null | undefined): string {
         const before = box ? "" : wordsBeforeFence(after[1]!);
         if (before) para.push(before);
         flush();
-        fence = { ch: "`", len: after[2]!.length, depth: depth[i]!, listIndent: 0, column, closer };
+        fence = { ch: "`", len: after[2]!.length, depth: depth[i]!, listIndent: 0, column, closer, from: i };
         above = "other";
         continue;
       }

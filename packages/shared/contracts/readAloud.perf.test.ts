@@ -123,6 +123,8 @@ const SHAPES: Record<string, (n: number) => string> = {
   strippedHarmony: (n) => "analysisx" + "assistantfina ".repeat(n / 14),
   ctrlMarkers: (n) => "<ctrl94>".repeat(n / 8),
   // Closing tags the walk judges, on one line and on many: in a span of their own, real, in a table, a box, a fence, an open fence, a quote.
+  markSpansTight: (n) => "`</think>`".repeat(n / 10),
+  markSpansWords: (n) => "x `</think>`".repeat(n / 12),
   markSpans: (n) => "`</think>` ".repeat(n / 11),
   markBrackets: (n) => "`[/THINK]`,".repeat(n / 10),
   markPrompt: (n) => "Use `</tool_result>` and `</think>` in the prompt. ".repeat(n / 50),
@@ -184,7 +186,7 @@ describe("a message cut at the limit says so", () => {
   });
 });
 
-describe("block removal is linear on 5 MB of the shapes a scanner can be fed", () => {
+describe("block removal, and the whole reading, are linear on 5 MB of the shapes a scanner can be fed", () => {
   const MB5 = 5_000_000;
   for (const shape of ["bareOpeners", "openQuotes", "nestedOpeners", "nestedWithCloser", "quotedClosers", "escapedOpeners", "distinctNames", "insideTagLt", "backtickTags", "fencesAndTags", "leftoverClosers", "manyLeftovers", "bracketMarkers", "bracketCloseOnly", "harmonyOpens", "deepseekOpens", "specialTokens", "specialNoEnd", "longNameUnderscores", "longNameColons", "longNameHyphens", "longFamilyName", "manyLongNames", "barNames", "barLeftovers", "barTrailing", "barOpenThenMany", "harmonyNoEnd", "harmonyFunctionHeaders", "dsmlOpens", "dsmlClosed", "dsmlBars", "equalsNames", "kimiOpens", "kimiClosers", "cursorLines", "cursorIndentRun", "cursorBlankRun", "cursorThinking", "zeroWidth", "jsonEscapes", "doubleEscapes", "ampRuns", "strippedHarmony", "ctrlMarkers"]) {
     test(shape, () => {
@@ -192,13 +194,33 @@ describe("block removal is linear on 5 MB of the shapes a scanner can be fed", (
       const t = performance.now();
       stripMachineBlocks(text);
       expect(performance.now() - t).toBeLessThan(2000);
-    }, 20_000);
+      // The same text through the whole path the server takes: the reading, and the chunks of what is said.
+      const t2 = performance.now();
+      speakChunks(speakableText(text));
+      readAloudChunks(text);
+      expect(performance.now() - t2).toBeLessThan(4000);
+    }, 30_000);
+  }
+});
+
+describe("one line of `</think>` through the whole path, at 1 MB and 5 MB", () => {
+  for (const shape of ["markSpansTight", "markSpans", "markSpansWords"]) {
+    for (const size of [1_000_000, 5_000_000]) {
+      test(`${shape} ${size} bytes`, () => {
+        const text = SHAPES[shape]!(size);
+        expect(text.includes("\n")).toBe(false);
+        const t = performance.now();
+        speakableText(text);
+        readAloudChunks(text);
+        expect(performance.now() - t).toBeLessThan(3000);
+      }, 20_000);
+    }
   }
 });
 
 describe("the whole reading is linear on 5 MB of insight headers, code spans and closing tags", () => {
   const MB5 = 5_000_000;
-  for (const shape of ["markSpans", "markBrackets", "markPrompt", "markReal", "markRealLines", "markOddRuns", "markTable", "markBox", "markFence", "markFences", "markOpenFences", "markQuoted", "insightNoNewline", "insightTickedNoNewline", "insightFarNewline", "insightNoRule", "insightRuleLast", "spansInLongLine", "openSpansInLongLine"]) {
+  for (const shape of ["markSpansTight", "markSpans", "markBrackets", "markPrompt", "markReal", "markRealLines", "markOddRuns", "markTable", "markBox", "markFence", "markFences", "markOpenFences", "markQuoted", "insightNoNewline", "insightTickedNoNewline", "insightFarNewline", "insightNoRule", "insightRuleLast", "spansInLongLine", "openSpansInLongLine"]) {
     test(shape, () => {
       const text = SHAPES[shape]!(MB5);
       const t = performance.now();
