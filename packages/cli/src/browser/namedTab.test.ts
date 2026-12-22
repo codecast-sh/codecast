@@ -6,7 +6,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import {
-  BROWSER_TAB_ENV, engineSession, setBrowserDestination, ownerOfSessionKey, paneSessionKey, realSessionKey, requestTabName, tabNameOf, withTabName,
+  BROWSER_TAB_ENV, engineSession, setBrowserDestination, ownerOfSessionKey, paneSessionKey, realSessionKey, requestTabName, routedTab, tabNameOf, withTabName,
 } from "./engine.js";
 import { ownerState, type LiveOwners } from "./engineReap.js";
 import { tabHolderIsSelf } from "./pinnedTab.js";
@@ -52,6 +52,26 @@ describe("engineSession with a tab name", () => {
     }
     // Two long names that share a prefix stay two tabs.
     expect(withTabName(`env-${UUID}`, "checkout-flow-desktop")).not.toBe(withTabName(`env-${UUID}`, "checkout-flow-mobile"));
+  });
+
+  test("a tab on a chosen machine keeps a name people can read, and long names stay apart beside any owner", () => {
+    const targets = ["host", "link-1024", "link-65535"];
+    for (const target of targets) {
+      const named = (owner: string, name: string) => realSessionKey(withTabName(owner, name, target));
+      expect(routedTab(named(`env-${UUID}`, "checkout"))?.name).toBe("checkout");
+      expect(routedTab(named(`env-${UUID}`, "checkout-flow-desktop"))?.name).toMatch(/^che/);
+      expect(routedTab(named(`env-${UUID}`, ""))?.name).toBe("");
+      for (const owner of [`env-${UUID}`, "s".repeat(60)]) {
+        const keys = Array.from({ length: 40 }, (_, i) => named(owner, `checkout-flow-${i}`));
+        expect(new Set(keys).size).toBe(40);
+        for (const key of keys) {
+          expect(key.length).toBeLessThanOrEqual(60);
+          expect(ownerOfSessionKey(key)).toBe(owner.slice(0, 45));
+        }
+      }
+    }
+    expect(new Set(targets.map((t) => routedTab(withTabName("default", "x", t))?.destination))).toEqual(new Set(["host", "sg", "1ekf"]));
+    expect(routedTab(withTabName("default", "h_x"))).toBeNull();
   });
 
   test("a name of only punctuation is no name", () => {
