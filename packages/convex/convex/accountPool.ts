@@ -23,6 +23,7 @@
 // pool profile's meter goes through poolUsageOverlay, which keeps the newer
 // of the holder's heartbeat and the drawing machine's probe.
 
+import { personNamer } from "./lib/personNaming";
 import { mutation, query } from "./functions";
 import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -707,12 +708,13 @@ export const listPool = query({
     if (!userId) return [];
     const memberships = await ctx.db.query("team_memberships").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
     const cutoff = dayStartUtc(Date.now() - (POOL_SPLIT_DAYS - 1) * 24 * 3600_000);
+    const namer = personNamer(ctx, userId);
     const names = new Map<string, string>();
     const nameOf = async (id: Id<"users">) => {
       const key = String(id);
       if (!names.has(key)) {
         const u = await ctx.db.get(id);
-        names.set(key, u?.name ?? u?.email ?? "Someone");
+        names.set(key, u ? await namer.name(u) : "Someone");
       }
       return names.get(key)!;
     };

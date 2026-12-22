@@ -13,6 +13,7 @@
 // own tick, a fallback for a missed delivery. Both go through enqueueCommits, which skips any sha already queued. The
 // commit a push leaves main at runs no CI of its own when Land's landing run already passed it (adoptLanding).
 
+import { personNameFor } from "./lib/personNaming";
 import { v } from "convex/values";
 import { internalMutation, internalQuery, mutation, query } from "./functions";
 import { resolveTeamForRepository } from "./githubWebhooks";
@@ -290,7 +291,7 @@ export const gate = mutation({
       if (!pool) throw new Error(`${found.repository} has no CI pool, so no landing can wait on one.`);
       const userId = await requireUserOrToken(ctx, args.api_token);
       const user = await ctx.db.get(userId);
-      await ctx.db.patch(pool._id, { landing_gate: { on: args.on, at: Date.now(), by: String(user?.name ?? user?.email ?? userId) }, updated_at: Date.now() });
+      await ctx.db.patch(pool._id, { landing_gate: { on: args.on, at: Date.now(), by: String(user ? personNameFor(user, null) : userId) }, updated_at: Date.now() });
     }
     const row = pool ? await ctx.db.get(pool._id) : null;
     const g = row?.landing_gate;

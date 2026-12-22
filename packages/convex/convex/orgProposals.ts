@@ -1,3 +1,4 @@
+import { personNameFor } from "./lib/personNaming";
 import { openOrgBatch, orgBatchHead, takeOrgRows, type OrgBatchHead } from "./lib/orgChangeLog";
 import { releaseOf, visibleTemplate } from "./orgTemplates";
 import { missingRequired } from "@codecast/shared/contracts/orgTemplateManifest";
@@ -341,7 +342,7 @@ async function enrichAuthor(ctx: Ctx, author: ProposalRow["author"]): Promise<Re
       return role ? { ...author, name: role.name, handle: role.handle, short_id: role.short_id, avatar: role.avatar ?? undefined, icon: role.icon ?? undefined } : author;
     }
     const user: any = await ctx.db.get(author.id as Id<"users">);
-    return user ? { ...author, name: user.name ?? user.email ?? undefined } : author;
+    return user ? { ...author, name: user.name ?? personNameFor(user, null) } : author;
   } catch {
     return author;
   }

@@ -1,3 +1,4 @@
+import { personNameFor } from "./lib/personNaming";
 import { v } from "convex/values";
 import { internalMutation, internalQuery } from "./functions";
 import type { Id } from "./_generated/dataModel";
@@ -44,7 +45,7 @@ export const ROOT_SEAT_ACTIONS_THAT_SEAT: ReadonlySet<RootSeatAction> = new Set(
 
 async function nameOf(ctx: { db: any }, id: Id<"users"> | undefined): Promise<string> {
   const u = id ? await ctx.db.get(id) : null;
-  return u?.name || u?.github_username || u?.email || String(id ?? "?");
+  return u ? personNameFor(u, null) : String(id ?? "?");
 }
 
 export async function planRootSeats(ctx: { db: any }): Promise<RootSeatRow[]> {

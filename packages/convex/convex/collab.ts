@@ -1,3 +1,4 @@
+import { personNameFor } from "./lib/personNaming";
 import { mutation, query } from "./functions";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
@@ -91,7 +92,7 @@ export const requestSendAccess = mutation({
     if (access !== "shared") throw new Error("This conversation isn't shared with you");
 
     const user = await ctx.db.get(userId);
-    const name = user?.name || user?.github_username || user?.email || "A teammate";
+    const name = personNameFor(user, null);
     const image = user?.image || user?.github_avatar_url;
 
     const existing = await getGrant(ctx, conversationId, userId);

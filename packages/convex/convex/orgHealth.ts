@@ -1,3 +1,4 @@
+import { personNamer } from "./lib/personNaming";
 import { unplacedOrUnread, type OrgUnplaced, type UnplacedUnread } from "./lib/orgCoverage";
 import { action, query } from "./functions";
 import { isWholeWorkspaceRole } from "@codecast/shared/contracts/orgLead";
@@ -839,9 +840,10 @@ export async function computeOrgHealth(ctx: Ctx, userId: Id<"users">, teamId: Id
 
   // ── People ──────────────────────────────────────────────────────────────
   const people = [];
+  const namer = personNamer(ctx, userId);
   for (const uid of scan.memberIds) {
     const user = await ctx.db.get(uid);
-    const name = user?.name ?? user?.email ?? "";
+    const name = user ? await namer.name(user) : "";
     const direct_roles = directRolesOf.get(String(uid)) ?? 0;
     const waiting = dec.peopleWaiting[String(uid)] ?? { n: 0, oldest_min: null };
     people.push({
