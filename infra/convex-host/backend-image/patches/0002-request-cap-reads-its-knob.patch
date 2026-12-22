@@ -1,0 +1,59 @@
+diff --git a/crates/common/src/knobs.rs b/crates/common/src/knobs.rs
+index a3f686e..287fa26 100644
+--- a/crates/common/src/knobs.rs
++++ b/crates/common/src/knobs.rs
+@@ -359,7 +359,7 @@ pub static HTTP_SERVER_TCP_BACKLOG: LazyLock<u32> =
+ /// The max concurrent of concurrent HTTP requests. This also limits Node.js
+ /// action callbacks concurrency since those go over http.
+ pub static HTTP_SERVER_MAX_CONCURRENT_REQUESTS: LazyLock<usize> =
+-    LazyLock::new(|| env_config("HTTP_SERVER_MAX_CONCURRENT_REQUESTS", 1024));
++    LazyLock::new(|| env_config("HTTP_SERVER_MAX_CONCURRENT_REQUESTS", 128));
+ 
+ /// Max number of user writes in a transaction. Make sure to also increase
+ /// `MAX_INSERT_SIZE` in mysql/src/lib.rs and postgres/src/lib.rs.
+diff --git a/crates/local_backend/src/lib.rs b/crates/local_backend/src/lib.rs
+index 9ad0823..686b0f3 100644
+--- a/crates/local_backend/src/lib.rs
++++ b/crates/local_backend/src/lib.rs
+@@ -115,8 +115,6 @@ pub mod streaming_import;
+ pub mod subs;
+ pub mod usage_limits;
+ 
+-pub const MAX_CONCURRENT_REQUESTS: usize = 128;
+-
+ #[derive(Clone)]
+ pub struct LocalAppState {
+     // Origin for the server (e.g. http://127.0.0.1:3210, https://demo.convex.cloud)
+diff --git a/crates/local_backend/src/main.rs b/crates/local_backend/src/main.rs
+index fbc0e62..b30e5a3 100644
+--- a/crates/local_backend/src/main.rs
++++ b/crates/local_backend/src/main.rs
+@@ -8,7 +8,10 @@ use cmd_util::env::{
+ use common::{
+     errors::MainError,
+     http::ConvexHttpService,
+-    knobs::HTTP_SERVER_TIMEOUT_DURATION,
++    knobs::{
++        HTTP_SERVER_MAX_CONCURRENT_REQUESTS,
++        HTTP_SERVER_TIMEOUT_DURATION,
++    },
+     runtime::Runtime,
+     sentry::set_sentry_tags,
+     shutdown::ShutdownSignal,
+@@ -41,7 +44,6 @@ use local_backend::{
+     proxy::dev_site_proxy,
+     router::router,
+     HttpActionRouteMapper,
+-    MAX_CONCURRENT_REQUESTS,
+ };
+ use runtime::prod::ProdRuntime;
+ use tokio::{
+@@ -172,7 +174,7 @@ async fn run_server_inner(runtime: ProdRuntime, config: LocalConfig) -> anyhow::
+         router,
+         "backend",
+         SERVER_VERSION_STR.to_string(),
+-        MAX_CONCURRENT_REQUESTS,
++        *HTTP_SERVER_MAX_CONCURRENT_REQUESTS,
+         *HTTP_SERVER_TIMEOUT_DURATION,
+         HttpActionRouteMapper,
+     );
