@@ -174,7 +174,7 @@ test(`a backend down for ${OUTAGE_SECONDS} s: GitHub still gets fast answers, no
   const intake = await start({ lingerMs: { ci: 1000, main: 100 } });
   await backend.down();
   // The Dec 22 rate for a real run; a short run packs in more to have a backlog.
-  const perSecond = OUTAGE_SECONDS >= 60 ? 20 : 100;
+  const perSecond = Number(process.env.OUTAGE_RATE ?? (OUTAGE_SECONDS >= 60 ? 20 : 100));
   const ids = [];
   const slowest = { ms: 0 };
   const pending = [];
@@ -185,7 +185,7 @@ test(`a backend down for ${OUTAGE_SECONDS} s: GitHub still gets fast answers, no
     const id = `o-${i}`;
     ids.push(id);
     pending.push(deliver(intake.port, id, { event: i % 25 ? "check_run" : "push", body: JSON.stringify({ id, pad: "x".repeat(8000) }) }).then((r) => {
-      assert.equal(r.status, 200);
+      assert.equal(r.status, 200, `${id}: ${r.ms} ms, ${intake.lines.slice(-3).join(" | ")}`);
       slowest.ms = Math.max(slowest.ms, r.ms);
     }));
   }
