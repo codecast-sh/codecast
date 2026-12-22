@@ -1,6 +1,7 @@
 // Forking through the serve sidecar keeps what the conversation shows, or is not made. The fake servers behave the way
 // they were seen to on real OpenCode 1.18.35 and 2.6.6, and are driven by the same store the sidecar is checked against:
-//   - a 1.x server asked to fork before a message it does not hold answers 200 and copies the WHOLE history
+//   - a 1.x server asked to fork before a message it does not hold answers 200 and copies the WHOLE history, and a turn
+//     typed only in 2.x is silently left out of what it copies
 //   - a 2.x server answers 404 for a `before` it does not hold, and otherwise forks what 2.x holds: a turn typed only in
 //     1.x after an upgrade is silently left out
 // Nothing here ran against a real OpenCode: the fakes are answers written down, and the store is built by hand
@@ -75,6 +76,7 @@ function fakeServer(kind: "v1" | "v2", db: Database, sessionId = SES): Fake {
         const held = ids("SELECT id FROM message WHERE session_id = ? ORDER BY time_created, id");
         const at = typeof body.messageID === "string" ? held.indexOf(body.messageID) : -1;
         // seen on 1.18.35: a message it does not hold is not an error, the whole history is copied
+        // and it holds only its own table: a turn typed only in 2.x is not copied, and nothing says so
         const kept = at < 0 ? held : held.slice(0, at);
         fake.forks.push({ body, kept });
         return json({ id: "ses_fork", title: "t", directory: "/i" });
@@ -265,5 +267,59 @@ describe("a 1.x server is only asked to fork before a message it holds", () => {
     const { server, fake } = await started("v1", db);
     await server.fork(SES);
     expect(fake.forks.map((f) => f.body)).toEqual([{}]);
+  });
+});
+
+describe("a 1.x fork that would leave out a turn typed only in 2.x is not made", () => {
+  /** 1.x holds A, B. The session is upgraded, C and D are typed in 2.x (1.x never sees them), then E and F in 1.x again.
+   *  The conversation shows A, B, C, D, E, F. */
+  function mixed() {
+    const db = new Database(":memory:");
+    const s = new DualSession(db, SES);
+    const first = s.typeIn1x("user", "assistant");
+    s.upgrade();
+    const in2x = s.typeIn2x("user", "assistant");
+    const later = s.typeIn1x("user", "assistant");
+    return { db, first, in2x, later };
+  }
+
+  test("a fork of the whole session is refused, and the message says how many turns", async () => {
+    const { db } = mixed();
+    const { server, fake } = await started("v1", db);
+    const err = await refused(server.fork(SES));
+    expect(err.message).toContain("OpenCode 1.x");
+    expect(err.message).toContain("2 turns typed in OpenCode 2.x");
+    expect(fake.forks).toEqual([]);
+  });
+
+  test("a message 1.x holds that comes after one of them is refused", async () => {
+    const { db, later } = mixed();
+    const { server, fake } = await started("v1", db);
+    await refused(server.fork(SES, { messageID: later[1].id }));
+    expect(fake.forks).toEqual([]);
+  });
+
+  test("a cut before all of them is made, and keeps what comes before it", async () => {
+    const { db, first } = mixed();
+    const { server, fake } = await started("v1", db);
+    await server.fork(SES, { messageID: first[1].id });
+    expect(fake.forks).toEqual([{ body: { messageID: first[1].id }, kept: [first[0].id] }]);
+  });
+
+  test("a plain migrated session, with a compaction and a model switch only 2.x has a row for, is still forked", async () => {
+    const db = new Database(":memory:");
+    const s = new DualSession(db, SES);
+    const [first] = s.typeIn1x();
+    // the compaction exists in both sets under one id (the 1.x summary message is folded into it), the model switch only in 2.x
+    addV1Message(db, { id: "msg_cmp", session: SES, role: "assistant", text: "the summary", at: 1500 });
+    s.v1.push({ id: "msg_cmp", role: "assistant", text: "the summary", at: 1500 });
+    s.typeIn1x();
+    s.upgrade();
+    db.query("UPDATE session_message SET type = 'compaction', data = ? WHERE id = 'msg_cmp'").run(JSON.stringify({ status: "completed", reason: "auto", summary: "the summary", time: { created: 1500 } }));
+    addV2Message(db, { id: "msg_switch", session: SES, type: "model-switched", seq: 50, created: 1600, data: { time: { created: 1600 } } });
+    const { server, fake } = await started("v1", db);
+    await server.fork(SES);
+    await server.fork(SES, { messageID: first.id });
+    expect(fake.forks.map((f) => f.body)).toEqual([{}, { messageID: first.id }]);
   });
 });
