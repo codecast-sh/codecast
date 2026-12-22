@@ -881,8 +881,8 @@ export const CLIENT_SYNC_REGISTRY = {
   // Each is ONE entry. The Dexie table, the sync defaults, the {} at boot, the
   // typed store slot and the feed-leakage guard all derive from it.
 
-  // Triggers (agent_tasks). webList returns the COMPLETE set for the user, so
-  // this is a snapshot sync (absence = deleted), not a delta. localFirst: the
+  // Triggers (agent_tasks). A snapshot sync (absence = deleted) by default; the
+  // feeders pass isDelta when webList's answer is partial. localFirst: the
   // pause/resume/run-now/cancel gestures flip status on the draft and ride
   // named dispatch side effects to the real mutations.
   agentTasks: {
