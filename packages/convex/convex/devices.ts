@@ -10,7 +10,7 @@ import { verifyApiToken } from "./apiTokens";
 import { Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { canAccessConversation } from "./lib/access";
-import { recordLeftId } from "./lib/accessKeys";
+import { recordIdsLeavingAccount } from "./lib/accessKeys";
 import { runnerDeviceOf } from "./lib/runnerDevice";
 import { templateMoveRefusal } from "./lib/templateHost";
 import { resolveOwnerDeviceView } from "./lib/ownerDevice";
@@ -669,7 +669,7 @@ export async function performReparentSessionToDevice(
   };
   if (crossUser) {
     // The conversation leaves the id it holds for the account it is leaving: recorded for them, so a person in between stays covered.
-    if (conv.session_id) await recordLeftId(ctx, conv, conv.session_id);
+    await recordIdsLeavingAccount(ctx, conv);
     // Account follows device: the destination's runner now runs + bills it.
     // Pin the author (the pre-move runner) the first time it crosses accounts
     // so it survives.
@@ -876,7 +876,7 @@ export async function performClaimDeviceAccount(
   const skipped = rows.length - movable.length;
   const page = movable.slice(0, CLAIM_ACCOUNT_PAGE);
   for (const conv of page) {
-    if (conv.session_id) await recordLeftId(ctx, conv, conv.session_id);
+    await recordIdsLeavingAccount(ctx, conv);
     if (!conv.author_user_id) {
       await ctx.db.patch(conv._id, { user_id: callerId, author_user_id: conv.user_id });
     } else {

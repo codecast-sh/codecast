@@ -15,7 +15,7 @@ import { dropPrioritySession } from "./prioritySessionCount";
 import { priorityOfOwnSession } from "./prioritySessionRow";
 import { purgeChildren, type PurgeBudget, type PurgeCounts } from "./purgeTree";
 import { foldUsage } from "./usageDaily";
-import { dropDeadHeldRows, dropLeftIds, idMayBeTombstoned, makePermanent, restoreHidden, sessionIdsHeldBy, temporaryRowOf } from "./accessKeys";
+import { dropDeadHeldRows, dropLeftIds, idMayBeTombstoned, makePermanent, recordRowLeftIds, restoreHidden, sessionIdsHeldBy, temporaryRowOf } from "./accessKeys";
 import { holdsTurnNow } from "./temporaryHold";
 import { temporaryPlan } from "./temporaryPurge";
 import { scrubDerived } from "./temporaryScrub";
@@ -97,8 +97,11 @@ export async function markTemporary(ctx: Ctx, userId: Id<"users">, conv: Doc<"co
   // A session with no team and no privacy set is private by default, and is locked here so a later change goes through the visibility chokepoint (a legacy row with a team and no flag is not private: shareTrace refused it above).
   if (conv.is_private !== true || conv.team_visibility !== "private") await patchConversationVisibility(ctx, conv, PRIVATE_LOCK);
   const fields = { user_id: userId, conversation_id: conv._id, session_id: conv.session_id, phase: "active" as const, created_at: Date.now() };
-  if (existing) await ctx.db.replace(existing._id, fields);
-  else await ctx.db.insert("temporary_sessions", fields);
+  if (existing) {
+    // The replace below drops the row's earlier ids, so they are recorded as left first.
+    await recordRowLeftIds(ctx, existing, conv);
+    await ctx.db.replace(existing._id, fields);
+  } else await ctx.db.insert("temporary_sessions", fields);
   return { phase: "active" };
 }
 
@@ -152,6 +155,7 @@ export async function expireTemporary(ctx: Ctx, row: Doc<"temporary_sessions">, 
 /** A delete that has started, stopped by a trace written while it ran (makePermanent records `rescue_reason` and nothing else):
  *  the session is permanent again, hidden no more, and nothing more is removed. */
 async function rescueDeleting(ctx: Ctx, row: Doc<"temporary_sessions">): Promise<void> {
+  await recordRowLeftIds(ctx, row);
   await ctx.db.patch(row._id, {
     phase: "permanent", permanent_at: Date.now(), permanent_reason: row.rescue_reason, rescue_reason: undefined,
     expired_at: undefined, delete_at: undefined, status_before: undefined, inbox_killed_before: undefined, trace_scan: undefined, scrub_scan: undefined,

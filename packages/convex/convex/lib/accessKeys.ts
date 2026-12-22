@@ -309,6 +309,8 @@ export async function makePermanent(ctx: Ctx, conversationId: unknown, reason: P
     if (row.permanent_reason === "kept" && reason !== "kept") await ctx.db.patch(row._id, { permanent_reason: reason });
     return false;
   }
+  // From here the session is ordinary: the ids its row carried are recorded as left before the row stops being read as the temporary one.
+  await recordRowLeftIds(ctx, row);
   const now = Date.now();
   await ctx.db.patch(row._id, {
     phase: "permanent",
@@ -380,6 +382,23 @@ export async function recordLeftId(ctx: Ctx, conv: { _id: unknown; user_id: unkn
     if (mine.some((r: any) => r.session_id === leaving && String(r.user_id) === String(user))) continue;
     await ctx.db.insert("left_session_ids", { user_id: user, session_id: leaving, conversation_id: own, left_at: Date.now() });
   }
+}
+
+/** The ids a temporary row carries from before left_session_ids existed (`earlier_session_ids`, and the id the session was marked under when it has
+ *  moved on since) are recorded as left, for the people the conversation belongs to. Called wherever a temporary session stops being temporary
+ *  (kept, pointed at, a delete rescued, marked again) or leaves its account, since the row's array is the only place those ids are, and no index
+ *  reaches an id inside an array: the purge of another session could not find it there. Idempotent. */
+export async function recordRowLeftIds(ctx: Ctx, row: Doc<"temporary_sessions">, conv?: { _id: unknown; user_id: unknown; author_user_id?: unknown; session_id?: string } | null): Promise<void> {
+  const held = conv ?? (await ctx.db.get(row.conversation_id));
+  if (!held) return;
+  for (const id of new Set([...(row.earlier_session_ids ?? []), row.session_id])) if (id && id !== held.session_id) await recordLeftId(ctx, held, id);
+}
+
+/** A conversation is about to change accounts: the id it holds, and the ones its temporary row carries, are recorded for the account it leaves. */
+export async function recordIdsLeavingAccount(ctx: Ctx, conv: { _id: unknown; user_id: unknown; author_user_id?: unknown; session_id?: string }): Promise<void> {
+  if (conv.session_id) await recordLeftId(ctx, conv, conv.session_id);
+  const row = await temporaryRowOf(ctx, conv._id);
+  if (row) await recordRowLeftIds(ctx, row, conv);
 }
 
 /** A conversation takes another session id (a web or phone start's stub, then the daemon's real one, then a resume's): the id it leaves
