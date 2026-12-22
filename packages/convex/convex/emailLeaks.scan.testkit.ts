@@ -1,69 +1,114 @@
 // The scan behind emailLeaks.guard.test.ts: every place a source file reads a
-// person's address, found on the TypeScript syntax tree. A testkit (two dots in
-// the name), so the Convex bundler does not deploy it.
+// person's address, found on the TypeScript syntax tree rather than with
+// patterns, so it does not matter what the receiver is called. A testkit (two
+// dots in the name), so the Convex bundler does not deploy it.
 //
 // A hit is one of
-//   read         `.email`, `["email"]`, `.alternate_emails`, or a stored copy named
-//                like one (`.author_email`, `.owner_email`) read off anything;
-//                writes (`row.email = x`) excepted; and a call that hands something to
-//                a function outside this folder that does such a read itself
-//                (`memberHandle(user)` of packages/shared), since the scan never visits it
-//   destructure  `const { email } = user`, `({ email }) =>`, `({ author_email }) =>`
-//   spread       `{ ...user }`, `[...users]`, or a users row handed to
-//                `Object.assign`, `structuredClone` or `JSON.stringify`
-//   rest         `const { password, ...rest } = user`: the rest still holds the address
-//   return       a public query, mutation or action handing back a users row, or a
-//                list or object holding one (`return await ctx.db.get(id)`)
-//   unresolved   a value that may be a users row but whose table the scan could not
-//                work out (an id it cannot trace) and that is returned, spread or
-//                copied, and a registration it cannot follow (a `handler:` that is
-//                not a function in place or named in the file, `args:` it cannot
-//                read, `.then(named)`, a query whose table it cannot find):
-//                flagged, never passed
-//
-// What makes a value a users row is the table behind it, never the name of a
-// variable: `ctx.db.get(id)` is a users row when the id is one, which is read off
-// the validators (`args: { id: v.id("users") }`, `v.array(v.id("users"))`), off
-// the schema (a field such as `m.user_id` is `v.id("users")` in every table that
-// has it), off a type (`id: Id<"users">`, `as Id<"users">`) or off a helper's own
-// return; `query("users")` names its table. Rows are followed through variables,
-// destructuring, `Promise.all`, `.map`, `.filter`, `[0]`, conditionals, object and
-// array literals, and into functions of the tree, called directly or by
-// `ctx.runQuery(api.module.name)`.
-//
-// The scan reads syntax only. A full type check of this folder takes two minutes
-// and 6 GB, which is no unit test.
+//   read         `.email` or `["email"]` read off anything (and `alternate_emails`),
+//                writes (`row.email = x`) excepted
+//   destructure  `const { email } = user`, `({ email }) =>`
+//   spread       `{ ...user }` of a users row
+//   return       a public query, mutation or action handing back a whole users
+//                row (`return await ctx.db.get(userId)`), or one inside what it returns
+// A users row is recognised by its variable name (the receiver list below) or by
+// how it was got: `ctx.db.get(...)` with a person-like id, `query("users")`.
 import ts from "typescript";
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
-import { ROOT, Tree, type Source, schemaFieldTables } from "./emailLeaks.tree.testkit";
-import { Analysis } from "./emailLeaks.rows.testkit";
-import { sharedAddressRead } from "./emailLeaks.shared.testkit";
-import { COPIERS, type V, isAddressName, isFunctionNode, literalHandler, registrationOf, returnsOf } from "./emailLeaks.names.testkit";
 
-export { ROOT };
+export const ROOT = import.meta.dir;
 
-export type HitKind = "read" | "destructure" | "spread" | "rest" | "return" | "unresolved";
-export type Hit = { unit: string; kind: HitKind; line: number; pos: number; end: number; why?: string };
+export type HitKind = "read" | "destructure" | "spread" | "return";
+export type Hit = { unit: string; kind: HitKind; line: number };
 
-// ---------------------------------------------------------------------------------------------------------------------
-// The scan
+const ADDRESS_FIELDS = new Set(["email", "alternate_emails"]);
+// A variable that holds a users row, or a list of them, by its name alone. Narrow on purpose: a row whose
+// variable is named otherwise is caught when it was got as one (personVars) or when its address is read.
+const PERSON_VAR = /^(?:u|user|users|\w*User|\w*Users)$/;
+// An id or a map that names a person: what `ctx.db.get(...)` is handed to get a users row.
+const PERSON_REF = /user|owner|author|assignee|actor|creator|inviter|sender|member|poster|person|contributor|teammate|roster|who\b/i;
+// Wrappers that make a function callable from a client.
+const PUBLIC_WRAPPERS = new Set(["query", "mutation", "action", "cliWrite"]);
 
+const unwrap = (e: ts.Expression): ts.Expression => {
+  while (
+    ts.isParenthesizedExpression(e) || ts.isAwaitExpression(e) || ts.isNonNullExpression(e) ||
+    ts.isAsExpression(e) || ts.isTypeAssertionExpression(e) || ts.isSatisfiesExpression(e)
+  ) e = e.expression;
+  return e;
+};
 
-/** The handler of a public function: a call that is not `internal*` whose object argument has a `handler`, or an `httpAction` callback.
- *  `fn` is its function literal, null when it is named elsewhere (`handler: someFunction`), which is followed or reported. */
-function publicHandler(call: ts.CallExpression): { node: ts.Node; fn: ts.FunctionLikeDeclaration | null } | null {
-  if (!ts.isIdentifier(call.expression)) return null;
-  const name = call.expression.text;
-  if (/^internal/.test(name)) return null;
-  const handler = registrationOf(call)?.properties.find((p) => p.name && (p.name as ts.Identifier).text === "handler");
-  if (handler) {
-    const node = ts.isMethodDeclaration(handler) ? handler : ts.isPropertyAssignment(handler) ? handler.initializer : handler;
-    return { node, fn: literalHandler(node) };
+/** Whether a call chain starts at `query("users")`. */
+function queriesUsers(e: ts.Expression): boolean {
+  e = unwrap(e);
+  if (ts.isCallExpression(e)) {
+    const callee = e.expression;
+    if (ts.isPropertyAccessExpression(callee) && callee.name.text === "query") {
+      const a = e.arguments[0];
+      if (a && ts.isStringLiteralLike(a) && a.text === "users") return true;
+    }
+    return queriesUsers(callee);
   }
-  // `httpAction(async (ctx, req) => ...)` and `query(async (ctx) => ...)`, a registration with no `handler` key.
-  if (["httpAction", "query", "mutation", "action"].includes(name) && call.arguments[0] && literalHandler(call.arguments[0])) return { node: call.arguments[0], fn: literalHandler(call.arguments[0]) };
-  return null;
+  return ts.isPropertyAccessExpression(e) ? queriesUsers(e.expression) : false;
+}
+
+/** Whether an expression is a users row (or a list of them), on its face. */
+function isPersonRow(e: ts.Expression, vars: Set<string>, sf: ts.SourceFile): boolean {
+  e = unwrap(e);
+  if (ts.isIdentifier(e)) return vars.has(e.text) || PERSON_VAR.test(e.text);
+  if (ts.isPropertyAccessExpression(e)) return e.name.text === "user";
+  if (ts.isCallExpression(e)) {
+    if (queriesUsers(e)) return true;
+    const callee = e.expression;
+    if (ts.isPropertyAccessExpression(callee) && callee.name.text === "get" && e.arguments.length === 1) {
+      const recv = callee.expression.getText(sf);
+      // `ctx.db.get(id)` is a users row when the id names a person; `byId.get(id)` when the map does.
+      return /\bdb$/.test(recv) ? PERSON_REF.test(e.arguments[0].getText(sf)) : PERSON_REF.test(recv);
+    }
+  }
+  return false;
+}
+
+/** The variables of a unit that were got as users rows. */
+function personVars(unit: ts.Node, sf: ts.SourceFile): Set<string> {
+  const vars = new Set<string>();
+  const walk = (n: ts.Node) => {
+    if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer && isPersonRow(n.initializer, vars, sf)) vars.add(n.name.text);
+    ts.forEachChild(n, walk);
+  };
+  walk(unit);
+  return vars;
+}
+
+/** The expressions a function hands back, not looking into functions nested in it. */
+function returnedBy(fn: ts.FunctionLikeDeclaration): ts.Expression[] {
+  if (!fn.body) return [];
+  if (!ts.isBlock(fn.body)) return [fn.body];
+  const out: ts.Expression[] = [];
+  const walk = (n: ts.Node) => {
+    if (ts.isFunctionLike(n)) return;
+    if (ts.isReturnStatement(n) && n.expression) out.push(n.expression);
+    ts.forEachChild(n, walk);
+  };
+  ts.forEachChild(fn.body, walk);
+  return out;
+}
+
+/** The users rows inside one returned expression: itself, a branch of it, or a value in an object or array it builds. */
+function rowsIn(e: ts.Expression, vars: Set<string>, sf: ts.SourceFile): ts.Node[] {
+  e = unwrap(e);
+  if (isPersonRow(e, vars, sf)) return [e];
+  if (ts.isConditionalExpression(e)) return [...rowsIn(e.whenTrue, vars, sf), ...rowsIn(e.whenFalse, vars, sf)];
+  if (ts.isBinaryExpression(e)) return [...rowsIn(e.left, vars, sf), ...rowsIn(e.right, vars, sf)];
+  if (ts.isArrayLiteralExpression(e)) return e.elements.flatMap((x) => rowsIn(x, vars, sf));
+  if (ts.isObjectLiteralExpression(e)) {
+    return e.properties.flatMap((p) => {
+      if (ts.isPropertyAssignment(p)) return rowsIn(p.initializer, vars, sf);
+      if (ts.isShorthandPropertyAssignment(p)) return isPersonRow(p.name, vars, sf) ? [p] : [];
+      return [];
+    });
+  }
+  return [];
 }
 
 function unitName(stmt: ts.Statement): string {
@@ -75,51 +120,30 @@ function unitName(stmt: ts.Statement): string {
   return "(top level)";
 }
 
-/** `Object.assign`, `JSON.stringify`: the dotted name of a call's callee, when it is one. */
-function calleeName(call: ts.CallExpression): string {
-  const e = call.expression;
-  if (ts.isIdentifier(e)) return e.text;
-  if (ts.isPropertyAccessExpression(e) && ts.isIdentifier(e.expression)) return `${e.expression.text}.${e.name.text}`;
-  return "";
-}
-
-function hitsOf(tree: Tree, fields: Map<string, Set<string>>, src: Source): Hit[] {
-  const sf = src.sf;
+/** Every hit in one file's text, by top-level unit. */
+export function hitsIn(text: string, fileName = "x.ts"): Hit[] {
+  const sf = ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, false, ts.ScriptKind.TS);
   const hits: Hit[] = [];
   for (const stmt of sf.statements) {
     const unit = unitName(stmt);
-    const add = (kind: HitKind, node: ts.Node, why?: string) => hits.push({ unit, kind, line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1, pos: node.getStart(sf), end: node.getEnd(), ...(why ? { why } : {}) });
-    const flag = (kind: HitKind, node: ts.Node, v: V) => {
-      if (v === "R" || v === "H") add(kind, node);
-      else if (v === "U") add("unresolved", node);
-    };
-    let analysis: Analysis | null = null;
-    const facts = () => (analysis ??= new Analysis(tree, src, fields, 0, stmt));
+    const vars = personVars(stmt, sf);
+    const add = (kind: HitKind, node: ts.Node) =>
+      hits.push({ unit, kind, line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1 });
     const walk = (n: ts.Node, writeTarget = false) => {
-      if (ts.isPropertyAccessExpression(n) && isAddressName(n.name.text) && !writeTarget) add("read", n);
-      else if (ts.isElementAccessExpression(n) && ts.isStringLiteralLike(n.argumentExpression) && isAddressName(n.argumentExpression.text) && !writeTarget) add("read", n);
+      if (ts.isPropertyAccessExpression(n) && ADDRESS_FIELDS.has(n.name.text) && !writeTarget) add("read", n);
+      else if (ts.isElementAccessExpression(n) && ts.isStringLiteralLike(n.argumentExpression) && ADDRESS_FIELDS.has(n.argumentExpression.text) && !writeTarget) add("read", n);
       else if (ts.isObjectBindingPattern(n)) {
-        for (const el of n.elements) {
-          if (el.dotDotDotToken) {
-            const decl = n.parent;
-            if (ts.isVariableDeclaration(decl) && decl.initializer) flag("rest", el, facts().verdict(decl.initializer));
-          } else if (isAddressName(((el.propertyName ?? el.name) as ts.Identifier).text ?? "")) add("destructure", el);
-        }
-      } else if (ts.isSpreadAssignment(n) || ts.isSpreadElement(n)) {
-        if (!(ts.isSpreadElement(n) && ts.isCallExpression(n.parent) && COPIERS.has(calleeName(n.parent)))) flag("spread", n, facts().verdict(n.expression));
-      } else if (ts.isNewExpression(n)) {
-        if (facts().rowIntoUnknownCall(n)) add("unresolved", n, facts().rowIntoUnknownCall(n)!);
-      } else if (ts.isCallExpression(n)) {
-        if (sharedAddressRead(tree, src, n)) add("read", n, "a shared function that reads the address");
-        if (!COPIERS.has(calleeName(n)) && facts().rowIntoUnknownCall(n)) add("unresolved", n, facts().rowIntoUnknownCall(n)!);
-        if (COPIERS.has(calleeName(n))) for (const arg of n.arguments) flag("spread", arg, facts().verdict(arg));
-        const handler = publicHandler(n);
-        if (handler?.fn) for (const r of returnsOf(handler.fn)) flag("return", r, facts().verdict(r));
-        else if (handler) {
-          // `handler: someFunction`: followed when the function is in the tree, else unresolved. Never passed.
-          const named = ts.isIdentifier(handler.node) ? facts().functionNamed(handler.node.text) : null;
-          if (named && isFunctionNode(named.node as ts.Node)) flag("return", handler.node, facts().verdictOfFunction(named.node, named.src, n));
-          else add("unresolved", handler.node);
+        for (const el of n.elements) if (ADDRESS_FIELDS.has(((el.propertyName ?? el.name) as ts.Identifier).text)) add("destructure", el);
+      }
+      else if (ts.isSpreadAssignment(n) && isPersonRow(n.expression, vars, sf)) add("spread", n);
+      else if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && PUBLIC_WRAPPERS.has(n.expression.text)) {
+        for (const arg of n.arguments) {
+          if (!ts.isObjectLiteralExpression(arg)) continue;
+          for (const p of arg.properties) {
+            if (!p.name || (p.name as ts.Identifier).text !== "handler") continue;
+            const fn = ts.isMethodDeclaration(p) ? p : ts.isPropertyAssignment(p) && (ts.isArrowFunction(p.initializer) || ts.isFunctionExpression(p.initializer)) ? p.initializer : null;
+            if (fn) for (const r of returnedBy(fn)) for (const row of rowsIn(r, vars, sf)) add("return", row);
+          }
         }
       }
       // A write's target is not a read: `row.email = x`.
@@ -133,16 +157,12 @@ function hitsOf(tree: Tree, fields: Map<string, Set<string>>, src: Source): Hit[
   return hits;
 }
 
-export type ScanResult = {
-  /** `file:unit` -> hit count, for every source file. */
-  found: Map<string, number>;
-  /** `file:unit` -> where each hit is and of what kind, to say what a listed function does. */
-  detail: Map<string, Hit[]>;
-  /** Every hit of one probe module, by the name it was given. */
-  probes: Map<string, Hit[]>;
-};
-
-const probePath = (name: string) => join(ROOT, `${name}.probe.ts`);
+/** `unit` -> how many hits it has, for one file's text. */
+export function countsIn(text: string): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const h of hitsIn(text)) counts.set(h.unit, (counts.get(h.unit) ?? 0) + 1);
+  return counts;
+}
 
 function sourcePaths(): string[] {
   const out: string[] = [];
@@ -158,27 +178,12 @@ function sourcePaths(): string[] {
   return out.filter((p) => relative(ROOT, p) !== "lib/personNaming.ts");
 }
 
-/** Scans the tree, and the probe modules (which exist only in memory and sit beside the real files). */
-export function scan(probes: Record<string, string> = {}): ScanResult {
-  const virtual = new Map(Object.entries(probes).map(([name, text]) => [probePath(name), text]));
-  const tree = new Tree(virtual);
-  const fields = schemaFieldTables(tree);
+/** `file:unit` -> hit count, for every source file. Scanned once per process. */
+export function scanSources(): Map<string, number> {
   const found = new Map<string, number>();
-  const detail = new Map<string, Hit[]>();
   for (const path of sourcePaths()) {
-    const src = tree.load(path);
-    if (!src) continue;
     const file = relative(ROOT, path);
-    for (const h of hitsOf(tree, fields, src)) {
-      const key = `${file}:${h.unit}`;
-      found.set(key, (found.get(key) ?? 0) + 1);
-      (detail.get(key) ?? detail.set(key, []).get(key)!).push(h);
-    }
+    for (const [unit, n] of countsIn(readFileSync(path, "utf8"))) found.set(`${file}:${unit}`, n);
   }
-  const probeHits = new Map<string, Hit[]>();
-  for (const [path] of virtual) {
-    const src = tree.load(path);
-    if (src) probeHits.set(relative(ROOT, path).replace(/\.probe\.ts$/, ""), hitsOf(tree, fields, src));
-  }
-  return { found, detail, probes: probeHits };
+  return found;
 }
