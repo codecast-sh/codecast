@@ -495,7 +495,7 @@ describe("runSpeechPipeline", () => {
     // The log can name someone sitting beside her, so her recognition being on learns nothing from it.
     expect(await t.run(async (c) => (await c.db.system.query("_scheduled_functions").collect()).filter((f: any) => f.name.includes("enrollFromSpeaker")))).toEqual([]);
   });
-  test("a solo dictation enrolls its recorder only once they turned recognition on; never set is off", async () => {
+  test("a recording's one voice only confirms its recorder's voice, never a first sample, and only once they turned recognition on", async () => {
     const { t, ids } = await world();
     const audio = new Blob([new Uint8Array([1, 2, 3])], { type: "audio/mp4" });
     const storageId = await t.run((ctx) => ctx.storage.store(audio));
@@ -512,14 +512,9 @@ describe("runSpeechPipeline", () => {
     await t.run((c) => c.db.patch(ids.rec, { recording_storage_id: storageId, speakers: undefined }));
     expect(await runSpeechPipeline(ctx, { _id: ids.rec }, { words, speakers, deadline: Date.now() + 600_000 })).toBe(true);
     expect(await selfEnrolls()).toEqual([]);
-    // The same dictation recorded by Bob, who turned it on, gives him a first sample.
+    // Recorded by Bob, who turned it on: the voice may be somebody else's, so it must match his.
     await t.run((c) => c.db.patch(ids.rec, { started_by: ids.mate, speakers: undefined }));
     expect(await runSpeechPipeline(ctx, { _id: ids.rec }, { words, speakers, deadline: Date.now() + 600_000 })).toBe(true);
-    expect(await selfEnrolls()).toEqual([false]);
-    // One voice in a recording that also took the computer's audio may be the far end's: never a first sample.
-    const levelsId = await t.run((ctx) => ctx.storage.store(new Blob(["{}"])));
-    await t.run((c) => c.db.patch(ids.rec, { track_levels_storage_id: levelsId, speakers: undefined }));
-    expect(await runSpeechPipeline(ctx, { _id: ids.rec }, { words, speakers, deadline: Date.now() + 600_000 })).toBe(true);
-    expect(await selfEnrolls()).toEqual([false, true]);
+    expect(await selfEnrolls()).toEqual([true]);
   });
 });

@@ -202,12 +202,12 @@ export const addSamples = internalMutation({
 /**
  * Learn a voice: voice `key` of a voice note is `user_id`, who has
  * recognition on. Scheduled by transcripts.assignSpeaker / confirmSpeaker
- * ("assigned") and by the batch pass for the owner's solo dictation ("self").
+ * ("assigned") and by the batch pass for a recording with one voice ("self").
  *
  * Consent: a first sample comes only from the person themselves (naming
- * their own voice, or their solo dictation into a microphone alone). Someone
- * else's assignment, or a one-voice recording that also took the computer's
- * audio (the voice may be the far end's), comes with `match_required`: it adds a sample only when the voice scores at or
+ * their own voice). Someone else's assignment, or the one voice of a
+ * recording they made (it may be a lecturer's, or the far end's), comes with
+ * `match_required`: it adds a sample only when the voice scores at or
  * above the match threshold against the person's existing voiceprint (a
  * confirmation), and addSamples refuses it as a first sample.
  *

@@ -1758,8 +1758,8 @@ export const finishRecordingTranscript = internalMutation({
  * that had delivered the whole draft counts the replacement as delivered
  * too, so an agent never hears the same note twice; one that had not
  * (an "after" route) receives the diarized lines. A voice note with a single
- * voice is its creator's own dictation: it is offered as their sample. A
- * voice the input log named ("track") never is, since the log can be wrong.
+ * voice is most likely its creator's own dictation: it is offered to confirm
+ * the voice they already gave. A voice the input log named ("track") is not.
  */
 export const writeSpeechPass = internalMutation({
   args: {
@@ -1804,7 +1804,7 @@ export const writeSpeechPass = internalMutation({
         key: [...voices][0]!,
         user_id: t.started_by,
         kind: "self" as const,
-        match_required: !!(t.track_levels_storage_id || t.slack_huddle_id), // with the computer's audio, it may be the far end's voice
+        match_required: true, // nobody said whose voice it is
       });
     }
     return { written: true };
