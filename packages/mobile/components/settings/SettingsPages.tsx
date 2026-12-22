@@ -341,7 +341,7 @@ function NotificationsPage() {
                 <RNView key={member._id} style={settingsStyles.row}>
                   <UserAvatar user={member} size={32} />
                   <RNText style={[settingsStyles.label, { flex: 1, marginLeft: Spacing.sm, marginRight: Spacing.md }]} numberOfLines={1}>
-                    {member.name || member.email}
+                    {member.name || member.display_name || member.email}
                   </RNText>
                   <SettingsSwitch value={!muted.includes(member._id)} onValueChange={() => toggleMuteMember(member._id)} />
                 </RNView>
