@@ -111,6 +111,19 @@ describe("cast role restart --fresh", () => {
     expect(proj.anchor_id).toBeUndefined();
   });
 
+  test("a seat still on the synced default restarts on it as a default, not as a picked model", async () => {
+    const restart = async (fields: Record<string, unknown>) => {
+      const { ctx, tables } = world();
+      tables.users.find((u) => u._id === ME)!.default_models = { codex: "gpt-6.3-astra" };
+      const role = await lead(ctx);
+      Object.assign(tables.conversations.find((c) => c._id === "mine")!, { model: "gpt-6.3-astra", ...fields });
+      await performRestartRole(ctx, ME as any, { role_id: String(role._id), fresh: true });
+      return JSON.parse(tables.daemon_commands.filter((c) => c.command === "start_session").at(-1)!.args);
+    };
+    expect(await restart({ model_from_default: "gpt-6.3-astra" })).toMatchObject({ model: "gpt-6.3-astra", model_default: true });
+    expect((await restart({})).model_default).toBeUndefined();
+  });
+
   test("the new seat runs and bills on the old seat's runner, not on the admin who restarted it", async () => {
     const { ctx, tables } = world();
     const role = await lead(ctx);

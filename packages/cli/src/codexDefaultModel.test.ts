@@ -54,9 +54,9 @@ describe("the synced default model on this machine", () => {
   test("both commands that launch Codex decide through it", () => {
     const daemon = fs.readFileSync(new URL("./daemon.ts", import.meta.url), "utf8");
     const start = sliceBetween(daemon, 'case "start_session": {', 'case "resume_session": {').text;
-    expect(start).toContain("await launchModelHere(agentType, parsed, cwd, codexAppServerInstance)");
-    expect(start).not.toMatch(/findModelOption\(agentType, requestedModelKey/);
+    expect(start).toContain(".launchOptionHere(agentType, parsed, cwd, codexAppServerInstance, log)");
+    expect(start).not.toContain("findModelOption(");
     const resume = daemon.slice(daemon.indexOf('case "resume_session": {'));
-    expect(resume.slice(0, resume.indexOf("if (!sessionId)"))).toContain("await launchModelHere(");
+    expect(resume.slice(0, resume.indexOf("if (!sessionId)"))).toContain(").launchModelHere(");
   });
 });

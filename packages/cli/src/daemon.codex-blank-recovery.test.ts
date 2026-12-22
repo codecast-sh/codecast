@@ -1,12 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { launchModelHere } from "./codexDefaultModel";
 import { blankCodexRecoveryParams } from "./launchCommand";
 import { buildBlankLaunchArgs, sessionStartConversationId } from "./daemon";
 import { functionBlock } from "./test-helpers/sourceRegion";
 
 const source = readFileSync(new URL("./daemon.ts", import.meta.url), "utf8");
-const recovery = new Bun.Transpiler({ loader: "ts" }).transformSync(functionBlock(source, "recoverBlankCodexForDelivery").text);
+const recovery = new Bun.Transpiler({ loader: "ts" }).transformSync(functionBlock(source, "recoverBlankCodexForDelivery").text)
+  .replace('"./codexDefaultModel.js"', JSON.stringify(new URL("./codexDefaultModel.ts", import.meta.url).href)); // a new Function has no folder of its own
 const permissions = { approvalPolicy: "never", sandbox: "danger-full-access" } as const;
 const blank = { conversation: { agent_type: "codex", model: null, message_count: 0 }, messages: [] };
 
@@ -19,7 +19,7 @@ function fixture(server: { running: boolean; configuredProvider?: () => Promise<
   const deps = {
     readyCodexAppServer: async () => server, pendingSessionStarts: starts,
     appServerConversations: bindings, persistedAppServerThreads: persisted,
-    launchModelHere, blankCodexRecoveryParams, resolveCodexPermissionDefaults: () => permissions,
+    blankCodexRecoveryParams, resolveCodexPermissionDefaults: () => permissions,
     buildCodexStableContext: async () => { hooks.context(); return { text: "Project instructions", data: {} }; },
     startCodexThreadThenRecordStableContext: async (start: () => Promise<unknown>, record: () => void) => { const result = await start(); record(); return result; },
     recordStableContext: () => { events.push("context"); },

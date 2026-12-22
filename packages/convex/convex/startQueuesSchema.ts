@@ -24,6 +24,10 @@ export const subagentFleetFields = {
 
 /** Spread into the conversations table; read through its by_user_start_queue index. */
 export const startQueueFields = {
+  // The `model` stamp a start took from users.default_models rather than from
+  // a pick (lib/launchModel.ts). It counts only while `model` still equals it;
+  // a pick by hand clears it.
+  model_from_default: v.optional(v.string()),
   // The work queue (workQueue.ts, shared/contracts/workQueue): present only
   // while a brand-new session waits for a machine with room. The key orders
   // the queue (rank × 1e13 + queued_at; a drag sets the midpoint of its new
