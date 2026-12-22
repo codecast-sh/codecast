@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { feedToSessions, parseUntilStates, settleRows, untilReached, SETTLED_STATES } from "./sessionsUntil";
+import { waitTimeout, feedToSessions, parseUntilStates, settleRows, untilReached, SETTLED_STATES } from "./sessionsUntil";
 
 // Agents waited on workers with `cast sessions <id> -w --json | tail`, which
 // never returns (10 minute tool timeouts), or with sleep loops. --until exits
@@ -16,6 +16,14 @@ describe("parseUntilStates", () => {
     expect(() => parseUntilStates("finished")).toThrow("'finished' is not one");
     expect(() => parseUntilStates(",")).toThrow("at least one");
   });
+});
+
+test("waitTimeout takes plain seconds beside durations, and refuses anything else", () => {
+  expect(waitTimeout(undefined)).toEqual({ ms: 540_000, words: "9m" });
+  expect(waitTimeout("45")).toEqual({ ms: 45_000, words: "45s" });
+  expect(waitTimeout("2h30m").ms).toBe(9_000_000);
+  expect(() => waitTimeout("soon")).toThrow("is not a duration");
+  expect(() => waitTimeout("0")).toThrow("must be positive");
 });
 
 describe("untilReached (-w --until)", () => {
