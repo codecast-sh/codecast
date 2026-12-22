@@ -66,7 +66,7 @@ test("a push from an older laptop leaves the host's own Codex install alone and 
   expectLinuxCodexUntouched();
 });
 
-for (const [laptop, next] of [["an older", olderLaptop], ["an updated", [prompt]]] as const) {
+for (const [laptop, next] of [["an older", olderLaptop], ["an updated", [prompt]]] as Array<[string, BundleInput[]]>) {
   test(`a host whose last mirror wrote the Mac's Codex keeps the install that replaced it, on a push from ${laptop} laptop`, async () => {
     const stamp = await olderStamp(macCodex);
     installLinuxCodex();
