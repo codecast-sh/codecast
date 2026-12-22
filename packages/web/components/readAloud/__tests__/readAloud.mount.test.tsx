@@ -14,7 +14,7 @@ import { closeDomWindow } from "../../../test-helpers/domGlobals";
 import { offlineConvexClient } from "../../../test-helpers/offlineConvex";
 import { dictationHost } from "../../../lib/dictation/host";
 import { _resetDictationForTests, createDictation } from "@codecast/shared/contracts/dictation";
-import { playClip, sayText } from "../../../lib/readAloud/host";
+import { onAndroidBrowser, pickLocalVoice, playClip, sayText, voiceWait } from "../../../lib/readAloud/host";
 import { _resetReadAloudForTests, readAloudState, stopReadAloud } from "../../../lib/readAloud/player";
 import { ReadAloudButton } from "../ReadAloudButton";
 import { ReadAloudRuntime } from "../ReadAloudRuntime";
@@ -160,6 +160,8 @@ beforeEach(() => {
   spokenWith = [];
   voices = [voice("Local", true)];
   voiceListeners = new Set();
+  // A browser with no local voice is waited for this long: short here.
+  voiceWait.ms = 20;
   cancels = 0;
   vendorCalls = [];
   ended = [];
@@ -410,17 +412,17 @@ test("voices that never arrive end in the line for no voice, after a short wait"
   await expect(none.done).rejects.toThrow("No voice available here");
   expect(spoken).toEqual([]);
   expect(voiceListeners.size).toBe(0);
-  // The last one listed is remote: the same line.
+  // Only remote ones are listed, and the wait is over: the same line.
   voices = [];
-  const remote = sayText("Hello.", 60_000, 60_000);
+  const remote = sayText("Hello.", 60_000, 30);
   listVoices([voice("Remote", false)]);
   await expect(remote.done).rejects.toThrow("No voice available here");
   expect(spoken).toEqual([]);
+  expect(voiceListeners.size).toBe(0);
 }, 30_000);
 
 test("the page's language picks among the local voices, then the default one, then any", async () => {
-  const local = [voice("German", true, "de-DE"), voice("English", true, "en-US", true), voice("Russian", true, "ru_RU"), voice("Remote German", false, "de-DE")];
-  const { pickLocalVoice } = await import("../../../lib/readAloud/host");
+  const local = [voice("German", true, "de-DE"), voice("English", true, "en-US", true), voice("Russian", true, "ru-RU"), voice("Remote German", false, "de-DE")];
   expect(pickLocalVoice(local as any, ["de-de"])!.name).toBe("German");
   expect(pickLocalVoice(local as any, ["de"])!.name).toBe("German");
   expect(pickLocalVoice(local as any, ["ru"])!.name).toBe("Russian");
@@ -432,3 +434,111 @@ test("the page's language picks among the local voices, then the default one, th
   // Neither the default's flag nor a language match makes a remote voice speak.
   expect(pickLocalVoice([voice("Remote", false, "de-DE", true), voice("Local", true, "en-US")] as any, ["de"])!.name).toBe("Local");
 });
+
+test("a browser that lists a remote voice or none first is waited for until a local one comes, up to the limit", async () => {
+  voices = [voice("Remote", false, "en-US", true)];
+  const late = sayText("Hello there.", 60_000, 60_000);
+  expect(spoken).toEqual([]);
+  // An empty list, then remote ones, each announced: still waiting.
+  listVoices([]);
+  listVoices([voice("Remote", false, "en-US", true), voice("Remote two", false, "de-DE")]);
+  expect(spoken).toEqual([]);
+  expect(voiceListeners.size).toBe(1);
+  listVoices([voice("Remote", false, "en-US", true), voice("Local", true, "en-US")]);
+  expect(spoken).toEqual(["Hello there."]);
+  expect(spokenWith[0]!.voice.name).toBe("Local");
+  expect(voiceListeners.size).toBe(0);
+  late.stop();
+  await late.done;
+
+  // Stop while it still waits for a local one: nothing is said, nothing is cancelled.
+  spoken = [];
+  voices = [voice("Remote", false)];
+  const before = cancels;
+  const waiting = sayText("Never said.", 60_000, 60_000);
+  waiting.stop();
+  await waiting.done;
+  expect(voiceListeners.size).toBe(0);
+  listVoices([voice("Local", true)]);
+  expect(spoken).toEqual([]);
+  expect(cancels).toBe(before);
+}, 30_000);
+
+test("a voice with no localService at all is not a local one", () => {
+  const bare = { name: "Bare", lang: "en-US", default: true, voiceURI: "Bare" };
+  expect(pickLocalVoice([bare] as any, ["en"])).toBeNull();
+  expect(pickLocalVoice([bare, voice("Local", true, "de-DE")] as any, ["en"])!.name).toBe("Local");
+  expect(pickLocalVoice([{ ...bare, localService: undefined }, { ...bare, localService: null }, { ...bare, localService: "true" }] as any, ["en"])).toBeNull();
+});
+
+/** The navigator as a browser on Android, a desktop or "Desktop site" mode reports it, for one test. */
+function asBrowser(props: { userAgent?: string; platform?: string; uaPlatform?: string | null; touch?: number }, fn: () => void) {
+  const nav = globalThis.navigator as any;
+  const keys: string[] = [];
+  const set = (k: string, v: unknown) => {
+    keys.push(k);
+    Object.defineProperty(nav, k, { value: v, configurable: true });
+  };
+  set("userAgent", props.userAgent ?? "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/130.0 Safari/537.36");
+  set("platform", props.platform ?? "MacIntel");
+  set("userAgentData", props.uaPlatform === null ? undefined : props.uaPlatform ? { platform: props.uaPlatform } : { platform: "macOS" });
+  set("maxTouchPoints", props.touch ?? 0);
+  try {
+    fn();
+  } finally {
+    // Back to what the window itself reports.
+    for (const k of keys) delete nav[k];
+  }
+}
+const ANDROID_UA = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/130.0 Mobile Safari/537.36";
+const DESKTOP_SITE_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130.0 Safari/537.36";
+const localVoices = [voice("English", true, "en-US", true), voice("German", true, "de-DE")];
+
+test("a browser on Android has no local voice, whatever its voices say, by each signal", () => {
+  // A desktop browser keeps its local voices.
+  asBrowser({}, () => {
+    expect(onAndroidBrowser(localVoices as any)).toBe(false);
+    expect(pickLocalVoice(localVoices as any, ["en"])!.name).toBe("English");
+  });
+  // The client hints platform.
+  asBrowser({ uaPlatform: "Android" }, () => {
+    expect(onAndroidBrowser(localVoices as any)).toBe(true);
+    expect(pickLocalVoice(localVoices as any, ["en"])).toBeNull();
+  });
+  // The user agent, with no client hints (Firefox, Samsung Internet).
+  asBrowser({ userAgent: ANDROID_UA, uaPlatform: null, platform: "MacIntel", touch: 0 }, () => {
+    expect(pickLocalVoice(localVoices as any, ["en"])).toBeNull();
+  });
+  // "Desktop site" hides both behind a Linux platform: a touch screen gives it away.
+  asBrowser({ userAgent: DESKTOP_SITE_UA, uaPlatform: "Linux", platform: "Linux x86_64", touch: 5 }, () => {
+    expect(onAndroidBrowser(localVoices as any)).toBe(true);
+    expect(pickLocalVoice(localVoices as any, ["en"])).toBeNull();
+  });
+  // ... and so does a voice language written the way Android lists it, with an underscore.
+  asBrowser({ userAgent: DESKTOP_SITE_UA, uaPlatform: "Linux", platform: "Linux x86_64", touch: 0 }, () => {
+    expect(onAndroidBrowser(localVoices as any)).toBe(false);
+    const android = [voice("English United States", true, "en_US", true)];
+    expect(onAndroidBrowser(android as any)).toBe(true);
+    expect(pickLocalVoice(android as any, ["en"])).toBeNull();
+  });
+  // A Linux desktop with no touch screen and hyphenated voices is not Android.
+  asBrowser({ userAgent: DESKTOP_SITE_UA, uaPlatform: "Linux", platform: "Linux x86_64", touch: 0 }, () => {
+    expect(pickLocalVoice(localVoices as any, ["en"])!.name).toBe("English");
+  });
+});
+
+test("on Android the line is shown at once, on every path to the browser voice, and nothing is waited for or said", async () => {
+  voices = [voice("English United States", true, "en_US", true)];
+  const m = reply(1, "All done.");
+  seed("on", [m]);
+  for (const answer of [NO_KEY, { ok: false, reason: "refused", error: "Not available for this team" }, { ok: false, reason: "failed", error: "Read aloud failed" }]) {
+    toasts.length = 0;
+    _resetReadAloudForTests();
+    const ui = await mount(<Surface message={m} />, fakeConvex(answer));
+    await act(async () => btn(ui.container)!.click());
+    await until(() => toasts.length > 0, "the line shows");
+    expect(toasts).toEqual(["No voice available here"]);
+    expect(spoken).toEqual([]);
+    await ui.unmount();
+  }
+}, 30_000);
