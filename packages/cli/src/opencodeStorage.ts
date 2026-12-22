@@ -7,13 +7,17 @@
 //   message(id, session_id, time_created, time_updated, data)   -- data = message JSON
 //   part(id, message_id, session_id, time_created, time_updated, data)  -- data = part JSON
 //
+// OpenCode 2.x writes session_v2 / session_message / session_part instead and
+// imports the three tables above once. opencodeStorageQuery.ts tells the two apart by
+// the tables a file has, and opencodeStorageQuery.ts reads either; this file never
+// queries a session table itself.
+//
 // message.data / part.data hold the exact JSON opencode used to write to msg_*.json /
 // prt_*.json (minus the id, which is the row's primary key). So this module reads the
 // DB and re-assembles a session into the same shape `opencode export <id>` emits —
 // { info, messages: [{ info, parts }] } — which parseOpencodeSessionFile consumes.
 // The daemon reads read-only; opencode owns the file. Modeled on cursorWatcher.ts
 // (bun:sqlite, readonly open, poll + watermark, per-poll open/close, circuit breaker).
-import { assembleOpencodeRows, type SessionRow } from "./opencodeTranscriptAssembly.js";
 import { EventEmitter } from "events";
 import * as fs from "fs";
 import * as path from "path";
@@ -27,7 +31,7 @@ import { OPENCODE_SESSION_ID_RE } from "./resumeCommand.js";
 import { AGENT_CLIENTS } from "@codecast/shared/contracts";
 import { rebindingStore } from "./cachedJsonStore.js";
 import { codecastPath } from "./codecastDir.js";
-import { openOpencodeDb, queryOpencodeDelta, type OpencodeDelta } from "./opencodeStorageQuery.js";
+import { listOpencodeSessionIds, opencodeSessionDirectory, opencodeSessionSource, OpencodeStoreUnreadableError, openOpencodeDb, opencodeStoreKind, queryOpencodeDelta, readOpencodeSession, warnUnreadableOpencodeStore, type OpencodeDelta } from "./opencodeStorageQuery.js";
 
 export type { OpencodeDelta };
 export { queryOpencodeDelta };
@@ -117,7 +121,7 @@ export function opencodeStoreSessionIds(dbPath: string): string[] | null {
   const db = openDb(dbPath);
   if (!db) return null;
   try {
-    return db.query<{ id: string }, [number]>("SELECT id FROM session ORDER BY time_updated DESC LIMIT ?").all(MAX_REMOVED_PROFILE_SESSIONS).map((row) => row.id).reverse();
+    return listOpencodeSessionIds(db, MAX_REMOVED_PROFILE_SESSIONS).reverse();
   } catch {
     return null;
   } finally {
@@ -183,17 +187,29 @@ export function launchedInOpencodeStore(launch: { opencodeProfile?: string }, st
 
 const openDb = openOpencodeDb;
 
-function dbHasSession(dbPath: string, sessionId: string): boolean {
+/** What one store says about a session: "unknown" when it cannot say (the file will not open, has neither set of
+ *  session tables or fails a query), which is not "absent". A missing file has no sessions. */
+function dbSessionState(dbPath: string, sessionId: string): SessionLookup {
+  if (!fs.existsSync(dbPath)) return "absent";
   const db = openDb(dbPath);
-  if (!db) return false;
+  if (!db) return "unknown";
   try {
-    return db.query("SELECT 1 FROM session WHERE id = ? LIMIT 1").get(sessionId) != null;
+    const kind = opencodeStoreKind(db);
+    if (kind === "neither") {
+      warnUnreadableOpencodeStore(dbPath);
+      return "unknown";
+    }
+    return opencodeSessionSource(db, sessionId, kind) !== null ? "present" : "absent";
   } catch {
-    return false;
+    return "unknown";
   } finally {
     db.close();
   }
 }
+
+/** present: a store holds the session. absent: every store was read and none does. unknown: a store could not be read,
+ *  so the session may be there. */
+export type SessionLookup = "present" | "absent" | "unknown";
 
 // Sessions the last look found in no store, with the stores' mtimes at that look: the same miss asked again while
 // no store moved answers without opening every profile db.
@@ -210,27 +226,45 @@ function storesSignature(stores: string[]): string {
   return parts.join("|");
 }
 
-/** True when a session exists in the opencode DB — the existence check
- *  findSessionFile uses to claim a `ses_*` id as opencode's. Without a `dbPath` it
- *  looks in the session's own store, then the machine store, then each profile store
- *  (a profile's sessions are found before their watcher has reported them), and
- *  remembers a profile store that has it. */
-export function sessionExistsInOpencodeDb(sessionId: string, dbPath?: string): boolean {
-  if (dbPath !== undefined) return dbHasSession(dbPath, sessionId);
+/** The three-way answer behind sessionExistsInOpencodeDb. Without a `dbPath` it looks in the session's own store, then
+ *  the machine store, then each profile store (a profile's sessions are found before their watcher has reported them),
+ *  and remembers a profile store that has it. A caller that deletes, rebuilds or relaunches on a "no" asks this one and
+ *  acts on "absent" alone. */
+export function opencodeSessionLookup(sessionId: string, dbPath?: string): SessionLookup {
+  if (dbPath !== undefined) return dbSessionState(dbPath, sessionId);
   const own = opencodeDbPath(sessionId);
-  if (dbHasSession(own, sessionId)) return true;
-  if (profileStores.size === 0) return false;
+  const ownState = dbSessionState(own, sessionId);
+  if (ownState === "present") return "present";
+  if (profileStores.size === 0) return ownState;
   const signature = storesSignature([own, ...[...profileStores.keys()].filter((store) => store !== own)]);
-  if (missedSessions.get(sessionId) === signature) return false;
+  if (missedSessions.get(sessionId) === signature) return "absent";
+  let unknown = ownState === "unknown";
   for (const [store] of profileStores) {
-    if (store === own || !dbHasSession(store, sessionId)) continue;
+    if (store === own) continue;
+    const state = dbSessionState(store, sessionId);
+    if (state === "unknown") unknown = true;
+    if (state !== "present") continue;
     rememberOpencodeStore(sessionId, store);
-    return true;
+    return "present";
   }
+  if (unknown) return "unknown";
   missedSessions.delete(sessionId);
   missedSessions.set(sessionId, signature);
   if (missedSessions.size > MAX_MISSED_SESSIONS) missedSessions.delete(missedSessions.keys().next().value as string);
-  return false;
+  return "absent";
+}
+
+/** True when a session exists in the opencode DB — the existence check
+ *  findSessionFile uses to claim a `ses_*` id as opencode's. A store that cannot be read
+ *  does not claim it. */
+export function sessionExistsInOpencodeDb(sessionId: string, dbPath?: string): boolean {
+  return opencodeSessionLookup(sessionId, dbPath) === "present";
+}
+
+/** True only when every store was read and none holds the session: the answer for a caller that rebuilds or
+ *  relaunches a session that is gone. A store that cannot be read is not "gone". */
+export function sessionMissingFromOpencodeDb(sessionId: string, dbPath?: string): boolean {
+  return opencodeSessionLookup(sessionId, dbPath) === "absent";
 }
 
 /** The cwd an opencode session ran in — used to bind a freshly launched session to
@@ -240,10 +274,7 @@ export function resolveOpencodeSessionCwd(sessionId: string, dbPath: string = op
   const db = openDb(dbPath);
   if (!db) return undefined;
   try {
-    const row = db.query<{ directory: string | null }, [string]>(
-      "SELECT directory FROM session WHERE id = ?",
-    ).get(sessionId);
-    return row?.directory ?? undefined;
+    return opencodeSessionDirectory(db, sessionId) ?? undefined;
   } catch {
     return undefined;
   } finally {
@@ -263,21 +294,9 @@ export function assembleOpencodeSession(sessionId: string, dbPath: string = open
   const db = openDb(dbPath);
   if (!db) return null;
   try {
-    const session = db.query<SessionRow, [string]>(
-      "SELECT id, directory, title, version, project_id, slug, time_created, time_updated FROM session WHERE id = ?",
-    ).get(sessionId);
-    if (!session) return null;
-
-    const messageRows = db.query<{ id: string; data: string }, [string]>(
-      "SELECT id, data FROM message WHERE session_id = ? ORDER BY time_created, id",
-    ).all(sessionId);
-    if (messageRows.length === 0) return null;
-
-    const partRows = db.query<{ message_id: string; id: string; data: string }, [string]>(
-      "SELECT message_id, id, data FROM part WHERE session_id = ? ORDER BY message_id, id",
-    ).all(sessionId);
-    return assembleOpencodeRows(session, messageRows, partRows);
-  } catch {
+    return readOpencodeSession(db, sessionId, { dbPath })?.content ?? null;
+  } catch (error) {
+    if (error instanceof OpencodeStoreUnreadableError) warnUnreadableOpencodeStore(dbPath);
     return null;
   } finally {
     db.close();
@@ -392,9 +411,15 @@ export class OpencodeStorageWatcher extends EventEmitter implements DirEventWatc
     this.pollInFlight = true;
     this.lastMtime = mtime;
     try {
-      const { globalMax, sessionIds } = await this.queryDelta(this.watermark);
+      const { globalMax, sessionIds, unreadable } = await this.queryDelta(this.watermark);
       // A watcher stopped while its query ran (its profile was removed) emits nothing and keeps no new position.
       if (this.stopped) return;
+      // Neither generation's tables: not an empty store. Said once, nothing is advanced, and the next write to the
+      // file (an upgrade that creates the tables is one) looks again.
+      if (unreadable) {
+        warnUnreadableOpencodeStore(this.dbPath);
+        return;
+      }
       // Absorb any wal touch our own open caused so the next tick does not
       // treat it as a real write and query again.
       this.lastMtime = this.storeMtime() || mtime;
@@ -444,7 +469,7 @@ export class OpencodeStorageWatcher extends EventEmitter implements DirEventWatc
         if (!msg || msg.id !== id) return;
         worker.removeEventListener("message", onMessage);
         worker.removeEventListener("error", onError);
-        if (msg.ok) resolve({ globalMax: msg.globalMax, sessionIds: msg.sessionIds });
+        if (msg.ok) resolve({ globalMax: msg.globalMax, sessionIds: msg.sessionIds, ...(msg.unreadable ? { unreadable: true as const } : {}) });
         else reject(new Error(msg.error || "opencode poll worker failed"));
       };
       const onError = (err: ErrorEvent) => {
