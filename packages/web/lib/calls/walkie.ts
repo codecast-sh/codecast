@@ -35,7 +35,7 @@
 // the person expanded it.
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import { humanizeConvexError } from "@codecast/shared/contracts";
-import { DICTATION_RECORDING_BUSY, finishDictationEverywhere, holdsMicrophoneAgainstSpeechWhile } from "../dictation/crossWindow";
+import { finishDictationEverywhere } from "../dictation/crossWindow";
 import { useInboxStore } from "../../store/inboxStore";
 import { roomRecordingOn } from "./roomRecordingFields";
 import { focusExistingHuddle, huddleInOtherWindow } from "./huddleWindow";
@@ -370,9 +370,6 @@ export function subscribeWalkie(cb: () => void): () => void {
 export function getWalkieStatus(): WalkieStatus {
   return status;
 }
-
-// A hold-to-talk message being sent has the microphone: nothing is read into it.
-holdsMicrophoneAgainstSpeechWhile(() => (status.sending ? DICTATION_RECORDING_BUSY : null));
 
 let convex: ConvexHandle | null = null;
 

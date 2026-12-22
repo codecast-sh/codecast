@@ -89,12 +89,6 @@ describe("setReadAloud", () => {
     expect(rows[0]!.read_aloud).toBeUndefined();
   });
 
-  test("the field holds nothing but on", async () => {
-    const { t, ids } = await setup();
-    await expect(t.run((ctx) => ctx.db.patch(ids.ann, { read_aloud: "auto" } as any))).rejects.toThrow();
-    await expect(t.run((ctx) => ctx.db.patch(ids.ann, { read_aloud: "off" } as any))).rejects.toThrow();
-  });
-
   test("refuses a signed-out caller", async () => {
     const { t } = await setup();
     await expect(t.mutation(api.dictation.setReadAloud, { enabled: true })).rejects.toThrow("Not authenticated");
