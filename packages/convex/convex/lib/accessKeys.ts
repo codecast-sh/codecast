@@ -319,6 +319,7 @@ export async function makePermanent(ctx: Ctx, conversationId: unknown, reason: P
     status_before: undefined,
     inbox_killed_before: undefined,
     trace_scan: undefined,
+    device_back_at: undefined,
     // Only a trace the person did not press themselves has a notice to show.
     ...(reason === "kept" ? { notice_seen_at: now } : {}),
   });

@@ -44,6 +44,10 @@ export const temporarySessionTables = {
     // Session ids the conversation held before a rebind (a web or phone start carries a stub id until the daemon
     // links the real one). The tombstone covers every id the session ever had.
     earlier_session_ids: v.optional(v.array(v.string())),
+    // When the sweep first saw the session's machine back (its device beating) after the session's own row went quiet mid-turn. The
+    // hold on that row ends RETURN_WAIT_MS later if the row has not beaten (lib/temporaryHold). Cleared when the row beats or the
+    // machine goes quiet again, and when the session leaves the hold.
+    device_back_at: v.optional(v.number()),
     // While a purge chain runs on this row, the sweep leaves it alone until this time.
     purge_lease_until: v.optional(v.number()),
     // Where a pass that ran out of budget stopped, so the next one goes on from there and the job always ends:

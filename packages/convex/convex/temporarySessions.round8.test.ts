@@ -7,6 +7,7 @@ import { sendNotesToSession } from "./reviewNotes";
 import { deleteTemporarySessionRows } from "./lib/temporarySessions";
 import { fullTraceCheck } from "./lib/temporaryFullTrace";
 import { traceOf } from "./lib/temporaryTraces";
+import { RETURN_WAIT_MS } from "./lib/temporaryHold";
 import { HOUR, convOf, live, phase, row, rowOf, setup, sleep, sweep, temporary, due, type World } from "./temporarySessions.testkit";
 
 const bare = (w: World, extra: Record<string, unknown> = {}) =>
@@ -85,18 +86,22 @@ describe("item 1: a session's own words are no pointer at it", () => {
 describe("item 2: the hold ends when the machine reports again", () => {
   const device = (w: World, deviceId: string, lastSeen: number) => w.t.run((ctx: any) => row(ctx, "devices", { user_id: w.me, device_id: deviceId, last_seen: lastSeen }));
 
-  test("a working row whose machine has reported since is not busy, the reaper takes it and the session goes", async () => {
+  test("a working row whose machine has been back for the wait without a beat on it is not busy, the session expires and goes", async () => {
     const w = await setup();
     const conv = await temporary(w, 3 * HOUR, { owner_device_id: "laptop" });
     await live(w, conv, "working", 2 * HOUR);
     await device(w, "laptop", Date.now() - 1000);
+    // The device beat alone does not release it (temporarySessions.round9.test.ts): the sweep first sees the machine back, and the wait runs from there.
     await reap(w);
-    expect(await managed(w)).toHaveLength(0);
+    expect(await managed(w)).toHaveLength(1);
+    await w.t.run(async (ctx: any) => ctx.db.patch((await ctx.db.query("temporary_sessions").withIndex("by_conversation", (q: any) => q.eq("conversation_id", conv)).first())._id, { device_back_at: Date.now() - RETURN_WAIT_MS - 1000 }));
+    // The reaper's pass has gone by the row (its watermark), so the sweep reads the rule: the wait is over, the row holds nothing.
     await sweep(w.t);
     expect(await phase(w.t, conv)).toBe("expired");
     await due(w.t);
     await sweep(w.t);
     expect(await convOf(w.t, conv)).toBeNull();
+    expect(await managed(w)).toHaveLength(0);
   });
 
   test("a machine that has not reported since keeps the row and the session", async () => {
