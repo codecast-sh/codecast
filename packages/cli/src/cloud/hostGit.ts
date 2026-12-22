@@ -20,7 +20,7 @@
  *   3. mints the device key eagerly at gitIdentity.ts's exact path — instead
  *      of waiting for the first failed fetch — so the grant can happen before
  *      any session runs there,
- *   4. mirrors the laptop's user.name/user.email (+ push.autoSetupRemote) into
+ *   4. mirrors the person's user.name/user.email (+ push.autoSetupRemote) into
  *      the host's ~/.gitconfig, or writes the `codecast <codecast@local>`
  *      placeholder when there is nothing to mirror (never git's auto identity,
  *      which leaks the box's internal hostname through every commit),
@@ -109,20 +109,37 @@ export function parseIdentityOverride(value: string | undefined): { name?: strin
 }
 
 /**
- * The identity a commit on the host should carry: the explicit override,
- * else the repo being prepared (so an `includeIf gitdir:` profile resolves),
- * else the laptop's global config. Either half may be missing.
+ * One identity key as git resolves it in `localGitRoot`, with the checkout's
+ * own value (its .git/config) kept apart from the person's. Asking inside the
+ * checkout is what makes an `includeIf gitdir:` profile in the global config
+ * resolve; git reports that profile's values with the global scope.
  */
-export function laptopIdentity(localGitRoot?: string, override?: string): { name?: string; email?: string } {
+function laptopConfig(key: string, localGitRoot?: string): { person?: string; checkout?: string } {
+  const found: { person?: string; checkout?: string } = {};
+  const out = gitOut([...(localGitRoot ? ["-C", localGitRoot] : []), "config", "--show-scope", "--get-all", key]);
+  for (const line of out?.split("\n") ?? []) {
+    const [scope, value] = line.split("\t", 2);
+    if (value) found[scope === "local" || scope === "worktree" ? "checkout" : "person"] = value; // git's last value wins
+  }
+  return found;
+}
+
+/**
+ * The identity commits on the host should carry: the explicit override, else
+ * the person's own config. What one checkout sets for itself is no guide to
+ * the whole host (a test can leave its fixture identity there), so it is used
+ * only where the person has none, and `fromCheckout` then says so. Either half
+ * may be missing.
+ */
+export function laptopIdentity(localGitRoot?: string, override?: string): { name?: string; email?: string; fromCheckout: boolean } {
   const o = parseIdentityOverride(override);
-  if (o.name && o.email) return o;
-  const fromRepo = localGitRoot
-    ? { name: gitOut(["-C", localGitRoot, "config", "--get", "user.name"]), email: gitOut(["-C", localGitRoot, "config", "--get", "user.email"]) }
-    : { name: undefined, email: undefined };
-  const fromGlobal = { name: gitOut(["config", "--global", "--get", "user.name"]), email: gitOut(["config", "--global", "--get", "user.email"]) };
+  const name = laptopConfig("user.name", localGitRoot);
+  const email = laptopConfig("user.email", localGitRoot);
+  const checkout = localGitRoot ? { name: name.checkout, email: email.checkout } : {};
   return {
-    name: o.name ?? fromRepo.name ?? fromGlobal.name,
-    email: o.email ?? fromRepo.email ?? fromGlobal.email,
+    name: o.name ?? name.person ?? checkout.name,
+    email: o.email ?? email.person ?? checkout.email,
+    fromCheckout: !(o.email ?? email.person) && !!checkout.email,
   };
 }
 
@@ -590,6 +607,7 @@ export function ensureHostGitReady(host: RemoteHost, opts: EnsureHostGitOptions 
     knownHostLines: known.lines,
     sshHost,
     identity: identity.name && identity.email ? identity : undefined,
+    keepExistingIdentity: identity.fromCheckout,
     keyComment: deviceKeyComment(opts.keyComment ?? `cloud-${host.address}`),
     identitiesOnly: opts.identitiesOnly === true,
     repoPath: opts.repoPath,
