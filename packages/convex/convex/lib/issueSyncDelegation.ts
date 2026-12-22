@@ -2,6 +2,7 @@ import { internal } from "../_generated/api";
 import { inlineForeignText } from "@codecast/shared/contracts";
 import { scheduleTriggerMatch } from "./triggerMatch";
 import { delegatedToSourceApp } from "./issueSyncAccess";
+import { adapterFor } from "./issueProviders";
 import type { NormalizedIssue } from "./issueMapping";
 import type { SourceDoc } from "../issueSync";
 
@@ -64,7 +65,8 @@ export async function recordFeedEvent(
     },
     task_ids: [task._id],
     project_ids: task.project_id ? [task.project_id] : undefined,
-    dedupe_key: `${issue.provider}:${issue.id}:${kind}:${issue.remote_updated_at || now}`,
+    // Where one id may be held by several workspaces (Jira), the row of each is its own: the workspace is in the key.
+    dedupe_key: `${issue.provider}:${adapterFor(issue.provider).idsSharedAcrossWorkspaces && task.workspace ? `${task.workspace}:` : ""}${issue.id}:${kind}:${issue.remote_updated_at || now}`,
   });
 }
 
