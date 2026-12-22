@@ -32,7 +32,8 @@ const line = (label: string, w: GatewayWindow, fetchedAt: number, now: number): 
   rolled: isWindowRolled(w, now),
 });
 
-export function unknownRow(id: string, provider: string, reason: string, hint?: string, via: "claude-profile" | undefined = "claude-profile"): AccountUsageRow {
+/** A row with no reading. `via` goes on a Claude provider profile's row and on no other, so the caller names it: there is no default. */
+export function unknownRow(id: string, provider: string, reason: string, { via, hint }: { via?: "claude-profile"; hint?: string } = {}): AccountUsageRow {
   return {
     provider,
     ...(via ? { via } : {}),
@@ -68,13 +69,13 @@ export function readingRow(
     ...(r.monthly ? [line("Month", r.monthly, r.fetched_at, now)] : []),
     ...(r.quota ?? []).map((w) => line("Quota", w, r.fetched_at, now)),
   ];
-  if (!windows.length) return unknownRow(id, provider, "the reading carries no limit windows", undefined, via);
+  if (!windows.length) return unknownRow(id, provider, "the reading carries no limit windows", { via });
   const measured = windows.flatMap((w) => (w.percent === null ? [] : [w.percent]));
   const worst = measured.length ? Math.max(...measured) : null;
   // Same rule as every other row: one unmeasured window makes the row unknown unless a live window is already at its limit.
   const unmeasured = windows.filter((w) => w.percent === null).map((w) => w.label);
   if (unmeasured.length && !(worst !== null && worst >= 100)) {
-    const row = unknownRow(id, provider, `${[...new Set(unmeasured)].join(", ")} reset after the last reading (${formatAgo(now - r.fetched_at)}), so ${unmeasured.length > 1 ? "their" : "its"} usage is not measured yet`, undefined, via);
+    const row = unknownRow(id, provider, `${[...new Set(unmeasured)].join(", ")} reset after the last reading (${formatAgo(now - r.fetched_at)}), so ${unmeasured.length > 1 ? "their" : "its"} usage is not measured yet`, { via });
     return { ...row, windows: withoutPercents(windows), fetched_at: r.fetched_at };
   }
   return {
@@ -110,16 +111,17 @@ export function buildGatewayUsageRows(
   return profiles.map(({ id, provider: byEndpoint }) => {
     const keyed = keys[id]?.provider;
     const provider = keyed ?? byEndpoint;
-    if (!provider) return unknownRow(id, "other", "no usage reader for this profile's endpoint");
-    if (ctx.remote) return unknownRow(id, provider, "usage is not read on a remote device");
-    if (!keyed) return unknownRow(id, provider, NO_USAGE_KEY_REASON, `cast usage key set ${id}`);
+    const unknown = (reason: string, hint?: string) => unknownRow(id, provider ?? "other", reason, { via: "claude-profile", hint });
+    if (!provider) return unknown("no usage reader for this profile's endpoint");
+    if (ctx.remote) return unknown("usage is not read on a remote device");
+    if (!keyed) return unknown(NO_USAGE_KEY_REASON, `cast usage key set ${id}`);
     const r = cache[id];
     // The daemon's last word predates the key (or the key's provider): nothing has been read with it yet.
     // A reading or refusal older than the key was made with an earlier key.
     const setAt = keys[id]?.set_at;
-    if (!r || r.provider !== provider || r.reason === NO_USAGE_KEY_REASON || (setAt !== undefined && r.fetched_at < setAt)) return unknownRow(id, provider, NOT_READ_YET);
-    if (r.reason) return unknownRow(id, provider, r.reason);
-    if (now - r.fetched_at > GATEWAY_READING_STALE_MS) return unknownRow(id, provider, "the last reading is stale, the daemon has not refreshed it");
+    if (!r || r.provider !== provider || r.reason === NO_USAGE_KEY_REASON || (setAt !== undefined && r.fetched_at < setAt)) return unknown(NOT_READ_YET);
+    if (r.reason) return unknown(r.reason);
+    if (now - r.fetched_at > GATEWAY_READING_STALE_MS) return unknown("the last reading is stale, the daemon has not refreshed it");
     return readingRow(id, provider, r, now, "claude-profile");
   });
 }
