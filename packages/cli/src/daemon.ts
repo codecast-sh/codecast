@@ -18925,11 +18925,15 @@ export function tmuxComposerPayloadMatcher(payload: string): ((pane: string) => 
   // reads exactly like two copies of itself, so it opts out of the count and
   // keeps the plain prefix match rather than failing every delivery.
   const countable = stripComposerChrome(payload).indexOf(prefix, prefix.length) === -1;
+  // Two sends from one sender open alike up to the delivery id, which the first
+  // 40 characters can cut off, so a stamped frame must show its own id too.
+  const stamp = payload.match(/^\s*<(?:session-message|user-message)(?:\s+[a-z-]+="[^"]*")*?\s+delivery="[^"]*"/);
+  const opening = stamp ? stripComposerChrome(stamp[0]) : prefix;
   return (pane: string) => {
     const composer = tmuxComposerRegion(pane);
     if (composer === null) return false;
     const stripped = stripComposerChrome(composer);
-    return stripped.startsWith(prefix) && (!countable || stripped.indexOf(prefix, prefix.length) === -1);
+    return stripped.startsWith(prefix) && stripped.startsWith(opening) && (!countable || stripped.indexOf(prefix, prefix.length) === -1);
   };
 }
 
