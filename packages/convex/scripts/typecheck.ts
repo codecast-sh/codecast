@@ -7,8 +7,11 @@
 // 31 GB, the host swapped for 30 minutes until the OOM killer ran, and the deploy lost the repository's lease.
 // A plain tsc runs only where cast is missing. When cast is there but has no verdict (no room on this machine for the
 // program: exit 2; a watcher that died: 70; a queue that stayed full: 75; a pass that outlived the wait: 124, as
-// cli/src/checkOutcome.ts lists them), the machine is short of the room a typecheck needs, and a fresh tsc there is the load this avoids, so the check is red with cast's reason and
-// the push waits for a later try.
+// cli/src/checkOutcome.ts lists them), the machine is short of the room a typecheck needs, and a fresh tsc there is
+// the load this avoids. A deploy then asks once more with --elsewhere, which has a host with room check this tree, as
+// the change flow's Check does: a Land that had waited 45 minutes for its turn gave it up over three minutes in this
+// machine's queue (ct-116197, Dec 22). With no verdict there either the check is red with cast's reason, and the push
+// waits for a later try.
 //
 // As a script it exits 0 green, 1 red (the diagnostics on stdout).
 
@@ -32,6 +35,9 @@ function capture(cmd: string[], cwd: string, timeoutMs: number): Promise<{ code:
   });
 }
 
+/** The exits of a `cast check` that has no verdict (above). */
+const NO_VERDICT: ReadonlySet<number> = new Set([2, 70, 75, 124]);
+
 /** `cast check`'s answer for the convex project: its JSON row, or (no row) a red result naming why it had none. Null only
  *  when cast is not installed, the one case a plain tsc answers. */
 export function castCheckVerdict(code: number, stdout: string): CheckResult | null {
@@ -49,16 +55,23 @@ export function castCheckVerdict(code: number, stdout: string): CheckResult | nu
   return { errors: 1, diagnostics: `cast check convex gave no verdict (exit ${code}${why ? `: ${why}` : ""}); not running a fresh tsc beside it on a machine short of room, so try again once it has room` };
 }
 
-export async function typecheck(): Promise<CheckResult> {
-  const viaCast = await capture(["cast", "check", "convex", "--json"], ROOT, 10 * 60_000);
+/** `o.elsewhere`: with no verdict on this machine, ask a host with room (a deploy, whose tree is what it pushes). */
+export async function typecheck(o: { elsewhere?: boolean } = {}, run = capture): Promise<CheckResult> {
+  const viaCast = await run(["cast", "check", "convex", "--json"], ROOT, 10 * 60_000);
   const verdict = castCheckVerdict(viaCast.code, viaCast.stdout);
+  if (verdict && o.elsewhere && NO_VERDICT.has(viaCast.code)) {
+    // Text, since --json keeps cast to this machine's own answer. Its exit is the verdict, its stdout the diagnostics.
+    const there = await run(["cast", "check", "convex", "--elsewhere"], ROOT, 25 * 60_000);
+    if (there.code === 0) return { errors: 0, diagnostics: "" };
+    if (there.code === 1 && there.stdout.trim()) return { errors: 1, diagnostics: there.stdout.trimEnd() };
+  }
   if (verdict) return verdict;
-  const tsc = await capture([join(PKG, "node_modules", ".bin", "tsc"), "--noEmit", "-p", join(FUNCTIONS, "tsconfig.json")], PKG, 10 * 60_000);
+  const tsc = await run([join(PKG, "node_modules", ".bin", "tsc"), "--noEmit", "-p", join(FUNCTIONS, "tsconfig.json")], PKG, 10 * 60_000);
   return { errors: tsc.code === 0 ? 0 : 1, diagnostics: tsc.stdout };
 }
 
 if (import.meta.main) {
-  const r = await typecheck();
+  const r = await typecheck({ elsewhere: true });
   if (r.errors) process.stdout.write(`${r.diagnostics}\n`);
   process.exit(r.errors ? 1 : 0);
 }
