@@ -26,7 +26,7 @@ import { isSshRemote } from "../gitIdentity.js";
 import { gitTry } from "../gitPlane.js";
 import { parseOrigin } from "../cloud/gitOrigin.js";
 import { readTeamHostMarker } from "./teamMarker.js";
-import { osUserName } from "../osUser.js";
+import { osUserName } from "../agentEnv.js";
 
 const execFileAsync = promisify(execFile);
 

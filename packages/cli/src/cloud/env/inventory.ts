@@ -29,7 +29,7 @@ import { runSide, type Skipped, type SnapshotResult, type SyncScope } from "../s
 import { SYNC_SKIP_WORDS, type SyncSkipReason } from "@codecast/shared/contracts";
 import type { Config } from "../../config/types.js";
 import { ParityLedger, parityKey } from "./parity.js";
-import { osUserName } from "../../osUser.js";
+import { osUserName } from "../../agentEnv.js";
 
 export const DEFAULT_DAYS = 14;
 /** Above this a folder (not a repository) is reported instead of copied, unless named with --only. */

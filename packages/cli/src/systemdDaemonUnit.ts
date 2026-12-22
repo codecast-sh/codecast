@@ -13,7 +13,7 @@ import * as path from "node:path";
 import { spawnSync } from "./proc.js";
 import { ownDaemonPids, snapshotProcessTable } from "./processTable.js";
 import { DAEMON_STOP_SIGKILL_MS } from "./shutdownBudget.js";
-import { osUserName } from "./osUser.js";
+import { osUserName } from "./agentEnv.js";
 
 export function daemonUnitFor(units: { name: string; content: string }[], user: string): string | null {
   let template: string | null = null;

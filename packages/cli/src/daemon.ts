@@ -304,7 +304,7 @@ import { TokenDecryptError } from "./tokenEncryption.js";
 import { bearerFromStored, secretFromStored } from "./bearerToken.js";
 import { knownValueNames, refreshKnownVault, startKnownValueRedaction, trackKnownValueCwd } from "./knownValueRedaction.js";
 import { VAULT_REFRESH_PATH, vaultRedactionSource } from "./secrets/redactionSource.js";
-import { AGENT_ENV_SCRUB, AGENT_SCRUBBED_ENV_VARS, CLOUD_ENV_VAR, agentEnvScrub, LAUNCH_TOKEN_VAR, ensureClaudeSettingsPersistence, launchTokenEnv, scrubAgentEnv } from "./agentEnv.js";
+import { AGENT_ENV_SCRUB, CLOUD_ENV_VAR, agentEnvScrub, LAUNCH_TOKEN_VAR, ensureClaudeSettingsPersistence, launchTokenEnv, scrubAgentEnv, nameUser, cleanTmuxGlobalEnv } from "./agentEnv.js";
 import { handStartedAt, launchTokenLedger } from "./launchToken.js";
 import { waitForHandHost } from "./handHostGrace.js";
 export { AGENT_ENV_SCRUB, AGENT_SCRUBBED_ENV_VARS } from "./agentEnv.js";
@@ -500,7 +500,6 @@ import { classifyTranscriptTail, classifyTranscriptTailFor, isInterruptControlMe
 import { DAEMON_LAUNCHD_LABEL, isManagedByLaunchd, isManagedByLaunchdAsync, readLaunchdDaemonJob, readLaunchdDaemonJobAsync } from "./launchdDaemonJob.js";
 export { parseLaunchdPrintPid } from "./launchdDaemonJob.js";
 import { ensureKeepSessionsDropIn, findSystemDaemonUnit, supervisedBySystemdUnit } from "./systemdDaemonUnit.js";
-import { osUserName } from "./osUser.js";
 import { teamHostHeartbeat } from "./hosts/teamMarker.js";
 import { ensureMemberGit } from "./hosts/memberGit.js";
 import { type Config, getAgentArgs, isCloudMirrorEnabled, isOpencodeServerEnabled, opencodeServerPort } from "./config/types.js";
@@ -565,8 +564,8 @@ const execAsync = (cmd: string, opts?: any): Promise<{ stdout: string; stderr: s
 };
 
 
-// Drop inherited Claude session markers before SAFE_ENV is captured (see agentEnv.ts).
-scrubAgentEnv(process.env);
+// Drop inherited Claude session markers, and fill a missing USER, before SAFE_ENV is captured (see agentEnv.ts).
+nameUser(scrubAgentEnv(process.env));
 
 const SAFE_ENV = { ...process.env, PATH: ENRICHED_PATH };
 // Sessions the daemon creates are its own, never the work of the agent whose
@@ -25640,10 +25639,7 @@ function assertClaudePersistencePin(): void {
 // new pane before our `env -u` prefix runs (see agentEnv.ts). Clearing them
 // there is idempotent and protects panes people open by hand too.
 function scrubTmuxGlobalEnv(): void {
-  if (!hasTmux()) return;
-  for (const v of AGENT_SCRUBBED_ENV_VARS) {
-    try { tmuxExecSync(["set-environment", "-gu", v], { timeout: 3000 }); } catch {}
-  }
+  if (hasTmux()) cleanTmuxGlobalEnv((args) => tmuxExecSync(args, { timeout: 3000 }));
 }
 
 interface ResolvedLiveSession {
@@ -31199,9 +31195,6 @@ async function main(): Promise<void> {
   // On the host, every git/ssh the daemon itself runs (the gitPlane sweep, WIP snapshot pushes) looks for the laptop's forwarded
   // agent at the path the bridge links (cloud/agentBridge.ts). A dangling path is ignored by ssh, which falls through to the ssh config block's IdentityFile.
   if (isRemoteDevice() && !process.env.SSH_AUTH_SOCK) process.env.SSH_AUTH_SOCK = HOST_AGENT_SOCK;
-
-  // Cron starts a process with no USER, and every session this daemon starts would inherit the gap.
-  if (!process.env.USER && process.platform !== "win32") process.env.USER = osUserName();
 
   if (!acquireLock()) {
     const existingPid = fs.readFileSync(PID_FILE, "utf-8").trim();
