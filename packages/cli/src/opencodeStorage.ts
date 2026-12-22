@@ -190,17 +190,38 @@ export function opencodeCountKey(dbPath: string, sessionId: string): string {
   return `${dbPath}\0${sessionId}`;
 }
 
-const countSources = new Map<string, string>();
+// A synced count says how many messages of a list went out, and nothing else. The list it counts can change under it:
+// the 2.x import drops what the transcript does not show, a session continued in 1.x after an import (or back in 2.x)
+// is read from the other table set, and OpenCode's own undo shortens it. So the pass also remembers WHICH messages the
+// count covers, the newest few by uuid, and the position of the newest one.
+const COVER_TAIL = 32;
+const covers = new Map<string, { uuids: string[]; index: number }>();
 
-/** True when a session's messages now come from another table set than the last read's (an upgrade moved it from the
- *  1.x tables to the 2.x ones). A synced count counts messages of one list, and the two sets do not hold the same
- *  list (the 2.x import drops what the transcript does not show), so a count taken from the old list would skip
- *  messages of the new one: the caller starts the session over, and its uuid upserts make that safe. */
-export function opencodeCountSourceMoved(countKey: string, source: string | undefined): boolean {
-  if (!source) return false;
-  const before = countSources.get(countKey);
-  countSources.set(countKey, source);
-  return before !== undefined && before !== source;
+/** Record that `count` messages of this list went out, and return `count`. A count past the list (a fork's baseline
+ *  is one past its copied history, so the boundary message is not sent again) covers the whole list. */
+export function opencodeCountCovers(countKey: string, messages: readonly { uuid?: string }[], count: number): number {
+  const end = Math.min(count, messages.length);
+  const uuids = messages.slice(Math.max(0, end - COVER_TAIL), end).flatMap((message) => (message.uuid ? [message.uuid] : []));
+  if (uuids.length === 0 || messages[end - 1]?.uuid !== uuids[uuids.length - 1]) covers.delete(countKey);
+  else covers.set(countKey, { uuids, index: end - 1 });
+  return count;
+}
+
+/** The count to use for this read of the list. While the newest message the count covers is still where it was, the
+ *  count stands: the common case, and all a session never read before (or read before a restart, which forgets
+ *  both) has to check. When it moved or went, continue after the newest covered message the list still holds, with
+ *  the same distance between count and message as before. Nothing of it left: 0, the whole session again, which uuid
+ *  upserts make safe. Messages that only the old list held stay where they were synced and are never sent again. */
+export function opencodeCountFor(countKey: string, messages: readonly { uuid?: string }[], count: number): number {
+  const known = covers.get(countKey);
+  if (!known || count === 0 || messages[known.index]?.uuid === known.uuids[known.uuids.length - 1]) return count;
+  const at = new Map(messages.flatMap((message, index) => (message.uuid ? [[message.uuid, index] as const] : [])));
+  for (let i = known.uuids.length - 1; i >= 0; i--) {
+    const found = at.get(known.uuids[i]);
+    if (found !== undefined) return found + 1 + (count - known.index - 1);
+  }
+  covers.delete(countKey);
+  return 0;
 }
 
 /** True when a started launch ran under the profile whose store `storeProfile` names (null: the machine's own

@@ -222,7 +222,7 @@ import {
   OpencodeStorageWatcher,
   opencodeDbPath, opencodeCountKey, opencodeStoreProfileId, launchedInOpencodeStore, setOpencodeStoreHost,
   assembleOpencodeSession,
-  sessionExistsInOpencodeDb, sessionMissingFromOpencodeDb, opencodeCountSourceMoved, opencodeBeatFields,
+  sessionExistsInOpencodeDb, sessionMissingFromOpencodeDb, opencodeCountCovers, opencodeCountFor, opencodeBeatFields,
   resolveOpencodeSessionCwd,
 } from "./opencodeStorage.js";
 import { OpencodeServer } from "./opencodeServer.js";
@@ -14401,9 +14401,9 @@ export async function ensureOpencodeServer(config: Config | null | undefined): P
 export function seedOpencodeForkSyncBaseline(forkSessionId: string): number {
   try {
     const assembled = assembleOpencodeSession(forkSessionId);
-    const count = assembled ? parseTranscriptFor("opencode", assembled).length : 0;
-    const baseline = count + 1;
-    opencodeSyncedCounts.set(opencodeCountKey(opencodeDbPath(forkSessionId), forkSessionId), baseline);
+    const copied = assembled ? parseTranscriptFor("opencode", assembled) : [], key = opencodeCountKey(opencodeDbPath(forkSessionId), forkSessionId);
+    const baseline = copied.length + 1;
+    opencodeSyncedCounts.set(key, opencodeCountCovers(key, copied, baseline));
     return baseline;
   } catch {
     /* leave unseeded — worst case the watcher re-forwards copies, never data loss */
@@ -14456,7 +14456,8 @@ async function processOpencodeSessionPass(
       await pruneAcceptedTranscript(db,sessionId);
       return;
     }
-    if (transcriptCountReplaced(ingest,opencodeSyncedCounts.get(countKey) ?? 0) || opencodeCountSourceMoved(countKey, ingest.metadata.storeSource)) opencodeSyncedCounts.delete(countKey);
+    if (transcriptCountReplaced(ingest,opencodeSyncedCounts.get(countKey) ?? 0)) opencodeSyncedCounts.delete(countKey);
+    else if (opencodeSyncedCounts.has(countKey)) opencodeSyncedCounts.set(countKey, opencodeCountFor(countKey, ingest.messages, opencodeSyncedCounts.get(countKey) ?? 0));
     const allMessages = ingest.messages;
     if (allMessages.length === 0) return;
     const cwd = ingest.metadata.cwd;
@@ -14565,7 +14566,7 @@ async function processOpencodeSessionPass(
       }
     }
     await commitTranscriptIngest(ingest,sessionId,conversationId,conversationCache,() => {
-      opencodeSyncedCounts.set(countKey, committedCount);
+      opencodeSyncedCounts.set(countKey, opencodeCountCovers(countKey, allMessages, committedCount));
     }, [sessionId], undefined, toSync);
     if (committedCount < allMessages.length) transcriptRetries.add(sessionId);
 
