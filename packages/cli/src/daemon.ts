@@ -47,6 +47,7 @@ import { Database } from "bun:sqlite";
 import { childErrorDetail, execSync, execFileSync, exec, execFileAsync as _execFileAsync, refuseKeychainCallsWhileLocked, spawn, spawnSync, whichBin } from "./proc.js";
 import { isProcessRunning, readPidFile, releasePidFileIfOwned, tryAcquirePidFileLock } from "./pidFileLock.js";
 export { releasePidFileIfOwned, tryAcquirePidFileLock };
+import { countingSemaphore } from "./semaphore.js";
 import { setSlowSyncSink, timeSyncFs } from "./slowSync.js";
 import { raiseThreadToInteractiveQos } from "./threadQos.js";
 import { poolFile } from "./sim/pool.js";
