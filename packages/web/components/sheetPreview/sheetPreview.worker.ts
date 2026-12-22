@@ -10,10 +10,19 @@ export type SheetPreviewResponse =
   | { id: number; ok: true; data: SheetPreviewData }
   | { id: number; ok: false; failure: SheetPreviewFailure };
 
+const send = (message: SheetPreviewResponse) => (self as unknown as Worker).postMessage(message);
+
 self.onmessage = (event: MessageEvent<SheetPreviewRequest>) => {
   const { id, bytes, name } = event.data;
   parseSheetPreview(bytes, name).then(
-    (data) => (self as unknown as Worker).postMessage({ id, ok: true, data } satisfies SheetPreviewResponse),
-    (e) => (self as unknown as Worker).postMessage({ id, ok: false, failure: failureOf(e) } satisfies SheetPreviewResponse),
+    (data) => {
+      // A result the browser cannot copy out (too big, however it got that way) is a failure to read, not a hang.
+      try {
+        send({ id, ok: true, data });
+      } catch {
+        send({ id, ok: false, failure: failureOf(new Error("unsendable")) });
+      }
+    },
+    (e) => send({ id, ok: false, failure: failureOf(e) }),
   );
 };

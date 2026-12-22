@@ -4,7 +4,7 @@
 // length cannot fill memory, and a parse that outlives its budget is ended.
 import { useState } from "react";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
-import { SHEET_PREVIEW_MAX_FILE_BYTES, SHEET_PREVIEW_PARSE_TIMEOUT_MS } from "./limits";
+import { SHEET_PREVIEW_MAX_FILE_BYTES, SHEET_PREVIEW_PARSE_TIMEOUT_MS, SHEET_PREVIEW_STALL_MS } from "./limits";
 import type { SheetPreviewData, SheetPreviewFailure } from "./parse";
 import type { SheetPreviewRequest, SheetPreviewResponse } from "./sheetPreview.worker";
 
@@ -15,8 +15,8 @@ export type SheetPreviewState =
 
 const tooLarge = (): SheetPreviewFailure => ({ message: "Too large to preview", code: "too-large" });
 
-/** The body of a response, read up to the cap; null when it is longer than that. */
-async function readCapped(response: Response, max: number): Promise<Uint8Array | null> {
+/** The body of a response, read up to the cap; null when it is longer than that. `onChunk` hears of every piece that arrives. */
+async function readCapped(response: Response, max: number, onChunk?: () => void): Promise<Uint8Array | null> {
   const declared = Number(response.headers.get("content-length"));
   if (Number.isFinite(declared) && declared > max) return null;
   const reader = response.body?.getReader();
@@ -29,6 +29,7 @@ async function readCapped(response: Response, max: number): Promise<Uint8Array |
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
+    onChunk?.();
     total += value.length;
     if (total > max) {
       void reader.cancel().catch(() => {});
@@ -60,8 +61,15 @@ function parseOffThread(bytes: Uint8Array, name: string, onDone: (r: SheetPrevie
     return () => { live = false; };
   }
   const worker = new Worker(new URL("./sheetPreview.worker.ts", import.meta.url), { type: "module" });
-  worker.onmessage = (e: MessageEvent<SheetPreviewResponse>) => onDone(e.data);
-  worker.onerror = () => onDone({ id: 0, ok: false, failure: { message: "This file couldn't be read", code: "invalid" } });
+  // A worker has one job: once it answers it is done, and its memory goes with it.
+  worker.onmessage = (e: MessageEvent<SheetPreviewResponse>) => {
+    worker.terminate();
+    onDone(e.data);
+  };
+  worker.onerror = () => {
+    worker.terminate();
+    onDone({ id: 0, ok: false, failure: { message: "This file couldn't be read", code: "invalid" } });
+  };
   worker.postMessage({ id: 0, bytes, name } satisfies SheetPreviewRequest, [bytes.buffer]);
   return () => worker.terminate();
 }
@@ -86,17 +94,26 @@ export function useSheetPreview(url: string | null, name: string, size?: number,
     const abort = new AbortController();
     let stopParse: (() => void) | null = null;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    /** Ends a download that has stopped sending: a stalled server must not leave "Loading" up forever. */
+    let stall: ReturnType<typeof setTimeout> | undefined;
+    const poke = () => {
+      clearTimeout(stall);
+      stall = setTimeout(() => abort.abort(), SHEET_PREVIEW_STALL_MS);
+    };
     let live = true;
     const settle = (next: SheetPreviewState) => {
       if (!live) return;
       clearTimeout(timer);
+      clearTimeout(stall);
       setState(next);
     };
     (async () => {
       try {
+        poke();
         const response = await fetch(url, { signal: abort.signal, credentials: "omit" });
         if (!response.ok) return settle({ status: "failed", failure: { message: "This file couldn't be read", code: "invalid" } });
-        const bytes = await readCapped(response, SHEET_PREVIEW_MAX_FILE_BYTES);
+        const bytes = await readCapped(response, SHEET_PREVIEW_MAX_FILE_BYTES, poke);
+        clearTimeout(stall);
         if (!bytes) return settle({ status: "failed", failure: tooLarge() });
         timer = setTimeout(() => {
           stopParse?.();
@@ -111,6 +128,7 @@ export function useSheetPreview(url: string | null, name: string, size?: number,
       live = false;
       abort.abort();
       clearTimeout(timer);
+      clearTimeout(stall);
       stopParse?.();
     };
   }, [url, name, size, attempt]);
