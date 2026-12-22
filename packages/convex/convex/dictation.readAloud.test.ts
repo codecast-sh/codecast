@@ -46,6 +46,14 @@ const CODE_CLOSER_ROWS = [
   "Close with `</think>` then run `curl -H 'X-Trace: ZEBRA1234' https://api.example.com/v1/things -d '{\"a\":1}'` now.",
   `${FENCE}\n[/THINK]\n${FENCE}\n\nThen run it.\n\n${FENCE}sh\nexport DB_PASSWORD=ZEBRA\n${FENCE}`,
 ];
+// Where code starts is decided by one walk over the lines: a closer in a box, on a table row, glued to a closing fence, after an odd backtick, or inside a span with other words. What is said, and never ZEBRA.
+const WALK_ROWS: Array<[text: string, says: string]> = [
+  [`Done.\n\n\`★ Insight ─────────\`\n- The guard works like this:\n${FENCE}ts\nconst a = 1;\n\nconst b = ZEBRA1;\n${FENCE}\n\`─────────\`\n\nAll tests pass.`, "Done. All tests pass."],
+  ["ZEBRA1 is the reasoning.\n\n★ Insight ─────\nWe should stop.</think>\n─────\n\nThe answer is four.", "The start of this reply was not read. The answer is four."],
+  [`Plan ZEBRA1.\n${FENCE}sh\nls\n${FENCE}</think>\n\nRun this:\n\n${FENCE}sh\nrun ZEBRA2\n${FENCE}\n\nDone.`, "The start of this reply was not read. Run this: Done."],
+  ["ZEBRA1 calls `foo\nbar` first.</think>Use `baz` here.", "The start of this reply was not read. Use baz here."],
+  ["Use `cat </think>` then `run ZEBRA1` now.", "The start of this reply was not read."],
+];
 const MACHINE_OPEN = `Checking now.\n<tool_result>${"SECRET-OUTPUT ".repeat(50)}`;
 
 beforeEach(() => {
@@ -109,6 +117,7 @@ async function setup(opts: { mode?: "on"; regulated?: boolean } = {}) {
       fenced: await Promise.all(FENCED_ROWS.map((row) => msg(mine, row))),
       leftover: await Promise.all(LEFTOVER_ROWS.map((row) => msg(mine, row))),
       codeCloser: await Promise.all(CODE_CLOSER_ROWS.map((row) => msg(mine, row))),
+      walk: await Promise.all(WALK_ROWS.map(([row]) => msg(mine, row))),
     };
   });
   return { t, ids, as: (id: string) => t.withIdentity({ subject: `${id}|session` }) };
@@ -229,6 +238,17 @@ describe("speakMessage", () => {
       expect(posted[0]!.body.input).not.toContain("start of this reply");
     }
     expect(posted[0]!.body.input).toBe("Then run it.");
+  });
+
+  test("where code starts is decided by one walk: a closer in a box, a table row, a closing fence or a span sends no ZEBRA", async () => {
+    const { ids, as } = await setup({ mode: "on" });
+    for (const [i, id] of ids.walk.entries()) {
+      posted = [];
+      expect(await as(ids.ann).action(api.dictation.speakMessage, { message_id: id, chunk: 0 })).toMatchObject({ ok: true });
+      expect(JSON.stringify(posted)).not.toContain("ZEBRA");
+      expect(JSON.stringify(posted)).not.toContain("\u0004");
+      expect(posted[0]!.body.input).toBe(WALK_ROWS[i]![1]);
+    }
   });
 
   test("code is never sent", async () => {
