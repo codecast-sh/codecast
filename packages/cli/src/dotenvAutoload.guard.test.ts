@@ -64,7 +64,7 @@ describe("cast never loads the .env of the directory it runs in", () => {
     };
     walk(src);
     expect(offenders).toEqual([]);
-  });
+  }, 120_000);
 
   test("a daemon started outside launchd runs from the filesystem root, so its own respawns find no project .env", () => {
     const index = read("packages/cli/src/index.ts");

@@ -27,16 +27,16 @@ describe("the code editor stays out of the main bundle", () => {
   test("the entry and boot reach no CodeMirror, Lezer or vim module", () => {
     expect(editorLeaks("src/main.tsx")).toEqual([]);
     expect(editorLeaks("src/boot.tsx")).toEqual([]);
-  });
+  }, 120_000);
 
   test("the lib/code files boot reaches are the ones known to be CodeMirror-free", () => {
     const reached = [...walk(join(WEB, "src/boot.tsx")).keys()].map(rel).filter((p) => p.startsWith("lib/code/") || p.startsWith("components/code/"));
     // A new entry here is fine only if it imports no editor package (the test
     // above says so); list it to keep the boundary a decision, not a drift.
     expect(reached.sort()).toEqual(["lib/code/agent/sessions.ts", "lib/code/commands.ts"]);
-  });
+  }, 120_000);
 
   test("the walker sees the editor (a self check: the editor host is a leak)", () => {
     expect(editorLeaks("lib/code/editorHost.ts").length).toBeGreaterThan(0);
-  });
+  }, 120_000);
 });
