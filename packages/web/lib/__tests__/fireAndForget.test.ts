@@ -8,6 +8,8 @@ import { useInboxStore } from "../../store/inboxStore";
 import { startFireAndForgetFrom } from "../fireAndForget";
 
 const STUB = "stubfaf1";
+// The real create paints the session's own row before it answers, which is where the Temporary intent is stamped.
+const paintStub = (id: string) => useInboxStore.setState((s: any) => ({ sessions: { ...s.sessions, [id]: { ...s.sessions[id], _id: id, session_id: id } } }) as any);
 const real = { createSession: useInboxStore.getState().createSession, markTemporary: useInboxStore.getState().markTemporary, openCompose: useInboxStore.getState().openCompose };
 
 function stub(fields: Record<string, unknown> = {}) {
@@ -55,7 +57,7 @@ describe("Ship it", () => {
     const calls: any[] = [];
     const marked: string[] = [];
     const created = "k17shippedtemporaryconversation0";
-    useInboxStore.setState({ createSession: async (opts: any) => { calls.push(opts); return created; }, markTemporary: async (id: string) => { marked.push(id); } } as any);
+    useInboxStore.setState({ createSession: async (opts: any) => { calls.push(opts); paintStub(opts.session_id); return created; }, markTemporary: async (id: string) => { marked.push(id); } } as any);
     await startFireAndForgetFrom(STUB, "tidy the imports");
     await new Promise((r) => setTimeout(r, 0));
     expect(calls[0]).toMatchObject({ private: true, fire_and_forget: true });

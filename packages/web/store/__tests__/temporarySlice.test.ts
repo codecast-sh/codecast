@@ -13,7 +13,7 @@ const ID = "k17temporaryconversationid000000";
 const row = (over: Partial<TemporaryRow> = {}): TemporaryRow => ({ _id: ID, conversation_id: ID, phase: "active", created_at: 1000, ...over });
 const st = () => useInboxStore.getState();
 const tick = () => new Promise((r) => setTimeout(r, 0));
-const intent = () => ({ stampPostCreateTemporary: () => {}, clearPostCreateTemporary: () => {} });
+const intent = () => ({ stampPostCreateTemporary: () => {}, clearPostCreateTemporary: () => {}, hasPostCreateTemporary: () => true });
 const later = async () => { for (let i = 0; i < 12; i++) await tick(); };
 const open = (id: string | null) => { declareViewNav("gesture"); useInboxStore.setState({ currentSessionId: id } as any); };
 
@@ -353,5 +353,90 @@ describe("the Temporary intent on a session row", () => {
     st().syncTable("sessions", [{ _id: ID, session_id: ID, title: "One-off question", updated_at: 5 }] as any);
     expect((st().sessions[ID] as any).title).toBe("One-off question");
     expect((st().sessions[ID] as any)._postCreateTemporary).toBe(true);
+  });
+});
+
+// An intent that outlives the person's choice would delete a session they asked to keep: the marks sit on the session's row in both
+// lists (the create stamps both), so a choice that clears one list leaves the other to a re-issued create or a reload.
+describe("a Temporary intent the person turned off", () => {
+  const STUB = "offstub1";
+  const owner = {};
+  let calls: Array<{ action: string; args: any[] }>;
+  const real = { createSession: st().createSession };
+  const seedStub = (fields: Record<string, unknown> = {}, agent = "claude_code") =>
+    useInboxStore.setState({
+      temporarySessions: {}, pending: {},
+      sessions: { [STUB]: { _id: STUB, session_id: STUB, agent_type: agent, ...fields } },
+      conversations: { [STUB]: { _id: STUB, session_id: STUB, agent_type: agent, ...Object.fromEntries(Object.entries(fields).filter(([k]) => k !== "_temporary")) } },
+    } as any);
+  const marks = () => calls.filter((c) => c.action === "markTemporary");
+  const marksOn = (id: string) => [(st().sessions[id] as any), (st().conversations[id] as any)].map((r) => r && { t: r._temporary, p: r._postCreateTemporary });
+  beforeEach(() => {
+    calls = [];
+    st()._setDispatch(async (action: string, args: any[]) => { calls.push({ action, args }); return null; }, { owner });
+  });
+  afterEach(() => { st()._clearDispatch(owner); useInboxStore.setState(real as any); setTemporaryMarkFailureReporter(() => {}); });
+
+  it("clears the create's mark on both lists, so the session the stub becomes is never marked", async () => {
+    seedStub({ _temporary: true });
+    await expect(markWhenCreated(st(), STUB, Promise.reject(new Error("parked")))).rejects.toThrow("parked");
+    await later();
+    expect(marksOn(STUB)).toEqual([{ t: true, p: true }, { t: undefined, p: true }]);
+    st().setStubTemporary(STUB, false);
+    expect(marksOn(STUB)).toEqual([{ t: undefined, p: undefined }, { t: undefined, p: undefined }]);
+    st().resolveSessionId(STUB, ID);
+    st().resumePostCreateSessionIntents();
+    await later();
+    expect(marks()).toEqual([]);
+    expect(st().temporarySessions[ID]).toBeUndefined();
+  });
+
+  it("a create re-issued after the switch went off is an ordinary one: not private, not marked", async () => {
+    const created: any[] = [];
+    seedStub({ _temporary: true });
+    await expect(markWhenCreated(st(), STUB, Promise.reject(new Error("parked")))).rejects.toThrow();
+    st().setStubTemporary(STUB, false);
+    useInboxStore.setState({ createSession: async (o: any) => { created.push(o); return ID; } } as any);
+    await st().createSessionFromStub(STUB);
+    await later();
+    expect(created[0].private).toBeUndefined();
+    expect(marks()).toEqual([]);
+  });
+
+  it("the hosted assistant's create drops the intent on both lists, so the session it becomes is never marked", async () => {
+    seedStub({ _temporary: true, _postCreateTemporary: true }, "codecast");
+    const created: any[] = [];
+    useInboxStore.setState({ createSession: async (o: any) => { created.push(o); return ID; } } as any);
+    await st().createSessionFromStub(STUB);
+    expect(created).toHaveLength(1);
+    expect(marksOn(STUB)).toEqual([{ t: undefined, p: undefined }, { t: undefined, p: undefined }]);
+    st().resolveSessionId(STUB, ID);
+    st().resumePostCreateSessionIntents();
+    await later();
+    expect(marks()).toEqual([]);
+  });
+
+  it("a create that answers after the switch went off marks nothing", async () => {
+    seedStub({ _temporary: true });
+    let answer!: (id: string) => void;
+    const marked = markWhenCreated(st(), STUB, new Promise<string>((r) => { answer = r; }));
+    st().setStubTemporary(STUB, false);
+    answer(ID);
+    await marked;
+    await later();
+    expect(marks()).toEqual([]);
+  });
+
+  it("a mark whose intent another path already spent is not sent a second time", async () => {
+    seedStub({ _temporary: true });
+    let answer!: (id: string) => void;
+    const marked = markWhenCreated(st(), STUB, new Promise<string>((r) => { answer = r; }));
+    st().resolveSessionId(STUB, ID);
+    await later();
+    expect(marks()).toHaveLength(1);
+    answer(ID);
+    await marked;
+    await later();
+    expect(marks()).toHaveLength(1);
   });
 });

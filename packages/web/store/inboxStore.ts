@@ -12979,7 +12979,8 @@ const inboxStoreConfig = (set: any, get: any) => ({
     const cur = (s.sessions[stubId] || s.conversations[stubId]) as any;
     const agentType = cur?.agent_type || fallback?.agentType || defaultAgentType(s);
     if (isHostedAgentType(agentType)) {
-      // The composer offers no Temporary switch for the hosted assistant, so a flag left on the stub by an earlier agent is not honored.
+      // The composer offers no Temporary switch for the hosted assistant, so the intent an earlier agent left on the stub (on both rows) is dropped, not honored.
+      s.setStubTemporary(stubId, false);
       return s.createSession({
         agent_type: agentType,
         session_id: stubId,
@@ -16799,7 +16800,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   // Settings › Voice and Settings › Phone (voiceSettingsSlice, phoneSettingsSlice).
   ...createVoiceSettingsSlice(),
   ...createPhoneSettingsSlice(),
-  ...createTemporarySlice({ leaveSelection: (draft, id) => { const next = sessionPastRemoved(draft, [id]); if (next !== undefined) advanceSelection(draft, next); } }),
+  ...createTemporarySlice({ read: () => get(), leaveSelection: (draft, id) => { const next = sessionPastRemoved(draft, [id]); if (next !== undefined) advanceSelection(draft, next); } }),
 
   // =====================
   // SELECTORS

@@ -37,6 +37,9 @@ export type TemporarySliceActions = {
   /** The Temporary switch's intent on a new session's own row, kept until its create has a real id and the mark has been sent. */
   stampPostCreateTemporary: (id: string) => void;
   clearPostCreateTemporary: (id: string) => void;
+  /** Whether any of these rows still carries the intent to be marked, read from the store as it is now (the store a caller holds is a
+   *  snapshot from before its create, which a toggle since then has outdated). */
+  hasPostCreateTemporary: (ids: string[]) => boolean;
   /** Dismiss the one-line notice of a session that turned ordinary by itself. */
   dismissTemporaryNotice: (id: string) => Promise<unknown>;
   /** How long a temporary session may sit idle before it expires. */
@@ -44,6 +47,16 @@ export type TemporarySliceActions = {
 };
 
 type Draft = TemporarySliceState & { sessions: Record<string, any>; conversations: Record<string, any>; pending: Record<string, unknown> };
+
+/** The Temporary switch's intent off a new session's rows: the composer's switch (`_temporary`) and the create's own mark
+ *  (`_postCreateTemporary`), on the row of each list, so a create re-issued from the stub or a reload never marks it. */
+export function dropTemporaryIntent(d: { sessions: Record<string, any>; conversations: Record<string, any> }, id: string) {
+  for (const table of [d.sessions, d.conversations]) {
+    if (!table[id]) continue;
+    delete table[id]._temporary;
+    delete table[id]._postCreateTemporary;
+  }
+}
 
 /** The conversation's own hiding (temporary_expired_at) on the rows the lists read, so a Keep or a Delete now moves the lists at once. */
 function setHidden(d: Draft, id: string, at: number | null) {
@@ -69,9 +82,11 @@ export function isTemporaryStub(row: { _temporary?: boolean; _postCreateTemporar
 const marking = new Set<string>();
 
 /** Mark a session whose create has landed, once however many paths arrive at its real id (the create's own answer, the rekey, a reload).
- *  The intent on its row is spent either way: a refusal is told to the person, and a parked mark rides the outbox on its own. */
-export async function markPostCreate(store: Pick<TemporarySliceActions, "markTemporary" | "clearPostCreateTemporary">, id: string): Promise<void> {
-  if (!isConvexId(id) || marking.has(id)) return;
+ *  Only while the intent is still on the session's rows (`from` names the stub's too, since a switch turned off before the rekey clears
+ *  it there): a session whose person turned Temporary off, or one an earlier path already marked, is left as it is. The intent is spent
+ *  either way: a refusal is told to the person, and a parked mark rides the outbox on its own. */
+export async function markPostCreate(store: Pick<TemporarySliceActions, "markTemporary" | "clearPostCreateTemporary" | "hasPostCreateTemporary">, id: string, from: string[] = []): Promise<void> {
+  if (!isConvexId(id) || marking.has(id) || !store.hasPostCreateTemporary([id, ...from])) return;
   marking.add(id);
   try {
     await store.markTemporary(id);
@@ -84,7 +99,7 @@ export async function markPostCreate(store: Pick<TemporarySliceActions, "markTem
 }
 
 /** The intent still on a session's row once its real id is known (a create that was parked in the outbox, or a reload in between). */
-export function resumePostCreateTemporary(store: Pick<TemporarySliceActions, "markTemporary" | "clearPostCreateTemporary"> & { sessions: Record<string, any>; conversations: Record<string, any> }, id: string): void {
+export function resumePostCreateTemporary(store: Pick<TemporarySliceActions, "markTemporary" | "clearPostCreateTemporary" | "hasPostCreateTemporary"> & { sessions: Record<string, any>; conversations: Record<string, any> }, id: string): void {
   if (!isConvexId(id)) return;
   if (store.sessions[id]?._postCreateTemporary || store.conversations[id]?._postCreateTemporary) void markPostCreate(store, id);
 }
@@ -92,19 +107,19 @@ export function resumePostCreateTemporary(store: Pick<TemporarySliceActions, "ma
 /** A new-session stub whose Temporary switch is on: the intent goes on the session's own row, which carries it through the rekey and a
  *  reload, and once its create has a real conversation id the session is marked temporary (it was created private, so the mark holds).
  *  `created` is returned unchanged. */
-export function startedTemporary<T>(store: Pick<TemporarySliceActions, "markTemporary" | "stampPostCreateTemporary" | "clearPostCreateTemporary">, stub: { _temporary?: boolean; _postCreateTemporary?: boolean } | undefined, sessionId: string, created: Promise<T>): Promise<T> {
+export function startedTemporary<T>(store: Pick<TemporarySliceActions, "markTemporary" | "stampPostCreateTemporary" | "clearPostCreateTemporary" | "hasPostCreateTemporary">, stub: { _temporary?: boolean; _postCreateTemporary?: boolean } | undefined, sessionId: string, created: Promise<T>): Promise<T> {
   return isTemporaryStub(stub) ? markWhenCreated(store, sessionId, created) : created;
 }
 
 /** The same for a caller that holds the create's promise itself (the phone's sheet). A create that is parked in the outbox rejects
  *  here, and the mark then waits on the row's intent for the real id (resumePostCreateTemporary). */
-export function markWhenCreated<T>(store: Pick<TemporarySliceActions, "markTemporary" | "stampPostCreateTemporary" | "clearPostCreateTemporary">, sessionId: string, created: Promise<T>): Promise<T> {
+export function markWhenCreated<T>(store: Pick<TemporarySliceActions, "markTemporary" | "stampPostCreateTemporary" | "clearPostCreateTemporary" | "hasPostCreateTemporary">, sessionId: string, created: Promise<T>): Promise<T> {
   store.stampPostCreateTemporary(sessionId);
-  void created.then((id) => (typeof id === "string" ? markPostCreate(store, id) : undefined), () => undefined);
+  void created.then((id) => (typeof id === "string" ? markPostCreate(store, id, [sessionId]) : undefined), () => undefined);
   return created;
 }
 
-export function createTemporarySlice(deps: { leaveSelection: (draft: any, id: string) => void }): TemporarySliceActions {
+export function createTemporarySlice(deps: { leaveSelection: (draft: any, id: string) => void; read: () => { sessions: Record<string, any>; conversations: Record<string, any> } }): TemporarySliceActions {
   return {
     markTemporary: asyncAction(function (this: Draft, id: string) {
       if (this.temporarySessions[id]) return;
@@ -145,6 +160,10 @@ export function createTemporarySlice(deps: { leaveSelection: (draft: any, id: st
     clearPostCreateTemporary: sync(function (this: Draft, id: string) {
       for (const table of [this.sessions, this.conversations]) if (table[id]?._postCreateTemporary) delete table[id]._postCreateTemporary;
     }) as unknown as TemporarySliceActions["clearPostCreateTemporary"],
+    hasPostCreateTemporary: (ids: string[]) => {
+      const now = deps.read();
+      return ids.some((id) => !!(now.sessions[id]?._postCreateTemporary || now.conversations[id]?._postCreateTemporary));
+    },
     dismissTemporaryNotice: asyncAction(function (this: Draft, id: string) {
       delete this.temporarySessions[id];
     }) as unknown as TemporarySliceActions["dismissTemporaryNotice"],
