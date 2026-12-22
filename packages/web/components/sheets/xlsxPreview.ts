@@ -6,7 +6,7 @@
 // is used, the workbook as a whole has a budget of cells and characters, and
 // only links to http(s) and mailto addresses are kept.
 import { formatValue, parseRectA1, type CellStyle, type ImpliedFormat } from "@codecast/shared/artifacts/sheets";
-import { attr, cellsOf, openWorkbook, readFrozen, readWidths, textOf, unescape, type CellKind, type Styles, type ZipLimits } from "./importFile";
+import { attr, cellsOf, LIMIT, openWorkbook, readFrozen, readWidths, textOf, unescape, unescapeUpTo, type CellKind, type Styles, type ZipLimits } from "./importFile";
 
 /** What a preview keeps. Past a cap the rest is counted, not kept. */
 export type PreviewLimits = {
@@ -62,10 +62,10 @@ export function previewText(type: string | undefined, v: string | undefined, bod
   if (type === "s") return shared[Number(v)] ?? "";
   if (type === "inlineStr") return textOf(body);
   if (type === "b") return v === "1" ? "TRUE" : "FALSE";
-  if (type === "str" || type === "e" || type === "d") return unescape(v ?? "");
+  if (type === "str" || type === "e" || type === "d") return unescapeUpTo(v ?? "", LIMIT.cellText);
   if (v === undefined || v === "") return "";
   const n = Number(v);
-  if (!Number.isFinite(n)) return unescape(v);
+  if (!Number.isFinite(n)) return unescapeUpTo(v, LIMIT.cellText);
   const kind = kinds.get(style);
   const look = kinds.looks?.get(style);
   let serial = n;
