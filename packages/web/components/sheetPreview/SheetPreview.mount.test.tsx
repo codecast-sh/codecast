@@ -13,10 +13,12 @@ let SheetPreviewGrid: typeof import("./SheetPreviewGrid").SheetPreviewGrid;
 let SheetPreview: typeof import("./SheetPreview").SheetPreview;
 let dom: import("jsdom").JSDOM;
 let data: SheetPreviewData = { tabs: [], omittedSheets: 0 };
+/** When set, the hook answers with this instead of a ready file. */
+let failed: import("./parse").SheetPreviewFailure | null = null;
 
 const analytics = await import("../../lib/analytics");
 mock.module("../../lib/analytics", () => ({ ...analytics, captureError: () => {} }));
-mock.module("./useSheetPreview", () => ({ useSheetPreview: () => ({ status: "ready", data }) }));
+mock.module("./useSheetPreview", () => ({ useSheetPreview: () => (failed ? { status: "failed", failure: failed } : { status: "ready", data }) }));
 
 beforeAll(async () => {
   const { JSDOM } = await import("jsdom");
@@ -205,4 +207,38 @@ test("the footer counts the columns the grid draws, against the columns the file
   data = { tabs: [tab({ totalCols: 3 })], omittedSheets: 0 };
   mount(<SheetPreview url="https://example.com/a.csv" name="a.csv" />);
   expect(document.body.textContent).not.toContain("columns");
+});
+
+test("the count of sheets not shown says one sheet and many sheets", () => {
+  const said = (omittedSheets: number) => {
+    data = { tabs: [tab()], omittedSheets };
+    mount(<SheetPreview url="https://example.com/a.xlsx" name="a.xlsx" />);
+    return document.body.textContent ?? "";
+  };
+  expect(said(1)).toContain("1 more sheet not shown");
+  expect(said(1)).not.toContain("1 more sheets");
+  expect(said(2)).toContain("2 more sheets not shown");
+  expect(said(1_200)).toContain("1200 more sheets not shown");
+});
+
+test("a parse that ran out of time says so, and a file that is too big says that", () => {
+  const text = (code: import("./parse").SheetPreviewFailure["code"]) => {
+    failed = { message: "x", code };
+    mount(<SheetPreview url="https://example.com/a.xlsx" name="a.xlsx" />);
+    failed = null;
+    return document.body.textContent ?? "";
+  };
+  expect(text("timeout")).toContain("Took too long to open");
+  expect(text("timeout")).not.toContain("Too large to preview");
+  expect(text("too-large")).toContain("Too large to preview");
+});
+
+test("a cut-off sheet carries the caller's way to the whole file beside what it says is missing", () => {
+  data = { tabs: [tab({ totalRows: 9_000 })], omittedSheets: 0 };
+  mount(<SheetPreview url="https://example.com/a.xlsx" name="a.xlsx" actions={<button id="whole">Download</button>} />);
+  expect(document.body.textContent).toContain("Showing 3 of 9,000 rows");
+  expect(document.getElementById("whole")).not.toBeNull();
+  data = { tabs: [tab()], omittedSheets: 0 };
+  mount(<SheetPreview url="https://example.com/a.xlsx" name="a.xlsx" actions={<button id="whole">Download</button>} />);
+  expect(document.getElementById("whole")).toBeNull();
 });
