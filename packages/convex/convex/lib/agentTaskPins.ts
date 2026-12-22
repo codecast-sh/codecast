@@ -2,7 +2,7 @@
 // CLI and the apps share, contracts/triggerAgent) and what a daemon too old to honor them is told. A pin is a choice
 // about who pays, so a run never starts on another account because a machine could not read it.
 import { isHostedAgentType } from "@codecast/shared/contracts";
-import { OLD_DAEMON_PIN_ERROR, type TriggerAgentChoice, type TriggerDefinitionLimits, runSummaryForOthers, triggerAgentRefusal, triggerClientOf, triggerNeedsNewDaemon } from "@codecast/shared/contracts/triggerAgent";
+import { OLD_DAEMON_PIN_ERROR, definitionGoneReason, type TriggerAgentChoice, type TriggerDefinitionLimits, runSummaryForOthers, triggerAgentRefusal, triggerClientOf, triggerNeedsNewDaemon } from "@codecast/shared/contracts/triggerAgent";
 import type { Doc, Id } from "../_generated/dataModel";
 import { heldKeysFor, workspaceKey } from "./access";
 import { type TaskCtx, parkedRunKept, patchTask, projectRunsInline, rewriterOf } from "./agentTaskRows";
@@ -95,8 +95,10 @@ export async function refusedForOldDaemon(ctx: TaskCtx, task: Doc<"agent_tasks">
   const { row, agent, definition } = view;
   const named = triggerClientOf(agent);
   const limited = triggerAgentRefusal({ agent_type: named === null ? "claude" : agent, storedAgent: task.agent_type, mode: task.mode, cc_account: row.cc_account, claude_profile: row.claude_profile, existing: true, definition });
-  if (!limited && !triggerNeedsNewDaemon({ ...row, agent_type: agent })) return false;
-  const summary = `Failed: ${OLD_DAEMON_PIN_ERROR}`;
+  const needsNew = !!limited || triggerNeedsNewDaemon({ ...row, agent_type: agent });
+  const gone = !needsNew && !!task.agent_definition && !definition; // an older daemon would run without it, and without the read-only mode it set
+  if (!needsNew && !gone) return false;
+  const summary = `Failed: ${gone ? definitionGoneReason(task.agent_definition!) : OLD_DAEMON_PIN_ERROR}`;
   if (task.last_run_summary !== summary || task.last_run_failed !== true) await patchTask(ctx, task, { last_run_summary: summary, last_run_failed: true });
   return true;
 }

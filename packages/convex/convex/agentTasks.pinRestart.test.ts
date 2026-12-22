@@ -27,6 +27,12 @@ describe("a restart of a pinned trigger run", () => {
     const gone = await pinWorld([{ session_id: "run", claude_profile: "claude-go", cc_pin_fixed: true }], { device: { claude_profiles: { ...claude_profiles, profiles: [] } } });
     await gone.as.mutation(api.conversations.switchSessionProject, { conversation_id: gone.ids.convs[0], project_path: "/other" }).catch(() => {});
     expect(await gone.starts()).toEqual([]);
+    // The refusal is written on the run, which whoever may open it reads: it names no profile. A person's own profile session still does.
+    expect((await gone.row(gone.ids.convs[0])).session_error).toMatch(/profile this trigger is pinned to/);
+    expect((await gone.row(gone.ids.convs[0])).session_error).not.toContain("claude-go");
+    const own = await pinWorld([{ session_id: "own", claude_profile: "claude-go" }], { device: { claude_profiles: { ...claude_profiles, profiles: [] } } });
+    await own.as.mutation(api.conversations.switchSessionProject, { conversation_id: own.ids.convs[0], project_path: "/other" }).catch(() => {});
+    expect((await own.row(own.ids.convs[0])).session_error ?? "").toContain("claude-go");
   });
 
   test("a blank run restarted by reconfigure starts on the pinned account", async () => {

@@ -31,7 +31,7 @@ import { queuedTurnsOf, reseatRole, standingConversationOf } from "./orgRoles";
 import { isFencedPendingMessage } from "./executionBindings";
 import { enqueuePendingMessage } from "./pendingMessages";
 import { enqueueStartSession, launchModelKeyOf } from "./lib/startQueue";
-import { claudeProfileRestartRefusal } from "./sessionLaunch";
+import { claudeProfileRestartRefusal, shownProfileRefusal } from "./sessionLaunch";
 import { isBannerTurn } from "./inboxFilters";
 import { callModel, CHEAP_MODEL, type SurfaceRequest } from "./lib/anthropic";
 import type { VendorGate } from "./lib/vendorGuard";
@@ -593,7 +593,7 @@ export const applyContextRecovery = internalMutation({
     // A profile this machine cannot start would leave the park lifted and a prompt queued for nothing.
     const profileRefusal = await claudeProfileRestartRefusal(ctx, conv);
     if (profileRefusal) {
-      await ctx.db.patch(conv._id, { session_error: profileRefusal, updated_at: now });
+      await ctx.db.patch(conv._id, { session_error: shownProfileRefusal(conv, profileRefusal), updated_at: now });
       console.log(`[context recovery] ${args.conversation_id}: not applied, ${profileRefusal}`);
       return { recovered: false };
     }

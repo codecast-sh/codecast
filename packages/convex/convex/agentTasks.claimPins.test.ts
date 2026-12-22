@@ -41,16 +41,16 @@ describe("a daemon older than the pins", () => {
     expect(await claim(w, unpinned)).not.toBeNull();
   });
 
-  test("resumes a run a person moved off the pin, which carries no pin of the trigger's", async () => {
+  test("resumes a run a person moved off the pin on the account that run holds, and an older daemon, which cannot launch on it, is refused", async () => {
     const w = await pinWorld([{ session_id: PARKED, cc_account: "spare", cc_account_auto: false }]);
     const id = await parkedTask(w, { cc_account: "work" });
-    const claimed = await claim(w, id, { run_pins: true });
-    expect(claimed).toMatchObject({ parked_run_session_uuid: PARKED });
-    expect(claimed.cc_account).toBeUndefined();
-    // The run carries no pin of the trigger's, so a daemon that knows no pins can take it too.
+    expect(await claim(w, id, { run_pins: true })).toMatchObject({ parked_run_session_uuid: PARKED, cc_account: "spare" });
+    // It would otherwise resume on the machine's login, which is not where the person put it.
     const old = await parkedTask(w, { short_id: "tr-2", cc_account: "work" });
-    expect(await claim(w, old)).toMatchObject({ parked_run_session_uuid: PARKED });
+    expect(await claim(w, old)).toBeNull();
+    expect((await w.row(old)).last_run_summary).toBe(`Failed: ${OLD_DAEMON_PIN_ERROR}`);
   });
+
 
   test("is refused a trigger whose definition is read-only on a client without the fence, and one with limits it cannot hold", async () => {
     const w = await pinWorld([]);
@@ -66,6 +66,24 @@ describe("a daemon older than the pins", () => {
     expect(await claim(w, legacy)).not.toBeNull();
     const limited = await w.t.run((ctx: any) => ctx.db.insert("agent_tasks", taskOf(w.ids.user, { short_id: "tr-4", agent_type: "codex", mode: "propose", agent_definition: "scout" })));
     expect(await claim(w, limited)).toBeNull();
+  });
+});
+
+describe("a trigger whose definition is gone", () => {
+  test("is refused to an older daemon, which would run it without the definition and the read-only mode it set, and the log says why", async () => {
+    const w = await pinWorld([]);
+    const id = await w.t.run((ctx: any) => ctx.db.insert("agent_tasks", taskOf(w.ids.user, { agent_definition: "vanished" })));
+    expect(await claim(w, id)).toBeNull();
+    expect((await w.row(id)).last_run_summary).toBe('Failed: agent definition "vanished" no longer exists. Restore it, or point the trigger at another with cast trigger update');
+  });
+
+  test("is claimed by a daemon that honors pins, which fails the run itself with the same reason, and by an older one while the definition is there", async () => {
+    const w = await pinWorld([]);
+    const id = await w.t.run((ctx: any) => ctx.db.insert("agent_tasks", taskOf(w.ids.user, { agent_definition: "vanished" })));
+    expect(await claim(w, id, { run_pins: true })).not.toBeNull();
+    await define(w, "scout", { mode: "apply" });
+    const present = await w.t.run((ctx: any) => ctx.db.insert("agent_tasks", taskOf(w.ids.user, { short_id: "tr-2", agent_definition: "scout" })));
+    expect(await claim(w, present)).not.toBeNull();
   });
 });
 

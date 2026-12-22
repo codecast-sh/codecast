@@ -206,6 +206,11 @@ export function claudeProfileCarry(source: Doc<"conversations">, forkerId: Id<"u
     : {};
 }
 
+/** What a session says of a refused profile: a trigger's pin (cc_pin_fixed) is its owner's, so whoever opens the session
+ *  reads no profile id (the caller keeps the full reason). */
+export const shownProfileRefusal = (conv: { cc_pin_fixed?: boolean }, refusal: string): string =>
+  conv.cc_pin_fixed === true ? "The profile this trigger is pinned to is not available on this machine" : refusal;
+
 /**
  * enqueueStartSession's profile step: a conversation created under a profile
  * starts under it or not at all. Null when there is no profile to apply. A
@@ -214,14 +219,14 @@ export function claudeProfileCarry(source: Doc<"conversations">, forkerId: Id<"u
 export async function claudeProfileStart(
   ctx: { db: any },
   userId: Id<"users">,
-  conv: Pick<Doc<"conversations">, "_id" | "claude_profile" | "claude_profile_model"> | null | undefined,
+  conv: Pick<Doc<"conversations">, "_id" | "claude_profile" | "claude_profile_model" | "cc_pin_fixed"> | null | undefined,
   agentType: string,
   deviceId: string | null,
 ): Promise<{ refused: boolean; model: string | undefined; args: { claude_profile: string } } | null> {
   if (!conv?.claude_profile || agentType !== "claude") return null;
   const device = await deviceRow(ctx, userId, deviceId);
   const refusal = claudeProfileRefusal(device, agentType, conv.claude_profile, conv.claude_profile_model);
-  if (refusal) await ctx.db.patch(conv._id, { session_error: refusal, updated_at: Date.now() });
+  if (refusal) await ctx.db.patch(conv._id, { session_error: shownProfileRefusal(conv, refusal), updated_at: Date.now() });
   return { refused: refusal !== null, model: conv.claude_profile_model, args: { claude_profile: conv.claude_profile } };
 }
 

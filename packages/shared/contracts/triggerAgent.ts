@@ -173,6 +173,10 @@ export function runSummaryForOthers(summary: string | null | undefined, pins: { 
   return summary;
 }
 
+/** Why a run whose agent definition is gone does not start: it may be what made the run read-only. The daemon words its
+ *  failure with it, and the server words an older daemon's refusal the same way (that daemon would run without it). */
+export const definitionGoneReason = (name: string): string => `agent definition "${name}" no longer exists. Restore it, or point the trigger at another with cast trigger update`;
+
 /** The error an older daemon's claim of a trigger it cannot run is answered with. */
 export const OLD_DAEMON_PIN_ERROR =
   "This machine's codecast is older than this trigger (its agent or account pin is newer than it knows). Update it with: cast update. The run was not started on another account or agent";
