@@ -45,6 +45,7 @@ const kills = new Map<string, number>();
 /** How long a kill or a switch waits for a replay to stop: worktree setup has no time limit of its own. Tests shorten it. */
 export const replayStop = { waitMs: 30_000 };
 const STILL_ENDING = "the session's earlier start is still ending; try again in a minute";
+const STOPPED = "the session was stopped before it started";
 
 function refusedFile(): string {
   return codecastPath("refused-account-starts.json");
@@ -69,7 +70,9 @@ export function refusedStart(conversationId: string): RefusedStart | null {
 /** Save the start `conversationId` was refused, or null once a start of it is up. */
 export function recordAccountStart(conversationId: string, start: RefusedStart | null): void {
   const replay = replaying.get(conversationId);
-  if (replay?.deleted || (!start && (replay || !refusedStart(conversationId)))) return;
+  // A stopped replay saves nothing: its start is saved already, or a switch's took its place, or the session is deleted.
+  if (replay?.stopped && start?.id === replay.id) return;
+  if (!start && (replay || !refusedStart(conversationId))) return;
   save(conversationId, start);
 }
 
@@ -110,14 +113,25 @@ async function stopReplay(conversationId: string): Promise<boolean> {
   return ended;
 }
 
-/** The args start_session `id` runs with (carriedStart), once a replay it takes the place of has stopped. */
+/**
+ * The args start_session `id` runs with (carriedStart), once a replay it takes the place of has stopped. When the replay does
+ * not end in time, or a kill comes during the wait, it starts nothing and becomes the saved start, so what runs next is what
+ * was last asked for. A session deleted during the wait starts nothing and keeps nothing.
+ */
 export async function startArgs(id: string, args: string | undefined, sync: SessionErrors): Promise<Record<string, any>> {
   const conversationId = JSON.parse(args || "{}").conversation_id;
-  if (conversationId && replaying.get(conversationId)?.id !== id && !(await stopReplay(conversationId))) {
-    sync?.setSessionError(conversationId, `Not started: ${STILL_ENDING}`).catch(() => {});
-    throw new Error(STILL_ENDING);
-  }
-  return carriedStart(args);
+  const replay = replaying.get(conversationId);
+  if (!replay || replay.id === id) return carriedStart(args);
+  const killsBefore = accountStartKills(conversationId);
+  const ended = await stopReplay(conversationId);
+  if (replay.deleted) throw new Error(STOPPED);
+  const next = carriedStart(args);
+  const killed = accountStartKills(conversationId) !== killsBefore;
+  if (ended && !killed) return next;
+  recordAccountStart(conversationId, { id, args: JSON.stringify(next) });
+  const why = killed ? STOPPED : STILL_ENDING;
+  sync?.setSessionError(conversationId, `Not started: ${why}`).catch(() => {});
+  throw new Error(why);
 }
 
 /** Asked just before a start opens its session: throws when a kill or a newer start stopped it. */
@@ -131,7 +145,7 @@ export function requireNotStopped(conversationId: string | undefined): void {
  * Before a kill tears `conversationId` down: stop a replay, so the kill never reports success with a pane still to open. The
  * answer is the kill's error. A restart's kill leaves the replay alone, since that is the start it asks for. A replay that
  * hangs once its session is opening does not hold the kill up: what it opened is torn down. A deleted session's saved start
- * goes first, and an ending replay cannot save it again.
+ * goes first, and neither an ending replay nor a switch waiting for one saves it again.
  */
 export async function killAccountStart(conversationId: string, cause: unknown): Promise<string | undefined> {
   const replay = replaying.get(conversationId);
@@ -166,7 +180,7 @@ export function refuseAccountStart(id: string, args: Record<string, unknown>, co
  */
 export async function releaseAccountStart(conversationId: string, sync: SessionErrors, daemon: StartRunner, killsBefore = accountStartKills(conversationId)): Promise<boolean> {
   if (replaying.has(conversationId)) throw new StartUnderWayHoldError();
-  if (accountStartKills(conversationId) !== killsBefore) throw new BlankStartHoldError("claude", "the session was stopped before it started", "it is tried again within 5 minutes");
+  if (accountStartKills(conversationId) !== killsBefore) throw new BlankStartHoldError("claude", STOPPED, "it is tried again within 5 minutes");
   const start = refusedStart(conversationId);
   if (!start) return false;
   const problem = startAccountProblem(JSON.parse(start.args));

@@ -38,7 +38,7 @@ const spawnArgs = (account: string, more: object = {}) => ({
   cc_account: account, cc_account_required: true, ...more,
 });
 
-async function daemon(opts: { live?: object; worktree?: () => object | Promise<object>; pane?: () => Promise<void>; lookup?: () => Promise<void>; missingAgent?: () => Promise<void>; typing?: () => Promise<void>; sdk?: boolean; elsewhere?: boolean } = {}) {
+async function daemon(opts: { live?: object; worktree?: (root: string) => object | Promise<object>; pane?: () => Promise<void>; lookup?: () => Promise<void>; missingAgent?: () => Promise<void>; typing?: () => Promise<void>; sdk?: boolean; elsewhere?: boolean } = {}) {
   const typed: string[] = [];
   const panes: string[] = [];
   const errors: string[] = [];
@@ -86,7 +86,7 @@ async function daemon(opts: { live?: object; worktree?: () => object | Promise<o
     requestCommandClaim: async (_site: string, _token: string, id: string) => { claims.push(id); return { claimed: false, reason: "already_executed" }; },
     postCommandResult: async (_site: string, _token: string, id: string, result?: string, error?: string) => { reports.push({ id, error }); results[id] = result && JSON.parse(result); },
     createWorktree: async (root: string, name: string) => {
-      const made = (await opts.worktree?.()) ?? { worktreeName: name, worktreeBranch: name, worktreePath: path.join(root, ".worktrees", name), portIndex: 7 };
+      const made = (await opts.worktree?.(root)) ?? { worktreeName: name, worktreeBranch: name, worktreePath: path.join(root, ".worktrees", name), portIndex: 7 };
       if ("worktreePath" in made) mkdirSync(made.worktreePath as string, { recursive: true });
       return made;
     },
@@ -466,6 +466,27 @@ describe("while the saved start is running again", () => {
     expect(refusedStart(conv)).toBeNull();
   });
 
+  for (const cause of ["killSession", "delete"]) test(`${cause === "delete" ? "a delete" : "a kill"} while a switch waits for it opens no pane`, async () => {
+    const { d, go, delivery } = await replaying();
+    const start = d.start("cmd-2", { conversation_id: conv, agent_type: "claude", project_path: repo, model: "sonnet" });
+    await Bun.sleep(20);
+    const kill = d.kill("cmd-3", cause);
+    await Bun.sleep(20);
+    go();
+    await Promise.all([start, kill, delivery]);
+    expect(d.reports.find((r) => r.id === "cmd-3")).toEqual({ id: "cmd-3", error: undefined });
+    expect(d.reports.find((r) => r.id === "cmd-2")?.error).toBe("the session was stopped before it started");
+    expect(d.panes).toEqual([]);
+    if (cause === "delete") {
+      expect(refusedStart(conv)).toBeNull();
+      expect(d.errors).not.toContain("Not started: the session was stopped before it started");
+      return;
+    }
+    await d.deliver(); // a kill is no ban: the next message starts what was last asked for
+    expect(d.panes).toEqual([path.join(repo, "w")]);
+    expect(d.typed).toEqual([expect.stringMatching(/--model '?sonnet/)]);
+  });
+
   test("deleting the session stops it and forgets the saved start", async () => {
     const { d, go, delivery } = await replaying();
     const kill = d.kill("cmd-2", "delete");
@@ -537,10 +558,62 @@ describe("a saved start that never finishes running again", () => {
     await d.start("cmd-2", { conversation_id: conv, agent_type: "claude", project_path: repo, model: "sonnet" });
     expect(d.reports.at(-1)).toEqual({ id: "cmd-2", error: STILL_ENDING });
     expect(d.errors.at(-1)).toBe(`Not started: ${STILL_ENDING}`);
-    expect(refusedStart(conv)?.id).toBe("cmd-1");
     go();
     await delivery;
     expect(d.panes).toEqual([]);
+  });
+
+  test("gives way to the switch it kept waiting: the next message starts the project and model last asked for", async () => {
+    const other = path.join(codecastPath("."), "other");
+    mkdirSync(other, { recursive: true });
+    execFileSync("git", ["init", "-q", other]);
+    let first = true;
+    const reached = Promise.withResolvers<void>();
+    const go = Promise.withResolvers<void>();
+    const d = await daemon({ worktree: async (root) => {
+      if (first) {
+        first = false;
+        reached.resolve();
+        await go.promise;
+      }
+      return { worktreeName: "w", worktreeBranch: "w", worktreePath: path.join(root, "w"), portIndex: 1 };
+    } });
+    await d.start("cmd-1", isolated());
+    signIn("late");
+    const delivery = d.deliver().then(() => null, (err) => err);
+    await reached.promise;
+    // As a switch sends it: it names no account, so nothing holds it for one.
+    await d.start("cmd-2", { conversation_id: conv, agent_type: "claude", project_path: other, model: "sonnet" });
+    expect(d.reports.at(-1)).toEqual({ id: "cmd-2", error: STILL_ENDING });
+    expect(refusedStart(conv)?.id).toBe("cmd-2");
+    go.resolve();
+    expect(await delivery).toBeInstanceOf(BlankStartHoldError);
+    expect(d.panes).toEqual([]);
+    await d.deliver();
+    expect(d.panes).toEqual([path.join(other, "w")]);
+    expect(d.typed).toEqual([expect.stringMatching(/--model '?sonnet/)]);
+    expect(d.reports.at(-1)).toEqual({ id: "cmd-2", error: undefined });
+    expect(refusedStart(conv)).toBeNull();
+  });
+
+  test("does not put its own start back over the switch's when it is refused as it ends", async () => {
+    const reached = Promise.withResolvers<void>();
+    const go = Promise.withResolvers<void>();
+    const d = await daemon({ missingAgent: async () => {
+      if (!refusedStart(conv)) return;
+      reached.resolve();
+      await go.promise;
+    } });
+    await d.start("cmd-1", isolated());
+    signIn("late");
+    const delivery = d.deliver().then(() => null, (err) => err);
+    await reached.promise;
+    await d.start("cmd-2", { conversation_id: conv, agent_type: "claude", project_path: repo, model: "sonnet" });
+    removeAccountToken("late");
+    go.resolve();
+    await delivery;
+    expect(d.reports.at(-1)?.error).toContain('no saved account named "late"');
+    expect(refusedStart(conv)?.id).toBe("cmd-2");
   });
 
   test("is forgotten at once when its session is deleted, and is not saved again as it ends", async () => {
