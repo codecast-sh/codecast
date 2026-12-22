@@ -216,7 +216,7 @@ export async function readXlsxPreview(bytes: Uint8Array, limits: PreviewLimits):
   const used: Budget = { cells: 0, chars: 0, links: 0 };
   const read = new Map<string, PreviewTable>();
   const tables: PreviewTable[] = [];
-  // Sheets the workbook lists past what is stored are visible ones the footer counts.
+  // The footer counts the sheets listed past what is stored too, a hidden one among them included.
   let omittedSheets = wb.moreSheets;
   for (const sheet of wb.sheets) {
     if (sheet.hidden) continue;

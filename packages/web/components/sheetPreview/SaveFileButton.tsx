@@ -4,11 +4,12 @@
 import { useState } from "react";
 import { useT } from "../../hooks/useI18n";
 
-export function SaveFileButton({ url, name }: { url: string; name: string }) {
+export function SaveFileButton({ url, name, onSave }: { url: string; name: string; onSave?: () => void }) {
   const t = useT();
   const [saving, setSaving] = useState(false);
   const save = async () => {
     setSaving(true);
+    onSave?.();
     try {
       const href = URL.createObjectURL(await (await fetch(url)).blob());
       const link = document.createElement("a");
